@@ -784,5 +784,10 @@ async fn a_saved_screen_cannot_accept_input() {
     assert_eq!(rpc(&hub, "thread.delete", json!({"thread":"t1"})).await["ok"], true);
     assert!(wait(20, || !one.iter().any(alive)).await, "they ended"); assert!(two.iter().all(alive), "another thread's go on"); assert!(wait(5, || t.inner.try_lock().map_or(false, |g| g.shells.len() == 2)).await);
     for _ in 0..200 { info = hub.info_frame()["info"].clone(); if open_in(&info, "t1") == 0 { break } tokio::time::sleep(Duration::from_millis(25)).await } assert_eq!((open_in(&info, "t1"), open_in(&info, "t2")), (0, 2));
+    assert_eq!(serde_json::from_str::<Value>(info["rail.term"].as_str().unwrap()).unwrap(), json!({"t2":"run"}));
     t.close_thread("t2").await; assert!(wait(20, || !two.iter().any(alive)).await);
+    assert!(wait(5, || {
+        let info = hub.info_frame();
+        info["info"]["term.open"].is_null() && info["info"]["rail.term"].is_null()
+    }).await, "the rail and counts clear together after the last thread closes");
 }

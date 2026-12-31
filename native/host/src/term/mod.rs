@@ -66,6 +66,7 @@ impl Screen {
 }
 #[derive(Default)]
 struct Inner { machine_owners: HashMap<String, u64>,
+    rail: OnceLock<tokio::sync::watch::Sender<(String, String)>>,
     /// machine terminals whose window went with its line: the link, and the turns since. They run on, and their output goes to nobody.
     lost: HashMap<String, (String, u32)>,
     shells: HashMap<String, Shell>, screens: HashMap<String, Screen>, finished: std::collections::VecDeque<String>,
@@ -97,9 +98,24 @@ fn rail_text(g: &Inner) -> String {
     }
     if m.is_empty() { String::new() } else { json!(m).to_string() }
 }
-/// Say `rail.term` after the shells changed (a start, an end, a hang-up): set_info pushes it only when it differs, and the presenter
-/// draws the thread again on it. Off the caller's path: the terminal table's lock is never held across it.
-fn rail_say(hub: &Arc<Hub>, g: &Inner) { let (hub, text, open) = (hub.clone(), rail_text(g), open_text(g)); tokio::spawn(async move { hub.set_info("rail.term", &text).await; hub.set_info("term.open", &open).await; }); }
+/// Publish both snapshots through one task. Two shells can exit together, and
+/// independent tasks could leave the older count visible after the last exit.
+/// The sender runs under the terminal lock. The presenter never holds it.
+fn rail_say(hub: &Arc<Hub>, g: &Inner) {
+    let tx = g.rail.get_or_init(|| {
+        let (tx, mut rx) = tokio::sync::watch::channel((String::new(), String::new()));
+        let hub = hub.clone();
+        tokio::spawn(async move {
+            while rx.changed().await.is_ok() {
+                let (text, open) = rx.borrow_and_update().clone();
+                hub.set_info("rail.term", &text).await;
+                hub.set_info("term.open", &open).await;
+            }
+        });
+        tx
+    });
+    tx.send_replace((rail_text(g), open_text(g)));
+}
 /// The terminals that belong to a thread and run now: its panel's shell and its chat terminals.
 fn of_threads(g: &Inner) -> impl Iterator<Item = (&str, &String)> { g.shells.keys().filter(|k| !quiet(k) && machine_id(k).is_none()).map(|k| (thread_of(k), k)).filter(|(t, _)| !t.is_empty()) }
 /// The hub's info `term.open`: a JSON object of thread to how many it has, for what Delete says before it closes them.
