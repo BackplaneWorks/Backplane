@@ -7386,6 +7386,10 @@ settings.row.remove.working.many = {n} agentes están trabajando en {name}. Sigu
 settings.row.unsent = No enviado a {name}
 settings.row.uberbot.stays = Uberbot sigue donde se ejecuta hasta que lo traslades.
 settings.row.hosting.forget = Olvidar solo quita la clave de este ordenador: una Cloud VM sigue en marcha y generando costes.
+settings.row.login.from = Inicio de sesión de Claude: {label}
+settings.row.login.from.note = Procede de {name}, que quitó este ordenador. Funciona aquí hasta que lo quites.
+settings.row.login.from.busy = Un agente lo está usando ahora. Detén ese agente antes de quitar el inicio de sesión.
+settings.row.remove.login.kept = {name} conserva el inicio de sesión de Claude compartido desde aquí. Para que deje de valer allí, anúlalo en el proveedor.
 web.media.copy.unsupported = Este navegador no puede copiar este tipo de archivo.
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.

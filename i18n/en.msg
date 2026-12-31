@@ -7387,6 +7387,10 @@ settings.row.remove.working.many = {n} agents are working on {name}. They go on 
 settings.row.unsent = Not sent to {name}
 settings.row.uberbot.stays = Uberbot stays where it runs until you move it.
 settings.row.hosting.forget = Forget removes only the key from this computer: a Cloud VM keeps running and costing.
+settings.row.login.from = Claude login: {label}
+settings.row.login.from.note = It came from {name}, which removed this computer. It works here until you remove it.
+settings.row.login.from.busy = An agent is using it now. Stop that agent before you remove the login.
+settings.row.remove.login.kept = {name} keeps the Claude login shared from here. To end it there, end that login at the provider.
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.
 thread.fetch.late.undated = Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.
