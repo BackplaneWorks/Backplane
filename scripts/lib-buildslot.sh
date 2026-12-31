@@ -177,8 +177,9 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
     # the main builder reserves slot.main while waiting so lanes cannot starve it, then takes a real slot.$i lock
     # and releases slot.main: kernel flock enforces <= n concurrent builds even against older worktrees (no TOCTOU race)
     if [ -n "${BQ_MAIN:-}" ]; then
-      exec 8>"$d/slot.main"
+      exec 8>>"$d/slot.main"   # (appended to: a second main builder must not empty what the one that waits wrote)
       if flock -n 8; then
+        : > "$d/slot.main"; [ -z "$bw_fit" ] || echo "$bw_mb" >&8   # what main waits for: bq_beside_main
         mslot=
         while :; do
           n=$(bq_slots)
@@ -213,7 +214,7 @@ bq_run() { local cb=$1 d=${BUILD_LOCK_DIR:-$HOME/.cache/backplane-build.locks} i
     fi
     if [ -z "$fair" ] || [ "${mine#local}" != "$mine" ]; then
       # the look (memory, how many slots are lanes') and the slot are one step: `fit` is let go inside the slot, once the job's weight is written there
-      bq_room "$d" && ! bq_lanes_full "$d" "$n" && { [ -z "$pass" ] || bq_pass "$d" "$t"; } && for ((i = 0; i < n; i++)); do
+      bq_room "$d" && ! bq_lanes_full "$d" "$n" && bq_beside_main "$d" && { [ -z "$pass" ] || bq_pass "$d" "$t"; } && for ((i = 0; i < n; i++)); do
         flock -n -E 200 -o "$d/slot.$i" sh -c '[ -z "$2" ] || { echo "$2" > "$1"; export BQ_JOB_FILE="$1" BQ_JOB_ID="$3"; }; flock -u 7 2> /dev/null; exec 7>&-; shift 3; exec "$@"' sh "$d/job.$i" "${bw_fit:+$bw_mb $bw_id $bw_name}" "$bw_id" \
           ${BQ_SCOPE[@]+"${BQ_SCOPE[@]}"} "${run[@]}"; rc=$?
         [ "$rc" -ne 200 ] && { exec 7>&-; [ -z "$bw_fit" ] || bq_unjob "$d/job.$i"; bq_unpass "$d"; bq_untake; return "$rc"; }

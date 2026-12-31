@@ -134,6 +134,10 @@ bq_may_pass() {
   ! { kill -0 "${r%%.*}" 2> /dev/null && bq_read_start "${r%%.*}" && [ "$REPLY" = "${r#*.}" ]; }
 }
 bq_pair() { [ $(($1 + $2 + ${BQ_FILE_MB:-2048})) -le "$bw_fit" ]; }
+# bq_beside_main DIR: while the main builder waits (slot.main is held, its weight in it) only a job that fits beside it starts. Both look once a second: without
+# this the heavy job that looked first took the memory main was waiting for. (No weight there: the scripts of an older main builder; as before.)
+bq_beside_main() { local mb=; [ -n "$bw_fit" ] && bq_slot_busy "$1/slot.main" || return 0; read -r mb 2> /dev/null < "$1/slot.main"
+  case "$mb" in ''|*[!0-9]*) return 0;; esac; bq_pair "$bw_mb" "$mb"; }
 bq_pass() { bq_may_pass "$1" "$2" || return 1; [ -z "$bw_over" ] || echo "$bw_id" > "$1/passed"; }   # (with `fit` held, just before the slot is taken)
 bq_unpass() { local id; [ -n "$bw_over" ] || return 0; read -r id 2> /dev/null < "$1/passed" && [ "$id" = "$bw_id" ] && rm -f "$1/passed"; bw_over=; }
 bq_old_blind() { local i n; n=$(bq_slots); [ "$n" -gt 1 ] && bq_main_running || return 1; for ((i = 0; i < n - 1; i++)); do bq_slot_busy "$1/slot.$i" || return 1; done; }
