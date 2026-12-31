@@ -15,12 +15,10 @@ SEED=$(cd "$(dirname "$0")/../.." && pwd)/test/e2e/ios/stack/open-thread.json; I
 [ "$LIMIT_KB" -gt 0 ] && [ "$LIMIT_KB" -le 640 ] && [ "$SECS" -ge 6 ] || exit 2
 export SIMCTL_CHILD_BP_STACK_CHECK=1
 unset SIMCTL_CHILD_BACKPLANE_LINK
-rc=0
-if [ $# -gt 1 ]; then # side by side, one of these for each
-  L=$(mktemp -d); n=0; pids=
-  trap 'kill $pids 2>/dev/null; wait; rm -rf "$L"; exit 130' INT TERM
-  for type in "$@"; do n=$((n + 1)); sh "$0" "$APP" "$type" > "$L/$n" 2>&1 & pids="$pids $!"; done
-  n=0; for p in $pids; do n=$((n + 1)); wait "$p" || rc=1; cat "$L/$n"; done; rm -rf "$L"; exit $rc
+# A second boot can starve the first on a hosted runner. Keep progress visible.
+if [ "$#" -gt 1 ]; then
+  for type in "$@"; do sh "$0" "$APP" "$type" || exit 1; done
+  exit 0
 fi
 U=; CON=; OUT=$(mktemp); trap '[ -n "$CON" ] && kill $CON 2>/dev/null; [ -n "$U" ] && xcrun simctl delete "$U" >/dev/null 2>&1; rm -f "$OUT"' EXIT; trap 'exit 130' INT TERM
 fail() { echo "FAIL $*"; tail -n 15 "$OUT" | cut -c1-200; exit 1; }
@@ -35,10 +33,13 @@ await_line() {
   fail "$type, $what: timed out waiting for $1"
 }
 for type in "$@"; do
+  echo "Booting $type"
   U=$(xcrun simctl create bp-stack-check "$type" 2>/dev/null) || fail "$type: no simulator"
   xcrun simctl bootstatus "$U" -b >/dev/null || fail "$type: boot failed"
+  echo "Installing on $type"
   xcrun simctl install "$U" "$APP" || fail "$type: the app does not install"
   for what in fresh open warm; do
+    echo "Launching $type, $what"
     if [ "$what" = open ]; then
       xcrun simctl terminate "$U" $ID >/dev/null 2>&1
       D=$(xcrun simctl get_app_container "$U" $ID data) && [ -d "$D" ] || fail "$type, $what: the app has no data folder"
@@ -76,6 +77,7 @@ PY
     sleep "$SECS"
     await_line "$marker" "$(grep -Fc "$marker" "$OUT")" 8
     # "Stack  <range> [ 1024K  752K  752K  32K] … thread 0": its size, and what was ever touched of it (resident and swapped)
+    echo "Measuring $type, $what"
     line=; i=0
     while [ -z "$line" ] && [ $i -lt 6 ]; do # (a busy Mac has no "corpse slot" for it at times)
       [ $i = 0 ] || sleep 5; i=$((i + 1))
@@ -92,4 +94,4 @@ PY
   unset SIMCTL_CHILD_BACKPLANE_LINK
   xcrun simctl shutdown "$U" >/dev/null 2>&1; xcrun simctl delete "$U" >/dev/null 2>&1; U=
 done
-exit $rc
+exit 0
