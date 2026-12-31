@@ -85,6 +85,8 @@ let staleLocal = afterLocal.onReply(r1, entries: entries, hasRail: true, gerbers
 check(!staleLocal.accepted && staleLocal.refetch && !staleLocal.stopWatch && staleLocal.tab == "Board", "older localSelectionSeq dropped with refetch", staleLocal)
 
 let (s2, r2) = afterLocal.beginRequest(threadId: "t1", hasRail: true)
+let embedded = s2.onReply(r2, entries: entries, hasRail: true, gerbersSupported: false, currentTab: "Terminal", hasFileLink: false)
+check(embedded.accepted && embedded.tab == "Terminal", "a rail update leaves the embedded terminal open")
 let fresh = s2.onReply(r2, entries: entries, hasRail: true, gerbersSupported: false, currentTab: "Board", hasFileLink: false)
 check(fresh.accepted && !fresh.refetch && fresh.tab == "Schematic" && !fresh.stopWatch, "watch-to-watch reconcile skips stopWatch", fresh)
 

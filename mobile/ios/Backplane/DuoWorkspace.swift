@@ -1,7 +1,7 @@
 import SwiftUI
 
 // The workspace on a screen that folds. Folded it is the phone's one column. Unfolded the same column stands beside a sidebar that stays, and a press
-// puts the viewer beside the open thread, the edge between them on the fold (DuoLayout decides where).
+// puts the viewer beside or above the open thread. An active division keeps them on separate halves.
 // The column in the middle is one NavigationStack in one place of the tree in every shape. Folding and unfolding only gives it another size, so the
 // open thread keeps its scroll position, its draft and its keyboard. That is why this is not a NavigationSplitView, which moves pages between columns.
 
@@ -14,6 +14,7 @@ import SwiftUI
     /// How many pages are open on the column's stack.
     var depth = 0 { didSet { if depth == 0 { selected = "" } } }
     private(set) var pane: DViewerRoute?
+    var sideAsk: String?
     private var sidebar: Bool
     /// The sidebar slid over two open parts. It is never kept: a choice in it, or a press beside it, puts it away.
     private var drawer = false
@@ -34,6 +35,12 @@ import SwiftUI
     var paneShown: Bool { wide && depth > 0 && pane != nil && pane?.id == selected }
     var drawerShown: Bool { drawer && layout.overlays(pane: paneShown) }
     var sidebarShown: Bool { wide && (layout.overlays(pane: paneShown) ? drawer : sidebar) }
+
+    var railShown: Bool { layout.railShown(sidebar: sidebarShown, pane: paneShown) }
+    func openSidebar(_ ask: String?) {
+        sideAsk = ask
+        if !sidebarShown { toggleSidebar() }
+    }
 
     private func animate(_ change: () -> Void) {
         if UIAccessibility.isReduceMotionEnabled { change() } else { withAnimation(.snappy(duration: 0.28), change) }
@@ -88,27 +95,44 @@ import SwiftUI
     }
     fileprivate func measured(_ l: DuoLayout) {
         guard l != layout else { return }
+        if !l.overlays(pane: paneShown) { drawer = false }
         layout = l
         if wide != l.wide { wide = l.wide; if !wide { drawer = false } }
     }
 }
 
-struct DuoWorkspace<Side: View, Main: View>: View {
+struct DuoWorkspace<Side: View, Main: View, Rail: View>: View {
     let client: DataClient
     let deck: DuoDeck
     @ViewBuilder let side: () -> Side
     @ViewBuilder let main: () -> Main
+    @ViewBuilder let rail: () -> Rail
+    @State private var split: CGFloat?
+
+    private var geometry: DuoLayout {
+        var result = deck.layout
+        result.split = split
+        return result
+    }
 
     var body: some View {
+        let layout = geometry
+        let dense = DuoDensity.dense(screenHeight: layout.size.height + layout.top + layout.bottom)
+        let stacked = layout.stacked
         VStack(spacing: 0) {
-            DuoPlaces(layout: deck.layout, sidebar: deck.sidebarShown, pane: deck.paneShown) {
-                main().layoutValue(key: DuoPartKey.self, value: .main)
+            DuoPlaces(layout: layout, sidebar: deck.sidebarShown, pane: deck.paneShown) {
+                main().environment(\.duoDense, dense || (stacked && deck.paneShown)).layoutValue(key: DuoPartKey.self, value: .main)
                     .accessibilityHidden(deck.drawerShown)
                 if deck.paneShown, let route = deck.pane {
                     DuoPane(client: client, deck: deck, route: route)
-                        .overlay(alignment: deck.layout.fold == .vertical ? .leading : .bottom) { edge(vertical: deck.layout.fold == .vertical) }
+                        .overlay(alignment: !stacked ? .leading : .bottom) { edge(vertical: !stacked) }
                         .layoutValue(key: DuoPartKey.self, value: .pane)
-                        .transition(deck.layout.fold == .vertical ? .move(edge: .trailing) : .move(edge: .top))
+                        .transition(!stacked ? .move(edge: .trailing) : .move(edge: .top))
+                        .accessibilityHidden(deck.drawerShown)
+                }
+                if deck.railShown {
+                    rail()
+                        .layoutValue(key: DuoPartKey.self, value: .rail)
                         .accessibilityHidden(deck.drawerShown)
                 }
                 if deck.drawerShown {
@@ -120,6 +144,17 @@ struct DuoWorkspace<Side: View, Main: View>: View {
                         .overlay(alignment: .trailing) { edge(vertical: true) }
                         .layoutValue(key: DuoPartKey.self, value: .sidebar)
                         .transition(.move(edge: .leading))
+                }
+            }
+            .environment(\.duoDense, dense)
+            .overlay(alignment: .topLeading) {
+                if stacked && !layout.halfFolded && deck.paneShown && !deck.drawerShown {
+                    GeometryReader { proxy in
+                        let frames = layout.frames(shown: proxy.size, sidebar: deck.sidebarShown, pane: true)
+                        if let edge = frames[.pane]?.maxY, edge > 0, proxy.size.height >= layout.size.height - 1 {
+                            DuoSplitHandle(layout: layout, edge: edge, leading: DuoLayout.railWidth, split: $split)
+                        }
+                    }
                 }
             }
             // a row of its own: a page's own stack does not hear of an inset set outside it, and its composer would lie under the strip
@@ -216,7 +251,7 @@ struct DuoLeading: View {
             button("xmark", Tr.k("duo.viewer.close"), "duo.pane.close", close)
         } else {
             HStack(spacing: 4) {
-                if deck?.wide == true, deck?.sidebarShown == false { DuoSidebarToggle() }
+                if deck?.wide == true, deck?.sidebarShown == false, deck?.railShown != true { DuoSidebarToggle() }
                 if deck?.wide != true || (deck?.depth ?? 0) > 1 { button("chevron.left", Tr.t("Back"), "data.back", back) }
             }
         }
@@ -236,7 +271,7 @@ struct DuoSidebarToggle: View {
         if let deck {
             Button { deck.toggleSidebar() } label: {
                 Image(systemName: "sidebar.leading").font(.system(size: 17, weight: .medium)).foregroundStyle(BackplaneDesign.text)
-                    .frame(minWidth: 36, minHeight: 44).contentShape(Rectangle())
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityLabel(Tr.k(deck.sidebarShown ? "duo.sidebar.hide" : "duo.sidebar.show")).accessibilityIdentifier("duo.sidebar.toggle")
             .keyboardShortcut("s", modifiers: [.command, .control])
