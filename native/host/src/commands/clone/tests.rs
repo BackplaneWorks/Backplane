@@ -45,6 +45,11 @@ fn parent_turn() -> std::sync::MutexGuard<'static, ()> { test_parent(false) }
     assert_eq!(dest_state(&home.join("same"), &r.origin, h), Dest::Same);
     std::fs::create_dir_all(home.join("same/docs")).unwrap(); std::fs::write(home.join("same/docs/x.md"), "x").unwrap();
     assert!(matches!(dest_state(&home.join("same/docs"), &r.origin, h), Dest::Busy(_)), "a folder inside that clone is not the clone");
+    // a repository on this machine is known by its address, and only by the whole of it
+    let (local, other) = (parse("file:///srv/git/kit.git").unwrap(), parse("file:///srv/other/kit.git").unwrap()); std::fs::create_dir_all(home.join("kit")).unwrap();
+    git(&home.join("kit"), &["init", "-q"]); git(&home.join("kit"), &["remote", "add", "origin", &local.urls[0]]);
+    assert_eq!(dest_state(&home.join("kit"), &local.origin, h), Dest::Same); assert!(matches!(dest_state(&home.join("kit"), &other.origin, h), Dest::Busy(_)));
+    std::fs::create_dir_all(home.join("kit/docs")).unwrap(); std::fs::write(home.join("kit/docs/x"), "x").unwrap(); assert!(matches!(dest_state(&home.join("kit/docs"), &local.origin, h), Dest::Busy(_)));
     assert_eq!(resolve("~/x", h).unwrap(), home.join("x")); assert!(resolve("rel/x", h).is_err() && resolve("/a/../b", h).is_err());
     let s = Start { repo: "o/Board".into(), parent: format!("{h}/empty"), name: "Mine".into(), ..Default::default() };
     assert_eq!(dest_of(&s, &r, h).unwrap(), home.join("empty/Mine"), "a folder name of the person's own");
