@@ -7560,3 +7560,5 @@ gpui.appupdate.progress = {percent}% · {done} of {total} MB
 gpui.browser.signin.ready = Signed in to {site}. You can open the page now.
 menu.remove.confirm.runs = Click again to stop its agents and commands and remove it
 modes.next.turn = Applies from the next turn. Stop this turn to apply it now.
+modes.now = Applies now.
+modes.now.refused = Applies now. Until this turn ends, what needs your approval is refused; from the next turn on the agent asks.

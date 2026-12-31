@@ -7583,3 +7583,5 @@ gpui.appupdate.progress = {percent}% · {done} / {total} MB
 gpui.browser.signin.ready = {site} にサインインしました。ページを開けます。
 menu.remove.confirm.runs = もう一度クリックでエージェントとコマンドを停止して削除
 modes.next.turn = 次のターンから適用されます。今すぐ適用するには、このターンを停止してください。
+modes.now = 今すぐ適用されます。
+modes.now.refused = 今すぐ適用されます。このターンが終わるまで、承認が必要な操作は拒否されます。次のターンからはエージェントが確認します。

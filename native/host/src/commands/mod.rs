@@ -399,6 +399,10 @@ impl RpcHandler for Commands {
                 with = std::mem::take(&mut pl.events); let row = (p["thread"].as_str().unwrap_or("").to_string(), p["msg"].as_str().unwrap_or("").to_string());
                 self.giving.lock().unwrap_or_else(|e| e.into_inner()).insert(row.clone()); giving = Some(Giving(self, row));
             }
+            // a tighter mode: the running turn is told once it is saved, and the thread says what came of it (plan mode waits for the next turn)
+            let mode = if method == "thread.modes" && p["runtime"].is_string() && pl.events[0]["interaction"] != "plan" { pl.events.iter().position(|e| e["kind"] == "mode").map(|i| pl.events.remove(i)) } else { None };
+            // a looser one waits for the next turn, without a word, unless this turn was made tighter: the agent's side knows
+            let looser = method == "thread.modes" && mode.is_none() && !pl.events.iter().any(|e| e["kind"] == "mode") && p["thread"].as_str().and_then(|t| f.threads.get(t)).is_some_and(|t| t.turn == "running" && plan::freedom(pl.events[0]["runtime"].as_str().unwrap_or("")) > plan::freedom(&t.runtime));
             let tc = std::time::Instant::now();
             if !pl.events.is_empty() && hub.commit_many(&pl.events).await.is_err() {
                 if method == "project.remove" { drop(f); if let Some(s) = self.agents() { s.project_end(p["project"].as_str().unwrap_or("")).await } } // it is still there, and works again
@@ -411,6 +415,10 @@ impl RpcHandler for Commands {
             let unheld = method == "queue.resume" && !pl.events.is_empty();
             let wtc = pl.wt.clone().map(|(th, root, mode, src, op)| { let (pv, bd) = capture(&f, &th, &pl.events); (th, root, mode, src, pv, bd, op) });
             drop(f); drop(mine); // what follows may wait on an agent or a helper: the next command must not wait with it
+            if let Some(note) = mode {
+                let told = match self.agents() { Some(s) => s.tighten(p["thread"].as_str().unwrap_or(""), pl.events[0]["runtime"].as_str().unwrap_or("")).await, None => false };
+                if !told { let _ = hub.commit(&note).await; }
+            } else if looser { if let Some(s) = self.agents() { s.tighten(p["thread"].as_str().unwrap_or(""), pl.events[0]["runtime"].as_str().unwrap_or("")).await; } }
             // Settle: the log says settled first, then whatever the thread owns stops (a report that arrives meanwhile finds it settled)
             // Archive is Settle under its old name. Delete the same, but the threads it launched go on
             if let ("thread.settle" | "thread.archive" | "thread.delete", Some(s)) = (method, self.agents()) {
