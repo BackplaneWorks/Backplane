@@ -74,6 +74,9 @@ pub struct GitSnapshot {
     pub patch: String,
     pub truncated: bool,
     pub untracked: Vec<String>,
+    /// The files `patch` changes, from the top of the repository. Empty from an older hub, whose patch may also hold damaged letters.
+    #[serde(default)]
+    pub files: Vec<String>,
 }
 
 /// Result of restoring a carried `GitSnapshot` on the destination machine.
@@ -129,6 +132,83 @@ async fn git_out(root: &Path, args: &[&str]) -> Option<std::process::Output> {
         .ok()
 }
 
+/// `git diff HEAD` as another computer's `git apply` reads it, whatever the person's own settings are: the whole repository, with names in ASCII.
+const DIFF: &[&str] = &["-c", "core.quotepath=true", "-c", "diff.relative=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/"];
+async fn diff_out(root: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let o = git_out(root, &[DIFF, args].concat()).await?;
+    o.status.success().then_some(o.stdout)
+}
+
+/// The top of the repository `root` is in: `git apply` in a folder below it leaves out what is outside that folder, and says nothing.
+async fn top_of(root: &Path) -> PathBuf {
+    let top = crate::files::snapshot::top_of(&root.to_string_lossy()).await.ok().flatten();
+    top.map_or_else(|| root.to_path_buf(), PathBuf::from)
+}
+
+/// A patch travels as text, and letters that are no UTF-8 (a Latin-1 file) would be replaced on the way. The files with such letters go as git's
+/// binary patches, which hold their exact bytes and which every hub's git reads. None when that cannot be done.
+async fn as_text(root: &Path, plain: Vec<u8>) -> Option<String> {
+    let bytes = match String::from_utf8(plain) { Ok(t) => return Some(t), Err(e) => e.into_bytes() };
+    let names = diff_out(root, &["--name-only", "-z", "HEAD"]).await?;
+    let names: Vec<&[u8]> = names.split(|b| *b == 0).filter(|n| !n.is_empty()).collect();
+    // one piece for each file, in the same order
+    let mut starts: Vec<usize> = if bytes.starts_with(b"diff --git ") { vec![0] } else { vec![] };
+    starts.extend(bytes.windows(12).enumerate().filter(|(_, w)| w == b"\ndiff --git ").map(|(i, _)| i + 1));
+    if starts.len() != names.len() { return None }
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // for this one git: every file is binary (a file's own `diff` attribute in the repository goes before this)
+    let attrs = std::env::temp_dir().join(format!("bp-move-{}-{}.attributes", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    std::fs::write(&attrs, "* -diff\n").ok()?;
+    let set = format!("core.attributesFile={}", attrs.to_string_lossy());
+    let mut text = Some(String::new());
+    for (i, name) in names.iter().enumerate() {
+        let piece = &bytes[starts[i]..starts.get(i + 1).copied().unwrap_or(bytes.len())];
+        let piece = match std::str::from_utf8(piece) {
+            Ok(p) => Some(p.to_string()),
+            Err(_) => match std::str::from_utf8(name) {
+                Ok(n) => diff_out_with(root, &set, &format!(":(top,literal){n}")).await.and_then(|b| String::from_utf8(b).ok()),
+                Err(_) => None,
+            },
+        };
+        match (&mut text, piece) { (Some(t), Some(p)) => t.push_str(&p), _ => { text = None; break } }
+    }
+    let _ = std::fs::remove_file(&attrs);
+    text
+}
+async fn diff_out_with(root: &Path, set: &str, spec: &str) -> Option<Vec<u8>> {
+    let o = git_out(root, &[&["-c", set][..], DIFF, &["--binary", "HEAD", "--", spec]].concat()).await?;
+    o.status.success().then_some(o.stdout)
+}
+
+/// The names `git apply` would change with `patch` in `top`; None when it does not read it.
+async fn patch_names(top: &Path, patch: &str) -> Option<Vec<String>> {
+    let o = git_fed(top, &["apply", "--numstat", "-z"], patch).await?;
+    if !o.status.success() { return None }
+    // "<added>\t<removed>\t<name>"
+    Some(o.stdout.split(|b| *b == 0).filter_map(|l| l.splitn(3, |b| *b == b'\t').nth(2)).map(|n| String::from_utf8_lossy(n).into_owned()).collect())
+}
+async fn git_fed(at: &Path, args: &[&str], text: &str) -> Option<std::process::Output> {
+    use tokio::io::AsyncWriteExt;
+    let mut child = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git").args(args).current_dir(at)
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().ok()?;
+    let mut stdin = child.stdin.take()?; let text = text.to_string();
+    // written beside, as it is read: git may answer before it has all
+    let feed = tokio::spawn(async move { let _ = stdin.write_all(text.as_bytes()).await; });
+    let o = child.wait_with_output().await.ok(); let _ = feed.await; o
+}
+/// The names in `sent` that are not changed in `top`, which had no change before the patch.
+async fn not_there(top: &Path, sent: &[String]) -> Vec<String> {
+    let Some(o) = git_out(top, &["status", "--porcelain", "-z", "--no-renames", "-uall"]).await.filter(|o| o.status.success()) else { return sent.to_vec() };
+    let now: std::collections::HashSet<String> = o.stdout.split(|b| *b == 0).filter_map(|l| l.get(3..)).map(|n| String::from_utf8_lossy(n).into_owned()).collect();
+    let mut out = vec![];
+    for n in sent.iter().filter(|n| !now.contains(*n)) {
+        // one this computer's own ignore rules hide is new here all the same
+        let new = std::fs::symlink_metadata(top.join(n)).is_ok() && git_out(top, &["cat-file", "-e", &format!("HEAD:{n}")]).await.is_some_and(|o| !o.status.success());
+        if !new { out.push(n.clone()) }
+    }
+    out
+}
+
 // numstat names are relative to the repository top, even from a subproject.
 // Leave missing files and unrecognized paths to the ordinary text diff.
 async fn small_binary_patch(root: &Path) -> Option<Vec<u8>> {
@@ -148,7 +228,7 @@ async fn small_binary_patch(root: &Path) -> Option<Vec<u8>> {
     }
     // Encoding or concurrent edits can still push the result over the limit.
     let mut child = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git")
-        .args(["diff", "--binary", "HEAD"]).current_dir(root)
+        .args(DIFF).args(["--binary", "HEAD"]).current_dir(root)
         .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null())
         .kill_on_drop(true).spawn().ok()?;
     let mut bytes = Vec::new();
@@ -179,15 +259,14 @@ pub async fn capture_git(root: &Path) -> GitSnapshot {
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
 
-    let status_out = git_out(root, &["status", "--porcelain"])
+    let status_out = git_out(root, &["status", "--porcelain", "-z"])
         .await
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
     let mut untracked = Vec::new();
-    for line in status_out.lines() {
+    for line in status_out.split('\0') {
         if let Some(p) = line.strip_prefix("?? ") {
-            let p = p.trim();
             if !p.is_empty() && untracked.len() < 32 {
                 untracked.push(p.to_string());
             }
@@ -196,15 +275,22 @@ pub async fn capture_git(root: &Path) -> GitSnapshot {
 
     let diff_bytes = match small_binary_patch(root).await {
         Some(bytes) => bytes,
-        None => git_out(root, &["diff", "HEAD"]).await
-            .filter(|o| o.status.success()).map(|o| o.stdout).unwrap_or_default(),
+        None => diff_out(root, &["HEAD"]).await.unwrap_or_default(),
     };
-    let dirty = !diff_bytes.is_empty() || !status_out.trim().is_empty();
+    let dirty = !diff_bytes.is_empty() || !status_out.is_empty();
     let (patch, truncated) = if diff_bytes.len() > MAX_PATCH_BYTES {
         let s = String::from_utf8_lossy(&diff_bytes[..MAX_PATCH_BYTES]).into_owned();
         (s, true)
     } else {
-        (String::from_utf8_lossy(&diff_bytes).into_owned(), false)
+        match as_text(root, diff_bytes).await {
+            Some(t) if t.len() <= MAX_PATCH_BYTES => (t, false),
+            // never damaged letters: `truncated` keeps every hub from applying this, and the person reads the sentence in the file it saves
+            _ => ("The changes were not carried over: they hold letters that are no UTF-8 and do not fit into this message as exact bytes. They are unchanged on the first computer.\n".to_string(), true),
+        }
+    };
+    let files = if truncated { vec![] } else {
+        diff_out(root, &["--name-only", "-z", "HEAD"]).await.unwrap_or_default().split(|b| *b == 0).filter(|n| !n.is_empty())
+            .map(|n| String::from_utf8_lossy(n).into_owned()).collect()
     };
 
     GitSnapshot {
@@ -215,6 +301,7 @@ pub async fn capture_git(root: &Path) -> GitSnapshot {
         patch,
         truncated,
         untracked,
+        files,
     }
 }
 
@@ -286,47 +373,65 @@ pub async fn apply_or_save_patch(
         return save_patch("destination working tree has local changes");
     }
 
-    // Dry-run check with `git apply --check`.
-    use tokio::io::AsyncWriteExt;
-    let run_apply = |check_only: bool| async move {
-        let mut cmd = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git");
-        cmd.arg("apply");
-        if check_only {
-            cmd.arg("--check");
-        }
-        cmd.current_dir(root)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
-        let mut child = cmd.spawn().ok()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let _ = stdin.write_all(snap.patch.as_bytes()).await;
-            drop(stdin);
-        }
-        child.wait_with_output().await.ok()
+    let top = top_of(root).await;
+    // What git would change must be what was sent: it leaves a file out without a word for more than one reason.
+    let Some(names) = patch_names(&top, &snap.patch).await else {
+        return save_patch("patch does not apply cleanly to destination HEAD");
     };
+    if snap.files.is_empty() {
+        let sent = snap.patch.lines().filter(|l| l.starts_with("diff --git ")).count();
+        if names.len() != sent { return save_patch(&format!("git would apply only {} of its {sent} files", names.len())) }
+        if snap.patch.contains('\u{fffd}') { return save_patch("the other computer's Backplane is older and may have damaged letters in it; update it and move the thread again") }
+    } else {
+        let out: Vec<&str> = snap.files.iter().filter(|f| !names.contains(f)).map(String::as_str).collect();
+        if !out.is_empty() || names.len() != snap.files.len() { return save_patch(&format!("git would apply only {} of its {} files, not {}", names.len(), snap.files.len(), few(&out))) }
+    }
 
-    match run_apply(true).await {
+    // Dry-run check with `git apply --check`.
+    match git_fed(&top, &["apply", "--check"], &snap.patch).await {
         Some(o) if o.status.success() => {}
         _ => return save_patch("patch does not apply cleanly to destination HEAD"),
     }
 
-    match run_apply(false).await {
-        Some(o) if o.status.success() => PatchOutcome::Applied {
-            branch: snap.branch.clone(),
-        },
-        _ => save_patch("git apply failed"),
+    let _stays = crate::files::hunks::Stays::new(root, &top);
+    match git_fed(&top, &["apply"], &snap.patch).await {
+        Some(o) if o.status.success() => {}
+        _ => return save_patch("git apply failed"),
     }
+    let out = not_there(&top, if snap.files.is_empty() { &names } else { &snap.files }).await;
+    if !out.is_empty() {
+        let out: Vec<&str> = out.iter().map(String::as_str).collect();
+        return save_patch(&format!("only {} of its {} files changed here, not {}", names.len() - out.len().min(names.len()), names.len(), few(&out)));
+    }
+    PatchOutcome::Applied { branch: snap.branch.clone() }
+}
+/// The snapshot as a hub without `peerver`'s "movetop" may have it: that one applies in the project's folder, where git leaves out every file
+/// outside it, and says "applied". Such a patch does not go there; the person reads why in the file that hub saves.
+async fn for_older(root: &Path, mut snap: GitSnapshot) -> GitSnapshot {
+    let Some(o) = git_out(root, &["rev-parse", "--show-prefix"]).await.filter(|o| o.status.success()) else { return snap };
+    let here = String::from_utf8_lossy(&o.stdout).trim_end_matches(['\r', '\n']).to_string();
+    let out: Vec<&str> = snap.files.iter().filter(|f| !f.starts_with(&here)).map(String::as_str).collect();
+    if out.is_empty() { return snap }
+    snap.patch = format!("The changes were not carried over: the Backplane on this computer is older and would leave out what is outside the project's folder ({}). They are unchanged on the first computer. Update Backplane here and move the thread again.\n", few(&out));
+    snap.truncated = true; snap.files = vec![];
+    snap
+}
+/// The new files git does not track yet: a move names them, it does not carry them. In the card's words, which every hub and every client shows.
+fn left_there(snap: &GitSnapshot, machine: &str) -> String {
+    if snap.untracked.is_empty() { return String::new() }
+    let names: Vec<&str> = snap.untracked.iter().map(String::as_str).collect();
+    format!("New files that git does not track yet were not carried over, they are still on {}: {}.", if machine.is_empty() { "the first computer" } else { machine }, few(&names))
+}
+/// "a, b and 3 more"
+fn few(names: &[&str]) -> String {
+    let n = names.len().min(5);
+    format!("{}{}", names[..n].join(", "), if names.len() > n { format!(" and {} more", names.len() - n) } else { String::new() })
 }
 
 /// Whether `root` holds the patch: a hub that ended after it was applied, asked again.
 async fn already_applied(root: &Path, snap: &GitSnapshot) -> bool {
-    use tokio::io::AsyncWriteExt;
     if snap.truncated || snap.patch.is_empty() || !root.is_dir() { return false }
-    let Ok(mut child) = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git").args(["apply", "--check", "-R"]).current_dir(root)
-        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() else { return false };
-    if let Some(mut i) = child.stdin.take() { let _ = i.write_all(snap.patch.as_bytes()).await; }
-    child.wait().await.is_ok_and(|s| s.success())
+    git_fed(&top_of(root).await, &["apply", "--check", "-R"], &snap.patch).await.is_some_and(|o| o.status.success())
 }
 
 // The sending hub normally supplies the already normalized host/owner/repo.
@@ -1040,10 +1145,13 @@ async fn move_local_thread(
     let transcript = build_transcript(&es, MAX_TRANSCRIPT_CHARS);
     let include_diff = p.get("include_diff").and_then(Value::as_bool).unwrap_or(true);
     let git_snap = if include_diff && !is_chat {
-        capture_git(&thread_root).await
+        let snap = capture_git(&thread_root).await;
+        if crate::net::peerver::has_feature(&hub.cfg.home, &link_b, "movetop") { snap } else { for_older(&thread_root, snap).await }
     } else {
         GitSnapshot::default()
     };
+    let left = left_there(&git_snap, &here_name);
+    let summary = if left.is_empty() { summary } else if summary.is_empty() { left } else { format!("{summary}\n\n{left}") };
 
     let move_id = match &before {
         Some(m) => gs(m, "move_id").to_string(),
@@ -1507,6 +1615,74 @@ mod tests {
         let out2 = apply_or_save_patch(&dir_b, &home_b, "t-new-2", &snap).await;
         assert_eq!(out2.status_word(), "saved_patch", "{out2:?}");
         assert!(Path::new(out2.patch_path()).exists());
+    }
+
+    fn two_repos(sub: &str) -> (crate::plat::tmp::TempDir, crate::plat::tmp::TempDir, crate::plat::tmp::TempDir) {
+        let (a, b, home) = (crate::plat::tmp::dir("tm-names-a"), crate::plat::tmp::dir("tm-names-b"), crate::plat::tmp::dir("tm-names-h"));
+        for d in [&a, &b] {
+            let run = |args: &[&str]| { let o = std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false"]).args(args).current_dir(&**d).output().unwrap(); assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr)); };
+            run(&["init", "-q", "-b", "main"]); run(&["config", "core.autocrlf", "false"]); std::fs::create_dir_all(d.join(sub)).unwrap();
+            for (f, t) in FILES { std::fs::write(d.join(sub).join(f), t).unwrap() } std::fs::write(d.join("top.txt"), "one\n").unwrap(); std::fs::write(d.join("gone.txt"), "one\n").unwrap();
+            run(&["add", "-A"]); run(&["commit", "-qm", "i"]);
+        }
+        (a, b, home)
+    }
+    const FILES: [(&str, &[u8]); 4] = [("latin.txt", b"caf\xe9\nold\n"), ("J\u{f6}rg's [1].txt", b"one\n"), ("plain.txt", b"one\ntwo\n"), ("-dash #1.txt", b"one\n")];
+    fn edit(d: &Path, sub: &str) {
+        for (f, t) in [(FILES[0].0, &b"caf\xe9 cr\xe8me\nnew\n"[..]), (FILES[1].0, "zw\u{f6}lf\n".as_bytes()), (FILES[2].0, b"one\n2\n"), (FILES[3].0, b"two\n")] { std::fs::write(d.join(sub).join(f), t).unwrap() }
+        std::fs::write(d.join("top.txt"), "two\n").unwrap(); std::fs::remove_file(d.join("gone.txt")).unwrap();
+    }
+    fn read_all(d: &Path, sub: &str) -> Vec<Option<Vec<u8>>> { FILES.iter().map(|f| d.join(sub).join(f.0)).chain([d.join("top.txt"), d.join("gone.txt")]).map(|p| std::fs::read(p).ok()).collect() }
+    /// Every byte arrives, also from and into a project that is a folder of its repository, and by the way an older hub applied it.
+    #[tokio::test]
+    async fn a_move_carries_exact_bytes_and_the_whole_repository() {
+        for sub in ["", "app/in"] {
+            let (a, b, home) = two_repos(sub); edit(&a, sub);
+            let snap = capture_git(&a.join(sub)).await;
+            assert_eq!((snap.files.len(), snap.truncated, snap.patch.contains('\u{fffd}')), (6, false, false), "{}", snap.patch);
+            assert!(snap.patch.contains("+2\n") && snap.patch.contains("GIT binary patch"), "only the file that needs it is sent as binary: {}", snap.patch);
+            // over the wire as JSON, and as an older hub's git takes it at the top
+            let snap: GitSnapshot = serde_json::from_str(&serde_json::to_string(&snap).unwrap()).unwrap();
+            assert!(git_fed(&b, &["apply"], &snap.patch).await.unwrap().status.success()); assert_eq!(read_all(&b, sub), read_all(&a, sub), "older hub");
+            assert!(git_out(&b, &["checkout", "-q", "--", "."]).await.unwrap().status.success());
+            let out = apply_or_save_patch(&b.join(sub), &home, "t-1", &snap).await;
+            assert_eq!(out.status_word(), "applied", "{out:?}"); assert_eq!(read_all(&b, sub), read_all(&a, sub), "{sub}");
+            assert!(already_applied(&b.join(sub), &snap).await);
+        }
+    }
+    /// "applied" is said only when all of it is: a piece git would leave out, an older hub's damaged letters, and what does not fit.
+    #[tokio::test]
+    async fn a_move_says_applied_only_when_all_of_it_is() {
+        let (a, b, home) = two_repos("app"); edit(&a, "app"); let snap = capture_git(&a.join("app")).await; let was = read_all(&b, "app");
+        let mut more = snap.clone(); more.files.push("app/one more.txt".into());
+        let out = apply_or_save_patch(&b, &home, "t-1", &more).await; assert!(matches!(&out, PatchOutcome::Saved { reason, .. } if reason == "git would apply only 6 of its 7 files, not app/one more.txt"), "{out:?}");
+        // an older hub sends no names, and its Latin-1 letters are gone
+        let old = GitSnapshot { files: vec![], patch: "diff --git a/top.txt b/top.txt\n--- a/top.txt\n+++ b/top.txt\n@@ -1 +1 @@\n-one\n+caf\u{fffd}\n".into(), ..snap.clone() };
+        let out = apply_or_save_patch(&b, &home, "t-2", &old).await; assert!(matches!(&out, PatchOutcome::Saved { reason, .. } if reason.contains("older")), "{out:?}");
+        assert_eq!(read_all(&b, "app"), was, "nothing was touched");
+        let good = GitSnapshot { patch: old.patch.replace('\u{fffd}', "e"), ..old };
+        assert_eq!(apply_or_save_patch(&b, &home, "t-3", &good).await.status_word(), "applied"); assert_eq!(std::fs::read(b.join("top.txt")).unwrap(), b"cafe\n");
+        // too many exact bytes for the message: a sentence, and no patch
+        let mut x = 88172645463325252u64;
+        let big: Vec<u8> = (0..MAX_PATCH_BYTES * 9 / 10).map(|i| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; if i % 200 == 199 { b'\n' } else { (x >> 32) as u8 | 1 } }).collect();
+        std::fs::write(a.join("app/latin.txt"), &big).unwrap(); let snap = capture_git(&a).await;
+        assert!(snap.truncated && snap.dirty && snap.patch.starts_with("The changes were not carried over"), "{} {}", snap.truncated, snap.patch.chars().take(80).collect::<String>());
+        assert_eq!(apply_or_save_patch(&b, &home, "t-4", &snap).await.status_word(), "saved_patch");
+    }
+
+    #[tokio::test]
+    async fn an_older_hub_gets_no_patch_it_would_apply_in_part_and_new_files_are_named() {
+        let (a, _b, _home) = two_repos("app"); edit(&a, "app");
+        let snap = capture_git(&a.join("app")).await;
+        // from the top it applies all of it, from the folder below only that folder's
+        assert_eq!(for_older(&a, snap.clone()).await, snap);
+        let told = for_older(&a.join("app"), snap.clone()).await;
+        assert!(told.truncated && told.files.is_empty() && told.patch.contains("top.txt") && !told.patch.contains("diff --git"), "{}", told.patch);
+        let only = GitSnapshot { files: snap.files.iter().filter(|f| f.starts_with("app/")).cloned().collect(), ..snap };
+        assert!(!only.files.is_empty()); assert_eq!(for_older(&a.join("app"), only.clone()).await, only);
+        std::fs::write(a.join("n\u{e4}u.txt"), "n").unwrap();
+        let said = left_there(&capture_git(&a.join("app")).await, "desk"); assert!(said.contains("still on desk") && said.contains("n\u{e4}u.txt"), "{said}");
+        assert_eq!(left_there(&GitSnapshot::default(), "desk"), "");
     }
 
     #[test]
