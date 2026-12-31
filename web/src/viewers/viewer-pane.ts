@@ -648,6 +648,7 @@ export function mountViewerPane(
   let capture: ReturnType<typeof StudioFn> | null = null;
   let solid3d: Solid3DViewer | null = null;
   let scWebEmbed: SolidCraftWebEmbed | null = null;
+  let scEmbedGen = 0;
   let scWebStatus: SolidCraftWebStatus | null = null;
   let mechMode: "solidcraft" | "glb" = "solidcraft";
   let scSaving = false;
@@ -1829,7 +1830,7 @@ export function mountViewerPane(
     }
   }
 
-  function clearStage(): void {
+  function clearStage(keepScWeb = false): void {
     activePane?.destroy();
     activePane = null;
     activeTerm?.destroy();
@@ -1845,13 +1846,15 @@ export function mountViewerPane(
     capture = null;
     solid3d?.destroy();
     solid3d = null;
-    scWebEmbed?.destroy();
-    scWebEmbed = null;
+    if (!keepScWeb) {
+      scWebEmbed?.destroy();
+      scWebEmbed = null;
+      stage.replaceChildren();
+    }
     scReady = false;
     scSaving = false;
     scInstallBarEl.hidden = true;
     scInstallBarEl.replaceChildren();
-    stage.replaceChildren();
     layersOpen = false;
     layersPop.hidden = true;
     infoEl.hidden = true;
@@ -1978,7 +1981,13 @@ export function mountViewerPane(
     heldModel.clear();
     watchPending = false;
     clearPending();
-    clearStage();
+    const keepWarmScWeb =
+      !force &&
+      page === "mech" &&
+      scWebEmbed !== null &&
+      mechMode === "solidcraft" &&
+      Boolean(scWebStatus?.installed);
+    clearStage(keepWarmScWeb);
     renderHeader();
     renderSolidBar();
     renderHistoryBar();
@@ -2123,6 +2132,11 @@ export function mountViewerPane(
       return viewer;
     }
     if (page === "mech") {
+      // Fire solidcraft.web.status in parallel with mech.list (and reuse cached status once installed)
+      // to avoid a sequential RPC round-trip before booting or reusing SolidCraft Web.
+      const scStatusP: Promise<SolidCraftWebStatus | null> = scWebStatus?.installed
+        ? Promise.resolve(scWebStatus)
+        : api.hub.rpc<SolidCraftWebStatus>("solidcraft.web.status", {}).catch(() => null);
       try {
         // an agent's viewer_show (selectedPath) names the file; else the one chosen here (this session, then this browser's last
         // for the thread); the hub's catalog answers with the file it shows: that one if listed, else the project's default
@@ -2154,37 +2168,45 @@ export function mountViewerPane(
       } catch (err) {
         if (gen !== watchGen) return;
         if (mechParts.length === 0) {
+          if (scWebEmbed) { scWebEmbed.destroy(); scWebEmbed = null; stage.replaceChildren(); }
           setOverlay("error", err instanceof Error ? err.message : String(err), true);
           return;
         }
       }
       if (!selectedMech) {
+        if (scWebEmbed) { scWebEmbed.destroy(); scWebEmbed = null; stage.replaceChildren(); }
         setOverlay("empty", t("gpui.rail.no.mech", "No mechanical parts in this project"), false);
         return;
       }
       // a design the hub could not read: its reason (file and line) in the page, never handed to the editor to fail again; the
       // picker and the strip stay usable above it
       if (mechCat && mechCat.role === "broken" && mechCat.rel === selectedMech) {
+        if (scWebEmbed) { scWebEmbed.destroy(); scWebEmbed = null; stage.replaceChildren(); }
         showBrokenMech(mechCat);
         return;
       }
       lastGoodMech = selectedMech;
       if (isSolidCraftCad(selectedMech)) {
-        try {
-          scWebStatus = await api.hub.rpc<SolidCraftWebStatus>("solidcraft.web.status", {});
-        } catch {
-          scWebStatus = null;
-        }
+        scWebStatus = await scStatusP;
         if (gen !== watchGen) return;
         if (scWebStatus?.installed && mechMode === "solidcraft") {
           void api.hub.rpc("viewer.watch", { thread: threadId, kind: "" }).catch(() => {});
           solidBarEl.hidden = true;
           scInstallBarEl.hidden = true;
-          setOverlay("loading", t("solidcraft.web.loading", "Loading SolidCraft Web…"));
           scReady = false;
-          scWebEmbed = new SolidCraftWebEmbed(stage, threadId, selectedMech, light, Boolean(scWebStatus.copy) || isImportOnlyStep(selectedMech), {
+          scEmbedGen = gen;
+          const readOnly = Boolean(scWebStatus.copy) || isImportOnlyStep(selectedMech);
+          if (scWebEmbed) {
+            // Reuse the warm SolidCraft Web WASM iframe instead of tearing down and rebooting the engine.
+            setOverlay("loading", t("solidcraft.web.stage.open", "Opening {name}…", { name: basename(selectedMech) }));
+            scWebEmbed.open(threadId, selectedMech, readOnly, mechLinks());
+            renderHeader();
+            return;
+          }
+          setOverlay("loading", t("solidcraft.web.loading", "Loading SolidCraft Web…"));
+          scWebEmbed = new SolidCraftWebEmbed(stage, threadId, selectedMech, light, readOnly, {
             onStage: (scStage, detail, done, total) => {
-              if (gen !== watchGen || scReady) return;
+              if (scEmbedGen !== watchGen || scReady) return;
               const name = detail || basename(selectedMech);
               let text = t("solidcraft.web.loading", "Loading SolidCraft Web…");
               switch (scStage) {
@@ -2215,25 +2237,25 @@ export function mountViewerPane(
               setOverlay("loading", text);
             },
             onReady: (_, warning) => {
-              if (gen !== watchGen) return;
+              if (scEmbedGen !== watchGen) return;
               scReady = true;
               setOverlay("none");
               setBanner(warning, Boolean(warning));
               renderHeader();
             },
             onSaving: () => {
-              if (gen !== watchGen) return;
+              if (scEmbedGen !== watchGen) return;
               scSaving = true;
               renderHeader();
             },
             onSaved: (savedPath) => {
-              if (gen !== watchGen) return;
+              if (scEmbedGen !== watchGen) return;
               scSaving = false;
               renderHeader();
               setBanner(t("solidcraft.web.saved", "Saved {name}", { name: basename(savedPath) }), false);
             },
             onError: (op, msg) => {
-              if (gen !== watchGen) return;
+              if (scEmbedGen !== watchGen) return;
               scSaving = false;
               renderHeader();
               setBanner(msg, true);
@@ -2243,6 +2265,11 @@ export function mountViewerPane(
           renderHeader();
           return;
         }
+      }
+      if (scWebEmbed) {
+        scWebEmbed.destroy();
+        scWebEmbed = null;
+        stage.replaceChildren();
       }
       const SolidCtor = await solidCtor();
       if (!SolidCtor || gen !== watchGen) return;
@@ -2655,7 +2682,7 @@ export function mountViewerPane(
       selectedPath = "";
       filesTarget = undefined;
       activeKeys.clear();
-      clearStage();
+      clearStage(false);
       // Keep listeners alive for subsequent opens; app.ts keeps the mounted controller for the session.
       void unsubBinary;
       void unsubFrame;

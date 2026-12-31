@@ -345,6 +345,7 @@ export class Solid3DViewer {
   private activeKey = "";
   private lastMeshId = "";
   private nextJobId = 1;
+  private latestSolidJobId = 0;
   private partsTotal = 0;
   private partsDone = 0;
 
@@ -355,6 +356,8 @@ export class Solid3DViewer {
   private dist = 120;
   private yaw = 0.6;
   private pitch = 0.7;
+  private hasFitted = false;
+  private userMoved = false;
   private lightTheme = false;
   private wireMode: SolidWireMode = "off";
   private shadeMode: SolidShadeMode = "studio";
@@ -480,9 +483,13 @@ export class Solid3DViewer {
     radius: number
   ): void {
     if (!this.gl) return;
+    const sameKey = this.activeKey === key;
     this.activeKey = key;
+    if (!sameKey) {
+      this.hasFitted = false;
+      this.userMoved = false;
+    }
     this.clearParts();
-    this.deleteBatch(this.boardBatch);
     const triCount = Math.floor(positions.length / 9);
     const triColors = new Uint32Array(triCount);
     for (let t = 0; t < triCount; t++) {
@@ -494,34 +501,63 @@ export class Solid3DViewer {
       const tr = Math.max(0, Math.min(255, Math.round((1.0 - a) * 255)));
       triColors[t] = ((tr << 24) | (r << 16) | (g << 8) | b) >>> 0;
     }
-    this.boardBatch = this.uploadBatch(positions, normals, triColors, 0);
-    this.center = [center[0], center[1], center[2]];
-    this.target = [center[0], center[1], center[2]];
-    this.radius = Math.max(radius, 0.001);
-    this.fit();
+    this.boardBatch = this.uploadBatch(positions, normals, triColors, 0, this.boardBatch);
+    const nextCenter: [number, number, number] = [center[0], center[1], center[2]];
+    const nextRadius = Math.max(radius, 0.001);
+    const shouldFit = !this.hasFitted || !this.userMoved || this.needsRefit(nextCenter, nextRadius);
+    this.center = nextCenter;
+    this.radius = nextRadius;
+    if (shouldFit) {
+      this.target = [nextCenter[0], nextCenter[1], nextCenter[2]];
+      this.fit();
+    }
     this.cbs.onStatus?.("");
     this.scheduleDraw();
+  }
+
+  private needsRefit(nextCenter: [number, number, number], nextRadius: number): boolean {
+    const d = Math.hypot(
+      nextCenter[0] - this.center[0],
+      nextCenter[1] - this.center[1],
+      nextCenter[2] - this.center[2]
+    );
+    return d > nextRadius * 0.2 || Math.abs(nextRadius - this.radius) > nextRadius * 0.2;
   }
 
   /** Handle a decoded binary CBOR solid/parts/part frame. */
   handleFrame(map: Record<string, CborValue>): void {
     const key = typeof map.key === "string" ? map.key : "";
     if (!key) return;
+    const enc =
+      typeof map.meshEnc === "string"
+        ? map.meshEnc
+        : typeof map.enc === "string"
+          ? map.enc
+          : undefined;
 
     // 1. Bare/full solid mesh frame
     if (map.mesh instanceof Uint8Array && typeof map.n === "number" && !map.part) {
+      const sameKey = this.activeKey === key;
       this.activeKey = key;
+      if (!sameKey) {
+        this.hasFitted = false;
+        this.userMoved = false;
+      }
       const same = map.same instanceof Uint8Array ? new Uint8Array(map.same) : undefined; // its equal parts, written once
       this.lastMeshId = same && typeof map.id === "string" ? map.id : fnv1a64Hex(map.mesh);
       this.clearParts();
-      this.cbs.onStatus?.("Building 3D model…");
+      if (!this.boardBatch || !sameKey) {
+        this.cbs.onStatus?.("Building 3D model…");
+      }
       const meshCopy = new Uint8Array(map.mesh);
       const facesCopy = map.faces instanceof Uint8Array ? new Uint8Array(map.faces) : undefined;
       const transfers: Transferable[] = [meshCopy.buffer];
       if (facesCopy) transfers.push(facesCopy.buffer);
       if (same) transfers.push(same.buffer);
+      const jobId = this.nextJobId++;
+      this.latestSolidJobId = jobId;
       this.worker?.postMessage(
-        { id: this.nextJobId++, kind: "solid", key, n: map.n, mesh: meshCopy, faces: facesCopy, same },
+        { id: jobId, kind: "solid", key, n: map.n, mesh: meshCopy, faces: facesCopy, same, enc },
         transfers
       );
       return;
@@ -559,6 +595,7 @@ export class Solid3DViewer {
           mesh: meshCopy,
           at: atCopy,
           faces: facesCopy,
+          enc,
           refs: Array.isArray(map.refs) ? map.refs : [],
           done: typeof map.done === "number" ? map.done : 0,
         },
@@ -575,16 +612,26 @@ export class Solid3DViewer {
     if (msg.key !== this.activeKey || !this.gl) return;
 
     if (msg.kind === "solid") {
-      this.deleteBatch(this.boardBatch);
-      this.boardBatch = this.uploadBatch(msg.positions, msg.normals, msg.colors, 0);
-      this.center = [msg.center[0], msg.center[1], msg.center[2]];
-      this.target = [msg.center[0], msg.center[1], msg.center[2]];
-      this.radius = msg.radius;
-      this.fit();
+      // Drop stale solid decode if a newer revision arrived while this job ran
+      if (typeof msg.id === "number" && msg.id < this.latestSolidJobId) return;
+      this.boardBatch = msg.packed
+        ? this.uploadPackedBatch(msg.packed, 0, this.boardBatch)
+        : this.uploadBatch(msg.positions, msg.normals, msg.colors, 0, this.boardBatch);
+      const nextCenter: [number, number, number] = [msg.center[0], msg.center[1], msg.center[2]];
+      const nextRadius = msg.radius;
+      const shouldFit = !this.hasFitted || !this.userMoved || this.needsRefit(nextCenter, nextRadius);
+      this.center = nextCenter;
+      this.radius = nextRadius;
+      if (shouldFit) {
+        this.target = [nextCenter[0], nextCenter[1], nextCenter[2]];
+        this.fit();
+      }
       this.cbs.onStatus?.("");
       this.scheduleDraw();
     } else if (msg.kind === "part") {
-      const batch = this.uploadBatch(msg.positions, msg.normals, msg.colors, performance.now());
+      const batch = msg.packed
+        ? this.uploadPackedBatch(msg.packed, performance.now(), null)
+        : this.uploadBatch(msg.positions, msg.normals, msg.colors, performance.now(), null);
       if (batch) this.partBatches.push(batch);
       this.partsDone = msg.done || this.partsDone + 1;
       if (this.partsTotal > 0 && this.partsDone < this.partsTotal) {
@@ -596,20 +643,25 @@ export class Solid3DViewer {
     }
   }
 
-  private createSubBatch(
+  private upsertSubBatch(
     positions: Float32Array,
-    normals: Float32Array,
+    normals: Float32Array | Int16Array,
     colBytes: Uint8Array,
-    vertCount: number
+    vertCount: number,
+    reuse: GpuSubBatch | null
   ): GpuSubBatch | null {
     const gl = this.gl;
-    if (!gl || vertCount === 0) return null;
-    const vao = gl.createVertexArray();
-    const posBuf = gl.createBuffer();
-    const nrmBuf = gl.createBuffer();
-    const colBuf = gl.createBuffer();
+    if (!gl || vertCount === 0) {
+      this.deleteSubBatch(reuse);
+      return null;
+    }
+    const vao = reuse?.vao ?? gl.createVertexArray();
+    const posBuf = reuse?.posBuf ?? gl.createBuffer();
+    const nrmBuf = reuse?.nrmBuf ?? gl.createBuffer();
+    const colBuf = reuse?.colBuf ?? gl.createBuffer();
     if (!vao || !posBuf || !nrmBuf || !colBuf) return null;
 
+    const isShortNrm = normals instanceof Int16Array;
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
     gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
@@ -619,7 +671,7 @@ export class Solid3DViewer {
     gl.bindBuffer(gl.ARRAY_BUFFER, nrmBuf);
     gl.bufferData(gl.ARRAY_BUFFER, normals, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribPointer(1, 3, isShortNrm ? gl.SHORT : gl.FLOAT, isShortNrm, 0, 0);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
     gl.bufferData(gl.ARRAY_BUFFER, colBytes, gl.STATIC_DRAW);
@@ -630,12 +682,45 @@ export class Solid3DViewer {
     return { vao, posBuf, nrmBuf, colBuf, vertCount };
   }
 
+  /** Zero-copy main-thread GPU upload from pre-split, snorm16-packed worker sub-batches, reusing VAO/VBOs on edit reload. */
+  private uploadPackedBatch(
+    packed: {
+      opaque: { positions: Float32Array; normals: Int16Array; colors: Uint8Array; vertCount: number } | null;
+      translucent: { positions: Float32Array; normals: Int16Array; colors: Uint8Array; vertCount: number } | null;
+    },
+    fadeStartMs: number,
+    reuse: GpuBatch | null
+  ): GpuBatch | null {
+    if (!this.gl) return null;
+    const opaque = packed.opaque
+      ? this.upsertSubBatch(
+          packed.opaque.positions,
+          packed.opaque.normals,
+          packed.opaque.colors,
+          packed.opaque.vertCount,
+          reuse?.opaque ?? null
+        )
+      : (this.deleteSubBatch(reuse?.opaque ?? null), null);
+    const translucent = packed.translucent
+      ? this.upsertSubBatch(
+          packed.translucent.positions,
+          packed.translucent.normals,
+          packed.translucent.colors,
+          packed.translucent.vertCount,
+          reuse?.translucent ?? null
+        )
+      : (this.deleteSubBatch(reuse?.translucent ?? null), null);
+    if (!opaque && !translucent) return null;
+    return { opaque, translucent, fadeStartMs };
+  }
+
   /** Split triangles into opaque (TT == 0) and translucent (TT > 0) sub-batches for two-pass rendering. */
   private uploadBatch(
     positions: Float32Array,
     normals: Float32Array,
     triColors: Uint32Array,
-    fadeStartMs: number
+    fadeStartMs: number,
+    reuse: GpuBatch | null = null
   ): GpuBatch | null {
     if (!this.gl) return null;
     const triCount = triColors.length;
@@ -660,11 +745,15 @@ export class Solid3DViewer {
         colBytes[d + 4] = r; colBytes[d + 5] = g; colBytes[d + 6] = b; colBytes[d + 7] = a;
         colBytes[d + 8] = r; colBytes[d + 9] = g; colBytes[d + 10] = b; colBytes[d + 11] = a;
       }
-      const sub = this.createSubBatch(positions, normals, colBytes, triCount * 3);
-      if (!sub) return null;
-      return trnTris === 0
-        ? { opaque: sub, translucent: null, fadeStartMs }
-        : { opaque: null, translucent: sub, fadeStartMs };
+      if (trnTris === 0) {
+        this.deleteSubBatch(reuse?.translucent ?? null);
+        const sub = this.upsertSubBatch(positions, normals, colBytes, triCount * 3, reuse?.opaque ?? null);
+        return sub ? { opaque: sub, translucent: null, fadeStartMs } : null;
+      } else {
+        this.deleteSubBatch(reuse?.opaque ?? null);
+        const sub = this.upsertSubBatch(positions, normals, colBytes, triCount * 3, reuse?.translucent ?? null);
+        return sub ? { opaque: null, translucent: sub, fadeStartMs } : null;
+      }
     }
 
     const opqPos = new Float32Array(opqTris * 9);
@@ -711,8 +800,8 @@ export class Solid3DViewer {
       }
     }
 
-    const opaque = this.createSubBatch(opqPos, opqNrm, opqCol, opqTris * 3);
-    const translucent = this.createSubBatch(trnPos, trnNrm, trnCol, trnTris * 3);
+    const opaque = this.upsertSubBatch(opqPos, opqNrm, opqCol, opqTris * 3, reuse?.opaque ?? null);
+    const translucent = this.upsertSubBatch(trnPos, trnNrm, trnCol, trnTris * 3, reuse?.translucent ?? null);
     if (!opaque && !translucent) return null;
     return { opaque, translucent, fadeStartMs };
   }
@@ -752,6 +841,8 @@ export class Solid3DViewer {
     const { yaw, pitch } = solidViewAngles(view);
     this.yaw = yaw;
     this.pitch = pitch;
+    this.hasFitted = true;
+    this.userMoved = false;
     this.scheduleDraw();
   }
 
@@ -940,6 +1031,7 @@ export class Solid3DViewer {
         this.dist = Math.max(Math.min(this.radius * 0.015, 0.5), Math.min(this.radius * 20, this.dist * (this.pinchDist / dist)));
       }
       this.pinchDist = dist;
+      this.userMoved = true;
       this.cbs.onUserMove?.();
       this.scheduleDraw();
       return;
@@ -958,6 +1050,7 @@ export class Solid3DViewer {
       this.yaw += dx * 0.008;
       this.pitch = Math.max(-Math.PI * 0.49, Math.min(Math.PI * 0.49, this.pitch + dy * 0.008));
     }
+    this.userMoved = true;
     this.cbs.onUserMove?.();
     this.scheduleDraw();
   };
@@ -971,6 +1064,7 @@ export class Solid3DViewer {
     ev.preventDefault();
     const factor = ev.deltaY < 0 ? 1 / 1.16 : 1.16;
     this.dist = Math.max(Math.min(this.radius * 0.015, 0.5), Math.min(this.radius * 20, this.dist * factor));
+    this.userMoved = true;
     this.cbs.onUserMove?.();
     this.scheduleDraw();
   };

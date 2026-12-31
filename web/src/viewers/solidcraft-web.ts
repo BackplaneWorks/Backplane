@@ -123,6 +123,22 @@ export class SolidCraftWebEmbed {
     this.iframe.contentWindow.postMessage(msg, window.location.origin);
   }
 
+  /** Switch the warm SolidCraft Web iframe to another CAD document without destroying the WASM engine. */
+  open(threadId: string, relPath: string, readOnly: boolean, links: [string, string][] = []): void {
+    if (this.destroyed) return;
+    this.threadId = threadId;
+    this.relPath = relPath;
+    this.readOnly = readOnly;
+    this.links = links;
+    this.post({
+      type: "bp:solidcraft:open",
+      thread: threadId,
+      path: relPath,
+      readonly: readOnly,
+      links: links.slice(0, 200),
+    });
+  }
+
   save(): void {
     this.post({ type: "bp:solidcraft:save" });
   }
