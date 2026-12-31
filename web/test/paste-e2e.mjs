@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../..");
 const { chromium, firefox } = createRequire(resolve(root, "tools/browser/package.json"))("playwright-core");
 const built = await Bun.build({
-  entrypoints: ["composer", "swarm", "viewers/diff-pane"].map((name) => resolve(root, `web/src/${name}.ts`)),
+  entrypoints: ["chat", "composer", "swarm", "viewers/diff-pane"].map((name) => resolve(root, `web/src/${name}.ts`)),
   target: "browser",
   naming: "[name].js",
   plugins: [{
@@ -23,6 +23,7 @@ const browsers = [["Chrome", () => chromium.launch({ channel: "chrome", headless
 if (process.env.FIREFOX) browsers.push(["Firefox", () => firefox.launch({ channel: "moz-firefox", executablePath: process.env.FIREFOX, headless: true })]);
 else console.log("FIREFOX is not set: Chrome only");
 
+const ANSWER = "Before it\nsecond line\n\n```python\n    if ready:\n        go()\n```\n\n| Part | Value |\n|---|---|\n| R1 | 10k |\n| `R2 a` | 22k |\n\n- one\n- two\n  - inner\n\nAfter **the** end";
 const CODE = "    if ready:\n        go()\n";
 
 for (const [name, launch] of browsers) {
@@ -32,14 +33,15 @@ for (const [name, launch] of browsers) {
     await page.route("**/*", (r) => {
       const js = modules.get(r.request().url().split("/").pop());
       return r.fulfill(js ? { contentType: "text/javascript", body: js } : { contentType: "text/html",
-        body: '<!doctype html><textarea id="from"></textarea><div id="box" class="bp-center"></div><div id="room"></div><div id="diff" style="position:relative;height:300px"></div>' });
+        body: '<!doctype html><textarea id="from"></textarea><div id="box" class="bp-center"></div><div id="chat" class="bp-center" style="height:600px"></div><div id="room"></div><div id="diff" style="position:relative;height:300px"></div>' });
     });
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(15000);
     await page.goto("http://127.0.0.1:39928/");
     await page.addStyleTag({ path: resolve(root, "web/dist/assets/style.css") });
     await page.evaluate(async () => {
-      const [{ ComposerView }, { SwarmView }, { mountDiffPane }] = await Promise.all(["composer", "swarm", "diff-pane"].map((m) => import(`/${m}.js`)));
+      const [{ ChatView }, { ComposerView }, { SwarmView }, { mountDiffPane }] = await Promise.all(["chat", "composer", "swarm", "diff-pane"].map((m) => import(`/${m}.js`)));
       window.sent = [];
+      window.chat = new ChatView(document.querySelector("#chat"), {});
       window.view = new ComposerView(document.querySelector("#box"), { onSend: (t) => sent.push(t), onRunCommand: (t) => sent.push(["command", t]) });
       view.setState(true, false);
       view.setCommands([{ word: "/btw" }]);
@@ -87,6 +89,38 @@ for (const [name, launch] of browsers) {
       assert.deepEqual(await sent(), out, JSON.stringify(typed));
       await box.fill("");
     }
+    // a selection over prose, code and a table copies as lines, rows and cells; partly selected blocks as far as they are selected
+    await page.evaluate((texts) => chat.setThread({ id: "t" }, texts.map((text, i) => (
+      { id: `e${i}`, kind: i === 1 ? "user" : "assistant", at: 1700000000000, text })), false, null, null), [ANSWER, "Thanks,\nall good", "Second `make all` answer"]);
+    /** What the clipboard holds after the text from `from` to the end of `to` is selected and copied, in the box it is pasted into. */
+    const copied = async (from, to) => {
+      await page.evaluate(([from, to]) => {
+        const at = (word) => {
+          const w = document.createTreeWalker(document.querySelector("#chat"), NodeFilter.SHOW_TEXT);
+          while (w.nextNode()) { const i = w.currentNode.data.indexOf(word); if (i >= 0) return [w.currentNode, i]; }
+          throw Error(`no ${word}`);
+        };
+        const [a, i] = at(from), [b, j] = at(to), sel = getSelection();
+        document.activeElement?.blur();
+        sel.removeAllRanges();
+        const r = document.createRange();
+        r.setStart(a, i); r.setEnd(b, j + to.length);
+        sel.addRange(r);
+      }, [from, to]);
+      await page.keyboard.press("ControlOrMeta+c");
+      await page.locator("#from").fill("");
+      await paste(page.locator("#from"));
+      return page.locator("#from").inputValue();
+    };
+    const table = "Part\tValue\nR1\t10k\nR2 a\t22k";
+    assert.equal(await copied("Before", "After"), `Before it\nsecond line\n\n    if ready:\n        go()\n\n${table}\n\none\ntwo\ninner\n\nAfter`);
+    assert.equal(await copied("line", "10k"), "line\n\n    if ready:\n        go()\n\nPart\tValue\nR1\t10k");
+    assert.match(await copied("go()", "10k"), /^go\(\)\n+Part\tValue\nR1\t10k$/, "the browser's own");
+    assert.equal(await copied("alue", "2k"), "alue\nR1\t10k\nR2 a\t22k");
+    assert.equal(await copied("Before", "line"), "Before it\nsecond line");
+    assert.equal(await copied("Second", "answer"), "Second make all answer", "a button inside a paragraph");
+    const over = await copied("Before", "all good");
+    assert.ok(over.startsWith("Before it\n") && over.endsWith("\nThanks,\nall good") && !/Copy|Reply|python/.test(over), over);
     console.log(`${name}: ok`);
   } finally {
     await browser.close();

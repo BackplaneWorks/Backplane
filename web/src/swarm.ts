@@ -1,3 +1,4 @@
+import { selectionText } from "./selection-text";
 import { ChatFeed } from "./chat-feed";
 // Swarm board view: full parity with GPUI desktop and mobile swarm rooms.
 // Uses the shared DOM-only markdown renderer (`md.ts`), incremental post DOM
@@ -419,15 +420,10 @@ export class SwarmView {
       if (!sel || sel.isCollapsed || sel.rangeCount === 0) return;
       const range = sel.getRangeAt(0);
       if (!this.feedEl.contains(range.commonAncestorContainer)) return;
-      const frag = range.cloneContents();
-      for (const btn of frag.querySelectorAll(".bp-swarm-copy, .bp-swarm-del, [data-bp-no-copy]")) btn.remove();
-      const posts = frag.querySelectorAll("[data-swarm-post-id]");
-      for (let i = 1; i < posts.length; i++) {
-        posts[i].before(document.createTextNode("\n"));
-      }
-      if (e.clipboardData) {
+      const said = selectionText(range);
+      if (said !== null && e.clipboardData) {
         e.preventDefault();
-        e.clipboardData.setData("text/plain", frag.textContent ?? "");
+        e.clipboardData.setData("text/plain", said);
       }
     });
 
