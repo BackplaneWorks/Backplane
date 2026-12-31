@@ -195,3 +195,31 @@ fn write_agent(d: &Path, out: &Path) { let p = d.join("claude"); crate::plat::tm
     ag2.shutdown(); ag.shutdown();
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A routine that ran when the hub ended before its bot had the words: the next start gives them to the bot, once; a bot deleted meanwhile gets nothing.
+#[tokio::test(flavor = "multi_thread")] async fn a_routine_cut_before_its_bot_had_the_words_is_delivered_once_at_the_next_start() {
+    std::env::set_var("TZ", "Etc/UTC"); let past = 1_000_000u64;
+    let root = crate::plat::tmp::dir("routine-cut"); let bin = root.join("bin"); std::fs::create_dir_all(&bin).unwrap(); let out = root.join("agent.log"); write_agent(&bin, &out);
+    let hub_at = |name: &str, log: String| { let home = root.join(name); async move { std::fs::create_dir_all(&home).unwrap(); std::fs::write(home.join("events.jsonl"), log).unwrap();
+        Hub::start(Cfg { home, version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap() } };
+    let text = |l: &[Value]| l.iter().map(|e| format!("{e}\n")).collect::<String>();
+    // the first hub: the routine fires, and the bot has nothing of it when the hub ends (its inbox never answers)
+    let hub = hub_at("a", String::new()).await; let slow = Arc::new(SlowInbox::default()); let bots = Bots::start_with(hub.clone(), Arc::new(slow.clone())).await; let ada = bot(&hub, "ada").await;
+    for e in [json!({"$":"RoutineSet","id":"r1","bot":ada,"name":"once","cron":"","prompt":"water the plants","on":true,"at":past}), json!({"$":"RoutinePlan","id":"r1","once":past + 10,"tz":"person","kind":"","at":past})] { hub.commit(&e).await.unwrap(); }
+    let tick = tokio::spawn(async move { bots.tick_at(past + 20).await }); slow.asked.notified().await; tick.abort(); let cut = log(&hub);
+    let th = cut.iter().find(|e| e["$"] == "BotSet").unwrap()["thread"].as_str().unwrap().to_string();
+    let posts = |l: &[Value]| l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == th.as_str() && e["text"].as_str().unwrap_or("").contains("water the plants")).count();
+    let owed = |l: &[Value]| l.iter().rev().find(|e| e["$"] == "SettingSet" && e["key"].as_str().unwrap_or("").starts_with("words.")).map_or(false, |e| e["value"] != "");
+    assert!(cut.iter().any(|e| e["$"] == "RoutineDone")); assert!(posts(&cut) == 0 && owed(&cut), "it ran, and its words are owed");
+    // the next start, and one more
+    let mut l = cut.clone();
+    for name in ["b", "c"] {
+        let hub = hub_at(name, text(&l)).await; let ag = Agents::start_with(hub.clone(), Cli::standin(&bin)).await.unwrap(); let bots = crate::bots::start(hub.clone(), ag.clone()).await;
+        wait_for(&hub, "the bot's answer", |l| said(l, &th, "hello") && !owed(l)).await; tokio::time::sleep(Duration::from_secs(1)).await; assert_eq!(bots.tick_at(past + 40).await, 0, "it ran already");
+        l = log(&hub); assert_eq!(posts(&l), 1, "{name}: once: {l:?}"); assert!(l.iter().any(|e| e["$"] == "MessageFrom" && e["thread"] == th.as_str() && e["kind"] == "routine"), "it says what it came from"); ag.shutdown();
+    }
+    // deleted before that start: nothing is delivered, and nothing stays owed
+    let mut l = cut.clone(); l.push(json!({"$":"BotDeleted","id":ada,"at":past + 30})); l.push(json!({"$":"ThreadDeleted","id":th,"at":past + 30}));
+    let hub = hub_at("d", text(&l)).await; let ag = Agents::start_with(hub.clone(), Cli::standin(&bin)).await.unwrap(); let _bots = crate::bots::start(hub.clone(), ag.clone()).await;
+    wait_for(&hub, "the words are given up", |l| !owed(l)).await; tokio::time::sleep(Duration::from_secs(1)).await; assert_eq!(posts(&log(&hub)), 0); ag.shutdown();
+}

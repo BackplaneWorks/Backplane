@@ -3,6 +3,7 @@
 use super::clock::{when_independent, when_parse, Cron, TzRule, Zones, WHEN_TEXT};
 use super::{far::gs, rpc::{err, now_s, ok, Bots}, sched_text::plan_of};
 use super::world::{Routine, World};
+use crate::agents::first::{self, Words};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -62,6 +63,11 @@ pub fn machine_off(z: &Zones, now: u64) -> (u64, bool) {
 
 /// A mail a firing files instead of delivering (the mailroom is on, or the bot is the uberbot: Mail.funnel)
 pub struct Filing { pub origin: super::mail::Origin, pub to: String, pub text: String, pub msg: String }
+impl Filing {
+    fn owed(&self, now: u64) -> Value { json!({"$":"SettingSet","key":first::key(first::MAIL, &self.msg),"value":json!({"from":self.origin.from,"kind":self.origin.kind,"ref":self.origin.r#ref,"to":self.to,"text":self.text}).to_string(),"at":now}) }
+    fn read(msg: &str, v: &str) -> Option<Filing> { let v: Value = serde_json::from_str(v).ok()?; let g = |k: &str| v[k].as_str().unwrap_or("").to_string();
+        Some(Filing { origin: super::mail::Origin::new(&g("from"), &g("kind"), &g("ref")), to: g("to"), text: g("text"), msg: msg.into() }) }
+}
 /// One delivery a firing makes after its events are logged
 pub struct Wake { pub thread: String, pub msg: String, pub text: String, pub origin: Option<(String, String, String)> }
 
@@ -166,7 +172,10 @@ impl Bots {
         let wake = bot.map(|b| {
             ev.push(json!({"$":"BotWoke","bot":b.id,"hop":0,"at":now}));
             let text = format!("[routine: {}]\n{}", r.name, r.prompt);
-            Wake { thread: b.thread.clone(), msg: format!("m{now}-{}.{i}", self.hub.store.len()), origin: Some((format!("routine:{}", r.name), "routine".into(), r.name.clone())), text }
+            let k = Wake { thread: b.thread.clone(), msg: format!("m{now}-{}.{i}", self.hub.store.len()), origin: Some((format!("routine:{}", r.name), "routine".into(), r.name.clone())), text };
+            // owed from the commit that says the routine ran: a hub that ends before the bot has it delivers it at its next start (agents/first.rs)
+            ev.push(Words { origin: k.origin.clone(), ..Words::new(&k.text) }.ev(&k.thread, &k.msg, now));
+            k
         });
         Some((ev, wake, None))
     }
@@ -190,9 +199,32 @@ impl Bots {
             }
             (ev, wake, filing)
         };
+        let mut ev = ev; if let Some(f) = &filing { ev.push(f.owed(now)) }
         self.hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
-        if let Some(f) = filing { if let Err(e) = self.file_mail_tx(tx, now, &f.origin, &f.to, &f.text, &f.msg).await { eprintln!("bots: could not file a mail: {e}") } }
+        if let Some(f) = filing { self.file_fired(tx, now, &f).await }
         Ok(Some(wake.map(|k| (WakeUp::new(&self.waking_up, &k.thread), k))))
+    }
+    /// The mail of a routine that fired: filed, and owed no longer, in one commit. One that could not be filed stays owed for the next start.
+    async fn file_fired(&self, tx: &tokio::sync::MutexGuard<'_, ()>, now: u64, f: &Filing) {
+        match self.file_operational_tx(tx, now, &f.origin, &f.to, &f.text, &f.msg, "", vec![first::done(first::MAIL, &f.msg, now)]).await {
+            Ok(true) => {}
+            Ok(false) => { let _ = self.hub.commit(&first::done(first::MAIL, &f.msg, now)).await; } // it was filed before
+            Err(e) => eprintln!("bots: could not file a mail: {e}"),
+        }
+    }
+    /// The mails the last run of this hub fired and did not file.
+    pub(crate) async fn file_owed(&self) {
+        if crate::copy::on() || crate::guard::safe() { return }
+        if !self.hub.setting("home.switching").await.unwrap_or_default().is_empty() { return } // a move cut short: whose they are is not known yet
+        let prefix = first::key(first::MAIL, "");
+        let owed = { let w = self.world_read().await; w.settings.entries_with_prefix(&prefix) };
+        for (k, v) in owed.into_iter().filter(|(_, v)| !v.is_empty()) {
+            let Some(msg) = k.strip_prefix(&prefix) else { continue }; let tx = self.tx_lock().await; let now = now_s();
+            match Filing::read(msg, &v) {
+                Some(f) if self.world_read().await.live(f.to.strip_prefix("bot:").unwrap_or("")) => self.file_fired(&tx, now, &f).await,
+                _ => { let _ = self.hub.commit(&first::done(first::MAIL, msg, now)).await; }
+            }
+        }
     }
     async fn wake_bot(&self, f: Fired<'_>) { if let Some((_up, k)) = f { let _ = self.inbox_deliver(&k).await; } }
 
