@@ -439,13 +439,26 @@ impl Bots {
         if crate::copy::on() || crate::guard::safe() {
             return;
         }
-        // Snapshot `DiskMap` (O(1) Arc clone) and parse `FocusSettings` OFF `bots.world` so the
-        // minute tick performs zero `DiskMap` `pread`s while holding `bots.world`.
-        let raw_settings = { self.world_read().await.settings.clone() };
+        // Avoid copying the activity history while Focus is off or manual.
+        // Read settings off-lock, and decide using the same snapshot as the activity.
+        {
+            let raw = { self.world_read().await.settings.clone() };
+            if raw.get(SETTING_ENABLED).as_deref() != Some("on") || raw.get(SETTING_RHYTHM).as_deref() == Some("manual") {
+                return;
+            }
+        }
+        let (uber_thread, focus_snap, raw_settings) = {
+            let w = self.world_read().await;
+            if !w.holder_me() {
+                return;
+            }
+            (w.triage_thread(), w.focus.clone(), w.settings.clone())
+        };
         let settings = {
             let e = raw_settings.get(SETTING_ENABLED).map(|s| s.into_owned()).unwrap_or_else(|| "off".to_string());
             let s = raw_settings.get(SETTING_SOLO_CALENDAR).map(|s| s.into_owned()).unwrap_or_else(|| "off".to_string());
             let r = raw_settings.get(SETTING_RHYTHM).map(|s| s.into_owned()).unwrap_or_else(|| "adaptive".to_string());
+            drop(raw_settings);
             FocusSettings::from_lookup(|k| match k {
                 SETTING_ENABLED => Some(e.as_str()),
                 SETTING_SOLO_CALENDAR => Some(s.as_str()),
@@ -456,13 +469,6 @@ impl Bots {
         if !settings.is_adaptive() {
             return;
         }
-        let (uber_thread, focus_snap) = {
-            let w = self.world_read().await;
-            if !w.holder_me() {
-                return;
-            }
-            (w.triage_thread(), w.focus.clone())
-        };
         let (urgent_d, stale_c) = decay_candidates(&focus_snap, now);
         let (rhythm, tb_decay_n, morning_ev, eod_ev) = with_state(&self.hub, |st| {
             let tz = tz_offset_for_state(st, now);

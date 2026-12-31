@@ -1559,6 +1559,35 @@ impl Inbox for Arc<SlowInbox> {
     fn ride<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
     fn note<'a>(&'a self, _: &'a str, _: &'a str, _: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async { Ok(()) }) }
 }
+#[tokio::test]
+async fn focus_does_not_combine_old_permission_and_new_activity() {
+    let (h, bots, _) = start("focus-switch", "").await;
+    let now = 1700000000;
+    h.commit(&json!({"$":"SettingSet","key":"focus.enabled","value":"on","at":now})).await.unwrap();
+    let busy = bots.world().await;
+    assert!(busy.holder_me());
+    assert_eq!(busy.setting("focus.enabled", ""), "on");
+    let tick = bots.focus_tick(now);
+    tokio::pin!(tick);
+    tokio::select! { biased; _ = &mut tick => panic!("expected the reader to wait"), _ = std::future::ready(()) => {} }
+    // Queue a writer just behind the tick's first read and ahead of its second.
+    drop(busy);
+    let writer = bots.world();
+    tokio::pin!(writer);
+    tokio::select! { biased; _ = &mut writer => panic!("reader first"), _ = std::future::ready(()) => {} }
+    tokio::select! { biased; _ = &mut tick => panic!("expected the second read to wait"), _ = std::future::ready(()) => {} }
+    let mut w = writer.await;
+    w.settings.insert("focus.enabled".into(), "off".into());
+    w.focus.apply_event(&json!({"$":"MessagePosted","role":"user","text":"Hello","at":now}));
+    drop(w);
+    tick.await;
+    assert!(!log(&h.hub).iter().any(|e| e["$"] == "FocusBriefLogged"));
+
+    bots.world().await.settings.insert("focus.enabled".into(), "on".into());
+    bots.focus_tick(now).await;
+    assert_eq!(log(&h.hub).iter().filter(|e| e["$"] == "FocusBriefLogged").count(), 1);
+}
+
 /// While a routine's message waits for its bot, rooms and other bots go on; a second Run meanwhile sends nothing more, and routines due together are still delivered in order.
 #[tokio::test] async fn a_routine_whose_bot_is_slow_holds_up_no_room() {
     const LONG: std::time::Duration = std::time::Duration::from_secs(20);
