@@ -12,7 +12,7 @@ pub(super) const COPY: u8 = 2;
 #[derive(Default)]
 pub(super) struct Stream {
     pub image: Option<Arc<RenderImage>>,
-    pub(super) bounds: Arc<Mutex<Option<Bounds<Pixels>>>>,
+    pub(super) bounds: Arc<Mutex<Option<(Bounds<Pixels>, f32)>>>,
     pub(super) drag: Option<(Action, Point<Pixels>)>,
     pub png: Option<PathBuf>,
     pub export: Arc<std::sync::atomic::AtomicU8>,
@@ -86,7 +86,7 @@ impl ChildPane {
         let _ = self.commands.send(format!("{cmd}\n"));
     }
     fn movement(&self, op: Scroll, at: Point<Pixels>) {
-        let Some(b) = *self.stream.bounds.lock().unwrap() else {
+        let Some((b, _)) = *self.stream.bounds.lock().unwrap() else {
             return;
         };
         let h = f32::from(b.size.height).max(1.);
@@ -116,19 +116,11 @@ impl ChildPane {
                 canvas(
                     move |b, w, _| {
                         let mut prior = bounds.lock().unwrap();
-                        if prior.as_ref().map(|p| p.size) != Some(b.size) {
-                            let width = f32::from(b.size.width);
-                            let height = f32::from(b.size.height);
-                            if width > 1. && height > 1. {
-                                let scale = w.scale_factor().min(2560. / width).min(1600. / height);
-                                let _ = commands.send(format!(
-                                    "size {:.0} {:.0}\n", // i18n-ok: renderer protocol
-                                    width * scale,
-                                    height * scale
-                                ));
-                            }
+                        let scale = w.scale_factor();
+                        if let Some(cmd) = picture::stream_size(*prior, b, scale) {
+                            let _ = commands.send(cmd);
                         }
-                        *prior = Some(b);
+                        *prior = Some((b, scale));
                     },
                     |_, _, _, _| {},
                 )
