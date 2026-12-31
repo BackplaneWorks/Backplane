@@ -13,6 +13,8 @@ class CadSkills(unittest.TestCase):
     def test_shipped_skills(self):
         _, errors = check(checker["ROOT"], checker["BASE"])
         self.assertEqual(errors, [])
+        _, errors = check(checker["ROOT"], checker["ENTRY_BASE"], entry_only=True)
+        self.assertEqual(errors, [])
 
     def test_frontmatter(self):
         validate = checker["header_error"]
@@ -43,6 +45,9 @@ class CadSkills(unittest.TestCase):
             tokens = (len(body + ref) + 3) // 4
             self.assertEqual(check(root, {"part": (size, tokens)}),
                              ({"part": (size, tokens)}, []))
+            entry = len(body.encode()), (len(body) + 3) // 4
+            self.assertEqual(check(root, {"part": entry}, entry_only=True),
+                             ({"part": entry}, []))
             for cap in [(size - 1, tokens), (size, tokens - 1)]:
                 self.assertIn("exceeds", check(root, {"part": cap})[1][0])
             (folder / "references/unshipped.md").write_text("unshipped")
