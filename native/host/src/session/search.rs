@@ -12,10 +12,15 @@ use std::sync::Arc;
 /// Hits per thread across all threads (one thread's own search has no such cap).
 const PER_THREAD: usize = 3;
 
-/// The words of a query, lower case; none for a query shorter than two characters.
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30FF | 0x3130..=0x318F | 0x3400..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF)
+}
+
+/// The words of a query, lower case; none for a query shorter than two characters (except a single CJK/Kana/Hangul character).
 pub fn words(q: &str) -> Vec<String> {
     let q = q.trim().to_lowercase();
-    if q.chars().count() < 2 { return vec![] }
+    let n = q.chars().count();
+    if n == 0 || (n < 2 && !q.chars().any(is_cjk)) { return vec![] }
     q.split_whitespace().map(str::to_string).collect()
 }
 
@@ -156,6 +161,20 @@ impl RpcHandler for Search {
             let r = if method == "thread.find" { find_for(hub, thread, q).await } else { search_for(hub, q, thread, p["limit"].as_u64().unwrap_or(40).clamp(1, 200) as usize).await };
             vec![json!({"t":"reply","id":id,"ok":true,"result":r})]
         })
+    }
+}
+
+#[cfg(test)]
+mod r124_search_tests {
+    use super::words;
+
+    #[test]
+    fn single_cjk_character_is_searchable_while_single_latin_is_not() {
+        assert_eq!(words("電"), vec!["電"]);
+        assert_eq!(words("あ"), vec!["あ"]);
+        assert_eq!(words("가"), vec!["가"]);
+        assert!(words("a").is_empty());
+        assert_eq!(words("ab"), vec!["ab"]);
     }
 }
 

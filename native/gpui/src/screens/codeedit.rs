@@ -186,11 +186,9 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     }
 }
 
-/// Every place `q` occurs in `text` (case-insensitive for ASCII, as an editor's default find), at most 5000.
+/// Every place `q` occurs in `text` (case-insensitive for all Unicode letters), at most 5000.
 pub fn find_all(text: &str, q: &str) -> Vec<Range<usize>> {
-    if q.is_empty() { return vec![] }
-    let (t, q) = (text.to_ascii_lowercase(), q.to_ascii_lowercase());
-    t.match_indices(&q).take(5000).map(|(i, m)| i..i + m.len()).collect()
+    super::find::find_all_ci_ranges_capped(text, q, 5000)
 }
 /// The match after (dir 1) or before (dir -1) the caret, wrapping.
 pub fn next_match(matches: &[Range<usize>], caret: usize, sel_start: usize, dir: i32) -> Option<usize> {

@@ -184,7 +184,11 @@ impl TextInput {
         if position.y > bounds.bottom() {
             return self.content.len();
         }
-        line.closest_index_for_x(position.x - bounds.left() + self.scroll_x)
+        let mut idx = line.closest_index_for_x(position.x - bounds.left() + self.scroll_x).min(self.content.len());
+        while idx > 0 && !self.content.is_char_boundary(idx) {
+            idx -= 1;
+        }
+        idx
     }
 
     fn select_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -235,7 +239,9 @@ impl TextInput {
     }
 
     fn range_from_utf16(&self, range_utf16: &Range<usize>) -> Range<usize> {
-        self.offset_from_utf16(range_utf16.start)..self.offset_from_utf16(range_utf16.end)
+        let a = self.offset_from_utf16(range_utf16.start);
+        let b = self.offset_from_utf16(range_utf16.end);
+        a.min(b)..a.max(b)
     }
 
     fn previous_boundary(&self, offset: usize) -> usize {
@@ -384,7 +390,9 @@ impl EntityInputHandler for TextInput {
         let line_point = self.last_bounds?.localize(&point)?;
         let last_layout = self.last_layout.as_ref()?;
 
-        assert_eq!(last_layout.text, self.content);
+        if last_layout.text != self.content {
+            return None;
+        }
         let utf8_index = last_layout.index_for_x(line_point.x + self.scroll_x)?;
         Some(self.offset_to_utf16(utf8_index))
     }
@@ -751,6 +759,9 @@ mod tests {
                 assert_eq!((input.content.as_ref(), input.selected_range.clone()), ("\u{e9}x", 3..3));
                 input.replace_and_mark_text_in_range(None, "\u{65e5}\u{672c}", Some(1..2), window, cx);
                 assert_eq!(input.content.get(input.selected_range.clone()), Some("\u{672c}"));
+                // Reversed UTF-16 range from OS IME must not panic
+                input.replace_text_in_range(Some(3..1), "ok", window, cx);
+                assert!(input.content.contains("ok"));
             }).unwrap();
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
         });

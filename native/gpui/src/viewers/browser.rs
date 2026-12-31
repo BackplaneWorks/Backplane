@@ -537,7 +537,7 @@ impl Bar {
                 "backspace" => { self.text.pop(); self.edit = true; }
                 "v" if m.control || m.platform => { if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) { self.text.push_str(t.lines().next().unwrap_or("")); self.edit = true; } }
                 "a" if m.control || m.platform => { self.text.clear(); self.edit = true; }
-                _ => if let Some(c) = &k.key_char { if !m.control && !m.platform { self.text.push_str(c); self.edit = true; } },
+                _ => if let Some(c) = &k.key_char { if !m.platform && (!m.control || m.alt) { self.text.push_str(c); self.edit = true; } },
             }
             cx.stop_propagation(); return;
         }

@@ -252,6 +252,8 @@ impl Composer {
     }
 
     pub fn set(&mut self, text: String, cx: &mut Context<Self>) { self.ed.set(&text); self.pills.live = None; self.sync(cx); }
+    /// `set` for a draft the hub gives back at a time of its own: a word the input method is composing is kept after it.
+    pub fn set_while_composing(&mut self, text: &str, cx: &mut Context<Self>) { self.ed.set_while_composing(text); self.pills.live = None; self.sync(cx); }
     /// The draft's reference words as the hub knows them (word, a `$word` that names no skill): the box draws each as a pill. True when that changed what is drawn.
     pub fn set_skills(&mut self, known: Vec<(String, bool)>, cx: &mut Context<Self>) -> bool { if self.pills.known == known { return false } self.pills.known = known; cx.notify(); true }
     /// The draft's pills as the text is shaped with them: its sigil in the accent and the rest of the word in `text`, the colour around it; a `$word`
