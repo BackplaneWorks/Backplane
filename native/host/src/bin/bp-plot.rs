@@ -1,6 +1,6 @@
 //! bp-plot KIND FILE [INFOS] prints a plot. It exits 2 while the file is half written and 3 when it cannot be read.
 //! bp-plot --tree FILE prints the sheet tree and --info FILE SIG IDX looks up a piece. Kinds 2, 3 and 4 read 3D models (kicad-cli from
-//! BACKPLANE_KICAD_CLI, the mesher as the hub picks it, BACKPLANE_HOME for its managed FreeCAD); bp-plot --render MODEL... is `backplane --render`.
+//! BACKPLANE_KICAD_CLI, the mesher as the hub picks it, BACKPLANE_HOME for its managed FreeCAD); bp-plot --render MODEL... is `backplane-hub --render`.
 //! bp-plot --frame MODEL.glb OUT writes the model as the client's solid frame ({key, n, mesh}), past the hub's size limit: what `backplane-gpui --solid-demo FILE` measures.
 #![allow(dead_code)]
 // the process gate (proc, copy) and pure KiCad core come from workspace crates

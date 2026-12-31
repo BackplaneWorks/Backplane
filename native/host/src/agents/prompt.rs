@@ -127,11 +127,11 @@ pub fn mech_gui(fc: &str) -> String {
 /// What an agent is told of SolidCraft when its program is here (agents/solidcad.rs serves the tools).
 pub const SOLIDCRAFT: &str = "<backplane_solidcraft>\nThe Mechanical tab lists the project's top-level assemblies and what `mech_tab` adds, kept with the project. When the person asks to see a model, or says what the tab should hold, call `mech_tab` with `asked: true` (`set` for exactly these models, `main` for the one it opens on). Their view is theirs: a model you finished on your own does not take it (`viewer_show` without `asked` then answers `opened: false`), so tell them the file is ready. Never edit .backplane.json, or create, move or delete CAD files, to curate the tab.\nSolidCraft is this machine's parametric CAD editor and the desktop's 3D pane: `.sc` designs and STEP, IGES, STL, 3MF, OBJ and GLB files open in it (`viewer_show`).\nModel and edit parts with the backplane tools `solidcraft_*` (SolidCraft's own MCP tools, run and supervised by Backplane) and follow the bundled `solidcraft-cad` skill: read it before the first call. When the person's pane shows the design you work on, `solidcraft_*` tools act live in that window. Another design you open is worked on apart from it, and they go on seeing theirs.\n- Edit the canonical `mech/<part>.sc` file in place. Prefer working in the canonical `.sc` file directly (and export `mech/<part>.step` via `solidcraft_export`). Never create revision-suffixed copies (`*_B.sc`, `*_C.sc`, `*_D.sc`, `*_v2.sc`) to preserve prior versions — git and `solidcraft_checkpoint` already preserve history. Only create a separate named file if the person explicitly asks for an alternate variant or experiment.\n- Always use the `solidcraft_*` MCP tools, never shell `solidcraft-cli` runs, to create and edit designs so edits land live in the person's open SolidCraft pane. Never write `.sc` files behind SolidCraft's back with `solidcraft-cli` or scripts while SolidCraft is open.\nNever `pip install cadquery` or write ad-hoc OpenSCAD/trimesh scripts for enclosures or mechanical parts unless explicitly requested. Use FreeCAD only for what needs it (an existing `.FCStd` or FreeCAD script). For design judgment (process rules, fasteners, fits, review), the bundled `mechanical-cad` skill is worth a read.\n</backplane_solidcraft>";
 /// SolidCraft is not installed here: where the person installs it (one click, Backplane's own pinned copy).
-pub const SOLIDCRAFT_MISSING: &str = "<backplane_solidcraft>\nSolidCraft, Backplane's CAD editor and desktop 3D pane (`.sc`, STEP, STL, 3MF), is not installed on this machine, so the `solidcraft_*` modelling tools answer with an error. For a task that needs it, tell the person and offer this link on its own line:\n[Open Settings › CAD](backplane://settings/cad)\nOpening a CAD file in the viewer offers the same install.\n</backplane_solidcraft>";
+pub const SOLIDCRAFT_MISSING: &str = "<backplane_solidcraft>\nSolidCraft, Backplane's CAD editor and desktop 3D pane (`.sc`, STEP, STL, 3MF), is not installed on this machine, so the `solidcraft_*` modelling tools answer with an error. For a task that needs it, tell the person and offer this link on its own line:\n[Open Settings › Editors](backplane://settings/cad)\nOpening a CAD file in the viewer offers the same install.\n</backplane_solidcraft>";
 /// Prompt.mech
 pub fn mech(fc: &str, render: &str) -> String {
     let setup = if fc.is_empty() {
-        "For tasks that require FreeCAD, tell the person it is missing and offer this link on its own line:\n[Open Settings › CAD](backplane://settings/cad)".to_string()
+        "For tasks that require FreeCAD, tell the person it is missing and offer this link on its own line:\n[Open Settings › Editors](backplane://settings/cad)".to_string()
     } else {
         format!("FreeCAD GUI: `{}`. Console: `{fc}`.", mech_gui(fc))
     };
@@ -518,10 +518,10 @@ save milestones and inspect visually with `viewer_render`/`viewer_show`.".into()
                     cad_lines.push(format!("Mechanical CAD: use SolidCraft (`solidcraft_*` MCP tools after reading `solidcraft-cad` skill — never shell `solidcraft-cli` or scripts behind SolidCraft's back while it is open). Edit the canonical `mech/<part>.sc` in place (never create revision-suffixed copies like `*_B.sc`, `*_C.sc`, `*_v2.sc` — git and `solidcraft_checkpoint` preserve history; only create a separate file if explicitly asked for a variant), export `mech/<part>.step` via `solidcraft_export`, and verify with `viewer_render`. What the person asks to see in the Mechanical tab goes there with `mech_tab` (`asked: true`), never by editing `.backplane.json`; do not take their view otherwise. Never `pip install cadquery` or use ad-hoc OpenSCAD/trimesh scripts unless explicitly requested.{fc}"));
                 }
                 "missing" => {
-                    cad_lines.push("Mechanical CAD: SolidCraft not installed ([Open Settings › CAD](backplane://settings/cad)); FreeCAD fallback in `mech/` (`freecad` skill).".into());
+                    cad_lines.push("Mechanical CAD: SolidCraft not installed ([Open Settings › Editors](backplane://settings/cad)); FreeCAD fallback in `mech/` (`freecad` skill).".into());
                 }
                 _ if e.has_mech => {
-                    let fc = if e.fc.is_empty() { "FreeCAD missing ([Open Settings › CAD](backplane://settings/cad)).".into() } else { format!("FreeCAD console: `{}` (`freecad` skill).", e.fc) };
+                    let fc = if e.fc.is_empty() { "FreeCAD missing ([Open Settings › Editors](backplane://settings/cad)).".into() } else { format!("FreeCAD console: `{}` (`freecad` skill).", e.fc) };
                     cad_lines.push(format!("Mechanical CAD: `mech/` — {fc}"));
                 }
                 _ => {}
@@ -540,7 +540,7 @@ only pay or work a fab site when explicitly asked (and within the person's state
 Use `jlc_search`/`jlc_stock_check`/`jlc_get_part`/`cse_search`/`cse_get_kicad` for parts, set `MPN` on BOM lines, maintain `<name>.fab.json` (`fab-spec` skill), and refer to the manufacturer as \"the fab\" / \"the fab's stock\" (never by brand name).".into(),
             );
         } else {
-            cad_lines.push("Ordering is off (Settings → Ordering).".into());
+            cad_lines.push("Ordering is off (Settings → Accounts → Hardware ordering → Ordering).".into());
         }
         blocks.push(format!("<cad>\n{}\n</cad>", cad_lines.join("\n")));
     } else if !e.is_bot {

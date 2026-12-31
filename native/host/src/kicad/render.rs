@@ -1,4 +1,4 @@
-//! app/render's `backplane --render MODEL` in Rust, with core/mech's paths: a part's standard views as PNG files beside it,
+//! app/render's `backplane-hub --render MODEL` in Rust, with core/mech's paths: a part's standard views as PNG files beside it,
 //! `renders/<stem>.<view>.png`. A STEP is meshed once (the models cache) and stood Z up; a GLB is read as it is. Each view is fitted to
 //! the whole part and drawn by kicad/mesh.rs, 800 x 600, written through a `.part` file and a rename. `Ran` holds what the command
 //! prints and its exit code for Mech.error (files/misc.rs).
@@ -139,7 +139,7 @@ fn views(ts: &[glb::Tri3], model: &str, say: &mut Vec<String>) -> bool {
     for (name, yaw, pitch) in VIEWS {
         let out = path_of(model, name);
         let ok = write(&out, &png::rgb(&mesh::render(W, H, ts, &cam.face(yaw, pitch), mesh::GROUND), W, H));
-        say.push(if ok { out } else { format!("backplane --render: could not write {out}") });
+        say.push(if ok { out } else { format!("backplane-hub --render: could not write {out}") });
         all &= ok;
     }
     all
@@ -147,7 +147,7 @@ fn views(ts: &[glb::Tri3], model: &str, say: &mut Vec<String>) -> bool {
 /// Render.run: one model
 fn one(model: &str, cwd: &str, cache: &str, tools: &[Mesher], say: &mut Vec<String>) -> bool {
     let path = if crate::plat::fs::is_abs(model) { model.to_string() } else { format!("{cwd}/{model}") };
-    let mut failed = |why: String| { say.push(format!("backplane --render: {why}")); false };
+    let mut failed = |why: String| { say.push(format!("backplane-hub --render: {why}")); false };
     let ts = match load_tris(&path, cache, tools) { Ok(ts) => ts, Err(why) => return failed(format!("{why}. Nothing was drawn.")) };
     if let Err(e) = std::fs::create_dir_all(parent(&path_of(&path, "iso"))) { return failed(format!("could not create render directory for {path}: {e}")) }
     views(&ts, &path, say)
@@ -157,7 +157,7 @@ pub fn run(models: &[&str], cwd: &str, tools: &[Mesher]) -> Ran {
     let (mut say, cache) = (vec![], stepglb::cache_dir());
     let mut ok = true;
     for m in models { ok &= one(m, cwd, &cache, tools, &mut say) }
-    if !ok { say.push("backplane --render: one or more models could not be rendered".into()) }
+    if !ok { say.push("backplane-hub --render: one or more models could not be rendered".into()) }
     Ran { code: if ok { 0 } else { 1 }, out: say.join("\n") }
 }
 

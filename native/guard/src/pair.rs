@@ -99,6 +99,7 @@ fn wait_for(home: &std::path::Path, port: u16, id: &str) -> i32 {
 }
 
 pub fn run(a: &[String]) -> i32 {
+    if matches!(a, [flag] if matches!(flag.as_str(), "-h" | "--help")) { print!("{USAGE}"); return 0 }
     let o = match parse(a) { Ok(o) => o, Err(t) => { eprint!("{t}"); return 2 } };
     let (home, port) = match locate(&o) { Ok(x) => x, Err(e) => { eprintln!("{e}"); return 1 } };
     let fail = |e: String| { eprintln!("{e}"); 1 };

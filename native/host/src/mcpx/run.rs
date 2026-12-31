@@ -36,7 +36,7 @@ pub fn filter_list(mut msg: Value, off: &[String]) -> Value {
 pub fn refuse(line: &Value, off: &[String]) -> Option<Value> {
     if line["method"] != "tools/call" { return None }
     let name = line.pointer("/params/name").and_then(Value::as_str)?;
-    off.iter().any(|o| o == name).then(|| json!({"jsonrpc":"2.0","id":line["id"],"error":{"code":-32601,"message":format!("{name} is turned off for this server in Backplane's Settings > MCP")}}))
+    off.iter().any(|o| o == name).then(|| json!({"jsonrpc":"2.0","id":line["id"],"error":{"code":-32601,"message":format!("{name} is turned off for this server in Backplane's Settings > Agents > MCP servers")}}))
 }
 /// How long a tool call waits for the hub's word on whether the server is still the thread's.
 const MAY_WAIT: Duration = Duration::from_secs(5);

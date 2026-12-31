@@ -222,10 +222,10 @@ impl Mcpx {
     /// A server ready to start, the vault's values put in; Err lists the secrets the vault does not hold.
     pub fn resolve(&self, s: &Server) -> Result<Resolved, String> {
         let missing = s.missing(&|n| vault::person_get(n).is_some());
-        if !missing.is_empty() { return Err(format!("the vault has no {} (set {} in Settings > MCP)", missing.join(", "), if missing.len() == 1 { "it" } else { "them" })) }
+        if !missing.is_empty() { return Err(format!("the vault has no {} (set {} in Settings > Agents > MCP servers)", missing.join(", "), if missing.len() == 1 { "it" } else { "them" })) }
         let get = |n: &str| vault::person_get(n);
         // a secret may have several lines, a header may not
-        if let Some(k) = s.headers.iter().find(|k| k.secret && get(&k.v).map_or(false, |v| v.contains('\n'))) { return Err(format!("{} has several lines, and the header {} takes one: replace it in Settings > MCP", k.v, k.k)) }
+        if let Some(k) = s.headers.iter().find(|k| k.secret && get(&k.v).map_or(false, |v| v.contains('\n'))) { return Err(format!("{} has several lines, and the header {} takes one: replace it in Settings > Agents > MCP servers", k.v, k.k)) }
         let kv = |xs: &[super::model::Kv]| xs.iter().filter_map(|k| gen::value(k, &get).map(|v| (k.k.clone(), v))).collect::<Vec<_>>();
         let mut env = kv(&s.env); if !env.iter().any(|(k, _)| k == "PATH") { if let Some(p) = path_env() { env.push(p) } }
         let command = if s.transport == "stdio" { which(&s.command).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| s.command.clone()) } else { String::new() };
@@ -441,14 +441,14 @@ impl Mcpx {
     /// server is not for this thread any more. `{}`: go on.
     pub async fn may(&self, thread: &str, id: &str, tool: &str) -> Value {
         match self.active_server(thread, id).await {
-            None => json!({"no": format!("{id} was turned off, or is no longer one of this thread's MCP servers (Settings > MCP). Go on without it.")}),
-            Some(s) if s.disabled_tools.iter().any(|t| t == tool) => json!({"no": format!("{tool} is turned off for this server in Backplane's Settings > MCP")}),
+            None => json!({"no": format!("{id} was turned off, or is no longer one of this thread's MCP servers (Settings > Agents > MCP servers). Go on without it.")}),
+            Some(s) if s.disabled_tools.iter().any(|t| t == tool) => json!({"no": format!("{tool} is turned off for this server in Backplane's Settings > Agents > MCP servers")}),
             Some(_) => json!({}),
         }
     }
     /// The wrapper's ask (`backplane/mcp_spec`): only for a server this thread gets.
     pub async fn spec(&self, thread: &str, id: &str) -> Result<Value, String> {
-        let s = self.active_server(thread, id).await.ok_or_else(|| format!("{id} is not one of this thread's MCP servers (Settings > MCP)"))?;
+        let s = self.active_server(thread, id).await.ok_or_else(|| format!("{id} is not one of this thread's MCP servers (Settings > Agents > MCP servers)"))?;
         let r = match self.resolve_with_oauth(&s).await {
             Ok(r) => r,
             Err(_) if s.remote() && (s.oauth.as_ref().map_or(false, |o| o.enabled) || self.oauth.is_discovered(&s.id)) => {
@@ -599,7 +599,7 @@ impl Mcpx {
             if !outcome.paused.is_empty() {
                 let names = outcome.paused.join(", ");
                 let (noun, verb) = if outcome.paused.len() == 1 { ("server", "was") } else { ("servers", "were") };
-                parts.push(format!("Synced MCP {noun} {names} {verb} turned off after its config file changed. Review and turn it back on in Settings > MCP."));
+                parts.push(format!("Synced MCP {noun} {names} {verb} turned off after its config file changed. Review and turn it back on in Settings > Agents > MCP servers."));
             }
             if !outcome.unsynced.is_empty() {
                 let names = outcome.unsynced.join(", ");

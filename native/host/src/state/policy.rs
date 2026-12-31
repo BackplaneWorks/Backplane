@@ -699,7 +699,7 @@ mod tests {
         for k in ["room.need.r1", "room.member.r1.thread:t1", "sidebar.swarm.settled.r1"] { assert!(lean_keeps(k), "{k}: a swarm's Needs you row and settle mark (present/swarm_need.rs, sidebar.rs)"); }
         assert!(lean_keeps("models.favorites"), "the thread view and data/1 picker read favorite models from it");
         for k in ["bot.tools.p1", "bot.tools.gate.v1"] { assert!(lean_keeps(k), "{k}: Settings, Machines draws the bot's tools row from it"); }
-        assert!(lean_keeps("plan.routing"), "Settings › CAD draws the Plan before routing switch from it");
+        assert!(lean_keeps("plan.routing"), "Settings › Editors draws the Plan before routing switch from it");
         assert!(lean_keeps("halt.t1.oom5-1"), "the thread view draws a halt card from it");
         assert!(lean_keeps("review.ro.t1"), "the thread view draws the review bar from it (#1305)");
         assert!(lean_keeps("limits.budgets"), "limits.budgets: master budgets/limits toggle");

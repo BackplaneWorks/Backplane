@@ -2600,6 +2600,40 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Check native/host only: the hub gate doesn't run on a guides-only or catalog-only change.
+    #[test]
+    fn settings_paths_name_visible_pages() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut bad = Vec::new();
+        for file in [
+            "agents/prompt.rs", "agents/prompt_text.rs", "agents/harness_guide.rs", "agents/solidcad/session.rs",
+            "bots/mail/prompt_text.rs", "plan/mod.rs", "kicad/install.rs", "kicad/embed.rs", "kicad/open.rs",
+            "kicad/parts.rs", "kicad/vrender.rs", "kicad/bompanel.rs", "mcpx/svc.rs", "mcpx/parts.rs",
+            "mcpx/run.rs", "mcpx/tools.rs", "voice/dictation.rs", "voice/session.rs", "voice/ringbox.rs",
+            "present/onboard.rs", "settings/telemetry.rs",
+        ] {
+            let text = std::fs::read_to_string(src.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+            for (n, line) in text.lines().enumerate() {
+                let line = line.trim_start();
+                if line.starts_with("//") || line.starts_with("/*") { continue }
+                for (i, _) in line.match_indices("Settings") {
+                    // DeepSeek Harness's own web settings.
+                    if line[..i].ends_with("dsh web, then ") { continue }
+                    let rest = line[i + "Settings".len()..].trim_start();
+                    let Some(next) = rest.strip_prefix(['→', '›', '>']).or_else(|| rest.strip_prefix(", ")) else { continue };
+                    let page = next.trim_start().split(|c: char| !c.is_ascii_alphabetic()).next().unwrap();
+                    if !page.starts_with(|c: char| c.is_ascii_uppercase()) { continue }
+                    if page == "Keybinds" || PAGES.iter().any(|(_, title)| *title == page) { continue }
+                    // These English lookups must move together with their translations.
+                    if matches!((file, page), ("settings/telemetry.rs", "Privacy") | ("kicad/bompanel.rs", "API")
+                        | ("present/onboard.rs", "Devices" | "API" | "Setup")) { continue }
+                    bad.push(format!("{file}:{} Settings → {page}", n + 1));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     /// What each button of the pages is, when it does not write a setting by `setting`: the registry's key it changes, or "" for an action (it opens, checks,
     /// installs or edits a list) an assistant has no setting for. A new button that is in neither list fails below: name it here, and its setting in
     /// settings/registry.rs.

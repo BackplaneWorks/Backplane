@@ -84,11 +84,11 @@ fn format_cad_guide(sc: &str, fc: &str, sc_skill: Option<&str>, fc_skill: Option
         "ok" => format!(
             "SolidCraft: installed (primary). Mechanical enclosures and 3D CAD must use SolidCraft (`solidcraft_*` MCP tools, never shell `solidcraft-cli` runs or scripts behind SolidCraft's back while it is open) after reading the bundled `solidcraft-cad` skill{sc_s}. For TypeScript Code Mode use solidcraft_run_script (dry_run:true to preview). Edit the canonical `mech/<part>.sc` in place (never create revision-suffixed copies like `*_B.sc`, `*_C.sc`, `*_v2.sc` — git and `solidcraft_checkpoint` already preserve history; only create a separate file if explicitly asked for a variant/experiment), and export `mech/<part>.step` via `solidcraft_export`. `mech_tab` controls what the person's Mechanical tab lists and shows. Never `pip install cadquery` or write ad-hoc OpenSCAD/CadQuery/trimesh scripts unless explicitly requested."
         ),
-        "missing" => "SolidCraft: not installed ([Open Settings › CAD](backplane://settings/cad)).".into(),
+        "missing" => "SolidCraft: not installed ([Open Settings › Editors](backplane://settings/cad)).".into(),
         _ => "SolidCraft: unavailable on this host.".into(),
     };
     let fc_line = if fc.is_empty() {
-        "FreeCAD: not installed ([Open Settings › CAD](backplane://settings/cad)).".into()
+        "FreeCAD: not installed ([Open Settings › Editors](backplane://settings/cad)).".into()
     } else {
         format!("FreeCAD: console=`{fc}`, gui=`{}` (use only for existing `.FCStd` or FreeCAD scripts; read bundled `freecad` skill{fc_s}).", prompt::mech_gui(fc))
     };
@@ -175,7 +175,7 @@ Mandatory KiCad Workflow:\n\
             )
         }
         "browser_tasks" => {
-            "Bot browser task skills (`task_list`, `task_get`, `task_save`, `task_delete`, `task_run`, `task_step`, `task_pause`, `task_end`):\n\
+            "Bot browser task skills, when listed for this turn (`task_list`, `task_get`, `task_save`, `task_run`, `task_step`, `task_pause`, `task_end`):\n\
 - Follow saved steps as a plan, preferring locators in order; if one fails, re-read with `preview_snapshot` and match by meaning.\n\
 - Log milestones with `task_step` and finish with `task_end`.\n\
 - Always call `task_pause` for login, CAPTCHA, 2FA, payment, secrets, risky actions (purchase, send, deletion, confirmation: `risky: true`), or repeated failures. Never complete a purchase, send, or deletion without explicit confirmation.".into()

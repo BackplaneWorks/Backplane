@@ -92,7 +92,7 @@ pub fn seed_first_run(config_root: &Path, version: &str) -> Option<PathBuf> {
 }
 
 fn run(cli: &str, tool: &str, file: &str) -> Result<(String, EarlyExit), String> {
-    if cli.is_empty() { return Err("KiCad was not found: set its path in Settings, CAD".into()) }
+    if cli.is_empty() { return Err("KiCad was not found: set its path in Settings, Editors".into()) }
     if super::blood::is_cli(cli) {
         if let Some(bin) = super::blood::standalone_editor(cli) {
             return launch(&bin, file).map(|exit| (format!("backplane-ecad {file}"), exit));
