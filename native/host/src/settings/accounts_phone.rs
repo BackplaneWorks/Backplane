@@ -41,10 +41,15 @@ pub fn limit_lines(p: &Value, zone: &str, now: u64) -> Vec<String> {
     if ws.is_empty() { let r = s(a, "reason"); return if r.is_empty() || s(p, "state") != "connected" { vec![] } else { vec![r.to_string()] } }
     let old = if s(a, "state") == "stale" { " (last reading)" } else { "" };
     ws.iter().filter_map(|w| {
+        if expired_window(w, now) { return None }
         let used = w["used_percent"].as_f64()?;
         let reset = w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now).map(|r| format!(", resets {}", crate::agents::rules::when(zone, r, now))).unwrap_or_default();
         Some(format!("{}  {}% used{reset}{old}", window_name(w), used.round() as u64))
     }).collect()
+}
+// An unknown reset is different from a window whose reset has passed.
+fn expired_window(w: &Value, now: u64) -> bool {
+    w["resets_at"].as_f64().is_some_and(|t| t > 0. && t <= now as f64)
 }
 /// A window's share used, 0..=100: `used_percent`, else `used_permille` (as the desktop reads it, screens/accounts.rs `window_line`).
 fn used_of(w: &Value) -> Option<f64> { w["used_percent"].as_f64().or_else(|| w["used_permille"].as_f64().map(|p| p / 10.0)).filter(|u| (0.0..=100.0).contains(u)) }
@@ -53,6 +58,7 @@ fn used_of(w: &Value) -> Option<f64> { w["used_percent"].as_f64().or_else(|| w["
 pub fn bars(allowance: &Value, held: bool, zone: &str, now: u64) -> Vec<Value> {
     let stale = s(allowance, "state") == "stale";
     allowance["windows"].as_array().into_iter().flatten().filter_map(|w| {
+        if expired_window(w, now) { return None }
         let used = used_of(w)?;
         let reset = w["resets_at"].as_f64().map(|r| r as u64).filter(|r| *r > now).map(|r| format!(" · resets {}", crate::agents::rules::when(zone, r, now))).unwrap_or_default();
         let tone = if held || used >= 90.0 { "bad" } else if stale { "dim" } else if used >= 75.0 { "warn" } else { "ok" };

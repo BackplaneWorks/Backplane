@@ -152,6 +152,17 @@ pub fn reading(provider: &str, source: &str, got: Result<(Vec<Value>, String), S
 }
 /// A provider whose CLI tells nothing of its limits.
 pub fn unreported(provider: &str, now: u64) -> Value { json!({"provider":provider,"state":"unreported","at":0,"attempted_at":now,"source":"none","reason":format!("usage not reported by {}", name(provider)),"windows":[]}) }
+// Keep the measurement time on failure. Only the attempted time moves.
+fn retain_reading(old: &str, new: Value) -> Value {
+    if new["state"] != "unavailable" { return new }
+    let Ok(mut kept) = serde_json::from_str::<Value>(old) else { return new };
+    if !matches!(s(&kept, "state"), "ok" | "stale") || !kept["windows"].as_array().is_some_and(|w| !w.is_empty()) { return new }
+    kept["state"] = json!("stale");
+    kept["attempted_at"] = new["attempted_at"].clone();
+    kept["reason"] = new["reason"].clone();
+    kept
+}
+
 /// Whether a new reading is written: what it says changed (the times of the look aside), or the kept one is older than [`KEEP_S`]. A failed look never replaces a good reading's
 /// windows (they stand, as a last reading, until their resets).
 pub fn worth(old: &str, new: &Value, now: u64) -> bool {
@@ -300,6 +311,7 @@ pub async fn refresh(hub: &Arc<Hub>, cli: &Cli) -> usize {
         // every reading is a point of the usage history, also one the log has no need of
         super::usage_history::of(hub).note(people(&json!([{"provider":p,"allowance":v}]), "", now), now);
         let old = hub.setting(&key(p)).await.unwrap_or_default();
+        let v = retain_reading(&old, v);
         if worth(&old, &v, now) { let _ = hub.commit(&json!({"$":"SettingSet","key":key(p),"value":v.to_string(),"at":now})).await; n += 1 }
     }
     n
@@ -503,4 +515,18 @@ mod tests {
         assert_eq!(account_row(&entry, "gemini-carbon", false, now)["held"], false);
         assert_eq!(account_row(&entry, "", false, now)["held"], true);
     }
+}
+
+#[test]
+fn r96_a_reset_removes_the_bar_and_a_failed_read_marks_the_rest_old() {
+    let old = json!({"state":"ok","provider":"muse","at":10,"windows":[
+        {"label":"day","resets_at":30,"used_percent":72},{"label":"week","resets_at":90,"used_percent":42}]});
+    let snapshot = |a: &Value| people(&json!([{"provider":"muse","allowance":a}]),"UTC",30);
+    assert_eq!(snapshot(&old)[0]["logins"][0]["bars"].as_array().unwrap().len(),1);
+    let fail = reading("muse","muse-usage",Err("offline".into()),30);
+    let kept = retain_reading(&old.to_string(), fail.clone());
+    assert_eq!(kept["at"],10);
+    assert!(snapshot(&kept)[0]["logins"][0]["bars"][0]["text"].as_str().unwrap().contains("last reading"));
+    assert_eq!(retain_reading(&kept.to_string(),fail),kept);
+    assert_eq!(retain_reading(&kept.to_string(),old.clone()),old);
 }
