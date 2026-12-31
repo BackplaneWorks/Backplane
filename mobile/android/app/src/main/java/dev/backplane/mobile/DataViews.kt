@@ -3462,7 +3462,7 @@ private fun OrderCard(thread: String, o: DataClient.Order, cancelling: Boolean, 
 /** A row's kind, with the linked machine it is on when it is another machine's (the hub's `mark.short`) */
 fun onMachine(kind: String, mark: String): String = if (mark.isEmpty()) kind else "$kind · $mark"
 
-/** Infinite context: the thread's memory bar over the composer's chips, in the hub's words (`thread.memory`). */
+/** Infinite context: the thread's memory line in the usage sheet, in the hub's words (`thread.memory`). */
 @Composable fun MemoryBar(m: DMemory) {
     val tone = when (m.state) { "held" -> dwarn; "caught" -> dok; else -> dcs.primary }
     Row(Modifier.fillMaxWidth().testTag("thread.memory"), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

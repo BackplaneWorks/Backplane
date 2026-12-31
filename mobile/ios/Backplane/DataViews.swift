@@ -5549,7 +5549,7 @@ struct AskPairView: View {
 /// A machine's word with " · away" when it does not answer (the hub's `away`), in the language on show.
 func dAway(_ label: String, _ away: Bool) -> String { away ? Tr.ios_machine_away(label: label) : label }
 
-/// Infinite context: the thread's memory bar over the composer's chips, in the hub's words (`thread.memory`).
+/// Infinite context: the thread's memory line in the usage sheet, in the hub's words (`thread.memory`).
 struct MemoryBar: View {
     let m: DMemory
     var body: some View {
