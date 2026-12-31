@@ -360,7 +360,10 @@ fn page_parsed(f: &Facts, pi: &ParsedInfo, draft: &dyn Fn(&str) -> String, for_m
         setup_flags.push(!sr.is_empty());
         r.extend(sr);
     }
-    if !linked.is_empty() || made || !s(at, "name").is_empty() {
+    // a home move cut short: its own rows, also when the other machine is linked no longer
+    let switch: Value = serde_json::from_str(f.info["home.switch"].as_str().unwrap_or("")).unwrap_or(Value::Null);
+    let switch_open = !for_mirror && !f.uber && f.home_at.is_empty() && !s(&switch, "link").is_empty();
+    if !linked.is_empty() || made || switch_open || !s(at, "name").is_empty() {
         if !for_mirror { r.push(head("Your machines")); }
         r.extend(linked_rows_parsed(f, pi, Some(&setup_flags)));
         // the always-on Cloud VM this computer made: how it is, what it costs, Restart, Resize, Delete
@@ -378,7 +381,7 @@ fn page_parsed(f: &Facts, pi: &ParsedInfo, draft: &dyn Fn(&str) -> String, for_m
                 home_away,
                 f.info["fleet.update"].as_str().unwrap_or(""),
             );
-            r.extend(home_rows);
+            r.extend(if switch_open { super::homemove::open_switch_rows(&switch, f.info["home.reclaim.confirm"].as_str().unwrap_or("") == "1") } else { home_rows });
         }
     }
     if !for_mirror {
@@ -572,7 +575,7 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
         }
         "machine-home" => super::homemove::start(hub, value).await,
         "machine-home-replace" => super::homemove::start_with(hub, value, true).await,
-        "machine-home-reclaim" => super::homemove::reclaim(hub).await,
+        "machine-home-reclaim" => super::homemove::reclaim_as(hub, value).await,
         "machine-home-reclaim-ask" => super::homemove::set_reclaim_confirm(hub, true).await,
         "machine-home-reclaim-cancel" => super::homemove::set_reclaim_confirm(hub, false).await,
         "machine-home-reclaim-dismiss" => super::homemove::dismiss_reclaim_info(hub).await,
