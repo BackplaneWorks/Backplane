@@ -299,7 +299,8 @@ pub async fn answer_ask(ag: &Arc<crate::agents::Agents>, ask: &str, thread: &str
     let (mut ev, err) = answer_events(answer, ask, thread, options, now, &lookup(&vals), &ag.host.models);
     if ev.is_empty() { return Err(err.unwrap_or_default()) }
     let extra = invalidate(&ev, open, now); ev.extend(extra);
-    let ev = with_pending(ag, ev, now).await;
+    let mut ev = with_pending(ag, ev, now).await;
+    crate::net::settings_sync::stamp_choices(hub, &mut ev);
     hub.commit_many(&ev).await.map_err(|e| format!("{e:#}"))?;
     // an applied shared setting goes to the owner's other machines and the Enterprise backup, as a write in Settings does
     if ev.iter().any(|e| e["$"] == "SettingSet" && e["key"].as_str().is_some_and(crate::net::settings_sync::is_shared)) { crate::net::settings_sync::push_now(hub.clone()) }

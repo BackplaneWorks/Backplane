@@ -113,6 +113,21 @@ pub fn value_ok(key: &str, value: &str) -> bool {
     true
 }
 
+/// Only a local choice advances the stamp it has seen. A peer or backup
+/// must compete with its original stamp, even when its clock is behind.
+pub(crate) fn stamp_choices(hub: &Hub, batch: &mut [Value]) {
+    let mut seen = None;
+    for event in batch {
+        if event["$"] != "SettingSet" { continue }
+        let Some(key) = event["key"].as_str().filter(|k| is_shared(k)) else { continue };
+        let entries = seen.get_or_insert_with(|| collect(hub));
+        if let Some(last) = entries.get_mut(key) {
+            last.at = event["at"].as_u64().unwrap_or(0).max(last.at.saturating_add(1));
+            event["at"] = json!(last.at);
+        }
+    }
+}
+
 /// Pure LWW merge: returns the `SettingSet` events needed to bring `local` up to date with `remote`.
 pub fn merge(
     local: &BTreeMap<String, Entry>,
@@ -537,6 +552,32 @@ mod tests {
         assert!(evs.iter().any(|e| e["key"] == "models.favorites" && e["value"] == r#"["claude/opus"]"# && e["at"] == 60));
         assert!(!value_ok("models.favorites", "not-json"));
         assert!(value_ok("models.favorites", ""));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn r128_seen_choice_can_be_changed_on_the_slower_hub() {
+        use crate::api::{Caller, RpcHandler};
+        let (_da, a) = start("ahead").await;
+        let (_db, b) = start("behind").await;
+        let set = crate::settings::set::SettingSet { agents: None };
+        let who = Caller { gen: "1".into(), client: 1 };
+        for skew in [180, 3600, 86400] {
+            let at = crate::hub::now_ms() / 1000 + skew;
+            a.commit_many(&[json!({"$":"SettingSet","key":"ui.theme","value":"light","at":at})]).await.unwrap();
+            let backup = collect(&a);
+            apply_remote(&b, &backup).await.unwrap();
+            assert_eq!(b.setting("ui.theme").await.as_deref(), Some("light"));
+            let reply = set.call(&b, &who, &json!(1), "setting.set", &json!({"key":"ui.theme","value":"dark"})).await;
+            assert_eq!(reply[0]["ok"], true);
+            assert_eq!(collect(&b)["ui.theme"].at, at + 1);
+            let reply = serve(&a, &json!({"entries":collect(&b)})).await;
+            apply_remote(&b, &parse_entries(&reply["result"]["entries"])).await.unwrap();
+            for hub in [&a, &b] {
+                assert_eq!(apply_remote(hub, &backup).await.unwrap(), 0);
+                assert_eq!(hub.setting("ui.theme").await.as_deref(), Some("dark"));
+            }
+            assert_eq!(apply_remote(&a, &collect(&b)).await.unwrap(), 0);
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
