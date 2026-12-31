@@ -787,6 +787,7 @@ history.old.label = Anterior: {label}
 history.new.label = Nueva: {label}
 web.terminal.pinned = {title} · fijada arriba
 web.terminal.inactive = {title} · inactiva, clic para reiniciar
+web.popout.reconnecting = Reconectando con el hub…
 subagents.heading = Subhilos · {state}
 fold.tooltip = {open, select, yes {Ocultar } other {Mostrar }}{kind, select, work {lo que hizo el agente} other {estas llamadas a herramientas}}
 composer.enter.tip = Enter o Ctrl+Enter para enviar

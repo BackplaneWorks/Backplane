@@ -3055,7 +3055,9 @@ body.bp-resizing iframe {
 }
 
 /* ---- Responsive: Tablet (<= 900px) & Phone (<= 600px) ---- */
+.bp-line-gone { display: none; }
 @media (max-width: 960px) {
+  .bp-line-gone:not([hidden]) { display: block; flex-shrink: 0; padding: 4px 12px; font-size: 12px; color: var(--warn); background: var(--panel); border-bottom: 1px solid var(--line); }
   .bp-hide-tablet { display: none !important; }
   .bp-side-toggle { display: inline-flex; }
   .bp-sidebar {
@@ -4088,7 +4090,7 @@ button.primary.bp-send-btn.is-plan-exec {
 
 /* Project Home: the page a project's name opens (project-home.ts). It covers the thread and its composer. */
 .bp-center.bp-home-open { min-width: 360px; }
-.bp-center.bp-home-open > :not(.bp-project-home) { display: none !important; }
+.bp-center.bp-home-open > :not(.bp-project-home, .bp-line-gone) { display: none !important; }
 .bp-project-home {
   flex: 1;
   min-height: 0;
@@ -4401,7 +4403,7 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-md-img-share { cursor: pointer; }
 
 /* Swarm room view */
-.bp-center.bp-swarm-open > :not(.bp-swarm-view) { display: none !important; }
+.bp-center.bp-swarm-open > :not(.bp-swarm-view, .bp-line-gone) { display: none !important; }
 .bp-swarm-view { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bg); }
 .bp-swarm-bar { display: flex; align-items: center; gap: 10px; padding: 6px 14px; border-bottom: 1px solid var(--line); font-size: 12px; flex-wrap: wrap; }
 .bp-swarm-state { display: flex; align-items: center; gap: 6px; color: var(--dim); flex-shrink: 0; }

@@ -471,6 +471,13 @@ function mountApp(): void {
 
   const centerEl = document.createElement("main");
   centerEl.className = "bp-center";
+  // narrow layout: the sidebar's foot, which says how the line stands, is in the closed drawer (renderConnStatus)
+  const lineGoneEl = document.createElement("div");
+  lineGoneEl.className = "bp-line-gone";
+  lineGoneEl.setAttribute("role", "status");
+  lineGoneEl.hidden = true;
+  let lineGoneTimer: number | undefined;
+  centerEl.append(lineGoneEl);
 
   const rightAreaEl = document.createElement("div");
   rightAreaEl.className = "bp-right-area bp-hidden";
@@ -3951,6 +3958,15 @@ function mountApp(): void {
       : phase === "unavailable" ? t("gpui.the.hub.is.not.answering", "The hub is not answering") : "";
     sidebar.setWorkspaceStatus(phase === "starting" ? t("gpui.startup.workspace", "Loading projects and conversations…") : text);
     chat.setWorkspaceStatus(text);
+    if (phase === "disconnected" || phase === "restarting") {
+      lineGoneEl.textContent = text || t("web.popout.reconnecting", "Reconnecting to the hub…");
+      // most lines are back within three seconds
+      lineGoneTimer ??= window.setTimeout(() => { lineGoneEl.hidden = false; }, 3_000);
+    } else {
+      window.clearTimeout(lineGoneTimer);
+      lineGoneTimer = undefined;
+      lineGoneEl.hidden = true;
+    }
     if (state === "revoked") {
       sidebar.setConnStatus(text, "bp-bad");
     } else if (text) {
