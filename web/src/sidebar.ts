@@ -1746,7 +1746,7 @@ export class SidebarView {
   private renderCrewTab(frag: DocumentFragment, q: string): void {
     const uber = this.bots.find((b) => b.uber);
     const otherBots = this.bots.filter((b) => !b.uber && (!q || b.name.toLowerCase().includes(q) || (b.note ?? "").toLowerCase().includes(q)));
-    const rooms = crewRooms(this.rooms).filter((r) => !q || r.name.toLowerCase().includes(q));
+    const rooms = (this.sections === null ? this.rooms : crewRooms(this.rooms)).filter((r) => !q || r.name.toLowerCase().includes(q));
     const showUber = Boolean(uber && (!q || uber.name.toLowerCase().includes(q) || (uber.note ?? "").toLowerCase().includes(q)));
 
     if (showUber && uber) {
