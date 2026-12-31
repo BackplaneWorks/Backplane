@@ -112,6 +112,9 @@ class DeferredRenderer {
     const SceneBvh& bvh() const { return mBvh; }
     Mat4 assemblyMatrix(bool flipBack) const;
     float topPlaneY(bool flipBack) const;
+    // Cut the assembly to a board-local box, given as 0..1 along width, height
+    // and depth (glTF X, Y, Z). Axes that are not `cut` stay whole.
+    void setCutaway(RenderSettings& rs, const std::array<bool, 3>& cut, Vec3 lo, Vec3 hi) const;
     void loadHdriIfNeeded(const WgpuContext& ctx, const std::filesystem::path& hdrPath);
 
     void shutdown();

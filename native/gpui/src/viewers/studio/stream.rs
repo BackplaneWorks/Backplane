@@ -1,5 +1,6 @@
 //! Composite local renderer frames directly in GPUI on Windows and macOS.
-//! This keeps input, clipping and layout in the same window as the editor.
+//! This keeps input, clipping and layout in the same window as the editor. The controls round the picture are panel.rs and inspector.rs, what
+//! they are set to is state.rs.
 use super::*;
 use crate::{
     mouse::{Action, Scroll},
@@ -16,74 +17,14 @@ pub(super) struct Stream {
     pub(super) drag: Option<(Action, Point<Pixels>)>,
     pub png: Option<PathBuf>,
     pub export: Arc<std::sync::atomic::AtomicU8>,
-    pub dof: bool,
-    pub mat: bool,
-    pub light: bool,
-    pub realtime: bool,
-    pub exposure: i32,
-    pub aperture: i32,
 }
 
 impl ChildPane {
-    pub(super) fn stream_action(&mut self, action: &str) {
-        let cmd = match action {
-            "export" | "copy" => {
-                let Some(name) = self
-                    .stream
-                    .png
-                    .as_deref()
-                    .and_then(Path::to_str)
-                    .filter(|v| !v.contains(['\n', '\r']))
-                else {
-                    return;
-                };
-                let action = if action == "copy" { COPY } else { SAVE };
-                if self
-                    .stream
-                    .export
-                    .compare_exchange(0, action, Ordering::Relaxed, Ordering::Relaxed)
-                    .is_err()
-                {
-                    return;
-                }
-                format!("png {name}") // i18n-ok: renderer protocol
-            }
-            "ortho" => format!("set ortho {}", u8::from(!self.ortho)), // i18n-ok: renderer protocol
-            "inspector" => {
-                self.inspector = !self.inspector;
-                return;
-            }
-            "light" | "dark" => {
-                self.stream.light = action == "light";
-                format!("background {}", u8::from(self.stream.light)) // i18n-ok: renderer protocol
-            }
-            "realtime" | "trace" => {
-                self.stream.realtime = action == "realtime";
-                format!("set realtime {}", u8::from(self.stream.realtime)) // i18n-ok: renderer protocol
-            }
-            "mat" => {
-                self.stream.mat = !self.stream.mat;
-                format!("set mat {}", u8::from(self.stream.mat)) // i18n-ok: renderer protocol
-            }
-            "ev-" | "ev+" => {
-                self.stream.exposure =
-                    (self.stream.exposure + if action == "ev+" { 1 } else { -1 }).clamp(-40, 40);
-                format!("exposure {:.1}", self.stream.exposure as f32 / 10.) // i18n-ok: renderer protocol
-            }
-            "f-" | "f+" => {
-                self.stream.aperture =
-                    (self.stream.aperture + if action == "f+" { 1 } else { -1 }).clamp(14, 320);
-                format!("aperture {:.1}", self.stream.aperture as f32 / 10.) // i18n-ok: renderer protocol
-            }
-            "dof" => {
-                self.stream.dof = !self.stream.dof;
-                format!("set dof {}", u8::from(self.stream.dof)) // i18n-ok: renderer protocol
-            }
-            "fit" => "fit".into(),
-            shot if SHOTS.contains(&shot) => format!("shot {shot}"), // i18n-ok: renderer protocol
-            _ => return,
-        };
-        let _ = self.commands.send(format!("{cmd}\n"));
+    /// Ask for a PNG: Some(true) when it is being made, Some(false) when there is nowhere to put it, None while another is.
+    pub(super) fn stream_png(&mut self, action: u8) -> Option<bool> {
+        let Some(name) = self.stream.png.as_deref().and_then(Path::to_str).filter(|v| !v.contains(['\n', '\r'])) else { return Some(false) };
+        self.stream.export.compare_exchange(0, action, Ordering::Relaxed, Ordering::Relaxed).ok()?;
+        Some(self.commands.send(format!("png {name}\n")).is_ok()) // i18n-ok: renderer protocol
     }
     fn movement(&self, op: Scroll, at: Point<Pixels>) {
         let Some(b) = *self.stream.bounds.lock().unwrap() else {
@@ -103,15 +44,17 @@ impl ChildPane {
         let _ = self.commands.send(cmd);
     }
 
-    pub(super) fn surface(&self, cx: &mut Context<Backplane>) -> Div {
+    /// The picture, and what the mouse does on it. `picking`: the next press says where to focus and moves nothing.
+    pub(super) fn surface(&self, picking: bool, cx: &mut Context<Backplane>) -> Div {
         let bounds = self.stream.bounds.clone();
         let commands = self.commands.clone();
         let mut pane = div()
             .relative()
-            .w_full()
+            .h_full()
             .flex_1()
-            .min_h_0()
+            .min_w_0()
             .overflow_hidden()
+            .when(picking, |d| d.cursor(CursorStyle::Crosshair))
             .child(
                 canvas(
                     move |b, w, _| {
@@ -147,7 +90,7 @@ impl ChildPane {
                 let _ = p.commands.send(format!("zoom {z} 0 0\n")); // i18n-ok: renderer protocol
                 cx.stop_propagation();
             }))
-            .on_mouse_move(cx.listener(|app, e: &MouseMoveEvent, _, _| {
+            .on_mouse_move(cx.listener(|app, e: &MouseMoveEvent, _, cx| {
                 let Some(p) = app.screens.studio.child.as_mut() else {
                     return;
                 };
@@ -157,7 +100,8 @@ impl ChildPane {
                 let dx = f32::from(e.position.x - old.x);
                 let dy = f32::from(e.position.y - old.y);
                 *old = e.position;
-                match *action {
+                let action = *action;
+                match action {
                     Action::Roll => {
                         let _ = p.commands.send(format!("roll {dx}\n")); // i18n-ok: renderer protocol
                     }
@@ -173,22 +117,17 @@ impl ChildPane {
                     }
                     _ => {}
                 }
+                if matches!(action, Action::Rotate | Action::Pan) && app.screens.studio.stage.state.steered() { cx.notify() }
             }))
             .on_scroll_wheel(cx.listener(|app, e: &ScrollWheelEvent, _, cx| {
                 let Some(p) = app.screens.studio.child.as_ref() else {
                     return;
                 };
                 let (lines, x, y) = mousecfg::delta(&e.delta);
-                p.movement(
-                    mousecfg::solid().scroll(
-                        mousecfg::mods(&e.modifiers),
-                        lines,
-                        x,
-                        y,
-                        mousecfg::invert(),
-                    ),
-                    e.position,
-                );
+                let op = mousecfg::solid().scroll(mousecfg::mods(&e.modifiers), lines, x, y, mousecfg::invert());
+                let pans = matches!(op, Scroll::Pan { .. });
+                p.movement(op, e.position);
+                if pans && app.screens.studio.stage.state.steered() { cx.notify() }
                 cx.stop_propagation();
             }));
         for button in mousecfg::BUTTONS {
@@ -203,7 +142,8 @@ impl ChildPane {
             pane = pane
                 .on_mouse_down(
                     button,
-                    cx.listener(|app, e: &MouseDownEvent, _, _| {
+                    cx.listener(|app, e: &MouseDownEvent, _, cx| {
+                        if app.studio_picked(e, cx) { return }
                         if let Some(p) = app.screens.studio.child.as_mut()
                             && let Some(b) = mousecfg::button(e.button)
                         {
@@ -218,5 +158,18 @@ impl ChildPane {
                 .on_mouse_up_out(button, cx.listener(end));
         }
         pane
+    }
+}
+
+impl Backplane {
+    /// A press on the picture while a focus is picked: where it was, as parts of the picture. False: it is an ordinary press.
+    fn studio_picked(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let st = &mut self.screens.studio;
+        if e.button != MouseButton::Left || !st.stage.state.click_focus { return false }
+        let Some(b) = st.child.as_ref().and_then(|p| *p.stream.bounds.lock().unwrap()) else { return false };
+        let said = st.stage.state.focus_at((e.position.x - b.origin.x) / b.size.width, (e.position.y - b.origin.y) / b.size.height);
+        self.studio_say(said);
+        cx.notify();
+        true
     }
 }
