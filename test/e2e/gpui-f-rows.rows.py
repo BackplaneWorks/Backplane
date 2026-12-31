@@ -245,6 +245,18 @@ if want('F16'):
     trial('settle', 'ctrl shift s', lambda a, b, e, m: (any(x['$'] == 'ThreadSettled' for x in e), 'ThreadSettled in the hub log'))
     log('F16', all(x[2] for x in res), '; '.join('%s %s: %s' % (n, c, 'ok' if ok else 'FAIL (' + w + ')') for n, c, ok, w in res))
 
+# ---- F16-ibus: Ctrl+Shift+U with the caret in the message box behind IBus, which takes that chord for its Unicode entry. Judged by where the words typed next were sent
+if 'F16-ibus' in ONLY:
+    print('    make bub', subprocess.run(['bun', os.path.join(REPO, 'test/cef/hub_rpc.mjs'), str(PORT), P('home/token'), json.dumps([{'m': 'bots.create', 'p': {'name': 'Bub', 'uber': True}}])], capture_output=True, text=True, timeout=30).stdout.strip(), flush=True)
+    until(lambda: any(k.startswith('bot:') for k in ctrls()), 15)
+    said = lambda words: [e for e in events() if e['$'] == 'MessagePosted' and e.get('role') == 'user' and words in (e.get('text') or '')]
+    def focus_box(): r = rects()['composer']; xin('click', int(r['x'] + r['w'] / 2), int(r['y'] + 30)); pause(0.5)
+    sel(1); focus_box(); xin('type', 'typed through ibus'); xin('key', 'Return'); typed = until(lambda: said('typed through ibus'), 10)
+    sel(3); focus_box(); chord('ctrl shift u'); pause(1.5); shot('ibus-uber')
+    focus_box(); xin('type', 'zq words'); xin('key', 'Return'); until(lambda: said('zq words'), 10)
+    to = [e.get('thread') for e in said('zq words')]; shot('ibus-said')
+    log('F16-ibus', bool(typed) and bool(to) and to[0] not in ('t1', 't2', 't3', 't4'), 'typing through IBus was sent=%s; after Ctrl+Shift+U in t3 the next words went to %s (ibus-uber.png)' % (bool(typed), to))
+
 # ---- F17 viewers: the rail's Board, Schematic, 3D and Mech pages on a seeded KiCad board and a STEP part; zoom with the wheel, pan and orbit with the left button
 if want('F17'):
     from PIL import ImageStat

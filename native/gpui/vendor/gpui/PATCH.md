@@ -31,6 +31,10 @@ gpui 0.2.2 (Apache-2.0) vendored without `examples/` (and its `[[example]]` targ
   to the window under the pointer when that is inside it, so a native child (the embedded KiCad pane) took keys typed with the pointer resting over it; the client
   focuses the proxy instead while the keyboard is Backplane's (`viewers/native_child.rs`). A key never propagates above the focus window: the proxy must read it.
 
+- `src/platform/linux/x11/client.rs` (`keeps_from_ime`), `x11/window.rs`, `src/platform.rs` (`on_shortcut_query`), `src/window.rs` (`Window::is_bound`): Ctrl+Shift+U goes to
+  the window, not to the input method, where it is bound and no text is being composed. IBus takes it for its Unicode code entry (an underlined `u`), so the uberbot's
+  shortcut never ran. Where it is not bound (a terminal, or the shortcut cleared or moved in Settings), IBus still has it.
+
 - `src/platform/windows/directx_renderer.rs`: the DirectComposition target is not topmost (`CreateTargetForHwnd(hwnd, false)`), so child windows (the Browser tab's
   Chromium) are composited above gpui's drawing; topmost, DWM put gpui's visual over them and the page could not be seen.
 - `src/platform/windows/window.rs`: only popups get `WS_EX_NOREDIRECTIONBITMAP`: a window without a redirection surface shows nothing of a child that paints through
