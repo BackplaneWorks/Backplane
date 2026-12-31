@@ -68,28 +68,12 @@ impl FarSync {
     pub fn catalog(&self, link: &str) -> Value { self.catalogs.lock().unwrap().get(link).cloned().unwrap_or(json!([])) }
 
     /// Take a batch (blocking fsyncs off the workers) and hand the events to the presenter. Ok((gap, touched_threads)).
+    /// In a task of its own: whoever waits for it may be cut at any moment (its connection ended), and a batch that was stored and then not shown
+    /// was missing from every view until the next start, because the next fetch asks only for what follows the store's head. A batch of the link's
+    /// next connection waits for this one at the mirror gate.
     pub(crate) async fn take_delta(&self, hub: &Arc<Hub>, link: &str, epoch: &str, since: u64, to: u64, items: Vec<Item>) -> anyhow::Result<(bool, Vec<String>)> {
-        let (store, l, e) = (self.store.clone(), link.to_string(), epoch.to_string());
-        // store and fold under the hub's mirror gate: a replay (after a presenter rebuild) snapshots either before this batch is stored
-        // (and this batch is folded after it) or after it is folded, never in between
-        let gate = hub.mirror_gate().await;
-        let t = tokio::task::spawn_blocking(move || store.take(&l, &e, since, to, &items)).await??;
-        // another history starts the mirror over, and forgets the link's old rows first (Fr.forget): the presenter is rebuilt (the
-        // log folded again) and given every mirror, this link's new one included, by the feed (`Hub::forget_mirror`)
-        if t.reset {
-            eprintln!("far: the mirror of {link} started over (another history)");
-            hub.mirrors().forget(link);
-            drop(gate); // (the rebuild takes the gate itself; its replay gives the new history)
-            if !hub.forget_mirror().await {
-                // the presenter would not restart: its old rows stay, the new ones are folded anyway, and it is said
-                eprintln!("far: the presenter did not restart; the old rows of {link} stay beside the new history");
-                fold_in_chunks(hub, link, &t.events).await;
-            }
-        } else if !t.events.is_empty() { for c in t.events.chunks(500) { hub.fold_mirror_held(link, c).await } }
-        // a window showing a thread of that machine draws its new entries now (a mirror's lines grow no local log, which is what wakes the views otherwise;
-        // Nov 11: a window that followed Bub to boat-hub kept the four messages it opened with)
-        if !t.events.is_empty() { hub.bump_views(); }
-        Ok((t.got.gap, t.touched))
+        let (hub, store, peering, link, epoch) = (hub.clone(), self.store.clone(), self.peering.clone(), link.to_string(), epoch.to_string());
+        tokio::spawn(async move { store_and_show(&hub, &store, &peering, &link, &epoch, since, to, items).await }).await?
     }
 
     /// Take a batch (blocking fsyncs off the workers) and hand the events to the presenter. Ok(gap).
@@ -173,13 +157,44 @@ impl FarSync {
     }
 }
 
+async fn store_and_show(hub: &Arc<Hub>, store: &Arc<FarStore>, peering: &Peering, link: &str, epoch: &str, since: u64, to: u64, items: Vec<Item>) -> anyhow::Result<(bool, Vec<String>)> {
+    // store and fold under the hub's mirror gate: a replay (after a presenter rebuild) snapshots either before this batch is stored
+    // (and this batch is folded after it) or after it is folded, never in between
+    let gate = hub.mirror_gate().await;
+    // (removed while this waited: its mirror does not come back)
+    anyhow::ensure!(!peering.table.with(|p| p.peer(link).is_some_and(|r| r.revoked)), "no longer linked");
+    let behind = store.behind(link);
+    let (s, l, e) = (store.clone(), link.to_string(), epoch.to_string());
+    let t = tokio::task::spawn_blocking(move || s.take(&l, &e, since, to, &items)).await??;
+    // another history starts the mirror over, and forgets the link's old rows first (Fr.forget): the presenter is rebuilt (the
+    // log folded again) and given every mirror, this link's new one included, by the feed (`Hub::forget_mirror`)
+    if t.reset {
+        eprintln!("far: the mirror of {link} started over (another history)");
+        hub.mirrors().forget(link);
+        drop(gate); // (the rebuild takes the gate itself; its replay gives the new history)
+        if !hub.forget_mirror().await {
+            // the presenter would not restart: its old rows stay, the new ones are folded anyway, and it is said
+            eprintln!("far: the presenter did not restart; the old rows of {link} stay beside the new history");
+            fold_in_chunks(hub, link, &t.events).await;
+        }
+    } else if behind { give_whole(hub, store, link).await } // (what an earlier batch left unshown, and this one)
+    else {
+        for c in t.events.chunks(500) { hub.fold_mirror_held(link, c).await }
+        store.set_shown(link, t.got.head);
+    }
+    // a window showing a thread of that machine draws its new entries now (a mirror's lines grow no local log, which is what wakes the views otherwise;
+    // Nov 11: a window that followed Bub to boat-hub kept the four messages it opened with)
+    if behind || !t.events.is_empty() { hub.bump_views(); }
+    Ok((t.got.gap, t.touched))
+}
+
 /// Events to the presenter a chunk at a time, so one frame is never a whole history.
 pub async fn fold_in_chunks(hub: &Arc<Hub>, link: &str, events: &[Value]) { for c in events.chunks(500) { hub.fold_mirror(link, c).await } }
 /// One link's whole mirror, read and folded off the async workers, then shown at once (`Mirrors::replace`), and to the presenter's helper a
 /// chunk at a time. The caller holds the mirror gate (snapshot and fold together, against the pushes and a rebuild).
 pub async fn give_whole(hub: &Arc<Hub>, store: &Arc<FarStore>, link: &str) {
     let (h, s, l) = (hub.clone(), store.clone(), link.to_string());
-    match tokio::task::spawn_blocking(move || { let ev = s.replay_events(&l); h.mirrors().replace(&l, &ev); ev }).await {
+    match tokio::task::spawn_blocking(move || { let (head, ev) = (s.head(&l), s.replay_events(&l)); h.mirrors().replace(&l, &ev); s.set_shown(&l, head); ev }).await {
         Ok(ev) => if !hub.presenter.absent() { for c in ev.chunks(500) { hub.present_mirror(c).await } },
         Err(e) => eprintln!("far: could not give the mirror of {link} again: {e}"),
     }

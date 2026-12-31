@@ -263,6 +263,8 @@ struct Mirror {
     pages: Mutex<HotPageCache>,
     /// What `load` folded, for the one replay that follows a start; none after it (`replay_events` reads the disk then).
     replay: Mutex<Option<ReplayAcc>>,
+    /// How far the views were given this mirror (`FarStore::behind`). Written with the hub's mirror gate held.
+    shown: AtomicU64,
     #[cfg(test)]
     load_stats: LoadStats,
 }
@@ -402,6 +404,7 @@ impl Mirror {
             bots: Default::default(),
             pages: Default::default(),
             replay: Default::default(),
+            shown: AtomicU64::new(0),
             #[cfg(test)]
             load_stats: LoadStats::default(),
         })
@@ -520,6 +523,7 @@ impl Mirror {
                 bots: RwLock::new(bots),
                 pages: Default::default(),
                 replay: Mutex::new(Some(replay)),
+                shown: AtomicU64::new(0),
                 #[cfg(test)]
                 load_stats: stats,
             });
@@ -582,6 +586,7 @@ impl Mirror {
             bots: RwLock::new(bots),
             pages: Default::default(),
             replay: Mutex::new(Some(replay)),
+            shown: AtomicU64::new(0),
             #[cfg(test)]
             load_stats: stats,
         })
@@ -603,6 +608,10 @@ impl FarStore {
     }
     fn get(&self, link: &str) -> Option<Arc<Mirror>> { self.m.read().unwrap().get(link).cloned() }
     pub fn head(&self, link: &str) -> u64 { self.get(link).map_or(0, |m| m.w.lock().unwrap().head) }
+    /// Whether more of this mirror is on the disk than the views were given: a start, before the mirrors are given, or a batch whose showing did not come to its end.
+    pub fn behind(&self, link: &str) -> bool { self.get(link).is_some_and(|m| m.shown.load(Ordering::Relaxed) != m.w.lock().unwrap().head) }
+    /// The views have all of this mirror up to `head`.
+    pub fn set_shown(&self, link: &str, head: u64) { if let Some(m) = self.get(link) { m.shown.store(head, Ordering::Relaxed) } }
     pub fn epoch(&self, link: &str) -> String { self.get(link).map(|m| m.w.lock().unwrap().epoch.clone()).unwrap_or_default() }
     pub fn links(&self) -> Vec<String> { let mut v: Vec<String> = self.m.read().unwrap().keys().cloned().collect(); v.sort(); v }
     /// Fr.recv: a batch from `link` that follows `since` and ends at `to`. A different epoch starts the mirror over; a
