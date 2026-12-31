@@ -89,6 +89,29 @@ for (const [name, launch] of browsers) {
       assert.deepEqual(await sent(), out, JSON.stringify(typed));
       await box.fill("");
     }
+    // files that come with a paste go in as dropped ones do: what the box takes is attached, the others are named with their kind
+    const give = (type, files, text = "") => page.evaluate(([type, files, text]) => {
+      const data = new DataTransfer();
+      if (text) data.setData("text/plain", text);
+      for (const [name, mime] of files) data.items.add(new File(["x"], name, { type: mime }));
+      const e = type === "paste" ? Object.defineProperty(new Event(type, { bubbles: true, cancelable: true }), "clipboardData", { value: data }) // Firefox takes none
+        : new DragEvent(type, { dataTransfer: data, bubbles: true, cancelable: true });
+      const own = document.querySelector("#box textarea").dispatchEvent(e); // true: left to the browser
+      const box = document.querySelector("#box"), said = box.querySelector(".bp-composer-err:not(.bp-hidden)")?.textContent ?? "";
+      const kept = view.getAttachments().map((a) => a.name);
+      view.setAttachments([]); view.setDraft(""); view.clearError();
+      return { own, kept, said };
+    }, [type, files, text]);
+    const png = ["a.png", "image/png"], pdf = ["c.pdf", "application/pdf"], csv = ["b.csv", "text/csv"], zip = ["d.zip", "application/zip"], bare = ["folder", ""];
+    const says = "Unsupported media type: ";
+    for (const type of ["paste", "drop"]) {
+      assert.deepEqual(await give(type, [csv, png, zip, pdf]), { own: false, kept: ["a.png", "c.pdf"], said: `${says}b.csv (text/csv), d.zip (application/zip)` }, type);
+      assert.deepEqual(await give(type, [csv, bare]), { own: false, kept: [], said: `${says}b.csv (text/csv), folder` }, type);
+    }
+    assert.deepEqual(await give("paste", [png], "words"), { own: false, kept: ["a.png"], said: "" }, "text and a picture, as ever");
+    assert.deepEqual(await give("paste", [["x.svg", "image/svg+xml"]], "words"), { own: true, kept: [], said: "" }, "text is not lost to a file");
+    assert.deepEqual(await give("paste", [], "words"), { own: true, kept: [], said: "" });
+
     // a selection over prose, code and a table copies as lines, rows and cells; partly selected blocks as far as they are selected
     await page.evaluate((texts) => chat.setThread({ id: "t" }, texts.map((text, i) => (
       { id: `e${i}`, kind: i === 1 ? "user" : "assistant", at: 1700000000000, text })), false, null, null), [ANSWER, "Thanks,\nall good", "Second `make all` answer"]);
