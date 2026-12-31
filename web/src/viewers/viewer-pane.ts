@@ -50,6 +50,7 @@ import { newMechPickerState, renderMechPicker, renderMechStrip, type MechCatalog
 import {
   HistoryStripState,
   matchesCompareKey,
+  plotOffer,
   SOLID_VIEW_PRESETS,
   type ViewerRef,
 } from "./viewer-tools";
@@ -2287,9 +2288,9 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         const kept = solid3d.keptToken();
         if (kept) params.kept = kept;
       }
-      if ((page === "board" || page === "schematic" || page === "gerbers") && !force && api.hub.hasFeature("keptChunks")) {
-        params.keptChunks = Array.from(chunkCache.keys());
-      }
+      const plainBoard = page === "3d" && !capture && !!studioBoard(selectedPath, filesInfo.pcb);
+      const offer = plotOffer(page, plainBoard, force, api.hub.hasFeature("keptChunks"), chunkCache);
+      if (offer) params.keptChunks = offer;
     }
 
     watchPending = true;
