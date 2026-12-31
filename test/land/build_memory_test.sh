@@ -54,8 +54,8 @@ outside() { local k o; k=$(cd "$d" && pwd -P)
 main_first() { q a 13000 @a; await +a; q main 16000 0.5 BQ_MAIN=1; await_slot slot.main; q c 13000 0.1; await_log c 'waiting for '; q e 3000 0.1; await_log e 'waiting for '; : > "$d/a"; await -c; await -e
   case "$(got)" in "+a -a +main "*|"+a -a +e -e +main "*) ;; *) fail "not main after a: $(got)";; esac; case "$(got)" in *"+main -main"*|*"+main +e"*|*"+e -e +main "*) ;; *) fail "beside main: $(got)";; esac; }
 # main looks once a second: a heavy job that looks first, once what main waits for has ended, does not take main's memory (main is stopped here meanwhile)
-main_kept() { q a 13000 @a; await +a; q main 16000 0.1 BQ_MAIN=1; local m=$!; await_log main 'waiting'; q c 13000 0.1; await_log c 'waiting for '
-  pkill -STOP -P "$m" 2> /dev/null || :; kill -STOP "$m"; : > "$d/a"; await -a; sleep 3; local early; early=$(got); kill -CONT "$m"; pkill -CONT -P "$m" 2> /dev/null || :
+main_kept() { q a 13000 @a; await +a; q main 16000 0.1 BQ_MAIN=1 setsid; local m=$!; pids[${#pids[@]}-1]=-$m; await_log main 'waiting'; q c 13000 0.1; await_log c 'waiting for '
+  kill -STOP -- "-$m"; : > "$d/a"; await -a; sleep 3; local early; early=$(got); kill -CONT -- "-$m"
   await -c; [ "$early" = "+a -a " ] || fail "a heavy job took the memory main waits for: $early"; is "+a -a +main -main +c -c"; }
 # a job of an older worktree says no weight: its command line does (where /proc/locks names no holders it counts as the heaviest: `unknown`)
 older() { ( exec 6> "$d/probe"; flock -n 6; grep -q "FLOCK.*:$(stat -c %i "$d/probe") " /proc/locks ) || { echo "build_memory: older: no lock is listed in /proc/locks here: left out"; return 0; }
@@ -89,6 +89,6 @@ weights() { local w=/r/.backplane/worktrees/w
     for small in $BQ_MB_HUB_CHECK $BQ_MB_VIEWER $BQ_MB_WINDOW; do bq_fits "$small" || fail "$small does not fit beside $big"; done
     for small in $BQ_MB_HUB_TEST $BQ_MB_HUB $BQ_MB_HUB_CHECK_ALL $BQ_MB_FULL; do ! bq_fits "$small" || fail "$small fits beside $big"; done; done; }
 all="heavy together at_once alone small_first first_on_time beside_first long_wait one_passer outside main_first main_kept older unknown stuck tests_run weights"; run=(${*:-$all}); jobs=(); bad=0
-for c in "${run[@]}"; do ( trap 'for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2> /dev/null || :; done' EXIT; pids=(); new "$c"; "$c" ) & jobs+=($!); done
+for c in "${run[@]}"; do ( trap 'for p in ${pids[@]+"${pids[@]}"}; do kill -CONT -- "$p" 2> /dev/null || :; kill -- "$p" 2> /dev/null || :; done' EXIT; pids=(); new "$c"; "$c" ) & jobs+=($!); done
 for i in "${!run[@]}"; do if wait "${jobs[$i]}"; then echo "build_memory: ${run[$i]} ok"; else echo "build_memory: ${run[$i]} FAILED"; bad=1; fi; done
 [ "$bad" = 0 ] && echo "build_memory_test: all passed"; exit "$bad"
