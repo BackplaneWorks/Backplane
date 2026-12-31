@@ -13,7 +13,7 @@ pub struct Opts { pub home: PathBuf, pub port: u16, pub host: String, pub builds
 struct Times { probe: u64, misses: u32, stable: u64, stall: u64, boot: u64, floor: u64, warn: u64 }
 fn env(n: &str, d: u64) -> u64 { std::env::var(n).ok().and_then(|v| v.parse().ok()).unwrap_or(d) }
 
-struct Guard { o: Opts, d: Dir, b: Option<Builds>, t: Tuning, tm: Times, build: String, mode: Mode, skip: Vec<String>, hist: Vec<Fail>, remote: Vec<u64>, why: String, hub_pid: u32, state: &'static str, stable: bool, last_req: Value, since: u64, probation: Option<String>, low: Vec<String>, space_at: Option<Instant>, swept: Vec<String>, sweep: Option<(Child, Instant)>, down: Vec<String>, down_before: Vec<String>, /** the hub before this start ended badly (a crash, a hang): it tells its clients so (BACKPLANE_PREV_END) */ crashed: bool, lock: File, rescue_state: plan::RescueState, _guard_lock: Option<File> }
+struct Guard { o: Opts, d: Dir, b: Option<Builds>, t: Tuning, tm: Times, build: String, mode: Mode, skip: Vec<String>, hist: Vec<Fail>, remote: Vec<u64>, why: String, hub_pid: u32, state: &'static str, stable: bool, last_req: Value, since: u64, probation: Option<String>, /** this build came in place of another by a roll back, `use` or a fall back: once it has proved itself CURRENT names it */ moved: bool, low: Vec<String>, space_at: Option<Instant>, swept: Vec<String>, sweep: Option<(Child, Instant)>, down: Vec<String>, down_before: Vec<String>, /** the hub before this start ended badly (a crash, a hang): it tells its clients so (BACKPLANE_PREV_END) */ crashed: bool, lock: File, rescue_state: plan::RescueState, _guard_lock: Option<File> }
 
 /// What a request changed.
 enum Move { Nothing, Restart, Exit }
@@ -345,9 +345,9 @@ impl Guard {
                 let to = target.unwrap_or_default();
                 if let Some(b) = &self.b { b.mark_bad(&self.build, &format!("rolled back by {from}")); }
                 self.alert("Rolled back", &format!("asked from {from}"), &format!("{} marked bad, now on {}", Self::short(&self.build), Self::short(&to)));
-                self.set_aside_checkpoints(); self.build = to; self.mode = Mode::Normal; self.answer(&id, true, "rolling back");
+                self.set_aside_checkpoints(); self.build = to; self.moved = true; self.mode = Mode::Normal; self.answer(&id, true, "rolling back");
             }
-            Action::Use(b) => { if let Some(x) = &self.b { x.clear_bad(&b); } self.set_aside_checkpoints(); self.probation = None; self.build = b; self.mode = Mode::Normal; self.answer(&id, true, "switching build") }
+            Action::Use(b) => { if let Some(x) = &self.b { x.clear_bad(&b); } self.set_aside_checkpoints(); self.probation = None; self.build = b; self.moved = true; self.mode = Mode::Normal; self.answer(&id, true, "switching build") }
             Action::Update(b) => {
                 if self.bad().contains(&b) { self.answer(&id, false, &format!("{b} is marked bad")); return Move::Nothing }
                 self.probation = Some(self.build.clone()); self.down_before = self.down.clone(); self.keep_checkpoints(); self.build = b; self.mode = Mode::Normal; self.answer(&id, true, "updating");
@@ -442,7 +442,10 @@ impl Guard {
                         let body = serde_json::from_str::<Value>(&said).unwrap_or(Value::Null);
                         let busy = plan::holds_proof(&body);
                         if busy { ready_at = Some(now_awake); }
-                        if plan::proven(well, &body, self.stable, now_awake.saturating_sub(at), self.tm.stable) { self.stable = true; self.hist.retain(|f| f.kind != plan::FailKind::External); self.d.add_good(&self.build); self.pin(); say(&format!("{} started cleanly", Self::short(&self.build))); if self.probation.take().is_some() { self.drop_kept(); if let Some(b) = &self.b { b.refresh_guard(&self.build); b.publish(&self.build); } } self.publish(); }
+                        if plan::proven(well, &body, self.stable, now_awake.saturating_sub(at), self.tm.stable) { self.stable = true; self.hist.retain(|f| f.kind != plan::FailKind::External); self.d.add_good(&self.build); self.pin(); say(&format!("{} started cleanly", Self::short(&self.build))); let tried = self.probation.take().is_some();
+                            // CURRENT is the build whose app opens, and the window moves to it: after a way back it named the build left for good
+                            if tried { self.drop_kept(); if let Some(b) = &self.b { b.refresh_guard(&self.build); } }
+                            if std::mem::take(&mut self.moved) || tried { if let Some(b) = &self.b { b.publish(&self.build); } } self.publish(); }
                     }
                 }
             }
@@ -567,7 +570,7 @@ impl Guard {
                     if let Some(x) = &self.b { x.mark_bad(&from, &why); }
                     self.alert(&format!("Build {} would not run", Self::short(&from)), &why, &format!("marked it bad, back on {}", Self::short(&to)));
                     if self.probation.as_ref() == Some(&to) { self.put_checkpoints_back() } else { self.set_aside_checkpoints() }
-                    self.probation = None; self.build = to;
+                    self.probation = None; self.build = to; self.moved = true;
                 }
                 Next::Safe { build, .. } => {
                     if let Some(s) = self.step_that_failed() { if !self.skip.contains(&s) { self.skip.push(s); } }
@@ -681,7 +684,7 @@ pub fn run(o: Opts) -> i32 {
     let tm = Times { probe: env("BACKPLANE_GUARD_PROBE", 5), misses: env("BACKPLANE_GUARD_MISSES", 6) as u32, stable: env("BACKPLANE_GUARD_STABLE", 60), stall: env("BACKPLANE_GUARD_STALL", 300), boot: env("BACKPLANE_GUARD_BOOT", 900), floor: env("BACKPLANE_GUARD_MIN_FREE", 1 << 30), warn: env("BACKPLANE_DISK_WARN_GB", 75).saturating_mul(1_000_000_000) };
     let mode = if o.safe { Mode::Safe } else { Mode::Normal };
     let rescue_state = plan::RescueState { active: d.open_alert("Hub is down") };
-    let mut g = Guard { d, b, t, tm, build, mode, skip: vec![], hist: vec![], remote: vec![], why: String::new(), hub_pid: 0, state: "starting", stable: false, last_req: Value::Null, since: now(), probation: None, low: vec![], space_at: None, swept: vec![], sweep: None, down: vec![], down_before: vec![], crashed: false, lock, rescue_state, _guard_lock, o };
+    let mut g = Guard { d, b, t, tm, build, mode, skip: vec![], hist: vec![], remote: vec![], why: String::new(), hub_pid: 0, state: "starting", stable: false, last_req: Value::Null, since: now(), probation: None, moved: false, low: vec![], space_at: None, swept: vec![], sweep: None, down: vec![], down_before: vec![], crashed: false, lock, rescue_state, _guard_lock, o };
     // a build already marked bad is not started: the newest one that is not
     if bad.contains(&g.build) { if let Some(to) = g.rollback_to() { say(&format!("{} is marked bad: starting {to}", g.build)); g.build = to; } }
     g.pin(); g.go()
