@@ -1,3 +1,4 @@
+import { resumed } from "./pair-resume";
 import { sidebarDesign, designFiles, type DesignFiles, type DesignPaths } from "./sidebar-design";
 import { PressOnce } from "./press-once";
 import { closeOutside } from "./backdrop";
@@ -4881,6 +4882,7 @@ function mountPopoutApp(spec: PopoutSpec): void {
 }
 
 function boot(): void {
+  resumed(() => sessionStorage);
   const params = new URLSearchParams(window.location.search);
   if (params.get("mode") === "wasm" || window.location.hash === "#wasm") {
     window.location.replace("/wasm.html" + window.location.search);
