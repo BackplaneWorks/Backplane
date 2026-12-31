@@ -29,23 +29,28 @@ pub fn local_now() -> (i32, i32, i32, i32, i32, i32) {
     let tm = unsafe { let mut tm: libc::tm = std::mem::zeroed(); libc::localtime_r(&secs, &mut tm); tm };
     (tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec)
 }
-/// Local (hour 0-23, minute 0-59) for a unix timestamp in milliseconds.
+/// Local (year, month 1-12, day 1-31, hour 0-23, minute 0-59) for a unix timestamp in milliseconds.
 #[cfg(unix)]
-pub fn local_hm(ms: i64) -> (u32, u32) {
+pub fn local_ymdhm(ms: i64) -> (i32, u32, u32, u32, u32) {
     let secs = ms.div_euclid(1000) as libc::time_t;
     // SAFETY: both pointers are to live locals; localtime_r writes only to `tm`.
     let tm = unsafe { let mut tm: libc::tm = std::mem::zeroed(); libc::localtime_r(&secs, &mut tm); tm };
-    (tm.tm_hour.clamp(0, 23) as u32, tm.tm_min.clamp(0, 59) as u32)
+    (tm.tm_year + 1900, (tm.tm_mon + 1).clamp(1, 12) as u32, tm.tm_mday.clamp(1, 31) as u32, tm.tm_hour.clamp(0, 23) as u32, tm.tm_min.clamp(0, 59) as u32)
+}
+/// Local (hour 0-23, minute 0-59) for a unix timestamp in milliseconds.
+#[cfg(unix)]
+pub fn local_hm(ms: i64) -> (u32, u32) {
+    let (_, _, _, h, m) = local_ymdhm(ms);
+    (h, m)
 }
 #[cfg(windows)]
 pub fn local_now() -> (i32, i32, i32, i32, i32, i32) {
     let t = unsafe { let mut t = std::mem::zeroed(); windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t); t };
     (t.wYear as i32, t.wMonth as i32, t.wDay as i32, t.wHour as i32, t.wMinute as i32, t.wSecond as i32)
 }
-/// Local (hour 0-23, minute 0-59) for a unix timestamp in milliseconds.
+/// Local (year, month 1-12, day 1-31, hour 0-23, minute 0-59) for a unix timestamp in milliseconds.
 #[cfg(windows)]
-pub fn local_hm(ms: i64) -> (u32, u32) {
-    // Derive the current local UTC offset from GetLocalTime vs GetSystemTime (both in Win32_System_SystemInformation).
+pub fn local_ymdhm(ms: i64) -> (i32, u32, u32, u32, u32) {
     let (lt, ut) = unsafe {
         let mut lt = std::mem::zeroed();
         let mut ut = std::mem::zeroed();
@@ -55,8 +60,26 @@ pub fn local_hm(ms: i64) -> (u32, u32) {
     };
     let mut off_min = (lt.wHour as i64 * 60 + lt.wMinute as i64) - (ut.wHour as i64 * 60 + ut.wMinute as i64);
     if off_min > 720 { off_min -= 1440; } else if off_min < -720 { off_min += 1440; }
-    let mins = (ms.div_euclid(60_000) + off_min).rem_euclid(1440);
-    ((mins / 60) as u32, (mins % 60) as u32)
+    let local_secs = ms.div_euclid(1000) + off_min * 60;
+    let days = local_secs.div_euclid(86_400);
+    let rem = local_secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = (if m <= 2 { y + 1 } else { y }) as i32;
+    (y, m, d, (rem / 3_600) as u32, ((rem % 3_600) / 60) as u32)
+}
+/// Local (hour 0-23, minute 0-59) for a unix timestamp in milliseconds.
+#[cfg(windows)]
+pub fn local_hm(ms: i64) -> (u32, u32) {
+    let (_, _, _, h, m) = local_ymdhm(ms);
+    (h, m)
 }
 
 /// A folder only this user may enter (0700). Windows: the user's profile folders are already private.
