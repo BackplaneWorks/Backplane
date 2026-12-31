@@ -497,6 +497,7 @@ async function buildInto(outDir: string): Promise<void> {
     "chat-feed", "dom", "image-upload", "picture-again", "small-picture", "snapshot-cache",
     "i18n", "picture-state", "message-delete", "md", "sidebar", "model-picker-model",
   ].map((n) => join(SRC_DIR, n)));
+  const ADDPROJECT_SHARED = new Set(["dom", "i18n"].map((n) => join(SRC_DIR, n)));
   const sharedPlugin = (name: string, set: Set<string>): Bun.BunPlugin => ({
     name,
     setup(build) {
@@ -508,6 +509,7 @@ async function buildInto(outDir: string): Promise<void> {
   const settingsSharedPlugin = sharedPlugin("backplane-settings-shared", SETTINGS_SHARED);
   const mgmtSharedPlugin = sharedPlugin("backplane-mgmt-shared", MGMT_SHARED);
   const swarmSharedPlugin = sharedPlugin("backplane-swarm-shared", SWARM_SHARED);
+  const addProjectSharedPlugin = sharedPlugin("backplane-addproject-shared", ADDPROJECT_SHARED);
 
   // Keep vendored @xterm/xterm@5.5.0 verbatim on disk while replacing its 3 inline-style
   // DOM calls with CSP-safe Constructable Stylesheets (`adoptedStyleSheets`) + CSSOM `setProperty`.
@@ -571,6 +573,7 @@ async function buildInto(outDir: string): Promise<void> {
     [[join(SRC_DIR, "settings.ts")], i18nSource, [settingsSharedPlugin]],
     [[join(SRC_DIR, "mgmt.ts")], i18nSource, [mgmtSharedPlugin]],
     [[join(SRC_DIR, "swarm.ts")], i18nSource, [swarmSharedPlugin]],
+    [[join(SRC_DIR, "addproject.ts")], i18nSource, [addProjectSharedPlugin]],
     [[pair], buildI18nBundle(literalI18nKeys([pair])).source],
     // the cat lounge at the end of Settings, Agents: loaded by the first press on its paw, its words with it
     [[lounge], buildI18nBundle(literalI18nKeys([lounge])).source],
@@ -611,7 +614,7 @@ async function buildInto(outDir: string): Promise<void> {
   }
   // a name a lazy chunk imports and app.js does not export would stop it from loading in the browser
   const given = new Set([...readFileSync(join(assetsDir, "app.js"), "utf8").matchAll(/export\s*\{([^}]*)\}/g)].flatMap((m) => m[1].split(",").map((x) => x.trim().split(/\s+as\s+/).pop())));
-  for (const chunk of ["viewer-pane.js", "settings.js", "mgmt.js", "swarm.js"]) {
+  for (const chunk of ["viewer-pane.js", "settings.js", "mgmt.js", "swarm.js", "addproject.js"]) {
     for (const m of readFileSync(join(assetsDir, chunk), "utf8").matchAll(/import\s*\{([^}]*)\}\s*from\s*"\.\/app\.js"/g)) {
       const missing = m[1].split(",").map((x) => x.trim().split(/\s+as\s+/)[0]).filter((n) => !given.has(n));
       if (missing.length) { console.error(`${chunk} imports from app.js what it does not export: ${missing.join(", ")}`); process.exit(1); }

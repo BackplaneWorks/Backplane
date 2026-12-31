@@ -14,7 +14,7 @@ import {connectKeys,isAltGr,matchesKey,refreshKeys,shortcut,shortcutKey} from ".
 // with PR #1367 `has` reconciliation + `railGen` staleness guard, and Settings › Devices modal.
 import { HeldReply } from "./held-reply";
 import type { AccountsPanel } from "./accounts";
-import { AddProjectDialog } from "./addproject";
+import { LazyAddProjectDialog } from "./addproject-lazy";
 import { DEV_PROFILE, devStart } from "./dev-profile";
 import { workspacePhase } from "./workspace";
 import { SnapshotCache } from "./snapshot-cache";
@@ -1851,7 +1851,7 @@ function mountApp(): void {
   new ResizeObserver(placeCreate).observe(sidebarEl);
   refreshCreate();
   window.addEventListener("bp-keybinds-changed", refreshCreate);
-  const addProject = new AddProjectDialog(root, {
+  const addProject = new LazyAddProjectDialog(root, {
     hub,
     onProjectAdded: (project) => {
       // as a phone does after project.add (no starter thread from the hub): its first thread, opened
@@ -2076,7 +2076,7 @@ function mountApp(): void {
   function scheduleIdlePrefetch(): void {
     if (prefetched) return;
     prefetched = true;
-    const run = () => { settings.prefetch(); mgmt.prefetch(); swarmView.prefetch(); viewerPrefetchGate.markBasePrefetched(); };
+    const run = () => { settings.prefetch(); mgmt.prefetch(); swarmView.prefetch(); addProject.prefetch(); viewerPrefetchGate.markBasePrefetched(); };
     requestAnimationFrame(() => {
       const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number }).requestIdleCallback;
       if (ric) ric(run, { timeout: 1500 });

@@ -20,6 +20,7 @@ const REFUSED_WORDS: &[&str] = &["/secret"];
 
 /// Every path of this hub the client names: (as it stands in the source up to a parameter, method, a request for it).
 const PATHS: &[(&str, &str, &str)] = &[
+    ("/assets/addproject.js", "GET", "/assets/addproject.js"),
     ("/assets/cat-lounge.js", "GET", "/assets/cat-lounge.js"),
     ("/assets/editor.js", "GET", "/assets/editor.js"),
     ("/assets/favicon-light.svg", "GET", "/assets/favicon-light.svg"),
