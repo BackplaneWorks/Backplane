@@ -345,6 +345,19 @@ fn usage_score_live(profile: &Value, now: u64, model: &str) -> Option<u32> {
     }
     used.map(|u| 100_000u32.saturating_sub(u))
 }
+/// How old a reading may be for the choice between accounts: the inventory keeps one that does not change for [`KEEP_S`](super::provider_usage::KEEP_S), and the next look
+/// comes up to five minutes and a little later.
+const CHOICE_S: u64 = super::provider_usage::KEEP_S + 360;
+/// Usage.rank: what the choice between accounts goes by: the score, and for a reading a few minutes old what it said. An account nobody uses reports the same numbers again
+/// and again, so its reading is the one that is old: it is not to come after one that is nearly out.
+fn rank(profile: &Value, now: u64, model: &str) -> u32 {
+    usage_score(profile, now, model).or_else(|| {
+        let at = profile["allowance"]["at"].as_u64().unwrap_or(0);
+        if at == 0 || at > now || now - at > CHOICE_S || !matches!(profile["allowance"]["state"].as_str(), Some("ok" | "stale")) { return None }
+        let mut p = profile.clone(); p["allowance"]["state"] = json!("ok"); p["allowance"]["at"] = json!(now);
+        usage_score(&p, now, model)
+    }).unwrap_or(0)
+}
 /// The other logins of the same identity as this one (`id` "" is the CLI's own login): an added account the inventory marks `sameAsDefault` (accounts_io `same_login`) is the
 /// CLI's own login under another name, so the two are one account to failover: out on one is out on the other, and a request that ran out on one never moves to the other.
 /// Nov 13: the default login and an added account were both person@example.com, and the menu showed them as two accounts.
@@ -371,8 +384,8 @@ pub fn pick_account(profiles: &[Value], get: &dyn Fn(&str) -> String, now: u64, 
 /// Pick.account among the profiles `ok` lets through; every profile still counts for the holds of the ones of the same identity (`login_held`).
 fn pick_where(profiles: &[Value], get: &dyn Fn(&str) -> String, now: u64, provider: &str, model: &str, ok: &dyn Fn(&Value) -> bool) -> Option<Value> {
     let xs: Vec<&Value> = profiles.iter().filter(|p| ok(p) && eligible(get, now, provider, model, p) && !login_held(get, profiles, provider, p["id"].as_str().unwrap_or(""), p["epoch"].as_u64().unwrap_or(0), model, now)).collect();
-    let mut best = *xs.first()?; let mut score = usage_score(best, now, model).unwrap_or(0);
-    for p in xs.iter().skip(1) { let v = usage_score(p, now, model).unwrap_or(0); if v > score { best = p; score = v } }
+    let mut best = *xs.first()?; let mut score = rank(best, now, model);
+    for p in xs.iter().skip(1) { let v = rank(p, now, model); if v > score { best = p; score = v } }
     Some(best.clone())
 }
 /// Pick.account without the accounts this request already ran out on: a request never goes back to one, whatever its hold says now. A profile of the same identity as one it
@@ -586,6 +599,14 @@ mod tests {
 
     use super::*; 
 
+    #[test] fn an_idle_account_is_chosen_before_one_that_is_nearly_out_although_its_reading_is_older() {
+        let p = |id: &str, used: f64, at: u64, state: &str| serde_json::json!({"id":id,"provider":"claude","epoch":1,"state":"connected","catalog":[],"allowance":{"state":state,"at":at,"windows":[{"scope":"five_hour","used_percent":used,"resets_at":99_000}]}});
+        let none = |_: &str| String::new(); let pick = |ps: &[Value]| super::pick_account(ps, &none, 10_000, "claude", "").unwrap()["id"].as_str().unwrap().to_string();
+        for (age, state) in [(301, "ok"), (330, "ok"), (361, "stale"), (1800, "ok"), (2160, "ok")] { assert_eq!(pick(&[p("low", 97.0, 9_990, "ok"), p("idle", 2.0, 10_000 - age, state)]), "idle", "read {age} s ago") }
+        assert_eq!(pick(&[p("low", 97.0, 9_990, "ok"), p("old", 2.0, 10_000 - 2161, "ok")]), "low", "a reading this old says nothing");
+        assert_eq!(pick(&[p("low", 97.0, 9_990, "ok"), p("failed", 2.0, 9_990, "unavailable")]), "low");
+        assert!(super::usage_score(&p("idle", 2.0, 9_600, "ok"), 10_000, "").is_none(), "what is shown of it, and what ends a hold, still wants a new reading");
+    }
     #[test] fn a_gateway_account_is_never_another_accounts_stand_in() {
         let ok = serde_json::json!({"state":"ok","at":1000,"windows":[{"scope":"five_hour","used_percent":10.0}]});
         let p = |id: &str, kind: &str| serde_json::json!({"id":id,"provider":"claude","kind":kind,"epoch":1,"state":"connected","catalog":[],"allowance":ok.clone()});
