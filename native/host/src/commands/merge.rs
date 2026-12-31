@@ -149,12 +149,46 @@ fn process_in(wt: &str) -> bool {
 
 /// Removes a landed lane's worktree and branch: nothing when the worktree has uncommitted work. True when it went.
 async fn clean_up(root: &str, th: &str, branch: &str, wt: &str) -> bool {
-    let mut branches = vec![branch.to_string()];
-    if ours(wt) && std::path::Path::new(wt).join(".git").exists() {
+    // The worktree HEAD can be a different branch. An absent reflog also looks
+    // like an empty lane. Check the actual refs independently before removing either.
+    let safe = |b: String| async move {
+        let reference = format!("refs/heads/{b}");
+        let tip = git::run_ro(root, &["rev-parse", "--verify", "-q", &reference]).await;
+        if tip.code == 1 { return None }
+        if tip.code != 0 { return Some(false) }
+        Some(match lane(&NotIn::default(), root, &b, "").await {
+            Lane::Landed(_) => true,
+            Lane::Pending => false,
+            Lane::Empty => {
+                let refs = git::run_ro(root, &[&["for-each-ref", "--format=%(refname)", "--contains", tip.out.trim()], MAINS].concat()).await;
+                refs.code == 0 && refs.out.lines().any(|r| MAINS.contains(&r))
+            }
+        })
+    };
+    let mut branches = match safe(branch.to_string()).await {
+        Some(true) => vec![branch.to_string()],
+        Some(false) => return false,
+        None => vec![], // never delete a ref created after the lookup
+    };
+    let present = std::path::Path::new(wt).join(".git");
+    if ours(wt) && match present.try_exists() { Ok(yes) => yes, Err(_) => return false } {
         let st = git::run_ro(wt, &["status", "--porcelain", "-uall"]).await;
         if st.code != 0 || !st.out.trim().is_empty() { return false }
         let on = git::run_ro(wt, &["symbolic-ref", "--short", "-q", "HEAD"]).await; // the branch it is really on
-        if on.code == 0 && !on.out.trim().is_empty() { branches.push(on.out.trim().to_string()) }
+        if on.code == 1 {
+            let head = git::run_ro(wt, &["rev-parse", "--verify", "HEAD"]).await;
+            if head.code != 0 || head.out.trim().is_empty() { return false }
+            let mut refs = MAINS.iter().map(|r| r.to_string()).collect::<Vec<_>>();
+            if !branches.is_empty() { refs.push(format!("refs/heads/{branch}")) }
+            let mut args = vec!["for-each-ref", "--format=%(refname)", "--contains", head.out.trim()];
+            args.extend(refs.iter().map(String::as_str));
+            let found = git::run_ro(root, &args).await;
+            if found.code != 0 || !found.out.lines().any(|r| refs.iter().any(|name| name == r)) { return false }
+        } else if on.code != 0 || on.out.trim().is_empty() { return false }
+        else if !branches.iter().any(|b| b == on.out.trim()) {
+            if safe(on.out.trim().to_string()).await != Some(true) { return false }
+            branches.push(on.out.trim().to_string());
+        }
         let n = git::checkpoint_count(wt, th).await;
         if git::checkpoint_capture(wt, th, n).await.is_err() { return false }
         if git::run(root, &["worktree", "remove", wt]).await.code != 0 { return false }
@@ -188,7 +222,7 @@ impl Ticker for MergeTicker {
             // (thread, project folder, hub-assigned branch, its worktree, merge recorded, entry count)
             let cands: Vec<(String, String, String, String, bool, usize)> = {
                 let mut f = self.fold.lock().await;
-                let _ = f.sync(&hub.store);
+                if f.sync(&hub.store).is_err() { return vec![] }
                 f.threads.iter().filter(|(_, t)| !t.deleted && !t.branch.is_empty() && t.turn != "running")
                     .filter_map(|(th, t)| {
                         let p = f.projects.get(&t.project).filter(|p| !p.removed && !p.root.is_empty())?;
@@ -212,7 +246,7 @@ impl Ticker for MergeTicker {
                     if ev.is_empty() || hub.commit_many(&ev).await.is_err() { continue }
                 }
                 // the merge is recorded; the folders wait until the thread is done with them (this ticker comes back every minute while a worktree stands)
-                { let mut f = self.fold.lock().await; let _ = f.sync(&hub.store); if in_use(&f, &th) { continue } }
+                { let mut f = self.fold.lock().await; if f.sync(&hub.store).is_err() || in_use(&f, &th) { continue } }
                 for ((b, w), s) in lanes.iter().zip(&states) {
                     if !w.is_empty() && process_in(w) { continue }
                     let went = match s { Lane::Pending => false, Lane::Empty if w.is_empty() => false, _ => clean_up(&root, &th, b, w).await };
@@ -240,6 +274,59 @@ mod tests {
     fn mk(d: &Path, name: &str) -> String { let wt = format!("{}/.backplane/worktrees/{name}", d.display()); sh(d, &["worktree", "add", "-q", "-b", name, &wt]); wt }
     fn commit(wt: &str, file: &str, text: &str, msg: &str) { std::fs::write(Path::new(wt).join(file), text).unwrap(); sh(Path::new(wt), &["add", file]); sh(Path::new(wt), &["commit", "-q", "-m", msg]); }
 
+    #[tokio::test] async fn r120_a_landed_checkout_does_not_clear_the_previous_branch() {
+        let d = repo("switched"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1");
+        commit(&wt, "private", "only here", "unmerged");
+        let tip = sh(&d, &["rev-parse", "w1"]);
+        sh(Path::new(&wt), &["checkout", "-qb", "other", "main"]);
+        commit(&wt, "public", "ok", "landed");
+        sh(&d, &["merge", "-q", "--ff-only", "other"]);
+        assert_eq!(landed(r, "w1", &wt).await, Some("ancestor"));
+        clean_up(r, "t1", "w1", &wt).await;
+        assert_eq!(sh(&d, &["rev-parse", "--verify", "refs/heads/w1"]), tip);
+    }
+    #[tokio::test] async fn r120_missing_reflogs_do_not_make_a_branch_disposable() {
+        let d = repo("nolog"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1");
+        commit(&wt, "private", "only here", "unmerged");
+        let gd = sh(Path::new(&wt), &["rev-parse", "--absolute-git-dir"]);
+        std::fs::remove_file(Path::new(&gd).join("logs/HEAD")).unwrap();
+        std::fs::remove_file(d.join(".git/logs/refs/heads/w1")).unwrap();
+        assert_eq!(lane(&NotIn::default(), r, "w1", &wt).await, Lane::Empty);
+        // A sibling landed, so the ticker also tries the apparently empty lane.
+        assert!(!clean_up(r, "t1", "w1", &wt).await);
+        assert!(Path::new(&wt).join("private").exists());
+    }
+    #[tokio::test] async fn r120_detached_and_missing_branches_need_a_contained_head() {
+        for missing in [false, true] {
+            let d = repo("detach"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1");
+            commit(&wt, "b", "b", "landed");
+            sh(&d, &["merge", "-q", "--ff-only", "w1"]);
+            sh(Path::new(&wt), &["checkout", "-q", "--detach"]);
+            if missing { sh(&d, &["branch", "-d", "w1"]); }
+            commit(&wt, "private", "only here", "detached");
+            assert!(!clean_up(r, "t1", "w1", &wt).await);
+            assert!(Path::new(&wt).join("private").exists());
+            sh(Path::new(&wt), &["checkout", "-q", "--detach", "main"]);
+            assert!(clean_up(r, "t1", "w1", &wt).await);
+            assert!(!Path::new(&wt).exists());
+        }
+    }
+    #[tokio::test] async fn r120_git_calls() {
+        let d = repo("calls"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1");
+        commit(&wt, "b", "b", "b");
+        let lanes = vec![("w1".to_string(), wt.clone())];
+        let q = super::super::quiet::Quiet::at_once(); let k = NotIn::default();
+        let count = || git::started(r).len() + git::started(&wt).len();
+        for _ in 0..3 { assert_eq!(states(&q, &k, r, &lanes).await, [Lane::Pending]); }
+        let idle = count();
+        assert_eq!(states(&q, &k, r, &lanes).await, [Lane::Pending]);
+        eprintln!("r120 quiet git calls {}", count() - idle);
+        sh(&d, &["merge", "-q", "--ff-only", "w1"]);
+        assert_eq!(states(&q, &k, r, &lanes).await, [Lane::Landed("ancestor")]);
+        let before = count();
+        assert!(clean_up(r, "t1", "w1", &wt).await);
+        eprintln!("r120 cleanup git calls {}", count() - before);
+    }
     #[tokio::test] async fn a_fast_forward_lands_and_goes_with_its_worktree_and_branch() {
         let d = repo("ff"); let r = d.to_str().unwrap(); let wt = mk(&d, "w1");
         assert!(landed(r, "w1", &wt).await.is_none(), "a fresh branch is not landed, though its tip is in main");
