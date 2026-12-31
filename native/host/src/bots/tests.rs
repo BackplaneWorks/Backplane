@@ -113,6 +113,13 @@ async fn bot(hub: &Arc<Hub>, name: &str) -> String {
     assert_eq!(rpc(&hub, "bots.create", json!({"name":"bo"})).await["ok"], true, "a deleted bot's name is free again");
 }
 
+#[tokio::test] async fn a_bot_whose_folder_got_no_repository_gets_it_at_the_next_start() {
+    let (hub, bots, _) = start("nogit", "").await; let (b, other) = (bot(&hub, "bo").await, bot(&hub, "keep").await); let root = super::relocate::root(&hub.cfg.home);
+    std::fs::remove_dir_all(root.join(&b).join(".git")).unwrap(); std::fs::write(root.join(&b).join("notes.md"), "x").unwrap(); std::fs::remove_dir_all(root.join(&other)).unwrap(); std::fs::create_dir_all(root.join("not-a-bot")).unwrap();
+    bots.homes_left().await;
+    assert!(root.join(&b).join(".git").exists() && root.join(&b).join("notes.md").exists()); assert!(!root.join(&other).exists() && !root.join("not-a-bot/.git").exists());
+}
+
 #[tokio::test] async fn delete_bot_removes_its_threads_routines_and_home_folder_and_refuses_the_uberbot() {
     // what the confirm says (api::delete_ask) is what goes: the bot's threads (its chat, its mail runs), its routines, its home folder; nothing else
     let (hub, bots, rec) = start("delall", "").await;
