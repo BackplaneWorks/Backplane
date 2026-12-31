@@ -1098,6 +1098,10 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
         if !changed && edits.is_empty() && reset.is_none() {
             return Err("Shortcut unavailable".into());
         }
+        // whether it could be written, and nothing more (a settings proposal, before the person sees it)
+        if p["check"] == true {
+            return Ok(json!({"checked":true}));
+        }
         for a in &adapters {
             if let Some(next) = edits.get(a.name()) {
                 a.save(&sources[a.name()], next)?;

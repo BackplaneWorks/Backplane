@@ -1,5 +1,5 @@
 /* Suggested settings: the card of a `settings_proposal` ask, in its thread (web/src/proposal-card.ts). It is an ask card (`.bp-ask-card`, shell.css)
-   with one row per setting: tick, label and page, current > proposed plates, reason; then what is selected and the two answers. The same parts and
+   with one row per setting: tick, label and page, current > proposed plates, what it does, reason; then what is selected and the two answers. The same parts and
    words as the desktop's (native/gpui/src/screens/proposal_card.rs). */
 .bp-proposal { overflow-wrap: anywhere; }
 .bp-proposal-head {
@@ -79,6 +79,7 @@
 }
 .bp-proposal-plate.proposed { border-color: var(--accent); color: var(--text); }
 .bp-proposal-arrow { flex: none; display: flex; color: var(--accent); }
+.bp-proposal-item-effect { font-size: 12px; line-height: 1.4; color: var(--text); overflow-wrap: anywhere; }
 .bp-proposal-item-why { font-size: 12px; line-height: 1.4; color: var(--dim); overflow-wrap: anywhere; }
 .bp-proposal-foot {
   display: flex;

@@ -559,7 +559,7 @@ mod tests {
         use crate::api::{Caller, RpcHandler};
         let (_da, a) = start("ahead").await;
         let (_db, b) = start("behind").await;
-        let set = crate::settings::set::SettingSet { agents: None };
+        let set = crate::settings::set::SettingSet;
         let who = Caller { gen: "1".into(), client: 1 };
         for skew in [180, 3600, 86400] {
             let at = crate::hub::now_ms() / 1000 + skew;

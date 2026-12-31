@@ -40,7 +40,7 @@ pub fn lean_keeps(k: &str) -> bool {
     // Settings, Machines says whether the bot may run builds and tools on each paired machine (net/machinespage.rs `tools_allowed`): the
     // person's answers and the gate. Without them the desktop said "allowed" whatever the answer, and offered no Allow.
     if k.starts_with("bot.tools.") { return true }
-    if ["ui.theme", "sidebar.view", "sidebar.groups", "sidebar.attention", "sidebar.tabs", "sidebar.pane.shut", "sidebar.pane.size", "mail.on", "uber.bot", "order.enabled", "order.estimates", "import.v014.ack", "enterprise.policy", "enterprise.seat_tier"].contains(&k)
+    if ["ui.theme", "privacy.streamer", "sidebar.view", "sidebar.groups", "sidebar.attention", "sidebar.tabs", "sidebar.pane.shut", "sidebar.pane.size", "mail.on", "uber.bot", "order.enabled", "order.estimates", "import.v014.ack", "enterprise.policy", "enterprise.seat_tier"].contains(&k)
         || ["thread.tree.", "project.icon.", "project.color.", "project.pick.", "project.link.", "buy.", "order.quote.", "order.specs.", "order.pick.", "plan.once.", "review.ro.", "mail.private.owner.", "mail.push.", "account.thread."].iter().any(|p| k.starts_with(p)) { return true }
     // the Context panel's readings (present/tokstats.rs): one short string a thread, and the epoch that names the thread totals' key; a provider's day (`.dv.`, Settings › Accounts)
     if ["tok.epoch", "tok.recount"].contains(&k) || ["turn.last.", "turn.speed.", "turn.models.", "turn.live.", "turn.tier.", "suggest."].iter().any(|p| k.starts_with(p)) || (k.starts_with("tok.") && [".t.", ".td.", ".tr.", ".tm.", ".bl.", ".bm.", ".dv."].iter().any(|p| k.starts_with(&format!("tok{p}")) || k.contains(p))) { return true }
@@ -76,6 +76,9 @@ pub fn lean_keeps(k: &str) -> bool {
     // Settings, Agents, Sandbox (present/settings.rs `sandbox`) and a thread's shield before its agent starts (present/thread.rs): the profile, the
     // network switch and the folder lists, global and per project (a word, or at most 32 short lines each). Without them the page showed Off whatever was set.
     if k.starts_with("sandbox.") { return true }
+    // pcbparts, Code Mode, and whether a project's agents add tool servers and scripted skills without asking: a word each. The card of a settings
+    // proposal compares them with what it was made against (settings/registry.rs `now`): dropped here, it would say they had changed
+    if k == "mcp.pcbparts" || k == "harness.code_run" || k.starts_with("mcp.agents.") || k.starts_with("skills.agents.") { return true }
     // setup (present/onboard.rs): the step reached, the skipped and seen lists, done, and the last checks of this machine (a few KB, replaced each time)
     if k.starts_with("onboard.") || k == "freecad.path" { return true }
     // setup's "Where your uberbot lives" (present/onboard_alwayson.rs): the choice made and the other machine picked, a word and a short
@@ -173,6 +176,21 @@ impl Core {
     pub fn new() -> Core { let mut st = State::new(); st.lean = true; Core { st, tick_memo: std::sync::Mutex::new(TickMemos::default()) } }
     pub fn from_state(st: State) -> Core { Core { st, tick_memo: std::sync::Mutex::new(TickMemos::default()) } }
     pub fn fold_line(&mut self, l: &str) { self.st.apply_line(l); }
+    /// The open settings proposals a batch makes out of date, closed in that same batch with their threads' counts (settings/proposal.rs `invalidate`): here,
+    /// where every write passes, so no writer of a setting can leave one open against a value that is gone. Judged against the state before the batch.
+    fn stale_proposals(&self, core: &[Value], now: u64) -> Vec<Value> {
+        use crate::settings::proposal as p;
+        let open: Vec<(&str, &str)> = self.st.ask_data.iter().filter(|a| a.3 == p::TOOL).map(|a| (a.0.as_str(), a.5.as_str())).collect();
+        if open.is_empty() { return vec![] }
+        let root = |id: &str| self.st.projects.get(id).filter(|p| !p.removed).map(|p| p.root.clone());
+        let mut out = p::invalidate(core, &open, &root, now);
+        if out.is_empty() { return out }
+        // the threads' other asks, less what this batch closes itself, plus what it opens
+        let asks: Vec<(String, String)> = self.st.ask_data.iter().map(|a| (a.0.clone(), a.1.clone())).filter(|(id, _)| !core.iter().any(|e| e["$"] == "AskClosed" && e["id"] == id.as_str()))
+            .chain(core.iter().filter(|e| e["$"] == "AskOpened").map(|e| (super::json::gstr(e, "id", "").to_string(), super::json::gstr(e, "thread", "").to_string()))).collect();
+        let pending = p::pending_after(&asks, &out, now);
+        out.extend(pending); out
+    }
     /// Shared derivation body operating on borrowed `(core, marks)` slices without cloning `core`, `end`, `marks`, or `live`.
     fn derive_parts(&mut self, events: &[Value], core: &[Value], marks: &[Value]) -> (Vec<Value>, Vec<Value>, Vec<(String, String)>) {
         let now = events.iter().map(|e| gnat(e, "at", 0)).max().unwrap_or(0);
@@ -185,6 +203,7 @@ impl Core {
         let seq = seq_before + core.len() as u64; // Alert.seq(post): the changes applied after the step's own, a failed end's mark not among them
         let pre_running: Vec<(String, bool)> = ended.iter().map(|t| (t.clone(), turnend::was_running(&self.st, t))).collect();
         let pre_due: Vec<(String, bool)> = ended.iter().map(|t| (t.clone(), turnend::sum_due(&self.st, t, now))).collect();
+        let stale = self.stale_proposals(core, now);
         let mut meta = vec![];
         for e in core {
             let mut m = autosettle::metadata(&self.st, e); // against the state before each change (Auto.messages.metadata)
@@ -199,8 +218,8 @@ impl Core {
         let list_len = core.len() + end.len() + marks.len() + live.len();
         let asks = turnend::alert_asks_iter(&self.st, seq_before + list_len as u64, core.iter().chain(&end).chain(marks).chain(&live));
         let told = turnend::told_marks_iter(&ctx, core.iter().chain(&end).chain(marks).chain(&live).chain(&asks));
-        for x in asks.iter().chain(&told).chain(&quiet).chain(&reopen) { self.st.apply(x); }
-        let after = live.into_iter().chain(asks).chain(told).chain(quiet).chain(meta).chain(reopen).collect();
+        for x in asks.iter().chain(&told).chain(&quiet).chain(&reopen).chain(&stale) { self.st.apply(x); }
+        let after = live.into_iter().chain(asks).chain(told).chain(quiet).chain(meta).chain(reopen).chain(stale).collect();
         // Sum.out: a thread whose end stamped its summary clock is asked for, over the state after the whole step
         let sum_asks = summary::asked(&end).into_iter().map(|id| { let input = summary::thread_input_of(&self.st, &id); (id, input) }).collect();
         (end, after, sum_asks)

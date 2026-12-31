@@ -222,7 +222,7 @@ pub fn ask_say(tool: &str, detail: &str) -> String {
     if tool == "order_quote" { let mut l = detail.lines(); let q = l.next().unwrap_or("").trim(); let q = q.find('?').map_or(q, |i| &q[..=i]);
         return l.next().map(str::trim).filter(|s| !s.is_empty()).map_or(q.to_string(), |to| format!("{q} {to}")) }
     // the hub's own asks (agents/snapguard.rs: git missing, restore to before a turn, a mass deletion) say their text alone, never their tool id
-    let plain = tool.starts_with("order_ask") || tool == "order_quote" || tool == "checks_ok" || matches!(tool, "git_install" | "snapshot_restore" | "mass_delete");
+    let plain = tool.starts_with("order_ask") || tool == "order_quote" || tool == "checks_ok" || matches!(tool, "settings_proposal" | "git_install" | "snapshot_restore" | "mass_delete");
     if plain || tool.is_empty() { detail.to_string() } else { format!("{tool} {detail}") }
 }
 pub fn alert_asks_iter<'a>(post: &State, seq: u64, list: impl IntoIterator<Item = &'a Value>) -> Vec<Value> {

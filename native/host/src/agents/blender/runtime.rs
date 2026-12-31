@@ -268,7 +268,7 @@ async fn install(root: &Path) -> Result<()> {
 
     Ok(())
 }
-pub(super) fn selection(root: &Path) -> String {
+pub(crate) fn selection(root: &Path) -> String {
     fs::read_to_string(root.join("selection")).unwrap_or_else(|_| "auto".into())
 }
 pub(crate) async fn control(home: &Path, a: &Value) -> Result<Value> {

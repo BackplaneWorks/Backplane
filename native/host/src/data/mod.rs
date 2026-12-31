@@ -1144,6 +1144,8 @@ fn ask_entry(e: &Value, answered: Option<&str>) -> Value {
                 .unwrap_or_else(|| "Browser".into())
         }
         else if kind == "approval" && tool == "order_quote" { format!("Send these files for a quote?\n{detail}") }
+        // the proposal says itself what it is (settings/proposal.rs `detail`): a client without its card shows these words
+        else if kind == "approval" && tool == crate::settings::proposal::TOOL && !detail.is_empty() { detail.to_string() }
         else if kind == "approval" { if detail.is_empty() { tool.to_string() } else { format!("{tool}: {detail}") } } else { detail.to_string() };
     let oauth_server = tool.strip_prefix("mcp_oauth:");
     let head = if oauth_server.is_some() {
@@ -1188,13 +1190,9 @@ async fn ask_entry_for(hub: &Hub, e: &Value, answered: Option<&str>) -> Value {
         let th = s(e, "thread");
         let from = { hub.model().await.threads.get(th).map(|t| t.title.clone()).unwrap_or_default() };
         let opts = s(e, "options");
-        let keys: Vec<String> = serde_json::from_str::<Value>(opts).ok()
-            .and_then(|v| v["items"].as_array().cloned())
-            .map(|xs| xs.into_iter().filter_map(|i| i["key"].as_str().map(str::to_string)).collect())
-            .unwrap_or_else(|| vec!["fallback.on".into(), "fallback.chain".into()]);
-        let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
-        let stored = hub.settings_batch(&[], &key_refs).await;
-        if let Some(p) = crate::settings::proposal::card_of(opts, &from, &|k| stored.get(k).cloned()) {
+        let named = crate::settings::proposal::Proposal::of_options(opts);
+        let now = crate::settings::proposal::Snapshot::log(hub, &named.keys()).await;
+        if let Some(p) = crate::settings::proposal::card_of(opts, &from, &|k| now.now(k)) {
             entry["ask"]["proposal"] = p;
             entry["ask"]["head"] = json!("Suggested settings");
         }

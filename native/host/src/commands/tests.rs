@@ -520,7 +520,7 @@ async fn ask_on(h: &Arc<Hub>, c: &mut crate::hub::Conn, m: &str, p: Value) -> (V
 async fn onboarding_star_selects_the_login_for_new_threads_and_rejects_stale_picks() {
     use crate::settings::{accounts, accounts_hub, set};
     let h = hub("onboard-star").await;
-    h.register_rpc(Arc::new(set::SettingSet { agents: None }));
+    h.register_rpc(Arc::new(set::SettingSet));
     h.register_rpc(Arc::new(accounts::AccountsDefault));
     let (mut c, _) = h.connect(true);
     let inventory = json!({"profiles":[

@@ -1488,6 +1488,7 @@ mod first_worktree;
 mod lock_list;
 mod silent_tools;
 mod adopt;
+mod settings_proposal;
 mod thread_list;
 // ---- named locks (docs/locks.md) ----
 const T2: &str = "t1700001001-1"; const T3: &str = "t1700001002-2";

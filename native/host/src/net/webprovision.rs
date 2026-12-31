@@ -621,6 +621,14 @@ pub fn request_setup(home: &std::path::Path, plan: &str) -> Result<(), &'static 
     requests.get(home).ok_or("web setup unavailable")?.try_send(plan.to_owned()).map_err(|_| "setup already pending")
 }
 
+/// Stands in for the monitor in a test: what is asked for `home` comes out here.
+#[cfg(test)]
+pub fn setups_of(home: &std::path::Path) -> tokio::sync::mpsc::Receiver<String> {
+    let (sender, requests) = tokio::sync::mpsc::channel(1);
+    SETUP_REQUESTS.get_or_init(Default::default).lock().unwrap().insert(home.to_path_buf(), sender);
+    requests
+}
+
 fn missing_setup_component() -> Option<&'static str> {
     let has_linux_socket = if cfg!(target_os = "linux") {
         use crate::plat::fs::FileTypeExt;

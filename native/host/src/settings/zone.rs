@@ -313,6 +313,22 @@ fn err(id: &Value, m: &str) -> Value { json!({"t":"reply","id":id,"ok":false,"er
 fn ok(id: &Value) -> Value { json!({"t":"reply","id":id,"ok":true}) }
 fn ev(k: &str, v: &str, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
 
+/// What choosing `zone` writes ("" or "auto" follows the phone): a zone is set once its rule is known (looked up first when it is not), so a name
+/// that is not a zone is refused and nothing is written.
+pub async fn set_events(hub: &Arc<Hub>, zone: &str, at: u64) -> Result<Vec<Value>, String> {
+    let zone = zone.trim();
+    if zone.is_empty() || zone == "auto" { return Ok(vec![ev("person.tz", "", at)]) }
+    if !valid(zone) { return Err("that is not a time zone name (like Europe/Helsinki)".into()) }
+    let held = hub.setting(&format!("tz.rule.{zone}")).await.unwrap_or_default();
+    if utc(zone) || (plausible(&held) && held != "UTC0") { return Ok(vec![ev("person.tz", zone, at)]) }
+    let z = zone.to_string();
+    let r = tokio::task::spawn_blocking(move || rule(&z)).await.unwrap_or_default();
+    if r.is_empty() { return Err(format!("I don't know a time zone called {zone}")) }
+    let mut evs = vec![]; if r != held { evs.push(ev(&format!("tz.rule.{zone}"), &r, at)) }
+    evs.push(ev("person.tz", zone, at));
+    Ok(evs)
+}
+
 pub struct ZoneRpc;
 impl RpcHandler for ZoneRpc {
     fn methods(&self) -> &'static [&'static str] { &["zone.report", "zone.set"] }
@@ -326,17 +342,9 @@ impl RpcHandler for ZoneRpc {
                 if hub.setting("person.tz.device").await.unwrap_or_default() == zone { return vec![ok(id)] }
                 return match write(vec![ev("person.tz.device", &zone, at)]).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &e)] };
             }
-            // zone.set: "" or "auto" follows the phone; a zone is set once its rule is known (looked up first when it is not)
-            if zone.is_empty() || zone == "auto" { return match write(vec![ev("person.tz", "", at)]).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &e)] } }
-            if !valid(&zone) { return vec![err(id, "that is not a time zone name (like Europe/Helsinki)")] }
-            let held = hub.setting(&format!("tz.rule.{zone}")).await.unwrap_or_default();
-            if utc(&zone) || (plausible(&held) && held != "UTC0") { return match write(vec![ev("person.tz", &zone, at)]).await { Ok(_) => vec![ok(id)], Err(e) => vec![err(id, &e)] } }
-            let z2 = zone.clone();
-            let r = tokio::task::spawn_blocking(move || rule(&z2)).await.unwrap_or_default();
-            if r.is_empty() { return vec![err(id, &format!("I don't know a time zone called {zone}"))] }
-            let mut evs = vec![]; if r != held { evs.push(ev(&format!("tz.rule.{zone}"), &r, at)) }
-            evs.push(ev("person.tz", &zone, at));
-            match write(evs).await { Ok(_) => vec![json!({"t":"reply","id":id,"ok":true,"zone":zone})], Err(e) => vec![err(id, &e)] }
+            // zone.set
+            let evs = match set_events(hub, &zone, at).await { Ok(e) => e, Err(e) => return vec![err(id, &e)] };
+            match write(evs).await { Ok(_) if zone.is_empty() || zone == "auto" => vec![ok(id)], Ok(_) => vec![json!({"t":"reply","id":id,"ok":true,"zone":zone})], Err(e) => vec![err(id, &e)] }
         })
     }
 }

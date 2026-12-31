@@ -179,6 +179,7 @@ pub fn requests_lost(what: &[String]) -> String {
 /// Rec.quote / Rec.unanswered: what went unanswered when the hub restarted.
 pub fn rec_quote(x: &str) -> String { let l = x.split('\n').next().unwrap_or("").trim(); if l.is_empty() { String::new() } else { format!(": \u{201C}{l}\u{201D}") } }
 pub fn unanswered(kind: &str, tool: &str, detail: &str) -> String {
+    if tool == crate::settings::proposal::TOOL { return " Its suggested settings were not answered; none was applied.".into() }
     match kind { "input" => format!(" Its question was not answered{}", rec_quote(detail)), "approval" => format!(" Its request to use {tool} was not answered{}", rec_quote(detail)), "plan" => " Its plan was not answered.".into(), _ => " Its request was not answered.".into() }
 }
 /// Exit.why: a SIGKILL (137) is most likely the kernel taking the process for memory; a SIGTERM (143) is the computer shutting down or logging
