@@ -1648,6 +1648,8 @@ export class KicadWebEditor {
       eye.type = "button";
       eye.className = "bp-ke-eye";
       eye.title = isOff ? `Show ${l.name}` : `Hide ${l.name}`;
+      eye.setAttribute("aria-label", eye.title);
+      eye.setAttribute("aria-pressed", String(!isOff));
       eye.appendChild(kicadIcon(isOff ? "hidden" : "visible", undefined, 13));
       eye.addEventListener("click", (e) => {
         e.stopPropagation();

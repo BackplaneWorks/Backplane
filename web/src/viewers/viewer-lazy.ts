@@ -135,6 +135,7 @@ export function mountViewerPane(
       close.type = "button";
       close.className = "icon";
       close.textContent = "×";
+      close.setAttribute("aria-label", t("common.close", "Close"));
       close.addEventListener("click", () => api.closeViewer());
       bar.append(document.createElement("span"), close);
       box.append(bar);

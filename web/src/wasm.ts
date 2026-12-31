@@ -165,7 +165,7 @@ class BackplaneWasmApp {
             <span class="bpw-pane-title">Workspace</span>
             <div style="display:flex;gap:4px;align-items:center;">
               <span class="bpw-badge" data-ref="backend-badge">OPFS</span>
-              <button class="bpw-btn" data-ref="btn-new-file" style="padding:2px 6px;">+</button>
+              <button class="bpw-btn" data-ref="btn-new-file" aria-label="New file" style="padding:2px 6px;">+</button>
             </div>
           </div>
           <div class="bpw-files-list" data-ref="files-list"></div>
@@ -972,7 +972,7 @@ class BackplaneWasmApp {
     this.diagModalEl.innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
         <strong style="font-family:var(--bpw-mono);font-size:11px;">Browser WASM Diagnostics</strong>
-        <button class="bpw-btn" data-ref="diag-close" style="padding:1px 6px;">✕</button>
+        <button class="bpw-btn" data-ref="diag-close" aria-label="Close" style="padding:1px 6px;">✕</button>
       </div>
       ${row(
         "crossOriginIsolated",

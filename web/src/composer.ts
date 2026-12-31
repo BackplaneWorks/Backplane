@@ -1985,6 +1985,7 @@ export class ComposerView {
       rm.className = "icon bp-attach-rm";
       rm.textContent = "×";
       rm.title = t("common.remove", "Remove");
+      rm.setAttribute("aria-label", rm.title);
       rm.addEventListener("click", () => {
         if (n) return this.removeImages(new Set([n]));
         const [removed] = this.attachments.splice(idx, 1);

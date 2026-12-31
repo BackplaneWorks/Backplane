@@ -2304,6 +2304,7 @@ function mountApp(): void {
     closeBtn.type = "button";
     closeBtn.className = "icon";
     closeBtn.textContent = "×";
+    closeBtn.setAttribute("aria-label", t("common.close", "Close"));
     closeBtn.addEventListener("click", () => backdrop.remove());
     head.append(h2, closeBtn);
     const bodyEl = document.createElement("div");
@@ -2362,6 +2363,7 @@ function mountApp(): void {
     closeBtn.type = "button";
     closeBtn.className = "icon";
     closeBtn.textContent = "×";
+    closeBtn.setAttribute("aria-label", t("common.close", "Close"));
     closeBtn.addEventListener("click", () => backdrop.remove());
     head.append(h2, closeBtn);
     const bodyEl = document.createElement("div");
@@ -2425,6 +2427,7 @@ function mountApp(): void {
     closeBtn.type = "button";
     closeBtn.className = "bp-modal-close";
     closeBtn.textContent = "×";
+    closeBtn.setAttribute("aria-label", t("common.close", "Close"));
     closeBtn.addEventListener("click", () => backdrop.remove());
     head.append(h2, closeBtn);
 

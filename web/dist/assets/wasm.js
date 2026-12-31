@@ -222,7 +222,7 @@ ${h}
             <span class="bpw-pane-title">Workspace</span>
             <div style="display:flex;gap:4px;align-items:center;">
               <span class="bpw-badge" data-ref="backend-badge">OPFS</span>
-              <button class="bpw-btn" data-ref="btn-new-file" style="padding:2px 6px;">+</button>
+              <button class="bpw-btn" data-ref="btn-new-file" aria-label="New file" style="padding:2px 6px;">+</button>
             </div>
           </div>
           <div class="bpw-files-list" data-ref="files-list"></div>
@@ -323,7 +323,7 @@ ${h}
     `,r.appendChild(a);let l=a.querySelector('[data-ref="pcbjam-url"]');a.querySelector('[data-ref="pcbjam-mount"]').addEventListener("click",async()=>{this.pcbJam.setBundleUrl(l.value),await this.pcbJam.mount(r,this.activeFile||void 0)}),this.pcbJam.mount(r,this.activeFile||void 0)}async renderCodeEditor(e){this.destroyViewers(),this.toolbarEl.innerHTML="",this.stageEl.innerHTML="";let t=document.createElement("button");t.className="bpw-btn bpw-btn-primary",t.textContent="Save to OPFS",this.toolbarEl.appendChild(t);let n=document.createElement("textarea");n.className="bpw-editor-area",n.spellcheck=!1;try{let i=await this.workspace.readText(e);n.value=i}catch{n.value="(Binary file)"}this.stageEl.appendChild(n),t.addEventListener("click",async()=>{await this.workspace.writeFile(e,n.value),this.setStatus(`Saved ${e} (${n.value.length} bytes) to OPFS`)})}async exportWorkspaceZip(){let e=await this.workspace.exportZip(),t=new Blob([e.slice().buffer],{type:"application/zip"}),n=URL.createObjectURL(t),i=document.createElement("a");i.href=n,i.download=`${this.workspace.getProjectName()}.zip`,i.click(),setTimeout(()=>URL.revokeObjectURL(n),1000),this.setStatus(`Exported ${this.workspace.getProjectName()}.zip (${je(e.byteLength)})`)}updateDiagnosticsBadge(){let e=de(),t=this.diagBtnEl.querySelector('[data-ref="diag-dot"]'),n=this.diagBtnEl.querySelector('[data-ref="diag-label"]'),i=e.crossOriginIsolated&&e.sharedArrayBuffer&&this.wasmCore.isLoaded();t.className="bpw-dot "+(i?"ok":this.wasmCore.isLoaded()?"warn":"err"),n.textContent=e.crossOriginIsolated?"COOP/COEP · WASM":"No COOP/COEP"}async toggleDiagnosticsModal(){if(!this.diagModalEl.hidden){this.diagModalEl.hidden=!0;return}let e=de(),t=await this.workspace.getDiagnostics(),n=We(),i=$e(),s=this.pcbJam.getDiagnostics(),r=(a,l,o,d="")=>`<div class="bpw-diag-row"><div class="bpw-diag-main"><span>${T(a)}</span><span><span class="bpw-dot ${o}" style="margin-right:5px;"></span>${T(l)}</span></div>${d?`<div class="bpw-diag-hint">${T(d)}</div>`:""}</div>`;this.diagModalEl.innerHTML=`
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
         <strong style="font-family:var(--bpw-mono);font-size:11px;">Browser WASM Diagnostics</strong>
-        <button class="bpw-btn" data-ref="diag-close" style="padding:1px 6px;">✕</button>
+        <button class="bpw-btn" data-ref="diag-close" aria-label="Close" style="padding:1px 6px;">✕</button>
       </div>
       ${r("crossOriginIsolated",e.crossOriginIsolated?"true (COOP+COEP)":"false",e.crossOriginIsolated?"ok":"warn",e.crossOriginIsolated?"":"Serve via scripts/serve-wasm.ts (COOP: same-origin, COEP: require-corp) to enable WASM pthreads.")}
       ${r("SharedArrayBuffer",e.sharedArrayBuffer?"available":"unavailable",e.sharedArrayBuffer?"ok":"warn",e.sharedArrayBuffer?"":"KiCad-WASM pthreads disabled until cross-origin isolated.")}

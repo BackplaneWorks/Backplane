@@ -2187,7 +2187,10 @@ export class SidebarView {
     row.setAttribute("data-project-id", proj.id);
     if (proj.nav || proj.key) row.setAttribute("data-project-key", proj.nav || proj.key || "");
     row.setAttribute("data-testid", `waiting-project-${proj.id}`);
-    if (this.selectedProjectId && rawThreadId(proj.id) === this.selectedProjectId) row.classList.add("active");
+    if (this.selectedProjectId && rawThreadId(proj.id) === this.selectedProjectId) {
+      row.classList.add("active");
+      row.setAttribute("aria-current", "page");
+    }
 
     const dot = document.createElement("span");
     dot.className = "bp-inline-dot bp-dot-tone-wait";
@@ -2579,7 +2582,6 @@ export class SidebarView {
       title.className = "bp-thread-title";
       title.textContent = row.title || "Untitled thread";
       title.title = row.detail ? `${row.title} — ${row.detail}` : (row.title || "");
-      if (pill) title.setAttribute("aria-description", [trs(pill.label), row.say, row.detail].filter(Boolean).join(" — "));
       line.appendChild(title);
       if (row.project && !row.chat && (row.title || "").length <= 20) {
         if (row.projectId && this.cb.onOpenProject) {
@@ -2782,6 +2784,15 @@ export class SidebarView {
       el.classList.add("bp-has-glyph");
     }
     if (row.tip) el.title = row.tip;
+
+    if (isSelected) title.setAttribute("aria-current", "page");
+    const statusDesc = [
+      row.unread ? t("native.plane.unread", "Unread") : "",
+      pill ? trs(pill.label) : (sectionId === "running" ? t("phone.working", "Working") : ""),
+      row.say,
+      isCompactRun ? row.detail : "",
+    ].filter(Boolean).join(" — ");
+    if (statusDesc) title.setAttribute("aria-description", statusDesc);
 
     if (!row.off) {
       if (isWaitDue && row.page) {
@@ -3546,6 +3557,7 @@ export class SidebarView {
                     renBtn.type = "button";
                     renBtn.className = "bp-folder-act";
                     renBtn.title = t("gpui.sections.folder.rename", "Rename folder");
+                    renBtn.setAttribute("aria-label", renBtn.title);
                     renBtn.textContent = "✎";
                     renBtn.addEventListener("click", (e) => {
                       e.stopPropagation();
@@ -3557,6 +3569,7 @@ export class SidebarView {
                     delBtn.type = "button";
                     delBtn.className = "bp-folder-act";
                     delBtn.title = t("gpui.sections.folder.delete.tip", "Threads move back to the project");
+                    delBtn.setAttribute("aria-label", t("common.delete", "Delete"));
                     delBtn.textContent = "×";
                     delBtn.addEventListener("click", (e) => {
                       e.stopPropagation();

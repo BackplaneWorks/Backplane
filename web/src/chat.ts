@@ -1591,6 +1591,7 @@ export class ChatView {
       close.type = "button";
       close.className = "icon";
       close.textContent = "×";
+      close.setAttribute("aria-label", t("common.close", "Close"));
       close.addEventListener("click", () => { this.btwNote = null; this.renderBanners(); });
       box.append(body, close);
       frag.appendChild(box);
