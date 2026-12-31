@@ -75,6 +75,46 @@ mod tests {
         }
     }
 
+    /// A page load without the session cookie (another site's link, a page WebKit restored) gets the pairing page; that page's own
+    /// request carries the cookie and is told the browser is paired. Not so without the cookie, for another login, or once revoked.
+    #[tokio::test]
+    async fn the_pairing_page_learns_that_its_browser_is_paired() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = crate::plat::tmp::dir("webingress-resume");
+        std::fs::write(dir.join("token"), "tok").unwrap();
+        std::fs::write(dir.join("events.jsonl"), "{\"$\":\"SettingSet\",\"key\":\"web.enabled\",\"value\":\"1\",\"at\":1}\n").unwrap();
+        let cfg = crate::hub::Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = crate::hub::Hub::start(cfg, std::sync::Arc::new(crate::presenter::Canned { reply: serde_json::json!({}) })).await.unwrap();
+        let (reg, _routes) = crate::net::start::open(&hub.cfg.home, "127.0.0.1", 0).unwrap();
+        let (asked, poll) = reg.browser_request("person@example.com", "Test Browser").unwrap();
+        assert!(reg.browser_decide(asked["id"].as_str().unwrap(), true));
+        let session = reg.browser_wait("person@example.com", &poll).await.unwrap().unwrap();
+        let cookie = format!("Cookie: __Host-bp_web={session}\r\n");
+        let get = |path: &str, login: &str, extra: &str| {
+            let (hub, raw) = (hub.clone(), format!("GET {path} HTTP/1.1\r\nHost: desktop.example.test\r\nTailscale-User-Login: {login}\r\n{extra}\r\n"));
+            async move {
+                let (mut client, server) = tokio::io::duplex(256 * 1024);
+                let served = tokio::spawn(async move { serve(hub, server, "desktop.example.test").await });
+                client.write_all(raw.as_bytes()).await.unwrap();
+                let mut reply = String::new();
+                client.read_to_string(&mut reply).await.unwrap();
+                served.await.unwrap().unwrap();
+                assert!(reply.starts_with("HTTP/1.1 200 "), "{reply}");
+                reply.split_once("\r\n\r\n").unwrap().1.to_owned()
+            }
+        };
+        let info = |login: &'static str, extra: String| { let reply = get("/auth/web/info", login, &extra); async move { serde_json::from_str::<serde_json::Value>(&reply.await).unwrap() } };
+        assert!(get("/", "person@example.com", "").await.contains("id=\"pair-root\""));
+        let known = info("person@example.com", cookie.clone()).await;
+        assert_eq!(known, serde_json::json!({"address":"https://desktop.example.test", "paired":true}));
+        assert!(!get("/", "person@example.com", &cookie).await.contains("id=\"pair-root\""));
+        assert_eq!(info("person@example.com", String::new()).await["paired"], false);
+        assert_eq!(info("second@example.com", cookie.clone()).await["paired"], false);
+        let id = reg.list()["devices"].as_array().unwrap().iter().find(|d| d["kind"] == "browser").unwrap()["id"].as_str().unwrap().to_owned();
+        assert_eq!(reg.revoke(&id)["ok"], true);
+        assert_eq!(info("person@example.com", cookie).await["paired"], false);
+    }
+
     /// Through the real request path: what a browser downloads on a first and a repeat load, after an update, and when it is not paired.
     #[tokio::test]
     async fn client_files_are_compressed_and_revalidated_for_a_paired_browser_only() {
@@ -1380,7 +1420,11 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
     })) {
         route_json("400 Bad Request", json!({"state":"invalid_request"}))
     } else if req.method == "GET" && req.target == "/auth/web/info" {
-        json_response("200 OK", json!({"address":format!("https://{authority}")}), "")
+        // `paired`: the pairing page asks from its own origin, where the browser does send the SameSite=Strict session cookie it left out
+        // of the page load (a link from another site, a page WebKit restored): web/src/pair-resume.ts
+        let paired = crate::net::start::registry(&hub.cfg.home)
+            .and_then(|r| crate::auth::browser_device(&r, &req, &login)).is_some();
+        json_response("200 OK", json!({"address":format!("https://{authority}"), "paired":paired}), "")
     } else if upgrade && req.method == "GET" && is_browser_ws_target(&req.target) {
         let registry = crate::net::start::registry(&hub.cfg.home);
         if let Some(device_id) = registry.and_then(|r| crate::auth::browser_device(&r, &req, &login)) {

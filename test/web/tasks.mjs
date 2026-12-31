@@ -62,6 +62,13 @@ export async function browserTasks({ temp, context, origin, rpc, thread, canary,
   const storage = await page.evaluate(() => JSON.stringify([document.cookie, {...localStorage}, {...sessionStorage}]));
   assert.ok(!storage.includes(session), 'session leaked into script-readable storage');
   await checkProtectedAssets(page, origin, assets, true);
+  // Strict leaves the cookie out of a load that began at another site's link: the pairing page must bring the paired browser to the app
+  const linked = await context.newPage();
+  await linked.route('https://links.example.org/', route => route.fulfill({contentType:'text/html', body:'<a href="' + origin + '/">hub</a>'}));
+  await linked.goto('https://links.example.org/');
+  await linked.getByText('hub').click();
+  await linked.getByTestId('sidebar-list').waitFor();
+  await linked.close();
 
   await testId('thread-row-' + thread).click();
   await testId('timeline').waitFor();
