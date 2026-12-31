@@ -848,9 +848,11 @@ impl Backplane {
                     self.pump(cx);
                 }
             }
-            Step::SolidCraft(cmd) => { // {"solidcraft":{"report":true}} | {"wait_ready":25000} | {"open":"..."} | {"action":"..."}
+            Step::SolidCraft(cmd) => { // {"solidcraft":{"report":true}} | {"wait_ready":25000,"wait_file":"..."} | {"open":"..."} | {"action":"..."}
                 let tag = cmd["tag"].as_str().map(String::from);
                 if let Some(ms) = cmd["wait_ready"].as_u64() {
+                    // A painted window can be ready while the requested doc.open is still in flight.
+                    let wait_file = cmd["wait_file"].as_str().map(String::from);
                     let min_lit = cmd["min_painted"].as_u64().unwrap_or(10);
                     let t0 = Instant::now();
                     cx.spawn(async move |this, cx| {
@@ -869,7 +871,8 @@ impl Backplane {
                                     && r["child"]["painted"].as_u64().unwrap_or(0) >= min_lit;
                                 let ready = r["state"].as_str() == Some("ready"); // i18n-ok: wire state enum
                                 let failed = matches!(r["state"].as_str(), Some("failed" | "stopped")); // i18n-ok: wire state enum
-                                if (ready && child_ok) || failed || t0.elapsed().as_millis() as u64 >= ms {
+                                let file_ok = wait_file.as_deref().is_none_or(|file| r["hub_file"].as_str() == Some(file));
+                                if (ready && child_ok && file_ok) || failed || t0.elapsed().as_millis() as u64 >= ms {
                                     r["wait_ms"] = json!(t0.elapsed().as_millis() as u64);
                                     if let Some(tg) = &tag { r["tag"] = json!(tg); }
                                     t.m("solidcraft", r);
