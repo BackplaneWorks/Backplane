@@ -9,16 +9,20 @@ pub const UNAVAILABLE: &str = "that folder is unavailable or outside this projec
 
 pub const MAX: usize = 2000;
 
+/// A listed entry: its name as shown, and its name on the disk where that is another one (`said`).
+pub struct Entry { pub name: String, real: Option<std::ffi::OsString> }
+impl Entry { pub fn at(&self, dir: &Path) -> std::path::PathBuf { match &self.real { Some(r) => dir.join(r), None => dir.join(&self.name) } } }
+
 /// What a folder's listing shows: its folders, and its files with their sizes, in the listing's order.
 #[derive(Default)]
-pub struct Shown { pub dirs: Vec<String>, pub files: Vec<(String, u64)>, /** an entry could not be looked at: it may show later although the folder's names stay the same */ pub unsure: bool }
+pub struct Shown { pub dirs: Vec<Entry>, pub files: Vec<(Entry, u64)>, /** an entry could not be looked at: it may show later although the folder's names stay the same */ pub unsure: bool }
 
 impl Shown {
     pub fn text(&self) -> String {
         use std::fmt::Write;
         let mut t = String::new();
-        for name in &self.dirs { let _ = writeln!(t, "d\t0\t{name}"); }
-        for (name, size) in &self.files { let _ = writeln!(t, "f\t{size}\t{name}"); }
+        for Entry { name, .. } in &self.dirs { let _ = writeln!(t, "d\t0\t{name}"); }
+        for (Entry { name, .. }, size) in &self.files { let _ = writeln!(t, "f\t{size}\t{name}"); }
         t
     }
 }
@@ -53,25 +57,23 @@ pub fn list(root: &Path, rel: &str) -> Result<String, &'static str> { read(&fm::
 pub fn read(dir: &Path) -> Result<Shown, &'static str> {
     #[cfg(test)] tests::READS.with(|n| n.set(n.get() + 1));
     let rd = std::fs::read_dir(dir).map_err(|_| UNAVAILABLE)?;
-    let mut names: Vec<(String, Option<std::ffi::OsString>, Option<std::fs::FileType>)> = rd.filter_map(|e| {
+    let mut names: Vec<(Entry, Option<std::fs::FileType>)> = rd.filter_map(|e| {
         let e = e.ok()?;
         let real = e.file_name(); let (name, exact) = said(&real);
         // `*` skips dotfiles; KiCad writes `~<name>.lck` temporary lock files beside open documents
         if name.starts_with('.') || (name.starts_with('~') && name.ends_with(".lck")) { return None }
-        Some((name, (!exact).then_some(real), e.file_type().ok()))
+        Some((Entry { name, real: (!exact).then_some(real) }, e.file_type().ok()))
     }).collect();
-    names.sort_by(|(a, ..), (b, ..)| a.encode_utf16().cmp(b.encode_utf16())); // JS string order (UTF-16 code units)
+    names.sort_by(|(a, _), (b, _)| a.name.encode_utf16().cmp(b.name.encode_utf16())); // JS string order (UTF-16 code units)
     let mut s = Shown::default();
-    for (name, real, kind) in names {
+    for (entry, kind) in names {
         let full = (s.dirs.len() >= MAX, s.files.len() >= MAX);
         if full == (true, true) { break }
         // symlinks and non-regular entries are never exposed (a link to a file is not listed either)
         if kind.is_some_and(|k| if k.is_dir() { full.0 } else { !k.is_file() || full.1 }) { continue }
-        // (what is kept of a folder is looked at again by the names shown, which this one is not)
-        s.unsure |= real.is_some();
-        let Ok(m) = stat(&match &real { Some(r) => dir.join(r), None => dir.join(&name) }) else { s.unsure = true; continue };
-        if m.is_dir() { if !full.0 { s.dirs.push(name) } }
-        else if m.is_file() && !full.1 { s.files.push((name, m.len())) }
+        let Ok(m) = stat(&entry.at(dir)) else { s.unsure = true; continue };
+        if m.is_dir() { if !full.0 { s.dirs.push(entry) } }
+        else if m.is_file() && !full.1 { s.files.push((entry, m.len())) }
     }
     Ok(s)
 }
