@@ -17,7 +17,7 @@ run_ui() {
   xcrun simctl bootstatus "$device" -b >/dev/null
   result="$work/$device.xcresult"
   echo "UI: $model $*"
-  xcodebuild -quiet -project Backplane.xcodeproj -scheme StreamerUI -destination "platform=iOS Simulator,id=$device" \
+  xcodebuild -project Backplane.xcodeproj -scheme StreamerUI -destination "platform=iOS Simulator,id=$device" \
     -derivedDataPath "$dd" -parallel-testing-enabled NO -resultBundlePath "$result" \
     SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" COMPILER_INDEX_STORE_ENABLE=NO "$@" test
   # An empty selection or skipped keyboard test can still leave xcodebuild green.
