@@ -20,6 +20,7 @@ use crate::store::clean;
 use anyhow::{anyhow, Context, Result};
 use rayon::prelude::*;
 use serde::{de::IgnoredAny, Deserialize, Serialize};
+use crate::plat::fs::{OpenOptionsExt, DirBuilderExt};
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -249,11 +250,11 @@ pub fn sync_dir_best_effort(dir: &Path) {
 
 pub fn write_synced_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
     }
     let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
     let r = (|| -> std::io::Result<()> {
-        let mut f = File::create(&tmp)?;
+        let mut f = OpenOptions::new().write(true).truncate(true).create(true).mode(0o600).open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
@@ -271,9 +272,9 @@ pub fn write_synced_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 pub fn write_synced_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(d)?;
     }
-    let mut f = File::create(path)?;
+    let mut f = OpenOptions::new().write(true).truncate(true).create(true).mode(0o600).open(path)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     Ok(())
@@ -1082,7 +1083,22 @@ pub fn write_segments_for_prefix(
     cfg: &CompactConfig,
 ) -> Result<Vec<SegmentMeta>> {
     let dir = archive_dir(log_path);
-    std::fs::create_dir_all(&dir)?;
+    #[cfg(unix)]
+    let mode = history_mode(log_path)?;
+    // A new archive must be traversable by the log's existing readers even
+    // under a private umask. Leave an existing directory's policy alone.
+    match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Ok(()) => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let read = mode & 0o044;
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700 | read | (read >> 2)))?;
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && dir.is_dir() => {}
+        Err(e) => return Err(e.into()),
+    }
 
     let f = File::open(log_path).with_context(|| format!("open {}", log_path.display()))?;
     let mut reader = BufReader::with_capacity(1 << 20, f.take(cut_byte_offset));
@@ -1099,7 +1115,7 @@ pub fn write_segments_for_prefix(
         let zst_tmp = dir.join(format!("{zst_name}.tmp.{}", std::process::id()));
         let idx_tmp = dir.join(format!("{idx_name}.tmp.{}", std::process::id()));
 
-        let mut zst_out = BufWriter::with_capacity(256 * 1024, File::create(&zst_tmp)?);
+        let mut zst_out = BufWriter::with_capacity(256 * 1024, OpenOptions::new().write(true).truncate(true).create(true).mode(0o600).open(&zst_tmp)?);
         let mut frames_meta: Vec<FrameEntry> = Vec::new();
         let mut all_spans: Vec<(u32, u32)> = Vec::new();
         let mut zst_pos = 0u64;
@@ -1228,6 +1244,13 @@ pub fn write_segments_for_prefix(
 
         write_idx_file(&idx_tmp, seg_lines as u64, seg_bad as u64, &frames_meta, &all_spans)?;
 
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for file in [&idx_tmp, &zst_tmp] {
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode))?;
+            }
+        }
         let zst_final = dir.join(&zst_name);
         let idx_final = dir.join(&idx_name);
         crate::plat::fs::rename(&zst_tmp, &zst_final)?;
@@ -1260,7 +1283,7 @@ fn write_idx_file(
     frames: &[FrameEntry],
     spans: &[(u32, u32)],
 ) -> Result<()> {
-    let mut out = BufWriter::with_capacity(256 * 1024, File::create(path)?);
+    let mut out = BufWriter::with_capacity(256 * 1024, OpenOptions::new().write(true).truncate(true).create(true).mode(0o600).open(path)?);
     let mut h = fnv_init();
     let mut write_hashed = |bytes: &[u8]| -> std::io::Result<()> {
         h = fnv_update(h, bytes);
@@ -1365,6 +1388,11 @@ fn rebuild_idx_from_zst(zst_path: &Path, idx_path: &Path, meta: &SegmentMeta) ->
     }
     let tmp = idx_path.with_extension(format!("tmp.{}", std::process::id()));
     write_idx_file(&tmp, seg_lines as u64, seg_bad as u64, &frames, &spans)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(history_mode(zst_path)?))?;
+    }
     crate::plat::fs::rename(&tmp, idx_path)?;
     if let Some(d) = idx_path.parent() {
         sync_dir_best_effort(d);
@@ -1427,6 +1455,7 @@ pub fn create_hot_tmp(log_path: &Path) -> std::io::Result<(File, String, PathBuf
     let name = format!("{base}.compact.tmp.{}", std::process::id());
     let path = log_path.parent().unwrap_or(Path::new(".")).join(&name);
     let file = OpenOptions::new()
+        .mode(0o600)
         .create(true)
         .truncate(true)
         .read(true)
@@ -1647,4 +1676,11 @@ mod batch_tests {
         let _ = std::fs::remove_dir_all(&dir);
         Ok(())
     }
+}
+
+
+#[cfg(unix)]
+pub fn history_mode(file: &Path) -> std::io::Result<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(std::fs::metadata(file)?.permissions().mode() & 0o777)
 }

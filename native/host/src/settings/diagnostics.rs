@@ -142,6 +142,12 @@ fn start_in(g: &mut Option<S>, home: &Path) -> Value {
     let v = status_value(Some(&s), Some(s.ready)); *g = Some(s); v
 }
 
+#[cfg(unix)]
+pub(crate) fn home_warning(home: &Path) -> Option<&'static str> {
+    let mode = std::fs::metadata(home).ok()?.permissions().mode();
+    (mode & 0o077 != 0).then_some("Other accounts may be able to read this Backplane home. To make it private, run chmod 700 . from inside the hub home folder.")
+}
+
 pub fn status() -> Value { let g = ST.lock().unwrap_or_else(|e| e.into_inner()); status_value(g.as_ref(), None) }
 #[cfg(test)]
 pub fn flush() -> Value { let mut g = ST.lock().unwrap_or_else(|e| e.into_inner()); let ok = g.as_mut().map(flush_inner); status_value(g.as_ref(), Some(ok.unwrap_or(false))) }
@@ -206,6 +212,13 @@ impl RpcHandler for DiagnosticsRpc {
         Box::pin(async move {
             let action = if method == "diagnostics.status" { "status".to_string() } else { p.get("action").and_then(Value::as_str).unwrap_or("").to_string() };
             let r = tokio::task::spawn_blocking(move || if action == "status" { status() } else { control(&action) }).await.unwrap_or_else(|_| json!({"ok":false,"error":"io"}));
+            // Keep the recorder and the exported diagnostics document unchanged.
+            #[cfg(unix)]
+            let r = {
+                let mut r = r;
+                if let Some(warning) = home_warning(&_hub.cfg.home) { r["warning"] = json!(warning); }
+                r
+            };
             vec![json!({"t":"reply","id":id,"ok":true,"result":r})]
         })
     }
