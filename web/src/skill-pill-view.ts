@@ -2,6 +2,7 @@
 // sigil and the rest of the word in the word's place, every kind the same, with a card that says what it points at
 // (pointing at it, or a click or Enter that keeps the card open until a click elsewhere or Escape) and opens it.
 import { t } from "./i18n";
+import { isImeEvent } from "./dom";
 import type { MessageRef } from "./user-refs";
 
 export interface SkillPillOptions {
@@ -64,7 +65,7 @@ function bindDocument(): void {
     closeCard();
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeCard();
+    if (!isImeEvent(e) && e.key === "Escape") closeCard();
   });
   window.addEventListener("scroll", () => closeCard(), true);
   window.addEventListener("resize", () => closeCard());
@@ -182,7 +183,7 @@ export function makeRefPill(word: string, ref: MessageRef, opts: SkillPillOption
     else showCard(pill, ref, word, true, opts);
   });
   pill.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
+    if (!isImeEvent(e) && (e.key === "Enter" || e.key === " ")) {
       e.preventDefault();
       showCard(pill, ref, word, true, opts);
     }

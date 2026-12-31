@@ -4,6 +4,7 @@
 // and pointer tool state machine speaking `kicad.blood.scene` and `kicad.blood.edit`.
 
 import { bloodLayerIndexAndColor, decodeBloodFfiSceneFrame } from "./cbor";
+import { isImeEvent, shortcutKey } from "../dom";
 export { decodeBloodFfiSceneFrame };
 export { studio } from "./sexcrandr";
 import { t } from "../i18n";
@@ -638,14 +639,14 @@ export type ShortcutAction =
   | { type: "cancel" };
 
 export function shortcutToAction(
-  ev: { key: string; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; altKey?: boolean },
+  ev: { key: string; code?: string; ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; altKey?: boolean },
   kind: KicadDocKind
 ): ShortcutAction | null {
   const mod = Boolean(ev.ctrlKey || ev.metaKey);
-  const k = ev.key.toLowerCase();
-  if (mod && k === "z") return ev.shiftKey ? { type: "redo" } : { type: "undo" };
-  if (mod && k === "y") return { type: "redo" };
-  if (mod && k === "s") return { type: "save" };
+  const k = shortcutKey(ev);
+  if (mod && !ev.altKey && k === "z") return ev.shiftKey ? { type: "redo" } : { type: "undo" };
+  if (mod && !ev.altKey && k === "y") return { type: "redo" };
+  if (mod && !ev.altKey && k === "s") return { type: "save" };
   if (mod || ev.altKey) return null;
 
   if (k === "escape") return { type: "cancel" };
@@ -1337,6 +1338,7 @@ export class KicadWebEditor {
     ok.addEventListener("click", commit);
     cancel.addEventListener("click", () => this.hideLabelPopover());
     input.addEventListener("keydown", (e) => {
+      if (isImeEvent(e)) return;
       if (e.key === "Enter") { e.preventDefault(); commit(); }
       else if (e.key === "Escape") { e.preventDefault(); this.hideLabelPopover(); }
     });

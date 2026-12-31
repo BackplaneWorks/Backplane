@@ -2,6 +2,7 @@
 // the thread's agent one at a time or as a review. Drawn from the hub's page (`viewer.review`, diff-model.ts); every
 // action is a request the hub decides (`viewer.hunk`, `review.code`). All text goes in as textContent.
 import type { ViewerHostApi } from "../app";
+import { isImeEvent } from "../dom";
 import { renderMarkdown } from "../md";
 import { editorButton, openEditor } from "../editor";
 import {
@@ -362,6 +363,7 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
     ta.addEventListener("input", () => { c.text = ta.value; primary.disabled = !ta.value.trim(); if (now) now.disabled = primary.disabled; });
     ta.addEventListener("keydown", (e) => {
       e.stopPropagation();
+      if (isImeEvent(e)) return;
       if (e.key === "Escape") { composer = null; render(); root.focus(); }
       else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void submit(e.shiftKey && !c.reply && !c.edit); }
     });
@@ -695,7 +697,7 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
     return { f, r: f.lines[stop[1]], ri: stop[1] };
   }
   root.addEventListener("keydown", (e) => {
-    if (e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest("textarea, select, input")) return;
+    if (isImeEvent(e) || e.metaKey || e.ctrlKey || e.altKey || (e.target as HTMLElement).closest("textarea, select, input")) return;
     const at = focused();
     switch (e.key) {
       case "j": case "ArrowDown": if (e.key === "j" || e.shiftKey) { step(1); e.preventDefault(); } break;

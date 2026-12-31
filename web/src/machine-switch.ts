@@ -2,6 +2,7 @@
 // hub's chips (`sidebar.sections` `machines`, the desktop's own: labels no two machines share); a pick goes back as `machine`. A browser is always
 // on the hub that served it, so linking another machine or hub is Settings, Machines.
 import { t } from "./i18n";
+import { isImeEvent } from "./dom";
 import { makeSvgIcon } from "./sidebar";
 
 export interface MachineChip {
@@ -158,6 +159,7 @@ export function placeUnder(menu: HTMLElement, anchor: HTMLElement): void {
 
 /** Arrow keys, Home and End in an open menu (Escape and a press outside are the popover's own). */
 export function menuKeys(menu: HTMLElement, e: KeyboardEvent): void {
+  if (isImeEvent(e)) return;
   const items = Array.from(menu.querySelectorAll<HTMLButtonElement>("button:not([hidden])"));
   const at = items.indexOf(document.activeElement as HTMLButtonElement);
   const to = e.key === "ArrowDown" ? (at + 1) % items.length : e.key === "ArrowUp" ? (at - 1 + items.length) % items.length

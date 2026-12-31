@@ -4,6 +4,7 @@
 // Its own lazy chunk (/assets/usage-chart.js), loaded the first time the page opens, so app.js does not grow. The page gives it its words and the providers' marks
 // (`make`): importing them here would ship a second copy of the catalogs.
 import type * as I18n from "./i18n";
+import { isImeEvent } from "./dom";
 import type * as Marks from "./provider-mark";
 import {
   across, colorOf, curve, headOf, human, momentOf, nearOf, parseUsage, percent, readAt, stepFrom, spanOf, ticksFor,
@@ -236,6 +237,7 @@ class UsageChart {
     plot.addEventListener("pointermove", from); plot.addEventListener("pointerdown", from);
     plot.addEventListener("pointerleave", hide); plot.addEventListener("pointercancel", hide); plot.addEventListener("blur", hide);
     plot.addEventListener("keydown", (e) => {
+      if (isImeEvent(e)) return;
       const step = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
       if (e.key === "Escape" && at >= 0) { e.stopPropagation(); hide(); return; }
       if (!step) return; e.preventDefault();

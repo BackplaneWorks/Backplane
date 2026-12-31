@@ -9,7 +9,7 @@ import { ChatFeed } from "./chat-feed";
 // badge (`@Desk`) on its chip, its posts and its claims, a member here none;
 // `room.sync` is the strip under the bar (where the swarm runs; what is wrong
 // or was just put right); Add member offers the linked machines (`room.machines`).
-import { el } from "./dom";
+import { el, isImeEvent } from "./dom";
 import { preparePostImage, type PostImage } from "./image-upload";
 import { Pictures } from "./picture-again";
 import { showSmallPicture } from "./small-picture";
@@ -475,6 +475,7 @@ export class SwarmView {
     });
     this.composerEl.append(this.strip, pick, attach);
     this.inputEl.addEventListener("keydown", (e) => {
+      if (isImeEvent(e)) return;
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         void this.submit();

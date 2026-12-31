@@ -1,8 +1,9 @@
 import { closeOutside } from "./backdrop";
+import { isImeEvent } from "./dom";
 import { editorTarget } from "./editor";
 import { SandboxSettings } from "./sandbox-settings";
 import type { SandboxAct, SandboxPage } from "./sandbox";
-import {keybindPage} from "./keybinds";
+import {keybindPage, shortcutKey} from "./keybinds";
 // Grouped, searchable Web Settings modal:
 // General (Appearance: Theme & Language), Agents and tools (AI providers),
 // Connect (Devices & browser, Machines).
@@ -581,6 +582,7 @@ export class SettingsModal {
     });
 
     this.searchInput.addEventListener("keydown", (e) => {
+      if (isImeEvent(e)) return;
       const hits = this.query.trim() ? rankSearchItems(this.buildSearchItems(), this.query) : [];
       if (e.key === "ArrowDown" && hits.length > 0 && this.searchBrowseAll) {
         e.preventDefault();
@@ -613,7 +615,7 @@ export class SettingsModal {
 
     window.addEventListener("keydown", (e) => {
       if (!this.openState) return;
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && shortcutKey(e) === "f") {
         e.preventDefault();
         e.stopPropagation();
         this.searchInput.focus();
@@ -2253,6 +2255,7 @@ export class SettingsModal {
     input.setAttribute("data-testid", `${opts.testIdPrefix}-input`);
     input.addEventListener("input", () => opts.onDraft(input.value));
     input.addEventListener("keydown", (e) => {
+      if (isImeEvent(e)) return;
       if (e.key === "Enter") {
         e.preventDefault();
         opts.onApply(input.value);

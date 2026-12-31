@@ -2,6 +2,7 @@
 // `catalog`, the same picture GPUI gets as `viewer.mech`) drawn as it is. The hub decides what each file is, the order, the groups,
 // which are folded and the file on show; this file only lays them out (the row logic is pure and tested: web/test/mech-picker.test.ts).
 import { t, trs } from "../i18n";
+import { isImeEvent } from "../dom";
 import { GLYPH_PATHS } from "../sidebar";
 
 export interface MechRef {
@@ -231,7 +232,7 @@ export function renderMechPicker(cat: MechCatalog, st: MechPickerState, pick: (v
           };
           h.addEventListener("click", flip);
           h.addEventListener("keydown", (e) => {
-            if (e.key === "Enter" || e.key === " ") {
+            if (!isImeEvent(e) && (e.key === "Enter" || e.key === " ")) {
               e.preventDefault();
               flip();
             }
@@ -282,6 +283,7 @@ export function renderMechPicker(cat: MechCatalog, st: MechPickerState, pick: (v
     fill();
   });
   search.addEventListener("keydown", (e) => {
+    if (isImeEvent(e)) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
       mark(active + 1);

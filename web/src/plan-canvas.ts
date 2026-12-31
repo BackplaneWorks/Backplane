@@ -2,6 +2,7 @@
 // Matches native/gpui/src/screens/mgmt_plan_canvas.rs in visual styling, 10-step back-to-front
 // paint order, hit testing, pan/zoom synchronization, and direct vertex/midpoint/keyboard steering.
 import { t } from "./i18n";
+import { isImeEvent } from "./dom";
 import { kicadLabel } from "./viewers/kicad-icons";
 import {
   planAllCanvasLayers,
@@ -806,6 +807,7 @@ export class PlanFloorplannerCanvas {
   }
 
   private onKeyDown(e: KeyboardEvent): void {
+    if (isImeEvent(e)) return;
     const s = this.state;
     if (!s) return;
     if (e.key === "0" || e.key === "Home") {

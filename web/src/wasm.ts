@@ -1,3 +1,5 @@
+import { isImeEvent } from "./dom";
+
 // Unified Backplane Browser WASM Shell — runs wholly in the browser with zero native hub required.
 // Integrates:
 //   1. OPFS Virtual Project Workspace (drag-drop import, edit/save, ZIP export)
@@ -319,6 +321,7 @@ class BackplaneWasmApp {
 
     q("btn-send").addEventListener("click", () => void this.sendAiPrompt());
     this.promptInputEl.addEventListener("keydown", (e) => {
+      if (isImeEvent(e)) return;
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
         void this.sendAiPrompt();

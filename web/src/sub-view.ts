@@ -1,4 +1,5 @@
 import { ChatFeed } from "./chat-feed";
+import { isImeEvent } from "./dom";
 // One subagent's own view (hub feature `subview`; the desktop's and the phones' drill-down), opened from its row in the Background work
 // strip: its head as the row says it (state, how long, harness and model, where it runs), what it was asked, its steps oldest first (what it
 // said, each tool call with its state, what it reported, how it ended) and the hub's Stop while it works. `thread.sub {thread, key}` →
@@ -104,7 +105,7 @@ export class SubViewPane {
     this.el.setAttribute("data-testid", "sub-view");
     this.el.setAttribute("role", "dialog");
     container.appendChild(this.el);
-    this.el.addEventListener("keydown", (e) => { if (e.key === "Escape") this.close(); });
+    this.el.addEventListener("keydown", (e) => { if (!isImeEvent(e) && e.key === "Escape") this.close(); });
   }
 
   show(thread: string, key: string): void {

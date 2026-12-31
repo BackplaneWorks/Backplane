@@ -1,3 +1,5 @@
+import { isImeEvent } from "../dom";
+
 type Point = [number, number];
 type Mark = {
   label?: string;
@@ -90,7 +92,8 @@ export class Redline {
     this.note.maxLength = 4096;
     this.bar.addEventListener("keydown", (e) => {
       e.stopPropagation();
-      if (e.key === "Enter" && e.target === this.note && !e.isComposing)
+      if (isImeEvent(e)) return;
+      if (e.key === "Enter" && e.target === this.note)
         void this.send();
       if (e.key === "Escape" && !this.busy) {
         this.open = false;
@@ -102,7 +105,7 @@ export class Redline {
     this.refresh();
   }
   private keys = (e: KeyboardEvent) => {
-    if (!this.open || this.busy || this.pointer !== undefined) return;
+    if (isImeEvent(e) || !this.open || this.busy || this.pointer !== undefined) return;
     const i = Number(e.key) - 1;
     if (tools[i] && !this.pending) {
       this.moving = undefined;

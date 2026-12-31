@@ -2,6 +2,7 @@
 // suggestions, clone.dest, clone.start, its progress from the hub's {"t":"d","k":"clone"} pushes, Cancel, Try again, GitHub's sign-in).
 // The clone runs in the hub; every decision (where it goes, whether it may, its words) comes from the hub's answers.
 import { goesAtOnce, isNewer, newJobId, type CloneJob } from "./clone-model";
+import { isImeEvent } from "./dom";
 import { t, trs } from "./i18n";
 import type { DataPush, HubClient } from "./ws";
 
@@ -131,6 +132,7 @@ class FolderBrowser {
     this.pathInput.spellcheck = false;
     this.pathInput.setAttribute("data-testid", "folder-path");
     this.pathInput.addEventListener("keydown", (e) => {
+      if (isImeEvent(e)) return;
       if (e.key === "Enter") {
         e.preventDefault();
         const v = this.pathInput.value.trim();
@@ -226,6 +228,8 @@ export class AddProjectDialog {
   private userParent = ""; // "" = the hub's default
   private nameText = "";
   private nameTouched = false;
+  private nameComposing = false;
+  private destAfterCompose = false;
   private dest: CloneDest | null = null;
   private destGen = 0;
   private destPending = false;
@@ -516,6 +520,7 @@ export class AddProjectDialog {
   }
 
   private repoKey(e: KeyboardEvent): void {
+    if (isImeEvent(e)) return;
     const list = this.repos?.repos ?? [];
     const open = this.showSuggest && list.length > 0;
     if (e.key === "ArrowDown" && open) {
@@ -683,13 +688,28 @@ export class AddProjectDialog {
       nameIn.spellcheck = false;
       nameIn.value = this.nameText;
       nameIn.setAttribute("data-testid", "clone-name");
+      nameIn.addEventListener("compositionstart", () => {
+        this.nameComposing = true;
+      });
+      nameIn.addEventListener("compositionend", () => {
+        this.nameComposing = false;
+        this.nameText = nameIn.value;
+        this.nameTouched = nameIn.value.trim() !== "";
+        this.startErr = "";
+        if (this.destAfterCompose) {
+          this.destAfterCompose = false;
+          this.renderDest();
+        }
+        this.askDest(250);
+      });
       nameIn.addEventListener("input", () => {
         this.nameText = nameIn.value;
         this.nameTouched = nameIn.value.trim() !== "";
         this.startErr = "";
-        this.askDest(250);
+        if (!this.nameComposing) this.askDest(250);
       });
       nameIn.addEventListener("keydown", (e) => {
+        if (isImeEvent(e)) return;
         if (e.key === "Enter" && this.canStart()) { e.preventDefault(); void this.startClone(); }
       });
       nameRow.append(nameIn);
@@ -701,6 +721,11 @@ export class AddProjectDialog {
     // keep the name field's focus and caret across a re-ask
     const active = document.activeElement as HTMLInputElement | null;
     const hadName = active && box.contains(active) && active.getAttribute("data-testid") === "clone-name";
+    if (hadName && this.nameComposing) {
+      this.destAfterCompose = true;
+      this.updateCloneBtn();
+      return;
+    }
     const caret = hadName ? active!.selectionStart : null;
     box.replaceChildren(...rows);
     box.classList.toggle("bp-hidden", rows.length === 0);

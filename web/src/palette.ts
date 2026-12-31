@@ -1,4 +1,5 @@
 import {shortcut} from "./keybinds";
+import { isImeEvent } from "./dom";
 // Command Palette DOM modal ("Jump or run a command"):
 // Opens from `Commands` rail entry, `> Jump or run a command`, Search icon, Ctrl+K, Ctrl+Shift+P.
 import { t, trs } from "./i18n";
@@ -18,6 +19,13 @@ export interface CommandPaletteCallbacks {
   getState: () => PaletteState;
   onSearch: (q: string) => Promise<PaletteSearchResult>;
   onExecute: (action: PaletteAction) => void;
+}
+
+const CJK_RE = /[\u3040-\u30FF\u3130-\u318F\u3400-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF]/;
+export function isSearchableQuery(q: string): boolean {
+  const t = q.trim();
+  const n = Array.from(t).length;
+  return n >= 2 || (n === 1 && CJK_RE.test(t));
 }
 
 export class CommandPalette {
@@ -104,6 +112,7 @@ export class CommandPalette {
     });
 
     input.addEventListener("keydown", (e) => {
+      if (isImeEvent(e)) return;
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
@@ -132,7 +141,7 @@ export class CommandPalette {
     this.root.appendChild(backdrop);
 
     this.renderList();
-    if (this.query.trim().length >= 2) this.scheduleSearch();
+    if (isSearchableQuery(this.query)) this.scheduleSearch();
     input.focus();
   }
 
@@ -158,7 +167,7 @@ export class CommandPalette {
       this.searchTimer = null;
     }
     const q = this.query.trim();
-    if (q.length < 2) {
+    if (!isSearchableQuery(q)) {
       this.searchHits = null;
       this.searchHitsQuery = "";
       this.searchPending = false;
