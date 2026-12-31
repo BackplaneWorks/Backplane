@@ -47,6 +47,8 @@ pub struct Mem { pub bot: String, pub key: String, pub kind: String, pub text: S
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Routine { pub id: String, pub bot: String, pub name: String, pub cron: String, pub prompt: String, pub on: bool, pub last: u64, pub created: u64, pub deleted: bool,
     pub once: u64, pub tz: String, pub kind: String, pub done: bool, pub slot: u64,
+    /// Earliest instant excluded by a changed schedule. Not a run.
+    #[serde(default)] pub after: u64,
     /// the bot whose tool planned it; empty when the person did (see push::Source)
     #[serde(default)] pub by: String }
 /// A phone's push token (DeviceRegistered, DevicePrefs). A phone registers on every connect, so a checkpoint from before this field fills in by itself.
@@ -710,7 +712,7 @@ impl World {
     }
     fn routine_mut(&mut self, id: &str) -> &mut Routine {
         self.routines.entry(id.to_string()).or_insert_with(|| Routine { id: id.into(), bot: String::new(), name: String::new(), cron: String::new(), prompt: String::new(), on: false, last: 0, created: 0, deleted: true,
-            once: 0, tz: String::new(), kind: String::new(), done: false, slot: 0, by: String::new() })
+            once: 0, tz: String::new(), kind: String::new(), done: false, slot: 0, after: 0, by: String::new() })
     }
     pub fn apply(&mut self, t: &str, e: &Value) {
         let id = s(e, "id").to_string(); let at = n(e, "at");
@@ -830,16 +832,20 @@ impl World {
             "HookHit" => { if let Some(h) = self.hooks.get_mut(&id) { h.last = at; h.count += 1 } }
             "RoutineSet" => {
                 let old = self.routines.get(&id).cloned();
+                let after = old.as_ref().map_or(0, |r| r.after);
                 let (was_on, deleted, last, created, bot, once, tz, kind, done, slot, by) = old.map_or((false, true, 0, 0, String::new(), 0, String::new(), String::new(), false, 0, String::new()),
                     |o| (o.on, o.deleted, o.last, o.created, o.bot, o.once, o.tz, o.kind, o.done, o.slot, o.by));
                 let was = was_on && !deleted; let on = b(e, "on");
                 let nb = if s(e, "bot").is_empty() { bot } else { s(e, "bot").into() };
                 self.routines.insert(id.clone(), Routine { id, bot: nb, name: s(e, "name").into(), cron: s(e, "cron").into(), prompt: s(e, "prompt").into(), on,
-                    last: if !was && on { at } else { last }, created: if deleted { at } else { created }, deleted: false, once, tz, kind, done, slot: if !was && on { 0 } else { slot }, by });
+                    last: if !was && on { at } else { last }, created: if deleted { at } else { created }, deleted: false, once, tz, kind, done, after: if was { after } else { 0 }, slot: if !was && on { 0 } else { slot }, by });
             }
             "RoutineDeleted" => { self.routine_mut(&id).deleted = true }
             "RoutineFired" => { self.routine_mut(&id).last = at }
-            "RoutinePlan" => { let r = self.routine_mut(&id); r.once = n(e, "once"); r.tz = s(e, "tz").into(); r.kind = s(e, "kind").into(); r.by = s(e, "by").into(); r.done = false; r.slot = 0 }
+            "RoutinePlan" => { let r = self.routine_mut(&id); r.once = n(e, "once"); r.tz = s(e, "tz").into(); r.kind = s(e, "kind").into(); r.by = s(e, "by").into(); r.done = false;
+                // Old logs lack both fields and keep their original scheduling semantics.
+                if e["keepSlot"] != true { r.slot = 0; r.after = n(e, "after"); }
+            }
             "DeviceRegistered" => { let t = s(e, "token").to_string(); let mute = self.devices.get(&t).map_or(false, |d| d.mute); let registered_at = e["at"].as_u64().unwrap_or(0); let name = s(e, "name").to_string(); let installation = s(e, "installation").to_owned();
                 let mut mute = mute;
                 let private = self.devices.get(&t).is_some_and(|d| d.private) || (!installation.is_empty() && self.devices.values().any(|d| d.private && d.installation == installation));

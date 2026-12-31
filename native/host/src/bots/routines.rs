@@ -6,6 +6,19 @@ use super::world::{Routine, World};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
+/// Only new edits carry a boundary. Keep the previous wall slot on a wording
+/// change (including the second pass through a daylight-saving hour).
+pub(super) fn edited_plan(mut event: Value, old: Option<&Routine>, cron: &str, on: bool) -> Value {
+    if let Some(r) = old.filter(|r| r.on && on && !cron.is_empty()) {
+        if event["tz"] == r.tz && Cron::parse(cron) == Cron::parse(&r.cron) && r.once == 0 {
+            event["keepSlot"] = json!(true);
+        } else {
+            event["after"] = event["at"].clone();
+        }
+    }
+    event
+}
+
 /// What a routine's schedule or time asks for (RPick): the cron line ("" for a one-time routine), the UTC instant of a one-time one (0: repeats) and its zone
 #[derive(Debug, PartialEq)]
 pub enum Pick { Plan { cron: String, once: u64, tz: String }, Bad(String) }
@@ -84,7 +97,7 @@ impl Bots {
                     Pick::Plan { cron, once, tz } => {
                         let kind = w.routines.get(rid_in).map_or("", |r| r.kind.as_str());
                         w.also(now, vec![json!({"$":"RoutineSet","id":rid,"bot":bot,"name":name,"cron":cron,"prompt":prompt,"on":on,"at":now}),
-                            json!({"$":"RoutinePlan","id":rid,"once":once,"tz":tz,"kind":kind,"at":now})])
+                            edited_plan(json!({"$":"RoutinePlan","id":rid,"once":once,"tz":tz,"kind":kind,"at":now}), ex, &cron, on)])
                     }
                 }
             }

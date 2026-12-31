@@ -1637,3 +1637,35 @@ async fn h47_removed_remote() {
     let client = shown(old.hydrate_bot_clone(before.as_object().unwrap()));
     assert_eq!(crate::delta::apply(&ops, &client), shown(new.hydrate_bot_clone(after.as_object().unwrap())));
 }
+
+#[tokio::test]
+async fn r96_changed_plan_starts_at_edit_but_wording_keeps_the_pending_run() {
+    let (hub, bots, _) = start("routine-anchor", "").await;
+    let ada = bot(&hub, "ada").await;
+    let thread = bots.world().await.bot(&ada).unwrap().thread.clone();
+    let now = now_s();
+    for id in ["direct","tool","word","zone","enable"] {
+        for e in [
+            json!({"$":"RoutineSet","id":id,"bot":ada,"cron":"0 * * * *","on":id!="enable","at":now-86400}),
+            json!({"$":"RoutinePlan","id":id,"once":0,"tz":"UTC","at":now-86400}),
+        ] { hub.commit(&e).await.unwrap(); }
+        let p = json!({"bot":ada,"id":id,"routine":id,"prompt":"edited","on":true,
+            "schedule":if matches!(id,"direct"|"tool") {"every 1m"} else {"hourly"},
+            "tz":if id=="zone" {"Etc/UTC"} else {"UTC"}});
+        if id == "tool" { assert!(bots.tool_call_at(&thread, "routine_set", &p, now).await.0); }
+        else { assert_eq!(rpc(&hub,"bots.routine",p).await["ok"],true); }
+    }
+    let mut replica = world::World::default();
+    for e in log(&hub).iter().filter(|e| matches!(e["$"].as_str(),Some("RoutinePlan"|"RoutineSet"))) {
+        replica.apply_line(&crate::net::far::change("link",e,&|_,s|s.into()).unwrap().to_string());
+    }
+    let w = bots.world().await;
+    for (state, prefix) in [(&*w, ""), (&replica, "link~")] {
+        let z = clock::Zones { settings: &state.settings };
+        for id in ["direct","tool","word","zone","enable"] {
+            let plan = sched_text::plan_of(&state.routines[&format!("{prefix}{id}")]);
+            assert_eq!(plan.due(&z,now,0,true),id=="word","{prefix}{id}");
+            assert!(plan.due(&z,now+86400,0,true));
+        }
+    }
+}
