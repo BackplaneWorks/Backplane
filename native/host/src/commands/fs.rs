@@ -9,12 +9,14 @@ const NATIVE: &str = "if command -v cygpath >/dev/null 2>&1; then d=$(cygpath -a
 /// `$n`: the folder as the person reads it, for a message (Windows: cygpath -am's `C:/x/y`, never Git's sh's `/tmp/...` or `/c/...`, which the
 /// answers already were and the errors were not, Nov 19: /project said "/tmp/.../afile is there and is not a folder."); elsewhere `$d`.
 const SHOWN: &str = "n=$d; if command -v cygpath >/dev/null 2>&1; then n=$(cygpath -am -- \"$d\" 2>/dev/null) || n=$d; fi; ";
-const DIR: &str = "[ -e \"$d\" ] || { echo \"no such folder: $n\"; exit 2; }; [ -d \"$d\" ] || { echo \"not a folder: $n\"; exit 2; }; [ -r \"$d\" ] && [ -x \"$d\" ] && d=$(cd -P -- \"$d\" && pwd -P) || { echo \"cannot open: $n\"; exit 2; }; ";
+const DIR: &str = "[ -e \"$d\" ] || { echo \"no such folder: $n\"; exit 2; }; [ -d \"$d\" ] || { echo \"not a folder: $n\"; exit 2; }; [ -r \"$d\" ] && [ -x \"$d\" ] && d=$(cd -P -- \"$d\" && pwd -P && echo x) && d=${d%??} || { echo \"cannot open: $n\"; exit 2; }; ";
+/// The answer: the folder between two NULs, so a space or a line end in its name stays its own, and `printf`, since `echo` reads a backslash.
+const SAID: &str = "printf '\\0%s\\0' \"$d\"";
 const TMO: &str = "tmo() { t=$1; shift; if command -v timeout >/dev/null 2>&1; then timeout -k 1 \"$t\" \"$@\"; elif command -v gtimeout >/dev/null 2>&1; then gtimeout -k 1 \"$t\" \"$@\"; else \"$@\"; fi; }; ";
 
-fn list_sh() -> String { format!("exec 2>&1; set -e; {PATH}{SHOWN}{DIR}{NATIVE}echo \"$d\"; find \"$d\" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sed 's|^.*/||' | LC_ALL=C sort | head -n 5000") }
-fn mkdir_sh() -> String { format!("exec 2>&1; set -e; {PATH}{SHOWN}if [ -e \"$d\" ] || [ -L \"$d\" ]; then echo \"already exists: $n\"; exit 3; fi; mkdir -p -- \"$d\"; {DIR}{NATIVE}echo \"$d\"") }
-fn resolve_sh() -> String { format!("exec 2>&1; set -e; {PATH}{SHOWN}{DIR}{NATIVE}echo \"$d\"") }
+fn list_sh() -> String { format!("exec 2>&1; set -e; {PATH}{SHOWN}{DIR}{NATIVE}{SAID}; find \"$d\" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | sed 's|^.*/||' | LC_ALL=C sort | head -n 5000") }
+fn mkdir_sh() -> String { format!("exec 2>&1; set -e; {PATH}{SHOWN}if [ -e \"$d\" ] || [ -L \"$d\" ]; then echo \"already exists: $n\"; exit 3; fi; mkdir -p -- \"$d\"; {DIR}{NATIVE}{SAID}") }
+fn resolve_sh() -> String { format!("exec 2>&1; set -e; {PATH}{SHOWN}{DIR}{NATIVE}{SAID}") }
 fn find_sh() -> String { format!("exec 2>/dev/null; {TMO}h=\"${{HOME%/}}\"; echo \"$HOME\"; tmo 5 find \"$HOME\" -xdev -mindepth 1 -maxdepth 5 \\( -type d \\( -name node_modules -o -path \"$h/Library\" -o -path \"$h/Movies/TV\" -o -path \"$h/Music/Music\" -o -path \"$h/Music/iTunes\" -o -iname '*.photoslibrary' -o -iname '*.photolibrary' -o -iname '*.migratedphotolibrary' -o -iname '*.tvlibrary' -o -iname '*.musiclibrary' -o -iname 'Photo Booth Library*' -o -iname 'AddressBook' -o \\( -name '.*' ! -name .backplane \\) \\) -prune \\) -o \\( -type d -name .backplane -print -prune \\) -o \\( -name .backplane.json -print \\) | sed 's|/[^/]*$||' | grep -vxF \"$HOME\" | LC_ALL=C sort -u | head -n 500; true") }
 
 /// A Windows drive or UNC path with its backslashes as slashes (`C:\x\y` -> `C:/x/y`, `\\srv\s` -> `//srv/s`); any other path as it is.
@@ -53,15 +55,18 @@ fn named(d: String) -> String {
 /// A write (mkdir) is refused on a copy; `sh_ro` is the listed read.
 async fn sh(script: &str, path: &str) -> Ran { let p = win_path(path); proc("sh", &["-c", script, "sh", &p], "/", &[]).await }
 async fn sh_ro(script: &str, path: &str) -> Ran { let p = win_path(path); proc_ro("sh", &["-c", script, "sh", &p], "/", &[]).await }
-fn lines(out: &str) -> Vec<String> { out.trim().lines().map(str::to_string).collect() }
+fn lines(out: &str) -> Vec<String> { out.trim_matches(['\r', '\n']).lines().map(str::to_string).collect() }
+/// The folder a script answered (`SAID`), "" for none, and what it said after it.
+fn said(out: &str) -> (String, &str) { let mut p = out.splitn(3, '\0').skip(1); (p.next().unwrap_or("").to_string(), p.next().unwrap_or("")) }
 fn error(out: &str) -> Value { json!({"error": out.trim()}) }
 
 /// FsJob.listed: `{dir, entries}` or `{error}`.
 fn listed(r: &Ran) -> Value {
     if r.code != 0 { return error(&r.out) }
-    let mut ls = lines(&r.out);
-    if ls.is_empty() { return json!({"error":"not a folder"}) }
-    let d = ls.remove(0); json!({"dir": d, "entries": ls})
+    let (d, rest) = said(&r.out);
+    if d.is_empty() { return json!({"error":"not a folder"}) }
+    // (a name with a line end in it comes as two)
+    json!({"dir": d, "entries": lines(rest).into_iter().filter(|e| !e.is_empty()).collect::<Vec<_>>()})
 }
 /// A folder macOS's privacy settings refuse lists as empty or fails as "cannot open": then the words for it (plat::privacy_block) instead.
 fn private(path: &str, v: Value) -> Value {
@@ -79,18 +84,18 @@ fn check_new_dir(path: &str) -> Result<(), Value> {
 }
 pub async fn list(path: &str) -> Value { if no_sh() { return native::list(&win_path(path), &crate::plat::dirs::home_or_empty()) } if let Some((d, Some(e))) = quick(path, true).await { return json!({"dir": d, "entries": e}) } private(path, listed(&sh_ro(&list_sh(), path).await)) }
 /// FsJob.made: a new folder, then its listing.
-pub async fn mkdir(path: &str) -> Value { if let Err(e) = check_new_dir(path) { return e } if no_sh() { return match make(path).await { Ok(d) => list(&d).await, Err(e) => e } } let r = sh(&mkdir_sh(), path).await; if r.code == 0 { list(lines(&r.out).last().map(String::as_str).unwrap_or("")).await } else { error(&r.out) } }
+pub async fn mkdir(path: &str) -> Value { if let Err(e) = check_new_dir(path) { return e } if no_sh() { return match make(path).await { Ok(d) => list(&d).await, Err(e) => e } } let r = sh(&mkdir_sh(), path).await; if r.code == 0 { list(&said(&r.out).0).await } else { error(&r.out) } }
 pub async fn find() -> Value {
     let r = sh_ro(&find_sh(), "").await; let mut ls = lines(&r.out);
     if ls.is_empty() { json!({"found": []}) } else { let h = ls.remove(0); json!({"home": h, "found": ls}) }
 }
 /// The folder a project would have: the resolved path or `{error}`.
-pub async fn resolve(path: &str) -> Result<String, Value> { if no_sh() { return native::resolve(&win_path(path), &crate::plat::dirs::home_or_empty()).map_err(|e| error(&e)) } if let Some((d, _)) = quick(path, false).await { return Ok(d) } let r = sh_ro(&resolve_sh(), path).await; if r.code == 0 { Ok(named(lines(&r.out).last().cloned().unwrap_or_default())) } else { Err(private(path, error(&r.out))) } }
+pub async fn resolve(path: &str) -> Result<String, Value> { if no_sh() { return native::resolve(&win_path(path), &crate::plat::dirs::home_or_empty()).map_err(|e| error(&e)) } if let Some((d, _)) = quick(path, false).await { return Ok(d) } let r = sh_ro(&resolve_sh(), path).await; if r.code == 0 { Ok(named(said(&r.out).0)) } else { Err(private(path, error(&r.out))) } }
 /// FsJob.create's folder half for project.new: make it, then answer its path.
 pub async fn make(path: &str) -> Result<String, Value> {
     check_new_dir(path)?;
     if no_sh() { if crate::copy::on() { return Err(error("a hub on a copy makes no folders")) } return native::make(&win_path(path), &crate::plat::dirs::home_or_empty()).map_err(|e| error(&e)) }
-    let r = sh(&mkdir_sh(), path).await; if r.code == 0 { Ok(named(lines(&r.out).last().cloned().unwrap_or_default())) } else { Err(private(path, error(&r.out))) } }
+    let r = sh(&mkdir_sh(), path).await; if r.code == 0 { Ok(named(said(&r.out).0)) } else { Err(private(path, error(&r.out))) } }
 /// FsJob.register: a resolved path must be a folder.
 pub fn is_dir(path: &str) -> bool { std::fs::metadata(path).map_or(false, |m| m.is_dir()) }
 /// A folder with nothing in it (hidden files count): /project makes its project in one, never in one that holds something.
@@ -236,6 +241,17 @@ mod tests {
             ("D:/a", "", "D:/a"),
             ("", "D:/a", ""),
         ] { assert_eq!(own_case(d, real), want, "{d} {real}"); }
+    }
+    /// `tail ` is not its neighbour `tail`: the project was the other folder, and the agent worked there.
+    #[cfg(not(windows))] #[tokio::test] async fn a_folder_is_the_one_that_was_named_to_the_letter() {
+        let t = crate::plat::tmp::dir("fs-letter"); let t = std::fs::canonicalize(&t).unwrap().to_string_lossy().into_owned();
+        let names = ["tail", "tail ", " tail", "a", "a\n", "a\n\n", "back\\tslash", "back\\\\slash", "J\u{f6}rg's [1] $HOME `x`", "-n", "%s", "100%"];
+        for n in names { std::fs::create_dir(format!("{t}/{n}")).unwrap() }
+        for n in names { let p = format!("{t}/{n}"); assert_eq!(resolve(&p).await, Ok(p.clone()), "{n:?}"); assert_eq!(list(&p).await, json!({"dir": p, "entries": []}), "{n:?}"); }
+        let all: Vec<String> = list(&t).await["entries"].as_array().unwrap().iter().map(|e| e.as_str().unwrap().to_string()).collect();
+        for n in names.iter().filter(|n| !n.contains('\n')) { assert_eq!(all.iter().filter(|a| a == n).count(), if *n == "a" { 3 } else { 1 }, "{n:?} in {all:?}"); }
+        let new = format!("{t}/new/a\\tb"); assert_eq!(make(&new).await, Ok(new.clone())); assert_eq!(mkdir(&format!("{t}/x y")).await["dir"], format!("{t}/x y"));
+        assert!(resolve(&format!("{t}/none ")).await.is_err()); assert_eq!(resolve(&format!("{t}/a/../tail /")).await, Ok(format!("{t}/tail ")));
     }
     #[test] fn home_is_used_only_when_git_sh_has_the_same() {
         let of = |v: &[(&str, &str)]| { let v: Vec<(String, String)> = v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(); sh_home(&move |k| v.iter().find(|x| x.0 == k).map(|x| x.1.clone())) };
