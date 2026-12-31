@@ -1507,7 +1507,7 @@ pub(crate) fn browser_requests(th: &str, p: &Value) -> Result<Vec<Value>, String
 pub fn wants_raw(b: &[u8]) -> bool { b.len() > 7 && (0xA0..=0xB7).contains(&b[0]) && b[1] == 1 && b[2..7] == [0x64, b'p', b'l', b'o', b't'] }
 pub fn wants_value(v: &Value, sheets: bool) -> bool {
     if s(v, "t") == "sheets" { return sheets }
-    matches!(s(v, "t"), "plot" | "shot" | "voice" | "star" | "migrating" | "hub.restarting" | "layout" | "link.open") || (s(v, "t") == "d" && matches!(s(v, "k"), "btw" | "kicad.review.focus"))
+    matches!(s(v, "t"), "plot" | "shot" | "voice" | "star" | "migrating" | "hub.restarting" | "layout" | "link.open") || (s(v, "t") == "d" && matches!(s(v, "k"), "btw" | "kicad.review.focus" | "review"))
 }
 
 /// `composer.run {thread, text, attachments?}` (`attachments`: /spawn's pictures, positional.rs): the draft is one of `hello.commands`, run the way the desktop runs it (session/composer.rs). The answer's `kind` says what became of it: `btw` (a side
@@ -1643,7 +1643,11 @@ async fn review(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Option<Resu
                     _ => Err(err("page: bom or checks")),
                 }
             }
-            "review.tick" => rpc(hub, c, "review.tick", json!({"thread":th,"index":p["index"]})).await.map(result),
+            "review.tick" => {
+                let mut req = json!({"thread":th,"index":p["index"]});
+                if let Some(done) = p.get("done").and_then(Value::as_bool) { req["done"] = json!(done); }
+                rpc(hub, c, "review.tick", req).await.map(result)
+            }
             "review.comment" => {
                 let mut q = p.clone(); if let Some(o) = q.as_object_mut() { o.insert("thread".into(), json!(th)); }
                 rpc(hub, c, "review.comment", q).await.map(|_| json!({}))

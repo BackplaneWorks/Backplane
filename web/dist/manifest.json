@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 1012398,
+  "totalAssetGzipBytes": 1012562,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1408,7 +1408,7 @@
     "web/src/viewers/media-player.css": "f1746335ba4ae66cc2a4e9d9ffad659ebb189e25382e8e82a5fa176437799b35",
     "web/src/viewers/media-player.ts": "056039a25cc26a49d82918bbbd955df7d8c7641337927f598160cd20e78530bc",
     "web/src/viewers/mesh-worker.ts": "e916046c0a369c12c7c18c64cdf014ba19e0e3bbd43ee1fc921db2df6788a8f0",
-    "web/src/viewers/panes.ts": "25c384689e5d6e4e0e2b460698ca109660f614ab733238a9bd14783d0aca2a93",
+    "web/src/viewers/panes.ts": "1ebbdf95041a7f85fb541ca3d12b6322bdfe2fe9d82de428e324e2fbb554e657",
     "web/src/viewers/plot2d.ts": "99522023e6b6cce1f9fdb33ded6a56fd2e3f919d4d289959cd769eb872f43b26",
     "web/src/viewers/redline.ts": "80b5df2d569ee3ecb26c389636bbe553f90c9750d755723db0bc34341e631062",
     "web/src/viewers/responsive.css": "30177b7dbc45553bfaef68bab00846ad840281b1e8f54a32ebc0d828a524d3c3",
@@ -1607,9 +1607,9 @@
       "sha256": "526842f2eb55e816c63ef136544276184ffb31b4b45bb4e40bad868e0b0172fd"
     },
     "assets/viewer-pane.js": {
-      "bytes": 252457,
-      "gzipBytes": 85684,
-      "sha256": "775ce995fd6e5db6690c26f8ed1e4d8df9415f90e7d3268321b85b8c158837f6"
+      "bytes": 252876,
+      "gzipBytes": 85848,
+      "sha256": "9143368bf483450464e31426e1be05fdb4cd6f0cd9bedd597e0e031473596f4f"
     },
     "assets/wasm.css": {
       "bytes": 15242,
