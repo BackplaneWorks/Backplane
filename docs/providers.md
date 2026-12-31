@@ -38,3 +38,23 @@ so a CLI installed by hand in a terminal shows up without restarting Backplane.
 The default agent (Settings › Agents › Provider) when it is installed. Otherwise, the first installed agent with a connected account (the same
 "connected" that Settings › Accounts shows), else the first installed one. A thread no agent has answered yet that is on an agent that is not
 installed moves to that agent once the check finds it. A thread with a conversation keeps its agent: its picker says the agent is missing.
+
+## What a company's policy takes from each agent
+
+A Backplane Enterprise policy can take away the shell, file writes, web search and web fetch. Backplane passes that to each agent by the agent's
+own switch, at every start and in every permission mode. Without a policy every agent starts as it always did.
+
+| Agent | Shell | File writes | Web search | Web fetch |
+|---|---|---|---|---|
+| Claude Code | yes | its own edit tools | yes | yes |
+| Codex | yes | yes, its read-only sandbox (shell commands cannot write either) | yes | yes (one tool does both, so either rule takes it) |
+| Grok | yes | its own edit tools | yes, but not its search of X posts | yes |
+| Antigravity (`agy`) | yes | its own edit tools | **not enforced** | yes |
+| OpenCode | yes | its own edit tools | yes | yes |
+| Pi | yes | its own edit tools | has none | has none |
+| Antigravity (Backplane's pinned agent), Muse Code, Oh My Pi, DeepSeek Harness | **not enforced** | **not enforced** | **not enforced** | **not enforced** |
+
+- "Its own edit tools": a shell command can still write a file, and can still reach the web. To rule that out, take the shell away as well.
+- Backplane's own tools and MCP servers follow their own rules of the policy, with every agent.
+- An agent the policy should not allow at all is taken away with the provider rules.
+- OpenCode: a permission the person set for one of OpenCode's own agents (`agent.<name>.permission`) can win over this.
