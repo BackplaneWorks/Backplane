@@ -1,4 +1,5 @@
 import { expect, mock, test } from "bun:test";
+import { BoxUndo } from "../src/box-undo";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 mock.module("virtual:provider-marks", () => ({ PROVIDER_MARKS: {} }));
@@ -58,7 +59,7 @@ function box() {
   const field = { value: "", placeholder: "", selectionStart: 0, selectionEnd: 0, style: {}, scrollHeight: 60, focus() {}, setSelectionRange(a: number, b: number) { this.selectionStart = a; this.selectionEnd = b; } };
   const sent: string[] = [];
   const drafts: string[] = [];
-  const view = Object.assign(Object.create(ComposerView.prototype), {
+  const view = Object.assign(Object.create(ComposerView.prototype), { undo: new BoxUndo(),
     textarea: field, mentionItems: [], popupEl: { classList, replaceChildren() {} }, suggestion: new Suggestion(), ghostKey: { classList }, enabled: true, planMode: null,
     cb: { onDraftChange: (d: string) => drafts.push(d), onSend: (t: string) => sent.push(t) }, pills: { know() {} },
   });
