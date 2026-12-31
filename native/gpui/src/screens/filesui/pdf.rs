@@ -1128,7 +1128,7 @@ fn ask_hub_page(this: &mut Backplane, page: u32) {
     }
 }
 
-fn schedule_hub_fallback_pages(this: &mut Backplane) {
+pub(super) fn schedule_hub_fallback_pages(this: &mut Backplane) {
     let pdf = &mut this.screens.files.pdf;
     if pdf.mode != BackendMode::HubFallback || pdf.pages == 0 || !pdf.current(&this.data["thread"]) {
         return;
@@ -1157,8 +1157,9 @@ fn schedule_hub_fallback_pages(this: &mut Backplane) {
         if pdf.fallback_pngs.contains_key(&page) || pdf.pending_hub.values().any(|&p| p == page) {
             continue;
         }
-        let cmd = pdf.request_fallback_page(page);
-        let _ = this.tx.try_send(cmd);
+        // Only a command that reached the queue can get a reply and free its slot.
+        let Ok(slot) = this.tx.try_reserve() else { break };
+        slot.send(pdf.request_fallback_page(page));
     }
 }
 
@@ -1241,6 +1242,9 @@ pub(super) fn retry(this: &mut Backplane, cx: &mut Context<Backplane>) {
     pdf.pending = None;
     pdf.pending_hub.clear();
     pdf.cache.borrow_mut().clear();
+    // A repaint alone does not run filesui::sync, which waits for a hub picture.
+    let url = this.data["thread"]["viewer"]["file"]["url"].as_str().unwrap_or("").to_owned();
+    sync_open(this, &url, cx);
     cx.notify();
 }
 
@@ -2126,6 +2130,53 @@ fn _use_i18n() {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pdf_retries_without_another_picture_and_only_waits_for_pages_it_sent() {
+        let mut run = crate::screens::size_matrix::child("screens::filesui::pdf::tests::pdf_in_a_window", &crate::tmp::dir("pdf-home"));
+        if let Some(icds) = std::env::var_os("VK_ICD_FILENAMES") { run.env("VK_ICD_FILENAMES", icds); }
+        let out = run.output().unwrap();
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"), "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window in its own process under a_pdf_retries_without_another_picture_and_only_waits_for_pages_it_sent"]
+    fn pdf_in_a_window() {
+        use crate::hub;
+        gpui::enable_headless_windows();
+        gpui::Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| {
+                let config = hub::Config { hub: String::new(), token_file: std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join("token")).unwrap(), unpaired: true, paired: false, pending: false,
+                    launched: false, swatches: false, gallery: false, fonts: false, pair_link: None, theme: None, exit_after: None, script: None, solid_demo: None };
+                Backplane::new(w, cx, config, std::time::Instant::now())
+            })).unwrap();
+            window.update(cx, |app, _, cx| {
+                let hub = "http://127.0.0.1:0";
+                let (addr, tls) = crate::pairing::host_port(hub);
+                app.data["thread"] = json!({"id":format!("{hub}|t"),"viewer":{"open":"pdf","file":{"url":"/img?path=%2Fa.pdf"}}});
+                let pdf = &mut app.screens.files.pdf;
+                pdf.connect(hub, 1, Some(Target { addr, tls, token: String::new() }));
+                pdf.show(&app.data["thread"]);
+                assert!(pdf.current(&app.data["thread"]));
+                pdf.mode = BackendMode::HubFallback;
+                pdf.pages = 20;
+                pdf.page_sizes = sample_pages(20);
+                let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+                app.tx = tx;
+                schedule_hub_fallback_pages(app);
+                let first = app.screens.files.pdf.pending_hub.len();
+                assert!(matches!(rx.try_recv(), Ok(Command::PdfPage { .. })));
+                schedule_hub_fallback_pages(app);
+                let sent_again = matches!(rx.try_recv(), Ok(Command::PdfPage { .. }));
+                app.screens.files.pdf.err = "offline".into();
+                retry(app, cx);
+                assert_eq!((first, sent_again, app.screens.files.pdf.asked), (1, true, true));
+            }).unwrap();
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
 
     fn sample_pages(n: usize) -> Vec<PageSize> {
         (0..n)

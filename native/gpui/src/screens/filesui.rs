@@ -486,6 +486,10 @@ pub fn pdf_session(this: &mut Backplane, v: &Value) {
 
 pub fn pdf_done(this: &mut Backplane, x: &Value, cx: &mut Context<Backplane>) {
     let Some(loading) = this.screens.files.pdf.load_reply(x, &this.data["thread"], &this.screens.images) else { return };
+    // A successful page frees a slot for one that didn't fit. Never loop on a failed page.
+    if x["result"]["pdfPng"].as_str().is_some_and(|p| !p.is_empty()) {
+        pdf::schedule_hub_fallback_pages(this);
+    }
     if loading && !this.screens.img_poll {
         // A popout can paint Loading before the main window gets a frame. Arm the shared poll on the
         // main window so docking mid-fetch cannot drop it. Both windows observe Backplane.
