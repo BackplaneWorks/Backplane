@@ -30,10 +30,12 @@ pub struct PromptEnv {
     pub greenfield: bool,
     /// Whether the user's prompt, thread title, or `.backplane/intent.md` indicates hardware/PCB/CAD work.
     pub hardware_intent: bool,
+    /// A private run of the mailroom or a coordination lane (`state::is_mail_run_id`): it answers, decides and hands work on, so it gets no CAD text.
+    pub mail: bool,
 }
 impl Default for PromptEnv {
     fn default() -> Self { PromptEnv { fc: String::new(), render: String::new(), kicad: Kicad { status: "missing".into(), ..Default::default() }, kicad_ipc: true, models: String::new(), may_delegate: true, orders_on: true, routing_plan: false,
-        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false, is_bot: false, greenfield: false, hardware_intent: false } }
+        root: String::new(), pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), keys: String::new(), machines: String::new(), buy: false, lang: String::new(), kistack: None, solidcraft: "", tier: super::tier::ModelTier::Standard, has_mech: false, is_bot: false, greenfield: false, hardware_intent: false, mail: false } }
 }
 
 /// Detect whether `root` contains mechanical CAD artifacts (`mech/` directory or `.sc`/`.FCStd`/`.step`/`.stp` files).
@@ -341,6 +343,12 @@ pub(super) fn placement(windows: bool) -> String {
 
 /// Hub.prompt.base then Prompt.lang.add
 pub fn build(e: &PromptEnv) -> String {
+    let lean;
+    let e = if e.mail {
+        lean = PromptEnv { pro: String::new(), pcb: String::new(), sch: String::new(), all: String::new(), altium_projects: vec![], altium_installed: false, design: String::new(), kistack: None, solidcraft: "", has_mech: false,
+            greenfield: false, hardware_intent: false, ..e.clone() };
+        &lean
+    } else { e };
     if e.tier.is_frontier() {
         return build_frontier(e);
     }
@@ -351,11 +359,11 @@ pub fn build(e: &PromptEnv) -> String {
     let has_kicad_files = !e.all.is_empty() || e.pro.ends_with(".kicad_pro") || kicad_board || kicad_schematic;
     let alt = has_altium_files || (!has_kicad_files && e.altium_installed);
     let canonical_tscircuit = crate::files::kicad::tscircuit::is_source(&e.pro);
-    let has_kicad = (!canonical_tscircuit && (!has_altium_files || has_kicad_files)) || has_kicad_files;
+    let has_kicad = !e.mail && (!canonical_tscircuit && (!has_altium_files || has_kicad_files) || has_kicad_files);
 
     let mut blocks = vec![runtime("Backplane"), T::PROMPT_USER_INPUT.into()];
     if has_kicad { blocks.push(T::PROMPT_BOARD[0].into()); }
-    blocks.push(mech(&e.fc, &e.render));
+    if e.mail { blocks.push(format!("<project>Project root: `{}`. {NO_TEXT_KICAD}</project>", e.root)) } else { blocks.push(mech(&e.fc, &e.render)) }
     match e.solidcraft { "ok" => blocks.push(SOLIDCRAFT.into()), "missing" => blocks.push(SOLIDCRAFT_MISSING.into()), _ => {} }
     if has_kicad { blocks.push(kicad(&e.kicad, e.kicad_ipc)); }
     if alt {
@@ -768,6 +776,18 @@ pub(crate) mod tests {
         bot.greenfield = true;
         let bs = build(&bot);
         assert!(!bs.contains("<cad>") && !bs.contains("<kistack_skills") && bs.contains("Never write a KiCad file"), "{bs}");
+    }
+    #[test] fn a_mail_run_gets_no_cad_text_and_keeps_its_rules() {
+        use crate::agents::tier::ModelTier;
+        for tier in [ModelTier::Standard, ModelTier::Frontier] {
+            let kistack = Some(crate::agents::kistack::Copy { dir: "/k".into(), rev: "c42eda61158c".into(), pinned: true, skills: vec![("kicad-pcb".into(), "Boards.".into(), "/k/skills/pcb/SKILL.md".into())] });
+            let full = PromptEnv { tier, is_bot: true, hardware_intent: true, has_mech: true, pcb: "/p/b.kicad_pcb".into(), pro: "/p/b.kicad_pro".into(), all: "b.kicad_pro".into(), solidcraft: "ok", kistack, ..gold_env() };
+            let run = PromptEnv { mail: true, ..full.clone() };
+            let (f, r) = (build(&full), build(&run));
+            for x in ["kicad-cli", "<kistack_skills", "<cad>", "<backplane_solidcraft>", "<backplane_mechanical>", "<backplane_kicad_board_editing>", "b.kicad_pcb"] { assert!(!r.contains(x), "{tier:?} {x}: {r}") }
+            assert!(f.contains("kicad-cli") && f.contains("<kistack_skills") && r.len() + 2500 < f.len(), "{tier:?}: {} of {}", r.len(), f.len());
+            for x in ["Never write a KiCad file", "Project root:", BOT_WORKSPACE, DONE_CHECK, "thread_launch", "ask_user", "work_run"] { assert!(r.contains(x), "{tier:?} lacks {x}: {r}") }
+        }
     }
     /// #2410: an assistant thread built an Arduino board with six fan headers where an RP2040 board with three, USB-C, a 3.3 V regulator and a
     /// temperature sensor was asked for, in its own worktree, and called it done because ERC/DRC were clean.

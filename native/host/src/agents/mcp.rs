@@ -567,7 +567,7 @@ impl Mcp {
         // what the thread's session began with (agents/pick.rs): in a plain code project the intent file loads no schema up front; every tool stays listed as it was
         let own_words = th_hw || super::prompt::has_hardware_intent(&th_title);
         let pick = super::pick::Pick::now(&kept, begun, || super::pick::Pick { code: folder.code, hw: false });
-        let hw_intent = hw_intent || pick.hw; let up_front = !pick.code || own_words || has_ki || has_alt || has_mech;
+        let hw_intent = hw_intent || pick.hw; let mail = crate::state::is_mail_run_id(thread); let up_front = !mail && (!pick.code || own_words || has_ki || has_alt || has_mech);
         let hardware_active = has_ki || has_alt || has_mech || greenfield || hw_intent;
         let kicad_active = has_ki || (!has_alt && hardware_active);
         if folder.circuit {
@@ -579,7 +579,7 @@ impl Mcp {
             AltiumTools::None => tools.retain(|t| !sv(t, "name").starts_with("altium_")),
         }
         // a thread of a project with a board/schematic, or a greenfield/hardware-intent thread, gets `kicad_edit` and `viewer_render` eagerly
-        if has_design || greenfield || hw_intent && up_front { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render"); }
+        if !mail && (has_design || greenfield || hw_intent && up_front) { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render"); }
         if has_design {
             // and `kicad_sim` (kicad/ksim.rs) where the KiCad runtime simulates
             if crate::files::kicad::ksim_tool::available(ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
@@ -593,7 +593,7 @@ impl Mcp {
         if pilot::enabled(ag).await { tools.push(pilot::definition()); }
         if kicad_code::enabled(ag).await && tools.iter().any(|t| t["name"] == "kicad_edit") {
             tools.push(kicad_code::definition());
-            always_load(&mut tools, "kicad_code");
+            if !mail { always_load(&mut tools, "kicad_code"); }
         }
         if compact { super::discovery::add(&mut tools); }
         if !compact { kicad_code::compact(&mut tools); }
