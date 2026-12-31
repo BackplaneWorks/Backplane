@@ -339,7 +339,8 @@ export function highlightSwarmMentions(root: HTMLElement, mentions: string[], me
 }
 
 function postSignature(p: SwarmPost, claimState: string, off: boolean): string {
-  return `${p.from}|${p.thread}|${p.color}|${p.held}|${p.guard ? 1 : 0}|${p.tags.join(",")}|${p.files.join(",")}|${p.images.join(",")}|${claimState}|${p.machine}|${off ? 1 : 0}|${p.pending ? p.pendingSay : ""}|${p.text}`;
+  const links = p.links.length ? JSON.stringify(p.links) : "";
+  return `${links}|${p.from}|${p.thread}|${p.color}|${p.held}|${p.guard ? 1 : 0}|${p.tags.join(",")}|${p.files.join(",")}|${p.images.join(",")}|${claimState}|${p.machine}|${off ? 1 : 0}|${p.pending ? p.pendingSay : ""}|${p.text}`;
 }
 
 export class SwarmView {

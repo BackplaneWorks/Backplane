@@ -142,6 +142,26 @@ describe("Swarm web model and view parity", () => {
     expect(posted).toEqual(["r1: half a post", "r1: half a post"]);
     view.hide();
   });
+  test("reopening a swarm refreshes the destination of a post even with the same label", async () => {
+    const host = document.createElement("div"), opened: string[] = [];
+    const ref = "backplane://thread/t1798640000-1";
+    let target = ref;
+    const view = new SwarmView(host, {
+      onLoad: async () => parseSwarmBoard({ ...SAMPLE_BOARD, posts: [
+        { id: "post", from: "you", text: ref, links: [{ ref, text: "Review", kind: "thread", open: target }] },
+      ] }),
+      onPost: async () => {}, onAct: async () => {}, onOpenThread: () => {},
+      onOpenLink: href => opened.push(href),
+    });
+    try {
+      for (target of [ref, "backplane://thread/lab~t1798640000-1"]) {
+        view.open("r1");
+        await new Promise(r => setTimeout(r, 5));
+        host.querySelector(".bp-link-pill")!.dispatchEvent(new Event("click"));
+      }
+      expect(opened).toEqual([ref, target]);
+    } finally { view.hide(); }
+  });
   test("a room picture whose ask failed is asked for again on the next connection", async () => {
     const asked: string[] = [];
     const view = new SwarmView(document.createElement("div"), {
