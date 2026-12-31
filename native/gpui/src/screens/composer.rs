@@ -1109,6 +1109,9 @@ mod tests {
             key("ctrl-z", cx); assert_eq!(text(cx), "", "taken back out"); assert!(ed.read(cx).ghost_shown().is_some());
             ed.update(cx, |c, cx| c.set("x".into(), cx));
             key("tab", cx); assert_eq!(text(cx), "x");
+            // letters as the window gives them go back word by word
+            for k in ["space", "o", "n", "e", "space", "t", "w", "o"] { key(k, cx); } assert_eq!(text(cx), "x one two");
+            key("ctrl-z", cx); assert_eq!(text(cx), "x one "); key("ctrl-z", cx); assert_eq!(text(cx), "x "); key("ctrl-shift-z", cx); assert_eq!(text(cx), "x one ");
             let events = events.clone();
             cx.spawn(async move |cx| cx.update(move |cx| { assert!(!events.borrow().contains(&"submit"), "Tab sent it"); cx.quit() })).detach();
         });
