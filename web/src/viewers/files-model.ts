@@ -116,7 +116,7 @@ export function languageOf(path: string): string {
     case "toml": return "toml";
     case "css": case "scss": return "css";
     case "sh": case "bash": case "zsh": case "fish": case "env": return "shell";
-    case "kicad_sch": case "kicad_pcb": case "kicad_sym": case "kicad_mod": case "kicad_dru": case "kicad_wks": case "sexpr": case "net": case "sc": case "lisp": case "scm": return "sexpr";
+    case "kicad_sch": case "kicad_pcb": case "kicad_sym": case "kicad_mod": case "kicad_dru": case "kicad_wks": case "kicad_mbsch": case "kicad_mbasm": case "sexpr": case "net": case "sc": case "lisp": case "scm": return "sexpr";
     default: return "plain";
   }
 }

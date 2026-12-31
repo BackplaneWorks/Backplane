@@ -60,6 +60,18 @@ export function pickOffscreenBadge(
   return best ? { id: best.id, spec: best.spec } : null;
 }
 
+/** The pages that show a file. A project of several boards has them through its System page, without their own rail entries. */
+export function isFilePage(kind: string): boolean {
+  return kind === "board" || kind === "schematic" || kind === "3d" || kind === "mech";
+}
+
+/** Whether a press on `id` closes the pane. After a board or the assembly was opened from the System page, a press goes back to it. */
+export function railShows(pane: { page?: () => string } | null, open: string, id: string): boolean {
+  if (open !== id) return false;
+  const shown = pane?.page?.() || id;
+  return id !== "system" || shown === "system";
+}
+
 /** True when any folded sub-view with `under === ownerId` (e.g. Gerbers under Board) is active. */
 export function railOwnerActive(
   rawItems: ReadonlyArray<RailEntry>,

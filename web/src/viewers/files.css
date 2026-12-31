@@ -385,6 +385,17 @@ html.light .fx-ic-img { color: #a3399a; } html.light .fx-ic-code-javascript { co
 .bp-system-title { font-weight: 600; }
 .bp-system-path, .bp-system-note, .bp-system-state { color: var(--dim); font-size: 12px; overflow-wrap: anywhere; }
 .bp-system-warn, .bp-system-board.is-missing .bp-system-state { color: var(--warn); font-size: 12px; overflow-wrap: anywhere; }
+.bp-system-draw { display: block; width: 100%; max-height: 60vh; margin: 8px 0; }
+.bp-system-draw text { fill: var(--text); font-size: 3.2px; paint-order: stroke; stroke: var(--raise); stroke-width: 1; stroke-linejoin: round; }
+.bp-system-draw .bp-system-block-title { font-weight: 600; font-size: 3.8px; }
+.bp-system-draw .bp-system-dim { fill: var(--dim); }
+.bp-system-rule { stroke: var(--line); stroke-width: 0.3; }
+.bp-system-row { fill: none; stroke: var(--line); stroke-width: 0.3; }
+.bp-system-block { fill: var(--raise); stroke: var(--line); stroke-width: 0.4; }
+.bp-system-link polyline { fill: none; stroke: var(--accent); stroke-width: 0.6; }
+.bp-system-port { fill: var(--accent); }
+.bp-system-asm { min-height: 44px; margin: 8px 0; padding: 0 16px; border: 1px solid var(--line); border-radius: 6px; background: none; color: var(--text); font: inherit; cursor: pointer; }
+.bp-system-asm:hover { background: var(--raise); }
 .bp-system-board { display: flex; width: 100%; align-items: center; gap: 12px; padding: 8px; min-height: 44px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
 .bp-system-board:hover:enabled { background: var(--raise); }
 .bp-system-board:disabled { cursor: default; }

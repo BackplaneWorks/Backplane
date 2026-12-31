@@ -1,5 +1,6 @@
 // The System page on the web: a project's multi-board systems as a list (host kicad/system.rs, `viewer.files`' `systems`). The hub decides what
-// is missing, what lies outside the project's folder and what can be opened; the schematic and the 3D assembly are drawn by the desktop app.
+// is missing, what lies outside the project's folder and what can be opened. The schematic is drawn here from its blocks and connections, laid
+// out as the editor does (kicad-blood multiboard_view/layout.rs); the 3D assembly opens on the Mech page.
 import { t, trs } from "../i18n";
 import type { PaneHandle } from "./panes";
 
@@ -12,7 +13,13 @@ export interface SystemBoard {
   missing?: boolean;
   outside?: boolean;
 }
+export interface SystemBlock { id: string; title: string; at: [number, number]; size: [number, number]; entries: { ref: string; value: string; pins: number }[] }
+export interface SystemLink { id: string; label: string; kind: string; from: [string, string]; to: [string, string]; pins: [string, string, string][] }
 export interface BoardSystem {
+  /** The assembly's path from the project's folder; "" when it cannot be opened from here. */
+  asm_rel?: string;
+  blocks?: SystemBlock[];
+  links?: SystemLink[];
   title: string;
   sch: string;
   asm: string;
@@ -40,6 +47,90 @@ export function boardState(b: SystemBoard): { text: string; opens: boolean } {
   return { text: "", opens: !!b.rel };
 }
 
+// The editor's own measures (kicad-blood multiboard_view/layout.rs), in millimetres on the sheet.
+const TITLE = 12.5, ROW = 11.5, FIRST = 22, STEP = 15, COLUMN = 20, BESIDE = 48;
+
+/** A block's height: its connectors need room below the title. */
+export const blockHeight = (b: SystemBlock): number => Math.max(b.size[1], 24 + STEP * b.entries.length);
+const portAt = (b: SystemBlock, entry: number, right: boolean): [number, number] => [right ? b.at[0] + b.size[0] : b.at[0], b.at[1] + FIRST + STEP * entry];
+
+interface End { block: number; entry: number; right: boolean }
+/** Which connectors a connection joins and the side it leaves each on: towards the other board, or to the right within a column. */
+export function linkEnds(s: BoardSystem, l: SystemLink): { from: End; to: End; column: boolean } | null {
+  const blocks = s.blocks || [];
+  const find = ([id, ref]: [string, string]) => {
+    const block = blocks.findIndex((b) => b.id === id);
+    const entry = block < 0 ? -1 : blocks[block].entries.findIndex((e) => e.ref === ref);
+    return entry < 0 ? null : { block, entry };
+  };
+  const a = find(l.from), z = find(l.to);
+  if (!a || !z) return null;
+  const x = blocks[a.block].at[0], y = blocks[z.block].at[0];
+  const column = Math.abs(x - y) < COLUMN;
+  const right = column || x <= y;
+  return { from: { ...a, right }, to: { ...z, right: column || !right }, column };
+}
+
+/** A connection's corners, or null when a block or connector it names is not there. Those between the same columns keep apart. */
+export function linkPath(s: BoardSystem, index: number): [number, number][] | null {
+  const links = s.links || [];
+  const e = linkEnds(s, links[index]);
+  if (!e) return null;
+  const a = portAt(s.blocks![e.from.block], e.from.entry, e.from.right), z = portAt(s.blocks![e.to.block], e.to.entry, e.to.right);
+  const before = links.slice(0, index).filter((l) => linkEnds(s, l)?.column === e.column).length;
+  // the editor keeps these gaps in pixels; here they are what they come to at its usual zoom (3.8 pixels a millimetre)
+  const mid = e.column ? Math.max(a[0], z[0]) + 9.5 + 3.2 * before : (a[0] + z[0]) / 2 + (before - 1) * 3.2;
+  return [a, [mid, a[1]], [mid, z[1]], z];
+}
+
+const svg = (tag: string, attrs: Record<string, string | number>, text?: string): SVGElement => {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  if (text !== undefined) el.textContent = text;
+  return el;
+};
+
+/** The multi-board schematic as a picture: a block for each board, its connectors in rows, the connections between them. */
+export function drawSystem(s: BoardSystem): SVGElement | null {
+  const blocks = s.blocks || [], links = s.links || [];
+  if (!blocks.length) return null;
+  const ends = links.map((l) => linkEnds(s, l));
+  const beside = ends.some((e) => e?.column) ? BESIDE : 0;
+  const x0 = Math.min(...blocks.map((b) => b.at[0])) - 6, y0 = Math.min(...blocks.map((b) => b.at[1])) - 6;
+  const x1 = Math.max(...blocks.map((b) => b.at[0] + b.size[0])) + 6 + beside, y1 = Math.max(...blocks.map((b) => b.at[1] + blockHeight(b))) + 6;
+  const root = svg("svg", { class: "bp-system-draw", viewBox: `${x0} ${y0} ${x1 - x0} ${y1 - y0}`, role: "img", "aria-label": s.title });
+  const clip = (text: string, mm: number, size: number) => { const n = Math.max(1, Math.floor(mm / (size * 0.56))); return text.length > n ? text.slice(0, n - 1) + "…" : text; };
+  for (const b of blocks) {
+    const [x, y] = b.at, w = b.size[0];
+    const g = svg("g", {});
+    g.append(svg("title", {}, b.title), svg("rect", { class: "bp-system-block", x, y, width: w, height: blockHeight(b), rx: 1 }));
+    g.append(svg("line", { class: "bp-system-rule", x1: x, x2: x + w, y1: y + TITLE, y2: y + TITLE }));
+    g.append(svg("text", { class: "bp-system-block-title", x: x + 3, y: y + 7.6 }, clip(b.title, w - 6, 3.8)));
+    b.entries.forEach((e, i) => {
+      const mid = portAt(b, i, false)[1];
+      const row = svg("g", {});
+      row.append(svg("title", {}, [e.ref, e.value].filter(Boolean).join("  ")));
+      row.append(svg("rect", { class: "bp-system-row", x: x + 3, y: mid - ROW / 2, width: Math.max(1, w - 6), height: ROW }));
+      row.append(svg("text", { x: x + 5, y: mid - 1 }, clip(`${e.ref} (${e.pins}P)`, w - 10, 3.2)), svg("text", { class: "bp-system-dim", x: x + 5, y: mid + 3.6 }, clip(e.value, w - 10, 3.2)));
+      g.append(row);
+    });
+    root.append(g);
+  }
+  links.forEach((l, i) => {
+    const at = linkPath(s, i);
+    if (!at) return;
+    const column = ends[i]!.column;
+    const g = svg("g", { class: "bp-system-link" });
+    g.append(svg("title", {}, [l.label || l.id, ...l.pins.map(([from, to, net]) => `${from} → ${to}${net ? `  ${net}` : ""}`)].join("\n")));
+    g.append(svg("polyline", { points: at.map((p) => p.join(",")).join(" ") }));
+    const room = column ? BESIDE - 14 : Math.abs(at[0][0] - at[3][0]) - 4;
+    if (room > 8) g.append(svg("text", column ? { x: at[1][0] + 2, y: (at[1][1] + at[2][1]) / 2 + 1 } : { x: (at[0][0] + at[3][0]) / 2, y: Math.min(at[0][1], at[3][1]) - 2, "text-anchor": "middle" }, clip(l.label || l.id, room, 3.2)));
+    root.append(g);
+    for (const [x, y] of [at[0], at[3]]) root.append(svg("circle", { class: "bp-system-port", cx: x, cy: y, r: 1.3 }));
+  });
+  return root;
+}
+
 const line = (cls: string, text: string): HTMLElement => {
   const el = document.createElement("div");
   el.className = cls;
@@ -47,7 +138,7 @@ const line = (cls: string, text: string): HTMLElement => {
   return el;
 };
 
-export function mountSystemPane(stage: HTMLElement, load: () => Promise<BoardSystem[]>, openBoard: (rel: string) => void): PaneHandle {
+export function mountSystemPane(stage: HTMLElement, load: () => Promise<BoardSystem[]>, openBoard: (rel: string) => void, openAssembly: (rel: string) => void): PaneHandle {
   const root = document.createElement("div");
   root.className = "bp-system";
   root.setAttribute("data-testid", "viewer-system");
@@ -61,10 +152,19 @@ export function mountSystemPane(stage: HTMLElement, load: () => Promise<BoardSys
       root.append(line("bp-system-note", t("hub.view.system.none", "No multi-board system in this project")));
       return;
     }
-    root.append(line("bp-system-note", t("gpui.c.system.desktop", "The schematic and the 3D assembly open in the Backplane desktop app.")));
     for (const s of all) {
       const box = document.createElement("section");
       box.append(line("bp-system-title", s.title), line("bp-system-path", [s.sch, s.asm].filter(Boolean).join(" · ")));
+      if (s.asm_rel) {
+        const open = document.createElement("button");
+        open.type = "button";
+        open.className = "bp-system-asm";
+        open.textContent = t("gpui.c.system.assembly", "3D assembly");
+        open.addEventListener("click", () => openAssembly(s.asm_rel!));
+        box.append(open);
+      }
+      const picture = drawSystem(s);
+      if (picture) box.append(picture);
       for (const w of systemTroubles(s)) box.append(line("bp-system-warn", w));
       if (!(s.boards || []).length && !(s.unread || []).length) box.append(line("bp-system-note", t("gpui.c.system.no.boards", "This system has no boards yet")));
       for (const b of s.boards || []) {
