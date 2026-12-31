@@ -48,6 +48,8 @@ pub fn lean_keeps(k: &str) -> bool {
     if ["web.enabled", "settle.idle.minutes", "settle.personal.minutes", "settle.done", "restart.continue", "thread.env", "agent.provider", "agent.model", "models.favorites", "telemetry.share", "telemetry.usage.asked", "telemetry.asked", "telemetry.usage.generation", "telemetry.choice.revision", "telemetry.reset", "telemetry.notice", "onboard.usage", "update.channel", "update.silent.app", "update.silent.providers", "update.silent.peers", "text.provider", "text.model", "kicad.path", "freecad.path", "solidcraft.path", "kicad.ipc", "kicad.engine", "labs.kicad_code", "eda.backend", "tscircuit.path", "viewer.board3d", "viewer.mech", "plan.routing", "fallback.chain", "fallback.on", "fallback.add.provider", "fallback.add.model", "recall.bots", "browser.start"].contains(&k) || ["push.webhook.", "notify.", "tz.rule.", "eda.project."].iter().any(|p| k.starts_with(p)) { return true }
     // Settings, Voice (voice/page.rs, drawn by present/settings.rs from this copy): the engine, the model and the microphone, and the dictionary's
     // entries and learned fixes (a short line each, a removed one is gone, `blank_gone`). Without them every choice there looked unchosen (matrix S09).
+    // a move whose answer is out (net/threadmove.rs), one short line a thread: its menu offers to cancel it
+    if k.starts_with("thread.moving.") { return true }
     if k.starts_with("mouse.") { return true }
     if ["voice.engine", "voice.model", "voice.device"].contains(&k) || k.starts_with("voice.e.") || k.starts_with("voice.l.") { return true }
     // The page's other switches and choices (voice/always.rs, eot.rs, cmds.rs): a word, a number or a line the person typed. Each by its name, never `voice.` as a whole: a key or a record

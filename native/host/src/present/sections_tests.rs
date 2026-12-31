@@ -636,6 +636,12 @@ fn attention_off_every_mode_enrich_cache_and_move_targets_parity() {
     assert_eq!(sub[0]["value"], "h|a060\u{1f}L1");
     assert_eq!(sub[0]["note"], "Offline — will queue until back");
 
+    // a move that has no answer yet can be cancelled there
+    { let mut s2 = s.clone(); s2.apply(&json!({"$":"SettingSet","key":"thread.moving.a060","value":json!({"move_id":"mv1","link":"L1","name":"mac-mini"}).to_string(),"at":now}));
+      let menu = |s: &State| { let rows = merged_projects(s, &[], &|_| false, &|_| String::new(), "desk", &reg); let v = build(s, &rows, &Value::Null, &c); let r = sec(&v, "pinned")["rows"].as_array().unwrap().iter().find(|r| r["nav"] == "desk/p1").unwrap().clone(); r["threads"][0]["menu"].as_array().unwrap().iter().find(|m| m["id"] == "move_machine").unwrap()["sub"].as_array().unwrap().clone() };
+      let sub = menu(&s2); assert_eq!((sub.len(), &sub[1]["label"], &sub[1]["value"], &sub[1]["action"]), (2, &json!("Cancel the move to mac-mini"), &json!("h|a060\u{1f}@cancel"), &json!("row-move-machine")));
+      s2.apply(&json!({"$":"SettingSet","key":"thread.moving.a060","value":"","at":now})); assert_eq!(menu(&s2).len(), 1); }
+
     // Verify folded p2 keeps its counts (`under` = 5 + 3 = 8) and emits 0 rows
     let p2_row = sec(&v1, "active")["rows"].as_array().unwrap().iter().find(|r| r["nav"] == "desk/p2").unwrap();
     assert_eq!(p2_row["folded"], true);

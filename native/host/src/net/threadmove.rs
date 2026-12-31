@@ -319,6 +319,16 @@ pub async fn apply_or_save_patch(
     }
 }
 
+/// Whether `root` holds the patch: a hub that ended after it was applied, asked again.
+async fn already_applied(root: &Path, snap: &GitSnapshot) -> bool {
+    use tokio::io::AsyncWriteExt;
+    if snap.truncated || snap.patch.is_empty() || !root.is_dir() { return false }
+    let Ok(mut child) = crate::proc::tokio_cmd(crate::proc::Kind::Local, "git").args(["apply", "--check", "-R"]).current_dir(root)
+        .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() else { return false };
+    if let Some(mut i) = child.stdin.take() { let _ = i.write_all(snap.patch.as_bytes()).await; }
+    child.wait().await.is_ok_and(|s| s.success())
+}
+
 // The sending hub normally supplies the already normalized host/owner/repo.
 // Treating that as a URL again loses the origin and enables a title-only match.
 fn move_origin(origin: &str) -> String {
@@ -429,6 +439,51 @@ pub fn adopted_setting_key(move_id: &str) -> String {
     format!("thread.move.adopted.{move_id}")
 }
 
+/// `thread.moving.<thread>` on the machine it leaves: a move asked for whose answer has not come. `{move_id, link, name, at, first, mark, stopped}`: the number the copy is made
+/// under, once, however often it is asked for, and how the thread stood (`mark_of`) at the first press and at the newest. Blank once it is answered or cancelled.
+pub fn moving_key(tid: &str) -> String { format!("thread.moving.{tid}") }
+async fn moving(hub: &Arc<Hub>, tid: &str) -> Option<Value> { serde_json::from_str(&hub.setting(&moving_key(tid)).await?).ok().filter(|v: &Value| !gs(v, "move_id").is_empty()) }
+fn set_ev(key: String, value: &str) -> Value { json!({"$": "SettingSet", "key": key, "value": value, "at": now_s()}) }
+/// The first thing the new thread's own commit says on the machine that takes it: which move it is of. A hub that ends before the rest is there goes on with this thread.
+/// Under a key of its own: a version that knows only `adopted_setting_key` takes whatever stands there for a move that is finished.
+fn begun_key(move_id: &str) -> String { format!("thread.move.begun.{move_id}") }
+pub fn made_ev(move_id: &str, thread: &str, project: &str) -> Value { set_ev(begun_key(move_id), &json!({"thread": thread, "project": project}).to_string()) }
+/// How a thread stands: its newest turn and messages, what waits in it, and the files of a worktree of its own (a folder it shares with others says nothing about it).
+/// Two equal ones: nothing was added in between. An error, which cannot be told: `turn` while one runs, `files` when git did not say in time.
+async fn mark_of(hub: &Arc<Hub>, tid: &str) -> Result<String, &'static str> {
+    let (said, worktree) = { let m = hub.model().await; let t = m.threads.get(tid).filter(|t| t.turn != "running").ok_or("turn")?;
+        (format!("{}.{}.{}.{}", t.turn_seq, t.pending, t.recent_user_seqs.last().unwrap_or(&0), t.recent_assistant_seqs.last().unwrap_or(&0)), t.worktree.clone()) };
+    let waits = crate::statehost::policy_of(hub).and_then(|p| p.with_state(|st| st.queue.get(tid).map(|q| q.iter().map(|(m, x)| { use std::hash::{Hash, Hasher}; let mut h = std::collections::hash_map::DefaultHasher::new(); x.hash(&mut h); format!("{m}:{}.{:x}", x.len(), h.finish()) }).collect::<Vec<_>>().join(",")))).flatten().unwrap_or_default();
+    let files = if worktree.is_empty() { String::new() } else { tokio::time::timeout(FILES_WAIT, files_mark(Path::new(&worktree))).await.ok().flatten().ok_or("files")? };
+    Ok(format!("{said}|{waits}|{files}"))
+}
+/// 50,000 tracked and 20,000 new files take about 70 ms; a disk that is asleep or away is not waited for.
+const FILES_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+async fn files_mark(root: &Path) -> Option<String> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    if let Some(o) = git_out(root, &["rev-parse", "HEAD"]).await { o.stdout.hash(&mut h) }
+    let Some(o) = git_out(root, &["status", "--porcelain", "-z", "-uall", "--no-renames"]).await else { return None };
+    let root = root.to_path_buf();
+    tokio::task::spawn_blocking(move || { for f in String::from_utf8_lossy(&o.stdout).split('\0').filter(|f| f.len() > 3) {
+        f.hash(&mut h); if let Ok(m) = std::fs::symlink_metadata(root.join(&f[3..])) { m.len().hash(&mut h); m.modified().ok().hash(&mut h) }
+    } format!("{:x}", h.finish()) }).await.ok()
+}
+/// "Cancel the move": it is asked for no longer, and the thread can go to another machine. The other one may have it already: then a copy stays there, and this thread goes on here.
+async fn cancel_move(hub: &Arc<Hub>, tid: &str) -> Result<Value, Value> {
+    let fin = adopt_lock(&format!("end:{tid}")); let _g = fin.lock().await;
+    let Some(m) = moving(hub, tid).await else { return Err(json!({"ok": false, "code": "move.none", "error": "This thread is not being moved."})) };
+    let name = gs(&m, "name"); let note = format!("The move to {name} is cancelled: this thread goes on here. If {name} had it already, a copy is there too.");
+    let at = now_s();
+    hub.commit_many(&[set_ev(moving_key(tid), ""), json!({"$": "ActivityLogged", "thread": tid, "act": format!("mv{at}-{}-no", MOVE_SEQ.fetch_add(1, Ordering::Relaxed)), "tone": "info", "kind": "handoff", "summary": note, "at": at})])
+        .await.map_err(|_| json!({"ok": false, "code": "move.store_failed", "error": "The cancel could not be saved. Check disk space and try again."}))?;
+    if let Some(out) = farsend::global() { out.forget(gs(&m, "move_id")) }
+    hub.bump_views();
+    Ok(json!({"state": "cancelled", "source": tid, "machine": name, "note": note}))
+}
+/// A move the outbox holds is still asked for (one held by an older version has no mark, and goes as it did).
+pub async fn wanted(hub: &Arc<Hub>, h: &farsend::Held) -> bool { h.m != "home.thread_adopt" || h.p["mark"].is_null() || moving(hub, &h.thread).await.is_some_and(|m| gs(&m, "move_id") == h.msg) }
+
 /// Resolve a target machine identifier (link id, display name, or normalized mesh word) among
 /// this hub's paired own machines (including currently-away machines so offline queuing works).
 fn resolve_target_machine(hub: &Arc<Hub>, word: &str) -> Option<(String, String)> {
@@ -473,6 +528,7 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
     let _guard = lock.lock().await;
 
     // Idempotency check: if this move_id was already adopted (even before a restart), return the exact same thread id.
+    let mut begun: Option<(String, String)> = None; // made, and the hub ended before the rest was in it
     if let Some(prev) = hub.setting(&adopted_setting_key(&move_id)).await {
         if let Ok(v) = serde_json::from_str::<Value>(&prev) {
             if let Some(tid) = v["thread"].as_str().filter(|s| !s.is_empty()) {
@@ -487,6 +543,10 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
             }
         }
     }
+    if let Some(v) = hub.setting(&begun_key(&move_id)).await.and_then(|v| serde_json::from_str::<Value>(&v).ok()) {
+        let th = gs(&v, "thread").to_string();
+        if hub.model().await.threads.get(&th).is_some_and(|t| !t.deleted) { begun = Some((th, gs(&v, "project").to_string())) }
+    }
 
     let src_thread = gs(p, "source_thread").to_string();
     let title = {
@@ -500,7 +560,7 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
     let is_chat = p["is_chat"] == true;
     let here_name = hub.mirrors().here();
 
-    let resolved = crate::statehost::policies()
+    let resolved = begun.as_ref().map(|b| (b.1.clone(), String::new())).or_else(|| crate::statehost::policies()
         .and_then(|pol| {
             pol.with_state(|st| {
                 resolve_target_project(
@@ -516,7 +576,7 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
                 )
             })
         })
-        .flatten();
+        .flatten());
     let resolved = match resolved {
         Some(r) => Some(r),
         None => {
@@ -574,7 +634,7 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
     let git_snap: GitSnapshot = serde_json::from_value(p["git"].clone()).unwrap_or_default();
 
     // Create destination thread.
-    let new_tid = {
+    let new_tid = if let Some((th, _)) = &begun { th.clone() } else {
         let mut c = crate::hub::Conn {
             local_view_socket: false,
             sent: vec![],
@@ -596,6 +656,7 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
                         "title": title,
                         "provider": provider,
                         "model": model,
+                        "_move": move_id,
                     }
                 }),
             )
@@ -614,7 +675,7 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
             let tid = format!("t{}-mv{}", now_s(), MOVE_SEQ.fetch_add(1, Ordering::Relaxed));
             let at = now_s();
             if hub
-                .commit(&json!({
+                .commit_many(&[json!({
                     "$": "ThreadCreated",
                     "id": tid,
                     "project": target_project,
@@ -625,7 +686,7 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
                     "provider": provider,
                     "model": model,
                     "at": at,
-                }))
+                }), made_ev(&move_id, &tid, &target_project)])
                 .await
                 .is_err()
             {
@@ -637,6 +698,9 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
     if new_tid.is_empty() {
         return json!({"ok": false, "code": "move.create_failed", "error": "destination thread id was empty"});
     }
+
+    #[cfg(test)]
+    if tests::cut_here(&move_id) { return json!({"cut": true}) }
 
     // Apply or safely save git patch to the destination thread's own worktree when allocated
     // (waiting briefly for async WorktreeSet after thread.create), falling back to project root.
@@ -666,7 +730,8 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
         }
     }
-    let patch_outcome = apply_or_save_patch(&dest_root, &hub.cfg.home, &new_tid, &git_snap).await;
+    let patch_outcome = if begun.is_some() && already_applied(&dest_root, &git_snap).await { PatchOutcome::Applied { branch: git_snap.branch.clone() } }
+        else { apply_or_save_patch(&dest_root, &hub.cfg.home, &new_tid, &git_snap).await };
 
     let from_machine = {
         let fm = gs(p, "from_machine");
@@ -824,6 +889,9 @@ async fn move_local_thread(
     to_word: &str,
     p: &Value,
 ) -> Result<Value, Value> {
+    if to_word == "@cancel" { return cancel_move(hub, tid).await }
+    let pressed = now_s();
+    let one = adopt_lock(&format!("move:{tid}")); let _one = one.lock().await; // a second press waits for the first one's answer
     let Some((link_b, name_b)) = resolve_target_machine(hub, to_word) else {
         return Err(json!({
             "ok": false,
@@ -863,6 +931,25 @@ async fn move_local_thread(
             "code": "move.bot_thread",
             "error": "Bot threads move with home.move (Settings → Machines), not thread.move_machine."
         }));
+    }
+
+    // the first press was answered while this one waited: it asked for the same
+    if let Some(done) = hub.setting(&format!("thread.moved.{tid}")).await.and_then(|v| serde_json::from_str::<Value>(&v).ok()).filter(|v| gs(v, "to_link") == link_b && v["at"].as_u64().unwrap_or(0) >= pressed && v["pressed"].as_u64().unwrap_or(u64::MAX) <= pressed) {
+        return Ok(json!({"state": "moved", "source": tid, "thread": done["to_thread"], "remote_thread": done["remote_thread"], "link": link_b, "machine": name_b, "move_id": done["move_id"], "git_status": done["git_status"], "patch_path": done["patch_path"], "deduped": true}));
+    }
+    // one move at a time: while the answer of one machine is out, the thread goes to no other. A machine that is linked here no longer can give none: its move is over
+    let mut before = moving(hub, tid).await;
+    if let Some(m) = before.take_if(|m| gs(m, "link") != link_b && resolve_target_machine(hub, gs(m, "link")).is_none()) { if let Some(out) = farsend::global() { out.forget(gs(&m, "move_id")) } }
+    if let Some(m) = before.as_ref().filter(|m| gs(m, "link") != link_b) {
+        let x = gs(m, "name");
+        return Err(json!({"ok": false, "code": "move.pending", "machine": x, "link": gs(m, "link"),
+            "error": format!("This thread is being moved to {x}, and {x} has not answered yet. Move it to {x} again to finish that, or press Cancel the move to {x} under Move to machine first.")}));
+    }
+    // held for the machine from an earlier press: it goes with what the thread holds now, unless it is on its way this moment
+    if let (Some(out), Some(m)) = (farsend::global(), &before) {
+        if out.remove(tid, gs(m, "move_id")) == Err(farsend::ON_ITS_WAY) {
+            return Ok(json!({"state": "queued", "source": tid, "link": link_b, "machine": name_b, "move_id": m["move_id"], "note": format!("The move to {name_b} is on its way.")}));
+        }
     }
 
     // If the thread is actively running a turn, interrupt it first to prevent split-brain edits.
@@ -929,6 +1016,8 @@ async fn move_local_thread(
             })
     };
 
+    // what is copied is the thread as it stands from here on; anything added to it later keeps it open
+    let (mark, unsure) = match mark_of(hub, tid).await { Ok(m) => (m, ""), Err(why) => (String::new(), why) };
     // Gather conversation context, references, and git state.
     let es = entries_of(hub, tid).await.entries;
     let thread_root = crate::files::root_of(hub, tid)
@@ -945,10 +1034,14 @@ async fn move_local_thread(
         GitSnapshot::default()
     };
 
-    let move_id = {
-        let m = gs(p, "move_id").trim();
-        if m.is_empty() { fresh_move_id() } else { m.to_string() }
+    let move_id = match &before {
+        Some(m) => gs(m, "move_id").to_string(),
+        None => { let m = gs(p, "move_id").trim(); if m.is_empty() { fresh_move_id() } else { m.to_string() } }
     };
+    let (first, first_unsure) = before.as_ref().map_or((mark.as_str(), unsure), |m| (gs(m, "first"), gs(m, "first_unsure")));
+    if hub.commit(&set_ev(moving_key(tid), &json!({"move_id": move_id, "link": link_b, "name": name_b, "at": pressed, "first": first, "first_unsure": first_unsure, "mark": mark, "unsure": unsure, "stopped": running || before.as_ref().is_some_and(|m| m["stopped"] == true)}).to_string())).await.is_err() {
+        return Err(json!({"ok": false, "code": "move.store_failed", "error": "The move could not be saved. Check disk space and try again. Your thread stays here."}));
+    }
     let note = gs(p, "note").to_string();
     let continue_turn = p["continue_turn"] == true;
     let keep_open = p["keep_open"] == true;
@@ -956,6 +1049,7 @@ async fn move_local_thread(
 
     let adopt_payload = json!({
         "move_id": move_id,
+        "mark": mark,
         "source_thread": tid,
         "from_machine": here_name,
         "to_machine": name_b,
@@ -990,21 +1084,23 @@ async fn move_local_thread(
             let git_status = gs(&reply, "git_status").to_string();
             let patch_path = gs(&reply, "patch_path").to_string();
             let deduped = reply["deduped"] == true;
-            if !deduped {
-                finalize_source_thread(
-                    hub,
-                    tid,
-                    &link_b,
-                    &name_b,
-                    &remote_tid,
-                    &move_id,
-                    &git_status,
-                    &patch_path,
-                    keep_open,
-                )
-                .await;
-            }
+            // (also when it had the copy from a press whose answer was lost: that one was not finished here)
+            let stays = finalize_source_thread(
+                hub,
+                tid,
+                &link_b,
+                &name_b,
+                &remote_tid,
+                &move_id,
+                &git_status,
+                &patch_path,
+                keep_open,
+                deduped,
+                false,
+            )
+            .await;
             return Ok(json!({
+                "stays": stays,
                 "state": "moved",
                 "source": tid,
                 "thread": far_tid,
@@ -1017,10 +1113,15 @@ async fn move_local_thread(
                 "deduped": deduped,
             }));
         }
+        // it has none, or it would have named it
+        forget_number(hub, tid, &move_id).await;
         return Err(reply);
     }
 
     if crate::net::rpc::unavailable(code) {
+        if queue_if_away && moving(hub, tid).await.is_none_or(|m| gs(&m, "move_id") != move_id) { // cancelled while it was asked
+            return Ok(json!({"state": "cancelled", "source": tid, "link": link_b, "machine": name_b, "move_id": move_id}));
+        }
         if queue_if_away {
             if let Some(out) = farsend::global() {
                 out.hold_m(
@@ -1060,10 +1161,11 @@ async fn move_local_thread(
             "code": "move.offline",
             "machine": name_b,
             "link": link_b,
-            "error": format!("{name_b} is offline. Your thread stays safe here; retry when {name_b} is back.")
+            "error": format!("{name_b} is offline or did not answer. Your thread stays safe here; retry when {name_b} is back, or cancel the move to send it elsewhere.")
         }));
     }
 
+    if code < 500 && code != 408 && code != 429 { forget_number(hub, tid, &move_id).await }
     Err(json!({
         "ok": false,
         "code": "move.failed",
@@ -1071,6 +1173,10 @@ async fn move_local_thread(
     }))
 }
 
+/// The machine asked for it said no: nothing of the move is open.
+async fn forget_number(hub: &Arc<Hub>, tid: &str, move_id: &str) {
+    if moving(hub, tid).await.is_some_and(|m| gs(&m, "move_id") == move_id) { let _ = hub.commit(&set_ev(moving_key(tid), "")).await; hub.bump_views(); }
+}
 /// Finalize the source thread on Machine A once Machine B adopts the move (either synchronously or
 /// asynchronously when `farsend::Outbox` flushes a queued `home.thread_adopt` after reconnect).
 #[allow(clippy::too_many_arguments)]
@@ -1084,10 +1190,22 @@ async fn finalize_source_thread(
     git_status: &str,
     patch_path: &str,
     keep_open: bool,
-) {
+    deduped: bool,
+    older: bool,
+) -> bool {
     if tid.is_empty() || remote_tid.is_empty() {
-        return;
+        return true;
     }
+    let fin = adopt_lock(&format!("end:{tid}")); let _g = fin.lock().await;
+    let moved = hub.setting(&format!("thread.moved.{tid}")).await.and_then(|v| serde_json::from_str::<Value>(&v).ok()).unwrap_or(Value::Null);
+    if gs(&moved, "move_id") == move_id { return moved["stays"] == true } // finished already
+    let open = moving(hub, tid).await.filter(|m| gs(m, "move_id") == move_id);
+    let cancelled = open.is_none() && !older;
+    // Only a thread that stood still since the press is settled. Which press the copy is of: the newest when it was made just now, else the first at the earliest.
+    let (was, unsure) = open.as_ref().map_or(("", ""), |m| if deduped { (gs(m, "first"), gs(m, "first_unsure")) } else { (gs(m, "mark"), gs(m, "unsure")) });
+    let now = if older || was.is_empty() { Err(unsure) } else { mark_of(hub, tid).await };
+    let still = older || now.as_deref() == Ok(was);
+    let stays = keep_open || !still;
     let far_tid = far::id(link_b, remote_tid);
     let at = now_s();
     let act_id = format!("mv{at}-{}-out", MOVE_SEQ.fetch_add(1, Ordering::Relaxed));
@@ -1096,14 +1214,26 @@ async fn finalize_source_thread(
         "saved_patch" => " (patch saved)",
         _ => "",
     };
+    let summary = if cancelled {
+        format!("{name_b} had this thread already when the move was cancelled. This thread goes on here — [Open the copy on {name_b}](backplane://thread/{far_tid})")
+    } else if unsure == "turn" {
+        format!("{name_b} has a copy of this thread{suffix}, made before the turn that ran here had stopped. This thread stays open and goes on here — [Open the copy on {name_b}](backplane://thread/{far_tid})")
+    } else if now == Err("files") {
+        format!("{name_b} has a copy of this thread{suffix}. Whether files here changed since could not be checked, so this thread stays open and goes on here — [Open the copy on {name_b}](backplane://thread/{far_tid})")
+    } else if !still {
+        format!("{name_b} has a copy of this thread{suffix}, from before what was added here since. This thread stays open and goes on here — [Open the copy on {name_b}](backplane://thread/{far_tid})")
+    } else {
+        format!("Moved to {name_b}{suffix} — [Continue on {name_b}](backplane://thread/{far_tid})")
+    };
+    let summary = if open.as_ref().is_some_and(|m| m["stopped"] == true && unsure != "turn") { format!("{summary}. The turn that ran here was stopped for the move.") } else { summary };
     let mut evs = vec![
         json!({
             "$": "ActivityLogged",
             "thread": tid,
             "act": act_id,
-            "tone": "info",
+            "tone": if cancelled || !still { "warn" } else { "info" },
             "kind": "handoff",
-            "summary": format!("Moved to {name_b}{suffix} — [Continue on {name_b}](backplane://thread/{far_tid})"),
+            "summary": summary,
             "at": at,
         }),
         json!({
@@ -1117,16 +1247,20 @@ async fn finalize_source_thread(
                 "move_id": move_id,
                 "git_status": git_status,
                 "patch_path": patch_path,
+                "stays": stays,
+                "pressed": open.as_ref().map(|m| m["at"].clone()),
                 "at": at,
             }).to_string(),
             "at": at,
         }),
     ];
-    if !keep_open {
+    if open.is_some() { evs.push(set_ev(moving_key(tid), "")) }
+    if !stays {
         evs.push(json!({"$": "ThreadSettled", "id": tid, "at": at}));
     }
     let _ = hub.commit_many(&evs).await;
     hub.bump_views();
+    stays
 }
 
 /// Outbox delivery hook (`farsend::Outbox::answered`): when a queued `home.thread_adopt` succeeds
@@ -1173,6 +1307,8 @@ pub async fn finalize_from_outbox(
         &git_status,
         &patch_path,
         keep_open,
+        reply["deduped"] == true,
+        payload["mark"].is_null(),
     )
     .await;
 }
@@ -1371,5 +1507,187 @@ mod tests {
         assert_eq!(build_transcript(&entries, 18), "User: 回路\n\nUser: 設計");
         assert_eq!(build_transcript(&entries, 17), "User: 設計");
         assert_eq!(build_transcript(&entries, 7), "User: 設");
+    }
+
+    /// The moves whose receiving hub ends right after it made the thread.
+    static CUT: Mutex<Vec<String>> = Mutex::new(vec![]);
+    pub(super) fn cut_here(id: &str) -> bool { let mut c = CUT.lock().unwrap(); let n = c.len(); c.retain(|x| x != id); c.len() != n }
+
+    #[derive(Clone, Copy, PartialEq)]
+    enum Way { Good, AnswerLost, Away }
+    /// The line from one hub to another in this process. `mid`: what is logged on the first one while the other has the request.
+    struct Way2 { to: Arc<Hub>, way: Mutex<Way>, mid: Mutex<Vec<Value>>, asked: Mutex<Vec<Value>> }
+    struct Route(Arc<Way2>);
+    impl crate::api::FarRouter for Route {
+        fn wants(&self, _: &str, _: &Value) -> bool { false }
+        fn call<'a>(&'a self, _: &'a Arc<Hub>, _: u64, _: &'a Value, _: &'a str, _: &'a Value) -> Fut<'a, Vec<Value>> { Box::pin(async { vec![] }) }
+        fn machines(&self) -> Vec<(String, String, String)> { vec![("L".into(), "Desk".into(), String::new()), ("M".into(), "Lap".into(), String::new())] }
+        fn raw<'a>(&'a self, hub: &'a Arc<Hub>, _: &'a str, _: &'a str, p: &'a Value) -> Fut<'a, (u16, String)> {
+            Box::pin(async move {
+                let way = *self.0.way.lock().unwrap(); if way == Way::Away { return (0, String::new()) }
+                self.0.asked.lock().unwrap().push(p.clone());
+                let r = serve_adopt(&self.0.to, "K", p).await;
+                let mid = std::mem::take(&mut *self.0.mid.lock().unwrap()); if !mid.is_empty() { hub.commit_many(&mid).await.unwrap(); }
+                if way == Way::AnswerLost || r["cut"] == true { (0, String::new()) } else { (200, r.to_string()) }
+            })
+        }
+    }
+    async fn hub_at(home: &Path) -> Arc<Hub> {
+        Hub::start(crate::hub::Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap()
+    }
+    struct Pair { a: Arc<Hub>, b: Arc<Hub>, w: Arc<Way2>, home_a: crate::plat::tmp::TempDir, _home_b: crate::plat::tmp::TempDir, _roots: Vec<crate::plat::tmp::TempDir> }
+    impl Pair {
+        async fn new(tag: &str) -> Pair {
+            let mut homes = vec![]; let mut roots = vec![];
+            for s in ["a", "b"] {
+                let (home, root) = (crate::plat::tmp::dir(&format!("tm-{tag}-{s}")), crate::plat::tmp::dir(&format!("tm-{tag}-{s}-root")));
+                let mut log = vec![json!({"$":"ProjectCreated","id":"p1","title":"fixture","root":root.to_string_lossy(),"at":1})];
+                if s == "a" { log.extend([json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"Route it","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}), said("m1", "user", "route the board"), said("m2", "assistant", "routed")]) }
+                std::fs::write(home.join("events.jsonl"), log.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap(); homes.push(home); roots.push(root);
+            }
+            let (a, b) = (hub_at(&homes[0]).await, hub_at(&homes[1]).await); crate::commands::start(b.clone());
+            let w = Arc::new(Way2 { to: b.clone(), way: Mutex::new(Way::Good), mid: Mutex::new(vec![]), asked: Mutex::new(vec![]) }); a.set_far_router(Arc::new(Route(w.clone())));
+            let _home_b = homes.pop().unwrap(); Pair { a, b, w, home_a: homes.pop().unwrap(), _home_b, _roots: roots }
+        }
+        fn way(&self, w: Way) { *self.w.way.lock().unwrap() = w }
+        async fn press(&self, to: &str) -> Result<Value, Value> { move_local_thread(&self.a, "t1", to, &json!({})).await }
+        /// the copies on the other machine, and how often its agent was given the thread
+        async fn copies(&self) -> (usize, usize) {
+            let n = self.b.model().await.threads.len(); let l = self.b.store.range(0, self.b.store.len()).unwrap();
+            (n, l.iter().filter(|l| l.contains("\"TurnQueued\"") && l.contains("handoff:move:")).count())
+        }
+        fn log(&self) -> Vec<Value> { self.a.store.range(0, self.a.store.len()).unwrap().iter().map(|l| serde_json::from_str(l).unwrap()).collect() }
+        fn settled(&self) -> usize { self.log().iter().filter(|e| e["$"] == "ThreadSettled").count() }
+        fn told(&self) -> String { self.log().iter().rev().find(|e| e["kind"] == "handoff").map(|e| gs(e, "summary").to_string()).unwrap_or_default() }
+        async fn open(&self) -> bool { moving(&self.a, "t1").await.is_some() }
+        /// the machine it leaves ends and starts again
+        async fn restart(&mut self) { self.a = hub_at(&self.home_a).await; self.a.set_far_router(Arc::new(Route(self.w.clone()))); }
+    }
+    fn said(id: &str, role: &str, text: &str) -> Value { json!({"$":"MessagePosted","thread":"t1","msg":id,"role":role,"text":text,"at":3}) }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_whose_answer_was_lost_is_finished_by_the_same_press_and_copied_once() {
+        let mut p = Pair::new("lost").await; p.way(Way::AnswerLost);
+        let e = p.press("L").await.unwrap_err(); assert_eq!(e["code"], "move.offline"); assert!(p.open().await); assert_eq!((p.copies().await, p.settled()), ((1, 1), 0));
+        // also with a restart of this machine in between
+        p.restart().await; p.way(Way::Good); assert!(p.open().await, "it is remembered");
+        let r = p.press("L").await.unwrap(); assert_eq!((&r["state"], &r["deduped"], &r["stays"]), (&json!("moved"), &json!(true), &json!(false)));
+        assert_eq!((p.copies().await, p.settled(), p.open().await), ((1, 1), 1, false)); assert!(p.told().starts_with("Moved to Desk"), "{}", p.told());
+        let n = { let a = p.w.asked.lock().unwrap(); (a[0]["move_id"].clone(), a[1]["move_id"].clone()) }; assert_eq!(n.0, n.1, "one number");
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_presses_at_once_move_it_once() {
+        let p = Pair::new("twice").await; let (x, y) = tokio::join!(p.press("L"), p.press("L"));
+        assert_eq!(x.unwrap()["thread"], y.unwrap()["thread"]); assert_eq!((p.copies().await, p.settled()), ((1, 1), 1)); assert!(!p.told().contains("was stopped"));
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thread_that_got_anything_since_the_press_stays_open_and_says_what_the_copy_is() {
+        // the person writes, a wake-up starts a turn (also one that is over already), while the other machine has the request; or after an answer that was lost
+        for (i, mid) in [vec![said("m3", "user", "wait")], vec![json!({"$":"TurnChanged","thread":"t1","state":"running","at":4})],
+            vec![json!({"$":"TurnChanged","thread":"t1","state":"running","at":4}), json!({"$":"TurnChanged","thread":"t1","state":"completed","at":5})]].into_iter().enumerate() {
+            for lost in [false, true] {
+                let p = Pair::new(&format!("since-{i}-{lost}")).await; *p.w.mid.lock().unwrap() = mid.clone();
+                if lost { p.way(Way::AnswerLost); p.press("L").await.unwrap_err(); p.way(Way::Good); }
+                let r = p.press("L").await.unwrap(); assert_eq!((&r["state"], &r["stays"]), (&json!("moved"), &json!(true)), "{i} {lost}");
+                assert_eq!((p.copies().await, p.settled(), p.open().await), ((1, 1), 0, false), "{i} {lost}");
+                assert!(p.told().contains("Desk has a copy of this thread, from before what was added here since. This thread stays open"), "{}", p.told());
+            }
+        }
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_files_of_its_own_worktree_count_as_added() {
+        let p = Pair::new("files").await; let wt = crate::plat::tmp::dir("tm-files-wt");
+        for a in [&["init", "-q"][..], &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]] { assert!(git_out(&wt, a).await.unwrap().status.success()) }
+        p.a.commit(&json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"w","env":"worktree","branch":"b","worktree":wt.to_string_lossy(),"provider":"claude","model":"","at":2})).await.unwrap();
+        let was = mark_of(&p.a, "t2").await; assert_eq!(mark_of(&p.a, "t2").await, was);
+        std::fs::write(wt.join("new.txt"), "a").unwrap(); let one = mark_of(&p.a, "t2").await; assert_ne!(one, was);
+        std::fs::write(wt.join("new.txt"), "ab").unwrap(); assert_ne!(mark_of(&p.a, "t2").await, one, "a file changed again");
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_receiving_hub_that_ends_after_making_the_thread_goes_on_with_that_one() {
+        for older in [false, true] {
+            let p = Pair::new(&format!("cut-{older}")).await; CUT.lock().unwrap().push(format!("mv-cut-{older}"));
+            move_local_thread(&p.a, "t1", "L", &json!({"move_id": format!("mv-cut-{older}")})).await.unwrap_err(); assert_eq!(p.copies().await, (1, 0), "made, and not told anything yet");
+            // an older version does not write the number with the thread: a second one is made, as before
+            if older { p.b.commit(&set_ev(begun_key("mv-cut-true"), "")).await.unwrap(); }
+            let r = p.press("L").await.unwrap(); assert_eq!(r["stays"], false); assert_eq!((p.copies().await, p.settled(), p.open().await), ((if older { 2 } else { 1 }, 1), 1, false));
+        }
+    }
+    /// The receiving hub ends after it made the thread and is put back to an older version: that one must not take the thread for a move that is finished.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_older_receiver_does_not_take_a_thread_just_made_for_a_finished_move() {
+        let p = Pair::new("cut-legacy").await; CUT.lock().unwrap().push("mv-downgrade".into());
+        move_local_thread(&p.a, "t1", "L", &json!({"move_id":"mv-downgrade"})).await.unwrap_err(); assert_eq!(p.copies().await, (1, 0));
+        // all an older version looks at (0.17.5, serve_adopt)
+        assert_eq!(p.b.setting(&adopted_setting_key("mv-downgrade")).await.unwrap_or_default(), ""); assert!(p.open().await); assert_eq!(p.settled(), 0);
+        // this version goes on with it, and only then it is finished
+        assert_eq!(p.press("L").await.unwrap()["stays"], false); assert_eq!((p.copies().await, p.settled()), ((1, 1), 1)); assert!(!p.b.setting(&adopted_setting_key("mv-downgrade")).await.unwrap_or_default().is_empty());
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_queued_message_edited_to_the_same_length_counts_as_added() {
+        let p = Pair::new("edit-queued").await; p.a.commit(&json!({"$":"TurnQueued","thread":"t1","msg":"q1","text":"red","at":5})).await.unwrap();
+        let pol = crate::statehost::start_unshared(p.a.clone()); for _ in 0..500 { if pol.booted() { break } tokio::time::sleep(std::time::Duration::from_millis(10)).await; }
+        let before = mark_of(&p.a, "t1").await.unwrap(); assert!(before.contains("q1:3"), "{before}"); assert_eq!(mark_of(&p.a, "t1").await.unwrap(), before);
+        p.a.commit(&json!({"$":"QueueEdited","thread":"t1","msg":"q1","text":"tan","at":6})).await.unwrap();
+        assert_eq!(pol.with_state(|st| st.queue.get("t1").unwrap().iter().any(|(_, x)| x == "tan")), Some(true)); assert_ne!(mark_of(&p.a, "t1").await.unwrap(), before);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn while_one_machine_has_not_answered_it_goes_to_no_other_until_the_move_is_cancelled() {
+        let p = Pair::new("other").await; p.way(Way::AnswerLost); p.press("L").await.unwrap_err();
+        p.way(Way::Good); let e = p.press("M").await.unwrap_err(); assert_eq!(e["code"], "move.pending"); assert!(gs(&e, "error").contains("press Cancel the move to Desk"), "{e}"); assert_eq!(p.copies().await, (1, 1));
+        let r = p.press("@cancel").await.unwrap(); assert_eq!(r["state"], "cancelled"); assert!(p.told().contains("If Desk had it already, a copy is there too"), "{}", p.told()); assert!(!p.open().await); assert_eq!(p.settled(), 0);
+        assert_eq!(p.press("@cancel").await.unwrap_err()["code"], "move.none");
+        // its answer comes after all: the thread here is left as it is
+        let a = p.w.asked.lock().unwrap()[0].clone(); let id = gs(&a, "move_id").to_string();
+        let held = farsend::Held { msg: id.clone(), thread: "t1".into(), link: "L".into(), p: a.clone(), since: 0, next: 0, tries: 0, state: String::new(), why: String::new(), fail_code: String::new(), m: "home.thread_adopt".into() };
+        assert!(!wanted(&p.a, &held).await, "one still held for it is not sent");
+        finalize_from_outbox(p.a.clone(), "t1".into(), "L".into(), id, a, serve_adopt(&p.b, "K", &held.p).await.to_string()).await;
+        assert!(p.told().starts_with("Desk had this thread already when the move was cancelled"), "{}", p.told()); assert_eq!(p.settled(), 0);
+        assert_eq!(p.press("M").await.unwrap()["state"], "moved"); assert_eq!(p.settled(), 1);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_the_outbox_delivers_later_settles_only_a_thread_that_stood_still() {
+        for (i, (add, mark)) in [(false, true), (true, true), (true, false)].into_iter().enumerate() {
+            let p = Pair::new(&format!("late-{i}")).await; p.way(Way::Away); p.press("L").await.unwrap_err(); assert_eq!(p.copies().await, (0, 0));
+            let m = moving(&p.a, "t1").await.unwrap(); let id = gs(&m, "move_id").to_string();
+            let mut body = json!({"move_id": id, "mark": m["mark"], "to_machine": "Desk", "source_thread": "t1", "title": "Route it", "project_title": "fixture", "provider": "claude"});
+            if !mark { body.as_object_mut().unwrap().remove("mark"); p.a.commit(&set_ev(moving_key("t1"), "")).await.unwrap(); } // held by an older version: as it was
+            if add { p.a.commit(&said("m3", "user", "one more")).await.unwrap(); }
+            let r = serve_adopt(&p.b, "K", &body).await; for _ in 0..2 { finalize_from_outbox(p.a.clone(), "t1".into(), "L".into(), id.clone(), body.clone(), r.to_string()).await; }
+            assert_eq!((p.settled(), p.open().await), (if add && mark { 0 } else { 1 }, false), "{i}"); assert_eq!(p.log().iter().filter(|e| e["kind"] == "handoff").count(), 1, "said once");
+        }
+    }
+    /// What a move did before it had a number: settled at every answer, except the answer that the copy was there already. Now: settled in the same cases when the
+    /// thread stood still, and in that one too; never when anything was added, or when that cannot be told.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_thread_is_settled_only_where_nothing_was_added_and_that_is_known() {
+        let run = json!({"$":"TurnChanged","thread":"t1","state":"running","at":4});
+        // a turn that the Stop did not end by the time the copy was made (no agent answers the Stop here), ended or not when the answer comes
+        for ends in [false, true] {
+            let p = Pair::new(&format!("turn-{ends}")).await; p.a.commit(&run).await.unwrap(); if ends { *p.w.mid.lock().unwrap() = vec![json!({"$":"TurnChanged","thread":"t1","state":"interrupted","at":5})] }
+            let r = p.press("L").await.unwrap(); assert_eq!((&r["stays"], p.settled(), p.open().await), (&json!(true), 0, false));
+            let t = p.told(); assert!(t.starts_with("Desk has a copy of this thread, made before the turn that ran here had stopped. This thread stays open") && !t.contains("added here since") && !t.contains("was stopped for"), "{t}");
+        }
+        // files that cannot be read: said so
+        let p = Pair::new("unsure").await; let m = json!({"move_id":"mv-u","link":"L","name":"Desk","at":1,"first":"","first_unsure":"files","mark":"","unsure":"files","stopped":false});
+        p.a.commit(&set_ev(moving_key("t1"), &m.to_string())).await.unwrap();
+        assert!(finalize_source_thread(&p.a, "t1", "L", "Desk", "r1", "mv-u", "", "", false, false, false).await); assert!(p.told().contains("could not be checked, so this thread stays open"), "{}", p.told()); assert_eq!(p.settled(), 0);
+    }
+    /// The way out of a move nobody answers: after a restart, for a machine that never comes back, and for one that is linked here no longer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_nobody_answers_never_holds_the_thread_for_good() {
+        let mut p = Pair::new("gone").await; p.way(Way::Away); p.press("L").await.unwrap_err(); p.restart().await; assert!(p.open().await); assert_eq!(p.press("M").await.unwrap_err()["code"], "move.pending");
+        assert_eq!(p.press("@cancel").await.unwrap()["state"], "cancelled"); p.way(Way::Good); assert_eq!(p.press("M").await.unwrap()["state"], "moved");
+        // the link is removed: Cancel works, and so does another machine without it
+        for cancel in [true, false] {
+            let mut p = Pair::new(&format!("unlinked-{cancel}")).await; let m = json!({"move_id":"mv-x","link":"X","name":"Old","at":1,"first":"a","mark":"a","stopped":false}); p.a.commit(&set_ev(moving_key("t1"), &m.to_string())).await.unwrap(); p.restart().await;
+            if cancel { assert_eq!(p.press("@cancel").await.unwrap()["state"], "cancelled"); assert!(p.told().contains("The move to Old is cancelled")); }
+            let r = p.press("M").await.unwrap(); assert_eq!((&r["state"], &r["stays"]), (&json!("moved"), &json!(false))); assert_ne!(r["move_id"], "mv-x"); assert!(!p.open().await);
+        }
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_machine_that_says_no_leaves_nothing_open() {
+        let p = Pair::new("no").await; p.b.commit(&json!({"$":"ProjectRemoved","id":"p1","at":9})).await.unwrap();
+        assert_eq!(p.press("L").await.unwrap_err()["code"], "move.no_project"); assert!(!p.open().await); assert_eq!((p.copies().await, p.settled()), ((0, 0), 0));
     }
 }

@@ -496,7 +496,7 @@ fn n(e: &Value, k: &str) -> Option<u64> { Some(fam::json::gnat(e, k, 0)) }
 
 /// Setting.blank_gone: an empty value removes these keys
 fn blank_gone(k: &str) -> bool {
-    ["told.", "rule.", "board.", "launch.input.", "fallback.input.", "voice.e.", "voice.l.", "turn.live.", "suggest."].iter().any(|p| k.starts_with(p))
+    ["told.", "rule.", "board.", "thread.moving.", "launch.input.", "fallback.input.", "voice.e.", "voice.l.", "turn.live.", "suggest."].iter().any(|p| k.starts_with(p))
 }
 
 /// Whether a thread id (local or mirrored `<link>~<id>`) has the id shape of an internal mailroom run (`run<digit>...`, `run-...`) or private coordination lane (`mailcoord-...`).
@@ -1688,6 +1688,7 @@ impl State {
                     .or_else(|| k.strip_prefix("sidebar.pagehost."))
                     .or_else(|| k.strip_prefix("sidebar.hide."))
                     .or_else(|| k.strip_prefix("thread.tree."))
+                    .or_else(|| k.strip_prefix("thread.moving."))
                     .or_else(|| k.strip_prefix("sidebar.folder.of."))
                 {
                     self.bump_proj_sidebar_for_thread_opaque(tid);
