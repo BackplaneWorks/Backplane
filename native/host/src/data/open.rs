@@ -135,6 +135,26 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
     Ok(Value::Object(out))
 }
 
+async fn shell_snaps(hub: &Hub, all_ids: &[String]) -> HashMap<String, ThreadSnap> {
+    let cached_previews = ThreadSnap::snapshot_previews(hub.store.path(), all_ids.iter().map(String::as_str));
+    let mut snaps = HashMap::with_capacity(all_ids.len());
+    // A change between reads can otherwise show only the second of two renames.
+    // Try small groups again once. Under continuous writes take one read as before.
+    'retry: for size in [256, 256, usize::MAX] {
+        snaps.clear();
+        let mut lines = None;
+        for (i, chunk) in all_ids.chunks(size).enumerate() {
+            if i > 0 { tokio::task::yield_now().await; }
+            let g = hub.model().await;
+            if lines.is_some_and(|n| n != g.lines) { continue 'retry }
+            lines = Some(g.lines);
+            ThreadSnap::capture_many_with_previews_into(&g, chunk.iter().map(String::as_str), &cached_previews, &mut snaps);
+        }
+        break;
+    }
+    snaps
+}
+
 /// `shell.sync {have?, settled?=25, open?, sinceSeq?, epoch?}` → `{projects?, threads?, sections?, removed?, h?, sub, seq, epoch, unchanged?}`:
 /// the sidebar in one reply, and a `lists` subscription. Per project its active and pinned threads and its newest `settled` settled ones; an idle child
 /// (a subagent, a subthread) only with its parent listed. A project goes again, with all of its listed threads, only when the hash of the two together
@@ -264,16 +284,7 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
         per_project.push((pr, id, ids));
     }
 
-    let cached_previews = ThreadSnap::snapshot_previews(hub.store.path(), all_ids.iter().map(String::as_str));
-    let mut snaps = HashMap::with_capacity(all_ids.len());
-    const SNAP_CHUNK: usize = 256;
-    for (ci, chunk) in all_ids.chunks(SNAP_CHUNK).enumerate() {
-        if ci > 0 {
-            tokio::task::yield_now().await;
-        }
-        let g = hub.model().await;
-        ThreadSnap::capture_many_with_previews_into(&g, chunk.iter().map(String::as_str), &cached_previews, &mut snaps);
-    }
+    let mut snaps = shell_snaps(hub, &all_ids).await;
     previews::fill(hub, &mut snaps).await;
     previews::trim(hub.store.path(), &snaps);
     let asks = open_ask_counts(hub);
@@ -298,7 +309,8 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
     h.insert("@open".into(), json!(open_hash));
     out.insert("h".into(), Value::Object(h));
     out.insert("sub".into(), json!(subs.next));
-    out.insert("seq".into(), json!(hub.store.len() as u64));
+    // A later write might be absent from the sections or project list already read.
+    out.insert("seq".into(), json!(cur_seq));
     out.insert("epoch".into(), json!(hub.epoch));
     Ok(Value::Object(out))
 }
@@ -540,17 +552,25 @@ mod tests {
             let g = hub.model().await;
             ThreadSnap::capture_many_with_previews(&g, all_ids.iter().map(String::as_str), &cached_previews)
         };
-        let mut chunked = HashMap::with_capacity(all_ids.len());
-        for chunk in all_ids.chunks(256) {
-            let g = hub.model().await;
-            ThreadSnap::capture_many_with_previews_into(&g, chunk.iter().map(String::as_str), &cached_previews, &mut chunked);
-        }
+        let chunked = shell_snaps(&hub, &all_ids).await;
         assert_eq!(chunked.len(), 600);
         assert_eq!(whole.len(), chunked.len());
         for id in &all_ids {
             assert_eq!(whole[id].tip, chunked[id].tip);
             assert_eq!(whole[id].meta.title, chunked[id].meta.title);
         }
+
+        // The first read yields between groups. Rename two threads together while the reader is away.
+        let read = shell_snaps(&hub, &all_ids);
+        tokio::pin!(read);
+        tokio::select! { biased; _ = &mut read => panic!("expected a yield"), _ = std::future::ready(()) => {} }
+        hub.commit_many(&[
+            json!({"$":"ThreadRenamed","id":"t-0000","title":"First","at":2000}),
+            json!({"$":"ThreadRenamed","id":"t-0599","title":"Last","at":2000}),
+        ]).await.unwrap();
+        let current = read.await;
+        assert_eq!(current["t-0599"].meta.title, "Last");
+        assert_eq!(current["t-0000"].meta.title, "First");
 
         // Verify ThreadRowBatch::build across >256 IDs (3 chunks) with duplicates.
         let built = ThreadRowBatch::build(&hub, &all_ids);
