@@ -54,5 +54,13 @@ struct SpokenAnswer {
         text = t
     }
     /// The same line, though a word in it was masked since. The hub puts one dot for each character.
-    private static func same(_ a: String, _ b: String) -> Bool { a == b || a.count == b.count && zip(a, b).allSatisfy { $0 == $1 || $0 == "•" || $1 == "•" } }
+    private static func same(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        guard a.count == b.count else { return false }
+        let dot: Character = "•"
+        for (x, y) in zip(a, b) {
+            if x != y && x != dot && y != dot { return false }
+        }
+        return true
+    }
 }
