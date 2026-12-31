@@ -6,6 +6,9 @@ mock.module("virtual:provider-marks", () => ({ PROVIDER_MARKS: {} }));
 
 const { ComposerView } = await import("../src/composer");
 
+/** Where the composer begins, in px from the top of the window. */
+let composerTop = 0;
+
 function setupDom() {
   installFakeDom();
   const origCreate = document.createElement.bind(document);
@@ -14,6 +17,7 @@ function setupDom() {
     el.scrollTop = 0;
     if (!el.scrollIntoView) el.scrollIntoView = () => {};
     if (!el.focus) el.focus = () => {};
+    if (!el.getBoundingClientRect) el.getBoundingClientRect = () => ({ top: composerTop });
     if (!el.removeAttribute) el.removeAttribute = (k: string) => { if (el.attrs) delete el.attrs[k]; };
     const origClosest = el.closest?.bind(el);
     el.closest = (sel: string) => {
@@ -99,6 +103,16 @@ function snap(models: Array<{ value: string; label: string; ok?: boolean; why?: 
 }
 
 describe("Composer kept model picker", () => {
+  test("in a low window the picker is no higher than the room between the top bar and the composer", () => {
+    setupDom();
+    composerTop = 225;
+    const composer = new ComposerView(document.createElement("div"), { onSend: () => {}, onStop: () => {} } as any);
+    composer.setState(true, false);
+    composer.openModelPicker();
+    expect((composer as any).modelPickerEl.style.maxHeight).toBe("min(440px, 68vh, 177px)");
+    composerTop = 0;
+  });
+
   test("shows kept list immediately on reopen, preserves typed filter, marked row, and scroll across background refresh, and updates refused/gone models", async () => {
     setupDom();
     const host = document.createElement("div");
