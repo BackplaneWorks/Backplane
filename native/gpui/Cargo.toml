@@ -64,6 +64,7 @@ rustls = { version = "0.23", default-features = false, features = ["std", "tls12
 rustls-native-certs = "0.8"
 ring = "0.17" # SHA-256 (rustls already builds it)
 unicode-segmentation = "1"
+unicode-normalization = "0.1.26" # host/src/files/find_score.rs, which this window shares
 similar = { version = "2", default-features = false, features = ["text"] } # the Files editor's Diff against the last commit (Apache-2.0)
 # a document's SVG pictures (README badges) drawn here, sharp and in their own colours: the version and features gpui already builds
 resvg = { version = "0.45.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts"] }

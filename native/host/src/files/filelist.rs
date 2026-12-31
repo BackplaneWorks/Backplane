@@ -1,7 +1,7 @@
 //! `files.list`: a project's files for the Files search. A client gets the first 3,000 and searches those itself at each key; when there
 //! are more (`more: true`) it also sends the text (`q`) and the hub searches every file. The whole list is kept for that, as git printed
 //! it, and made anew each time a client asks for the list again (it does when the folder on show changes), so a key starts no git.
-use super::{find_score::score_lower, git};
+use super::{find_score::{fold, score_lower}, git};
 use std::{path::Path, sync::{Arc, Mutex}};
 
 /// Files a client is given to search itself.
@@ -88,7 +88,7 @@ pub async fn search(cwd: &str, q: &str) -> Result<Vec<String>, String> {
             }
         }
     };
-    let q = q.trim().to_lowercase();
+    let q = { let mut t = String::new(); fold(q.trim(), &mut t); t };
     Ok(tokio::task::spawn_blocking(move || best(&list, &q, HITS)).await.unwrap_or_default())
 }
 
@@ -96,8 +96,7 @@ pub async fn search(cwd: &str, q: &str) -> Result<Vec<String>, String> {
 fn best(list: &str, q: &str, max: usize) -> Vec<String> {
     let mut low = String::new();
     let mut hits: Vec<(i64, &str)> = each(list).filter_map(|p| {
-        low.clear();
-        if p.is_ascii() { low.push_str(p); low.make_ascii_lowercase() } else { low.push_str(&p.to_lowercase()) }
+        fold(p, &mut low);
         score_lower(&low, q).map(|s| (s, p))
     }).collect();
     let by = |a: &(i64, &str), b: &(i64, &str)| b.0.cmp(&a.0).then_with(|| a.1.cmp(b.1));
@@ -163,6 +162,19 @@ mod tests {
         for i in 0..9 { k.put(&format!("/q{i}"), Arc::new("x".repeat(KEPT_BYTES / 3))); assert!(k.bytes() <= KEPT_BYTES); }
         assert_eq!(bounded("aa\0bb\0cc\0".into(), 7), "aa\0bb");
         assert_eq!(bounded("aa\0bb\0".into(), 7), "aa\0bb\0");
+    }
+
+    #[test]
+    fn a_name_is_found_in_either_spelling_and_given_as_it_is_on_disk() {
+        // one letter, or a letter and its mark; Korean as syllables, or as their parts
+        for (one, two, typed) in [("Größe.txt", "Gro\u{308}\u{df}e.txt", "GRÖ"), ("한글.md", "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}.md", "한글")] {
+            assert_ne!(one, two);
+            for on_disk in [one, two] { for q in [typed, one, two] {
+                let mut f = String::new(); fold(q, &mut f);
+                assert_eq!(best(&format!("a.rs\0d/{on_disk}"), &f, 9), [format!("d/{on_disk}")], "{q:?} in {on_disk:?}");
+                assert!(super::super::find_score::fuzzy_score(on_disk, q).is_some());
+            } }
+        }
     }
 
     #[test]

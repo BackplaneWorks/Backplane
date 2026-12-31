@@ -276,7 +276,12 @@ export function mountFilesExplorer(
       const hit = new Set(row.hits);
       const part = (from: number, to: number, cls: string) => {
         const span = el("span", cls);
-        for (let i = from; i < to; i++) span.append(hit.has(i) ? el("mark", "bp-fx-hit", row.path[i]) : document.createTextNode(row.path[i]));
+        // letters beside each other in one piece: one of two characters (an emoji, a letter and its mark) is not drawn in halves
+        for (let i = from, j; i < to; i = j) {
+          for (j = i + 1; j < to && hit.has(j) === hit.has(i); j++);
+          const s = row.path.slice(i, j);
+          span.append(hit.has(i) ? el("mark", "bp-fx-hit", s) : document.createTextNode(s));
+        }
         return span;
       };
       label.append(part(nameAt, row.path.length, "bp-fx-n"));
