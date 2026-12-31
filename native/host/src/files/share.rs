@@ -1299,6 +1299,10 @@ fn drop_shares(home: &Path, revoke: Option<&str>) -> Result<(Vec<Share>, bool), 
     })?
 }
 
+/// For tests: the share's time is over.
+#[cfg(test)]
+pub(crate) fn end_for_test(home: &Path, id: &str) { mutate(home, |all| for s in all.iter_mut().filter(|s| s.id == id) { s.expires = now_s().saturating_sub(1) }).unwrap() }
+
 /// Settings → Devices (the presenter, synchronous): the live shares, and Revoke.
 pub fn listed_now() -> Vec<Value> { let h = HOME.read().unwrap().clone(); if h.as_os_str().is_empty() { return vec![] } let now = now_s(); listed(&load(&h).into_iter().filter(|s| s.expires > now).collect::<Vec<_>>()) }
 /// Ok once the share is gone from disk; Err with the words Settings shows.

@@ -2863,6 +2863,7 @@ mod not_stored;
 mod stopping;
 #[cfg(unix)] mod policy_next;
 mod project_limit;
+mod timed_approval;
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires BACKPLANE_KICAD_BLOOD and BLOOD_TEST_BOARD in an isolated folder"]

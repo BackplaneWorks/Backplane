@@ -438,6 +438,17 @@ mod tests {
         let (h, _) = ask(link.clone(), c.clone()).await; assert!(h.starts_with("HTTP/1.1 200") && h.contains("no-store"), "{h}");
         std::fs::write(proj.join(".env"), b"K=1").unwrap();
         assert!(ask("/files/get?thread=project-home-p1&path=.env".into(), c.clone()).await.0.starts_with("HTTP/1.1 403"), "the Files tab's download keeps the secret rule");
+        // taken back: the next part of a download is refused as well
+        let part = format!("{c}Range: bytes=2-3\r\n");
+        let (h, b) = ask(link.clone(), part.clone()).await; assert!(h.starts_with("HTTP/1.1 206") && b == b"b\n", "{h}");
+        crate::files::share::sweep(&hub, made["id"].as_str()).await.unwrap();
+        let (h, b) = ask(link.clone(), part.clone()).await; assert!(h.starts_with("HTTP/1.1 404") && String::from_utf8_lossy(&b).contains("this link has ended"), "{h}");
+        // run out: the same, before any sweep
+        let short = crate::files::share::create(&hub, "t1", &serde_json::json!({"path": proj.join("mfg/bom.csv").to_string_lossy()})).await.unwrap();
+        let short_link = short["link"].as_str().unwrap().to_string();
+        assert!(ask(short_link.clone(), part.clone()).await.0.starts_with("HTTP/1.1 206"));
+        crate::files::share::end_for_test(&home, short["id"].as_str().unwrap());
+        let (h, b) = ask(short_link, part).await; assert!(h.starts_with("HTTP/1.1 404") && String::from_utf8_lossy(&b).contains("this link has ended"), "{h}");
         // a share a native client may open, of a file the browser may not reach: the browser gets the intersection
         let far = crate::files::share::create(&hub, "t1", &serde_json::json!({"path": home.join("far-files/L/x.zip").to_string_lossy()})).await.unwrap();
         assert!(ask(far["link"].as_str().unwrap().to_string(), c.clone()).await.0.starts_with("HTTP/1.1 403"), "a share opens to a browser only within the browser's roots");
