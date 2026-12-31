@@ -376,8 +376,11 @@ pub async fn scope_counts(cwd: &str) -> (usize, usize) {
 }
 
 /// `git apply` of a patch the hub built: checked first, so a patch that does not fit changes nothing. `cached`: the index only; else the
-/// files only.
+/// files only. From the top of the repository: in a folder below it git leaves out every file outside that folder, and says nothing.
 pub async fn apply(cwd: &str, patch: &[u8], cached: bool, reverse: bool) -> Result<(), String> {
+    let top = super::snapshot::top_of(cwd).await?;
+    let _stays = (!cached).then(|| Stays::new(cwd, top.as_deref().unwrap_or(cwd)));
+    let cwd = top.as_deref().unwrap_or(cwd);
     let mut a = vec!["apply", "--whitespace=nowarn"];
     if cached { a.push("--cached") }
     if reverse { a.push("-R") }
@@ -391,6 +394,19 @@ pub async fn apply(cwd: &str, patch: &[u8], cached: bool, reverse: bool) -> Resu
         Ok(())
     }).await
 }
+/// The project's folder stays while git works from the repository's top: git takes away a folder whose last file went, and spares only the one it
+/// was started in. An empty folder in it, which git does not see, keeps it (made again instead, it would be another folder than the one the
+/// agent and the terminal stand in).
+pub struct Stays(Option<std::path::PathBuf>);
+impl Stays {
+    pub fn new(folder: impl AsRef<std::path::Path>, top: impl AsRef<std::path::Path>) -> Stays {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        if folder.as_ref() == top.as_ref() { return Stays(None) }
+        let keep = folder.as_ref().join(format!(".backplane-stays-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        Stays(std::fs::create_dir(&keep).is_ok().then_some(keep))
+    }
+}
+impl Drop for Stays { fn drop(&mut self) { if let Some(k) = &self.0 { let _ = std::fs::remove_dir(k); } } }
 fn stale(out: &str) -> String {
     let why = out.lines().map(str::trim).find(|l| l.starts_with("error: ")).map(|l| l[7..].to_string()).unwrap_or_else(|| out.trim().to_string());
     if out.contains("refused") && out.contains("copy") { return out.trim().to_string() }
@@ -622,6 +638,20 @@ mod tests {
             assert_eq!(lock.exists(), !old, "a held one stays, an old one goes"); let _ = std::fs::remove_file(&lock);
             let left: Vec<String> = std::fs::read_dir(&gd).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with(&name)).collect(); assert_eq!(left, [name.clone()], "the view's one index, as before");
         }
+    }
+    /// A project that is a folder of a repository: the page shows the whole repository, and so do its buttons reach all of it.
+    #[tokio::test] async fn a_file_outside_the_projects_folder_is_discarded_staged_and_put_back_too() {
+        let d = repo("subfolder").await; let sub = format!("{}/app [x]", &*d); std::fs::create_dir(&sub).unwrap(); put(&d, "app [x]/in.txt", "in\n");
+        let thread = test_thread(&d); let (was, new) = (get(&d, "f.txt"), get(&d, "new.txt"));
+        for (scope, path, then) in [(Scope::Unstaged, "f.txt", lines(30)), (Scope::Thread, "f.txt", lines(30)), (Scope::Unstaged, "new.txt", "<gone>".into()), (Scope::Unstaged, "app [x]/in.txt", "<gone>".into())] {
+            act(&sub, thread, scope, "discard", 3, &t(path, "", None)).await.unwrap(); assert_eq!(get(&d, path), then, "{path} {scope:?}");
+            assert!(std::fs::read_dir(&sub).unwrap().flatten().all(|e| e.file_name() == "in.txt"), "the project's folder stays, with nothing of ours in it");
+            act(&sub, thread, scope, "undo", 3, &t("", "", None)).await.unwrap();
+        }
+        assert_eq!((get(&d, "f.txt"), get(&d, "new.txt"), get(&d, "app [x]/in.txt")), (was, new, "in\n".into()));
+        let (_, ids) = hunks_of(&sub, Scope::Unstaged, "f.txt").await;
+        act(&sub, thread, Scope::Unstaged, "discard", 3, &t("f.txt", &ids[1], None)).await.unwrap(); assert!(!get(&d, "f.txt").contains("27b") && get(&d, "f.txt").contains("line three"));
+        act(&sub, thread, Scope::Unstaged, "stage", 3, &t("f.txt", &ids[0], None)).await.unwrap(); assert!(idx(&d, "f.txt").await.contains("line three"));
     }
     #[tokio::test] async fn a_file_that_moved_on_is_refused_whole() {
         let d = repo("stale").await;
