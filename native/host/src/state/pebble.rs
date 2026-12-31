@@ -276,6 +276,10 @@ pub struct PebbleIndex {
     pending_threads: HashSet<String>,
     /// All threads (including deleted) with `turn == Turn::Running || pending > 0`, for O(busy) autosettle indexing.
     busy_turn_threads: HashSet<String>,
+    /// Non-deleted, non-settled threads with `turn == Turn::Failed || turn == Turn::Interrupted`,
+    /// ordered by `(Reverse(activity.max(created)), id)` for O(active abnormal) tray summary.
+    abnormal_order: FastMap<String, u64>,
+    abnormal_by_activity: BTreeSet<(Reverse<u64>, String)>,
     /// Non-empty queues only (State retains drained keys). True for any non-handoff.
     queued: HashMap<String, bool>,
     looked_at: HashMap<String, u64>,
@@ -644,6 +648,11 @@ impl PebbleIndex {
             }
             if t.pending > 0 {
                 idx.pending_threads.insert(id.clone());
+            }
+            if !super::visible::settled_of_thread(t) && matches!(t.turn, super::Turn::Failed | super::Turn::Interrupted) {
+                let ord = t.activity.max(t.created);
+                idx.abnormal_order.insert(id.clone(), ord);
+                idx.abnormal_by_activity.insert((Reverse(ord), id.clone()));
             }
             idx.thread_project.insert(id.clone(), t.project.clone());
             if let Some(set) = idx.threads_by_project.get_mut(&t.project) {
@@ -1376,6 +1385,7 @@ impl PebbleIndex {
             return;
         }
         self.clear_deleted_project_thread(id);
+        self.sync_abnormal_entry(id, t);
         // Maintain threads_by_project for all live non-deleted threads using `thread_project` so run_hidden threads never leak.
         if let Some(old_proj) = self.thread_project.get(id) {
             if old_proj != &t.project {
@@ -1549,6 +1559,26 @@ impl PebbleIndex {
         }
     }
 
+    #[inline]
+    fn sync_abnormal_entry(&mut self, id: &str, t: &Thread) {
+        let keep = !t.deleted
+            && !super::visible::settled_of_thread(t)
+            && matches!(t.turn, super::Turn::Failed | super::Turn::Interrupted);
+        if keep {
+            let ord = t.activity.max(t.created);
+            if let Some(&old) = self.abnormal_order.get(id) {
+                if old == ord {
+                    return;
+                }
+                self.abnormal_by_activity.remove(&(Reverse(old), id.to_string()));
+            }
+            self.abnormal_order.insert(id.to_string(), ord);
+            self.abnormal_by_activity.insert((Reverse(ord), id.to_string()));
+        } else if let Some(old) = self.abnormal_order.remove(id) {
+            self.abnormal_by_activity.remove(&(Reverse(old), id.to_string()));
+        }
+    }
+
     fn clear_deleted_project_thread(&mut self, id: &str) {
         if let Some(old_proj) = self.deleted_thread_project.remove(id) {
             if let Some(set) = self.deleted_project_threads.get_mut(&old_proj) {
@@ -1571,6 +1601,9 @@ impl PebbleIndex {
     pub fn remove_thread(&mut self, id: &str) {
         self.clear_deleted_project_thread(id);
         self.pending_threads.remove(id);
+        if let Some(old) = self.abnormal_order.remove(id) {
+            self.abnormal_by_activity.remove(&(Reverse(old), id.to_string()));
+        }
         if let Some(old_proj) = self.thread_project.remove(id) {
             if let Some(set) = self.threads_by_project.get_mut(&old_proj) {
                 set.remove(id);
@@ -1842,6 +1875,23 @@ impl PebbleIndex {
 
     pub fn busy_turn_threads(&self) -> impl Iterator<Item = &str> {
         self.busy_turn_threads.iter().map(String::as_str)
+    }
+
+    /// Non-deleted, non-settled abnormal (`Failed` | `Interrupted`) threads with `activity.max(created) >= since`
+    /// (or all of them when `since == 0`), in descending order.
+    pub fn abnormal_non_settled_since(&self, since: u64) -> impl Iterator<Item = &str> {
+        self.abnormal_by_activity
+            .iter()
+            .take_while(move |(Reverse(ord), _)| since == 0 || *ord >= since)
+            .map(|(_, id)| id.as_str())
+    }
+
+    pub fn carry_wait_threads(&self) -> impl Iterator<Item = &str> {
+        self.carry_wait.iter().map(String::as_str)
+    }
+
+    pub fn active_task_parents(&self) -> impl Iterator<Item = &str> {
+        self.active_task_ids_by_parent.keys().map(String::as_str)
     }
 
     pub fn pending_threads(&self) -> impl Iterator<Item = &str> {

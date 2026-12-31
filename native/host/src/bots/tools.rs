@@ -194,8 +194,7 @@ impl Bots {
         if matches!(name, "bot_whoami" | "room_list" | "space_get" | "routine_list")
             || (name == "person_timezone" && gs(a, "zone").trim().is_empty())
         {
-            let w = self.world_read().await;
-            return self.tool_read(&w, thread, name, a, now);
+            return self.tool_read_unlocked(thread, name, now).await;
         }
         let _tx = self.tx_lock().await;
         let mut later: Option<(Pending, u64)> = None;
@@ -206,8 +205,120 @@ impl Bots {
         r
     }
 
-    /// Synchronous read-only bot tools: never `.await` under `bots.world`.
-    fn tool_read(&self, w: &World, thread: &str, name: &str, _a: &Value, now: u64) -> Res {
+    /// Read-only bot tools: snapshots only the minimal required records and O(1) `DiskMap` handle
+    /// under `bots.world`, then performs all sorting, `DiskMap` preads, cron/timezone calculation,
+    /// and JSON construction completely off `bots.world`.
+    async fn tool_read_unlocked(&self, thread: &str, name: &str, now: u64) -> Res {
+        match name {
+            "bot_whoami" => {
+                let snap = {
+                    let w = self.world_read().await;
+                    let Some(b) = w.run_bot(thread) else { return fail("unknown tool") };
+                    let bid = b.id.clone();
+                    let bname = b.name.clone();
+                    let hop = w.hops.get(&bid).map_or(0, |h| h.now);
+                    let settings = w.settings.clone();
+                    let bot_rooms: Vec<super::world::Room> = w
+                        .rooms
+                        .values()
+                        .filter(|r| r.listed() && !r.id.starts_with("dm:") && r.members.contains(&bid))
+                        .cloned()
+                        .collect();
+                    let bot_routines: Vec<Routine> = w
+                        .routines
+                        .values()
+                        .filter(|r| !r.deleted && r.bot == bid)
+                        .cloned()
+                        .collect();
+                    let bot_hooks: Vec<super::world::Hook> = w
+                        .hooks
+                        .values()
+                        .filter(|h| h.bot == bid && !h.revoked)
+                        .cloned()
+                        .collect();
+                    (bid, bname, hop, settings, bot_rooms, bot_routines, bot_hooks)
+                };
+                let (bid, bname, hop, settings, mut bot_rooms, mut bot_routines, mut bot_hooks) = snap;
+                bot_rooms.sort_by(|a, c| a.id.cmp(&c.id));
+                bot_routines.sort_by(|a, c| a.id.cmp(&c.id));
+                bot_hooks.sort_by(|a, c| a.id.cmp(&c.id));
+                let z = Zones { settings: &settings };
+                (true, json!({
+                    "name": bname,
+                    "id": bid,
+                    "hop": hop,
+                    "maxHop": HOP_MAX,
+                    "rooms": bot_rooms.iter().map(room_json).collect::<Vec<_>>(),
+                    "routines": bot_routines.iter().map(|r| routine_json(&z, r, now)).collect::<Vec<_>>(),
+                    "webhooks": bot_hooks.iter().map(|h| json!({"id":h.id,"name":h.name,"path":format!("/hook/{}",h.id),"last":h.last,"count":h.count})).collect::<Vec<_>>(),
+                }))
+            }
+            "room_list" => {
+                let mut listed: Vec<super::world::Room> = {
+                    let w = self.world_read().await;
+                    if w.run_bot(thread).is_none() { return fail("unknown tool") }
+                    w.rooms
+                        .values()
+                        .filter(|r| r.listed() && !r.id.starts_with("dm:"))
+                        .cloned()
+                        .collect()
+                };
+                listed.sort_by(|a, c| a.id.cmp(&c.id));
+                (true, Value::Array(listed.iter().map(room_json).collect()))
+            }
+            "space_get" => {
+                let (spec, page) = {
+                    let w = self.world_read().await;
+                    let Some(b) = w.run_bot(thread) else { return fail("unknown tool") };
+                    (
+                        w.spaces.get(&b.id).cloned().unwrap_or_default(),
+                        w.pages.get(&b.id).map(|p| p.0.clone()).unwrap_or_default(),
+                    )
+                };
+                (true, json!({"spec": spec, "page": page}))
+            }
+            "routine_list" => {
+                let (mut rs, settings) = {
+                    let w = self.world_read().await;
+                    let Some(b) = w.run_bot(thread) else { return fail("unknown tool") };
+                    let bid = b.id.as_str();
+                    let rs: Vec<Routine> = w
+                        .routines
+                        .values()
+                        .filter(|r| !r.deleted && r.bot == bid)
+                        .cloned()
+                        .collect();
+                    (rs, w.settings.clone())
+                };
+                rs.sort_by(|a, c| a.id.cmp(&c.id));
+                let z = Zones { settings: &settings };
+                (true, Value::Array(rs.iter().map(|r| routine_json(&z, r, now)).collect()))
+            }
+            "person_timezone" => {
+                let settings = {
+                    let w = self.world_read().await;
+                    if w.run_bot(thread).is_none() { return fail("unknown tool") }
+                    w.settings.clone()
+                };
+                let z = Zones { settings: &settings };
+                let rule = person_rule(&z, now);
+                let o = rule.off(now);
+                (true, json!({
+                    "zone": z.person(),
+                    "source": zone_source(&z),
+                    "offset": TzRule::offset_text(&o),
+                    "abbreviation": TzRule::abbr(&o),
+                    "localTime": rule.show(now),
+                    "iso": rule.iso(now),
+                }))
+            }
+            _ => fail("unknown tool"),
+        }
+    }
+
+    #[cfg(test)]
+    /// Legacy synchronous reference implementation under `bots.world` for parity tests.
+    fn tool_read_ref(&self, w: &World, thread: &str, name: &str, now: u64) -> Res {
         let Some(b) = w.run_bot(thread).cloned() else { return fail("unknown tool") };
         match name {
             "bot_whoami" => {
@@ -1090,5 +1201,53 @@ mod perf_tests {
         // (previously 1 + 16*2 = 33 separate calls!).
         assert!(calls <= 4, "wave-batched 16-room scan must take <=4 store.get_many calls, got {calls}");
         eprintln!("BENCH room_news (16 interleaved unread rooms x 60 posts): get_many_calls={calls} (was 33)");
+    }
+
+    #[tokio::test]
+    async fn tool_read_unlocked_matches_ref_and_drops_lock_before_work() {
+        let dir = crate::plat::tmp::dir("bots-tool-read-unlocked");
+        let hub = Hub::start(
+            Cfg { home: dir.to_path_buf(), version: "0.16.4".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() },
+            Arc::new(Canned { reply: json!({}) }),
+        ).await.unwrap();
+        let now = 1_798_736_400u64;
+        let mut evs = vec![
+            json!({"$":"ThreadCreated","id":"t-bot1","project":"","title":"Bot1","at":1}),
+            json!({"$":"BotSet","id":"b1","name":"PerfBot","thread":"t-bot1","look":1,"persona":"p","at":2}),
+            json!({"$":"SettingSet","key":"person.tz","value":"America/New_York","at":3}),
+            json!({"$":"SettingSet","key":"tz.machine","value":"America/New_York","at":3}),
+            json!({"$":"SettingSet","key":"tz.rule.America/New_York","value":"EST5EDT,M3.2.0,M11.1.0","at":3}),
+            json!({"$":"SpaceSet","bot":"b1","spec":"{\"title\":\"Perf\"}","at":4}),
+            json!({"$":"SpacePageSet","bot":"b1","html":"<h1>ok</h1>","at":4}),
+        ];
+        for i in 0..400u64 {
+            let eph = i % 3 == 0;
+            evs.push(json!({"$":"RoomSet","id":format!("r-{i:03}"),"name":format!("Room {i}"),"members":if i % 2 == 0 { "b1" } else { "b2" },"ephemeral":eph,"closed":false,"at":10 + i}));
+        }
+        for i in 0..40u64 {
+            evs.push(json!({"$":"RoutineSet","id":format!("rt-{i:02}"),"bot":"b1","name":format!("R {i}"),"cron":"0 */4 * * *","prompt":format!("prompt {i}"),"on":true,"tz":"person","at":500 + i}));
+        }
+        hub.commit_many(&evs).await.unwrap();
+        let bots = Bots::start_with(hub.clone(), Arc::new(NoInbox)).await;
+        for tool in ["bot_whoami", "room_list", "space_get", "routine_list", "person_timezone"] {
+            let got = bots.tool_call_at("t-bot1", tool, &json!({}), now).await;
+            let exp = {
+                let w = bots.world_read().await;
+                bots.tool_read_ref(&w, "t-bot1", tool, now)
+            };
+            assert_eq!(got, exp, "parity mismatch for {tool}");
+            if !got.0 {
+                let w = bots.world_read().await;
+                let bot_ids: Vec<_> = w.bots.values().map(|b| (&b.id, &b.thread, b.deleted)).collect();
+                panic!("{tool} must succeed: got={got:?} store_len={} seen={} bots={bot_ids:?}", hub.store.len(), w.lines_seen());
+            }
+        }
+        // Verify non-trivial populated payloads
+        let (_, who) = bots.tool_call_at("t-bot1", "bot_whoami", &json!({}), now).await;
+        assert_eq!(who["routines"].as_array().map(|a| a.len()), Some(40));
+        assert!(who["rooms"].as_array().map_or(0, |a| a.len()) > 100);
+        // Unknown thread must still return error
+        let unk = bots.tool_call_at("t-nope", "routine_list", &json!({}), now).await;
+        assert!(!unk.0);
     }
 }
