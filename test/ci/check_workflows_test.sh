@@ -199,6 +199,43 @@ if yaml is not None:
     hub = docs.get("ci-hub.yml") or {}
     if events(hub) != {"workflow_call"}:
         errors.append("ci-hub.yml: must be started by workflow_call only (it runs where its caller says)")
+    # 9. Hosted macOS hub shards stay bounded (1..2 contiguous shards) so one main ci run does not flood GitHub's 5-slot macOS pool
+    hub_macos = (ci.get("jobs") or {}).get("hub-macos") or {}
+    mac_shards_raw = ((hub_macos.get("with") or {}).get("shards"))
+    try:
+        mac_shards = yaml.safe_load(str(mac_shards_raw)) if mac_shards_raw is not None else None
+    except Exception:
+        mac_shards = None
+    if (
+        not isinstance(mac_shards, list)
+        or not (1 <= len(mac_shards) <= 2)
+        or any(not isinstance(x, int) or isinstance(x, bool) for x in mac_shards)
+        or mac_shards != list(range(1, len(mac_shards) + 1))
+    ):
+        errors.append(f"ci.yml: job hub-macos must set with.shards to contiguous 1-2 hosted shards (e.g. [1, 2]) to avoid macOS queue starvation (got {mac_shards_raw!r})")
+    # 10. Queue watchdog: schedule + workflow_dispatch only, minimal permissions, main-only repo guard, ubuntu-latest only
+    wd = docs.get("ci-watchdog.yml")
+    if wd is None:
+        errors.append("ci-watchdog.yml: missing")
+    else:
+        wd_ev = events(wd)
+        if wd_ev != {"schedule", "workflow_dispatch"}:
+            errors.append(f"ci-watchdog.yml: must trigger on schedule and workflow_dispatch only (got {sorted(wd_ev)})")
+        wd_on = wd.get("on", wd.get(True))
+        sched = wd_on.get("schedule") if isinstance(wd_on, dict) else None
+        if sched != [{"cron": "*/20 * * * *"}]:
+            errors.append(f"ci-watchdog.yml: schedule must be exact 20-minute cron [{{'cron': '*/20 * * * *'}}] (got {sched!r})")
+        want_perms = {"actions": "write", "contents": "read", "pull-requests": "read"}
+        if wd.get("permissions") != want_perms:
+            errors.append(f"ci-watchdog.yml: permissions must be {want_perms} (got {wd.get('permissions')!r})")
+        want_if = "github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main'"
+        for jname, job in (wd.get("jobs") or {}).items():
+            if "permissions" in job:
+                errors.append(f"ci-watchdog.yml: job {jname} must not override top-level permissions")
+            if str(job.get("if", "")).strip() != want_if:
+                errors.append(f"ci-watchdog.yml: job {jname} must set exact if: {want_if!r} (got {job.get('if')!r})")
+            if job.get("runs-on") != "ubuntu-latest":
+                errors.append(f"ci-watchdog.yml: job {jname} must run on ubuntu-latest (got {job.get('runs-on')!r})")
 
 if errors:
     for e in errors:

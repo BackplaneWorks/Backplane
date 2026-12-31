@@ -49,4 +49,14 @@ mut ci-hub.yml 's.replace("    if: inputs.runner != \x27\x27\n", "")'
 mut ci-hub.yml 's.replace("      - name: build and test\n", "      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n      - name: build and test\n")'
 # TestFlight archiving before the app's tests ran
 mut testflight.yml 's.replace("lockf -k /tmp/bp-mac-heavy.lockf sh scripts/mobile/ios-unit-tests.sh", "true")'
+# hub-macos shard fan-out / duplicate-shard regressions and ci-watchdog security guardrails
+mut ci.yml 's.replace("shards: \"[1, 2]\"", "shards: \"[1, 2, 3, 4]\"")'
+mut ci.yml 's.replace("shards: \"[1, 2]\"", "shards: \"[1, 1]\"")'
+mut ci-watchdog.yml 's.replace("  workflow_dispatch:", "  pull_request:\n  workflow_dispatch:", 1)'
+mut ci-watchdog.yml 're.sub(r"  schedule:\n    - cron: [^\n]+\n", "", s, count=1)'
+mut ci-watchdog.yml 's.replace("*/20 * * * *", "0 0 1 * *")'
+mut ci-watchdog.yml 's.replace("if: github.repository == \x27BackplaneWorks/Backplane\x27 && github.ref == \x27refs/heads/main\x27", "if: github.repository == \x27BackplaneWorks/Backplane\x27 || always()")'
+mut ci-watchdog.yml 's.replace(" && github.ref == \x27refs/heads/main\x27", "")'
+mut ci-watchdog.yml 's.replace("  contents: read", "  contents: write")'
+mut ci-watchdog.yml 's.replace("    runs-on: ubuntu-latest\n", "    permissions: write-all\n    runs-on: ubuntu-latest\n", 1)'
 echo "check_workflows_mutation_test: ok ($n broken copies, each caught)"
