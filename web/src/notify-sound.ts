@@ -25,7 +25,10 @@ export function notifyVolumeGain(pct: number): number {
 /** Pure tracker for newly arrived "needs" items and alert frames with cooldown coalescing. */
 export class NeedsSoundTracker {
   private hydrated = false;
+  private rebasePending = false;
   private seen = new Set<string>();
+  /** Threads and rooms whose question an alert frame has told since the last list: their new row is no news. A hidden tab gets the list up to 15 s later. */
+  private told = new Set<string>();
   private lastPlayedMs = -Infinity;
   private enabled = true;
   private readonly cooldownMs: number;
@@ -45,12 +48,21 @@ export class NeedsSoundTracker {
   /** Reset hydration baseline on disconnect/reconnect so initial load never chimes. */
   public reset(): void {
     this.hydrated = false;
+    this.rebasePending = false;
     this.seen.clear();
+    this.told.clear();
+  }
+
+  /** Take the next sections snapshot as the new baseline without chiming (e.g. when a hidden tab returns). */
+  public rebase(): void {
+    this.rebasePending = true;
   }
 
   /** Observe the current sidebar sections. Returns true iff a new "needs" item arrived after hydration and cooldown allows. */
   public observeSections(sections: NeedsSectionLike[] | null | undefined, nowMs = Date.now()): boolean {
     if (!Array.isArray(sections)) return false;
+    const { told } = this;
+    this.told = new Set();
     const next = new Set<string>();
     for (const s of sections) {
       if (s.id !== "needs" || !Array.isArray(s.rows)) continue;
@@ -58,14 +70,15 @@ export class NeedsSoundTracker {
         if (typeof r.id === "string" && r.id.length > 0) next.add(r.id);
       }
     }
-    if (!this.hydrated) {
+    if (!this.hydrated || this.rebasePending) {
       this.hydrated = true;
+      this.rebasePending = false;
       this.seen = next;
       return false;
     }
     let added = false;
     for (const id of next) {
-      if (!this.seen.has(id)) {
+      if (!this.seen.has(id) && !told.has(id.slice(id.lastIndexOf("|") + 1))) { // a row is named hub|thread
         added = true;
         break;
       }
@@ -76,8 +89,11 @@ export class NeedsSoundTracker {
   }
 
   /** Observe an incoming notify frame. Returns true iff sound is enabled and cooldown allows. */
-  public observeNotifyFrame(frame: { sound?: unknown }, nowMs = Date.now()): boolean {
+  public observeNotifyFrame(frame: { sound?: unknown; kind?: unknown; ask?: unknown; thread?: unknown; room?: unknown }, nowMs = Date.now()): boolean {
     if (frame.sound === false) return false;
+    if (frame.ask || frame.kind === "ask" || frame.kind === "needs_you") {
+      for (const id of [frame.thread, frame.room]) if (typeof id === "string" && id) this.told.add(id);
+    }
     return this.takeSlot(nowMs);
   }
 
@@ -134,6 +150,11 @@ export class NotifySoundPlayer {
 
   public reset(): void {
     this.tracker.reset();
+  }
+
+  /** Absorb the next sections refresh as baseline without playing a late sound (used when a hidden tab returns). */
+  public rebase(): void {
+    this.tracker.rebase();
   }
 
   public onSections(sections: NeedsSectionLike[] | null | undefined): void {
