@@ -7,7 +7,7 @@ export class PostOnce {
 
   /** The id for this post to `room`: the one it already went out with, when nothing in it has changed since. */
   start(room: string, text: string, parts: ReadonlyArray<PostPart>, newId: () => string): string {
-    const what = JSON.stringify([text, ...parts.map((p) => [p.name, p.data])]);
+    const what = JSON.stringify([text.trim(), ...parts.map((p) => [p.name, p.data])]);
     const last = this.open.get(room);
     if (last?.what === what) return last.clientId;
     const clientId = newId();

@@ -673,7 +673,7 @@ export class SwarmView {
   }
 
   private async submit(): Promise<void> {
-    const text = this.inputEl.value.trim();
+    const text = this.inputEl.value.trim() && this.inputEl.value;
     this.updatePostButton();
     if (this.postBtn.disabled || !this.roomId) return;
     const id = this.roomId;
@@ -684,7 +684,7 @@ export class SwarmView {
     try {
       await this.cb.onPost(id, text, pictures.map(({ name, mime, data }) => ({ name, mime, data })));
       this.going.delete(id);
-      if (this.cb.drafts?.get(draftKey(id)).trim() === text) this.cb.drafts.clear(draftKey(id));
+      if (this.cb.drafts?.get(draftKey(id)).trim() === text.trim()) this.cb.drafts.clear(draftKey(id));
       if (this.roomId !== id) return;
       this.resetComposer();
       this.follow.end();

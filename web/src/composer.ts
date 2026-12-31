@@ -2,7 +2,7 @@ import { isImeEvent, pathIcon, trapDialog } from "./dom";
 import { mediaCopyButton } from "./media-copy";
 import { preparePicture } from "./image-upload";
 import { pictureKey, type PictureUpload } from "./picture-uploads";
-import { sameParts } from "./sent-once";
+import { sameParts, sameWords } from "./sent-once";
 import {matchesKey} from "./keybinds";
 import type { DraftStore } from "./drafts";
 import { draftWithEdit } from "./queue-strip";
@@ -1533,7 +1533,7 @@ export class ComposerView {
 
   /** Whether the box still holds exactly this message. `parts` null: only the words are known, and no picture is in the box. */
   public holds(text: string, parts: ReadonlyArray<string | File> | null): boolean {
-    return this.textarea.value.trim() === text && holdsParts(this.attachments, parts);
+    return sameWords(this.textarea.value, text) && holdsParts(this.attachments, parts);
   }
 
   public clearError(): void {
@@ -2022,7 +2022,8 @@ export class ComposerView {
 
   private submit(): void {
     if (!this.enabled) return;
-    const text = this.textarea.value.trim();
+    const written = this.textarea.value;
+    const text = written.trim();
     if (!text && this.attachments.length === 0) return;
     this.closePopup();
     this.clearError();
@@ -2061,7 +2062,8 @@ export class ComposerView {
     this.suggestion.messageSent();
     this.textarea.value = "";
     this.autoGrow();
-    this.cb.onSend(text, outAtts, outVideos);
+    // as written, pasted code keeps its indentation; a slash command (an agent has its own too) starts with its slash
+    this.cb.onSend(/^(\/[\w:.-]+(\s|$)|$)/.test(text) ? text : written, outAtts, outVideos);
   }
 }
 
