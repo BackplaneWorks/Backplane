@@ -1,3 +1,4 @@
+import { copyText } from "./copy-text";
 import { pathIcon } from "./dom";
 import { editorButton } from "./editor";
 // Safe, zero-dependency Markdown -> DOM renderer (never assigns untrusted innerHTML).
@@ -79,9 +80,7 @@ export function exactCopyText(text: string): string {
 
 function triggerInlineCopy(wrap: HTMLElement, btn: HTMLButtonElement, rawText: string): void {
   const exact = exactCopyText(rawText);
-  const clip = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
-  if (!clip?.writeText) return;
-  clip.writeText(exact).then(() => {
+  copyText(exact).then(() => {
     wrap.classList.add("is-copied");
     btn.classList.add("is-copied");
     btn.replaceChildren(makeTinySvg(CHECK_PATHS));
@@ -863,7 +862,7 @@ export function renderMarkdown(
       const copyLabel = t("common.copy", "Copy");
       copyBtn.textContent = copyLabel;
       copyBtn.addEventListener("click", () => {
-        navigator.clipboard?.writeText(exactCopyText(codeText)).then(() => {
+        copyText(exactCopyText(codeText)).then(() => {
           copyBtn.textContent = "✓";
           window.setTimeout(() => { copyBtn.textContent = copyLabel; }, 1200);
         }).catch(() => {});

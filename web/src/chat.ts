@@ -1,3 +1,4 @@
+import { copyText } from "./copy-text";
 import { selectionText } from "./selection-text";
 import { ChatFeed } from "./chat-feed";
 import { isImeEvent, pathIcon } from "./dom";
@@ -1649,7 +1650,7 @@ export class ChatView {
       copySpan,
     );
     copyBtn.addEventListener("click", () => {
-      navigator.clipboard?.writeText(entry.text || "").then(() => {
+      copyText(entry.text || "").then(() => {
         copySpan.textContent = "✓";
         window.setTimeout(() => { copySpan.textContent = copyLbl; }, 1000);
       }).catch(() => {});
@@ -2998,20 +2999,20 @@ export class ChatView {
       const copyBtn = document.createElement("button");
       copyBtn.type = "button";
       copyBtn.className = "bp-plan-head-btn";
-      const copyText = t("common.copy", "Copy");
+      const copyWord = t("common.copy", "Copy");
       const copyLbl = document.createElement("span");
-      copyLbl.textContent = copyText;
+      copyLbl.textContent = copyWord;
       copyBtn.append(
         makeTinyIcon(["M9 9h11v11H9z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"]),
         copyLbl,
       );
       copyBtn.addEventListener("click", () => {
-        navigator.clipboard?.writeText(ask.question).then(() => {
+        copyText(ask.question).then(() => {
           copyBtn.classList.add("copied");
           copyLbl.textContent = t("web.clone.copied", "Copied");
           window.setTimeout(() => {
             copyBtn.classList.remove("copied");
-            copyLbl.textContent = copyText;
+            copyLbl.textContent = copyWord;
           }, 1200);
         }).catch(() => {});
       });
@@ -3373,7 +3374,7 @@ export class ChatView {
       copyBtn.append(makeTinyIcon(["M9 9h11v11H9z", "M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"]), copySpan);
       copyBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
-        navigator.clipboard?.writeText(entry.text || "").then(() => {
+        copyText(entry.text || "").then(() => {
           copySpan.textContent = "✓";
           window.setTimeout(() => { copySpan.textContent = copyLbl; }, 1000);
         }).catch(() => {});

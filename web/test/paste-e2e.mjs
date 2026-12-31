@@ -7,7 +7,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../..");
 const { chromium, firefox } = createRequire(resolve(root, "tools/browser/package.json"))("playwright-core");
 const built = await Bun.build({
-  entrypoints: ["chat", "composer", "swarm", "viewers/diff-pane"].map((name) => resolve(root, `web/src/${name}.ts`)),
+  entrypoints: ["accounts", "chat", "composer", "swarm", "viewers/diff-pane"].map((name) => resolve(root, `web/src/${name}.ts`)),
   target: "browser",
   naming: "[name].js",
   plugins: [{
@@ -150,6 +150,37 @@ for (const [name, launch] of browsers) {
       return document.querySelector("#chat .bp-entry-user .bp-entry-body").getBoundingClientRect().height;
     }));
     assert.equal(tall[1], tall[0], "an empty tail under a message");
+    // a clipboard that refuses, or is not there (a page without https): no button says "Copied", the page says "Not copied"
+    const refusals = await page.evaluate(async () => {
+      const { AccountsPanel } = await import("/accounts.js");
+      chat.setThread({ id: "c" }, [{ id: "c", kind: "assistant", at: 1700000000000, text: "Run `make all` or\n\n```\nx = 1\n```" }], false, null, null);
+      const row = { id: "p1", provider: "codex", title: "Codex", label: "Mine", state: "none", line: "", tone: "", message: "", limits: [], hold: "", actions: [],
+        signin: { attempt: "a1", state: "waiting", url: "https://sign.test/device", code: "ABCD", paste: false, text: "", error: "", busy: true, done: false } };
+      const list = { providers: [{ provider: "codex", title: "Codex", add: "", note: "", accounts: [row] }], own: [], error: "", note: "" };
+      const panel = new AccountsPanel({ page: async () => list, view: async () => ({ account: row }), act: async () => ({}) });
+      const dialog = document.createElement("dialog"), wait = () => new Promise((ok) => setTimeout(ok, 30));
+      dialog.append(panel.root); document.body.append(dialog);
+      await panel.load();
+      await panel.show("p1");
+      const out = {};
+      for (const [kind, clip] of [["refused", { writeText: async () => { throw new DOMException("no", "NotAllowedError"); } }], ["absent", undefined], ["taken", { writeText: async () => {} }]]) {
+        Object.defineProperty(navigator, "clipboard", { value: clip, configurable: true });
+        const seen = [];
+        for (const find of ["#chat .bp-entry-act", "#chat .bp-inline-copy", "#chat .bp-code-copy", "[data-testid=account-copy-code]"]) {
+          if (find.includes("account")) dialog.showModal();
+          document.querySelector(find).click();
+          await wait();
+          const b = document.querySelector(find), note = document.querySelector(".bp-editor-notice");
+          seen.push([/✓|Copied/.test(b.textContent + b.title), note?.getAttribute("role") === "alert" ? note.textContent : "", Boolean(note?.closest("dialog"))]);
+          note?.remove();
+        }
+        dialog.close();
+        out[kind] = seen;
+      }
+      return out;
+    });
+    const no = [false, "Not copied", false], yes = [true, "", false];
+    assert.deepEqual(refusals, { refused: [no, no, no, [false, "Not copied", true]], absent: [no, no, no, [false, "Not copied", true]], taken: [yes, yes, yes, yes] });
     console.log(`${name}: ok`);
   } finally {
     await browser.close();

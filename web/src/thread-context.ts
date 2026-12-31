@@ -1,3 +1,4 @@
+import { copyText } from "./copy-text";
 import { closeOutside } from "./backdrop";
 import { t, trs } from "./i18n";
 
@@ -180,9 +181,9 @@ export class ThreadContextDialog {
   private prompt(data: Context): void {
     const header = el("div", "bp-context-row");
     const copy = button(t("thread.context.copy", "Copy prompt"), () => {
-      void navigator.clipboard.writeText(data.prompt).then(() => {
+      void copyText(data.prompt).then(() => {
         this.notice.textContent = t("thread.context.copied", "Prompt copied.");
-      }).catch(error => { this.notice.textContent = String(error); });
+      }).catch(() => {});
     });
     header.append(el("p", "bp-dim", t("thread.context.native.note", "Backplane’s launch prompt. Native files are loaded by the provider.")), copy);
     this.body.append(header);

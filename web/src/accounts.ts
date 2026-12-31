@@ -1,5 +1,6 @@
 // Settings → AI providers → Accounts in the browser: sign the connected hub in to Claude, Codex and Google with one press each.
 // The hub runs the sign-in and keeps the credential (accounts-model.ts says what each answer means); this draws it.
+import { copyText } from "./copy-text";
 import { t, trs } from "./i18n";
 import { isImeEvent } from "./dom";
 import { assetUrl } from "./asset-url";
@@ -235,9 +236,11 @@ export class AccountsPanel {
     window.open(url, "_blank", "noopener,noreferrer");
   }
 
-  private copy(text: string): void {
-    if (this.cb.copy) return this.cb.copy(text);
-    void navigator.clipboard?.writeText(text).catch(() => {});
+  /** `code`: the button for it says "Copied" once it is. */
+  private copy(text: string, code = false): void {
+    const done = () => { if (code && this.up) { this.copied = true; this.draw(); } };
+    if (this.cb.copy) { this.cb.copy(text); done(); }
+    else copyText(text).then(done, () => {});
   }
 
   private draw(): void {
@@ -343,11 +346,10 @@ export class AccountsPanel {
         // one press: the code is on the clipboard and the provider's page opens beside this one
         const label = s.code ? t("signin.opencopy", "Open & copy code") : t("web.accounts.open", "Open sign-in page");
         btns.appendChild(button(label, "account-open-link", "bp-chip active", () => {
-          if (s.code) { this.copy(s.code); this.copied = true; }
+          if (s.code) this.copy(s.code, true);
           this.openUrl(s.url);
-          if (s.code) this.draw();
         }));
-        if (s.code) btns.appendChild(button(this.copied ? t("web.accounts.copied", "Copied") : t("web.accounts.copycode", "Copy code"), "account-copy-code", "bp-chip", () => { this.copy(s.code); this.copied = true; this.draw(); }));
+        if (s.code) btns.appendChild(button(this.copied ? t("web.accounts.copied", "Copied") : t("web.accounts.copycode", "Copy code"), "account-copy-code", "bp-chip", () => this.copy(s.code, true)));
         btns.appendChild(button(t("web.accounts.copylink", "Copy link"), "account-copy-link", "bp-chip", () => this.copy(s.url)));
       }
       step.appendChild(btns);

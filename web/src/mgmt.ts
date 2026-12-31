@@ -2,6 +2,7 @@
 // Matches docs/MANAGEMENT.md, DataMgmt.kt, and native/gpui/src/screens/mgmt*.rs.
 // All tab order, badges, counts, and rows come from the hub's `mgmt.*` and `kicad.checks.*`
 // info frames; clicking a tab calls `mgmt.panel { project, toggle }` and opens the panel.
+import { copyText } from "./copy-text";
 import type { Family } from "./methods";
 import { isImeEvent } from "./dom";
 import { t, trs } from "./i18n";
@@ -701,10 +702,7 @@ export class MgmtStrip {
   }
 
   private copyToClipboard(text: string): void {
-    if (!text) return;
-    if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).catch(() => {});
-    }
+    if (text) copyText(text).catch(() => {});
   }
 
   private askAiWithContext(text: string): void {
