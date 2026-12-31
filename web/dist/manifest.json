@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 986118,
+  "totalAssetGzipBytes": 986063,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1221,7 +1221,7 @@
     "web.voice.limit",
     "web.voice.tail"
   ],
-  "i18nSubsetSha256": "e413071085354c1ff77f8d9f7714fb6144140f16ee285cbd1c84744f165b31e4",
+  "i18nSubsetSha256": "1b731a81b106ec17dc32dd0b11333d920fb1484c3e125cfdc8cac6888a23a78b",
   "inputs": {
     "web/src/accounts-model.ts": "90e0cef39ec4d41aac6948623a1ebca0970348d1529e62d54fb10e9320d442b9",
     "web/src/accounts.ts": "0956ed6ce66a65a832db2597430f748590c3e39bf0cb421c349a7a6960c79bf1",
@@ -1436,9 +1436,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 783351,
-      "gzipBytes": 237927,
-      "sha256": "0e6172f6d37528b05763da2347d281686b88b5e63a3c0667154f338afde24015"
+      "bytes": 783320,
+      "gzipBytes": 237924,
+      "sha256": "be2f970416885db891ac2a89b3de1edac1954f350126c4e7e799e3108a275ed0"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,
@@ -1466,14 +1466,14 @@
       "sha256": "5b0f22a3329f59809216aabe58d8dbbedbd46d29e4a2373a727529daa2441a2c"
     },
     "assets/i18n-es.js": {
-      "bytes": 64762,
-      "gzipBytes": 18786,
-      "sha256": "f0165ee23dc9b70209c4218c1c2e5366ae5cfaab6210d9f5de339b89518910fe"
+      "bytes": 64731,
+      "gzipBytes": 18774,
+      "sha256": "8a4d7950ce3c56d9df7ac4db59817c7bc0fb8aaa0e619319d8f45a89067b689c"
     },
     "assets/i18n-ja.js": {
-      "bytes": 75194,
-      "gzipBytes": 19598,
-      "sha256": "740f44e09ba7e349c5d9a5a940245df05127e374cdb7fa94c6eeca9028f5adf0"
+      "bytes": 75118,
+      "gzipBytes": 19558,
+      "sha256": "42b8ed261deb195e40bfb201a39969596f9d812edbec2a295c80a07c2574d457"
     },
     "assets/kicad-editor.js": {
       "bytes": 91721,
