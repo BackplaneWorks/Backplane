@@ -607,7 +607,7 @@ struct RoomComposer: View {
                     .accessibilityIdentifier(tag == "room" ? "data.room.post" : "data.swarm.send")
             }
         }
-        .padding(12).chatSurface(BackplaneDesign.panel).disabled(busy)
+        .padding(.horizontal, 10).padding(.vertical, 4).chatSurface(BackplaneDesign.panel).disabled(busy)
         .fullScreenCover(isPresented: $drawing) { DataPadView { add([$0]) } }
         .fullScreenCover(isPresented: $camera) { DCamera { data in camera = false; if let data { add([data]) } }.ignoresSafeArea() }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.image]) { result in

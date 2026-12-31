@@ -16,17 +16,26 @@ struct DPage: Hashable { var name: String }
 private struct ComposerModelLabel: View {
     let label: String
     let resetAt: Int
+    var short = false
     @State private var now = Int(Date().timeIntervalSince1970)
+
+    private func name(_ model: Substring, _ use: String) -> some View {
+        HStack(spacing: 5) {
+            Text(String(model)).dui(13, weight: .medium)
+            Text(use).dmono(11).foregroundStyle(BackplaneDesign.dim).layoutPriority(1)
+        }
+    }
 
     var body: some View {
         Group {
             if let reset = DThread.chipResetTime(at: resetAt, now: now),
                let separator = label.range(of: " · ", options: .backwards) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(String(label[..<separator.lowerBound])).dui(12, weight: .medium)
-                    Text("\(label[separator.upperBound...]) · \(reset)").dmono(11).minimumScaleFactor(0.8)
+                // one line: the name and what is used, and when that starts again where there is room to say it
+                ViewThatFits(in: .horizontal) {
+                    if !short { name(label[..<separator.lowerBound], "\(label[separator.upperBound...]) · \(reset)") }
+                    name(label[..<separator.lowerBound], String(label[separator.upperBound...]))
                 }
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(streamed(Tr.ios_model_label(model: "\(label) · \(Tr.gpui_combo_resets(when: reset))")))
             } else {
                 Text(label).dui(13, weight: .medium).accessibilityLabel(streamed(Tr.ios_model_label(model: label)))
@@ -2403,8 +2412,16 @@ struct DataThreadView: View {
     @Environment(\.duoDense) private var duoDense
     @Environment(\.dynamicTypeSize) private var denseType
     private var dense: Bool { duoDense && !denseType.isAccessibilitySize }
-    /// The composer is wide enough for its field and buttons on one line
-    @State private var composerWide = true
+    @State private var room = ComposerShape.Room.medium
+    /// The software keyboard is up, whichever field has it.
+    @State private var typing = false
+    /// The system's bar was asked to stand in the side strip and took a row at the top all the same.
+    @State private var barOnTop = false
+    private var shape: ComposerShape { ComposerShape(room: room, typing: typing, dense: dense) }
+    /// The bar's buttons go into the strip at the side, where they cost no height (not with the viewer between the thread and that strip).
+    private var barAtSide: Bool { dense && deck?.sideStrip == true && !barOnTop && deck?.isOpen(id) != true }
+    /// The page draws its own head: none while typing on a screen held on its side, where the keyboard leaves about 300 pt to read in.
+    private var ownBar: Bool { dense && !barAtSide && !(typing && deck?.landscape == true) }
     private var designSession: DesignSession { deck?.session(id) ?? ownSession }
     /// The viewer: beside the conversation where there is room for both, else over it.
     private func viewerPressed() { if let deck, deck.wide { deck.togglePane(id) } else { openViewer = true } }
@@ -2693,7 +2710,7 @@ struct DataThreadView: View {
                 .onChange(of: openRuns) { _, now in splitRuns.formUnion(now); prependPosition.leaveEnd(); prependPosition.touched() }
                 // over the rows, not one of them: it comes and goes without moving what is being read
                 .overlay(alignment: .top) { DOlderNotice(client: client, thread: id, retry: { readEarlier(retry: true) }) }
-                .modifier(ChatDock(atEnd: atEnd, items: list, tag: "thread") {
+                .modifier(ChatDock(atEnd: atEnd, items: list, tag: "thread", floats: dense || typing) {
                     restoreTask?.cancel()
                     restoringAnchor = false
                     expandingInitialWindow = false
@@ -2706,7 +2723,7 @@ struct DataThreadView: View {
 
     private var threadContent: some View {
         VStack(spacing: 0) {
-            if dense { DuoBar(back: { dismiss() }) { threadTitle } tools: { threadTools } }
+            if ownBar { DuoBar(back: { dismiss() }) { threadTitle } tools: { threadTools } }
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
             liveBanner
@@ -2844,6 +2861,7 @@ struct DataThreadView: View {
             DUsageSheet(
                 client: client,
                 thread: id,
+                memory: thread?.memory,
                 onSwitchModel: { usageOpen = false; modelSheet = true },
                 onCompact: { usageOpen = false; client.send(id, "/compact") }
             )
@@ -2857,7 +2875,7 @@ struct DataThreadView: View {
             if let t = thread {
                 // the whole line; else a shorter project name; else the state alone: half a screen never cuts every word to "…"
                 ViewThatFits(in: .horizontal) {
-                    if dense, composerWide { threadStatusLine(t, project: .infinity, model: true) }
+                    if dense, room > .narrow { threadStatusLine(t, project: .infinity, model: true) }
                     threadStatusLine(t, project: .infinity)
                     threadStatusLine(t, project: 64)
                     threadStatusLine(t, project: 0)
@@ -2952,7 +2970,14 @@ struct DataThreadView: View {
         .background(BackplaneDesign.background)
         .navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(true)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
-        .toolbar(dense ? .hidden : .visible, for: .navigationBar) // (dense: DuoBar at the head of threadContent)
+        .toolbar(dense && !barAtSide ? .hidden : .visible, for: .navigationBar) // (dense: DuoBar at the head of threadContent)
+        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { top in if barAtSide, top >= (deck?.layout.top ?? 0) + 30 { barOnTop = true } }
+        .onChange(of: deck?.sideStrip) { barOnTop = false }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
+            guard let frame = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let up = ComposerShape.typing(keyboard: frame, screen: (n.object as? UIScreen ?? .main).bounds)
+            if typing != up { typing = up }
+        }
         // Run in terminal in this chat (a project's thread, a bot's chat, the uberbot's): its own shell (term.new {chat})
         .environment(\.runInTerminal, dRunIn(client, chat: ChatTerm.key(thread: id), title: thread?.title ?? ""))
         .toolbar {
@@ -3130,16 +3155,16 @@ struct DataThreadView: View {
         let planPrimary = pm.map { ["armed", "planning", "pending"].contains($0.phase) } ?? false
         return VStack(spacing: 0) {
             DLine().overlay(alignment: .leading) {
-                // a dense composer has no row for the meter: the context fills its top line, the words are in the menu's Usage & Models
-                if dense, let pct = thread?.ctxPct {
-                    Rectangle().fill(pct >= 85 ? BackplaneDesign.bad : pct >= 60 ? BackplaneDesign.warn : BackplaneDesign.accent).frame(height: 2)
+                // no meter has a row: the context fills the top line, the words are in the + menu and its Usage & Models
+                if shape.meter, let pct = thread?.ctxPct {
+                    Rectangle().fill(pct >= 85 ? BackplaneDesign.bad : pct >= 60 || thread?.memory?.state == "held" ? BackplaneDesign.warn : BackplaneDesign.accent).frame(height: 2)
                         .scaleEffect(x: CGFloat(min(max(pct, 0), 100)) / 100, anchor: .leading).accessibilityHidden(true)
                 }
             }
-            if let pm, pm.isActive {
+            if let pm, pm.isActive, !typing { // (typing: the field's border and the + have its colour, the + menu its choices)
                 planModeBanner(pm)
             }
-            VStack(alignment: .leading, spacing: dense ? 6 : 8) {
+            VStack(alignment: .leading, spacing: shape.row ? ComposerShape.gap : 6) {
                 if photos.failed {
                     Text(Tr.k("ios.image.loadfail")).dmono(12).foregroundStyle(BackplaneDesign.warn)
                 }
@@ -3175,12 +3200,14 @@ struct DataThreadView: View {
                     }.accessibilityIdentifier("data.pending.files")
                 }
                 if let r = client.replying[id] { replyStrip(r) }
-                suggestStrip()
+                if !(typing && dense) { suggestStrip() }
                 // one place in the tree in every shape: folding gives the field another size, never another keyboard or draft
-                let oneLine = dense && composerWide
-                let line = oneLine ? AnyLayout(HStackLayout(alignment: .bottom, spacing: 6)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
+                let line = shape.row ? AnyLayout(HStackLayout(alignment: .bottom, spacing: ComposerShape.gap)) : AnyLayout(VStackLayout(alignment: .leading, spacing: ComposerShape.gap))
                 line {
-                if oneLine, !modelLimited { modelIcon }
+                if shape.row {
+                    plusMenu(pm, planActive: planActive, borderColor: borderColor)
+                    if shape.model == .chip { modelButton.dChromeCap().layoutPriority(1) } else if shape.model == .mark { modelIcon }
+                }
                 UIKitField(text: text, placeholder: Tr.t("Message"), editable: true,
                            onChange: { text = $0; client.setDraft(id, $0) },
                            onSend: { send() }, onPasteImages: { imgs in preparePhotos(imgs.count) { imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) } } },
@@ -3190,25 +3217,21 @@ struct DataThreadView: View {
                                hintsDismissed = true
                                return true
                            }, onSelection: { mentionSelection = $0 }, commandKeyPress: commandKeyPress, onTab: { takeSuggestion() })
-                    .frame(minWidth: 0, maxWidth: .infinity) // (asked for its least and most width it says the one it has: a row would never widen it)
-                    .padding(.horizontal, 8).padding(.vertical, 9)
-                    .frame(minHeight: 44, alignment: .topLeading)
+                    .frame(minWidth: shape.row && room == .wide ? 200 : 0, maxWidth: .infinity) // (asked for its least and most width it says the one it has: a row would never widen it)
+                    .padding(.horizontal, 8).padding(.vertical, 7)
+                    .frame(minHeight: ComposerShape.item, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .dbox(borderColor)
                     .accessibilityLabel(Tr.t("Message"))
-                if oneLine { composerButtons(pm, planActive: planActive, borderColor: borderColor, planPrimary: planPrimary) }
+                if shape.row { composerButtons(planPrimary: planPrimary) }
+                else { composerActions(pm, planActive: planActive, borderColor: borderColor, planPrimary: planPrimary) }
                 }
-                if let m = thread?.memory { MemoryBar(m: m) }
-                if !dense { contextMeter }
                 alwaysOnRow
-                if oneLine {
-                    if modelLimited { modelButton.dChromeCap() } // (it says when the limit resets: worth its row)
-                } else { composerActions(pm, planActive: planActive, borderColor: borderColor, planPrimary: planPrimary) }
             }
-            .padding(.horizontal, dense ? 10 : 12).padding(.vertical, dense ? 6 : 8)
+            .padding(.horizontal, shape.row ? 8 : 12).padding(.vertical, shape.row ? ComposerShape.pad : ComposerShape.gap)
             .onChange(of: [thread?.suggest ?? "", turnRuns ? "1" : ""], initial: true) { _, now in client.suggestAway.heard(id, now[0], running: now[1] == "1") } // (here, not on the strip: that is not drawn while one is put away)
         }
-        .onGeometryChange(for: Bool.self) { $0.size.width >= DuoDensity.composerLine } action: { composerWide = $0 }
+        .onGeometryChange(for: ComposerShape.Room.self) { ComposerShape.room($0.size.width) } action: { room = $0 }
         .chatSurface(BackplaneDesign.background)
     }
     // Extracted from composer so SwiftUI Debug builds keep DataThreadView.composer's stack frame small (#2412)
@@ -3226,31 +3249,13 @@ struct DataThreadView: View {
             }.buttonStyle(.plain).accessibilityIdentifier("voice.always")
         }
     }
-    /// The context and usage meter: a press opens the Usage & Models sheet.
-    @ViewBuilder private var contextMeter: some View {
-        if let pct = thread?.ctxPct {
-            Button { usageOpen = true } label: {
-                HStack(spacing: 8) {
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 2).fill(BackplaneDesign.line).frame(width: 48, height: 4)
-                        RoundedRectangle(cornerRadius: 2).fill(pct >= 85 ? BackplaneDesign.bad : pct >= 60 ? BackplaneDesign.warn : BackplaneDesign.accent).frame(width: 48 * CGFloat(min(max(pct, 0), 100)) / 100, height: 4)
-                    }
-                    Text(Tr.android_ctx_pct(pct: String(pct))).dmono(11).monospacedDigit().foregroundStyle(pct >= 85 ? BackplaneDesign.bad : pct >= 60 ? BackplaneDesign.warn : BackplaneDesign.dim)
-                    Spacer(minLength: 0)
-                    Text(Tr.t("Usage")).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.dim)
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(BackplaneDesign.dim)
-                }.frame(minHeight: 24).dTapArea(height: 24).dChromeCap()
-            }.buttonStyle(.plain).accessibilityIdentifier("data.thread.ctx")
-        }
-    }
-    private var modelLimited: Bool { DThread.chipResetTime(at: thread?.chipResetAt ?? 0, now: Int(Date().timeIntervalSince1970)) != nil }
-    /// The model in a composer of one line: its maker's mark. Its name is in the status line under the title.
+    /// The model in a row with no room for its name: its maker's mark. The name is in the + menu, and under the title of a short screen.
     @ViewBuilder private var modelIcon: some View {
         if client.has("picker") || thread?.chip.isEmpty == false {
             let pv = (thread?.provider).flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
             Button { modelSheet = true } label: {
                 Group { if pv.isEmpty { Image(systemName: "sparkles").font(.system(size: 15)).foregroundStyle(BackplaneDesign.dim) } else { ProviderMark(provider: pv, size: 18) } }
-                    .frame(width: 44, height: 44).dbox(fill: BackplaneDesign.panel).contentShape(Rectangle())
+                    .frame(width: ComposerShape.item, height: ComposerShape.item).dbox(fill: BackplaneDesign.panel).dTapSquare(ComposerShape.item)
             }
             .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_model_label(model: DThread.modelChip(chip)))).accessibilityIdentifier("data.thread.model")
         }
@@ -3262,23 +3267,28 @@ struct DataThreadView: View {
             Button { modelSheet = true } label: {
                 HStack(spacing: 6) {
                     if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
-                    ComposerModelLabel(label: modelLabel, resetAt: thread?.chipResetAt ?? 0)
+                    ComposerModelLabel(label: modelLabel, resetAt: thread?.chipResetAt ?? 0, short: shape.row)
                 }
-                .padding(.horizontal, dense && composerWide ? 8 : 10).frame(minHeight: dense && composerWide ? 32 : 44).dbox(fill: BackplaneDesign.panel)
-                .dTapArea(height: dense && composerWide ? 32 : 44)
+                .padding(.horizontal, 10).frame(minHeight: ComposerShape.item).dbox(fill: BackplaneDesign.panel)
+                .dTapArea(height: ComposerShape.item)
             }
                 .buttonStyle(.plain).accessibilityIdentifier("data.thread.model")
         }
     }
-    /// The mic, + and Send. In a dense composer Send and Stop are icons.
-    private func composerButtons(_ pm: DPlanMode?, planActive: Bool, borderColor: Color, planPrimary: Bool) -> AnyView {
-        AnyView(
-            HStack(spacing: dense ? 6 : 8) {
-                if client.has("voice") {
-                    let on = client.voice.listening(id)
+    private var draftBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty && !photos.busy && !hasSelection }
+    /// The mic and Send (Stop while a turn runs and there is nothing to send), as icons; a command's or the plan's Send has its word.
+    private func composerButtons(planPrimary: Bool) -> AnyView {
+        let blank = draftBlank, voice = client.has("voice")
+        let on = voice && client.voice.listening(id)
+        // (one that is on, or held down, stays: it is what stops it)
+        let mic = voice && (!shape.swaps || blank || on || client.voice.holding == id)
+        let send = !shape.swaps || !blank || running || !voice
+        return AnyView(
+            HStack(spacing: ComposerShape.gap) {
+                if mic {
                     // a tap starts or stops; held (0.4 s) it is hold-to-talk: letting go stops, and the message goes once its last words are in
-                    Image(systemName: on ? "mic.fill" : "mic").font(.system(size: 16)).foregroundStyle(on ? BackplaneDesign.bad : BackplaneDesign.dim).frame(width: 44, height: 44).dbox(fill: BackplaneDesign.panel)
-                        .contentShape(Rectangle())
+                    Image(systemName: on ? "mic.fill" : "mic").font(.system(size: 16)).foregroundStyle(on ? BackplaneDesign.bad : BackplaneDesign.dim)
+                        .frame(width: ComposerShape.item, height: ComposerShape.item).dbox(fill: BackplaneDesign.panel).dTapSquare(ComposerShape.item)
                         .onTapGesture { micPress() }
                         .onLongPressGesture(minimumDuration: 0.4, perform: { if !on, micPress() { client.voice.holding = id } }, onPressingChanged: { pressing in
                             if pressing { client.voice.holding = nil } // one whose view went away was never let go
@@ -3286,43 +3296,66 @@ struct DataThreadView: View {
                         })
                         .accessibilityAddTraits(.isButton).accessibilityLabel(streamed(Tr.t(on ? "Stop dictation" : "Dictate"))).accessibilityIdentifier("data.mic")
                 }
-                // "+" menu: Attach photo/camera/file, Draw, and Plan mode
-                Menu {
-                    if client.canSendImages && pending.count < 4 {
-                        Button(Tr.t("Choose a photo"), systemImage: "photo") { photoLibrary = true }
-                        if UIImagePickerController.isSourceTypeAvailable(.camera) { Button(Tr.t("Take a photo"), systemImage: "camera") { camera = true } }
-                        Button(Tr.t("Choose a file"), systemImage: "doc") { choosingFile = true }.accessibilityIdentifier("data.attach.file")
-                        Button(Tr.t("Draw"), systemImage: "pencil.tip") { drawing = true }.accessibilityIdentifier("data.draw")
-                    }
-                    if client.has("plan"), let pm {
-                        Menu {
-                            Button(Tr.k("settings.lang.off")) { Task { try? await client.setPlanMode(id, target: .off) } }
-                            Button(Tr.k("gpui.planmode.scope.once")) { Task { try? await client.setPlanMode(id, target: .once) } }
-                            Button(Tr.k("gpui.planmode.scope.always")) { Task { try? await client.setPlanMode(id, target: .always) } }
-                        } label: {
-                            Label(streamed(planActive ? planPhaseLabel(pm) : Tr.k("gpui.mgmt.plan.tab")), systemImage: planActive ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
-                        }.accessibilityIdentifier("data.composer.plan")
-                    }
-                } label: {
-                    Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(planActive ? borderColor : BackplaneDesign.dim).frame(width: 44, height: 44).dbox(planActive ? borderColor : BackplaneDesign.line, fill: BackplaneDesign.panel)
-                }
-                .accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.attach")
-                let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty && !photos.busy && !hasSelection
                 if running && blank {
-                    Button { Task { await client.interrupt(id) } } label: { if dense { Image(systemName: "stop.fill") } else { Text(Tr.t("Stop")) } }.buttonStyle(DButton(danger: true)).accessibilityLabel(Tr.t("Stop")).accessibilityIdentifier("thread.send")
-                } else {
-                    let sendLbl = client.commandOf(text)?.label ?? (planPrimary ? Tr.k("gpui.mgmt.plan.tab") : Tr.t("Send"))
-                    let plain = dense && client.commandOf(text) == nil && !planPrimary
-                    Button { send() } label: { if plain { Image(systemName: "arrow.up") } else { Text(streamed(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl)) } }.buttonStyle(DButton(primary: true)).disabled(blank || !uploading.isEmpty || photoPress != nil).accessibilityLabel(streamed(client.commandOf(text) != nil ? Tr.t(sendLbl) : sendLbl)).accessibilityIdentifier("thread.send")
+                    Button { Task { await client.interrupt(id) } } label: { Image(systemName: "stop.fill").frame(width: 16) }
+                        .buttonStyle(DButton(danger: true, height: ComposerShape.item)).accessibilityLabel(Tr.t("Stop")).accessibilityIdentifier("thread.send")
+                } else if send {
+                    let command = client.commandOf(text)
+                    let word = command.map { Tr.t($0.label) } ?? (planPrimary ? Tr.k("gpui.mgmt.plan.tab") : Tr.t("Send"))
+                    Button { self.send() } label: { if command == nil, !planPrimary { Image(systemName: "arrow.up").frame(width: 16) } else { Text(streamed(word)) } }
+                        .buttonStyle(DButton(primary: true, height: ComposerShape.item)).disabled(blank || !uploading.isEmpty || photoPress != nil)
+                        .accessibilityLabel(streamed(word)).accessibilityIdentifier("thread.send")
                 }
             }.fixedSize().dChromeCap()
         )
     }
+    /// The + menu: pictures, files, a drawing, plan mode; and what the composer has no row for: the model, the context and the memory.
+    private func plusMenu(_ pm: DPlanMode?, planActive: Bool, borderColor: Color) -> AnyView {
+        AnyView(
+            Menu {
+                if client.canSendImages && pending.count < 4 {
+                    Button(Tr.t("Choose a photo"), systemImage: "photo") { photoLibrary = true }
+                    if UIImagePickerController.isSourceTypeAvailable(.camera) { Button(Tr.t("Take a photo"), systemImage: "camera") { camera = true } }
+                    Button(Tr.t("Choose a file"), systemImage: "doc") { choosingFile = true }.accessibilityIdentifier("data.attach.file")
+                    Button(Tr.t("Draw"), systemImage: "pencil.tip") { drawing = true }.accessibilityIdentifier("data.draw")
+                }
+                if client.has("plan"), let pm {
+                    Menu {
+                        Button(Tr.k("settings.lang.off")) { Task { try? await client.setPlanMode(id, target: .off) } }
+                        Button(Tr.k("gpui.planmode.scope.once")) { Task { try? await client.setPlanMode(id, target: .once) } }
+                        Button(Tr.k("gpui.planmode.scope.always")) { Task { try? await client.setPlanMode(id, target: .always) } }
+                    } label: {
+                        Label(streamed(planActive ? planPhaseLabel(pm) : Tr.k("gpui.mgmt.plan.tab")), systemImage: planActive ? "list.bullet.rectangle.fill" : "list.bullet.rectangle")
+                    }.accessibilityIdentifier("data.composer.plan")
+                }
+                Section {
+                    if shape.model != .chip, client.has("picker") || thread?.chip.isEmpty == false {
+                        Button { modelSheet = true } label: {
+                            Text(streamed(DThread.modelChip(chip)))
+                            if let reset = DThread.chipResetTime(at: thread?.chipResetAt ?? 0, now: Int(Date().timeIntervalSince1970)) { Text(streamed(Tr.gpui_combo_resets(when: reset))) }
+                            Image(systemName: "sparkles")
+                        }.accessibilityIdentifier("data.composer.model")
+                    }
+                    Button { usageOpen = true } label: {
+                        Text(streamed(Tr.t("Usage & Models") + (thread?.ctxPct.map { " · " + Tr.android_ctx_pct(pct: String($0)) } ?? "")))
+                        if let m = thread?.memory { Text(streamed([Tr.t(m.line), Tr.t(m.status)].filter { !$0.isEmpty }.joined(separator: " · "))) }
+                        Image(systemName: "chart.bar")
+                    }.accessibilityIdentifier("data.thread.ctx")
+                }
+            } label: {
+                Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(planActive ? borderColor : BackplaneDesign.dim)
+                    .frame(width: ComposerShape.item, height: ComposerShape.item).dbox(planActive ? borderColor : BackplaneDesign.line, fill: BackplaneDesign.panel).dTapSquare(ComposerShape.item)
+            }
+            .menuOrder(.fixed)
+            .accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.attach")
+        )
+    }
     private func composerActions(_ pm: DPlanMode?, planActive: Bool, borderColor: Color, planPrimary: Bool) -> AnyView {
-        AnyView(HStack(spacing: 8) {
+        AnyView(HStack(spacing: ComposerShape.gap) {
+            plusMenu(pm, planActive: planActive, borderColor: borderColor)
             modelButton
             Spacer(minLength: 4)
-            composerButtons(pm, planActive: planActive, borderColor: borderColor, planPrimary: planPrimary)
+            composerButtons(planPrimary: planPrimary)
         }.dChromeCap())
     }
     private var turnRuns: Bool { thread?.state == "working" }
@@ -3564,6 +3597,10 @@ struct DIncomingImages: ViewModifier {
 
 extension View {
     /// A press area 44 pt high around something drawn `height` high, without taking the room for it.
+    /// The same for a square icon.
+    func dTapSquare(_ side: CGFloat) -> some View {
+        frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()).padding(-max(0, 44 - side) / 2)
+    }
     func dTapArea(height: CGFloat) -> some View {
         frame(minHeight: 44).contentShape(Rectangle()).padding(.vertical, -max(0, 44 - height) / 2)
     }
@@ -5770,31 +5807,35 @@ struct ChatDock<Row: Identifiable>: ViewModifier where Row.ID == String {
     let items: [Row]
     private var tail: String? { items.last?.id }
     let tag: String
+    /// Over the last rows instead of under them: a short view keeps its height for what is read.
+    var floats = false
     let jump: () -> Void
     @State private var unread = 0
 
+    private var latest: some View {
+        Button(action: jump) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.down")
+                Text(unread > 0 ? Tr.native_thread_new(n: String(unread)) : Tr.k("native.thread.latest"))
+            }
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(unread > 0 ? BackplaneDesign.accent : BackplaneDesign.text)
+            .padding(.horizontal, 14).frame(minHeight: 34)
+            .background(BackplaneDesign.raised, in: Capsule())
+            .overlay(Capsule().strokeBorder(unread > 0 ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Tr.t("Jump to the end"))
+        .accessibilityValue(unread > 0 ? String(unread) : "")
+        .accessibilityIdentifier("data.\(tag).bottom")
+        .transition(.opacity)
+    }
+
     func body(content: Content) -> some View {
         VStack(spacing: 0) {
-            content
-            if !atEnd, tail != nil {
-                Button(action: jump) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.down")
-                        Text(unread > 0 ? Tr.native_thread_new(n: String(unread)) : Tr.k("native.thread.latest"))
-                    }
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(unread > 0 ? BackplaneDesign.accent : BackplaneDesign.text)
-                    .padding(.horizontal, 14).frame(minHeight: 34)
-                    .background(BackplaneDesign.raised, in: Capsule())
-                    .overlay(Capsule().strokeBorder(unread > 0 ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
-                    .frame(minHeight: 44).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Tr.t("Jump to the end"))
-                .accessibilityValue(unread > 0 ? String(unread) : "")
-                .accessibilityIdentifier("data.\(tag).bottom")
-                .transition(.opacity)
-            }
+            content.overlay(alignment: .bottomTrailing) { if floats, !atEnd, tail != nil { latest.padding(.trailing, 12) } }
+            if !floats, !atEnd, tail != nil { latest }
         }
         .onChange(of: tail) { old, _ in
             unread = ThreadScrollLogic.unread(unread, old: old, rows: items, atEnd: atEnd)
