@@ -7410,6 +7410,10 @@ settings.row.remove.working.many = {name}で{n}件のエージェントが作業
 settings.row.unsent = {name}に未送信
 settings.row.uberbot.stays = Uberbotは、移動するまで今動いている場所にとどまります。
 settings.row.hosting.forget = 「削除」はこのコンピュータからキーを消すだけです。Cloud VMは動き続け、料金もかかります。
+settings.row.login.from = Claudeのログイン: {label}
+settings.row.login.from.note = これは{name}から共有されたものです。{name}はこのコンピュータを削除しました。削除するまでここで使えます。
+settings.row.login.from.busy = 現在エージェントが使用中です。ログインを削除する前に、そのエージェントを停止してください。
+settings.row.remove.login.kept = {name}には、ここから共有したClaudeのログインが残ります。そこで使えなくするには、プロバイダー側でそのログインを無効にしてください。
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = {base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。
 thread.fetch.late.undated = {base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。

@@ -2267,6 +2267,14 @@ impl Accounts {
         for id in &m.removed { let base = self.root.join(id); if private_dir(&base).is_ok() { let _ = std::fs::remove_dir_all(&base); } }
         Ok(m.changed)
     }
+    /// How many sync accounts made here are signed in: the linked machines hold their tokens too.
+    pub fn shared(&self) -> usize { self.inner.lock().unwrap().profiles.iter().filter(|p| p.kind == SYNC && p.origin.is_empty() && !matches!(p.state.as_str(), "disconnected" | "connecting")).count() }
+    /// The sync accounts machine `origin` made, as this machine holds them: (id, name, whether a turn runs on it now).
+    pub fn shared_by(&self, origin: &str) -> Vec<(String, String, bool)> {
+        if origin.is_empty() { return vec![] }
+        let v: Vec<(String, String)> = self.inner.lock().unwrap().profiles.iter().filter(|p| p.kind == SYNC && p.origin == origin).map(|p| (p.id.clone(), p.label.clone())).collect();
+        v.into_iter().map(|(id, label)| { let on = self.busy(&id); (id, label, on) }).collect()
+    }
     /// The profile's kind and the machine it came from ("", "" when there is none).
     pub fn kind_of(&self, id: &str) -> (String, String) { self.inner.lock().unwrap().profiles.iter().find(|p| p.id == id).map(|p| (p.kind.clone(), p.origin.clone())).unwrap_or_default() }
 }

@@ -7212,6 +7212,10 @@ settings.row.remove.working.many	{n} agents are working on {name}. They go on th
 settings.row.unsent	Not sent to {name}	{name}に未送信	No enviado a {name}
 settings.row.uberbot.stays	Uberbot stays where it runs until you move it.	Uberbotは、移動するまで今動いている場所にとどまります。	Uberbot sigue donde se ejecuta hasta que lo traslades.
 settings.row.hosting.forget	Forget removes only the key from this computer: a Cloud VM keeps running and costing.	「削除」はこのコンピュータからキーを消すだけです。Cloud VMは動き続け、料金もかかります。	Olvidar solo quita la clave de este ordenador: una Cloud VM sigue en marcha y generando costes.
+settings.row.login.from	Claude login: {label}	Claudeのログイン: {label}	Inicio de sesión de Claude: {label}
+settings.row.login.from.note	It came from {name}, which removed this computer. It works here until you remove it.	これは{name}から共有されたものです。{name}はこのコンピュータを削除しました。削除するまでここで使えます。	Procede de {name}, que quitó este ordenador. Funciona aquí hasta que lo quites.
+settings.row.login.from.busy	An agent is using it now. Stop that agent before you remove the login.	現在エージェントが使用中です。ログインを削除する前に、そのエージェントを停止してください。	Un agente lo está usando ahora. Detén ese agente antes de quitar el inicio de sesión.
+settings.row.remove.login.kept	{name} keeps the Claude login shared from here. To end it there, end that login at the provider.	{name}には、ここから共有したClaudeのログインが残ります。そこで使えなくするには、プロバイダー側でそのログインを無効にしてください。	{name} conserva el inicio de sesión de Claude compartido desde aquí. Para que deje de valer allí, anúlalo en el proveedor.
 thread.fetch.late	Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.	{base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
 thread.fetch.late.undated	Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.	{base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la última copia obtenida.
 review.parts.silent	Parts not checked: the service did not answer, {n} of {of} lines. This matters only if the fab places the parts.	部品は未確認です：部品サービスが応答しませんでした（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。	Piezas sin comprobar: el servicio no respondió, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
@@ -11646,6 +11650,15 @@ settings.restore.skipped	Some settings were invalid or unsupported. Entries skip
 
     /// settings.row.unsent = Not sent to {name}
     static func settings_row_unsent(name: String) -> String { f("settings.row.unsent", ["name": name]) }
+
+    /// settings.row.login.from = Claude login: {label}
+    static func settings_row_login_from(label: String) -> String { f("settings.row.login.from", ["label": label]) }
+
+    /// settings.row.login.from.note = It came from {name}, which removed this computer. It works here until you remove it.
+    static func settings_row_login_from_note(name: String) -> String { f("settings.row.login.from.note", ["name": name]) }
+
+    /// settings.row.remove.login.kept = {name} keeps the Claude login shared from here. To end it there, end that login at the provider.
+    static func settings_row_remove_login_kept(name: String) -> String { f("settings.row.remove.login.kept", ["name": name]) }
 
     /// thread.fetch.late = Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.
     static func thread_fetch_late(base: String, age: String) -> String { f("thread.fetch.late", ["base": base, "age": age]) }
