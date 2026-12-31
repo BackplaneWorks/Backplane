@@ -605,6 +605,47 @@ impl RpcHandler for Slow {
     let g = bodies.lock().unwrap(); assert_eq!(g.len(), 2, "{g:?}");
     assert!(g[0]["n"].as_str().is_some_and(|n| !n.is_empty())); assert_eq!(g[0], g[1]);
 }
+/// The owner is killed after it made the thread and before its answer left, and is asked again once it is back: one thread, twenty times of twenty.
+#[tokio::test(flavor = "multi_thread")] async fn far_a_new_thread_is_made_once_though_its_owner_was_killed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (a, _fa) = side("once-a", true, false).await; let (b, _fb) = side("once-b", false, false).await; let l = link(&a, &b, true).await;
+    let dir = crate::plat::tmp::dir("rpc-made-once"); let root = dir.to_path_buf();
+    const SEED: &str = concat!(r#"{"$":"ProjectCreated","id":"p1","title":"p","root":"/work/p","at":1}"#, "\n", r#"{"$":"ThreadCreated","id":"t1","project":"p1","title":"One","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}"#, "\n");
+    // the owner of one request, started on what the log holds: its answer
+    async fn owner(home: &std::path::Path, log: &str, body: &Value) -> Value {
+        std::fs::create_dir_all(home).unwrap(); std::fs::write(home.join("events.jsonl"), log).unwrap(); std::fs::write(home.join("token"), "tok").unwrap();
+        let h = Hub::start(crate::hub::Cfg { home: home.into(), version: "1".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        crate::commands::start(h.clone()); let (mut c, _) = h.connect(true); h.request(&mut c, body).await.remove(0)
+    }
+    let door = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let at = format!("http://127.0.0.1:{}", door.local_addr().unwrap().port()); let homes = root.clone();
+    tokio::spawn(async move { loop {
+        let Ok((mut s, _)) = door.accept().await else { return }; let homes = homes.clone();
+        tokio::spawn(async move {
+            let mut buf = vec![]; let mut chunk = [0u8; 4096];
+            let v = loop {
+                if let Some(v) = buf.windows(4).position(|w| w == b"\r\n\r\n").and_then(|i| serde_json::from_slice::<Value>(&buf[i + 4..]).ok()) { break v }
+                match s.read(&mut chunk).await { Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]), _ => return }
+            };
+            if v["m"] != "thread.create" { return }
+            let (first, second) = (homes.join(format!("{}-1", v["p"]["title"].as_str().unwrap())), homes.join(format!("{}-2", v["p"]["title"].as_str().unwrap())));
+            if !first.exists() { assert_eq!(owner(&first, SEED, &v).await["ok"], true); return } // (made, and it dies: no answer)
+            let r = owner(&second, &std::fs::read_to_string(first.join("events.jsonl")).unwrap(), &v).await.to_string();
+            let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{r}", r.len()).as_bytes()).await;
+        });
+    } });
+    let name = b.p.table.with(|p| p.peer(&l).unwrap().name.clone());
+    b.p.routes.machines(json!({"self":{"name":"b","url":url(&b),"domain":""},"peers":[{"name":name,"url":at,"version":"1","named":true}]}), vec![]);
+    b.hub.commit(&json!({"$":"PeerSet","id":l,"name":name,"url":at,"revoked":false,"at":9})).await.unwrap(); settle().await;
+    let (b, l, root) = (&b, &l, &root);
+    let made = futures_util::future::join_all((0..20u64).map(|i| async move {
+        let mut p = json!({"project": format!("{l}~p1"), "title": format!("N{i}"), "env": "local"}); if i % 2 == 1 { p["parent"] = json!(format!("{l}~t1")) }
+        let r = ask(b, 100 + i, "thread.create", p).await; assert_eq!(r["ok"], true, "{r}");
+        let log = std::fs::read_to_string(root.join(format!("N{i}-2/events.jsonl"))).unwrap();
+        let ids: Vec<String> = log.lines().filter_map(|x| serde_json::from_str::<Value>(x).ok()).filter(|e| e["$"] == "ThreadCreated" && e["id"] != "t1").map(|e| format!("{l}~{}", e["id"].as_str().unwrap())).collect();
+        assert!(ids.contains(&r["thread"].as_str().unwrap().to_string()), "the answer names it: {r} {ids:?}"); ids.len()
+    })).await;
+    assert_eq!(made, vec![1; 20], "threads made for each request");
+}
 /// The asker `b` with a socket to the owner through a line that can go silent (`dead`): what is written into it stays there, also that one end hung up,
 /// and comes when the line is good again. The owner's address for plain HTTP stays good; it takes sockets at `owner`.
 struct Line { a: Node, b: Node, fb: Arc<FarSync>, l: String, slow: Arc<Slow>, dead: Arc<std::sync::atomic::AtomicBool>, owner: String }

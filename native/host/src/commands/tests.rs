@@ -72,6 +72,11 @@ fn ok() -> Value { json!({"t":"reply","id":7,"ok":true}) }
     let key = "0123456789abcdef0123456789abcdef";
     let (_, r) = ask(&h, "thread.create", json!({"project":"p1","creationKey":key})).await; assert_eq!(r["thread"], format!("improvement-{key}"));
     let (e, r) = ask(&h, "thread.create", json!({"project":"p1","creationKey":key})).await; assert!(e.is_empty()); assert_eq!(r["thread"], format!("improvement-{key}"));
+    // a subthread asked for twice by its name (a linked machine's second try) is one; without a name (an older machine's) each is its own
+    let p = json!({"project":"p1","parent":"t1","clientKey":key}); let (e, r) = ask(&h, "thread.create", p.clone()).await;
+    assert!(e[0]["id"] == format!("tp-{key}") && e.iter().any(|v| v["$"] == "ThreadParentSet" && v["parent"] == "t1"), "{e:?}");
+    let (e, again) = ask(&h, "thread.create", p).await; assert!(e.is_empty()); assert_eq!((&again["thread"], &again["again"]), (&r["thread"], &json!(true)));
+    let (e, r) = ask(&h, "thread.create", json!({"project":"p1","parent":"ghost","clientKey":"f".repeat(32)})).await; assert!(e.is_empty()); assert_eq!(r["ok"], false);
     let (_, r) = ask(&h, "thread.create", json!({"project":"p1","creationKey":"short"})).await; assert_eq!(r["error"], "Choose an existing project and retry this request.");
 }
 
