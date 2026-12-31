@@ -320,3 +320,14 @@ fn repeated_uncertain_create_checks_for_the_machine_before_rotating() {
     assert_ne!(sh.create_key(&o), key);
     assert!(!sh.check_create());
 }
+
+#[test]
+fn choosing_an_always_on_machine_says_that_the_assistant_stays() {
+    let linked = json!([{"id": "p1", "name": "box", "url": "http://x:1", "state": "paired"}]);
+    let notes = |picked: Value| rows::other_rows(&picked, &linked, &|k| k.to_string(), &|_| String::new()).iter().map(|r| r["note"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>().join("\n");
+    let says = "Uberbot stays where it runs until you move it.";
+    assert!(notes(json!({"link": "p1", "name": "box", "server": true})).contains(says) && !notes(Value::Null).contains(says));
+    assert!(rows::stays_on_row(true, false)["note"].as_str().unwrap().contains(says));
+    let account = rows::account_rows(&json!({"account": {"email": "w@example.com"}}));
+    assert!(account[0]["note"].as_str().unwrap().contains("a Cloud VM keeps running and costing"), "{account:?}");
+}
