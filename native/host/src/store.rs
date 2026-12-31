@@ -218,7 +218,15 @@ pub fn progress(part: Option<&str>) -> u64 {
 }
 /// (`BACKPLANE_FAULT=panic-line:<text>`, for test/guard/faults.sh: a fold panics on a line holding the text.)
 fn fault_line() -> Option<&'static str> { static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new(); F.get_or_init(|| std::env::var("BACKPLANE_FAULT").ok().and_then(|v| v.strip_prefix("panic-line:").map(str::to_string))).as_deref() }
-struct W { file: Option<File>, size: u64, torn: bool, hot_bad: usize }
+struct W { file: Option<File>, size: u64, torn: bool, rollback: bool, hot_bad: usize }
+impl W {
+    // size includes a possible torn tail found at startup, but never bytes of
+    // a failed live append. Only the latter must be removed before writing.
+    fn cut_back(&self) -> std::io::Result<()> {
+        let file = self.file.as_ref().ok_or_else(|| std::io::Error::other("store write handle closed"))?;
+        truncate_append(file, self.size)
+    }
+}
 
 fn truncate_append(file: &File, size: u64) -> std::io::Result<()> {
     #[cfg(windows)]
@@ -289,7 +297,7 @@ impl Store {
         let seen = Seen { from: end - len as u64, len, sum: Seen::sum(&hot, end - len as u64, len)?, held: held.len(), hot: hot.clone() };
         let bad = archive.archived_bad() + scan.bad;
         let idx = IdxStore { gen: 0, archive: Arc::new(archive), hot_read: Some(hot), disk, tail: scan.tail, recent: Default::default() };
-        Ok(Some(Self::of(path, W { file: None, size: scan.size, torn: scan.torn > 0, hot_bad: scan.bad }, idx, held, scan.torn, bad, Some(seen))))
+        Ok(Some(Self::of(path, W { rollback: false, file: None, size: scan.size, torn: scan.torn > 0, hot_bad: scan.bad }, idx, held, scan.torn, bad, Some(seen))))
     }
     /// A read-only store ends here from now on, never past the line it was opened at.
     pub fn end_at(&self, lines: usize) { if self.inner.only.is_some() { let n = self.inner.idx.read().unwrap().len(); self.inner.len.store(lines.min(n), std::sync::atomic::Ordering::Release) } }
@@ -322,7 +330,7 @@ impl Store {
         if !held.is_empty() { eprintln!("store: {} log line(s) are quarantined (see quarantine/ in the home)", held.len()); }
         let bad = arch_bad + hot_bad;
         let idx_store = IdxStore { gen: 0, archive, hot_read: Some(hot_read), disk, tail, recent: Default::default() };
-        Ok(Self::of(path, W { file: Some(file), size, torn: torn_bytes > 0, hot_bad }, idx_store, held, torn_bytes, bad, None))
+        Ok(Self::of(path, W { rollback: false, file: Some(file), size, torn: torn_bytes > 0, hot_bad }, idx_store, held, torn_bytes, bad, None))
     }
     fn of(path: &Path, w: W, idx_store: IdxStore, held: std::collections::HashSet<usize>, torn_bytes: usize, bad: usize, only: Option<Seen>) -> Store {
         let init_len = idx_store.len();
@@ -450,7 +458,7 @@ impl Store {
         if self.inner.only.is_some() { return Ok(0) }
         let (snap_gen, arch_lines, disk_lines, tail_snap, size, hot_bad, hot_read, old_offs_off, old_lens_off) = {
             let w = self.inner.w.lock().unwrap();
-            if w.torn { return Ok(0) }
+            if w.torn || w.rollback { return Ok(0) }
             let idx = prof_lock!("store.idx.read", self.inner.idx.read().unwrap());
             let Some(hr) = idx.hot_read.clone() else { return Ok(0) };
             let (dl, oo, lo) = idx.disk.as_ref().map_or((0, 0, 0), |d| (d.lines, d.offs_off, d.lens_off));
@@ -913,21 +921,23 @@ impl Store {
     pub fn append_many(&self, lines: &[&str]) -> Result<usize> {
         prof!("store.append");
         let mut w = prof_lock!("store.write", self.inner.w.lock().unwrap());
+        if w.rollback {
+            w.cut_back()?;
+            w.rollback = false;
+        }
         let mut buf = Vec::with_capacity(lines.iter().map(|l| l.len() + 1).sum::<usize>() + 1);
         if w.torn { buf.push(b'\n'); }
         let mut at = w.size + buf.len() as u64;
         let mut spans = Vec::with_capacity(lines.len());
         for l in lines { debug_assert!(!l.contains('\n')); spans.push((at, l.len() as u32)); buf.extend(l.as_bytes()); buf.push(b'\n'); at += l.len() as u64 + 1; }
         // A write that fails part way (ENOSPC, EFBIG, EIO) leaves a fragment: cut the file back to the last whole line before answering, or the
-        // next append would glue onto the fragment and lose an acknowledged write. If even the cut fails, the next append starts with a newline.
-        let size = w.size;
+        // next append would glue onto the fragment and lose an acknowledged write. If the cut also fails, retry it before accepting any more lines.
         let wrote = {
             let file = w.file.as_mut().ok_or_else(|| anyhow::anyhow!("store write handle closed"))?;
             file.write_all(&buf).and_then(|_| file.sync_data())
         };
         if let Err(e) = wrote {
-            let cut_err = w.file.as_mut().map_or(true, |f| f.set_len(size).is_err());
-            if cut_err { w.torn = true; }
+            w.rollback = w.cut_back().is_err();
             return Err(e.into());
         }
         w.size += buf.len() as u64; w.torn = false;
@@ -1000,7 +1010,7 @@ impl Store {
         // Phase 1a: decide cut point under brief lock.
         let (hot_bytes_before, cut_hot_line, cut_byte_offset, start_seg_id, start_global_line, prev_manifest) = {
             let w = self.inner.w.lock().unwrap();
-            if w.torn || w.size <= cfg.trigger_bytes {
+            if w.torn || w.rollback || w.size <= cfg.trigger_bytes {
                 return Ok(CompactReport {
                     compacted: false,
                     hot_bytes_before: w.size,
@@ -1092,7 +1102,7 @@ impl Store {
         // Phase 2 (brief write lock): finish delta copy, write manifest.next + commit.pending, swap.
         let new_hot_size = {
             let mut w = self.inner.w.lock().unwrap();
-            if w.torn {
+            if w.torn || w.rollback {
                 drop(hot_tmp);
                 let _ = std::fs::remove_file(&hot_tmp_path);
                 return Ok(CompactReport {
@@ -1275,6 +1285,27 @@ pub(crate) mod short_write {
 mod tests {
     use super::*;
     fn tmp(name: &str) -> crate::plat::tmp::TempFile { crate::plat::tmp::file("store", name) }
+    #[test]
+    fn short_write_and_failed_rollback_do_not_shift_the_next_record() {
+        let p = tmp("rollback");
+        let log = Store::open(&p).unwrap();
+        log.append(r#"{"first":1}"#).unwrap();
+        // Model a write interrupted after a fragment, then a handle on which
+        // neither the rest of the write nor the immediate truncate can succeed.
+        let open = || OpenOptions::new().read(true).append(true).open(&p).unwrap();
+        open().write_all(br#"{"broken":"#).unwrap();
+        log.inner.w.lock().unwrap().file = Some(File::open(&p).unwrap());
+        assert!(log.append("2}").is_err());
+        log.inner.w.lock().unwrap().file = Some(open());
+        let big = format!(r#"{{"text":"{}"}}"#, "x".repeat(RECENT_LINE_BYTES + 1));
+        log.append(&big).unwrap();
+        assert_eq!(log.len(), 2);
+        assert!(log.get(1).unwrap() == big, "the index must point to the acknowledged bytes");
+        let again = Store::open(&p).unwrap();
+        assert_eq!((again.len(), again.bad, again.torn_bytes), (2, 0, 0));
+        assert!(again.get(1).unwrap() == big);
+    }
+
     #[test] fn reads_whole_lines_and_ignores_a_torn_tail() {
         let p = tmp("torn"); std::fs::write(&p, "{\"$\":\"A\",\"at\":1}\n{\"$\":\"B\",\"at\":2}\n{\"$\":\"C\",\"a").unwrap();
         let s = Store::open(&p).unwrap(); assert_eq!(s.len(), 2); assert!(s.torn_bytes > 0);
