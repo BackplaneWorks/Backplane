@@ -187,6 +187,34 @@ impl Rig {
     r.tick(rp + 1).await; r.rest(T, "completed", 3).await; let ts = r.turns();
     assert_eq!(ts[2]["who"], "p@x.com", "the account that reset first, wherever the thread stood"); assert_eq!(r.binding(T, "claude").await, p.0); let _ = w;
 }
+/// The reset comes after the person removed the project: nothing of it starts by itself, and the thread, which said when it goes on, says that it does not. Also for a project
+/// that a hub before this one removed (`earlier`). Written to, the thread goes on as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_that_waits_for_a_reset_does_not_go_on_once_its_project_is_removed() {
+    for earlier in [false, true] {
+        let r = rig("allgone", "claude").await; let (w, _p) = r.two("claude").await; let (rw, rp) = (now() + 7200, now() + 3600); let key = format!("provider.resume.{T}");
+        r.mode("w@x.com", &format!("limit:{rw}")); r.mode("p@x.com", &format!("limit:{rp}"));
+        r.say(T, "m1", "THE-REQUEST").await; r.rest(T, "interrupted", 2).await; r.said(T, |l| l.contains("Continuing at")).await; assert!(!r.hub.setting(&key).await.unwrap_or_default().is_empty());
+        let project = r.ag.world().await.threads[T].project.clone();
+        if earlier { r.hub.commit(&json!({"$":"ProjectRemoved","id":project,"at":now()})).await.unwrap(); } else {
+            let who = Caller { gen: "g".into(), client: 0 }; let out = r.hub.rpc_for("project.remove").unwrap().call(&r.hub, &who, &json!(1), "project.remove", &json!({"project":project})).await.remove(0); assert_eq!(out["ok"], true, "{out}");
+            assert!(r.hub.setting(&key).await.unwrap_or_default().is_empty(), "it waits no more");
+        }
+        for m in ["p@x.com", "w@x.com"] { std::fs::remove_file(r.dir.join(format!("mode.{m}"))).unwrap() }
+        r.tick(rw + 1).await; tokio::time::sleep(Duration::from_secs(2)).await; r.tick(rw + 31).await; assert_eq!(r.turns().len(), 2, "earlier {earlier}: it rests"); assert!(r.ag.world().await.threads[T].off);
+        assert!(r.hub.setting(&key).await.unwrap_or_default().is_empty()); let ls = r.lines(T); assert_eq!(ls.iter().filter(|l| l.contains("does not continue by itself")).count(), 1, "{ls:#?}"); assert!(ls.last().unwrap().contains("does not continue by itself"), "{ls:#?}");
+        // it went back to its own account without a word, and the next message runs there
+        assert_eq!(r.binding(T, "claude").await, w.0); r.say(T, "m2", "GO-ON").await; r.rest(T, "completed", 3).await; assert_eq!(r.turns()[2]["who"], "w@x.com", "{:?}", r.lines(T));
+    }
+}
+/// The same for one that another provider took over: it goes back up the order without a word, and the next message runs there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_of_a_removed_project_goes_back_to_its_provider_without_a_word() {
+    let r = rig("restback", "claude").await; let _ = r.across().await; let (rw, rp) = (now() + 7200, now() + 3600);
+    r.mode("w@x.com", &format!("limit:{rw}")); r.mode("p@x.com", &format!("limit:{rp}"));
+    r.say(T, "m1", "THE-REQUEST").await; r.rest(T, "completed", 3).await; assert_eq!(r.provider(T).await, "codex"); r.said(T, |l| l.starts_with("Switched to Codex")).await;
+    let project = r.ag.world().await.threads[T].project.clone(); r.hub.commit(&json!({"$":"ProjectRemoved","id":project,"at":now()})).await.unwrap(); let said = r.lines(T).len();
+    std::fs::remove_file(r.dir.join("mode.p@x.com")).unwrap(); r.tick(rp + 1).await; assert_eq!((r.provider(T).await.as_str(), r.turns().len()), ("claude", 3)); assert_eq!(r.lines(T)[said..].to_vec(), Vec::<String>::new());
+    r.say(T, "m2", "GO-ON").await; r.rest(T, "completed", 4).await; assert_eq!(r.turns()[3]["who"], "p@x.com");
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_failed_login_mid_turn_moves_the_thread_and_a_later_check_clears_it() {
     let r = rig("auth", "claude").await; let (w, p) = r.two("claude").await; r.mode("w@x.com", "auth");
     r.say(T, "m1", "AUTH-REQUEST").await; r.rest(T, "completed", 2).await;

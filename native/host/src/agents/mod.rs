@@ -997,7 +997,7 @@ impl Agents {
             if let Ok(e) = serde_json::from_str::<Value>(&l) { if let Some(t) = e["thread"].as_str().filter(|t| ths.iter().any(|x| x == t)) { last.insert(t.to_string(), e); } } } }
         let mut out = vec![];
         for th in ths {
-            let Some(e) = last.get(&th) else { continue };
+            let Some(e) = last.get(&th) else { continue }; if self.rests(&th).await { continue }
             if !(e["$"] == "ActivityLogged" && e["kind"] == "spawn" && account_err(e["summary"].as_str().unwrap_or(""))) { continue }
             let id = format!("t:backplane:{}", hub_id("ar", now_s(), self.seq()));
             if self.deliver(&th, &id, ACCOUNT_RETRY_TEXT, Some(("backplane".into(), "account-retry".into(), String::new())), vec![]).await.is_ok() { out.push(th) }
