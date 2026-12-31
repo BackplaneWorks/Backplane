@@ -16,7 +16,7 @@ pub fn sandbox_for(runtime: &str, resume: bool) -> Vec<String> {
         (_, true) => vec!["-c".into(), "sandbox_mode=workspace-write".into()],
     }
 }
-pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, pub runtime: &'a str, pub effort: &'a str, pub think: bool, pub images: &'a [String], pub mcp_url: &'a str, pub pcbparts: &'a str, pub prompt: &'a str, /** the list's servers (mcpx gen::codex) */ pub extra: &'a [String] }
+pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, pub runtime: &'a str, pub effort: &'a str, pub think: bool, pub images: &'a [String], pub mcp_url: &'a str, pub pcbparts: &'a str, pub prompt: &'a str, /** the list's servers (mcpx gen::codex) */ pub extra: &'a [String], pub denied: super::providers::Denied }
 /// The env var the Codex process carries the thread's MCP key in.
 pub const BEARER_VAR: &str = "BACKPLANE_MCP_BEARER_TOKEN";
 /// `url?k=KEY` as (`url`, `KEY`); no key: (url, "").
@@ -63,6 +63,11 @@ pub fn effort_ok(e: &str) -> bool {
 /// 128 KiB a single argument may hold: E2BIG).
 pub fn profile_toml(a: &ArgsIn) -> String {
     let mut lines: Vec<String> = vec![];
+    // what a company's policy takes away. No writes is Codex's read-only sandbox (`args_with_profile`), and `never`: it cannot ask to leave it, nor can a reviewer
+    // of the person's own config let it. One tool of Codex's both searches the web and opens pages, so either rule takes it.
+    if a.denied.write { lines.push("approval_policy = \"never\"".into()); }
+    if a.denied.search || a.denied.fetch { lines.push("web_search = \"disabled\"".into()); }
+    if a.denied.shell { lines.push("features.shell_tool = false".into()); }
     if effort_ok(a.effort) { lines.push(format!("model_reasoning_effort = {}", Value::String(a.effort.into()))); }
     if a.think { lines.push("model_reasoning_summary = \"detailed\"".into()); }
     // Never load Codex's built-in ChatGPT Apps/Connectors (`codex_apps`: Gmail, Calendar, etc.):
@@ -98,7 +103,7 @@ pub fn args_with_profile(a: &ArgsIn, profile: &str) -> Vec<String> {
     if !profile.is_empty() { v.push("-p".into()); v.push(profile.into()); }
     if a.session.is_empty() { v.extend(["--json".into(), "--skip-git-repo-check".into()]); }
     else { v.extend(["resume".into(), a.session.into(), "--json".into(), "--skip-git-repo-check".into()]); }
-    v.extend(sandbox_for(a.runtime, !a.session.is_empty()));
+    v.extend(sandbox_for(if a.denied.write { "approval-required" } else { a.runtime }, !a.session.is_empty()));
     if !a.model.is_empty() { v.push("-m".into()); v.push(a.model.into()) }
     for i in a.images { v.push("--image".into()); v.push(i.clone()) }
     let mut i = 0;
@@ -714,14 +719,14 @@ mod tests {
     fn ev(l: &str) -> Value { serde_json::from_str(l).unwrap() }
     #[test] fn codex_argv_has_no_mcp_key_but_its_env_does() {
         let canary = "CANARY0123456789abcdef"; let url = format!("http://127.0.0.1:9/mcp/t1.2?k={canary}");
-        let a = ArgsIn { model: "m", session: "", runtime: "auto", effort: "", think: false, images: &[], mcp_url: &url, pcbparts: "https://p", prompt: "P", extra: &[] };
+        let a = ArgsIn { model: "m", session: "", runtime: "auto", effort: "", think: false, images: &[], mcp_url: &url, pcbparts: "https://p", prompt: "P", extra: &[], denied: Default::default() };
         let v = args_with_profile(&a, "bp-1"); assert!(!v.iter().any(|x| x.contains(canary) || x.contains("?k=")), "{v:?}");
         let toml = profile_toml(&a); assert!(!toml.contains(canary) && !toml.contains("?k="), "{toml}");
         assert!(toml.contains("mcp_servers.backplane.url = \"http://127.0.0.1:9/mcp/t1.2\"") && toml.contains(&format!("mcp_servers.backplane.bearer_token_env_var = \"{BEARER_VAR}\"")), "{toml}");
         assert_eq!(bearer_env(&url), vec![(BEARER_VAR.to_string(), canary.to_string())]); assert!(bearer_env("http://u").is_empty());
     }
     #[test] fn resume_never_passes_short_sandbox_flag_and_preserves_sandbox_mode() {
-        let base = ArgsIn { model: "m", session: "S", runtime: "auto-accept-edits", effort: "high", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", extra: &[] };
+        let base = ArgsIn { model: "m", session: "S", runtime: "auto-accept-edits", effort: "high", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", extra: &[], denied: Default::default() };
         let cases: &[(&str, &[&str], &[&str])] = &[
             ("auto-accept-edits", &["-s", "workspace-write"], &["-c", "sandbox_mode=workspace-write"]),
             ("auto", &["-s", "workspace-write"], &["-c", "sandbox_mode=workspace-write"]),
