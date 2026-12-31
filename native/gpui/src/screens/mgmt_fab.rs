@@ -115,6 +115,8 @@ pub fn body(_app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backp
     if !running { row = row.child(btn(cx, light, "mgmt:fab:review".into(), "Review", |a, cx| press(a, "review", "", cx))) } // i18n-ok: English the draw passes through trs
     if !s(rv, "judge").is_empty() { row = row.child(btn(cx, light, "mgmt:fab:judge".into(), "Datasheets", |a, cx| judge(a, cx))) } // i18n-ok: English the draw passes through trs
     list = list.child(row);
+    // a DRC or ERC that did not run, with why: without it a run that found nothing reads as a clean one
+    if !running { for x in rv["not_run"].as_array().into_iter().flatten().filter_map(Value::as_str) { list = list.child(div().flex_shrink_0().px_2().py_1().border_b_1().border_color(c("line")).text_color(c("warn")).child(trs(x))) } }
     // the BOM lines the parts service left open: under the verdict and never cut short, and no colour of a fault
     if !running { list = list.children(parts_row(s(rv, "parts_line"), light, "mgmt:fab:parts")) }
     // the DRC rules
