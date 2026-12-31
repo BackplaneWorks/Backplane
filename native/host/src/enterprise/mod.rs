@@ -485,6 +485,8 @@ impl Enterprise {
                 iv.tick().await;
                 loop {
                     iv.tick().await;
+                    let home = e2.home();
+                    let _ = tokio::task::spawn_blocking(move || policy::retry_cache(&home)).await;
                     if read_secrets(&e2.home()).is_some() {
                         let _ = e2.refresh().await;
                     }
