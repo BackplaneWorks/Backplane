@@ -223,7 +223,7 @@ fn linked_rows_parsed(f: &Facts, pi: &ParsedInfo, setup_flags: Option<&[bool]>) 
         let setting_up = setup_flags.and_then(|fs| fs.get(idx).copied()).unwrap_or_else(|| !setup_rows_parsed(l, f, pi).is_empty());
         let (mut note, mut b) = match s(l, "state") {
             // one of the owner's machines: its agents can be signed in from here (present/signin_there.rs)
-            "paired" if l["unlisted"] == true => (format!("{}\n{name} no longer lists this computer. Nothing here was deleted. Remove it here too, or pair the two again.", if cloud { "Cloud VM" } else { "Computer" }), vec![btn("Remove", "machine-remove", id, false)]),
+            "paired" if l["unlisted"] == true => (format!("{}\n{name} no longer lists this computer. Nothing here was deleted. Remove it here too, or pair the two again.", if cloud { "Cloud VM" } else { "Computer" }), vec![btn("Remove", "machine-remove-ask", id, false)]),
             "paired" => {
                 // (eight sentences, each one in the catalogs)
                 let mut n = format!("{} · {}{}", if cloud { "Cloud VM" } else { "Computer" }, if l["away"] == true { "Not answering right now" } else { "Connected" }, if s(at, "link") == id { " · Uberbot runs here" } else { "" });
@@ -247,21 +247,37 @@ fn linked_rows_parsed(f: &Facts, pi: &ParsedInfo, setup_flags: Option<&[bool]>) 
         if s(l, "state") != "paired" { b.push(btn("Remove", "machine-remove", id, false)) }
         let mut x = row(name, &note, b);
         x["machine"] = json!(id);
+        let asked = if l["unlisted"] == true { remove_question(l, f, pi) } else { None };
         if s(l, "state") == "unpaired" || older || l["unlisted"] == true || (l["away"] == true && s(l, "state") == "paired") { x["tone"] = json!("warn") }
         r.push(x);
+        r.extend(asked);
         if panel == id && !setting_up { r.extend(panel_rows(id, f.info)) }
         r.extend(tools_row(l, f));
     }
     r
 }
 
-/// Unlinking a paired machine, rarely needed: a row each, with what it does.
-pub fn remove_rows(d: &Value) -> Vec<Value> {
-    d["linked"].as_array().into_iter().flatten().filter(|l| s(l, "state") == "paired" && l["unlisted"] != true).map(|l| {
+/// Unlinking a paired machine, rarely needed: a row each, with what it does. The press asks first (`remove_question`).
+fn remove_rows(f: &Facts, pi: &ParsedInfo) -> Vec<Value> {
+    f.d["linked"].as_array().into_iter().flatten().filter(|l| s(l, "state") == "paired" && l["unlisted"] != true).flat_map(|l| {
         let name = s(l, "name");
-        let mut x = row(&format!("Remove {name}"), &format!("Its threads, bots and projects leave your sidebar. Nothing on {name} is deleted."), vec![btn("Remove", "machine-remove", s(l, "id"), false)]);
-        x["adv"] = json!(true); x
+        let x = row(&format!("Remove {name}"), &format!("Its threads, bots and projects leave your sidebar. Nothing on {name} is deleted."), vec![btn("Remove", "machine-remove-ask", s(l, "id"), false)]);
+        std::iter::once(x).chain(remove_question(l, f, pi)).map(|mut x| { x["adv"] = json!(true); x })
     }).collect()
+}
+/// The link whose Remove was pressed and waits for the second press (this hub's info, never the log).
+const REMOVE_ASK: &str = "machine.remove.ask";
+/// The question under a machine's Remove. The assistant living there comes first: removed, that copy goes on by itself, and nothing here can stop it.
+/// It is never forbidden: a machine can be lost or broken.
+fn remove_question(l: &Value, f: &Facts, pi: &ParsedInfo) -> Option<Value> {
+    let (id, name) = (s(l, "id"), s(l, "name"));
+    if id.is_empty() || f.info[REMOVE_ASK] != id { return None }
+    let cancel = btn("Cancel", "machine-remove-cancel", id, false);
+    let mut x = if s(&pi.at, "link") != id { row(&format!("Remove {name}?"), "", vec![btn("Remove", "machine-remove", id, true), cancel]) }
+        else if l["away"] == true || l["unlisted"] == true { row(&format!("Remove {name}?"), &format!("Uberbot lives on {name}, which cannot be reached to move it back. Its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines."), vec![btn("Remove anyway", "machine-remove", id, false), cancel]) }
+        else { row(&format!("Remove {name}?"), &format!("Uberbot lives on {name}. Move it back first: if you remove {name} now, its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines."), vec![btn("Move back", "machine-home", "back", true), btn("Remove anyway", "machine-remove", id, false), cancel]) };
+    x["sub"] = json!(true); x["tone"] = json!("warn"); x["removing"] = json!(true);
+    Some(x)
 }
 
 /// The Fleet Update card (kind "fleet-update"): one-click "Update all machines & providers" with live per-machine × per-provider matrix.
@@ -381,6 +397,7 @@ fn page_parsed(f: &Facts, pi: &ParsedInfo, draft: &dyn Fn(&str) -> String, for_m
                 f.info["home.reclaim.confirm"].as_str().unwrap_or("") == "1",
                 home_away,
                 f.info["fleet.update"].as_str().unwrap_or(""),
+                &|link| !linked.iter().any(|l| s(l, "id") == link && l["unlisted"] != true),
             );
             r.extend(if switch_open { super::homemove::open_switch_rows(&switch, f.info["home.reclaim.confirm"].as_str().unwrap_or("") == "1") } else { home_rows });
         }
@@ -460,7 +477,7 @@ fn page_parsed(f: &Facts, pi: &ParsedInfo, draft: &dyn Fn(&str) -> String, for_m
         if r.iter().any(|x| x["step"] == "todo") {
             for x in &mut r[add_at..] { for b in x["buttons"].as_array_mut().into_iter().flatten() { if matches!(s(b, "action"), "alwayson-login" | "enterprise-login" | "machine-pair" | "alwayson-make" | "machine-introduce" | "open-url") { b["on"] = json!(false) } } }
         }
-        r.extend(remove_rows(d));
+        r.extend(remove_rows(f, pi));
         let mut stays = super::alwayson::rows::stays_on_row(f.stays_on, super::alwayson::other::under_systemd());
         stays["adv"] = json!(true);
         r.push(stays);
@@ -557,10 +574,19 @@ pub fn rows(d: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
     page(&Facts { d, info: &Value::Null, uber: false, home_at: "", stays_on: false, hidden: vec![], bot: "", tools: vec![] }, draft)
 }
 
+async fn ask_remove(hub: &Arc<Hub>, link: &str) { hub.set_info(REMOVE_ASK, link).await; hub.bump_views(); }
 /// What a press does. `fields`: {maddr, mcode, fcode} as typed. Ok is the reply's extra (usually `{}`), Err the reason to show.
 pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fields: &Value) -> Result<Value, String> {
     let f = |k: &str| fields[k].as_str().unwrap_or("").trim().to_string();
+    // the question under Remove is answered, or something else was chosen in its place
+    if matches!(action, "machine-remove" | "machine-remove-cancel" | "machine-home") { ask_remove(hub, "").await }
     match action {
+        "machine-remove-cancel" => Ok(json!({})),
+        "machine-remove-ask" => {
+            if !p.table.with(|t| t.peer(value).map_or(false, |r| !r.revoked)) { return Err("no such link".into()) }
+            ask_remove(hub, value).await;
+            Ok(json!({}))
+        }
         "machine-code" => p.make_code().await,
         "machine-terminal-open" => Err("Update this client to open a terminal on the paired machine.".into()),
         a if a.starts_with("machine-signin") => crate::settings::accounts_there::act(hub, a, value, fields).await,
@@ -720,9 +746,52 @@ mod tests {
         assert!(s(at[0], "note").contains("cloud-vm no longer lists this computer. Nothing here was deleted.") && !s(at[0], "note").contains("Connected"), "{}", at[0]);
         assert_eq!(at[0]["tone"], "warn");
         let acts: Vec<&str> = rs.iter().flat_map(|r| r["buttons"].as_array().into_iter().flatten()).filter(|b| s(b, "value") == "p1" || s(b, "id") == "p1").map(|b| s(b, "action")).collect();
-        assert_eq!(acts, ["machine-remove"], "{rs:?}");
+        assert_eq!(acts, ["machine-remove-ask"], "{rs:?}");
         let (_, m) = mirror(&rs, &d, &info);
         assert!(m[0].get("terminalLink").is_none(), "{m}");
+    }
+    /// Remove asks. Where the assistant lives there, the question says so, with Move back first while that machine answers; it never forbids.
+    #[test]
+    fn remove_asks_and_names_the_assistant_that_lives_there() {
+        let acts = |r: &Value| r["buttons"].as_array().into_iter().flatten().map(|b| s(b, "action").to_string()).collect::<Vec<_>>();
+        let asked = |home_at: &str, set: &[&str], ask: &str| {
+            let mut d = paired(); for k in set { d["linked"][0][*k] = json!(true) }
+            let info = inf(json!({"machine.remove.ask": ask}));
+            page(&facts(&d, &info, home_at), &|_| String::new())
+        };
+        let question = |rs: &[Value]| rs.iter().find(|r| s(r, "label") == "Remove cloud-vm?").cloned();
+        let home = json!({"link": "p1", "name": "cloud-vm", "at": 1}).to_string();
+        for ask in ["", "p2"] {
+            let rs = asked(&home, &[], ask);
+            assert!(question(&rs).is_none());
+            assert!(!rs.iter().any(|r| acts(r).iter().any(|a| a == "machine-remove")), "no press removes at once: {rs:?}");
+            assert!(rs.iter().any(|r| acts(r) == ["machine-remove-ask"]));
+        }
+        assert_eq!(acts(&question(&asked("", &[], "p1")).unwrap()), ["machine-remove", "machine-remove-cancel"]);
+        let q = question(&asked(&home, &[], "p1")).unwrap();
+        assert_eq!(acts(&q), ["machine-home", "machine-remove", "machine-remove-cancel"]);
+        assert!(s(&q, "note").starts_with("Uberbot lives on cloud-vm. Move it back first") && q["buttons"][0]["value"] == "back" && q["buttons"][0]["on"] == true && q["buttons"][1]["on"] == false, "{q}");
+        for gone in ["away", "unlisted"] {
+            let q = question(&asked(&home, &[gone], "p1")).unwrap();
+            assert_eq!(acts(&q), ["machine-remove", "machine-remove-cancel"], "{gone}");
+            assert!(s(&q, "note").contains("goes on by itself") && s(&q, "note").contains("routines may run on both machines"), "{q}");
+        }
+    }
+    /// A holder that is not linked any more: no promise that its copy will be stopped, before the reclaim and after it.
+    #[test]
+    fn reclaiming_from_a_removed_machine_promises_no_stop_of_its_copy() {
+        let home = json!({"link": "p9", "name": "old-box", "at": 1}).to_string();
+        let info = inf(json!({"home.reclaim.confirm": "1"}));
+        let words = |home_at: &str, d: &Value, info: &Value| page(&facts(d, info, home_at), &|_| String::new()).iter().map(|r| s(r, "note").to_string()).collect::<Vec<_>>().join("\n");
+        let mut d = paired();
+        let gone = words(&home, &d, &info);
+        assert!(gone.contains("old-box, which is no longer linked") && gone.contains("cannot be stopped from here") && !gone.contains("stopped automatically"), "{gone}");
+        let rec = json!({"epoch": 2, "from_link": "p9", "from_name": "old-box"}).to_string();
+        let after = words("", &d, &inf(json!({"home.reclaim": rec})));
+        assert!(after.contains("cannot be stopped from here") && !after.contains("stopped automatically"), "{after}");
+        d["linked"][0]["id"] = json!("p9");
+        let linked = words(&home, &d, &info) + &words("", &d, &inf(json!({"home.reclaim": rec})));
+        assert!(!linked.contains("cannot be stopped from here") && linked.matches("stopped automatically").count() == 2, "{linked}");
     }
     #[test]
     fn browser_machine_status_omits_codes_urls_accounts_and_raw_output() {

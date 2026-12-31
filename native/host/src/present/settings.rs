@@ -2003,7 +2003,7 @@ const ADV: &[(&str, &[&str])] = &[
 pub fn mark_adv(page: &str, rows: Vec<Value>) -> Vec<Value> {
     let names = ADV.iter().find(|(p, _)| *p == page).map_or(&[][..], |(_, l)| *l);
     let named = |l: &str| names.iter().any(|n| n.strip_suffix('…').map_or(*n == l, |pre| l.starts_with(pre)));
-    let machine = |r: &Value| r["machine"].is_string() || r["buttons"].as_array().map_or(false, |b| b.iter().any(|b| matches!(s(b, "action"), "machine-remove" | "machine-introduce")));
+    let machine = |r: &Value| r["machine"].is_string() || r["buttons"].as_array().map_or(false, |b| b.iter().any(|b| matches!(s(b, "action"), "machine-remove" | "machine-remove-ask" | "machine-introduce")));
     let rows = rows.into_iter().map(|r| if named(s(&r, "label")) && r["tone"].is_null() && !machine(&r) { adv(r) } else { r });
     let (mut v, last): (Vec<Value>, Vec<Value>) = rows.partition(|r| r["adv"] != true);
     v.extend(last); v

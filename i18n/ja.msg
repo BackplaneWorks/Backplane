@@ -7396,6 +7396,13 @@ settings.row.managed.app = デスクトップまたはスマートフォンの�
 settings.row.fleet.scope = このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。
 web.media.copy.unsupported = このブラウザではこの種類のファイルをコピーできません。
 settings.row.no.longer.lists.this.computer = {name}の一覧にこのコンピュータはもうありません。こちらでは何も削除されていません。こちらでも削除するか、もう一度ペアリングしてください。
+settings.row.uberbot.holder.unlinked = {name}で動作しています。このマシンとのリンクはもうありません。再びこちらで動かすにはUberbotを取り戻してください。
+settings.row.uberbot.reclaim.unlinked = Uberbotはこのコンピュータのローカル履歴から再び動き始めます。移動後に{name}でUberbotが行ったことは戻りません。{name}とのリンクはもうないため、残っているコピーをここから止めることはできません。そのマシンがまだ動いている場合は、そちらでルーティンをオフにしてください。二重に動くことがあります。
+settings.row.uberbot.reclaimed.unlinked = Uberbotは再びこのコンピュータで動作しています。{name}とのリンクはもうないため、残っているコピーをここから止めることはできません。そのマシンがまだ動いている場合は、そちらでルーティンをオフにしてください。二重に動くことがあります。
+settings.row.remove.uberbot.unreachable = Uberbotは{name}にありますが、接続できないため戻せません。そこにあるコピーは単独で動き続け、こちらでUberbotを取り戻すと、ルーティンが両方のマシンで動くことがあります。
+settings.row.remove.uberbot.lives.there = Uberbotは{name}にあります。先に戻してください。今{name}を削除すると、そこにあるコピーは単独で動き続け、こちらでUberbotを取り戻すと、ルーティンが両方のマシンで動くことがあります。
+settings.row.remove.anyway = それでも削除
+settings.row.move.back = 元に戻す
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = {base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。
 thread.fetch.late.undated = {base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。

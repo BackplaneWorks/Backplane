@@ -177,7 +177,15 @@ fn side(hub: &Arc<Hub>, own: &crate::state::State) -> Vec<Value> {
     assert_eq!(side(&b.hub, &own).len(), 1);
     assert!(gone_links(&fs.store, &b.p).is_empty(), "a live link's mirror is kept");
     use crate::api::{Caller, RpcHandler};
+    // the first press only asks, and Cancel leaves everything as it was
+    for (action, asked) in [("machine-remove-ask", link.as_str()), ("machine-remove-cancel", ""), ("machine-remove-ask", link.as_str())] {
+        let r = crate::net::peerrpc::PeerRpc(b.p.clone()).call(&b.hub, &Caller { gen: String::new(), client: 1 }, &json!(1), "machines.page.act", &json!({"action": action, "value": link})).await.remove(0);
+        assert_eq!(r["ok"], true, "{r}"); settle().await;
+        assert_eq!(b.hub.info_now()["machine.remove.ask"].as_str().unwrap_or(""), asked, "{action}");
+        assert!(b.p.table.with(|t| !t.gone(&link)) && side(&b.hub, &own).len() == 1, "{action} removes nothing");
+    }
     let r = crate::net::peerrpc::PeerRpc(b.p.clone()).call(&b.hub, &Caller { gen: String::new(), client: 1 }, &json!(1), "machines.page.act", &json!({"action": "machine-remove", "value": link})).await.remove(0);
+    assert!(b.hub.info_now()["machine.remove.ask"].is_null(), "and the question is over");
     assert_eq!(r["ok"], true, "{r}"); settle().await;
     assert!(side(&b.hub, &own).is_empty(), "its rows are gone");
     assert!(hub_mirror_gone(&b.hub, &link), "the display mirror forgot it");

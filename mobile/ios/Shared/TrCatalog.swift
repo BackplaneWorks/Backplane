@@ -7198,6 +7198,13 @@ settings.row.managed.app	Managed in the desktop or phone app.	デスクトップ
 settings.row.fleet.scope	Backplane and agent CLIs, on this computer and paired machines.	このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。	Backplane y las CLI de agentes, en este equipo y en los emparejados.
 web.media.copy.unsupported	This browser cannot copy this file type.	このブラウザではこの種類のファイルをコピーできません。	Este navegador no puede copiar este tipo de archivo.
 settings.row.no.longer.lists.this.computer	{name} no longer lists this computer. Nothing here was deleted. Remove it here too, or pair the two again.	{name}の一覧にこのコンピュータはもうありません。こちらでは何も削除されていません。こちらでも削除するか、もう一度ペアリングしてください。	{name} ya no tiene este ordenador en su lista. Aquí no se ha eliminado nada. Quítalo también aquí o vuelve a vincular los dos.
+settings.row.uberbot.holder.unlinked	Runs on {name}, which is no longer linked to this computer. Reclaim Uberbot to run it here again.	{name}で動作しています。このマシンとのリンクはもうありません。再びこちらで動かすにはUberbotを取り戻してください。	Se ejecuta en {name}, que ya no está vinculada a este ordenador. Recupera Uberbot para volver a ejecutarlo aquí.
+settings.row.uberbot.reclaim.unlinked	Uberbot will start running on this computer again from your local history. Anything Uberbot did on {name} since the move will not be brought back. {name} is no longer linked, so its old copy cannot be stopped from here: if that machine still runs, turn off its routines there, or they may run twice.	Uberbotはこのコンピュータのローカル履歴から再び動き始めます。移動後に{name}でUberbotが行ったことは戻りません。{name}とのリンクはもうないため、残っているコピーをここから止めることはできません。そのマシンがまだ動いている場合は、そちらでルーティンをオフにしてください。二重に動くことがあります。	Uberbot volverá a ejecutarse en este ordenador a partir de tu historial local. Lo que Uberbot haya hecho en {name} desde el traslado no se recuperará. {name} ya no está vinculada, así que su copia antigua no se puede detener desde aquí: si esa máquina sigue en marcha, desactiva allí sus rutinas o podrían ejecutarse dos veces.
+settings.row.uberbot.reclaimed.unlinked	Uberbot is running on this computer again. {name} is no longer linked, so its old copy cannot be stopped from here: if that machine still runs, turn off its routines there, or they may run twice.	Uberbotは再びこのコンピュータで動作しています。{name}とのリンクはもうないため、残っているコピーをここから止めることはできません。そのマシンがまだ動いている場合は、そちらでルーティンをオフにしてください。二重に動くことがあります。	Uberbot vuelve a ejecutarse en este ordenador. {name} ya no está vinculada, así que su copia antigua no se puede detener desde aquí: si esa máquina sigue en marcha, desactiva allí sus rutinas o podrían ejecutarse dos veces.
+settings.row.remove.uberbot.unreachable	Uberbot lives on {name}, which cannot be reached to move it back. Its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines.	Uberbotは{name}にありますが、接続できないため戻せません。そこにあるコピーは単独で動き続け、こちらでUberbotを取り戻すと、ルーティンが両方のマシンで動くことがあります。	Uberbot está en {name}, a la que no se puede acceder para traerlo de vuelta. Su copia allí sigue funcionando por su cuenta y, cuando recuperes Uberbot aquí, las rutinas podrían ejecutarse en ambas máquinas.
+settings.row.remove.uberbot.lives.there	Uberbot lives on {name}. Move it back first: if you remove {name} now, its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines.	Uberbotは{name}にあります。先に戻してください。今{name}を削除すると、そこにあるコピーは単独で動き続け、こちらでUberbotを取り戻すと、ルーティンが両方のマシンで動くことがあります。	Uberbot está en {name}. Tráelo de vuelta primero: si quitas {name} ahora, su copia allí sigue funcionando por su cuenta y, cuando recuperes Uberbot aquí, las rutinas podrían ejecutarse en ambas máquinas.
+settings.row.remove.anyway	Remove anyway	それでも削除	Quitar de todos modos
+settings.row.move.back	Move back	元に戻す	Traer de vuelta
 thread.fetch.late	Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.	{base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
 thread.fetch.late.undated	Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.	{base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la última copia obtenida.
 review.parts.silent	Parts not checked: the service did not answer, {n} of {of} lines. This matters only if the fab places the parts.	部品は未確認です：部品サービスが応答しませんでした（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。	Piezas sin comprobar: el servicio no respondió, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
@@ -11602,6 +11609,21 @@ settings.restore.skipped	Some settings were invalid or unsupported. Entries skip
 
     /// settings.row.no.longer.lists.this.computer = {name} no longer lists this computer. Nothing here was deleted. Remove it here too, or pair the two again.
     static func settings_row_no_longer_lists_this_computer(name: String) -> String { f("settings.row.no.longer.lists.this.computer", ["name": name]) }
+
+    /// settings.row.uberbot.holder.unlinked = Runs on {name}, which is no longer linked to this computer. Reclaim Uberbot to run it here again.
+    static func settings_row_uberbot_holder_unlinked(name: String) -> String { f("settings.row.uberbot.holder.unlinked", ["name": name]) }
+
+    /// settings.row.uberbot.reclaim.unlinked = Uberbot will start running on this computer again from your local history. Anything Uberbot did on {name} since the move will not be brought back. {name} is no longer linked, so its old copy cannot be stopped from here: if that machine still runs, turn off its routines there, or they may run twice.
+    static func settings_row_uberbot_reclaim_unlinked(name: String) -> String { f("settings.row.uberbot.reclaim.unlinked", ["name": name]) }
+
+    /// settings.row.uberbot.reclaimed.unlinked = Uberbot is running on this computer again. {name} is no longer linked, so its old copy cannot be stopped from here: if that machine still runs, turn off its routines there, or they may run twice.
+    static func settings_row_uberbot_reclaimed_unlinked(name: String) -> String { f("settings.row.uberbot.reclaimed.unlinked", ["name": name]) }
+
+    /// settings.row.remove.uberbot.unreachable = Uberbot lives on {name}, which cannot be reached to move it back. Its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines.
+    static func settings_row_remove_uberbot_unreachable(name: String) -> String { f("settings.row.remove.uberbot.unreachable", ["name": name]) }
+
+    /// settings.row.remove.uberbot.lives.there = Uberbot lives on {name}. Move it back first: if you remove {name} now, its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines.
+    static func settings_row_remove_uberbot_lives_there(name: String) -> String { f("settings.row.remove.uberbot.lives.there", ["name": name]) }
 
     /// thread.fetch.late = Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.
     static func thread_fetch_late(base: String, age: String) -> String { f("thread.fetch.late", ["base": base, "age": age]) }

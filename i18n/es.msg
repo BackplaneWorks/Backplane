@@ -7372,6 +7372,13 @@ settings.row.local.handler = Un controlador local necesita la misma ruta en este
 settings.row.managed.app = Se gestiona en la app de escritorio o del teléfono.
 settings.row.fleet.scope = Backplane y las CLI de agentes, en este equipo y en los emparejados.
 settings.row.no.longer.lists.this.computer = {name} ya no tiene este ordenador en su lista. Aquí no se ha eliminado nada. Quítalo también aquí o vuelve a vincular los dos.
+settings.row.uberbot.holder.unlinked = Se ejecuta en {name}, que ya no está vinculada a este ordenador. Recupera Uberbot para volver a ejecutarlo aquí.
+settings.row.uberbot.reclaim.unlinked = Uberbot volverá a ejecutarse en este ordenador a partir de tu historial local. Lo que Uberbot haya hecho en {name} desde el traslado no se recuperará. {name} ya no está vinculada, así que su copia antigua no se puede detener desde aquí: si esa máquina sigue en marcha, desactiva allí sus rutinas o podrían ejecutarse dos veces.
+settings.row.uberbot.reclaimed.unlinked = Uberbot vuelve a ejecutarse en este ordenador. {name} ya no está vinculada, así que su copia antigua no se puede detener desde aquí: si esa máquina sigue en marcha, desactiva allí sus rutinas o podrían ejecutarse dos veces.
+settings.row.remove.uberbot.unreachable = Uberbot está en {name}, a la que no se puede acceder para traerlo de vuelta. Su copia allí sigue funcionando por su cuenta y, cuando recuperes Uberbot aquí, las rutinas podrían ejecutarse en ambas máquinas.
+settings.row.remove.uberbot.lives.there = Uberbot está en {name}. Tráelo de vuelta primero: si quitas {name} ahora, su copia allí sigue funcionando por su cuenta y, cuando recuperes Uberbot aquí, las rutinas podrían ejecutarse en ambas máquinas.
+settings.row.remove.anyway = Quitar de todos modos
+settings.row.move.back = Traer de vuelta
 web.media.copy.unsupported = Este navegador no puede copiar este tipo de archivo.
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.

@@ -7373,6 +7373,13 @@ settings.row.managed.app = Managed in the desktop or phone app.
 settings.row.fleet.scope = Backplane and agent CLIs, on this computer and paired machines.
 web.media.copy.unsupported = This browser cannot copy this file type.
 settings.row.no.longer.lists.this.computer = {name} no longer lists this computer. Nothing here was deleted. Remove it here too, or pair the two again.
+settings.row.uberbot.holder.unlinked = Runs on {name}, which is no longer linked to this computer. Reclaim Uberbot to run it here again.
+settings.row.uberbot.reclaim.unlinked = Uberbot will start running on this computer again from your local history. Anything Uberbot did on {name} since the move will not be brought back. {name} is no longer linked, so its old copy cannot be stopped from here: if that machine still runs, turn off its routines there, or they may run twice.
+settings.row.uberbot.reclaimed.unlinked = Uberbot is running on this computer again. {name} is no longer linked, so its old copy cannot be stopped from here: if that machine still runs, turn off its routines there, or they may run twice.
+settings.row.remove.uberbot.unreachable = Uberbot lives on {name}, which cannot be reached to move it back. Its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines.
+settings.row.remove.uberbot.lives.there = Uberbot lives on {name}. Move it back first: if you remove {name} now, its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines.
+settings.row.remove.anyway = Remove anyway
+settings.row.move.back = Move back
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.
 thread.fetch.late.undated = Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.
