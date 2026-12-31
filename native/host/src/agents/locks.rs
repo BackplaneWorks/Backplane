@@ -63,6 +63,8 @@ pub type Renewed = std::sync::Mutex<std::collections::HashMap<String, (String, u
 /// A lock notice queued under `work_lock` and delivered via `flush_lock_tells` after `work_lock` is released.
 pub(super) struct LockTell { pub thread: String, pub name: String, pub say: String }
 
+/// A swarm's claim of a file (bots/swarm.rs `lock_for`): its name is a hash, which nobody looks for in a list.
+fn file_claim(n: &str) -> bool { n.strip_prefix("file-").is_some_and(|h| h.len() == 16 && h.bytes().all(|b| b.is_ascii_hexdigit())) }
 impl Agents {
     async fn world_setting(&self, k: &str) -> String {
         let st = { self.world().await.st.clone() };
@@ -219,12 +221,15 @@ impl Agents {
         };
         names.sort_unstable();
         // The free ones last, so they never push one in use off the page.
-        names.sort_by_key(|n| active.get(n).copied().unwrap_or(u8::MAX));
+        // Of the same nearness, a lock with a name of its own goes before a swarm's claim of a file.
+        names.sort_by_key(|n| { let near = active.get(n).copied().unwrap_or(u8::MAX); (near, near > 0 && file_claim(n)) });
         let total = names.len();
         let records = names.into_iter().skip(page.offset).take(page.limit).map(|n| {
             let raw = st.get(&format!("lock.{n}")).map(|s| s.into_owned()).unwrap_or_default();
             (n, raw)
         }).collect::<Vec<_>>();
+        // One post claims many files: the holder is told whole once, then by the row that has it.
+        let mut told = std::collections::HashMap::<String, String>::new();
         let rows = records.into_iter().map(|(n, raw)| {
             let mut lock = Lock::read(&raw);
             let count = lock.waiters.len();
@@ -243,6 +248,12 @@ impl Agents {
                 }
             }
             let mut row = lock.json();
+            if lock.holder.is_some() {
+                match told.entry(row["holder"].to_string()) {
+                    std::collections::hash_map::Entry::Occupied(e) => row["holder"] = json!({"sameAs":e.get()}),
+                    std::collections::hash_map::Entry::Vacant(e) => { e.insert(n.clone()); }
+                }
+            }
             row["name"] = json!(n);
             if shortened { row["notesTruncated"] = json!(true); }
             if next < count {

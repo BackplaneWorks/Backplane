@@ -13,7 +13,9 @@ Backplane posts one message when a queued thread is granted:
 its original FIFO position, timestamp and note, and appends no event.
 `lock_list {}` lists active locks, including reservations and FIFO queues:
 those the caller holds or waits for first, then its project's, then the
-rest, each in name order. Use `{name: "build"}` to look up a particular lock even
+rest, each in name order with a swarm's file claims (`file-<hash>`) after the
+locks that have a name. A holder is told whole once a page; another row with
+the very same one says `"holder": {"sameAs": "<that row's name>"}`. Use `{name: "build"}` to look up a particular lock even
 when idle, `{query: "mac"}` for the names that contain a text (free ones too,
 after those in use), or `{includeIdle: true}` to browse all known locks.
 `total` counts matching locks. Repeat the same query with `offset` set

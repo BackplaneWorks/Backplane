@@ -148,3 +148,32 @@ async fn lock_list_scale() {
     }
     ag.shutdown();
 }
+
+/// One post claims many files, and each claim is a lock: its holder and note are told once, and the claims come after the locks that have a name.
+#[tokio::test]
+async fn lock_list_tells_a_holder_once_and_puts_file_claims_after_named_locks() {
+    let (_, ag, _home, _work) = locks_up("lk-claims", |_| String::new()).await;
+    let claim = |note: &str| { let mut p = party(T2, "thread", T2, 0); p["note"] = json!(note); p };
+    let mut log: Vec<_> = (0..20)
+        .map(|i| json!({"$":"LockChanged","name":format!("file-{i:016x}"),"lock":{"holder":claim(if i < 19 { "claim rp1-1 in #amp" } else { "claim rp1-2 in #amp" })},"at":1}))
+        .collect();
+    log.push(json!({"$":"LockChanged","name":"mac-heavy","lock":{"holder":claim("all tests"),"waiters":[party("job","work",T3,0)]},"at":2}));
+    log.push(json!({"$":"LockChanged","name":format!("file-{:016x}", 99),"lock":{"holder":party(T1,"thread",T1,0)},"at":2}));
+    ag.commit_events(log).await;
+    let (_, r) = rpc_mcp(&ag, T1, "", "tools/call", json!({"name":"lock_list","arguments":{}})).await;
+    let r = tool_text(&r);
+    let rows = r["locks"].as_array().unwrap();
+    assert_eq!((rows.len(), &r["total"]), (22, &json!(22)));
+    assert_eq!((&rows[0]["holder"]["id"], &rows[1]["name"]), (&json!(T1), &json!("mac-heavy")), "the caller's own, then the named: {r}");
+    assert_eq!(rows[1]["waiters"][0]["id"], "job");
+    assert_eq!(rows[2]["holder"]["note"], "claim rp1-1 in #amp");
+    for row in &rows[3..21] {
+        assert_eq!(row["holder"], json!({"sameAs":rows[2]["name"]}), "{r}");
+        assert_eq!(row["ready"], rows[2]["ready"]);
+    }
+    assert_eq!(rows[21]["holder"]["note"], "claim rp1-2 in #amp", "another post's claim says its own");
+    // a page of its own names its holder
+    let second = ag.tool_lock_list(T1, &json!({"offset":5})).await.1;
+    assert_eq!(second["locks"][0]["holder"]["id"], T2, "{second}");
+    ag.shutdown();
+}
