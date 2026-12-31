@@ -79,6 +79,64 @@ pub struct GitSnapshot {
     pub files: Vec<String>,
 }
 
+/// Send only commit IDs and parent links. Origin's tracking refs are the
+/// sender's last local evidence of what can already be fetched.
+const LOCAL_GIT: &[(&str, &str)] = &[("GIT_NO_LAZY_FETCH", "1"), ("GIT_ALLOW_PROTOCOL", "")];
+async fn local_history(root: &Path, snap: &GitSnapshot) -> String {
+    if snap.base_sha.is_empty() { return String::new() }
+    let Some(dir) = root.to_str() else { return String::new() };
+    let r = crate::files::git::read_within(std::time::Duration::from_secs(2), "git",
+        &["rev-list", "--parents", "--max-count=129", &snap.base_sha, "--not", "--remotes=origin", "--"], dir, LOCAL_GIT).await;
+    r.raw().to_string()
+}
+
+/// Stop a walk at any commit the receiver has, even in a shallow clone
+/// whose older ancestors are absent. Count shared parents of merges once.
+fn missing_count(history: &str, objects: &str) -> Option<usize> {
+    let mut answers = objects.lines();
+    let mut missing = HashMap::new();
+    for row in history.lines() {
+        let mut ids = row.split_whitespace();
+        let id = ids.next()?;
+        let answer = answers.next()?;
+        if answer.strip_suffix(" missing") == Some(id) {
+            missing.insert(id, ids);
+        } else if answer != "commit" { return None }
+    }
+    let mut todo = vec![history.split_whitespace().next()?];
+    let mut count = 0;
+    while let Some(id) = todo.pop() {
+        if let Some(parents) = missing.remove(id) {
+            count += 1;
+            todo.extend(parents);
+        }
+    }
+    Some(count)
+}
+
+/// No candidate list from an older sender, or no positive answer from Git:
+/// do not guess. A receiver that predates this check sends no warning back.
+async fn commit_warning(root: &Path, snap: &GitSnapshot, history: &str) -> String {
+    if history.is_empty() || history.len() > 24 * 1024 || snap.base_sha.is_empty() { return String::new() }
+    let mut input = String::new();
+    for row in history.lines() {
+        let id = row.split_whitespace().next().unwrap_or("");
+        if !matches!(id.len(), 40 | 64) || !id.bytes().all(|b| b.is_ascii_hexdigit()) { return String::new() }
+        input.push_str(id);
+        input.push('\n');
+    }
+    if input.lines().next() != Some(snap.base_sha.as_str()) { return String::new() }
+    let Some(dir) = root.to_str() else { return String::new() };
+    let result = crate::files::git::proc_in("git", &["cat-file", "--batch-check=%(objecttype)"], dir, LOCAL_GIT, input.as_bytes()).await;
+    let Some(n) = missing_count(history, result.raw()).filter(|n| *n > 0) else { return String::new() };
+    let count = if history.lines().count() == 129 { format!("At least {n}") } else { n.to_string() };
+    let location = if matches!(snap.branch.as_str(), "HEAD" | "") {
+        format!("at detached HEAD {}", &snap.base_sha[..10])
+    } else { format!("on branch {}", snap.branch) };
+    let (noun, verb) = if n == 1 { ("commit", "is") } else { ("commits", "are") };
+    format!("{count} {noun} {location} did not move and {verb} safe on the first computer. Push the branch or move back.")
+}
+
 /// Result of restoring a carried `GitSnapshot` on the destination machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PatchOutcome {
@@ -682,6 +740,7 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
                     "thread": tid,
                     "project": v["project"],
                     "git_status": v["git_status"],
+                    "commit_warning": v["commit_warning"],
                     "patch_path": v["patch_path"],
                     "deduped": true,
                 });
@@ -910,7 +969,9 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
     }
 
     let note = gs(p, "note").to_string();
-    let summary = move_summary(gs(p, "summary").to_string(), &git_snap, gs(p, "from_machine"));
+    let warning = commit_warning(&dest_root, &git_snap, gs(p, "local_history")).await;
+    let mut summary = move_summary(gs(p, "summary").to_string(), &git_snap, gs(p, "from_machine"));
+    if !warning.is_empty() { summary = format!("{warning}\n\n{summary}"); }
     let transcript = gs(p, "transcript").to_string();
     let meta = handoff::MachineMeta {
         from_machine: from_machine.to_string(),
@@ -957,6 +1018,7 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
             "project": target_project,
             "from": far_src,
             "from_machine": from_machine,
+            "commit_warning": warning,
             "git_status": patch_outcome.status_word(),
             "patch_path": patch_outcome.patch_path(),
             "at": at,
@@ -1003,6 +1065,7 @@ pub async fn serve_adopt(hub: &Arc<Hub>, from_link: &str, p: &Value) -> Value {
         "ok": true,
         "thread": new_tid,
         "project": target_project,
+        "commit_warning": warning,
         "git_status": patch_outcome.status_word(),
         "patch_path": patch_outcome.patch_path(),
         "deduped": false,
@@ -1194,7 +1257,7 @@ async fn move_local_thread(
     let keep_open = p["keep_open"] == true;
     let queue_if_away = p["queue_if_away"] == true;
 
-    let adopt_payload = json!({
+    let mut adopt_payload = json!({
         "move_id": move_id,
         "mark": mark,
         "source_thread": tid,
@@ -1219,6 +1282,12 @@ async fn move_local_thread(
         "continue_turn": continue_turn,
     });
 
+    let history = local_history(&thread_root, &git_snap).await;
+    // Extra metadata must never push a move past the far RPC body limit.
+    if !history.is_empty() && history.len() <= 24 * 1024 {
+        adopt_payload["local_history"] = json!(history);
+        if adopt_payload.to_string().len() >= 256 * 1024 { adopt_payload.as_object_mut().unwrap().remove("local_history"); }
+    }
     let (code, body) = hub
         .far_raw(&link_b, "home.thread_adopt", &adopt_payload)
         .await;
@@ -1241,6 +1310,7 @@ async fn move_local_thread(
                 &move_id,
                 &git_status,
                 &patch_path,
+                gs(&reply, "commit_warning"),
                 keep_open,
                 deduped,
                 false,
@@ -1336,6 +1406,7 @@ async fn finalize_source_thread(
     move_id: &str,
     git_status: &str,
     patch_path: &str,
+    warning: &str,
     keep_open: bool,
     deduped: bool,
     older: bool,
@@ -1374,12 +1445,13 @@ async fn finalize_source_thread(
         format!("Moved to {name_b}{suffix} — [Continue on {name_b}](backplane://thread/{far_tid})")
     };
     let summary = if open.as_ref().is_some_and(|m| m["stopped"] == true && unsure != "turn") { format!("{summary}. The turn that ran here was stopped for the move.") } else { summary };
+    let summary = if warning.is_empty() { summary } else { format!("{warning} {summary}") };
     let mut evs = vec![
         json!({
             "$": "ActivityLogged",
             "thread": tid,
             "act": act_id,
-            "tone": if cancelled || !still { "warn" } else { "info" },
+            "tone": if cancelled || !still || !warning.is_empty() { "warn" } else { "info" },
             "kind": "handoff",
             "summary": summary,
             "at": at,
@@ -1454,6 +1526,7 @@ pub async fn finalize_from_outbox(
         &move_id,
         &git_status,
         &patch_path,
+        gs(&reply, "commit_warning"),
         keep_open,
         reply["deduped"] == true,
         payload["mark"].is_null(),
@@ -1560,6 +1633,39 @@ pub fn install(hub: &Arc<Hub>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r146_count_stops_at_known_commits_and_counts_a_merge_base_once() {
+        let history = "a b c\nb d\nc d\nd e\ne\n";
+        assert_eq!(missing_count(history, "commit\nb missing\nc missing\nd missing\ne missing\n"), Some(0));
+        assert_eq!(missing_count(history, "a missing\ncommit\ncommit\nd missing\ne missing\n"), Some(1));
+        assert_eq!(missing_count(history, "a missing\nb missing\nc missing\nd missing\ncommit\n"), Some(4));
+        assert_eq!(missing_count(history, "a missing\n"), None);
+    }
+
+    #[tokio::test]
+    async fn r146_move_warns_only_about_commits_missing_on_the_second_computer() {
+        let src = crate::plat::tmp::dir("move-src");
+        let dest = crate::plat::tmp::dir("move-dest");
+        let git = |dir: &Path, args: &[&str]| {
+            let o = std::process::Command::new("git").current_dir(dir)
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+            assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        };
+        git(&src, &["init", "-qb", "design"]);
+        git(&src, &["commit", "-qm", "base", "--allow-empty"]);
+        git(&dest, &["clone", "-q", src.to_str().unwrap(), "."]);
+        for _ in 0..2 { git(&src, &["commit", "-qm", "local", "--allow-empty"]); }
+        let snap = capture_git(&src).await;
+        let history = local_history(&src, &snap).await;
+        let warning = commit_warning(&dest, &snap, &history).await;
+        assert!(warning.contains("2 commits on branch design") && warning.contains("safe on the first computer"), "{warning}");
+        assert_eq!(commit_warning(&dest, &snap, "").await, ""); // older sender
+        git(&dest, &["fetch", "-q", "origin"]);
+        assert_eq!(commit_warning(&dest, &snap, &history).await, ""); // object known, not checked out
+        git(&src, &["update-ref", "refs/remotes/origin/design", "HEAD"]);
+        assert_eq!(local_history(&src, &snap).await, "");
+    }
 
     #[test]
     fn move_prefers_origin_then_fork_then_title() {
@@ -1978,7 +2084,7 @@ mod tests {
         // files that cannot be read: said so
         let p = Pair::new("unsure").await; let m = json!({"move_id":"mv-u","link":"L","name":"Desk","at":1,"first":"","first_unsure":"files","mark":"","unsure":"files","stopped":false});
         p.a.commit(&set_ev(moving_key("t1"), &m.to_string())).await.unwrap();
-        assert!(finalize_source_thread(&p.a, "t1", "L", "Desk", "r1", "mv-u", "", "", false, false, false).await); assert!(p.told().contains("could not be checked, so this thread stays open"), "{}", p.told()); assert_eq!(p.settled(), 0);
+        assert!(finalize_source_thread(&p.a, "t1", "L", "Desk", "r1", "mv-u", "", "", "", false, false, false).await); assert!(p.told().contains("could not be checked, so this thread stays open"), "{}", p.told()); assert_eq!(p.settled(), 0);
     }
     /// The way out of a move nobody answers: after a restart, for a machine that never comes back, and for one that is linked here no longer.
     #[tokio::test(flavor = "multi_thread")]
