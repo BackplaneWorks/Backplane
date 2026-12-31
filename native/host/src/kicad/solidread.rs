@@ -98,8 +98,40 @@ fn solidcraft_cli_and_env(stage: &std::path::Path) -> Option<(std::path::PathBuf
     Some((cli, envs))
 }
 
+/// A SolidCraft design (the other CAD files of `is_other_cad` have no timeline).
+pub fn is_design(p: &str) -> bool { let l = p.to_ascii_lowercase(); [".sc", ".solidcraft"].iter().any(|e| l.len() > e.len() && l.ends_with(e)) }
+/// The script a conversion runs: the model as a GLB, then its timeline, which names the features that failed.
+fn cad_script(glb: &std::path::Path) -> String {
+    serde_json::json!([
+        {"command": "file.export", "params": {"path": glb.to_string_lossy()}},
+        {"command": "document.inspect", "params": {"measure": false, "sketches": false, "timeline": "summary", "bodies": "names", "joints": false}},
+    ]).to_string()
+}
+/// What a conversion's answer (`cad_script`'s results) says of features that failed: the model goes out without them, so the view says so.
+/// None when it is not that answer.
+fn cad_note(out: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(out).ok()?;
+    let bad: Vec<String> = v.get(1)?.get("timeline")?.as_array()?.iter()
+        .filter_map(|f| Some(format!("{} failed: {}", f.get("name").and_then(|n| n.as_str()).unwrap_or("A feature"), f.get("error")?.as_str()?))).collect();
+    Some(bad.join("\n"))
+}
+/// One conversion of a model at a time: who comes second waits, then finds it in the cache.
+struct Converting(String);
+static CONVERTING: (std::sync::Mutex<Vec<String>>, std::sync::Condvar) = (std::sync::Mutex::new(vec![]), std::sync::Condvar::new());
+impl Converting {
+    fn turn(out: &str) -> Converting {
+        let mut g = CONVERTING.0.lock().unwrap_or_else(|e| e.into_inner());
+        while g.iter().any(|o| o == out) { g = CONVERTING.1.wait(g).unwrap_or_else(|e| e.into_inner()) }
+        g.push(out.to_string()); Converting(out.to_string())
+    }
+}
+impl Drop for Converting {
+    fn drop(&mut self) { CONVERTING.0.lock().unwrap_or_else(|e| e.into_inner()).retain(|o| *o != self.0); CONVERTING.1.notify_all() }
+}
+
 /// Convert `.sc`/`.solidcraft` and non-STEP CAD/mesh files straight to a cached GLB via bounded `solidcraft-cli run` for Mobile/Web 3D viewing.
-fn cad_to_cached_glb(path: &str) -> Option<String> {
+/// `ahead`: nobody waits for it, so it runs nice.
+fn cad_to_cached_glb(path: &str, ahead: bool) -> Option<String> {
     use sha2::{Digest, Sha256};
     static CAD_KEYS: std::sync::Mutex<Option<std::collections::HashMap<(String, String), String>>> = std::sync::Mutex::new(None);
     let rev = revision(path);
@@ -131,26 +163,46 @@ fn cad_to_cached_glb(path: &str) -> Option<String> {
     let _ = std::fs::create_dir_all(&dir);
     let glb_path = in_dir(&dir, &format!("sc-{hash}.glb"));
     if stepglb::have(&glb_path) { return Some(glb_path) }
+    let _turn = Converting::turn(&glb_path);
+    if stepglb::have(&glb_path) { return Some(glb_path) }
     let stage = stepglb::stage(&glb_path, "sc-").ok()?;
     let Some((cli, sc_env)) = solidcraft_cli_and_env(&stage) else {
         let _ = std::fs::remove_dir_all(&stage);
         return None;
     };
     let tmp_glb = stage.join("model.glb");
-    let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, &cli);
-    c.args(["run", "--in", path, "--out"]).arg(&tmp_glb)
-        .envs(sc_env)
-        .env("SOLIDCRAFT_NO_TELEMETRY", "1")
-        .env("SOLIDCRAFT_UPDATE_CHECK", "0")
-        .env_remove("DISPLAY")
-        .env_remove("WAYLAND_DISPLAY");
-    // the mesh of a big assembly takes gigabytes and minutes: it dies with the hub (Linux: when the thread that started it ends)
-    #[cfg(target_os = "linux")]
-    unsafe { use std::os::unix::process::CommandExt; c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL); Ok(()) }); }
-    let ok = crate::proc::probe_output(c, std::time::Duration::from_secs(120))
-        .map(|o| o.status.success() && stepglb::have(&tmp_glb.to_string_lossy()))
-        .unwrap_or(false);
-    if ok { let _ = crate::plat::fs::rename(&tmp_glb, &glb_path); }
+    let run = |args: &[&std::ffi::OsStr]| {
+        let nice = ahead && cfg!(unix);
+        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, if nice { std::path::Path::new("nice") } else { cli.as_path() });
+        if nice { c.args(["-n", "10"]).arg(&cli); }
+        c.arg("run").args(args)
+            .envs(sc_env.iter().map(|(k, v)| (*k, v)))
+            .env("SOLIDCRAFT_NO_TELEMETRY", "1")
+            .env("SOLIDCRAFT_UPDATE_CHECK", "0")
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY");
+        // the mesh of a big assembly takes gigabytes and minutes: it dies with the hub (Linux: when the thread that started it ends)
+        #[cfg(target_os = "linux")]
+        unsafe { use std::os::unix::process::CommandExt; c.pre_exec(|| { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL); Ok(()) }); }
+        crate::proc::probe_output(c, std::time::Duration::from_secs(120))
+    };
+    // Only the model is wanted. A plain `run --in --out` also checks and measures every body (volume, area, inertia), over half
+    // the processor time of a design of 150 bodies: `--results` prints the script's answers instead, `--validation off` leaves the checks out, and `--allow-errors` the
+    // measuring that looks for bodies it cannot measure. That last one also lets a design with a failed feature through: `cad_note` names it.
+    let script = stage.join("export.json");
+    let os = std::ffi::OsStr::new;
+    let fast = std::fs::write(&script, cad_script(&tmp_glb)).ok()
+        .and_then(|()| run(&[script.as_os_str(), os("--in"), os(path), os("--quiet"), os("--results"), os("--validation"), os("off"), os("--allow-errors")]));
+    let note = fast.as_ref().filter(|o| o.status.success() && stepglb::have(&tmp_glb.to_string_lossy())).and_then(|o| cad_note(&o.stdout));
+    // a CLI that does not know these options or commands still converts as before (not one that ran out of time: it would again)
+    let ok = note.is_some() || fast.is_some() && {
+        let _ = std::fs::remove_file(&tmp_glb);
+        run(&[os("--in"), os(path), os("--out"), tmp_glb.as_os_str()]).is_some_and(|o| o.status.success() && stepglb::have(&tmp_glb.to_string_lossy()))
+    };
+    if ok {
+        if let Some(n) = note.filter(|n| !n.is_empty()) { plotgen::write_infos(&format!("{glb_path}.note"), &n) }
+        let _ = crate::plat::fs::rename(&tmp_glb, &glb_path);
+    }
     let _ = std::fs::remove_dir_all(&stage);
     stepglb::have(&glb_path).then_some(glb_path)
 }
@@ -305,7 +357,10 @@ pub fn part_tris(bytes: &[u8]) -> Option<(Vec<glb::Tri3>, Vec<u8>, Vec<PartSame>
     Some((ts, runs, same))
 }
 /// Pv.solid.parse, without the cached text: a model's plot from its GLB
-pub fn plot_of(bytes: &[u8], step: bool) -> Result<Plot, glb::TooBig> {
+#[allow(dead_code)] // bp-plot and the tests; the hub reads through `read_streaming`
+pub fn plot_of(bytes: &[u8], step: bool) -> Result<Plot, glb::TooBig> { plot_as(bytes, step, false) }
+/// `plot_of`; `cad`: a design's own mesh (`cad_to_cached_glb`), kept exact while it fits as a STEP's is.
+fn plot_as(bytes: &[u8], step: bool, cad: bool) -> Result<Plot, glb::TooBig> {
     let (mut ts, mut faces, same) = glb::tris_same(bytes)?;
     if step && ts.len() <= solid::STEP_TRIS && !same.is_empty() {
         if let Some(so) = solid::short(ts, faces, &same) { return Ok(solid::plot(Some(so))) }
@@ -316,15 +371,19 @@ pub fn plot_of(bytes: &[u8], step: bool) -> Result<Plot, glb::TooBig> {
     // a STEP is sent as meshed while it fits (the grid of `thin` made small holes in big assemblies jagged), with its B-rep faces when
     // its mesher said them and nothing was thinned; a board as always
     // (a board's thinned model within STEP_TRIS too: one read past its size limit on the person's word goes out in one frame)
-    let ts = if step { solid::fit(ts, solid::STEP_TRIS) } else { solid::fit(solid::thin(ts), solid::STEP_TRIS) };
+    let ts = if step || cad { solid::fit(ts, solid::STEP_TRIS) } else { solid::fit(solid::thin(ts), solid::STEP_TRIS) };
     let runs = if step { solid::face_runs(&faces, ts.len()) } else { vec![] };
     let mut so = solid::of(&ts); if let Some(s) = so.as_mut() { s.faces = runs }
     Ok(solid::plot(so))
 }
-/// A STEP part meshed into the models cache ahead of its showing (Mech's read-ahead): whether it was meshed now (false: already there,
-/// not a STEP, too big a file to mesh unasked, or it failed; a failure is meshed, and said, when the part is shown).
+/// The biggest design file converted unasked: one of 15 MB takes about 2 GB of memory while it is.
+const WARM_DESIGN: u64 = 16 << 20;
+/// A STEP part (or a SolidCraft design) meshed into the models cache ahead of its showing (Mech's read-ahead): whether it was meshed now, or a
+/// design is in the cache (false: already there, neither of them, too big a file to mesh unasked, or it failed; a failure is meshed, and said, when the part is shown).
 pub fn warm(path: &str, tools: &[Mesher]) -> bool {
-    if !is_step(path) || std::fs::metadata(path).map_or(true, |m| m.len() > 48 << 20) { return false }
+    let size = std::fs::metadata(path).map_or(u64::MAX, |m| m.len());
+    if is_design(path) { return size <= WARM_DESIGN && cad_to_cached_glb(path, true).is_some() }
+    if !is_step(path) || size > 48 << 20 { return false }
     let out = glb_of(2, path);
     if stepglb::have(&out) { return false }
     export(true, false, false, path, &out, "", tools, stepglb::NORMAL, None).code == 0
@@ -383,8 +442,9 @@ pub fn read_streaming(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos:
     let mut isglb = path.to_ascii_lowercase().ends_with(".glb");
     let mut model_path = path.to_string();
     let step = is_step(path);
-    if !isglb && !step && is_other_cad(path) {
-        if let Some(converted) = cad_to_cached_glb(path) {
+    let cad = !isglb && !step && is_other_cad(path);
+    if cad {
+        if let Some(converted) = cad_to_cached_glb(path, false) {
             model_path = converted;
             isglb = true;
         } else {
@@ -397,19 +457,19 @@ pub fn read_streaming(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos:
     let made = !isglb && !stepglb::have(&out);
     let r = if !made { Ran::default() } else { export(step, kind == 3, kind == 4, &model_path, &out, cli, tools, detail, on) };
     if r.code != 0 { return fail(format!("3D export failed: {}", r.out.trim().chars().take(600).collect::<String>())) }
-    plotgen::write_infos(infos, &if isglb || step { String::new() } else { kept_note(&out, made.then_some(r.out.as_str())) });
+    plotgen::write_infos(infos, &if cad { std::fs::read_to_string(format!("{out}.note")).unwrap_or_default() } else if isglb || step { String::new() } else { kept_note(&out, made.then_some(r.out.as_str())) });
     let size = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
-    if !solid::fits_asked(size, step, asked) { return fail(solid::big_for(size, step, asked)) }
+    if !solid::fits_asked(size, step || cad, asked) { return fail(solid::big_for(size, step || cad, asked)) }
     let out_rev = revision(&out);
     if let Some(cached_plot) = plot_cache_get(&out, &out_rev, step) {
         return Got { code: 0, text: String::new(), plot: Some(cached_plot) };
     }
-    match plot_of(&std::fs::read(&out).unwrap_or_default(), step) {
+    match plot_as(&std::fs::read(&out).unwrap_or_default(), step, cad) {
         Ok(p) => {
             plot_cache_put(&out, &out_rev, step, p.clone());
             Got { code: 0, text: String::new(), plot: Some(p) }
         }
-        Err(_) => fail(solid::big_for(size, step, asked)),
+        Err(_) => fail(solid::big_for(size, step || cad, asked)),
     }
 }
 
@@ -424,6 +484,26 @@ mod tests {
         assert_eq!(cached("/c", "/p/b.kicad_pcb", r, false, false, true), c(format!("board-full-outer-v1-parts-{}.{r}.glb", stepglb::fnv("/p/b.kicad_pcb"))));
         assert_eq!(cached("/c", "/p/a.step", r, true, false, false), c(format!("step7p-{}.{r}.normal.glb", stepglb::fnv("/p/a.step"))));
         assert_eq!(glb_of(2, "/p/own.glb"), "/p/own.glb");
+    }
+    #[test] fn a_failed_feature_of_a_design_is_named_and_another_answer_is_none() {
+        let out = |tl: &str| format!(r#"[{{"bytes":1780,"format":"Glb"}},{{"name":"bad","timeline":{tl}}}]"#);
+        assert_eq!(cad_note(out(r#"[{"id":1,"name":"Box1"},{"id":2,"name":"Fillet1","error":"too large"},{"id":3,"name":"Hole1","error":null}]"#).as_bytes()).as_deref(), Some("Fillet1 failed: too large"));
+        assert_eq!(cad_note(out("[]").as_bytes()).as_deref(), Some(""));
+        for other in ["", "not json", "[]", r#"[{"bytes":1}]"#, r#"{"error":{"step":2},"results":[{},{}]}"#] { assert_eq!(cad_note(other.as_bytes()), None, "{other}") }
+        assert!(is_design("a/B.SC") && is_design("x.solidcraft") && !is_design(".sc") && !is_design("a.step") && !is_design("a.stl"));
+    }
+    #[test] fn a_designs_mesh_is_kept_exact_where_another_glb_is_thinned() {
+        let b = step_glb(&places(3), true);
+        let (cad, other) = (plot_as(&b, false, true).unwrap().solid.unwrap(), plot_as(&b, false, false).unwrap().solid.unwrap());
+        assert_eq!((cad.n, cad.d.clone()), solid::part_mesh(&glb::tris(&b).unwrap()));
+        assert_ne!(cad.d, other.d);
+    }
+    #[test] fn one_model_is_converted_once_at_a_time() {
+        let (n, most) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+        use std::sync::atomic::Ordering::SeqCst;
+        std::thread::scope(|s| for _ in 0..4 { s.spawn(|| { let _t = Converting::turn("solidread-test"); most.fetch_max(n.fetch_add(1, SeqCst) + 1, SeqCst); std::thread::sleep(std::time::Duration::from_millis(5)); n.fetch_sub(1, SeqCst); }); });
+        assert_eq!(most.load(SeqCst), 1);
+        let _other = (Converting::turn("solidread-a"), Converting::turn("solidread-b"));
     }
     fn assembly(d: &std::path::Path, boards: &[&str]) -> String {
         let p = d.join("s.kicad_mbasm");
