@@ -2818,10 +2818,18 @@ mod tests {
         assert_eq!(o_back.cmds[0]["text"].as_str().unwrap(), r#"{"id":5,"m":"setting.set","p":{"key":"kicad.engine","value":"legacy"}}"#);
         let o_fwd = act("h", &json!({"rid": 6, "drafts": {}}), "setting", "kicad.engine=auto").unwrap();
         assert_eq!(o_fwd.cmds[0]["text"].as_str().unwrap(), r#"{"id":6,"m":"setting.set","p":{"key":"kicad.engine","value":"auto"}}"#);
-        // The previous legacy runtime gets the update. The pinned one has no update strip under either default.
-        let offer = crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX), "ok", "10.99.0-bp.17.4", &[], "linux").unwrap();
-        assert_eq!(offer["to"], reg_ver);
-        assert!(crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX), "ok", reg_ver, &[], "linux").is_none());
+        // Both earlier legacy releases should see the update on each supported platform.
+        {
+            use crate::files::kicad::install::{LINUX, MAC, WINDOWS, update_offer_os};
+            for (os, package) in [("linux", &LINUX), ("macos", &MAC), ("windows", &WINDOWS)] {
+                assert_eq!(package.version, reg_ver);
+                for previous in ["10.99.0-bp.17.4", "10.99.0-bp.17.5"] {
+                    let offer = update_offer_os(Some(package), "ok", previous, &[], os).unwrap();
+                    assert_eq!(offer["to"], reg_ver);
+                }
+                assert!(update_offer_os(Some(package), "ok", reg_ver, &[], os).is_none());
+            }
+        }
         assert!(crate::files::kicad::install::update_offer_os(Some(&crate::files::kicad::install::LINUX_BLOOD), "ok", reg_ver, &[], "linux").is_none());
         assert!(install_row(&json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none());
         let legacy_row = blood_try_row(&s_leg, &json!({}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some(reg_ver), Some("10.99.0-bp.18.0"), false).expect("Use Backplane-eCAD on pinned legacy");
