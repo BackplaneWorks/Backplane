@@ -7379,6 +7379,11 @@ settings.row.remove.uberbot.unreachable = Uberbot está en {name}, a la que no s
 settings.row.remove.uberbot.lives.there = Uberbot está en {name}. Tráelo de vuelta primero: si quitas {name} ahora, su copia allí sigue funcionando por su cuenta y, cuando recuperes Uberbot aquí, las rutinas podrían ejecutarse en ambas máquinas.
 settings.row.remove.anyway = Quitar de todos modos
 settings.row.move.back = Traer de vuelta
+settings.row.remove.waiting.one = 1 mensaje espera a {name}. No se enviará; lo recuperas en esta página.
+settings.row.remove.waiting.many = {n} mensajes esperan a {name}. No se enviarán; los recuperas en esta página.
+settings.row.remove.working.one = 1 agente está trabajando en {name}. Sigue allí y ya no podrás detenerlo desde aquí.
+settings.row.remove.working.many = {n} agentes están trabajando en {name}. Siguen allí y ya no podrás detenerlos desde aquí.
+settings.row.unsent = No enviado a {name}
 web.media.copy.unsupported = Este navegador no puede copiar este tipo de archivo.
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.

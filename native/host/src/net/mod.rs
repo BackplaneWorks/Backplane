@@ -135,6 +135,7 @@ pub fn farhttp_start(hub: std::sync::Arc<crate::hub::Hub>, peering: std::sync::A
         }
         loop {
             // a link revoked since (an invite revoked in Settings → Devices, another machine's unlink): its mirror goes too
+            farsend::unlinked_all(&hub, &peering.table).await;
             for l in farsync::gone_links(&sync.store, &peering) { farsync::forget_link(&hub, &l, "").await; }
             let links: Vec<String> = peering.table.with(|p| p.live().into_iter().map(|x| x.id).collect());
             for l in links { sync.pull(&hub, &l).await; }
