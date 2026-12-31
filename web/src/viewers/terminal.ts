@@ -14,6 +14,7 @@ import {
 import { NO_LINE, SHELL_ENDED, TerminalNotice } from "./terminal-line";
 import type { ViewerHostApi } from "../app";
 import { restCaret } from "./terminal-caret";
+import { ReadPlace } from "./terminal-place";
 import { prefillText } from "../copy-kind";
 
 /** Run in terminal (md.ts): what waits to be typed into the chat's shell, set on `window` by the app (this pane is its own chunk). */
@@ -200,6 +201,7 @@ export function mountTerminalPane(
   term.loadAddon(fitAddon);
   term.open(host);
   const stopCaret = restCaret(host);
+  const place = new ReadPlace(term);
   const notice = new TerminalNotice(host, term);
   Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
 
@@ -217,6 +219,7 @@ export function mountTerminalPane(
 
   function sendResize(): void {
     if (!alive) return;
+    place.hold();
     try {
       fitAddon.fit();
     } catch {
@@ -248,6 +251,7 @@ export function mountTerminalPane(
   // selected shell's snapshot has replaced the screen.
   const dataDisp = term.onData((data: string) => {
     if (!alive || !sw.canSendInput() || !data) return;
+    place.drop();
     void api.hub.rpc("term.write", { key: sw.activeKey, b: encodeBase64Utf8(data) }).catch(() => {});
   });
 
@@ -496,9 +500,9 @@ export function mountTerminalPane(
   const unsub = api.hub.onFrame((f) => {
     if (!alive || !sw.inputReady || f.t !== "d" || f.k !== "term") return;
     if (f.key !== sw.activeKey) return;
-    if (f.reset) term.reset();
+    if (f.reset) { place.hold(); term.reset(); }
     if (typeof f.b === "string" && f.b.length > 0) {
-      term.write(held.fresh(f, decodeBase64Bytes(f.b)));
+      term.write(held.fresh(f, decodeBase64Bytes(f.b)), f.reset ? () => place.back() : undefined);
     }
     if (typeof f.state === "string" && f.state) {
       statusEl.textContent = `${sw.activeKey} · ${f.state}`;
@@ -624,6 +628,7 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
   term.loadAddon(fit);
   term.open(host);
   const stopCaret = restCaret(host);
+  const place = new ReadPlace(term);
   Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
   let session = "", generation = 0, ready = false, ended = false;
   const fail = (message: unknown) => {
@@ -633,6 +638,7 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
     retry.hidden = false;
   };
   const resize = () => {
+    place.hold();
     fit.fit();
     if (ready) void hub.rpc("term.resize", { key: session, cols: term.cols, rows: term.rows }).catch(fail);
   };
@@ -691,6 +697,7 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
   let queued = 0;
   term.onData((input) => {
     if (!ready || !input) return;
+    place.drop();
     const bytes = new TextEncoder().encode(input).length;
     if (queued + bytes > 65536) { status.textContent = "Input buffer full"; return; }
     const gen = generation;
@@ -704,8 +711,8 @@ export function openMachineTerminal(hub: HubClient, link: string, name: string):
   });
   const off = hub.onFrame(f => {
     if (!ready || f.t !== "d" || f.k !== "term" || f.key !== session) return;
-    if (f.reset) term.reset();
-    if (typeof f.b === "string" && f.b.length <= 4194304) term.write(held.fresh(f, decodeBase64Bytes(f.b)));
+    if (f.reset) { place.hold(); term.reset(); }
+    if (typeof f.b === "string" && f.b.length <= 4194304) term.write(held.fresh(f, decodeBase64Bytes(f.b)), f.reset ? () => place.back() : undefined);
     if (typeof f.state === "string" && f.state !== "running") {
       ended = f.state === "stopped" || f.state.startsWith("exited ");
       fail("Disconnected · " + f.state);

@@ -4,6 +4,7 @@
 // one-click handoff ("Side pane") to dock the same session on the right.
 
 import { restCaret } from "./terminal-caret";
+import { ReadPlace } from "./terminal-place";
 import { Terminal } from "../../vendor/xterm/xterm.js";
 import { FitAddon } from "../../vendor/xterm/addon-fit.js";
 import type { HubClient } from "../ws";
@@ -286,6 +287,7 @@ export function mountInlineTerminalCard(
   term.loadAddon(fitAddon);
   term.open(host);
   const stopCaret = restCaret(host);
+  const place = new ReadPlace(term);
   const notice = new TerminalNotice(host, term);
   Object.assign(host, { bpWrappedRow: (row: number) => !!term.buffer.active.getLine(term.buffer.active.viewportY + row)?.isWrapped });
 
@@ -313,6 +315,7 @@ export function mountInlineTerminalCard(
 
   function syncFit(): void {
     if (!alive) return;
+    place.hold();
     try {
       fitAddon.fit();
     } catch {
@@ -341,6 +344,7 @@ export function mountInlineTerminalCard(
 
   const dataDisp = term.onData((data: string) => {
     if (!alive || !ready || !data || !isTermLive(stateStr)) return;
+    place.drop();
     void opts.hub.rpc("term.write", { key: opts.key, b: encodeBase64Utf8(data) }).catch(() => {});
   });
 
@@ -348,9 +352,9 @@ export function mountInlineTerminalCard(
   const unsub = opts.hub.onFrame((f) => {
     if (!alive || !ready || f.t !== "d" || f.k !== "term") return;
     if (f.key !== opts.key) return;
-    if (f.reset) term.reset();
+    if (f.reset) { place.hold(); term.reset(); }
     if (typeof f.b === "string" && f.b.length > 0) {
-      term.write(held.fresh(f, decodeBase64Bytes(f.b)));
+      term.write(held.fresh(f, decodeBase64Bytes(f.b)), f.reset ? () => place.back() : undefined);
     }
     if (typeof f.state === "string" && f.state) {
       applyState(f.state);

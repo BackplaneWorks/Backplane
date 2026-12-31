@@ -340,22 +340,39 @@ impl Vt {
         }
     }
 
-    /// Resize: rows cut or padded on the right (no reflow); a screen shorter than the cursor's row gives its top rows to the scrollback.
+    /// Resize: rows cut or padded on the right (no reflow). The normal screen, also while it is behind a full-screen program, gives its top rows to the
+    /// scrollback when it gets lower than its cursor's row, and takes them back when it gets higher with the cursor on its last row.
     pub fn resize(&mut self, cols: usize, rows: usize) {
         let (cols, rows) = (clampc(cols), clampr(rows));
-        let k = (self.cur.y + 1).saturating_sub(rows);
-        let refit = |s: Vec<Vec<Cell>>, k: usize| -> Vec<Vec<Cell>> {
-            let mut v: Vec<Vec<Cell>> = s.into_iter().skip(k).map(|mut r| { r.resize(cols, Cell::blank(DEF)); r }).collect(); v.resize(rows, vec![Cell::blank(DEF); cols]); v
-        };
-        let old = std::mem::take(&mut self.scr);
-        let gone: Vec<Vec<Cell>> = old.iter().take(k).cloned().collect();
-        if self.main.is_none() { for r in gone { self.push_sb(r) } }
-        self.scr = refit(old, k);
-        if let Some(m) = self.main.take() { self.main = Some(refit(m, 0)) }
+        let scr = std::mem::take(&mut self.scr);
+        if let Some(m) = self.main.take() {
+            let (m, y) = self.fit_normal(m, self.saved.y, cols, rows); self.saved.y = y; self.main = Some(m);
+            let k = (self.cur.y + 1).saturating_sub(rows); self.cur.y -= k;
+            self.scr = fit(scr.into_iter().skip(k).collect(), cols, rows);
+        } else { let (s, y) = self.fit_normal(scr, self.cur.y, cols, rows); self.cur.y = y; self.scr = s }
         self.cols = cols; self.rows = rows; self.top = 0; self.bot = rows - 1;
-        self.cur.y -= k.min(self.cur.y); self.cur.x = self.cur.x.min(cols - 1); self.cur.y = self.cur.y.min(rows - 1);
+        self.cur.x = self.cur.x.min(cols - 1); self.cur.y = self.cur.y.min(rows - 1);
         self.saved.x = self.saved.x.min(cols - 1); self.saved.y = self.saved.y.min(rows - 1);
     }
+    /// The normal screen `s` (cursor on row `y`) at a new size, and the cursor's new row. A Windows console keeps a screen of its own and draws it again:
+    /// there nothing comes back. A row too long for the new width stays above, whole.
+    fn fit_normal(&mut self, mut s: Vec<Vec<Cell>>, mut y: usize, cols: usize, rows: usize) -> (Vec<Vec<Cell>>, usize) {
+        // the last row in use: an agent's box has the cursor in it and more rows below
+        let was = s.len(); let end = if cfg!(windows) { y } else { s.iter().rposition(|r| r.iter().any(|c| *c != Cell::blank(DEF))).unwrap_or(0).max(y) };
+        let k = (end + 1).saturating_sub(rows).min(y);
+        for r in s.drain(..k) { self.push_sb(r) }
+        y -= k;
+        if end + 1 == was && !cfg!(windows) { for _ in was..rows {
+            let fits = |r: &Vec<Cell>| r.get(cols..).is_none_or(|over| over.iter().all(|c| *c == Cell::blank(DEF)));
+            if !self.sb.back().is_some_and(fits) { break }
+            s.insert(0, self.sb.pop_back().unwrap()); y += 1;
+        } }
+        (fit(s, cols, rows), y)
+    }
+    /// A blank terminal with the scrollback of `from`: what the iPhone app starts a snapshot of the same run on (Vt.swift, `keepingHistoryOf`).
+    #[cfg(test)] pub fn keeping(from: &Vt, cols: usize, rows: usize) -> Vt { Vt::with_sb(clampc(cols), clampr(rows), from.sb.clone()) }
+    /// The rows of the scrollback, newest first.
+    pub fn past(&self) -> impl Iterator<Item = VLine> + '_ { self.sb.iter().rev().map(|r| line_of(r)) }
 
     /// Exactly `rows` lines; with `scroll > 0` the top ones come from the scrollback. Trailing blank cells are left out.
     pub fn lines(&self, scroll: usize) -> Vec<VLine> {
@@ -427,6 +444,9 @@ fn resolve(c: &Cell) -> (u32, u32, bool, bool) {
     let (f1, b1) = if inv { (b0, f0) } else { (f0, b0) };
     let f2 = if c.at & A_DIM != 0 { blend(f1, b1) } else { f1 };
     (if c.at & A_HID != 0 { b1 } else { f2 }, b1, c.at & A_BOLD != 0, c.at & A_UL != 0)
+}
+fn fit(mut s: Vec<Vec<Cell>>, cols: usize, rows: usize) -> Vec<Vec<Cell>> {
+    for r in &mut s { r.resize(cols, Cell::blank(DEF)) } s.resize(rows, vec![Cell::blank(DEF); cols]); s
 }
 fn line_of(row: &[Cell]) -> VLine {
     let last = row.iter().rposition(|c| !(c.ch == 32 && c.bg == DEF && c.at & (A_UL | A_INV) == 0));
