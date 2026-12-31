@@ -20,11 +20,7 @@ pub fn memory_say(provider: &str, kill: Option<&crate::memscope::Kill>) -> Strin
     let who = crate::settings::fallback::provider_name(provider);
     let Some(k) = kill else { return format!("{who} was killed (signal 9) before the turn ended. That most often means the computer ran out of memory. The session is kept: resume it or retry.") };
     let what = match &k.big { Some(b) => format!("{} was using about {}", b.name, crate::memscope::human(b.mb << 20)), None => "it".to_string() };
-    let why = match k.why {
-        crate::memscope::Why::Cap => format!("and reached this thread's memory limit ({})", k.cap),
-        crate::memscope::Why::Shared => "and the agents together reached the memory limit they share".to_string(),
-        crate::memscope::Why::Machine => "when the computer ran out of memory".to_string(),
-    };
+    let why = k.why.say().map_or_else(|| format!("and reached this thread's memory limit ({})", k.cap), str::to_string);
     format!("{who} was stopped for memory: {what} {why}. Only this thread's agent was stopped; the session is kept, so it can resume.")
 }
 
