@@ -192,10 +192,8 @@ async fn one(sock: &str, job: Job, conn: &mut Option<nng::Req>, token: &mut Stri
             message: json!({}), timeout: job.timeout, deadline: job.deadline, client: job.client.clone(),
         };
         let mut reply = exchange(sock, probe, conn, token, client).await;
-        if reply["ok"] != true {
-            reply["error"] = json!(format!("{} Could not verify capabilities. {}", kserve::SIM_REQUIREMENT, reply["error"].as_str().unwrap_or("")));
-            return reply
-        }
+        // Preserve transport errors so the hub can recognize a failed dial and retry from the probe.
+        if reply["ok"] != true { return reply }
         let caps = serde_json::from_value::<Vec<String>>(reply["message"]["capabilities"].take()).unwrap_or_default();
         if reply["type"] != "kiapi.backplane.GetCapabilitiesResponse" || !kserve::safe_sim(&caps) {
             return fail(job.id, kserve::SIM_REQUIREMENT, None)
@@ -430,6 +428,33 @@ mod tests {
             if !allowed { assert_eq!(reply["error"], kserve::SIM_REQUIREMENT) }
         }
         drop(conn);
+        srv.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn simulator_ui_commands_stop_at_a_missing_capability_or_failed_probe() {
+        let (sock, listener, _dir) = stand_in::sock("sim-ui");
+        let srv = tokio::spawn(async move {
+            let (mut stream, _) = stand_in::accept(&listener).await;
+            for attempt in 0..3 {
+                let (id, bytes) = stand_in::read_req(&mut stream).await.unwrap();
+                assert!(bytes.ends_with(b"GetCapabilities"));
+                if attempt == 2 { return } // disconnect before answering
+                stand_in::write_rep(&mut stream, id, &proto::capabilities_reply(&["sim-run", "sim-frame"])).await;
+            }
+        });
+        let (mut n, mut replies) = native("");
+        for (ty, msg) in [
+            ("kiapi.backplane.embed.ShowFrame", json!({"kind": "FK_SIMULATOR"})),
+            ("kiapi.common.commands.RunAction", json!({"action": "eeschema.Simulation.runSimulation"})),
+        ] {
+            n.handle(json!({"id":1, "sock":sock, "type":ty, "message":msg}));
+            assert_eq!(next(&mut replies).await, fail(json!(1), kserve::SIM_REQUIREMENT, None));
+        }
+        n.handle(json!({"id":2, "sock":sock, "type":"kiapi.backplane.embed.ShowFrame", "message":{"kind":8}}));
+        let reply = next(&mut replies).await;
+        assert_eq!(reply["ok"], false);
+        assert_eq!(reply["error"], nng::CLOSED);
         srv.await.unwrap();
     }
 
