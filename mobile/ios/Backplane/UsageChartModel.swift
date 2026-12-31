@@ -86,7 +86,17 @@ enum Usage {
     /// The moment a finger at `t` reads: tokens are counts of whole steps, so the nearest step's (or the one still running).
     static func moment(_ g: UGroup, _ t: Double, now: Double) -> Double {
         guard g.tokens else { return t }
-        return (g.series.flatMap { $0.segs.flatMap { $0.pts.map(\.t) } } + [now]).min { abs($0 - t) < abs($1 - t) } ?? t
+        var best: Double = now
+        var bestDist: Double = abs(now - t)
+        for s in g.series {
+            for seg in s.segs {
+                for pt in seg.pts {
+                    let dist: Double = abs(pt.t - t)
+                    if dist < bestDist { bestDist = dist; best = pt.t }
+                }
+            }
+        }
+        return best
     }
 
     private static func zone(_ c: UChart, _ t: Double) -> Double { (c.tz.last { t >= $0.at } ?? c.tz.first)?.v ?? 0 }
