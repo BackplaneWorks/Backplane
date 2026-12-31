@@ -502,6 +502,15 @@ impl Pdf {
         self.err.clear();
         self.mode = BackendMode::Loading;
         self.doc_id = 0;
+        // Even the same path can be a new document. Keep the reading position and the
+        // words in Find, but no page references from the previous connection.
+        self.outline.clear();
+        self.can_search = false;
+        self.search_open = false;
+        self.search_hits.clear();
+        self.search_active = 0;
+        self.search_id = 0;
+        self.search_done = true;
         self.engine.clear();
         self.cache.borrow_mut().clear();
         self.session = PdfSession { hub: hub.into(), generation, target };
@@ -1190,7 +1199,12 @@ fn step_search(this: &mut Backplane, delta: i32, cx: &mut Context<Backplane>) {
 
 fn open_search(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) {
     ensure_widgets(this, cx);
-    this.screens.files.pdf.search_open = true;
+    let pdf = &mut this.screens.files.pdf;
+    pdf.search_open = true;
+    if pdf.search_id == 0 && !pdf.search_query.trim().is_empty() {
+        pdf.search_done = false;
+        pdf.search_id = pdf.engine.search(pdf.doc_id, pdf.search_query.clone());
+    }
     if let Some(s) = this.screens.files.pdf.search_input.clone() {
         window.focus(&s.read(cx).focus_handle(cx));
     }
@@ -2176,6 +2190,24 @@ mod tests {
             }).unwrap();
             cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
         });
+    }
+
+    #[test]
+    fn a_reconnected_pdf_keeps_its_place_but_drops_the_old_documents_search_and_outline() {
+        let mut pdf = Pdf::default();
+        let hub = "http://127.0.0.1:0";
+        pdf.connect(hub, 1, None);
+        pdf.page = 3;
+        pdf.scroll_y = 2034.;
+        pdf.search_hits.push(SearchHit { page: 2, rect: super::super::pdf_engine::SearchRect { x: 10., y: 40., w: 10., h: 5. } });
+        pdf.search_open = true;
+        pdf.search_query = "R3".into();
+        pdf.can_search = true;
+        pdf.outline.push(OutlineItem { depth: 0, title: "Old document".into(), page: 2 });
+        pdf.connect(hub, 2, None);
+        assert_eq!((pdf.page, pdf.scroll_y), (3, 2034.));
+        assert_eq!(pdf.search_query, "R3");
+        assert_eq!((pdf.search_hits.len(), pdf.outline.len(), pdf.can_search), (0, 0, false));
     }
 
     fn sample_pages(n: usize) -> Vec<PageSize> {
