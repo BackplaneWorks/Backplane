@@ -133,7 +133,9 @@ pub struct Fx { pub events: Vec<Value>, pub deltas: Vec<String>, pub delta_end: 
     /// busy). It asks again and the reply comes anew, streamed or whole.
     pub cut: bool,
     /// Codex: the row of a command that has ended now (its row came as it started)
-    pub ended: Option<String> }
+    pub ended: Option<String>,
+    /// Claude: whether it is compacting the conversation now, when the line says
+    pub compacting: Option<bool> }
 
 fn setting(k: String, v: String, at: u64) -> Value { json!({"$":"SettingSet","key":k,"value":v,"at":at}) }
 pub fn hub_id(prefix: &str, now: u64, seq: u64) -> String { format!("{prefix}{now}-{seq}") }
@@ -450,6 +452,8 @@ impl Cx {
                 match s(o, "subtype") {
                     "init" => self.init(o, at, &mut ev),
                     "api_retry" => fx.cut = true, // a subagent's retry is not told in the agent's own stream (2.1.356)
+                    // "compacting" as it begins; null as it ends, however it ended, and "requesting" before each call to the model (2.1.356)
+                    "status" => fx.compacting = Some(s(o, "status") == "compacting"),
                     "compact_boundary" => { let post = o.get("compact_metadata").map_or(0, |m| n(m, "post_tokens")); self.used_event(post, at, &mut ev) }
                     _ => {}
                 }

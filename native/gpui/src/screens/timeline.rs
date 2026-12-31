@@ -2567,12 +2567,16 @@ pub fn copy_claim(composer_focused: bool, root_focused: bool) -> Claim {
 pub struct WorkingPulse {
     pub started: std::time::Instant,
     pub light: bool,
+    /// what the hub says the agent does, when it is more than working ("Compacting")
+    pub word: String,
     ticking: bool,
 }
 impl WorkingPulse {
     pub fn new(started: std::time::Instant, light: bool) -> Self {
-        Self { started, light, ticking: false }
+        Self { started, light, word: "Working".into(), ticking: false } // i18n-ok: drawn through trs
     }
+    /// The word a row asks for: its own text, "Working" when it has none.
+    pub fn word_of(text: &str) -> &str { if text.trim().is_empty() { "Working" } else { text } } // i18n-ok: drawn through trs
 }
 impl Render for WorkingPulse {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2594,7 +2598,7 @@ impl Render for WorkingPulse {
             .child(div().size(px(5. + 7. * d)).opacity(0.45 + 0.55 * d).bg(c("accent")));
         div().flex().items_center().gap_2().text_color(c("dim")).child(square)
             // the dots count up and start over: "Working." "Working.." "Working..." (a fixed width so the line does not jitter)
-            .child(div().min_w(px(86.)).child(format!("{}{}", crate::i18n::trs("Working"), ".".repeat(dots))))
+            .child(div().min_w(px(86.)).child(format!("{}{}", crate::i18n::trs(&self.word), ".".repeat(dots))))
     }
 }
 
@@ -2671,6 +2675,13 @@ mod tests {
                 let _ = cx.update(|cx| cx.quit());
             }).detach();
         });
+    }
+
+    /// The Working row says the hub's word in the window's language; an older hub's row, or an empty one, says "Working".
+    #[test] fn the_working_row_says_the_hubs_word_in_each_language() {
+        for t in ["", " ", "Working"] { assert_eq!(WorkingPulse::word_of(t), "Working"); }
+        let word = WorkingPulse::word_of("Compacting");
+        for (lang, says) in [("en", "Compacting"), ("ja", "圧縮中"), ("es", "Compactando")] { crate::i18n::with_lang(lang, || assert_eq!(crate::i18n::trs(word), says)); }
     }
 
     #[test] fn a_selection_in_the_timeline_is_what_the_copy_chord_copies_wherever_the_keyboard_was() {

@@ -3482,6 +3482,7 @@ impl Actor {
                     let mut fx = self.cx.line_flow(&v, at, Flow::Stream); ev.append(&mut fx.events); fx.events = ev; fx
                 }
             };
+            if let Some(on) = fx.compacting { self.ag.hub.compacting(&self.th, on && self.cx.running && verdict != 1) } // 1: a stopped or foreign turn's line
             let end = turn_end(&fx.events);
             let verdict = crate::settings::driver::on_line(&self.ag.hub, self.ag.accounts.get(), &self.th, &v, end.as_deref(), &mut self.limit_seen).await; // a provider quota/limit line: hold, switch, start the same request again (Fallback.line)
             if let Some(info) = verdict.failure { self.tag_worker_failure(&mut fx.events, info).await }
@@ -3622,6 +3623,7 @@ impl Actor {
         let n0 = self.spawn_n;
         if let Some(mut rx) = self.lines.take() { while let Ok(Some(b)) = tokio::time::timeout(Duration::from_millis(200), next_batch(&mut rx)).await { self.batch(b).await } }
         if self.spawn_n != n0 { return } // what it wrote was its lost session: another process runs the message now (session_lost)
+        self.ag.hub.compacting(&self.th, false); // also when the turn goes on with another process
         let gone_pid = self.live_proc.as_ref().map_or(0, |l| l.pid);
         self.interrupt_deadline = None;
         self.mode_asked.clear(); // a turn that goes on after this has a process of its own, started with the mode as it is set now

@@ -2856,6 +2856,7 @@ mod tool_wait;
 mod wake_gap;
 mod parts;
 mod retry;
+mod compacting;
 mod hung_start;
 mod agy_held;
 mod not_stored;

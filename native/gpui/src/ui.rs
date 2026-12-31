@@ -894,7 +894,8 @@ impl Backplane {
             "assistant" if id.starts_with("@live:") || id.starts_with("@working:") => {
                 let started = self.started;
                 let pulse = self.screens.working_pulse.get_or_insert_with(|| cx.new(|_| crate::screens::timeline::WorkingPulse::new(started, light))).clone();
-                if pulse.read(cx).light != light { pulse.update(cx, |p, _| p.light = light); }
+                let word = crate::screens::timeline::WorkingPulse::word_of(text);
+                if pulse.read(cx).light != light || pulse.read(cx).word != word { pulse.update(cx, |p, _| { p.light = light; p.word = word.to_string(); }); }
                 div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(pulse).into_any_element()
             }
             // a mailroom push card (screens/mailpush.rs): a row of the conversation's column like any other, so it is as wide as the replies around it
