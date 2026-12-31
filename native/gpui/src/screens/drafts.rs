@@ -70,6 +70,14 @@ pub fn list_words(map: &HashMap<String, String>, words: &str) -> Option<String> 
     Some(match map.get(LIST).filter(|had| !had.trim().is_empty()) { Some(had) => format!("{words}\n\n{had}"), None => words.to_string() })
 }
 
+/// The list's words in the file (`had`) with one window's own put before them, or taken out again. Two windows on one hub have one such name between them.
+fn list_with(had: &str, add: bool, words: &str) -> String {
+    let (first, last) = (format!("{words}\n\n"), format!("\n\n{words}"));
+    if add { return if had.trim().is_empty() { words.into() } else if had == words || had.starts_with(&first) { had.into() } else { first + had } }
+    if had == words { return String::new() }
+    had.strip_prefix(&first).or_else(|| had.strip_suffix(&last)).map_or_else(|| had.replacen(&(last + "\n\n"), "\n\n", 1), str::to_string)
+}
+
 /// The list after a refused thread: whose words the box still holds, and how they were left there (without the marks of the thread's pictures).
 pub struct RefusedList { pub thread: String, left: String, /** the thread's saved draft from before an edit on the list took its place */ original: Option<String> }
 impl RefusedList {
@@ -122,10 +130,12 @@ fn long(drafts: &Drafts) -> Vec<(&String, &String)> {
 /// its old texts still in it, then the short one, then the long one without what is no longer long. A write that fails ends it there.
 #[cfg(test)] pub fn save(path: &Path, drafts: &HashMap<String, String>) -> bool { save_on(files(path), path, drafts) }
 /// What this window changed (an empty text: sent or cleared), on what the files have now: when two windows are open, the other's words stay.
-fn save_changes(path: &Path, changes: &Drafts) -> bool {
+/// `list`: the list's words put away (true) and taken back, in turn.
+fn save_changes(path: &Path, changes: &Drafts, list: &[(bool, String)]) -> bool {
     let _lock = crate::keepfile::locked(path);
     let on = files(path); let mut all = on.1.clone(); all.extend(on.0.clone()); let mut all = normalize(all);
     for (k, v) in changes { if v.is_empty() { all.remove(k); } else { all.insert(k.clone(), v.clone()); } }
+    for (add, words) in list { let now = list_with(all.get(LIST).map_or("", String::as_str), *add, words); if now.is_empty() { all.remove(LIST); } else { all.insert(LIST.into(), now); } }
     save_on(on, path, &all)
 }
 /// False: not all of it is on the disk.
@@ -156,7 +166,7 @@ fn write<'a>(path: &Path, drafts: impl IntoIterator<Item = (&'a String, &'a Stri
     ok && std::fs::rename(tmp, path).is_ok()
 }
 
-enum Msg { Set(String, String), Flush(mpsc::Sender<()>), Retarget(PathBuf, mpsc::Sender<()>) }
+enum Msg { Set(String, String), List(bool, String), Flush(mpsc::Sender<()>), Retarget(PathBuf, mpsc::Sender<()>) }
 
 /// One background writer: `set` is cheap, the file is written after DEBOUNCE of quiet, `flush` writes now. What could not be written is tried again every RETRY.
 pub struct Writer { tx: mpsc::Sender<Msg>, /** the room whose words the post box holds now (shown.rs): what they are kept under */ pub post_of: String }
@@ -164,14 +174,18 @@ impl Writer {
     pub fn start(mut path: PathBuf) -> Self {
         let (tx, rx) = mpsc::channel::<Msg>();
         std::thread::spawn(move || {
-            let mut changes = Drafts::new(); let mut wait = DEBOUNCE;
-            let put = |path: &Path, changes: &mut Drafts| { if !changes.is_empty() && save_changes(path, changes) { changes.clear(); } if changes.is_empty() { DEBOUNCE } else { RETRY } };
+            let mut changes = (Drafts::new(), Vec::new()); let mut wait = DEBOUNCE;
+            let put = |path: &Path, (texts, list): &mut (Drafts, Vec<(bool, String)>)| {
+                if texts.is_empty() && list.is_empty() { return DEBOUNCE }
+                if save_changes(path, texts, list) { texts.clear(); list.clear(); DEBOUNCE } else { RETRY }
+            };
             loop {
                 match rx.recv_timeout(wait) {
-                    Ok(Msg::Set(k, v)) => { changes.insert(raw_id(&k).to_string(), v); wait = DEBOUNCE; }
+                    Ok(Msg::Set(k, v)) => { changes.0.insert(raw_id(&k).to_string(), v); wait = DEBOUNCE; }
+                    Ok(Msg::List(add, words)) => { changes.1.push((add, words)); wait = DEBOUNCE; }
                     Ok(Msg::Flush(ack)) => { wait = put(&path, &mut changes); let _ = ack.send(()); }
                     Ok(Msg::Retarget(next_path, ack)) => {
-                        put(&path, &mut changes); changes.clear(); wait = DEBOUNCE; // (another hub's threads: not for the next file)
+                        put(&path, &mut changes); changes = Default::default(); wait = DEBOUNCE; // (another hub's threads: not for the next file)
                         path = next_path;
                         let _ = ack.send(());
                     }
@@ -183,6 +197,9 @@ impl Writer {
         Self { tx, post_of: String::new() }
     }
     pub fn set(&self, thread: &str, text: &str) { let _ = self.tx.send(Msg::Set(thread.to_string(), text.to_string())); }
+    /// The list's words: put away before what the file has under `LIST` (another window's stay), and taken out of it again.
+    pub fn list_put(&self, words: &str) { let _ = self.tx.send(Msg::List(true, words.to_string())); }
+    pub fn list_taken(&self, words: &str) { let _ = self.tx.send(Msg::List(false, words.to_string())); }
     /// Write what is pending now, without waiting.
     pub fn kick(&self) { let (a, _r) = mpsc::channel(); let _ = self.tx.send(Msg::Flush(a)); }
     /// Block (up to a second) until everything sent so far is on disk.
@@ -551,6 +568,14 @@ mod tests {
         // sent in one, it does not come back with the other's next word
         a.set("t1", ""); a.set("t3", ""); a.flush(); b.set("t2", "more"); b.flush();
         assert_eq!(load(&f), HashMap::from([("t0", "before"), ("t2", "more")].map(|(k, v)| (k.to_string(), v.to_string())))); assert!(!long_path(&f).exists());
+    }
+    #[test] fn two_windows_keep_each_others_list_words() {
+        let d = dir("two-lists"); let f = d.join("drafts.json"); let (a, b) = (Writer::start(f.clone()), Writer::start(f.clone())); let list = || load(&f).remove(LIST);
+        a.list_put("one"); a.flush(); b.list_put("two"); b.flush(); assert_eq!(list().as_deref(), Some("two\n\none"));
+        b.list_put("two"); b.flush(); assert_eq!(list().as_deref(), Some("two\n\none"), "a save done again adds nothing");
+        a.list_put("three"); a.flush(); b.list_taken("two"); b.flush(); assert_eq!(list().as_deref(), Some("three\n\none"), "from the middle");
+        b.list_taken("two"); b.flush(); assert_eq!(list().as_deref(), Some("three\n\none"), "not there: nothing goes");
+        a.list_taken("one"); a.flush(); assert_eq!(list().as_deref(), Some("three")); a.list_taken("three"); a.flush(); assert_eq!(list(), None);
     }
     #[test] fn what_cannot_be_taken_in_is_not_written_over() {
         let d = dir("kept"); let f = d.join("drafts.json"); let bad = "{\"t1\":\"half a th";

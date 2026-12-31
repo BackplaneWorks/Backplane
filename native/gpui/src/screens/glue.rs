@@ -344,7 +344,7 @@ impl Backplane {
         if !self.input.read(cx).content.trim().is_empty() { return }
         let Some(words) = self.drafts.remove(super::drafts::LIST) else { return };
         self.leave_refused_list(cx); // the box is not the refused thread's any more
-        self.screens.drafts.set(super::drafts::LIST, "");
+        self.screens.drafts.list_taken(&words);
         self.screens.drafts.kick();
         self.screens.last_caret = words.len();
         self.input.update(cx, |i, cx| i.set(words, cx));
@@ -358,7 +358,7 @@ impl Backplane {
         if sent.is_some() { self.arm_new = None; }
         for words in [sent.filter(|t| *t != text), Some(text)].into_iter().flatten() {
             let Some(all) = super::drafts::list_words(&self.drafts, &words) else { continue };
-            self.screens.drafts.set(super::drafts::LIST, &all);
+            self.screens.drafts.list_put(&words);
             self.drafts.insert(super::drafts::LIST.into(), all);
         }
     }
@@ -372,9 +372,10 @@ impl Backplane {
     }
     /// The program did not end after all: the list's words are still in the box, so they are saved no more and do not come a second time.
     pub(crate) fn list_words_stay(&mut self, cx: &App) {
-        if self.drafts.get(super::drafts::LIST) != Some(&self.input.read(cx).content.to_string()) { return }
+        let words = self.input.read(cx).content.to_string();
+        if self.drafts.get(super::drafts::LIST) != Some(&words) { return }
         self.drafts.remove(super::drafts::LIST);
-        self.screens.drafts.set(super::drafts::LIST, "");
+        self.screens.drafts.list_taken(&words);
         self.screens.drafts.kick();
     }
     /// The uploads the hub lists above the box of the room on screen are over, and its box can post again. False: no room is shown.

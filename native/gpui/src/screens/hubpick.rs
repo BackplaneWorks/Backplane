@@ -461,6 +461,13 @@ mod tests {
                 if !returned(a, words, &here, cx) { wrong.push("next window lost"); } // i18n-ok: test
                 a.input.update(cx, |i, cx| i.set(String::new(), cx));
 
+                // A second window on this hub put its list's words away meanwhile: both are there, and this one takes only its own out again.
+                let (other, words) = ("typed in another window", "typed in this window"); // i18n-ok: test
+                drafts::save(&here, &[(drafts::LIST.to_string(), other.to_string())].into()); typed(a, words, cx); a.texts_put_away(cx);
+                if !(holds(a, &here, words) && holds(a, &here, other)) { wrong.push("another window's lost"); } // i18n-ok: test
+                a.list_words_stay(cx); if holds(a, &here, words) || !holds(a, &here, other) { wrong.push("another window's taken out"); } // i18n-ok: test
+                drafts::save(&here, &Default::default()); a.input.update(cx, |i, cx| i.set(String::new(), cx));
+
                 // The hub opens a thread: its own draft, and the list's words wait for the list.
                 let words = "typed before a thread"; // i18n-ok: test
                 a.drafts.insert("t9".into(), "its own draft".into()); a.screens.drafts.set("t9", "its own draft"); // i18n-ok: test
