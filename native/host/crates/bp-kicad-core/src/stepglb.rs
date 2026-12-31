@@ -322,7 +322,7 @@ fn step2glb_run(tool: &str, src: &str, stage: &str, detail: Option<Detail>, nice
     let parts = format!("{stage}.parts");
     let mut c = command(nice, tool); c.args([src, stage]);
     if let Some(d) = detail { c.args(d.args()); }
-    if on.is_some() { if std::fs::create_dir_all(&parts).is_err() { on = None } else { c.args(parts_args(&parts, flat())); } }
+    if on.is_some() { if std::fs::create_dir_all(&parts).is_err() { on = None } else { c.env("BACKPLANE_STEP_PROGRESSIVE", "1").args(parts_args(&parts, flat())); } }
     let started = (|| {
         let (r, w) = std::io::pipe()?;
         c.stdout(w.try_clone()?).stderr(w);

@@ -1365,6 +1365,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 if p.get("keptChunks").is_some_and(Value::is_array) { q["keptChunks"] = p["keptChunks"].clone() }
                 if p["force"] == true { q["force"] = json!(true) }
                 if p["places"] == true { q["places"] = json!(true) }
+                if p["pack"] == true { q["pack"] = json!(true) }
                 // (another machine's model comes whole: its frames pass through this hub, which keeps none of them)
                 if p["patch"] == true && !machines::is_far(th) { q["patch"] = json!(true) }
                 if leaving { q["leave"] = json!(true) }

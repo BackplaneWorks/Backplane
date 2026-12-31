@@ -602,13 +602,10 @@ export function mountViewerPane(
       return;
     }
     const labelOf = (i: number) => (i === 0 ? sheets[0].name || t("viewer.sheet.top", "Top sheet") : sheets[i].name || basename(sheets[i].file));
-    const upBtn = document.createElement("button");
-    upBtn.type = "button";
-    upBtn.className = "bp-v-btn";
+    const upBtn = viewerButton("viewer-sheet-up");
     upBtn.textContent = "↑";
     upBtn.title = t("gpui.mech.open.parent", `Open ${labelOf(parentIdx)}`, { name: labelOf(parentIdx) });
     upBtn.setAttribute("aria-label", upBtn.title);
-    upBtn.setAttribute("data-testid", "viewer-sheet-up");
     upBtn.addEventListener("click", () => openSheet(sheets[parentIdx].id, sheets[parentIdx].name));
 
     const trail = ancestorIndices(sheets, here);
@@ -629,11 +626,8 @@ export function mountViewerPane(
         cur.setAttribute("data-testid", `viewer-sheet-crumb-${idx}`);
         frag.append(cur);
       } else {
-        const crumb = document.createElement("button");
-        crumb.type = "button";
-        crumb.className = "bp-v-btn";
+        const crumb = viewerButton(`viewer-sheet-crumb-${idx}`);
         crumb.textContent = labelOf(idx);
-        crumb.setAttribute("data-testid", `viewer-sheet-crumb-${idx}`);
         crumb.addEventListener("click", () => openSheet(sheets[idx].id, sheets[idx].name));
         frag.append(crumb);
       }
@@ -654,6 +648,7 @@ export function mountViewerPane(
   let choice3d: ReturnType<typeof Board3dFn> | null = null;
   let solid3d: Solid3DViewer | null = null;
   let scWebEmbed: SolidCraftWebEmbed | null = null;
+  let scEmbedGen = 0;
   let scWebStatus: SolidCraftWebStatus | null = null;
   let mechMode: "solidcraft" | "glb" = "solidcraft";
   let scSaving = false;
@@ -705,6 +700,18 @@ export function mountViewerPane(
     history.playing = false;
   }
 
+  function errorText(err: unknown): string {
+    return err instanceof Error ? err.message : String(err);
+  }
+
+  function viewerButton(testId = "", active = false, extra = ""): HTMLButtonElement {
+    const button = document.createElement("button");
+    button.type = "button";
+    if (testId) button.setAttribute("data-testid", testId);
+    button.className = "bp-v-btn" + (extra ? " " + extra : "") + (active ? " is-on" : "");
+    return button;
+  }
+
   function stopScInstallPoll(): void {
     if (scPollTimer) {
       window.clearInterval(scPollTimer);
@@ -727,10 +734,8 @@ export function mountViewerPane(
             stopScInstallPoll();
             mechMode = "solidcraft";
             void startWatch(false);
-          } else if (!st.installing) {
-            stopScInstallPoll();
-            renderScInstallBar();
           } else {
+            if (!st.installing) stopScInstallPoll();
             renderScInstallBar();
           }
         })
@@ -769,10 +774,7 @@ export function mountViewerPane(
           n: sizeMb,
         }) + failNote;
     }
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "bp-v-btn is-primary";
-    btn.setAttribute("data-testid", "sc-web-install-btn");
+    const btn = viewerButton("sc-web-install-btn", false, "is-primary");
     btn.textContent = t("solidcraft.web.install.btn", "Install SolidCraft Web");
     btn.disabled = scWebStatus.installing;
     btn.addEventListener("click", () => {
@@ -788,7 +790,7 @@ export function mountViewerPane(
         })
         .catch((err) => {
           stopScInstallPoll();
-          setBanner(err instanceof Error ? err.message : String(err), true);
+          setBanner(errorText(err), true);
           if (scWebStatus) scWebStatus = { ...scWebStatus, installing: false };
           renderScInstallBar();
         });
@@ -802,12 +804,9 @@ export function mountViewerPane(
     if (!show) return;
     if (solidBarEl.childElementCount > 0) return;
     const add = (id: string, label: string, act: () => void, title = ""): HTMLButtonElement => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "bp-v-btn";
+      const btn = viewerButton("solid-" + id);
       btn.textContent = label;
       if (title) btn.title = title;
-      btn.setAttribute("data-testid", "solid-" + id);
       btn.addEventListener("click", act);
       solidBarEl.append(btn);
       return btn;
@@ -932,7 +931,7 @@ export function mountViewerPane(
       compareFile = "";
       activeCompareSig = "";
       clearPending();
-      setBanner(err instanceof Error ? err.message : String(err), true);
+      setBanner(errorText(err), true);
     }
   }
 
@@ -944,27 +943,21 @@ export function mountViewerPane(
     const left = document.createElement("div");
     left.className = "bp-history-group";
 
-    const prevBtn = document.createElement("button");
-    prevBtn.type = "button";
-    prevBtn.className = "bp-v-btn";
+    const prevBtn = viewerButton("history-prev");
     prevBtn.textContent = "<";
     prevBtn.title = "Older snapshot";
     prevBtn.setAttribute("aria-label", t("gpui.older", "Older"));
     prevBtn.disabled = history.refs.length === 0 || history.index >= history.refs.length - 1;
-    prevBtn.setAttribute("data-testid", "history-prev");
     prevBtn.addEventListener("click", () => {
       stopHistoryPlay();
       if (history.step(1)) void applyHistorySelection();
     });
 
-    const playBtn = document.createElement("button");
-    playBtn.type = "button";
-    playBtn.className = "bp-v-btn" + (history.playing ? " is-on" : "");
+    const playBtn = viewerButton("history-play", history.playing);
     playBtn.textContent = history.playing ? "⏸" : "▶";
     playBtn.title = history.playing ? "Pause history" : "Play history";
     playBtn.setAttribute("aria-label", history.playing ? t("history.pause", "Pause") : t("native.history.play", "Play"));
     playBtn.disabled = history.refs.length === 0;
-    playBtn.setAttribute("data-testid", "history-play");
     playBtn.addEventListener("click", () => {
       if (history.playing) {
         stopHistoryPlay();
@@ -994,24 +987,18 @@ export function mountViewerPane(
       }, 1400);
     });
 
-    const nextBtn = document.createElement("button");
-    nextBtn.type = "button";
-    nextBtn.className = "bp-v-btn";
+    const nextBtn = viewerButton("history-next");
     nextBtn.textContent = ">";
     nextBtn.title = "Newer snapshot";
     nextBtn.setAttribute("aria-label", t("gpui.newer", "Newer"));
     nextBtn.disabled = history.isLive();
-    nextBtn.setAttribute("data-testid", "history-next");
     nextBtn.addEventListener("click", () => {
       stopHistoryPlay();
       if (history.step(-1)) void applyHistorySelection();
     });
 
-    const liveBtn = document.createElement("button");
-    liveBtn.type = "button";
-    liveBtn.className = "bp-v-btn" + (!remoteOffline && history.isLive() ? " is-on" : "");
+    const liveBtn = viewerButton("history-live", !remoteOffline && history.isLive());
     liveBtn.textContent = remoteOffline ? "Offline (stale)" : "Live";
-    liveBtn.setAttribute("data-testid", "history-live");
     liveBtn.addEventListener("click", () => {
       stopHistoryPlay();
       if (history.goLive()) {
@@ -1036,12 +1023,9 @@ export function mountViewerPane(
     const right = document.createElement("div");
     right.className = "bp-history-group";
 
-    const hlBtn = document.createElement("button");
-    hlBtn.type = "button";
-    hlBtn.className = "bp-v-btn" + (history.highlightEdits ? " is-on" : "");
+    const hlBtn = viewerButton("history-highlight", history.highlightEdits);
     hlBtn.textContent = "Highlight edits";
     hlBtn.disabled = history.refs.length === 0;
-    hlBtn.setAttribute("data-testid", "history-highlight");
     hlBtn.addEventListener("click", () => {
       stopHistoryPlay();
       history.toggleHighlight();
@@ -1051,11 +1035,8 @@ export function mountViewerPane(
     const cmpWrap = document.createElement("div");
     cmpWrap.className = "bp-history-menu-wrap";
 
-    const cmpBtn = document.createElement("button");
-    cmpBtn.type = "button";
-    cmpBtn.className = "bp-v-btn" + (compareMenuOpen || !history.isLive() ? " is-on" : "");
+    const cmpBtn = viewerButton("history-compare", compareMenuOpen || !history.isLive());
     cmpBtn.disabled = history.refs.length === 0;
-    cmpBtn.setAttribute("data-testid", "history-compare");
     cmpBtn.setAttribute("aria-haspopup", "menu");
     cmpBtn.setAttribute("aria-expanded", String(compareMenuOpen));
     cmpBtn.textContent = active ? `Compare: ${active.label || active.commit.slice(0, 7)} ▾` : "Compare ▾";
@@ -1153,9 +1134,7 @@ export function mountViewerPane(
     msg.textContent = folderSilent(text) ?? text;
     card.append(msg);
     if (retryable) {
-      const retryBtn = document.createElement("button");
-      retryBtn.type = "button";
-      retryBtn.className = "bp-v-btn is-primary";
+      const retryBtn = viewerButton("", false, "is-primary");
       retryBtn.textContent = t("tools.retry", "Retry");
       retryBtn.addEventListener("click", retry ?? (() => void startWatch(true)));
       card.append(retryBtn);
@@ -1188,24 +1167,18 @@ export function mountViewerPane(
     const acts = document.createElement("div");
     acts.className = "bp-mech-broken-acts";
     if (lastGoodMech && lastGoodMech !== cat.rel) {
-      const back = document.createElement("button");
-      back.type = "button";
-      back.className = "bp-v-btn is-primary";
+      const back = viewerButton("", false, "is-primary");
       back.textContent = t("gpui.mech.broken.back", "Back to {name}", { name: basename(lastGoodMech) });
       back.addEventListener("click", () => pickMech(lastGoodMech));
       acts.append(back);
     }
-    const other = document.createElement("button");
-    other.type = "button";
-    other.className = "bp-v-btn";
+    const other = viewerButton();
     other.textContent = t("gpui.mech.broken.other", "Open another file");
     other.addEventListener("click", () => {
       mechUi.open = true;
       renderHeader();
     });
-    const retry = document.createElement("button");
-    retry.type = "button";
-    retry.className = "bp-v-btn";
+    const retry = viewerButton();
     retry.textContent = t("tools.retry", "Retry");
     // a design mid-write reads again (the catalog re-reads a file whose size or time changed)
     retry.addEventListener("click", () => void startWatch(true));
@@ -1264,9 +1237,7 @@ export function mountViewerPane(
       (page === "board" || page === "schematic" || page === "3d" || page === "split")
     ) {
       for (const b of filesInfo.edaBackends) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "bp-v-btn" + (filesInfo.cad === b ? " is-on" : "");
+        const btn = viewerButton("", filesInfo.cad === b);
         btn.dataset.edaBackend = b;
         btn.textContent = b === "kicad" ? "KiCad" : b;
         btn.setAttribute("aria-pressed", filesInfo.cad === b ? "true" : "false");
@@ -1283,7 +1254,7 @@ export function mountViewerPane(
               renderHeader();
               void startWatch(true);
             } catch (err) {
-              setBanner(err instanceof Error ? err.message : String(err), true);
+              setBanner(errorText(err), true);
             }
           })();
         });
@@ -1315,11 +1286,8 @@ export function mountViewerPane(
     }
 
     if (isLayerPage(page)) {
-      const layersBtn = document.createElement("button");
-      layersBtn.type = "button";
-      layersBtn.className = "bp-v-btn" + (layersOpen ? " is-on" : "");
+      const layersBtn = viewerButton("viewer-layers-btn", layersOpen);
       kicadLabel(layersBtn, "layers", lastLayers?.layerHead || "Layers");
-      layersBtn.setAttribute("data-testid", "viewer-layers-btn");
       layersBtn.addEventListener("click", () => {
         layersOpen = !layersOpen;
         layersPop.hidden = !layersOpen;
@@ -1331,11 +1299,8 @@ export function mountViewerPane(
 
     const schSheets = activeSheets();
     if (page === "schematic" && schSheets.length > 1) {
-      const sheetsBtn = document.createElement("button");
-      sheetsBtn.type = "button";
-      sheetsBtn.className = "bp-v-btn" + (sheetsOpen ? " is-on" : "");
+      const sheetsBtn = viewerButton("viewer-sheets-btn", sheetsOpen);
       sheetsBtn.textContent = t("gpui.c.sheets.count", `Sheets (${schSheets.length})`, { n: schSheets.length });
-      sheetsBtn.setAttribute("data-testid", "viewer-sheets-btn");
       sheetsBtn.addEventListener("click", () => {
         sheetsOpen = !sheetsOpen;
         if (sheetsOpen) {
@@ -1354,13 +1319,10 @@ export function mountViewerPane(
     renderSheetStrip();
 
     if (page === "board" || page === "schematic") {
-      const editBtn = document.createElement("button");
-      editBtn.type = "button";
-      editBtn.className = "bp-v-btn" + (kicadEditMode ? " is-on" : "");
+      const editBtn = viewerButton("viewer-kicad-edit-btn", kicadEditMode);
       kicadLabel(editBtn, "select", t("viewer.edit", "Edit"));
       editBtn.title = "Toggle Backplane-eCAD interactive editor";
       editBtn.setAttribute("aria-pressed", String(kicadEditMode));
-      editBtn.setAttribute("data-testid", "viewer-kicad-edit-btn");
       editBtn.addEventListener("click", () => {
         kicadEditMode = editAsked = !kicadEditMode;
         if (kicadEditMode) {
@@ -1383,9 +1345,7 @@ export function mountViewerPane(
     const mechBroken = page === "mech" && mechCat?.role === "broken" && mechCat.rel === selectedMech;
     if (page === "mech" && selectedMech && isSolidCraftCad(selectedMech) && scWebStatus?.installed && !mechBroken) {
       if (scWebEmbed !== null && !isImportOnlyStep(selectedMech)) {
-        const saveBtn = document.createElement("button");
-        saveBtn.type = "button";
-        saveBtn.className = "bp-v-btn is-primary";
+        const saveBtn = viewerButton("viewer-sc-save", false, "is-primary");
         saveBtn.textContent = scSaving
           ? t("solidcraft.web.saving", "Saving…")
           : t("solidcraft.web.save", "Save");
@@ -1393,7 +1353,6 @@ export function mountViewerPane(
         if (scWebStatus.copy) {
           saveBtn.title = t("solidcraft.web.readonly", "Read-only copy: edits cannot be saved.");
         }
-        saveBtn.setAttribute("data-testid", "viewer-sc-save");
         saveBtn.addEventListener("click", () => {
           if (!scWebEmbed || !scReady || scSaving || scWebStatus?.copy) return;
           scSaving = true;
@@ -1402,14 +1361,11 @@ export function mountViewerPane(
         });
         controlsEl.append(saveBtn);
       }
-      const toggleBtn = document.createElement("button");
-      toggleBtn.type = "button";
-      toggleBtn.className = "bp-v-btn";
+      const toggleBtn = viewerButton("viewer-sc-toggle");
       toggleBtn.textContent =
         scWebEmbed !== null
           ? t("solidcraft.web.preview", "Fast preview")
           : t("solidcraft.web.open", "SolidCraft Web");
-      toggleBtn.setAttribute("data-testid", "viewer-sc-toggle");
       toggleBtn.addEventListener("click", () => {
         mechMode = scWebEmbed !== null ? "glb" : "solidcraft";
         void startWatch(false);
@@ -1418,11 +1374,8 @@ export function mountViewerPane(
     }
 
     if ((page === "board" || page === "schematic" || page === "3d" || page === "mech" || page === "gerbers") && !mechBroken) {
-      const fitBtn = document.createElement("button");
-      fitBtn.type = "button";
-      fitBtn.className = "bp-v-btn";
+      const fitBtn = viewerButton("viewer-fit-btn");
       kicadLabel(fitBtn, "fit", "Fit");
-      fitBtn.setAttribute("data-testid", "viewer-fit-btn");
       fitBtn.addEventListener("click", () => {
         plot2d?.fit();
         solid3d?.fit();
@@ -1433,32 +1386,26 @@ export function mountViewerPane(
     }
 
     if ((page === "board" || page === "schematic") && api.hub.hasFeature("follow")) {
-      const followBtn = document.createElement("button");
-      followBtn.type = "button";
-      followBtn.className = "bp-v-btn" + (followOn && !followPaused ? " is-on" : "");
+      const followBtn = viewerButton("viewer-follow-btn", followOn && !followPaused);
       const followText = followOn
         ? followPaused
           ? t("gpui.follow.paused", "Follow (paused)")
           : "Follow agent"
         : "Follow agent";
       kicadLabel(followBtn, "cross-probe", followText);
-      followBtn.setAttribute("data-testid", "viewer-follow-btn");
       followBtn.addEventListener("click", () => void toggleFollow());
       controlsEl.append(followBtn);
     }
 
     if (page === "mech" && api.setViewerFullscreen) {
       const fsOn = Boolean(api.isViewerFullscreen?.());
-      const fsBtn = document.createElement("button");
-      fsBtn.type = "button";
-      fsBtn.className = "bp-v-btn" + (fsOn ? " is-on" : "");
+      const fsBtn = viewerButton("viewer-fullscreen-btn", fsOn);
       fsBtn.textContent = fsOn
         ? t("gpui.c.kicad.exit.full.screen", "Exit full screen")
         : t("gpui.c.kicad.full.screen", "Full screen");
       fsBtn.title = fsOn
         ? t("gpui.c.solidcraft.exit.full.tip", "Restore the chat and sidebar (Esc)")
         : t("gpui.c.solidcraft.full.tip", "Expand SolidCraft to fill the window (Esc to restore)");
-      fsBtn.setAttribute("data-testid", "viewer-fullscreen-btn");
       fsBtn.addEventListener("click", () => {
         api.setViewerFullscreen?.(!Boolean(api.isViewerFullscreen?.()));
         renderHeader();
@@ -1468,13 +1415,10 @@ export function mountViewerPane(
 
     const gerbersState = gerbersControlState(Boolean(filesInfo.hasGerbers), page);
     if (gerbersState) {
-      const gBtn = document.createElement("button");
-      gBtn.type = "button";
-      gBtn.className = "bp-v-btn" + (gerbersState.active ? " is-on" : "");
+      const gBtn = viewerButton("viewer-gerbers-btn", gerbersState.active);
       gBtn.textContent = gerbersState.label;
       gBtn.title = gerbersState.title;
       gBtn.setAttribute("aria-pressed", gerbersState.active ? "true" : "false");
-      gBtn.setAttribute("data-testid", "viewer-gerbers-btn");
       gBtn.addEventListener("click", () => {
         const next = page === "gerbers" ? "board" : "gerbers";
         stopHistoryPlay();
@@ -1502,14 +1446,11 @@ export function mountViewerPane(
     const layout = api.getSplitEntry?.() ?? (board ? {id:"split", label:"Split", icon:"split", state:"off" as const} : undefined);
     const splitState = api.toggleSplit ? splitControlState(layout, page) : null;
     if (splitState) {
-      const splitBtn = document.createElement("button");
-      splitBtn.type = "button";
-      splitBtn.className = "bp-v-btn bp-v-icon" + (splitState.active ? " is-on" : "");
+      const splitBtn = viewerButton("viewer-split-btn", splitState.active, "bp-v-icon");
       splitBtn.disabled = splitState.disabled;
       splitBtn.title = splitState.title;
       splitBtn.setAttribute("aria-label", splitState.label);
       splitBtn.setAttribute("aria-pressed", splitState.active ? "true" : "false");
-      splitBtn.setAttribute("data-testid", "viewer-split-btn");
       splitBtn.appendChild(makeSplitIcon());
       if (!splitState.disabled) {
         splitBtn.addEventListener("click", () => api.toggleSplit?.(board));
@@ -1518,13 +1459,10 @@ export function mountViewerPane(
     }
 
     if (api.popOut && canPopOut(page)) {
-      const popBtn = document.createElement("button");
-      popBtn.type = "button";
-      popBtn.className = "bp-v-btn bp-v-icon";
+      const popBtn = viewerButton("viewer-popout-btn", false, "bp-v-icon");
       const popLabel = t("gpui.c.term.pop", "Pop out");
       popBtn.title = `${popLabel} (${t("web.popout.tip", "a window of its own")})`;
       popBtn.setAttribute("aria-label", popLabel);
-      popBtn.setAttribute("data-testid", "viewer-popout-btn");
       popBtn.appendChild(makePopIcon(false));
       popBtn.addEventListener("click", () => api.popOut?.(page, currentTargetPath() ? { path: currentTargetPath() } : undefined));
       controlsEl.append(popBtn);
@@ -1534,13 +1472,10 @@ export function mountViewerPane(
 
     // the popped-out window has one exit, its header's Dock back: no ✕ here
     if (api.hideClose) return;
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "bp-v-btn bp-v-close";
+    const closeBtn = viewerButton("viewer-close-btn", false, "bp-v-close");
     closeBtn.textContent = "✕";
     closeBtn.title = t("common.close", "Close");
     closeBtn.setAttribute("aria-label", t("common.close", "Close"));
-    closeBtn.setAttribute("data-testid", "viewer-close-btn");
     closeBtn.addEventListener("click", () => api.closeViewer());
     controlsEl.append(closeBtn);
   }
@@ -1558,9 +1493,7 @@ export function mountViewerPane(
     title.textContent = lastLayers.layerHead || "Layers";
     head.append(title);
     if (lastLayers.layerReset) {
-      const resetBtn = document.createElement("button");
-      resetBtn.type = "button";
-      resetBtn.className = "bp-v-btn";
+      const resetBtn = viewerButton();
       resetBtn.textContent = "Reset";
       resetBtn.addEventListener("click", () => void syncLayers("reset", ""));
       head.append(resetBtn);
@@ -1571,9 +1504,7 @@ export function mountViewerPane(
       const modes = document.createElement("div");
       modes.className = "bp-v-layers-modes";
       ["All", "Dim", "Only"].forEach((lbl, idx) => {
-        const b = document.createElement("button");
-        b.type = "button";
-        b.className = "bp-v-btn" + (lastLayers?.layerMode === idx ? " is-on" : "");
+        const b = viewerButton("", lastLayers?.layerMode === idx);
         b.textContent = lbl;
         b.addEventListener("click", () => void syncLayers("mode", String(idx)));
         modes.append(b);
@@ -1704,7 +1635,7 @@ export function mountViewerPane(
           const r = await api.hub.rpc<{ optimized?: number; considered?: number }>("viewer.optimize", { key, thread: threadId, kind: "track", net, layer: field("layer"), at: [on[0] / 1000, on[1] / 1000], scope });
           note.textContent = `${r.optimized ?? 0}/${r.considered ?? 0}`;
         } catch (e) {
-          note.textContent = e instanceof Error ? e.message : String(e);
+          note.textContent = errorText(e);
         }
         note.hidden = false;
         for (const x of bar.querySelectorAll("button")) (x as HTMLButtonElement).disabled = false;
@@ -1818,7 +1749,13 @@ export function mountViewerPane(
   let handMod: typeof import("./mark-hand") | null = null;
   const hand = (view: HandView | Plot2DViewer) => handMod!.markHand(view, api, () => ({ page, threadId, selectedMech, selectedPath, filesInfo, activePlotKey, activeKeys, watchGen, plot2d, solid3d }), clearProbe, setBanner);
 
-  function clearStage(): void {
+  function closeScWeb(): void {
+    scWebEmbed?.destroy();
+    scWebEmbed = null;
+    stage.replaceChildren();
+  }
+
+  function clearStage(keepScWeb = false): void {
     activePane?.destroy();
     activePane = null;
     activeTerm?.destroy();
@@ -1834,13 +1771,11 @@ export function mountViewerPane(
     choice3d = null;
     solid3d?.destroy();
     solid3d = null;
-    scWebEmbed?.destroy();
-    scWebEmbed = null;
+    if (!keepScWeb) closeScWeb();
     scReady = false;
     scSaving = false;
     scInstallBarEl.hidden = true;
     scInstallBarEl.replaceChildren();
-    stage.replaceChildren();
     layersOpen = false;
     layersPop.hidden = true;
     infoEl.hidden = true;
@@ -2004,7 +1939,14 @@ export function mountViewerPane(
     heldModel.clear();
     watchPending = false;
     clearPending();
-    clearStage();
+    const keepWarmScWeb =
+      !force &&
+      page === "mech" &&
+      scReady && // A frame still booting can miss the open message.
+      scWebEmbed !== null &&
+      mechMode === "solidcraft" &&
+      Boolean(scWebStatus?.installed);
+    clearStage(keepWarmScWeb);
     renderHeader();
     renderSolidBar();
     renderHistoryBar();
@@ -2084,7 +2026,7 @@ export function mountViewerPane(
           },
           (err: unknown) => {
             if (gen !== watchGen) return;
-            setOverlay("error", err instanceof Error ? err.message : String(err), true);
+            setOverlay("error", errorText(err), true);
           }
         );
       }
@@ -2153,6 +2095,11 @@ export function mountViewerPane(
       return viewer;
     }
     if (page === "mech") {
+      // Fire solidcraft.web.status in parallel with mech.list (and reuse cached status once installed)
+      // to avoid a sequential RPC round-trip before booting or reusing SolidCraft Web.
+      const scStatus = scWebStatus?.installed
+        ? scWebStatus
+        : api.hub.rpc<SolidCraftWebStatus>("solidcraft.web.status", {}).catch(() => null);
       try {
         // an agent's viewer_show (selectedPath) names the file; else the one chosen here (this session, then this browser's last
         // for the thread); the hub's catalog answers with the file it shows: that one if listed, else the project's default
@@ -2184,37 +2131,46 @@ export function mountViewerPane(
       } catch (err) {
         if (gen !== watchGen) return;
         if (mechParts.length === 0) {
-          setOverlay("error", err instanceof Error ? err.message : String(err), true);
+          if (scWebEmbed) closeScWeb();
+          setOverlay("error", errorText(err), true);
           return;
         }
       }
       if (!selectedMech) {
+        if (scWebEmbed) closeScWeb();
         setOverlay("empty", t("gpui.rail.no.mech", "No mechanical parts in this project"), false);
         return;
       }
       // a design the hub could not read: its reason (file and line) in the page, never handed to the editor to fail again; the
       // picker and the strip stay usable above it
       if (mechCat && mechCat.role === "broken" && mechCat.rel === selectedMech) {
+        if (scWebEmbed) closeScWeb();
         showBrokenMech(mechCat);
         return;
       }
       lastGoodMech = selectedMech;
       if (isSolidCraftCad(selectedMech)) {
-        try {
-          scWebStatus = await api.hub.rpc<SolidCraftWebStatus>("solidcraft.web.status", {});
-        } catch {
-          scWebStatus = null;
-        }
+        const current = await scStatus;
         if (gen !== watchGen) return;
+        scWebStatus = current;
         if (scWebStatus?.installed && mechMode === "solidcraft") {
           void api.hub.rpc("viewer.watch", { thread: threadId, kind: "" }).catch(() => {});
           solidBarEl.hidden = true;
           scInstallBarEl.hidden = true;
-          setOverlay("loading", t("solidcraft.web.loading", "Loading SolidCraft Web…"));
           scReady = false;
-          scWebEmbed = new SolidCraftWebEmbed(stage, threadId, selectedMech, light, Boolean(scWebStatus.copy) || isImportOnlyStep(selectedMech), {
+          scEmbedGen = gen;
+          const readOnly = Boolean(scWebStatus.copy) || isImportOnlyStep(selectedMech);
+          if (scWebEmbed) {
+            // Reuse the warm SolidCraft Web WASM iframe instead of tearing down and rebooting the engine.
+            setOverlay("loading", t("solidcraft.web.stage.open", "Opening {name}…", { name: basename(selectedMech) }));
+            scWebEmbed.open(threadId, selectedMech, readOnly, mechLinks());
+            renderHeader();
+            return;
+          }
+          setOverlay("loading", t("solidcraft.web.loading", "Loading SolidCraft Web…"));
+          scWebEmbed = new SolidCraftWebEmbed(stage, threadId, selectedMech, light, readOnly, {
             onStage: (scStage, detail, done, total) => {
-              if (gen !== watchGen || scReady) return;
+              if (scEmbedGen !== watchGen || scReady) return;
               const name = detail || basename(selectedMech);
               let text = t("solidcraft.web.loading", "Loading SolidCraft Web…");
               switch (scStage) {
@@ -2222,10 +2178,8 @@ export function mountViewerPane(
                   text = t("solidcraft.web.stage.fetch", "Loading {name}…", { name });
                   break;
                 case "engine":
-                  text = t("solidcraft.web.stage.engine.for", "Loading the CAD engine for {name}…", { name: basename(selectedMech) });
-                  break;
                 case "wasm":
-                  if (total > 0) {
+                  if (scStage === "wasm" && total > 0) {
                     const pct = Math.min(100, Math.max(0, Math.round((done / total) * 100)));
                     text = t("solidcraft.web.stage.wasm.for", "Loading the CAD engine for {name} ({pct}%)…", { name: basename(selectedMech), pct });
                   } else {
@@ -2245,25 +2199,25 @@ export function mountViewerPane(
               setOverlay("loading", text);
             },
             onReady: (_, warning) => {
-              if (gen !== watchGen) return;
+              if (scEmbedGen !== watchGen) return;
               scReady = true;
               setOverlay("none");
               setBanner(warning, Boolean(warning));
               renderHeader();
             },
             onSaving: () => {
-              if (gen !== watchGen) return;
+              if (scEmbedGen !== watchGen) return;
               scSaving = true;
               renderHeader();
             },
             onSaved: (savedPath) => {
-              if (gen !== watchGen) return;
+              if (scEmbedGen !== watchGen) return;
               scSaving = false;
               renderHeader();
               setBanner(t("solidcraft.web.saved", "Saved {name}", { name: basename(savedPath) }), false);
             },
             onError: (op, msg) => {
-              if (gen !== watchGen) return;
+              if (scEmbedGen !== watchGen) return;
               scSaving = false;
               renderHeader();
               setBanner(msg, true);
@@ -2274,6 +2228,7 @@ export function mountViewerPane(
           return;
         }
       }
+      if (scWebEmbed) closeScWeb();
       const SolidCtor = await solidCtor();
       if (!SolidCtor || gen !== watchGen) return;
       solid3d = createSolidViewer(SolidCtor, stage);
@@ -2335,7 +2290,7 @@ export function mountViewerPane(
       return;
     }
 
-    const params: Record<string, unknown> = { thread: threadId, places: true, patch: true }; // equal parts of a 3D model come once (mesh-worker.ts unfold), a changed one as a patch (byte-patch.ts)
+    const params: Record<string, unknown> = { thread: threadId, places: true, pack: true, patch: true }; // equal parts of a 3D model come once (mesh-worker.ts decodeSolidWithSame), its meshes packed (mesh-pack.ts), a changed one as a patch (byte-patch.ts)
     if (force) params.force = true;
 
     if (page === "mech") {
@@ -2377,7 +2332,7 @@ export function mountViewerPane(
       watchPending = false;
       activeKeys.clear();
       clearPending();
-      const msg = err instanceof Error ? err.message : String(err);
+      const msg = errorText(err);
       const permanent = /no gerbers|not in this project|another machine/i.test(msg);
       setOverlay(permanent ? "empty" : "error", msg, !permanent);
     }

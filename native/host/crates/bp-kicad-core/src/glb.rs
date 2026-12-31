@@ -15,6 +15,7 @@
 //! of JSON. Past either the file answers `TooBig` (child takes about 300 bytes of memory per byte of a GLB, so a file this
 //! size never finished there).
 use super::fl;
+use std::borrow::Cow;
 
 /// Colours are 0xTTRRGGBB: TT is transparency (0 opaque, 255 clear), so an opaque colour is the plain 0xRRGGBB.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,50 +34,105 @@ pub struct TooBig;
 #[derive(Clone, Debug, PartialEq)]
 pub enum J { Null, Flag(bool), Num(String), Str(String), Arr(Vec<J>), Obj(Vec<(String, J)>),
     /// a node's `matrix` as numbers at once: a model has one for every place of a repeated solid, and as texts they were most of the memory
-    Matrix(Vec<f32>) }
+    Matrix(Vec<f32>),
+    /// a primitive's `extras.faces` as u32s at once: avoids per-number String allocations on large STEP meshes
+    U32s(Vec<u32>) }
 static NULL: J = J::Null;
 
-enum Tok { Open(bool), Close, Colon, Comma, Str(String), Num(String), Word(String), Bad }
+enum Tok<'a> { Open(bool), Close, Colon, Comma, Str(Cow<'a, str>), Num(&'a str), Word(&'a str), Bad }
 
 /// A JSON text's tokens, each given to `out` as it is read (all of them at once are many times the text), until `out` ends it.
-fn lex<E>(s: &str, mut out: impl FnMut(Tok) -> Result<(), E>) -> Result<(), E> {
-    #[derive(PartialEq)]
-    enum St { Idle, Str, Esc, Uni(u32, u32), Atom(bool), Bad }
-    let mut st = St::Idle; let mut acc = String::new();
-    fn atom(acc: &mut String, num: bool) -> Tok { let t = std::mem::take(acc); if num { Tok::Num(t) } else { Tok::Word(t) } }
-    for c in s.chars() {
-        // a finished atom's character is lexed from idle (Lex.atom.step)
-        if let St::Atom(num) = st {
-            if matches!(c, '[' | '{' | ']' | '}' | '"' | ':' | ',') || (c as u32) <= 32 { out(atom(&mut acc, num))?; st = St::Idle } else { acc.push(c); continue }
-        }
-        match st {
-            St::Bad => break,
-            St::Idle => match c {
-                '[' => out(Tok::Open(false))?, '{' => out(Tok::Open(true))?, ']' | '}' => out(Tok::Close)?,
-                '"' => { acc.clear(); st = St::Str } ':' => out(Tok::Colon)?, ',' => out(Tok::Comma)?,
-                c if (c as u32) <= 32 => {}
-                c => { acc.clear(); acc.push(c); st = St::Atom(c == '-' || c.is_ascii_digit()) }
-            },
-            St::Str => match c { '"' => { out(Tok::Str(std::mem::take(&mut acc)))?; st = St::Idle } '\\' => st = St::Esc, c => acc.push(c) },
-            St::Esc => { st = St::Str; match c { 'u' => st = St::Uni(4, 0), 'n' => acc.push('\n'), 't' => acc.push('\t'), 'r' => acc.push('\r'), 'b' => acc.push('\u{8}'), 'f' => acc.push('\u{c}'), c => acc.push(c) } }
-            St::Uni(left, code) => match c.to_digit(16) {
-                None => st = St::Bad,
-                Some(d) => { let code = (code << 4) | d; if left == 1 { acc.push(char::from_u32(code).unwrap_or('\u{fffd}')); st = St::Str } else { st = St::Uni(left - 1, code) } }
-            },
-            St::Atom(_) => unreachable!(),
+fn lex<'a, E>(s: &'a str, mut out: impl FnMut(Tok<'a>) -> Result<(), E>) -> Result<(), E> {
+    let b = s.as_bytes();
+    let len = b.len();
+    let mut i = 0usize;
+    let mut acc = String::new();
+    while i < len {
+        let c = b[i];
+        if c <= 32 { i += 1; continue }
+        match c {
+            b'[' => { i += 1; out(Tok::Open(false))?; }
+            b'{' => { i += 1; out(Tok::Open(true))?; }
+            b']' | b'}' => { i += 1; out(Tok::Close)?; }
+            b':' => { i += 1; out(Tok::Colon)?; }
+            b',' => { i += 1; out(Tok::Comma)?; }
+            b'"' => {
+                i += 1;
+                let start = i;
+                while i < len && b[i] != b'"' && b[i] != b'\\' { i += 1; }
+                if i < len && b[i] == b'"' {
+                    let sl = &s[start..i];
+                    i += 1;
+                    out(Tok::Str(Cow::Borrowed(sl)))?;
+                } else {
+                    acc.clear();
+                    acc.push_str(&s[start..i]);
+                    let mut closed = false;
+                    while i < len {
+                        let ch = b[i];
+                        if ch == b'"' { i += 1; closed = true; break }
+                        if ch == b'\\' {
+                            i += 1;
+                            if i >= len { out(Tok::Bad)?; return Ok(()) }
+                            match b[i] {
+                                b'u' => {
+                                    i += 1;
+                                    if i + 4 > len { out(Tok::Bad)?; return Ok(()) }
+                                    let mut code = 0u32;
+                                    for k in 0..4 {
+                                        let Some(d) = (b[i + k] as char).to_digit(16) else { out(Tok::Bad)?; return Ok(()) };
+                                        code = (code << 4) | d;
+                                    }
+                                    i += 4;
+                                    acc.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                                }
+                                b'n' => { acc.push('\n'); i += 1; }
+                                b't' => { acc.push('\t'); i += 1; }
+                                b'r' => { acc.push('\r'); i += 1; }
+                                b'b' => { acc.push('\u{8}'); i += 1; }
+                                b'f' => { acc.push('\u{c}'); i += 1; }
+                                _ => {
+                                    let ch_full = s[i..].chars().next().unwrap();
+                                    acc.push(ch_full);
+                                    i += ch_full.len_utf8();
+                                }
+                            }
+                        } else {
+                            let seg = i;
+                            while i < len && b[i] != b'"' && b[i] != b'\\' { i += 1; }
+                            acc.push_str(&s[seg..i]);
+                        }
+                    }
+                    if closed { out(Tok::Str(Cow::Owned(std::mem::take(&mut acc))))?; }
+                    else { out(Tok::Bad)?; return Ok(()) }
+                }
+            }
+            _ => {
+                let start = i;
+                let num = c == b'-' || c.is_ascii_digit();
+                i += 1;
+                while i < len {
+                    let ch = b[i];
+                    if ch <= 32 || matches!(ch, b'[' | b'{' | b']' | b'}' | b'"' | b':' | b',') { break }
+                    i += 1;
+                }
+                let sl = &s[start..i];
+                out(if num { Tok::Num(sl) } else { Tok::Word(sl) })?;
+            }
         }
     }
-    match st { St::Idle => {} St::Atom(num) => out(atom(&mut acc, num))?, _ => out(Tok::Bad)? }
     Ok(())
 }
 
 /// Json.parse: the value of a JSON text, None when malformed (Parse.fin), Err past `MOST_DEPTH`.
 pub fn parse(s: &str) -> Result<Option<J>, TooBig> {
-    enum Frame { Arr(Vec<J>), Obj(Vec<(String, J)>, Option<String>) }
+    enum Frame { Arr(Vec<J>), Matrix(Vec<f32>), U32s(Vec<u32>), Obj(Vec<(String, J)>, Option<String>) }
     fn put(stack: &mut Vec<Frame>, top: &mut Option<J>, v: J) -> bool {
         match stack.last_mut() {
             None => *top = Some(v),
             Some(Frame::Arr(a)) => a.push(v),
+            Some(Frame::Matrix(a)) => a.push(v.f32()),
+            Some(Frame::U32s(a)) => { if let J::Num(r) = v { a.push(u32_read(&r).unwrap_or(0)); } }
             Some(Frame::Obj(a, k)) => match (k.take(), v) { (Some(k), v) => a.push((k, v)), (None, J::Str(s)) => *k = Some(s), _ => return false },
         }
         true
@@ -86,17 +142,43 @@ pub fn parse(s: &str) -> Result<Option<J>, TooBig> {
     let read = lex(s, |t| {
         top = None; // a token after a finished value leaves none (Parse.tok)
         let ok = match t {
-            Tok::Open(o) => { stack.push(if o { Frame::Obj(vec![], None) } else { Frame::Arr(vec![]) }); if stack.len() > MOST_DEPTH { return Err(Some(TooBig)) } true }
+            Tok::Open(o) => {
+                let f = if o {
+                    Frame::Obj(vec![], None)
+                } else {
+                    match stack.last() {
+                        Some(Frame::Obj(_, Some(k))) if k == "matrix" => Frame::Matrix(Vec::with_capacity(16)),
+                        Some(Frame::Obj(_, Some(k))) if k == "faces" => Frame::U32s(Vec::new()),
+                        _ => Frame::Arr(vec![]),
+                    }
+                };
+                stack.push(f);
+                if stack.len() > MOST_DEPTH { return Err(Some(TooBig)) }
+                true
+            }
             Tok::Close => match stack.pop() {
                 None => false,
-                Some(Frame::Arr(a)) if matches!(stack.last(), Some(Frame::Obj(_, Some(k))) if k == "matrix") => put(&mut stack, &mut top, J::Matrix(a.iter().map(J::f32).collect())),
+                Some(Frame::Matrix(a)) => put(&mut stack, &mut top, J::Matrix(a)),
+                Some(Frame::U32s(a)) => put(&mut stack, &mut top, J::U32s(a)),
                 Some(Frame::Arr(a)) => put(&mut stack, &mut top, J::Arr(a)),
                 Some(Frame::Obj(a, _)) => put(&mut stack, &mut top, J::Obj(a)),
             },
             Tok::Colon | Tok::Comma => true,
-            Tok::Str(s) => put(&mut stack, &mut top, J::Str(s)),
-            Tok::Num(r) => put(&mut stack, &mut top, J::Num(r)),
-            Tok::Word(w) => put(&mut stack, &mut top, match w.as_str() { "true" => J::Flag(true), "false" => J::Flag(false), _ => J::Null }),
+            Tok::Str(s) => match stack.last_mut() {
+                Some(Frame::Matrix(a)) => { a.push(0.0); true }
+                Some(Frame::U32s(_)) => true,
+                _ => put(&mut stack, &mut top, J::Str(s.into_owned())),
+            },
+            Tok::Num(r) => match stack.last_mut() {
+                Some(Frame::Matrix(a)) => { a.push(fl::read(r).unwrap_or(0.0)); true }
+                Some(Frame::U32s(a)) => { a.push(u32_read(r).unwrap_or(0)); true }
+                _ => put(&mut stack, &mut top, J::Num(r.to_string())),
+            },
+            Tok::Word(w) => match stack.last_mut() {
+                Some(Frame::Matrix(a)) => { a.push(0.0); true }
+                Some(Frame::U32s(_)) => true,
+                _ => put(&mut stack, &mut top, match w { "true" => J::Flag(true), "false" => J::Flag(false), _ => J::Null }),
+            },
             Tok::Bad => false,
         };
         if ok { Ok(()) } else { Err(None) }
@@ -109,7 +191,13 @@ pub fn parse(s: &str) -> Result<Option<J>, TooBig> {
 pub fn u32_read(s: &str) -> Option<u32> {
     if s.is_empty() { return None }
     let mut acc = 0u32;
-    for c in s.chars() { let n = acc.wrapping_mul(10).wrapping_add((c as u32).wrapping_sub(48)); if n / 10 != acc { return None } acc = n }
+    for b in s.bytes() {
+        let d = (b as u32).wrapping_sub(48);
+        if d > 9 { return None }
+        let n = acc.wrapping_mul(10).wrapping_add(d);
+        if n / 10 != acc { return None }
+        acc = n;
+    }
     Some(acc)
 }
 impl J {
@@ -123,7 +211,14 @@ impl J {
     fn nums(&self, key: &str) -> Vec<f32> { if let Some(J::Matrix(m)) = self.get(key) { return m.clone() } self.get_obj(key).elems().iter().map(J::f32).collect() }
     fn f32(&self) -> f32 { if let J::Num(r) = self { fl::read(r).unwrap_or(0.0) } else { 0.0 } }
     /// Glb.u32s: an array field's numbers as U32 (0 for one that does not read), what is no number left out
-    fn u32s(&self, key: &str) -> Vec<u32> { self.get_obj(key).elems().iter().filter_map(|j| if let J::Num(r) = j { Some(u32_read(r).unwrap_or(0)) } else { None }).collect() }
+    fn u32s(&self, key: &str) -> Vec<u32> {
+        if let Some(J::U32s(u)) = self.get(key) { return u.clone() }
+        self.get_obj(key).elems().iter().filter_map(|j| if let J::Num(r) = j { Some(u32_read(r).unwrap_or(0)) } else { None }).collect()
+    }
+    fn u32_slice(&self, key: &str) -> Cow<'_, [u32]> {
+        if let Some(J::U32s(u)) = self.get(key) { return Cow::Borrowed(u) }
+        Cow::Owned(self.u32s(key))
+    }
 }
 fn nth(xs: &[f32], n: usize, d: f32) -> f32 { xs.get(n).copied().unwrap_or(d) }
 
@@ -174,9 +269,9 @@ impl M4 {
 
 // Accessors ---------------------------------------------------------------------------------------------------------------------
 
-/// where an accessor's elements are: byte start, element count, stride, component type and the byte length that covers them all
+/// where an accessor's elements are: byte start, element count, stride, component type, normalized flag, and byte length
 #[derive(Clone, Copy, Debug)]
-struct Acc { start: u32, count: u32, stride: u32, ct: u32, len: u32 }
+struct Acc { start: u32, count: u32, stride: u32, ct: u32, len: u32, norm: bool }
 fn csize(ct: u32) -> u32 { if ct <= 5121 { 1 } else if ct <= 5123 { 2 } else { 4 } }
 fn ncomp(t: &str) -> u32 { match t { "SCALAR" => 1, "VEC2" => 2, "VEC3" => 3, "VEC4" => 4, _ => 16 } }
 impl Acc {
@@ -185,7 +280,8 @@ impl Acc {
         let (start, count, vstride) = (v.get_u32("byteOffset", 0).wrapping_add(a.get_u32("byteOffset", 0)), a.get_u32("count", 0), v.get_u32("byteStride", 0));
         let esize = csize(ct).wrapping_mul(ncomp(a.get_str("type", "SCALAR")));
         let stride = if vstride == 0 { esize } else { vstride };
-        Acc { start, count, stride, ct, len: if count == 0 { 0 } else { stride.wrapping_mul(count - 1).wrapping_add(esize) } }
+        let norm = matches!(a.get("normalized"), Some(J::Flag(true)));
+        Acc { start, count, stride, ct, len: if count == 0 { 0 } else { stride.wrapping_mul(count - 1).wrapping_add(esize) }, norm }
     }
 }
 /// The BIN chunk as a zero-copy byte slice truncated to whole 4-byte words (a partial last word is not read).
@@ -214,24 +310,67 @@ fn word_at(bs: &[u8], at: u64) -> u32 { // Bytes.u32 of what is left: 0 when und
 }
 #[inline]
 fn f32_le(b: &[u8]) -> f32 { f32::from_le_bytes([b[0], b[1], b[2], b[3]]) }
-/// Pos.of: an accessor's positions in world space
+/// Pos.of: an accessor's positions in world space (supports FLOAT plus KHR_mesh_quantization INT8/UINT8/INT16/UINT16, normalized or raw)
 fn positions(a: &Acc, bin: &Bin, m: &M4) -> Result<Vec<[f32; 3]>, TooBig> {
+    let is_id = *m == ID;
+    if matches!(a.ct, 5120 | 5121 | 5122 | 5123) {
+        if a.count as usize > 3 * MOST_TRIS { return Err(TooBig) }
+        let bs = bin.slice(a.start, a.len);
+        let cs = csize(a.ct) as usize;
+        let esize = cs * 3;
+        let stride = (a.stride as usize).max(esize);
+        let max_n = if bs.len() >= esize { (bs.len() - esize) / stride + 1 } else { 0 };
+        let n = (a.count as usize).min(max_n);
+        let mut o = Vec::with_capacity(n);
+        let norm = a.norm;
+        for i in 0..n {
+            let p = &bs[i * stride..i * stride + esize];
+            let (x, y, z) = match a.ct {
+                5120 => {
+                    let dec = |b: u8| { let v = b as i8 as f32; if norm { (v / 127.0).max(-1.0) } else { v } };
+                    (dec(p[0]), dec(p[1]), dec(p[2]))
+                }
+                5121 => {
+                    let dec = |b: u8| { let v = b as f32; if norm { v / 255.0 } else { v } };
+                    (dec(p[0]), dec(p[1]), dec(p[2]))
+                }
+                5122 => {
+                    let dec = |q: &[u8]| { let v = i16::from_le_bytes([q[0], q[1]]) as f32; if norm { (v / 32767.0).max(-1.0) } else { v } };
+                    (dec(&p[0..2]), dec(&p[2..4]), dec(&p[4..6]))
+                }
+                _ => {
+                    let dec = |q: &[u8]| { let v = u16::from_le_bytes([q[0], q[1]]) as f32; if norm { v / 65535.0 } else { v } };
+                    (dec(&p[0..2]), dec(&p[2..4]), dec(&p[4..6]))
+                }
+            };
+            o.push(if is_id { [x, y, z] } else { m.app(x, y, z) });
+        }
+        return Ok(o)
+    }
     let f = f32::from_bits;
     if a.start % 4 == 0 && a.stride % 4 == 0 {
         let wb = bin.word_bytes(a.start, a.len);
         let step = (3 + (a.stride.wrapping_sub(12) / 4) as usize) * 4;
         let mut o = Vec::with_capacity((a.count as usize).min(wb.len() / 12 + 1));
         let mut at = 0usize;
-        for _ in 0..a.count {
-            let Some(p) = wb.get(at..at.saturating_add(12)) else { break };
-            o.push(m.app(f32_le(&p[0..4]), f32_le(&p[4..8]), f32_le(&p[8..12])));
-            at = at.saturating_add(step);
+        if is_id {
+            for _ in 0..a.count {
+                let Some(p) = wb.get(at..at.saturating_add(12)) else { break };
+                o.push([f32_le(&p[0..4]), f32_le(&p[4..8]), f32_le(&p[8..12])]);
+                at = at.saturating_add(step);
+            }
+        } else {
+            for _ in 0..a.count {
+                let Some(p) = wb.get(at..at.saturating_add(12)) else { break };
+                o.push(m.app(f32_le(&p[0..4]), f32_le(&p[4..8]), f32_le(&p[8..12])));
+                at = at.saturating_add(step);
+            }
         }
         return Ok(o)
     }
     if a.count as usize > 3 * MOST_TRIS { return Err(TooBig) }
     let bs = bin.slice(a.start, a.len); let step = 12 + a.stride.wrapping_sub(12) as u64;
-    Ok((0..a.count as u64).map(|i| { let at = i * step; m.app(f(word_at(bs, at)), f(word_at(bs, at + 4)), f(word_at(bs, at + 8))) }).collect())
+    Ok((0..a.count as u64).map(|i| { let at = i * step; let (x, y, z) = (f(word_at(bs, at)), f(word_at(bs, at + 4)), f(word_at(bs, at + 8))); if is_id { [x, y, z] } else { m.app(x, y, z) } }).collect())
 }
 /// Idx.of: an accessor's indices
 fn indices(a: &Acc, bin: &Bin) -> Result<Vec<u32>, TooBig> {
@@ -312,13 +451,21 @@ fn board_name<'a>(meshes: &Tbl<'a>, pcb: &'a str) -> &'a str {
 // Triangles ---------------------------------------------------------------------------------------------------------------------
 
 struct Gltf<'a> { accs: Tbl<'a>, views: Tbl<'a>, mats: Tbl<'a>, bin: Bin<'a>, pcb: &'a str, textured_fallback: Option<u32> }
-/// Prim.tris: a primitive's triangles onto `out` (only mode 4 draws); `name` is its mesh's
-/// `faces`: each triangle's B-rep face onto it, numbered across the file from `next` (backplane-step2glb's `extras.faces`, the first vertex
-/// of each face); it is left as it is, and `next` unmoved, for a primitive that does not say them.
-fn prim(p: &J, name: &str, g: &Gltf, m: &M4, out: &mut Vec<Tri3>, faces: &mut Vec<u32>, next: &mut u32) -> Result<(), TooBig> {
-    if p.get_u32("mode", 4) != 4 { return Ok(()) }
-    let vs = positions(&Acc::of(g.accs.at(p.get_obj("attributes").get_u32("POSITION", 0)), &g.views), &g.bin, m)?;
-    let col = if p.get("material").is_some() {
+
+/// One mesh primitive decoded once in local space so instanced nodes (and `Same` extraction) never re-read buffers, indices or faces.
+struct DecodedPrim {
+    verts: Vec<[f32; 3]>,
+    indices: Option<Vec<u32>>,
+    in_bounds: bool,
+    color: u32,
+    local_faces: Option<Vec<u32>>,
+    face_count: u32,
+}
+
+fn decode_prim(p: &J, name: &str, g: &Gltf) -> Result<Option<DecodedPrim>, TooBig> {
+    if p.get_u32("mode", 4) != 4 { return Ok(None) }
+    let verts = positions(&Acc::of(g.accs.at(p.get_obj("attributes").get_u32("POSITION", 0)), &g.views), &g.bin, &ID)?;
+    let color = if p.get("material").is_some() {
         let mat = g.mats.at(p.get_u32("material", 0));
         match layer_of(name, g.pcb) {
             (true, mask) => board_color(mat, mask),
@@ -332,27 +479,79 @@ fn prim(p: &J, name: &str, g: &Gltf, m: &M4, out: &mut Vec<Tri3>, faces: &mut Ve
             }
         }
     } else { 13421772 };
-    let starts = p.get_obj("extras").u32s("faces");
-    let (first, said) = (out.len(), !starts.is_empty() && starts.windows(2).all(|w| w[0] < w[1]));
+    let starts = p.get_obj("extras").u32_slice("faces");
+    let said = !starts.is_empty() && starts.windows(2).all(|w| w[0] < w[1]);
     if let Some(J::Num(r)) = p.get("indices") {
         let ix = indices(&Acc::of(g.accs.at(u32_read(r).unwrap_or(0)), &g.views), &g.bin)?;
         let n_tris = ix.len() / 3;
-        if out.len().saturating_add(n_tris) > MOST_TRIS { return Err(TooBig) }
-        out.reserve(n_tris);
-        let m = mask(vs.len());
-        let at = |i: u32| vs.get((i as u64 & m) as usize).copied().unwrap_or([0.0; 3]);
-        for t in ix.chunks_exact(3) { out.push(Tri3 { a: at(t[0]), b: at(t[1]), c: at(t[2]), color: col }); }
-        if said {
-            faces.resize(first, u32::MAX); // a primitive before that said none
-            faces.reserve(n_tris);
-            for t in ix.chunks_exact(3) { faces.push(*next + (starts.partition_point(|s| *s <= t[0]).max(1) - 1) as u32) }
-            *next += starts.len() as u32;
-        }
+        if n_tris > MOST_TRIS { return Err(TooBig) }
+        let local_faces = if said {
+            let mut lf = Vec::with_capacity(n_tris);
+            let mut cur = 0usize;
+            let slen = starts.len();
+            for t in ix.chunks_exact(3) {
+                let v0 = t[0];
+                if cur < slen && v0 >= starts[cur] {
+                    while cur + 1 < slen && starts[cur + 1] <= v0 { cur += 1; }
+                } else {
+                    cur = starts.partition_point(|s| *s <= v0).saturating_sub(1);
+                }
+                lf.push(cur as u32);
+            }
+            Some(lf)
+        } else {
+            None
+        };
+        let face_count = if said { starts.len() as u32 } else { 0 };
+        let vlen = verts.len();
+        let in_bounds = ix.iter().all(|&i| (i as usize) < vlen);
+        Ok(Some(DecodedPrim { verts, indices: Some(ix), in_bounds, color, local_faces, face_count }))
     } else {
-        let n_tris = vs.len() / 3;
-        if out.len().saturating_add(n_tris) > MOST_TRIS { return Err(TooBig) }
-        out.reserve(n_tris);
-        for t in vs.chunks_exact(3) { out.push(Tri3 { a: t[0], b: t[1], c: t[2], color: col }); }
+        let n_tris = verts.len() / 3;
+        if n_tris > MOST_TRIS { return Err(TooBig) }
+        Ok(Some(DecodedPrim { verts, indices: None, in_bounds: true, color, local_faces: None, face_count: 0 }))
+    }
+}
+
+fn emit_prims(prims: &[DecodedPrim], m: &M4, scratch: &mut Vec<[f32; 3]>, out: &mut Vec<Tri3>, faces: &mut Vec<u32>, next: &mut u32) -> Result<(), TooBig> {
+    let is_id = *m == ID;
+    for dp in prims {
+        let vs: &[[f32; 3]] = if is_id {
+            &dp.verts
+        } else {
+            scratch.clear();
+            scratch.reserve(dp.verts.len());
+            for v in &dp.verts { scratch.push(m.app(v[0], v[1], v[2])); }
+            scratch.as_slice()
+        };
+        let first = out.len();
+        let col = dp.color;
+        if let Some(ix) = &dp.indices {
+            let n_tris = ix.len() / 3;
+            if out.len().saturating_add(n_tris) > MOST_TRIS { return Err(TooBig) }
+            out.reserve(n_tris);
+            if dp.in_bounds && vs.len() == dp.verts.len() {
+                for t in ix.chunks_exact(3) {
+                    out.push(Tri3 { a: vs[t[0] as usize], b: vs[t[1] as usize], c: vs[t[2] as usize], color: col });
+                }
+            } else {
+                let mask_v = mask(vs.len());
+                let at = |i: u32| vs.get((i as u64 & mask_v) as usize).copied().unwrap_or([0.0; 3]);
+                for t in ix.chunks_exact(3) { out.push(Tri3 { a: at(t[0]), b: at(t[1]), c: at(t[2]), color: col }); }
+            }
+            if let Some(lf) = &dp.local_faces {
+                faces.resize(first, u32::MAX); // a primitive before that said none
+                faces.reserve(lf.len());
+                let base = *next;
+                faces.extend(lf.iter().map(|&f| base + f));
+                *next += dp.face_count;
+            }
+        } else {
+            let n_tris = vs.len() / 3;
+            if out.len().saturating_add(n_tris) > MOST_TRIS { return Err(TooBig) }
+            out.reserve(n_tris);
+            for t in vs.chunks_exact(3) { out.push(Tri3 { a: t[0], b: t[1], c: t[2], color: col }); }
+        }
     }
     Ok(())
 }
@@ -416,6 +615,9 @@ pub fn tris_same(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>, Vec<Same>), TooBig> 
     let (mut fuel, mut out) = (nodes.xs.len().saturating_mul(2).saturating_add(16), vec![]);
     let (mut faces, mut next) = (vec![], 0u32);
     let mut runs: Vec<(u32, usize, Vec<[f32; 12]>)> = vec![]; // a mesh, where its first copy starts, its places in a row
+    let mut decoded: Vec<Option<Vec<DecodedPrim>>> = (0..meshes.xs.len()).map(|_| None).collect();
+    let mut scratch: Vec<[f32; 3]> = Vec::new();
+    let mesh_mask = mask(meshes.xs.len());
     while let Some((idx, m)) = work.pop() {
         if fuel == 0 { break }
         fuel -= 1;
@@ -425,7 +627,19 @@ pub fn tris_same(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>, Vec<Same>), TooBig> 
         if n.get("mesh").is_some() {
             let ix = n.get_u32("mesh", 0);
             match runs.last_mut() { Some(r) if r.0 == ix => r.2.push(w.0), _ => runs.push((ix, out.len(), vec![w.0])) }
-            let mesh = meshes.at(ix); for p in mesh.get_obj("primitives").elems() { prim(p, mesh.get_str("name", ""), &g, &w, &mut out, &mut faces, &mut next)? }
+            let slot = (ix as u64 & mesh_mask) as usize;
+            if let Some(entry) = decoded.get_mut(slot) {
+                if entry.is_none() {
+                    let mesh = &meshes.xs[slot];
+                    let name = mesh.get_str("name", "");
+                    let mut ps = Vec::new();
+                    for p in mesh.get_obj("primitives").elems() {
+                        if let Some(dp) = decode_prim(p, name, &g)? { ps.push(dp); }
+                    }
+                    *entry = Some(ps);
+                }
+                emit_prims(entry.as_deref().unwrap_or(&[]), &w, &mut scratch, &mut out, &mut faces, &mut next)?;
+            }
         }
     }
     // faces only when every triangle has one (a file that says them for some primitives only is read as one that says none)
@@ -433,10 +647,13 @@ pub fn tris_same(bs: &[u8]) -> Result<(Vec<Tri3>, Vec<u32>, Vec<Same>), TooBig> 
     let mut same = vec![];
     let ours = asset.get_str("generator", "").starts_with("backplane-step2glb"); // nobody asks it of another program's
     for (ix, first, at) in runs.into_iter().filter(|r| ours && r.2.len() > 1) {
-        let (mesh, mut tris, mut own, mut next) = (meshes.at(ix), vec![], vec![], 0u32);
-        for p in mesh.get_obj("primitives").elems() { prim(p, mesh.get_str("name", ""), &g, &ID, &mut tris, &mut own, &mut next)? }
-        if faces.is_empty() { own.clear() }
-        if !tris.is_empty() { same.push(Same { first, tris, faces: own, at }) }
+        let slot = (ix as u64 & mesh_mask) as usize;
+        if let Some(Some(ps)) = decoded.get(slot) {
+            let (mut tris, mut own, mut next) = (vec![], vec![], 0u32);
+            emit_prims(ps, &ID, &mut scratch, &mut tris, &mut own, &mut next)?;
+            if faces.is_empty() { own.clear() }
+            if !tris.is_empty() { same.push(Same { first, tris, faces: own, at }) }
+        }
     }
     Ok((out, faces, same))
 }
@@ -513,6 +730,125 @@ pub mod tests {
         };
         assert_eq!(two("tig_soldermask", MASK), 43 << 24 | 0x143324, "no tig_PCB mesh: nothing is known to be the board");
         assert_eq!(two("tig_PCB", r#"{"pbrMetallicRoughness":{"baseColorFactor":[0.5,0.5,0.5,1]}}"#), 0x373737, "tig_PCB beside tig_pad: tig is the board");
+    }
+
+    #[test] fn khr_mesh_quantization_positions_decode_all_integer_types() {
+        // 1. UNSIGNED_SHORT (5123) normalized with 8-byte stride (4-byte aligned, 2-byte pad) + node scale & translation
+        let mut bin_u16 = Vec::new();
+        for (x, y, z) in [(0u16, 0u16, 0u16), (65535, 0, 0), (0, 65535, 32767)] {
+            bin_u16.extend_from_slice(&x.to_le_bytes());
+            bin_u16.extend_from_slice(&y.to_le_bytes());
+            bin_u16.extend_from_slice(&z.to_le_bytes());
+            bin_u16.extend_from_slice(&0u16.to_le_bytes()); // pad to 8-byte stride
+        }
+        let j_u16 = r#"{"extensionsUsed":["KHR_mesh_quantization"],"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"translation":[10,20,30],"scale":[2,4,6]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5123,"normalized":true,"count":3,"type":"VEC3"}],"bufferViews":[{"byteOffset":0,"byteLength":24,"byteStride":8}]}"#;
+        let ts = tris(&glb(j_u16, &bin_u16)).unwrap();
+        assert_eq!(ts.len(), 1);
+        assert!((ts[0].a[0] - 10.0).abs() < 1e-4 && (ts[0].a[1] - 20.0).abs() < 1e-4 && (ts[0].a[2] - 30.0).abs() < 1e-4);
+        assert!((ts[0].b[0] - 12.0).abs() < 1e-4 && (ts[0].b[1] - 20.0).abs() < 1e-4);
+        assert!((ts[0].c[1] - 24.0).abs() < 1e-4 && (ts[0].c[2] - 33.0).abs() < 1e-3);
+
+        // 2. SHORT (5122) unnormalized, tightly packed (6-byte stride) + negative values
+        let mut bin_i16 = Vec::new();
+        for (x, y, z) in [(-10i16, 0i16, 5i16), (20, -30, 0), (0, 40, -50)] {
+            bin_i16.extend_from_slice(&x.to_le_bytes());
+            bin_i16.extend_from_slice(&y.to_le_bytes());
+            bin_i16.extend_from_slice(&z.to_le_bytes());
+        }
+        let j_i16 = r#"{"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5122,"count":3,"type":"VEC3"}],"bufferViews":[{"byteOffset":0,"byteLength":18}]}"#;
+        let ts = tris(&glb(j_i16, &bin_i16)).unwrap();
+        assert_eq!(ts[0].a, [-10.0, 0.0, 5.0]);
+        assert_eq!(ts[0].b, [20.0, -30.0, 0.0]);
+        assert_eq!(ts[0].c, [0.0, 40.0, -50.0]);
+
+        // 3. BYTE (5120) normalized (clamps -128 -> -1.0) and UNSIGNED_BYTE (5121) normalized with 4-byte stride
+        let bin_i8: Vec<u8> = vec![128, 0, 127, 0,  0, 127, 0, 0,  127, 0, 0, 0];
+        let j_i8 = r#"{"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5120,"normalized":true,"count":3,"type":"VEC3"}],"bufferViews":[{"byteOffset":0,"byteLength":12,"byteStride":4}]}"#;
+        let ts = tris(&glb(j_i8, &bin_i8)).unwrap();
+        assert_eq!(ts[0].a, [-1.0, 0.0, 1.0]);
+        assert_eq!(ts[0].b, [0.0, 1.0, 0.0]);
+
+        let bin_u8: Vec<u8> = vec![0, 0, 0, 0,  255, 0, 0, 0,  0, 255, 0, 0];
+        let j_u8 = r#"{"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"accessors":[{"bufferView":0,"componentType":5121,"normalized":true,"count":3,"type":"VEC3"}],"bufferViews":[{"byteOffset":0,"byteLength":12,"byteStride":4}]}"#;
+        let ts = tris(&glb(j_u8, &bin_u8)).unwrap();
+        assert_eq!(ts[0].a, [0.0, 0.0, 0.0]);
+        assert_eq!(ts[0].b, [1.0, 0.0, 0.0]);
+        assert_eq!(ts[0].c, [0.0, 1.0, 0.0]);
+    }
+
+    #[test] fn instanced_mesh_cache_matches_faces_and_same_groups() {
+        let pos: Vec<f32> = (0..6).flat_map(|i| [i as f32, 0.0, (i % 2) as f32]).collect();
+        // Out-of-order face indices in second triangle to exercise both linear cursor and partition_point fallback
+        let ix: Vec<u8> = [3u32, 4, 5, 0, 1, 2, 3, 5, 4].iter().flat_map(|x| x.to_le_bytes()).collect();
+        let mut bin = floats(&pos);
+        let ix_off = bin.len();
+        bin.extend(&ix);
+        let j = format!(
+            r#"{{"asset":{{"generator":"backplane-step2glb"}},"scenes":[{{"nodes":[0,1]}}],"nodes":[{{"mesh":0,"translation":[1,0,0]}},{{"mesh":0,"translation":[5,0,0]}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"extras":{{"faces":[0,3]}}}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":6,"type":"VEC3"}},{{"bufferView":1,"componentType":5125,"count":9,"type":"SCALAR"}}],"bufferViews":[{{"byteOffset":0,"byteLength":{ix_off}}},{{"byteOffset":{ix_off},"byteLength":36}}]}}"#
+        );
+        let (ts, fs, same) = tris_same(&glb(&j, &bin)).unwrap();
+        assert_eq!(ts.len(), 6);
+        assert_eq!(fs, vec![1, 0, 1, 3, 2, 3]);
+        assert_eq!(same.len(), 1);
+        assert_eq!(same[0].first, 0);
+        assert_eq!(same[0].tris.len(), 3);
+        assert_eq!(same[0].faces, vec![1, 0, 1]);
+        assert_eq!(same[0].at.len(), 2);
+        assert_eq!(ts[0].a[0], 4.0); // 3.0 + translation 1.0
+        assert_eq!(ts[3].a[0], 8.0); // 3.0 + translation 5.0
+    }
+
+    #[test] #[ignore] fn bench_glb_decode() {
+        // 1. Instanced assembly: 1 mesh with 2000 tris & 200 faces, placed 200 times (400,000 tris total, 40,000 faces)
+        let n_verts = 1002usize;
+        let n_tris = 2000usize;
+        let mut pos = Vec::with_capacity(n_verts * 3);
+        for i in 0..n_verts { pos.extend_from_slice(&[(i % 50) as f32 * 0.1, (i / 50) as f32 * 0.1, (i % 7) as f32 * 0.05]); }
+        let mut ix = Vec::with_capacity(n_tris * 3);
+        for t in 0..n_tris { let v = (t / 2) as u32 % (n_verts as u32 - 2); ix.extend_from_slice(&[v, v + 1, v + 2]); }
+        let mut bin = floats(&pos);
+        let ix_off = bin.len();
+        bin.extend(ix.iter().flat_map(|x| x.to_le_bytes()));
+        let faces_s: String = (0..200).map(|f| (f * 5).to_string()).collect::<Vec<_>>().join(",");
+        let nodes_s: String = (0..200).map(|k| format!(r#"{{"mesh":0,"matrix":[1,0,0,0,0,1,0,0,0,0,1,0,{},0,0,1]}}"#, k)).collect::<Vec<_>>().join(",");
+        let root_ids: String = (0..200).map(|k| k.to_string()).collect::<Vec<_>>().join(",");
+        let inst_json = format!(
+            r#"{{"asset":{{"version":"2.0","generator":"backplane-step2glb"}},"scenes":[{{"nodes":[{root_ids}]}}],"nodes":[{nodes_s}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0,"extras":{{"faces":[{faces_s}]}}}}]}}],"materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[0.6,0.65,0.7,1]}}}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":{n_verts},"type":"VEC3"}},{{"bufferView":1,"componentType":5125,"count":{},"type":"SCALAR"}}],"bufferViews":[{{"byteOffset":0,"byteLength":{ix_off}}},{{"byteOffset":{ix_off},"byteLength":{}}}]}}"#,
+            ix.len(), ix.len() * 4
+        );
+        let inst_glb = glb(&inst_json, &bin);
+
+        // 2. Single large STEP mesh: 200,000 tris & 20,000 faces in extras.faces
+        let big_v = 100_002usize;
+        let big_t = 200_000usize;
+        let mut bpos = Vec::with_capacity(big_v * 3);
+        for i in 0..big_v { bpos.extend_from_slice(&[(i % 500) as f32 * 0.01, (i / 500) as f32 * 0.01, (i % 5) as f32 * 0.01]); }
+        let mut bix = Vec::with_capacity(big_t * 3);
+        for t in 0..big_t { let v = (t / 2) as u32; bix.extend_from_slice(&[v, v + 1, v + 2]); }
+        let mut bbin = floats(&bpos);
+        let bix_off = bbin.len();
+        bbin.extend(bix.iter().flat_map(|x| x.to_le_bytes()));
+        let bfaces_s: String = (0..20_000).map(|f| (f * 5).to_string()).collect::<Vec<_>>().join(",");
+        let big_json = format!(
+            r#"{{"asset":{{"version":"2.0","generator":"backplane-step2glb"}},"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}},"indices":1,"material":0,"extras":{{"faces":[{bfaces_s}]}}}}]}}],"materials":[{{"pbrMetallicRoughness":{{"baseColorFactor":[0.5,0.6,0.7,1]}}}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":{big_v},"type":"VEC3"}},{{"bufferView":1,"componentType":5125,"count":{},"type":"SCALAR"}}],"bufferViews":[{{"byteOffset":0,"byteLength":{bix_off}}},{{"byteOffset":{bix_off},"byteLength":{}}}]}}"#,
+            bix.len(), bix.len() * 4
+        );
+        let big_glb = glb(&big_json, &bbin);
+
+        let measure = |label: &str, data: &[u8]| {
+            let mut times = vec![];
+            let mut summary = (0usize, 0usize, 0usize);
+            for _ in 0..7 {
+                let t0 = std::time::Instant::now();
+                let (ts, fs, same) = tris_same(data).unwrap();
+                times.push(t0.elapsed().as_secs_f64() * 1000.0);
+                summary = (ts.len(), fs.len(), same.len());
+            }
+            times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            eprintln!("BENCH {label}: size={} B, tris={}, faces={}, same={}, median={:.2} ms, min={:.2} ms", data.len(), summary.0, summary.1, summary.2, times[3], times[0]);
+        };
+        measure("instanced_200x2k", &inst_glb);
+        measure("single_200k_20kfaces", &big_glb);
     }
     }
 }

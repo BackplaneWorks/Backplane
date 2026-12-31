@@ -633,7 +633,7 @@ const params = new URLSearchParams(window.location.search);
 let currentThread = params.get("thread") || "";
 let currentPath = params.get("path") || "";
 const initialTheme = params.get("theme") || "";
-const readOnly = params.get("readonly") === "1";
+let readOnly = params.get("readonly") === "1";
 const INSTANCE_ID = Math.random().toString(36).slice(2, 10);
 const STALE_BRIDGE_MS = 60 * 60 * 1000;
 let fatalBootError = "";
@@ -832,6 +832,25 @@ async function writeOpfsViaWorker(name, bytes) {{
   }}
 }}
 
+// Staged files stay, and their names held, until the frame closes or turns to another design.
+let staged = [];
+function whileStaged(remove) {{
+  let release;
+  const over = new Promise((done) => {{
+    release = done;
+    window.addEventListener("pagehide", (ev) => {{ if (!ev.persisted) done(); }});
+  }});
+  const gone = over.then(remove).catch(() => {{}});
+  staged.push({{ release, gone }});
+  return gone;
+}}
+async function releaseStaged() {{
+  const old = staged;
+  staged = [];
+  for (const s of old) s.release();
+  await Promise.all(old.map((s) => s.gone));
+}}
+
 // The design is staged under its own name when no other frame holds that name, so SolidCraft's tab and tree say the file's name, not
 // a staging name (building on Participant #1's basename staging); the name is held until the frame closes. Another frame on a file of
 // the same name gets the unique staging name.
@@ -848,8 +867,7 @@ async function stageProjectFile(path, bytes) {{
       try {{ await writeBridgeFile(key, bytes); }} catch (err) {{ reject(err); return; }}
       resolve(key);
       if (!lock) return;
-      await new Promise((done) => window.addEventListener("pagehide", (ev) => {{ if (!ev.persisted) done(); }}));
-      await removeBridgeFile(key);
+      await whileStaged(() => removeBridgeFile(key));
     }}).catch(reject);
   }});
 }}
@@ -857,9 +875,7 @@ async function stageProjectFile(path, bytes) {{
 // The files the design links (`links`: [name as the design writes it, project path], from the hub's catalog), staged beside it under
 // those names so SolidCraft resolves its links as on disk instead of marking every occurrence missing. A name another frame holds, or
 // one already there, is left as it is; each is removed when the frame closes.
-async function stageLinkedFiles(thread, mainName) {{
-  let links = [];
-  try {{ links = JSON.parse(params.get("links") || "[]"); }} catch {{ links = []; }}
+async function stageLinkedFiles(thread, mainName, links) {{
   if (!Array.isArray(links) || !links.length || !navigator.locks) return;
   let done = 0;
   for (const pair of links.slice(0, 200)) {{
@@ -870,9 +886,9 @@ async function stageLinkedFiles(thread, mainName) {{
       navigator.locks.request("backplane-cad:" + name, {{ ifAvailable: true }}, async (lock) => {{
         if (!lock || (await readBridgeEntry(name))) {{ resolve(); return; }}
         try {{ await writeBridgeFile(name, await fetchProjectFile(thread, rel)); }} catch {{ resolve(); return; }}
+        const held = whileStaged(() => removeBridgeFile(name));
         resolve();
-        await new Promise((closed) => window.addEventListener("pagehide", (ev) => {{ if (!ev.persisted) closed(); }}));
-        await removeBridgeFile(name);
+        await held;
       }}).catch(() => resolve());
     }});
     done++;
@@ -972,12 +988,12 @@ async function waitForApi(timeoutMs = 45000) {{
   throw new Error(finalErr ? `SolidCraft Web API timed out (${{finalErr}})` : "SolidCraft Web API timed out");
 }}
 
-async function openStagedOpfs(api, opfsName, timeoutMs = 15000) {{
+async function openStagedOpfs(api, opfsName, timeoutMs = 15000, folder = "/opfs/") {{
   const deadline = performance.now() + timeoutMs;
   let lastErr = null;
   while (performance.now() < deadline) {{
     try {{
-      await api.execute("doc.open", {{ path: `/opfs/${{opfsName}}` }});
+      await api.execute("doc.open", {{ path: `${{folder}}${{opfsName}}` }});
       return;
     }} catch (err) {{
       lastErr = err;
@@ -1081,6 +1097,7 @@ async function saveCurrent() {{
     }}
     if (DESIGN_EXTS.has(ext) && typeof rev === "number") {{
       await api.request("document.saved", {{ revision: rev }}).catch(() => {{}});
+      await noteSaved(api);
     }}
     notifyHost({{ type: "bp:solidcraft:saved", thread: currentThread, path: currentPath, size: bytes.byteLength }});
   }} catch (err) {{
@@ -1091,12 +1108,117 @@ async function saveCurrent() {{
   }}
 }}
 
-async function openAnother(thread, path) {{
-  if (!thread || !path) return;
+// The one design this frame opened, as SolidCraft had it right after: {{id, revision}}. Null while none is known to be on show.
+let shown = null;
+
+async function tabs(api) {{
+  const list = await api.execute("document.list", {{}});
+  const docs = list?.documents ?? list?.result?.documents;
+  if (!Array.isArray(docs)) throw new Error("no list of open designs");
+  return docs;
+}}
+async function noteShown(api) {{
+  shown = null;
+  try {{
+    const doc = (await tabs(api)).find((d) => d.active === true);
+    const rev = await api.request("document.revision", {{}});
+    if (doc?.document_id && rev?.document_id === doc.document_id && typeof rev.revision === "number") {{
+      shown = {{ id: doc.document_id, revision: rev.revision }};
+    }}
+  }} catch {{}}
+}}
+
+// Saved whole, the design is as good as just opened. The revision is read before the saved mark: an edit in between shows in either.
+async function noteSaved(api) {{
+  shown = null;
+  try {{
+    const rev = await api.request("document.revision", {{}});
+    const doc = (await tabs(api)).find((d) => d.active === true);
+    if (doc?.document_id && rev?.document_id === doc.document_id && doc.dirty === false && typeof rev.revision === "number") {{
+      shown = {{ id: doc.document_id, revision: rev.revision }};
+    }}
+  }} catch {{}}
+}}
+
+// A whole new frame for the file: a new engine, and what SolidCraft had open goes with the old one.
+function reopenFrame(thread, path, ro, links) {{
   const nextUrl = new URL(window.location.href);
   nextUrl.searchParams.set("thread", thread);
   nextUrl.searchParams.set("path", path);
+  if (ro) nextUrl.searchParams.set("readonly", "1");
+  else nextUrl.searchParams.delete("readonly");
+  if (links.length) nextUrl.searchParams.set("links", JSON.stringify(links.slice(0, 200)));
+  else nextUrl.searchParams.delete("links");
   window.location.replace(nextUrl.toString());
+}}
+
+// The file in the engine that already runs. False or an error: it has to be a new frame. So it is unless the only design open is the
+// one this frame opened and nobody touched it, and for a design with links or a STEP XML assembly, whose other files are staged at boot.
+async function openWarm(api, thread, path, links) {{
+  if (extOf(path) === ".stpx" || links.length || !shown) return false;
+  const untouched = async () => {{
+    const open = await tabs(api);
+    const rev = await api.request("document.revision", {{}});
+    return open.length === 1 && open[0].document_id === shown.id && rev?.document_id === shown.id && rev.revision === shown.revision;
+  }};
+  if (!(await untouched())) return false;
+  reportStage("fetch", baseOf(path));
+  const bytes = await fetchProjectFile(thread, path);
+  if (!(await untouched())) return false; // edited while the file came
+  reportStage("open", baseOf(path));
+  const old = shown.id;
+  shown = null;
+  // The old one is closed first: a STEP file is opened, not inserted into what was there; a file of the same name is read again; and
+  // Save, which writes the design in front to this frame's path, can never write the old one there. (Discard: an untouched import
+  // counts as unsaved.)
+  await api.execute("document.close", {{ document_id: old, discard: true }});
+  const left = (await tabs(api)).map((d) => d.document_id);
+  if (left.includes(old)) return false;
+  // SolidCraft reads the browser's storage once, at its start. A file that comes later comes as one dropped on the page.
+  const files = new DataTransfer();
+  files.items.add(new File([bytes], baseOf(path)));
+  document.getElementById("solidcraft_canvas").dispatchEvent(new DragEvent("drop", {{ dataTransfer: files, bubbles: true, cancelable: true }}));
+  // The drop opens it; asking for it too says when it is there, or why not.
+  await openStagedOpfs(api, baseOf(path), 5000, "/upload/");
+  const now = await tabs(api);
+  const front = now.find((d) => d.active === true)?.document_id;
+  if (!front || left.includes(front)) return false;
+  for (const d of now) if (d.document_id !== front) await api.execute("document.close", {{ document_id: d.document_id, discard: true, then_activate: front }});
+  if ((await tabs(api)).length !== 1) return false;
+  await releaseStaged();
+  await api.request("ui.view", {{ view: "fit", animate: false }}).catch(() => {{}});
+  await noteShown(api);
+  return true;
+}}
+
+let booted = false;
+let opening = false;
+// `asked`: {{readonly, links}} of the file; without them (the phone apps' own call) this frame's stay as they are.
+async function openAnother(thread, path, asked) {{
+  if (!thread || !path) return;
+  const ro = typeof asked?.readonly === "boolean" ? asked.readonly : readOnly;
+  const links = Array.isArray(asked?.links) ? asked.links : [];
+  const t0 = performance.now();
+  // Neither half of a save nor half of another open: the frame starts over for this file.
+  if (!booted || opening || saving) {{ reopenFrame(thread, path, ro, links); return; }}
+  opening = true;
+  // No path while the engine turns: a save in between has nowhere to go.
+  currentPath = "";
+  try {{
+    // A page that is not drawn answers nothing: never wait for it without an end.
+    const late = new Promise((resolve) => setTimeout(() => resolve(false), 60000));
+    if (await Promise.race([openWarm(await waitForApi(5000), thread, path, links), late])) {{
+      currentThread = thread;
+      currentPath = path;
+      readOnly = ro;
+      notifyHost({{ type: "bp:solidcraft:ready", thread, path, warning: "", loadMs: Math.round(performance.now() - t0) }});
+      return;
+    }}
+  }} catch {{
+  }} finally {{
+    opening = false;
+  }}
+  reopenFrame(thread, path, ro, links);
 }}
 
 window.__bpSolidCraft = {{
@@ -1134,7 +1256,7 @@ window.addEventListener("message", (ev) => {{
       break;
     case "bp:solidcraft:open":
       if (typeof d.thread === "string" && typeof d.path === "string") {{
-        void openAnother(d.thread, d.path);
+        void openAnother(d.thread, d.path, d);
       }}
       break;
   }}
@@ -1386,7 +1508,9 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
           }}, message => {{ warning = message; console.warn(message); }});
         }}
         stagedName = await stageProjectFile(currentPath, bytes);
-        await stageLinkedFiles(currentThread, stagedName === baseOf(currentPath) ? stagedName : "");
+        let links = [];
+        try {{ links = JSON.parse(params.get("links") || "[]"); }} catch {{ links = []; }}
+        await stageLinkedFiles(currentThread, stagedName === baseOf(currentPath) ? stagedName : "", links);
       }} catch (err) {{
         preloadError = err instanceof Error ? err.message : String(err);
       }}
@@ -1416,6 +1540,8 @@ if (typeof FileSystemFileHandle === "function" && typeof FileSystemFileHandle.pr
     }} else if (preloadError) {{
       notifyHost({{ type: "bp:solidcraft:error", op: "open", error: preloadError }});
     }}
+    if (stagedName) await noteShown(api);
+    booted = true;
     notifyHost({{
       type: "bp:solidcraft:ready",
       thread: currentThread,

@@ -1963,7 +1963,9 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
     fun mesh(m: MeshFrame?) {
         if (m == null || m === shownMesh) return
+        val sameGeometry = m.mesh === shownMesh?.mesh
         shownMesh = m
+        if (sameGeometry) return
         restore.updateAndQueue(
             mutate = { restore.setMeshUnsafe(m.mesh) },
             upload = { renderer.mesh(m.mesh) },
