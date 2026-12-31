@@ -184,7 +184,7 @@ impl Run {
     let ev = r.drive(false).await; assert_eq!(seen(&ev), want); r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_failed_write_loses_rows_but_never_reorders_them() {
-    // the process goes once writes hold again: a turn's end lost with its write would leave the turn running, on main as here
+    // Let the process exit once writes work again. Tool rows can be lost during the failure.
     let (rest, mut want) = steps(60, "  : > \"$0.wrote\"; gate go2; exit 3"); want.push("end failed".into());
     let r = Run::paced("pace-fail", &rest, 40).await; r.open("go");
     let ev = r.drive(true).await; let got = seen(&ev); let mut it = want.iter().peekable();
@@ -202,4 +202,113 @@ impl Run {
             for e in ev.iter().filter(|e| is(e, "AskOpened")) { let id = e["id"].as_str().unwrap().to_string(); if done.insert(id.clone()) { let _ = r.ag.answer(&id, "accept").await; } } tokio::time::sleep(Duration::from_millis(7)).await };
         assert_eq!(seen(&ev), want); assert_eq!(r.ag.stats.bad_lines.load(Relaxed), 1, "the half line was read, and dropped"); r.ag.shutdown();
     }
+}
+
+async fn short_answer_write(name: &str, after: &str) -> Run {
+    let rest = r#"  printf '%s\n' '{"type":"assistant","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"first answer"}]},"session_id":"s"}'
+  gate go2"#;
+    let r = Run::new(name, &format!("{rest}\n{after}")).await;
+    r.hub.fail_writes.store(true, Relaxed);
+    r.open("go");
+    let end = Instant::now() + Duration::from_secs(30);
+    while r.ag.stats.commit_errors.load(Relaxed) == 0 || !r.hub.live_snapshot().is_empty() {
+        assert!(Instant::now() < end, "the output write did not fail");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    r.hub.fail_writes.store(false, Relaxed);
+    r.open("go2");
+    r
+}
+
+/// The agent's completed answer and the end of the turn are separate writes.
+/// The person must get the text exactly once even if the first write fails.
+#[tokio::test(flavor = "multi_thread")]
+async fn retry88_agent_output_is_kept_once() {
+    let r = short_answer_write("pace-full", RESULT).await;
+    let ev = r.until("turn end", |e| turn_is(e, "completed") || turn_is(e, "failed")).await;
+    let replies = ev.iter().filter(|e| is(e, "MessagePosted") && e["text"] == "first answer").count();
+    let errors: Vec<_> = ev.iter().filter(|e| is(e, "ActivityLogged") && e["tone"] == "error").collect();
+    eprintln!("R88agent replies={replies} errors={} seen={:?} live={}", errors.len(), seen(&ev), r.hub.live_snapshot().len());
+    r.ag.shutdown();
+    assert_eq!(seen(&ev), ["text first answer", "end completed"]);
+}
+
+/// The next write after the failure can be a permission card rather than a result.
+#[tokio::test(flavor = "multi_thread")]
+async fn retry88_agent_text_precedes_the_next_permission_question() {
+    let ask = r#"  printf '%s\n' '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"q1"}}'
+  while IFS= read -r a; do case "$a" in *control_response*) break ;; esac; done"#;
+    let r = short_answer_write("pace-full-ask", &format!("{ask}\n{RESULT}")).await;
+    let ev = r.until("permission", |e| is(e, "AskOpened")).await;
+    let id = ev.iter().find(|e| is(e, "AskOpened")).unwrap()["id"].as_str().unwrap();
+    r.ag.answer(id, "accept").await.unwrap();
+    let all = r.until("turn end", |e| turn_is(e, "completed")).await;
+    r.ag.shutdown();
+    assert_eq!(seen(&ev), ["text first answer", "ask"]);
+    assert_eq!(seen(&all), ["text first answer", "ask", "end completed"]);
+}
+
+/// If the disk remains full through the result, the thread must not remain
+/// running forever once writes work again.
+#[tokio::test(flavor = "multi_thread")]
+async fn retry88_agent_result_is_visible_when_space_returns() {
+    let r = Run::new("pace-result-full", RESULT).await;
+    r.hub.fail_writes.store(true, Relaxed);
+    r.open("go");
+    let end = Instant::now() + Duration::from_secs(30);
+    while r.ag.stats.commit_errors.load(Relaxed) == 0 || !r.hub.live_snapshot().is_empty() {
+        assert!(Instant::now() < end, "the result write did not fail");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    r.hub.fail_writes.store(false, Relaxed);
+    let ended = |e: &Value| turn_is(e, "completed") || turn_is(e, "failed") || turn_is(e, "interrupted");
+    let ev = until(&r.hub, r.from, 15, |es| es.iter().any(ended)).await;
+    let running = r.ag.world().await.running(T1);
+    eprintln!("R88end running={running} seen={:?} live={}", seen(&ev), r.hub.live_snapshot().len());
+    r.ag.shutdown();
+    assert!(!running);
+    assert_eq!(seen(&ev), ["end completed"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn retry88_agent_warns_once_and_does_not_replay_a_refused_command() {
+    let sd = dir("output-limit-bin");
+    let (hub, ag, _h, _w) = start("output-limit", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let mut actor = Actor::new(ag.clone(), T1.into());
+    let from = len(&hub).await;
+    let reply = |id: &str, text: &str| json!({"$":"MessagePosted","thread":T1,"msg":id,"role":"assistant","text":text,"at":now_s()});
+    hub.fail_writes.store(true, Relaxed);
+    let tool = json!({"$":"ActivityLogged","thread":T1,"act":"lost","tone":"tool","at":now_s()});
+    assert!(!actor.write_events(vec![reply("m1", "one"), tool], true).await);
+    assert!(!actor.commit(vec![reply("refused", "command")]).await);
+    assert!(!actor.write_events(vec![reply("big", &"x".repeat(LIVE_CAP + 1)), reply("m2", "two")], true).await);
+    assert!(!actor.stop_said().await);
+    assert_eq!(actor.output_owed.rows.len(), 3);
+    hub.fail_writes.store(false, Relaxed);
+    assert!(actor.stop_said().await);
+    assert!(actor.stop_said().await);
+    let ev = log_from(&hub, from).await;
+    assert_eq!(seen(&ev), ["text one", "text two"]);
+    assert_eq!(ev.iter().filter(|e| is(e, "ActivityLogged") && e["tone"] == "error" && e["summary"].as_str().unwrap_or("").contains("save")).count(), 1);
+    ag.shutdown();
+}
+
+/// The person's answer is let go when the turn that read it is over, also when that end was written late: it is not told to the next turn again.
+#[tokio::test(flavor = "multi_thread")]
+async fn retry88_a_late_end_lets_go_of_the_answer_the_turn_had_read() {
+    let sd = dir("late-end-bin");
+    let (hub, ag, _h, _w) = start("late-end", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    let mut actor = Actor::new(ag.clone(), T1.into());
+    let turn = |state: &str| json!({"$":"TurnChanged","thread":T1,"state":state,"at":now_s(),"_end":state != "running"});
+    hub.commit_many(&[turn("running"), set(format!("ask.last.{T1}"), "the blue one".into(), now_s())]).await.unwrap();
+    assert_eq!(mcp::answer_unread(&*ag.world().await, T1), "the blue one");
+    hub.fail_writes.store(true, Relaxed);
+    assert!(!actor.write_events(vec![turn("completed")], true).await);
+    hub.fail_writes.store(false, Relaxed);
+    assert!(actor.stop_said().await);
+    let w = ag.world().await;
+    assert!(!w.running(T1));
+    assert_eq!(mcp::answer_unread(&w, T1), "");
+    drop(w);
+    ag.shutdown();
 }
