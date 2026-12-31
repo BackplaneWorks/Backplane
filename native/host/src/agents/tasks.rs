@@ -294,7 +294,7 @@ mod laws {
     #[test] fn task_delivered_once() { let w = world(&[DONE, "{\"$\":\"TaskDelivered\",\"task\":\"k1\",\"at\":4}", &tc("t1", "completed")]); assert!(finish_plan(&w, "t1", "completed").unwrap().deliver.is_none()); assert!(repair_plan(&w).is_empty()) }
     #[test] fn task_waits_for_child_work() { assert!(finish_plan(&world(&[busy(), &tc("t1", "completed")]), "t1", "completed").is_none(), "the child delegated work of its own that still runs") }
     #[test] fn task_repair_delivers() { let p = repair_plan(&demo(0)); assert_eq!(p.len(), 1); assert!(!p[0].has && p[0].state_set.is_none() && p[0].text.contains("finished:\n\ndone it")) }
-    #[test] fn task_repair_leaves_working_child() { assert!(repair_plan(&world(&[&tc("t1", "running")])).is_empty()); }
+    #[test] fn task_repair_leaves_working_child() { assert!(repair_plan(&world(&[&tc("t1", "running")])).is_empty()); assert!(repair_plan(&world(&[])).is_empty(), "it has said something: not one that never got its task"); }
     #[test] fn a_task_whose_agent_never_got_it_is_failed_at_start() {
         // the child is made and listed, and nothing was ever said to it
         let bare = |id: &str, extra: &[String]| { let mut w = World::default(); for l in [json!({"$":"ProjectCreated","id":"p1","title":"p","root":"/p","at":1}), json!({"$":"ThreadCreated","id":"t0","project":"p1","title":"x","provider":"codex","model":"","at":1}), json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"y","provider":"codex","model":"","at":1}),
