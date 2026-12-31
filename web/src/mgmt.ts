@@ -835,6 +835,7 @@ export class MgmtStrip {
     closeBtn.type = "button";
     closeBtn.className = "icon";
     closeBtn.textContent = "×";
+    closeBtn.setAttribute("aria-label", t("common.close", "Close"));
     closeBtn.addEventListener("click", () => {
       this.bomEditGen++;
       this.bomEditingId = "";
@@ -1755,6 +1756,7 @@ export class MgmtStrip {
       closeErr.className = "icon";
       closeErr.textContent = "×";
       closeErr.title = t("common.close", "Close");
+      closeErr.setAttribute("aria-label", closeErr.title);
       closeErr.addEventListener("click", () => {
         this.planStatus = "";
         this.render();
@@ -2100,6 +2102,7 @@ export class MgmtStrip {
         closeSel.type = "button";
         closeSel.className = "icon";
         closeSel.textContent = "×";
+        closeSel.setAttribute("aria-label", t("common.close", "Close"));
         closeSel.addEventListener("click", () => {
           this.planSelectedId = "";
           this.render();
@@ -2209,6 +2212,7 @@ export class MgmtStrip {
         closeSel.type = "button";
         closeSel.className = "icon";
         closeSel.textContent = "×";
+        closeSel.setAttribute("aria-label", t("common.close", "Close"));
         closeSel.addEventListener("click", () => {
           this.planSelectedId = "";
           this.planNoteOpen = false;
@@ -2230,6 +2234,7 @@ export class MgmtStrip {
             wMinus.type = "button";
             wMinus.className = "bp-mgmt-btn bp-plan-mini-btn";
             wMinus.setAttribute("data-testid", "mgmt-plan-w-down");
+            wMinus.setAttribute("aria-label", `${t("gpui.mgmt.plan.width", "Width")} -`);
             wMinus.textContent = "-";
             wMinus.addEventListener("click", () => {
               const nw = Math.round(Math.max(0.15, curW - 0.25) * 100) / 100;
@@ -2242,6 +2247,7 @@ export class MgmtStrip {
             wPlus.type = "button";
             wPlus.className = "bp-mgmt-btn bp-plan-mini-btn";
             wPlus.setAttribute("data-testid", "mgmt-plan-w-up");
+            wPlus.setAttribute("aria-label", `${t("gpui.mgmt.plan.width", "Width")} +`);
             wPlus.textContent = "+";
             wPlus.addEventListener("click", () => {
               const nw = Math.round(Math.min(25, curW + 0.25) * 100) / 100;

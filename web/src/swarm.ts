@@ -795,6 +795,7 @@ export class SwarmView {
           const rm = el("button", "bp-swarm-chip-rm", "×");
           rm.type = "button";
           rm.title = t("gpui.swarm.remove", "Remove");
+          rm.setAttribute("aria-label", rm.title);
           rm.addEventListener("click", (e) => {
             e.stopPropagation();
             void this.cb.onAct(b.room.id, "remove", m.thread).then(() => this.refresh(false, this.gen)).catch(() => {});

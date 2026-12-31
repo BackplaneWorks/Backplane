@@ -604,6 +604,7 @@ export function mountViewerPane(
     upBtn.className = "bp-v-btn";
     upBtn.textContent = "↑";
     upBtn.title = t("gpui.mech.open.parent", `Open ${labelOf(parentIdx)}`, { name: labelOf(parentIdx) });
+    upBtn.setAttribute("aria-label", upBtn.title);
     upBtn.setAttribute("data-testid", "viewer-sheet-up");
     upBtn.addEventListener("click", () => openSheet(sheets[parentIdx].id, sheets[parentIdx].name));
 
@@ -972,6 +973,7 @@ export function mountViewerPane(
     prevBtn.className = "bp-v-btn";
     prevBtn.textContent = "<";
     prevBtn.title = "Older snapshot";
+    prevBtn.setAttribute("aria-label", t("gpui.older", "Older"));
     prevBtn.disabled = history.refs.length === 0 || history.index >= history.refs.length - 1;
     prevBtn.setAttribute("data-testid", "history-prev");
     prevBtn.addEventListener("click", () => {
@@ -984,6 +986,7 @@ export function mountViewerPane(
     playBtn.className = "bp-v-btn" + (history.playing ? " is-on" : "");
     playBtn.textContent = history.playing ? "⏸" : "▶";
     playBtn.title = history.playing ? "Pause history" : "Play history";
+    playBtn.setAttribute("aria-label", history.playing ? t("history.pause", "Pause") : t("native.history.play", "Play"));
     playBtn.disabled = history.refs.length === 0;
     playBtn.setAttribute("data-testid", "history-play");
     playBtn.addEventListener("click", () => {
@@ -1020,6 +1023,7 @@ export function mountViewerPane(
     nextBtn.className = "bp-v-btn";
     nextBtn.textContent = ">";
     nextBtn.title = "Newer snapshot";
+    nextBtn.setAttribute("aria-label", t("gpui.newer", "Newer"));
     nextBtn.disabled = history.isLive();
     nextBtn.setAttribute("data-testid", "history-next");
     nextBtn.addEventListener("click", () => {
