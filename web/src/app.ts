@@ -55,7 +55,7 @@ import { OnboardOverlay, renderOnboardTour } from "./onboard";
 import { CommandPalette, type PaletteAction, type PaletteSearchResult } from "./palette";
 import { ProjectHomeView, type HomeThreadRow } from "./project-home";
 import { parseProjectHome, projectCrumbTarget, rawProjectId } from "./project-home-model";
-import { parseSwarmBoard, SwarmView } from "./swarm";
+import { LazySwarmView } from "./swarm-lazy";
 import { isLocalNoProviderError, parseNoProvider, type NoProviderNotice } from "./provider-notice";
 import { parseRingList } from "./ring-model";
 import { openUberbotDialog } from "./cat-picker";
@@ -127,7 +127,15 @@ export { addWords, folderSilent, getLocale, onLocaleChange, refusedLine, t, trs 
 export { renderMarkdown } from "./md";
 export { editorButton, editorTarget, openEditor, opensProgram } from "./editor";
 export { mediaCopyButton } from "./media-copy";
-export { fleetLineText, fleetMachineLines, GLYPH_PATHS } from "./sidebar";
+export { fleetLineText, fleetMachineLines, formatAge, GLYPH_PATHS } from "./sidebar";
+export { ChatFeed } from "./chat-feed";
+export { preparePostImage } from "./image-upload";
+export { Pictures } from "./picture-again";
+export { showSmallPicture } from "./small-picture";
+export { ImageUrlCache } from "./snapshot-cache";
+export { pictureState } from "./picture-state";
+export { DeleteAsk, postDeletable, withoutEntry } from "./message-delete";
+export { compactModelLabel, matchesModelQuery, parsePickerResponse } from "./model-picker-model";
 export { mountMediaPlayer } from "./viewers/media-player";
 export { kicadIcon, kicadLabel } from "./viewers/kicad-icons";
 export { loadTerminalChunk } from "./viewers/viewer-lazy";
@@ -739,13 +747,11 @@ function mountApp(): void {
 
   let selectedSwarmId = "";
   const postOnce = new PostOnce();
-  const swarmView = new SwarmView(centerEl, {
-    onLoad: async (room, since) => {
-      const res = await hub.rpc("swarm.get", since ? { room, since } : { room });
-      const data = parseSwarmBoard(res);
-      if (selectedSwarmId === room) updateHeader();
-      return data;
-    },
+  const swarmView = new LazySwarmView(centerEl, {
+    onLoadRaw: (room, since) => hub.rpc("swarm.get", since ? { room, since } : { room }),
+    onLoaded: (room) => { if (selectedSwarmId === room) updateHeader(); },
+    getHubState: () => hub.getState(),
+    onHubState: (fn) => { hub.onState(fn); },
     onPost: async (room, text, attachments) => {
       await hub.rpc("swarm.post", { room, text, attachments, clientId: postOnce.start(room, text, attachments, makeClientId) });
       postOnce.done(room);
@@ -2070,7 +2076,7 @@ function mountApp(): void {
   function scheduleIdlePrefetch(): void {
     if (prefetched) return;
     prefetched = true;
-    const run = () => { settings.prefetch(); mgmt.prefetch(); viewerPrefetchGate.markBasePrefetched(); };
+    const run = () => { settings.prefetch(); mgmt.prefetch(); swarmView.prefetch(); viewerPrefetchGate.markBasePrefetched(); };
     requestAnimationFrame(() => {
       const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number }).requestIdleCallback;
       if (ric) ric(run, { timeout: 1500 });
