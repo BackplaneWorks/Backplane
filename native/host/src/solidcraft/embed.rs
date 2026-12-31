@@ -425,10 +425,29 @@ fn keep_recovery(dir: &Path, is_alive: impl Fn(u32) -> bool) -> usize {
     let kept = kept_dir(dir);
     let now = now_s();
     if kept.is_symlink() { return 0 }
+    // The filename dates the session. The sidecar dates the actual save and
+    // identifies the design. Leave incomplete, unreadable and untitled copies alone.
+    let mut designs = HashMap::<String, Vec<(u64, PathBuf)>>::new();
+    let regular = |p: &Path| p.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
     if let Ok(entries) = std::fs::read_dir(&kept) {
         for e in entries.flatten() {
-            if let Some((saved, _)) = recovery_owner(&e.file_name().to_string_lossy()) {
-                if now.saturating_sub(saved) > RECOVERY_KEEP_S { let _ = std::fs::remove_file(e.path()); }
+            let meta = e.path();
+            if meta.extension().is_none_or(|ext| ext != "json") || !regular(&meta) { continue }
+            let Some(id) = meta.file_stem().and_then(|s| s.to_str()) else { continue };
+            if id.contains('.') || recovery_owner(id).is_none() { continue }
+            let Some(entry) = std::fs::read(&meta).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else { continue };
+            let Some(path) = entry["path"].as_str().filter(|p| !p.is_empty()) else { continue };
+            let Some(saved) = entry["saved_at"].as_u64() else { continue };
+            if entry["id"] != id || !["sc", "solidcraft"].iter().any(|ext| regular(&meta.with_extension(ext))) { continue }
+            designs.entry(path.to_owned()).or_default().push((saved, meta));
+        }
+    }
+    for copies in designs.values_mut() {
+        copies.sort_unstable_by(|a, b| b.cmp(a));
+        for (saved, meta) in copies.iter().skip(5) {
+            if now.saturating_sub(*saved) <= RECOVERY_KEEP_S { continue }
+            for ext in ["sc", "solidcraft", "drawings", "lock", "json"] {
+                let _ = std::fs::remove_file(meta.with_extension(ext));
             }
         }
     }
@@ -2470,6 +2489,46 @@ mod tests {
     }
 
     #[test]
+    fn r128_recovery_from_epoch_boot() {
+        let home = crate::plat::tmp::dir("recover-clock");
+        let rec = recovery_dir(&home);
+        std::fs::create_dir_all(&rec).unwrap();
+        let name = "60-123-1.sc";
+        std::fs::write(rec.join(name), "unsaved").unwrap();
+        std::fs::write(rec.join("60-123-1.json"), r#"{"id":"60-123-1","path":"/p/a.sc","saved_at":60}"#).unwrap();
+        assert_eq!(keep_recovery(&rec, |_| false), 2);
+        keep_recovery(&rec, |_| false);
+        assert!(kept_dir(&rec).join(name).exists());
+    }
+
+    #[test]
+    fn r128_one_day_jump_keeps_five_per_design() {
+        let home = crate::plat::tmp::dir("recover-day");
+        let rec = recovery_dir(&home);
+        let kept = kept_dir(&rec);
+        std::fs::create_dir_all(&kept).unwrap();
+        // After one day forward, yesterday's 13.5-day-old copies appear 14.5 days old.
+        let old = now_s() - RECOVERY_KEEP_S - 43_200;
+        for i in 0..8 {
+            let id = format!("{}-123-{i}", old + i);
+            let path = if i == 7 { "/b/part.sc" } else { "/a/part.sc" };
+            let saved = if i == 0 { now_s() } else { old + i };
+            let entry = json!({"id":id, "path":path, "saved_at":saved});
+            std::fs::write(kept.join(format!("{id}.json")), entry.to_string()).unwrap();
+            for ext in ["sc", "lock", "drawings"] {
+                std::fs::write(kept.join(format!("{id}.{ext}")), "saved").unwrap();
+            }
+        }
+        keep_recovery(&rec, |_| false);
+        for i in 0..8 {
+            for ext in ["json", "sc", "lock", "drawings"] {
+                let file = kept.join(format!("{}-123-{i}.{ext}", old + i));
+                assert_eq!(file.exists(), i != 1 && i != 2, "{file:?}");
+            }
+        }
+    }
+
+    #[test]
     fn stale_recovery_pruning() {
         assert_eq!(recovery_owner("1796353749-15624-1.sc"), Some((1796353749, 15624)));
         assert_eq!(recovery_owner("1796353749-15624-1.json"), Some((1796353749, 15624)));
@@ -2496,7 +2555,7 @@ mod tests {
         assert!(rec.join("1-200-1.sc").exists());
         assert!(rec.join("other.txt").exists());
         assert_eq!(keep_pid_recovery(&t, 200), 1);
-        assert!(!kept.join("1-100-1.sc").exists());
+        assert!(kept.join("1-100-1.sc").exists(), "unreadable metadata cannot identify the design");
         for ext in ["sc", "json", "lock"] {
             let name = format!("{recent}-100-1.{ext}");
             assert!(!rec.join(&name).exists());
