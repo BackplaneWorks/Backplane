@@ -402,7 +402,7 @@ fn put_back(home: &Path, reg: &Registry) {
 }
 
 impl Skillx {
-    pub(super) fn new(hub: &Arc<Hub>, ag: &Arc<Agents>, user_home: PathBuf) -> Arc<Skillx> {
+    pub(crate) fn new(hub: &Arc<Hub>, ag: &Arc<Agents>, user_home: PathBuf) -> Arc<Skillx> {
         let home = hub.cfg.home.clone();
         let (reg, load_error, notice) = match Registry::load_checked(&home) {
             Ok(r) => (r, None, String::new()),

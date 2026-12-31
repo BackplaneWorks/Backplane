@@ -290,15 +290,19 @@ pub fn provider_scope(f: &Found) -> &str {
     if f.provider.is_empty() { implied } else { &f.provider }
 }
 
+/// Whether the person lets this project's (and bot's) threads know of the skill at all, whatever their agent and model.
+pub fn for_project(f: &Found, project: &str, bot: &str) -> bool {
+    (f.projects.is_empty() || (!project.is_empty() && f.projects.iter().any(|p| p == project)))
+        && (bot.is_empty() || f.bots.as_ref().map_or(true, |b| b.iter().any(|x| x == bot)))
+}
+
 fn applicable(f: &Found, provider: &str, model: &str, project: &str, bot: &str) -> bool {
     if !f.enabled { return false }
     let scope = provider_scope(f);
     let prov_ok = matches_scope(scope, provider)
         || (provider == "antigravity" && (matches_scope(scope, "gemini") || matches_scope(scope, "agy")))
         || (provider == "agy" && (matches_scope(scope, "antigravity") || matches_scope(scope, "gemini")));
-    let proj_ok = f.projects.is_empty() || (!project.is_empty() && f.projects.iter().any(|p| p == project));
-    let bot_ok = bot.is_empty() || f.bots.as_ref().map_or(true, |b| b.iter().any(|x| x == bot));
-    prov_ok && matches_scope(&f.model_pattern, model) && proj_ok && bot_ok
+    prov_ok && matches_scope(&f.model_pattern, model) && for_project(f, project, bot)
 }
 
 pub fn for_thread(ss: &[Found], provider: &str, model: &str, project: &str, bot: &str) -> Vec<Found> {
