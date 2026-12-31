@@ -325,6 +325,8 @@ struct ViewerRailState: Equatable {
         let currentValid: Bool = {
             if currentTab == "Split" { return splitAvailable }
             if currentTab == "Gerbers" { return gerbersAvailable }
+            // the shell is the app's own tab, in no hub's list: once the person opened it, a refresh leaves it on show
+            if currentTab == "Terminal" && localSelectionSeq > 0 { return true }
             return currentEntry != nil && isAvailable(currentEntry!)
         }()
         let hubOnTab = tabs.first { $0.on && isAvailable($0) }?.tab

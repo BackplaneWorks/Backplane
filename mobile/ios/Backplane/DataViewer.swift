@@ -207,6 +207,11 @@ private struct DShortPane: ViewModifier {
 
 struct DataViewerView: View {
     @Environment(\.duoClose) private var paneClose
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.duoDense) private var duoDense
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// One row for the title bar and the strip under it: beside a thread, and on a short screen. The large text sizes keep both.
+    private var oneBar: Bool { (paneClose != nil || duoDense) && !typeSize.isAccessibilitySize }
     private let session: DesignSession?
     @Environment(\.verticalSizeClass) private var windowVertical
     /// The viewer's own height is short: a phone on its side, or the upper half of a half-folded one. The window's size class knows only the first.
@@ -343,6 +348,73 @@ struct DataViewerView: View {
         let initial = !openFile.isEmpty ? "" : (openTab.isEmpty ? session?.tab ?? "" : openTab)
         if !initial.isEmpty && tabs.contains(initial) { _tab = State(initialValue: initial); _railState = State(initialValue: ViewerRailState(threadId: thread.id).onLocalSelect()) }
     }
+    /// The board the Render button draws, on the tabs that show one.
+    private var renderPath: String? {
+        RenderBoard.path(tab: tab, explicit: target?.tab == "Board" ? target?.path : nil, selected: files?.board(boardPick)?.pcb, fallback: files?.pcb)
+    }
+    private func renderHeader(_ path: String, inBar: Bool) -> some View {
+        RenderHeader(client: client, thread: thread.id, pcb: path, supported: files?.sexcrandr == true, inBar: inBar)
+            .id(client.usingKey + "|" + thread.id + "|" + path)
+    }
+    /// Gerbers and Split, offered from the board's and the schematic's tab: at the strip's end, or among its tabs in the one bar.
+    @ViewBuilder private func boardTools(_ gerbersToggle: DViewerGerbersToggle, _ splitToggle: DViewerSplitToggle) -> some View {
+        if gerbersToggle.visible {
+            Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
+            Button {
+                let out = railState.toggleGerbers(currentTab: tab)
+                railState = out.state
+                if out.tabChanged {
+                    target = nil
+                    tab = out.tab
+                }
+            } label: {
+            if oneBar { DuoEditorTab(tab: "Gerbers", label: Tr.t("Gerbers"), active: gerbersToggle.active).background(BackplaneDesign.panel) } else {
+                VStack(spacing: 0) {
+                    Text(Tr.t("Gerbers"))
+                        .dui(13, weight: gerbersToggle.active ? .semibold : .regular)
+                        .foregroundStyle(gerbersToggle.active ? BackplaneDesign.accent : BackplaneDesign.dim)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 42)
+                    Rectangle()
+                        .fill(gerbersToggle.active ? BackplaneDesign.accent : Color.clear)
+                        .frame(height: 2)
+                }
+                .background(BackplaneDesign.panel)
+            }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("data.vtab.Gerbers")
+            .accessibilityAddTraits(gerbersToggle.active ? [.isSelected] : [])
+        }
+        if splitToggle.visible {
+            Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
+            Button {
+                let out = railState.toggleSplit(currentTab: tab, lastDesignTab: lastDesignTab)
+                railState = out.state
+                if out.tabChanged {
+                    target = nil
+                    tab = out.tab
+                }
+            } label: {
+            if oneBar { DuoEditorTab(tab: "Split", label: Tr.t("Split"), active: splitToggle.active).background(BackplaneDesign.panel) } else {
+                VStack(spacing: 0) {
+                    Image(systemName: "rectangle.split.2x1")
+                        .font(.system(size: 15, weight: splitToggle.active ? .semibold : .regular))
+                        .foregroundStyle(splitToggle.active ? BackplaneDesign.accent : BackplaneDesign.dim)
+                        .frame(width: 44, height: 42)
+                    Rectangle()
+                        .fill(splitToggle.active ? BackplaneDesign.accent : Color.clear)
+                        .frame(width: 44, height: 2)
+                }
+                .background(BackplaneDesign.panel)
+            }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityIdentifier("data.vtab.Split")
+            .accessibilityLabel(Tr.t("Split"))
+            .accessibilityAddTraits(splitToggle.active ? [.isSelected] : [])
+        }
+    }
     var body: some View {
         let hasRail = client.has("rail")
         let hasProjectRail = client.has("rail.project")
@@ -355,7 +427,7 @@ struct DataViewerView: View {
         // Keep shell creation behind a deliberate tap. Never auto-select it on open or on a rail refresh.
         let terminal = paneClose != nil && client.has("termChat") && liveThread != nil
         let strip = railState.strip(hasRail: hasRail, gerbersSupported: hasGerbers) + (terminal ? [
-            DViewerRailTab(id: "terminal", tab: "Terminal", label: "Terminal", group: "tools", disabled: false, on: tab == "Terminal", why: "")
+            DViewerRailTab(id: "terminal", tab: "Terminal", label: Tr.k("palette.terminal"), group: "tools", disabled: false, on: tab == "Terminal", why: "")
         ] : [])
         let splitToggle = railState.splitToggle(hasRail: hasRail, currentTab: tab)
         let gerbersToggle = railState.gerbersToggle(hasRail: hasRail, gerbersSupported: hasGerbers, currentTab: tab)
@@ -380,6 +452,10 @@ struct DataViewerView: View {
         VStack(spacing: 0) {
             // the strip scrolls on a phone: the tab on show is brought into view (on open, on a change), and a fade at the end says there is more
             HStack(spacing: 0) {
+                if oneBar, paneClose == nil {
+                    Button { dismiss() } label: { DuoBarIcon(name: "chevron.left", color: BackplaneDesign.text) }
+                        .buttonStyle(.plain).accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
+                }
                 ScrollViewReader { proxy in
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
@@ -404,7 +480,7 @@ struct DataViewerView: View {
                                     if out.stopWatch { client.stopWatching(thread.id) }
                                 }
                             } label: {
-                                VStack(spacing: 0) {
+                                if oneBar { DuoEditorTab(tab: t, label: label, active: active, disabled: item.disabled, badge: item.badge).background(BackplaneDesign.panel) } else { VStack(spacing: 0) {
                                     HStack(spacing: 5) {
                                         Text(label).dui(15, weight: active ? .semibold : .regular)
                                             .foregroundStyle(active ? BackplaneDesign.accent : item.disabled ? BackplaneDesign.faint : BackplaneDesign.dim)
@@ -418,7 +494,7 @@ struct DataViewerView: View {
                                         .fill(active ? BackplaneDesign.accent : Color.clear)
                                         .frame(height: 2)
                                 }
-                                .background(BackplaneDesign.panel)
+                                .background(BackplaneDesign.panel) }
                             }
                             .accessibilityIdentifier("data.vtab." + t)
                             .accessibilityAddTraits(active ? [.isSelected] : [])
@@ -430,6 +506,10 @@ struct DataViewerView: View {
                             .accessibilityHint(item.disabled ? Tr.t(item.why) : "")
                             .id(t)
                         }
+                        if oneBar {
+                            boardTools(gerbersToggle, splitToggle)
+                            if let path = renderPath { renderHeader(path, inBar: true) }
+                        }
                     }
                 }
                 .onChange(of: tab, initial: true) { _, t in
@@ -440,57 +520,12 @@ struct DataViewerView: View {
                 .overlay(alignment: .trailing) {
                     LinearGradient(colors: [BackplaneDesign.panel.opacity(0), BackplaneDesign.panel], startPoint: .leading, endPoint: .trailing).frame(width: 12).allowsHitTesting(false)
                 }
-                if gerbersToggle.visible {
+                if !oneBar { boardTools(gerbersToggle, splitToggle) }
+                if oneBar, client.streamer { StreamerBadge(compact: true) }
+                if oneBar, let paneClose {
                     Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
-                    Button {
-                        let out = railState.toggleGerbers(currentTab: tab)
-                        railState = out.state
-                        if out.tabChanged {
-                            target = nil
-                            tab = out.tab
-                        }
-                    } label: {
-                        VStack(spacing: 0) {
-                            Text(Tr.t("Gerbers"))
-                                .dui(13, weight: gerbersToggle.active ? .semibold : .regular)
-                                .foregroundStyle(gerbersToggle.active ? BackplaneDesign.accent : BackplaneDesign.dim)
-                                .padding(.horizontal, 10)
-                                .frame(minHeight: 42)
-                            Rectangle()
-                                .fill(gerbersToggle.active ? BackplaneDesign.accent : Color.clear)
-                                .frame(height: 2)
-                        }
-                        .background(BackplaneDesign.panel)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityIdentifier("data.vtab.Gerbers")
-                    .accessibilityAddTraits(gerbersToggle.active ? [.isSelected] : [])
-                }
-                if splitToggle.visible {
-                    Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
-                    Button {
-                        let out = railState.toggleSplit(currentTab: tab, lastDesignTab: lastDesignTab)
-                        railState = out.state
-                        if out.tabChanged {
-                            target = nil
-                            tab = out.tab
-                        }
-                    } label: {
-                        VStack(spacing: 0) {
-                            Image(systemName: "rectangle.split.2x1")
-                                .font(.system(size: 15, weight: splitToggle.active ? .semibold : .regular))
-                                .foregroundStyle(splitToggle.active ? BackplaneDesign.accent : BackplaneDesign.dim)
-                                .frame(width: 44, height: 42)
-                            Rectangle()
-                                .fill(splitToggle.active ? BackplaneDesign.accent : Color.clear)
-                                .frame(width: 44, height: 2)
-                        }
-                        .background(BackplaneDesign.panel)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityIdentifier("data.vtab.Split")
-                    .accessibilityLabel(Tr.t("Split"))
-                    .accessibilityAddTraits(splitToggle.active ? [.isSelected] : [])
+                    Button(action: paneClose) { DuoBarIcon(name: "xmark", color: BackplaneDesign.text) }
+                        .buttonStyle(.plain).accessibilityLabel(Tr.k("duo.viewer.close")).accessibilityIdentifier("duo.pane.close")
                 }
             }
             .background(BackplaneDesign.panel)
@@ -546,18 +581,14 @@ struct DataViewerView: View {
             }
             let board = files?.board(boardPick)
             let pcbPath = target?.tab == "Board" ? target!.path : (board?.pcb ?? "")
-            if let path = RenderBoard.path(tab: tab, explicit: target?.tab == "Board" ? target?.path : nil,
-                                           selected: board?.pcb, fallback: files?.pcb) {
-                RenderHeader(client: client, thread: thread.id, pcb: path, supported: files?.sexcrandr == true)
-                    .id(client.usingKey + "|" + thread.id + "|" + path)
-            }
+            if !oneBar, let path = renderPath { renderHeader(path, inBar: false) }
             let schPath = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (board?.sch ?? "") : sheetPick)
-            let pickerLayout = verticalSize == .compact ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+            let pickerLayout = verticalSize == .compact || oneBar ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             if verticalSize != .compact || mgmtOpen.isEmpty {
                 pickerLayout {
                     if let on = board, ["Board", "Schematic", "3D", "Split"].contains(tab) {
                         let bn = boardName(on.label)
-                        DataPickerHead(what: Tr.t("Board"), name: bn.0, sub: bn.1) { choosing = "boards" }.accessibilityIdentifier("data.viewer.boards")
+                        DataPickerHead(what: Tr.t("Board"), name: bn.0, sub: bn.1, compact: oneBar) { choosing = "boards" }.accessibilityIdentifier("data.viewer.boards")
                     }
                     if (tab == "Schematic" || tab == "Split"), sheets.count > 1 {
                         let root = files?.root ?? ""
@@ -567,6 +598,7 @@ struct DataViewerView: View {
                             what: Tr.t("Sheet"),
                             name: on.name,
                             sub: Tr.ios_viewer_sheets_n(n: sheets.count),
+                            compact: oneBar,
                             upAction: parent.map { p in { openSheet(p.id) } },
                             upLabel: parent?.name ?? ""
                         ) { choosing = "sheets" }.accessibilityIdentifier("data.viewer.sheets")
@@ -635,6 +667,7 @@ struct DataViewerView: View {
         .background(BackplaneDesign.background)
         // (beside its thread the title is already there)
         .dataBar(paneClose != nil ? Tr.t("Viewer") : thread.title.isEmpty ? Tr.t("New thread") : thread.title)
+        .toolbar(oneBar ? .hidden : .visible, for: .navigationBar)
         .onChange(of: hasRail) { _, now in
             railState = railState.onFeatureChanged(hasRail: now)
         }
@@ -858,6 +891,8 @@ struct DViewerRailBadgeView: View {
 /// The bar a picker shows on the page: what it is, the choice whole, a line under it, and Change.
 struct DataPickerHead: View {
     let what: String; let name: String; let sub: String
+    /// One line, two pickers to a row: the name and that it opens a list
+    var compact = false
     var upAction: (() -> Void)? = nil
     var upLabel: String = ""
     let press: () -> Void
@@ -876,7 +911,14 @@ struct DataPickerHead: View {
                 .accessibilityIdentifier("data.viewer.sheets.up")
             }
             Button(action: press) {
-                HStack(spacing: 10) {
+                if compact {
+                    HStack(spacing: 6) {
+                        Text(name).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.accent)
+                        Spacer(minLength: 0)
+                    }.padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
+                        .accessibilityElement(children: .ignore).accessibilityLabel(streamed(what + ": " + name)).accessibilityValue(streamed(sub))
+                } else { HStack(spacing: 10) {
                     Text(what.uppercased()).dmono(10).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: true, vertical: false)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(name).dmono(13, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
@@ -884,7 +926,7 @@ struct DataPickerHead: View {
                     }.layoutPriority(1)
                     Spacer(minLength: 4)
                     Text(Tr.t("Change")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.accent).fixedSize(horizontal: true, vertical: false)
-                }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle())
+                }.padding(.horizontal, 12).padding(.vertical, 8).frame(minHeight: 44).contentShape(Rectangle()) }
             }.buttonStyle(.plain)
         }.background(BackplaneDesign.panel).overlay(alignment: .bottom) { DLine() }.dChromeCap()
     }
