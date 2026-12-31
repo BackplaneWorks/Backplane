@@ -52,7 +52,7 @@ Every prompt carries a `<secrets>` block: the names set, how to use them, and "n
 
 ## Masking (defence in depth)
 
-`Sec.mask` turns every character inside an occurrence of a stored value into `•`, keeping the length. The API keys' values (`api.env`, 8 characters or more) are masked too. A value of several lines is also masked line by line, for lines of 16 characters or more (not a PEM's BEGIN and END lines); a short line, or one field taken out of a JSON secret, is not. Masking applies at:
+`Sec.mask` turns every character inside an occurrence of a stored value into `•`, keeping the length. The API keys' values (`api.env`, 8 characters or more) are masked too. A value of several lines is also masked line by line, for lines of 16 characters or more (not a PEM's BEGIN and END lines); a short line, or one field taken out of a JSON secret, is not. A secret that is deleted or replaced stays masked until the hub starts again (the last 64 values, in memory only): what was printed may still stand in a terminal. Masking applies at:
 
 - `Hub.tagged`: every agent output line as it's read;
 - `Hub.step.go`: every change before it is written and applied (`Secret.changes`: each change's JSON through `Sec.json`), so the log, the store, FTS, mail, the state and every client are covered;

@@ -316,7 +316,9 @@ fn put_any(name: &str, value: &str, purpose: &str, by: &str) -> String {
         match staged.iter().position(|i| i.name == name) { Some(p) => staged[p] = it, None => staged.push(it) }
         match write(v, &staged, &backend) {
             Err(e) => format!("fail {}", errs(&e)),
-            Ok(outcome) => { v.items = staged; v.key = Some(key); v.backend = backend; publish_masks(v); ack(v, outcome) }
+            Ok(outcome) => {
+                if let Some(o) = old.as_ref().and_then(|o| o.value.as_deref()).filter(|o| !reserved(name) && *o != value) { super::mask::retire(o) }
+                v.items = staged; v.key = Some(key); v.backend = backend; publish_masks(v); ack(v, outcome) }
         }
     })
 }
@@ -331,7 +333,10 @@ fn del_any(name: &str) -> String {
         let backend = if v.backend.is_empty() { offer() } else { v.backend.clone() };
         match write(v, &staged, &backend) {
             Err(e) => format!("fail {}", errs(&e)),
-            Ok(outcome) => { v.items = staged; publish_masks(v); ack(v, outcome) }
+            Ok(outcome) => {
+                if !reserved(name) { if let Some(o) = v.items.iter().find(|i| i.name == name).and_then(|i| i.value.as_deref()) { super::mask::retire(o) } }
+                v.items = staged; publish_masks(v); ack(v, outcome)
+            }
         }
     })
 }
@@ -497,7 +502,7 @@ impl TestLock {
 }
 #[cfg(test)]
 impl Drop for TestVault {
-    fn drop(&mut self) { *V.lock().unwrap_or_else(|e| e.into_inner()) = None } // the lock itself goes after this
+    fn drop(&mut self) { *V.lock().unwrap_or_else(|e| e.into_inner()) = None; super::mask::forget_retired() } // the lock itself goes after this
 }
 
 #[cfg(test)]
@@ -534,7 +539,7 @@ mod tests {
         assert_eq!(super::super::mask::mask_with(&super::super::mask::all(), "key tskey-auth-ABCDEF123456 end"), format!("key {} end", "\u{2022}".repeat(23)));
         assert_eq!(list()[0]["purpose"], "join the tailnet"); assert!(!list().to_string().contains("tskey"));
         assert_eq!(del("tailscale-bub"), "ok"); assert_eq!(list(), json!([]));
-        assert!(!super::super::mask::all().contains(&"tskey-auth-ABCDEF123456".to_string()));
+        assert!(super::super::mask::all().contains(&"tskey-auth-ABCDEF123456".to_string()), "deleted, and still hidden where it was printed");
         let _ = std::fs::remove_dir_all(&h);
     }
     #[test] fn a_vault_the_js_hub_sealed_opens_here() {
@@ -603,6 +608,20 @@ mod tests {
             assert!(std::fs::read_dir(h.join("secrets")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")), "{step}: temp file removed");
             let _ = std::fs::remove_dir_all(&h);
         }
+    }
+    #[tokio::test] async fn a_deleted_secret_is_given_to_no_command_and_stays_masked_in_what_was_printed() {
+        let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()); env_file();
+        let h = test_home("gone"); open(&h);
+        assert_eq!(put("gone-one", "gonevalue-first-1", "", "person"), "ok");
+        let screen = "$ echo gonevalue-first-1 gonevalue-second-2"; // a terminal's text is read again as it stands
+        assert_eq!(put("gone-one", "gonevalue-second-2", "", "person"), "ok");
+        assert!(!super::super::mask::mask(screen).contains("gonevalue"), "replaced: {}", super::super::mask::mask(screen));
+        assert_eq!(del("gone-one"), "ok");
+        assert!(!super::super::mask::mask(screen).contains("gonevalue"), "deleted: {}", super::super::mask::mask(screen));
+        let mark = h.join("ran"); let r = run(json!({"command":format!("touch {}", mark.display()),"env":{"T":"gone-one"}})).await;
+        assert!(r["error"].as_str().unwrap().starts_with("no secret named gone-one"), "{r}"); assert!(!mark.exists(), "the command did not run");
+        assert!(!std::fs::read_to_string(h.join("secrets/vault.json")).unwrap().contains("gone-one"), "nothing of it is left on the disk");
+        let _ = std::fs::remove_dir_all(&h);
     }
     #[tokio::test] async fn secret_run_injects_by_name_masks_the_output_and_removes_the_files() {
         let _l = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner()); env_file();
