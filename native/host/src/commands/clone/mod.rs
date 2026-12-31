@@ -98,6 +98,10 @@ pub fn default_parent(home: &str) -> String {
 /// added as it is), or anything else there (`Busy`: refused, with the words).
 #[derive(Debug, PartialEq)]
 pub enum Dest { Free, Empty, Same, Busy(String) }
+/// The address a folder was cloned from, as it stands in its settings (one on this machine has no host to be known by).
+fn remote_of(dir: &Path) -> String {
+    crate::proc::std_cmd(crate::proc::Kind::Local, crate::settings::tools_install::git_program()).current_dir(dir).args(["config", "--get", "remote.origin.url"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+}
 pub fn dest_state(dest: &Path, origin: &str, home: &str) -> Dest {
     let shown = tilde(&dest.to_string_lossy(), home);
     match std::fs::symlink_metadata(dest) {
@@ -105,7 +109,7 @@ pub fn dest_state(dest: &Path, origin: &str, home: &str) -> Dest {
         Ok(m) if m.is_dir() => {
             let empty = std::fs::read_dir(dest).map(|mut r| r.next().is_none()).unwrap_or(false);
             if empty { Dest::Empty }
-            else if !origin.is_empty() && dest.join(".git").exists() && crate::mirror::origin_of_root(&dest.to_string_lossy()) == origin { Dest::Same }
+            else if !origin.is_empty() && dest.join(".git").exists() && (crate::mirror::origin_of_root(&dest.to_string_lossy()) == origin || origin.starts_with("file://") && remote_of(dest) == origin) { Dest::Same }
             else { Dest::Busy(format!("{shown} already exists and isn't empty. Pick another folder or name.")) }
         }
         Ok(_) => Dest::Busy(format!("{shown} is a file. Pick another folder or name.")),
