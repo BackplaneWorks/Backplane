@@ -193,6 +193,8 @@ pub enum CrashPoint {
     AfterHotSwapBeforeManifestSwap,
     AfterManifestSwapBeforePendingRemove,
     FailReopen,
+    DenyBoth,
+    DenyArchive,
 }
 
 pub fn archive_dir(log: &Path) -> PathBuf {
@@ -582,12 +584,15 @@ impl Archive {
     /// Recover any interrupted compaction and open all committed archive segments.
     pub fn recover_and_open(log_path: &Path) -> Result<Self> {
         let dir = archive_dir(log_path);
-        if !dir.exists() {
+        if !present(&dir)? {
             return Ok(Self::empty());
         }
-        recover_pending(log_path, &dir)?;
+        let pending = dir.join(COMMIT_PENDING);
+        let recovering = present(&pending)?;
+        if recovering { recover_pending(log_path, &dir, &pending)?; }
         let manifest_path = dir.join(MANIFEST_FILE);
-        if !manifest_path.exists() {
+        if !present(&manifest_path)? {
+            if recovering { clear_pending(&dir)?; }
             cleanup_orphans(log_path, &dir, &Manifest::default());
             return Ok(Self::empty());
         }
@@ -598,6 +603,8 @@ impl Archive {
         if manifest.v != MANIFEST_VERSION {
             return Err(anyhow!("unsupported archive manifest version {}", manifest.v));
         }
+        // Only now can cleanup remove the staged files without changing what a retry sees.
+        if recovering { clear_pending(&dir)?; }
         cleanup_orphans(log_path, &dir, &manifest);
         Self::of_manifest(&dir, manifest, false)
     }
@@ -606,7 +613,7 @@ impl Archive {
     /// once the hot log is open as well, which says whether the two belong together.
     pub fn open_read_only(log_path: &Path) -> Result<(Self, Option<Vec<u8>>)> {
         let dir = archive_dir(log_path);
-        if !dir.exists() {
+        if !present(&dir)? {
             return Ok((Self::empty(), None));
         }
         let raw = match std::fs::read(dir.join(MANIFEST_FILE)) {
@@ -626,7 +633,7 @@ impl Archive {
     /// The order of the two reads below matters.
     pub fn settled(log_path: &Path, raw: Option<&[u8]>, hot: &File) -> Result<bool> {
         let dir = archive_dir(log_path);
-        if dir.join(COMMIT_PENDING).exists() {
+        if present(&dir.join(COMMIT_PENDING))? {
             return Ok(false);
         }
         let now = match std::fs::read(dir.join(MANIFEST_FILE)) {
@@ -966,127 +973,62 @@ impl Archive {
     }
 }
 
-/// Verify `manifest.next` bytes match `cp` and every referenced segment `.jsonl.zst` exists.
-fn verify_manifest_next(dir: &Path, manifest_next: &Path, cp: &CommitPending) -> bool {
-    let Ok(bytes) = std::fs::read(manifest_next) else {
-        return false;
-    };
-    if crate::ckpt::fnv(&bytes) != cp.new_manifest_fnv {
-        return false;
+fn present(p: &Path) -> Result<bool> { p.try_exists().with_context(|| format!("check {}", p.display())) }
+
+pub(super) fn clear_pending(dir: &Path) -> Result<()> {
+    let marker = dir.join(COMMIT_PENDING);
+    if let Err(e) = std::fs::remove_file(&marker) {
+        if e.kind() != std::io::ErrorKind::NotFound { return Err(e).with_context(|| format!("remove {}", marker.display())) }
     }
-    let Ok(m) = serde_json::from_slice::<Manifest>(&bytes) else {
-        return false;
-    };
-    if m.v != MANIFEST_VERSION || m.archived_lines != cp.new_archived_lines {
-        return false;
-    }
+    sync_dir_best_effort(dir);
+    Ok(())
+}
+
+/// A bad staged copy can be discarded before A. An I/O error says nothing about its contents.
+fn verify_manifest_next(dir: &Path, manifest_next: &Path, cp: &CommitPending) -> Result<bool> {
+    let bytes = std::fs::read(manifest_next).with_context(|| format!("read {}", manifest_next.display()))?;
+    if crate::ckpt::fnv(&bytes) != cp.new_manifest_fnv { return Ok(false) }
+    let Ok(m) = serde_json::from_slice::<Manifest>(&bytes) else { return Ok(false) };
+    if m.v != MANIFEST_VERSION || m.archived_lines != cp.new_archived_lines { return Ok(false) }
     for s in &m.segments {
-        if !dir.join(&s.file).exists() {
-            return false;
-        }
+        if !present(&dir.join(&s.file))? { return Ok(false) }
     }
-    true
+    Ok(true)
 }
 
 /// Verify a hot-tail file's size (exact if `exact`, else `>=`) and head fingerprint match `cp`.
-fn verify_hot_file(path: &Path, cp: &CommitPending, exact: bool) -> bool {
-    let Ok(f) = File::open(path) else {
-        return false;
-    };
-    let Ok(meta) = f.metadata() else {
-        return false;
-    };
-    let sz = meta.len();
-    if exact {
-        if sz != cp.new_hot_size {
-            return false;
-        }
-    } else if sz < cp.new_hot_size {
-        return false;
-    }
-    let Ok((h_fnv, h_len)) = head_fingerprint(&f, sz.min(cp.new_hot_size)) else {
-        return false;
-    };
-    h_fnv == cp.new_hot_head_fnv && h_len == cp.new_hot_head_len
+fn verify_hot_file(path: &Path, cp: &CommitPending, exact: bool) -> Result<bool> {
+    let f = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let sz = f.metadata().with_context(|| format!("check {}", path.display()))?.len();
+    if sz < cp.new_hot_size || (exact && sz != cp.new_hot_size) { return Ok(false) }
+    let head = head_fingerprint(&f, cp.new_hot_size).with_context(|| format!("read {}", path.display()))?;
+    Ok(head == (cp.new_hot_head_fnv, cp.new_hot_head_len))
 }
 
-/// Recover an interrupted compaction cutover using `events-archive/commit.pending`.
-fn recover_pending(log_path: &Path, dir: &Path) -> Result<()> {
-    let pending_path = dir.join(COMMIT_PENDING);
-    if !pending_path.exists() {
-        return Ok(());
-    }
+/// Finish A and B if needed. Leave marker and scratch cleanup to recover_and_open.
+fn recover_pending(log_path: &Path, dir: &Path, pending: &Path) -> Result<()> {
+    let raw = std::fs::read(pending).with_context(|| format!("read {}", pending.display()))?;
+    // A torn marker precedes A. Only a successful read can establish that.
+    let Ok(cp) = serde_json::from_slice::<CommitPending>(&raw) else { return Ok(()) };
+    let next = dir.join(MANIFEST_NEXT);
+    if !present(&next)? { return Ok(()) } // already committed or rolled back
     let home = log_path.parent().unwrap_or(Path::new("."));
-    let manifest_path = dir.join(MANIFEST_FILE);
-    let manifest_next = dir.join(MANIFEST_NEXT);
-
-    let raw = match std::fs::read(&pending_path) {
-        Ok(b) => b,
-        Err(_) => {
-            let _ = std::fs::remove_file(&pending_path);
+    let tmp = home.join(&cp.hot_tmp);
+    if present(&tmp)? {
+        // An older writer could resume appending to the original log after A failed.
+        // Prefer those extra bytes. A shorter log can still recover from a verified pair.
+        let original = cp.cut_byte_offset.checked_add(cp.new_hot_size).context("invalid pending log size")?;
+        let len = log_path.metadata().with_context(|| format!("check {}", log_path.display()))?.len();
+        if len > original || !verify_manifest_next(dir, &next, &cp)? || !verify_hot_file(&tmp, &cp, true)? {
             return Ok(());
         }
-    };
-    let cp: CommitPending = match serde_json::from_slice(&raw) {
-        Ok(c) => c,
-        Err(_) => {
-            // Torn commit.pending means Step A (events.jsonl rename) never ran.
-            let _ = std::fs::remove_file(&manifest_next);
-            let _ = std::fs::remove_file(&pending_path);
-            sync_dir_best_effort(dir);
-            return Ok(());
-        }
-    };
-    let hot_tmp = home.join(&cp.hot_tmp);
-    match (hot_tmp.exists(), manifest_next.exists()) {
-        (true, true) => {
-            // Crashed before Step A: verify staged files before rolling forward A -> B -> C;
-            // if either staged file is damaged, roll back cleanly (original events.jsonl is intact).
-            if verify_manifest_next(dir, &manifest_next, &cp) && verify_hot_file(&hot_tmp, &cp, true)
-            {
-                crate::plat::fs::rename(&hot_tmp, log_path)?;
-                sync_dir_best_effort(home);
-                crate::plat::fs::rename(&manifest_next, &manifest_path)?;
-                sync_dir_best_effort(dir);
-            } else {
-                let _ = std::fs::remove_file(&hot_tmp);
-                let _ = std::fs::remove_file(&manifest_next);
-                sync_dir_best_effort(home);
-            }
-            let _ = std::fs::remove_file(&pending_path);
-            sync_dir_best_effort(dir);
-        }
-        (false, true) => {
-            // Crashed after Step A (events.jsonl already swapped) and before Step B:
-            // verify manifest.next and swapped events.jsonl before rolling forward B -> C.
-            if verify_manifest_next(dir, &manifest_next, &cp)
-                && verify_hot_file(log_path, &cp, false)
-            {
-                crate::plat::fs::rename(&manifest_next, &manifest_path)?;
-                sync_dir_best_effort(dir);
-            } else {
-                return Err(anyhow!(
-                    "compaction recovery failed: manifest.next or swapped events.jsonl failed verification"
-                ));
-            }
-            let _ = std::fs::remove_file(&pending_path);
-            sync_dir_best_effort(dir);
-        }
-        (false, false) => {
-            // Crashed after Step B and before Step C: just remove commit.pending.
-            let _ = std::fs::remove_file(&pending_path);
-            sync_dir_best_effort(dir);
-        }
-        (true, false) => {
-            // `manifest.next` is absent (already moved or cleaned up while `hot_tmp` remained
-            // from an interrupted rollback/crash); original or committed log is intact, so
-            // discard the stale temp file and pending marker.
-            let _ = std::fs::remove_file(&hot_tmp);
-            let _ = std::fs::remove_file(&pending_path);
-            sync_dir_best_effort(home);
-            sync_dir_best_effort(dir);
-        }
+        crate::plat::fs::rename(&tmp, log_path)?;
+        sync_dir_best_effort(home);
+    } else if !verify_manifest_next(dir, &next, &cp)? || !verify_hot_file(log_path, &cp, false)? {
+        return Err(anyhow!("compaction recovery failed: manifest.next or swapped events.jsonl failed verification"));
     }
+    crate::plat::fs::rename(&next, dir.join(MANIFEST_FILE))?;
+    sync_dir_best_effort(dir);
     Ok(())
 }
 

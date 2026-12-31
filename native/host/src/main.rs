@@ -240,6 +240,8 @@ async fn hub_main(inherited: Option<String>) {
 
 /// A start that cannot go on: the machine's fault (nothing a build can do: the disk, the port) or not. The guard blames a build only for the second.
 fn exit_code(e: &anyhow::Error) -> i32 {
+    // Rolling back to a build that mistakes an unreadable marker for absence can lose history.
+    if e.is::<store::ArchiveAccess>() && e.is::<std::io::Error>() { return guard::EXIT_MACHINE }
     let machine = e.chain().any(|c| c.downcast_ref::<std::io::Error>().map_or(false, |io| matches!(io.raw_os_error(), Some(plat::errno::ENOSPC | plat::errno::EDQUOT | plat::errno::EROFS | plat::errno::EACCES | plat::errno::EADDRINUSE | plat::errno::EADDRNOTAVAIL | plat::errno::EMFILE | plat::errno::ENFILE | plat::errno::EIO))));
     if machine { guard::EXIT_MACHINE } else { 1 }
 }

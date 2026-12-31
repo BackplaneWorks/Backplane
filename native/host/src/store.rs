@@ -313,6 +313,12 @@ pub fn progress(part: Option<&str>) -> u64 {
 }
 /// (`BACKPLANE_FAULT=panic-line:<text>`, for test/guard/faults.sh: a fold panics on a line holding the text.)
 fn fault_line() -> Option<&'static str> { static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new(); F.get_or_init(|| std::env::var("BACKPLANE_FAULT").ok().and_then(|v| v.strip_prefix("panic-line:").map(str::to_string))).as_deref() }
+#[derive(Debug)]
+pub struct ArchiveAccess;
+impl std::fmt::Display for ArchiveAccess {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("opening history archive") }
+}
+
 // After the hot swap the old offsets can never be used with a newly opened file.
 enum Resume { Manifest, Marker, Handles }
 struct W { resume: Option<Resume>, file: Option<File>, size: u64, torn: bool, rollback: bool, hot_bad: usize }
@@ -406,7 +412,7 @@ impl Store {
     }
     pub fn open(path: &Path) -> Result<Store> {
         // Recover any interrupted compaction and open committed zstd archive segments first.
-        let archive = Arc::new(archive::Archive::recover_and_open(path)?);
+        let archive = Arc::new(archive::Archive::recover_and_open(path).context(ArchiveAccess)?);
         let arch_lines = archive.archived_lines();
         let arch_bad = archive.archived_bad();
         // the saved index (ckpt/index.bin) covers the first part of the active hot log; only the bytes past it are scanned
@@ -1092,9 +1098,8 @@ impl Store {
             if crash == Some(archive::CrashPoint::AfterManifestSwapBeforePendingRemove) {
                 anyhow::bail!("injected crash: AfterManifestSwapBeforePendingRemove");
             }
-            // Step C: remove commit.pending.
-            let _ = std::fs::remove_file(dir.join(archive::COMMIT_PENDING));
-            archive::sync_dir_best_effort(&dir);
+            // Step C or rollback. Do not reuse staged names while recovery can still install them.
+            archive::clear_pending(&dir)?;
             w.resume = Some(Resume::Handles);
         }
         // Reopen the existing file only. Neither handle may be used with the old layout.
@@ -1317,16 +1322,25 @@ impl Store {
 
             let mut idx = self.inner.idx.write().unwrap();
             // Close open handles on events.jsonl before rename (Windows safety); keep idx.disk
-            // open until Step A succeeds so a failed rename leaves the Store completely intact.
+            // open until Step A succeeds so a failed rename can still use the original offsets.
             w.file = None;
             #[cfg(windows)]
             {
                 idx.hot_read = None;
             }
 
-            // Step A: atomic hot-tail swap (with full rollback if rename fails).
+            #[cfg(all(test, unix))]
+            if matches!(crash, Some(archive::CrashPoint::DenyBoth | archive::CrashPoint::DenyArchive)) {
+                use std::os::unix::fs::PermissionsExt;
+                idx.hot_read = None; // Exercise the Windows close-before-rename path here too.
+                std::fs::set_permissions(&arch_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+                if crash == Some(archive::CrashPoint::DenyBoth) {
+                    std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o555)).unwrap();
+                }
+            }
+            // Step A: atomic hot-tail swap. A refused rollback retries before the next write.
             #[cfg(test)]
-            let step_a: std::io::Result<()> = if crash == Some(archive::CrashPoint::FailStepARename) {
+            let step_a: std::io::Result<()> = if matches!(crash, Some(archive::CrashPoint::FailStepARename | archive::CrashPoint::DenyArchive)) {
                 Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "injected Step A rename failure"))
             } else {
                 crate::plat::fs::rename(&hot_tmp_path, &self.inner.path)
@@ -1335,13 +1349,16 @@ impl Store {
             let step_a: std::io::Result<()> = crate::plat::fs::rename(&hot_tmp_path, &self.inner.path);
 
             if let Err(e) = step_a {
-                let _ = std::fs::remove_file(&pending_path);
+                // Keep both staged files until the marker is gone. Removing only the
+                // temporary log would tell recovery that the hot swap succeeded.
+                w.resume = Some(Resume::Marker);
+                if let Err(err) = self.finish_cutover(&mut w, &mut idx, #[cfg(test)] None) {
+                    if idx.hot_read.is_none() { idx.hot_read = File::open(&self.inner.path).ok().map(Arc::new); }
+                    return Err(err)
+                }
                 let _ = std::fs::remove_file(&manifest_next);
                 let _ = std::fs::remove_file(&hot_tmp_path);
-                archive::sync_dir_best_effort(&arch_dir);
                 archive::sync_dir_best_effort(home);
-                w.resume = Some(Resume::Handles);
-                self.finish_cutover(&mut w, &mut idx, #[cfg(test)] None)?;
                 return Err(e.into());
             }
             archive::sync_dir_best_effort(home);
@@ -1812,6 +1829,199 @@ mod tests {
         let reopened2 = Store::open(&p).unwrap();
         assert_eq!(reopened2.len(), 450);
         assert_eq!(reopened2.all(), expected_after);
+    }
+
+    #[cfg(unix)]
+    fn unreadable_at_start(name: &str, lookup: bool) {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        if !lookup && unsafe { libc::geteuid() } == 0 { return } // root can read mode 000
+        let d = tmp_dir("compact-access");
+        let p = d.join("events.jsonl");
+        std::fs::write(&p, synth_log_bytes(180)).unwrap();
+        let s = Store::open(&p).unwrap();
+        let expected = s.all();
+        let dir = archive::archive_dir(&p);
+        if name == archive::MANIFEST_FILE {
+            assert!(s.compact(&small_cfg()).unwrap().compacted);
+        } else {
+            assert!(s.compact_with_fault(&small_cfg(), Some(archive::CrashPoint::AfterHotSwapBeforeManifestSwap)).is_err());
+        }
+        drop(s);
+        let target = if name == archive::ARCHIVE_DIR { dir.clone() } else { dir.join(name) };
+        let before = tree(&d);
+        let saved = d.join("saved");
+        if lookup {
+            std::fs::rename(&target, &saved).unwrap();
+            symlink(&target, &target).unwrap();
+        } else {
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0)).unwrap();
+            assert_eq!(std::fs::read(&target).unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        let attempt = Store::open(&p);
+        eprintln!("C111 {name} lookup={lookup} opened={:?} exit={:?}", attempt.as_ref().ok().map(Store::len), attempt.as_ref().err().map(crate::exit_code));
+        if lookup {
+            let _ = std::fs::remove_file(&target);
+            std::fs::rename(&saved, &target).unwrap();
+        } else if target.exists() {
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let err = attempt.err().expect("startup must refuse an unreadable archive");
+        assert!(format!("{err:#}").contains(name), "{err:#}");
+        assert_eq!(crate::exit_code(&err), crate::guard::EXIT_MACHINE);
+        assert_eq!(tree(&d), before, "recovery must leave the files intact");
+        for _ in 0..2 { assert_eq!(Store::open(&p).unwrap().all(), expected); }
+    }
+
+    #[cfg(unix)]
+    #[test] fn pending111_unreadable_marker() { unreadable_at_start(archive::COMMIT_PENDING, false) }
+    #[cfg(unix)]
+    #[test] fn pending111_unreadable_next() { unreadable_at_start(archive::MANIFEST_NEXT, false) }
+    #[cfg(unix)]
+    #[test] fn pending111_unreadable_manifest() { unreadable_at_start(archive::MANIFEST_FILE, false) }
+    #[cfg(unix)]
+    #[test] fn pending111_lookup() {
+        for name in [archive::MANIFEST_FILE, archive::COMMIT_PENDING, archive::MANIFEST_NEXT, archive::ARCHIVE_DIR] {
+            unreadable_at_start(name, true);
+        }
+    }
+
+    #[cfg(unix)]
+    fn cleanup_denied(point: archive::CrashPoint, retry_live: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 { return } // needs real permission denials
+        let d = tmp_dir("compact-denied");
+        let p = d.join("events.jsonl");
+        std::fs::write(&p, synth_log_bytes(180)).unwrap();
+        let s = Store::open(&p).unwrap();
+        let mut expected = s.all();
+        let dir = archive::archive_dir(&p);
+        let mut cfg = small_cfg();
+        if point == archive::CrashPoint::DenyArchive { cfg.hot_target_bytes = 0; }
+        let result = s.compact_with_fault(&cfg, Some(point));
+        assert_eq!(s.all(), expected, "read while cleanup is still denied");
+        let extra = r#"{"$":"X","at":1000}"#;
+        let append = s.append(extra);
+        let staged = std::fs::read(dir.join(archive::MANIFEST_NEXT)).unwrap();
+        let temp = p.with_file_name(format!("events.jsonl.compact.tmp.{}", std::process::id()));
+        let preserved = temp.exists() && dir.join(archive::COMMIT_PENDING).exists();
+        let refused = !retry_live || s.compact(&small_cfg()).is_err();
+        assert_eq!(s.all(), expected, "read after a refused retry");
+        for folder in [p.parent().unwrap(), dir.as_path()] {
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        assert!(result.is_err());
+        assert!(append.is_err(), "cannot save until the pending marker is disarmed");
+        assert_eq!(s.all(), expected);
+        if retry_live {
+            assert!(refused);
+            assert_eq!(std::fs::read(dir.join(archive::MANIFEST_NEXT)).unwrap(), staged);
+            assert!(s.compact(&small_cfg()).unwrap().compacted);
+            s.append(extra).unwrap();
+            expected.push(extra.into());
+        }
+        drop(s);
+        for _ in 0..2 {
+            let again = Store::open(&p).unwrap();
+            eprintln!("C111 {point:?} retry={retry_live} kept={preserved} append={append:?} expected={} got={}", expected.len(), again.len());
+            assert_eq!(again.len(), expected.len());
+            assert_eq!(again.all(), expected);
+        }
+        assert!(preserved);
+    }
+
+    #[cfg(unix)]
+    #[test] fn pending111_both_directories_denied() { cleanup_denied(archive::CrashPoint::DenyBoth, false); }
+    #[cfg(unix)]
+    #[test] fn pending111_only_archive_denied() { cleanup_denied(archive::CrashPoint::DenyArchive, false); }
+    #[cfg(unix)]
+    #[test] fn pending111_repeat_compaction() { cleanup_denied(archive::CrashPoint::DenyArchive, true); }
+
+    #[test]
+    fn pending111_short_original_uses_only_a_verified_staged_pair() {
+        for intact in [true, false] {
+            let d = tmp_dir("compact-short");
+            let p = d.join("events.jsonl");
+            let original = synth_log_bytes(180);
+            std::fs::write(&p, &original).unwrap();
+            let s = Store::open(&p).unwrap();
+            let mut expected = s.all();
+            assert_eq!(expected.len(), 180);
+            assert!(s.compact_with_fault(&small_cfg(), Some(archive::CrashPoint::AfterPendingBeforeHotSwap)).is_err());
+            drop(s);
+            let short = &original[..original.len() - 37];
+            OpenOptions::new().write(true).open(&p).unwrap().set_len(short.len() as u64).unwrap();
+            if !intact {
+                std::fs::write(archive::archive_dir(&p).join(archive::MANIFEST_NEXT), b"broken").unwrap();
+                expected.pop(); // the last message in the original is incomplete
+            }
+            for _ in 0..2 {
+                let again = Store::open(&p).unwrap();
+                assert_eq!(again.archived_lines() > 0, intact);
+                assert_eq!(again.all(), expected);
+                if !intact { assert_eq!(std::fs::read(&p).unwrap(), short); }
+            }
+        }
+    }
+
+    #[test]
+    fn pending111_older_writer_appended_after_abandoned_swap() {
+        let d = tmp_dir("compact-newer");
+        let p = d.join("events.jsonl");
+        std::fs::write(&p, synth_log_bytes(180)).unwrap();
+        let s = Store::open(&p).unwrap();
+        let mut expected = s.all();
+        assert!(s.compact_with_fault(&small_cfg(), Some(archive::CrashPoint::AfterPendingBeforeHotSwap)).is_err());
+        let extra = r#"{"$":"X","at":1000}"#;
+        s.append(extra).unwrap();
+        expected.push(extra.into());
+        drop(s);
+        for _ in 0..2 {
+            let again = Store::open(&p).unwrap();
+            assert_eq!(again.len(), expected.len());
+            assert_eq!(again.all(), expected);
+        }
+    }
+
+    #[test]
+    fn pending111_post_swap_growth_keeps_the_new_archive() {
+        let d = tmp_dir("compact-postswap");
+        let p = d.join("events.jsonl");
+        let original = synth_log_bytes(180);
+        std::fs::write(&p, &original).unwrap();
+        let s = Store::open(&p).unwrap();
+        let mut expected = s.all();
+        assert!(s.compact_with_fault(&small_cfg(), Some(archive::CrashPoint::AfterHotSwapBeforeManifestSwap)).is_err());
+        drop(s);
+        let extra = format!(r#"{{"$":"X","text":"{}"}}"#, "x".repeat(original.len()));
+        writeln!(OpenOptions::new().append(true).open(&p).unwrap(), "{extra}").unwrap();
+        expected.push(extra);
+        for _ in 0..2 { assert_eq!(Store::open(&p).unwrap().all(), expected); }
+    }
+
+    #[test]
+    fn pending111_existing_reader_and_index_across_b_retry() {
+        let d = tmp_dir("compact-held-reader");
+        let p = d.join("events.jsonl");
+        std::fs::write(&p, synth_log_bytes(500)).unwrap();
+        let s = Store::open(&p).unwrap();
+        let mut expected = s.all();
+        s.save_index().unwrap();
+        let old = beside(&p).unwrap();
+        let mut cfg = small_cfg();
+        cfg.hot_target_bytes = 0;
+        assert!(s.compact_with_fault(&cfg,Some(archive::CrashPoint::AfterHotSwapBeforeManifestSwap)).is_err());
+        assert_eq!(s.archived_lines(),expected.len());
+        assert_eq!(s.save_index().unwrap(),0);
+        assert_eq!(s.all(),expected);
+        assert!(beside(&p).is_err());
+        let extra = r#"{"$":"X","at":1000}"#;
+        s.append(extra).unwrap();
+        assert_eq!(old.all(),expected);
+        expected.push(extra.to_string());
+        assert_eq!(s.all(),expected);
+        s.save_index().unwrap();
+        drop(s);
+        for _ in 0..2 { assert_eq!(Store::open(&p).unwrap().all(),expected); }
     }
 
     #[test]
