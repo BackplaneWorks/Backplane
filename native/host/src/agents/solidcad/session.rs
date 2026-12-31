@@ -1339,9 +1339,10 @@ impl Session {
         if let Some(why) = self.vanished(seam, inner) { return fail(json!({"error": why})) }
         if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
         let mut blocks = vec![]; let mut seen = 0;
+        // Without the ground grid: its hairlines barely compress, and made four small pictures of a plain box 785 KB of base64 instead of 54 KB.
         for v in &views {
             let c = inner.client.as_ref().unwrap();
-            match c.call("screenshot", &json!({"view": v, "width": w, "height": hgt, "source": "model"}), self.budget("screenshot", Class::Look)).await {
+            match c.call("screenshot", &json!({"view": v, "width": w, "height": hgt, "source": "model", "grid": false}), self.budget("screenshot", Class::Look)).await {
                 Ok(r) if !client::is_error(&r) => { blocks.push(json!({"type":"text","text": format!("view: {v}")})); blocks.extend(r.get("content").and_then(Value::as_array).into_iter().flatten().filter(|b| b["type"] == "image").cloned()); seen += 1 }
                 Ok(r) => blocks.push(json!({"type":"text","text": format!("view {v}: {}", client::first_text(&r))})),
                 Err(e) => { let stalled = e == CallErr::Timeout; return fail(self.recover(seam, inner, "look", Class::Look, stalled, &client::say(&e)).await) }

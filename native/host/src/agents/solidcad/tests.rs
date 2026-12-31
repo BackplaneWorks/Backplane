@@ -24,6 +24,7 @@ while IFS= read -r line; do
   path=$(printf '%s' "$line" | sed -n 's/.*"path":"\([^"]*\)".*/\1/p')
   cmd=$(printf '%s' "$line" | sed -n 's/.*"command":"\([^"]*\)".*/\1/p')
   echo "call $name $cmd $path" >> "$S/log"
+  case "$name $line" in screenshot*'"grid":false'*) echo "no grid" >> "$S/log";; esac
   if [ -f "$S/closed" ]; then case "$name $line" in
     open*|new_design*) rm "$S/closed";;
     *) bad "$id" "no open design matches"; continue;; esac; fi
@@ -157,6 +158,7 @@ async fn an_edit_is_checkpointed_saved_and_digested() {
     // looking at it settles the reminder
     let (ok, v) = r.s.look(&r.seam, &json!({"views":["iso","top"]})).await; assert!(ok);
     assert_eq!(v["$content"].as_array().unwrap().iter().filter(|b| b["type"] == "image").count(), 2);
+    assert_eq!(r.log().matches("no grid").count(), 2, "every view leaves out the ground grid, which barely compresses: {}", r.log());
     let (_, v) = r.call("execute", json!({"command":"view.fit"})).await; assert!(bp(&v).get("next").is_none(), "a read is no edit: {v}");
     // the restore puts the file back and reopens it, keeping what was there
     let (ok, v) = r.s.checkpoint(&r.seam, &json!({"action":"restore"}), &|_| Box::pin(async { Ok(()) })).await; assert!(ok, "{v}");
