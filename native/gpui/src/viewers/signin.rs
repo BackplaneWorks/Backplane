@@ -198,7 +198,7 @@ pub fn start(b: Installed, url: String, engine: u16, target: String) -> (Going, 
             let profile = super::cef::profile_dir().with_file_name("signin-profile"); // i18n-ok: a folder name
             if site.is_empty() || !crate::plat::private_dir(&profile) { return Err(Failed::NoWindow) }
             let port = super::cef::free_port();
-            let mut child = command(&b, &profile, port, &url).spawn().map_err(|_| Failed::NoWindow)?;
+            let mut child = crate::launch::spawn_helper(&mut command(&b, &profile, port, &url)).map_err(|_| Failed::NoWindow)?;
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| Failed::Engine)?;
             let got = rt.block_on(read(port, &mut child, &site, &stop));
             std::thread::spawn(move || { let _ = child.wait(); });

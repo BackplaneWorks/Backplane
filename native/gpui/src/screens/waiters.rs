@@ -37,7 +37,8 @@ impl Waiter {
             cmd.pre_exec(|| if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) == 0 && libc::signal(libc::SIGINT, libc::SIG_DFL) != libc::SIG_ERR { Ok(()) }
                 else { Err(std::io::Error::last_os_error()) });
         }
-        let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = crate::launch::spawn_helper(&mut cmd).ok()?;
         let out = child.stdout.take()?;
         Some(Self { by: By::Program { child, out, line: vec![] }, id: None, hear, closing: None })
     }
@@ -271,6 +272,22 @@ mod tests {
     #[test] fn a_close_asks_the_waiter_first() {
         assert_eq!(closed("exec sleep 600"), "gone");
         assert_eq!(closed("trap '' INT; while :; do sleep 1; done"), "alive");
+    }
+    #[test] fn a_waiter_forks_outside_vulkan_driver_changes() {
+        let o = crate::screens::size_matrix::child("screens::waiters::tests::driver_fork_handler", &crate::tmp::dir("waiters-driver")).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("1 passed"), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
+    #[test] #[ignore = "registers a process-wide handler, run in isolation by a_waiter_forks_outside_vulkan_driver_changes"]
+    fn driver_fork_handler() {
+        use std::sync::{atomic::{AtomicBool, Ordering}, TryLockError};
+        static GUARDED: AtomicBool = AtomicBool::new(false);
+        // Stand in for the driver's prepare callback. No other thread uses Vulkan in this child.
+        unsafe extern "C" fn prepare() {
+            GUARDED.store(matches!(blade_graphics::VULKAN_LOADER.try_write(), Err(TryLockError::WouldBlock)), Ordering::SeqCst);
+        }
+        assert_eq!(unsafe { libc::pthread_atfork(Some(prepare), None, None) }, 0);
+        Waiter::start(sh("exit 0"), Box::new(|_| {})).unwrap().end();
+        assert!(GUARDED.load(Ordering::SeqCst), "the driver could unload during the waiter fork");
     }
     #[test] fn a_close_is_heard_though_the_window_was_started_with_sigint_ignored() {
         let o = crate::screens::size_matrix::child("screens::waiters::tests::closed_with_sigint_ignored", &crate::tmp::dir("waiters-ignored")).output().unwrap();

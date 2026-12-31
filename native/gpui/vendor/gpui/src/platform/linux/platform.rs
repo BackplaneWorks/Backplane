@@ -651,11 +651,15 @@ pub(super) fn reveal_path_internal(
                     Ok(_) => return,
                     Err(e) => log::error!("Failed to open with dbus: {}", e),
                 }
-                if path.is_dir() {
-                    open::that_detached(path).log_err();
+                let directory = if path.is_dir() {
+                    path.as_path()
                 } else {
-                    open::that_detached(path.parent().unwrap_or(Path::new(""))).log_err();
-                }
+                    path.parent().unwrap_or(Path::new(""))
+                };
+                // open uses pre_exec(setsid) on Linux, so this fallback also forks.
+                #[cfg(target_os = "linux")]
+                let _loader = blade_graphics::VULKAN_LOADER.read().unwrap_or_else(|e| e.into_inner());
+                open::that_detached(directory).log_err();
             }
         })
         .detach();

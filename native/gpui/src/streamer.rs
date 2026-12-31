@@ -669,7 +669,7 @@ pub mod detect {
             #[cfg(target_os = "linux")] unsafe { use std::os::unix::process::CommandExt; cmd.pre_exec(|| { if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 { return Err(std::io::Error::last_os_error()) } Ok(()) }); }
             let (tx, woke) = async_channel::bounded(1); let (give, got) = std::sync::mpsc::channel();
             // ends, and with it the channel, when the program does
-            let read = move || { let Ok(mut child) = cmd.spawn() else { return }; let Some(out) = child.stdout.take() else { return }; if give.send(child).is_err() { return }
+            let read = move || { let Ok(mut child) = crate::launch::spawn_helper(&mut cmd) else { return }; let Some(out) = child.stdout.take() else { return }; if give.send(child).is_err() { return }
                 let mut lines = std::io::BufReader::new(out); let mut l = vec![];
                 while { l.clear(); std::io::BufRead::read_until(&mut lines, b'\n', &mut l).is_ok_and(|n| n > 0) } { if names_video(&l) && tx.try_send(()).is_err_and(|e| e.is_closed()) { break } } };
             std::thread::Builder::new().name("pw-monitor".into()).spawn(read).ok()?;

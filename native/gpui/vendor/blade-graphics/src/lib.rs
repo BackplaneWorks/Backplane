@@ -23,6 +23,12 @@
     clippy::pattern_type_mismatch,
 )]
 
+/// A Linux driver can install fork handlers that need its globals to be alive.
+/// Take a write lock while drivers come and go, a read lock to fork a helper.
+/// Independent helpers can still start together.
+#[cfg(target_os = "linux")]
+pub static VULKAN_LOADER: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 pub use naga::{back::PipelineConstants, StorageAccess, VectorSize};
 pub type Transform = mint::RowMatrix3x4<f32>;
 

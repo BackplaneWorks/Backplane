@@ -266,7 +266,7 @@ impl ChildPane {
         };
         #[cfg(any(windows, target_os = "macos"))]
         let export = stream.export.clone();
-        let mut child = cmd.spawn().ok()?;
+        let mut child = crate::launch::spawn_helper(&mut cmd).ok()?;
         let started = Instant::now();
         let mut pipe = child.stdin.take().expect("piped stdin");
         let output = child.stdout.take().expect("piped stdout");
