@@ -453,14 +453,15 @@ impl Bots {
                     let (name, prompt, on) = (a.get("name").and_then(Value::as_str).unwrap_or("routine"), gs(a, "prompt"), gb(a, "on", true));
                     let kind = w.routines.get(rid_in).map_or("", |r| r.kind.as_str());
                     let evs = vec![json!({"$":"RoutineSet","id":rid,"bot":b.id,"name":name,"cron":cron,"prompt":prompt,"on":on,"at":now}),
-                        json!({"$":"RoutinePlan","id":rid,"once":once,"tz":tz,"kind":kind,"by":b.id,"at":now})];
+                        super::routines::edited_plan(json!({"$":"RoutinePlan","id":rid,"once":once,"tz":tz,"kind":kind,"by":b.id,"at":now}), ex, &cron, on)];
                     // the routine as it will stand (World.routine_set / routine_plan)
                     let old = w.routines.get(&rid).cloned();
                     let (was_on, deleted, last, created, slot) = old.map_or((false, true, 0, 0, 0), |o| (o.on, o.deleted, o.last, o.created, o.slot));
                     let was = was_on && !deleted;
                     let after = Routine { by: b.id.clone(), id: rid.clone(), bot: b.id.clone(), name: name.into(), cron, prompt: prompt.into(), on, last: if !was && on { now } else { last }, created: if deleted { now } else { created }, deleted: false,
-                        once, tz, kind: kind.into(), done: false, slot: 0 };
-                    let _ = slot;
+                        once, tz, kind: kind.into(), done: false,
+                        slot: if evs[1]["keepSlot"] == true { slot } else { 0 },
+                        after: evs[1]["after"].as_u64().unwrap_or_else(|| if evs[1]["keepSlot"] == true { ex.unwrap().after } else { 0 }) };
                     let note = format!("routine saved: {}", saved(&z, &after, now));
                     (w.also(now, evs), note)
                 }
