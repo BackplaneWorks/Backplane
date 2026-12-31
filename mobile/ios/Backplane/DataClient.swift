@@ -354,7 +354,7 @@ final class DataClient {
             links = []
             pairingUnavailable = true
         }
-        #if DEBUG || BP_MEASURE
+        #if DEBUG || BP_MEASURE || targetEnvironment(simulator)
         if let l = ProcessInfo.processInfo.environment["BACKPLANE_LINK"] { links = l.split(separator: " ").map(String.init); pairingUnavailable = false; if ProcessInfo.processInfo.environment["BACKPLANE_LINK_KEEP"] == "1" { PairingStore.save(links) } }
         #endif
         restoreStreamerNames()
@@ -1647,7 +1647,7 @@ final class DataClient {
     }
     // the thread's screen is up: how long since the touch (or the open call), and whether it had a saved copy to show
     func shown(_ id: String, hadCopy: Bool) {
-        #if DEBUG || BP_MEASURE
+        #if DEBUG || BP_MEASURE || targetEnvironment(simulator)
         let t0 = touched.removeValue(forKey: id) ?? DispatchTime.now().uptimeNanoseconds
         NSLog("Backplane open cached=%@ ms=%.1f", String(hadCopy), Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
         #endif
@@ -2668,6 +2668,30 @@ final class DataClient {
         }
     }
     #if DEBUG
+    #if targetEnvironment(simulator)
+    var gateInterrupted = false
+    @ObservationIgnored private var gateReads = 0
+
+    func previewGate(_ scene: String) {
+        previewWideThread()
+        if scene == "scroll" {
+            entries["preview"] = (1...60).map {
+                DEntry(id: "row-\($0)", kind: "assistant", text: "Message \($0) with enough detail for a second line on a phone.", at: $0)
+            }
+        }
+        guard scene == "room" else { return }
+        projects = [try! JSONDecoder().decode(DProject.self, from: Data(#"{"id":"p1","title":"Orchid"}"#.utf8))]
+        features.insert("replyImages")
+        let size = CGSize(width: 120, height: 64)
+        let png = UIGraphicsImageRenderer(size: size).pngData { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        Self.attachmentCache.setObject(png as NSData, forKey: "mi:post1\n/chart.png" as NSString)
+        conn = .online
+    }
+    #endif
+
     func previewWideThread() {
         features = ["voice", "picker"]
         let memory = try? JSONDecoder().decode(DMemory.self, from: Data(#"{"line":"Memory on · view 40/48 KB","status":"1 message behind","state":"behind"}"#.utf8))
@@ -2817,6 +2841,15 @@ final class DataClient {
     // A failed read during reconnect tells us nothing about whether the room is empty,
     // whereas an explicit `ROOM_DELETED` reply confirms the room was deleted.
     func roomPosts(_ room: String) async -> RoomRefresh.Outcome<DPost> {
+        #if DEBUG && targetEnvironment(simulator)
+        // Supply only the transport result. Foreground refresh, retention and rendering run normally.
+        if room == "preview-room", ProcessInfo.processInfo.environment["BP_GATE_SCENE"] == "room" {
+            gateReads += 1
+            if gateReads > 1 { return .transientFailure }
+            let post = #"{"id":"post1","from":"bot","text":"Saved reply\n\n/chart.png\n\n%Orchid","images":["/chart.png"]}"#
+            return .posts([try! JSONDecoder().decode(DPost.self, from: Data(post.utf8))])
+        }
+        #endif
         do {
             return .posts(try await call("room.posts", ["room": room, "limit": 60], as: DPosts.self).posts)
         } catch let e as DError where RoomRefresh.isRoomDeleted(code: e.code) {

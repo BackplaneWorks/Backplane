@@ -122,6 +122,9 @@ for c in host gpui guard voice; do
   case "$c" in host|gpui|guard) run_task "${c}_win" "$c: Windows cross-compile check" run_wincheck "$c";; esac
   [ "$c" != gpui ] || run_task gpui_engine "gpui: with the browser engine" ${LAND_GATE_ENGINE:-bash "$ROOT/scripts/engine-check.sh"}
 done
+if printf '%s\n' "$changed" | grep -Eq '^(mobile/ios/|scripts/(mobile/ios-|ios-|check-ios-)|test/mobile/test_ios_stack|test/e2e/ios/stack/|[.]github/workflows/(ci|testflight)[.]yml)'; then
+  run_task ios_policy "iOS SwiftUI stack policy" python3 -I "$ROOT/test/mobile/test_ios_stack.py"
+fi
 # the catalogs generated from i18n/*.msg (scripts/i18n-gate.sh: made again from the PR's tree and compared), for a PR touching the .msg files, a
 # generator or a generated catalog. No build, ~1 s. land.sh runs it again in the land lock when its last rebase moved the branch.
 if printf '%s\n' "$changed" | grep -q -x -E 'i18n/.*|scripts/i18n-(android|ios|check)\.py|scripts/i18n-gate\.sh|mobile/android/app/src/main/java/dev/backplane/mobile/.*|mobile/ios/Shared/.*|mobile/ios/Backplane/[a-z]+\.lproj/.*'; then
