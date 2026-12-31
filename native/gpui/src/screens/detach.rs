@@ -100,13 +100,22 @@ pub fn wm_close(xid: u64) -> bool {
 #[cfg(not(target_os = "linux"))]
 pub fn wm_close(_xid: u64) -> bool { false }
 
-/// The window's saved place (x, y, w, h, maximized) as bounds, when it still meets one of the displays; else None (placed afresh).
+/// The window's saved place (x, y, w, h, maximized) as bounds, when the title is still in reach; else None (placed afresh).
 pub fn saved_bounds(saved: &[f32], displays: &[Bounds<Pixels>]) -> Option<(Bounds<Pixels>, bool)> {
     if saved.len() != 5 || saved.iter().any(|v| !v.is_finite()) || saved[2] < 200. || saved[3] < 150. { return None }
-    let b = Bounds { origin: point(px(saved[0]), px(saved[1])), size: size(px(saved[2]), px(saved[3])) };
-    // at least a title bar's worth of it on a display that is still there (a monitor unplugged since: placed afresh)
-    let seen = displays.iter().any(|d| { let i = d.intersect(&b); i.size.width >= px(120.) && i.size.height >= px(40.) });
-    seen.then_some((b, saved[4] > 0.5))
+    let mut b = Bounds { origin: point(px(saved[0]), px(saved[1])), size: size(px(saved[2]), px(saved[3])) };
+    // The body alone may still be visible after the screen above it went away.
+    let visible = |d: &&Bounds<Pixels>| {
+        let i = d.intersect(&b);
+        i.size.width >= px(120.) && i.size.height >= px(40.)
+    };
+    let screen = *displays.iter().filter(visible).find(|d| d.top() <= b.top())?;
+    // Keep a deliberate span across screens. Fit a window that outgrew its only screen.
+    if displays.iter().filter(visible).count() == 1 {
+        if b.size.width > screen.size.width { b.origin.x = screen.origin.x; b.size.width = screen.size.width; }
+        if b.size.height > screen.size.height { b.origin.y = screen.origin.y; b.size.height = screen.size.height; }
+    }
+    Some((b, saved[4] > 0.5))
 }
 /// Where a first pop-out goes: centred on another display than the main window's when there is one (the second screen), else on the main
 /// window's, at the default size kept inside the display.
@@ -421,6 +430,18 @@ mod tests {
     use core::prelude::v1::test;
     
     fn b(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> { Bounds { origin: point(px(x), px(y)), size: size(px(w), px(h)) } }
+
+    #[test] fn restore_after_monitor_changes_keeps_the_title_and_fits_an_oversize_window() {
+        let screen = b(0., 0., 1280., 720.);
+        let restore = |at| saved_bounds(&kept(at, true), &[screen]);
+        let high = restore(b(80., -700., 900., 800.));
+        let huge = restore(b(20., 20., 2200., 1200.));
+        assert!(high.is_none() && huge == Some((screen, true)), "top above screen {high:?}, oversized {huge:?}");
+        let span = b(-300., 80., 1500., 600.);
+        assert_eq!(saved_bounds(&kept(span, false), &[b(-1280., 0., 1280., 720.), screen]), Some((span, false)));
+        let portrait = b(-720., 0., 720., 1280.);
+        assert_eq!(saved_bounds(&kept(b(-680., 55., 1100., 700.), false), &[portrait]), Some((b(-720., 55., 720., 700.), false)));
+    }
 
     #[test] fn a_saved_place_is_used_only_while_its_screen_is_there() {
         let screens = [b(0., 0., 1920., 1080.), b(1920., 0., 1920., 1080.)];
