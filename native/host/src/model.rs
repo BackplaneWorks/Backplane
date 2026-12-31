@@ -651,6 +651,8 @@ pub struct Model {
     /// Kept in exact sync across `ThreadCreated`, `ThreadProjectSet`, `WorktreeSet`, `ThreadDeleted`,
     /// and checkpoint load so `files::share::refresh` never scans `threads` under `model.read`.
     pub active_worktrees: HashMap<String, usize>,
+    /// Last change to project membership since load. Only compared within a live shell read.
+    pub membership_seq: u32,
     /// Non-deleted threads with `!t.project.is_empty()`, grouped by `t.project` (empty buckets removed).
     pub threads_by_project: HashMap<String, HashSet<String>>,
     /// Non-deleted threads with `t.pending > 0`.
@@ -688,6 +690,7 @@ impl Default for Model {
             threads: HashMap::new(),
             active_turns: HashSet::new(),
             active_worktrees: HashMap::new(),
+            membership_seq: 0,
             threads_by_project: HashMap::new(),
             pending_threads: HashSet::new(),
             non_deleted_non_mail_project_count: 0,
@@ -1166,6 +1169,7 @@ impl Model {
             threads: meta.threads,
             active_turns: HashSet::new(),
             active_worktrees: HashMap::new(),
+            membership_seq: 0,
             threads_by_project: HashMap::new(),
             pending_threads: HashSet::new(),
             non_deleted_non_mail_project_count: 0,
@@ -1402,6 +1406,7 @@ impl Model {
                     activity: e.at.unwrap_or(0),
                     ..Default::default()
                 };
+                self.membership_seq = seq;
                 let old = self.threads.insert(th_id.clone(), new_th);
                 let mut wt_changed = !wt.is_empty();
                 if let Some(prev) = old {
@@ -1439,6 +1444,7 @@ impl Model {
                 };
                 if let Some((old_proj, old_wt, is_live)) = change {
                     if is_live && old_proj != new_proj {
+                        self.membership_seq = seq;
                         if !old_proj.is_empty() {
                             if let Some(bucket) = self.threads_by_project.get_mut(&old_proj) {
                                 bucket.remove(&th_id);
@@ -1558,6 +1564,7 @@ impl Model {
                     None
                 };
                 if let Some(snap) = prev_live {
+                    self.membership_seq = seq;
                     self.unindex_thread_secondary(&th_id, &snap);
                     if !snap.worktree.is_empty() {
                         self.dec_worktree(&snap.worktree);

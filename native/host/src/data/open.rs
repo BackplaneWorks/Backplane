@@ -165,19 +165,22 @@ async fn shell_local_raw(hub: &Hub, proj_ids: &[String]) -> Vec<(String, u32, u6
         return Vec::new();
     }
     let mut out: Vec<(String, u32, u64)> = Vec::new();
-    'retry: for attempt in 0..2 {
+    // A move between groups can list a thread twice or miss it entirely. Retry
+    // in groups first. Only if membership changes again take one consistent read.
+    // Ordinary activity (including streaming) never needs the longer lock.
+    'retry: for width in [SHELL_PROJ_CHUNK, SHELL_PROJ_CHUNK, proj_ids.len()] {
         out.clear();
-        let mut lines = None;
-        for (chunk_i, chunk) in proj_ids.chunks(SHELL_PROJ_CHUNK).enumerate() {
+        let mut membership = None;
+        for (chunk_i, chunk) in proj_ids.chunks(width).enumerate() {
             if chunk_i > 0 {
                 tokio::task::yield_now().await;
             }
-            let base_pidx = (chunk_i * SHELL_PROJ_CHUNK) as u32;
+            let base_pidx = (chunk_i * width) as u32;
             let g = hub.model().await;
-            if attempt == 0 && lines.is_some_and(|n| n != g.lines) {
+            if membership.is_some_and(|n| n != g.membership_seq) {
                 continue 'retry;
             }
-            lines = Some(g.lines);
+            membership = Some(g.membership_seq);
             for (offset, pid) in chunk.iter().enumerate() {
                 if pid.is_empty() || pid == crate::sidebar::SCRATCH {
                     continue;
@@ -710,6 +713,23 @@ mod tests {
         let after = read.await;
         assert!(after.iter().any(|(id, pidx, _)| id == "t-0039" && *pidx == 0));
         assert!(!after.iter().any(|(id, pidx, _)| id == "t-0039" && *pidx == 39));
+
+        // A second change during the retry moves one thread out of the group
+        // already read and another into it. Neither may disappear or occur twice.
+        let read = shell_local_raw(&hub, &proj_ids);
+        tokio::pin!(read);
+        tokio::select! { biased; _ = &mut read => panic!("expected chunk yield"), _ = std::future::ready(()) => {} }
+        hub.commit(&json!({"$":"ThreadProjectSet","id":"t-0039","project":"p-39","at":2001})).await.unwrap();
+        tokio::select! { biased; _ = &mut read => panic!("expected retry yield"), _ = std::future::ready(()) => {} }
+        hub.commit_many(&[
+            json!({"$":"ThreadProjectSet","id":"t-0002","project":"p-38","at":2002}),
+            json!({"$":"ThreadProjectSet","id":"t-0039","project":"p-02","at":2003}),
+        ]).await.unwrap();
+        let mut moved: Vec<_> = read.await.into_iter()
+            .filter(|(id, _, _)| id == "t-0002" || id == "t-0039")
+            .map(|(id, idx, _)| (id, idx)).collect();
+        moved.sort();
+        assert_eq!(moved, [("t-0002".to_string(), 38), ("t-0039".to_string(), 2)]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
