@@ -1,6 +1,6 @@
 # SolidCraft multi-instance benchmark
 
-The script starts a private Linux display with Xvfb and i3. Install python-xlib, psutil and Pillow. For the web run also install Python Playwright and Google Chrome. Set `SOLIDCRAFT_BIN_DIR` to the directory containing both 0.78.0 executables, and `BACKPLANE_SOLIDCRAFT_WEB` to the unpacked 0.78.0 web bundle. These are the pinned releases from the hub's SolidCraft runtime and web modules.
+The script starts a private Linux display with Xvfb and i3. Install python-xlib, psutil and Pillow. For the web run also install Python Playwright and Google Chrome. Set `SOLIDCRAFT_BIN_DIR` to the directory containing both 0.79.0 executables, and `BACKPLANE_SOLIDCRAFT_WEB` to the unpacked 0.79.0 web bundle. These are the pinned releases from the hub's SolidCraft runtime and web modules.
 
 Build both binaries with the same profile. The original measurements compare `4b5530a8a8` with the same checkout plus the initial patch (“Reduce per-pane SolidCraft discovery and isolate project monitors”). The orbit follow-up below uses a more recent baseline. Keep a copy of each baseline binary in scratch space before rebuilding. Run the same script with each pair. Run one measurement at a time. The output directory holds temporary hub credentials and should be deleted after collecting the JSONL files.
 
@@ -142,7 +142,7 @@ The traced gestures included 85,101 tree and property queries on main and 2,492 
 
 ## Correctness checks
 
-The benchmark requires a painted child for each selected file and distinct viewport positions. It checks that every concurrent tool call succeeded, opens the saved archives to verify format 108 and the expected widths, checks the STEP headers, and maps a transient dialog for each PID. In Chrome it verifies three distinct linear memories and changes and saves a different width in each project.
+The benchmark requires a painted child for each selected file and distinct viewport positions. It checks that every concurrent tool call succeeded, opens the saved archives to verify format 109 and the expected widths, checks the STEP headers, and maps a transient dialog for each PID. In Chrome it verifies three distinct linear memories and changes and saves a different width in each project.
 
 The targeted Rust runs covered 89 hub and 21 GPUI tests. All 435 web tests passed. The pane E2E passed 17 checks, including resize and detach with no blank frames. The co-editing suite covered dirty buffers, undo and redo, rapid edits, remote conflict handling and byte-preserving clean close of the format-95 fixture. Its code-mode run also passed.
 

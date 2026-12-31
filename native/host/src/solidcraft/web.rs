@@ -16,7 +16,7 @@ use std::{
 };
 use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.78.0.
+/// Pinned `solidcraft-web` release asset from `tangency-labs/solidcraft` v0.79.0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebPin {
     pub version: &'static str,
@@ -28,13 +28,13 @@ pub struct WebPin {
 
 pub const WEB_PIN: WebPin = WebPin {
     version: runtime::VERSION,
-    asset: "solidcraft-web-0.78.0.zip",
-    root: "solidcraft-web-0.78.0",
-    sha256: "9c2a8c1eb42c49932fe9fa2313230494e6b29f265a5b2d32e5f5fa811887b74e",
-    size: 132_058_448,
+    asset: "solidcraft-web-0.79.0.zip",
+    root: "solidcraft-web-0.79.0",
+    sha256: "e66d268889e622cb31a46729126896ffba6f836fb4fec822ede4c6675b401500",
+    size: 120_225_818,
 };
 
-/// Unpacked bundle cap (the 0.78.0 bundle unpacks well under 768 MiB).
+/// Unpacked bundle cap (the 0.79.0 bundle unpacks well under 768 MiB).
 pub const WEB_UNZIP_CAP: u64 = 768 << 20;
 
 /// Where managed web bundles live: `<home>/solidcraft/web` (or `<BACKPLANE_PREFIX>\solidcraft\web`, falling back to `%LOCALAPPDATA%\Backplane\solidcraft\web`, on Windows).
