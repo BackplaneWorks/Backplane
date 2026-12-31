@@ -481,8 +481,9 @@ struct DataThreadsView: View {
                 }
         }
     }
-    private var listContent: some View {
-        VStack(spacing: 0) {
+    // (AnyView at every stage, here and in DataThreadView: see threadContent)
+    private var listContent: AnyView {
+        AnyView(VStack(spacing: 0) {
             homeHead
             DataHubBanner(client: client)
             DataMigrationBanner(client: client)
@@ -517,7 +518,7 @@ struct DataThreadsView: View {
         .onAppear { client.markFirstPaint("sidebar") }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
-        .toolbar(.hidden, for: .navigationBar) // (homeHead is the bar)
+        .toolbar(.hidden, for: .navigationBar)) // (homeHead is the bar)
     }
 
     @ViewBuilder private var newMenu: some View {
@@ -649,13 +650,13 @@ struct DataThreadsView: View {
         .background(BackplaneDesign.panel.ignoresSafeArea(edges: [.top, .horizontal]))
     }
 
-    private var homeNavigation: some View {
-        homeContent
-        .toolbar { if role == .detail, deck?.sidebarShown != true, deck?.railShown != true { ToolbarItem(placement: .topBarLeading) { DuoSidebarToggle() }.dflat() } }
+    private var homeNavigation: AnyView {
+        AnyView(homeContent
+        .toolbar { if role == .detail, deck?.sidebarShown != true, deck?.railShown != true { ToolbarItem(placement: .topBarLeading) { DuoSidebarToggle() }.dflat() } })
     }
 
-    private var homeDestinations: some View {
-        homeNavigation
+    private var homeDestinations: AnyView {
+        AnyView(homeNavigation
         .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).duoPage($0, thread: true).id($0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
         .navigationDestination(for: DSubRoute.self) { DataSubView(client: client, route: $0) }
         .navigationDestination(for: DThreadAt.self) { DataThreadView(client: client, id: $0.id, at: $0.msg, onOpenProject: { path.append($0) }).duoPage($0.id, thread: true).id($0.id).environment(\.dataSubThread, client.has("subview") ? $0.id : "") }
@@ -666,7 +667,7 @@ struct DataThreadsView: View {
         .navigationDestination(for: DAccountRoute.self) { DataAccountView(client: client, route: $0) }
         .navigationDestination(for: DTermsRoute.self) { DataTermsView(client: client, project: $0.project) }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting))
-        .navigationDestination(for: DProjectRoute.self) { DataProjectPageView(client: client, route: $0, path: $path, onNew: { id in newThread = id }).duoPage("@project:" + $0.key) }
+        .navigationDestination(for: DProjectRoute.self) { DataProjectPageView(client: client, route: $0, path: $path, onNew: { id in newThread = id }).duoPage("@project:" + $0.key) })
     }
 
     var body: some View {
@@ -2721,8 +2722,11 @@ struct DataThreadView: View {
         }
     }
 
-    private var threadContent: some View {
-        VStack(spacing: 0) {
+    // The screen in stages, each an AnyView on purpose: `some View` hands the whole screen's value, copied at every modifier, up through all of
+    // them. That took 0.9 MB of an iPhone's 1 MB main stack, and the app died as it opened a thread (the simulator gives 8 MB and hid it).
+    // Simulator builds get the phone's 1 MB too (OTHER_LDFLAGS), and scripts/mobile/ios-stack-check.sh opens a thread at launch on it.
+    private var threadContent: AnyView {
+        AnyView(VStack(spacing: 0) {
             if ownBar { DuoBar(back: { dismiss() }) { threadTitle } tools: { threadTools } }
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
@@ -2766,7 +2770,7 @@ struct DataThreadView: View {
             composer
                 .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
-        }
+        })
     }
 
     /// Its agent edits a design and the viewer is not beside it: what it does, and a press that shows it at work
@@ -2775,8 +2779,8 @@ struct DataThreadView: View {
         return AnyView(AgentLiveBanner(step: step) { designSession.live = step; viewerPressed() })
     }
 
-    private var threadWithDraft: some View {
-        threadContent
+    private var threadWithDraft: AnyView {
+        AnyView(threadContent
         // Edit in the strip, or a refusal: the text is back in the draft
         // (the caret goes to its end; negative revs, so they never meet dictation's)
         .task(id: commandKey) {
@@ -2830,11 +2834,11 @@ struct DataThreadView: View {
             for w in ask.split(separator: " ").map(String.init) { if !refs.contains(where: { $0.word == w }) { refKnown[w] = nil }; refAsked.insert(w) }
         }
         // what a hub said before it went away is asked again; the pills stay as they are until it answers
-        .onChange(of: client.conn) { _, c in if c == .online { refAsked = [] } }
+        .onChange(of: client.conn) { _, c in if c == .online { refAsked = [] } })
     }
 
-    private var threadWithUpdates: some View {
-        threadWithDraft
+    private var threadWithUpdates: AnyView {
+        AnyView(threadWithDraft
         .onChange(of: id) { oldId, newId in
             if oldId != newId {
                 openViewer = false
@@ -2865,7 +2869,7 @@ struct DataThreadView: View {
                 onSwitchModel: { usageOpen = false; modelSheet = true },
                 onCompact: { usageOpen = false; client.send(id, "/compact") }
             )
-        }
+        })
     }
 
     private var threadTitle: some View {
@@ -2965,8 +2969,8 @@ struct DataThreadView: View {
         }.buttonStyle(.plain)
     }
 
-    private var threadNavigation: some View {
-        threadWithUpdates
+    private var threadNavigation: AnyView {
+        AnyView(threadWithUpdates
         .background(BackplaneDesign.background)
         .navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(true)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
@@ -2989,11 +2993,11 @@ struct DataThreadView: View {
             }.dflat()
             // one item, not one each: the bar puts a gap around every item, and four of them left a compact phone's title a few letters
             ToolbarItem(placement: .topBarTrailing) { threadTools }.dflat()
-        }
+        })
     }
 
-    private var threadDestinations: some View {
-        threadNavigation
+    private var threadDestinations: AnyView {
+        AnyView(threadNavigation
         .navigationDestination(isPresented: $openViewer) {
             Group {
                 if let t = thread { DataViewerView(client: client, thread: t, session: designSession) }
@@ -3004,7 +3008,7 @@ struct DataThreadView: View {
         }
         .sheet(isPresented: $finding) { DataFindInThread(client: client, thread: id) { m in finding = false; findGo = m } }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting, deleted: { dismiss() }))
-        .sheet(isPresented: $modelSheet) { DataPickerSheet(client: client, thread: id, choice: $noChoice) }
+        .sheet(isPresented: $modelSheet) { DataPickerSheet(client: client, thread: id, choice: $noChoice) })
     }
 
     var body: some View {
@@ -3148,12 +3152,12 @@ struct DataThreadView: View {
     }
 
     // the desktop's composer: the box in accent, under it the model chip, attach and Send
-    private var composer: some View {
+    private var composer: AnyView {
         let pm = DPlanMode.effective(for: thread)
         let planActive = pm?.isActive == true
         let borderColor = planModeTint(pm)
         let planPrimary = pm.map { ["armed", "planning", "pending"].contains($0.phase) } ?? false
-        return VStack(spacing: 0) {
+        return AnyView(VStack(spacing: 0) {
             DLine().overlay(alignment: .leading) {
                 // no meter has a row: the context fills the top line, the words are in the + menu and its Usage & Models
                 if shape.meter, let pct = thread?.ctxPct {
@@ -3232,7 +3236,7 @@ struct DataThreadView: View {
             .onChange(of: [thread?.suggest ?? "", turnRuns ? "1" : ""], initial: true) { _, now in client.suggestAway.heard(id, now[0], running: now[1] == "1") } // (here, not on the strip: that is not drawn while one is put away)
         }
         .onGeometryChange(for: ComposerShape.Room.self) { ComposerShape.room($0.size.width) } action: { room = $0 }
-        .chatSurface(BackplaneDesign.background)
+        .chatSurface(BackplaneDesign.background))
     }
     // Extracted from composer so SwiftUI Debug builds keep DataThreadView.composer's stack frame small (#2412)
     /// Always on: its state and the one tap that stops it, or starts it again. A line of its own: beside the model, the mic, + and Send it left the model's name no room.
