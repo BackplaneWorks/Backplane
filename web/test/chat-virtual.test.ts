@@ -246,6 +246,19 @@ describe("ChatView virtualization, keyed reuse, and lazy images", () => {
     }
   });
 
+  test("a failure or reconnect notice is never stamped Finished", () => {
+    for (const tone of ["error", "info"]) {
+      const { chat, listEl } = mountChat();
+      const at = 1798756753000;
+      chat.setThread({ id: "t1" } as any, [{ id: "n", kind: "note", tone, text: "connection closed", at }], false, null, null);
+      const stamp = listEl.querySelector(".bp-entry-time").textContent;
+      expect(stamp).toContain(":");
+      expect(stamp).not.toContain("Finished");
+      chat.setThread({ id: "t2" } as any, [{ id: "a", kind: "assistant", text: "done", at }], false, null, null);
+      expect(listEl.querySelector(".bp-entry-time").textContent).toContain("Finished");
+    }
+  });
+
   test("a streaming drawer keeps its header and scroll position without rebuilding the list", () => {
     const { chat, listEl, scrollEl } = mountChat();
     const tool = (i: number, text = "read"): EntryItem => ({ id: `tool-${i}`, kind: "tool", label: "shell", text, at: i });
