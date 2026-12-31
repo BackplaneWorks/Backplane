@@ -1,7 +1,7 @@
 #!/bin/sh
-# The UI test bundle has no target dependency. Install the same Debug product the stack check exercised.
+# StreamerUI builds its target app. Use the same Debug conditions and DerivedData as the stack check.
 set -eu
-app=${1:?Debug simulator app required}
+dd=${1:?DerivedData directory required}
 work=$(mktemp -d)
 device=
 cleanup() {
@@ -15,12 +15,11 @@ run_ui() {
   model=$1; shift
   device=$(xcrun simctl create bp-ship-ui "$model")
   xcrun simctl bootstatus "$device" -b >/dev/null
-  xcrun simctl install "$device" "$app"
   result="$work/$device.xcresult"
   echo "UI: $model $*"
   xcodebuild -quiet -project Backplane.xcodeproj -scheme StreamerUI -destination "platform=iOS Simulator,id=$device" \
-    -derivedDataPath "$work/dd" -parallel-testing-enabled NO -resultBundlePath "$result" \
-    COMPILER_INDEX_STORE_ENABLE=NO "$@" test
+    -derivedDataPath "$dd" -parallel-testing-enabled NO -resultBundlePath "$result" \
+    SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" COMPILER_INDEX_STORE_ENABLE=NO "$@" test
   # An empty selection or skipped keyboard test can still leave xcodebuild green.
   xcrun xcresulttool get test-results summary --path "$result" > "$work/summary"
   python3 - "$work/summary" "$#" <<'PY'
