@@ -104,7 +104,18 @@ pub async fn receive<R: AsyncRead + Unpin>(home: &std::path::Path, thread: &str,
     if let Err(e) = tokio::fs::create_dir_all(&d).await { return ("500 Internal Server Error", failed_plain(thread, &e.to_string())) }
     let path = d.join(stored(key, name));
     // O_NOFOLLOW: a link at the target is never followed, the open fails (500) and nothing is written; a plain file there is truncated and replaced
-    let mut f = match tokio::fs::OpenOptions::new().write(true).create(true).truncate(true).custom_flags(crate::plat::fs::O_NOFOLLOW as _).open(&path).await {
+    #[cfg(unix)]
+    let opened = tokio::fs::OpenOptions::new().write(true).create(true).truncate(true).custom_flags(crate::plat::fs::O_NOFOLLOW).open(&path).await;
+    #[cfg(windows)]
+    let opened = {
+        let target = path.clone();
+        tokio::task::spawn_blocking(move || {
+            let f = crate::plat::fs::open_no_link(&target, std::fs::OpenOptions::new().read(true).write(true).create(true))?;
+            f.set_len(0)?;
+            Ok(tokio::fs::File::from_std(f))
+        }).await.unwrap_or_else(|e| Err(std::io::Error::other(e)))
+    };
+    let mut f = match opened {
         Ok(f) => f, Err(e) => return ("500 Internal Server Error", failed_plain(thread, &e.to_string())) };
     let p = path.to_string_lossy().into_owned();
     if len == 0 { return ("200 OK", attached(thread, &p)) }
