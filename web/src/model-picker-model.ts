@@ -16,6 +16,26 @@ export interface PickerEffortChoice {
   note: string;
 }
 
+export type PermissionMode = "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+
+export const PERMISSION_MODES: readonly PermissionMode[] = [
+  "approval-required",
+  "auto-accept-edits",
+  "auto",
+  "full-access",
+];
+
+export const PERMISSION_MODE_STORAGE_KEY = "bp.permission.mode";
+
+export interface PickerPermissionChoice {
+  value: string;
+  label: string;
+  on: boolean;
+  ok: boolean;
+  why: string;
+  note: string;
+}
+
 export interface PickerProviderGroup {
   provider: string;
   label: string;
@@ -40,7 +60,9 @@ export interface PickerSnapshot {
   provider: string;
   model: string;
   effort: string;
+  runtime: string;
   efforts: PickerEffortChoice[];
+  permissions: PickerPermissionChoice[];
   providers: PickerProviderGroup[];
   favoriteKeys: string[];
   favorites: PickerFavoriteItem[];
@@ -64,6 +86,7 @@ export interface PickerViewModel {
   favorites: PickerFavoriteItem[];
   groups: PickerViewModelGroup[];
   efforts: PickerEffortChoice[];
+  permissions: PickerPermissionChoice[];
 }
 
 const PROVIDER_TITLES: Record<string, string> = {
@@ -81,6 +104,282 @@ export const MAX_FAVORITES = 64;
 export const MAX_FAV_LEN = 200;
 const CTRL_RE = /[\x00-\x1f\x7f]/;
 const WS_RE = /\s/;
+
+export function parsePermissionMode(raw: unknown): PermissionMode | "" {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  return (PERMISSION_MODES as readonly string[]).includes(trimmed) ? (trimmed as PermissionMode) : "";
+}
+
+/**
+ * Normalize a hub wire `ThreadItem.runtime` value into a `PermissionMode`.
+ * The hub's state fold omits the default mode (`"full-access"`), sending `runtime: ""` on the wire.
+ * Missing (`undefined`/`null`) or unrecognized values return `null` so partial payloads never overwrite state.
+ */
+export function threadRuntimeMode(raw: unknown): PermissionMode | null {
+  if (raw === "") return "full-access";
+  const valid = parsePermissionMode(raw);
+  return valid || null;
+}
+
+export function loadRememberedPermissionMode(
+  storage: Pick<Storage, "getItem"> | null | undefined,
+): PermissionMode | "" {
+  try {
+    return parsePermissionMode(storage?.getItem(PERMISSION_MODE_STORAGE_KEY));
+  } catch {
+    return "";
+  }
+}
+
+export function saveRememberedPermissionMode(
+  storage: Pick<Storage, "setItem"> | null | undefined,
+  mode: unknown,
+): PermissionMode | "" {
+  const valid = parsePermissionMode(mode);
+  if (!valid) return "";
+  try {
+    storage?.setItem(PERMISSION_MODE_STORAGE_KEY, valid);
+  } catch {
+    /* quota / private mode */
+  }
+  return valid;
+}
+
+export function clearRememberedPermissionMode(
+  storage: Pick<Storage, "removeItem"> | null | undefined,
+): void {
+  try {
+    storage?.removeItem(PERMISSION_MODE_STORAGE_KEY);
+  } catch {
+    /* private mode */
+  }
+}
+
+export function newThreadCreateParams(
+  projectId: string,
+  rememberedRuntime?: string | null,
+): { project: string; runtime?: PermissionMode } {
+  const runtime = parsePermissionMode(rememberedRuntime);
+  return runtime ? { project: projectId, runtime } : { project: projectId };
+}
+
+export function permissionPickParams(
+  threadId: string,
+  runtime: string,
+): { thread: string; action: "runtime"; value: PermissionMode } | null {
+  const valid = parsePermissionMode(runtime);
+  if (!threadId || !valid) return null;
+  return { thread: threadId, action: "runtime", value: valid };
+}
+
+export interface PermissionPickRpcResult<
+  TThread extends { id: string; runtime?: string } = { id: string; runtime?: string },
+> {
+  thread?: TThread;
+}
+
+export const MIRROR_PENDING_TTL_MS = 3000;
+
+export class PermissionChangeFailedError extends Error {
+  public readonly causeError: unknown;
+  constructor(cause: unknown) {
+    const detail = cause instanceof Error && cause.message ? cause.message : "";
+    super(detail ? `Could not update permissions (${detail}); message not sent.` : "Could not update permissions; message not sent.");
+    this.name = "PermissionChangeFailedError";
+    this.causeError = cause;
+  }
+}
+
+export interface PermissionModeControllerOptions {
+  now?: () => number;
+  mirrorTtlMs?: number;
+}
+
+/**
+ * Coordinates permission-mode selections, persistence, new-thread defaults, send serialization,
+ * and bounded linked-machine mirror lag reconciliation.
+ * - Per-thread serialization orders rapid permission picks and lets message sends wait for pending picks.
+ * - Failed permission picks reject waiting sends with `PermissionChangeFailedError` so a message never
+ *   runs under a previous looser permission mode without explicit user retry.
+ * - Monotonic sequence numbering prevents delayed replies across threads/logout from overwriting newer choices.
+ * - `newThreadParams` awaits any in-flight permission pick before reading the remembered default.
+ * - Linked-machine threads (`<link>~<id>`) persist the hub-acknowledged selection and reconcile lagging mirror reads
+ *   until caught up or until `mirrorTtlMs` elapses, whichever comes first.
+ */
+export class PermissionModeController {
+  private seq = 0;
+  private inFlight = new Set<Promise<void>>();
+  private threadTail = new Map<string, { promise: Promise<void>; error: () => PermissionChangeFailedError | null }>();
+  private threadSettledSeq = new Map<string, number>();
+  private threadFailed = new Map<string, { seq: number; error: PermissionChangeFailedError }>();
+  private mirrorPending = new Map<string, { from: PermissionMode; to: PermissionMode; at: number }>();
+  private readonly now: () => number;
+  private readonly mirrorTtlMs: number;
+
+  constructor(
+    private readonly storage: Pick<Storage, "getItem" | "setItem" | "removeItem"> | null | undefined,
+    opts?: PermissionModeControllerOptions,
+  ) {
+    this.now = opts?.now ?? (() => Date.now());
+    this.mirrorTtlMs = opts?.mirrorTtlMs ?? MIRROR_PENDING_TTL_MS;
+  }
+
+  public remembered(): PermissionMode | "" {
+    return loadRememberedPermissionMode(this.storage);
+  }
+
+  public clearRemembered(): void {
+    this.seq++;
+    this.threadFailed.clear();
+    this.mirrorPending.clear();
+    clearRememberedPermissionMode(this.storage);
+  }
+
+  public hasPendingMirror(threadId: string): boolean {
+    const pending = this.mirrorPending.get(threadId);
+    if (!pending) return false;
+    if (this.now() - pending.at >= this.mirrorTtlMs) {
+      this.mirrorPending.delete(threadId);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Capture a per-thread guard token when a send, upload, slash command, or explicit retry begins.
+   * Any permission pick already in flight or started afterwards that fails will have `seq > guard`,
+   * blocking the send even if the rejection settles before the upload/queue completes.
+   */
+  public captureSendGuard(threadId: string): number {
+    return this.threadSettledSeq.get(threadId) ?? 0;
+  }
+
+  /**
+   * Wait for any in-flight permission changes on `threadId` before sending a message or command on that thread.
+   * Throws `PermissionChangeFailedError` if the latest awaited permission change on `threadId` failed, or if
+   * a permission change failed after `sinceSeq` (e.g. during an attachment upload, re-upload, or queued wait).
+   */
+  public async awaitPendingForThread(threadId: string, sinceSeq?: number): Promise<void> {
+    if (!threadId) return;
+    let lastTailError: PermissionChangeFailedError | null = null;
+    while (true) {
+      const tail = this.threadTail.get(threadId);
+      if (!tail) break;
+      await tail.promise;
+      if (this.threadTail.get(threadId) === tail || !this.threadTail.has(threadId)) {
+        lastTailError = tail.error();
+        break;
+      }
+    }
+    if (sinceSeq !== undefined) {
+      const failed = this.threadFailed.get(threadId);
+      if (failed && failed.seq > sinceSeq) throw failed.error;
+      return;
+    }
+    if (lastTailError) throw lastTailError;
+  }
+
+  public async newThreadParams(projectId: string): Promise<{ project: string; runtime?: PermissionMode }> {
+    while (this.inFlight.size > 0) {
+      await Promise.all([...this.inFlight]);
+    }
+    return newThreadCreateParams(projectId, this.remembered());
+  }
+
+  /**
+   * Reconcile an incoming hub/mirror `ThreadItem.runtime` value for `threadId`.
+   * Returns `null` when the field is absent/unrecognized and no active reconciliation applies.
+   */
+  public reconcileRuntime(threadId: string, rawRuntime: unknown): PermissionMode | null {
+    const mode = threadRuntimeMode(rawRuntime);
+    const pending = this.mirrorPending.get(threadId);
+    if (!pending) return mode;
+    if (this.now() - pending.at >= this.mirrorTtlMs) {
+      this.mirrorPending.delete(threadId);
+      return mode;
+    }
+    if (mode === null) return pending.to;
+    if (mode === pending.to || mode !== pending.from) {
+      this.mirrorPending.delete(threadId);
+      return mode;
+    }
+    return pending.to;
+  }
+
+  /** Reconcile a loaded `thread.picker` snapshot against any active linked-machine permission ACK. */
+  public reconcilePickerSnapshot(threadId: string, snap: PickerSnapshot): PickerSnapshot {
+    const pending = this.mirrorPending.get(threadId);
+    if (!pending) return snap;
+    if (this.now() - pending.at >= this.mirrorTtlMs) {
+      this.mirrorPending.delete(threadId);
+      return snap;
+    }
+    const mode = parsePermissionMode(snap.runtime);
+    const effective = this.reconcileRuntime(threadId, mode || undefined);
+    return effective ? applyRuntimeToSnapshot(snap, effective) : snap;
+  }
+
+  public async select<TThread extends { id: string; runtime?: string }>(opts: {
+    threadId: string;
+    runtime: string;
+    previousRuntime?: unknown;
+    rpc: (params: { thread: string; action: "runtime"; value: PermissionMode }) => Promise<PermissionPickRpcResult<TThread>>;
+    isCurrent: () => boolean;
+    onApplied: (thread: TThread | undefined, applied: PermissionMode) => void;
+    onError: (err: unknown) => void;
+  }): Promise<void> {
+    const params = permissionPickParams(opts.threadId, opts.runtime);
+    if (!params) return;
+    const pickSeq = ++this.seq;
+    const prevMode = threadRuntimeMode(opts.previousRuntime);
+    let failedError: PermissionChangeFailedError | null = null;
+    const prevTail = this.threadTail.get(opts.threadId)?.promise ?? Promise.resolve();
+
+    const task = prevTail.then(async () => {
+      try {
+        const res = await opts.rpc(params);
+        this.threadSettledSeq.set(opts.threadId, Math.max(this.threadSettledSeq.get(opts.threadId) ?? 0, pickSeq));
+        this.threadFailed.delete(opts.threadId);
+        if (pickSeq !== this.seq) return;
+        const acknowledged = params.value;
+        saveRememberedPermissionMode(this.storage, acknowledged);
+
+        let thread = res.thread;
+        const returnedMode = thread ? threadRuntimeMode(thread.runtime) : null;
+        if (opts.threadId.includes("~") && returnedMode && returnedMode !== acknowledged) {
+          this.mirrorPending.set(opts.threadId, { from: returnedMode, to: acknowledged, at: this.now() });
+          thread = { ...thread!, runtime: acknowledged };
+        } else if (opts.threadId.includes("~") && !thread && prevMode && prevMode !== acknowledged) {
+          this.mirrorPending.set(opts.threadId, { from: prevMode, to: acknowledged, at: this.now() });
+        } else {
+          this.mirrorPending.delete(opts.threadId);
+        }
+
+        if (!opts.isCurrent()) return;
+        opts.onApplied(thread, acknowledged);
+      } catch (err) {
+        failedError = new PermissionChangeFailedError(err);
+        this.threadSettledSeq.set(opts.threadId, Math.max(this.threadSettledSeq.get(opts.threadId) ?? 0, pickSeq));
+        this.threadFailed.set(opts.threadId, { seq: pickSeq, error: failedError });
+        if (pickSeq !== this.seq || !opts.isCurrent()) return;
+        opts.onError(err);
+      }
+    });
+
+    const entry = { promise: task, error: () => failedError };
+    this.threadTail.set(opts.threadId, entry);
+    this.inFlight.add(task);
+    try {
+      await task;
+    } finally {
+      this.inFlight.delete(task);
+      if (this.threadTail.get(opts.threadId) === entry) {
+        this.threadTail.delete(opts.threadId);
+      }
+    }
+  }
+}
 
 export function normalizeFavProvider(provider: string): string {
   return provider.trim().replace(/^@+/, "").toLowerCase();
@@ -204,10 +503,13 @@ export function parsePickerResponse(raw: unknown, fallbackFavKeys: string[] = []
   const provSec = sectionByAction("provider");
   const modelSec = sectionByAction("model");
   const effortSec = sectionByAction("effort");
+  const permSec = sectionByAction("runtime");
 
   const provChoices = asArr(provSec?.choices).map(asObj).filter((c): c is Record<string, unknown> => Boolean(c));
   const modelChoicesRaw = asArr(modelSec?.choices).map(asObj).filter((c): c is Record<string, unknown> => Boolean(c));
   const effortChoicesRaw = asArr(effortSec?.choices).map(asObj).filter((c): c is Record<string, unknown> => Boolean(c));
+  const permChoicesSrc = permSec ? permSec.choices : asObj(picker.permissions)?.choices;
+  const permChoicesRaw = asArr(permChoicesSrc).map(asObj).filter((c): c is Record<string, unknown> => Boolean(c));
 
   const chip = asStr(picker.chip);
   const curProviderRaw =
@@ -226,6 +528,18 @@ export function parsePickerResponse(raw: unknown, fallbackFavKeys: string[] = []
     why: asStr(e.why),
     note: asStr(e.note),
   }));
+
+  const permissions: PickerPermissionChoice[] = permChoicesRaw
+    .map((c) => ({
+      value: asStr(c.value),
+      label: asStr(c.label) || asStr(c.value),
+      on: c.on === true,
+      ok: c.ok !== false,
+      why: asStr(c.why),
+      note: asStr(c.note),
+    }))
+    .filter((c) => c.value !== "");
+  const curRuntime = asStr(permissions.find((c) => c.on)?.value);
 
   const agentsObj = asObj(picker.agents);
   const providerIds: string[] = [];
@@ -351,10 +665,23 @@ export function parsePickerResponse(raw: unknown, fallbackFavKeys: string[] = []
     provider: curProvider,
     model: curModel,
     effort: curEffort,
+    runtime: curRuntime,
     efforts,
+    permissions,
     providers,
     favoriteKeys,
     favorites,
+  };
+}
+
+export function applyRuntimeToSnapshot(snap: PickerSnapshot, runtime: unknown): PickerSnapshot {
+  const valid = threadRuntimeMode(runtime);
+  if (!valid || !snap.permissions.some((p) => p.value === valid)) return snap;
+  if (snap.runtime === valid && snap.permissions.every((p) => p.on === (p.value === valid))) return snap;
+  return {
+    ...snap,
+    runtime: valid,
+    permissions: snap.permissions.map((p) => ({ ...p, on: p.value === valid })),
   };
 }
 
@@ -482,5 +809,6 @@ export function buildPickerViewModel(snap: PickerSnapshot, query: string): Picke
     favorites,
     groups,
     efforts: snap.efforts,
+    permissions: snap.permissions,
   };
 }

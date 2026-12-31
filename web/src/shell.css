@@ -1483,6 +1483,7 @@ html.light .bp-code-block { background: var(--panel); }
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
   display: flex;
   flex-direction: column;
+  overflow-y: auto;
   z-index: 30;
 }
 html.light .bp-model-picker {
@@ -1505,8 +1506,8 @@ html.light .bp-model-picker {
 }
 .bp-mp-search:focus { border-color: var(--accent); }
 .bp-mp-body {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 80px;
+  min-height: 64px;
   overflow-y: auto;
 }
 .bp-mp-section {
@@ -1641,7 +1642,8 @@ html.light .bp-model-picker {
   color: var(--faint);
   font-size: 12px;
 }
-.bp-mp-efforts {
+.bp-mp-efforts,
+.bp-mp-permissions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -1651,12 +1653,15 @@ html.light .bp-model-picker {
   background: var(--bg);
   flex-shrink: 0;
 }
-.bp-mp-efforts-lbl {
+.bp-mp-efforts-lbl,
+.bp-mp-permissions-lbl {
+  flex-shrink: 0;
   font-size: 11px;
   color: var(--faint);
   margin-right: 2px;
 }
-.bp-mp-effort {
+.bp-mp-effort,
+.bp-mp-perm {
   padding: 2px 7px;
   background: var(--panel);
   border: 1px solid var(--line);
@@ -1665,14 +1670,19 @@ html.light .bp-model-picker {
   font-size: 11px;
   cursor: pointer;
 }
-.bp-mp-effort:hover:not(:disabled) { background: var(--raise); color: var(--text); }
-.bp-mp-effort.active {
+.bp-mp-effort:hover:not(:disabled),
+.bp-mp-perm:hover:not(:disabled) { background: var(--raise); color: var(--text); }
+.bp-mp-effort:focus-visible,
+.bp-mp-perm:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+.bp-mp-effort.active,
+.bp-mp-perm.active {
   background: var(--raise);
   border-color: var(--accent);
   color: var(--accent);
   font-weight: 600;
 }
-.bp-mp-effort:disabled {
+.bp-mp-effort:disabled,
+.bp-mp-perm:disabled {
   opacity: 0.45;
   cursor: not-allowed;
 }
@@ -3129,6 +3139,7 @@ body.bp-resizing iframe {
   .bp-crumb-thread { max-width: none; }
   .bp-timeline-scroll { padding: 12px 12px 16px; }
   .bp-composer, .bp-swarm-composer { padding: 8px 12px 10px; }
+  .bp-mp-effort, .bp-mp-perm { padding: 4px 8px; min-height: 28px; }
   .bp-entry-user { max-width: 88%; }
   .bp-swarm-post.mine { max-width: 88%; }
   .bp-palette-backdrop { padding: 48px 10px 16px; }

@@ -20,6 +20,7 @@ import type { MessageRef } from "./user-refs";
 import { getLocale, t, trs } from "./i18n";
 import {
   applyFavoriteKeysToSnapshot,
+  applyRuntimeToSnapshot,
   buildPickerViewModel,
   normalizeFavKey,
   normalizeFavKeys,
@@ -120,8 +121,10 @@ export interface ComposerCallbacks {
   onCyclePlanMode?: () => void;
   onSetPlanMode?: (mode: "once" | "always" | "off") => void;
   onLoadModelPicker?: () => Promise<unknown>;
+  reconcilePickerSnapshot?: (snap: PickerSnapshot) => PickerSnapshot;
   onSelectModel?: (provider: string, model: string) => Promise<void> | void;
   onSelectEffort?: (effort: string) => Promise<void> | void;
+  onSelectPermission?: (runtime: string) => Promise<void> | void;
   onToggleFavorite?: (provider: string, model: string, on: boolean) => Promise<string[] | null | void> | void;
   getFavoriteModels?: () => string[];
   onFetchUsage?: () => Promise<{ usage?: UsagePayload | null; combo?: UsageCombo | null } | null>;
@@ -199,6 +202,7 @@ export class ComposerView {
   private modelSearchInput: HTMLInputElement;
   private modelPickerBodyEl: HTMLElement;
   private modelPickerEffortsEl: HTMLElement;
+  private modelPickerPermissionsEl: HTMLElement;
   private modelPickerOpen = false;
   private modelPickerLoading = false;
   private modelPickerSnap: PickerSnapshot | null = null;
@@ -375,7 +379,12 @@ export class ComposerView {
     this.modelPickerBodyEl.className = "bp-mp-body";
     this.modelPickerEffortsEl = document.createElement("div");
     this.modelPickerEffortsEl.className = "bp-mp-efforts bp-hidden";
-    this.modelPickerEl.append(mpHead, this.modelPickerBodyEl, this.modelPickerEffortsEl);
+    this.modelPickerPermissionsEl = document.createElement("div");
+    this.modelPickerPermissionsEl.className = "bp-mp-permissions bp-hidden";
+    this.modelPickerPermissionsEl.setAttribute("role", "group");
+    this.modelPickerPermissionsEl.setAttribute("aria-label", t("native.thread.permissions", "Permissions"));
+    this.modelPickerPermissionsEl.setAttribute("data-testid", "model-picker-permissions");
+    this.modelPickerEl.append(mpHead, this.modelPickerBodyEl, this.modelPickerEffortsEl, this.modelPickerPermissionsEl);
 
     this.planChipBtn = document.createElement("button");
     this.planChipBtn.type = "button";
@@ -490,6 +499,11 @@ export class ComposerView {
     };
     this.onDocKeyDown = (e: KeyboardEvent) => {
       if (isImeEvent(e)) return;
+      if (e.key === "Escape" && this.modelPickerOpen) {
+        e.preventDefault();
+        this.closeModelPicker();
+        this.textarea.focus();
+      }
       if (e.key === "Escape" && this.usagePopoverOpen) {
         e.preventDefault();
         this.closeUsagePopover();
@@ -909,6 +923,7 @@ export class ComposerView {
       for (const fn of steps) fn();
     }
     document.removeEventListener("mousedown", this.onDocMouseDown);
+    document.removeEventListener("keydown", this.onDocKeyDown);
   }
 
   public isModelPickerOpen(): boolean {
@@ -958,6 +973,20 @@ export class ComposerView {
     if (this.modelPickerOpen) this.renderModelPicker(true);
   }
 
+  public syncPickerRuntime(runtime: string | null | undefined): void {
+    if (runtime === undefined || runtime === null || !this.modelPickerSnap) return;
+    const next = applyRuntimeToSnapshot(this.modelPickerSnap, runtime);
+    if (next === this.modelPickerSnap) return;
+    this.modelPickerSnap = next;
+    if (this.modelPickerOpen) this.renderModelPicker(true);
+  }
+
+  /** Re-fetch authoritative picker state in the background without flashing a loading placeholder. */
+  public refreshModelPicker(): void {
+    if (!this.modelPickerOpen) return;
+    void this.reloadModelPicker();
+  }
+
   private async toggleModelPicker(): Promise<void> {
     if (this.modelBtn.disabled) return;
     if (this.modelPickerOpen) {
@@ -997,7 +1026,8 @@ export class ComposerView {
     try {
       const raw = await this.cb.onLoadModelPicker();
       if (gen !== this.modelPickerGen || ctx !== this.modelPickerContext) return;
-      this.modelPickerSnap = parsePickerResponse(raw, this.cb.getFavoriteModels?.() ?? []);
+      const parsed = parsePickerResponse(raw, this.cb.getFavoriteModels?.() ?? []);
+      this.modelPickerSnap = this.cb.reconcilePickerSnapshot ? this.cb.reconcilePickerSnapshot(parsed) : parsed;
     } catch {
       // keep prior snapshot if reload failed
     } finally {
@@ -1094,6 +1124,8 @@ export class ComposerView {
       this.modelPickerBodyEl.replaceChildren(empty);
       this.modelPickerEffortsEl.classList.add("bp-hidden");
       this.modelPickerEffortsEl.replaceChildren();
+      this.modelPickerPermissionsEl.classList.add("bp-hidden");
+      this.modelPickerPermissionsEl.replaceChildren();
       return;
     }
 
@@ -1284,6 +1316,60 @@ export class ComposerView {
     } else {
       this.modelPickerEffortsEl.classList.add("bp-hidden");
       this.modelPickerEffortsEl.replaceChildren();
+    }
+
+    if (vm.permissions.length > 0) {
+      const activeEl = typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+      const focusedPermTestId =
+        preserveState &&
+        activeEl &&
+        typeof this.modelPickerPermissionsEl.contains === "function" &&
+        this.modelPickerPermissionsEl.contains(activeEl)
+          ? (activeEl.getAttribute("data-testid") ?? "")
+          : "";
+      const permTitle = t("native.thread.permissions", "Permissions");
+      this.modelPickerPermissionsEl.setAttribute("aria-label", permTitle);
+      const permFrag = document.createDocumentFragment();
+      const lbl = document.createElement("span");
+      lbl.className = "bp-mp-permissions-lbl";
+      lbl.textContent = permTitle;
+      permFrag.appendChild(lbl);
+      const labelForPermission = (value: string, fallback: string): string => {
+        switch (value) {
+          case "approval-required": return t("native.thread.permissions.approval", fallback || "Approval required");
+          case "auto-accept-edits": return t("native.thread.permissions.edits", fallback || "Auto-accept edits");
+          case "auto": return t("native.thread.permissions.auto", fallback || "Auto");
+          case "full-access": return t("native.thread.permissions.full", fallback || "Full access");
+          default: return trs(fallback || value);
+        }
+      };
+      let restoreFocusBtn: HTMLButtonElement | null = null;
+      for (const perm of vm.permissions) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "bp-mp-perm" + (perm.on ? " active" : "");
+        b.disabled = !perm.ok;
+        b.setAttribute("aria-pressed", perm.on ? "true" : "false");
+        const tid = `model-perm-${perm.value}`;
+        b.setAttribute("data-testid", tid);
+        b.textContent = labelForPermission(perm.value, perm.label);
+        const tip = !perm.ok && perm.why ? trs(perm.why) : (perm.note ? trs(perm.note) : "");
+        if (tip) b.title = tip;
+        b.addEventListener("click", () => {
+          if (!perm.ok) return;
+          void Promise.resolve(this.cb.onSelectPermission?.(perm.value)).then(() => {
+            if (this.modelPickerOpen) void this.reloadModelPicker();
+          });
+        });
+        if (focusedPermTestId && tid === focusedPermTestId && perm.ok) restoreFocusBtn = b;
+        permFrag.appendChild(b);
+      }
+      this.modelPickerPermissionsEl.replaceChildren(permFrag);
+      this.modelPickerPermissionsEl.classList.remove("bp-hidden");
+      restoreFocusBtn?.focus();
+    } else {
+      this.modelPickerPermissionsEl.classList.add("bp-hidden");
+      this.modelPickerPermissionsEl.replaceChildren();
     }
   }
 

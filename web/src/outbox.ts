@@ -2,6 +2,7 @@
 // Plain text messages persist in localStorage with a stable `clientId` idempotency key so a
 // hub restart, socket drop, or thread switch never silently loses a message or leaves a fake-sent bubble.
 import { HubRpcError } from "./ws";
+import { PermissionChangeFailedError } from "./model-picker-model";
 import { safeSlice } from "./dom";
 import type { EntryItem } from "./chat";
 
@@ -26,9 +27,9 @@ export interface StorageLike {
 
 const STORAGE_KEY = "bp.outbox.v1";
 
-/** Transport / disconnect / timeout failures should be queued and retried; explicit hub refusals (`HubRpcError`) should not. */
+/** Transport / disconnect / timeout failures should be queued and retried; explicit hub refusals (`HubRpcError`) and failed permission changes should not. */
 export function isTransientSendError(err: unknown): boolean {
-  if (err instanceof HubRpcError) return false;
+  if (err instanceof HubRpcError || err instanceof PermissionChangeFailedError) return false;
   return true;
 }
 

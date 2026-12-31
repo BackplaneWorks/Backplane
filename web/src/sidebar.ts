@@ -122,6 +122,7 @@ export interface ThreadItem {
   archived?: boolean;
   provider?: string;
   model?: string;
+  runtime?: string;
   chip?: string;
   chipResetAt?: number;
   preview?: string;
