@@ -65,6 +65,18 @@ fn unless_held(mut v: serde_json::Value, have: &str) -> serde_json::Value {
 pub enum SaveErr { Conflict(String), Other(String) }
 impl SaveErr { pub fn text(&self) -> String { match self { SaveErr::Conflict(_) => "the file changed on disk since it was opened".into(), SaveErr::Other(e) => e.clone() } } }
 
+fn save_error(e: std::io::Error) -> SaveErr {
+    use std::io::ErrorKind::*;
+    let hint = match e.kind() {
+        StorageFull => "Free some disk space, then press Save again.",
+        PermissionDenied | ReadOnlyFilesystem => "Check write access to the file and its folder, then press Save again.",
+        #[cfg(windows)]
+        _ if e.raw_os_error() == Some(32) => "Close the file in the other program, then press Save again.",
+        _ => return SaveErr::Other(e.to_string()),
+    };
+    SaveErr::Other(format!("Could not save. {hint} ({e})"))
+}
+
 /// The last look at the file and the rename, for the files whose paths fall on the same one.
 static LAST_STEP: [std::sync::Mutex<()>; 16] = [const { std::sync::Mutex::new(()) }; 16];
 /// `save`: replace `rel` with `bytes` when the file on disk still hashes to `base` (`""` for a file that must not exist
@@ -79,7 +91,7 @@ pub fn save(root: &Path, rel: &str, bytes: &[u8], base: &str) -> Result<String, 
     let now = match std::fs::symlink_metadata(&p) {
         Ok(m) if m.file_type().is_symlink() => return Err(SaveErr::Other("a link is not written here".into())),
         Ok(m) if !m.is_file() => return Err(SaveErr::Other("not a regular file".into())),
-        Ok(_) => Some(std::fs::read(&p).map_err(|e| SaveErr::Other(e.to_string()))?),
+        Ok(_) => Some(std::fs::read(&p).map_err(save_error)?),
         Err(_) => None,
     };
     let cur = now.as_deref().map(sha).unwrap_or_default();
@@ -101,7 +113,7 @@ pub fn save(root: &Path, rel: &str, bytes: &[u8], base: &str) -> Result<String, 
     match res {
         Ok(None) => Ok(sha(bytes)),
         Ok(Some(cur)) => { let _ = std::fs::remove_file(&tmp); Err(SaveErr::Conflict(cur)) }
-        Err(e) => { let _ = std::fs::remove_file(&tmp); Err(SaveErr::Other(e.to_string())) }
+        Err(e) => { let _ = std::fs::remove_file(&tmp); Err(save_error(e)) }
     }
 }
 
@@ -217,6 +229,31 @@ pub fn run(root: &Path, p: &serde_json::Value) -> Option<Result<serde_json::Valu
 mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("explore-{n}")) }
+
+    #[test]
+    fn a_full_disk_is_not_a_permission_error() {
+        let e = save_error(std::io::ErrorKind::StorageFull.into());
+        assert!(e.text().contains("Free some disk space"));
+        #[cfg(windows)]
+        assert!(save_error(std::io::Error::from_raw_os_error(32)).text().contains("other program"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_folder_explains_the_failed_save() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tmp("read-only");
+        let p = root.join("note.txt");
+        std::fs::write(&p, "old").unwrap();
+        let original = std::fs::metadata(&root).unwrap().permissions();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = save(&root, "note.txt", b"new", &sha(b"old"));
+        std::fs::set_permissions(&root, original).unwrap();
+        if result.is_ok() { return } // a privileged test process can still write
+        let msg = result.unwrap_err().text();
+        assert!(msg.contains("write access") && msg.contains("Save"), "{msg}");
+        assert_eq!(std::fs::read_to_string(p).unwrap(), "old");
+    }
 
     #[test] fn a_load_that_names_the_held_version_answers_no_text_until_the_file_changes() {
         let r = tmp("have"); let text = "0123456789abcdef\n".repeat(6400); std::fs::write(r.join("a.rs"), &text).unwrap();
