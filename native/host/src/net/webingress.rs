@@ -341,6 +341,49 @@ mod tests {
     // the file routes on the browser ingress (files/share.rs): a paired browser only, a share's token alone is not enough, nothing stored,
     // a revoked browser refused on its next request (a conditional or ranged one too), and only project files, never the far copies or extra roots
     #[tokio::test]
+    async fn web_access_turned_off_ends_an_upload_and_a_download_under_way() {
+        use crate::{hub::{Cfg, Hub}, presenter};
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let top = crate::plat::tmp::canonical("ingress-off"); let (home, proj) = (top.join("home"), top.join("proj"));
+        std::fs::create_dir_all(&proj).unwrap(); std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(home.join("token"), "roottoken").unwrap();
+        let log = [serde_json::json!({"$":"ProjectCreated","id":"p1","title":"p","root":proj,"at":1}),
+            serde_json::json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"x","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+            serde_json::json!({"$":"SettingSet","key":"web.enabled","value":"1","at":3})].map(|e| e.to_string()).join("\n") + "\n";
+        std::fs::write(home.join("events.jsonl"), log).unwrap();
+        const SIZE: usize = 4 << 20;
+        std::fs::write(proj.join("big.bin"), vec![7u8; SIZE]).unwrap();
+        let cfg = Cfg { home: home.clone(), version: "0".into(), commit: "c".into(), listen: "127.0.0.1:1".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, std::sync::Arc::new(presenter::Canned { reply: serde_json::json!({"remoteReady":false,"cmds":[],"session":{}}) })).await.unwrap();
+        let (reg, _routes) = crate::net::start::open(&home, "127.0.0.1", 1).unwrap();
+        let (login, authority) = ("person@example.com", "web.example.ts.net:8443");
+        let (req, pair) = reg.browser_request(login, "Browser").unwrap();
+        assert!(reg.browser_decide(req["id"].as_str().unwrap(), true));
+        let cookie = reg.browser_wait(login, &pair).await.unwrap().unwrap();
+        let open = |head: String| { let (hub, cookie) = (hub.clone(), cookie.clone()); async move {
+            let (mut a, b) = tokio::io::duplex(1 << 16);
+            let t = tokio::spawn(async move { let _ = serve(hub, b, authority).await; });
+            a.write_all(format!("{head} HTTP/1.1\r\nHost: {authority}\r\nOrigin: https://{authority}\r\nTailscale-User-Login: {login}\r\nCookie: __Host-bp_web={cookie}\r\n").as_bytes()).await.unwrap();
+            (a, t) } };
+        let (mut down, down_end) = open("GET /files/get?thread=t1&path=big.bin".into()).await;
+        down.write_all(b"\r\n").await.unwrap();
+        let mut first = [0u8; 12]; down.read_exact(&mut first).await.unwrap(); assert_eq!(&first, b"HTTP/1.1 200");
+        let (mut up, up_end) = open("POST /attach?thread=t1&key=k1&name=a.bin".into()).await;
+        up.write_all(format!("Content-Length: {}\r\n\r\n", 100_000).as_bytes()).await.unwrap(); up.write_all(&[1u8; 40_000]).await.unwrap();
+        let stored = || std::fs::read_dir(crate::files::attach::dir(&home, "t1")).map_or(0, |d| d.count());
+        for _ in 0..200 { if stored() == 1 { break } tokio::time::sleep(Duration::from_millis(20)).await } assert_eq!(stored(), 1, "the upload is under way");
+        hub.commit(&serde_json::json!({"$":"SettingSet","key":"web.enabled","value":"0","at":4})).await.unwrap();
+        // both end by themselves: the one waits for the browser to read, the other for it to send
+        tokio::time::timeout(Duration::from_secs(5), async { down_end.await.unwrap(); up_end.await.unwrap() }).await.expect("a request under way went on after web access was turned off");
+        let mut rest = vec![]; let _ = down.read_to_end(&mut rest).await; assert!(rest.len() < SIZE / 2, "the rest of the file was not sent: {}", rest.len());
+        let mut said = vec![]; let _ = up.read_to_end(&mut said).await; assert!(!String::from_utf8_lossy(&said).contains("200 OK")); assert_eq!(stored(), 0, "nothing of the upload is kept");
+        // and a new request finds nothing
+        let (mut new, _t) = open("GET /files/get?thread=t1&path=big.bin".into()).await; new.write_all(b"\r\n").await.unwrap();
+        let mut out = vec![]; new.read_to_end(&mut out).await.unwrap(); assert!(out.starts_with(b"HTTP/1.1 404"), "{}", String::from_utf8_lossy(&out));
+    }
+
+    #[tokio::test]
     async fn file_routes_answer_a_paired_browser_only() {
         use crate::{hub::{Cfg, Hub}, presenter};
         let top = crate::plat::tmp::canonical("ingress-files"); let (home, proj) = (top.join("home"), top.join("proj"));
@@ -1143,6 +1186,47 @@ impl<R: tokio::io::AsyncRead + Unpin, F: Fn() + Unpin> tokio::io::AsyncRead for 
     }
 }
 
+/// A browser's connection that ends when web access is turned off while a request on it is under way: an upload, a download, a picture still being fetched.
+/// The live page (`/ws`) asks before every frame itself, and pairing answers in its own words: `free` leaves those alone.
+#[derive(Default)]
+struct Access { off: std::sync::atomic::AtomicBool, free: std::sync::atomic::AtomicBool }
+impl Access {
+    fn gone(&self) -> Option<std::io::Error> {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.off.load(Relaxed) && !self.free.load(Relaxed)).then(|| std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "web access was turned off"))
+    }
+}
+struct WhileOn<S>(S, std::sync::Arc<Access>);
+impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WhileOn<S> {
+    fn poll_read(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &mut tokio::io::ReadBuf<'_>) -> std::task::Poll<std::io::Result<()>> {
+        if let Some(e) = self.1.gone() { return std::task::Poll::Ready(Err(e)) }
+        std::pin::Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+impl<S: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for WhileOn<S> {
+    fn poll_write(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>, buf: &[u8]) -> std::task::Poll<std::io::Result<usize>> {
+        if let Some(e) = self.1.gone() { return std::task::Poll::Ready(Err(e)) }
+        std::pin::Pin::new(&mut self.0).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> { std::pin::Pin::new(&mut self.0).poll_flush(cx) }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> { std::pin::Pin::new(&mut self.0).poll_shutdown(cx) }
+}
+/// Every road of the browser's listener: the request, and beside it the switch. A request that began with web access off is answered as ever (404).
+async fn serve_request<S>(hub: std::sync::Arc<crate::hub::Hub>, stream: S, authority: &str, mode: ProxyMode) -> anyhow::Result<()>
+where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
+    let access = std::sync::Arc::new(Access::default());
+    let mut changes = hub.subscribe();
+    let switched = async {
+        if hub.setting("web.enabled").await.as_deref() != Some("1") { return std::future::pending::<()>().await }
+        while !matches!(changes.recv().await, Err(tokio::sync::broadcast::error::RecvError::Closed)) {
+            if hub.setting("web.enabled").await.as_deref() != Some("1") { access.off.store(true, std::sync::atomic::Ordering::Relaxed); break }
+        }
+        // the request is polled again in this same wake: its next read or write ends it
+        std::future::pending::<()>().await
+    };
+    tokio::select! { biased; _ = switched => Ok(()), r = Box::pin(answer_request(hub.clone(), WhileOn(stream, access.clone()), authority, mode, &access)) => r }
+}
+
 async fn read_exact_body<R>(
     reader: &mut R,
     mut body: Vec<u8>,
@@ -1193,7 +1277,7 @@ fn normalize_unix_authority(req: &mut Req, authority: &str) -> bool {
     normalize_proxy_authority(req, authority, ProxyMode::Unix)
 }
 
-async fn serve_request<S>(hub: std::sync::Arc<crate::hub::Hub>, stream: S, authority: &str, mode: ProxyMode)
+async fn answer_request<S>(hub: std::sync::Arc<crate::hub::Hub>, stream: S, authority: &str, mode: ProxyMode, access: &Access)
     -> anyhow::Result<()>
 where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1221,6 +1305,7 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
     let login = single_header(&req, "tailscale-user-login").unwrap_or("").to_owned();
     let ingress = BrowserIngress { authority, verified_login: &login };
     let upgrade = req.route() == "/ws";
+    access.free.store(upgrade || req.route().starts_with("/auth/web/"), std::sync::atomic::Ordering::Relaxed);
     let media_route = is_media_route(req.route());
     let is_head = req.method == "HEAD";
     let route_json = |status: &str, body: serde_json::Value| {
