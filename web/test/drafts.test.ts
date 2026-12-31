@@ -97,6 +97,37 @@ describe("DraftStore bot/thread draft isolation", () => {
     expect(reloaded.get("bot-bub")).toBe("");
   });
 
+  test("a tab follows the text another tab writes, while its own is the same", () => {
+    let raw: string | null = null;
+    const heard: Array<(e: { key: string; oldValue: string | null; newValue: string | null }) => void> = [];
+    const storage = { getItem: () => raw, setItem: (key: string, v: string) => { const e = { key, oldValue: raw, newValue: v }; raw = v; for (const f of heard) f(e); } };
+    const one = new DraftStore(storage), two = new DraftStore(storage), told: string[][] = [];
+    let busy = "";
+    heard.push((e) => { told.push(two.follow(e, busy)); });
+    one.set("a", "aaa");
+    one.set("a", "aaa bbb");
+    expect(two.get("a")).toBe("aaa bbb");
+    one.clear("a"); // sent there
+    expect(two.get("a")).toBe("");
+    expect(told).toEqual([["a"], ["a"], ["a"]]);
+    // not a thread that is being written in a word at a time here, or that has a picture
+    busy = "a";
+    one.set("a", "x");
+    expect(two.get("a")).toBe("");
+    busy = "";
+    one.set("a", "xy"); // no longer the same text as there
+    expect(two.get("a")).toBe("");
+    two.setAttachments("b", [{ name: "a.png" }]);
+    one.set("b", "words");
+    expect(two.get("b")).toBe("");
+    // pushed out by a full store, not sent
+    one.set("old", "o".repeat(60 * 1024));
+    for (let i = 0; i < 5; i++) one.set(`t${i}`, String(i).repeat(60 * 1024));
+    expect(JSON.parse(raw!).old).toBeUndefined();
+    expect(two.get("old").length).toBe(60 * 1024);
+    expect(two.follow({ key: "bp.other", oldValue: null, newValue: "{}" }, "")).toEqual([]);
+  });
+
   test("two tabs on one storage preserve each other's thread drafts, last-typed wins for same thread, and MAX_BYTES holds", () => {
     const storage = memoryStorage();
     const tab1 = new DraftStore(storage);
