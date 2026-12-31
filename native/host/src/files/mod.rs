@@ -246,7 +246,12 @@ impl RpcHandler for GitRpc {
             let Some(cwd_p) = root_of(hub, &thread).await else { return vec![threadpath::refusal(id)] };
             let cwd = cwd_p.to_string_lossy().into_owned();
             // a folder that does not answer is said so, before anything asks it: never "not a repository", never nothing
-            if let Err(s) = reach::ask(&cwd).await { let mut r = s.reply(id, &thread); if method == "git.diff" { r["result"]["diff"] = json!(format!("error: {s}")); } return vec![r] }
+            let available = match reach::ask(&cwd).await { Ok(found) => found, Err(s) => { let mut r = s.reply(id, &thread); if method == "git.diff" { r["result"]["diff"] = json!(format!("error: {s}")); } return vec![r] } };
+            if method == "git.review" && !available {
+                let mut page = no_repo_page(&cwd);
+                page["summary"] = json!("Project folder is unavailable.");
+                return vec![reply(true,json!({"review":page,"thread":thread,"nogit":cwd}))];
+            }
             if method == "history.refs" {
                 let (c, t) = (cwd.clone(), thread.clone());
                 let out = match reach::apart(&cwd, move || async move { let dcwd = kicad::canonical::design_root(&c); git::refs(&dcwd, &t).await }).await.and_then(|r| r) { Ok(o) => o, Err(s) => return vec![s.reply(id, &thread)] };

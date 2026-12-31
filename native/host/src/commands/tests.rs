@@ -605,3 +605,69 @@ impl super::seam::Seam for Slow {
     let (e, _) = ask(&h, "thread.modes", json!({"thread":"md1","interaction":"default"})).await; assert!(said(&e).is_empty());
     let (e, _) = ask(&h, "thread.modes", json!({"thread":"md1","model":"sonnet"})).await; assert!(said(&e).is_empty(), "another model is no mode");
 }
+
+#[tokio::test]
+async fn r152_move_refuses_missing_target_without_changing_the_project() {
+    let h = hub("move-missing").await;
+    let d = crate::plat::tmp::dir("move-empty");
+    let (events, reply) = ask(&h, "project.move", json!({"project":"p1","path":d.join("missing")})).await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(!events.iter().any(|e| e["$"] == "ProjectCreated" || e["$"] == "WorktreeSet"));
+}
+
+#[tokio::test]
+async fn r152_move_repairs_a_link_and_names_only_the_unrepaired_thread() {
+    let h = hub("move-links").await;
+    let d = crate::plat::tmp::dir("move-links");
+    let old = d.join("before");
+    let new = d.join("after");
+    std::fs::create_dir(&old).unwrap();
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let r = std::process::Command::new("git").current_dir(root)
+            .args(["-c","user.name=Test","-c","user.email=test@example.com","-c","commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    };
+    git(&old, &["init","-q"]);
+    git(&old, &["commit","--allow-empty","-qm","first"]);
+    git(&old, &["worktree","add","--detach",".backplane/worktrees/w2"]);
+    let shown = |p: &std::path::Path| p.to_string_lossy().replace('\\',"/");
+    h.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"P","root":shown(&old),"at":5}),
+        json!({"$":"WorktreeSet","id":"t2","branch":"","worktree":shown(&old.join(".backplane/worktrees/w2")),"at":6}),
+        json!({"$":"WorktreeSet","id":"t1","branch":"","worktree":shown(&old.join(".backplane/worktrees/lost")),"at":7}),
+    ]).await.unwrap();
+    std::fs::rename(&old,&new).unwrap();
+    let (_, reply) = ask(&h,"project.move",json!({"project":"p1","path":shown(&new)})).await;
+    assert_eq!(reply["ok"],true,"{reply}");
+    assert_eq!(reply["result"]["unrepaired"],json!(["t1"]),"{reply}");
+    git(&new.join(".backplane/worktrees/w2"), &["rev-parse","--verify","HEAD"]);
+    let calls = crate::files::git::started(&shown(&new));
+    assert_eq!(calls.iter().filter(|a| a.iter().any(|x| x=="repair")).count(), 1);
+    std::fs::rename(&new,&old).unwrap();
+    let (_, back) = ask(&h,"project.move",json!({"project":"p1","path":shown(&old)})).await;
+    assert_eq!(back["ok"],true,"{back}");
+    assert_eq!(back["result"]["unrepaired"],json!(["t1"]),"{back}");
+    git(&old.join(".backplane/worktrees/w2"), &["rev-parse","--verify","HEAD"]);
+    std::fs::remove_dir_all(old.join(".git/worktrees/w2")).unwrap();
+    let from = h.store.len();
+    for _ in 0..2 { crate::files::history_guard::check(&h, "t2", None).await.unwrap(); }
+    assert_eq!(h.store.range(from, usize::MAX).unwrap().iter().filter(|l| l.contains("worktree link for")).count(), 1);
+}
+
+#[tokio::test]
+async fn r152_move_without_history_requires_the_same_choice_again() {
+    let h = hub("move-confirm").await;
+    let a = crate::plat::tmp::dir("move-a");
+    let b = crate::plat::tmp::dir("move-b");
+    h.commit(&crate::files::history_guard::setting("git.history.p1", &"1".repeat(40))).await.unwrap();
+    for d in [&a,&b,&a] {
+        let (ev, reply) = ask(&h,"project.move",json!({"project":"p1","path":d.path()})).await;
+        assert_eq!(reply["ok"],false,"{reply}");
+        assert!(reply["error"].as_str().unwrap().contains("five minutes"));
+        assert!(ev.is_empty());
+    }
+    let (_, reply) = ask(&h,"project.move",json!({"project":"p1","path":a.path()})).await;
+    assert_eq!(reply["ok"],true,"{reply}");
+    assert!(h.setting("git.history.p1").await.unwrap_or_default().is_empty());
+}
