@@ -1806,6 +1806,12 @@ fn recalled(hub: &Hub, thread: &str, id: &str) -> Option<Value> {
 
 /// What a restart does to `SENT`, for this hub alone.
 #[cfg(test)] fn forget_sent(hub: &Hub) { if let Some((m, _)) = SENT.lock().unwrap().as_mut() { m.retain(|k, _| k.0 != hub.store.path()) } }
+/// Two clients can answer the same question before either sees it close.
+/// Use the send guard in a separate namespace (a thread id contains no NUL).
+pub(crate) async fn answering(hub: &Hub, ask: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    alone(sent_key(hub, "\0ask", ask)).await
+}
+
 /// One send of an id at a time: the same message asked again while the first is still on its way (a new line, an impatient retry) waits here and finds it posted.
 async fn alone(key: SentKey) -> tokio::sync::OwnedMutexGuard<()> {
     static AT_WORK: Mutex<Option<HashMap<SentKey, std::sync::Weak<tokio::sync::Mutex<()>>>>> = Mutex::new(None);

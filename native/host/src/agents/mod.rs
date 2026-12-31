@@ -1044,7 +1044,22 @@ impl RpcHandler for Rpc {
                 let extra: Vec<Value> = p.get("extra").and_then(Value::as_array).cloned().unwrap_or_default();
                 return vec![match self.0.inbound("user", &s_("thread"), &s_("msg"), &s_("text"), (s_("from"), "thread".into(), String::new()), extra).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
             }
-            if method == "ask.answer" { if let Some(why) = crate::settings::proposal::refused_from_browser(&self.0, who.client, p["id"].as_str().unwrap_or(""), p["answer"].as_str().unwrap_or("")).await { return vec![err(id, &why)] } return match self.0.answer(p.get("id").and_then(Value::as_str).unwrap_or(""), p.get("answer").and_then(Value::as_str).unwrap_or("")).await { Ok(()) => vec![ok(id)], Err(e) => vec![err(id, &e)] } }
+            if method == "ask.answer" {
+                let ask = p["id"].as_str().unwrap_or("");
+                let answer = p["answer"].as_str().unwrap_or("");
+                let _guard = crate::data::answering(hub, ask).await;
+                if let Some(why) = crate::settings::proposal::refused_from_browser(&self.0, who.client, ask, answer).await {
+                    return vec![err(id, &why)]
+                }
+                // A retry of a closed question is still a success. A window keeping
+                // a draft needs to know that this press did not supply the answer.
+                if p["receipt"] == true && !self.0.world().await.asks.contains_key(ask) {
+                    let mut reply = ok(id);
+                    reply["result"] = json!({"alreadyClosed": true});
+                    return vec![reply]
+                }
+                return match self.0.answer(ask, answer).await { Ok(()) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
+            }
             let th = p.get("thread").and_then(Value::as_str).unwrap_or("");
             if th.is_empty() || !self.0.world().await.threads.contains_key(th) { eprintln!("agents: {method} refused: unknown thread {th:?}"); return vec![err(id, "unknown thread")] } // refused, and said so on the hub's log
             if matches!(method, "thread.context" | "thread.context.mcp") {
