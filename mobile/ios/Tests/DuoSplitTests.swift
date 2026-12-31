@@ -27,7 +27,8 @@ check(DuoRailOrder.merged([], ranked: ["a", "b", "c"], limit: 2) == ["a", "b"], 
 check(DuoRailOrder.merged(["a", "b"], ranked: ["b", "a"], limit: 2) == ["a", "b"], "a new rank moves nothing")
 check(DuoRailOrder.merged(["a", "b"], ranked: ["c", "b", "a"], limit: 2) == ["b", "c"], "one leaves, one comes last")
 
-check(DuoRailOrder.initials("Fix the regulator") == "FT", "two words")
+check(DuoRailOrder.initials("Fix the regulator") == "FR" && DuoRailOrder.initials("Route USB") == "RU", "two words that say something")
+check(DuoRailOrder.initials("The") == "TH", "only a small word")
 check(DuoRailOrder.initials("board") == "BO", "one word")
 check(DuoRailOrder.initials("[wip] 3v3 rail") == "W3", "punctuation")
 check(DuoRailOrder.initials("基板の配線") == "基", "no spaces")
