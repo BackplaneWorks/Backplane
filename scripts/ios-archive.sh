@@ -124,11 +124,11 @@ if [ "$MODE" != builds ]; then
   fi
 fi
 
-# on_mac CMD: run a command line on the Mac (its stdin is ours). mac_dir: where the Mac's copy of mobile/ios is, as rsync names it.
+# on_mac CMD: run a command line on the Mac (its stdin is ours). Each archive gets a private snapshot, including all gate inputs.
 if [ "${IOS_ARCHIVE_LOCAL:-0}" = 1 ]; then
   [ "$(uname -s)" = Darwin ] || { echo "ios-archive: IOS_ARCHIVE_LOCAL=1 is for the Mac itself (this is $(uname -s))" >&2; exit 1; }
   on_mac() { sh -c "$1"; }
-  mac_dir=$HOME/bp-gpui-ios/ios/
+  mac_prefix="$HOME/"
 else
   M=${MAC_SSH:-$ROOT/build/gpui/mac-ssh}
   if [ ! -x "$M" ]; then
@@ -139,7 +139,7 @@ else
   . "$ROOT/scripts/lib-fleet.sh"
   MAC_ARCHIVE_HOST=$(bp_mac_host)
   on_mac() { "$M" "$MAC_ARCHIVE_HOST" "$1"; }
-  mac_dir="$MAC_ARCHIVE_HOST:bp-gpui-ios/ios/"
+  mac_prefix="$MAC_ARCHIVE_HOST:"
   export RSYNC_RSH="$M"
 fi
 # a signing.env for this run only (local mode); "-" stands for none, so the argument is never empty on its way to the Mac's shell
@@ -170,9 +170,18 @@ if [ "$MODE" = upload ] && git -C "$ROOT" diff --quiet HEAD -- mobile/ios i18n 2
 fi
 FORCE=0; [ "${IOS_ARCHIVE_FORCE:-0}" != 1 ] || FORCE=1
 
-rsync -rlpgoD --checksum --delete --exclude build --exclude signing.env --exclude Backplane/SolidCraftWeb.bundle mobile/ios/ "$mac_dir"
+# Never rsync into another job's sources while it tests or signs. Keep the repo layout for build.sh archive.
+stage=$(on_mac 'cd ~/bp-gpui-ios && mktemp -d archive.XXXXXXXX')
+printf '%s\n' "$stage" | grep -Eq '^archive[.][[:alnum:]]{8}$' || exit 1
+case "$stage" in *[!a-zA-Z0-9.]*) exit 1;; esac
+trap 'on_mac "rm -rf ~/bp-gpui-ios/$stage"' EXIT
+rsync -rlpgoD --checksum --relative --exclude build --exclude signing.env --exclude SolidCraftWeb.bundle \
+  mobile/ios i18n scripts/mobile/ios-*.sh scripts/i18n-*.py scripts/check-ios-*.py \
+  test/mobile test/e2e/ios/stack test/fixtures/voice-edits.json test/fixtures/skill_pills.json \
+  native/host/src/present/badge.rs native/gpui/src/part.rs native/gpui/src/screens/timeline.rs \
+  "${mac_prefix}bp-gpui-ios/$stage/"
 
-on_mac "lockf -k /tmp/bp-mac-heavy.lockf sh -s -- $MODE $VER $KEY $FORCE $SIGNING" <<'REMOTE'
+on_mac "lockf -k /tmp/bp-mac-heavy.lockf sh -s -- $MODE $VER $KEY $FORCE $SIGNING $stage" <<'REMOTE'
 set -u
 MODE=$1
 VER=$2
@@ -180,7 +189,7 @@ KEY=$3
 FORCE=$4
 SIGNING=$5
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-cd ~/bp-gpui-ios/ios || exit 1
+cd "$HOME/bp-gpui-ios/$6/mobile/ios" || exit 1
 log=
 asc_env=
 if [ "$SIGNING" != - ]; then
@@ -190,7 +199,7 @@ if [ "$SIGNING" != - ]; then
   asc_env="--env $SIGNING"
 else
   trap 'rm -f "$log"' EXIT
-  [ -f signing.env ] || cp ~/backplane-ios/signing.env signing.env || { echo "ios-archive: no signing.env on this Mac (docs/ios-build.md), and none given" >&2; exit 1; }
+  cp ~/backplane-ios/signing.env signing.env || cp ~/bp-gpui-ios/ios/signing.env signing.env || { echo "ios-archive: no signing.env on this Mac (docs/ios-build.md), and none given" >&2; exit 1; }
 fi
 if [ "$MODE" = upload ] && [ "$KEY" != - ] && [ "$FORCE" != 1 ] && [ -f ~/bp-gpui-ios/last-upload ]; then
   # "<key> <build>", written after the last upload that App Store Connect took

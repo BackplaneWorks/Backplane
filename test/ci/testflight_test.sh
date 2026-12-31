@@ -12,6 +12,14 @@ repo="$tmp/repo"; home="$tmp/home"; bin="$tmp/bin"; mkdir -p "$repo/scripts/mobi
 cp "$ROOT/scripts/ios-archive.sh" "$repo/scripts/"; cp "$ROOT/scripts/mobile/asc_builds.py" "$repo/scripts/mobile/"
 printf '[package]\nname = "backplane-hub"\nversion = "0.17.2"\n' > "$repo/native/host/Cargo.toml"
 echo '{}' > "$repo/i18n/en.json"; echo 'struct App {}' > "$repo/mobile/ios/App.swift"
+# Stage the real gate inputs. Exercise the actual archive entry point with a failing Simulator stand-in.
+mkdir -p "$repo/test/e2e/ios/stack" "$repo/test/mobile" "$repo/test/fixtures" "$repo/native/host/src/present" "$repo/native/gpui/src/screens"
+touch "$repo/test/fixtures/"{voice-edits,skill_pills}.json "$repo/native/host/src/present/badge.rs" "$repo/native/gpui/src/"{part,screens/timeline}.rs
+touch "$repo/scripts/"{i18n-ios,check-ios-stack}.py
+cat > "$repo/scripts/mobile/ios-ship-gate.sh" <<'SH'
+echo "Simulator gate ran" >> "$HOME/gates"
+[ ! -e "$HOME/fail-sim" ] || { echo "stack exceeded"; exit 42; }
+SH
 # Xcode's part: says what it was asked to build, and leaves an archive with dSYMs (or fails when told to)
 cat > "$repo/mobile/ios/build.sh" <<'SH'
 [ "$1" = archive ] || exit 9
@@ -44,6 +52,15 @@ chmod +x "$bin"/*
 # shellcheck disable=SC2086  # ARGS is a list of words
 arch() { ( cd "$repo" && env -i PATH="$bin:$PATH" HOME="$home" IOS_ARCHIVE_LOCAL=1 SKIP_SOLIDCRAFT_WEB_BUNDLE=1 "$@" sh scripts/ios-archive.sh "${MODE:-upload}" ${ARGS:-} ); }
 build_of() { sed -n 's/^version [0-9.]*, build number \([0-9]*\)$/\1/p' <<<"$1" | tail -1; }
+
+cp "$repo/mobile/ios/build.sh" "$tmp/fake-build"
+cp "$ROOT/mobile/ios/build.sh" "$repo/mobile/ios/build.sh"
+touch "$home/fail-sim"; echo 999912310000 > "$home/asc-max"
+if out=$(arch IOS_ARCHIVE_FORCE=1 2>&1); then fail "forced upload ignored Simulator failure"; fi
+grep -q "stack exceeded" <<<"$out" || { echo "$out"; fail "gate failure did not reach caller"; }
+[ ! -e "$home/bp-gpui-ios/last-upload" ] && [ ! -e "$home/bp-gpui-ios/last-build-number" ] || fail "failed gate recorded an upload"
+mv "$tmp/fake-build" "$repo/mobile/ios/build.sh"
+rm "$home/fail-sim"
 
 # 1. the first upload: the build number is above what App Store Connect holds (far in the future here), the dSYMs are kept
 echo 999912310000 > "$home/asc-max"
@@ -142,8 +159,8 @@ git -C "$TESTFLIGHT_WT" rev-parse HEAD >> "$AUTO/uploads"
 if [ -e "$AUTO/during" ]; then mv "$AUTO/during" "$AUTO/during.ran"; . "$AUTO/during.ran"; fi
 echo "version 1.0.0, build number $(wc -l < "$AUTO/uploads" | tr -d ' ')"
 SH
-chmod +x "$a/upload"; : > "$a/uploads"
-auto() { env AUTO="$a" GPUI_DEV_DIR="$a/dev" TESTFLIGHT_WT="$a/wt" TESTFLIGHT_ARCHIVE="$a/upload" timeout 60 "$a/src/scripts/ios-testflight-auto.sh" "$@"; }
+chmod +x "$a/upload"; cp "$a/upload" "$a/src/scripts/ios-archive.sh"; : > "$a/uploads"
+auto() { env AUTO="$a" GPUI_DEV_DIR="$a/dev" TESTFLIGHT_WT="$a/wt" timeout 60 "$a/src/scripts/ios-testflight-auto.sh" "$@"; }
 head_of() { git -C "$a/src" rev-parse HEAD; }
 ups() { wc -l < "$a/uploads" | tr -d ' '; }
 merge mobile/ios/App.swift one
@@ -155,7 +172,7 @@ out=$(auto run) || { echo "$out"; fail "auto: an upload (a wait before it runs i
 [ "$(cat "$a/uploads")" = "$first"$'\n'"$(head_of)" ] || { echo "$out"; fail "auto: want the change, then the three merges during its upload as one"; }
 auto run >/dev/null || fail "auto: run"; [ "$(ups)" = 2 ] || fail "auto: an uploaded tip went up again"
 # a failed tip is not tried again by itself; now tries it, seed skips a change, status says where it stands
-merge mobile/ios/App.swift seven; : > "$a/fail"; auto run >/dev/null; auto run >/dev/null; [ "$(ups)" = 3 ] || fail "auto: a failed tip must be tried once"
+merge mobile/ios/App.swift seven; : > "$a/fail"; if auto run >/dev/null; then fail "auto swallowed gate failure"; fi; auto run >/dev/null; [ "$(ups)" = 3 ] || fail "auto: a failed tip must be tried once"
 rm "$a/fail"; auto now >/dev/null || fail "auto: now"; [ "$(ups)" = 4 ] || fail "auto: now must try a failed tip again"
 merge mobile/ios/App.swift eight; auto seed >/dev/null || fail "auto: seed"; auto run >/dev/null; [ "$(ups)" = 4 ] || fail "auto: a seeded tip uploaded"
 out=$(auto status); grep -qx "not running" <<<"$out" && grep -q "^uploaded: $(head_of | cut -c1-10)" <<<"$out" || { echo "$out"; fail "auto: status"; }

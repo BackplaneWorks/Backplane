@@ -17,7 +17,7 @@
 # It builds in a checkout of its own (default <repo>/.backplane/worktrees/testflight, detached at the tip), with the tip's own ios-archive.sh.
 # State in $DEV (GPUI_DEV_DIR, default ~/.backplane-gpui-dev): .testflight-uploaded (the commit), .testflight-bad, testflight-last.json (commit, version,
 # build, Apple's state), testflight.log. Env: MAIN_BRANCH (main), MAIN_REMOTE (origin), TESTFLIGHT_WT, TESTFLIGHT_PROCESS_WAIT (s to wait for Apple, 1800),
-# TESTFLIGHT_ARCHIVE (the upload command, for tests: gets `upload` and `builds --build N --wait S`), TESTFLIGHT_AUTO=0 (ensure does nothing), TESTFLIGHT_LOCK (mac-heavy).
+# TESTFLIGHT_AUTO=0 (ensure does nothing), TESTFLIGHT_LOCK (mac-heavy).
 set -u
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_QUARANTINE_PATH
 if [ -n "${BACKPLANE_AGENT_OWNER:-}" ]; then exec env -u BACKPLANE_AGENT_OWNER "$0" "$@"; fi   # the hub reaps marked processes (see main-build.sh)
@@ -58,7 +58,8 @@ upload() {
   local t=$1 out rc ver n arch line state
   [ -e "$WT/.git" ] || { git -C "$REPO" worktree prune 2>/dev/null; git -C "$REPO" worktree add --detach "$WT" "$t" > /dev/null 2>&1; } || { say "cannot make the checkout $WT"; return 1; }
   git -C "$WT" checkout -q --detach "$t" && git -C "$WT" clean -qfd || { say "cannot check out $(short "$t")"; return 1; }
-  arch=${TESTFLIGHT_ARCHIVE:-$WT/scripts/ios-archive.sh}
+  # Use only the upload path of this tip. build.sh archive runs ios-ship-gate.sh before signing.
+  arch=$WT/scripts/ios-archive.sh
   say "uploading $(short "$t") (waiting for mac-heavy)"
   out=$(mktemp "${TMPDIR:-/tmp}/testflight.XXXXXX")
   "$HERE/bp-lock.sh" "${TESTFLIGHT_LOCK:-mac-heavy}" -- "$arch" upload > "$out" 2>&1 < /dev/null 9>&-; rc=$?
@@ -91,5 +92,5 @@ while :; do
   if [ -z "$u" ]; then printf '%s\n' "$t" > "$UP"; say "first start: seeded at $(short "$t"), nothing uploaded"; exit 0; fi
   [ "$t" != "$u" ] && [ "$t" != "$bad" ] && changed "$u" "$t" || exit 0
   say "$BR $(short "$t") changes the iOS app since $(short "$u")"
-  upload "$t" || printf '%s\n' "$t" > "$BAD"
+  upload "$t" || { printf '%s\n' "$t" > "$BAD"; exit 1; }
 done
