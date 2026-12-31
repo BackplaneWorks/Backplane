@@ -238,6 +238,9 @@ impl Parts {
                 spawn_drop(sync.clone(), hub.clone(), old_link.clone(), client);
             }
         }
+        // A new thread there is named here, once for every time it is asked for (commands/plan.rs `create`): the owner that made it, lost the answer and
+        // restarted finds it by that name. One that came with a name keeps it (the window's New thread, a phone's).
+        if m == "thread.create" && ["clientKey", "creationKey"].iter().all(|k| local[*k].as_str().unwrap_or("").is_empty()) { local["clientKey"] = json!(hex::encode(super::pairing::urandom(16))); }
         let body = if viewer { json!({"id": 0, "m": "viewer.call", "p": {"sub": client, "m": m, "p": local}}).to_string() } else { json!({"id": 0, "m": m, "p": local}).to_string() };
         if m == "machine.term.read" { self.kept.left(l, local["thread"].as_str().unwrap_or("")).await }
         let body = nonced(&body);

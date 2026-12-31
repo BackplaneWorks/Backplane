@@ -79,6 +79,8 @@ fn menu_set(a: &mut Acc, m: &str) {
 /// A value qualified by its hub ("http://127.0.0.1:3834|t3", what the sidebar of a client with several hubs sends): the hub and the rest.
 fn qualified(v: &str) -> Option<(&str, &str)> { if v.starts_with("http://") || v.starts_with("https://") { v.split_once('|') } else { None } }
 
+/// A new thread on another machine has a name of its own (commands/plan.rs `create`), so asked twice on the way it is one thread.
+fn named_there(project: &str, p: &mut Value) { if crate::net::far::is(project) { p["clientKey"] = json!(hex::encode(crate::net::pairing::urandom(16))); } }
 pub fn act(req: &Req) -> Option<ActOut> {
     // a qualified id names its hub: the request goes there and the thread is the id (the routing of Rpc.text strips the prefix)
     let raw = req.value;
@@ -233,7 +235,8 @@ pub fn act(req: &Req) -> Option<ActOut> {
             let rid = a.rid.to_string();
             let at = format!("{}|{}", r.session["info"]["local.machine"].as_str().unwrap_or(""), r.session["info"]["local.generation"].as_str().unwrap_or(""));
             a.set("@del", ""); a.set("@menu", ""); a.set("@want.viewer", ""); a.set("@want.new", &rid); a.set("@want.new.at", &at);
-            a.rpc("thread.create", json!({"project": project, "title": "New thread", "parent": parent}));
+            let mut p = json!({"project": project, "title": "New thread", "parent": parent});
+            named_there(project, &mut p); a.rpc("thread.create", p);
         }
         "delete-no" => { a.set("@del", ""); a.set("@menu", "") }
         "rename-no" => { a.set("@del", ""); a.ren_clear() }
@@ -261,9 +264,7 @@ pub fn act(req: &Req) -> Option<ActOut> {
             let at = format!("{}|{}", r.session["info"]["local.machine"].as_str().unwrap_or(""), r.session["info"]["local.generation"].as_str().unwrap_or(""));
             a.set("@del", ""); a.set("@menu", ""); a.set("@want.viewer", ""); a.set("@want.new", &rid); a.set("@want.new.at", &at);
             let mut p = json!({"project": v, "title": "New thread"});
-            // on another machine: a name of its own (commands/plan.rs `create`), so asked twice on the way it is one thread, however old the hub there is
-            if crate::net::far::is(v) { p["clientKey"] = json!(hex::encode(crate::net::pairing::urandom(16))); }
-            a.rpc("thread.create", p);
+            named_there(v, &mut p); a.rpc("thread.create", p);
         }
         // Add project: the folder picker (present/picker.rs draws it from `@proj.open`, `@proj.text`). Typing and going into a folder set the text;
         // Add and Create send the request that makes the project (and its first thread, which the reply selects: Made.want).
@@ -339,5 +340,7 @@ mod tests {
         let (a, b) = (press("pl~p1"), press("pl~p1"));
         for p in [&a, &b] { let k = p["clientKey"].as_str().unwrap(); assert!(k.len() == 32 && k.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)), "{k}"); }
         assert_ne!(a["clientKey"], b["clientKey"], "two presses are two threads");
+        let child = |v: &str| -> Value { let o = act(&Req { hub: "h", session: &s0, sel: "", action: "thread-child", value: v, title_of: &t }).unwrap(); serde_json::from_str::<Value>(o.cmds[0]["text"].as_str().unwrap()).unwrap()["p"].clone() };
+        assert_eq!(child("t1|p1"), json!({"project":"p1","title":"New thread","parent":"t1"})); assert_eq!(child("pl~t1|pl~p1")["clientKey"].as_str().map(str::len), Some(32), "a subthread too");
     }
 }

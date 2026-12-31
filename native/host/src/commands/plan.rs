@@ -290,8 +290,8 @@ fn plan_inner(f: &Fold, at: u64, id: &Value, method: &str, p: &Value, cx: &Ctx) 
     }
 }
 
-/// Hub.thread_create: a thread of a project, as the person asked; a retry with the same creationKey is the same thread, and so is a phone's with the
-/// same `clientKey` (data/mod.rs `client_key`): the thread's id is made of it, so the log itself says whether it is there (`again` in the reply), whatever else the request says now.
+/// Hub.thread_create: a thread of a project, as the person asked; a retry with the same creationKey is the same thread, and so is a phone's or a linked
+/// machine's with the same `clientKey` (data/mod.rs `client_key`, net/rpc.rs), a subthread too: the thread's id is made of it, so the log itself says whether it is there (`again` in the reply), whatever else the request says now.
 fn create(f: &Fold, at: u64, id: &Value, p: &Value, new_root: Option<(&str, usize)>, forced_id: Option<&str>) -> Option<Plan> {
     let project = s(p, "project", ""); let parent = s(p, "parent", ""); let key = s(p, "creationKey", "");
     let refuse = |m: &str| Some(Plan { events: vec![], reply: err(id, m), stop: None, wt: None, scratch: None, chat: None, act: None });
@@ -309,17 +309,19 @@ fn create(f: &Fold, at: u64, id: &Value, p: &Value, new_root: Option<(&str, usiz
             return Some(if alive(f, &th) && tree_project(f, &th) == project { Plan { events: vec![], reply: made(id, &th), stop: None, wt: None, scratch: None, chat: None, act: None } }
                 else { Plan { events: vec![], reply: err(id, "This request belongs to a different or removed conversation. Open that conversation before retrying."), stop: None, wt: None, scratch: None, chat: None, act: None } });
         }
-    } else if parent.is_empty() && p["clientKey"].as_str().is_some_and(|k| k.len() == 32 && k.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))) {
-        // one the person deleted since stays deleted: Start pressed again makes the next
-        let key = s(p, "clientKey", ""); th = format!("tp-{key}"); let mut n = 1;
-        while f.threads.contains_key(&th) && !alive(f, &th) { n += 1; th = format!("tp-{key}-{n}") }
-        if f.threads.contains_key(&th) {
-            let mut reply = made(id, &th); reply["again"] = json!(true);
-            return Some(Plan { events: vec![], reply, stop: None, wt: None, scratch: None, chat: None, act: None });
+    } else {
+        if p["clientKey"].as_str().is_some_and(|k| k.len() == 32 && k.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))) {
+            // one the person deleted since stays deleted: Start pressed again makes the next
+            let key = s(p, "clientKey", ""); th = format!("tp-{key}"); let mut n = 1;
+            while f.threads.contains_key(&th) && !alive(f, &th) { n += 1; th = format!("tp-{key}-{n}") }
+            if f.threads.contains_key(&th) {
+                let mut reply = made(id, &th); reply["again"] = json!(true);
+                return Some(Plan { events: vec![], reply, stop: None, wt: None, scratch: None, chat: None, act: None });
+            }
         }
-    } else if !parent.is_empty()
-        && !(alive(f, &parent) && tree_project(f, &parent) == project && chain(f, 63, tree_raw(f, &parent), &parent)) {
-        return refuse("Subthread parent must be an existing conversation in the same project (maximum depth 64).");
+        if !parent.is_empty() && !(alive(f, &parent) && tree_project(f, &parent) == project && chain(f, 63, tree_raw(f, &parent), &parent)) {
+            return refuse("Subthread parent must be an existing conversation in the same project (maximum depth 64).");
+        }
     }
     // J.Json.get_str: the default when the field is missing or not a string; M.Setting.get keeps a stored ""
     let gs = |k: &str, d: &str| p.get(k).and_then(Value::as_str).unwrap_or(d).to_string();
