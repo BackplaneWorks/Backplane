@@ -150,6 +150,24 @@ async fn bot(hub: &Arc<Hub>, name: &str) -> String {
     let stopped = rec.stopped.lock().unwrap().clone(); assert!(stopped.contains(&chat) && stopped.contains(&"trun".to_string()), "{stopped:?}");
 }
 
+/// Delete bot is one commit: the bot, its routines, its threads and the mark that the rest is still to do. A hub that ended right after it does the rest at its next start. A bot that is
+/// gone because it moved to another machine has no mark: its thread and its files stay.
+#[tokio::test] async fn a_bot_deleted_by_a_hub_that_ended_is_finished_at_the_next_start() {
+    let (hub, _bots, _rec) = start("delhalf", "").await; let b = bot(&hub, "bo").await; let from = log(&hub).len();
+    assert_eq!(rpc(&hub, "bots.delete", json!({"bot":b})).await["ok"], true); let l = log(&hub)[from..].to_vec();
+    let end = l.iter().position(|e| e["$"] == "SettingSet" && e["key"] == format!("bot.deleting.{b}") && e["value"] != "").expect("the mark");
+    assert_eq!(l[..=end].iter().map(|e| e["$"].as_str().unwrap()).collect::<Vec<_>>(), ["BotDeleted", "ThreadDeleted", "SettingSet"], "in one commit");
+    assert_eq!(l.last().unwrap()["value"], "", "done: {l:?}");
+    // the log of a hub that ended after that commit, and a bot that moved away
+    let old = log(&hub)[..from + end + 1].iter().map(|e| format!("{e}\n")).collect::<String>()
+        + &[json!({"$":"ThreadCreated","id":"tmoved","project":"","title":"mo","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}), json!({"$":"BotSet","id":"bmoved","name":"mo","thread":"tmoved","look":1,"persona":"","at":2}), json!({"$":"BotDeleted","id":"bmoved","at":3})].iter().map(|e| format!("{e}\n")).collect::<String>();
+    let chat = l.iter().find(|e| e["$"] == "ThreadDeleted").unwrap()["id"].as_str().unwrap().to_string();
+    let (hub, bots, rec) = start("delhalf2", &old).await; let root = super::relocate::root(&hub.cfg.home); for d in [b.as_str(), "bmoved"] { std::fs::create_dir_all(root.join(d)).unwrap() }
+    for _ in 0..2 { bots.left_deletes().await }
+    assert_eq!(*rec.stopped.lock().unwrap(), [chat], "its agent, once; the moved bot's not"); assert!(!root.join(&b).exists()); assert!(root.join("bmoved").is_dir());
+    assert!(!log(&hub).iter().any(|e| e["$"] == "ThreadDeleted" && e["id"] == "tmoved"));
+}
+
 #[tokio::test] async fn bots_say_once() {
     // law bots_say_once: sent again with the same msg, answered ok, stored and woken once, also while the first is still being delivered
     let (hub, bots, rec) = start_slow("say", "", true).await;

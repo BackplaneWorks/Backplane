@@ -200,6 +200,8 @@ pub fn name_ok(n: &str) -> bool { let l = n.chars().count(); (1..=24).contains(&
 pub fn mem_kind(k: &str) -> String { let l = k.to_lowercase(); if ["user", "pref", "fact", "howto", "note"].contains(&l.as_str()) { l } else { "fact".into() } }
 /// Mem.key.norm: trimmed, anything but a letter, digit, '.' or '_' becomes '-', lower case, at most 64
 pub fn mem_key(k: &str) -> String { k.trim().chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' { c.to_ascii_lowercase() } else { '-' }).take(64).collect() }
+/// `bot.deleting.<bot>`: the threads of a bot the person deleted, until its agents are stopped and its folder is gone
+const DELETING: &str = "bot.deleting.";
 /// The threads a bot owns, which go with it: its chat and the threads of its mail runs (deduplicated, in that order)
 pub fn owned_threads(w: &World, bot: &str) -> Vec<String> {
     let mut v: Vec<String> = w.bot(bot).map(|b| b.thread.clone()).into_iter().collect();
@@ -311,7 +313,7 @@ impl Bots {
         // the memory tree (bots/recall): every bot's thread runs with infinite context unless its Settings turn it off; the compactor writes the lines in the background
         let rc = super::recall::Recall::new(&b, Arc::new(super::recall::AgentsWriter(Arc::downgrade(&agents))));
         agents.set_recall(Arc::new(super::recall::Seam(rc.clone()))); agents.add_tools(Arc::new(super::recall::Tools(rc.clone()))); rc.start();
-        let cut = agents.cut_at_start(); b.run_recover(&cut).await; b.owner_legacy().await;
+        let cut = agents.cut_at_start(); { let b = b.clone(); tokio::spawn(async move { b.left_deletes().await }); } b.run_recover(&cut).await; b.owner_legacy().await;
         b.wake_missed(); // now that the agents have their tools
         b
     }
@@ -696,21 +698,34 @@ impl Bots {
             let mut evs = vec![json!({"$":"BotDeleted","id":bot,"at":now})];
             let mut rs: Vec<&String> = w.routines.values().filter(|r| r.bot == bot && !r.deleted).map(|r| &r.id).collect(); rs.sort();
             evs.extend(rs.into_iter().map(|r| json!({"$":"RoutineDeleted","id":r,"at":now})));
+            // its threads go in the same commit, so a hub that ends now starts none of them again; the mark is there until the rest is done (`left_deletes`)
+            evs.extend(threads.iter().map(|t| json!({"$":"ThreadDeleted","id":t,"at":now})));
+            evs.push(json!({"$":"SettingSet","key":format!("{DELETING}{bot}"),"value":json!(threads).to_string(),"at":now}));
             (threads, evs)
         };
         let r = self.commit_reply(id, evs).await;
         drop(_tx);
         if r[0]["ok"] != true { return r }
+        self.delete_rest(bot, &threads).await; r
+    }
+    /// Deletions a hub that ended in between left half done. Only the person's own: a bot that moved to another machine is deleted here too, and its files are not this one's to remove.
+    pub(super) async fn left_deletes(&self) {
+        if crate::copy::on() || crate::guard::safe() { return }
+        let left: Vec<(String, Vec<String>)> = { let w = self.world_read().await; w.settings.entries_with_prefix(DELETING).into_iter().filter_map(|(k, v)| {
+            let bot = k.strip_prefix(DELETING)?.to_string(); if v.is_empty() || w.live(&bot) { return None } Some((bot, serde_json::from_str(&v).unwrap_or_default())) }).collect() };
+        for (bot, threads) in left { self.delete_rest(&bot, &threads).await }
+    }
+    async fn delete_rest(&self, bot: &str, threads: &[String]) {
         // B.AgentStop only after the commit; BotFx gone (the browser page) is the term lane's: PARITY
-        for th in &threads { self.inbox.stop(th).await }
+        for th in threads { self.inbox.stop(th).await }
         if let Some(h) = self.hub.rpc_for("thread.delete") {
-            for th in &threads { let _ = h.call(&self.hub, &Caller { gen: "bots".into(), client: 0 }, &json!(0), "thread.delete", &json!({"thread": th})).await; }
+            for th in threads { let _ = h.call(&self.hub, &Caller { gen: "bots".into(), client: 0 }, &json!(0), "thread.delete", &json!({"thread": th})).await; }
         }
-        if safe_id(bot) {
+        let gone = !safe_id(bot) || {
             let dir = super::relocate::root(&self.hub.cfg.home).join(bot);
-            let _ = tokio::task::spawn_blocking(move || if dir.is_dir() { if let Err(e) = std::fs::remove_dir_all(&dir) { eprintln!("bots: delete: {}: {e}", dir.display()) } }).await;
-        }
-        r
+            tokio::task::spawn_blocking(move || !dir.is_dir() || std::fs::remove_dir_all(&dir).map_err(|e| eprintln!("bots: delete: {}: {e}", dir.display())).is_ok()).await.unwrap_or(false)
+        };
+        if gone { let _ = self.hub.commit(&json!({"$":"SettingSet","key":format!("{DELETING}{bot}"),"value":"","at":now_s()})).await; }
     }
 
     /// The text of a message filed in a bot's thread, read from the log
