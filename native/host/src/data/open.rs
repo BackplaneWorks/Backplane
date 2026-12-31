@@ -141,14 +141,15 @@ async fn shell_snaps(hub: &Hub, all_ids: &[String]) -> HashMap<String, ThreadSna
     let cached_previews = ThreadSnap::snapshot_previews(hub.store.path(), all_ids.iter().map(String::as_str));
     let mut snaps = HashMap::with_capacity(all_ids.len());
     // A change between reads can otherwise show only the second of two renames.
-    // Try small groups again once. Under continuous writes take one read as before.
-    'retry: for size in [256, 256, usize::MAX] {
+    // Retry once. If writes keep coming, finish in bounded groups. The connection
+    // subscribed before capture and will send those changes after this reply.
+    'retry: for attempt in 0..2 {
         snaps.clear();
         let mut lines = None;
-        for (i, chunk) in all_ids.chunks(size).enumerate() {
+        for (i, chunk) in all_ids.chunks(256).enumerate() {
             if i > 0 { tokio::task::yield_now().await; }
             let g = hub.model().await;
-            if lines.is_some_and(|n| n != g.lines) { continue 'retry }
+            if attempt == 0 && lines.is_some_and(|n| n != g.lines) { continue 'retry }
             lines = Some(g.lines);
             ThreadSnap::capture_many_with_previews_into(&g, chunk.iter().map(String::as_str), &cached_previews, &mut snaps);
         }
@@ -573,6 +574,24 @@ mod tests {
         let current = read.await;
         assert_eq!(current["t-0599"].meta.title, "Last");
         assert_eq!(current["t-0000"].meta.title, "First");
+
+        // Two writes on successive passes must still leave room for a writer after 256 rows.
+        // All changes during shell.sync go to its list subscription after the reply.
+        let start = hub.store.len();
+        let mut subs = Subs::default();
+        subs.subs.push((1, Topic::Lists));
+        let read = shell_snaps(&hub, &all_ids);
+        tokio::pin!(read);
+        for title in ["Again", "Latest"] {
+            tokio::select! { biased; _ = &mut read => panic!("expected a yield"), _ = std::future::ready(()) => {} }
+            hub.commit(&json!({"$":"ThreadRenamed","id":"t-0000","title":title,"at":2001})).await.unwrap();
+        }
+        tokio::select! { biased; _ = &mut read => panic!("read the whole list in one go"), _ = std::future::ready(()) => {} }
+        let initial = read.await;
+        assert_eq!(initial.len(), 600);
+        let changes = hub.store.range(start, hub.store.len()).unwrap();
+        let updates = deltas(&hub, start, &changes, &mut subs).await;
+        assert!(updates.iter().any(|d| d["thread"]["id"] == "t-0000" && d["thread"]["title"] == "Latest"));
 
         // Verify ThreadRowBatch::build across >256 IDs (3 chunks) with duplicates.
         let built = ThreadRowBatch::build(&hub, &all_ids);
