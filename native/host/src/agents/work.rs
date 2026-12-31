@@ -473,7 +473,13 @@ fn scan_marker(p: &str, token: &str, seen: &mut Option<Scan>, mut read: impl FnM
     #[cfg(unix)]
     let id = { use std::os::unix::fs::MetadataExt; (m.dev(), m.ino()) };
     #[cfg(windows)]
-    let id = { use std::os::windows::fs::MetadataExt; (m.creation_time(), 0) };
+    // Windows can give a replacement log the old file's creation time.
+    // Without an identity we must start the scan afresh.
+    let (id, old) = match crate::plat::fs::handle_info(&f) {
+        Ok(i) if i.nFileIndexHigh != 0 || i.nFileIndexLow != 0 =>
+            ((i.dwVolumeSerialNumber as u64, (i.nFileIndexHigh as u64) << 32 | i.nFileIndexLow as u64), old),
+        _ => ((0, 0), None),
+    };
     let now = Scan { id, len: m.len(), modified: m.modified().ok() };
     // Bound discovery (including replacement and truncation). Appends resume
     // from the previous end even when more than this limit has arrived.
