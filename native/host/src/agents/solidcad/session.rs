@@ -429,14 +429,28 @@ impl Session {
         let Ok(bytes) = std::fs::read(file) else { return Ok(None) };
         let hash = sha(&bytes); let mut all = self.read_checkpoints()?;
         if !force && all.iter().rev().find(|c| c.file == file).map_or(false, |c| c.hash == hash) { return Ok(None) }
-        let id = all.iter().map(|c| c.id).max().unwrap_or(0) + 1;
+
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        std::fs::write(self.ck_file(id), &bytes).map_err(|e| format!("the checkpoint could not be written: {e}"))?;
+        let mut last = all.iter().map(|c| c.id).max().unwrap_or(0);
+        for entry in std::fs::read_dir(&self.dir).map_err(|e| e.to_string())? {
+            let name = entry.map_err(|e| e.to_string())?.file_name();
+            if let Some(n) = name.to_str().and_then(|s| s.strip_suffix(".sc")).and_then(|s| s.parse::<u64>().ok()) { last = last.max(n) }
+        }
+        let id = last.checked_add(1).ok_or("no checkpoint number available")?;
+        // A restored or missing index can be behind the files already here.
+        use std::io::Write;
+        let p = self.ck_file(id);
+        let mut out = std::fs::File::create_new(&p).map_err(|e| format!("the checkpoint could not be written: {e}"))?;
+        let written = out.write_all(&bytes);
+        drop(out);
+        if let Err(e) = written { let _ = std::fs::remove_file(&p); return Err(format!("the checkpoint could not be written: {e}")) }
         let ck = Checkpoint { id, at: now(), file: file.to_string(), note: note.chars().take(200).collect(), bytes: bytes.len() as u64, hash };
         all.push(ck.clone());
         let ids: Vec<u64> = all.iter().map(|c| c.id).collect();
-        for gone in h::prune(&ids) { let _ = std::fs::remove_file(self.ck_file(gone)); all.retain(|c| c.id != gone); }
-        self.put_index(&all)?;
+        let gone = h::prune(&ids);
+        all.retain(|c| !gone.contains(&c.id));
+        if let Err(e) = self.put_index(&all) { let _ = std::fs::remove_file(&p); return Err(e) }
+        for old in gone { let _ = std::fs::remove_file(self.ck_file(old)); }
         Ok(Some(ck))
     }
     /// Puts checkpoint `id` (the newest when None) back as its design file, keeping what is there now as a checkpoint of its own.
@@ -1452,4 +1466,22 @@ impl ExternalGuard {
             if let Some(old) = self.inner.client.take() { old.kill(); }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn r120_a_checkpoint_without_its_index_survives_the_next_save() {
+    let d = crate::plat::tmp::dir("missing-index");
+    let s = Session::new(d.to_path_buf(), d.join("checkpoints"));
+    let f = d.join("design.sc"); let file = f.to_str().unwrap();
+    std::fs::write(&f, b"original").unwrap();
+    let ck = s.checkpoint_file(file, "", true).unwrap().unwrap();
+    std::fs::remove_file(s.index_path()).unwrap();
+    std::fs::write(&f, b"later").unwrap();
+    let next = s.checkpoint_file(file, "", true).unwrap().unwrap();
+    assert_eq!(next.id, ck.id + 1);
+    std::fs::write(&f, b"edited").unwrap();
+    s.restore_file(Some(next.id)).unwrap();
+    assert_eq!(std::fs::read(&f).unwrap(), b"later");
+    assert_eq!(std::fs::read(s.ck_file(ck.id)).unwrap(), b"original");
 }
