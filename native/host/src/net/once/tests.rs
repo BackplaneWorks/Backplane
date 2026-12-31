@@ -87,3 +87,9 @@ const S: Duration = Duration::from_secs(1);
     assert_eq!(r.once.0.lock().unwrap()["L"].len(), 512);
     assert_eq!(r.ask("L", &made, S, 0).await, "run 1");
 }
+/// "Not ready" from a hub that still starts did nothing: the same number asked again runs, and its answer is the one that is kept.
+#[tokio::test(start_paused = true)] async fn not_ready_is_no_answer_to_keep() {
+    let r = rig(); let o = asked("1.0", "turn.start", json!({"msg": "m1"})); let body = o.to_string();
+    let no = r.once.run("L", &o, body.as_bytes(), async { super::super::rpc::not_ready_for_tests() }).await; assert!(no.status.starts_with("503"));
+    assert_eq!(r.ask("L", &o, S, 0).await, "run 1"); assert_eq!((r.ask("L", &o, S, 0).await.as_str(), r.ran()), ("run 1", 1));
+}

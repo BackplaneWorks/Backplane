@@ -5,7 +5,7 @@
 //!
 //! The key is the link, the number and a hash of the body: a number that comes again after a restart or a clock set back never gets another
 //! request's answer. Reads run again and nothing of theirs is kept; what is not known to be a read counts as a change (`reads`). A first copy that
-//! ends without an answer (a panic, its task dropped) leaves nothing: the second one runs. Kept in memory only, so a restart of this hub between
+//! ends without an answer (a panic, its task dropped), or with "not ready" from a hub that still starts, leaves nothing: the second one runs. Kept in memory only, so a restart of this hub between
 //! the two copies still runs it twice.
 use crate::api::HttpReply;
 use serde_json::Value;
@@ -42,6 +42,7 @@ impl Once {
             }
         }
         let r = run.await;
+        if super::rpc::is_not_ready(&r) { return r } // (nothing was done: the same request, asked again, runs)
         *answer = Some(if r.body.len() > ANSWER { Again::Long } else { Again::Reply(r.status, r.ctype.clone(), r.body.clone()) });
         r
     }

@@ -114,6 +114,8 @@ pub fn agents_away() -> Option<&'static str> {
     if late_list().contains(&"agents") { return Some(AGENTS_LATE) }
     degraded_list().iter().any(|(w, _)| w == "agents").then_some(AGENTS_DOWN)
 }
+/// Whether the bots cannot be asked now although this hub was to have them: their start failed, or the agents' did or still runs.
+pub fn bots_away() -> bool { agents_away().is_some() || degraded_list().iter().any(|(w, _)| w == "bots") }
 const AGENTS_LATE: &str = "The agents are still starting: try again in a moment.";
 const AGENTS_DOWN: &str = "The agents are not running: restart the hub.";
 pub fn degraded_list() -> Vec<(String, String)> { DEGRADED.lock().unwrap_or_else(|e| e.into_inner()).clone() }
