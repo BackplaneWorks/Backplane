@@ -15,6 +15,9 @@ internal data class CompactChrome(
     val showSecondaryComposerChrome: Boolean,
     val showBarDivider: Boolean,
     val modalSecretEditor: Boolean,
+    val threadComposerMaxLines: Int,
+    val newThreadMaxLines: Int,
+    val composerSingleLine: Boolean,
 ) {
     companion object {
         const val SHORT_HEIGHT_DP = 520
@@ -34,6 +37,10 @@ internal data class CompactChrome(
                 showBarDivider = !tightIme,
                 // Keyed only on screenHeightDp (never imeUp) so SecretBox never unmounts or loses focus when the keyboard opens.
                 modalSecretEditor = compactHeight,
+                threadComposerMaxLines = if (tightIme) 1 else if (compactIme) 2 else 6,
+                newThreadMaxLines = if (tightIme) 1 else if (compactIme) 2 else 8,
+                // Never toggle BasicTextField singleLine with imeUp: changing ImeOptions while focused restarts input and reopens the IME on Back.
+                composerSingleLine = false,
             )
         }
     }
