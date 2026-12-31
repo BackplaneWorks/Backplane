@@ -904,8 +904,7 @@ export class ComposerView {
   public setPickerContext(contextKey: string): void {
     if (contextKey === this.modelPickerContext) return;
     this.modelPickerContext = contextKey;
-    this.modelPickerSnap = null;
-    this.modelPickerGen++;
+    this.invalidateModelPicker();
   }
 
   public invalidateModelPicker(): void {
@@ -925,7 +924,7 @@ export class ComposerView {
   }
 
   private async toggleModelPicker(): Promise<void> {
-    if (!this.enabled) return;
+    if (this.modelBtn.disabled) return;
     if (this.modelPickerOpen) {
       this.closeModelPicker();
       return;
@@ -952,6 +951,7 @@ export class ComposerView {
     }
     const gen = ++this.modelPickerGen;
     const ctx = this.modelPickerContext;
+    if (!ctx && !this.enabled) return; // pressed while the page loads: the list comes with the thread (setPickerContext)
     try {
       const raw = await this.cb.onLoadModelPicker();
       if (gen !== this.modelPickerGen || ctx !== this.modelPickerContext) return;
