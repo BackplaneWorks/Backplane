@@ -872,3 +872,76 @@ async fn rest() { tokio::time::sleep(Duration::from_millis(400)).await }
     let (all, lines) = big(&mut a); assert!(lines <= 2, "{lines} of {all}");
     tokio::time::sleep(CALM).await; assert!(big(&mut a).1 <= 3 && a.vt.history() == emb::PAST_ROWS, "and they are there once it is quiet");
 }
+
+// ---- the same on every client ----
+/// The snapshots and output this hub really sends, and what must stand on a client's screen and above it after them: test/mobile/term_snapshot_cases.json.
+/// The iPhone's (VtTests.swift), Android's (VtTest.kt), the window's (screens/term.rs) and the web's (terminal-snapshots.test.ts) emulators are fed the same file.
+struct Golden { hub: Arc<Hub>, t: Arc<Terms>, rx: Tap, vt: Vt, phone: Vt, steps: Vec<Value>, cases: Vec<Value> }
+impl Golden {
+    async fn start(&mut self, cols: usize, rows: usize, out: &[u8]) {
+        rest().await; self.rx.take(); self.phone = Vt::new(cols, rows);
+        self.t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(cols, rows), true, "running", 0, "")); self.t.fed("t1", 0, out).await; rest().await; self.rx.take();
+        self.t.snap(1, "t1").await; self.step("opened").await;
+    }
+    async fn size(&mut self, cols: u32, rows: u32) { self.t.resize("t1", cols as _, rows as _).await; self.step(&format!("{cols}x{rows}")).await; tokio::time::sleep(CALM).await }
+    async fn print(&mut self, what: &str, out: &[u8]) { self.t.fed("t1", 0, out).await; self.step(what).await }
+    /// What came since the last step, and what a client shows then. Output that came in pieces is one piece: how it is cut is not the hub's to promise.
+    async fn step(&mut self, what: &str) {
+        use base64::Engine as _;
+        rest().await; let mut frames: Vec<(Option<(usize, usize)>, Vec<u8>)> = vec![];
+        for v in self.rx.take() { if v["t"] != "term" || v["thread"] != "t1" { continue } let b = frame::output(&v);
+            match v["reset"].as_array() { Some(r) => frames.push((Some((r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize)), b)),
+                None if b.is_empty() => {} None => match frames.last_mut() { Some((_, a)) => a.extend(b), None => frames.push((None, b)) } } }
+        for (size, b) in &frames { if let Some((c, r)) = *size { self.vt = Vt::new(c, r); self.phone = Vt::keeping(&self.phone, c, r) } self.vt.feed(b); self.phone.feed(b) }
+        let v = &self.vt; let whole = |ls: Vec<String>| ls.concat().replace(' ', "");
+        // the hub's own screen, and its newest older lines
+        let hub = self.t.inner.lock().await; let own = &hub.screens["t1"].vt; assert_eq!(sees(v), sees(own), "{what}");
+        assert!(v.alt() || whole(reach(own)).ends_with(&whole(reach(v))), "{what}: the older lines are not the hub's");
+        assert!(v.alt() || reach(&self.phone) == reach(v), "{what}: an iPhone has other lines");
+        let look = |l: &vt::VLine| l.runs.iter().map(|r| json!([r.text, r.fg, r.bg, r.bold as u8 + 2 * r.underline as u8])).collect::<Vec<_>>();
+        let older: Vec<vt::VLine> = (1..=v.history()).rev().map(|n| v.lines(n).remove(0)).collect(); let c = v.cursor();
+        let mut want = json!({"alt": v.alt(), "size": [v.cols(), v.rows()], "screen": v.lines(0).iter().map(look).collect::<Vec<_>>(), "cursor": [c.x, c.y, c.visible as u8],
+            "older": older.iter().map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>()).collect::<Vec<_>>()});
+        if older.len() < 100 { want["olderLook"] = older.iter().map(look).collect::<Vec<_>>().into() }
+        self.steps.push(json!({"after": what, "want": want, "frames": frames.iter().map(|(size, b)| { let mut f = json!({"b": base64::engine::general_purpose::STANDARD.encode(b)}); if let Some((c, r)) = size { f["reset"] = json!([c, r]) } f }).collect::<Vec<_>>()}));
+    }
+    fn end(&mut self, name: &str) { let s = std::mem::take(&mut self.steps); self.cases.push(json!({"name": name, "steps": s})) }
+}
+#[cfg(not(windows))]
+#[tokio::test] async fn the_snapshots_every_client_is_tested_with_are_this_hubs() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/mobile/term_snapshot_cases.json");
+    let (hub, _home, _work) = hub_in("golden").await; let t = get(&hub).unwrap();
+    let mut g = Golden { rx: Tap::new(&hub, 1), t: t.clone(), hub, vt: Vt::new(80, 24), phone: Vt::new(80, 24), steps: vec![], cases: vec![] };
+    let (out, lines) = sixty();
+    g.start(47, 33, out.as_bytes()).await; assert_eq!(reach(&g.vt), lines);
+    for (c, r) in [(36, 33), (47, 16), (47, 40)] { g.size(c, r).await; assert_eq!(reach(&g.vt), lines, "{c}x{r}") }
+    g.print("more output", b"echo\r\necho\r\n$ ").await; g.end("sixty lines through a narrower, a lower and a higher size");
+
+    let ask = "\x1b[2m+--------------------+\x1b[0m\r\n| > ask me           |\r\n\x1b[2m+--------------------+\x1b[0m\r\n\x1b[36m  tick 1\x1b[0m\x1b[2A\x1b[12G";
+    g.start(47, 33, out.replace("$ ", ask).as_bytes()).await; let all = reach(&g.vt); assert_eq!(all.len(), 64);
+    for (c, r) in [(36, 33), (47, 16), (47, 40)] { g.size(c, r).await; assert_eq!(reach(&g.vt), all, "{c}x{r}"); assert_eq!(g.vt.cursor().y + 3, r as usize) }
+    g.end("an agent's box with rows below the cursor");
+
+    let row = |i: usize| format!("\x1b[3{}mcolour {i}\x1b[0m \x1b[1;4;38;5;{}m\u{6f22}\u{5b57}\x1b[0m \x1b[7mturned\x1b[0m \x1b[48;2;9;{i};99mcaf\u{e9} \u{1f600}\x1b[0m \u{2502} the end of row {i}", i % 8, 20 + i);
+    g.start(60, 12, ((1..=30).map(|i| row(i) + "\r\n").collect::<String>() + "$ ").as_bytes()).await;
+    for (c, r) in [(31, 12), (60, 20)] { g.size(c, r).await } g.end("colours and wide characters");
+
+    let plain: String = (1..=1900).map(|i| format!("line {i}\r\n")).collect(); g.start(80, 24, plain.as_bytes()).await;
+    assert_eq!(g.vt.history(), emb::PAST_ROWS); g.end("the newest thousand rows");
+    let loud: String = (1..=300).map(|i| (0..70).map(|c| format!("\x1b[38;2;{};{c};1mx", i % 250)).collect::<String>() + &format!("\x1b[0m{i}\r\n")).chain((1..=30).map(|i| format!("quiet {i}\r\n"))).collect();
+    g.start(80, 24, loud.as_bytes()).await; assert!((60..250).contains(&g.vt.history()), "{}", g.vt.history()); g.end("the newest 128 KB");
+
+    g.start(47, 33, out.as_bytes()).await; g.print("a full-screen program begins", b"\x1b[?1049h\x1b[H\x1b[2J\x1b[7mvim\x1b[0m").await;
+    g.size(36, 16).await; assert_eq!(g.vt.history(), 0); g.t.snap(1, "t1").await; g.step("opened again").await; assert_eq!(g.vt.history(), 0);
+    g.print("the program ends", b"\x1b[?1049l").await; assert_eq!(reach(&g.vt), lines); g.print("more output", b"echo\r\n$ ").await; g.end("a full-screen program begun and ended");
+
+    // without the hidden string nobody ends: this hub ends it at the prompt, xterm.js does not
+    let said = CUT.replace("\x1b^C\r\n$ \x1b^x", "\r\n$ "); assert_ne!(said, CUT); let at = |s: &str, n: usize| said.find(s).unwrap() + n;
+    for (name, cut) in [("a colour", at("\x1b[38;2;95", 8)), ("a title", at("\x1b]2;another", 7)), ("a picture", at("\x1bPq#1", 4)), ("a hidden string", at("\x1b_Ga=T", 5)), ("a character of three bytes", at("\u{6f22}", 1)), ("a character of four bytes", at("\u{1f600}", 2)), ("an escape", at("\x1b[?2004h", 1))] {
+        let all = [out.as_bytes(), b"\r\n", said.as_bytes()].concat(); let cut = cut + out.len() + 2;
+        g.start(80, 12, &all[..cut]).await; g.print("the rest", &all[cut..]).await; g.end(&format!("in the middle of {name}"));
+    }
+    let _keep = &g.hub; let want = format!("[\n{}\n]\n", g.cases.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",\n"));
+    if std::env::var_os("BLESS").is_some() { std::fs::write(path, &want).unwrap() }
+    assert!(std::fs::read_to_string(path).is_ok_and(|s| s == want), "the hub sends or shows something else than test/mobile/term_snapshot_cases.json says: BLESS=1 writes it again, then run the clients' tests");
+}

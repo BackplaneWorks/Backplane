@@ -90,7 +90,7 @@ run model-patch ModelPatchTests.swift "$ROOT/test/mobile/model_patch_cases.json"
 run bom-values BomValuesTests.swift "" MgmtLogic.swift
 run plan-floorplanner-paths PlanFloorplannerPathTests.swift "" PlanFloorplannerModel.swift
 run term-stream TermStreamTests.swift "" TermStream.swift
-run vt VtTests.swift "" Vt.swift
+run vt VtTests.swift "$ROOT/test/mobile/term_snapshot_cases.json" Vt.swift
 run copyable CopyableTests.swift "" Copyable.swift TermPrefill.swift Vt.swift
 S=$ROOT/mobile/ios/Shared; run tr TrTests.swift "" Tr.swift TrCatalog.swift; S=$ROOT/mobile/ios/Backplane
 S=$ROOT/mobile/ios/Shared; run web-cache WebCacheTests.swift "" WebCache.swift; S=$ROOT/mobile/ios/Backplane
