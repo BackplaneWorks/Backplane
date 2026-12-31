@@ -342,6 +342,9 @@ pub mod net {
     /// The machine's IPv4 addresses that are not loopback, each with its interface's name (pairing's local network choice
     /// leaves out a container's or a VM's bridge by name).
     pub fn v4_interfaces() -> Vec<(String, String)> {
+        interface_ips().into_iter().filter(|(_, ip)| ip.is_ipv4()).map(|(name, ip)| (name, ip.to_string())).collect()
+    }
+    pub fn interface_ips() -> Vec<(String, std::net::IpAddr)> {
         let mut out = vec![];
         unsafe {
             let mut ifa: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -349,10 +352,16 @@ pub mod net {
             let mut p = ifa;
             while !p.is_null() {
                 let a = &*p;
-                if !a.ifa_addr.is_null() && (*a.ifa_addr).sa_family as i32 == libc::AF_INET && a.ifa_flags & (libc::IFF_LOOPBACK as u32) == 0 && a.ifa_flags & (libc::IFF_UP as u32) != 0 {
-                    let sin = &*(a.ifa_addr as *const libc::sockaddr_in);
-                    let name = if a.ifa_name.is_null() { String::new() } else { std::ffi::CStr::from_ptr(a.ifa_name).to_string_lossy().into_owned() };
-                    out.push((name, std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr)).to_string()));
+                if !a.ifa_addr.is_null() && a.ifa_flags & (libc::IFF_LOOPBACK as u32) == 0 && a.ifa_flags & (libc::IFF_UP as u32) != 0 {
+                    let ip = match (*a.ifa_addr).sa_family as i32 {
+                        libc::AF_INET => Some(std::net::IpAddr::from((*(a.ifa_addr as *const libc::sockaddr_in)).sin_addr.s_addr.to_ne_bytes())),
+                        libc::AF_INET6 => Some(std::net::IpAddr::from((*(a.ifa_addr as *const libc::sockaddr_in6)).sin6_addr.s6_addr)),
+                        _ => None,
+                    };
+                    if let Some(ip) = ip {
+                        let name = if a.ifa_name.is_null() { String::new() } else { std::ffi::CStr::from_ptr(a.ifa_name).to_string_lossy().into_owned() };
+                        out.push((name, ip));
+                    }
                 }
                 p = a.ifa_next;
             }

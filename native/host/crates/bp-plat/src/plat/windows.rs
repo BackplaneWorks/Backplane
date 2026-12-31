@@ -593,18 +593,32 @@ pub mod net {
     pub fn v4_interfaces() -> Vec<(String, String)> { non_loopback_v4().into_iter().map(|ip| (String::new(), ip)).collect() }
     /// The machine's IPv4 addresses that are not loopback, of adapters that are up.
     pub fn non_loopback_v4() -> Vec<String> {
-        use windows_sys::Win32::{NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp}, Networking::WinSock::{AF_INET, SOCKADDR_IN}};
+        interface_ips().into_iter().filter(|(_, ip)| ip.is_ipv4()).map(|(_, ip)| ip.to_string()).collect()
+    }
+    pub fn interface_ips() -> Vec<(String, std::net::IpAddr)> {
+        use windows_sys::Win32::{NetworkManagement::{IpHelper::*, Ndis::IfOperStatusUp}, Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6}};
         let mut out = vec![]; let mut size: u32 = 16 << 10;
         for _ in 0..3 {
             let mut buf = vec![0u64; size as usize / 8 + 1]; let first = buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH;
-            let r = unsafe { GetAdaptersAddresses(AF_INET as u32, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, std::ptr::null(), first, &mut size) };
+            let r = unsafe { GetAdaptersAddresses(AF_UNSPEC as u32, GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER, std::ptr::null(), first, &mut size) };
             if r == 111 { continue } // ERROR_BUFFER_OVERFLOW: size now says how much
             if r != 0 { return out }
             let mut a = first;
             while !a.is_null() { unsafe {
                 if (*a).IfType != IF_TYPE_SOFTWARE_LOOPBACK && (*a).OperStatus == IfOperStatusUp {
                     let mut u = (*a).FirstUnicastAddress;
-                    while !u.is_null() { let sa = (*u).Address.lpSockaddr; if !sa.is_null() && (*sa).sa_family == AF_INET { let sin = &*(sa as *const SOCKADDR_IN); out.push(std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.S_un.S_addr)).to_string()); } u = (*u).Next; }
+                    while !u.is_null() {
+                        let sa = (*u).Address.lpSockaddr;
+                        if !sa.is_null() {
+                            let ip = match (*sa).sa_family {
+                                AF_INET => Some(std::net::IpAddr::from((*(sa as *const SOCKADDR_IN)).sin_addr.S_un.S_addr.to_ne_bytes())),
+                                AF_INET6 => Some(std::net::IpAddr::from((*(sa as *const SOCKADDR_IN6)).sin6_addr.u.Byte)),
+                                _ => None,
+                            };
+                            if let Some(ip) = ip { out.push((String::new(), ip)); }
+                        }
+                        u = (*u).Next;
+                    }
                 }
                 a = (*a).Next;
             } }
