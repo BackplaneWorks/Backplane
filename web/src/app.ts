@@ -4488,6 +4488,22 @@ function mountApp(): void {
         const id = String(p.id ?? "");
         threads = threads.filter((x) => x.id !== id);
         sidebar.setData(projects, threads, bots, rooms);
+        if (id && selectedThreadId === id) {
+          const hasDraft = Boolean(composer.getDraft().trim()) || composer.getAttachments().length > 0;
+          if (hasDraft) {
+            composer.showError(t("web.error.unknown_thread", "This thread is no longer available. Your draft is still here."));
+          } else {
+            selectedThreadId = ""; watchThreadBrowser(""); void sandboxBadge.refresh();
+            composer.setState(false, false);
+            composer.setDraft("", false, false);
+            composer.setAttachments([]);
+            chat.setThread(null, [], false, null, null);
+            queueStrip.set("", null);
+            workStrip.set("", null);
+            subView.close();
+            updateHeader();
+          }
+        }
         scheduleSectionsRefresh();
         break;
       }
