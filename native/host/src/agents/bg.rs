@@ -11,6 +11,8 @@ pub fn field(l: &str, i: usize) -> String { l.split('\t').nth(i).unwrap_or("").t
 fn rest(l: &str) -> String { let r = l.split('\t').skip(2).collect::<Vec<_>>().join("\t"); if r.is_empty() { r } else { format!("\t{r}") } }
 pub fn doing(l: &str) -> String { field(l, 1) }
 pub fn ended(l: &str) -> bool { doing(l).starts_with(ENDED) }
+/// Watched work whose command may still run: not ended, or only its time is over ("timed out, still running").
+pub fn alive(l: &str) -> bool { !ended(l) || doing(l).strip_prefix(ENDED) == Some("unknown") }
 pub fn lines(text: &str) -> Vec<String> { text.split('\n').filter(|l| !l.is_empty()).map(str::to_string).collect() }
 pub fn show(ls: &[String]) -> String { ls.join("\n") }
 pub fn log(th: &str) -> String { format!("@sub:{th}") }

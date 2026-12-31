@@ -75,7 +75,8 @@ fn retire(f: &Fold, th: &str, at: u64, first: Value, wake: bool) -> Vec<Value> {
     if wake && snoozed(f.nav(th).until, at) { ev.push(json!({"$":"ThreadSnoozed","id":th,"until":0,"at":at})) }
     for (aid, a) in &f.asks { if a.thread == th && a.kind != "plan" && !a.tool.starts_with("order_ask") { ev.push(json!({"$":"AskClosed","id":aid,"answer":"","at":at})) } }
     if !f.setting(&format!("bg.{th}")).is_empty() { ev.push(json!({"$":"WorkSet","thread":th,"kind":"bg","rows":"","at":at})) }
-    ev.push(json!({"$":"WorkSet","thread":th,"kind":"watch","rows":"","at":at}));
+    // a command still at work keeps its row until it has ended (agents/settle.rs ends it next): the row is all a next start of the hub would find it by
+    if !crate::agents::bg::lines(&f.setting(&format!("watch.{th}"))).iter().any(|l| crate::agents::bg::alive(l)) { ev.push(json!({"$":"WorkSet","thread":th,"kind":"watch","rows":"","at":at})) }
     ev
 }
 /// What a button on a queued message's row says when the message is not there any more: it was sent, or removed on another device. The apps show it as it is.

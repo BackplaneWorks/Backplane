@@ -2847,6 +2847,7 @@ async fn ride_duplicate_id_commits_no_redundant_setting_set() {
 mod halt_wait;
 mod human_waits;
 mod work_over;
+#[cfg(unix)] mod owned_ends;
 mod given_over;
 mod tool_wait;
 mod wake_gap;

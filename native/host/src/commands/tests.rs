@@ -45,6 +45,9 @@ fn ok() -> Value { json!({"t":"reply","id":7,"ok":true}) }
         json!({"$":"PendingChanged","thread":"t1","count":1,"at":0})], "Pend.fix: the plan ask stays open");
     let (e, _) = ask(&h, "thread.delete", json!({"thread":"t2"})).await;
     assert_eq!(e, vec![json!({"$":"ThreadDeleted","id":"t2","at":0}), json!({"$":"WorkSet","thread":"t2","kind":"watch","rows":"","at":0})]);
+    // a command still at work keeps its row: the agents module ends it, and a hub that ends before that finds it by the row
+    mk(&h, "t9").await; h.commit(&json!({"$":"WorkSet","thread":"t9","kind":"watch","rows":"w1\twatching","at":1})).await.unwrap();
+    let (e, _) = ask(&h, "thread.delete", json!({"thread":"t9"})).await; assert_eq!(e, vec![json!({"$":"ThreadDeleted","id":"t9","at":0})]);
 }
 // Hub.thread_parent: same project, alive, no cycle
 #[tokio::test] async fn reparent_checks_the_ancestry() {
