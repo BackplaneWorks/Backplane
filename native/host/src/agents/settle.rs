@@ -47,12 +47,41 @@ impl Agents {
         }
         kids
     }
-    /// A hub that ended between ThreadDeleted and the end of what the thread owned: this start finishes it. First, before `recover` carries a cut turn on, the
+    /// Remove project, before it is logged: its swarms, every turn and every agent process of its threads stop, a bot's and a swarm's too.
+    pub async fn project_stop(self: &Arc<Self>, project: &str) {
+        if crate::copy::on() { return }
+        self.removing.lock().unwrap().insert(project.to_string()); // the end of one thread's turn must not start another's; `project_end` lets go
+        if let Some(m) = self.mailroom() { m.project_gone(project).await }
+        self.project_agents(project).await
+    }
+    async fn project_agents(self: &Arc<Self>, project: &str) {
+        let up: HashSet<String> = self.actors.lock().unwrap().keys().cloned().collect();
+        let ths: Vec<(String, bool)> = { let w = self.world().await; let asks: HashSet<&String> = w.asks.values().map(|a| &a.thread).collect();
+            w.threads.iter().filter(|(th, t)| t.project == project && (t.turn == "running" || up.contains(*th) || asks.contains(th))).map(|(th, t)| (th.clone(), t.turn == "running")).collect() };
+        // side by side: one agent that takes long to end does not hold up the others
+        let all: Vec<_> = ths.into_iter().map(|(th, running)| { let me = self.clone(); tokio::spawn(async move {
+            if running { let _ = me.interrupt(&th).await; if let Some(m) = me.mailroom() { m.stopping(&th).await } }
+            let _ = me.stop(&th).await;
+        }) }).collect();
+        for a in all { let _ = a.await; }
+    }
+    /// Once ProjectRemoved is logged (from then on the hub starts nothing in them by itself, `T.off`): a turn that began meanwhile stops, and what its threads
+    /// own ends. A thread of another project that one of them launched goes on. Also called when that could not be saved: the project is still there, and works again.
+    pub async fn project_end(self: &Arc<Self>, project: &str) {
+        if crate::copy::on() { return }
+        let removed = self.world().await.projects.get(project).is_some_and(|p| p.1);
+        self.removing.lock().unwrap().remove(project); if !removed { return }
+        self.project_agents(project).await;
+        let ths: Vec<String> = { let w = self.world().await; let held: HashSet<&String> = w.watch_nonempty.keys().chain(w.tasks.values().filter(|k| !k.terminal()).map(|k| &k.parent)).collect();
+            w.threads.iter().filter(|(th, t)| t.project == project && (held.contains(th) || !t.settled && !t.archived && !t.deleted)).map(|(th, _)| th.clone()).collect() };
+        for th in ths { self.delete_work(&th).await }
+    }
+    /// A hub that ended between ThreadDeleted (or ProjectRemoved) and the end of what the thread owned: this start finishes it. First, before `recover` carries a cut turn on, the
     /// tasks that thread had delegated and that were still at work.
     pub(super) async fn left_tasks(self: &Arc<Self>) {
         if crate::copy::on() { return }
         let now = super::now_s();
-        let ev: Vec<_> = { let w = self.world().await; let gone = |th: &str| w.threads.get(th).is_some_and(|t| t.deleted);
+        let ev: Vec<_> = { let w = self.world().await; let gone = |th: &str| w.threads.get(th).is_some_and(|t| t.deleted || t.off);
             w.tasks.iter().filter(|(_, k)| !k.terminal() && gone(&k.parent) && w.running(&k.child)).flat_map(|(id, k)| [
                 json!({"$":"TaskStateSet","task":id,"state":"cancelled","summary":"cancelled by the parent","at":now}), json!({"$":"TurnChanged","thread":k.child,"state":"interrupted","at":now})]).collect() };
         if !ev.is_empty() { self.commit_events(ev).await }
@@ -60,7 +89,7 @@ impl Agents {
     /// Then its commands, which `work_rearm` has just taken up again, and before a lock is given to one that still waits.
     pub(super) async fn left_work(self: &Arc<Self>) {
         if crate::copy::on() { return }
-        let left: Vec<String> = { let w = self.world().await; w.watch_nonempty.iter().filter(|(th, rows)| w.threads.get(*th).is_some_and(|t| t.deleted) && bg::lines(rows).iter().any(|l| bg::alive(l))).map(|(th, _)| th.clone()).collect() };
+        let left: Vec<String> = { let w = self.world().await; w.watch_nonempty.iter().filter(|(th, rows)| w.threads.get(*th).is_some_and(|t| t.deleted || t.off) && bg::lines(rows).iter().any(|l| bg::alive(l))).map(|(th, _)| th.clone()).collect() };
         for th in left { self.delete_work(&th).await }
     }
 }

@@ -36,6 +36,7 @@ pub(crate) fn build_visibility_filter(w: &World, caller: &str) -> crate::agents:
 
 pub struct Room(pub Weak<Bots>);
 impl Mailroom for Room {
+    fn project_gone<'a>(&'a self, project: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.swarms_stop(project).await } }) }
     fn funnel<'a>(&'a self, role: &'a str, to: &'a str, msg: &'a str, text: &'a str, origin: &'a Triple, r: &'a str, extra: &'a [Value]) -> Fut<'a, Funnel> {
         Box::pin(async move { match self.0.upgrade() { Some(b) => b.funnel(role, to, msg, text, origin, r, extra).await, None => Funnel::Deliver } })
     }

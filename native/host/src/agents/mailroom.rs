@@ -53,6 +53,8 @@ pub trait Mailroom: Send + Sync {
     fn funnel<'a>(&'a self, role: &'a str, to: &'a str, msg: &'a str, text: &'a str, origin: &'a Origin, r: &'a str, extra: &'a [Value]) -> Fut<'a, Funnel>;
     /// the mail a `Funnel::Tee` files once the message is delivered
     fn tee<'a>(&'a self, role: &'a str, to: &'a str, msg: &'a str, text: &'a str) -> Fut<'a, ()>;
+    /// The person removes this project: its swarms stop
+    fn project_gone<'a>(&'a self, _project: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
     /// Lr.dest: the thread a report for `by` goes to
     fn dest<'a>(&'a self, by: &'a str) -> Fut<'a, String>;
     /// Ub.chat.is: one of the uberbot's threads
@@ -117,11 +119,13 @@ impl Agents {
         // The uberbot's chat is the exception: what it is sent always goes to the funnel, which files it for the mailroom (a launched thread's finish for the done
         // digest) and starts no turn there either. Its chat auto-settles, so before Nov 11 every report to it was posted here as a bare system line the mailroom
         // never saw, and the person heard of no finished work.
+        // Nor is one that was there when the person removed its project, whoever writes, until the person writes to it again (`T.off`).
+        let off = { let w = self.world().await; w.threads.get(thread).is_some_and(|t| t.off || self.removing.lock().unwrap().contains(&t.project)) };
         let uber_chat = match self.mailroom() { Some(m) => m.chat_is(thread).await, None => false };
         // A bot's thread is the exception for a launched thread's report (#1239): a bot launches with no parent, so nothing holds its thread open while the child works; it
         // settles when idle, and the report it waits for must still start its turn.
         let bot_waits = origin.1 == "launch" && !uber_chat && match self.mailroom() { Some(m) => m.reach(thread, "").await == Some(true), None => false };
-        if !uber_chat && !bot_waits && origin.2 != "provider_unavailable" && matches!(origin.1.as_str(), "system" | "task" | "wake" | "launch") && self.world().await.threads.get(thread).map_or(false, |t| t.settled) {
+        if off || !uber_chat && !bot_waits && origin.2 != "provider_unavailable" && matches!(origin.1.as_str(), "system" | "task" | "wake" | "launch") && self.world().await.threads.get(thread).map_or(false, |t| t.settled) {
             let mut ev = extra; ev.push(json!({"$":"MessagePosted","thread":thread,"msg":msg,"role":"system","text":text,"at":now_s()}));
             self.commit_events(ev).await; return Ok(())
         }

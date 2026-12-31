@@ -130,7 +130,8 @@ fn project(this: &Backplane, cx: &mut Context<Backplane>, light: bool, p: &Value
         .on_click(cx.listener(move |this, _, w, cx| { w.focus(&this.screens.side_focus); this.open_project(pid2.clone(), cx); }))
         .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| {
             // the hub's menu (Pin, New swarm, New folder, Rename, Badge, Open folder, Move to group ›, Make quiet, Remove project); an older hub sends none
-            let hub_menu = crate::screens::ctxmenu::section_items(&menu);
+            let mut hub_menu = crate::screens::ctxmenu::section_items(&menu);
+            if running > 0 { for i in hub_menu.iter_mut().filter(|i| i.action == "proj-remove") { i.note = crate::screens::ctxmenu::RUNS.into() } }
             if !hub_menu.is_empty() { this.ctx_open(e.position, hub_menu, cx); return }
             /* i18n-ok: menu labels, drawn through trs */ let mut items = vec![crate::screens::ctxmenu::Item { label: if pinned { "Unpin project".into() } else { "Pin project".into() }, action: "project-pin".into(), value: key3.clone(), confirm: false, note: String::new() },
                 /* i18n-ok: a menu label, drawn through trs */ crate::screens::ctxmenu::Item { label: "New swarm".into(), action: "swarm-new".into(), value: pid3.clone(), confirm: false, note: String::new() }];

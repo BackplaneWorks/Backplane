@@ -656,6 +656,12 @@ impl Bots {
         if !tags.is_empty() { e["tags"] = json!(tags) } if held { e["held"] = json!("guard") } e
     }
     /// let claims go: their locks, then their records (`_key`)
+    /// The project is removed: its swarms stop as the person's Stop stops them (one that runs on another machine is that machine's).
+    pub(super) async fn swarms_stop(&self, project: &str) {
+        let _tx = self.tx_lock().await; let now = now_s();
+        let rooms: Vec<Room> = { let w = self.world_read().await; w.rooms.values().filter(|r| !r.deleted && r.swarm() && !r.ended() && r.project == project && xswarm::home_of(&w, &r.id).is_none()).cloned().collect() };
+        for r in rooms { self.end_unlocked(&r, "stopped", "", "you", now).await }
+    }
     async fn release(&self, which: &[(String, Value)], now: u64) {
         // the records first: a lock that goes while its claim is still on record reads as a claim whose lock was lost (`x_claims_fix`: "lapsed")
         let evs: Vec<Value> = which.iter().filter_map(|(_, c)| c.get("_key").and_then(Value::as_str)).map(|k| json!({"$":"SettingSet","key":k,"value":"","at":now})).collect();

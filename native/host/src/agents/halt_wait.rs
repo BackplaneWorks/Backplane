@@ -30,7 +30,7 @@ impl Waits {
 /// Whether the hub may start a turn of this thread by itself after such a kill, whatever became of the turn.
 fn may(w: &World, th: &str) -> bool {
     !crate::copy::on() && !crate::guard::safe() && !crate::state::is_mail_run_id(th) && w.setting(KEY) == "on"
-        && w.setting(&format!("provider.resume.{th}")).is_empty() && w.threads.get(th).is_some_and(|t| world::carry_may(t, &w.setting("restart.continue")))
+        && w.setting(&format!("provider.resume.{th}")).is_empty() && w.threads.get(th).is_some_and(|t| !t.off && world::carry_may(t, &w.setting("restart.continue")))
 }
 /// The wait to write as the kill ends the turn, None for today's card alone: not allowed, resumed less than EVERY_S ago, or a delegated task (its
 /// parent is told it failed and may start another; a second worker on the same task helps nobody).

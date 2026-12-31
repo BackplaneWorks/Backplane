@@ -212,7 +212,7 @@ ios.viewerbg.note	Behind Mech parts and the 3D board, on this phone. Auto follow
 ios.hub.use	Use {hub}	{hub}を使う	Usar {hub}
 ios.thread.loading	Loading the thread…	スレッドを読み込み中…	Cargando el hilo…
 ios.hub.connecting	Connecting to the hub…	ハブに接続中…	Conectando al hub…
-ios.project.remove.ask	Remove “{title}” and its threads from the list?	「{title}」とそのスレッドを一覧から外しますか？	¿Quitar “{title}” y sus hilos de la lista?
+ios.project.remove.ask	Remove “{title}” and its threads from the list? Agents and commands still running in it are stopped.	「{title}」とそのスレッドを一覧から外しますか？実行中のエージェントとコマンドがあれば停止します。	¿Quitar “{title}” y sus hilos de la lista? Si hay agentes o comandos en curso, se detienen.
 ios.side.room	room	ルーム	sala
 ios.side.bot	bot	ボット	bot
 ios.side.uber	uberbot	メインボット	uberbot
@@ -4351,7 +4351,7 @@ android.keep	Keep it	残す	Conservarlo
 android.badge.more	Badge…	バッジ…	Insignia…
 android.project.remove.more	Remove project…	プロジェクトを削除…	Quitar proyecto…
 android.project.rename	Rename project	プロジェクト名を変更	Renombrar proyecto
-android.project.remove.ask	Remove “{title}” and its threads from the list?	「{title}」とそのスレッドを一覧から削除しますか？	¿Quitar “{title}” y sus hilos de la lista?
+android.project.remove.ask	Remove “{title}” and its threads from the list? Agents and commands still running in it are stopped.	「{title}」とそのスレッドを一覧から削除しますか？実行中のエージェントとコマンドがあれば停止します。	¿Quitar “{title}” y sus hilos de la lista? Si hay agentes o comandos en curso, se detienen.
 android.searching	searching…	検索中…	buscando…
 android.search.none	nothing matches “{q}”	「{q}」に一致するものはありません	nada coincide con “{q}”
 android.search.project	project · {title}	プロジェクト · {title}	proyecto · {title}
@@ -5189,7 +5189,7 @@ gpui.sections.move.to	Move to {group}	{group}へ移動	Mover a {group}
 sidebar.sections.move	Move to group	グループへ移動	Mover a grupo
 sidebar.sections.new.group	New group…	新しいグループ…	Nuevo grupo…
 sidebar.sections.new.group.title	New group	新しいグループ	Nuevo grupo
-sidebar.sections.remove.ask	Remove {project} from Backplane? Its folder and files stay.	{project}をBackplaneから外しますか？フォルダとファイルはそのまま残ります。	¿Quitar {project} de Backplane? Su carpeta y archivos se conservan.
+sidebar.sections.remove.ask	Remove {project} from Backplane? Agents and commands still running in it are stopped. Its folder and files stay.	{project}をBackplaneから外しますか？実行中のエージェントとコマンドがあれば停止します。フォルダとファイルはそのまま残ります。	¿Quitar {project} de Backplane? Si hay agentes o comandos en curso, se detienen. Su carpeta y archivos se conservan.
 sidebar.life.waiting	Waiting	待機中	En espera
 sidebar.life.background	Background	バックグラウンド	En segundo plano
 sidebar.life.limit	Limit	上限	Límite
@@ -7366,6 +7366,7 @@ update.do.cancel	Cancel download	ダウンロードをキャンセル	Cancelar d
 update.do.install	Restart & install	再起動してインストール	Reiniciar e instalar
 gpui.appupdate.progress	{percent}% · {done} of {total} MB	{percent}% · {done} / {total} MB	{percent}% · {done} de {total} MB
 gpui.browser.signin.ready	Signed in to {site}. You can open the page now.	{site} にサインインしました。ページを開けます。	Has iniciado sesión en {site}. Ya puedes abrir la página.
+menu.remove.confirm.runs	Click again to stop its agents and commands and remove it	もう一度クリックでエージェントとコマンドを停止して削除	Haz clic de nuevo para detener sus agentes y comandos y quitarlo
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9813,7 +9814,7 @@ gpui.browser.signin.ready	Signed in to {site}. You can open the page now.	{site}
     /// android.thread.delete.ask = Delete “{title}”? This cannot be undone.
     static func android_thread_delete_ask(title: String) -> String { f("android.thread.delete.ask", ["title": title]) }
 
-    /// android.project.remove.ask = Remove “{title}” and its threads from the list?
+    /// android.project.remove.ask = Remove “{title}” and its threads from the list? Agents and commands still running in it are stopped.
     static func android_project_remove_ask(title: String) -> String { f("android.project.remove.ask", ["title": title]) }
 
     /// android.search.none = nothing matches “{q}”
@@ -10512,7 +10513,7 @@ gpui.browser.signin.ready	Signed in to {site}. You can open the page now.	{site}
     /// ios.hub.use = Use {hub}
     static func ios_hub_use(hub: String) -> String { f("ios.hub.use", ["hub": hub]) }
 
-    /// ios.project.remove.ask = Remove “{title}” and its threads from the list?
+    /// ios.project.remove.ask = Remove “{title}” and its threads from the list? Agents and commands still running in it are stopped.
     static func ios_project_remove_ask(title: String) -> String { f("ios.project.remove.ask", ["title": title]) }
 
     /// ios.project.terms = Terminals in {project}
@@ -10767,7 +10768,7 @@ gpui.browser.signin.ready	Signed in to {site}. You can open the page now.	{site}
     /// gpui.sections.move.to = Move to {group}
     static func gpui_sections_move_to(group: String) -> String { f("gpui.sections.move.to", ["group": group]) }
 
-    /// sidebar.sections.remove.ask = Remove {project} from Backplane? Its folder and files stay.
+    /// sidebar.sections.remove.ask = Remove {project} from Backplane? Agents and commands still running in it are stopped. Its folder and files stay.
     static func sidebar_sections_remove_ask(project: String) -> String { f("sidebar.sections.remove.ask", ["project": project]) }
 
     /// sidebar.life.in.d = in {n, number}d
