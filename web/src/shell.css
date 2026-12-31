@@ -3099,6 +3099,12 @@ body.bp-resizing iframe {
   }
 }
 
+/* a finger gets the bar's whole height, and two pixels beside the smallest: the room around a button is its own ::before */
+@media (pointer: coarse) {
+  .bp-topbar :is(.bp-streamer-pill, .bp-sbx-badge, .bp-crew-pill button, .bp-top-icon), .bp-side-collapse { position: relative; }
+  .bp-topbar :is(.bp-streamer-pill, .bp-sbx-badge, .bp-crew-pill button, .bp-top-icon)::before, .bp-side-collapse::before { content: ""; position: absolute; inset: -8px 0; }
+  .bp-topbar button.bp-streamer-pill::before, .bp-side-collapse::before { inset: -8px -3px; }
+}
 /* a narrow phone: New, the shield and the crew each keep their own place in the top bar */
 @media (max-width: 480px) {
   .bp-brand { overflow: clip; overflow-clip-margin: 2px; }
