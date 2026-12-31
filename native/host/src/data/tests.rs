@@ -3118,7 +3118,7 @@ impl RpcHandler for Diffs {
 /// Keeps what is set, and answers `thread.budget` and `thread.quota` with ok, remembering what they were asked.
 struct Keeps(Mutex<Vec<(String, Value)>>);
 impl RpcHandler for Keeps {
-    fn methods(&self) -> &'static [&'static str] { &["setting.set", "thread.budget", "thread.quota"] }
+    fn methods(&self) -> &'static [&'static str] { &["setting.set", "thread.budget", "thread.quota", "queue.remove"] }
     fn call<'a>(&'a self, h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             if m == "setting.set" { h.commit(&json!({"$":"SettingSet","key":s(p, "key"),"value":s(p, "value"),"at":1_700_000_040})).await.unwrap(); }
@@ -4429,4 +4429,28 @@ async fn only_decode_the_launches_on_the_page() {
         assert_eq!(page[1]["launched"][0]["threadId"], "worker3");
     }
     assert_eq!(counts, [4, 4]); // two for the name lookup and two to draw the links
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queue_events_push_to_subscribers_and_q_edit_returns_store_text() {
+    let (h, port) = up("queue-moves").await;
+    let _pol = boot_unshared_policies(&h.hub).await;
+    h.hub.register_rpc(Arc::new(Keeps(Mutex::new(vec![]))));
+    let mut ws = open(port, "&enc=json").await;
+    next(&mut ws).await;
+    assert_eq!(ask(&mut ws, 1, "thread.open", json!({"thread":"t1"})).await["ok"], true);
+
+    // Committing TurnQueued / QueueMoved / QueueRemoved pushes `{"t":"d","k":"queue","thread":"t1"}` to subscribed data/1 clients.
+    h.hub.commit(&json!({"$":"TurnQueued","thread":"t1","msg":"q1","text":"fresh store text","at":100})).await.unwrap();
+    let mut got_queue_push = false;
+    for _ in 0..8 {
+        let f = next(&mut ws).await;
+        if f["t"] == "d" && f["k"] == "queue" && f["thread"] == "t1" { got_queue_push = true; break; }
+    }
+    assert!(got_queue_push, "subscribed data/1 client must receive queue push on TurnQueued");
+
+    // q-edit returns the authoritative text from policy state, not stale caller text.
+    let r = ask(&mut ws, 2, "queue.act", json!({"thread":"t1","action":"q-edit","value":"q1\u{1f}stale client text"})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["result"]["text"], "fresh store text", "q-edit must return store text, not stale caller rest: {r}");
 }
