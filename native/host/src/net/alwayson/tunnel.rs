@@ -2,8 +2,7 @@
 //! outbound, signed connection to that machine, and that machine sends its calls to the hub back over it: far calls, far-sends, pushes, the
 //! registry, everything `botnet::signed` carries. A call waits at most for the next poll, so it arrives within moments, not at the 5-minute pull.
 //!
-//! The connection is a held HTTPS request rather than a WebSocket: this hub's WebSocket library is built without TLS, and the always-on
-//! machine's public address is HTTPS. It uses the same signed requests as every other far call (`botnet::to_peer`, the link's secret):
+//! When the peer socket is down, the hub uses held HTTP requests signed like other far calls (`botnet::to_peer`).
 //! - the hub POSTs `/far/tunnel {wait: true, url, replies: []}`; the other end holds it up to `HOLD` seconds and answers at once with any
 //!   calls it has queued for this link: `{requests: [{id, method, path, headers, body}], reach}`;
 //! - each call runs here against an untrusted loopback listener of this hub's own (no loopback trust: its signature is checked by the route
@@ -167,6 +166,23 @@ pub async fn run_local(port: u16, q: &Value) -> (u16, String) {
     (code, t.split_once("\r\n\r\n").map(|x| x.1.to_string()).unwrap_or_default())
 }
 
+/// A proxy can answer 200 with its own sign-in page, without holding the poll.
+/// Only a tunnel reply resets the retry delay, including a normal empty poll.
+fn poll_reply(code: u16, body: &str, back: &mut u64) -> Result<Value, Duration> {
+    if code == 404 { return Err(Duration::from_secs(600)) }
+    if code == 200 {
+        if let Ok(reply) = serde_json::from_str::<Value>(body) {
+            if reply["requests"].is_array() {
+                *back = 5;
+                return Ok(reply);
+            }
+        }
+    }
+    let wait = Duration::from_secs(*back);
+    *back = (*back * 2).min(300);
+    Err(wait)
+}
+
 /// Poll every link (each its own loop) for as long as it is linked; one that can reach this hub is left alone for 5 minutes, one that
 /// does not know the route (an older build) for 10, one that does not answer is tried again after a growing wait.
 pub fn start(hub: &Arc<Hub>, links: Links, here: Arc<dyn Fn() -> Fut<'static, String> + Send + Sync>) {
@@ -195,12 +211,10 @@ pub fn start(hub: &Arc<Hub>, links: Links, here: Arc<dyn Fn() -> Fut<'static, St
                         let mine = here().await;
                         let body = json!({"wait": true, "url": if crate::net::machines::loopback(&mine) { String::new() } else { mine }, "replies": []}).to_string();
                         let r = crate::net::botnet::signed(&hub.cfg.home, &url, &id, &secret, now, "/far/tunnel", true, &body).await;
-                        match r.code {
-                            200 => back = 5,
-                            404 => { tokio::time::sleep(Duration::from_secs(600)).await; continue }
-                            _ => { tokio::time::sleep(Duration::from_secs(back)).await; back = (back * 2).min(300); continue }
-                        }
-                        let j: Value = serde_json::from_str(&r.body).unwrap_or(Value::Null);
+                        let j = match poll_reply(r.code, &r.body, &mut back) {
+                            Ok(j) => j,
+                            Err(wait) => { tokio::time::sleep(wait).await; continue }
+                        };
                         for q in j["requests"].as_array().cloned().unwrap_or_default() {
                             let (hub, url, id, secret) = (hub.clone(), url.clone(), id.clone(), secret.clone());
                             tokio::spawn(async move {
@@ -239,6 +253,28 @@ pub fn install(hub: &Arc<Hub>, peering: Arc<crate::net::peering::Peering>) {
 #[cfg(test)]
 mod taken_tests {
     use super::*;
+    #[test]
+    fn proxy_pages_do_not_restart_a_poll_immediately() {
+        let (mut elapsed, mut polls, mut delay) = (Duration::ZERO, 0, 5);
+        while elapsed < Duration::from_secs(12) {
+            polls += 1;
+            elapsed += poll_reply(200, "<html>Sign in</html>", &mut delay).unwrap_err();
+        }
+        assert_eq!(polls, 2);
+        let mut back = 5;
+        for (body, seconds) in [("<html>Sign in</html>", 5), ("{}", 10), (r#"{"requests":false}"#, 20)] {
+            assert_eq!(poll_reply(200, body, &mut back), Err(Duration::from_secs(seconds)));
+        }
+        assert_eq!(poll_reply(404, "", &mut back), Err(Duration::from_secs(600)));
+        for seconds in [40, 80, 160, 300, 300] {
+            assert_eq!(poll_reply(407, "", &mut back), Err(Duration::from_secs(seconds)));
+        }
+        for answer in [json!({"requests":[]}), json!({"requests":[{"id":"a"}],"reach":true})] {
+            assert_eq!(poll_reply(200, &answer.to_string(), &mut back), Ok(answer));
+            assert_eq!(poll_reply(200, "", &mut back), Err(Duration::from_secs(5)));
+        }
+    }
+
     /// A link that polled a moment ago and stopped (it restarted, or reaches this hub directly again): a call is not left in its queue for ANSWER
     /// (30 s), it goes directly within TAKEN; one a poll takes is answered over the poll.
     #[tokio::test] async fn a_call_no_poll_takes_goes_directly_within_moments() {

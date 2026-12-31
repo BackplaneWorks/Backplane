@@ -826,6 +826,43 @@ async fn a_terminal_over_a_hole(tag: &str, fate: Fate) {
     }
     assert_eq!(rec.seen().len(), 2, "both tilde-path requests reached local handler");
 }
+
+#[tokio::test]
+async fn viewer_pull_stops_after_five_bad_replies_in_a_row() {
+    use std::time::{Duration, Instant};
+    let calls = Arc::new(AtomicU64::new(0));
+    let seen = calls.clone();
+    let extra: Extra = Arc::new(move |_, req| {
+        let seen = seen.clone();
+        Box::pin(async move {
+            if req.route() != "/far/rpc" || !String::from_utf8_lossy(&req.body).contains("viewer.pull") { return None }
+            let body = match seen.fetch_add(1, Relaxed) {
+                0 | 2 | 5 => "<html>Sign in</html>",
+                1 => r#"{"frames":[],"gone":false}"#, // a real empty reply resets the count
+                3 | 6 => "{}",
+                4 => r#"{"frames":false}"#,
+                _ => r#"{"frames":[],"gone":true}"#, // bound the old loop too
+            };
+            Some(HttpReply::text("200 OK", body))
+        })
+    });
+    let a = node_extra("pull-bad", false, false, Some(extra)).await;
+    let (b, sync) = side("pull-here", false, false).await;
+    let id = link(&a, &b, true).await;
+    let client = b.hub.fresh_client();
+    let _out = b.hub.attach(client);
+    let router = Router::with_copy(sync.clone(), false);
+    router.watching.lock().unwrap().insert(client, (id.clone(), "root".into()));
+    router.pulling.lock().unwrap().insert(client);
+    tokio::time::pause(); // advance the retry sleeps without waiting ten real seconds
+    let start = Instant::now();
+    pull_loop(sync, b.hub.clone(), router.watching.clone(), router.pulling.clone(), client, id);
+    while router.pulling.lock().unwrap().contains(&client) {
+        assert!(start.elapsed() < Duration::from_secs(30), "viewer still polling");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    }
+    assert_eq!(calls.load(Relaxed), 7, "one failure, one valid reply, then five failures");
+}
 // ---- a hub that still starts (net/startgate.rs) ----
 /// The machine is linked before its agents and bots are there. A message, a list nobody answers yet and a request about the uberbot's home that come then
 /// run once, when the start is over; while it goes on they are told "not ready", which leaves nothing behind and which the sender's outbox tries again.
