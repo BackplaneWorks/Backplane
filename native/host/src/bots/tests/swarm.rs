@@ -618,3 +618,36 @@ async fn audit_idle_guard_still_wakes_bot_starter_to_resume() {
         bots.launch_owed().await; tokio::time::sleep(std::time::Duration::from_millis(300)).await; assert_eq!(peers.launched.lock().unwrap().len(), 2, "once");
     }
 }
+
+/// What `room_read` gives an agent says each fact once; the clients' board keeps every field.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agents_board_says_nothing_twice_and_the_clients_keep_every_field() {
+    let (_hub, bots, _peers) = hub_of("lean-board").await;
+    let (ok, r) = bots.tool_call("t-boss", "swarm_create", &json!({"topic":"lean","members":[{"provider":"claude","name":"ann","role":"ideas"},{"provider":"claude","name":"bo"}]})).await;
+    assert!(ok, "{r}");
+    let room = r["room"].as_str().unwrap();
+    let (agent, client) = (bots.board(room, "", 50, true).await.unwrap(), bots.board(room, "", 50, false).await.unwrap());
+    let (am, cm) = (agent["members"].as_array().unwrap(), client["members"].as_array().unwrap());
+    assert_eq!((am.len(), cm.len()), (2, 2));
+    for (a, c) in am.iter().zip(cm) {
+        for k in ["member", "thread", "name", "color", "role", "provider", "model", "state", "title", "machine", "label"] { assert!(c.get(k).is_some(), "a client's row lacks {k}: {c}") }
+        for (k, v) in a.as_object().unwrap() { assert_eq!(v, &c[k], "{k}"); assert!(v != "" && !v.is_null(), "{k} says nothing: {a}") }
+        for k in ["color", "member", "label", "machine"] { assert!(a.get(k).is_none(), "{k}: {a}") }
+        for k in ["thread", "name", "state"] { assert!(a.get(k).is_some(), "{k}: {a}") }
+        // what is left out can be told from what is there
+        assert_eq!(c["member"], format!("thread:{}", a["thread"].as_str().unwrap())); assert_eq!(c["label"], a["name"]);
+        if a.get("title").is_none() { assert!(c["title"] == "" || c["title"] == crate::bots::swarm::member_title(a["name"].as_str().unwrap(), "lean"), "{c}") }
+    }
+    assert_eq!(agent["room"]["id"], client["room"]["id"]); assert_eq!(agent["posts"].as_array().unwrap().len(), client["posts"].as_array().unwrap().len());
+}
+/// A member elsewhere, a title the person gave and a waiting claim's holder stay.
+#[test]
+fn an_agents_board_keeps_what_stands_nowhere_else() {
+    let mut b = json!({"room":{"id":"r","name":"lean","goal":"g","reason":"","need":null,"used":{"posts":0}},"posts":[{"id":"p","text":""}],
+        "members":[{"member":"thread:L~t1","thread":"L~t1","name":"ann","color":"c1","role":"","state":"offline","title":"Ann looks at the amp","machine":"Desk","label":"ann@Desk"},{"member":"b1","thread":"","name":"Bub","state":"bot","label":"Bub","machine":""}],
+        "claims":[{"post":"p","thread":"t2","files":["a.rs"],"state":"waiting","name":"bo","machine":"","label":"bo","holder":"ann@Desk"}]});
+    crate::bots::swarm::for_agents(&mut b);
+    assert_eq!(b, json!({"room":{"id":"r","name":"lean","goal":"g","used":{"posts":0}},"posts":[{"id":"p","text":""}],
+        "members":[{"thread":"L~t1","name":"ann","state":"offline","title":"Ann looks at the amp","machine":"Desk","label":"ann@Desk"},{"member":"b1","name":"Bub","state":"bot"}],
+        "claims":[{"post":"p","thread":"t2","files":["a.rs"],"state":"waiting","name":"bo","holder":"ann@Desk"}]}));
+}
