@@ -33,6 +33,8 @@ final class ComposerRowUITests: XCTestCase {
         XCTAssertEqual(el("thread.composer").value as? String, "Swap it", "the field and its keyboard outlive the change of shape")
         XCTAssertTrue(el("thread.send").isHittable && el("thread.send").isEnabled)
         XCTAssertFalse(el("data.mic").exists, "Send has the mic's place on a narrow row")
+        app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 7)) // (a draft is kept: the next launch would open with it)
+        XCTAssertTrue(el("data.mic").waitForExistence(timeout: 5), "and gives it back")
     }
 
     /// What has no row is two presses away: + and Usage & Models, with the memory in the hub's words.
