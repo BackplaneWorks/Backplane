@@ -7589,3 +7589,5 @@ viewer.live.follow = Follow the agent
 viewer.live.watch = Watch
 
 routine.zone.unknown = Unknown time zone “{zone}”. Choose a different time zone.
+
+settings.update.unchecked = No update check yet.

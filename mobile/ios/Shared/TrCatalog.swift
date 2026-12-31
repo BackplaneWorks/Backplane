@@ -7394,6 +7394,7 @@ viewer.live.recenter	Re-center	中央に戻す	Recentrar
 viewer.live.follow	Follow the agent	エージェントを追従	Seguir al agente
 viewer.live.watch	Watch	見る	Ver
 routine.zone.unknown	Unknown time zone “{zone}”. Choose a different time zone.	タイムゾーン「{zone}」が見つかりません。別のタイムゾーンを選んでください。	No se reconoce la zona horaria «{zone}». Elige otra zona horaria.
+settings.update.unchecked	No update check yet.	まだ更新を確認していません。	Aún no se han buscado actualizaciones.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

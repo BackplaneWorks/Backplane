@@ -152,6 +152,8 @@ pub fn update_look(status: &str) -> UpdateLook {
         "installing" => l(format!("Installing {avail}. Backplane restarts once it is ready."), "android.hub.update.installing", vec![]),
         "failed" => { let (line, key) = if note.is_empty() { ("The last update failed.".to_string(), "android.hub.update.failed") } else { (note, "") };
             UpdateLook { check: true, tone: "bad", ..l(line, key, vec![btn("Retry", "update-check", "", true)]) } }
+        "idle" if note.is_empty() && v["checked"].as_u64().unwrap_or(0) == 0 =>
+            UpdateLook { check: true, ..l("No update check yet.".into(), "settings.update.unchecked", vec![check()]) },
         _ => { let (line, key) = if note.is_empty() { ("Up to date, checked hourly.".to_string(), "settings.update.current") } else { (note, "") };
             UpdateLook { check: true, ..l(line, key, vec![check()]) } }
     }
@@ -3204,4 +3206,12 @@ mod tests {
             "BENCH present::settings::view: menu={menu_ms:.3} ms, notifications={notif_ms:.3} ms"
         );
     }
+}
+
+#[test]
+fn r96_update_before_first_check() {
+    let look = |checked| update_look(&json!({"state":"idle","checked":checked}).to_string());
+    assert_eq!(look(0).key,"settings.update.unchecked");
+    assert!(look(0).check);
+    assert_eq!(look(1).key,"settings.update.current");
 }

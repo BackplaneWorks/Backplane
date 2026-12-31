@@ -7612,3 +7612,5 @@ viewer.live.follow = エージェントを追従
 viewer.live.watch = 見る
 
 routine.zone.unknown = タイムゾーン「{zone}」が見つかりません。別のタイムゾーンを選んでください。
+
+settings.update.unchecked = まだ更新を確認していません。

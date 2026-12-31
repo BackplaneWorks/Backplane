@@ -7589,3 +7589,5 @@ viewer.live.follow = Seguir al agente
 viewer.live.watch = Ver
 
 routine.zone.unknown = No se reconoce la zona horaria «{zone}». Elige otra zona horaria.
+
+settings.update.unchecked = Aún no se han buscado actualizaciones.
