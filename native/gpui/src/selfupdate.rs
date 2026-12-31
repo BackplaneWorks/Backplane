@@ -284,7 +284,7 @@ fn keep(h: &Here) -> Option<Child> {
     c.args(["builds", "keep", "--builds"]).arg(&h.prefix).args(["--running", &h.me, "--channel", &effective_channel(&h.prefix)]);
     c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log.map_or(Stdio::null(), Stdio::from));
     crate::launch::detached(&mut c);
-    c.spawn().ok()
+    crate::launch::spawn_helper(&mut c).ok()
 }
 
 fn effective_channel(prefix: &Path) -> String {

@@ -220,6 +220,8 @@ fn vk_init_lock() -> std::sync::MutexGuard<'static, ()> {
 /// right before `blade-graphics` reloads them is unsafe on NVIDIA drivers.
 fn probe_vulkan() -> Option<Vec<Adapter>> {
     let _guard = vk_init_lock();
+    #[cfg(target_os = "linux")]
+    let _loader = gpu::VULKAN_LOADER.write().unwrap_or_else(|e| e.into_inner());
     use std::ffi::{c_char, c_void, CStr};
     #[repr(C)]
     struct VkApplicationInfo { s_type: i32, p_next: *const c_void, p_app: *const c_char, app_ver: u32, p_eng: *const c_char, eng_ver: u32, api_ver: u32 }
@@ -628,6 +630,25 @@ impl Drop for Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "stress the installed Vulkan driver with concurrent helper starts"]
+    fn probe_while_starting_helpers() {
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                for _ in 0..60 { let _ = probe_vulkan(); }
+            });
+            start.wait();
+            for _ in 0..60 {
+                let mut cmd = std::process::Command::new("true");
+                crate::launch::detached(&mut cmd);
+                assert!(crate::launch::spawn_helper(&mut cmd).unwrap().wait().unwrap().success());
+            }
+        });
+    }
 
     #[test]
     fn vram_lru_cache_reuses_live_layers_and_prunes_dropped_meshes() {

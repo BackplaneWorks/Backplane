@@ -148,6 +148,15 @@ pub(crate) fn no_window(cmd: &mut std::process::Command) {
     #[cfg(not(windows))] { let _ = cmd; }
 }
 
+/// Use for commands with pre_exec (including detached): on Linux they fork,
+/// and NVIDIA's fork handler can run while its driver is only partly loaded.
+/// Keep the original parent thread for PDEATHSIG. Never hold this over wait().
+pub(crate) fn spawn_helper(cmd: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    #[cfg(target_os = "linux")]
+    let _loader = blade_graphics::VULKAN_LOADER.read().unwrap_or_else(|e| e.into_inner());
+    cmd.spawn()
+}
+
 pub(crate) fn detached(cmd: &mut std::process::Command) {
     #[cfg(unix)] { use std::os::unix::process::CommandExt; cmd.process_group(0); }
     // the guard and the hub start with every signal unblocked and SIGCHLD at its default: this runs on a background thread (GCD's on macOS,
@@ -218,7 +227,7 @@ pub fn ensure_hub(home: &Path) -> Result<(String, PathBuf)> {
         detached(&mut cmd);
         Ok(cmd)
     };
-    let start = |c: &mut std::process::Command| c.spawn().with_context(|| crate::i18n::tf("gpui.launch.could.not.start", &[("path", bin.display().to_string().into())]));
+    let start = |c: &mut std::process::Command| spawn_helper(c).with_context(|| crate::i18n::tf("gpui.launch.could.not.start", &[("path", bin.display().to_string().into())]));
     let mut child = start(&mut build(scoped.as_ref())?)?;
     // a scope systemd would not make (systemd-run ended before it started the hub): the hub again, unscoped, never a window with no hub
     if scoped.is_some() && crate::scopeprobe::wait_exec(child.id(), || child.try_wait().map_or(true, |s| s.is_some()), Duration::from_secs(3)) == crate::scopeprobe::Launch::Failed {

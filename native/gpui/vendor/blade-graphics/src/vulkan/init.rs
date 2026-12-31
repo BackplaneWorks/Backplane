@@ -314,6 +314,9 @@ impl super::Context {
                 *start = std::time::Instant::now();
             }
         };
+        // Even extension enumeration can load a driver and immediately unload it.
+        #[cfg(target_os = "linux")]
+        let loader = crate::VULKAN_LOADER.write().unwrap_or_else(|e| e.into_inner());
         let entry = match ash::Entry::load() {
             Ok(entry) => entry,
             Err(err) => {
@@ -439,6 +442,8 @@ impl super::Context {
                 .map_err(super::PlatformError::Init)?
         };
 
+        #[cfg(target_os = "linux")]
+        drop(loader);
         stage("vk_instance");
         let instance =
             super::Instance {
@@ -834,6 +839,8 @@ impl Drop for super::Context {
                     .core
                     .destroy_semaphore(queue.timeline_semaphore, None);
             }
+            #[cfg(target_os = "linux")]
+            let _loader = crate::VULKAN_LOADER.write().unwrap_or_else(|e| e.into_inner());
             self.device.core.destroy_device(None);
             self.instance.core.destroy_instance(None);
         }
