@@ -9,12 +9,28 @@ const BULLET: char = '\u{2022}';
 pub const MIN: usize = 8;
 
 static VAULT: RwLock<Vec<String>> = RwLock::new(Vec::new());
+/// Values of deleted and replaced secrets, the newest last: what was printed while they were stored may still stand in a terminal. In memory only, so nothing of a deleted
+/// secret is kept on the disk; a new start of the hub does not know them.
+static RETIRED: RwLock<Vec<String>> = RwLock::new(Vec::new());
+const RETIRED_MAX: usize = 64;
 static MERGED: RwLock<Option<Arc<Vec<String>>>> = RwLock::new(None);
 static API: Mutex<Option<ApiCache>> = Mutex::new(None);
 struct ApiCache { at: std::time::Instant, mtime: Option<std::time::SystemTime>, vals: Vec<String>, path: std::path::PathBuf }
 
 /// The vault's open values (called by the vault after every change).
 pub fn set_vault_values(v: Vec<String>) { *VAULT.write().unwrap() = storable(v); rebuild(); }
+
+/// A secret of the person's is gone from the vault (deleted, or another value took its place): it stays masked. Called before `set_vault_values`, so there is no moment without.
+pub fn retire(v: &str) {
+    if v.chars().count() < MIN || !ok(v) { return }
+    let mut r = RETIRED.write().unwrap();
+    r.retain(|x| x != v); r.push(v.to_string());
+    if r.len() > RETIRED_MAX { r.remove(0); }
+}
+
+/// For tests: as in a new process.
+#[cfg(test)]
+pub(crate) fn forget_retired() { RETIRED.write().unwrap_or_else(|e| e.into_inner()).clear(); rebuild(); }
 
 /// Sec.vault / Sec.keep: only the values the masks can cover (law sec_vault_valid: every one is `ok`).
 pub fn storable(v: Vec<String>) -> Vec<String> { v.into_iter().filter(|x| ok(x)).collect() }
@@ -67,7 +83,8 @@ pub fn clear_api() { *API.lock().unwrap() = None; rebuild(); }
 fn rebuild() {
     let mut out = MERGED.write().unwrap();
     let api: Vec<String> = API.lock().unwrap().as_ref().map(|c| c.vals.clone()).unwrap_or_default();
-    let m = merge(&VAULT.read().unwrap(), &api);
+    let mut held = VAULT.read().unwrap().clone(); held.extend(RETIRED.read().unwrap().iter().cloned());
+    let m = merge(&held, &api);
     *out = Some(Arc::new(m));
 }
 
