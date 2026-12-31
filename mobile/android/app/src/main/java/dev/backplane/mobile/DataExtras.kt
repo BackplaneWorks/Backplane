@@ -134,7 +134,7 @@ fun ThreadMenus(t: DThread, shown: Boolean, close: () -> Unit, deleted: () -> Un
         opened?.let { o -> { DataClient.backToOriginal(t.id) { o(t.forkOf) }; Unit } }), close)
     if (contextOpen) ThreadContextSheet(t.id) { contextOpen = false }
     if (renaming) TextPrompt(Msg.android_thread_rename, t.title, Msg.menu_rename, { renaming = false }) { DataClient.threadAct(t.id, "rename", it) }
-    if (deleting) ActionSheet(Msg.android_thread_delete_ask(t.title), listOf("Delete thread" to { DataClient.threadAct(t.id, "delete"); deleted() }, "Keep it" to {}), { deleting = false })
+    if (deleting) ActionSheet(Msg.android_thread_delete_ask(t.title) + if (DataClient.deleteClosesTerms()) " " + Msg.thread_delete_terms else "", listOf("Delete thread" to { DataClient.threadAct(t.id, "delete"); deleted() }, "Keep it" to {}), { deleting = false })
 }
 
 /** A project's icon as the hub names it (present/badge.rs ICONS, the desktop's icons.json), as a Material glyph; any other name is the folder, so a mark is never blank. */

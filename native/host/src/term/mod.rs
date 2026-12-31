@@ -99,7 +99,16 @@ fn rail_text(g: &Inner) -> String {
 }
 /// Say `rail.term` after the shells changed (a start, an end, a hang-up): set_info pushes it only when it differs, and the presenter
 /// draws the thread again on it. Off the caller's path: the terminal table's lock is never held across it.
-fn rail_say(hub: &Arc<Hub>, g: &Inner) { let (hub, text) = (hub.clone(), rail_text(g)); tokio::spawn(async move { hub.set_info("rail.term", &text).await; }); }
+fn rail_say(hub: &Arc<Hub>, g: &Inner) { let (hub, text, open) = (hub.clone(), rail_text(g), open_text(g)); tokio::spawn(async move { hub.set_info("rail.term", &text).await; hub.set_info("term.open", &open).await; }); }
+/// The terminals that belong to a thread and run now: its panel's shell and its chat terminals.
+fn of_threads(g: &Inner) -> impl Iterator<Item = (&str, &String)> { g.shells.keys().filter(|k| !quiet(k) && machine_id(k).is_none()).map(|k| (thread_of(k), k)).filter(|(t, _)| !t.is_empty()) }
+/// The hub's info `term.open`: a JSON object of thread to how many it has, for what Delete says before it closes them.
+fn open_text(g: &Inner) -> String {
+    let mut m = std::collections::BTreeMap::new(); for (t, _) in of_threads(g) { *m.entry(t).or_insert(0u64) += 1 }
+    if m.is_empty() { String::new() } else { json!(m).to_string() }
+}
+/// How many terminals `thread` has open, as the hub's info says.
+pub fn open_in(hub_info: &Value, thread: &str) -> u64 { hub_info["term.open"].as_str().and_then(|t| serde_json::from_str::<Value>(t).ok()).and_then(|m| m[thread].as_u64()).unwrap_or(0) }
 
 /// The one line main.rs calls, after `Hub::start`.
 pub fn start(hub: Arc<Hub>) {
@@ -505,6 +514,11 @@ impl Terms {
     }
     /// TKill: hang up the terminal's process group; running becomes stopped.
     pub async fn kill(&self, key: &str) { self.kill_if(key, false).await }
+    /// A deleted thread's terminals end as Stop on each would: nobody could find them any more.
+    pub async fn close_thread(&self, thread: &str) {
+        let keys: Vec<String> = { let g = self.inner.lock().await; of_threads(&g).filter(|(t, _)| *t == thread).map(|(_, k)| k.clone()).collect() };
+        for k in keys { self.kill(&k).await }
+    }
     async fn kill_if(&self, key: &str, expired_only: bool) {
         let mut g = self.inner.lock().await;
         if expired_only {

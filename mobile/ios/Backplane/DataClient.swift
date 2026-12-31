@@ -2527,6 +2527,8 @@ final class DataClient {
         if r.kind == "btw" { btw[tid] = Btw(q: r.q ?? "", a: (r.a?.isEmpty == false ? r.a! : "Thinking…")) }
         return r
     }
+    /// Delete also closes the terminals open in the thread (feature `deleteTerms`); an older computer leaves them running.
+    var deleteClosesTerms: Bool { has("deleteTerms") }
     /// Whether this command takes what is attached along: `/spawn`, on a hub that knows it.
     func takesFiles(_ draft: String) -> Bool { commandOf(draft)?.word == "/spawn" && has("spawnAttachments") }
     /// The draft's pictures by the keys they went up under, else inside the request. Refused, they are the draft's again.

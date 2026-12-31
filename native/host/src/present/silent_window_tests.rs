@@ -190,3 +190,19 @@ async fn drafts_pick_up_a_new_sheet() {
     } }
     for (v, what) in took.iter_mut().zip(["a drawing", "a press"]) { v.sort(); eprintln!("OFFDISK {what}: median {:?}, 95 % {:?}", v[v.len() / 2], v[(v.len() * 95 / 100).min(v.len() - 1)]); }
 }
+
+/// The first press of a thread's Delete says how many terminals are open in it: with another thread on show, and with none (Home). A thread without any, and a linked machine's, say nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn delete_asks_with_the_terminals_open_in_the_thread() {
+    let home = crate::plat::tmp::canonical("del-home"); let screen = Recent::new();
+    let cfg = Cfg { home: home.to_path_buf(), version: "1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+    let hub = Hub::start(cfg, Arc::new(Routed::new(Arc::new(NotPorted), vec![Box::new(screen.clone())], &home, false))).await.unwrap(); screen.bind(&hub);
+    let pol = crate::statehost::start_unshared(hub.clone()); for _ in 0..2000 { if pol.booted() { break } tokio::time::sleep(Duration::from_millis(5)).await } assert!(pol.booted());
+    hub.commit_many(&["ta", "tb"].map(|t| json!({"$":"ThreadCreated","id":t,"project":"","title":t,"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}))).await.unwrap();
+    assert!(hub.set_info("term.open", r#"{"ta":2}"#).await);
+    for (shown, asked, want) in [("tb", "ta", json!(2)), ("", "ta", json!(2)), ("ta", "tb", Value::Null), ("tb", "m1~ta", Value::Null)] {
+        let mut c = hub.connect(true).0; let target = if shown.is_empty() { json!({"kind":"recent","id":""}) } else { json!({"kind":"thread","id":shown}) };
+        let p = json!({"version":1,"hub":"h","generation":c.gen,"epoch":hub.epoch,"requestRevision":1,"viewId":"","target":target,"nativeSidebar":1,"client":{"kind":"desktop"},"session":{"sel":shown,"drafts":{"@ob.closed":"1"},"open":{}},"action":"row-delete","value":asked});
+        let out = hub.view_request(&mut c, json!(CONTROL_ID_FLOOR + 1), "view.open", &json!({"p":p})).await; let a = out.iter().find(|a| a["t"] == "reply").expect("an answer"); assert_eq!(a["ok"], true, "{shown}: {}", a["error"]);
+        let d = &a["result"]["shown"]["deleting"]; assert!(d["id"].as_str().is_some_and(|i| i.ends_with(asked)), "{shown}: {d}"); assert_eq!(d["terms"], want, "{shown} asks {asked}: {d}");
+    }
+}

@@ -686,3 +686,20 @@ async fn a_saved_screen_cannot_accept_input() {
     assert!(!ok && reply["error"].is_string() && reply.get("sent").is_none());
     assert_eq!(rpc(&hub, "term.input", json!({"thread":key,"b":[120]})).await["ok"], false);
 }
+
+/// Delete closes the terminals open in the thread, its panel's shell and its chat terminals, once it is saved; its confirm has counted them. Another thread's go on, and a Delete that was not saved closes nothing.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")] async fn deleting_a_thread_closes_its_terminals_and_no_others_and_only_once_it_is_saved() {
+    let (hub, _home, _work) = hub_in("delete").await; crate::commands::start(hub.clone()); let t = get(&hub).unwrap();
+    hub.commit(&json!({"$":"ThreadCreated","id":"t2","project":"p1","title":"U","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000001})).await.unwrap();
+    for th in ["t1", "t2"] { rpc(&hub, "term.open", json!({"thread":th,"cols":80,"rows":20})).await; tools::call(&hub, th, "terminal_open", &json!({"command":"sleep 120","title":"K","cols":50,"rows":8})).await.unwrap(); }
+    async fn pids(t: &Terms, th: &str) -> Vec<i32> { let g = t.inner.lock().await; of_threads(&g).filter(|(x, _)| *x == th).map(|(_, k)| g.shells[k].pid).collect() } let alive = |p: &i32| unsafe { libc::kill(*p, 0) == 0 };
+    let (one, two) = (pids(&t, "t1").await, pids(&t, "t2").await); assert_eq!((one.len(), two.len()), (2, 2));
+    let mut info = json!({}); for _ in 0..200 { info = hub.info_frame()["info"].clone(); if open_in(&info, "t2") == 2 { break } tokio::time::sleep(Duration::from_millis(25)).await } assert_eq!((open_in(&info, "t1"), open_in(&info, "t2"), open_in(&info, "t3")), (2, 2, 0));
+    hub.fail_writes.store(true, std::sync::atomic::Ordering::Relaxed); assert_eq!(rpc(&hub, "thread.delete", json!({"thread":"t1"})).await["ok"], false); hub.fail_writes.store(false, std::sync::atomic::Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_millis(500)).await; assert!(one.iter().all(alive), "not deleted, not closed"); assert_eq!(t.shell_count().await, 4);
+    assert_eq!(rpc(&hub, "thread.delete", json!({"thread":"t1"})).await["ok"], true);
+    assert!(wait(20, || !one.iter().any(alive)).await, "they ended"); assert!(two.iter().all(alive), "another thread's go on"); assert!(wait(5, || t.inner.try_lock().map_or(false, |g| g.shells.len() == 2)).await);
+    for _ in 0..200 { info = hub.info_frame()["info"].clone(); if open_in(&info, "t1") == 0 { break } tokio::time::sleep(Duration::from_millis(25)).await } assert_eq!((open_in(&info, "t1"), open_in(&info, "t2")), (0, 2));
+    t.close_thread("t2").await; assert!(wait(20, || !two.iter().any(alive)).await);
+}

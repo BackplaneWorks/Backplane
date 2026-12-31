@@ -7585,3 +7585,5 @@ menu.remove.confirm.runs = もう一度クリックでエージェントとコ�
 modes.next.turn = 次のターンから適用されます。今すぐ適用するには、このターンを停止してください。
 modes.now = 今すぐ適用されます。
 modes.now.refused = 今すぐ適用されます。このターンが終わるまで、承認が必要な操作は拒否されます。次のターンからはエージェントが確認します。
+gpui.ctx.delete.terms = 開いているターミナル{n, number}個も閉じます。
+thread.delete.terms = 開いているターミナルも閉じます。

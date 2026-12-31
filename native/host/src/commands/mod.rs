@@ -425,6 +425,7 @@ impl RpcHandler for Commands {
                 let th = p["thread"].as_str().unwrap_or(""); if method == "thread.delete" { s.delete_work(th).await } else { s.settle_work(th).await }
             }
             if method == "project.remove" { if let Some(s) = self.agents() { s.project_end(p["project"].as_str().unwrap_or("")).await } }
+            if method == "thread.delete" { if let Some(t) = crate::term::get(hub) { t.close_thread(p["thread"].as_str().unwrap_or("")).await } }
             // BotFx gone (thread.delete): the page closes after the reply, in a task (a slow helper must not hold anything)
             if method == "thread.delete" { if let Some(h) = hub.rpc_for("browser.close") { let (hub, th) = (hub.clone(), p["thread"].as_str().unwrap_or("").to_string()); tokio::spawn(async move { let _ = h.call(&hub, &Caller { gen: String::new(), client: 0 }, &json!(0), "browser.close", &json!({"thread": th})).await; }); } }
             // BotFx scratch (an out, so after the changes): the folder exists before the reply, and before anything runs in it
