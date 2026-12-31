@@ -50,7 +50,7 @@ fn in_agents_dir(program: &str, dir: &str) -> bool {
 /// where `cfg!(test)` inside `bp-plat` itself is false.
 static TEST_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn enable_test_mode() { TEST_MODE.store(true, std::sync::atomic::Ordering::Relaxed); }
-fn in_test() -> bool { cfg!(test) || TEST_MODE.load(std::sync::atomic::Ordering::Relaxed) }
+pub(crate) fn in_test() -> bool { cfg!(test) || TEST_MODE.load(std::sync::atomic::Ordering::Relaxed) }
 
 fn refusal(kind: Kind, program: &str) -> Option<String> {
     if let (Some(why), Kind::Agent | Kind::PersonTurn) = (PAUSED.get(), kind) { return Some(why.clone()) }

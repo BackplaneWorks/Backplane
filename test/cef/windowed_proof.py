@@ -32,6 +32,8 @@ json.dump(sc, open(P('script.json'), 'w'))
 env = dict(os.environ)
 env.update(BACKPLANE_AGENTS=P('bin'), BACKPLANE_NO_UPDATE='1', HOME=P('fakehome'), USERPROFILE=P('fakehome'), APPDATA=P('fakehome/AppData/Roaming'),
            LOCALAPPDATA=P('fakehome/AppData/Local'), XDG_CONFIG_HOME=P('fakehome/.config'), XDG_CACHE_HOME=P('fakehome/.cache'))
+env.pop('BACKPLANE_PREFIX', None)
+env.pop('BACKPLANE_BUILDS', None)
 procs = []
 def spawn(args, name, e):
     kw = {'creationflags': subprocess.CREATE_NO_WINDOW} if WIN else {}

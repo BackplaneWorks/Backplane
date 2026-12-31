@@ -604,14 +604,23 @@ pub fn shown_output(out: &str) -> String { out.lines().filter(|l| !l.starts_with
 pub fn expect_failures(driven: &[(bool, String)]) -> Vec<String> { driven.iter().filter(|(ok, _)| !ok).map(|x| x.1.clone()).collect() }
 
 /// One Altium at a time: every run (status, scripts, the write tool's close/write/reopen, Open in Altium) holds this, in this
-/// hub (a mutex) and across hubs on the machine (a lock file in the runs folder), so two runs never work the same windows.
+/// hub (a mutex) and across hubs on the machine (a lock file in a stable per-user folder independent of `BACKPLANE_PREFIX`),
+/// so two runs never work the same windows even across different install prefixes.
 pub struct Session { _g: tokio::sync::MutexGuard<'static, ()>, _f: Option<std::fs::File> }
 static GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// Altium.session: wait (up to `wait_s`) for Altium to be free of other runs.
 pub async fn session(wait_s: u64) -> Result<Session, String> {
     let busy = "Altium is busy with another Backplane script (another agent's, or the write tool's); try again when it is done.";
     let g = tokio::time::timeout(std::time::Duration::from_secs(wait_s), GATE.lock()).await.map_err(|_| busy.to_string())?;
-    let f = runs_dir().and_then(|d| { std::fs::create_dir_all(&d).ok()?; std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(d.join(".lock")).ok() });
+    let f = if cfg!(windows) {
+        let dir = lock_dir().ok_or_else(|| "cannot locate Altium lock folder (LOCALAPPDATA/PUBLIC unset)".to_string())?;
+        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create Altium lock folder {}: {e}", dir.display()))?;
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".lock"))
+            .map_err(|e| format!("cannot open Altium lock file in {}: {e}", dir.display()))?;
+        Some(file)
+    } else {
+        None
+    };
     if let Some(f) = &f {
         let t = std::time::Instant::now();
         loop {
@@ -620,12 +629,35 @@ pub async fn session(wait_s: u64) -> Result<Session, String> {
     }
     Ok(Session { _g: g, _f: f })
 }
-/// Runs.dir: `%LOCALAPPDATA%\Backplane\altium\runs`, the person's own (a path with spaces or any script is fine: the hub hands
-/// it to Altium as one quoted argument, tested with `C:\...\Ωμέγα 中文 test`); off Windows, none.
+/// Stable per-user folder for the cross-hub Altium `.lock`: always `%LOCALAPPDATA%\Backplane\altium\runs` (or `%PUBLIC%\...`),
+/// never moved by `BACKPLANE_PREFIX`, so two hubs on different prefixes still serialize access to the single Altium instance.
+pub fn lock_dir_in(windows: bool, env: crate::plat::dirs::Env) -> Option<std::path::PathBuf> {
+    if !windows { return None }
+    let base = env("LOCALAPPDATA")
+        .and_then(|v| crate::plat::dirs::clean_win_dir(&v))
+        .or_else(|| env("PUBLIC").and_then(|v| crate::plat::dirs::clean_win_dir(&v)))?;
+    Some(std::path::PathBuf::from(base).join("Backplane").join("altium").join("runs"))
+}
+pub fn lock_dir() -> Option<std::path::PathBuf> {
+    #[cfg(test)] { return None }
+    #[cfg(not(test))]
+    lock_dir_in(cfg!(windows), &crate::plat::dirs::process_env)
+}
+/// Runs.dir: `<BACKPLANE_PREFIX>\altium\runs` (or `<builds>\altium\runs`, else `%LOCALAPPDATA%\Backplane\altium\runs`), the person's own
+/// (a path with spaces or any script is fine: the hub hands it to Altium as one quoted argument, tested with `C:\...\Ωμέγα 中文 test`); off Windows, none.
+pub fn runs_dir_in(windows: bool, env: crate::plat::dirs::Env, builds: Option<&str>) -> Option<std::path::PathBuf> {
+    if !windows { return None }
+    if let Some(root) = crate::plat::dirs::win_local_root_in(env, builds) {
+        return Some(std::path::PathBuf::from(root).join("altium").join("runs"));
+    }
+    let pub_dir = env("PUBLIC").and_then(|v| crate::plat::dirs::clean_win_dir(&v))?;
+    Some(std::path::PathBuf::from(pub_dir).join("Backplane").join("altium").join("runs"))
+}
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn runs_dir() -> Option<std::path::PathBuf> {
-    if !cfg!(windows) { return None }
-    let base = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).or_else(|| std::env::var_os("PUBLIC").map(std::path::PathBuf::from))?;
-    Some(base.join("Backplane").join("altium").join("runs"))
+    #[cfg(test)] { return None }
+    #[cfg(not(test))]
+    runs_dir_in(cfg!(windows), &crate::plat::dirs::process_env, crate::plat::dirs::process_env("BACKPLANE_BUILDS").as_deref())
 }
 
 /// Altium.run: run `script` in the running Altium and wait up to `timeout` seconds. Err: Altium could not be asked at all.
@@ -1332,5 +1364,21 @@ mod tests {
         assert!(privilege_problem(0x2000, Some(0x3000)).unwrap().contains("as administrator"));
         assert!(privilege_problem(0x2000, None).is_some(), "a token that cannot be read is an elevated one");
         assert!(privilege_problem(0x2000, Some(0x2000)).is_none() && privilege_problem(0x3000, Some(0x2000)).is_none() && privilege_problem(0x3000, None).is_none());
+    }
+    #[test] fn runs_dir_honors_windows_prefix_and_builds() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| {
+            pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string()).filter(|v| !v.is_empty())
+        };
+        let default_win = env(&[("LOCALAPPDATA", r"C:\Users\Ann\AppData\Local")]);
+        let with_pfx = env(&[("LOCALAPPDATA", r"C:\Users\Ann\AppData\Local"), ("BACKPLANE_PREFIX", r"D:\Backplane")]);
+        assert_eq!(runs_dir_in(true, &default_win, None), Some(std::path::PathBuf::from(r"C:\Users\Ann\AppData\Local\Backplane").join("altium").join("runs")));
+        assert_eq!(runs_dir_in(true, &default_win, Some(r"E:\BP")), Some(std::path::PathBuf::from(r"E:\BP").join("altium").join("runs")));
+        assert_eq!(runs_dir_in(true, &with_pfx, Some(r"E:\BP")), Some(std::path::PathBuf::from(r"D:\Backplane").join("altium").join("runs")));
+        assert_eq!(runs_dir_in(true, &env(&[("PUBLIC", r"C:\Users\Public")]), None), Some(std::path::PathBuf::from(r"C:\Users\Public").join("Backplane").join("altium").join("runs")));
+        assert_eq!(runs_dir_in(false, &with_pfx, None), None);
+        // Cross-hub lock stays fixed on %LOCALAPPDATA% even when BACKPLANE_PREFIX relocates runs
+        assert_eq!(lock_dir_in(true, &with_pfx), Some(std::path::PathBuf::from(r"C:\Users\Ann\AppData\Local").join("Backplane").join("altium").join("runs")));
+        assert_eq!(lock_dir_in(true, &env(&[("PUBLIC", r"C:\Users\Public")])), Some(std::path::PathBuf::from(r"C:\Users\Public").join("Backplane").join("altium").join("runs")));
+        assert_eq!(lock_dir_in(false, &with_pfx), None);
     }
 }

@@ -41,7 +41,7 @@ launches one, chosen in this order:
    `/Applications/Google Chrome.app`, or the Windows Program Files install
 3. Google's Chrome for Testing in Backplane's cache
    (`~/.cache/backplane/chrome/<version>`; `~/Library/Caches/backplane/chrome`
-   on macOS, `%LOCALAPPDATA%\backplane\chrome` on Windows)
+   on macOS, `<BACKPLANE_PREFIX>\chrome` or `%LOCALAPPDATA%\Backplane\chrome` on Windows)
 
 With none of these, the helper downloads the current Stable Chrome for
 Testing from Google (`googlechromelabs.github.io/chrome-for-testing`) into

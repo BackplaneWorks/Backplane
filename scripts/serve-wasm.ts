@@ -19,9 +19,47 @@ const DIST_DIR = join(ROOT, "web/dist");
 const FIXTURES_DIR = join(ROOT, "test/files/fixtures");
 const BP_TMP = process.env.BP_TMP || process.env.TMPDIR || join(homedir(), ".cache/bp-tmp");
 
+function cleanWinDir(raw: string | undefined): string | null {
+  const t = raw?.trim();
+  if (!t) return null;
+  if (/^[a-zA-Z]:[\\/]/.test(t)) {
+    const trimmed = t.replace(/[\\/]+$/, "");
+    return trimmed.length === 2 ? `${trimmed}\\` : trimmed;
+  }
+  if (t.startsWith("\\\\?\\")) {
+    const rest = t.slice(4);
+    if (rest.includes("/")) return null;
+    if (/^unc\\/i.test(rest)) {
+      const parts = rest.slice(4).split("\\");
+      if (!parts[0] || !parts[1]) return null;
+      return t.replace(/\\+$/, "");
+    }
+    if (/^[a-zA-Z]:\\/.test(rest)) {
+      const rtrim = rest.replace(/\\+$/, "");
+      return rtrim.length === 2 ? `\\\\?\\${rtrim}\\` : `\\\\?\\${rtrim}`;
+    }
+    return null;
+  }
+  if (t.startsWith("\\\\") || t.startsWith("//")) {
+    const rest = t.slice(2);
+    if (rest.startsWith(".") || rest.startsWith("?")) return null;
+    const parts = rest.split(/[\\/]/);
+    if (!parts[0] || !parts[1]) return null;
+    return t.replace(/[\\/]+$/, "");
+  }
+  return null;
+}
+
 function defaultManagedRuntimeBase(): string {
   if (process.env.BP_WASM_RUNTIME_DIR) return process.env.BP_WASM_RUNTIME_DIR;
-  if (process.env.LOCALAPPDATA) return join(process.env.LOCALAPPDATA, "Backplane/wasm-runtimes");
+  if (process.platform === "win32") {
+    for (const k of ["BACKPLANE_PREFIX", "BACKPLANE_BUILDS"]) {
+      const root = cleanWinDir(process.env[k]);
+      if (root) return join(root, "wasm-runtimes");
+    }
+    const lad = cleanWinDir(process.env.LOCALAPPDATA);
+    if (lad) return join(lad, "Backplane", "wasm-runtimes");
+  }
   const xdg = process.env.XDG_DATA_HOME || join(homedir(), ".local/share");
   return join(xdg, "backplane/wasm-runtimes");
 }

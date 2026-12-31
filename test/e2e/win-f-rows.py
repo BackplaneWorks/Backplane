@@ -52,6 +52,8 @@ env.update(BACKPLANE_AGENTS=P('bin'), BACKPLANE_NO_UPDATE='1', FAKE_LOG=P('fake.
            PATH=os.pathsep.join([P('bin'), os.path.dirname(sys.executable), os.environ['PATH']]),
            BACKPLANE_ORDER_SERVER='http://127.0.0.1:%d' % order_srv.server_address[1])
 env.pop('SHELL', None)
+env.pop('BACKPLANE_PREFIX', None)
+env.pop('BACKPLANE_BUILDS', None)
 def spawn(args, log_name, e=None, cwd=None):
     p = subprocess.Popen(args, env=e or env, cwd=cwd, stdout=open(P(log_name), 'ab'), stderr=subprocess.STDOUT, creationflags=subprocess.CREATE_NO_WINDOW); procs.append(p)
     if args[0] == CLIENT and 'place' in globals():   # a client the rows start again (F09's crash) is placed like the first

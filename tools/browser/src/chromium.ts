@@ -40,9 +40,47 @@ function cftBinary(plat: string): string {
   return `chrome-${plat}/chrome`;
 }
 
+function cleanWinDir(raw: string | undefined): string | null {
+  const t = raw?.trim();
+  if (!t) return null;
+  if (/^[a-zA-Z]:[\\/]/.test(t)) {
+    const trimmed = t.replace(/[\\/]+$/, "");
+    return trimmed.length === 2 ? `${trimmed}\\` : trimmed;
+  }
+  if (t.startsWith("\\\\?\\")) {
+    const rest = t.slice(4);
+    if (rest.includes("/")) return null;
+    if (/^unc\\/i.test(rest)) {
+      const parts = rest.slice(4).split("\\");
+      if (!parts[0] || !parts[1]) return null;
+      return t.replace(/\\+$/, "");
+    }
+    if (/^[a-zA-Z]:\\/.test(rest)) {
+      const rtrim = rest.replace(/\\+$/, "");
+      return rtrim.length === 2 ? `\\\\?\\${rtrim}\\` : `\\\\?\\${rtrim}`;
+    }
+    return null;
+  }
+  if (t.startsWith("\\\\") || t.startsWith("//")) {
+    const rest = t.slice(2);
+    if (rest.startsWith(".") || rest.startsWith("?")) return null;
+    const parts = rest.split(/[\\/]/);
+    if (!parts[0] || !parts[1]) return null;
+    return t.replace(/[\\/]+$/, "");
+  }
+  return null;
+}
+
 function cacheRoot(): string {
   if (platform() === "darwin") return join(homedir(), "Library", "Caches", "backplane", "chrome");
-  if (platform() === "win32") return join(process.env.LOCALAPPDATA ?? homedir(), "backplane", "chrome");
+  if (platform() === "win32") {
+    for (const k of ["BACKPLANE_PREFIX", "BACKPLANE_BUILDS"]) {
+      const root = cleanWinDir(process.env[k]);
+      if (root) return join(root, "chrome");
+    }
+    const lad = cleanWinDir(process.env.LOCALAPPDATA);
+    return join(lad ?? homedir(), "Backplane", "chrome");
+  }
   return join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "backplane", "chrome");
 }
 

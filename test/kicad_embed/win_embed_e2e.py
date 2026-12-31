@@ -827,6 +827,8 @@ class SuiteHarness:
             PATH=os.pathsep.join([self.p("bin"), kicad_bin_dir, py_dir, bun_dir, env.get("PATH", "")]),
         )
         env.pop("SHELL", None)
+        env.pop("BACKPLANE_PREFIX", None)
+        env.pop("BACKPLANE_BUILDS", None)
         return env
 
     def start_hub(self, embed_mode: str = "fork", port: int = 0, sub_home: str = "home", log_name: str = "hub.log"):

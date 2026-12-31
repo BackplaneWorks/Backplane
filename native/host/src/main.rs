@@ -14,6 +14,9 @@ mod presenter; use bp_plat::proc; mod restarting; mod push; mod session; mod set
 #[cfg(all(test, unix))] #[used]
 #[cfg_attr(target_os = "macos", link_section = "__DATA,__mod_init_func")] #[cfg_attr(not(target_os = "macos"), link_section = ".init_array")]
 static TESTS_RAISE_NOFILE: extern "C" fn() = { extern "C" fn raise() { plat::hub::raise_nofile(); proc::enable_test_mode(); } raise };
+#[cfg(all(test, windows))] #[used]
+#[link_section = ".CRT$XCU"]
+static TESTS_ENABLE_TEST_MODE: extern "C" fn() = { extern "C" fn enable() { proc::enable_test_mode(); } enable };
 
 use anyhow::{Context, Result};
 #[cfg(test)] use auth::Req;

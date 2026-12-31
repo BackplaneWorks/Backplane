@@ -37,7 +37,7 @@ pub const WEB_PIN: WebPin = WebPin {
 /// Unpacked bundle cap (the 0.78.0 bundle unpacks well under 768 MiB).
 pub const WEB_UNZIP_CAP: u64 = 768 << 20;
 
-/// Where managed web bundles live: `<home>/solidcraft/web` (or `%LOCALAPPDATA%\Backplane\solidcraft\web` on Windows).
+/// Where managed web bundles live: `<home>/solidcraft/web` (or `<BACKPLANE_PREFIX>\solidcraft\web`, falling back to `%LOCALAPPDATA%\Backplane\solidcraft\web`, on Windows).
 pub fn web_parent(home: &Path) -> PathBuf {
     runtime::parent(home).join("web")
 }

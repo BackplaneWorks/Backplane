@@ -60,12 +60,21 @@ pub fn base_url(feed: Option<&str>) -> String {
     }
 }
 
-/// Where managed installs go: `<home>/solidcraft`; on Windows `%LOCALAPPDATA%\Backplane\solidcraft` (the home is in the roaming profile,
-/// and 700 MB of programs do not belong there). Machine-local on every system: never part of what homes share.
+/// Where managed installs go: `<home>/solidcraft`; on Windows `<BACKPLANE_PREFIX>\solidcraft` (or the active guarded install's
+/// `<builds>\solidcraft`, else `%LOCALAPPDATA%\Backplane\solidcraft`, since the home is in the roaming profile and multi-GB programs
+/// do not belong there). Machine-local on every system: never part of what homes share.
 pub fn parent(home: &Path) -> PathBuf {
-    let local = std::env::var_os("LOCALAPPDATA");
-    #[cfg(test)] let local = local.filter(|_| false); // a test never touches the machine's own folder
-    match local.filter(|d| cfg!(windows) && !d.is_empty()) { Some(d) => Path::new(&d).join("Backplane").join("solidcraft"), None => home.join("solidcraft") }
+    #[cfg(test)] { return home.join("solidcraft") } // a test never touches the machine's own folder
+    #[cfg(not(test))]
+    managed_parent_in(cfg!(windows), &crate::plat::dirs::process_env, crate::plat::dirs::process_env("BACKPLANE_BUILDS").as_deref(), home)
+}
+pub fn managed_parent_in(windows: bool, env: crate::plat::dirs::Env, builds: Option<&str>, home: &Path) -> PathBuf {
+    if windows {
+        if let Some(root) = crate::plat::dirs::win_local_root_in(env, builds) {
+            return PathBuf::from(root).join("solidcraft");
+        }
+    }
+    home.join("solidcraft")
 }
 
 /// What is found on this machine.
@@ -433,5 +442,23 @@ mod tests {
         drop(gate);
         assert!(!parent.join(VERSION).exists());
         assert_eq!(find_in(None, &parent, &[], false).version, "0.9.0");
+    }
+
+    #[test]
+    fn managed_parent_honors_windows_prefix_and_builds() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| move |k: &str| {
+            pairs.iter().find(|p| p.0 == k).map(|p| p.1.to_string()).filter(|v| !v.is_empty())
+        };
+        let home = Path::new("/h/hub");
+        let default_win = env(&[("LOCALAPPDATA", r"C:\Users\Ann\AppData\Local")]);
+        let with_pfx = env(&[("LOCALAPPDATA", r"C:\Users\Ann\AppData\Local"), ("BACKPLANE_PREFIX", r"D:\Backplane")]);
+        assert_eq!(managed_parent_in(true, &default_win, None, home), PathBuf::from(r"C:\Users\Ann\AppData\Local\Backplane").join("solidcraft"));
+        assert_eq!(managed_parent_in(true, &default_win, Some(r"E:\Guarded"), home), PathBuf::from(r"E:\Guarded").join("solidcraft"));
+        let pfx = managed_parent_in(true, &with_pfx, Some(r"E:\Guarded"), home);
+        assert_eq!(pfx, PathBuf::from(r"D:\Backplane").join("solidcraft"));
+        // solidcraft/web and tscircuit both derive from this parent
+        assert_eq!(pfx.join("web"), PathBuf::from(r"D:\Backplane").join("solidcraft").join("web"));
+        assert_eq!(pfx.with_file_name("tscircuit"), PathBuf::from(r"D:\Backplane").join("tscircuit"));
+        assert_eq!(managed_parent_in(false, &with_pfx, Some(r"E:\Guarded"), home), home.join("solidcraft"));
     }
 }

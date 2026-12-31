@@ -12,7 +12,7 @@ Backplane selects a release for its channel and platform in `update/rel.rs`, ver
 | SolidCraft | Native assets and SHA-256 in `solidcraft/runtime.rs`, Web asset in `solidcraft/web.rs` | `solidcraft/<version>`, `solidcraft/web/<version>` |
 | tscircuit | Exact package versions and dependency integrity hashes in `update/tsci/`, platform Bun tarball hashes in `update/tsci.rs` | `tscircuit/<version>` |
 
-The folders are relative to the hub home on Linux and macOS, and to `%LOCALAPPDATA%\Backplane` on Windows when available. KiCad also recognizes older managed folders under the hub home and XDG data directory. KiCad supports Linux x64, Apple Silicon and Windows x64. Native SolidCraft and tscircuit additionally support Linux ARM64 and Intel Macs. On macOS SolidCraft provides a CLI package only. The web bundle is platform independent.
+The folders are relative to the hub home on Linux and macOS, and to `BACKPLANE_PREFIX` (or the active guarded install folder from `--install <DIR>`, defaulting to `%LOCALAPPDATA%\Backplane`) on Windows when available. KiCad also recognizes older managed folders under the hub home and XDG data directory. KiCad supports Linux x64, Apple Silicon and Windows x64. Native SolidCraft and tscircuit additionally support Linux ARM64 and Intel Macs. On macOS SolidCraft provides a CLI package only. The web bundle is platform independent.
 
 ## Activation and recovery
 

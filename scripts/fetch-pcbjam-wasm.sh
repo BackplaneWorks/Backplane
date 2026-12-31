@@ -28,14 +28,121 @@ SHA_WX_JS="0d3815f823a0e12c1a5a98ae53f54894783bc5a215d434126c4fe9ce9cecdc86"
 SHA_WX_DOM_JS="79897e9f34ac8d65c03618498c24acb609a5be82b4c691474303b99e7d19a0ab"
 SHA_IMAGES_TAR_GZ="c09a7aa3ec8dce373966adea38e1f67f50f36c4fba1359fbd1b1897e6f06d30a"
 
+clean_win_dir() {
+  local raw="$1"
+  # Trim leading/trailing ASCII whitespace
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  raw="${raw%"${raw##*[![:space:]]}"}"
+  [ -n "$raw" ] || return 1
+  case "$raw" in
+    [A-Za-z]:\\*|[A-Za-z]:/*)
+      local trimmed="$raw"
+      while [ "${#trimmed}" -gt 2 ]; do
+        case "$trimmed" in
+          *\\|*/) trimmed="${trimmed%?}" ;;
+          *) break ;;
+        esac
+      done
+      if [ "${#trimmed}" -eq 2 ]; then
+        printf '%s\\\n' "$trimmed"
+      else
+        printf '%s\n' "$trimmed"
+      fi
+      return 0
+      ;;
+    \\\\\?\\*)
+      local rest="${raw#\\\\\?\\}"
+      case "$rest" in */*) return 1 ;; esac
+      case "$rest" in
+        [Uu][Nn][Cc]\\*)
+          local unc="${rest#????}"
+          local srv="${unc%%\\*}"
+          local after="${unc#*\\}"
+          local share="${after%%\\*}"
+          [ -n "$srv" ] && [ "$after" != "$unc" ] && [ -n "$share" ] || return 1
+          ;;
+        [A-Za-z]:\\*)
+          local rtrim="$rest"
+          while [ "${#rtrim}" -gt 2 ]; do
+            case "$rtrim" in
+              *\\) rtrim="${rtrim%?}" ;;
+              *) break ;;
+            esac
+          done
+          if [ "${#rtrim}" -eq 2 ]; then
+            printf '\\\\?\\%s\\\n' "$rtrim"
+          else
+            printf '\\\\?\\%s\n' "$rtrim"
+          fi
+          return 0
+          ;;
+        *) return 1 ;;
+      esac
+      while :; do
+        case "$raw" in
+          *\\) raw="${raw%?}" ;;
+          *) break ;;
+        esac
+      done
+      printf '%s\n' "$raw"
+      return 0
+      ;;
+    \\\\*|//*)
+      local rest="${raw#??}"
+      case "$rest" in .*|\?*) return 1 ;; esac
+      local srv="${rest%%[\\/]*}"
+      local after="${rest#*[\\/]}"
+      local share="${after%%[\\/]*}"
+      [ -n "$srv" ] && [ "$after" != "$rest" ] && [ -n "$share" ] || return 1
+      while :; do
+        case "$raw" in
+          *\\|*/) raw="${raw%?}" ;;
+          *) break ;;
+        esac
+      done
+      printf '%s\n' "$raw"
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+join_win_subpath() {
+  local base="$1" sub="$2"
+  case "$base" in
+    \\\\\?\\*)
+      local win_sub="${sub//\//\\}"
+      printf '%s\\%s\n' "${base%\\}" "$win_sub"
+      ;;
+    *)
+      base="${base%/}"
+      base="${base%\\}"
+      printf '%s/%s\n' "$base" "$sub"
+      ;;
+  esac
+}
+
 default_managed_dir() {
   if [ -n "${BP_PCBJAM_DIR:-}" ]; then
     printf '%s\n' "$BP_PCBJAM_DIR"
   elif [ -n "${BP_WASM_RUNTIME_DIR:-}" ]; then
     printf '%s/vendor-gpl/pcbjam\n' "$BP_WASM_RUNTIME_DIR"
-  elif [ -n "${LOCALAPPDATA:-}" ]; then
-    printf '%s/Backplane/wasm-runtimes/vendor-gpl/pcbjam\n' "$LOCALAPPDATA"
   else
+    case "$(uname -s 2>/dev/null || true)" in
+      MINGW*|MSYS*|CYGWIN*)
+        local root=""
+        if root="$(clean_win_dir "${BACKPLANE_PREFIX:-}")"; then
+          join_win_subpath "$root" "wasm-runtimes/vendor-gpl/pcbjam"
+          return 0
+        elif root="$(clean_win_dir "${BACKPLANE_BUILDS:-}")"; then
+          join_win_subpath "$root" "wasm-runtimes/vendor-gpl/pcbjam"
+          return 0
+        elif root="$(clean_win_dir "${LOCALAPPDATA:-}")"; then
+          join_win_subpath "$root" "Backplane/wasm-runtimes/vendor-gpl/pcbjam"
+          return 0
+        fi
+        ;;
+    esac
     printf '%s/backplane/wasm-runtimes/vendor-gpl/pcbjam\n' "${XDG_DATA_HOME:-$HOME/.local/share}"
   fi
 }

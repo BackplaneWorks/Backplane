@@ -129,7 +129,7 @@ impl ClipboardDir {
     fn create() -> Option<Self> {
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).ok()?;
-        let base = crate::plat::cache_base()?.join("backplane");
+        let base = crate::plat::backplane_cache_dir()?;
         std::fs::create_dir_all(&base).ok()?;
         let dir = base.join(format!("studio-{:032x}", u128::from_le_bytes(bytes)));
         let builder = std::fs::DirBuilder::new();
