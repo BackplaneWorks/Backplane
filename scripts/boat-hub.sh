@@ -57,6 +57,7 @@ Restart=always
 RestartSec=5
 KillMode=mixed
 TimeoutStopSec=90
+OOMPolicy=continue
 [Install]
 WantedBy=multi-user.target
 =bp-hub-health.service
