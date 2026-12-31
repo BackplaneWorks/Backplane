@@ -7374,6 +7374,10 @@ gpui.ctx.delete.terms	{n, plural, one {1 terminal in it is closed too.} other {{
 thread.delete.terms	Terminals open in it are closed too.	開いているターミナルも閉じます。	También se cierran las terminales abiertas en él.
 duo.sidebar.hide	Hide sidebar	サイドバーを隠す	Ocultar barra lateral
 duo.sidebar.show	Show sidebar	サイドバーを表示	Mostrar barra lateral
+duo.split	Viewer height	ビューアの高さ	Altura del visor
+duo.split.high	Large	大	Grande
+duo.split.low	Small	小	Pequeña
+duo.split.half	Half	半分	Mitad
 duo.viewer.close	Close viewer	ビューアを閉じる	Cerrar visor
 viewer.box	Box select	範囲選択	Selección por recuadro
 viewer.box.attach	Attach selection	選択を添付	Adjuntar selección
