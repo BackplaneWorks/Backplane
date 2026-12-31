@@ -80,7 +80,7 @@ setup is done from a computer.
 - Owned by the user's Boat account (D1). The hub keeps `alwayson.boat` = `{id, name, size, created, network, url}` and the key in the vault.
 - Settings, Machines shows the always-on machine: status, build, cost this month and plan hours left (today's `update/boathub.rs` rows,
   generalized from the desktop's measurement to the hub's own Boat API calls), Resize, Restart, Delete (two presses, says what it removes).
-- Keep-alive: systemd guard + health timer on the box (as today); this hub checks it every 5 minutes and alerts once if it stays down.
+- Keep-alive: systemd guard + health timer on the box (as today); this hub checks it every 5 minutes. After 15 minutes down it alerts once per outage, even across desktop restarts. A successful probe clears the local `alwayson.alerted` Boat ID. An automatically adopted Boat with no link stays visible without sending alerts unless setup chose Boat hosting.
 - Updates: the box follows the same channel as the hub that made it (releases for users; main builds for the person, as today).
 - Builds/offload use the same Boat account (separate sandboxes, short-lived); nothing in this push beyond storing the account where the
   sandbox backend can read it.
