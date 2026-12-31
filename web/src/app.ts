@@ -111,7 +111,7 @@ import { ViewerPopoutHost, canPopOut, runPopoutWindow } from "./viewer-popout";
 import { overflowEdges } from "./overflow-edges";
 import { parsePopoutHash, popoutTabs, type PopoutSpec } from "./viewer-popout-model";
 import { isSolidCraftCad } from "./viewers/files-model";
-import { mountViewerPane } from "./viewers/viewer-lazy";
+import { mountViewerPane, prefetchViewerPane, ViewerPrefetchGate } from "./viewers/viewer-lazy";
 import { outsideLink } from "./ref-links";
 
 // What the viewer pane and lazy chunks take from this one instead of a second copy (build.ts VIEWER_SHARED / SETTINGS_SHARED)
@@ -1980,11 +1980,18 @@ function mountApp(): void {
       window.location.replace("/");
     }),
   }, hub);
+  const viewerPrefetchGate = new ViewerPrefetchGate((run) => {
+    requestAnimationFrame(() => {
+      const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number }).requestIdleCallback;
+      if (ric) ric(run, { timeout: 2000 });
+      else window.setTimeout(run, 250);
+    });
+  }, () => prefetchViewerPane());
   let prefetched = false;
   function scheduleIdlePrefetch(): void {
     if (prefetched) return;
     prefetched = true;
-    const run = () => { settings.prefetch(); mgmt.prefetch(); };
+    const run = () => { settings.prefetch(); mgmt.prefetch(); viewerPrefetchGate.markBasePrefetched(); };
     requestAnimationFrame(() => {
       const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number }).requestIdleCallback;
       if (ric) ric(run, { timeout: 1500 });
@@ -3421,6 +3428,7 @@ function mountApp(): void {
       seenByHub(threadId, entries);
       threadCache.set(threadId, { entries, ids, olderCursor, review, unanswered, rail: nextRail, hashes, work });
       chat.setThread(th, [...entries, ...localBubbles(threadId, entries)], Boolean(olderCursor), review, unanswered);
+      viewerPrefetchGate.markFirstThreadDrawn();
       wordsBack(entries);
       chat.setParas(parseParas(res.paras));
       workStrip.set(threadId, work);
@@ -3485,6 +3493,7 @@ function mountApp(): void {
       hashes: cached?.hashes ?? {},
     });
     chat.setThread(th, [...entries, ...localBubbles(threadId, entries)], Boolean(olderCursor), review, unanswered);
+    viewerPrefetchGate.markFirstThreadDrawn();
     wordsBack(entries);
 
     try {

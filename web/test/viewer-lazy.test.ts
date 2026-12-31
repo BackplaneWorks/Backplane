@@ -27,7 +27,8 @@ const turn = async (): Promise<void> => { for (let i = 0; i < 6; i++) await Prom
 /** A pane whose chunk comes, or not, when the test says so. A fresh module each time: the chunk is kept for the page's life. */
 let copy = 0;
 async function rig() {
-  const { mountViewerPane } = await import(`../src/viewers/viewer-lazy.ts?${copy++}`) as typeof import("../src/viewers/viewer-lazy");
+  const modLazy = await import(`../src/viewers/viewer-lazy.ts?${copy++}`) as typeof import("../src/viewers/viewer-lazy");
+  const { mountViewerPane, prefetchViewerPane, shouldPrefetchViewer, ViewerPrefetchGate } = modLazy;
   const did: string[] = [], tries: Array<{ n: number; ok: () => void; fail: (e?: Error) => void }> = [];
   let onState: (s: string) => void = () => {}, now = "reconnecting";
   const api = { hub: { getState: () => now, onState: (f: (s: string) => void) => { onState = f; } }, closeViewer: () => { did.push("closed"); } };
@@ -38,7 +39,8 @@ async function rig() {
   const load = (n: number) => new Promise((ok, no) => { tries.push({ n, ok: () => ok(mod), fail: (e = new TypeError("gone")) => no(e) }); });
   const el = new El("div");
   const mount = (c = el) => mountViewerPane(c as never, api as never, () => { did.push("ready"); }, load as never);
-  return { el, did, tries, mount, state: (s: string) => { now = s; onState(s); } };
+  const prefetch = (conn?: { saveData?: boolean; effectiveType?: string } | null) => prefetchViewerPane(load as never, conn);
+  return { el, did, tries, mount, prefetch, shouldPrefetchViewer, ViewerPrefetchGate, state: (s: string) => { now = s; onState(s); } };
 }
 
 describe("the viewer pane's chunk", () => {
@@ -169,5 +171,66 @@ describe("the viewer pane's chunk", () => {
     expect(app).toContain("web.clone.retry");
     expect(pane).not.toContain("web.clone.retry");
     expect(pane.length).toBeLessThan(300_000);
+  });
+
+  test("idle prefetch shares its in-flight fetch with a press and skips saveData / 2g lines", async () => {
+    expect(r.shouldPrefetchViewer({ saveData: true })).toBe(false);
+    expect(r.shouldPrefetchViewer({ effectiveType: "2g" })).toBe(false);
+    expect(r.shouldPrefetchViewer({ effectiveType: "slow-2g" })).toBe(false);
+    expect(r.shouldPrefetchViewer({ effectiveType: "4g", saveData: false })).toBe(true);
+    expect(r.shouldPrefetchViewer(null)).toBe(true);
+
+    // saveData / 2g: prefetch does nothing; open still loads on demand
+    r.prefetch({ saveData: true });
+    r.prefetch({ effectiveType: "2g" });
+    expect(r.tries.length).toBe(0);
+
+    // Normal line: prefetch starts one fetch; pressing open while in flight makes no second fetch
+    r.prefetch({ effectiveType: "4g" });
+    expect(r.tries.length).toBe(1);
+    const pane = r.mount();
+    pane.open("files", "t1");
+    expect(r.tries.length).toBe(1);
+    r.tries[0].ok();
+    await turn();
+    expect(r.did).toEqual(["ready", 'open "files" "t1" -', "header"]);
+  });
+
+  test("a failed idle prefetch stays silent and the next press tries again and shows Retry on failure", async () => {
+    r.prefetch({ effectiveType: "4g" });
+    expect(r.tries.length).toBe(1);
+    r.tries[0].fail();
+    await turn();
+    expect(r.el.has("viewer-pane-failed")).toBe(false);
+
+    const pane = r.mount();
+    pane.open("diff", "t1");
+    expect(r.tries.length).toBe(2);
+    r.tries[1].fail();
+    await turn();
+    expect(r.el.has("viewer-pane-failed")).toBe(true);
+    r.el.button("Retry")!.press[0]();
+    expect(r.tries.length).toBe(3);
+    r.tries[2].ok();
+    await turn();
+    expect(r.did).toEqual(["ready", 'open "diff" "t1" -', "header"]);
+  });
+
+  test("ViewerPrefetchGate waits for both base prefetch and first thread drawn, in either order, once", () => {
+    let scheduled = 0, ran = 0;
+    const g1 = new r.ViewerPrefetchGate((fn) => { scheduled++; fn(); }, () => { ran++; });
+    g1.markBasePrefetched();
+    expect([scheduled, ran]).toEqual([0, 0]);
+    g1.markFirstThreadDrawn();
+    expect([scheduled, ran]).toEqual([1, 1]);
+    g1.markFirstThreadDrawn();
+    expect([scheduled, ran]).toEqual([1, 1]);
+
+    let s2 = 0, r2 = 0;
+    const g2 = new r.ViewerPrefetchGate((fn) => { s2++; fn(); }, () => { r2++; });
+    g2.markFirstThreadDrawn();
+    expect([s2, r2]).toEqual([0, 0]);
+    g2.markBasePrefetched();
+    expect([s2, r2]).toEqual([1, 1]);
   });
 });
