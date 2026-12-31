@@ -1649,6 +1649,14 @@ final class DataClient {
     func shown(_ id: String, hadCopy: Bool) {
         #if DEBUG || BP_MEASURE || targetEnvironment(simulator)
         let t0 = touched.removeValue(forKey: id) ?? DispatchTime.now().uptimeNanoseconds
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["BP_STACK_CHECK"] == "1", hadCopy,
+           let saved = entries[id], saved.contains(where: { $0.tool != nil }),
+           saved.contains(where: { !$0.attachments.isEmpty }),
+           saved.contains(where: { $0.text.contains("```swift") && !$0.links.isEmpty }) {
+            NSLog("BP stack rich thread")
+        }
+        #endif
         NSLog("Backplane open cached=%@ ms=%.1f", String(hadCopy), Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
         #endif
     }
