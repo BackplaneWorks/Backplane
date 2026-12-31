@@ -221,7 +221,7 @@ pub fn read(d: &std::path::Path) -> Vec<File> {
     std::fs::read_dir(d).map(|r| r.flatten().filter_map(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
         if ["gbrjob", "csv", "pdf", "zip", "step"].iter().any(|x| n.to_ascii_lowercase().ends_with(&format!(".{x}"))) || !e.path().is_file() { return None }
-        let t = String::from_utf8_lossy(&std::fs::read(e.path()).ok()?).into_owned();
+        let t = String::from_utf8_lossy(&crate::plat::read_file(e.path()).ok()?).into_owned();
         (is_drill(&n) || layer(&n, &t).is_some()).then_some((n, t))
     }).collect()).unwrap_or_default()
 }

@@ -164,7 +164,7 @@ pub fn read_doc(path: &Path) -> Result<Doc, String> {
         if d.size() > DOC_CAP { return Err(format!("document.json is {} MB, over the {} MB read", d.size() >> 20, DOC_CAP >> 20)) }
         let mut s = String::new(); d.read_to_string(&mut s).map_err(|e| format!("document.json cannot be unpacked ({e})"))?; s
     } else {
-        let b = std::fs::read(path).map_err(|e| format!("cannot read: {e}"))?;
+        let b = crate::plat::read_file(path).map_err(|e| format!("cannot read: {e}"))?;
         let t = String::from_utf8_lossy(&b).into_owned();
         if !t.trim_start().starts_with('{') { return Err("not a SolidCraft design (neither an archive nor JSON)".into()) } t
     };

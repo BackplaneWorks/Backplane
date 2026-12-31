@@ -623,7 +623,7 @@ fn read_set(home: &Path, cwd: &Path) -> Vec<PathBuf> {
     v.push(cwd.join(".backplane/intent.md")); v.push(droot.join(".backplane.json"));
     for f in find_fab(cwd) {
         let p = cwd.join(&f);
-        if let Some(s) = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|o| o.get("sendcutsend").map(|s| (o["source"].clone(), s["flat"].clone()))) {
+        if let Some(s) = crate::plat::read_text(&p).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|o| o.get("sendcutsend").map(|s| (o["source"].clone(), s["flat"].clone()))) {
             let dir = p.parent().map(Path::to_path_buf).unwrap_or_default();
             for x in [s.0, s.1].iter().filter_map(Value::as_str) { v.push(dir.join(x)) }
         }
@@ -722,6 +722,11 @@ impl RpcHandler for FabRpc {
 mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("fab-{n}")) }
+    #[cfg(unix)] #[test] fn a_fab_file_that_is_a_pipe_holds_up_no_card() {
+        let (d, home) = (tmp("pipe"), tmp("pipe-home")); assert!(std::process::Command::new("mkfifo").arg(d.join("x.fab.json")).status().unwrap().success());
+        let (tx, rx) = std::sync::mpsc::channel(); let (at, h) = (d.to_path_buf(), home.to_path_buf()); std::thread::spawn(move || { let _ = tx.send(look_kept(&h, Some(&at), "t", false, "", &[])); });
+        rx.recv_timeout(std::time::Duration::from_secs(20)).expect("the card never came");
+    }
     #[test] fn an_estimate_must_price_every_part_or_the_label_says_incomplete() {
         let ps = parts(&[("a.fab.json".into(), r#"{"name":"Main","kind":"pcb","features":{}}"#.into()), ("b.fab.json".into(), r#"{"name":"Cover","kind":"3dp","features":{}}"#.into())]);
         let full = json!({"label":"from $12","parts":[{"name":"Main","kind":"pcb","from":8,"problems":[]},{"name":"Cover","kind":"3dp","from":4,"problems":[]}]});

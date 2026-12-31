@@ -145,7 +145,7 @@ fn newest_outputs_for(root: &Path, pcb: Option<&str>) -> (Option<checks::Outputs
     let drills = names.iter().filter(|n| n.ends_with(".drl") || n.ends_with(".xln")).map(|n| (n.clone(), crate::plat::read_text(d.join(n)).unwrap_or_default())).collect();
     // the placement file: beside the Gerbers or one folder up (a CPL or -pos/-top-pos csv)
     let pos = [d.clone(), d.parent().map(Path::to_path_buf).unwrap_or_default()].iter().find_map(|dd| std::fs::read_dir(dd).ok()?.flatten().map(|e| e.path()).find(|p| { let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default(); n.ends_with(".csv") && (n.contains("cpl") || n.contains("pos")) }))
-        .and_then(|p| Some((rel(&p), std::fs::read_to_string(&p).ok()?)));
+        .and_then(|p| Some((rel(&p), crate::plat::read_text(&p).ok()?)));
     (Some(checks::Outputs { dir: rel(&d), files: names, layers: fresh::layers_in(&d), drills }), pos)
 }
 
@@ -244,7 +244,7 @@ fn outputs_said(dir: &str, r: Result<fresh::Found, String>, order: bool) -> (Vec
 }
 /// The set in `kept` against the board, each export made in `tmp`.
 fn against_board(cli: &str, pcb: &str, tmp: &Path, kept: &Path) -> Result<fresh::Found, String> {
-    let board = std::fs::read_to_string(pcb).map_err(|e| e.to_string())?;
+    let board = crate::plat::read_text(pcb).map_err(|e| e.to_string())?;
     let r = fresh::compare(&board, &fresh::read(kept), |args| {
         let _ = std::fs::remove_dir_all(tmp); std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
         // (a folder for kicad-cli's drill export ends in a separator)

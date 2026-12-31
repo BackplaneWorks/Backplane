@@ -297,7 +297,7 @@ pub fn status(text: &str, plan: &Plan) -> Value {
 /// Write the section into the project's rules file (a copy hub writes nothing). Answers the new text.
 pub fn write(dru: &Path, plan: &Plan) -> Result<String, String> {
     if crate::copy::on() { return Err(crate::copy::HOME_ONLY.into()) }
-    let old = match std::fs::read(dru) { Ok(b) => String::from_utf8(b).map_err(|_| format!("{} is not UTF-8 text; left as it is", dru.display()))?, Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(), Err(e) => return Err(e.to_string()) };
+    let old = match crate::plat::read_file(dru) { Ok(b) => String::from_utf8(b).map_err(|_| format!("{} is not UTF-8 text; left as it is", dru.display()))?, Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(), Err(e) => return Err(e.to_string()) };
     let new = merge(&old, &plan.section);
     if new != old { let tmp = dru.with_extension("kicad_dru.tmp"); std::fs::write(&tmp, &new).map_err(|e| e.to_string())?; crate::plat::fs::rename(&tmp, dru).map_err(|e| e.to_string())? }
     Ok(new)

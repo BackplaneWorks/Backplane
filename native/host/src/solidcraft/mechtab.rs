@@ -34,7 +34,7 @@ pub fn read(root: &str) -> Option<Tab> {
     if root.is_empty() { return None }
     let f = file(root);
     if !std::fs::symlink_metadata(&f).is_ok_and(|m| m.is_file() && m.len() <= 1 << 20) { return None }
-    serde_json::from_slice::<Tab>(&std::fs::read(f).ok()?).ok().map(Tab::clean).filter(|t| !t.is_empty())
+    serde_json::from_slice::<Tab>(&crate::plat::read_file(f).ok()?).ok().map(Tab::clean).filter(|t| !t.is_empty())
 }
 /// `.backplane.json` as it reads with the project's list over it: `mech` and `mechShow` changed, `mechHide` and `mechOnly` added.
 pub fn over(root: &str, mut config: Value) -> Value {
