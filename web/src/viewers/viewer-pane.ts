@@ -254,7 +254,7 @@ function isNonPlotPane(p: string): boolean {
 }
 
 export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
-  open: (kind: string, threadId: string, target?: { path?: string; line?: number }) => void;
+  open: (kind: string, threadId: string, target?: { path?: string; line?: number; files?: () => Promise<ViewerFilesReply> }) => void;
   close: () => void;
   reconcileHas: (has: RailHas) => void;
   refreshHeader: () => void;
@@ -1939,7 +1939,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     overflow = false;
   }
 
-  async function startWatch(force: boolean, legacy = false): Promise<void> {
+  async function startWatch(force: boolean, legacy = false, files?: () => Promise<ViewerFilesReply>): Promise<void> {
     if (!threadId || !page) return;
     const gen = ++watchGen;
     recovering.clear();
@@ -2028,7 +2028,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
     if (!filesInfo.root) {
       const reqThread = threadId;
       if (page === "board" || page === "schematic") {
-        void api.hub.rpc<ViewerFilesReply>("viewer.files", { thread: reqThread }).then(
+        void (files?.() ?? api.hub.rpc<ViewerFilesReply>("viewer.files", { thread: reqThread })).then(
           (vf) => {
             if (gen !== watchGen || reqThread !== threadId) return;
             filesInfo = vf || {};
@@ -2496,7 +2496,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
   window.addEventListener("keydown", onKeyDown);
 
   return {
-    open(kind: string, nextThread: string, target?: { path?: string; line?: number }) {
+    open(kind: string, nextThread: string, target?: { path?: string; line?: number; files?: () => Promise<ViewerFilesReply> }) {
       // the thread opened again, as after each reconnect: the terminal looks after its own line, and anew it would lose the chosen shell and take the focus
       if (kind === "terminal" && page === kind && nextThread === threadId && activeTerm) return;
       if (nextThread !== threadId) {
@@ -2565,7 +2565,7 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
       selectedPath = nextPath;
       filesTarget = kind === "files" && target?.path ? { path: target.path, line: target.line } : undefined;
       if (kind === "mech" && selectedPath) selectedMech = selectedPath;
-      void startWatch(false);
+      void startWatch(false, false, target?.files);
     },
     reconcileHas(has: RailHas) {
       if (page && !pageHasBacking(page, has)) {

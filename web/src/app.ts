@@ -1,3 +1,4 @@
+import { sidebarDesign, designFiles, type DesignFiles, type DesignPaths } from "./sidebar-design";
 import type { Params, Plain, Sent } from "./methods";
 import { pathIcon } from "./dom";
 import { openEditor, opensProgram } from "./editor";
@@ -160,7 +161,7 @@ export interface ViewerHostApi {
 }
 
 export type ViewerMountFn = (el: HTMLElement, api: ViewerHostApi) => {
-  open: (kind: string, threadId: string, target?: { path?: string; line?: number }) => void;
+  open: (kind: string, threadId: string, target?: { path?: string; line?: number; files?: DesignFiles }) => void;
   close: () => void;
   reconcileHas?: (has: RailHas) => void;
   refreshHeader?: () => void;
@@ -906,6 +907,24 @@ function mountApp(): void {
     return true;
   }
 
+  const quickDesign = sidebarDesign({
+    current: () => homeProjectId || selectedSwarmId ? "" : selectedThreadId,
+    generation: () => threadGen,
+    visible: (id, kind) => {
+      const out = popout.state();
+      return out ? out.thread === id && out.kind === kind
+        : activeRailKind === kind && !viewerEl.classList.contains("bp-hidden");
+    },
+    focus: () => { if (popout.state()) popout.focus(); },
+    create: createThread,
+    select: (id, show) => openThread(id, false, null, show),
+    open: (kind, id, files) => {
+      if (popout.state()) popout.setContext(popoutContext(id));
+      else if (files) closeSecondaryViewer(false);
+      openViewer(kind, id, undefined, true, files);
+    },
+  });
+
   const sidebar = new SidebarView(sidebarEl, {
     onSelectThread: (id) => {
       if (id === selectedThreadId && threadSubId !== null) {
@@ -976,17 +995,9 @@ function mountApp(): void {
       sidebar.setData(projects, threads, bots, rooms);
     },
     onQuickOpenViewer: (projectId, kind) => {
-      const existing = threads.find((th) => th.project === projectId && !th.archived && !th.swarm);
-      const go = async (): Promise<void> => {
-        if (existing) await openThread(existing.id);
-        else await createThread(projectId);
-        if (selectedThreadId) {
-          activeRailKind = kind;
-          rail.setActive(kind);
-          viewerController?.open(kind, selectedThreadId);
-        }
-      };
-      void go();
+      const existing = threads.find(th => th.project === projectId && !th.archived && !th.swarm && th.id === selectedThreadId)
+        ?? threads.find(th => th.project === projectId && !th.archived && !th.swarm);
+      void quickDesign(projectId, existing?.id, kind);
     },
     onThreadAct: (id, action) => { void runThreadAct(id, action); },
     onSnoozeRow: (value) => {
@@ -2595,7 +2606,8 @@ function mountApp(): void {
     kind: string,
     overrideThreadId?: string,
     target?: { path?: string; line?: number },
-    persist = true
+    persist = true,
+    files?: DesignFiles,
   ): void {
     const targetThread = overrideThreadId || activeViewerThread();
     if (!targetThread) return;
@@ -2645,7 +2657,7 @@ function mountApp(): void {
       });
     }
     // PR #1367 rule (3): direct destination open replaces active watch without a separate stop first.
-    viewerController.open(kind, targetThread, target);
+    viewerController.open(kind, targetThread, files ? { ...target, files } : target);
     viewerController.refreshHeader?.();
     scheduleRailRefresh();
   }
@@ -3193,7 +3205,7 @@ function mountApp(): void {
   /** Finished paragraphs of a reply being written, from a hub that has them (live-paras.ts). */
   const askParas = () => (hub.hasFeature("paras") ? { paras: 1 } : {});
 
-  async function openThread(threadId: string, keepHome = false, preloadedOpen: Promise<ThreadOpenReply> | null = null): Promise<void> {
+  async function openThread(threadId: string, keepHome = false, preloadedOpen: Promise<ThreadOpenReply> | null = null, showDesign?: (files?: DesignFiles) => void): Promise<void> {
     if (!keepHome) closeProjectHome();
     closeSwarm();
     const matchedBot = bots.find((b) => b.thread === threadId);
@@ -3269,8 +3281,10 @@ function mountApp(): void {
     if (!keepHome && th?.project) {
       projectHostThread.set(rawProjectId(th.project), threadId);
     }
+    const files = showDesign ? designFiles(() => hub.rpc<DesignPaths>("viewer.files", { thread: threadId })) : undefined;
     if (!keepHome) {
-      restoreHostPaneState(threadId);
+      if (showDesign) showDesign(files);
+      else restoreHostPaneState(threadId);
     }
     watchThreadBrowser(threadId);
     workStrip.set(threadId, cached?.work ?? null);
@@ -3380,7 +3394,7 @@ function mountApp(): void {
           chat.setReview(nextReview);
         }).catch(() => {});
       }
-      void watchMgmtForThread(threadId, gen);
+      void watchMgmtForThread(threadId, gen, files);
       if (!keepHome) {
         viewerController?.refreshHeader?.();
         secondaryViewerController?.refreshHeader?.();
@@ -3461,14 +3475,14 @@ function mountApp(): void {
     if (gen !== threadGen) return;
 
     if (!keepHome) void refreshRail(threadId, gen);
-    void watchMgmtForThread(threadId, gen);
+    void watchMgmtForThread(threadId, gen, files);
     if (!keepHome) {
       viewerController?.refreshHeader?.();
       secondaryViewerController?.refreshHeader?.();
     }
   }
 
-  async function watchMgmtForThread(threadId: string, gen: number): Promise<void> {
+  async function watchMgmtForThread(threadId: string, gen: number, shared?: DesignFiles): Promise<void> {
     if (!threadId || !hub.hasFeature("mgmt")) {
       if (gen === threadGen) mgmt.clear();
       return;
@@ -3477,7 +3491,7 @@ function mountApp(): void {
     let projectPath = th?.project ? (projects.find((p) => p.id === th.project)?.root ?? "") : "";
     if (!projectPath && hub.hasFeature("viewers")) {
       try {
-        const files = await hub.rpc<{ root?: string; pcb?: string; sch?: string }>("viewer.files", { thread: threadId });
+        const files = shared ? await shared() : await hub.rpc<DesignPaths>("viewer.files", { thread: threadId });
         if (gen !== threadGen) return;
         projectPath = files.pcb || files.sch || files.root || "";
       } catch { /* ignore */ }
@@ -3536,14 +3550,15 @@ function mountApp(): void {
     }
   }
 
-  async function createThread(projectId: string): Promise<void> {
+  async function createThread(projectId: string, select?: (id: string) => Promise<void>): Promise<void> {
     try {
       const res = await hub.rpc<{ thread?: ThreadItem }>("thread.create", { project: projectId });
       if (res.thread) {
         threads = [res.thread, ...threads.filter((x) => x.id !== res.thread!.id)];
         sidebar.setData(projects, threads, bots, rooms);
         void refreshSections();
-      void focusView.refresh();
+        void focusView.refresh();
+        if (select) return await select(res.thread.id);
         await openThread(res.thread.id);
         composer.focus();
       }

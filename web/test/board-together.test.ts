@@ -1,8 +1,24 @@
+import { sidebarDesign, designFiles } from "../src/sidebar-design";
 import { describe, expect, mock, test } from "bun:test";
 import { installFakeDom } from "./md-swarm.test";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: { en: {} } }));
 
+// Substitute only the lazy editor UI. Its real loader still issues the scene request.
+const { KicadWebEditor } = await import("../src/viewers/kicad-editor");
+mock.module("/assets/kicad-editor.js", () => ({
+  KicadWebEditor: class {
+    root = document.createElement("div");
+    loadSeq = 0;
+    constructor(readonly cb: unknown) {}
+    loadScene() { return KicadWebEditor.prototype.loadScene.call(this as any); }
+    destroy() { this.root.remove(); }
+    setStatus() {}
+    renderAll() {}
+    renderPanel() {}
+    renderTopBar() {}
+  },
+}));
 const { mountViewerPane } = await import("../src/viewers/viewer-pane");
 
 function setupViewerDom(): () => void {
@@ -168,4 +184,109 @@ describe("viewer-pane board-together", () => {
     pane.close();
     } finally { restore(); }
   });
+});
+
+
+
+describe("sidebar design shortcuts", () => {
+  async function exercise(run: (f: ReturnType<typeof fixture>) => Promise<void>) {
+    const restore = setupViewerDom();
+    const f = fixture();
+    try { await run(f); } finally { f.close(); restore(); }
+  }
+
+  function fixture() {
+    const host = document.createElement("div");
+    host.classList.add("bp-hidden");
+    let thread = "first", generation = 0, rail = "";
+    const calls: string[] = [];
+    let pane: ReturnType<typeof mountViewerPane> | undefined;
+    const state = { detached: false, wait: Promise.resolve(), creating: Promise.resolve() };
+    const click = sidebarDesign({
+      current: () => thread,
+      generation: () => generation,
+      visible: (id, kind) => id === thread && rail === kind && (state.detached || !host.classList.contains("bp-hidden")),
+      focus: () => {},
+      select: async (id, show) => {
+        generation++;
+        thread = id;
+        const files = designFiles(async () => {
+          calls.push("viewer.files");
+          return { root: "/demo", pcb: "a.kicad_pcb", sch: "a.kicad_sch" };
+        });
+        show(files);
+        await files(); // The management strip needs the same paths.
+        await state.wait;
+      },
+      create: async (project, select) => { await state.creating; await select("new-" + project); },
+      open: (kind, id, files) => {
+        rail = kind;
+        if (!state.detached) host.classList.remove("bp-hidden");
+        pane ??= mountViewerPane(host, {
+          hub: {
+            rpc: (m: string) => {
+              calls.push(m);
+              if (m === "viewer.files") return Promise.resolve({ root: "/demo", pcb: "a.kicad_pcb", sch: "a.kicad_sch" });
+              return new Promise(() => {});
+            },
+            onFrame: () => () => {}, onBinary: () => () => {}, onState: () => () => {},
+            hasFeature: () => false, getState: () => "connected",
+          },
+          onClose() {}, onPageChange() {},
+        } as any);
+        pane.open(kind, id, { files });
+      },
+    });
+    return {
+      state, click, calls, hide: () => host.classList.add("bp-hidden"), close: () => pane?.close(),
+      async check(id: string, kind: string, count = 1) {
+        await Bun.sleep(0);
+        expect(thread).toBe(id);
+        expect(rail).toBe(kind);
+        expect(host.classList.contains("bp-hidden")).toBe(state.detached);
+        expect(!!host.querySelector(".bp-v-overlay")).toBe(true);
+        for (const method of ["viewer.files", "viewer.watch", "kicad.blood.scene"]) {
+          expect(calls.filter(m => m === method).length, method).toBe(count);
+        }
+      },
+    };
+  }
+
+  for (const kind of ["board", "schematic"] as const) {
+    test(kind + " mounts a new pane", () => exercise(async f => {
+      await f.click("p", "first", kind);
+      await f.check("first", kind);
+    }));
+    test(kind + " creates a thread", () => exercise(async f => {
+      await f.click("p", undefined, kind);
+      await f.check("new-p", kind);
+    }));
+    for (const mode of ["hidden", "other tab", "same tab restored", "pop-out", "already shown"]) {
+      test(kind + " from " + mode, () => exercise(async f => {
+        await f.click("a", "first", mode === "other tab" ? (kind === "board" ? "schematic" : "board") : kind);
+        await Bun.sleep(0);
+        f.calls.length = 0;
+        if (mode === "hidden") f.hide();
+        if (mode === "pop-out") { f.hide(); f.state.detached = true; }
+        const id = mode === "already shown" ? "first" : "second";
+        await f.click("b", id, kind);
+        await f.check(id, kind, id === "first" ? 0 : 1);
+      }));
+    }
+  }
+  for (const late of ["thread", "creation"]) {
+    test("late " + late + " cannot move the rail", () => exercise(async f => {
+      const gate = Promise.withResolvers<void>();
+      if (late === "thread") f.state.wait = gate.promise;
+      else f.state.creating = gate.promise;
+      const old = f.click("p", late === "thread" ? "slow" : undefined, "board");
+      await Bun.sleep(0);
+      f.state.wait = Promise.resolve();
+      f.calls.length = 0;
+      await f.click("q", "latest", "schematic");
+      gate.resolve();
+      await old;
+      await f.check("latest", "schematic");
+    }));
+  }
 });
