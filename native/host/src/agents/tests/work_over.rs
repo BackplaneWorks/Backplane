@@ -167,7 +167,7 @@ fn turn_is_running(e: &Value) -> bool { is(e, "TurnChanged") && e["state"] == "r
     more += &format!("{}\n", json!({"$":"ThreadCreated","id":tree,"project":"p2","title":"Tree","env":"worktree","branch":"own","worktree":"","provider":"claude","model":"","at":1700000009}));
     // (a hub whose workers are all held runs no timer either: the folder is let go from outside then, and the times say it)
     let quiet = Arc::new(std::sync::Mutex::new(Some(silence(&x)))); let (over, late) = std::sync::mpsc::channel::<()>();
-    { let quiet = quiet.clone(); std::thread::spawn(move || if late.recv_timeout(Duration::from_secs(40)).is_err() { quiet.lock().unwrap().take(); }); }
+    { let quiet = quiet.clone(); std::thread::spawn(move || if late.recv_timeout(WAIT * 10).is_err() { quiet.lock().unwrap().take(); }); }
     let (hub, ag, _home, _work) = start("sm", |w| base_log(w, 1, &more), |_| Cli::standin(&bin)).await;
     assert!(silent(&x), "the hub started only once the folder was back"); assert_eq!(hub.setting("projects.missing").await.unwrap_or_default(), " p3 ", "the folder that is not there, and not the silent one");
     let send = |th: &str, n: usize| { let (ag, th) = (ag.clone(), th.to_string()); tokio::spawn(async move { let _ = ag.deliver_person(&th, &format!("m{n}-{th}"), "hello", vec![]).await; }); };

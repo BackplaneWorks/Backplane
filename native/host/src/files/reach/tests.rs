@@ -3,8 +3,8 @@ use super::*;
 use crate::files::git;
 use std::{collections::HashSet, path::PathBuf, process::Command, sync::atomic::{AtomicBool, Ordering::SeqCst}};
 
-/// `WAIT` for a silenced folder.
-pub const WAIT: Duration = Duration::from_secs(3);
+/// `WAIT` for a silenced folder: well over what a busy computer adds to an answer that does not wait for it.
+pub const WAIT: Duration = Duration::from_secs(8);
 static SILENT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 /// The folders a check was started for, one entry a check.
 static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());

@@ -61,6 +61,8 @@ fn lines(ev: &[Value]) -> String { ev.iter().map(|e| format!("{e}\n")).collect()
     let from = len(&hub).await; assert!(ag.tool_launch(T1, &json!({"prompt":ASK})).await.0); check(log_from(&hub, from).await, "launch");
     let from = len(&hub).await; assert!(ag.tool_delegate(T1, &json!({"prompt":ASK})).await.0); check(log_from(&hub, from).await, "delegate");
     let from = len(&hub).await; let r = rpc(&hub, "bots.give", json!({"thread":T1,"text":"%fixture go on"})).await; assert_eq!(r["ok"], true, "{r}"); check(until(&hub, from, 60, |ev| ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().unwrap_or("").starts_with("Given to a new thread"))).await, "give");
-    let from = len(&hub).await; let (ok, r) = ag.tool_launch(T1, &json!({"prompt":""})).await; assert!(!ok, "{r}"); assert_eq!(len(&hub).await, from, "a refused one owes nothing");
+    let from = len(&hub).await; let (ok, r) = ag.tool_launch(T1, &json!({"prompt":""})).await; assert!(!ok, "{r}");
+    // (the threads made above may still write)
+    let ev = log_from(&hub, from).await; assert!(!ev.iter().any(|e| is(e, "ThreadCreated") || is(e, "SettingSet") && e["key"].as_str().unwrap_or("").starts_with("words.") && e["value"] != ""), "a refused one owes nothing: {ev:?}");
     ag.shutdown();
 }

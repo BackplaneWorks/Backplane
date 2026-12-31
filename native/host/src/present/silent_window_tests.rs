@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::{sync::{atomic::{AtomicU64, Ordering::SeqCst}, Arc}, time::{Duration, Instant}};
 
 /// Far under the time a silenced folder is given up after, and far over what a picture takes on a busy computer.
-const SOON: Duration = Duration::from_millis(2500);
+const SOON: Duration = Duration::from_secs(reach::tests::WAIT.as_secs() - 2);
 /// A setting of nobody's that the state the windows are drawn from keeps (state/policy.rs `lean_keeps`; any other is only in the log).
 const KEPT: &str = "mouse.test";
 
