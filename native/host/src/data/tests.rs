@@ -4234,6 +4234,13 @@ async fn launched_thread_links_push_live_and_persist_across_reload() {
     assert_eq!(say_reloaded["launched"][0]["threadId"], "t2");
     assert_eq!(say_reloaded["launched"][0]["label"], "%alpha · Second");
     assert_eq!(say_reloaded["launched"][0]["url"], "backplane://thread/t2");
+
+    hub2.commit(&json!({"$":"ThreadProjectSet","id":"t2","project":"p2","at":1700000027})).await.unwrap();
+    let moved = entries(&hub2, &json!({"thread": "t1"})).await.unwrap();
+    let launch = &moved["entries"].as_array().unwrap().iter().find(|e| e["id"] == "say1").unwrap()["launched"][0];
+    assert_eq!(launch["label"], "%beta · Second");
+    assert_eq!(launch["projectId"], "p2");
+    assert_eq!(launch["url"], "backplane://thread/t2");
 }
 
 /// Answers a list of 60 rows, one of them with the number of times it was asked, seven a list; refuses at the fifth.

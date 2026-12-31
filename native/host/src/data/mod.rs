@@ -1594,19 +1594,9 @@ async fn enrich_launched(hub: &Hub, th: &str, entries: &mut [Value]) {
     if map.is_empty() {
         return;
     }
-    let mut need_tids: Vec<String> = Vec::new();
-    let mut need_pids: Vec<String> = Vec::new();
-    for raw in map.values() {
-        for r in crate::present::launched::parse_records(raw) {
-            if !r.thread_id.is_empty() && !need_tids.contains(&r.thread_id) {
-                need_tids.push(r.thread_id);
-            }
-            if !r.project_id.is_empty() && !need_pids.contains(&r.project_id) {
-                need_pids.push(r.project_id);
-            }
-        }
-    }
-    let (titles, projs) = live_launched_names(hub, &need_tids, &need_pids).await;
+    let tids = map.values().flat_map(|raw| crate::present::launched::parse_records(raw))
+        .map(|r| r.thread_id).collect();
+    let live = live_launched_names(hub, &tids).await;
     for en in entries.iter_mut() {
         if !matches!(en["kind"].as_str(), Some("user" | "assistant")) {
             continue;
@@ -1619,12 +1609,7 @@ async fn enrich_launched(hub: &Hub, th: &str, entries: &mut [Value]) {
         let Some(raw) = map.get(&k) else { continue };
         let text = en["text"].as_str().unwrap_or("");
         let push_urls = crate::present::launched::push_urls(en.get("push"));
-        let items = crate::present::launched::for_entry(raw, text, &push_urls, |tid, pid| {
-            (
-                titles.get(tid).cloned().unwrap_or_default(),
-                projs.get(pid).cloned().unwrap_or_default(),
-            )
-        });
+        let items = crate::present::launched::for_entry(raw, text, &push_urls, |tid| live.get(tid).cloned());
         if !items.is_empty() {
             en["launched"] = Value::Array(items);
         }
@@ -1650,11 +1635,7 @@ fn enrich_launched_far(hub: &Hub, th: &str, entries: &mut [Value]) {
             let Some(raw) = st.settings.get(&k) else { continue };
             let text = en["text"].as_str().unwrap_or("");
             let push_urls = crate::present::launched::push_urls(en.get("push"));
-            let items = crate::present::launched::for_entry(raw, text, &push_urls, |tid, pid| {
-                let t = st.threads.get(tid).map(|x| x.title.clone()).unwrap_or_default();
-                let p = st.projects.get(pid).map(|x| x.title.clone()).unwrap_or_default();
-                (t, p)
-            });
+            let items = crate::present::launched::for_entry(raw, text, &push_urls, |tid| crate::present::launched::live(st, tid));
             if !items.is_empty() {
                 en["launched"] = Value::Array(items);
             }
@@ -1662,37 +1643,19 @@ fn enrich_launched_far(hub: &Hub, th: &str, entries: &mut [Value]) {
     });
 }
 
-async fn live_launched_names(
-    hub: &Hub,
-    tids: &[String],
-    pids: &[String],
-) -> (HashMap<String, String>, HashMap<String, String>) {
-    if tids.is_empty() && pids.is_empty() {
-        return (HashMap::new(), HashMap::new());
-    }
-    if let Some(pair) = crate::statehost::with_state_of(hub, |st| {
-        let ts: HashMap<String, String> = tids
-            .iter()
-            .filter_map(|id| st.threads.get(id).map(|t| (id.clone(), t.title.clone())))
-            .collect();
-        let ps: HashMap<String, String> = pids
-            .iter()
-            .filter_map(|id| st.projects.get(id).map(|p| (id.clone(), p.title.clone())))
-            .collect();
-        (ts, ps)
+async fn live_launched_names(hub: &Hub, tids: &HashSet<String>) -> HashMap<String, crate::present::launched::Live> {
+    if tids.is_empty() { return HashMap::new() }
+    if let Some(names) = crate::statehost::with_state_of(hub, |st| {
+        tids.iter().filter_map(|id| crate::present::launched::live(st, id).map(|v| (id.clone(), v))).collect()
     }) {
-        return pair;
+        return names;
     }
     let m = hub.model().await;
-    let ts: HashMap<String, String> = tids
-        .iter()
-        .filter_map(|id| m.threads.get(id).map(|t| (id.clone(), t.title.clone())))
-        .collect();
-    let ps: HashMap<String, String> = pids
-        .iter()
-        .filter_map(|id| m.projects.get(id).map(|p| (id.clone(), p.title.clone())))
-        .collect();
-    (ts, ps)
+    tids.iter().filter_map(|id| {
+        let t = m.threads.get(id).filter(|t| !t.deleted)?;
+        let name = m.projects.get(&t.project).map(|p| p.title.clone()).unwrap_or_default();
+        Some((id.clone(), crate::present::launched::Live { title: t.title.clone(), project: t.project.clone(), name }))
+    }).collect()
 }
 
 /// Live entry update when `launched.msg.<th_id>/<msg_id>` is written: re-send the full target entry
@@ -1740,17 +1703,11 @@ async fn launched_push(hub: &Hub, th: &str, msg_id: &str, raw_val: &str) -> Opti
         }
     }
     let recs = crate::present::launched::parse_records(raw_val);
-    let tids: Vec<String> = recs.iter().map(|x| x.thread_id.clone()).filter(|s| !s.is_empty()).collect();
-    let pids: Vec<String> = recs.iter().map(|x| x.project_id.clone()).filter(|s| !s.is_empty()).collect();
-    let (titles, projs) = live_launched_names(hub, &tids, &pids).await;
+    let tids = recs.into_iter().map(|r| r.thread_id).collect();
+    let live = live_launched_names(hub, &tids).await;
     let text = en["text"].as_str().unwrap_or("");
     let push_urls = crate::present::launched::push_urls(en.get("push"));
-    let items = crate::present::launched::for_entry(raw_val, text, &push_urls, |tid, pid| {
-        (
-            titles.get(tid).cloned().unwrap_or_default(),
-            projs.get(pid).cloned().unwrap_or_default(),
-        )
-    });
+    let items = crate::present::launched::for_entry(raw_val, text, &push_urls, |tid| live.get(tid).cloned());
     if !items.is_empty() {
         en["launched"] = Value::Array(items);
     }
