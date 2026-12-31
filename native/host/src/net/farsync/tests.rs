@@ -305,3 +305,70 @@ async fn with_a_mirror(tag: &str, link: &str) -> (Arc<Hub>, Arc<FarSync>, crate:
     }).await.expect("the views are told");
     replay.await.unwrap();
 }
+
+// ---- what is stored is shown, wherever the one who waits for a batch is cut ----
+/// The titles of the link's threads the views have, and whether the store holds more than that.
+fn shown(hub: &Arc<Hub>, link: &str) -> Vec<String> {
+    let mut v: Vec<String> = hub.mirrors().with_link(link, |s| s.threads.values().filter(|t| !t.deleted).map(|t| t.title.clone()).collect()).unwrap_or_default(); v.sort(); v
+}
+/// Polls `f` until it has waited `waits` times and drops it there. Whether it came to its end before.
+async fn cut_at<T>(waits: usize, f: impl std::future::Future<Output = T>) -> bool {
+    let (mut f, mut n) = (Box::pin(f), 0);
+    std::future::poll_fn(move |cx| { if f.as_mut().poll(cx).is_ready() { return std::task::Poll::Ready(true) } n += 1; if n == waits { std::task::Poll::Ready(false) } else { std::task::Poll::Pending } }).await
+}
+/// A connection that ends cuts the one who waits for its batch, at any of its waits: the threads that are on the disk are in the views too, with
+/// nothing more from that machine. For an ordinary batch, and for one of another history (which starts the mirror over).
+#[tokio::test] async fn far_a_batch_whose_connection_ends_at_any_wait_is_shown_as_it_is_stored() {
+    for (tag, epoch) in [("cutsame", "e"), ("cutother", "new")] {
+        let link = format!("L{tag}"); let mut waits = 1;
+        loop {
+            let (hub, fs, _h, _b) = with_a_mirror(&format!("{tag}{waits}"), &link).await;
+            let (since, items) = if epoch == "e" { (2, vec![thread_item(3, "u"), titled(4, "u", "late")]) } else { (0, vec![thread_item(1, "t"), titled(2, "t", "first"), thread_item(3, "u"), titled(4, "u", "late")]) };
+            let done = cut_at(waits, fs.take(&hub, &link, epoch, since, 4, items)).await;
+            // (the bound is only for the failing case: what was cut goes on by itself or never)
+            for _ in 0..200 { if fs.store.head(&link) == 4 && shown(&hub, &link) == ["first", "late"] { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+            assert_eq!((fs.store.head(&link), shown(&hub, &link)), (4, vec!["first".to_string(), "late".into()]), "{tag}: cut at wait {waits}: stored to 4, shown");
+            if done { break }
+            waits += 1; assert!(waits < 100);
+        }
+        assert!(waits > 1, "{tag}: it was cut at least once");
+    }
+}
+/// The batch of a new connection waits for the old one's, which goes on after its connection ended while it had not even begun.
+#[tokio::test] async fn far_the_next_connections_batch_comes_after_the_cut_one() {
+    let (hub, fs, _h, _b) = with_a_mirror("cutnext", "Lcutnext").await;
+    let gate = hub.mirror_gate().await;
+    assert!(!cut_at(1, fs.take(&hub, "Lcutnext", "e", 2, 3, vec![titled(3, "t", "second")])).await);
+    for _ in 0..20 { tokio::task::yield_now().await } // (it stands at the gate)
+    let next = { let (hub, fs) = (hub.clone(), fs.clone()); tokio::spawn(async move { fs.take(&hub, "Lcutnext", "e", 3, 4, vec![titled(4, "t", "third")]).await.unwrap() }) };
+    for _ in 0..20 { tokio::task::yield_now().await }
+    drop(gate);
+    assert!(!next.await.unwrap(), "no gap: the cut batch was taken before it");
+    assert_eq!((fs.store.head("Lcutnext"), shown(&hub, "Lcutnext")), (4, vec!["third".to_string()]));
+}
+/// More on the disk than in the views, by whatever way: the next batch shows all of it, also an empty one (what a link that comes up asks for and gets).
+/// Then batches are folded one by one again.
+#[tokio::test] async fn far_what_is_on_the_disk_and_not_shown_is_shown_when_the_link_comes_up() {
+    let (hub, _spy, order, h) = spy_hub("behind", false).await; let b = node("nbehind", false).await;
+    let store = FarStore::open(&h).unwrap(); hub.set_mirror_feed(Arc::new(Refeed(store.clone())));
+    let fs = FarSync::new(store.clone(), b.p.clone());
+    fs.take(&hub, "Lb", "e", 0, 2, vec![thread_item(1, "t"), titled(2, "t", "first")]).await.unwrap(); assert!(!store.behind("Lb"));
+    store.take("Lb", "e", 2, 4, &[thread_item(3, "u"), titled(4, "u", "late")]).unwrap();
+    assert!(store.behind("Lb") && shown(&hub, "Lb") == ["first"]);
+    let mut told = hub.changed.subscribe();
+    assert!(!fs.take(&hub, "Lb", "e", 4, 4, vec![]).await.unwrap());
+    assert_eq!(shown(&hub, "Lb"), ["first", "late"]); assert!(!store.behind("Lb")); assert!(told.try_recv().is_ok(), "the views draw again");
+    order.lock().unwrap().clear();
+    fs.take(&hub, "Lb", "e", 4, 5, vec![titled(5, "u", "later")]).await.unwrap();
+    assert_eq!(*order.lock().unwrap(), ["changes:1"], "only the new event"); assert_eq!(shown(&hub, "Lb"), ["first", "later"]);
+}
+/// A batch that stood at the gate while its machine was removed does not make the mirror again.
+#[tokio::test] async fn far_a_batch_of_a_machine_removed_meanwhile_is_not_taken() {
+    let a = node("fgone1", false).await; let (b, fs) = mirror("fgone2").await; let link = linked(&a, &b).await;
+    let gate = b.hub.mirror_gate().await;
+    let late = { let (hub, fs, l) = (b.hub.clone(), fs.clone(), link.clone()); tokio::spawn(async move { fs.take(&hub, &l, "e", 0, 1, vec![thread_item(1, "t")]).await }) };
+    for _ in 0..20 { tokio::task::yield_now().await }
+    b.hub.commit(&crate::net::start::unpeer_event(&link, 9)).await.unwrap(); settle().await;
+    drop(gate);
+    assert!(late.await.unwrap().is_err()); assert!(fs.store.links().is_empty() && shown(&b.hub, &link).is_empty());
+}
