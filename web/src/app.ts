@@ -3183,7 +3183,7 @@ function mountApp(): void {
 
     if (canOpenTarget) {
       // a reconnect while a project's home or a swarm is on show: the thread under it is opened again, the page stays
-      await openThread(targetId, homeProjectId !== "" || selectedSwarmId !== "", preloadedOpen, undefined, preloadedOpen ? earlyReview : null);
+      await openThread(targetId, homeProjectId !== "" || selectedSwarmId !== "", preloadedOpen, undefined, preloadedOpen ? earlyReview : null, true);
     } else {
       selectedThreadId = ""; watchThreadBrowser(""); void sandboxBadge.refresh();
       composer.setPickerContext("");
@@ -3232,6 +3232,7 @@ function mountApp(): void {
     preloadedOpen: Promise<ThreadOpenReply> | null = null,
     showDesign?: (files?: DesignFiles) => void,
     preloadedReview: Promise<{ review?: ReviewBar | null }> | null = null,
+    byPage = false, // the page opens it (first load, reconnect), not the person: an open drawer and model picker stay
   ): Promise<void> {
     if (!keepPage) { closeProjectHome(); closeSwarm(); }
     const matchedBot = bots.find((b) => b.thread === threadId);
@@ -3292,7 +3293,7 @@ function mountApp(): void {
       composer.dismissPopup();
       composer.resetSkillPills();
     }
-    composer.closeModelPicker();
+    if (!byPage) composer.closeModelPicker();
     composer.setPickerContext(threadId);
     const cached = threadCache.get(threadId);
     olderCursor = cached?.olderCursor ?? null;
@@ -3300,7 +3301,7 @@ function mountApp(): void {
     seenOlderCursors.clear();
     try { localStorage.setItem("bp.lastThread", threadId); } catch { /* ignore */ }
     sidebar.setSelected(threadId);
-    sidebarEl.classList.remove("bp-sidebar-open");
+    if (!byPage) sidebarEl.classList.remove("bp-sidebar-open");
     updateHeader();
 
     let th = threads.find((x) => x.id === threadId) ?? null;
