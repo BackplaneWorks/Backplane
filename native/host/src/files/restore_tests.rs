@@ -598,3 +598,18 @@ async fn r126_merge_ignores_attribute_whitespace_and_names_only_five_files() {
     assert!(!git::failed(&result), "{result}");
     assert_eq!(git(&d, &["log", "-1", "--format=%P"]).split_whitespace().count(), 2);
 }
+
+#[tokio::test]
+async fn r126_a_paused_rebase_keeps_the_resolution_on_both_restore_routes() {
+    let d = crate::plat::tmp::dir("restore-busy");
+    git(&d, &["init", "-qb", "main"]);
+    put(&d, "file", "original"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "base"]);
+    git(&d, &["update-ref", &git::checkpoint_ref("t", 0), "HEAD"]);
+    fs::create_dir(d.join(".git/rebase-merge")).unwrap();
+    let top = d.to_str().unwrap(); put(&d, "file", "resolution");
+    let revert = git::checkpoint_revert(top, "t", 0).await;
+    let restore = restore(top, "t", "HEAD", "turn", true).await;
+    assert!(git::failed(&revert) && revert.contains("git rebase --abort"), "{revert}");
+    assert!(restore.err().is_some_and(|e| e.contains("git rebase --abort")));
+    assert_eq!(fs::read(d.join("file")).unwrap(), b"resolution");
+}
