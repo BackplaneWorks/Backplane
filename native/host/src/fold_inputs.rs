@@ -20,6 +20,8 @@ pub const FOLDS: &[(&str, &[&str], bool)] = &[
     ("PEERS", &["net/peers.rs", "net/machines.rs"], false),
     ("TERM_TASKS", &["term/tasks_fold.rs"], false),
     ("ASKS", &["data/asks.rs"], false),
+    // no fold: texts read from the log, saved with the entry count and line (`Model::tip`) they are good for
+    ("PREVIEWS", &["data/previews.rs", "data/previewtext.rs", "data/previewfile.rs", "model.rs", "bots/reply.rs", "voice/mark.rs"], false),
 ];
 pub fn inputs(name: &str) -> Vec<&'static str> {
     let (_, files, state) = FOLDS.iter().find(|f| f.0 == name).expect("a fold");
@@ -68,6 +70,9 @@ pub const NOT_INPUT: &[(&str, &str, &str)] = &[
     ("bots/world.rs", "super::ident", "holder_me() and lease_guard_for() read the folded lease register at query time; World::apply reads only the log line"),
     ("bots/world.rs", "super::lease", "holder_me() and lease_guard_for() check CLOCK_BOOTTIME fencing at query time; World::apply reads only the log line"),
     ("bots/world.rs", "super::lease::boot_time_ms", "reads CLOCK_BOOTTIME at query time in holder_me(); nothing from it is folded or saved"),
+    ("data/previews.rs", "super::*", "the list that asks and the table; the words come from data/previewtext.rs and the entries from model.rs, both inputs"),
+    ("data/previewfile.rs", "super::*", "the table that is saved; the words come from data/previewtext.rs, an input"),
+    ("data/previewfile.rs", "crate::settings::mask", "which previews are left out of the file, asked of the secrets there at each save; it changes no text"),
     ("net/feed.rs", "crate::hub", "the host and the push after a fold; Index::fold takes the event and far.rs"),
     ("net/feed.rs", "super::farstore", "a request's epoch; Index::fold takes the event and far.rs"),
     ("net/feed.rs", "super::outbox", "the push queue's type; Index::fold takes the event and far.rs"),

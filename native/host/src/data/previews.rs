@@ -1,72 +1,13 @@
-//! The row previews of many threads at once. They are kept in memory only (`PREVIEWS`), so the first list after a start reads them all from the log.
-//! Read thread by thread that was up to 25 rows each and the same compressed frames again and again, on an async worker. Here: only the rows that can
+//! The row previews of many threads at once. They are kept in memory (`PREVIEWS`) and, across a start, in a file (previewfile.rs); without one the first
+//! list reads them all from the log. Read thread by thread that was up to 25 rows each and the same compressed frames again and again, on an async worker. Here: only the rows that can
 //! hold the preview, all threads' rows sorted into shared reads, off the async workers, and once however many clients ask together.
 use super::*;
 use crate::model::{Ent, ThreadEntsSnap, ThreadMeta};
-use serde::Deserialize;
-use std::borrow::Cow;
+use previewtext::preview_from_raw;
 
 /// Rows per `get_many`: `Archive::get_many` bounds in-flight unpacked frames to `MAX_UNPACKED = 128` (~32 MiB)
 /// and parallelizes frame decodes via rayon, so larger chunks avoid dozens of sequential round-trips on cold start.
 const CHUNK: usize = 1024;
-
-#[derive(Deserialize)]
-struct PreviewEv<'a> {
-    #[serde(rename = "$", borrow)]
-    t: Cow<'a, str>,
-    #[serde(borrow)]
-    role: Option<Cow<'a, str>>,
-    #[serde(borrow)]
-    text: Option<Cow<'a, str>>,
-}
-
-#[inline]
-fn preview_from_msg(role: &str, text: &str) -> Option<String> {
-    let text_cow: Cow<'_, str> = if text.starts_with(crate::model::voice_mark::OPEN) {
-        Cow::Owned(crate::model::voice_mark::split(text).0)
-    } else {
-        Cow::Borrowed(text)
-    };
-    if text_cow.trim().is_empty() {
-        return None;
-    }
-    let body = reply_body(role == "user", &text_cow).unwrap_or(&text_cow);
-    Some(clip(&shown_text(body), PREVIEW))
-}
-
-/// Fast-filter and extract a preview from a raw log line with exact parity to `parse_row` + `message_preview`,
-/// without allocating a full `Row` or polluting `store.row_cache`.
-/// Returns `Ok(Some(preview))` for non-blank `MessagePosted`, `Ok(None)` for non-message / blank rows,
-/// and `Err(())` for invalid JSON lines.
-pub(super) fn preview_from_raw(line: &str) -> Result<Option<String>, ()> {
-    let s = line.trim();
-    if !s.starts_with('{') || !s.ends_with('}') {
-        return Err(());
-    }
-    // O(1) skip for standard compact non-MessagePosted log lines (e.g. giant ActivityLogged tool results).
-    if let Some(rest) = s.strip_prefix("{\"$\":\"") {
-        if let Some(end) = rest.as_bytes().iter().take(40).position(|&b| b == b'"') {
-            let tag = &rest[..end];
-            if !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && tag != "MessagePosted" {
-                return Ok(None);
-            }
-        }
-    }
-    if let Ok(ev) = serde_json::from_str::<PreviewEv<'_>>(s) {
-        if ev.t != "MessagePosted" {
-            return Ok(None);
-        }
-        return Ok(preview_from_msg(ev.role.as_deref().unwrap_or(""), ev.text.as_deref().unwrap_or("")));
-    }
-    let v: Value = serde_json::from_str(s).map_err(|_| ())?;
-    if v["$"].as_str().unwrap_or("") != "MessagePosted" {
-        return Ok(None);
-    }
-    Ok(preview_from_msg(
-        v.get("role").and_then(Value::as_str).unwrap_or(""),
-        v.get("text").and_then(Value::as_str).unwrap_or(""),
-    ))
-}
 
 /// One thread whose preview is to be read.
 pub(super) struct Want { id: String, tip: (usize, u32, usize, u32), ents: ThreadEntsSnap, said: Vec<u32> }
@@ -153,6 +94,7 @@ pub(super) async fn fill(hub: &Arc<Hub>, snaps: &mut HashMap<String, ThreadSnap>
     static ONE: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> = std::sync::LazyLock::new(Default::default);
     if snaps.values().all(|s| s.preview.is_some()) { return }
     let one = ONE.clone().lock_owned().await;
+    { let h = hub.clone(); let _ = tokio::task::spawn_blocking(move || previewfile::load(&h)).await; }
     let mut wants = vec![];
     {
         let kept = PREVIEWS.lock().unwrap();

@@ -252,6 +252,7 @@ mod tests {
         let mut w = crate::net::peers::Peers::default(); for l in &lines { crate::net::peers::fold_line(&mut w, l) } out.push(("PEERS", stamps::PEERS, json(&w)));
         let mut w = crate::term::tasks_fold::TaskFold::default(); w.sync_to(&s, n).unwrap(); out.push(("TERM_TASKS", stamps::TERM_TASKS, json(&w)));
         let mut w = crate::data::asks::AskIndex::default(); w.fold_batch(0, &lines); out.push(("ASKS", stamps::ASKS, json(&w)));
+        let rows = crate::data::previewfile::all(&s); assert!(rows.iter().filter(|r| !r.2.is_empty()).count() > 3, "the log has messages to preview: {rows:?}"); out.push(("PREVIEWS", stamps::PREVIEWS, json(&rows)));
         assert!(s.save_index().unwrap() > 0); out.push(("INDEX", crate::ckpt::VERSION, bytes(&ck.join("index.bin"))));
         let mut w = crate::session::index::Index::default(); w.sync(&s); assert!(w.flush_to_disk(&s)); out.push(("SEARCH", crate::session::index::FORMAT_VERSION, search(&ck.join("search.bin"))));
         for (name, _, _) in crate::fold_inputs::FOLDS { assert!(out.iter().any(|o| o.0 == *name), "{name} has no row here") }
