@@ -153,7 +153,7 @@ fn uber_setting(k: &str) -> bool { k == "machine.id" || k == "uber.offer" || k.s
 /// whether a setting key is held: the list above and the zone rules the hub resolved (`tz.rule.<name>`)
 /// plus the families the mailroom's routing reads (run.*, triage.*, owner.mail.id.*, mail.private.*, the task board, told.*, the text model).
 /// `owner.mail.local.*` and `owner.mail.pending.*` are read from `Hub::model()`/`Store` on demand and never held here.
-fn kept(k: &str) -> bool { SETTINGS.contains(&k) || ["room.", "tz.rule.", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall.", "focus.", "bot.deleting."].iter().any(|p| k.starts_with(p)) }
+fn kept(k: &str) -> bool { SETTINGS.contains(&k) || ["room.", "tz.rule.", "run.", "triage.", "owner.mail.id.", "mail.private.", "board.", "told.", "text.", "recall.", "focus.", "bot.deleting.", "words.mail."].iter().any(|p| k.starts_with(p)) }
 
 fn s<'a>(e: &'a Value, k: &str) -> &'a str { e.get(k).and_then(Value::as_str).unwrap_or("") }
 fn n(e: &Value, k: &str) -> u64 { e.get(k).and_then(Value::as_u64).unwrap_or(0) }

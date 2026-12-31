@@ -241,7 +241,9 @@ const SKIP_T: &[&str] = &["UberOp", "LockChanged", "SessionSet", "WorktreeSet", 
 const DEVICE_T: &[&str] = &["DeviceRegistered", "DevicePrefs", "DeviceDropped"];
 /// Settings of this machine, or naming it, or a project thread's: they stay.
 const SKIP_K: &[&str] = &["machine.", "peer.", "uber.", "projects.", "probe:", "layout:", "lock.", "locks.", "accounts.", "account.", "allowance.", "limit.", "session.", "tz.checked",
-    "restart.", "liveness.", "hub.", "update.", "sandbox.", "far.", "home.", "push.apns.", "ring.front", "enterprise."];
+    "restart.", "liveness.", "hub.", "update.", "sandbox.", "far.", "home.", "words.", "push.apns.", "ring.front", "enterprise."];
+/// Whether a setting stays here. A routine's mail that is not filed yet (bots/routines.rs `file_owed`) goes along, under its own id: the machine that takes the home files it.
+fn stays_here(k: &str) -> bool { SKIP_K.iter().any(|p| k.starts_with(p)) && !k.starts_with("words.mail.") }
 
 fn subject(e: &Value) -> &str {
     for k in ["thread", "room", "bot", "hook"] { let v = gs(e, k); if !v.is_empty() { return v } }
@@ -285,7 +287,7 @@ pub fn carry(lines: &[String], now: u64) -> Carry {
         if t == "UberSet" || SKIP_T.contains(&t) { continue }
         if t == "SettingSet" {
             let k = gs(e, "key");
-            if SKIP_K.iter().any(|p| k.starts_with(p)) || k.replace(':', ".").split('.').any(|p| desk.contains(p)) { continue }
+            if stays_here(k) || k.replace(':', ".").split('.').any(|p| desk.contains(p)) { continue }
             if !last_setting.contains_key(k) { setting_order.push(k.to_string()); }
             last_setting.insert(k.to_string(), l.clone());
             continue;
@@ -382,7 +384,7 @@ pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid
             if t == "UberSet" || SKIP_T.contains(&t) { continue }
             if t == "SettingSet" {
                 let k = gs(&e, "key");
-                if SKIP_K.iter().any(|p| k.starts_with(p)) || k.replace(':', ".").split('.').any(|p| desk.contains(p)) { continue }
+                if stays_here(k) || k.replace(':', ".").split('.').any(|p| desk.contains(p)) { continue }
                 if !last_setting.contains_key(k) { setting_order.push(k.to_string()); }
                 last_setting.insert(k.to_string(), at);
                 continue;
@@ -1438,6 +1440,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 ev.extend(lease_evs);
             }
             if let Err(e) = hub.commit_many(&ev).await { return no(&format!("{e:#}")) }
+            { let h = hub.clone(); tokio::spawn(async move { file_owed(&h).await }); } // what a routine had not filed there (it waits for `_tx`)
             drop(_tx);
             publish_switch(hub).await;
             if was_open && hub.home_move.state.lock().unwrap().as_ref().map_or(true, |s| s["state"] != "moving") { let h = hub.clone(); tokio::spawn(async move { release(&h, false).await }); }
@@ -1667,9 +1670,11 @@ fn forward(to: &str, link: &str, p: &Value) -> Result<(), String> {
 #[cfg(test)] pub(crate) fn held_now(hub: &Arc<Hub>) -> usize { hub.home_move.moving.lock().unwrap().as_ref().map_or(0, |m| m.held.len()) }
 /// The end of a move: the held messages go to the new home (`moved`) or, when it failed, to this hub's own threads as they would have.
 pub(crate) async fn release(hub: &Arc<Hub>, moved: bool) {
+    file_owed(hub).await; // the bots run here: filed. They went: that machine files it, and it is owed here no longer
     let Some(m) = hub.home_move.moving.lock().unwrap().take() else { return };
     deliver_held(hub, m, moved).await
 }
+async fn file_owed(hub: &Arc<Hub>) { if let Some(b) = crate::bots::api::of(hub) { b.file_owed().await } }
 /// A hub that starts with held messages on disk and no move running (it restarted mid-move): they go now, to the new home when the move had
 /// finished (`home.at` names that machine), else here.
 pub async fn recover(hub: &Arc<Hub>) {
@@ -4687,6 +4692,22 @@ mod tests {
             assert_ne!(closed, back.is_ok(), "{round}: {back:?}"); tokio::time::sleep(Duration::from_millis(500)).await;
             if closed { closed_as_moved(&two).await; assert_eq!((turns.load(Ordering::SeqCst), sent_on(&two).len()), (0, 1), "{round}") }
             else { two.until("reclaimed", ("b-bub", "")).await; assert_eq!((turns.load(Ordering::SeqCst), sent_on(&two).len()), (1, 0), "{round}") }
+        }
+    }
+    /// A routine's mail that was not filed when the home moves: filed once, where the bots run then, under its own id.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mail_a_routine_still_owes_is_filed_once_where_the_bots_are() {
+        for cut in [false, true] {
+            let two = Two::new(&format!("owed-{cut}")).await; let id = format!("m1700000000-123.{}", u8::from(cut)); let key = format!("words.mail.{id}");
+            two.a.hub.commit_many(&[json!({"$":"RoutineFired","id":"r","at":4}), json!({"$":"RoutineDone","id":"r","at":4}),
+                json!({"$":"SettingSet","key":key,"value":json!({"from":"routine:r","kind":"routine","ref":"r","to":"bot:b-bub","text":"test mail"}).to_string(),"at":4})]).await.unwrap();
+            let filed = |n: &crate::net::peering::tests::Node| n.hub.store.range(0, n.hub.store.len()).unwrap().iter().filter(|l| l.contains("\"MailPosted\"") && l.contains(&id)).count();
+            let until = async |n: &crate::net::peering::tests::Node| for _ in 0..200 { if filed(n) > 0 && n.hub.setting(&key).await.unwrap_or_default().is_empty() { break } tokio::time::sleep(Duration::from_millis(25)).await; };
+            if cut { cut_switch(&two, 1).await; two.bots_a.file_owed().await; assert_eq!((filed(&two.a), two.a.hub.setting(&key).await.unwrap_or_default().is_empty()), (0, false), "a start in between leaves it"); reclaim(&two.a.hub).await.unwrap(); until(&two.a).await; }
+            else { move_to_with(&two.a.hub, &two.link, false).await.expect("moved"); until(&two.b).await; release(&two.a.hub, true).await; }
+            two.bots_a.file_owed().await; two.bots_b.file_owed().await;
+            assert_eq!((filed(&two.a), filed(&two.b)), if cut { (1, 0) } else { (0, 1) }, "{cut}");
+            assert_eq!(two.a.hub.setting(&key).await.unwrap_or_default(), "", "owed here no longer");
         }
     }
     /// An ordinary reclaim, the other machine away: what is held or on its way to it is not given to anyone here.
