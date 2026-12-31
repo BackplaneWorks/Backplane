@@ -44,7 +44,7 @@ import { FileUploads } from "./file-uploads";
 import { browserLine, pictureKey, PictureUpload, PictureUploads } from "./picture-uploads";
 import { parseWork, WorkStrip, type Work } from "./work-strip";
 import { SubViewPane } from "./sub-view";
-import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueRefreshGate, QueueStrip, restoreQueueEdit } from "./queue-strip";
+import { draftWithEdit, parseQueue, queueActParams, pressQueue, QueueRefreshGate, QueueStrip, restoreQueueEdit } from "./queue-strip";
 import { signOut } from "./logout";
 import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
 import { BrowserReveal, browserOffered } from "./browser-reveal";
@@ -1401,7 +1401,11 @@ function mountApp(): void {
   }
   const queueStrip = new QueueStrip(centerEl, async (thread, b) => {
     try {
-      const text = queueEditText(b, await hub.rpc("queue.act", queueActParams(thread, b)));
+      const text = await pressQueue(b, () => hub.rpc("queue.act", queueActParams(thread, b)), isTransientSendError, async () => {
+        await new Promise((ok) => window.setTimeout(ok, 1_000)); // the page does not know yet that the line is gone
+        await online(new AbortController().signal);
+        return hub.rpc("thread.queue", { thread });
+      });
       if (text) restoreQueueEdit(thread, text, selectedThreadId, composer, draftStore);
     } finally {
       await refreshQueue(thread);
