@@ -7,6 +7,9 @@
 //!   calls it has queued for this link: `{requests: [{id, method, path, headers, body}], reach}`;
 //! - each call runs here against an untrusted loopback listener of this hub's own (no loopback trust: its signature is checked by the route
 //!   as if it had come over the network), and its answer goes back at once as `/far/tunnel {wait: false, replies: [{id, code, body}]}`;
+//! - a poll can die with calls in its answer (the hub restarted, its line broke), and the end that answered does not see it. So each poll says which
+//!   calls this hub has in hand (`got`): one that was handed out and is not there gets no answer any more, and its caller hears that at once instead
+//!   of after `ANSWER`. A newer poll takes the place of an older one that is still held, so the dead one takes no further call;
 //! - `reach`: every 5 minutes the other end tries this hub's own address. When it can reach it, this hub stops polling it for 5 minutes and
 //!   the calls go directly as before.
 //!
@@ -29,7 +32,7 @@ const REACH_EVERY: Duration = Duration::from_secs(300);
 const TAKEN: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
-struct Link { polled: Option<Instant>, queue: VecDeque<Value>, waiting: HashMap<u64, oneshot::Sender<(u16, String)>>, wake: Arc<Notify>, reach: Option<(Instant, bool)>, probing: bool }
+struct Link { polled: Option<Instant>, queue: VecDeque<Value>, waiting: HashMap<u64, (oneshot::Sender<(u16, String)>, bool)>, wake: Arc<Notify>, reach: Option<(Instant, bool)>, probing: bool, /** counts the held polls: the newest one gets the calls */ newest: u64 }
 
 /// The always-on end: the links that poll it, their queued calls and the callers waiting for answers.
 #[derive(Default)]
@@ -49,7 +52,9 @@ impl Ends {
         {
             let mut g = self.links.lock().unwrap();
             let l = g.entry(peer.to_string()).or_default();
-            l.waiting.insert(id, tx);
+            // A new thread is asked for again as soon as there is no answer, and a hub that restarted after it made the first one makes a second (its
+            // `once.rs` is empty then): that call is never given up early, so this comes no oftener than before
+            l.waiting.insert(id, (tx, !body.contains("\"thread.create\"")));
             l.queue.push_back(json!({"id": id, "method": method, "path": path, "headers": hs, "body": B64.encode(body)}));
             l.wake.notify_one();
         }
@@ -73,21 +78,27 @@ impl Ends {
     }
     /// A poll from `peer` (already verified): its answers delivered, then (when it waits) the calls queued for it, held up to `HOLD` for one.
     pub async fn poll(&self, home: &std::path::Path, peer: &str, p: &Value) -> Value {
-        let wake = {
+        let (wake, me) = {
             let mut g = self.links.lock().unwrap();
             let l = g.entry(peer.to_string()).or_default();
             for r in p["replies"].as_array().into_iter().flatten() {
                 let Some(id) = r["id"].as_u64() else { continue };
-                if let Some(tx) = l.waiting.remove(&id) { let body = B64.decode(r["body"].as_str().unwrap_or("")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(); let _ = tx.send((r["code"].as_u64().unwrap_or(0) as u16, body)); }
+                if let Some((tx, _)) = l.waiting.remove(&id) { let body = B64.decode(r["body"].as_str().unwrap_or("")).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default(); let _ = tx.send((r["code"].as_u64().unwrap_or(0) as u16, body)); }
+            }
+            // handed out, not in that hub's hands and not answered: lost on the way (an older build says nothing of what it has: its calls wait as ever)
+            if let Some(got) = p["got"].as_array() {
+                let lost: Vec<u64> = l.waiting.iter().filter(|(_, w)| w.1).map(|(id, _)| id).filter(|id| !l.queue.iter().any(|q| q["id"] == **id) && !got.iter().any(|g| g == *id)).copied().collect();
+                for id in lost { if let Some((tx, _)) = l.waiting.remove(&id) { eprintln!("tunnel: a call to {peer} was lost with its poll"); let _ = tx.send((0, String::new())); } }
             }
             if p["wait"] != true { return json!({"requests": []}) }
-            l.polled = Some(Instant::now());
-            l.wake.clone()
+            l.polled = Some(Instant::now()); l.newest += 1;
+            l.wake.notify_waiters(); // (an older poll still held ends now, with nothing)
+            (l.wake.clone(), l.newest)
         };
         let reach = self.reach(home, peer, p["url"].as_str().unwrap_or(""));
         let end = Instant::now() + HOLD;
         loop {
-            let got: Vec<Value> = { let mut g = self.links.lock().unwrap(); let l = g.entry(peer.to_string()).or_default(); l.polled = Some(Instant::now()); let n = l.queue.len().min(16); l.queue.drain(..n).collect() };
+            let got: Vec<Value> = { let mut g = self.links.lock().unwrap(); let l = g.entry(peer.to_string()).or_default(); if l.newest != me { l.wake.notify_one(); return json!({"requests": [], "reach": reach}) } l.polled = Some(Instant::now()); let n = l.queue.len().min(16); l.queue.drain(..n).collect() };
             if !got.is_empty() || Instant::now() >= end { return json!({"requests": got, "reach": reach}) }
             let _ = tokio::time::timeout(end.saturating_duration_since(Instant::now()), wake.notified()).await;
         }
@@ -198,30 +209,39 @@ pub fn start(hub: &Arc<Hub>, links: Links, here: Arc<dyn Fn() -> Fut<'static, St
                 let (hub, links, here, running) = (hub.clone(), links.clone(), here.clone(), running.clone());
                 tokio::spawn(async move {
                     let mut back = 5u64;
+                    // the calls taken whose answer is not delivered yet; and whether a poll may have died with some (also the last one of the hub before this one)
+                    let (got, mut unsure) = (Arc::new(Mutex::new(std::collections::HashSet::<u64>::new())), true);
                     loop {
                         // still linked (a removed link ends its loop)
                         let Some((_, url, secret)) = links().into_iter().find(|l| l.0 == id) else { break };
+                        let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                         if crate::net::peerws::connected(&hub.cfg.home, &id) {
+                            // no poll goes out while the socket is there: what one lost is said once without it
+                            if std::mem::take(&mut unsure) {
+                                let body = json!({"wait": false, "replies": [], "got": *got.lock().unwrap()}).to_string();
+                                let _ = crate::net::botnet::signed(&hub.cfg.home, &url, &id, &secret, now(), "/far/tunnel", true, &body).await;
+                            }
                             tokio::time::sleep(Duration::from_secs(5)).await;
                             continue;
                         }
-                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                         // this hub's own address, for the far end's reach probe; a loopback one would be the far end's own loopback (its own hub
                         // answering there), so it is never sent: a hub nobody can reach keeps polling
                         let mine = here().await;
-                        let body = json!({"wait": true, "url": if crate::net::machines::loopback(&mine) { String::new() } else { mine }, "replies": []}).to_string();
-                        let r = crate::net::botnet::signed(&hub.cfg.home, &url, &id, &secret, now, "/far/tunnel", true, &body).await;
+                        let body = json!({"wait": true, "url": if crate::net::machines::loopback(&mine) { String::new() } else { mine }, "replies": [], "got": *got.lock().unwrap()}).to_string();
+                        let r = crate::net::botnet::signed(&hub.cfg.home, &url, &id, &secret, now(), "/far/tunnel", true, &body).await;
                         let j = match poll_reply(r.code, &r.body, &mut back) {
-                            Ok(j) => j,
-                            Err(wait) => { tokio::time::sleep(wait).await; continue }
+                            Ok(j) => { unsure = false; j }
+                            Err(wait) => { unsure = true; tokio::time::sleep(wait).await; continue }
                         };
                         for q in j["requests"].as_array().cloned().unwrap_or_default() {
-                            let (hub, url, id, secret) = (hub.clone(), url.clone(), id.clone(), secret.clone());
+                            let (hub, url, id, secret, got) = (hub.clone(), url.clone(), id.clone(), secret.clone(), got.clone());
+                            if let Some(n) = q["id"].as_u64() { got.lock().unwrap().insert(n); }
                             tokio::spawn(async move {
                                 let (code, out) = run_local(port, &q).await;
                                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
                                 let body = json!({"wait": false, "replies": [{"id": q["id"], "code": code, "body": B64.encode(out)}]}).to_string();
                                 let _ = crate::net::botnet::signed(&hub.cfg.home, &url, &id, &secret, now, "/far/tunnel", true, &body).await;
+                                if let Some(n) = q["id"].as_u64() { got.lock().unwrap().remove(&n); }
                             });
                         }
                         if j["reach"] == true { tokio::time::sleep(REACH_EVERY).await }
@@ -284,5 +304,58 @@ mod taken_tests {
         assert!(e.call("p", "POST", "/far/rpc", "", "{}").await.is_none(), "not taken: the caller goes directly");
         assert!(t.elapsed() < TAKEN + Duration::from_secs(1), "{:?}", t.elapsed());
         assert!(!e.live("p"), "and the link is no longer taken to be polling");
+    }
+
+    /// A call that went out with a poll that died: the next poll does not name it, and its caller hears at once that there is no answer, not after ANSWER
+    /// (30 s). One the other hub has in hand is waited for; and an older build, which names none, leaves everything as it was.
+    #[tokio::test] async fn a_call_that_died_with_its_poll_is_given_up_at_the_next_one() {
+        let e = Arc::new(Ends::default()); let home = std::path::Path::new("/nonexistent");
+        let soon = |t: tokio::task::JoinHandle<Option<(u16, String)>>| async move { tokio::time::timeout(Duration::from_secs(10), t).await.expect("told at the next poll").unwrap() };
+        // a poll takes the call `name`: its id
+        let take = async |name: &'static str| {
+            e.links.lock().unwrap().entry("p".into()).or_default().polled = Some(Instant::now());
+            let e2 = e.clone(); let t = tokio::spawn(async move { e2.call("p", "POST", name, "", "{}").await });
+            let j = e.poll(home, "p", &json!({"wait": true, "got": []})).await; let q = j["requests"].as_array().unwrap();
+            assert_eq!((q.len(), q[0]["path"].as_str()), (1, Some(name))); (q[0]["id"].clone(), t)
+        };
+        let (_, lost) = take("/lost").await;
+        e.poll(home, "p", &json!({"wait": false, "got": []})).await;
+        assert_eq!(soon(lost).await, Some((0, String::new())), "no answer: the caller tries again as ever");
+        // in hand there: kept, and answered once it is done
+        let (id, slow) = take("/slow").await;
+        e.poll(home, "p", &json!({"wait": false, "got": [id]})).await;
+        e.poll(home, "p", &json!({"wait": false})).await; // (an older build's)
+        assert!(!slow.is_finished() && e.links.lock().unwrap()["p"].waiting.len() == 1, "still waited for");
+        e.poll(home, "p", &json!({"wait": false, "replies": [{"id": id, "code": 200, "body": B64.encode("done")}], "got": []})).await;
+        assert_eq!(soon(slow).await, Some((200, "done".into())), "its answer counts, also beside a list without it");
+    }
+
+    /// A new thread whose answer was lost is asked for again, and a hub that restarted meanwhile makes a second one: its call waits as it always did.
+    #[tokio::test] async fn a_new_thread_is_not_given_up_early() {
+        let e = Arc::new(Ends::default()); let home = std::path::Path::new("/nonexistent"); let mut calls = vec![];
+        for m in ["thread.create", "turn.start"] {
+            e.links.lock().unwrap().entry("p".into()).or_default().polled = Some(Instant::now());
+            let e2 = e.clone(); calls.push(tokio::spawn(async move { e2.call("p", "POST", "/far/rpc", "", &json!({"id": 0, "m": m, "p": {}}).to_string()).await }));
+            assert_eq!(e.poll(home, "p", &json!({"wait": true, "got": []})).await["requests"].as_array().unwrap().len(), 1);
+            if m == "thread.create" { e.poll(home, "p", &json!({"wait": false, "got": []})).await; assert_eq!(e.links.lock().unwrap()["p"].waiting.len(), 1, "still waited for") }
+        }
+        e.poll(home, "p", &json!({"wait": false, "got": []})).await;
+        let (message, thread) = (calls.pop().unwrap(), calls.pop().unwrap());
+        assert_eq!(tokio::time::timeout(Duration::from_secs(10), message).await.expect("any other call is told").unwrap(), Some((0, String::new())));
+        assert!(!thread.is_finished(), "the new thread is not");
+        thread.abort();
+    }
+
+    /// Two polls of one link are held: the older one is dead (that hub restarted). It ends with nothing, and the call goes to the newer one.
+    #[tokio::test] async fn a_newer_poll_gets_the_calls_and_an_older_one_none() {
+        let e = Arc::new(Ends::default());
+        let poll = || { let e = e.clone(); tokio::spawn(async move { e.poll(std::path::Path::new("/nonexistent"), "p", &json!({"wait": true, "got": []})).await }) };
+        let held = async |n: u64| { for _ in 0..200 { if e.links.lock().unwrap().get("p").is_some_and(|l| l.newest == n) { return } tokio::time::sleep(Duration::from_millis(10)).await } panic!("poll {n} is not held") };
+        let old = poll(); held(1).await; let new = poll(); held(2).await;
+        let e2 = e.clone(); let call = tokio::spawn(async move { e2.call("p", "POST", "/x", "", "{}").await });
+        let (old, new) = (old.await.unwrap(), new.await.unwrap());
+        assert_eq!((old["requests"].as_array().unwrap().len(), new["requests"].as_array().unwrap().len()), (0, 1));
+        e.poll(std::path::Path::new("/nonexistent"), "p", &json!({"wait": false, "replies": [{"id": new["requests"][0]["id"], "code": 200, "body": ""}], "got": []})).await;
+        assert_eq!(call.await.unwrap(), Some((200, String::new())));
     }
 }
