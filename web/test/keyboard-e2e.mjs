@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 const root = resolve(import.meta.dir, "../..");
 const { chromium } = createRequire(resolve(root, "tools/browser/package.json"))("playwright-core");
 const built = await Bun.build({
-  entrypoints: ["rail", "sidebar", "palette", "addproject"].map((name) => resolve(root, `web/src/${name}.ts`)),
+  entrypoints: ["chat", "rail", "sidebar", "palette", "addproject"].map((name) => resolve(root, `web/src/${name}.ts`)),
   target: "browser",
   plugins: [{
     name: "test-locale",
@@ -47,11 +47,14 @@ try {
   assert.equal(await page.locator("textarea:focus").count(), 0);
   await press("Escape");
   assert.equal(await page.locator("textarea:focus").count(), 1);
-  await page.evaluate(() => {
+  assert.equal(await page.evaluate(async () => {
     add.open();
-    document.querySelector("dialog[open]").close();
-  });
-  await page.waitForFunction(() => !add.isOpen(), null, { timeout: 1200 });
+    const dialog = document.querySelector("dialog[open]");
+    const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
+    dialog.close();
+    await closed;
+    return add.isOpen();
+  }), false);
   await page.evaluate(() => { add.open(); add.close(); add.open(); });
   await page.evaluate(() => new Promise(requestAnimationFrame));
   assert.ok(await page.evaluate(() => add.isOpen()));
@@ -77,11 +80,14 @@ try {
   assert.equal(await input.getAttribute("aria-activedescendant"), null);
   await press("Escape");
   assert.equal(await page.locator("textarea:focus").count(), 1);
-  await page.evaluate(() => {
+  assert.equal(await page.evaluate(async () => {
     palette.open();
-    document.querySelector("dialog[open]").close();
-  });
-  await page.waitForFunction(() => !palette.isOpen(), null, { timeout: 1200 });
+    const dialog = document.querySelector("dialog[open]");
+    const closed = new Promise(resolve => dialog.addEventListener("close", resolve, { once: true }));
+    dialog.close();
+    await closed;
+    return palette.isOpen();
+  }), false);
   await page.evaluate(() => { palette.open(); palette.close(); palette.open(); });
   await page.evaluate(() => new Promise(requestAnimationFrame));
   assert.ok(await page.evaluate(() => palette.isOpen()));
@@ -148,6 +154,50 @@ try {
   await page.emulateMedia({ reducedMotion: "reduce" });
   assert.deepEqual(await animations(), []);
   console.log("The four progress indicators move only with ordinary motion");
+
+  await page.evaluate(async () => {
+    const { ChatView } = await import("/chat.js");
+    document.body.innerHTML = '<div class="bp-center"></div>';
+    window.chat = new ChatView(document.querySelector(".bp-center"), {});
+    window.th = { id: "t", title: "Filter", project: "p", state: "working", status: "active" };
+    chat.setThread(th, [], false, null, null);
+  });
+  const notice = page.getByRole("status");
+  assert.equal(await notice.count(), 1);
+  assert.equal(await notice.getAttribute("aria-live"), "polite");
+  assert.deepEqual(await notice.evaluate(el => {
+    const mutations = new MutationObserver(() => {});
+    mutations.observe(el, { childList: true, subtree: true, characterData: true });
+    const changes = [];
+    const record = () => { if (mutations.takeRecords().length) changes.push(el.textContent); };
+    const push = t => { chat.updateThreadMeta(t, true); record(); };
+    const asking = { ...th, state: "asking", status: "blocked" };
+    const done = { ...th, state: "idle", status: "finished" };
+    chat.setParas([{ id: "one", text: "A moving" }]);
+    chat.applyParas({ id: "one", append: " answer", ids: ["one"] });
+    record();
+    chat.updateThreadMeta(done); // sidebar copy, not the open subscription
+    record();
+    push({ ...done, id: "elsewhere" });
+    push(asking);
+    push(asking);
+    push(th);
+    push({ ...th, state: "failed", status: "failed" });
+    push(th);
+    push(done);
+    push({ ...done, title: "Renamed" });
+    mutations.disconnect();
+    return changes;
+  }), ["The agent asks", "", "Finished"]);
+  await notice.evaluate(() => {
+    chat.connected();
+    chat.updateThreadMeta(th, true);
+    chat.updateThreadMeta({ ...th, state: "asking" }, true);
+    chat.setThread({ ...th, state: "asking" }, [], false, null, null);
+    chat.updateThreadMeta({ ...th, state: "asking" }, true);
+  });
+  assert.equal(await notice.textContent(), "");
+  console.log("Only changes on the open thread announce a question or finish");
 } finally {
   await browser.close();
 }
