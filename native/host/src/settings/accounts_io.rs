@@ -1523,9 +1523,12 @@ impl Accounts {
                 "remove" => {
                     if self.busy(&pid) { return turn_runs() }
                     let base = self.root.join(&pid); private_dir(&base).map_err(|_| ())?;
-                    self.mutate_save(|g| { g.profiles.retain(|x| x.id != pid); g.attempts.retain(|a| a.profile != pid); })?;
+                    // its sign-in goes first and the list after it: a hub that ends in between shows an account that is signed out, and can be removed again
+                    self.update(&pid, |slot| { slot.state = "disconnected".into(); slot.catalog = vec![]; slot.allowance = None; slot.made_at = 0; slot.expires_at = 0; slot.message = String::new(); })?;
                     if p.kind == SYNC || p.kind == GATEWAY { let t = self.tokens.lock().unwrap().clone(); t.del(&pid); }
-                    let _ = std::fs::remove_dir_all(&base); Ok(())
+                    let _ = std::fs::remove_dir_all(&base); if base.exists() { return Err(()) }
+                    #[cfg(test)] if p.label == "cut here" { return Err(()) }
+                    self.mutate_save(|g| { g.profiles.retain(|x| x.id != pid); g.attempts.retain(|a| a.profile != pid); })
                 }
                 _ => Err(()),
             }
@@ -3124,6 +3127,14 @@ for l in sys.stdin:
         assert_eq!(a.request(&json!({"op":"remove","profile":id})).await["error"], GENERIC); assert!(a.snapshot()["profiles"].as_array().unwrap().iter().any(|p| p["id"] == id.as_str()), "a profile whose removal was not saved stays");
         assert!(h.join("providers/accounts-v1").join(&id).exists(), "and so does its directory");
         let _ = std::fs::remove_dir_all(&h);
+    }
+    #[tokio::test(flavor = "multi_thread")] async fn a_removal_cut_short_leaves_an_account_that_is_signed_out_and_can_be_removed() {
+        let (h, sd) = dirs("rmcut"); let a = mgr(&h, &sd); let id = add(&a, "claude", "cut here").await; let dir = h.join("providers/accounts-v1").join(&id); assert!(dir.exists());
+        a.update(&id, |p| p.state = "connected".into()).unwrap(); a.request(&json!({"op":"remove","profile":id})).await;
+        assert!(!dir.exists(), "its sign-in is gone"); assert_eq!(prof(&a.snapshot(), &id)["state"], "disconnected", "and it says so");
+        // the next start finds nobody signed in when it checks, and the same press ends it
+        let a = mgr(&h, &sd); assert_eq!(a.spawn_reverify_unchecked(), 1); until(&a, |s| prof(s, &id)["state"] == "disconnected").await; a.request(&json!({"op":"rename","profile":id,"label":"Work"})).await;
+        assert_eq!(a.request(&json!({"op":"remove","profile":id})).await["profiles"], json!([])); assert!(!dir.exists()); let _ = std::fs::remove_dir_all(&h);
     }
     #[tokio::test(flavor = "multi_thread")] async fn a_candidate_store_survives_a_cancel_until_the_child_has_exited() {
         let (h, sd) = dirs("cs"); let a = mgr(&h, &sd); let id = add(&a, "claude", "Work").await;
