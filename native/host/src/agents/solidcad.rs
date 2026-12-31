@@ -178,9 +178,9 @@ impl Cad {
         let v = h::wanted(cad, mech, board, false);
         self.wanted.lock().unwrap().insert(key, (Instant::now(), v)); v
     }
-    /// tools/list for one thread: a project with nothing mechanical keeps only the two small entry tools.
-    pub async fn filter(&self, thread: &str, tools: &mut Vec<Value>, most: Duration) {
-        if self.wanted(thread, most).await { super::mcp::always_load(tools, "solidcraft_look"); return }
+    /// tools/list for one thread: a project with nothing mechanical keeps only the two small entry tools. `up_front`: `solidcraft_look` with its whole schema.
+    pub async fn filter(&self, thread: &str, tools: &mut Vec<Value>, most: Duration, up_front: bool) {
+        if self.wanted(thread, most).await { if up_front { super::mcp::always_load(tools, "solidcraft_look") } return }
         tools.retain(|t| { let n = t.get("name").and_then(Value::as_str).unwrap_or(""); !n.starts_with(h::PREFIX) || matches!(n, "solidcraft_call" | "solidcraft_status") });
     }
 

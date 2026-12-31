@@ -270,16 +270,16 @@ pub struct Parked { pub thread: String, pub tx: oneshot::Sender<String> }
 const LISTED: Duration = Duration::from_secs(5);
 /// What a thread's tool list needs to know of the project's folder.
 #[derive(Clone, Default)]
-struct Folder { kicad: bool, altium: bool, /** a board or a schematic */ design: bool, mech: bool, greenfield: bool, intent: bool, circuit: bool }
+struct Folder { kicad: bool, altium: bool, /** a board or a schematic */ design: bool, mech: bool, greenfield: bool, intent: bool, /** plainly a code project (pick.rs) */ code: bool, circuit: bool }
 impl Folder {
     /// A folder that never answered: every tool a project may have is on the list, and says itself that the folder does not answer.
-    const UNSEEN: Folder = Folder { kicad: false, altium: false, design: false, mech: false, greenfield: true, intent: false, circuit: true };
+    const UNSEEN: Folder = Folder { kicad: false, altium: false, design: false, mech: false, greenfield: true, intent: false, code: false, circuit: true };
     /// Reads the folder: on a thread that may wait.
     fn look(cwd: &str) -> Folder {
         use super::prompt as p;
         let main = crate::files::kicad::canonical::main_of(cwd); let cad = p::read_cad(&main);
         let drawn = |c: &p::CadProjects| !c.canonical.pcb.is_empty() || !c.canonical.sch.is_empty();
-        Folder { kicad: cad.has_kicad(), altium: cad.has_altium(), design: drawn(&cad) || main != cwd && drawn(&p::read_cad(cwd)), mech: p::has_mech_files(&main), greenfield: p::is_greenfield_project(&main),
+        Folder { code: cad.code, kicad: cad.has_kicad(), altium: cad.has_altium(), design: drawn(&cad) || main != cwd && drawn(&p::read_cad(cwd)), mech: p::has_mech_files(&main), greenfield: p::is_greenfield_project(&main),
             intent: p::intent_md_has_hardware_intent(&main), circuit: crate::files::kicad::project::circuit_entry(std::path::Path::new(cwd)).is_some() }
     }
 }
@@ -538,7 +538,7 @@ impl Mcp {
         }
         tools.extend(crate::settings::order::listed(ag, thread).await);
         for s in ag.tool_sets() { tools.extend(s.list(thread)) }
-        let (cwd, tier, is_bot, th_hw, th_title, compact, claude) = {
+        let (cwd, tier, is_bot, th_hw, th_title, compact, claude, kept, begun) = {
             let w = ag.world().await;
             let cwd = w.cwd(thread);
             let t = w.threads.get(thread);
@@ -548,7 +548,7 @@ impl Mcp {
             let model = crate::settings::models::sanitize_model_now(&prov, &raw_model);
             let tier = super::tier::ModelTier::classify(&prov, &model, &w.setting(super::tier::SETTING_TIER), &w.setting(super::tier::SETTING_FRONTIER_MODELS));
             let is_bot = !w.bot(thread).is_empty();
-            (cwd, tier, is_bot, th_hw, th_title, super::discovery::compact(&prov), prov == "claude")
+            (cwd, tier, is_bot, th_hw, th_title, super::discovery::compact(&prov), prov == "claude", w.setting(&super::pick::key(thread)).to_string(), t.is_some_and(|t| !t.session.is_empty()))
         };
         // the folder is never looked at here: this runs before every tool, and most of them need nothing of it
         let folder = if cwd.is_empty() { Folder::default() } else { let d = cwd.clone(); crate::files::reach::known("tools", &cwd, most, move || Folder::look(&d)).await.unwrap_or(Folder::UNSEEN) };
@@ -564,6 +564,10 @@ impl Mcp {
             let at = altium_tools_for(has_alt, has_ki, installed);
             (at, hd, has_ki, has_alt, has_mech, installed, greenfield, hw_intent)
         };
+        // what the thread's session began with (agents/pick.rs): in a plain code project the intent file loads no schema up front; every tool stays listed as it was
+        let own_words = th_hw || super::prompt::has_hardware_intent(&th_title);
+        let pick = super::pick::Pick::now(&kept, begun, || super::pick::Pick { code: folder.code, hw: false });
+        let hw_intent = hw_intent || pick.hw; let up_front = !pick.code || own_words || has_ki || has_alt || has_mech;
         let hardware_active = has_ki || has_alt || has_mech || greenfield || hw_intent;
         let kicad_active = has_ki || (!has_alt && hardware_active);
         if folder.circuit {
@@ -575,12 +579,12 @@ impl Mcp {
             AltiumTools::None => tools.retain(|t| !sv(t, "name").starts_with("altium_")),
         }
         // a thread of a project with a board/schematic, or a greenfield/hardware-intent thread, gets `kicad_edit` and `viewer_render` eagerly
-        if has_design || greenfield || hw_intent { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render"); }
+        if has_design || greenfield || hw_intent && up_front { always_load(&mut tools, "kicad_edit"); always_load(&mut tools, "viewer_render"); }
         if has_design {
             // and `kicad_sim` (kicad/ksim.rs) where the KiCad runtime simulates
             if crate::files::kicad::ksim_tool::available(ag).await { tools.push(crate::files::kicad::ksim_tool::def()) } }
         // SolidCraft's tools (agents/solidcad.rs): all of them where the project has something mechanical (or nothing yet), else the two entry tools
-        if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools, most).await }
+        if let Some(cad) = super::solidcad::get() { cad.filter(thread, &mut tools, most, up_front).await }
         tools.extend(super::blender::tools());
         tools.extend(super::sexcrandr::tools());
         // Frontier tier: progressive disclosure (`harness_guide`), omit dead CAD tools on pure software projects, keep full hardware tools on CAD/greenfield/hardware-intent threads

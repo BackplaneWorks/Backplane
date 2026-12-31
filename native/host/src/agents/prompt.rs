@@ -108,6 +108,9 @@ pub fn intent_md_has_hardware_intent(root: &str) -> bool {
     has_hardware_intent(&text)
 }
 
+/// The one KiCad rule every thread keeps, also where the `<cad>` text is left out.
+const NO_TEXT_KICAD: &str = "Never write a KiCad file (`.kicad_pcb`, `.kicad_sch`, `.kicad_pro`, `.kicad_mod`) as text or by script.";
+
 /// Prompt.runtime
 pub fn runtime(harness: &str) -> String { let r = T::PROMPT_RUNTIME; format!("{}{}{}{}{}", r[0], harness, r[1], r[2], r[3]).trim_end().to_string() }
 
@@ -260,6 +263,8 @@ pub struct CadProjects {
     pub canonical: crate::files::kicad::project::Files,
     pub kicad: Vec<String>,
     pub altium: Vec<String>,
+    /// plainly a code project (pick.rs `is_code`)
+    pub code: bool,
 }
 
 impl CadProjects {
@@ -309,7 +314,8 @@ pub fn read_cad(root: &str) -> CadProjects {
     } else {
         project::altium_found(std::path::Path::new(root))
     };
-    let cad = CadProjects { canonical, kicad, altium };
+    let code = canonical.pro.is_empty() && canonical.all.is_empty() && super::pick::is_code(std::path::Path::new(root));
+    let cad = CadProjects { canonical, kicad, altium, code };
     let mut g = cache.lock().unwrap();
     if g.len() > 64 { g.clear(); }
     g.insert(root.to_string(), (now, stamp, cad.clone()));
@@ -598,9 +604,9 @@ Background jobs: `work_run`/`work_watch` with optional named locks (`lock_acquir
             blocks.push("<on_demand>Call `harness_guide(topic)` if you need: `ordering` (fab-spec/manufacturing-review details), `skills` (full skill index).</on_demand>".into());
         }
     } else if e.is_bot {
-        blocks.push("<on_demand>Call `harness_guide(topic)` when needed — required before any KiCad, PCB/schematic, mechanical CAD, or ordering work (never bypass Backplane tools with ad-hoc scripts): `browser_tasks` (saved browser task protocol), `kicad` (KiCad workflow, KiStack skills, `kicad_edit` op ref), `cad` (SolidCraft/FreeCAD/Altium), `ordering` (fab.json/Buy it), `skills` (omitted CAD/ordering skills).</on_demand>".into());
+        blocks.push(format!("<on_demand>Call `harness_guide(topic)` when needed — required before any KiCad, PCB/schematic, mechanical CAD, or ordering work (never bypass Backplane tools with ad-hoc scripts). {NO_TEXT_KICAD} Topics: `browser_tasks` (saved browser task protocol), `kicad` (KiCad workflow, KiStack skills, `kicad_edit` op ref), `cad` (SolidCraft/FreeCAD/Altium), `ordering` (fab.json/Buy it), `skills` (omitted CAD/ordering skills).</on_demand>"));
     } else {
-        blocks.push("<on_demand>If the task involves KiCad, PCB/schematic design, mechanical CAD/enclosures, or fabrication/ordering, calling `harness_guide(topic)` first and using Backplane's native tools (`kicad_edit`, `solidcraft_*`, `pcbparts`, `viewer_render`/`viewer_show`) is required — never bypass them with ad-hoc scripts. Topics: `kicad` (KiCad workflow, pinned KiStack skills, `kicad_edit` op ref), `cad` (SolidCraft/FreeCAD/Altium), `ordering` (fab.json/Buy it/layout), `skills` (omitted CAD/ordering skills).</on_demand>".into());
+        blocks.push(format!("<on_demand>If the task involves KiCad, PCB/schematic design, mechanical CAD/enclosures, or fabrication/ordering, calling `harness_guide(topic)` first and using Backplane's native tools (`kicad_edit`, `solidcraft_*`, `pcbparts`, `viewer_render`/`viewer_show`) is required — never bypass them with ad-hoc scripts. {NO_TEXT_KICAD} Topics: `kicad` (KiCad workflow, pinned KiStack skills, `kicad_edit` op ref), `cad` (SolidCraft/FreeCAD/Altium), `ordering` (fab.json/Buy it/layout), `skills` (omitted CAD/ordering skills).</on_demand>"));
     }
 
     // 11. Buy thread workflow
@@ -754,13 +760,14 @@ pub(crate) mod tests {
         assert!(!cs.contains("<cad>") && !cs.contains("<kistack_skills"), "{cs}");
         assert!(cs.contains("harness_guide(topic)") && cs.contains("is required"), "{cs}");
         assert!(cs.contains("kicad_edit") && cs.contains("solidcraft_*") && cs.contains("pcbparts"), "{cs}");
+        assert!(cs.contains("Never write a KiCad file"), "{cs}");
 
         // 4. Bot on greenfield dir without hardware intent stays lean
         let mut bot = base_env();
         bot.is_bot = true;
         bot.greenfield = true;
         let bs = build(&bot);
-        assert!(!bs.contains("<cad>") && !bs.contains("<kistack_skills"), "{bs}");
+        assert!(!bs.contains("<cad>") && !bs.contains("<kistack_skills") && bs.contains("Never write a KiCad file"), "{bs}");
     }
     /// #2410: an assistant thread built an Arduino board with six fan headers where an RP2040 board with three, USB-C, a 3.3 V regulator and a
     /// temperature sensor was asked for, in its own worktree, and called it done because ERC/DRC were clean.

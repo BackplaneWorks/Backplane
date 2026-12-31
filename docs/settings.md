@@ -115,6 +115,17 @@ it off. The other agents have no such output:
 The prediction is the hub's setting `suggest.<thread>` (`present/suggest.rs`),
 the view's `thread.suggest` and the thread row's `suggest` (docs/PHONE-DATA.md).
 
+## What a thread's instructions are chosen by
+
+Which instructions and which tool schemas an agent starts with is chosen once,
+when its session starts, and kept as the hub's setting `prompt.pick.<thread>`
+(`agents/pick.rs`), so that every turn begins with the same bytes and the
+provider reads them from its cache. A word of hardware in
+`.backplane/intent.md` brings the KiCad and CAD text, except in a project that
+is plainly code: a manifest (`Cargo.toml`, `package.json`, ...) at its root or
+one folder down, no design file, no `firmware`, `hardware` or `boards` folder.
+The thread's own words and real design files bring it everywhere.
+
 ## Show thinking
 
 Settings → Agents → Show thinking (`agent.thinking`, off until turned on)
