@@ -103,6 +103,8 @@ impl Cmd { fn on_way(self, job: Option<crate::commands::worktree::Job>) -> Cmd {
 
 /// The thread's actor ended with a request in its hands: whether the agent got the words is not known.
 pub const UNSURE: &str = "the thread's agent stopped";
+/// No actor took the request, three times over: the agent was just ending each time, or the hub ends.
+pub const NO_ACTOR: &str = "the thread's agent is busy";
 /// The log took nothing of a message (a full disk): it is in no thread, no agent got it, and the same id sent again is a new one.
 pub const NOT_STORED: &str = "Backplane could not save it, so it was not sent (the disk may be full)";
 /// A Stop the log did not take: the agent is stopped all the same.
@@ -531,7 +533,7 @@ impl Agents {
     /// when the hold was set ends at once, so zero means every carry there will be is already in the log.
     #[cfg(test)]
     pub fn carrying(&self) -> usize { self.carrying.load(std::sync::atomic::Ordering::SeqCst) }
-    pub fn shutdown(&self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); self.carry_gone.store(true, Relaxed); self.halt_wait.end();
+    pub fn shutdown(&self) { self.stopped.store(true, std::sync::atomic::Ordering::SeqCst); self.hub.start_gate.end(); self.carry_gone.store(true, Relaxed); self.halt_wait.end();
         for end in self.hist_ends.lock().unwrap().values() { end.stop_waiting(); }
         self.parked.lock().unwrap().clear();
         self.driver_asks.lock().unwrap().clear();
@@ -588,7 +590,7 @@ impl Agents {
                 Err(mpsc::error::TrySendError::Closed(_)) => { self.actors.lock().unwrap().remove(thread); }
             }
         }
-        Err("the thread's agent is busy".into())
+        Err(NO_ACTOR.into())
     }
     /// The message `id` waits for a running tool call of `thread` (agents/toolwait.rs).
     pub async fn waits_for_tool(&self, thread: &str, id: &str) -> bool { self.mail_waits(thread) && codex::ride_read(&self.world().await.setting(&format!("ride.{thread}"))).iter().any(|x| x.0 == id) }

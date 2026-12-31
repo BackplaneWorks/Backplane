@@ -682,8 +682,8 @@ pub(crate) async fn serve_authenticated(copy: bool, sync: &Arc<FarSync>, hub: &A
     let Ok(o) = serde_json::from_slice::<Value>(body) else { return HttpReply::text("400 Bad Request", "not JSON") };
     sync.once.run(&link, &o, body, Box::pin(serve_own(sync, hub, link.clone(), &o))).await
 }
-/// What a request that needs the agents or the bots is told while this hub starts: nothing was done, ask again. The sender takes it for a machine that is off.
-fn not_ready() -> HttpReply { HttpReply { status: "503 Service Unavailable", ctype: "text/plain".into(), extra: NOT_READY.into(), body: b"not ready: this machine is starting".to_vec() } }
+/// What a request that needs the agents or the bots is told while this hub starts or ends: nothing was done, ask again. The sender takes it for a machine that is off.
+fn not_ready() -> HttpReply { HttpReply { status: "503 Service Unavailable", ctype: "text/plain".into(), extra: NOT_READY.into(), body: b"not ready: this machine is starting or ending".to_vec() } }
 #[cfg(test)] pub(super) fn not_ready_for_tests() -> HttpReply { not_ready() }
 const NOT_READY: &str = "Retry-After: 2\r\n";
 pub(super) fn is_not_ready(r: &HttpReply) -> bool { r.status.starts_with("503") && r.extra == NOT_READY }
@@ -781,13 +781,18 @@ async fn serve_own(sync: &Arc<FarSync>, hub: &Arc<Hub>, link: String, o: &Value)
     // as a local client's request (Far.client), here and never onward: the reply frame is the answer
     let msg = if m == "turn.start" { p["msg"].as_str().unwrap_or("").to_string() } else { String::new() };
     if taken_before(&link, &msg) { return json_reply(&json!({"t":"reply","id":0,"ok":true})) }
+    // (a person's message: the sender keeps it and sends it to the next hub here)
+    if m == "turn.start" && hub.start_gate.ending() { return not_ready() }
     // (no part of this hub answers `m` yet: it would be "unknown", and a message would be taken by the hub itself, with nobody to start its turn)
     if hub.rpc_for(m).is_none() && !hub.start_gate.passed().await { return not_ready() }
     let mut c = Conn { local_view_socket: false, sent: vec![], client: hub.fresh_client(), gen: "far".into(), view_id: String::new(), target: Value::Null, cbor: false, lastrev: 0 };
     let t0 = std::time::Instant::now();
     let out = hub.request_here(&mut c, &json!({"id": 0, "m": m, "p": p})).await;
     if t0.elapsed() > std::time::Duration::from_secs(3) { eprintln!("far: {m} from {link} took {} ms here", t0.elapsed().as_millis()); }
-    match out.into_iter().find(|v| v["t"] == "reply") { Some(v) => { if v["ok"] == true { taken(&link, &msg) } json_reply(&v) } None => HttpReply::text("500 Internal Server Error", "no answer") }
+    match out.into_iter().find(|v| v["t"] == "reply") { Some(v) => {
+        // the agents were closed under it. Its number is noted on the disk (data/posted.rs): sent again to the next hub, it is not posted twice if it is in the log already
+        if m == "turn.start" && v["ok"] != true && hub.start_gate.ending() && matches!(v["error"].as_str(), Some(crate::agents::NO_ACTOR | crate::agents::UNSURE)) { return not_ready() }
+        if v["ok"] == true { taken(&link, &msg) } json_reply(&v) } None => HttpReply::text("500 Internal Server Error", "no answer") }
 }
 /// The bots lane's requests between machines: a room's members, a post in it
 const FAR_BOTS: &[&str] = &["bots.room_sync", "bots.room_post", "bots.list", "bots.room_join", "bots.room_leave", "bots.hello",
