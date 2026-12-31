@@ -327,6 +327,17 @@ describe("web md in-place copy", () => {
     expect(paths("See </home/user/a.md>, (/details) and </var/log>.")).toEqual(["/home/user/a.md", "/details", "/var/log"]);
   });
 
+  test("a link opens the file it names: a space in <…>, letters past ASCII, escapes", () => {
+    makeFakeDom();
+    const opened = (md: string) => { const a = findAll(renderMarkdown(md, { onOpenLink: () => {} }), (el) => el.tagName === "A"); return a.map((x) => x.getAttribute("data-bp-link")); };
+    for (const [dest, want] of [
+      ["</p/a b.txt>", "/p/a b.txt"], ["</p/a b.txt#L12>", "/p/a b.txt#L12"], ["</p/a) b.txt>", "/p/a) b.txt"], ["<src/a b.rs:7>", "src/a b.rs:7"],
+      ["src/größe.rs", "src/größe.rs"], ["src/gro\u0308\u00dfe.rs:3", "src/gro\u0308\u00dfe.rs:3"], ["회로도.pdf", "회로도.pdf"], ["src/a%20b.rs", "src/a b.rs"],
+      ["src/a.rs", "src/a.rs"], ["/p/a.txt \"title\"", "/p/a.txt"],
+    ]) expect([dest, ...opened(`[x](${dest})`)]).toEqual([dest, want]);
+    for (const no of ["two words", "<two words>", "größe", "<javascript:alert(1)>", "<a//b c>"]) expect([no, ...opened(`[x](${no})`)]).toEqual([no]);
+  });
+
   test("auto-links bare and inline-code thread/room IDs while leaving fenced code and non-IDs untouched", () => {
     makeFakeDom();
     const opened: Array<{ href: string; project?: string }> = [];

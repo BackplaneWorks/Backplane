@@ -177,15 +177,16 @@ export function isAbsoluteOrSelfRootedPath(raw: string): boolean {
   return /^[A-Za-z]:[/\\]/.test(t) || t.startsWith("\\\\");
 }
 
-export function isHubPath(raw: string): boolean {
-  const t = raw.trim();
+/** `spaces`: the link stood in `<…>`, where a space belongs to the name. */
+export function isHubPath(raw: string, spaces = false): boolean {
+  const t = spaces ? raw.trim().replace(/ /g, "_") : raw.trim();
   if (!t || t.includes("://")) return false;
   if (parseShareRoute(t) !== null) return true;
   if ((t.startsWith("/") && !t.startsWith("//")) || t.startsWith("~/") || t.startsWith("./") || t.startsWith("../")) {
     return !t.includes("\0") && !/\s/.test(t);
   }
-  return /^[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*(?:\/[A-Za-z0-9_.@+-]+)+(?::\d{1,6}){0,2}(?:#L\d{1,6}(?:-L?\d{1,6})?)?$/.test(t)
-    || /^[A-Za-z0-9_@+-][A-Za-z0-9_.@+-]*\.(?:md|markdown|txt|pdf|json|yaml|yml|toml|rs|ts|tsx|js|jsx|py|c|h|cc|cpp|hpp|swift|kt|java|go|sh|css|html|xml|csv|svg|png|jpg|jpeg|webp|kicad_pcb|kicad_sch|kicad_pro|kicad_dru|kicad_sym|kicad_mod|pcbdoc|schdoc|prjpcb|step|stp|sc|solidcraft|iges|igs|stl|3mf|obj|glb|gbr|gbrjob|drl|xln)(?::\d{1,6}){0,2}(?:#L\d{1,6}(?:-L?\d{1,6})?)?$/i.test(t);
+  return /^[\p{L}\p{M}\p{N}_@+%-][\p{L}\p{M}\p{N}_.@+%-]*(?:\/[\p{L}\p{M}\p{N}_.@+%-]+)+(?::\d{1,6}){0,2}(?:#L\d{1,6}(?:-L?\d{1,6})?)?$/u.test(t)
+    || /^[\p{L}\p{M}\p{N}_@+%-][\p{L}\p{M}\p{N}_.@+%-]*\.(?:md|markdown|txt|pdf|json|yaml|yml|toml|rs|ts|tsx|js|jsx|py|c|h|cc|cpp|hpp|swift|kt|java|go|sh|css|html|xml|csv|svg|png|jpg|jpeg|webp|kicad_pcb|kicad_sch|kicad_pro|kicad_dru|kicad_sym|kicad_mod|pcbdoc|schdoc|prjpcb|step|stp|sc|solidcraft|iges|igs|stl|3mf|obj|glb|gbr|gbrjob|drl|xln)(?::\d{1,6}){0,2}(?:#L\d{1,6}(?:-L?\d{1,6})?)?$/iu.test(t);
 }
 
 function normalizeLinkDest(raw: string): string {
@@ -400,6 +401,9 @@ function matchBracketLink(text: string, idx: number): { isImg: boolean; label: s
   if (close < 0 || close + 1 >= text.length || text[close + 1] !== "(") return null;
   let pd = 0;
   let k = close + 1;
+  // in `<…>` a bracket belongs to the name
+  const angle = /^\(\s*<[^<>\n]*>(?=\s*[)"'])/.exec(text.slice(k));
+  if (angle) { pd = 1; k += angle[0].length; }
   let end = -1;
   while (k < text.length) {
     if (text[k] === "\\") { k += 2; continue; }
@@ -680,7 +684,7 @@ function appendInline(parent: HTMLElement, text: string, opts?: RenderMarkdownOp
           const fileUrl = parseFileUrl(dest);
           const isBp = dest.startsWith("backplane://");
           const local = opts?.document && !isHttp && !shareRoute && !fileUrl && !isBp ? documentPath(opts.document.path, dest) : null;
-          const hubPath = !isHttp && !shareRoute && (fileUrl !== null || isBp || (opts?.document ? !!local : isHubPath(dest)));
+          const hubPath = !isHttp && !shareRoute && (fileUrl !== null || isBp || (opts?.document ? !!local : isHubPath(dest, !html && m.rawDest.trim().startsWith("<"))));
           const outside = httpHref ?? (MAILTO_RE.test(dest) ? dest : null);
           if (outside) {
             appendInline(outsideLink(parent, outside, ""), m.label, opts, true);
