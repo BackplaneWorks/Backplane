@@ -238,6 +238,7 @@ struct RawWindow {
 pub struct Callbacks {
     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     input: Option<Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>>,
+    shortcut_query: Option<Box<dyn FnMut(&crate::Keystroke) -> bool>>,
     active_status_change: Option<Box<dyn FnMut(bool)>>,
     hovered_status_change: Option<Box<dyn FnMut(bool)>>,
     hidden_status_change: Option<Box<dyn FnMut()>>,
@@ -1014,6 +1015,15 @@ impl X11WindowStatePtr {
         }
     }
 
+    /// Backplane patch (PATCH.md): whether the chord is bound where the keyboard is.
+    pub fn is_shortcut(&self, keystroke: &crate::Keystroke) -> bool {
+        self.callbacks
+            .borrow_mut()
+            .shortcut_query
+            .as_mut()
+            .is_some_and(|query| query(keystroke))
+    }
+
     pub fn handle_input(&self, input: PlatformInput) {
         if let Some(ref mut fun) = self.callbacks.borrow_mut().input
             && !fun(input.clone()).propagate
@@ -1528,6 +1538,10 @@ impl PlatformWindow for X11Window {
 
     fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> crate::DispatchEventResult>) {
         self.0.callbacks.borrow_mut().input = Some(callback);
+    }
+
+    fn on_shortcut_query(&self, callback: Box<dyn FnMut(&crate::Keystroke) -> bool>) {
+        self.0.callbacks.borrow_mut().shortcut_query = Some(callback);
     }
 
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {

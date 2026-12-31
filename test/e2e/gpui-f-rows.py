@@ -3,6 +3,7 @@
 real X input through XTest (test/cef/xinput.py), a real clipboard (xclip). A check passes from what the hub logged, what the client reported (GPUI_METRIC lines) or pixels
 on a screenshot; never from the driver's own say-so. Frame budgets are not judged here: llvmpipe is software rendering (see docs/e2e/MATRIX.md).
 usage: gpui-f-rows.py CLIENT_BIN HUB_BIN ASSETS_DIR OUT [PORT] [DISPLAY_N] [rows...]   -> OUT/rows.json, OUT/shots/*.png, one line per check
+     F16-ibus runs only when named: it puts the client behind a private IBus (needs ibus-daemon), as on a GNOME or Ubuntu desktop.
 env: ROWS_SCREEN (the screen and so the window, default 1440x900) XVFB (default ~/.cache/xvfb-root/usr/bin/Xvfb) XVFB_LIB (its libraries)"""
 import os, sys, json, time, shutil, subprocess, tempfile, glob, re, signal
 CLIENT, HUB, ASSETS, OUT = [os.path.abspath(a) for a in sys.argv[1:5]]
@@ -83,6 +84,13 @@ open(P('i3.conf'), 'w').write('font pango:monospace 8\nnew_window none\nfor_wind
 denv = dict(env, DISPLAY=DISP); spawn(['i3', '-c', P('i3.conf')], 'i3.log', denv); time.sleep(1)
 cenv = dict(denv, VK_ICD_FILENAMES=(sorted(glob.glob('/usr/share/vulkan/icd.d/lvp_icd*.json')) or ['/usr/share/vulkan/icd.d/lvp_icd.json'])[0], LP_NUM_THREADS='2', BACKPLANE_GPUI_ASSETS=ASSETS, BACKPLANE_GPUI_RECTS='1', BACKPLANE_SAVE_TEST_FILE=P('saved.png'))
 open(P('script.json'), 'w').write('[{"select":0},{"wait":3000000}]')
+if 'F16-ibus' in ONLY:   # an input method between the keyboard and the client, on a bus and a home of its own
+    bus = 'unix:path=' + os.path.join(RUN, 'bus')
+    ienv = dict(denv, DBUS_SESSION_BUS_ADDRESS=bus, IBUS_ADDRESS_FILE=os.path.join(RUN, 'ibus'), GSETTINGS_BACKEND='memory')
+    spawn(['dbus-daemon', '--session', '--nofork', '--address=' + bus], 'dbus.log', ienv); time.sleep(0.5)
+    spawn(['ibus-daemon', '--xim', '--panel=disable'], 'ibus.log', ienv); time.sleep(3)
+    subprocess.run(['ibus', 'engine', 'xkb:us::eng'], env=ienv, timeout=20)
+    cenv['XMODIFIERS'] = '@im=ibus'
 client = spawn([CLIENT, '--url', 'http://127.0.0.1:%d' % PORT, '--token-file', P('home/token'), '--script', P('script.json'), '--exit-after', '3000'], 'client.log', cenv)
 time.sleep(6)
 # ---- helpers

@@ -784,7 +784,7 @@ impl X11Client {
                         if handled {
                             continue;
                         }
-                        if xim_connected {
+                        if xim_connected && !self.keeps_from_ime(&event) {
                             self.xim_handle_event(event);
                         } else {
                             self.handle_event(event);
@@ -1627,6 +1627,29 @@ impl X11Client {
                 self.xim_handle_preedit(window, text);
             }
         };
+    }
+
+    /// Backplane patch (PATCH.md): IBus begins its Unicode code entry on Ctrl+Shift+U and never gives the key back,
+    /// so a binding on it did not run. The key stays ours where it is bound, unless a text is being composed.
+    /// Only this chord: a key that skips the input method can overtake text still on its way back from it.
+    fn keeps_from_ime(&self, event: &Event) -> bool {
+        let Event::KeyPress(event) = event else {
+            return false;
+        };
+        let modifiers = modifiers_from_state(event.state);
+        if modifiers != Modifiers::control_shift() {
+            return false;
+        }
+        let state = self.0.borrow();
+        if state.composing {
+            return false;
+        }
+        let keystroke = Keystroke::from_xkb(&state.xkb, modifiers, event.detail.into());
+        drop(state);
+        keystroke.key == "u"
+            && self
+                .get_window(event.event)
+                .is_some_and(|window| window.is_shortcut(&keystroke))
     }
 
     fn xim_handle_event(&self, event: Event) -> Option<()> {

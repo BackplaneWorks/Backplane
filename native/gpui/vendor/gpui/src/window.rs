@@ -1179,6 +1179,15 @@ impl Window {
                     .unwrap_or(DispatchEventResult::default())
             })
         });
+        platform_window.on_shortcut_query({
+            let mut cx = cx.to_async();
+            Box::new(move |keystroke| {
+                handle
+                    .update(&mut cx, |_, window, cx| window.is_bound(keystroke, cx))
+                    .log_err()
+                    .unwrap_or(false)
+            })
+        });
         platform_window.on_hit_test_window_control({
             let mut cx = cx.to_async();
             Box::new(move || {
@@ -4431,6 +4440,15 @@ impl Window {
             .iter()
             .filter_map(move |&node_id| dispatch_tree.node(node_id).context.clone())
             .collect()
+    }
+
+    /// Backplane patch: whether `keystroke` alone runs or begins a key binding where the keyboard is.
+    pub fn is_bound(&self, keystroke: &Keystroke, cx: &App) -> bool {
+        let (bindings, pending) = cx.keymap.borrow().bindings_for_input(
+            std::slice::from_ref(keystroke),
+            &self.context_stack(),
+        );
+        pending || !bindings.is_empty()
     }
 
     /// Returns all available actions for the focused element.
