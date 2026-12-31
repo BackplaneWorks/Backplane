@@ -1601,7 +1601,7 @@ export class ChatView {
   /** The message whose Delete was pressed once (message-delete.ts): Delete and Cancel show in its slot. */
   private readonly deleteAsk = new DeleteAsk();
 
-  /** Delete under a message: a trash shown while the pointer is on the row (always laid out, so nothing moves), then Delete / Cancel in place. */
+  /** Delete under a message: shown on keyboard focus or hover (always laid out, so nothing moves), then Delete / Cancel in place. */
   private makeDeleteSlot(entry: EntryItem): HTMLElement | null {
     if (!this.cb.onDeleteEntry || this.cb.canDeleteEntries?.() === false || !entryDeletable(entry)) return null;
     if (this.deleteAsk.slot(entry.id) === "confirm") {
@@ -1636,9 +1636,10 @@ export class ChatView {
     btn.setAttribute("aria-label", label);
     btn.setAttribute("data-testid", `entry-delete-${entry.id}`);
     btn.append(makeTinyIcon(["M3 6h18", "M8 6V4h8v2", "M19 6l-1 14H6L5 6", "M10 11v6", "M14 11v6"]));
-    btn.addEventListener("click", () => {
+    btn.addEventListener("click", (e) => {
       this.deleteAsk.press(entry.id);
       this.renderEntries(false);
+      if (!e.detail) this.scrollEl.querySelector<HTMLButtonElement>(".bp-entry-del-ask button:last-child")?.focus();
     });
     return btn;
   }
