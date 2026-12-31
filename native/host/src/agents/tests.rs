@@ -1365,7 +1365,7 @@ fn tree(d: &Path) -> Vec<(String, u64)> {
     // a routine that is due (a one-time one, at a past instant)
     let past = 1_000_000u64;
     for e in [json!({"$":"RoutineSet","id":"o1","bot":bot,"name":"once","cron":"","prompt":"do the routine thing","on":true,"at":past}), json!({"$":"RoutinePlan","id":"o1","once":past + 10,"tz":"person","kind":"","at":past})] { hub.commit(&e).await.unwrap(); }
-    let fired = bots.tick_at(now_s()).await;
+    bots.tick_at(now_s()).await;
     // the starts no person pressed, each as the hub makes it: failover's carry-on (resume_with), a queued start (Wt.start), a wake, a usage-limit resume / mail / bot / far message (deliver)
     let _ = ag.resume_with(T2, "[Backplane] carry on after the switch").await;
     let _ = ag.start_queued(T2, "queued text").await;
@@ -1374,6 +1374,8 @@ fn tree(d: &Path) -> Vec<(String, u64)> {
     tokio::time::sleep(Duration::from_millis(3000)).await;
     let ev = log_from(&hub, 0).await; let spawned = ag.stats.procs_spawned.load(Relaxed); let called = std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
     let carried = ev.iter().any(|e| is(e, "MessageFrom") && e["kind"] == "carry");
+    // read from the log: the hub's own ticker wakes when a routine is saved, so it or the tick above fires it, never both
+    let fired = ev.iter().filter(|e| is(e, "RoutineFired") && e["id"] == "o1").count();
     if copy {
         assert_eq!(fired, 0, "no routine fires on a copy");
         assert_eq!(spawned, 0, "no agent process"); assert_eq!(called, 0, "the agent on PATH was never started");
