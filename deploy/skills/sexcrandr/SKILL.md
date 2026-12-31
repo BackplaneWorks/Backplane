@@ -1,6 +1,6 @@
 ---
 name: sexcrandr
-description: "Photoreal Cycles-grade PCB renders and interactive native 3D viewer (SexyRendr) for studio board photos and close-ups."
+description: "Photoreal Cycles-grade PCB renders and interactive native 3D viewer (SexyRendr). Use for sexy renders, marketing renders, photoreal PCB shots, studio board photos, or close-ups."
 ---
 
 # SexyRendr (`sexcrandr`)
