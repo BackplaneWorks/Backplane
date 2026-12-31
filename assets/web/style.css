@@ -1518,7 +1518,7 @@ html:lang(ja) :is(.set-text, .set-ctl) { min-width: 0; }
 .dot.finished { background: var(--st-done); border-radius: 50%; }
 .dot.inactive { background: var(--st-idle); border-radius: 50%; }
 .dot.settled { background: var(--st-idle); border-radius: 50%; }
-@media (prefers-reduced-motion: reduce) { .dot.active, .dot.waiting { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .dot.active, .dot.waiting, .dot.run, .dot.working, .dot.monitoring, button.fold.live::after, .act .now::before, .bub-move, button.mic.live, .voice-strip .rec, .jumped, .fab-ready, .order-card.waiting .oc-step.on::before, .kn-actions button.kn-busy::before, .ph-sheet { animation: none; } }
 
 .sub-signal-active .state { color: var(--st-work); }
 .sub-signal-waiting .state { color: var(--waiting); }
