@@ -71,6 +71,111 @@ pub fn unless_held(r: HttpReply, if_none_match: &str) -> HttpReply {
     HttpReply { status: "304 Not Modified", body: Vec::new(), ..r }
 }
 
+/// Minimum body size worth gzip-compressing over HTTP.
+pub const GZIP_MIN_BYTES: usize = 512;
+/// Minimum byte savings required to emit `Content-Encoding: gzip` (covers response headers).
+pub const GZIP_SAVINGS_OVERHEAD: usize = 64;
+
+/// RFC 9110 `Accept-Encoding` check for `gzip` (or `x-gzip`) with `q > 0`.
+pub fn accepts_gzip(header: &str) -> bool {
+    for part in header.split(',') {
+        let mut pieces = part.split(';');
+        let Some(coding) = pieces.next().map(str::trim) else { continue };
+        if !coding.eq_ignore_ascii_case("gzip") && !coding.eq_ignore_ascii_case("x-gzip") {
+            continue;
+        }
+        let mut q = 1.0f32;
+        for param in pieces {
+            let Some((k, v)) = param.split_once('=') else { continue };
+            if k.trim().eq_ignore_ascii_case("q") {
+                q = v.trim().parse::<f32>().unwrap_or(0.0);
+            }
+        }
+        if q > 0.0 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether `ctype` benefits from HTTP gzip compression (3D/CAD models, text, JSON, SVG, CBOR, raw binaries).
+/// Skips already-compressed containers (PNG, JPEG, WebP, AVIF, video, audio, ZIP, 3MF, PDF, gzip, zstd).
+pub fn is_compressible(ctype: &str) -> bool {
+    let mime = ctype.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    if mime.starts_with("text/") {
+        return true;
+    }
+    if mime.starts_with("model/") {
+        return mime != "model/3mf";
+    }
+    matches!(
+        mime.as_str(),
+        "image/svg+xml"
+            | "image/bmp"
+            | "image/tiff"
+            | "image/x-icon"
+            | "application/json"
+            | "application/javascript"
+            | "application/xml"
+            | "application/cbor"
+            | "application/wasm"
+            | "application/octet-stream"
+    )
+}
+
+/// Representation-distinct ETag for a gzip-encoded variant (RFC 9110 §8.8.3).
+pub fn gz_etag(tag: &str) -> String {
+    if let Some(inner) = tag.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        format!("\"{inner}-gz\"")
+    } else {
+        format!("{tag}-gz")
+    }
+}
+
+/// Gzip-compress `raw` in memory if it shrinks by at least `GZIP_SAVINGS_OVERHEAD` bytes.
+pub fn gzip_bytes(raw: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Write;
+    if raw.len() < GZIP_MIN_BYTES {
+        return None;
+    }
+    let level = if raw.len() > (256 << 10) {
+        flate2::Compression::fast()
+    } else {
+        flate2::Compression::new(4)
+    };
+    let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity(raw.len() / 2 + 32), level);
+    enc.write_all(raw).ok()?;
+    let gz = enc.finish().ok()?;
+    if gz.len().saturating_add(GZIP_SAVINGS_OVERHEAD) < raw.len() {
+        Some(gz)
+    } else {
+        None
+    }
+}
+
+/// Apply standard HTTP `Content-Encoding: gzip` to a 200 OK `HttpReply` when the client accepts it
+/// and compression meaningfully reduces wire bytes. Preserves ranges, 304s, and pre-encoded bodies.
+pub fn compress_reply(r: &mut HttpReply, accept_encoding: &str) {
+    if r.status != "200 OK" || r.body.len() < GZIP_MIN_BYTES || !accepts_gzip(accept_encoding) || !is_compressible(&r.ctype) {
+        return;
+    }
+    let lower = r.extra.to_ascii_lowercase();
+    if lower.contains("content-encoding:") || lower.contains("content-range:") {
+        return;
+    }
+    let raw_len = r.body.len();
+    let Some(gz) = gzip_bytes(&r.body) else { return };
+    r.body = gz;
+    if !r.extra.is_empty() && !r.extra.ends_with("\r\n") {
+        r.extra.push_str("\r\n");
+    }
+    r.extra.push_str("Content-Encoding: gzip\r\n");
+    if !lower.contains("vary:") {
+        r.extra.push_str("Vary: Accept-Encoding\r\n");
+    }
+    r.extra.push_str(&format!("X-Uncompressed-Length: {raw_len}\r\n"));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -112,5 +217,53 @@ mod tests {
             assert!(r.extra.contains("Referrer-Policy: no-referrer\r\n")); assert!(r.extra.contains("X-Content-Type-Options: nosniff\r\n"));
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[test] fn accept_encoding_negotiation_and_compressible_types() {
+        assert!(accepts_gzip("gzip"));
+        assert!(accepts_gzip("br, gzip, deflate"));
+        assert!(accepts_gzip("x-gzip;q=0.8, identity;q=0.5"));
+        assert!(accepts_gzip("GZIP"));
+        assert!(!accepts_gzip(""));
+        assert!(!accepts_gzip("br, zstd, deflate"));
+        assert!(!accepts_gzip("gzip;q=0"));
+        assert!(!accepts_gzip("gzip;q=0.000, br;q=1"));
+        assert!(!accepts_gzip("notgzip"));
+
+        for ct in ["model/step", "model/gltf-binary", "model/gltf+json", "model/stl", "model/obj", "model/iges", "image/svg+xml", "application/json", "text/plain; charset=utf-8", "application/octet-stream"] {
+            assert!(is_compressible(ct), "should compress {ct}");
+        }
+        for ct in ["image/png", "image/jpeg", "image/webp", "video/mp4", "audio/mpeg", "application/zip", "model/3mf", "application/pdf"] {
+            assert!(!is_compressible(ct), "should not compress {ct}");
+        }
+        assert_eq!(gz_etag("\"abc-123\""), "\"abc-123-gz\"");
+    }
+    #[test] fn compress_reply_shrinks_step_payload_and_respects_ranges_and_incompressible() {
+        use std::io::Read;
+        let step_bytes = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/files/fixtures/mesh/box_two_opacities.step")).unwrap();
+        let mut r = HttpReply::ok("model/step", step_bytes.clone());
+        compress_reply(&mut r, "br, gzip, deflate");
+        assert!(r.extra.contains("Content-Encoding: gzip\r\n"), "{}", r.extra);
+        assert!(r.extra.contains("Vary: Accept-Encoding\r\n"), "{}", r.extra);
+        assert!(r.extra.contains(&format!("X-Uncompressed-Length: {}\r\n", step_bytes.len())), "{}", r.extra);
+        assert!(r.body.len() * 3 < step_bytes.len(), "expected >=3x reduction: {} vs {}", r.body.len(), step_bytes.len());
+        let mut dec = flate2::read::GzDecoder::new(r.body.as_slice());
+        let mut out = Vec::new();
+        dec.read_to_end(&mut out).unwrap();
+        assert_eq!(out, step_bytes);
+
+        // No gzip when client doesn't accept it
+        let mut r2 = HttpReply::ok("model/step", step_bytes.clone());
+        compress_reply(&mut r2, "br");
+        assert!(!r2.extra.contains("Content-Encoding:"));
+        assert_eq!(r2.body, step_bytes);
+
+        // Never compress 206 Partial Content or PNG
+        let mut r_part = HttpReply { status: "206 Partial Content", ctype: "model/step".into(), extra: "Content-Range: bytes 0-999/2000\r\n".into(), body: step_bytes[..1000].to_vec() };
+        compress_reply(&mut r_part, "gzip");
+        assert!(!r_part.extra.contains("Content-Encoding:"));
+
+        let mut r_png = HttpReply::ok("image/png", vec![0x89; 4096]);
+        compress_reply(&mut r_png, "gzip");
+        assert!(!r_png.extra.contains("Content-Encoding:"));
     }
 }

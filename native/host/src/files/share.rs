@@ -688,7 +688,7 @@ pub fn ctype(name: &str) -> &'static str {
         "mp3" => "audio/mpeg", "wav" => "audio/wav", "ogg" | "oga" => "audio/ogg", "opus" => "audio/ogg; codecs=opus", "flac" => "audio/flac", "m4a" => "audio/mp4", "aac" => "audio/aac", "weba" => "audio/webm",
         "pdf" => "application/pdf", "zip" => "application/zip", "csv" => "text/csv; charset=utf-8", "json" => "application/json",
         "txt" | "md" | "log" | "yaml" | "yml" | "gbr" | "drl" | "xln" | "gbrjob" => "text/plain; charset=utf-8",
-        "step" | "stp" => "model/step", "glb" => "model/gltf-binary", "stl" => "model/stl",
+        "step" | "stp" => "model/step", "glb" => "model/gltf-binary", "gltf" => "model/gltf+json", "stl" => "model/stl",
         "sc" | "solidcraft" => "application/zip", "iges" | "igs" => "model/iges", "3mf" => "model/3mf", "obj" => "model/obj",
         _ => "application/octet-stream",
     }
@@ -729,20 +729,221 @@ pub fn refusal_with(status: &str, why: &str, extra: &str) -> Vec<u8> {
 /// The status a refusal of `check` answers with.
 fn status_of(why: &str) -> &'static str { if why == "no such file" || why == "not a file" { "404 Not Found" } else { "403 Forbidden" } }
 
+const GZIP_FILE_MAX: u64 = 256 << 20;
+const GZIP_CACHE_MAX_FILES: usize = 512;
+const GZIP_CACHE_MAX_BYTES: u64 = 512 << 20;
+
+fn gz_cache_dir() -> PathBuf {
+    PathBuf::from(crate::plat::dirs::models_cache()).join("http-gz")
+}
+
+fn gz_cache_key(real: &Path, md: &std::fs::Metadata) -> String {
+    use crate::plat::fs::MetadataExt;
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"http-gz-v1\0");
+    h.update(real.to_string_lossy().as_bytes());
+    h.update(b"\0");
+    h.update(md.len().to_le_bytes());
+    let ns = md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0u128, |d| d.as_nanos());
+    h.update(ns.to_le_bytes());
+    h.update(md.dev().to_le_bytes());
+    h.update(md.ino().to_le_bytes());
+    h.update(md.ctime().to_le_bytes());
+    h.update(md.ctime_nsec().to_le_bytes());
+    hex::encode(&h.finalize()[..16])
+}
+
+fn prune_gz_cache(dir: &Path, keep: &Path) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
+    let mut total = 0u64;
+    for e in rd.flatten() {
+        let p = e.path();
+        if p == keep { continue }
+        let Ok(md) = e.metadata() else { continue };
+        if !md.is_file() { continue }
+        let mtime = md.modified().unwrap_or(std::time::UNIX_EPOCH);
+        let len = md.len();
+        total = total.saturating_add(len);
+        entries.push((mtime, len, p));
+    }
+    if entries.len() < GZIP_CACHE_MAX_FILES && total < GZIP_CACHE_MAX_BYTES {
+        return;
+    }
+    entries.sort_by_key(|(t, _, _)| *t);
+    let mut count = entries.len();
+    for (_, len, p) in entries {
+        if count < (GZIP_CACHE_MAX_FILES * 3 / 4) && total < (GZIP_CACHE_MAX_BYTES * 3 / 4) {
+            break;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            count = count.saturating_sub(1);
+            total = total.saturating_sub(len);
+        }
+    }
+}
+
+enum GzCached {
+    Hit { path: PathBuf, len: u64 },
+    Incompressible,
+}
+
+fn get_or_build_gz(real: &Path, md: &std::fs::Metadata, file: &mut std::fs::File) -> Option<GzCached> {
+    use std::io::{Read, Seek, Write};
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let raw_size = md.len();
+    let dir = gz_cache_dir();
+    let key = gz_cache_key(real, md);
+    let gz_path = dir.join(format!("{key}.gz"));
+    let nogz_path = dir.join(format!("{key}.nogz"));
+    if let Ok(gmd) = std::fs::metadata(&gz_path) {
+        if gmd.is_file() && gmd.len() > 0 && gmd.len().saturating_add(super::serve::GZIP_SAVINGS_OVERHEAD as u64) < raw_size {
+            return Some(GzCached::Hit { path: gz_path, len: gmd.len() });
+        }
+    }
+    if nogz_path.is_file() {
+        return Some(GzCached::Incompressible);
+    }
+    if std::fs::create_dir_all(&dir).is_err() {
+        return None;
+    }
+    let part = dir.join(format!("{key}.{}.{}.part", std::process::id(), SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    let Ok(out_file) = std::fs::File::create(&part) else { return None };
+    let level = if raw_size > (8 << 20) {
+        flate2::Compression::fast()
+    } else {
+        flate2::Compression::new(4)
+    };
+    let mut enc = flate2::write::GzEncoder::new(std::io::BufWriter::with_capacity(BUF, out_file), level);
+    if file.seek(std::io::SeekFrom::Start(0)).is_err() {
+        let _ = std::fs::remove_file(&part);
+        return None;
+    }
+    let mut buf = vec![0u8; BUF];
+    let mut read_total = 0u64;
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                read_total += n as u64;
+                if enc.write_all(&buf[..n]).is_err() {
+                    let _ = std::fs::remove_file(&part);
+                    return None;
+                }
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&part);
+                return None;
+            }
+        }
+    }
+    let Ok(mut bw) = enc.finish() else {
+        let _ = std::fs::remove_file(&part);
+        return None;
+    };
+    if bw.flush().is_err() {
+        let _ = std::fs::remove_file(&part);
+        return None;
+    }
+    drop(bw);
+    let gz_len = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+    if read_total == raw_size && gz_len > 0 && gz_len.saturating_add(super::serve::GZIP_SAVINGS_OVERHEAD as u64) < raw_size {
+        if crate::plat::fs::rename(&part, &gz_path).is_ok() {
+            prune_gz_cache(&dir, &gz_path);
+            return Some(GzCached::Hit { path: gz_path, len: gz_len });
+        }
+        let _ = std::fs::remove_file(&part);
+        if let Ok(gmd) = std::fs::metadata(&gz_path) {
+            if gmd.is_file() && gmd.len() > 0 {
+                return Some(GzCached::Hit { path: gz_path, len: gmd.len() });
+            }
+        }
+        return None;
+    }
+    let _ = std::fs::remove_file(&part);
+    if read_total == raw_size {
+        let _ = std::fs::write(&nogz_path, b"");
+        return Some(GzCached::Incompressible);
+    }
+    None
+}
+
 /// Writes the opened file (or the range asked) to `w`: the handle `open_checked` allowed, never the path again.
 pub async fn stream<W: AsyncWrite + Unpin>(w: &mut W, who: Who, req: &Req, o: Opened, name: &str) -> std::io::Result<()> {
-    let Opened { file, md, .. } = o;
-    let tag = etag(&md); let size = md.len();
+    let Opened { file, real, md } = o;
+    let tag = etag(&md);
+    let gz_tag = super::serve::gz_etag(&tag);
+    let size = md.len();
+    let ct = ctype(name);
+    let compressible = super::serve::is_compressible(ct);
+    let inline = req.param("inline") == "1" && inline_ok(ct);
+
+    if req.header("range").trim().is_empty() {
+        let inm = req.header("if-none-match");
+        if etag_matches(inm, &gz_tag) {
+            w.write_all(&not_modified_bytes_vary(who, &gz_tag, true)).await?;
+            return w.flush().await;
+        }
+        if etag_matches(inm, &tag) {
+            w.write_all(&not_modified_bytes_vary(who, &tag, compressible)).await?;
+            return w.flush().await;
+        }
+    }
+
     let Ok((status, a, b)) = plan(req.header("range"), req.header("if-range"), &tag, size) else {
         return w.write_all(&unsatisfiable(size)).await;
     };
     let len = if size == 0 { 0 } else { b - a + 1 };
+
+    let mut file = file;
+    if status == "200 OK"
+        && compressible
+        && size >= super::serve::GZIP_MIN_BYTES as u64
+        && size <= GZIP_FILE_MAX
+        && super::serve::accepts_gzip(req.header("accept-encoding"))
+    {
+        let real_clone = real.clone();
+        let md_clone = md.clone();
+        let Ok((returned_file, cached)) = tokio::task::spawn_blocking(move || {
+            let mut f = file;
+            let res = get_or_build_gz(&real_clone, &md_clone, &mut f);
+            (f, res)
+        })
+        .await
+        else {
+            return Err(std::io::Error::new(std::io::ErrorKind::Other, "gzip cache task failed"));
+        };
+        file = returned_file;
+        if let Some(GzCached::Hit { path: gz_path, len: gz_len }) = cached {
+            if let Ok(mut gz_file) = tokio::fs::File::open(&gz_path).await {
+                let mut extra = format!(
+                    "ETag: {gz_tag}\r\nContent-Encoding: gzip\r\nVary: Accept-Encoding\r\nX-Uncompressed-Length: {size}\r\n"
+                );
+                extra.push_str(&disposition(name, inline));
+                w.write_all(&head_bytes(who, "200 OK", ct, gz_len, &extra)).await?;
+                if req.method == "HEAD" || gz_len == 0 {
+                    return w.flush().await;
+                }
+                let mut left = gz_len;
+                let mut buf = vec![0u8; BUF];
+                while left > 0 {
+                    let n = gz_file.read(&mut buf[..(left.min(BUF as u64) as usize)]).await?;
+                    if n == 0 { break }
+                    w.write_all(&buf[..n]).await?;
+                    left -= n as u64;
+                }
+                return w.flush().await;
+            }
+        }
+    }
+
     let mut extra = format!("ETag: {tag}\r\n");
     if status.starts_with("206") { extra.push_str(&format!("Content-Range: bytes {a}-{b}/{size}\r\n")) }
-    let inline = req.param("inline") == "1" && inline_ok(ctype(name));
+    else if compressible && size >= super::serve::GZIP_MIN_BYTES as u64 { extra.push_str("Vary: Accept-Encoding\r\n") }
     extra.push_str(&disposition(name, inline));
     let mut f = tokio::fs::File::from_std(file);
-    w.write_all(&head_bytes(who, status, ctype(name), len, &extra)).await?;
+    w.write_all(&head_bytes(who, status, ct, len, &extra)).await?;
     if req.method == "HEAD" || len == 0 { return w.flush().await }
     f.seek(std::io::SeekFrom::Start(a)).await?;
     let mut left = len; let mut buf = vec![0u8; BUF];
@@ -967,9 +1168,14 @@ async fn far_piece(hub: &Arc<Hub>, link: &str, thread: &str, path: &str, at: u64
 }
 
 fn not_modified_bytes(who: Who, tag: &str) -> Vec<u8> {
+    not_modified_bytes_vary(who, tag, false)
+}
+
+fn not_modified_bytes_vary(who: Who, tag: &str, vary: bool) -> Vec<u8> {
     let cache = if who == Who::Native { "private, no-cache" } else { "private, no-store" };
+    let vary_hdr = if vary { "Vary: Accept-Encoding\r\n" } else { "" };
     format!(
-        "HTTP/1.1 304 Not Modified\r\nETag: {tag}\r\nCache-Control: {cache}\r\nConnection: close\r\n\r\n"
+        "HTTP/1.1 304 Not Modified\r\nETag: {tag}\r\nCache-Control: {cache}\r\n{vary_hdr}Connection: close\r\n\r\n"
     )
     .into_bytes()
 }
@@ -990,8 +1196,16 @@ async fn write_cached_far<W: AsyncWrite + Unpin>(
     tag: &str,
     bytes: &[u8],
 ) -> std::io::Result<()> {
-    if etag_matches(req.header("if-none-match"), tag) {
-        w.write_all(&not_modified_bytes(who, tag)).await?;
+    let ct = ctype(name);
+    let compressible = super::serve::is_compressible(ct);
+    let gz_tag = super::serve::gz_etag(tag);
+    let inm = req.header("if-none-match");
+    if etag_matches(inm, &gz_tag) {
+        w.write_all(&not_modified_bytes_vary(who, &gz_tag, true)).await?;
+        return w.flush().await;
+    }
+    if etag_matches(inm, tag) {
+        w.write_all(&not_modified_bytes_vary(who, tag, compressible)).await?;
         return w.flush().await;
     }
     let size = bytes.len() as u64;
@@ -999,12 +1213,31 @@ async fn write_cached_far<W: AsyncWrite + Unpin>(
         return w.write_all(&unsatisfiable(size)).await;
     };
     let len = if size == 0 { 0 } else { b - a + 1 };
+    if status == "200 OK"
+        && compressible
+        && bytes.len() >= super::serve::GZIP_MIN_BYTES
+        && super::serve::accepts_gzip(req.header("accept-encoding"))
+    {
+        if let Some(gz) = super::serve::gzip_bytes(bytes) {
+            let mut extra = format!(
+                "ETag: {gz_tag}\r\nContent-Encoding: gzip\r\nVary: Accept-Encoding\r\nX-Uncompressed-Length: {size}\r\n"
+            );
+            extra.push_str(&disposition(name, false));
+            w.write_all(&head_bytes(who, "200 OK", ct, gz.len() as u64, &extra)).await?;
+            if req.method != "HEAD" && !gz.is_empty() {
+                w.write_all(&gz).await?;
+            }
+            return w.flush().await;
+        }
+    }
     let mut extra = format!("ETag: {tag}\r\n");
     if status.starts_with("206") {
         extra.push_str(&format!("Content-Range: bytes {a}-{b}/{size}\r\n"));
+    } else if compressible && bytes.len() >= super::serve::GZIP_MIN_BYTES {
+        extra.push_str("Vary: Accept-Encoding\r\n");
     }
     extra.push_str(&disposition(name, false));
-    w.write_all(&head_bytes(who, status, ctype(name), len, &extra)).await?;
+    w.write_all(&head_bytes(who, status, ct, len, &extra)).await?;
     if req.method != "HEAD" && len > 0 {
         w.write_all(&bytes[a as usize..=(b as usize)]).await?;
     }
@@ -1074,9 +1307,23 @@ async fn far_file<W: AsyncWrite + Unpin>(hub: &Arc<Hub>, w: &mut W, who: Who, re
         }
     };
     let (size, tag) = (first.size, first.etag);
+    let gz_tag = super::serve::gz_etag(&tag);
+    if etag_matches(req.header("if-none-match"), &gz_tag) {
+        w.write_all(&not_modified_bytes_vary(who, &gz_tag, true)).await?;
+        return w.flush().await;
+    }
     if etag_matches(req.header("if-none-match"), &tag) {
         w.write_all(&not_modified_bytes(who, &tag)).await?;
         return w.flush().await;
+    }
+    if want_at == 0 && first.bytes.len() as u64 == size && req.header("range").trim().is_empty() {
+        let res = write_cached_far(w, who, req, &name, &tag, &first.bytes).await;
+        if size <= CACHE_MAX {
+            let sha = crate::net::farblob::sha256_hex(&first.bytes);
+            crate::net::farblob_cache::put_sha_bg(&hub.cfg.home, &sha, Arc::new(first.bytes));
+            crate::net::farblob_cache::put_path(&hub.cfg.home, link, local, path, tag, sha, size);
+        }
+        return res;
     }
     let Ok((status, a, b)) = plan(req.header("range"), req.header("if-range"), &tag, size) else { return w.write_all(&unsatisfiable(size)).await };
     let len = if size == 0 { 0 } else { b - a + 1 };
@@ -1401,3 +1648,103 @@ mod tests;
 #[cfg(test)]
 #[path = "share_far_tests.rs"]
 mod far_tests;
+
+#[cfg(test)]
+mod http_gz_tests {
+    use super::*;
+    use std::io::Read;
+
+    fn req_with(method: &str, headers: Vec<(&str, &str)>) -> Req {
+        Req {
+            method: method.into(),
+            target: "/file".into(),
+            headers: headers.into_iter().map(|(k, v)| (k.into(), v.into())).collect(),
+            body: Vec::new(),
+            peer: None,
+            trusted: false,
+        }
+    }
+
+    fn split_http(raw: &[u8]) -> (String, &[u8]) {
+        let pos = raw.windows(4).position(|w| w == b"\r\n\r\n").expect("http header separator");
+        (String::from_utf8_lossy(&raw[..pos]).into_owned(), &raw[pos + 4..])
+    }
+
+    #[tokio::test]
+    async fn stream_compresses_step_caches_gz_supports_304_head_and_preserves_ranges() {
+        let d = crate::plat::tmp::dir("share-gz");
+        let step_src = concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/files/fixtures/mesh/box_two_opacities.step");
+        let raw_bytes = std::fs::read(step_src).unwrap();
+        let file_path = d.join("assembly.step");
+        std::fs::write(&file_path, &raw_bytes).unwrap();
+        let open = || {
+            let f = std::fs::File::open(&file_path).unwrap();
+            let md = f.metadata().unwrap();
+            Opened { file: f, real: file_path.clone(), md }
+        };
+
+        // 1. Cold GET with Accept-Encoding: gzip -> compressed, cached on disk
+        let mut buf = Vec::new();
+        stream(&mut buf, Who::Native, &req_with("GET", vec![("Accept-Encoding", "br, gzip, deflate")]), open(), "assembly.step").await.unwrap();
+        let (head, body) = split_http(&buf);
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "{head}");
+        assert!(head.contains("Content-Type: model/step\r\n"), "{head}");
+        assert!(head.contains("Content-Encoding: gzip\r\n"), "{head}");
+        assert!(head.contains("Vary: Accept-Encoding\r\n"), "{head}");
+        assert!(head.contains(&format!("X-Uncompressed-Length: {}\r\n", raw_bytes.len())), "{head}");
+        assert!(body.len() * 3 < raw_bytes.len(), "expected >=3x compression: {} vs {}", body.len(), raw_bytes.len());
+        let mut dec = flate2::read::GzDecoder::new(body);
+        let mut roundtrip = Vec::new();
+        dec.read_to_end(&mut roundtrip).unwrap();
+        assert_eq!(roundtrip, raw_bytes);
+
+        let gz_etag_val = head.lines().find_map(|l| l.strip_prefix("ETag: ")).expect("ETag header").trim().to_string();
+        assert!(gz_etag_val.ends_with("-gz\""), "{gz_etag_val}");
+
+        // 2. Warm GET with Accept-Encoding: gzip -> identical compressed bytes from disk cache
+        let mut buf2 = Vec::new();
+        stream(&mut buf2, Who::Native, &req_with("GET", vec![("Accept-Encoding", "gzip")]), open(), "assembly.step").await.unwrap();
+        let (head2, body2) = split_http(&buf2);
+        assert!(head2.contains("Content-Encoding: gzip\r\n"), "{head2}");
+        assert_eq!(body2, body);
+
+        // 3. Conditional GET with If-None-Match (gz ETag) -> 304 Not Modified, 0 body bytes
+        let mut buf304 = Vec::new();
+        stream(&mut buf304, Who::Native, &req_with("GET", vec![("Accept-Encoding", "gzip"), ("If-None-Match", &gz_etag_val)]), open(), "assembly.step").await.unwrap();
+        let (head304, body304) = split_http(&buf304);
+        assert!(head304.starts_with("HTTP/1.1 304 Not Modified"), "{head304}");
+        assert!(head304.contains("Vary: Accept-Encoding\r\n"), "{head304}");
+        assert!(body304.is_empty());
+
+        // 4. HEAD with Accept-Encoding: gzip -> compressed Content-Length, empty body
+        let mut buf_head = Vec::new();
+        stream(&mut buf_head, Who::Native, &req_with("HEAD", vec![("Accept-Encoding", "gzip")]), open(), "assembly.step").await.unwrap();
+        let (hh, hb) = split_http(&buf_head);
+        assert!(hh.starts_with("HTTP/1.1 200 OK"), "{hh}");
+        assert!(hh.contains("Content-Encoding: gzip\r\n"), "{hh}");
+        assert!(hh.contains(&format!("Content-Length: {}\r\n", body.len())), "{hh}");
+        assert!(hb.is_empty());
+
+        // 5. Range request with Accept-Encoding: gzip -> 206 Partial Content with raw identity bytes
+        let mut buf_rng = Vec::new();
+        stream(&mut buf_rng, Who::Native, &req_with("GET", vec![("Accept-Encoding", "gzip"), ("Range", "bytes=0-63")]), open(), "assembly.step").await.unwrap();
+        let (hr, br) = split_http(&buf_rng);
+        assert!(hr.starts_with("HTTP/1.1 206 Partial Content"), "{hr}");
+        assert!(!hr.contains("Content-Encoding:"), "{hr}");
+        assert_eq!(br, &raw_bytes[..64]);
+
+        // 6. Client without Accept-Encoding -> raw bytes + Vary: Accept-Encoding
+        let mut buf_raw = Vec::new();
+        stream(&mut buf_raw, Who::Native, &req_with("GET", vec![]), open(), "assembly.step").await.unwrap();
+        let (hraw, braw) = split_http(&buf_raw);
+        assert!(hraw.starts_with("HTTP/1.1 200 OK"), "{hraw}");
+        assert!(!hraw.contains("Content-Encoding:"), "{hraw}");
+        assert!(hraw.contains("Vary: Accept-Encoding\r\n"), "{hraw}");
+        assert_eq!(braw, raw_bytes.as_slice());
+
+        // Cleanup cache file created for this temp path
+        let key = gz_cache_key(&file_path, &std::fs::metadata(&file_path).unwrap());
+        let _ = std::fs::remove_file(gz_cache_dir().join(format!("{key}.gz")));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

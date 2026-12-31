@@ -317,6 +317,8 @@ pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
                 let mut r = h.call_with(&hub.arc(), &req, hub.fresh_client()).await;
                 if matches!(other, "/far/log" | "/far/rpc" | "/far/push") {
                     crate::net::botnet::compress_reply(&mut r, req.header("accept-encoding"));
+                } else {
+                    crate::files::serve::compress_reply(&mut r, req.header("accept-encoding"));
                 }
                 response_for(r.status, &r.ctype, &r.extra, &r.body)
             }
