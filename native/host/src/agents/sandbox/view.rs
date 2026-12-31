@@ -22,7 +22,7 @@ pub fn caps_from(v: &Value) -> Option<Caps> {
     let s = |k: &str| v[k].as_str().unwrap_or("").to_string(); let b = |k: &str| v[k].as_bool().unwrap_or(false);
     v["os"].as_str()?;
     Some(Caps { os: s("os"), bwrap: v["bwrap"].as_str().map(PathBuf::from), bwrap_version: s("bwrap_version"), bwrap_works: b("bwrap_works"), bwrap_error: s("bwrap_error"), bwrap_net: b("bwrap_net"), landlock_abi: v["landlock_abi"].as_i64().unwrap_or(0) as i32, landlock_error: s("landlock_error"),
-        seatbelt: b("seatbelt"), seatbelt_error: s("seatbelt_error"), win_token: b("win_token"), win_error: s("win_error"), helper: v["helper"].as_str().map(PathBuf::from), kernel: s("kernel") })
+        seatbelt: b("seatbelt"), seatbelt_error: s("seatbelt_error"), win_token: b("win_token"), win_error: s("win_error"), helper: v["helper"].as_str().map(PathBuf::from), kernel: s("kernel"), late: false })
 }
 
 /// A profile in plain words: what an agent writes, reads and reaches.

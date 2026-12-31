@@ -5,22 +5,57 @@
 use super::{Caps, Mechanism};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+/// The whole probe's time, all its programs together.
 const LIMIT: Duration = Duration::from_secs(8);
-static CAPS: Mutex<Option<Arc<Caps>>> = Mutex::new(None);
+/// A computer that has just started, or a small one, can need longer for a healthy `bwrap`: what missed `LIMIT` is tried once more, with this for the whole.
+const SLOW: Duration = Duration::from_secs(45);
+/// "Did not finish in time" says nothing about what this machine can enforce, and it was kept for the whole session: every agent then ran with a weaker
+/// sandbox or none. It is kept this long, so that a program that hangs for good does not hold up every start; then it is asked again behind the kept answer.
+const LATE_FOR: Duration = Duration::from_secs(600);
+static CAPS: Keeper = Keeper { kept: Mutex::new(None), one: Mutex::new(()) };
 
-/// This machine's capabilities (probed the first time; blocking for up to a few seconds then, so async callers use `spawn_blocking`).
-pub fn caps() -> Arc<Caps> {
-    if let Some(c) = CAPS.lock().unwrap_or_else(|e| e.into_inner()).clone() { return c }
-    refresh()
+/// The last answer and when it came. `one`: held by the probe that runs, there is one for all who ask.
+struct Keeper { kept: Mutex<Option<(Arc<Caps>, Instant)>>, one: Mutex<()> }
+impl Keeper {
+    fn at(&self) -> Option<(Arc<Caps>, Instant)> { self.kept.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+    fn known(&self) -> Option<Arc<Caps>> { self.at().map(|k| k.0) }
+    /// The kept answer is only a late one, and old.
+    fn due(&self, now: Instant) -> bool { self.at().is_some_and(|(c, at)| c.late && now.saturating_duration_since(at) >= LATE_FOR) }
+    /// An answer newer than this question: the one a probe that ran meanwhile has brought, else a probe's.
+    fn ask(&self, probe: impl Fn(Duration) -> Caps) -> Arc<Caps> {
+        let asked = Instant::now(); let _one = self.one.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((c, at)) = self.at() { if at > asked { return c } }
+        self.run(probe)
+    }
+    fn run(&self, probe: impl Fn(Duration) -> Caps) -> Arc<Caps> {
+        let mut c = probe(LIMIT); if c.late { c = probe(SLOW) }
+        let mut g = self.kept.lock().unwrap_or_else(|e| e.into_inner());
+        // what was found before is not taken back by a probe that found nothing out
+        let c = match g.take() { Some((old, _)) if c.late && !old.late => old, _ => Arc::new(c) };
+        *g = Some((c.clone(), Instant::now())); c
+    }
+    fn first(&self, probe: impl Fn(Duration) -> Caps) -> Arc<Caps> { self.known().unwrap_or_else(|| self.ask(probe)) }
+    /// A `due` answer asked anew; None when it is not due, or a probe runs already.
+    fn again(&self, now: Instant, probe: impl Fn(Duration) -> Caps) -> Option<Arc<Caps>> {
+        let _one = self.one.try_lock().ok()?; if !self.due(now) { return None } Some(self.run(probe))
+    }
 }
+fn here(limit: Duration) -> Caps { probe_in(helper(), find("bwrap"), limit) }
+
+/// This machine's capabilities (probed the first time; blocking for up to a few seconds then, a minute at worst, so async callers use `spawn_blocking`).
+pub fn caps() -> Arc<Caps> { CAPS.first(here) }
 /// The probe's answer if it has run, without running it (a view never waits on a probe).
-pub fn known() -> Option<Arc<Caps>> { CAPS.lock().unwrap_or_else(|e| e.into_inner()).clone() }
-pub fn refresh() -> Arc<Caps> { let c = Arc::new(probe_with(helper())); *CAPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(c.clone()); c }
+pub fn known() -> Option<Arc<Caps>> { CAPS.known() }
+/// Check again.
+pub fn refresh() -> Arc<Caps> { CAPS.ask(here) }
+/// Whether the kept answer is one that ran out of time some while ago, and `again` (blocking) asks anew, for one caller at a time.
+pub fn due() -> bool { CAPS.due(Instant::now()) }
+pub fn again() -> Option<Arc<Caps>> { CAPS.again(Instant::now(), here) }
 /// Tests: a machine with these capabilities.
 #[cfg(all(test, unix))]
-pub fn set(c: Caps) { *CAPS.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(c)); }
+pub fn set(c: Caps) { *CAPS.kept.lock().unwrap_or_else(|e| e.into_inner()) = Some((Arc::new(c), Instant::now())); }
 
 /// This hub's own program for `--sandbox-exec`: the hub itself, or (a test binary) the hub built beside it.
 pub fn helper() -> Option<PathBuf> {
@@ -35,9 +70,14 @@ fn find(name: &str) -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("BACKPLANE_BWRAP").filter(|p| !p.is_empty()) { if name == "bwrap" { return Some(PathBuf::from(p)).filter(|p| p.is_file()) } }
     std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).chain(["/usr/bin", "/bin", "/usr/local/bin"].iter().map(PathBuf::from)).map(|d| d.join(name)).find(|p| p.is_file())
 }
-fn out(program: &Path, args: &[&str]) -> Result<std::process::Output, String> {
+/// `until`: when the whole probe must be over. A program gets half of what is left, so one that hangs leaves time for those after it (Landlock, when it is bwrap).
+fn out_in(until: Instant, late: &std::cell::Cell<bool>, program: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, program); c.args(args).stdin(std::process::Stdio::null());
-    crate::proc::probe_output(c, LIMIT).ok_or_else(|| format!("{} did not start or did not finish in {} s", program.display(), LIMIT.as_secs()))
+    let limit = until.saturating_duration_since(Instant::now()) / 2;
+    crate::proc::probe_output_result(c, limit).map_err(|e| {
+        if matches!(e, crate::proc::ProbeError::Timeout) { late.set(true) }
+        format!("{} did not start or did not finish in {:.0} s", program.display(), limit.as_secs_f64())
+    })
 }
 fn said(o: &std::process::Output) -> String { let e = String::from_utf8_lossy(&o.stderr); let e = e.trim(); if e.is_empty() { format!("it ended with {}", o.status) } else { e.lines().last().unwrap_or("").trim().to_string() } }
 
@@ -45,12 +85,14 @@ fn said(o: &std::process::Output) -> String { let e = String::from_utf8_lossy(&o
 pub fn short_error(e: &str) -> String { let e = e.trim().trim_start_matches("bwrap: "); let e = e.split(". ").next().unwrap_or(e).trim_end_matches('.'); if e.is_empty() { "no reason given".into() } else if e.chars().count() > 140 { format!("{}…", e.chars().take(139).collect::<String>()) } else { e.to_string() } }
 
 /// The probe itself, with `helper` as the program that applies Landlock or starts the restricted child.
-pub fn probe_with(helper: Option<PathBuf>) -> Caps {
+pub fn probe_with(helper: Option<PathBuf>) -> Caps { probe_in(helper, find("bwrap"), LIMIT) }
+fn probe_in(helper: Option<PathBuf>, bwrap: Option<PathBuf>, limit: Duration) -> Caps {
+    let until = Instant::now() + limit; let late = std::cell::Cell::new(false); let out = |p: &Path, a: &[&str]| out_in(until, &late, p, a);
     let mut c = Caps { os: std::env::consts::OS.to_string(), helper, ..Caps::default() };
     match c.os.as_str() {
         "linux" => {
             c.kernel = std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_string()).unwrap_or_default();
-            match find("bwrap") {
+            match bwrap {
                 None => c.bwrap_error = "bwrap is not installed".into(),
                 Some(b) => {
                     c.bwrap_version = out(&b, &["--version"]).ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().trim_start_matches("bubblewrap ").to_string()).unwrap_or_default();
@@ -82,7 +124,7 @@ pub fn probe_with(helper: Option<PathBuf>) -> Caps {
         "windows" => match super::win::can_restrict() { Ok(()) => c.win_token = true, Err(e) => c.win_error = e },
         _ => {}
     }
-    c
+    c.late = late.get(); c
 }
 
 /// Why there is no mechanism at all, in one sentence.
@@ -136,6 +178,49 @@ pub fn findings(c: &Caps) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A program and its folder, which is gone when the first is let go.
+    #[cfg(target_os = "linux")]
+    fn script(name: &str, body: &str) -> (crate::plat::tmp::TempDir, PathBuf) { let d = crate::plat::tmp::dir("sandbox-late"); let p = d.join(name); crate::plat::tmp::exe(&p, format!("#!/bin/sh\n{body}\n")); (d, p) }
+    fn keeper() -> Keeper { Keeper { kept: Mutex::new(None), one: Mutex::new(()) } }
+    fn late() -> Caps { Caps { late: true, ..Caps::default() } }
+    fn good() -> Caps { Caps { bwrap_works: true, ..Caps::default() } }
+
+    /// A bwrap that works but needs longer than the limit, as on a machine that has just started: the second try, with more time, counts.
+    #[cfg(target_os = "linux")]
+    #[test] fn a_slow_bwrap_is_found_at_the_second_try() {
+        let (_d, b) = script("bwrap", "sleep 0.5"); let ask = |ms: u64| probe_in(None, Some(b.clone()), Duration::from_millis(ms));
+        let k = keeper(); let c = k.first(|l| ask(if l == LIMIT { 300 } else { 60_000 }));
+        assert!(c.bwrap_works && c.bwrap_net && !c.late, "{c:?}"); assert!(k.known().unwrap().bwrap_works);
+        // refused, not late: an answer like any other
+        let (_d2, b) = script("bwrap", "echo 'bwrap: No permissions' >&2; exit 1"); let no = probe_in(None, Some(b), Duration::from_secs(60));
+        assert!(!no.late && no.bwrap_error.contains("No permissions"), "{no:?}");
+    }
+    /// One that hangs: the whole probe ends in its time, not each program in it, and Landlock behind it is still found.
+    #[cfg(target_os = "linux")]
+    #[test] fn a_bwrap_that_hangs_takes_the_probes_time_once_and_leaves_landlock() {
+        let ((_d, b), (_d2, h)) = (script("bwrap", "exec sleep 60"), script("helper", "exit 0")); let t = Instant::now();
+        let c = probe_in(Some(h), Some(b), Duration::from_secs(12)); let took = t.elapsed();
+        assert!(c.late && !c.bwrap_works && took < Duration::from_secs(18), "{took:?} {c:?}");
+        if super::super::linux::abi().is_ok() { assert!(c.landlock_abi >= 1 && c.landlock_error.is_empty(), "{c:?}") }
+    }
+    /// A probe that is late each time holds up the first start and no other; it is asked again after a while, behind the kept answer.
+    #[test] fn a_probe_that_is_always_late_is_not_asked_at_every_start() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let (k, n) = (keeper(), AtomicUsize::new(0)); let probe = |_: Duration| { n.fetch_add(1, SeqCst); late() };
+        for _ in 0..10 { assert!(k.first(probe).late) }
+        assert_eq!(n.load(SeqCst), 2, "ten starts, one question: the try and the second try");
+        let now = Instant::now(); assert!(!k.due(now) && k.again(now, probe).is_none() && k.due(now + LATE_FOR)); assert_eq!(n.load(SeqCst), 2);
+        assert!(k.again(now + LATE_FOR, probe).is_some()); assert_eq!(n.load(SeqCst), 4);
+        // Check again asks at once; what it finds stays, also when a later one is late
+        assert!(k.ask(|_| good()).bwrap_works && !k.due(now + LATE_FOR * 2)); assert!(k.ask(probe).bwrap_works && k.known().unwrap().bwrap_works);
+    }
+    #[test] fn all_who_ask_at_once_share_one_probe() {
+        use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+        let (k, n, all) = (keeper(), AtomicUsize::new(0), std::sync::Barrier::new(8));
+        std::thread::scope(|s| for i in 0..8 { let (k, n, all) = (&k, &n, &all); s.spawn(move || { all.wait();
+            let p = |_: Duration| { n.fetch_add(1, SeqCst); std::thread::sleep(Duration::from_millis(300)); good() }; let c = if i % 2 == 0 { k.first(p) } else { k.ask(p) }; assert!(c.bwrap_works) }); });
+        assert_eq!(n.load(SeqCst), 1);
+    }
     #[test] fn findings_name_what_is_missing_and_how_to_fix_it() {
         let c = Caps { os: "linux".into(), bwrap: Some("/usr/bin/bwrap".into()), bwrap_version: "0.9.0".into(), bwrap_error: "bwrap: setting up uid map: Permission denied".into(), landlock_abi: 3, helper: Some("/x/backplane-hub".into()), kernel: "6.5.0".into(), ..Caps::default() };
         let f = findings(&c);

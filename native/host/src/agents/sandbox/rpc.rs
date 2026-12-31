@@ -15,6 +15,10 @@ pub async fn probe_and_publish(hub: &Arc<Hub>, again: bool) -> Arc<super::Caps> 
     hub.set_info(view::INFO, &view::caps_json(&c).to_string()).await; hub.bump_views();
     c
 }
+/// An old answer that ran out of time, asked anew and shown.
+pub async fn look_again(hub: &Arc<Hub>) {
+    if let Ok(Some(c)) = tokio::task::spawn_blocking(probe::again).await { hub.set_info(view::INFO, &view::caps_json(&c).to_string()).await; hub.bump_views(); }
+}
 /// This machine's name, for a badge on another machine's screen.
 fn machine() -> String { std::env::var("BACKPLANE_NAME").ok().filter(|n| !n.is_empty()).or_else(|| std::fs::read_to_string("/proc/sys/kernel/hostname").ok().map(|h| h.trim().to_string()).filter(|h| !h.is_empty())).or_else(|| std::env::var("COMPUTERNAME").ok()).or_else(|| std::env::var("HOSTNAME").ok()).unwrap_or_else(|| "this machine".into()) }
 
