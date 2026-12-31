@@ -801,13 +801,12 @@ async fn capped(cwd: &str, args: &[&str], env: &[(&str, &str)], safe: bool) -> R
     git_in(&mut c, cwd); c.args(args).envs(GIT_ENV.iter().copied()).envs(extra.iter().map(|(k, v)| (k.as_str(), v.as_str()))).envs(env.iter().copied()).kill_on_drop(false);
     if crate::copy::on() { c.env("GIT_OPTIONAL_LOCKS", "0"); }
     // git's stdout read a line at a time through the cap, as the script's pipe into awk did: a huge diff is never held whole
-    use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+    use tokio::io::AsyncReadExt;
     c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = match c.spawn() { Ok(ch) => ch, Err(e) => return Ran::of(127, e.to_string()) };
     let (o, e) = (child.stdout.take(), child.stderr.take());
     let mut k = Cap::default();
-    let read_o = async { if let Some(o) = o { let mut r = tokio::io::BufReader::new(o); let mut l = Vec::new();
-        loop { l.clear(); match r.read_until(b'\n', &mut l).await { Ok(0) | Err(_) => break, Ok(_) => { if l.last() == Some(&b'\n') { l.pop(); } k.line(&l) } } } } };
+    let read_o = async { if let Some(o) = o { k.read(tokio::io::BufReader::new(o), &mut Vec::new()).await } };
     let mut err = Vec::new();
     let read_e = async { if let Some(mut e) = e { let _ = e.read_to_end(&mut err).await; } };
     tokio::join!(read_o, read_e);
@@ -819,6 +818,30 @@ async fn capped(cwd: &str, args: &[&str], env: &[(&str, &str)], safe: bool) -> R
 struct Cap { out: Vec<u8>, infile: bool, inbody: bool, big: bool, head: Vec<u8>, body: Vec<u8>, adds: u64, dels: u64, size: usize, total: usize, files: usize, extra: usize, skip: bool }
 impl Cap {
     const PER: usize = 65536; const MAX: usize = 131072; const MAXFILES: usize = 150;
+    async fn read(&mut self, mut r: impl tokio::io::AsyncBufRead + Unpin, line: &mut Vec<u8>) {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+        loop {
+            line.clear();
+            // PER bytes of hunk text already overflow the budget with the newline.
+            // Count that line once and drain its tail without growing the buffer.
+            let mut part = (&mut r).take(Self::PER as u64);
+            let Ok(n) = part.read_until(b'\n', line).await else { break };
+            if n == 0 { break }
+            if n == Self::PER && !line.ends_with(b"\n") {
+                if self.skip || (self.inbody && !line.starts_with(b"diff --git ")) {
+                    while let Ok(bytes) = r.fill_buf().await {
+                        if bytes.is_empty() { break }
+                        let end = bytes.iter().position(|&b| b == b'\n');
+                        let used = end.map_or(bytes.len(), |i| i + 1);
+                        r.consume(used);
+                        if end.is_some() { break }
+                    }
+                } else if r.read_until(b'\n', line).await.is_err() { break }
+            }
+            if line.ends_with(b"\n") { line.pop(); }
+            self.line(line);
+        }
+    }
     fn flush(&mut self) {
         if !self.infile { return }
         if self.big { self.out.extend_from_slice(&self.head); self.out.extend_from_slice(format!("@@ -0,0 +0,0 @@\n\\ Too big to show here: +{} -{} lines\n", self.adds, self.dels).as_bytes()) }
@@ -2159,5 +2182,21 @@ mod tests {
         let d = crate::plat::tmp::dir("git-temps-init"); for f in ["a.txt", ".a.txt.bp-tmp-12-3", "notes.bp-tmp-x"] { std::fs::write(d.join(f), "x").unwrap() }
         let o = std::process::Command::new("sh").args(["-c", INIT]).current_dir(&*d).envs([("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]).output().unwrap(); assert!(o.status.success(), "{o:?}");
         assert_eq!(super::super::syncsafe::tests::git(&d, &["ls-tree", "--name-only", "HEAD"]), "a.txt\nnotes.bp-tmp-x\n");
+    }
+}
+
+#[tokio::test]
+async fn r113_large_diff_lines_use_only_the_existing_display_budget() {
+    for size in [1, Cap::PER - 12, Cap::PER - 1, Cap::PER, Cap::PER + 1, 30_000_000] {
+        let mut raw = b"diff --git a/one b/one\n@@ -1 +1 @@\n+".to_vec();
+        raw.resize(raw.len() + size, b'x');
+        raw.extend_from_slice(b"\n-old\ndiff --git a/two b/two\n@@ -1 +1 @@\n-a\n+b");
+        let mut expected = Cap::default();
+        for line in raw.split(|b| *b == b'\n') { expected.line(line); }
+        let mut got = Cap::default();
+        let mut buf = Vec::new();
+        got.read(tokio::io::BufReader::with_capacity(4093, raw.as_slice()), &mut buf).await;
+        assert_eq!(got.end(), expected.end());
+        assert!(buf.capacity() <= 2 * Cap::PER, "line buffer grew to {}", buf.capacity());
     }
 }
