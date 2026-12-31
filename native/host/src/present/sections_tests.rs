@@ -1639,6 +1639,88 @@ fn sections_15k_scale_proj_facts_cache_parity_and_bench() {
 }
 
 #[test]
+fn h47_query_after_an_older_match_gets_a_turn() { query_after_turn(2, false); }
+
+#[test]
+fn h47_query_after_an_older_match_gets_a_turn_beyond_limit() { query_after_turn(UNDER + 1, false); }
+
+#[test]
+fn query_after_a_live_swarm_member_gets_a_turn() { query_after_turn(UNDER + 1, true); }
+
+fn query_after_turn(n: usize, swarm: bool) {
+    let _guard = proj_row_cache_test_lock();
+    let open = HashSet::new();
+    let reg = std::sync::Arc::new(Vec::new());
+    let mirrors = crate::mirror::Mirrors::default();
+    mirrors.set_here("desk");
+    clear_proj_row_cache();
+    let mut s = st(&[pc("p", "Demo", "/nowhere/p", NOW - 100)]);
+    for i in 0..n {
+        assert!(s.apply(&tc(&format!("t{i}"), "p", NOW - 90 + i as u64)));
+    }
+    if swarm {
+        assert!(s.apply(&json!({"$":"RoomSet","id":"r","name":"Live","kind":"swarm",
+            "project":"p","state":"active","members":"thread:t0","at":NOW - 1})));
+    }
+    let check = |s: &State, now| {
+        let c = Ctx { now, query: "T", ..ctx(&open) };
+        let (_, cm, _) = crate::present::screen::shared_join_and_merged(s, &[], &mirrors, &reg);
+        let (mut rows, deferred) = cm.hydrate_lazy_all(s, &[]);
+        let cached = build_and_jump_cached_with_page_lazy(
+            s, &mut rows, LazySource { cm: &cm, deferred: &deferred },
+            &Value::Null, &c, None, None, None, None,
+        );
+        set_proj_row_cache_disabled(true);
+        let full = build_and_jump_cached_with_page(s, &rows_of(s), &Value::Null, &c, None, None, None, None);
+        set_proj_row_cache_disabled(false);
+        assert_eq!(cached, full, "{n} matches at {now}");
+    };
+    check(&s, NOW);
+    let rev = s.proj_sidebar_rev("p");
+    // t0 was last, outside the visible eight in the larger case.
+    assert!(s.apply(&turn("t0", "running", NOW + 1)));
+    assert_eq!(s.proj_sidebar_rev("p") == rev, swarm);
+    check(&s, NOW + 1);
+    // A second change with equal activity must respect the ID tie-break.
+    assert!(s.apply(&turn("t1", "running", NOW + 1)));
+    check(&s, NOW + 1);
+}
+
+#[test]
+fn search_keeps_remote_matches_when_another_project_is_snoozed() {
+    let _guard = proj_row_cache_test_lock();
+    set_proj_row_cache_disabled(false);
+    clear_proj_row_cache();
+    let s = st(&[
+        pc("p", "Alpha", "/nowhere/p", NOW - 90), set("project.link.p", "pair", NOW - 80),
+        pc("q", "Beta", "/nowhere/q", NOW - 70), tc("c", "q", NOW - 60),
+        json!({"$":"ThreadSnoozed","id":"c","until":NOW+60,"at":NOW-1}),
+    ]);
+    let peer = st(&[
+        pc("L1~fp", "Alpha", "/nowhere/fp", NOW - 50), set("project.link.fp", "pair", NOW - 40),
+        tc("L1~z", "L1~fp", NOW - 30),
+    ]);
+    let far = [("win".to_string(), &peer)];
+    let full = merged_projects(&s, &far, &|_| false, &|_| String::new(), "desk", &[]);
+    let cm = crate::present::merged::CachedMerged::from_merged(&full, &s, &far);
+    let open = HashSet::new();
+    let c = Ctx { query: "T", ..ctx(&open) };
+    let draw = || {
+        let (mut rows, deferred) = cm.hydrate_lazy_all(&s, &far);
+        build_and_jump_cached_with_page_lazy_far(
+            &s, &far, &mut rows, LazySource { cm: &cm, deferred: &deferred },
+            &Value::Null, &c, None, None, None, None,
+        )
+    };
+    let cold = draw();
+    assert!(cold.0.as_array().unwrap().iter()
+        .flat_map(|section| section["rows"].as_array().into_iter().flatten())
+        .flat_map(|row| row["threads"].as_array().into_iter().flatten())
+        .any(|thread| thread["id"] == "h|L1~z"));
+    assert_eq!(draw(), cold);
+}
+
+#[test]
 fn paired_project_lazy_facts_and_row_cache_exact_parity_and_bench() {
     use std::time::Instant;
     let _guard = proj_row_cache_test_lock();
