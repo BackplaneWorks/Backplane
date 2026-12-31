@@ -2658,6 +2658,16 @@ final class DataClient {
         }
     }
     #if DEBUG
+    func previewWideThread() {
+        features = ["voice", "picker"]
+        let memory = try? JSONDecoder().decode(DMemory.self, from: Data(#"{"line":"Memory on · view 40/48 KB","status":"1 message behind","state":"behind"}"#.utf8))
+        threads = [DThread(id: "preview", title: "Preview", state: "working", memory: memory)]
+        let wide = String(repeating: "abcdef", count: 45)
+        var entry = DEntry(id: "reply", kind: "assistant", text: "[Release \(wide)](https://example.org)\n\n```\n\(wide)\n```\n\n- Inline `\(wide)`", at: 1)
+        entry.launched = [DLaunchedThread(threadId: "linked", title: String(repeating: "Release and pin software ", count: 4))]
+        entries["preview"] = [entry]
+    }
+
     static func previewPlan(_ raw: Data) -> DataClient {
         let c = DataClient.shared
         c.mgmtDigest = "preview"
