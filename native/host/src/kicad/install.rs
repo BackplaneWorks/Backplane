@@ -1,9 +1,9 @@
-//! Install KiCad (0.14's `kicad-install` on Settings > CAD: core/kicad_install and server/kicad's `KiCad.install`). The published Backplane
+//! Install KiCad (0.14's `kicad-install` on Settings > Editors: core/kicad_install and server/kicad's `KiCad.install`). The published Backplane
 //! KiCad for this hub's OS and architecture, downloaded from its GitHub release, checked against the digest pinned here and the release's
 //! SHA256SUMS, unpacked beside the hub's data (`<home>/kicad/<version>`, where `ipc::runtime` looks) and only then moved into place.
 //! Nothing privileged ever runs: no sudo, no package manager, nothing outside that folder, so there is no password to ask for.
 //! `kicad.install {consent:true}` runs it detached (its own process group, its output into `<home>/kicad/.install.log`, so a hub
-//! restart neither kills it nor leaves it half-placed) and says how it goes in the info key `kicad.install` (Settings > CAD's row).
+//! restart neither kills it nor leaves it half-placed) and says how it goes in the info key `kicad.install` (Settings > Editors's row).
 //! It refuses without the person's consent, while one runs, on a hub with no published package, and when KiCad is already found.
 use crate::hub::Hub;
 use serde_json::json;
@@ -689,7 +689,7 @@ pub(crate) async fn fetch_with_cancel(t: &Tools, base: &str, parent: &Path, p: &
     if cancelled() { return Err(CANCELLED_ERR.into()) }
     let say = |step: &mut dyn FnMut(String), s: String| { if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) { let _ = std::io::Write::write_all(&mut f, format!("{s}\n").as_bytes()); } step(s) };
     let dir = parent.join(p.version);
-    if dir.exists() || dir.symlink_metadata().is_ok() { return Err(format!("{} already exists; the installation there is kept. Set its path in Settings, CAD, or remove it and try again", dir.display())) }
+    if dir.exists() || dir.symlink_metadata().is_ok() { return Err(format!("{} already exists; the installation there is kept. Set its path in Settings, Editors, or remove it and try again", dir.display())) }
     std::fs::create_dir_all(parent).map_err(|e| format!("Could not make {}: {e}", parent.display()))?;
     let mut held = take_lock(parent, p.version)?;
     let stage = parent.join(format!(".install-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos())));
@@ -958,9 +958,9 @@ pub fn update_offer_os(p: Option<&Package>, status: &str, version: &str, caps: &
 pub fn refusal(found: &str, status: &str, version: &str, consent: bool, running: bool, p: Option<&Package>) -> Option<String> {
     if running { return Some("KiCad is being installed already".into()) }
     if status == "ok" && !p.map_or(false, |p| older(version, p)) { return Some(format!("Backplane KiCad is already installed: {found}")) }
-    let Some(p) = p else { return Some(format!("{}. Install KiCad from kicad.org, then set its path in Settings, CAD", none_here())) };
+    let Some(p) = p else { return Some(format!("{}. Install KiCad from kicad.org, then set its path in Settings, Editors", none_here())) };
     if !consent {
-        let where_ = if is_blood_package(p) { "Labs" } else { "CAD" };
+        let where_ = if is_blood_package(p) { "Labs" } else { "Editors" };
         return Some(format!("Installing needs your consent: it downloads Backplane KiCad {} from {}. Press Install in Settings, {where_}", p.version, from_for(p)))
     }
     None
@@ -1072,7 +1072,7 @@ pub async fn cancel(hub: &Arc<Hub>) -> bool {
     false
 }
 
-/// What Settings > CAD's row says: `{"state":"running"|"failed"|"done"|"updated"|"cancelled","version","note"}` in info `kicad.install`.
+/// What Settings > Editors's row says: `{"state":"running"|"failed"|"done"|"updated"|"cancelled","version","note"}` in info `kicad.install`.
 /// An info key is not in the log, so open views are told to ask again (`bump_views`): the row moves with each step.
 async fn say(hub: &Arc<Hub>, state: &str, version: &str, note: &str) { say_bytes(hub, state, version, note, None).await }
 /// Like `say`, marking a committed post-rename wait as non-cancellable so UIs hide Cancel.
@@ -1444,6 +1444,9 @@ mod tests {
         assert!(refusal("", "missing", "", true, false, None).unwrap().starts_with("No Backplane KiCad is published for this computer"));
         for s in ["stock", "old", "broken"] { assert_eq!(refusal("/usr/bin/kicad-cli", s, "", true, false, Some(&LINUX)), None, "{s}: the fork is installed beside it"); }
         let no = refusal("", "missing", "", false, false, Some(&LINUX)).unwrap();
+        assert!(no.ends_with("Press Install in Settings, Editors"), "{no}");
+        let labs = refusal("", "missing", "", false, false, Some(&LINUX_BLOOD)).unwrap();
+        assert!(labs.ends_with("Press Install in Settings, Labs"), "{labs}");
         assert!(no.starts_with("Installing needs your consent") && no.contains(LINUX.version) && no.contains(FROM), "{no}");
         assert_eq!(refusal("", "missing", "", true, false, Some(&LINUX)), None);
     }

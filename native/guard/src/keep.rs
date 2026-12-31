@@ -138,6 +138,7 @@ fn args(a: &[String]) -> Option<Args> {
 /// One look: off, or a guard here, says so and stops; otherwise check, stage what is newer, prune. 0 when it got an answer from the feed.
 pub fn keep(a: &[String]) -> i32 {
     if a.first().map(String::as_str) != Some("keep") { eprint!("{USAGE}"); return 2 }
+    if matches!(a, [_, flag] if matches!(flag.as_str(), "-h" | "--help")) { print!("{USAGE}"); return 0 }
     let Some(o) = args(&a[1..]) else { eprint!("{USAGE}"); return 2 };
     let (p, d) = (&o.prefix, appkeep::dir(&o.prefix));
     if fs::create_dir_all(&d).is_err() { eprintln!("cannot make {}", d.display()); return 1 }

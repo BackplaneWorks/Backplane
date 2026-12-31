@@ -16,12 +16,12 @@ const RESOLVE: &str = include_str!("scripts/resolve.sh");
 /// a render takes seconds of every core and memory for the whole model: one at a time, the next waits
 static RENDER: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 
-/// Mech.error: "" when the render worked, else the renderer’s `backplane --render:` line, else its first 300 chars.
+/// Mech.error: "" when the render worked, else the renderer’s `backplane-hub --render:` line, else its first 300 chars.
 pub fn mech_error(code: i32, out: &str) -> String {
     if code == 0 { return String::new() }
     let text = out.trim();
-    let fallback = if text.is_empty() { format!("backplane --render failed (exit {code})") } else { text.chars().take(300).collect() };
-    text.split('\n').map(str::trim).find(|l| l.starts_with("backplane --render:")).map(|l| l.chars().take(300).collect()).unwrap_or(fallback)
+    let fallback = if text.is_empty() { format!("backplane-hub --render failed (exit {code})") } else { text.chars().take(300).collect() };
+    text.split('\n').map(str::trim).find(|l| l.starts_with("backplane-hub --render:") || l.starts_with("backplane --render:")).map(|l| l.chars().take(300).collect()).unwrap_or(fallback)
 }
 /// PdfJob.why
 fn pdf_why(out: &str) -> String { if out.contains("nopoppler") { "PDFs show here with poppler's pdftoppm (the poppler or poppler-utils package)".into() } else { out.trim().into() } }
@@ -632,7 +632,7 @@ impl RpcHandler for Misc {
                                 let r = std::panic::catch_unwind(|| render::run(&[m.as_str()], &c, &stepglb::machine(&home)));
                                 #[cfg(all(target_os = "linux", target_env = "gnu"))] unsafe { libc::malloc_trim(0); }
                                 r }).await;
-                            match r { Ok(Ok(r)) => (r.code, r.out), _ => (1, "backplane --render: the renderer stopped".to_string()) }
+                            match r { Ok(Ok(r)) => (r.code, r.out), _ => (1, "backplane-hub --render: the renderer stopped".to_string()) }
                         };
                         err = mech_error(code, &out); rendered = path;
                     }
@@ -653,6 +653,16 @@ impl RpcHandler for Misc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn render_errors_keep_the_detail_from_both_program_names() {
+        for name in ["backplane-hub", "backplane"] {
+            let detail = format!("{name} --render: could not write view.png");
+            assert_eq!(mech_error(1, &format!("loader message\n{detail}\nfailed")), detail);
+        }
+        assert_eq!(mech_error(1, ""), "backplane-hub --render failed (exit 1)");
+        assert_eq!(mech_error(0, "loader message"), "");
+    }
+
     #[test] fn win_explorer_open_arg_guards_executables_and_bad_paths() {
         assert!(win_explorer_open_arg("", None, false, true).unwrap_err().contains("No such file"));
         assert!(win_explorer_open_arg(r#"C:\Users\person\bad"dir"#, None, false, true).unwrap_err().contains("bad path"));

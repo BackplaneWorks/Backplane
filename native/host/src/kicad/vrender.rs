@@ -2384,7 +2384,7 @@ async fn render_mech(
 ) -> Result<Value, String> {
     if let Some(done) = render_mech_cli(home, path, params, out_dir).await { return Ok(done) }
     if crate::solidcraft::is_design(&path.to_string_lossy()) {
-        return Err(format!("{} is a SolidCraft design: drawing it needs SolidCraft on this computer (Settings, CAD installs it)", path.display()));
+        return Err(format!("{} is a SolidCraft design: drawing it needs SolidCraft on this computer (Settings, Editors installs it)", path.display()));
     }
     let home = home.to_path_buf();
     let path_str = path.to_string_lossy().into_owned();

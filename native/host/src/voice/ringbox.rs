@@ -165,7 +165,7 @@ pub fn message(n: &Note, when: &str) -> String {
     let late = n.at.saturating_sub(n.recorded_ms / 1000); if late > 600 { head.push_str(&format!(" · came {} after it was said (the phone was away)", ago(late))) }
     head.push(']');
     let w = n.words();
-    if w.is_empty() { return format!("{head}\nIt came without words: the recording could not be heard here (set up Settings, Voice) and the app sent no transcription. The recording is kept; it can be heard again from Settings, Ring.") }
+    if w.is_empty() { return format!("{head}\nIt came without words: the recording could not be heard here (set up Settings, Voice) and the app sent no transcription. The recording is kept; it can be heard again from Settings, Voice, Ring & recordings.") }
     let mut m = format!("{head}\n{w}");
     if let Some(h) = h { if !h.unsure.is_empty() { m.push_str(&format!("\n\n[{}]", h.unsure)) } }
     if let (Some(h), false) = (h, n.ring_text.is_empty()) { if h.model != "ring" && !n.ring_text.eq_ignore_ascii_case(&h.text) { m.push_str(&format!("\n\n[the Pebble app heard: {}]", n.ring_text.chars().take(2000).collect::<String>())) } }

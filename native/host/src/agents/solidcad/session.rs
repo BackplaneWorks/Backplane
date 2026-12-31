@@ -501,7 +501,7 @@ impl Session {
                 && Self::probe_inspect(c).await.is_none_or(|i| i["dirty"] != false)) { return Ok(()) }
         } }
         let had = inner.client.take();
-        let Some(program) = (seam.cli)() else { return Err("SolidCraft is not installed on this machine yet. Tell the person and offer this link on its own line: [Open Settings › CAD](backplane://settings/cad) (opening a CAD file in the viewer offers the same install). Nothing was done.".into()) };
+        let Some(program) = (seam.cli)() else { return Err("SolidCraft is not installed on this machine yet. Tell the person and offer this link on its own line: [Open Settings › Editors](backplane://settings/cad) (opening a CAD file in the viewer offers the same install). Nothing was done.".into()) };
         let _ = std::fs::create_dir_all(&self.dir);
         let spawn = Spawn { program, mode: want.clone(), allow: vec![self.root.clone(), self.dir.clone()], env: self.env.clone() };
         let c = Client::start(&spawn, START).await?;

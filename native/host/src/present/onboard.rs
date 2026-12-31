@@ -180,7 +180,7 @@ fn usage_row(f: &Facts) -> Value {
     row("Share anonymous usage", USAGE_NOTE, vec![btn("On", "ob-usage", "on", !off), btn("Off", "ob-usage", "off", off)])
 }
 /// What the telemetry step says is sent, concisely.
-pub const USAGE_NOTE: &str = "Anonymous usage counts only. Never conversations, code, or keys. Change in Settings → Privacy.";
+pub const USAGE_NOTE: &str = "Anonymous usage counts only. Never conversations, code, or keys. Change in Settings → About → Privacy.";
 
 // ---- the 0.14 import (import014/mod.rs does it; these are its words) ----
 

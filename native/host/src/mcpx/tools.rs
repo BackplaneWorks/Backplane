@@ -1,5 +1,5 @@
 //! The agents' MCP tools: mcp_list, mcp_add, mcp_update, mcp_remove, mcp_test and mcp_import, on the same list and the same per-provider
-//! config as Settings > MCP. A server runs code on this machine, so adding one, turning one on, or changing what it runs waits for the
+//! config as Settings > Agents > MCP servers. A server runs code on this machine, so adding one, turning one on, or changing what it runs waits for the
 //! person's one-tap OK (an approval ask, tool `mcp_server`) unless the thread's project allows its agents to (`mcp.agents.<project>`).
 //! A key never comes in plain text: a value that looks like one is refused, and the agent is told to `secret_request` it and pass
 //! `{"secret": name}`. What is added reaches agents from their next turn.
@@ -24,12 +24,12 @@ fn defs() -> Vec<Value> {
     let mut add = json!({"name":st("what agents call it (mcp__<name>__tool): lower case, digits, - and _"),"transport":st("stdio, http or sse"),"command":st("stdio: the program"),"args":arr("stdio: its arguments"),
         "env":kvmap("stdio: environment. A key or token is {\"secret\": \"vault-name\"} (secret_request it first), never its text"),"cwd":st("stdio: where it starts"),"url":st("http/sse: the URL"),
         "headers":kvmap("http/sse: headers; a key or token is {\"secret\": \"vault-name\"}"),"snippet":st("instead of the fields: an mcpServers JSON, a Codex [mcp_servers] TOML table, a `claude mcp add` line or a command, as vendor docs give it"),
-        "gallery":st("instead: a Settings > MCP gallery id (fetch, git, time, memory, everything, filesystem, deepwiki, context7, github, microchip-docs, microchip-products, esp-components, stm32-docs, kicad-pro)"),
+        "gallery":st("instead: a gallery id from Settings > Agents > MCP servers > Gallery (fetch, git, time, memory, everything, filesystem, deepwiki, context7, github, microchip-docs, microchip-products, esp-components, stm32-docs, kicad-pro)"),
         "gallery_arg":st("what a gallery entry needs (filesystem: the folder)"),"enabled":{"type":"boolean","description":"default true"},"disabled_tools":arr("tools agents are not given")});
     scope(add.as_object_mut().unwrap());
     let mut upd = add.clone(); upd["id"] = st("the server's id (mcp_list)"); for k in ["snippet", "gallery", "gallery_arg"] { upd.as_object_mut().unwrap().remove(k); }
     vec![
-        schema("mcp_list", "The MCP servers Backplane gives agents (Settings > MCP): each one's id, transport, command or URL, scope, status, tool count and last error. Built in: backplane and pcbparts.", json!({}), &[]),
+        schema("mcp_list", "The MCP servers Backplane gives agents (Settings > Agents > MCP servers): each one's id, transport, command or URL, scope, status, tool count and last error. Built in: backplane and pcbparts.", json!({}), &[]),
         schema("mcp_add", "Add MCP servers for every agent Backplane runs (Claude, Codex, Antigravity, Grok, ...): give the fields, or a snippet, or a gallery id. Unless this project allows agents to, the person confirms it with one tap (a server runs code); end your turn and a message says when it is added. Secrets: secret_request a name, then pass {\"secret\": name}. Agents get it from their next turn.", add, &[]),
         schema("mcp_update", "Change a server: turn it on or off, its scope, its turned-off tools, or what it runs. Turning one on or changing what it runs asks the person, as mcp_add does.", upd, &["id"]),
         schema("mcp_remove", "Remove a server from every agent.", json!({"id":st("the server's id")}), &["id"]),
@@ -67,7 +67,7 @@ impl ToolSet for McpTools {
 async fn test_server(m: &Arc<Mcpx>, id: &str) -> (bool, Value) {
     match m.list().get(id) {
         None => fail(&format!("no server {id}")),
-        Some(s) if !s.enabled => fail(&format!("{id} is turned off. Enable it (mcp_update) or ask the person to turn it on in Settings > MCP before testing.")),
+        Some(s) if !s.enabled => fail(&format!("{id} is turned off. Enable it (mcp_update) or ask the person to turn it on in Settings > Agents > MCP servers before testing.")),
         Some(_) => match m.test(id).await { Ok(r) => (r.ok, json!(r)), Err(e) => fail(&e) },
     }
 }
@@ -224,7 +224,7 @@ async fn import(m: &Arc<Mcpx>, thread: &str, a: &Value) -> (bool, Value) {
         }
     }
     if servers.is_empty() { return fail("none of those picks is there to import (mcp_import without picks lists them)") }
-    if keys > 0 { return (false, json!({"error": "Some of these carry keys in their files. Keys move to the vault only when the person imports them: ask them to use Settings > MCP > Import."})) }
+    if keys > 0 { return (false, json!({"error": "Some of these carry keys in their files. Keys move to the vault only when the person imports them: ask them to use Settings > Agents > MCP servers > Import."})) }
     gate(m, thread, "add", servers).await
 }
 

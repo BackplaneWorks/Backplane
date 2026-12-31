@@ -58,6 +58,7 @@ fn run_opts(a: &[String]) -> run::Opts {
             "--log" => o.log = Some(value(a, &mut i).into()), "--pidfile" => o.pidfile = Some(value(a, &mut i).into()), "--mem" => o.mem = value(a, &mut i),
             "--safe" => o.safe = true, "--default" => o.default_home = true,
             "--" => { o.hub_args = a[i + 1..].to_vec(); break }
+            "-h" | "--help" => { print!("{USAGE}"); std::process::exit(0) }
             _ => { eprint!("{USAGE}"); std::process::exit(2) }
         }
         i += 1;
@@ -282,6 +283,7 @@ fn headless(a: &[String]) -> i32 {
     let mut i = 0;
     while i < a.len() {
         match a[i].as_str() {
+            "-h" | "--help" => { print!("{USAGE}"); return 0 }
             "--headless" => {}, "--foreground" => fg = true,
             "--home" => home = Some(value(a, &mut i).into()), "--port" => port = value(a, &mut i).parse().unwrap_or(0),
             _ => { eprint!("{USAGE}"); return 2 }
@@ -324,6 +326,7 @@ fn main() {
         Some("pair") => pair::run(&a[1..]),
         Some("cloud") => cloud::run(&a[1..]),
         Some("builds") => keep::keep(&a[1..]),
+        Some("-h" | "--help") => { print!("{USAGE}"); 0 }
         Some("--version") => { println!("backplane {}", crate::build_version::VERSION); 0 }
         None => open_app(None),
         _ => { eprint!("{USAGE}"); 2 }

@@ -1,5 +1,5 @@
 //! Parts lookups for the BOM panel (docs/MANAGEMENT.md, "Stock"): each BOM line's part in the fab's stock, through the person's `pcbparts`
-//! MCP server (its tools jlc_get_parts, jlc_get_part, jlc_stock_check, jlc_find_alternatives; Settings > MCP servers can turn it off: `mcp.pcbparts`).
+//! MCP server (its tools jlc_get_parts, jlc_get_part, jlc_stock_check, jlc_find_alternatives; Settings > Agents > MCP servers can turn it off: `mcp.pcbparts`).
 //! A line is looked up by its fab part number when it has one, else by its MPN. Answers are cached (6 h; a failure 15 min) and asked by one
 //! worker, at most one call every GAP and PER_HOUR an hour: never per keystroke, never on the caller's time. The BOM shows "checking"
 //! meanwhile. What waits is asked up to BATCH parts in one call (jlc_get_parts, the fab's daily snapshot); a part that call does not settle
@@ -297,7 +297,7 @@ pub async fn fetch(call: &Call, key: &str, at: u64, known: Option<&Quote>) -> Qu
 
 /// `mgmt.bom.alts {project, fab}`: parts of the fab's stock that can stand in for a line's part (jlc_find_alternatives), asked now.
 pub async fn alternatives(hub: &Arc<Hub>, fab: &str, need: u64) -> Result<Value, String> {
-    if !enabled(hub).await { return Err("the parts search (pcbparts) is turned off in Settings > MCP servers".into()) }
+    if !enabled(hub).await { return Err("the parts search (pcbparts) is turned off in Settings > Agents > MCP servers".into()) }
     let v = crate::mcpx::health::call_tool(&url(), "jlc_find_alternatives", &json!({"lcsc": fab, "limit": 8, "board_quantity": need.max(1)})).await?;
     let list = v["alternatives"].as_array().or(v["results"].as_array()).or(v["verified_alternatives"].as_array()).cloned().unwrap_or_default();
     Ok(json!({"fab": fab, "alternatives": list.iter().take(8).map(|a| { let q = quote_of(a, 0); json!({"fab": q.fab, "model": q.model, "mfr": q.mfr, "stock": q.stock, "class": q.class, "price": unit_price(&q.breaks, need), "package": a["package"]}) }).collect::<Vec<_>>()}))
@@ -332,7 +332,7 @@ pub fn search_results(v: &Value, need: u64, limit: usize) -> Value {
 }
 /// `mgmt.bom.search {project, query, package?, library_type?, min_stock?, need?, limit?}`: interactive fab catalog search via `jlc_search` (falling back to `jlc_stock_check` for out-of-stock or exact-code queries).
 pub async fn search(hub: &Arc<Hub>, query: &str, package: &str, library_type: &str, min_stock: u64, need: u64, limit: u64) -> Result<Value, String> {
-    if !enabled(hub).await { return Err("the parts search (pcbparts) is turned off in Settings > MCP servers".into()) }
+    if !enabled(hub).await { return Err("the parts search (pcbparts) is turned off in Settings > Agents > MCP servers".into()) }
     let q = query.trim();
     if q.is_empty() { return Err("query: enter a part number, value, or keyword".into()) }
     let lim = limit.clamp(1, 50);
@@ -401,7 +401,7 @@ fn batch_args(asks: &[(String, Value)]) -> Value {
 }
 /// `mgmt.bom.recheck`: fast batch stock check of a project's BOM keys via `jlc_get_parts` (up to 50 at once), queuing any unresolved keys for immediate live fallback.
 pub async fn recheck_batch(hub: &Arc<Hub>, keys: &[String]) -> Result<Value, String> {
-    if !enabled(hub).await { return Err("the parts search (pcbparts) is turned off in Settings > MCP servers".into()) }
+    if !enabled(hub).await { return Err("the parts search (pcbparts) is turned off in Settings > Agents > MCP servers".into()) }
     let mut uniq: Vec<String> = Vec::new();
     for k in keys { if !k.is_empty() && !uniq.contains(k) { uniq.push(k.clone()); } }
     if uniq.is_empty() { return Ok(json!({"checked": 0, "queued": 0, "total": 0})) }

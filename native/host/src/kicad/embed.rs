@@ -433,7 +433,7 @@ impl Session {
 pub fn mac_refusal(macos: bool, mode: &str, desc: &str) -> Option<String> {
     if !macos { return None }
     if mode == "fork" && !desc.is_empty() && proto::load(desc).has_own("kiapi.backplane.embed.SetHostGeometry") { return None }
-    Some(if mode == "fork" { "this Backplane KiCad cannot be shown in the pane on macOS: Update KiCad in Settings, CAD (it needs embed-macos)" } else { "only Backplane KiCad can be shown in the pane on macOS" }.into())
+    Some(if mode == "fork" { "this Backplane KiCad cannot be shown in the pane on macOS: Update KiCad in Settings, Editors (it needs embed-macos)" } else { "only Backplane KiCad can be shown in the pane on macOS" }.into())
 }
 /// `mac_refusal`'s words when this hub's pin would cure it: the update row above the pane offers it (info kicad.update), so the pane
 /// points there, not to Settings. `to`: the pin's version when it can be shown in the pane on macOS.
@@ -2476,7 +2476,7 @@ fn short_sock_dir(home: &Path, digest: &str, gen: u64) -> PathBuf {
 }
 
 fn kicad_gui_bin(cli: &str) -> Result<PathBuf, String> {
-    if cli.is_empty() { return Err("KiCad was not found: set its path in Settings > CAD".into()) }
+    if cli.is_empty() { return Err("KiCad was not found: set its path in Settings > Editors".into()) }
     if let Some(b) = open::program(cli, "kicad") { return Ok(b) }
     // the pane knows this one by its first words (kicad_pane.rs `no_windows`)
     if super::blood::is_cli(cli) { return Err("KiCad has no windows of its own in the installed package".into()) }
