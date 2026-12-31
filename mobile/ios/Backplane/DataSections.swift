@@ -185,6 +185,7 @@ struct DProjectRoute: Hashable { var key: String; var title: String }
 
 /// A section's head: its title, a count, optional faint summary, optional headAction button (e.g. "Settle 3"), and chevron when it folds.
 struct DataSectionHead: View {
+    @Environment(\.duoDense) private var dense
     let s: DSection; var onHeadAct: ((DSecAction) -> Void)? = nil; let toggle: () -> Void
     private var hasCountInTitle: Bool { s.title.contains("(\(s.count))") }
     private var summaryColor: Color {
@@ -200,7 +201,7 @@ struct DataSectionHead: View {
                     if !s.summary.isEmpty { Text("· " + s.summary.components(separatedBy: " · ").map { Tr.t($0) }.joined(separator: " · ")).dmono(11).foregroundStyle(summaryColor).lineLimit(1).truncationMode(.tail) }
                     Spacer(minLength: 4)
                     if s.fold { Image(systemName: s.open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(BackplaneDesign.dim) }
-                }.frame(minHeight: s.fold ? 44 : 32).contentShape(Rectangle())
+                }.frame(minHeight: s.fold ? 44 : dense ? 26 : 32).contentShape(Rectangle())
             }.buttonStyle(.plain)
             if let act = s.headAction, !act.label.isEmpty, let onHeadAct {
                 Button(streamed(Tr.t(act.label))) { onHeadAct(act) }
@@ -209,7 +210,7 @@ struct DataSectionHead: View {
                     .contentShape(Rectangle())
                     .buttonStyle(.plain).accessibilityIdentifier("data.section.headact." + s.id)
             }
-        }.padding(.leading, 14).padding(.trailing, 12).padding(.top, 10).dChromeCap().accessibilityIdentifier("data.section." + s.id)
+        }.padding(.leading, dense ? 12 : 14).padding(.trailing, 12).padding(.top, dense ? 0 : 10).dChromeCap().accessibilityIdentifier("data.section." + s.id)
     }
 }
 extension Home {
@@ -366,6 +367,8 @@ struct DataSectionThread: View {
     let open: (String) -> Void
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openURL) private var openURL
+    @Environment(\.duoDense) private var duoDense
+    private var dense: Bool { duoDense && !dynamicTypeSize.isAccessibilitySize }
     private var displayPill: HomePill? {
         if !r.wake.isEmpty { return HomePill(label: Tr.t("Snoozed"), tone: "dim", symbol: "clock") }
         guard let p = r.pill else { return nil }
@@ -407,20 +410,20 @@ struct DataSectionThread: View {
             Group {
                 if r.icon == "backplane" { BrandMark(size: 20) }
                 else { Image(systemName: dataBadgeSymbol(r.icon)).font(.system(size: 18, weight: .medium)).foregroundStyle(Color(css: r.css) ?? BackplaneDesign.ok) }
-            }.frame(width: 22, height: 22).padding(.leading, indent).padding(.top, 8).accessibilityIdentifier("data.section.badge." + r.id)
+            }.frame(width: 22, height: 22).padding(.leading, indent).padding(.top, dense ? 4 : 8).accessibilityIdentifier("data.section.badge." + r.id)
         } else if hasChatBadge {
             Image(systemName: "bubble.left").font(.system(size: 16, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
-                .frame(width: 22, height: 22).padding(.leading, indent).padding(.top, 8).accessibilityIdentifier("data.section.badge." + r.id)
+                .frame(width: 22, height: 22).padding(.leading, indent).padding(.top, dense ? 4 : 8).accessibilityIdentifier("data.section.badge." + r.id)
         } else if !glyphName.isEmpty {
             Image(systemName: dGlyphSymbol(glyphName)).font(.system(size: 14, weight: .medium)).foregroundStyle(dGlyphColor(glyphTone))
-                .frame(width: 18, height: 20).padding(.leading, indent).padding(.top, 8).accessibilityIdentifier("data.section.glyph." + r.id)
+                .frame(width: 18, height: 20).padding(.leading, indent).padding(.top, dense ? 4 : 8).accessibilityIdentifier("data.section.glyph." + r.id)
         }
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: dense ? 1 : 3) {
                 Button { if !r.off { open(r.kind == "wait" && !r.page.isEmpty ? r.page : r.nav) } } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if r.unread && !hasLeadingMark { Circle().fill(BackplaneDesign.ok).frame(width: 6, height: 6) }
-                        Text(r.title).dui(15, weight: (r.word == "needs" || r.unread) ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
+                        Text(r.title).dui(15, weight: (r.word == "needs" || r.unread) ? .semibold : .medium).foregroundStyle(BackplaneDesign.text).lineLimit(dense ? 1 : 2).multilineTextAlignment(.leading)
                         if r.pinned { Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("data.section.pinned." + r.id) }
                         Spacer(minLength: 6)
                         if !dynamicTypeSize.isAccessibilitySize && !timeText.isEmpty {
@@ -447,7 +450,7 @@ struct DataSectionThread: View {
                     }.dChromeCap()
                 }
                 if showDetail {
-                    Text(r.detail).dui(13).foregroundStyle(detailColor).lineLimit(2).multilineTextAlignment(.leading)
+                    Text(r.detail).dui(13).foregroundStyle(detailColor).lineLimit(dense ? 1 : 2).multilineTextAlignment(.leading)
                         .accessibilityIdentifier("data.section.detail." + r.id)
                 }
                 if r.kind == "wait" && !r.actions.isEmpty, let onAct {
@@ -479,7 +482,7 @@ struct DataSectionThread: View {
                         Text(r.next).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2).multilineTextAlignment(.leading)
                     }.accessibilityIdentifier("data.section.next." + r.id)
                 }
-            }.padding(.leading, hasLeadingMark ? 0 : indent).padding(.trailing, 12).padding(.vertical, 7).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off || faded ? 0.55 : 1)
+            }.padding(.leading, hasLeadingMark ? 0 : indent).padding(.trailing, 12).padding(.vertical, dense ? 4 : 7).frame(minHeight: 44).contentShape(Rectangle()).opacity(r.off || faded ? 0.55 : 1)
             .onTapGesture { if !r.off { open(r.kind == "wait" && !r.page.isEmpty ? r.page : r.nav) } }
         }
         }.accessibilityHint(r.tip)
@@ -641,6 +644,7 @@ extension View {
 struct DataSectionProject: View {
     let r: DSecRow; var faded = false; var tall = false; var toggleFold: () -> Void = {}
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.duoDense) private var dense
     private var hasMeta: Bool { r.needsCount > 0 || r.running > 0 || r.dots.count > 1 || r.mark != nil }
     private func state(_ word: String, _ color: Color) -> some View {
         HStack(spacing: 4) {
@@ -674,7 +678,7 @@ struct DataSectionProject: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
             if !r.age.isEmpty { Text(r.age).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1).fixedSize().dChromeCap() }
             Image(systemName: "chevron.right").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint).accessibilityHidden(true)
-        }.padding(.leading, 8).padding(.trailing, 12).padding(.vertical, 4).frame(minHeight: tall ? 52 : 48).contentShape(Rectangle()).opacity(faded || r.off ? 0.55 : 1)
+        }.padding(.leading, 8).padding(.trailing, 12).padding(.vertical, dense ? 1 : 4).frame(minHeight: dense ? 44 : tall ? 52 : 48).contentShape(Rectangle()).opacity(faded || r.off ? 0.55 : 1)
     }
 }
 

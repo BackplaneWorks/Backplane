@@ -5,8 +5,18 @@ struct RenderHeader: View {
     let client: DataClient
     let thread, pcb: String
     let supported: Bool
+    /// A tool of the editor bar, not a row of its own; absent where it cannot render
+    var inBar = false
     @State private var open = false
-    var body: some View {
+    var body: some View { if inBar { tool } else { row } }
+    @ViewBuilder private var tool: some View {
+        if supported && !pcb.isEmpty {
+            Button { open = true } label: { DuoEditorTab(tab: "Render", label: Tr.k("sexcrandr.phone.title"), active: false) }
+                .buttonStyle(.plain).accessibilityIdentifier("viewer.sexcrandr")
+                .sheet(isPresented: $open) { RenderSheet(client: client, thread: thread, pcb: pcb) }
+        }
+    }
+    private var row: some View {
         HStack {
             if !supported || pcb.isEmpty {
                 Text(Tr.k(pcb.isEmpty ? "android.viewer.noboard" : "sexcrandr.phone.unavailable"))

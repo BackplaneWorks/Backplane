@@ -74,8 +74,49 @@ struct DuoSidebarActions<NewMenu: View>: View {
     /// to the Focus section of the list below; nil on a hub with no sections
     let openFocus: (() -> Void)?
     @ViewBuilder var newMenu: () -> NewMenu
+    @Environment(\.duoDense) private var duoDense
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    var body: some View {
+    var body: some View { if duoDense && !typeSize.isAccessibilitySize { tools } else { rows } }
+
+    /// On a short screen the four are icons in one row, as the desktop's sidebar has them: the height is the list's.
+    private var tools: some View {
+        HStack(spacing: 0) {
+            Menu { newMenu() } label: {
+                Image(systemName: "plus").font(.system(size: 17, weight: .semibold)).foregroundStyle(BackplaneDesign.onAccent)
+                    .frame(width: 36, height: 32).background(BackplaneDesign.accent, in: RoundedRectangle(cornerRadius: DRadius.control))
+                    .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+            }.accessibilityLabel(Tr.t("New")).accessibilityIdentifier("data.new")
+            if let b = bub {
+                Button(action: openBub) {
+                    tool(open: selected == b.thread) {
+                        if client.has("cats") { DBouncingBotCat(client: client, look: b.look, color: b.color, size: 26, bouncing: bubAsks) }
+                        else { Text(verbatim: "@").dmono(17, bold: true).foregroundStyle(BackplaneDesign.accent) }
+                    }
+                }.accessibilityLabel(streamed(b.name)).accessibilityValue(bubStatus).accessibilityAddTraits(selected == b.thread ? .isSelected : []).accessibilityIdentifier("data.home.bub")
+            }
+            Button(action: search) { tool { DuoSidebarSymbol(name: "magnifyingglass") } }
+                .disabled(!client.has("search")).opacity(client.has("search") ? 1 : 0.5)
+                .accessibilityLabel(Tr.t("Search")).accessibilityIdentifier("data.home.search")
+            if let openFocus {
+                Button(action: openFocus) {
+                    tool { DuoSidebarSymbol(name: "scope") }.overlay(alignment: .topTrailing) {
+                        if focusBadge > 0 {
+                            Text(verbatim: focusBadge > 9 ? "9+" : "\(focusBadge)").font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(BackplaneDesign.onAccent)
+                                .padding(.horizontal, 4).frame(minWidth: 16, minHeight: 16).background(BackplaneDesign.bad, in: Capsule()).padding(2)
+                        }
+                    }
+                }.accessibilityLabel(focusTitle).accessibilityValue(focusBadge > 0 ? "\(focusBadge)" : "").accessibilityIdentifier("duo.sidebar.focus")
+            }
+        }
+        .buttonStyle(.plain).padding(.horizontal, 6).padding(.bottom, 2).background(BackplaneDesign.panel)
+    }
+    private func tool<Icon: View>(open: Bool = false, @ViewBuilder _ icon: () -> Icon) -> some View {
+        icon().frame(width: 36, height: 32).background(open ? BackplaneDesign.accent.opacity(0.16) : .clear, in: RoundedRectangle(cornerRadius: DRadius.control))
+            .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+    }
+
+    private var rows: some View {
         VStack(spacing: 2) {
             Menu { newMenu() } label: { DuoSidebarRow(Tr.t("New"), symbol: "plus", primary: true) }
                 .accessibilityLabel(Tr.t("New")).accessibilityIdentifier("data.new").padding(.bottom, 4)
@@ -102,12 +143,13 @@ struct DuoSidebarActions<NewMenu: View>: View {
 struct DuoSidebarFoot: View {
     var selected = ""
     let openSettings: () -> Void
+    @Environment(\.duoDense) private var dense
     var body: some View {
         VStack(spacing: 0) {
             DLine()
             Button(action: openSettings) { DuoSidebarRow(Tr.t("Settings"), symbol: "gearshape", selected: selected == "@settings") }
                 .buttonStyle(.plain).accessibilityIdentifier("data.settings")
-                .padding(.horizontal, DuoSidebarMetrics.inset).padding(.vertical, 4)
+                .padding(.horizontal, dense ? 4 : DuoSidebarMetrics.inset).padding(.vertical, dense ? 0 : 4)
         }.background(BackplaneDesign.panel)
     }
 }
