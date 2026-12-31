@@ -13,6 +13,7 @@ import {connectKeys,isAltGr,matchesKey,refreshKeys,shortcut,shortcutKey} from ".
 // bottom-anchored chat timeline, tall composer + toolbar row, hub-driven right rail
 // with PR #1367 `has` reconciliation + `railGen` staleness guard, and Settings › Devices modal.
 import { HeldReply } from "./held-reply";
+import { HiddenDefer } from "./hidden-defer";
 import type { AccountsPanel } from "./accounts";
 import { LazyAddProjectDialog } from "./addproject-lazy";
 import { DEV_PROFILE, devStart } from "./dev-profile";
@@ -2196,7 +2197,42 @@ function mountApp(): void {
     void hub.rpc("desk.look", { ...payload }).catch(() => {});
   }
 
-  document.addEventListener("visibilitychange", () => sendDeskLook());
+  const hiddenDefer = new HiddenDefer(() => typeof document !== "undefined" && document.hidden, {
+    onHiddenSections: () => { void refreshSections(); },
+  });
+  function refreshQueueOnPush(thread: string): void {
+    if (hiddenDefer.defer("queue")) return;
+    void refreshQueue(thread);
+  }
+  function refreshBots(): void {
+    void hub.rpc<{ bots?: BotItem[]; rooms?: RoomItem[] }>("bots.list", {}).then((res) => {
+      bots = res.bots ?? [];
+      rooms = res.rooms ?? [];
+      sidebar.setData(projects, threads, bots, rooms);
+    }).catch(() => undefined);
+  }
+  document.addEventListener("visibilitychange", () => {
+    sendDeskLook();
+    if (document.hidden) return;
+    const stale = hiddenDefer.flush();
+    for (const kind of stale) {
+      if (kind === "sections") {
+        notifySound.rebase();
+        void refreshSections();
+        focusView.refreshSoon();
+        if (m7LiveEl.childElementCount > 0 && Date.now() - m7AskedAt >= M7_AGAIN_MS) void refreshM7Live();
+      } else if (kind === "rail") {
+        const target = currentRailTarget();
+        if (target) void refreshRail(target, threadGen);
+      } else if (kind === "queue") {
+        if (selectedThreadId) void refreshQueue(selectedThreadId);
+      } else if (kind === "sandbox") {
+        if (selectedThreadId) sandboxBadge.soon(0);
+      } else if (kind === "bots") {
+        refreshBots();
+      }
+    }
+  });
   window.addEventListener("focus", () => sendDeskLook());
   window.addEventListener("blur", () => sendDeskLook());
   window.addEventListener("keydown", () => noteDeskInteraction(), { passive: true });
@@ -2868,10 +2904,15 @@ function mountApp(): void {
   function scheduleRailRefresh(): void {
     const target = currentRailTarget();
     if (!target || !hub.hasFeature("rail")) return;
+    if (hiddenDefer.defer("rail")) {
+      if (railRefreshTimer) { window.clearTimeout(railRefreshTimer); railRefreshTimer = 0; }
+      return;
+    }
     if (railRefreshTimer) window.clearTimeout(railRefreshTimer);
     const gen = threadGen;
     railRefreshTimer = window.setTimeout(() => {
       railRefreshTimer = 0;
+      if (hiddenDefer.defer("rail")) return;
       const cur = currentRailTarget();
       if (cur === target && gen === threadGen) {
         void refreshRail(target, gen);
@@ -3073,9 +3114,14 @@ function mountApp(): void {
 
   function scheduleSectionsRefresh(): void {
     if (!hub.hasFeature("sections")) return;
+    if (hiddenDefer.defer("sections")) {
+      if (sectionsRefreshTimer !== null) { window.clearTimeout(sectionsRefreshTimer); sectionsRefreshTimer = null; }
+      return;
+    }
     if (sectionsRefreshTimer !== null) window.clearTimeout(sectionsRefreshTimer);
     sectionsRefreshTimer = window.setTimeout(() => {
       sectionsRefreshTimer = null;
+      if (hiddenDefer.defer("sections")) return;
       void refreshSections();
       focusView.refreshSoon();
       if (m7LiveEl.childElementCount > 0 && Date.now() - m7AskedAt >= M7_AGAIN_MS) void refreshM7Live();
@@ -4230,6 +4276,7 @@ function mountApp(): void {
           window.setTimeout(sync, 3000);
         });
       };
+      hiddenDefer.clear();
       sync();
       // a clone's pushes may have been missed while the socket was down
       addProject.reconcile();
@@ -4264,7 +4311,7 @@ function mountApp(): void {
             chat.upsertEntry(entry, parseIds(p.paras));
             wordsBack([entry]);
             // a message of the person's (from here or another client) joins or leaves the queue
-            if (entry.kind === "user") void refreshQueue(selectedThreadId);
+            if (entry.kind === "user") refreshQueueOnPush(selectedThreadId);
           }
         }
         return true;
@@ -4274,7 +4321,7 @@ function mountApp(): void {
         return true;
       }
       case "queue": {
-        if (typeof p.thread === "string" && p.thread === selectedThreadId) void refreshQueue(p.thread);
+        if (typeof p.thread === "string" && p.thread === selectedThreadId) refreshQueueOnPush(p.thread);
         return true;
       }
       case "work": {
@@ -4296,8 +4343,8 @@ function mountApp(): void {
           const st = String(p.state ?? "idle");
           composer.setState(true, st === "working");
           if (st === "working") composer.setSuggestion(selectedThreadId, "", true); // (its row comes a moment later)
-          void refreshRail(selectedThreadId, threadGen);
-          void refreshQueue(selectedThreadId);
+          if (!hiddenDefer.defer("rail")) void refreshRail(selectedThreadId, threadGen);
+          refreshQueueOnPush(selectedThreadId);
         }
         scheduleSectionsRefresh();
         return true;
@@ -4353,7 +4400,7 @@ function mountApp(): void {
         applyNoProvider(parseNoProvider(info["provider.notice"]));
       }
       if(info["keybinds.changed"]) refreshKeys();
-      if (Object.prototype.hasOwnProperty.call(info, "sandbox.caps")) sandboxBadge.soon();
+      if (Object.prototype.hasOwnProperty.call(info, "sandbox.caps") && !hiddenDefer.defer("sandbox")) sandboxBadge.soon();
       mgmt.handleInfo(info);
       const tabs = browserWatch ? info[`browser.tabs.${browserWatch.thread}`] : undefined;
       if (typeof tabs === "string" && browserWatch?.thread === selectedThreadId) {
@@ -4374,7 +4421,7 @@ function mountApp(): void {
     }
     if (frame.t !== "d") return;
     // a start, a stop or a settings change may have changed the thread's sandbox; many deltas make one question
-    if (selectedThreadId) sandboxBadge.soon(900);
+    if (selectedThreadId && !hiddenDefer.defer("sandbox")) sandboxBadge.soon(900);
     const p = frame as DataPush;
     if (p.k === "info") {
       settings.refreshMcpIfOpen();
@@ -4406,11 +4453,7 @@ function mountApp(): void {
     switch (p.k) {
       // the bots or the plain rooms moved: the Crew list is read again, and the projects' rows with their rooms
       case "bots": {
-        void hub.rpc<{ bots?: BotItem[]; rooms?: RoomItem[] }>("bots.list", {}).then((res) => {
-          bots = res.bots ?? [];
-          rooms = res.rooms ?? [];
-          sidebar.setData(projects, threads, bots, rooms);
-        }).catch(() => undefined);
+        if (!hiddenDefer.defer("bots")) refreshBots();
         scheduleSectionsRefresh();
         break;
       }
