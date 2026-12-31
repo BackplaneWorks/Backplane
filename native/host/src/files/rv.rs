@@ -114,8 +114,11 @@ fn parts_of(root: &str) -> Vec<bom::Part> {
         let p = todo.remove(0);
         let bs = plotread::version_env(&p, &git::GIT_ENV);
         let kd = plotread::kids(&p, &bs);
-        known.push(p.clone());
-        for (_, f) in kd.sheets { if !known.contains(&f) && !todo.contains(&f) { todo.push(f) } }
+        known.push(plotread::sheet_key(&p));
+        for (_, f) in kd.sheets {
+            let fk = plotread::sheet_key(&f);
+            if !known.contains(&fk) && !todo.iter().any(|t| plotread::sheet_key(t) == fk) { todo.push(f) }
+        }
         shs.push(bom::Sheet { path: p, text: bs });
     }
     bom::parts("", &shs)
@@ -151,8 +154,13 @@ async fn bound_load(root: &str, sch: &str) -> String {
         if r.code != 0 { return bj::trim(&r.out).to_string() }
         let q = p.clone();
         let kd = tokio::task::spawn_blocking(move || plotread::kids(&q, &plotread::version_env(&q, &git::GIT_ENV))).await;
-        known.push(p);
-        if let Ok(kd) = kd { for (_, f) in kd.sheets { if !known.contains(&f) && !todo.contains(&f) { todo.push(f) } } }
+        known.push(plotread::sheet_key(&p));
+        if let Ok(kd) = kd {
+            for (_, f) in kd.sheets {
+                let fk = plotread::sheet_key(&f);
+                if !known.contains(&fk) && !todo.iter().any(|t| plotread::sheet_key(t) == fk) { todo.push(f) }
+            }
+        }
     }
     if todo.is_empty() { String::new() } else { "release schematic hierarchy exceeds 64 files".into() }
 }

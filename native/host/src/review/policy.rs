@@ -50,11 +50,17 @@ fn stamp_with(root: &Path, kept: &mut Read) -> String {
     let f = crate::files::kicad::project::read(&root.to_string_lossy());
     let mut v: Vec<String> = vec![];
     if !f.pcb.is_empty() { v.extend(at(Path::new(&f.pcb))) }
-    let (mut sheets, mut i) = (if f.sch.is_empty() { vec![] } else { vec![f.sch.clone()] }, 0);
+    let (mut sheets, mut seen, mut i) = if f.sch.is_empty() {
+        (vec![], std::collections::HashSet::new(), 0)
+    } else {
+        (vec![f.sch.clone()], std::collections::HashSet::from([crate::files::kicad::plotread::sheet_key(&f.sch)]), 0)
+    };
     while i < sheets.len() {
         let p = sheets[i].clone(); i += 1;
         let Some(a) = at(Path::new(&p)) else { continue };
-        for s in kept.get(Path::new(&p), &a, |b| crate::files::kicad::plotread::kids(&p, b).sheets.into_iter().map(|(_, f)| f).collect()) { if sheets.len() < MAX_SHEETS && !sheets.contains(&s) { sheets.push(s) } }
+        for s in kept.get(Path::new(&p), &a, |b| crate::files::kicad::plotread::kids(&p, b).sheets.into_iter().map(|(_, f)| f).collect()) {
+            if sheets.len() < MAX_SHEETS && seen.insert(crate::files::kicad::plotread::sheet_key(&s)) { sheets.push(s) }
+        }
         v.push(a);
     }
     if f.pro.ends_with(".kicad_pro") {

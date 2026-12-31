@@ -210,6 +210,11 @@ fn clean_path(p: &str) -> String {
     }
     format!("{prefix}{}", stack.join("/"))
 }
+/// Normalized comparison key for schematic sheet paths across platforms (`/` vs `\` and `.`/`..`).
+pub fn sheet_key(p: &str) -> String {
+    if kind_of(p) != 0 { return p.to_string() }
+    clean_path(p)
+}
 fn resolve(parent: &str, f: &str) -> String {
     let raw = if is_abs_any(f) { f.to_string() } else { format!("{}{f}", dir(parent)) };
     clean_path(&raw)
@@ -222,7 +227,7 @@ pub fn kids(file: &str, b: &[u8]) -> Kids {
         // the project's top sheet also leads to its other top-level sheets (a flat design's sheets: no sheet symbol places them)
         if kind_of(file) == 0 {
             let rs = super::altium_hook::roots_for(file);
-            if rs.first().map_or(false, |r| r.eq_ignore_ascii_case(file)) {
+            if rs.first().map_or(false, |r| sheet_key(r).eq_ignore_ascii_case(&sheet_key(file))) {
                 for r in &rs[1..] { sheets.push((r.rsplit(['/', '\\']).next().unwrap_or(r).trim_end_matches(".SchDoc").trim_end_matches(".schdoc").to_string(), r.clone())) }
             }
         }
@@ -298,9 +303,10 @@ fn rows(tab: &[Kids], root: &str) -> Vec<Row> {
     let mut out = vec![];
     while let Some(t) = st.pop() {
         if out.len() == 4096 { break }
-        let lp = t.above.contains(&t.f);
+        let tk = sheet_key(&t.f);
+        let lp = t.above.iter().any(|a| sheet_key(a) == tk);
         if !lp {
-            if let Some(k) = tab.iter().rev().find(|k| k.file == t.f) {
+            if let Some(k) = tab.iter().rev().find(|k| sheet_key(&k.file) == tk) {
                 let mut above = t.above.clone(); above.push(t.f.clone());
                 for (n, f) in k.sheets.iter().rev() { st.push(Td { d: t.d + 1, n: n.clone(), f: f.clone(), above: above.clone() }) }
             }
@@ -347,7 +353,8 @@ pub fn tree_in(root: &str, project_root: &str) -> Tree {
         tab.push(k);
         for f in ss {
             if !allowed(&f) { continue }
-            if !tab.iter().any(|k| k.file == f) && !todo.contains(&f) { todo.push(f) }
+            let fk = sheet_key(&f);
+            if !tab.iter().any(|k| sheet_key(&k.file) == fk) && !todo.iter().any(|t| sheet_key(t) == fk) { todo.push(f) }
         }
     }
     let lines = |column: usize| -> String {
@@ -420,6 +427,10 @@ mod tests {
         assert_eq!(resolve("/proj/main.kicad_sch", r"C:\other\io.kicad_sch"), "C:/other/io.kicad_sch");
         assert_eq!(clean_path(r"C:\proj\sub\..\shared\power.kicad_sch"), "C:/proj/shared/power.kicad_sch");
         assert_eq!(clean_path(r"\\server\share\a\..\..\b.kicad_sch"), "//server/share/b.kicad_sch");
+        assert_eq!(sheet_key(r"C:\Proj\a.kicad_sch"), sheet_key("C:/Proj/sub/../a.kicad_sch"));
+        assert_eq!(sheet_key(r"\\Server\Share\a.kicad_sch"), sheet_key("//Server/Share/a.kicad_sch"));
+        assert_eq!(sheet_key("/proj/sub/../a.kicad_sch"), "/proj/a.kicad_sch");
+        assert_ne!(sheet_key("C:/Proj/Power.kicad_sch"), sheet_key("C:/Proj/power.kicad_sch"));
     }
     #[test] fn tree_in_enforces_project_containment_and_reads_nested_sheets() {
         let outer = crate::plat::tmp::dir("plotread-bounded");

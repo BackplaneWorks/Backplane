@@ -2125,9 +2125,10 @@ fn managed_bin_dirs_orders_newest_first_and_skips_hidden() {
 
 #[test]
 fn runtime_dirs_prefers_ecad_and_falls_back_to_legacy() {
-    let exe = PathBuf::from("/opt/backplane/bin");
-    let ecad = PathBuf::from("/opt/ecad");
-    let legacy = PathBuf::from("/opt/kicad-blood");
+    let base = if cfg!(windows) { PathBuf::from(r"C:\opt") } else { PathBuf::from("/opt") };
+    let exe = base.join("backplane").join("bin");
+    let ecad = base.join("ecad");
+    let legacy = base.join("kicad-blood");
     let both = runtime_dirs_from(Some(ecad.as_os_str().to_os_string()), Some(legacy.as_os_str().to_os_string()), exe.clone());
     assert_eq!(both[0], ecad.join("build"));
     assert_eq!(both[3], ecad);

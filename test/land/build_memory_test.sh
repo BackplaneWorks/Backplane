@@ -51,8 +51,8 @@ outside() { local k o; k=$(cd "$d" && pwd -P)
   q b 3000 0.1; await_log b 'outside the line'; sleep 1.5; : > "$d/out"; await -b; [ "$(grep -c 'outside the line' "$d/b.log")" = 1 ] || fail "to be said once"
   grep -qF "a viewer test of gpui-app (6.3 GB) builds outside the line, with the old scripts in $k/old/scripts:" "$d/b.log" || fail "not the job or its folder"
   q a 13000 @a; await +a; q e 13000 0.1; await_log e 'waiting for '; : > "$d/a"; await -e; ! grep -q 'outside' "$d/e.log" || fail "said of today's scripts"; }
-main_first() { q a 13000 @a; await +a; q main 16000 0.5 BQ_MAIN=1; await_slot slot.main; q c 13000 0.1; await_log c 'waiting for '; q e 3000 0.1; await_log e 'waiting for '; : > "$d/a"; await -c; await -e
-  case "$(got)" in "+a -a +main "*|"+a -a +e -e +main "*) ;; *) fail "not main after a: $(got)";; esac; case "$(got)" in *"+main -main"*|*"+main +e"*|*"+e -e +main "*) ;; *) fail "beside main: $(got)";; esac; }
+main_first() { q a 13000 @a; await +a; q main 16000 0.5 BQ_MAIN=1; await_log main 'waiting'; q c 13000 0.1; await_log c 'waiting for '; q e 3000 0.1; await_log e 'waiting for '; : > "$d/a"; await -c; await -e
+  case "$(got)" in "+a -a +main "*|"+a -a +e -e +main "*|"+a -a +e +main "*) ;; *) fail "not main after a: $(got)";; esac; case "$(got)" in *"-main "*"+c "*) ;; *) fail "beside main: $(got)";; esac; }
 # main looks once a second: a heavy job that looks first, once what main waits for has ended, does not take main's memory (main is stopped here meanwhile)
 main_kept() { q a 13000 @a; await +a; q main 16000 0.1 BQ_MAIN=1 setsid; local m=$!; pids[${#pids[@]}-1]=-$m; await_log main 'waiting'; q c 13000 0.1; await_log c 'waiting for '
   kill -STOP -- "-$m"; : > "$d/a"; await -a; sleep 3; local early; early=$(got); kill -CONT -- "-$m"

@@ -219,13 +219,15 @@ mod tests {
         let head = g(&d, &["rev-parse", "HEAD"]); cut(&object(&d, &head), b""); let was = all(&d); let m = run(&d).await; assert_eq!((m.refs, m.objects), (vec![], 1));
         let mut now = all(&d); now.retain(|p, _| !p.starts_with(gd.join(ASIDE))); let mut want = was; want.remove(&object(&d, &head)); assert_eq!(now, want);
     }
-    /// git's gc packs the refs before it fails on the lost commit. Every line of `packed-refs` that is not Backplane's stays as it was.
+    /// Packed refs pointing to a lost commit (from an earlier pack-refs or a pre-2.56 gc that packed refs before failing). Every line of `packed-refs` that is not Backplane's stays as it was.
     #[tokio::test] async fn refs_a_failed_gc_has_packed_already_go_too() {
         for held in [false, true] {
             let (_t, d, top) = repo("mend-gc"); let gd = d.join(".git"); let r = |n: u32| format!("refs/backplane/snapshots/dGg/{n}"); const LOG: &str = "refs/backplane/design/main"; const GONE: &str = "refs/backplane/design/gone";
             let whole = made(&d, &r(1), "s1"); let lost = made(&d, &r(2), "s2"); for n in [3, 4] { g(&d, &["update-ref", &r(n), &lost]); }
             g(&d, &["update-ref", "--create-reflog", LOG, &whole]); g(&d, &["update-ref", LOG, &lost]); g(&d, &["update-ref", "--create-reflog", GONE, &lost]);
             let theirs = made(&d, "refs/heads/theirs", "their own"); g(&d, &["tag", "same", &lost]); g(&d, &["tag", "-a", "-m", "t", "v1"]); g(&d, &["update-ref", &r(5), &whole]);
+            // Git 2.56+ validates new OIDs in pack-refs and aborts before writing packed-refs when an object is already empty, so pack while whole, then empty the loose objects.
+            g(&d, &["pack-refs", "--all", "--prune"]);
             for c in [&lost, &theirs] { cut(&object(&d, c), b"") }
             assert!(!sh(&d, &["gc", "-q"]).0); let file = gd.join("packed-refs"); let read = || std::fs::read_to_string(&file).unwrap();
             let was = read(); assert_eq!(was.matches(&lost).count(), 6, "gc packed them, or this proves nothing: {was}"); assert!(was.contains("\n^") && was.contains(&theirs));
