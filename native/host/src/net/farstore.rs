@@ -627,13 +627,16 @@ impl FarStore {
         if got.gap { return Ok(Taken { got, events: vec![], reset, touched: vec![] }) }
         let mut lines: Vec<String> = got.items.iter().map(|i| i.json().to_string()).collect();
         lines.push(json!({"head": got.head}).to_string());
-        w.items.append_many(&lines.iter().map(String::as_str).collect::<Vec<_>>())?;
         let events: Vec<Value> = got.items.iter().filter_map(|i| rename(link, &i.c)).collect();
+        let texts: Vec<String> = events.iter().map(Value::to_string).collect();
+        let first = w.items.append_mirror_batch(
+            &lines.iter().map(String::as_str).collect::<Vec<_>>(),
+            &mirror.events,
+            &texts.iter().map(String::as_str).collect::<Vec<_>>(),
+        )?;
         let mut touched_set: HashSet<String> = HashSet::new();
         let mut touched: Vec<String> = Vec::new();
         if !events.is_empty() {
-            let texts: Vec<String> = events.iter().map(Value::to_string).collect();
-            let first = mirror.events.append_many(&texts.iter().map(String::as_str).collect::<Vec<_>>())?;
             let mut model = mirror.model.write().unwrap();
             for (i, t) in texts.iter().enumerate() { model.apply_line((first + i + 1) as u32, t) }
             model.settle(&mirror.events);
@@ -799,6 +802,50 @@ mod tests {
     fn it(n: u64, c: Value) -> Item { Item { n, c } }
     fn thread(n: u64, id: &str) -> Item { it(n, json!({"$":"ThreadCreated","id":id,"project":"","title":"T","env":"","branch":"","worktree":"","provider":"claude","model":"","at":n})) }
     fn msg(n: u64, th: &str, role: &str, text: &str) -> Item { it(n, json!({"$":"MessagePosted","thread":th,"msg":format!("m{n}"),"role":role,"text":text,"at":n})) }
+
+    /// A full disk between the two appends must not put the retried message
+    /// in the source log twice, even when the retry includes a newer message.
+    #[cfg(unix)]
+    #[test]
+    fn retry88_mirror_recovers_when_the_second_append_fails() {
+        use crate::store::short_write;
+        if !short_write::child() { return }
+        let mut counts = Vec::new();
+        for extra in [false, true] {
+            let h = home("full");
+            let fs = FarStore::open(&h).unwrap();
+            // The renamed events are larger, so only their append hits the limit.
+            let link = &"L".repeat(78);
+            let mut messages = vec![thread(1, "t")];
+            for i in 2..=10 { messages.push(msg(i, "t", "user", "kept")); }
+            fs.take(link, "e", 0, 10, &messages).unwrap();
+            let items = path(&fs.dir, link, "jsonl");
+            let events = path(&fs.dir, link, "events");
+            let size = |p: &Path| std::fs::metadata(p).unwrap().len();
+            let before = size(&events);
+            let source = size(&items);
+            let mut batch = vec![msg(11, "t", "user", "retry")];
+            let cap = short_write::limit(before + 12);
+            let r = fs.take(link, "e", 10, 11, &batch);
+            drop(cap);
+            assert!(r.is_err());
+            assert_eq!((fs.head(link), size(&events), size(&items)), (10, before, source));
+            if extra { batch.push(msg(12, "t", "assistant", "later")); }
+            let end = if extra { 12 } else { 11 };
+            let taken = fs.take(link, "e", 10, end, &batch).unwrap();
+            assert_eq!(taken.events.len(), batch.len());
+            let rows = |store: &FarStore| store.page(&format!("{link}~t"), 0, 32).unwrap().rows.len();
+            let live = rows(&fs);
+            let kept = std::fs::read_to_string(&items).unwrap().lines().filter(|l| l.contains("retry")).count();
+            drop(fs);
+            let warm = rows(&FarStore::open(&h).unwrap());
+            std::fs::remove_file(&events).unwrap();
+            let cold = rows(&FarStore::open(&h).unwrap());
+            eprintln!("R88mirror end={end} copies={kept} live={live} warm={warm} cold={cold}");
+            counts.push((kept, live, warm, cold));
+        }
+        assert_eq!(counts, [(1, 10, 10, 10), (1, 11, 11, 11)]);
+    }
 
     #[test] fn far_a_batch_twice_late_or_past_a_gap_is_harmless() {
         let h = home("order"); let fs = FarStore::open(&h).unwrap();
