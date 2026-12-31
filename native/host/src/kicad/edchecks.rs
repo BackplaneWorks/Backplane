@@ -351,7 +351,7 @@ pub async fn run(route: &GuiRoute, kind: &str, sch: &str, cancel: &tokio::sync::
     let mut d = detail_of_markers(&markers);
     if kind == "drc" && !described(&markers, &d) { d.extend(look_up(route, &missing(&markers, &d)).await) }
     let sch = sch.to_string();
-    let sheets = if kind == "erc" { tokio::task::spawn_blocking(move || sheets(&sch, &|p| std::fs::read_to_string(p).ok())).await.unwrap_or_default() } else { HashMap::new() };
+    let sheets = if kind == "erc" { tokio::task::spawn_blocking(move || sheets(&sch, &|p| crate::plat::read_text(p).ok())).await.unwrap_or_default() } else { HashMap::new() };
     let rep = report(kind, &markers, &d, &sheets).to_string();
     match if kind == "drc" { fd::drc(&rep) } else { fd::erc(&rep) } {
         Some(mut fs) => { reasons(kind, &markers, &sheets, &mut fs); Ran::Found(fs, checks["document_modified"].as_bool().unwrap_or(false)) }

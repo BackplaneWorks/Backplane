@@ -155,11 +155,11 @@ pub struct Doc { pub links: Vec<(String, String)>, pub occurrences: usize }
 
 /// Reads a `.sc`: a SolidCraft container (zip with `document.json`) or a bare JSON document. Err says what is wrong, with the line for bad JSON.
 pub fn read_doc(path: &Path) -> Result<Doc, String> {
-    let mut f = std::fs::File::open(path).map_err(|e| format!("cannot read: {e}"))?;
+    let mut f = crate::plat::open_file(path).map_err(|e| format!("cannot read: {e}"))?;
     let mut head = [0u8; 4]; let n = f.read(&mut head).map_err(|e| format!("cannot read: {e}"))?;
     if n == 0 { return Err("empty file".into()) }
     let text = if head[..n].starts_with(b"PK") {
-        let mut z = zip::ZipArchive::new(std::fs::File::open(path).map_err(|e| format!("cannot read: {e}"))?).map_err(|e| format!("not a SolidCraft archive ({e})"))?;
+        let mut z = zip::ZipArchive::new(crate::plat::open_file(path).map_err(|e| format!("cannot read: {e}"))?).map_err(|e| format!("not a SolidCraft archive ({e})"))?;
         let mut d = z.by_name("document.json").map_err(|_| "the archive has no document.json".to_string())?;
         if d.size() > DOC_CAP { return Err(format!("document.json is {} MB, over the {} MB read", d.size() >> 20, DOC_CAP >> 20)) }
         let mut s = String::new(); d.read_to_string(&mut s).map_err(|e| format!("document.json cannot be unpacked ({e})"))?; s
@@ -227,7 +227,7 @@ fn hash_known(path: &Path, st: Stamp, wait: bool) -> Option<String> {
 }
 fn sha256(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
-    let mut f = std::fs::File::open(path).ok()?; let mut h = Sha256::new(); let mut buf = vec![0u8; 1 << 16];
+    let mut f = crate::plat::open_file(path).ok()?; let mut h = Sha256::new(); let mut buf = vec![0u8; 1 << 16];
     loop { let n = f.read(&mut buf).ok()?; if n == 0 { break } h.update(&buf[..n]); }
     Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }

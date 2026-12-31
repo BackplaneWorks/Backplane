@@ -202,7 +202,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
 
 /// One piece of the file at `path` for an editor's blob method: `{data, at, size}` (`size` the file's length now).
 pub fn piece(path: &Path, at: u64, len: u64) -> Result<Value, String> {
-    let mut f = std::fs::File::open(path).map_err(|_| "file not found".to_string())?;
+    let mut f = crate::plat::open_file(path).map_err(|_| "file not found".to_string())?;
     let size = f.metadata().map_err(|e| e.to_string())?.len();
     if size > MAX_BLOB { return Err("file is too large".into()) }
     if at > size { return Err("file changed during sync".into()) }

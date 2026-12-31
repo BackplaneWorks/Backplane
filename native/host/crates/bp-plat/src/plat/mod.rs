@@ -337,6 +337,35 @@ fn is_inside_hub_home(segs: &[String], home: &str, hub_homes: &[&std::path::Path
     false
 }
 
+/// The most `read_file` reads.
+pub const READ_FILE_MAX: u64 = 1 << 30;
+/// `std::fs::File::open` for a file of a project that the hub reads by itself. A repository can hold a link to a device or a pipe (`package.json`
+/// to /dev/zero): read to its end the one fills the memory, and opening the other waits for ever. Only a regular file is opened.
+pub fn open_file(path: impl AsRef<std::path::Path>) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new(); o.read(true);
+    #[cfg(unix)] { use std::os::unix::fs::OpenOptionsExt; o.custom_flags(fs::O_NONBLOCK); }
+    let f = o.open(path)?;
+    if f.metadata()?.is_file() { Ok(f) } else { Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "not a regular file")) }
+}
+/// `std::fs::read` by `open_file`, and no more than `READ_FILE_MAX`; a longer file is an error, never a part of it.
+pub fn read_file(path: impl AsRef<std::path::Path>) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
+    let f = open_file(path)?; let len = f.metadata()?.len();
+    let long = || Error::new(ErrorKind::InvalidData, "the file is too large");
+    if len > READ_FILE_MAX { return Err(long()) }
+    let mut b = Vec::with_capacity(len as usize + 1); f.take(READ_FILE_MAX + 1).read_to_end(&mut b)?;
+    if b.len() as u64 > READ_FILE_MAX { return Err(long()) }
+    Ok(b)
+}
+/// The first `n` bytes of a file at most, by `open_file`.
+pub fn read_head(path: impl AsRef<std::path::Path>, n: u64) -> std::io::Result<Vec<u8>> {
+    let mut b = vec![]; std::io::Read::read_to_end(&mut std::io::Read::take(open_file(path)?, n), &mut b)?; Ok(b)
+}
+/// `read_file` as text.
+pub fn read_text(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
+    String::from_utf8(read_file(path)?).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 /// Whether `path` is a macOS TCC-protected directory or bundle (`~/Library`, `AddressBook`, `*.photoslibrary`, `*.photolibrary`,
 /// `Photo Booth Library*`, `*.tvlibrary`, `*.musiclibrary`, `~/Movies/TV`, `~/Music/Music`, `~/Music/iTunes`, `.Trash`) that recursive
 /// directory scanners and watchers must never descend into or `read_dir`.

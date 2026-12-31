@@ -227,9 +227,8 @@ pub fn read(d: &std::path::Path) -> Vec<File> {
 }
 /// The layers a folder's Gerbers are, by what each says at its start: for files whose names do not tell.
 pub fn layers_in(d: &std::path::Path) -> Vec<String> {
-    use std::io::Read;
     std::fs::read_dir(d).map(|r| r.flatten().filter_map(|e| {
-        let mut b = vec![]; std::fs::File::open(e.path()).ok()?.take(4096).read_to_end(&mut b).ok()?;
+        let b = crate::plat::read_head(e.path(), 4096).ok()?;
         layer(&e.file_name().to_string_lossy(), &String::from_utf8_lossy(&b))
     }).collect()).unwrap_or_default()
 }

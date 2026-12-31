@@ -560,7 +560,7 @@ pub fn cache_key(content_hash: &str, cli_version: &str, params: &Params) -> Stri
 
 fn sha256_file_into(h: &mut Sha256, path: &Path) -> Result<(), String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path)
+    let mut f = crate::plat::open_file(path)
         .map_err(|e| format!("could not read {}: {e}", path.display()))?;
     let mut buf = [0u8; 65536];
     loop {
@@ -605,7 +605,7 @@ fn collect_sch_files(root: &Path, depth: u32, seen: &mut BTreeSet<PathBuf>) {
     if !seen.insert(canon) {
         return;
     }
-    let Ok(bytes) = std::fs::read(root) else {
+    let Ok(bytes) = crate::plat::read_file(root) else {
         return;
     };
     let Some(dir) = root.parent() else {
@@ -655,7 +655,7 @@ pub fn resolve_root_schematic(path: &Path) -> (PathBuf, Option<String>) {
                 collect_sch_files(&root_cand, 0, &mut tree);
                 let canon_self = crate::plat::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
                 if tree.contains(&canon_self) {
-                    if let Ok(bytes) = std::fs::read(&root_cand) {
+                    if let Ok(bytes) = crate::plat::read_file(&root_cand) {
                         let subs = sch_subsheets(&bytes);
                         if let Some((sname, _)) = subs.iter().find(|(_, f)| {
                             Path::new(f).file_name().and_then(|n| n.to_str()) == Some(file_name)
@@ -1636,7 +1636,7 @@ async fn render_schematic(
                 .ok_or_else(|| format!("reference {r:?} was not found in {}", path.display()))?;
             if effective_sheet.is_none() && matched_file != root_sch {
                 if let Some(fname) = matched_file.file_name().and_then(|n| n.to_str()) {
-                    if let Ok(root_bytes) = std::fs::read(&root_sch) {
+                    if let Ok(root_bytes) = crate::plat::read_file(&root_sch) {
                         if let Some((sname, _)) = sch_subsheets(&root_bytes).into_iter().find(|(_, f)| {
                             Path::new(f).file_name().and_then(|n| n.to_str()) == Some(fname)
                         }) {
@@ -1694,7 +1694,7 @@ async fn render_schematic(
 
     // Older CLIs export straight segments. Only replace whole M...L paths,
     // leaving the split lines and arcs of a native hop untouched.
-    let settings = sibling_pro(&root_sch).and_then(|p| std::fs::read(p).ok())
+    let settings = sibling_pro(&root_sch).and_then(|p| crate::plat::read_file(p).ok())
         .map(|pro| schematic::hops::Settings::from_project(&pro)).unwrap_or_default();
     let mut paths = Vec::with_capacity(selected.len());
     let mut first_dims = (0u32, 0u32);
@@ -1986,7 +1986,7 @@ async fn render_pcb_2d(
         None => None,
         Some(Focus::Box(b)) => Some(b.expand(params.margin_mm.unwrap_or(0.0))),
         Some(Focus::Refdes(r)) => {
-            let pcb_bytes = std::fs::read(path)
+            let pcb_bytes = crate::plat::read_file(path)
                 .map_err(|e| format!("could not read {}: {e}", path.display()))?;
             let bb = pcb_refdes_bbox(&pcb_bytes, r)
                 .ok_or_else(|| format!("footprint {r:?} was not found in {}", path.display()))?;

@@ -161,7 +161,7 @@ impl Libs {
     fn read(&self, lib: &str, name: &str, depth: u32) -> Option<LibSym> {
         if depth > 8 { return None }
         for path in self.candidates(lib, name, false) {
-            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let Ok(bytes) = crate::plat::read_file(&path) else { continue };
             let Some((s, sib)) = find_in(&bytes, name) else { continue };
             if s.extends.is_empty() { return Some(s) }
             let parent = sib.or_else(|| self.read(lib, &s.extends.clone(), depth + 1))?;
@@ -208,7 +208,7 @@ fn find_in(bytes: &[u8], name: &str) -> Option<(LibSym, Option<LibSym>)> {
 
 /// A sym-lib-table's (nickname, file) pairs, `${KIPRJMOD}` as the project folder and KiCad's symbol folder variables as the installed one.
 fn read_table(path: &Path, project: &Path, installed: Option<&PathBuf>) -> Vec<(String, PathBuf)> {
-    let Ok(bytes) = std::fs::read(path) else { return vec![] };
+    let Ok(bytes) = crate::plat::read_file(path) else { return vec![] };
     let t = sexpr::parse(&bytes);
     t.all("lib").filter_map(|l| {
         let mut uri = l.attr("uri").to_string();
@@ -280,7 +280,7 @@ fn form_end(text: &str, i: usize) -> Option<usize> {
 /// The text of the top-level `(symbol "name" ...)` in a library, the file's header before its first symbol, and the file.
 fn symbol_text(libs: &Libs, lib: &str, name: &str) -> Option<(String, String, PathBuf)> {
     for path in libs.candidates(lib, name, false) {
-        let Ok(text) = std::fs::read_to_string(&path) else { continue };
+        let Ok(text) = crate::plat::read_text(&path) else { continue };
         let head = format!("(symbol \"{name}\"");
         let mut from = 0;
         while let Some(i) = text[from..].find(&head).map(|i| i + from) {
@@ -294,7 +294,7 @@ fn symbol_text(libs: &Libs, lib: &str, name: &str) -> Option<(String, String, Pa
 }
 
 fn existing_text(path: &Path) -> Result<Option<String>, String> {
-    match std::fs::read_to_string(path) {
+    match crate::plat::read_text(path) {
         Ok(text) => Ok(Some(text)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("localsym: could not read {}: {e}. Nothing written.", path.display())),

@@ -205,7 +205,7 @@ pub fn review_said(fp: &str, rec: &Value) -> Value {
 fn verdict(v: &str) -> &'static str { if v.trim() == "ok" { "ok" } else { "issues" } }
 /// Order.review.rec.with: what record keeps.
 pub fn review_rec(fp: &str, a: &Value, at: u64) -> Value { json!({"fingerprint":fp,"verdict":verdict(sv(a, "verdict")),"summary":sv(a, "summary").trim(),"issues":review_lines(&a["issues"]),"at":at}) }
-fn review_read(cwd: &Path) -> Value { std::fs::read_to_string(cwd.join(".backplane/review.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null) }
+fn review_read(cwd: &Path) -> Value { crate::plat::read_text(cwd.join(".backplane/review.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null) }
 fn review_write(cwd: &Path, rec: &Value) -> std::io::Result<()> {
     let d = cwd.join(".backplane"); std::fs::create_dir_all(&d)?; let f = d.join("review.json");
     std::fs::write(&f, format!("{rec}\n"))?; std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644))
@@ -431,7 +431,7 @@ pub fn validate_manifest_files(abs: &Path, m: &Value, files: &[String]) -> Vec<S
         let bom_rel = p["files"]["bom"].as_str().unwrap_or("");
         if bom_rel.is_empty() || !safe(bom_rel) { continue }
         let name = p["name"].as_str().filter(|s| !s.is_empty()).unwrap_or("Board");
-        match std::fs::read_to_string(abs.join(bom_rel)) {
+        match crate::plat::read_text(abs.join(bom_rel)) {
             Ok(bom_csv) => problems.extend(validate_assembly_bom(name, &bom_csv)),
             Err(e) => problems.push(format!("{name}: could not read {bom_rel}: {e}")),
         }
@@ -512,7 +512,7 @@ pub fn ask_detail(dir: &str, m: &Value, ps: &[String], server: &str) -> String {
 }
 /// The manifest's files (`"files": {path: sha256}`), when the folder may be sent.
 fn sendable(cwd: &Path, dir: &str) -> Option<(Value, Vec<String>, String)> {
-    let abs = cwd.join(dir); let bytes = std::fs::read(abs.join("manifest.json")).ok()?; let m: Value = serde_json::from_slice(&bytes).ok()?;
+    let abs = cwd.join(dir); let bytes = crate::plat::read_file(abs.join("manifest.json")).ok()?; let m: Value = serde_json::from_slice(&bytes).ok()?;
     let ps: Vec<String> = m["files"].as_object()?.keys().cloned().collect();
     (safe(dir) && !ps.is_empty() && ps.iter().all(|p| safe(p) && abs.join(p).is_file()) && !linked(cwd, dir)).then(|| (m, ps, sha(&bytes)))
 }
@@ -537,7 +537,7 @@ pub fn fill_finish(cwd: &Path, dir: &str) {
 }
 /// The boards' specs for the card (Order.specs) from the manifest that was sent, each assembled board's sides from its positions file.
 pub fn specs(abs: &Path, m: &Value) -> Value {
-    specs_of(m, &|p: &Value| p["files"]["positions"].as_str().filter(|x| safe(x)).and_then(|x| std::fs::read_to_string(abs.join(x)).ok()).map_or(String::new(), |t| sides_in_csv(&t).to_string()))
+    specs_of(m, &|p: &Value| p["files"]["positions"].as_str().filter(|x| safe(x)).and_then(|x| crate::plat::read_text(abs.join(x)).ok()).map_or(String::new(), |t| sides_in_csv(&t).to_string()))
 }
 /// What the person is deciding on: the folder, the files as listed, the manifest they saw, each file's hash (`sums`, None from an earlier
 /// Backplane), and the design fingerprint when quoted.

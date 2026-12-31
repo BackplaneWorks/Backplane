@@ -120,7 +120,7 @@ pub fn read_text(root: &Path, rel: &str, max: usize) -> Result<String, String> {
     let len = std::fs::symlink_metadata(&p).map_err(|_| "no such file".to_string())?.len();
     if len as usize > MAX_WRITE { return Err("too large to download here".into()) }
     let mut b = Vec::with_capacity((len as usize).min(max));
-    std::fs::File::open(&p).map_err(|e| e.to_string())?.take(max as u64).read_to_end(&mut b).map_err(|e| e.to_string())?;
+    crate::plat::open_file(&p).map_err(|e| e.to_string())?.take(max as u64).read_to_end(&mut b).map_err(|e| e.to_string())?;
     Ok(String::from_utf8_lossy(&b).into_owned())
 }
 

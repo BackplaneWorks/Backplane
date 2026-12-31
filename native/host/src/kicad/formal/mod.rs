@@ -111,15 +111,15 @@ pub fn rules_path(pcb: &std::path::Path) -> std::path::PathBuf { pcb.with_extens
 
 /// The findings of a saved board with a rules file beside it (none without one), and of its schematic if the rules ask.
 pub fn check_file(pcb: &std::path::Path) -> Vec<Finding> {
-    let Ok(rules) = std::fs::read_to_string(rules_path(pcb)) else { return vec![] };
-    let mut fs = match std::fs::read(pcb).map_err(|e| e.to_string()).and_then(|bytes| check_board(&bytes, &rules)) {
+    let Ok(rules) = crate::plat::read_text(rules_path(pcb)) else { return vec![] };
+    let mut fs = match crate::plat::read_file(pcb).map_err(|e| e.to_string()).and_then(|bytes| check_board(&bytes, &rules)) {
         Ok((fs, _)) => fs,
         Err(e) => vec![finding(SOURCE, "error", "formal/input", &e, &pcb.to_string_lossy())],
     };
     // a `schematic` line asks for the drawing invariants of the sheet beside the board
     if rules.lines().any(|l| l.split('#').next().unwrap_or("").trim() == "schematic") {
         let sch = pcb.with_extension("kicad_sch");
-        if let Ok(bytes) = std::fs::read(&sch) { fs.extend(check_sheet(&sch.to_string_lossy(), &bytes)) }
+        if let Ok(bytes) = crate::plat::read_file(&sch) { fs.extend(check_sheet(&sch.to_string_lossy(), &bytes)) }
     }
     fs
 }

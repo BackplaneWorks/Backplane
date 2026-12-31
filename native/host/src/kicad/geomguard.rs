@@ -236,7 +236,7 @@ pub fn repair_when(dir: &Path, backups: &Path, mut may_write: impl FnMut() -> bo
     let mut said = vec![];
     for name in FILES {
         let f = dir.join(name);
-        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        let Ok(text) = crate::plat::read_text(&f) else { continue };
         let Some(mut doc) = serde_json::from_str::<Value>(&text).ok().filter(Value::is_object) else { continue };
         let gone = repair_doc(&mut doc);
         if gone.is_empty() { continue }
@@ -249,7 +249,7 @@ pub fn repair_when(dir: &Path, backups: &Path, mut may_write: impl FnMut() -> bo
         let mut out = serde_json::to_string_pretty(&doc).unwrap_or_default();
         if text.ends_with('\n') { out.push('\n') }
         // read again just before replacing: a file KiCad saved meanwhile is looked at next time
-        if std::fs::read_to_string(&f).ok().as_deref() != Some(text.as_str()) { continue }
+        if crate::plat::read_text(&f).ok().as_deref() != Some(text.as_str()) { continue }
         if !may_write() { return said }
         if let Err(e) = replace(&f, &out) { said.push(format!("{}: not repaired, could not write: {e}", f.display())); continue }
         said.push(format!("{}: dropped {} (backup {})", f.display(), gone.join(", "), backup.display()));

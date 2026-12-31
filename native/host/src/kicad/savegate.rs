@@ -21,7 +21,7 @@ pub fn files_of(doc: &str) -> Vec<String> {
     let mut v = vec![doc.to_string()]; let mut i = 0;
     while i < v.len() && v.len() < 400 {
         let f = v[i].clone(); i += 1;
-        let Ok(t) = std::fs::read_to_string(&f) else { continue };
+        let Ok(t) = crate::plat::read_text(&f) else { continue };
         let dir = Path::new(&f).parent().map(Path::to_path_buf).unwrap_or_default();
         for name in sheet_files(&t) {
             let p = norm_rel_join(&dir, &name);
@@ -64,9 +64,9 @@ fn board_header(mut reader: impl std::io::Read) -> Option<u64> {
 
 fn saved_version(file: &str) -> Option<u64> {
     if file.ends_with(".kicad_pcb") {
-        if let Some(v) = std::fs::File::open(file).ok().and_then(board_header) { return Some(v) }
+        if let Some(v) = crate::plat::open_file(file).ok().and_then(board_header) { return Some(v) }
     }
-    file_version(&std::fs::read_to_string(file).ok()?)
+    file_version(&crate::plat::read_text(file).ok()?)
 }
 
 #[cfg(test)]

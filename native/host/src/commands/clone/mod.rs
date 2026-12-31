@@ -539,7 +539,7 @@ pub fn explain(tail: &str, repo: &str, host: &str) -> (String, bool) {
 }
 
 fn uses_lfs(dest: &Path) -> bool {
-    std::fs::read_to_string(dest.join(".gitattributes")).map_or(false, |t| t.contains("filter=lfs")) || dest.join(".lfsconfig").is_file()
+    crate::plat::read_text(dest.join(".gitattributes")).map_or(false, |t| t.contains("filter=lfs")) || dest.join(".lfsconfig").is_file()
 }
 async fn lfs_installed() -> bool {
     let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, crate::settings::tools_install::git_program());

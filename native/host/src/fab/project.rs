@@ -42,7 +42,7 @@ pub fn board_opts(text: &str) -> Value {
 
 /// The project's choice. `fab_files` are its fab files as (path, text) (settings::fab::find_fab), `board` its KiCad board's text.
 pub fn choice_in(root: &Path, fab_files: &[(String, String)], board: &str, default_fab: &str) -> Choice {
-    if let Some(v) = std::fs::read_to_string(root.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
+    if let Some(v) = crate::plat::read_text(root.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
         let fab = v["fab"].as_str().unwrap_or("").to_string(); let kind = v["kind"].as_str().unwrap_or("pcb");
         if !fab.is_empty() {
             return Choice { fab, kind: if KINDS.contains(&kind) { kind.into() } else { "pcb".into() }, options: v.get("options").cloned().unwrap_or(json!({})), by: "picked".into(), rev_seen: v["rev_seen"].as_u64().unwrap_or(0), from: FILE.into(), tier: tier_of(v["tier"].as_str().unwrap_or("")) }

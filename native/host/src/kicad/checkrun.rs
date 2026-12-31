@@ -379,7 +379,7 @@ fn marker_clicked(pro: &str, ev: &Value) {
     let hub = ag.hub.clone();
     tokio::spawn(async move {
         let (p2, e2) = (pro.clone(), ev.clone());
-        let Some((kind, id, title)) = tokio::task::spawn_blocking(move || clicked_row(&p2, &e2, &|f| std::fs::read_to_string(f).ok())).await.ok().flatten() else { eprintln!("checks: KiCad's marker clicked: no row of it in {pro}"); return };
+        let Some((kind, id, title)) = tokio::task::spawn_blocking(move || clicked_row(&p2, &e2, &|f| crate::plat::read_text(f).ok())).await.ok().flatten() else { eprintln!("checks: KiCad's marker clicked: no row of it in {pro}"); return };
         // the row only, not the panel: opening it beside the editor narrowed KiCad and slid the canvas under the person's pointer (their
         // next press, meant for the board, landed on the panel: Hubble, real_use). The client selects it in an open Checks panel, else
         // shows its title on the strip's checks chip, and the panel opens on it when the chip (or its tab) is pressed.
@@ -571,7 +571,7 @@ async fn publish(hub: &Arc<Hub>, pro: &str) {
     if let Some((rev, pcb)) = look {
         let rt = ipc::runtime(hub).await;
         let guarded = crate::review::stockdrc::guarded(&rt.caps, &rt.version);
-        let fills = guarded || tokio::task::spawn_blocking(move || std::fs::read_to_string(&pcb).map(|t| crate::review::stockdrc::has_fills(&t)).unwrap_or(false)).await.unwrap_or(false);
+        let fills = guarded || tokio::task::spawn_blocking(move || crate::plat::read_text(&pcb).map(|t| crate::review::stockdrc::has_fills(&t)).unwrap_or(false)).await.unwrap_or(false);
         if let Some(p) = state().lock().unwrap().get_mut(pro) { p.guard = Guard { rev, unguarded: !guarded && fills } }
         if !guarded && fills { use crate::review::stockdrc as sd; register_source(sd::SOURCE, sd::LABEL) }
     }
@@ -896,7 +896,7 @@ fn check_rev(path: &str, cli: &str, root: &str, version: &str, config: Option<&P
     let mut files = vec![]; sheet_files(dir, 3, &mut files); if files.len() > 256 { return None }
     for f in files.clone() { files.push(PathBuf::from(format!("{}.backplane.json", f.to_string_lossy()))) }
     for e in std::fs::read_dir(dir).ok()?.flatten() { let n = e.file_name().to_string_lossy().into_owned(); if !n.starts_with('~') && (n.contains(".kicad_") || n.ends_with("-lib-table")) { files.push(e.path()) } }
-    let settings: Value = serde_json::from_slice(&std::fs::read(&pro).ok()?).ok()?;
+    let settings: Value = serde_json::from_slice(&crate::plat::read_file(&pro).ok()?).ok()?;
     for part in ["pcbnew", "schematic"] { match settings[part]["page_layout_descr_file"].as_str().unwrap_or("") { "" => {} s if s.contains(['/', '\\', '$']) => return None, s => files.push(PathBuf::from(s)) } } // KiCad looks in its own folder first, then in the project's
     files.extend([PathBuf::from(path), PathBuf::from(cli)]);
     files.extend(super::klib::LibIndex::check_inputs(dir, root, version, config)?);
@@ -1474,7 +1474,7 @@ pub async fn request(hub: &Arc<Hub>, method: &str, p: &Value) -> Result<Value, S
                 // the sheets' names only when the editor has not given the sheet's path already (a big schematic is slow to read)
                 let need = f.anchors.first().is_some_and(|a| a.doc == "sch" && super::edchecks::seen_path(&a.sheet).is_none());
                 let sch = with(&pro, |p| p.files.sch.clone()).unwrap_or_default();
-                let sheets = if need { tokio::task::spawn_blocking(move || super::edchecks::sheets(&sch, &|p| std::fs::read_to_string(p).ok())).await.unwrap_or_default() } else { HashMap::new() };
+                let sheets = if need { tokio::task::spawn_blocking(move || super::edchecks::sheets(&sch, &|p| crate::plat::read_text(p).ok())).await.unwrap_or_default() } else { HashMap::new() };
                 if let Some(m) = super::edchecks::select_items(&f, &sheets) {
                     mark("sheets");
                     let frame = if m["kind"] == "FK_SCH" { "SCH" } else { "PCB" };

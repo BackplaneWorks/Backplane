@@ -109,7 +109,7 @@ fn instructions_for(cwd: &str, provider: &str, claude: ClaudeFiles, home: Option
         let mut pending: Vec<_> = native.iter().cloned().collect();
         while let Some(p) = pending.pop() {
             let mut bytes = Vec::new();
-            if fs::File::open(&p).and_then(|f| f.take(FILE_LIMIT as u64).read_to_end(&mut bytes)).is_err() { continue }
+            if crate::plat::open_file(&p).and_then(|f| f.take(FILE_LIMIT as u64).read_to_end(&mut bytes)).is_err() { continue }
             let Ok(text) = std::str::from_utf8(&bytes) else { continue };
             for line in text.lines() {
                 let Some(import) = line.trim().strip_prefix('@') else { continue };
@@ -130,7 +130,7 @@ fn instructions_for(cwd: &str, provider: &str, claude: ClaudeFiles, home: Option
         if alias { status = "Skipped"; }
         let limit = if status == "Injected" { FILE_LIMIT.min(remaining) } else { FILE_LIMIT };
         let mut bytes = Vec::new();
-        let read = fs::File::open(&real).and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes));
+        let read = crate::plat::open_file(&real).and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes));
         let mut note = if read.is_err() {
             status = "Skipped";
             format!("Could not read {path_str}")

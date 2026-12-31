@@ -28,7 +28,7 @@ pub fn importable(path: &str) -> bool {
 fn easyeda_json(path: &str) -> bool {
     use std::io::Read;
     let mut head = vec![0u8; 8192];
-    let n = std::fs::File::open(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
+    let n = crate::plat::open_file(path).and_then(|mut f| f.read(&mut head)).unwrap_or(0);
     let t = String::from_utf8_lossy(&head[..n]);
     t.contains("\"docType\"") || t.contains("\"editorVersion\"") || (t.contains("\"head\"") && t.contains("\"canvas\""))
 }

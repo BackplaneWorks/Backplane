@@ -528,7 +528,7 @@ pub async fn describe(top: &str, base: &str, files: &[String]) -> Described {
     if read.is_empty() || bytes > SUMMARY_MAX_BYTES { return compose(plain) }
     let mut texts = vec![];
     for (f, sch, in_base) in read {
-        let Ok(now) = std::fs::read(std::path::Path::new(top).join(&f)) else { return compose(plain) };
+        let Ok(now) = crate::plat::read_file(std::path::Path::new(top).join(&f)) else { return compose(plain) };
         let was = if in_base { match git::show(&gd, &format!("{base}:{f}")).await { Some(x) => Some(x), None => return compose(plain) } } else { None };
         let name = f.rsplit('/').next().unwrap_or(&f).to_string(); texts.push((f, name, sch, was, now));
     }

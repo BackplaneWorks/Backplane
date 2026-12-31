@@ -276,7 +276,7 @@ impl Ctx {
         let modified = std::fs::metadata(path).ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
         let (project, project_file, channels) = match super::prj::find_for(path) {
             Some(prj) => {
-                let text = std::fs::read(&prj).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+                let text = crate::plat::read_file(&prj).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
                 let chs = super::prj::placements(&prj, path);
                 (super::prj::parameters(&text), prj.rsplit(['/', '\\']).next().unwrap_or("").to_string(), if chs.len() > 1 { chs } else { vec![] })
             }

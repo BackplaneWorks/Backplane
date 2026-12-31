@@ -276,7 +276,7 @@ fn stamp(p: &Path) -> std::io::Result<Stamp> {
 pub fn key(p: &Path) -> std::io::Result<String> {
     let st = stamp(p)?;
     if let Some(k) = KEYS.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&st)) { return Ok(k.clone()) }
-    let bytes = std::fs::read(p)?;
+    let bytes = crate::plat::read_file(p)?;
     HASHED.fetch_add(1, Ordering::Relaxed);
     let k: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
     KEYS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(st, k.clone());
@@ -423,7 +423,7 @@ fn run(opts: Opts, cache: &Cache, mut misses: Vec<Job>, tools: &[Mesher], stop: 
     std::thread::scope(|s| {
         s.spawn(move || for (k, p) in wrl {
             if stop.load(Ordering::Relaxed) { return }
-            let r = std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| wrl_to_glb(&String::from_utf8_lossy(&b)))
+            let r = crate::plat::read_file(&p).map_err(|e| e.to_string()).and_then(|b| wrl_to_glb(&String::from_utf8_lossy(&b)))
                 .and_then(|g| { let t = cache.dir.join(format!(".{k}.{}.wrl.tmp", std::process::id())); std::fs::write(&t, g).map_err(|e| e.to_string())?; cache.publish(&k, &t) });
             if let Err(e) = &r { cache.record_fail(&k, e) }
             on_ready(&k, r);

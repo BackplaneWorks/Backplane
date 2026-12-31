@@ -66,7 +66,7 @@ fn read_pcb_finish_streaming(pcb: &Path) -> Option<&'static str> {
     use std::io::Read;
     const MAX_BYTES: usize = 512 * 1024;
     const CHUNK: usize = 8 * 1024;
-    let mut f = std::fs::File::open(pcb).ok()?;
+    let mut f = crate::plat::open_file(pcb).ok()?;
     let mut buf = Vec::with_capacity(CHUNK);
     let mut chunk = [0u8; CHUNK];
     let mut setup_start: Option<usize> = None;

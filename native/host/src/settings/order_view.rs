@@ -16,7 +16,7 @@ pub fn fingerprint(root: &Path) -> String {
     let mut h = Sha256::new(); add_files(&mut h, root, &design_files(root));
     for p in rule_files(root) {
         if p.ends_with(b".kicad_dru") { add_files(&mut h, root, &[p]); continue }
-        let Ok(b) = std::fs::read(root.join(crate::plat::fs::name_from(&p[2..]))) else { continue };
+        let Ok(b) = crate::plat::read_file(root.join(crate::plat::fs::name_from(&p[2..]))) else { continue };
         h.update(&p); h.update(b"\n"); h.update(rules_of(&b));
     }
     format!("{REVIEW_PRINT}{}", &hex::encode(h.finalize())[..32])
@@ -28,7 +28,7 @@ fn add_files(h: &mut Sha256, root: &Path, files: &[Vec<u8>]) {
     let mut buf = vec![0u8; 1 << 16];
     for p in files {
         h.update(p); h.update(b"\n");
-        if let Ok(mut f) = std::fs::File::open(root.join(crate::plat::fs::name_from(&p[2..]))) { while let Ok(n) = f.read(&mut buf) { if n == 0 { break } h.update(&buf[..n]) } }
+        if let Ok(mut f) = crate::plat::open_file(root.join(crate::plat::fs::name_from(&p[2..]))) { while let Ok(n) = f.read(&mut buf) { if n == 0 { break } h.update(&buf[..n]) } }
     }
 }
 /// The design's files ("./name" bytes), in name order.

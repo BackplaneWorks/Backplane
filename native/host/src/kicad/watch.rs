@@ -933,7 +933,7 @@ impl Plots {
             let _turn = turn.lock().await;
             if stop.load(std::sync::atomic::Ordering::Relaxed) { let mut st = me.st.lock().unwrap(); if st.warming.get(&pcb).map_or(false, |w| Arc::ptr_eq(w, &stop)) { st.warming.remove(&pcb); } return }
             let _ = tokio::task::spawn_blocking(move || {
-                let bytes = std::fs::read(&pcb).unwrap_or_default();
+                let bytes = crate::plat::read_file(&pcb).unwrap_or_default();
                 // the board's own model too, kept by content, so its first 3D view reads it back instead of meshing it (Thunderscope: 1.5 s);
                 // half made it is dropped when a newer save or the 3D view itself comes
                 let stopped = || stop.load(std::sync::atomic::Ordering::Relaxed);

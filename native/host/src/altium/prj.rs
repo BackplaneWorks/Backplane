@@ -59,7 +59,7 @@ pub fn find_for(sheet: &str) -> Option<String> {
         let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
         let mut ps: Vec<_> = rd.flatten().map(|e| e.path()).filter(|q| q.extension().map_or(false, |x| x.eq_ignore_ascii_case("prjpcb"))).collect();
         ps.sort();
-        ps.into_iter().filter_map(|q| std::fs::read(&q).ok().map(|b| { let d = of_kind(&String::from_utf8_lossy(&b), super::Kind::Schematic); (q, d) })).collect()
+        ps.into_iter().filter_map(|q| crate::plat::read_file(&q).ok().map(|b| { let d = of_kind(&String::from_utf8_lossy(&b), super::Kind::Schematic); (q, d) })).collect()
     };
     // walked up from the folder's lexical form, so `a/b/../c/` goes up through `a`, not `a/b`
     let own = lex(p.parent()?);
@@ -84,12 +84,12 @@ static ROOTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Str
 pub fn roots(prj: &str) -> Vec<String> {
     let m = ROOTS.get_or_init(Default::default);
     if let Some((at, v)) = m.lock().unwrap().get(prj) { if at.elapsed() < std::time::Duration::from_secs(10) { return v.clone() } }
-    let text = std::fs::read(prj).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let text = crate::plat::read_file(prj).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let dir = prj.rfind(['/', '\\']).map(|i| &prj[..i]).unwrap_or("");
     let sep = if prj.contains('/') { "/" } else { "\\" };
     let sheets: Vec<String> = of_kind(&text, super::Kind::Schematic).into_iter().map(|d| if dir.is_empty() { d } else { format!("{dir}{sep}{}", if sep == "/" { d } else { d.replace('/', "\\") }) }).collect();
     let base = |s: &str| { let l = s.rsplit(['/', '\\']).next().unwrap_or(s).to_lowercase(); if l.ends_with(".schdoc") { l } else { format!("{l}.schdoc") } };
-    let placed: std::collections::HashSet<String> = sheets.iter().flat_map(|f| std::fs::read(f).map(|b| super::sch::sheets(&b)).unwrap_or_default()).map(|(_, f)| base(&f)).collect();
+    let placed: std::collections::HashSet<String> = sheets.iter().flat_map(|f| crate::plat::read_file(f).map(|b| super::sch::sheets(&b)).unwrap_or_default()).map(|(_, f)| base(&f)).collect();
     let v: Vec<String> = sheets.into_iter().filter(|s| !placed.contains(&base(s))).collect();
     m.lock().unwrap().insert(prj.to_string(), (std::time::Instant::now(), v.clone()));
     v
@@ -101,11 +101,11 @@ pub fn placements(prj: &str, sheet: &str) -> Vec<String> {
     let base = |s: &str| { let l = s.rsplit(['/', '\\']).next().unwrap_or(s).to_lowercase(); if l.ends_with(".schdoc") { l } else { format!("{l}.schdoc") } };
     let m = PLACED.get_or_init(Default::default);
     if let Some((at, v)) = m.lock().unwrap().get(prj) { if at.elapsed() < std::time::Duration::from_secs(10) { return v.get(&base(sheet)).cloned().unwrap_or_default() } }
-    let text = std::fs::read(prj).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let text = crate::plat::read_file(prj).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
     let dir = std::path::Path::new(prj).parent().map(|d| d.to_path_buf()).unwrap_or_default();
     let mut by: std::collections::HashMap<String, Vec<String>> = Default::default();
     for d in of_kind(&text, super::Kind::Schematic) {
-        let Ok(b) = std::fs::read(dir.join(&d)) else { continue };
+        let Ok(b) = crate::plat::read_file(dir.join(&d)) else { continue };
         for (name, file) in super::sch::sheets(&b) { by.entry(base(&file)).or_default().push(name) }
     }
     let v = by.get(&base(sheet)).cloned().unwrap_or_default();

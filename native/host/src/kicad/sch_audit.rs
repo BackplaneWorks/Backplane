@@ -225,7 +225,7 @@ pub fn all_sheets(root: &str) -> Vec<Model> {
     while !todo.is_empty() {
         let p = todo.remove(0);
         if seen.contains(&p) { continue }
-        let Ok(b) = std::fs::read(&p) else { continue };
+        let Ok(b) = crate::plat::read_file(&p) else { continue };
         seen.push(p.clone()); let s = sheet(&p, &b); todo.extend(s.subsheets.iter().cloned()); out.push(s);
     }
     out
