@@ -795,7 +795,7 @@ impl Backplane {
         if !key.is_empty(){self.go("project-page",key,cx);}
         let follow=screens::viewer::is_open(&self.data["thread"]).then(||screens::viewer::active_kind(&self.data["thread"]["viewer"],None)).and_then(|k|screens::projects::page_view(&self.data,Some(&pid),&self.selected,&k));
         // the page's box is its own: empty when the page opens over a thread (that thread's draft stays saved and comes back with it)
-        self.leave_refused_list(cx);let prev=self.project_page.replace(pid.clone());if prev.is_none(){self.input.update(cx,|i,cx|i.set(String::new(),cx));}
+        if self.project_page.is_none() {self.leave_list(cx);} else {self.leave_refused_list(cx);}let prev=self.project_page.replace(pid.clone());if prev.is_none(){self.input.update(cx,|i,cx|i.set(String::new(),cx));}
         if prev.as_deref()!=Some(pid.as_str()){self.screens.projects.refused.clear();self.clear_transient_error();} // another page: the last one's refusal is not this one's
         // the page's box has the keys, as a thread's does on open (its blue border said so; typed letters went to the window's keys: "b" opened Board)
         self.want_focus=true;self.ui_epoch+=1;cx.notify();
@@ -847,7 +847,7 @@ impl Backplane {
     pub(crate) fn select_id(&mut self,id:String,cx:&mut Context<Self>) {self.end_new_words(cx);let page_open=self.project_page.take().is_some();self.ui_epoch+=1;self.screens.panels.sub_view=None;
         let raw=id.rsplit_once('|').map_or(id.as_str(),|(_,id)|id).to_string();
         if raw!=self.selected || page_open {self.clear_transient_error();}
-        self.leave_refused_list(cx);
+        if !page_open&&!raw.is_empty() {self.leave_list(cx);} else {self.leave_refused_list(cx);}
         // over a project's page the box held the page's text, not the thread's draft: the thread keeps its own
         let current=screens::drafts::leaving(&self.drafts,&self.selected,&self.input.read(cx).content,page_open);
         let text=screens::drafts::switch(&mut self.drafts,&self.selected,&raw,&current);
