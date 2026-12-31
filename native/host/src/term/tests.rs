@@ -24,6 +24,8 @@ impl Tap {
         Tap(v)
     }
     pub(crate) fn take(&self) -> Vec<Value> { std::mem::take(&mut *self.0.lock().unwrap()) }
+    /// Until everything pushed to `client` before this has come here: its thread may be behind on a busy machine.
+    async fn caught_up(&self, hub: &Arc<Hub>, client: u64) { hub.push(client, json!({"t":"mark"})); assert!(wait(20, || self.0.lock().unwrap().iter().any(|v| v["t"] == "mark")).await) }
 }
 fn drain(rx: &Tap, key: &str, acc: &mut Vec<u8>, resets: &mut Vec<Value>) {
     for v in rx.take() { if v["t"] == "term" && v["thread"] == key { acc.extend(frame::output(&v)); if v.get("reset").is_some() { resets.push(v["reset"].clone()) } } }
@@ -800,25 +802,30 @@ fn reach(v: &Vt) -> Vec<String> {
     while o.last().is_some_and(|l| l.is_empty()) { o.pop(); } o
 }
 /// A window: its own emulator, and the bytes of each snapshot it was sent.
-struct Window { rx: Tap, vt: Vt, snaps: Vec<usize>,
+struct Window { hub: Arc<Hub>, client: u64, rx: Tap, vt: Vt, snaps: Vec<usize>,
     /// the same on an iPhone, which keeps its older lines when a snapshot comes
     phone: Vt }
 impl Window {
-    fn new(hub: &Arc<Hub>, client: u64) -> Window { Window { rx: Tap::new(hub, client), vt: Vt::new(80, 24), snaps: vec![], phone: Vt::new(80, 24) } }
-    fn read(&mut self) { for v in self.rx.take() { if v["t"] != "term" || v["thread"] != "t1" { continue } let b = frame::output(&v);
+    fn new(hub: &Arc<Hub>, client: u64) -> Window { Window { hub: hub.clone(), client, rx: Tap::new(hub, client), vt: Vt::new(80, 24), snaps: vec![], phone: Vt::new(80, 24) } }
+    async fn read(&mut self) { self.rx.caught_up(&self.hub, self.client).await; for v in self.rx.take() { if v["t"] != "term" || v["thread"] != "t1" { continue } let b = frame::output(&v);
         if let Some(r) = v["reset"].as_array() { let (c, r) = (r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize); self.vt = Vt::new(c, r); self.phone = Vt::keeping(&self.phone, c, r); self.snaps.push(b.len()) }
         self.vt.feed(&b); self.phone.feed(&b) } }
 }
 async fn screen_of(t: &Terms, cols: usize, rows: usize, out: &str) { t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(cols, rows), true, "running", 0, "")); t.fed("t1", 0, out.as_bytes()).await }
 fn sixty() -> (String, Vec<String>) { let l: Vec<String> = (1..=60).map(|i| format!("line {i}")).collect(); (l.join("\r\n") + "\r\n$ ", l.into_iter().chain(["$".to_string()]).collect()) }
-async fn rest() { tokio::time::sleep(Duration::from_millis(400)).await }
+/// Longer than a size rests before its older lines go out, and on a busy machine until they have: `whole`'s own time begins only when its task first runs.
+/// Under a full-screen program they wait for its end.
+async fn rest(t: &Terms) {
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(wait(20, || t.inner.try_lock().is_ok_and(|g| g.screens.get("t1").is_none_or(|sc| !sc.owes || sc.vt.alt()))).await, "the older lines never went out");
+}
 
 #[tokio::test] async fn older_lines_outlive_every_new_size_once_and_in_order() {
     let (hub, _home, _work) = hub_in("sizes").await; let t = get(&hub).unwrap(); let mut w = Window::new(&hub, 1); let (out, want) = sixty();
     screen_of(&t, 47, 33, &out).await;
     // turned, back, a keyboard, back, both at once
     for (c, r) in [(36, 33), (47, 33), (47, 16), (47, 33), (100, 12), (47, 40), (47, 90)] {
-        t.resize("t1", c, r).await; rest().await; w.read();
+        t.resize("t1", c, r).await; rest(&t).await; w.read().await;
         assert_eq!(reach(&w.vt), want, "{c}x{r}"); assert_eq!(reach(&w.phone), want, "an iPhone at {c}x{r}");
         assert_eq!(reach(&t.inner.lock().await.screens["t1"].vt), want, "the hub's own at {c}x{r}");
         // the prompt is on the last row again, not halfway up with nothing below it
@@ -826,7 +833,7 @@ async fn rest() { tokio::time::sleep(Duration::from_millis(400)).await }
         tokio::time::sleep(CALM).await;
     }
     // who opens it later has them too
-    t.snap(1, "t1").await; rest().await; w.read(); assert_eq!(reach(&w.vt), want, "opened again"); assert_eq!(reach(&w.phone), want, "opened again on an iPhone");
+    t.snap(1, "t1").await; rest(&t).await; w.read().await; assert_eq!(reach(&w.vt), want, "opened again"); assert_eq!(reach(&w.phone), want, "opened again on an iPhone");
 }
 /// An agent's own screen: a box at the end with the cursor in it, and rows below the cursor. None of them is cut, and the box is at the bottom again.
 #[cfg(not(windows))]
@@ -840,21 +847,21 @@ async fn rest() { tokio::time::sleep(Duration::from_millis(400)).await }
 #[tokio::test] async fn a_full_screen_program_gets_no_older_lines_and_they_are_back_after_it() {
     let (hub, _home, _work) = hub_in("alt").await; let t = get(&hub).unwrap(); let mut w = Window::new(&hub, 1); let (out, want) = sixty();
     screen_of(&t, 47, 33, &out).await; t.fed("t1", 0, b"\x1b[?1049h\x1b[H\x1b[2Jvim").await;
-    for (c, r) in [(47, 16), (60, 20)] { t.resize("t1", c, r).await; rest().await; }
-    t.snap(1, "t1").await; rest().await; w.read();
+    for (c, r) in [(47, 16), (60, 20)] { t.resize("t1", c, r).await; rest(&t).await; }
+    t.snap(1, "t1").await; rest(&t).await; w.read().await;
     assert!(w.vt.alt()); assert_eq!(w.vt.history(), 0); assert_eq!(reach(&w.vt), ["vim"]);
     assert_eq!(w.snaps.len(), 3, "one for each size and one asked for"); assert!(w.snaps.iter().all(|n| *n < 400), "{:?}", w.snaps);
-    t.fed("t1", 0, b"\x1b[?1049l").await; rest().await; w.read();
+    t.fed("t1", 0, b"\x1b[?1049l").await; rest(&t).await; w.read().await;
     assert!(!w.vt.alt()); assert_eq!(reach(&w.vt), want); assert_eq!(reach(&w.phone), want); assert_eq!(w.snaps.len(), 4);
     // a program that ends with no new size in between costs nothing
-    t.fed("t1", 0, b"\x1b[?1049hless\x1b[?1049l").await; rest().await; w.read(); assert_eq!(w.snaps.len(), 4);
+    t.fed("t1", 0, b"\x1b[?1049hless\x1b[?1049l").await; rest(&t).await; w.read().await; assert_eq!(w.snaps.len(), 4);
 }
 #[tokio::test] async fn older_lines_are_bounded_in_rows_and_bytes() {
     let (hub, _home, _work) = hub_in("bound").await; let t = get(&hub).unwrap(); let mut w = Window::new(&hub, 1);
     let plain: String = (1..=1900).map(|i| format!("line {i}\r\n")).collect(); screen_of(&t, 80, 24, &plain).await;
-    t.snap(1, "t1").await; rest().await; w.read(); assert_eq!(w.vt.history(), emb::PAST_ROWS); assert_eq!(reach(&w.vt).last().unwrap(), "line 1900");
+    t.snap(1, "t1").await; rest(&t).await; w.read().await; assert_eq!(w.vt.history(), emb::PAST_ROWS); assert_eq!(reach(&w.vt).last().unwrap(), "line 1900");
     let loud: String = (1..=1900).map(|i| (0..70).map(|c| format!("\x1b[38;2;{};{c};1mx", i % 250)).collect::<String>() + "\r\n").collect(); screen_of(&t, 80, 24, &loud).await;
-    t.snap(1, "t1").await; rest().await; w.read(); let n = *w.snaps.last().unwrap();
+    t.snap(1, "t1").await; rest(&t).await; w.read().await; let n = *w.snaps.last().unwrap();
     assert!(w.vt.history() > 20 && w.vt.history() < 200, "{}", w.vt.history());
     let screen = emb::live(&t.inner.lock().await.screens["t1"].vt).len(); assert!(n - screen <= emb::PAST_BYTES + 40, "{n} bytes, {screen} of them the screen");
 }
@@ -862,15 +869,16 @@ async fn rest() { tokio::time::sleep(Duration::from_millis(400)).await }
 #[tokio::test] async fn a_drag_and_two_windows_of_two_sizes_do_not_send_the_older_lines_again_and_again() {
     let (hub, _home, _work) = hub_in("two").await; let t = get(&hub).unwrap(); let (mut a, mut b) = (Window::new(&hub, 1), Window::new(&hub, 2));
     let long: String = (1..=1500).map(|i| format!("a line with some words in it {i}\r\n")).collect(); screen_of(&t, 80, 24, &long).await;
-    let big = |w: &mut Window| { w.read(); (w.snaps.len(), w.snaps.iter().filter(|n| **n > 20_000).count()) };
-    for i in 0..10 { t.resize("t1", 81 + i, 24).await; tokio::time::sleep(Duration::from_millis(100)).await }
-    rest().await; assert_eq!((big(&mut a), big(&mut b)), ((11, 1), (11, 1)), "ten steps, then the lines once");
+    let big = |w: &Window| (w.snaps.len(), w.snaps.iter().filter(|n| **n > 20_000).count());
+    // (a step that took longer than a size rests, on a busy machine, may send them as well)
+    let mut late = 0; for i in 0..10 { t.resize("t1", 81 + i, 24).await; let from = std::time::Instant::now(); tokio::time::sleep(Duration::from_millis(100)).await; if from.elapsed() >= REST { late += 1 } }
+    rest(&t).await; a.read().await; b.read().await; let ((all, lines), other) = (big(&a), big(&b)); assert_eq!((all, lines), other); assert!(all == 10 + lines && (1..=1 + late).contains(&lines), "ten steps, then the lines once: {lines} of {all}, {late} late");
     println!("snapshots for ten sizes in a second: {} bytes in {}", a.snaps.iter().sum::<usize>(), a.snaps.len());
     // a slow line: each window takes its own size back 200 ms after the other took its own
     tokio::time::sleep(CALM).await; a.snaps.clear();
-    for i in 0..40 { t.resize("t1", if i % 2 == 0 { 50 } else { 90 }, 24).await; tokio::time::sleep(Duration::from_millis(200)).await }
-    let (all, lines) = big(&mut a); assert!(lines <= 2, "{lines} of {all}");
-    tokio::time::sleep(CALM).await; assert!(big(&mut a).1 <= 3 && a.vt.history() == emb::PAST_ROWS, "and they are there once it is quiet");
+    let mut late = 0; for i in 0..40 { t.resize("t1", if i % 2 == 0 { 50 } else { 90 }, 24).await; let from = std::time::Instant::now(); tokio::time::sleep(Duration::from_millis(200)).await; if from.elapsed() >= 2 * REST { late += 1 } }
+    a.read().await; let (all, lines) = big(&a); assert!(lines <= 2 + late, "{lines} of {all}, {late} late");
+    tokio::time::sleep(CALM).await; rest(&t).await; a.read().await; assert!(big(&a).1 <= 3 + late && a.vt.history() == emb::PAST_ROWS, "and they are there once it is quiet");
 }
 
 // ---- the same on every client ----
@@ -879,8 +887,8 @@ async fn rest() { tokio::time::sleep(Duration::from_millis(400)).await }
 struct Golden { hub: Arc<Hub>, t: Arc<Terms>, rx: Tap, vt: Vt, phone: Vt, steps: Vec<Value>, cases: Vec<Value> }
 impl Golden {
     async fn start(&mut self, cols: usize, rows: usize, out: &[u8]) {
-        rest().await; self.rx.take(); self.phone = Vt::new(cols, rows);
-        self.t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(cols, rows), true, "running", 0, "")); self.t.fed("t1", 0, out).await; rest().await; self.rx.take();
+        rest(&self.t).await; self.rx.caught_up(&self.hub, 1).await; self.rx.take(); self.phone = Vt::new(cols, rows);
+        self.t.inner.lock().await.screens.insert("t1".into(), Screen::new("", Vt::new(cols, rows), true, "running", 0, "")); self.t.fed("t1", 0, out).await; rest(&self.t).await; self.rx.caught_up(&self.hub, 1).await; self.rx.take();
         self.t.snap(1, "t1").await; self.step("opened").await;
     }
     async fn size(&mut self, cols: u32, rows: u32) { self.t.resize("t1", cols as _, rows as _).await; self.step(&format!("{cols}x{rows}")).await; tokio::time::sleep(CALM).await }
@@ -888,7 +896,7 @@ impl Golden {
     /// What came since the last step, and what a client shows then. Output that came in pieces is one piece: how it is cut is not the hub's to promise.
     async fn step(&mut self, what: &str) {
         use base64::Engine as _;
-        rest().await; let mut frames: Vec<(Option<(usize, usize)>, Vec<u8>)> = vec![];
+        rest(&self.t).await; self.rx.caught_up(&self.hub, 1).await; let mut frames: Vec<(Option<(usize, usize)>, Vec<u8>)> = vec![];
         for v in self.rx.take() { if v["t"] != "term" || v["thread"] != "t1" { continue } let b = frame::output(&v);
             match v["reset"].as_array() { Some(r) => frames.push((Some((r[0].as_u64().unwrap() as usize, r[1].as_u64().unwrap() as usize)), b)),
                 None if b.is_empty() => {} None => match frames.last_mut() { Some((_, a)) => a.extend(b), None => frames.push((None, b)) } } }
