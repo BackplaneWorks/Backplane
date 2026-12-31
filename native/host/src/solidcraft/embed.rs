@@ -528,17 +528,43 @@ pub fn seed_text() -> String {
     let q = |v: &Value| Value::String(v.to_string()).to_string();
     format!("{{\n    \"solidcraft.prefs\": {},\n    \"usage_statistics\": {},\n}}\n", q(&prefs), q(&stats))
 }
-/// The hub's SolidCraft folders made (private to the user), and the settings seeded where there are none yet: what the person
-/// changes in the pane afterwards is theirs and is never written over.
+/// Old Backplane launches forced the Assistant to "all". In 0.79 that also grants
+/// installed agents file access outside Allowed folders. Change only that default
+/// in the embedded profile. app.ron stores the preferences as a quoted JSON string.
+fn migrate_assistant(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let Some(raw) = line.trim().strip_prefix("\"solidcraft.prefs\":") else { continue };
+        let raw = raw.trim().trim_end_matches(',');
+        let inner = serde_json::from_str::<String>(raw).ok()?;
+        let mut prefs = serde_json::from_str::<Value>(&inner).ok()?;
+        if prefs["preferences"]["ai_permissions"] != "all" { return None }
+        prefs["preferences"]["ai_permissions"] = json!("ask");
+        let updated = line.replacen(raw, &Value::String(prefs.to_string()).to_string(), 1);
+        return Some(text.replacen(line, &updated, 1));
+    }
+    None
+}
+
+/// Seed the private profile and migrate its old permission default once. The pane
+/// and tool discovery can both start first, so serialize the check and both writes.
 pub fn seed_settings(home: &Path) -> Result<(), String> {
     for d in [control_dir(home), settings_dir(home), data_dir(home)] {
         std::fs::create_dir_all(&d).map_err(|e| format!("Could not make {}: {e}", d.display()))?;
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)); }
     }
+    static SEED: Mutex<()> = Mutex::new(());
+    let _guard = SEED.lock().unwrap_or_else(|e| e.into_inner());
     let f = settings_dir(home).join("app.ron");
-    if !f.exists() { std::fs::write(&f, seed_text()).map_err(|e| format!("Could not write {}: {e}", f.display()))?; }
-    // The Assistant's permissions are separate from our scoped MCP connection.
-    // Preserve the user's choice, especially Ask first for installed agents.
+    let marker = settings_dir(home).join(".backplane-assistant-079");
+    let write = |file: &Path, data: &str| crate::files::syncsafe::write_atomic(file, data.as_bytes())
+        .map_err(|e| format!("Could not write {}: {e}", file.display()));
+    if !f.exists() {
+        write(&f, &seed_text())?;
+    } else if !marker.exists() {
+        let text = std::fs::read_to_string(&f).map_err(|e| format!("Could not read {}: {e}", f.display()))?;
+        if let Some(updated) = migrate_assistant(&text) { write(&f, &updated)?; }
+    }
+    if !marker.exists() { write(&marker, "1\n")?; }
     Ok(())
 }
 
@@ -2567,6 +2593,22 @@ mod tests {
             assert_eq!(std::fs::read_to_string(kept.join(name)).unwrap(), "unsaved");
         }
     }
+    #[test]
+    fn assistant_permissions_migrate_only_the_old_default_once() {
+        let home = crate::plat::tmp::dir("solidcraft-assistant");
+        let f = settings_dir(&home).join("app.ron");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let old = seed_text().replace(r#"\"ask\""#, r#"\"all\""#);
+        assert_ne!(old, seed_text());
+        assert!(migrate_assistant(&old.replace(r#"\"all\""#, r#"\"edits\""#)).is_none());
+        std::fs::write(&f, &old).unwrap();
+        seed_settings(&home).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), seed_text());
+        std::fs::write(&f, &old).unwrap();
+        seed_settings(&home).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), old);
+    }
+
     #[test] fn design_locks_of_a_program_gone_are_removed_and_no_other() {
         let d = crate::plat::tmp::dir("sc-locks"); std::fs::create_dir_all(d.join("mech/sub")).unwrap();
         let host = crate::plat::hub::hostname();

@@ -33,6 +33,11 @@ pub enum Class {
 /// Commands run through `execute` that only read (prefixes; everything else through `execute` or `batch` counts as an edit).
 const READ_COMMANDS: &[&str] = &["inspect.", "view.", "select.", "parameters.list", "parameters.users", "parameters.graph", "parameters.complete", "engine.describe", "engine.script_types", "document.list", "document.revision", "doc.recovery_list", "sketch.inspect", "render.status", "render.preflight", "measure."];
 
+// Only these commands use a top-level output_path for an optional JSON or CSV report.
+fn motion_report(id: &str) -> bool {
+    matches!(id, "motion.motor_check" | "motion.simulate" | "motion.load_case")
+}
+
 pub fn class(tool: &str, args: &Value) -> Class {
     match tool {
         "version" | "find_commands" | "list_commands" | "describe_command" | "inspect_design" | "measure" | "body_topology" | "skill_reference" | "check_parameters" => Class::Read,
@@ -44,6 +49,7 @@ pub fn class(tool: &str, args: &Value) -> Class {
         "run_script" => Class::Edit, // even a dry run temporarily changes the active design
         "execute" | "call_command" => { let c = args.get(if tool == "execute" { "command" } else { "id" }).and_then(Value::as_str).unwrap_or("");
             if matches!(c, "doc.open" | "doc.new" | "file.new" | "document.activate" | "doc.recover" | "file.revert_saved") { Class::Replace }
+            else if motion_report(c) && !args["params"]["output_path"].is_null() { Class::Write }
             else if c == "file.export_parts" && args["params"]["dry_run"] == true { Class::Read }
             else if matches!(c, "file.export_parts" | "file.save" | "file.save_as" | "file.export" | "file.save_mesh") { Class::Write }
             else if matches!(c, "annotation.check.compare" | "annotation.datum_system.list" | "drawing.dimension.compare" |
@@ -132,9 +138,12 @@ pub fn resolve_paths(root: &Path, tool: &str, args: &Value) -> Value {
     let mut a = args.clone();
     let fix = |o: &mut Map<String, Value>, k: &str| { if let Some(s) = o.get(k).and_then(Value::as_str) { let n = abs_path(root, s); o.insert(k.into(), Value::String(n)); } };
     let fix_params = |step: &mut Map<String, Value>| {
-        let parts = step.get("command").or_else(|| step.get("id")).and_then(Value::as_str) == Some("file.export_parts");
+        let id = step.get("command").or_else(|| step.get("id")).and_then(Value::as_str).unwrap_or("");
+        let parts = id == "file.export_parts";
+        let report = motion_report(id);
         let Some(p) = step.get_mut("params").and_then(Value::as_object_mut) else { return };
         if parts { fix(p, "folder") }
+        if report { fix(p, "output_path") }
         fix(p, "path");
         if let Some(profile) = p.get_mut("profile_file").and_then(Value::as_object_mut) { fix(profile, "path") }
     };
@@ -151,14 +160,18 @@ pub fn resolve_paths(root: &Path, tool: &str, args: &Value) -> Value {
 /// The statically named outputs. The session also asks file.export_parts for its computed names.
 pub fn written_paths(tool: &str, args: &Value) -> Vec<String> {
     let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
+    let output = |tool: &str, step: &Value| {
+        let field = if motion_report(command(tool, step)) { "output_path" } else { "path" };
+        s(&step["params"], field)
+    };
     match tool {
         "save" | "export" | "finalize_part" | "screenshot" => s(args, "path").into_iter().collect(),
-        "execute" | "call_command" if matches!(class(tool, args), Class::Write) => args.get("params").and_then(|p| s(p, "path")).into_iter().collect(),
+        "execute" | "call_command" if matches!(class(tool, args), Class::Write) => output(tool, args).into_iter().collect(),
         // a batch's steps that write: `save` and `export` as steps, and the file commands
         "batch" => args.get("commands").and_then(Value::as_array).map(|steps| steps.iter().filter(|st| {
             let c = st.get("command").and_then(Value::as_str).unwrap_or("");
             matches!(c, "save" | "export" | "screenshot") || matches!(class("execute", st), Class::Write) })
-            .filter_map(|st| st.get("params").and_then(|p| s(p, "path"))).collect()).unwrap_or_default(),
+            .filter_map(|st| output("execute", st)).collect()).unwrap_or_default(),
         _ => vec![],
     }
 }
@@ -293,6 +306,26 @@ pub fn prune(ids: &[u64]) -> Vec<u64> { if ids.len() > KEEP { ids[..ids.len() - 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn motion_outputs_are_guarded_in_direct_calls_and_batches() {
+        let root = Path::new("/project");
+        for id in ["motion.motor_check", "motion.simulate", "motion.load_case"] {
+            let params = json!({"output_path":"mech/result.csv"});
+            let step = json!({"command":id,"params":params});
+            for (tool, args) in [("call_command", json!({"id":id,"params":params})),
+                                 ("execute", step.clone()), ("batch", json!({"commands":[step]}))] {
+                let a = resolve_paths(root, tool, &args);
+                if tool != "batch" { assert_eq!(class(tool, &a), Class::Write); }
+                assert!(writes_files(tool, &a));
+                assert_eq!(written_paths(tool, &a), vec![abs_path(root, "mech/result.csv")]);
+            }
+        }
+        let check = json!({"id":"motion.motor_check","params":{"output_path":null}});
+        assert_eq!(class("call_command", &check), Class::Read);
+        assert!(!writes_files("call_command", &check));
+        assert!(written_paths("call_command", &check).is_empty());
+    }
 
     #[test]
     fn solidcraft_079_queries_do_not_checkpoint_or_autosave() {
