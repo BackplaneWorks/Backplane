@@ -580,6 +580,28 @@ final class Journeys: XCTestCase {
     private func drag(_ e: XCUIElement, _ a: CGVector, _ b: CGVector) {
         e.coordinate(withNormalizedOffset: a).press(forDuration: 0.05, thenDragTo: e.coordinate(withNormalizedOffset: b), withVelocity: .slow, thenHoldForDuration: 0.1)
     }
+    /// Run on the wide simulator. Measure the grip's displacement so the test also checks the actual layout after each gesture.
+    func test_duo_split() {
+        d = Driver("duo-split"); defer { d.finish() }
+        duo("Files", ["BACKPLANE_DUO_FRAME": "626x890", "BACKPLANE_DUO": "pane,nosidebar", "BACKPLANE_SELECT": "t1"])
+        let grip = d.el("duo.split")
+        guard d.step("the upright divider is reachable", timeout: 60, act: {}, expect: { grip.isHittable }) else { return }
+        let middle = grip.frame.midY
+        func move(_ dy: CGFloat) {
+            let start = grip.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: dy)), withVelocity: .slow, thenHoldForDuration: 0.1)
+        }
+        guard d.step("drag up to a 312 point viewer", act: { move(-134) },
+                     expect: { grip.exists && abs(grip.frame.midY - middle + 133) < 2 }) else { return }
+        d.shot("low")
+        guard d.step("drag down to leave 300 points for the thread", act: { move(278) },
+                     expect: { grip.exists && abs(grip.frame.midY - middle - 145) < 2 }) else { return }
+        d.shot("high")
+        d.step("double tap restores the crease", act: { grip.doubleTap() },
+               expect: { grip.exists && abs(grip.frame.midY - middle) < 2 })
+        d.shot("reset")
+    }
+
     func test_duo_box() {
         d = Driver("duo-box"); defer { d.finish() }
         let wide = d.env["DUO_WIDE"] == "1"
