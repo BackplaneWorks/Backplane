@@ -2833,20 +2833,28 @@ fn cache_path(home: &Path) -> PathBuf {
     home.join(CACHE_FILE)
 }
 
-fn write_cache(home: &Path, policy: &ResolvedPolicy) {
-    if crate::copy::on() {
-        return;
+// Serialize cache replacement and removal, never holding the policy reader lock over disk.
+static PENDING_CACHE: Mutex<BTreeMap<PathBuf, ResolvedPolicy>> = Mutex::new(BTreeMap::new());
+
+pub(super) fn retry_cache(home: &Path) {
+    let mut pending = PENDING_CACHE.lock().unwrap();
+    if pending.is_empty() { return }
+    let key = home_key(home);
+    if let Some(policy) = pending.get(&key) {
+        if write_cache(home, policy).is_ok() { pending.remove(&key); }
     }
-    let Ok(body) = serde_json::to_string_pretty(policy) else {
-        return;
-    };
-    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(home);
+}
+
+fn write_cache(home: &Path, policy: &ResolvedPolicy) -> std::io::Result<()> {
+    if crate::copy::on() { return Ok(()) }
+    let body = serde_json::to_string_pretty(policy).map_err(std::io::Error::other)?;
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(home)?;
     let tmp = home.join(format!(
         ".enterprise-policy-{}-{}.tmp",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::SeqCst)
     ));
-    let ok = std::fs::OpenOptions::new()
+    let result = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
@@ -2856,12 +2864,9 @@ fn write_cache(home: &Path, policy: &ResolvedPolicy) {
             f.write_all(b"\n")?;
             f.sync_all()
         })
-        .is_ok();
-    if ok {
-        let _ = std::fs::rename(&tmp, cache_path(home));
-    } else {
-        let _ = std::fs::remove_file(&tmp);
-    }
+        .and_then(|_| std::fs::rename(&tmp, cache_path(home)));
+    if result.is_err() { let _ = std::fs::remove_file(&tmp); }
+    result
 }
 
 fn remove_cache(home: &Path) {
@@ -2882,6 +2887,7 @@ pub struct PolicyTransition {
 /// updating the on-disk sanitized cache.
 pub fn set_active(home: &Path, mut policy: ResolvedPolicy) -> PolicyTransition {
     let key = home_key(home);
+    let mut pending = PENDING_CACHE.lock().unwrap();
     let mut g = store().write().unwrap();
     let prev = g.get(&key).and_then(|s| s.resolved());
     let dropped = prev.is_some_and(|b| privileges_dropped(&b.effective, &policy.effective));
@@ -2906,9 +2912,14 @@ pub fn set_active(home: &Path, mut policy: ResolvedPolicy) -> PolicyTransition {
         };
     }
     let policy_for_cache = policy.clone();
-    g.insert(key, PolicyState::Active(policy));
+    g.insert(key.clone(), PolicyState::Active(policy));
     drop(g);
-    write_cache(home, &policy_for_cache);
+    if let Err(e) = write_cache(home, &policy_for_cache) {
+        eprintln!("Enterprise policy is active but could not be saved ({e}). Will retry at the next sync.");
+        pending.insert(key, policy_for_cache);
+    } else {
+        pending.remove(&key);
+    }
     finish_initial_sync(home);
     PolicyTransition {
         privileges_dropped: dropped,
@@ -2920,6 +2931,8 @@ pub fn set_active(home: &Path, mut policy: ResolvedPolicy) -> PolicyTransition {
 /// Immediately fail closed on token revocation/expiry (`401`/`403`), purging any cached policy.
 pub fn set_revoked(home: &Path, reason: impl Into<String>) {
     let key = home_key(home);
+    let mut pending = PENDING_CACHE.lock().unwrap();
+    pending.remove(&key);
     remove_cache(home);
     store()
         .write()
@@ -2952,6 +2965,8 @@ pub fn set_unverified(home: &Path, reason: impl Into<String>) {
 /// Clear Enterprise policy state on sign-out (returns to `Unenrolled`).
 pub fn clear(home: &Path) {
     let key = home_key(home);
+    let mut pending = PENDING_CACHE.lock().unwrap();
+    pending.remove(&key);
     remove_cache(home);
     store().write().unwrap().remove(&key);
     finish_initial_sync(home);
@@ -2977,6 +2992,7 @@ pub fn state_for(home: &Path) -> PolicyState {
     match std::fs::read_to_string(&cp) {
         Ok(text) => match serde_json::from_str::<ResolvedPolicy>(&text) {
             Ok(p) => {
+                eprintln!("Using cached Enterprise policy from {} ms since the epoch. It may be older than the last policy applied, including any tighter restrictions, until sync succeeds.", p.synced_at_ms);
                 let st = PolicyState::Active(p);
                 store().write().unwrap().insert(key, st.clone());
                 st
@@ -3502,6 +3518,35 @@ mod tests {
         assert!(st
             .check_permission_prompt("WebFetch", &json!({"url": "https://github.com/org/repo"}))
             .is_ok());
+    }
+
+    #[test]
+    fn failed_policy_save_retries_offline_and_never_restores_a_cleared_policy() {
+        let dir = crate::plat::tmp::dir("pol-retry");
+        let file = cache_path(&dir);
+        let old = dir.join("old");
+        set_active(&dir, resolve_policy(None, None, 1000));
+        std::fs::rename(&file, &old).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        let mut tighter = resolve_policy(None, None, 2000);
+        tighter.effective.allowed_capabilities.clear();
+        set_active(&dir, tighter);
+        let current = store().read().unwrap().get(&home_key(&dir)).cloned().unwrap();
+        assert!(current.resolved().unwrap().effective.allowed_capabilities.is_empty());
+        retry_cache(&dir);
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(old, &file).unwrap();
+        retry_cache(&dir);
+        let disk: ResolvedPolicy = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(disk.synced_at_ms, 2000);
+        assert!(disk.effective.allowed_capabilities.is_empty());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        set_active(&dir, resolve_policy(None, None, 3000));
+        clear(&dir);
+        std::fs::remove_dir(&file).unwrap();
+        retry_cache(&dir);
+        assert!(!file.exists());
     }
 
     #[tokio::test]
