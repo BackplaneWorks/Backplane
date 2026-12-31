@@ -106,6 +106,8 @@ export interface ComposerCallbacks {
   ) => void;
   /** A picture is in the box, or was taken out of it. */
   onPicture?: (picture: PendingAttachment, here: boolean) => void;
+  /** What is attached to the draft now. */
+  onAttachments?: (all: readonly PendingAttachment[]) => void;
   onRunCommand: (
     text: string,
     attachments: PendingAttachment[],
@@ -1863,6 +1865,7 @@ export class ComposerView {
   }
 
   private renderAttachments(): void {
+    this.cb.onAttachments?.(this.attachments);
     this.trayObserver?.disconnect();
     this.pills.setImages(this.attachments.filter((a) => !a.file).length);
     let number = 0;
