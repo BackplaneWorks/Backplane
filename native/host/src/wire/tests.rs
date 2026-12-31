@@ -544,6 +544,22 @@ async fn a_long_request_does_not_silence_its_connection() {
     panic!("the request was dropped with its connection");
 }
 
+/// A window takes a long silence for a dead line: during a long request this hub is heard after a second and every three from then on, not each fifteen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_busy_hub_is_heard_every_three_seconds() {
+    let (hub, port) = test_hub("busy-hub", FIXTURE).await;
+    let w = Arc::new(Waits { go: Default::default(), ended: Default::default() }); hub.register_rpc(w.clone());
+    let (mut ws, _) = connect_async(format!("ws://127.0.0.1:{port}/ws?view=1&mobile=1&enc=cbor&token=tok")).await.unwrap();
+    let asked = std::time::Instant::now(); let mut beats = vec![];
+    ws.send(Message::Binary(cbor::encode(&json!({"id":1,"m":"test.waits","p":{}})).into())).await.unwrap();
+    while beats.len() < 2 {
+        let Message::Binary(b) = tokio::time::timeout(Duration::from_secs(9), ws.next()).await.expect("silent").unwrap().unwrap() else { continue };
+        let v = cbor::decode(&b).unwrap(); if v["t"] == "view" { assert_eq!(v["busy"], 1) } if v["t"] == "hb" { beats.push(asked.elapsed()) }
+    }
+    assert!(beats[0] >= SLOW && beats[1] - beats[0] >= Duration::from_secs(2) && beats[1] < Duration::from_secs(9), "{beats:?}");
+    w.go.notify_one();
+}
+
 /// Asks its folder first, as every handler about a project does.
 struct Asks(String);
 impl crate::api::RpcHandler for Asks {

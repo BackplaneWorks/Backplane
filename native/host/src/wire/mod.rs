@@ -343,6 +343,9 @@ fn beat_of(_hub: &Hub) -> Duration {
 }
 /// A request the loop runs that takes longer than this no longer holds back the heartbeat, nor what else is for its client if it is on `TELLS`.
 const SLOW: Duration = Duration::from_secs(1);
+/// How often the heartbeat then comes. The loop reads nothing meanwhile, so it answers no ping: without this a busy hub looks like a dead line, and a window
+/// cannot tell when to connect anew. The greeting says that this hub does so (`busy`).
+const BUSY: Duration = Duration::from_secs(3);
 /// The requests during which what is queued for the client goes out too: a pane opens a project of another machine, and is told how far the fetch is.
 /// Every other request's own frames (terminal output, voice, plots) come after its answer, as every client is used to. A request comes on the list
 /// when it can take long and what it sends was read: these two send nothing to who asked but the answer, and tell all windows the editor's state.
@@ -358,13 +361,14 @@ pub fn word(x: Value) -> std::result::Result<(), Value> { match WORDS.try_with(C
 async fn meanwhile<S>(tells: bool, done: &tokio::sync::Notify, tx: &mut S, outbox: &mut hub::Outbox, words: &mut tokio::sync::mpsc::UnboundedReceiver<Value>, beat: &mut tokio::time::Interval, enc: impl Fn(&Value) -> Message) -> Option<Result<()>>
 where S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin {
     tokio::select! { biased; _ = done.notified() => return None, _ = tokio::time::sleep(SLOW) => {} }
+    let mut busy = tokio::time::interval(beat.period().min(BUSY));
     loop {
         let m = tokio::select! {
             biased;
             _ = done.notified() => return None,
             f = outbox.recv(), if tells => match f { Some(hub::Out::Value(v)) => enc(&v), Some(hub::Out::Raw(b)) => Message::Binary(b.into()), Some(hub::Out::Close) | None => return Some(Ok(())) },
             Some(x) = words.recv() => enc(&x),
-            _ = beat.tick() => enc(&json!({"t":"hb"})),
+            _ = busy.tick() => { beat.reset(); enc(&json!({"t":"hb"})) }
         };
         if let Err(e) = tx.send(m).await { return Some(Err(e.into())) }
     }
@@ -381,6 +385,7 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
     let (mut conn, mut greeting) = hub.connect(cbor_wanted);
     if let (Some(c), Some(o)) = (z, greeting.as_object_mut()) { o.insert("z".into(), json!(c)); }
     let mut uplink = up.then(uplink::Decoder::default);
+    greeting["busy"] = json!(1);
     if up { greeting["up"] = json!(1); greeting["upv"] = json!(2); greeting["dict"]=json!(cbor::view_keys::version()); }
     conn.local_view_socket = local_view_socket;
     if local_view_socket { crate::settings::signin_remote::note_local(conn.client) }
@@ -422,10 +427,10 @@ pub async fn socket_inner(hub: Arc<Hub>, s: TcpStream, cbor_wanted: bool, token:
                 let view_request = v.get("m").and_then(Value::as_str).is_some_and(|m| m.starts_with("view."));
                 let asked = std::time::Instant::now();
                 let ask = async { match beside.as_mut() { Some(b) => b.request(&hub, &mut conn, &v).await, None => hub.request(&mut conn, &v).await } };
-                let out = if view_request { ask.await } else {
+                let out = {
                     let done = tokio::sync::Notify::new(); let tells = v["m"].as_str().is_some_and(|m| TELLS.contains(&m));
                     let (say, mut words) = tokio::sync::mpsc::unbounded_channel();
-                    let (out, end) = tokio::join!(async { let out = WORDS.scope(say, ask).await; done.notify_one(); out }, meanwhile(tells, &done, &mut tx, &mut outbox, &mut words, &mut beat, enc));
+                    let (out, end) = tokio::join!(async { let out = if view_request { drop(say); ask.await } else { WORDS.scope(say, ask).await }; done.notify_one(); out }, meanwhile(tells, &done, &mut tx, &mut outbox, &mut words, &mut beat, enc));
                     if let Some(end) = end { return end }
                     while let Ok(x) = words.try_recv() { tx.send(pack(&conn, &x)).await?; }
                     out
