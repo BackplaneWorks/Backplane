@@ -3342,6 +3342,8 @@ gpui.hub.home	Home hub. Used when the hub in use cannot be reached.	ホームハ
 gpui.hub.home.away	Cannot be reached: the home hub is in use until it answers.	つながりません。応答するまでホームハブを使います。	No alcanzable: el hub principal está en uso hasta que responda.
 gpui.hub	Hub	ハブ	Hub
 gpui.the.hub.is.not.answering	The hub is not answering	ハブが応答しません	El hub no responde
+gpui.hubbar.far.away	This computer cannot reach {machine}. The window tries again by itself.	このコンピューターから {machine} に接続できません。ウィンドウは自動で再接続を続けます。	Este ordenador no puede conectar con {machine}. La ventana lo sigue intentando sola.
+gpui.hub.far.away.draft	This computer cannot reach {machine}. Draft kept; the window tries again by itself.	このコンピューターから {machine} に接続できません。下書きは保存済みです。ウィンドウは自動で再接続を続けます。	Este ordenador no puede conectar con {machine}. Borrador guardado; la ventana lo sigue intentando sola.
 gpui.restart.hub	Restart hub	ハブを再起動	Reiniciar hub
 gpui.hubbar.starting.phase	The hub is starting: {phase}	ハブを起動しています: {phase}	El hub está iniciando: {phase}
 gpui.the.hub.is.starting	The hub is starting	ハブを起動しています	El hub está iniciando
@@ -9119,6 +9121,12 @@ settings.restore.skipped	Some settings were invalid or unsupported. Entries skip
 
     /// gpui.install.ask = Install Backplane to {dir}?
     static func gpui_install_ask(dir: String) -> String { f("gpui.install.ask", ["dir": dir]) }
+
+    /// gpui.hubbar.far.away = This computer cannot reach {machine}. The window tries again by itself.
+    static func gpui_hubbar_far_away(machine: String) -> String { f("gpui.hubbar.far.away", ["machine": machine]) }
+
+    /// gpui.hub.far.away.draft = This computer cannot reach {machine}. Draft kept; the window tries again by itself.
+    static func gpui_hub_far_away_draft(machine: String) -> String { f("gpui.hub.far.away.draft", ["machine": machine]) }
 
     /// gpui.hubbar.starting.phase = The hub is starting: {phase}
     static func gpui_hubbar_starting_phase(phase: String) -> String { f("gpui.hubbar.starting.phase", ["phase": phase]) }

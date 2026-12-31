@@ -498,11 +498,19 @@ pub(crate) fn is_dismissible_error(error: &str) -> bool {
     !error.is_empty() && error != crate::hub::disconnected_text()
 }
 
-pub(crate) fn error_notice(cx: &mut Context<Backplane>, light: bool, error: &str) -> Div {
+/// The words of the line over the message box. The lost link to a hub on another machine (`far`: its short name) is said as that: starting Backplane
+/// again on this computer would not bring it back.
+fn error_words(error: &str, far: Option<&str>) -> String {
+    match far {
+        Some(machine) if error == crate::hub::disconnected_text() => crate::i18n::tf("gpui.hub.far.away.draft", &[("machine", machine.into())]),
+        _ => crate::i18n::trs(error),
+    }
+}
+pub(crate) fn error_notice(cx: &mut Context<Backplane>, light: bool, error: &str, far: Option<&str>) -> Div {
     let dismissible = is_dismissible_error(error);
     let c = |n: &str| theme::color(light, n);
     div().flex().justify_center().child(error_banner()
-        .child(flex_label().text_color(c("bad")).child(crate::i18n::trs(error)))
+        .child(flex_label().text_color(c("bad")).child(error_words(error, far)))
         .children(crate::screens::provider_notice::error_action(cx, light, error))
         .when(dismissible, |d| d.child(
             /* i18n-ok: a ui: id the drivers press */ with_rect(div().id("error-dismiss"), || "ui:error-dismiss".to_string())
@@ -1664,7 +1672,7 @@ impl Render for Backplane {
         let startup_title = match workspace {
             Workspace::Starting => crate::i18n::t("gpui.startup.title"),
             Workspace::Restarting => crate::i18n::t("hub.restarting"),
-            Workspace::Unavailable => trs("The hub is not answering"),
+            Workspace::Unavailable => match &self.screens.elsewhere { Some((machine, _)) => crate::i18n::tf("gpui.hubbar.far.away", &[("machine", machine.clone().into())]), None => trs("The hub is not answering") },
             Workspace::Loaded => String::new(),
         };
         let sidebar_el = if loading {
@@ -2214,7 +2222,7 @@ impl Render for Backplane {
             }).on_action(cx.listener(|this, _: &crate::OpenPaletteKey, _, cx| if !this.palette_close(cx) { this.palette_open(cx) })).on_action(cx.listener(|this, _: &crate::screens::composer::FieldMenu, _, cx| this.field_menu(cx))).on_action(cx.listener(|this, _: &crate::screens::improvements::Toggle, _, cx| crate::screens::improvements::toggle(this, cx))).on_action(cx.listener(|this, _: &crate::ToggleSidebarKey, _, cx| this.side_flip(cx))).on_action(cx.listener(|this, _: &crate::FocusSearchKey, _, cx| if !this.palette_close(cx) { this.palette_open_find(cx) })).on_action(cx.listener(|this, _: &crate::FindInThreadKey, _, cx| this.find_open(cx))).on_action(cx.listener(Self::send)).on_action(cx.listener(Self::close_popup)).on_action(cx.listener(Self::copy_selection)).on_action(cx.listener(Self::select_all_keyed))
             // the dev build strip, only while a build is being made or waits to relaunch
             .children(self.screens.devbar.clone().map(|b| crate::screens::devbar::strip(cx, &b, light, self.screens.devbar_confirm.is_some())))
-            .children({ let s = std::mem::take(&mut self.screens.hubbar); let e = crate::screens::hubbar::strip(cx, &s, light); self.screens.hubbar = s; e })
+            .children({ let s = std::mem::take(&mut self.screens.hubbar); let far = self.screens.elsewhere.as_ref().map(|e| e.0.clone()); let e = crate::screens::hubbar::strip(cx, &s, far.as_deref(), light); self.screens.hubbar = s; e })
             // a window on another computer's hub: a thin accent line along the top the whole time, and "on desktop" beside the name
             .when(self.screens.elsewhere.is_some(), |d| d.child(div().id("elsewhere-strip").h(px(2.)).flex_shrink_0().bg(c("accent"))))
             // top bar
@@ -2331,7 +2339,7 @@ impl Render for Backplane {
                         // the viewer out in its own window: Focus viewer and Dock back over the thread's top right, taking no room from the top bar (screens/detach.rs)
                         .children(viewer_pill.map(|p| div().absolute().top(px(8.)).right(px(12.)).child(p)))))
                     // (in the composer's column: their left edge is the box's)
-                    .when(!self.error.is_empty() && (!(loading || quiet) || self.error != crate::hub::disconnected_text()), |d| d.child(error_notice(cx, light, &self.error)))
+                    .when(!self.error.is_empty() && (!(loading || quiet) || self.error != crate::hub::disconnected_text()), |d| d.child(error_notice(cx, light, &self.error, self.screens.elsewhere.as_ref().map(|e| e.0.as_str()))))
                     .when(!self.note.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::trs(&self.note)))))
                     .when(self.screens.folder_waits.on(&self.selected, self.project_page.as_deref().unwrap_or("")), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::t("project.folder.waiting")))))
                     .children(editor_notice.map(|notice| div().flex_none().flex().justify_center().px_3().py_1().child(notice)))
@@ -2353,7 +2361,7 @@ impl Render for Backplane {
                         .children(reply_chip(cx, light, &thread["replying"])))
                         .when(chrome, |d| d.children(crate::screens::attach::chips(cx, light, &self.screens.attacher, &self.screens.images, thread)))
                         // the messages waiting for the agent (screens/queue.rs)
-                        .when(chrome, |d| d.children(crate::screens::queue::strip(cx, light, thread, &self.screens.unsent.rows(thread["id"].as_str().unwrap_or("")))))
+                        .when(chrome, |d| d.children(crate::screens::queue::strip(cx, light, thread, &self.screens.unsent.rows_beside(thread["id"].as_str().unwrap_or(""), &thread["entries"]))))
                         .children(signature)
                         .child(div().id("composer-box").relative().child(canvas({ let at = self.screens.box_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).border_1().border_color(c(crate::screens::planmode::composer_border(box_thread, composer_focused))).bg(c("view")).px_3().py_2().min_h(px(60.)).cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.screens.studio.reclaim(window); this.solidcraft_reclaim_to(window, cx); this.input.focus_handle(cx).focus(window); })).child(self.input.clone()))
                         // another machine's thread: where an agent sent from here runs
@@ -2910,6 +2918,14 @@ mod home_tests {
         assert!(!super::is_dismissible_error(""));
         assert!(!super::is_dismissible_error(&crate::hub::disconnected_text()));
         assert!(super::is_dismissible_error("The hub refused it: that folder is not in this project"));
+    }
+    #[test]
+    fn a_lost_far_machine_is_named_and_no_restart_is_advised() {
+        let lost = crate::hub::disconnected_text();
+        assert_eq!(super::error_words(&lost, None), lost);
+        let far = super::error_words(&lost, Some("desktop"));
+        assert!(far.contains("desktop") && !far.contains("restart"), "{far}");
+        assert_eq!(super::error_words("another refusal", Some("desktop")), "another refusal");
     }
 
     #[test]

@@ -152,9 +152,19 @@ pub fn watch(cx: &mut Context<Backplane>, target: Option<Target>, token_file: &P
     }).detach();
 }
 
+/// The strip as this window says it. No answer from a hub on another machine (`far`: its short name) is most often this computer's own line: the strip
+/// says that, and that the window goes on by itself, and offers no restart, which would not get there. What a hub says of itself stays as it is.
+fn said_of(bar: Option<&Bar>, far: Option<&str>) -> Option<Bar> {
+    match (bar?, far) {
+        (b, Some(machine)) if b.text == NO_ANSWER => Some(Bar { text: crate::i18n::tf("gpui.hubbar.far.away", &[("machine", machine.into())]), acts: vec![], ..b.clone() }),
+        (b, _) => Some(b.clone()),
+    }
+}
 /// The strip: the words, the hub's actions, and the confirming click. Shown when there is something to say, or a palette command asks to be sure.
-pub fn strip(cx: &mut Context<Backplane>, s: &State, light: bool) -> Option<AnyElement> {
-    let (bar, asked) = (s.bar.as_ref(), s.confirm.as_ref().map(|c| c.0.clone()));
+/// `far`: the short name of the hub's machine when it is not this computer.
+pub fn strip(cx: &mut Context<Backplane>, s: &State, far: Option<&str>, light: bool) -> Option<AnyElement> {
+    let bar = said_of(s.bar.as_ref(), far);
+    let (bar, asked) = (bar.as_ref(), s.confirm.as_ref().map(|c| c.0.clone()));
     if bar.is_none() && asked.is_none() && s.said.is_empty() { return None }
     let c = |n: &str| theme::color(light, n);
     let hue = match bar.map_or("info", |b| b.tone.as_str()) { "bad" => c("bad"), "warn" => c("warn"), _ => c("accent") };
@@ -213,6 +223,16 @@ impl Backplane {
 #[cfg(test)]
 mod tests {
     use super::*; use core::prelude::v1::test;
+    #[test] fn only_this_computers_hub_offers_a_restart_when_it_does_not_answer() {
+        let silent = bar_of(None, None, 9, UP);
+        assert_eq!(said_of(silent.as_ref(), None), silent, "this computer's hub: as always, with Restart hub");
+        let far = said_of(silent.as_ref(), Some("desktop")).unwrap();
+        assert!(far.acts.is_empty() && far.text.contains("desktop") && far.text != NO_ANSWER, "{far:?}");
+        // a far hub that answers and says it is stuck can be restarted from here
+        let stuck = bar_of(Some(&json!({"status":"hung", "hung":["store"]})), None, 0, UP);
+        assert!(!stuck.as_ref().unwrap().acts.is_empty()); assert_eq!(said_of(stuck.as_ref(), Some("desktop")), stuck);
+        assert_eq!(said_of(None, Some("desktop")), None);
+    }
     #[test] fn workspace_waits_for_a_picture_and_keeps_real_disconnects_visible() {
         let mut s = State::default();
         let now = Instant::now();

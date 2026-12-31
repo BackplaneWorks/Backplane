@@ -422,6 +422,13 @@ impl Unsent {
     /// Items actively in flight while connected (`live && out && why.is_empty()`) are shown on their timeline
     /// bubble as `"Sending…"` rather than flashing the composer strip.
     pub fn rows(&self, thread: &str) -> Vec<Value> { self.rows_of(|x| thread_matches(&x.thread, thread) && !(self.live && x.out && x.why.is_empty())) }
+    /// `rows` beside a timeline that draws `entries`: a message waiting there with its own Edit and Dismiss has no second line over the box.
+    pub fn rows_beside(&self, thread: &str, entries: &Value) -> Vec<Value> {
+        let drawn: HashSet<&str> = entries.as_array().into_iter().flatten().filter_map(|e| e["id"].as_str()?.strip_prefix(LOCAL_PREFIX)).collect();
+        let mut rows = self.rows(thread);
+        rows.retain(|r| r["tag"] != "Unsent" || !r["msg"].as_str().is_some_and(|m| drawn.contains(m)));
+        rows
+    }
     /// The same for a room: what is refused, and all of them while there is no hub.
     pub fn room_rows(&self, room: &str) -> Vec<Value> { self.rows_of(|x| x.room.as_deref().is_some_and(|r| thread_matches(r, room)) && !(self.live && x.why.is_empty())) }
     fn rows_of(&self, wanted: impl Fn(&Item) -> bool) -> Vec<Value> {
@@ -516,6 +523,8 @@ mod tests {
         let a = u.push("h|t1", "first\nmore", 5); let b = u.push("h|t1", "second", 5); let c = u.push("t2", "other", 5);
         let r = u.rows("h|t1"); assert_eq!(r.len(), 2); assert_eq!((r[0]["tag"].as_str(), r[0]["text"].as_str()), (Some("Unsent"), Some("first")));
         assert_eq!(r[1]["buttons"], json!([{"label":"Edit","action":"u-edit","value":b},{"label":"Remove","action":"u-remove","value":b}]));
+        let bubbles = json!(u.merge_into_entries(vec![], "h|t1")); assert!(u.rows_beside("h|t1", &bubbles).is_empty(), "drawn in the talk: not a second time over the box");
+        assert_eq!(u.rows_beside("h|t1", &Value::Null), r, "a talk not drawn yet: over the box");
         assert_eq!(u.remove(&b).as_deref(), Some("second"), "Edit and Remove take it out; Edit puts this back in the draft");
         let n = u.next().unwrap(); assert_eq!(n.msg, a); assert_eq!(Unsent::method(&n), "turn.start"); assert_eq!(Unsent::request(&n), json!({"thread":"t1","text":"first\nmore","msg":a,"mode":"steer"}));
         assert!(u.next().is_none(), "one at a time");
@@ -523,6 +532,7 @@ mod tests {
         u.answered(&a, true, ""); assert_eq!(u.next().unwrap().msg, c);
         u.answered(&c, false, "unknown thread"); assert_eq!(u.rows("t2")[0]["text"], "other (unknown thread)"); assert!(u.next().is_none(), "a refused one is not sent again");
         assert_eq!(u.rows("t2")[0]["buttons"][0]["action"], "u-retry", "refused row offers Retry");
+        assert_eq!(u.rows_beside("t2", &json!(u.merge_into_entries(vec![], "t2"))), u.rows("t2"), "a refused one keeps its row");
         let again = Unsent::open(f); assert_eq!(again.items.len(), 1, "kept on disk"); assert_eq!(again.items[0].why, "unknown thread");
         let _ = std::fs::remove_dir_all(&dir);
     }
