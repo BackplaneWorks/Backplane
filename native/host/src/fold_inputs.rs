@@ -42,6 +42,7 @@ pub const NOT_INPUT: &[(&str, &str, &str)] = &[
     ("commands/fold.rs", "crate::settings::fallback::hold_key", "the key prefix a query (holds_of) reads by, when asked; the fold stores each logged key as it came"),
     ("state/policy.rs", "crate::lockorder", "which locks this thread holds, judged in debug and test builds; it hands the guard on as it is"),
     ("state/host.rs", "crate::guard", "guard::Folding marks a fold in progress for /healthz; it reads nothing and decides nothing"),
+    ("agents/world.rs", "super::first::key", "the key prefix a query (tasks_owed) reads by, when the repair at start asks it of the finished fold; the fold stores each logged key as it came"),
     ("agents/wake.rs", "crate::guard::carry_wait", "how long a start waits before it tells an owed end (Wakes::start); Book::apply reads only the log line"),
     ("agents/wake.rs", "super::wait_key", "whether a thread is in line to carry on, as an owed end is told (Wakes::owed_now); Book::apply reads only the log line"),
     ("agents/wake.rs", "crate::guard::safe", "safe mode holds a wake back as it fires (Book::fire); Book::apply reads only the log line"),

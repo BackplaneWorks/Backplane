@@ -599,3 +599,22 @@ async fn audit_idle_guard_still_wakes_bot_starter_to_resume() {
     assert!(ok, "{v}");
     assert!(!bots.world().await.room(room).unwrap().paused());
 }
+
+/// A hub that ends once the room lists its members and before their threads start: the next start starts them, once, under the ids the room lists; not in a swarm that was stopped.
+#[tokio::test] async fn members_listed_and_not_started_are_started_at_the_next_start() {
+    let (hub, bots, peers) = hub_of("cut").await; let shut = Arc::new(tokio::sync::Semaphore::new(0)); for p in ["claude", "codex"] { peers.broken.lock().unwrap().insert(p.into(), shut.clone()); }
+    let make = { let b = bots.clone(); tokio::spawn(async move { b.tool_call("t-boss", "swarm_create", &json!({"topic":"cut","members":[{"provider":"claude"},{"provider":"codex"}]})).await }) };
+    until(&hub, |_| peers.launched.lock().unwrap().len() == 2).await; make.abort(); let asked = peers.launched.lock().unwrap().clone(); let cut = log(&hub);
+    let room = cut.iter().find(|e| e["$"] == "RoomSet").unwrap()["id"].as_str().unwrap().to_string();
+    for stopped in [false, true] {
+        let home = crate::plat::tmp::dir("swarm-cut-next"); let mut l = cut.clone(); if stopped { let mut r = cut.iter().rev().find(|e| e["$"] == "RoomSet").unwrap().clone(); r["state"] = json!("stopped"); l.push(r) }
+        std::fs::write(home.join("events.jsonl"), l.iter().map(|e| format!("{e}\n")).collect::<String>()).unwrap();
+        let hub = Hub::start(Cfg { home: home.to_path_buf(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let peers = Arc::new(Peers::default()); let bots = Bots::start_with(hub.clone(), Arc::new(peers.clone())).await;
+        bots.launch_owed().await; until(&hub, |l| l.iter().filter(|e| e["$"] == "SettingSet" && e["key"].as_str().unwrap_or("").starts_with("words.launch.") && e["value"] == "").count() == 2).await;
+        let by_id = |v: &[Value]| { let mut v = v.to_vec(); v.sort_by_key(|a| a["_id"].as_str().unwrap().to_string()); v };
+        let got = peers.launched.lock().unwrap().clone(); if stopped { assert!(got.is_empty(), "a stopped swarm starts nobody: {got:?}"); continue }
+        assert_eq!(by_id(&got), by_id(&asked), "as they were asked for"); assert_eq!(bots.world().await.room(&room).unwrap().members.len(), 2);
+        bots.launch_owed().await; tokio::time::sleep(std::time::Duration::from_millis(300)).await; assert_eq!(peers.launched.lock().unwrap().len(), 2, "once");
+    }
+}

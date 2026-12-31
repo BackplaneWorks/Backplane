@@ -508,6 +508,10 @@ impl World {
     pub fn seen(&self) -> usize { self.seen }
     /// The bot a thread belongs to ("" for a thread that is no bot's).
     pub fn bot(&self, th: &str) -> &str { self.bot_of.get(th).map(String::as_str).unwrap_or("") }
+    /// Whether a delegated child has had, or will have, its task: a message, one waiting in its queue, or words still owed (agents/first.rs)
+    pub fn tasks_owed(&self, child: &str) -> bool {
+        self.threads.get(child).is_some_and(|t| !t.last_user.is_empty() || !t.newest.is_empty()) || self.queue_waiting(child) || self.st.entries_with_prefix(&super::first::key(child, "")).iter().any(|(_, v)| !v.is_empty())
+    }
     pub fn setting(&self, k: &str) -> std::borrow::Cow<'_, str> { self.st.get(k).unwrap_or(std::borrow::Cow::Borrowed("")) }
 
     /// Catch up with the store (whole lines past what was seen). A cheap substring test skips lines no rule reads.
@@ -786,7 +790,8 @@ impl World {
                         // a new session's basis (lines.rs `init`, codex.rs thread.started) is the agent's that runs the thread now
                         if let Some(t) = self.threads.get(th) { self.bases.insert(format!("{th}|{}", t.provider), val.to_string()); }
                     }
-                    self.st.insert(k.to_string(), val.to_string());
+                    // (words that are said, agents/first.rs: nobody asks for them again)
+                    if val.is_empty() && k.starts_with("words.") { self.st.remove(k) } else { self.st.insert(k.to_string(), val.to_string()); }
                 } else if k.starts_with("work.deadline.") {
                     if s("value").is_empty() { self.deadlines.remove(k); } else { self.deadlines.insert(k.to_string()); }
                 }

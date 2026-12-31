@@ -1983,7 +1983,8 @@ impl Actor {
                     return
                 }
                 let with = match closes {
-                    None => vec![],
+                    // (words owed to a thread that joined a swarm, agents/first.rs: owed no longer in the commit that takes them)
+                    None => { let w = self.ag.world().await; if w.setting(&first::key(&self.th, &id)).is_empty() { vec![] } else { vec![first::done(&self.th, &id, now_s())] } }
                     Some((ask, _)) if !self.ag.world().await.asks.contains_key(&ask) => { let _ = reply.send(Ok(())); return }
                     Some((ask, mut ev)) => { ev.push(self.ag.pending_ev(&self.th, 0, &ask, now_s()).await); ev }
                 };

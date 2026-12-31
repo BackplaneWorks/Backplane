@@ -81,7 +81,9 @@ async fn run(hub: &Arc<Hub>, who: &Caller, job: Job) -> Result<(), String> {
             '%' => {
                 let Some(h) = hub.rpc_for("thread.create") else { continue };
                 let model = crate::settings::models::sanitize_model_now(&provider, &model);
-                let r = h.call(hub, who, &json!(0), "thread.create", &json!({"project": to, "title": title, "provider": provider, "model": model})).await.into_iter().next().unwrap_or(Value::Null);
+                // the handoff is owed from the commit that makes the thread (agents/first.rs): a hub that ends in between still gives it
+                let first = if hub.rpc_for("thread.hand").is_some() { json!({"msg": msg, "text": hand, "origin": [format!("thread:{src}"), "thread", ""], "extra": [handoff::card_event("", &format!("{act}.in"), at, &card), said(src, &act, &format!("a new thread in {name}"), at)]}) } else { Value::Null };
+                let r = h.call(hub, &inner(), &json!(0), "thread.create", &json!({"project": to, "title": title, "provider": provider, "model": model, "_first": first})).await.into_iter().next().unwrap_or(Value::Null);
                 let Some(th) = r["thread"].as_str().filter(|_| r["ok"] == true).map(str::to_string) else { failed = r["error"].as_str().unwrap_or("the new thread could not be made").to_string(); continue };
                 let modes = json!({"$":"ModesSet","id":th,"runtime":if runtime.is_empty() { "full-access" } else { &runtime },"interaction":if interaction.is_empty() { "default" } else { &interaction },"model":model,"at":at});
                 match hub.commit_many(&[modes]).await { Ok(_) => send(th.clone(), vec![handoff::card_event(&th, &format!("{act}.in"), at, &card), said(src, &act, &format!("a new thread in {name}"), at)]).await, Err(_) => Err("store write failed".into()) }

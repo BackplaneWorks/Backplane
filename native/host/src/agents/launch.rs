@@ -129,6 +129,8 @@ impl Agents {
         if !parent.is_empty() { ev.push(json!({"$":"ThreadParentSet","id":th,"parent":parent,"at":now})); ev.push(json!({"$":"SettingSet","key":format!("thread.tree.{parent}"),"value":"1","at":now})) }
         let mid = hub_id("m", now, seq + 1);
         ev.push(json!({"$":"SettingSet","key":format!("autosettle.seed.{th}"),"value":mid,"at":now}));
+        ev.push(super::first::Words::opening(&prompt).ev(&th, &mid, now)); // its words are owed from here on (agents/first.rs)
+        if !given.is_empty() { ev.push(super::first::done(super::first::LAUNCH, given, now)) } // a swarm's member: started
         if let Some(k) = once { ev.push(json!({"$":"SettingSet","key":k,"value":th,"at":now})) }
         self.commit_events(ev).await;
         if let Err(e) = self.deliver_as("user", &th, &mid, &prompt, None, vec![]).await { return fail(&format!("could not start the thread: {e}")) }

@@ -7,6 +7,7 @@ use super::post::{Heard, Pending, RoomRef};
 use super::rpc::{now_s, Bots};
 use super::world::{Room, World, THREAD};
 use super::{adopt, far::gs, xswarm};
+use crate::agents::first;
 use crate::net::far as farid;
 use crate::api::{Caller, Fut, RpcHandler};
 use crate::hub::Hub;
@@ -547,6 +548,13 @@ enum After { Nothing, Tell(String), Wake }
 pub(super) struct ClaimReq { thread: String, files: Vec<String>, mid: String, room_id: String, room_name: String, now: u64,
     /// the swarm's project folder here: what a member elsewhere's locks are named from
     root: String }
+
+/// What `thread_launch` is asked for a member that is listed under `tid`.
+fn launch_args(project: &str, prompt: &str, meta: &Value, title: &str, tid: &str, m: &Value) -> Value {
+    let mut args = json!({"project":project,"prompt":prompt,"provider":gs(meta, "provider"),"model":gs(meta, "model"),"title":title,"subthread":false,"report":false,"_id":tid});
+    if !gs(m, "account").is_empty() { args["account"] = m["account"].clone() } args
+}
+fn owe_launch(room: &str, tid: &str, by: &str, args: &Value, now: u64) -> Value { json!({"$":"SettingSet","key":first::key(first::LAUNCH, tid),"value":json!({"room":room,"by":by,"args":args}).to_string(),"at":now}) }
 
 impl Bots {
     fn arc(&self) -> Option<Arc<Bots>> { self.swarm.me.get().and_then(Weak::upgrade) }
@@ -1185,9 +1193,9 @@ impl Bots {
             adopts.push(x);
         }
         let mut joining: Vec<Option<adopt::Joining>> = vec![];
-        let (rid, plan, project, budget) = {
+        let (rid, plan, project, budget, prompts, briefs) = {
             let _tx = self.tx_lock().await;
-            let (rid, plan, project, commit_evs, budget) = {
+            let (rid, plan, project, commit_evs, budget, prompts, briefs) = {
                 let w = self.world_read().await;
                 let asked = gs(a, "project");
                 let project = if !asked.is_empty() { w.projects.iter().find(|(id, p)| !p.2 && (id.as_str() == asked || p.0.eq_ignore_ascii_case(asked))).map(|(id, _)| id.clone()) } else {
@@ -1206,6 +1214,20 @@ impl Bots {
                     if links[i].is_none() { evs.push(json!({"$":"SettingSet","key":format!("room.member.{rid}.{THREAD}{tid}"),"value":meta.to_string(),"at":now})); }
                     plan.push((tid, nm, m.clone(), links[i].clone(), meta));
                 }
+                // what each is told, and for those here the start itself, are owed from this commit on (`launch_owed`, agents/first.rs)
+                let (tier_ov, tier_extra) = (w.setting(crate::agents::tier::SETTING_TIER, ""), w.setting(crate::agents::tier::SETTING_FRONTIER_MODELS, ""));
+                // what a member of a swarm that spans machines is told besides: who runs where, and that a claim reaches every machine while files do not
+                let spans: Vec<String> = plan.iter().filter_map(|p: &(String, String, Value, Option<String>, Value)| p.3.as_deref().map(|l| format!("{} on {}", p.1, self.x_machine(l)))).collect();
+                let spans_note = if spans.is_empty() { String::new() } else { format!("\n\nThis swarm spans machines: {}; the others run on the machine it was started on. Each machine works in its own checkout of the project: a claim locks its paths for every machine, but files travel only through git, so say on the board what you pushed.", spans.join(", ")) };
+                let (mut prompts, mut briefs) = (vec![], vec![]);
+                for ((tid, nm, m, link, meta), adopted) in plan.iter().zip(&adopts) {
+                    let peers: Vec<String> = plan.iter().filter(|x| x.1 != *nm).map(|x| x.1.clone()).collect();
+                    let tier = crate::agents::tier::ModelTier::classify(gs(meta, "provider"), gs(meta, "model"), &tier_ov, &tier_extra);
+                    let mut prompt = brief_for_tier(&topic, &rid, &goal, nm, gs(m, "role"), &peers, false, tier); if adopted.is_some() { prompt.push_str(adopt::standing(false)) } prompt.push_str(&spans_note); if !seed.is_empty() { prompt.push_str(&format!("\n\nTo start with:\n{seed}")) }
+                    briefs.push(match (link, adopted) { (Some(_), _) => String::new(), (None, Some(_)) => { let (id, ev) = self.brief_owed(&rid, tid, &prompt, now); evs.push(ev); id }
+                        (None, None) => { evs.push(owe_launch(&rid, tid, by, &launch_args(&project, &prompt, meta, &member_title(nm, &topic), tid, m), now)); String::new() } });
+                    prompts.push(prompt);
+                }
                 let budget = if budgets_on(&w) { gate::swarm_budget(ms.len()).apply_patch(a.get("budget")) } else { Budget::default() };
                 let members: Vec<String> = plan.iter().filter(|p| p.3.is_none()).map(|p| format!("{THREAD}{}", p.0)).collect();
                 let set = json!({"$":"RoomSet","id":rid,"name":topic,"members":members.join("\n"),"ephemeral":false,"closed":false,"kind":"swarm","project":project,"goal":goal,"by":by,"state":"","reason":"","budget":budget,"at":now});
@@ -1214,32 +1236,23 @@ impl Bots {
                 let mut seedp = self.guard_post(&rid, &format!("Swarm started by {byname} with {}.{}{}", plan.iter().map(|p| xswarm::label(&p.1, &p.3.as_deref().map(|l| self.x_machine(l)).unwrap_or_default())).collect::<Vec<_>>().join(", "), if goal.is_empty() { String::new() } else { format!(" Goal: {goal}.") }, if seed.is_empty() { String::new() } else { format!("\n\n{seed}") }), &[], true, now);
                 seedp["from"] = json!("hub");
                 all.push(seedp);
-                (rid, plan, project, w.also(now, all), budget)
+                (rid, plan, project, w.also(now, all), budget, prompts, briefs)
             };
             if let Err(e) = self.hub.commit_many(&commit_evs).await { return fail(&format!("{e:#}")) }
-            (rid, plan, project, budget)
+            (rid, plan, project, budget, prompts, briefs)
         };
         { let _w = self.world_read().await; } // the member cache sees the room before any member's agent lists its tools
-        let names: Vec<String> = plan.iter().map(|p| p.1.clone()).collect();
         let mut started = vec![]; let mut failed = vec![]; let mut failures = vec![];
-        let (tier_ov, tier_extra) = { let w = self.world_read().await; (w.setting(crate::agents::tier::SETTING_TIER, ""), w.setting(crate::agents::tier::SETTING_FRONTIER_MODELS, "")) };
-        // what a member of a swarm that spans machines is told besides: who runs where, and that a claim reaches every machine while files do not
-        let spans: Vec<String> = plan.iter().filter_map(|p| p.3.as_deref().map(|l| format!("{} on {}", p.1, self.x_machine(l)))).collect();
-        let spans_note = if spans.is_empty() { String::new() } else { format!("\n\nThis swarm spans machines: {}; the others run on the machine it was started on. Each machine works in its own checkout of the project: a claim locks its paths for every machine, but files travel only through git, so say on the board what you pushed.", spans.join(", ")) };
         // All local ids are already on the board. Poll every launch concurrently, including
         // linked machines, and report outcomes in the requested order even if they finish out of order.
         let mut launches = Vec::with_capacity(plan.len());
-        for ((tid, nm, m, link, meta), (adopted, joining)) in plan.iter().zip(adopts.iter().zip(joining)) {
-            let peers: Vec<String> = names.iter().filter(|x| *x != nm).cloned().collect();
-            let (prov, model) = (gs(meta, "provider"), gs(meta, "model").to_string());
-            let tier = crate::agents::tier::ModelTier::classify(prov, &model, &tier_ov, &tier_extra);
-            let mut prompt = brief_for_tier(&topic, &rid, &goal, nm, gs(m, "role"), &peers, false, tier); if adopted.is_some() { prompt.push_str(adopt::standing(false)) } prompt.push_str(&spans_note); if !seed.is_empty() { prompt.push_str(&format!("\n\nTo start with:\n{seed}")) }
+        for (((tid, nm, m, link, meta), (adopted, joining)), (prompt, brief)) in plan.iter().zip(adopts.iter().zip(joining)).zip(prompts.iter().zip(&briefs)) {
             let (rid, topic, goal, project, budget) = (&rid, &topic, &goal, &project, &budget);
             launches.push(async move {
                 if let Some(link) = link {
                     let mach = self.x_machine(link);
                     let m = &match adopted { Some(a) => { let mut m = m.clone(); m["thread"] = json!(a.thread); m } None => m.clone() };
-                    let there = self.x_join(link, rid, topic, goal, budget, project, meta, m, &prompt, &member_title(nm, topic), "", &self.id("j", now)).await
+                    let there = self.x_join(link, rid, topic, goal, budget, project, meta, m, prompt, &member_title(nm, topic), "", &self.id("j", now)).await
                         .map_err(|e| (format!("{}: {e}", xswarm::label(nm, &mach)), Some(json!({"member":nm,"machine":mach,"error":e}))))?;
                     let th = farid::id(link, &there);
                     self.member_joined(rid, &th, link, meta, None).await
@@ -1247,12 +1260,11 @@ impl Bots {
                     return Ok(with_adopted(json!({"thread":th,"name":nm,"machine":mach}), adopted.as_ref()))
                 }
                 if let Some(j) = joining {
-                    return match self.onboard(j, &prompt).await { Ok(()) => Ok(with_adopted(json!({"thread":tid,"name":nm}), adopted.as_ref())),
+                    return match self.onboard(j, brief, prompt).await { Ok(()) => Ok(with_adopted(json!({"thread":tid,"name":nm}), adopted.as_ref())),
                         Err(e) => Err((format!("{nm}: {e}"), Some(json!({"member":nm,"thread":tid,"error":e})))) }
                 }
-                let mut args = json!({"project":project,"prompt":prompt,"provider":prov,"model":model,"title":member_title(nm, topic),"subthread":false,"report":false,"_id":tid});
-                if !gs(m, "account").is_empty() { args["account"] = m["account"].clone() }
-                match self.inbox.launch(by, args).await {
+                let r = self.inbox.launch(by, launch_args(project, prompt, meta, &member_title(nm, topic), tid, m)).await; self.launch_told(tid).await;
+                match r {
                     Ok(t) if &t == tid => Ok(json!({"thread":t,"name":nm})),
                     Ok(t) => Err((format!("{nm}: started as {t}, not the id the room lists"), None)),
                     Err(mut e) => {
@@ -1289,6 +1301,28 @@ impl Bots {
         (true, json!({"room":rid,"members":started,"failed":failed,"failures":failures,"note":"The swarm runs on its own: its members post on the board (room_read it), and you hear when it pauses or ends with a synthesis. swarm_control pauses, resumes, stops, adds or removes members."}))
     }
 
+    /// A member's start has been asked for and answered: owed no longer (one that started says so in its own first commit, agents/launch.rs).
+    async fn launch_told(&self, tid: &str) { let k = first::key(first::LAUNCH, tid); let open = { let w = self.world_read().await; !w.setting(&k, "").is_empty() }; if open { let _ = self.hub.commit(&first::done(first::LAUNCH, tid, now_s())).await; } }
+    /// The members the last run of this hub listed in a swarm's room and did not start: started now, unless the swarm is over, the member was taken out, or its thread is there.
+    pub(super) async fn launch_owed(self: &Arc<Self>) {
+        if crate::copy::on() || crate::guard::safe() { return }
+        let prefix = first::key(first::LAUNCH, "");
+        let owed: Vec<(String, Value)> = { let w = self.world_read().await; w.settings.entries_with_prefix(&prefix) }.into_iter().filter(|(_, v)| !v.is_empty()).filter_map(|(k, v)| Some((k.strip_prefix(&prefix)?.to_string(), serde_json::from_str(&v).unwrap_or(Value::Null)))).collect();
+        if owed.is_empty() { return }
+        let b = self.clone(); let hold = crate::guard::carry_wait();
+        tokio::spawn(async move { tokio::time::sleep(std::time::Duration::from_secs(hold)).await;
+            for (tid, v) in owed {
+                let (rid, key) = (gs(&v, "room").to_string(), format!("{THREAD}{tid}"));
+                let listed = { let w = b.world_read().await; w.room(&rid).is_some_and(|r| !r.deleted && r.state != "stopped" && r.state != "done" && r.members.contains(&key)) };
+                if !listed || b.inbox.info(&tid).await.is_some() { b.launch_told(&tid).await; continue }
+                let r = b.inbox.launch(gs(&v, "by"), v["args"].clone()).await; b.launch_told(&tid).await;
+                if let Err(e) = r {
+                    let _tx = b.tx_lock().await; let now = now_s();
+                    let evs = { let w = b.world_read().await; let nm = member_name(&w, &rid, &key); w.room(&rid).cloned().map(|r| w.also(now, vec![r.set_ev(now, |x| x.members.retain(|m| m != &key)), b.guard_post(&rid, &format!("Not started: {nm}: {}", gs(&e, "error")), &[], true, now)])) };
+                    if let Some(evs) = evs { let _ = b.hub.commit_many(&evs).await; }
+                }
+            } });
+    }
     /// The linked machine a member spec names with `machine` (a machine's name or link id): None for this machine (no `machine`, or a word that means it).
     pub(super) fn member_machine(&self, m: &Value) -> Result<Option<String>, String> {
         let word = gs(m, "machine").trim().trim_start_matches('~');
@@ -1459,10 +1493,11 @@ impl Bots {
                     json!({"$":"SettingSet","key":format!("room.joined.{}.{key}", r.id),"value":ann_id,"at":now}), json!({"$":"SettingSet","key":format!("room.heard.{}.{key}", r.id),"value":"","at":now}), ann];
                 evs.extend(ad.wake_ev(now)); let evs = w.also(now, evs); drop(w);
                 prompt.push_str(&self.board_so_far(&r).await);
+                let (brief, owed) = self.brief_owed(&r.id, &ad.thread, &prompt, now); let mut evs = evs; evs.push(owed);
                 let joining = self.joining(&r.id, &ad.thread);
                 if let Err(e) = self.hub.commit_many(&evs).await { return fail(&format!("{e:#}")) }
                 drop(_tx); { let _w = self.world_read().await; }
-                match self.onboard(joining, &prompt).await {
+                match self.onboard(joining, &brief, &prompt).await {
                     Ok(()) => (true, with_adopted(json!({"room":r.id,"thread":ad.thread,"name":nm}), Some(&ad))),
                     Err(e) => { let _tx2 = self.tx_lock().await;
                         let evs = { let w = self.world_read().await; w.room(&r.id).cloned().map(|r2| w.also(now_s(), vec![r2.set_ev(now_s(), |x| x.members.retain(|m| m != &key)), self.guard_post(&r.id, &format!("{nm} did not join: {e}"), &[], true, now_s())])) };
@@ -1491,17 +1526,18 @@ impl Bots {
                     } } }
                 let tid = self.id("t", now); let key = format!("{THREAD}{tid}");
                 let ann = self.guard_post(&r.id, &format!("{nm} joined the swarm (added by {who})."), &[], true, now); let ann_id = gs(&ann, "id").to_string();
-                let ev = w.also(now, vec![r.set_ev(now, |x| x.members.push(key.clone())),
-                    json!({"$":"SettingSet","key":format!("room.member.{}.{key}", r.id),"value":json!({"name":nm,"color":gate::color(r.members.len()),"role":gs(&m, "role"),"provider":prov,"model":model}).to_string(),"at":now}),
-                    json!({"$":"SettingSet","key":format!("room.joined.{}.{key}", r.id),"value":ann_id,"at":now}), ann]);
                 let (tier_ov, tier_extra) = (w.setting(crate::agents::tier::SETTING_TIER, ""), w.setting(crate::agents::tier::SETTING_FRONTIER_MODELS, ""));
                 let tier = crate::agents::tier::ModelTier::classify(prov, &model, &tier_ov, &tier_extra);
-                let project = r.project.clone(); drop(w);
+                let args = launch_args(&r.project, &brief_for_tier(&r.name, &r.id, &r.goal, &nm, gs(&m, "role"), &taken, true, tier), &json!({"provider":prov,"model":model}), &member_title(&nm, &r.name), &tid, &m);
+                let starter = if by.is_empty() { r.by.clone() } else { by.to_string() };
+                let ev = w.also(now, vec![r.set_ev(now, |x| x.members.push(key.clone())), owe_launch(&r.id, &tid, &starter, &args, now),
+                    json!({"$":"SettingSet","key":format!("room.member.{}.{key}", r.id),"value":json!({"name":nm,"color":gate::color(r.members.len()),"role":gs(&m, "role"),"provider":prov,"model":model}).to_string(),"at":now}),
+                    json!({"$":"SettingSet","key":format!("room.joined.{}.{key}", r.id),"value":ann_id,"at":now}), ann]);
+                drop(w);
                 if let Err(e) = self.hub.commit_many(&ev).await { return fail(&format!("{e:#}")) }
                 drop(_tx); { let _w = self.world_read().await; }
-                let mut args = json!({"project":project,"prompt":brief_for_tier(&r.name, &r.id, &r.goal, &nm, gs(&m, "role"), &taken, true, tier),"provider":prov,"model":model,"title":member_title(&nm, &r.name),"subthread":false,"report":false,"_id":tid});
-                if !gs(&m, "account").is_empty() { args["account"] = m["account"].clone() }
-                match self.inbox.launch(if by.is_empty() { &r.by } else { by }, args).await { Ok(t) => (true, json!({"room":r.id,"thread":t,"name":nm})), Err(mut e) => {
+                let started = self.inbox.launch(&starter, args).await; self.launch_told(&tid).await;
+                match started { Ok(t) => (true, json!({"room":r.id,"thread":t,"name":nm})), Err(mut e) => {
                     let _tx2 = self.tx_lock().await;
                     let evs = { let w = self.world_read().await; w.room(&r.id).cloned().map(|r2| w.also(now_s(), vec![r2.set_ev(now_s(), |x| x.members.retain(|m| m != &key))])) };
                     if let Some(evs) = evs { let _ = self.hub.commit_many(&evs).await; }

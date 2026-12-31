@@ -694,7 +694,8 @@ impl Bots {
         { let _w = self.world_read().await; } // the member cache sees the room before the agent lists its tools
         let mut args = json!({"project":project,"prompt":gs(p, "prompt"),"provider":prov,"model":model,"title":gs(p, "title"),"subthread":false,"report":false,"_id":tid});
         if p["account"].as_str().map_or(false, |a| !a.is_empty()) { args["account"] = p["account"].clone() }
-        let started = match joining { Some(j) => self.onboard(j, gs(p, "prompt")).await.map(|_| tid.clone()).map_err(|e| json!({"error":e})), None => self.inbox.launch("", args).await };
+        // (neither is owed past a restart here: the home has then said it did not start, and an agent it does not list would run)
+        let started = match joining { Some(j) => self.onboard(j, &format!("room:{room}:join:{}", self.id("j", now)), gs(p, "prompt")).await.map(|_| tid.clone()).map_err(|e| json!({"error":e})), None => self.inbox.launch("", args).await };
         match started {
             Ok(t) if t == tid => { self.x_heard(link, now); (200, json!({"ok":true,"thread":tid}).to_string()) }
             r => {
