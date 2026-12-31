@@ -1131,29 +1131,48 @@ async fn connect_outbound_with(
         .trim_start_matches('[')
         .trim_end_matches(']');
     let port = req.uri().port_u16().unwrap_or(if is_tls { 443 } else { 80 });
-    let tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect((host, port))).await??;
-    if settled(&hub.cfg.home, &link) { return Ok(()) }
-    // Once the other end has taken this one it has let go of the one in doubt, so this one is used also when the doubt is gone by then.
-    let beside = open(&hub.cfg.home, &link);
-    let _ = tcp.set_nodelay(true);
-    let life = Life::new();
-    let connector = if is_tls {
-        Connector::Rustls(tls_override.unwrap_or_else(default_tls_config))
-    } else {
-        Connector::Plain
+    let direct = async {
+        Ok::<_, anyhow::Error>(tokio::time::timeout(Duration::from_secs(10), TcpStream::connect((host, port))).await??)
     };
-    let (ws, _) = match tokio::time::timeout(
-        Duration::from_secs(10),
-        tokio_tungstenite::client_async_tls_with_config(req, Counted(tcp, life.clone()), Some(ws_config()), Some(connector)),
-    )
-    .await? {
-        Ok(x) => x,
-        Err(e) => {
-            if let tokio_tungstenite::tungstenite::Error::Http(r) = &e {
+    let unlisted = std::sync::atomic::AtomicBool::new(false);
+    let handshake = |tcp| {
+        // One signed upgrade, even if both routes reach the same hub. Its
+        // replay check prevents a late second session replacing the winner.
+        let req = req.clone();
+        let (hub, link, tls_override, unlisted) = (&hub, &link, tls_override.clone(), &unlisted);
+        async move {
+            if settled(&hub.cfg.home, link) { return Ok(None) }
+            let beside = open(&hub.cfg.home, link);
+            let life = Life::new();
+            let connector = if is_tls {
+                Connector::Rustls(tls_override.unwrap_or_else(default_tls_config))
+            } else {
+                Connector::Plain
+            };
+            let result = tokio::time::timeout(
+                Duration::from_secs(10),
+                tokio_tungstenite::client_async_tls_with_config(req, Counted(tcp, life.clone()), Some(ws_config()), Some(connector)),
+            ).await?;
+            // Keep the peer's removal notice even if the other route also fails.
+            if let Err(tokio_tungstenite::tungstenite::Error::Http(r)) = &result {
                 let body = r.body().as_deref().unwrap_or_default();
-                if r.status().as_u16() == 401 && String::from_utf8_lossy(body).trim() == super::peering::UNLISTED { hub.mirrors().set_unlisted(&link, true); hub.mirrors().publish(&hub).await; }
+                if r.status().as_u16() == 401 && String::from_utf8_lossy(body).trim() == super::peering::UNLISTED {
+                    unlisted.store(true, Ordering::Relaxed);
+                }
             }
-            return Err(e.into());
+            Ok(Some((result?.0, life, beside)))
+        }
+    };
+    let proxy = super::proxy::peer_proxy(host, is_tls);
+    let (ws, life, beside) = match super::proxy::dial(host, port, proxy, Duration::from_secs(20), direct, handshake).await {
+        Ok(Some(result)) => result,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            if unlisted.load(Ordering::Relaxed) {
+                hub.mirrors().set_unlisted(&link, true);
+                hub.mirrors().publish(&hub).await;
+            }
+            return Err(e);
         }
     };
     if !beside && open(&hub.cfg.home, &link) {

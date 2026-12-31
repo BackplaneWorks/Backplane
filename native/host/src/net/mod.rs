@@ -63,6 +63,7 @@ mod wire_budget;
 pub mod peerhttp;
 pub mod peering;
 pub mod peers;
+pub(crate) mod proxy;
 pub mod qr;
 pub mod routes;
 pub mod rpc;
