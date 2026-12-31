@@ -82,3 +82,13 @@ async fn streamed(ag: &Agents, n: u64) { let end = Instant::now() + Duration::fr
     }
 }
 fn hub_queue(hub: &Hub, msg: &str) -> bool { hub.store.all().iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).fold(false, |q, e| match e["$"].as_str() { Some("TurnQueued") if e["msg"] == msg => true, Some("QueueTakenOne") if e["msg"] == msg => false, Some("QueueTaken") => false, _ => q }) }
+/// The agent's own words to the person (`thread_reply`): it is told when nobody can see them, and said again they are there once.
+#[tokio::test(flavor = "multi_thread")] async fn an_agents_reply_the_log_did_not_take_is_an_error_to_the_agent_and_is_posted_once_when_said_again() {
+    let sd = dir("ns-say-bin"); script(&sd, "claude", RECORDS); let (hub, ag, _h, _w) = start("ns-say", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    assert_eq!(send(&hub, "m-1", "zq long work").await["ok"], true); lines_at_least(&sd, 1).await;
+    let say = || rpc_mcp(&ag, T1, "", "tools/call", json!({"name":"thread_reply","arguments":{"text":"zq halfway"}})); let from = len(&hub).await;
+    full(&hub, true); let (_, r) = say().await; full(&hub, false);
+    assert_eq!(r["result"]["isError"], true, "{r}"); assert!(r.to_string().contains(NOT_STORED) && r.to_string().contains("The person has not seen it"), "{r}"); assert!(ag.world().await.running(T1), "the turn goes on");
+    let (_, r) = say().await; assert_eq!(r["result"]["isError"], false, "{r}");
+    assert_eq!(log_from(&hub, from).await.iter().filter(|e| is(e, "MessagePosted") && e["text"] == "zq halfway").count(), 1); ag.shutdown();
+}
