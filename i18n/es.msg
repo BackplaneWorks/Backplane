@@ -7591,3 +7591,5 @@ viewer.live.watch = Ver
 routine.zone.unknown = No se reconoce la zona horaria «{zone}». Elige otra zona horaria.
 
 settings.update.unchecked = Aún no se han buscado actualizaciones.
+
+settings.restore.skipped = Algunos ajustes no eran válidos o compatibles. Se omitieron {count} entradas.

@@ -183,7 +183,20 @@ impl RpcHandler for BackupRpc {
                 "export" => ok(document(&settings_sync::collect(hub))),
                 "restore" => match entries_of(&p["doc"]) {
                     Err(e) => err(e),
-                    Ok(m) => match settings_sync::apply_remote(hub, &m).await { Ok(n) => { if n > 0 { settings_sync::push_now(hub.clone()) } ok(json!({"restored": n})) } Err(e) => err(e) },
+                    Ok(m) => match settings_sync::apply_remote(hub, &m).await {
+                        Ok(n) => {
+                            if n > 0 { settings_sync::push_now(hub.clone()) }
+                            let skipped = p["doc"]["entries"].as_object().unwrap().len() - m.len();
+                            let mut result = json!({"restored":n, "unchanged":m.len()-n, "skipped":skipped});
+                            if skipped > 0 {
+                                let lang = hub.setting("lang").await.unwrap_or_default();
+                                result["warning"] = json!(crate::present::layout::catalog_text("settings.restore.skipped", &lang)
+                                    .unwrap().replace("{count}", &skipped.to_string()));
+                            }
+                            ok(result)
+                        }
+                        Err(e) => err(e),
+                    },
                 },
                 o => err(format!("unknown settings.backup op {o:?}")),
             }
@@ -196,6 +209,24 @@ mod tests {
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
     use std::io::Read;
+
+    #[tokio::test]
+    async fn r96_restore_counts_rejected_entries_separately() {
+        let h = hub("skipped").await;
+        h.commit(&json!({"$":"SettingSet","key":"theme","value":"dark","at":10})).await.unwrap();
+        let p = json!({"op":"restore","doc":{"v":1,"entries":{
+            "theme":{"value":"light","at":5},"lang":{"value":"ja","at":12},
+            "sidebar.groups":{"value":"x".repeat(4100),"at":12}
+        }}});
+        let who = Caller { gen:"test".into(),client:1 };
+        let a = BackupRpc.call(&h.hub,&who,&json!(1),"settings.backup",&p).await;
+        let r = &a[0]["result"];
+        assert_eq!(r["restored"],1);
+        assert_eq!(r["unchanged"],1);
+        assert_eq!(r["skipped"],1);
+        assert!(r["warning"].as_str().unwrap().contains('1'));
+        assert_eq!(h.setting("theme").await.as_deref(),Some("dark"));
+    }
 
     async fn hub(tag: &str) -> crate::hub::TestHub {
         let dir = crate::plat::tmp::dir(&format!("settings-backup-{tag}"));

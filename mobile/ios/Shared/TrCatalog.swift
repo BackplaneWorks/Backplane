@@ -7395,6 +7395,7 @@ viewer.live.follow	Follow the agent	エージェントを追従	Seguir al agente
 viewer.live.watch	Watch	見る	Ver
 routine.zone.unknown	Unknown time zone “{zone}”. Choose a different time zone.	タイムゾーン「{zone}」が見つかりません。別のタイムゾーンを選んでください。	No se reconoce la zona horaria «{zone}». Elige otra zona horaria.
 settings.update.unchecked	No update check yet.	まだ更新を確認していません。	Aún no se han buscado actualizaciones.
+settings.restore.skipped	Some settings were invalid or unsupported. Entries skipped: {count}.	無効な設定または未対応の設定があったため、{count} 件をスキップしました。	Algunos ajustes no eran válidos o compatibles. Se omitieron {count} entradas.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11692,4 +11693,7 @@ settings.update.unchecked	No update check yet.	まだ更新を確認していま
 
     /// routine.zone.unknown = Unknown time zone “{zone}”. Choose a different time zone.
     static func routine_zone_unknown(zone: String) -> String { f("routine.zone.unknown", ["zone": zone]) }
+
+    /// settings.restore.skipped = Some settings were invalid or unsupported. Entries skipped: {count}.
+    static func settings_restore_skipped(count: String) -> String { f("settings.restore.skipped", ["count": count]) }
 }
