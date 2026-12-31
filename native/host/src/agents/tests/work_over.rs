@@ -23,7 +23,7 @@ fn tale(ev: &[Value], sd: &Path) -> String { let mut s: String = ev.iter().rev()
 async fn open_rows(ag: &Arc<Agents>) -> usize { ag.tool_work_list(T1).await.1["work"].as_array().unwrap().len() }
 async fn quiet(ag: &Arc<Agents>) { let end = Instant::now() + Duration::from_secs(30); while (open_rows(ag).await > 0 || ag.world().await.running(T1)) && Instant::now() < end { tokio::time::sleep(Duration::from_millis(50)).await } assert_eq!(open_rows(ag).await, 0) }
 /// A job as a hub before this one left it: alive, with its own exit file; and what reaps it, as init does.
-#[cfg(unix)] fn left(home: &Path, id: &str, cmd: &str, lock: Option<&std::fs::File>) -> (String, std::thread::JoinHandle<()>) {
+#[cfg(unix)] pub(super) fn left(home: &Path, id: &str, cmd: &str, lock: Option<&std::fs::File>) -> (String, std::thread::JoinHandle<()>) {
     let d = home.join("work").join(id); std::fs::create_dir_all(&d).unwrap(); let out = std::fs::File::create(d.join("out")).unwrap();
     let mut c = std::process::Command::new("sh"); c.args(["-c", work::PLAIN_WORK_WRAPPER]).env(work::WORK_CMD_ENV, cmd).env(work::WORK_EXIT_ENV, d.join("exit")).env(work::WORK_ID_ENV, id).stdout(out).stderr(std::process::Stdio::null());
     crate::plat::proc::own_group(&mut c);

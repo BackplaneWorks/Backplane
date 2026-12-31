@@ -378,7 +378,7 @@ impl Agents {
                     work_say = Some(text(&bg::work_title(&l), "cancelled", ""));
                     (true, json!({"id":id,"state":"cancelled"}))
                 }
-                Some(l) if !bg::ended(&l) => {
+                Some(l) if bg::alive(&l) => { // also one whose time is over: it still runs
                     self.put_rows(thread, &bg::set(&rows, &id, "cancelling")).await;
                     if let Some(c) = self.works.lock().unwrap_or_else(|e| e.into_inner()).get(&id) { let _ = c.stop.send(true); }
                     (true, json!({"id":id,"state":"cancelling"}))
