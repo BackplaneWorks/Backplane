@@ -1377,6 +1377,40 @@ struct EndDone(Arc<HistEnds>);
 impl Drop for EndDone { fn drop(&mut self) { self.0.n.fetch_sub(1, Relaxed); self.0.done.notify_waiters() } }
 /// `Actor::before`.
 struct Before { flags: [bool; 5], cx: Cx, names: [String; 6], limit_seen: Option<crate::settings::fallback::Limit>, given: given::Given, owed: Vec<(String, String)>, tries: u32 }
+/// Finished output that the log refused. Never replay a command, a question,
+/// a tool call or a setting from a failed batch. Bound both text and row count.
+#[derive(Default)]
+struct UnsavedOutput {
+    rows: Vec<Value>,
+    bytes: usize,
+    warned: bool,
+}
+impl UnsavedOutput {
+    fn keep(&mut self, events: impl Iterator<Item = Value>, th: &str, ag: &Agents) {
+        for e in events {
+            if e["thread"] != th { continue }
+            if e["$"] == "TurnChanged" && e["_end"] == true {
+                // A new turn cannot be accepted until the previous end is saved.
+                if !self.rows.iter().any(|r| r["$"] == "TurnChanged") { self.rows.push(e) }
+                continue
+            }
+            if e["$"] == "MessagePosted" && e["role"] == "assistant" {
+                let n = e["text"].as_str().map_or(0, str::len) + e["msg"].as_str().map_or(0, str::len);
+                if self.rows.len() < 64 && self.bytes + n <= LIVE_CAP {
+                    self.bytes += n;
+                    self.rows.push(e);
+                    continue
+                }
+            } else if e["$"] != "ActivityLogged" { continue }
+            if self.warned { continue }
+            self.warned = true;
+            let now = now_s();
+            self.rows.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("io", now, ag.seq()),
+                "tone":"error","kind":"storage","summary":"Backplane could not save all of the agent’s output. Check the free space on disk.","at":now}));
+        }
+    }
+}
+
 struct Actor {
     hist_ends: Arc<HistEnds>, /** the Stops there were when the command being handled began (`HistEnds::stop_gen`) */ stops_then: u64, /** a Stop ended the last start while it chose its login */ cut: bool, /** a Stop stands behind the message being handled */ late: bool, /** its effort and speed, as they were when it was taken in */ dials: Option<(String, String)>, /** the person's messages a Stop took back before an agent got them, and whether each was still in the queue: `interrupt` names them */ back: Vec<(String, bool)>,
     /** the hand-overs the turn being started takes along: put back when a Stop ends its start */ owed: Vec<(String, String)>,
@@ -1421,6 +1455,7 @@ struct Actor {
     into: bool,
     /// what a Stop wrote and the log did not take (`stop_said`)
     stop_owed: Vec<Value>,
+    output_owed: UnsavedOutput,
     /// Set when the live Claude process reported that Backplane's own MCP server (`backplane`) failed or
     /// disconnected (e.g. `failedMcpServers` / `deferred_tools_delta` / disconnected tool error). Because Claude
     /// Code does not rediscover a failed HTTP MCP server inside the same process (claude-code#101280), the turn is
@@ -1661,7 +1696,7 @@ async fn suggests(ag: &Agents, th: &str, by_person: bool, prog: &std::path::Path
 }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { mode_asked: vec![], into: false, stop_owed: vec![], tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { mode_asked: vec![], into: false, stop_owed: vec![], output_owed: Default::default(), tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -1679,7 +1714,7 @@ impl Actor {
             && self.pacing.is_none()
             && self.prog.pend.is_empty()
             && self.live.is_empty()
-            && self.stop_owed.is_empty()
+            && self.stop_owed.is_empty() && self.output_owed.rows.is_empty()
             && !self.next_ride
             && self.acct_tries == 0
             && self.writer_lock_tries == 0
@@ -1764,7 +1799,7 @@ impl Actor {
                 _ = tokio::time::sleep_until(tsk.unwrap_or_else(Instant::now).into()), if tsk.is_some() => { self.task_stops_due().await }
                 _ = tokio::time::sleep_until(mode.unwrap_or_else(Instant::now).into()), if mode.is_some() => { self.mode_silent(Instant::now()).await }
                 _ = tokio::time::sleep_until(held.unwrap_or_else(Instant::now).into()), if held.is_some() => { self.held_go().await }
-                _ = tick.tick(), if self.cx.running || !self.prog.pend.is_empty() || !self.stop_owed.is_empty() => { if now_s() % 5 == 0 { self.stop_said().await; } self.beat().await }
+                _ = tick.tick(), if self.cx.running || !self.prog.pend.is_empty() || !self.stop_owed.is_empty() || !self.output_owed.rows.is_empty() => { if now_s() % 5 == 0 { self.stop_said().await; } self.beat().await }
             }
         }
         self.stop().await;
@@ -1853,8 +1888,11 @@ impl Actor {
     }
 
     /// False: the log took none of it. Who is told "ok" for it must look; for the turn's own lines nobody waits.
-    async fn commit(&mut self, mut ev: Vec<Value>) -> bool {
-        if ev.is_empty() { return true }
+    async fn commit(&mut self, ev: Vec<Value>) -> bool { self.write_events(ev, false).await }
+
+    async fn write_events(&mut self, mut ev: Vec<Value>, agent_output: bool) -> bool {
+        let retry = !agent_output && !self.output_owed.rows.is_empty();
+        if ev.is_empty() && !retry { return true }
         let turn = ev.iter().rev().find(|e| e["$"] == "TurnChanged" && e["thread"] == self.th.as_str() && !(e["state"] == "interrupted" && e["failover"] == true)).and_then(|e| e["state"].as_str()).unwrap_or("").to_string();
         match turn.as_str() { "" => {} "running" => { self.given_load().await; self.given.begins() } st => self.given.over(st) }
         // a batch torn by a power cut: a message is listed before it stands in the thread, and let go only after its turn is over
@@ -1879,13 +1917,14 @@ impl Actor {
                 }
                 true
             });
-            if ev.is_empty() { return true }
+            if ev.is_empty() && !retry { return true }
         }
         // Deduplicate `"Claude stream"` `allowance.claude` commits at hub scope so concurrent
         // Claude actors and fresh turns do not storm identical window snapshots seconds apart.
         lines::filter_claude_stream_allowance(&self.ag.hub, &mut ev).await;
-        if ev.is_empty() { return true }
-        if ev.iter().any(|e| e["$"] == "TurnChanged" && matches!(e["state"].as_str(), Some("completed" | "interrupted"))) && !mcp::answer_unread(&*self.ag.world().await, &self.th).is_empty() {
+        if ev.is_empty() && !retry { return true }
+        // (an end that waited for space counts here, in the write that takes it along)
+        if ev.iter().chain(&self.output_owed.rows).any(|e| e["$"] == "TurnChanged" && matches!(e["state"].as_str(), Some("completed" | "interrupted"))) && !mcp::answer_unread(&*self.ag.world().await, &self.th).is_empty() {
             ev.push(set(format!("ask.last.{}", self.th), String::new(), now_s())); // the turn that read the answer is over
         }
         // halt.rs: a turn that ends on a full context says so in plain words, with its card
@@ -1907,8 +1946,21 @@ impl Actor {
                 }
             }
         }
+        // Already handled by the actor. Put them before later writes without
+        // ending the turn in the actor a second time.
+        let prior = self.output_owed.rows.len();
+        if prior > 0 { ev.splice(..0, self.output_owed.rows.drain(..)); }
         self.ag.stats.events.fetch_add(ev.len() as u64, Relaxed);
-        if let Err(e) = self.ag.hub.commit_many(&ev).await { self.ag.stats.commit_errors.fetch_add(1, Relaxed); eprintln!("agents: {}: could not write {} events: {e:#}", self.th, ev.len()); self.given.unsaid(said); self.work_last |= last; return false }
+        if let Err(e) = self.ag.hub.commit_many(&ev).await {
+            self.ag.stats.commit_errors.fetch_add(1, Relaxed);
+            eprintln!("agents: {}: could not write {} events: {e:#}", self.th, ev.len());
+            self.given.unsaid(said);
+            self.work_last |= last;
+            if prior > 0 { self.output_owed.rows.extend(ev.drain(..prior)); }
+            if agent_output { self.output_owed.keep(ev.into_iter(), &self.th, &self.ag); }
+            return false
+        }
+        if prior > 0 { self.output_owed = UnsavedOutput::default(); }
         true
     }
     /// What a message changes here before it is stored.
@@ -2569,7 +2621,8 @@ impl Actor {
                 let pend = self.ag.pending_ev(&self.th, 1, "", now_s()).await;
                 self.ag.driver_asks.lock().unwrap().insert(ask.clone(), self.th.clone());
                 self.asked.insert(ask.clone(), req);
-                if self.ag.hub.commit_many(&[ev, pend]).await.is_err() {
+                // A reply waiting for space must precede the question, even if this is the first successful write.
+                if !self.commit(vec![ev, pend]).await {
                     self.ag.driver_asks.lock().unwrap().remove(&ask);
                     if let Some(req) = self.asked.remove(&ask) {
                         self.permission_reply(&req, mcp::perm_deny("Could not publish the request"));
@@ -2793,7 +2846,7 @@ impl Actor {
         }
         if clear { self.live_close().await }
         let failed_turn = events.iter().any(|e| e["$"] == "TurnChanged" && e["state"] == "failed");
-        self.commit(events).await;
+        self.write_events(events, true).await;
         // If retry_writer_lock returns false (e.g. thread archived/hub stopped), `gone()` still terminates the turn.
         if writer_lock && self.retry_writer_lock().await { return }
         if lost && self.session_lost().await { return }
@@ -3226,7 +3279,7 @@ impl Actor {
         if let Some(info) = failure { self.tag_worker_failure(&mut ev, info).await }
         if ended && self.codex && kind == "exit" { if let Some(p) = self.partial(now) { ev.insert(0, p) } }
         if ended && !self.last_user.is_empty() { ev.push(set(format!("failed.{}", self.last_user), "1".into(), now)) } // writes failed.<msg> for an agent-gone end, not for a spawn failure
-        self.live_close().await; self.commit(ev).await; self.cx.running = false; self.writer_lock_tries = 0; self.jobs_end();
+        self.live_close().await; self.write_events(ev, ended).await; self.cx.running = false; self.writer_lock_tries = 0; self.jobs_end();
     }
 
     /// Hub.interrupt: only a running turn is stopped (or a second Stop / Stop with hung background shells escalates immediately).
@@ -3235,7 +3288,7 @@ impl Actor {
     /// Err: the agent is stopped, but the log did not take it (`STOP_NOT_STORED`).
     async fn interrupt(&mut self) -> Result<(), String> {
         self.ag.stats.interrupts.fetch_add(1, Relaxed);
-        if !self.stop_owed.is_empty() && !self.cx.running { // the agent is stopped already: only the log does not know
+        if !self.cx.running && (!self.stop_owed.is_empty() || turn_end(&self.output_owed.rows).is_some()) { // the agent is stopped already: only the log does not know
             if self.interrupt_deadline.is_some() { self.interrupt_escalate(true).await }
             return if self.stop_said().await { Ok(()) } else { Err(STOP_NOT_STORED.into()) }
         }
@@ -3303,9 +3356,9 @@ impl Actor {
         else if let Some(p) = &self.live_proc { self.interrupt_deadline = Some((p.pid, Instant::now() + interrupt_grace())); }
         if kept { Ok(()) } else { Err(STOP_NOT_STORED.into()) }
     }
-    /// What a Stop could not save, ahead of whatever the log takes next from this thread: the turn's end, and the text its agent had written by then.
+    /// Retry the previous output and Stop on the timer and before a new message.
     async fn stop_said(&mut self) -> bool {
-        if self.stop_owed.is_empty() { return true }
+        if self.stop_owed.is_empty() && self.output_owed.rows.is_empty() { return true }
         let ev = self.stop_owed.clone(); if !self.commit(ev).await { return false } self.stop_owed.clear(); true
     }
 
@@ -3398,7 +3451,7 @@ impl Actor {
             if l.trim().is_empty() { continue }
             let Ok(v) = serde_json::from_str::<Value>(&crate::store::clean(&l)) else { self.ag.stats.bad_lines.fetch_add(1, Relaxed); continue };
             // a question and its end are written as they are read: what the agent wrote before goes first
-            if (v["type"] == "control_request" || v["type"] == "control_cancel_request") && !events.is_empty() { if clear { self.live_close().await } self.commit(std::mem::take(&mut events)).await; }
+            if (v["type"] == "control_request" || v["type"] == "control_cancel_request") && !events.is_empty() { if clear { self.live_close().await } self.write_events(std::mem::take(&mut events), true).await; }
             if v["type"] == "control_request" && v["request"]["subtype"] == "can_use_tool" {
                 self.permission_request(v).await;
                 continue;
@@ -3556,7 +3609,7 @@ impl Actor {
         if clear { self.live_close().await; }
         // the guess goes after the turn's end, which newer Claudes say after the result (cmds.rs)
         let guess = if !self.cx.running && !self.cmds.open("") { self.guess.take() } else { None };
-        self.commit(events).await;
+        self.write_events(events, true).await;
         if let Some(text) = guess {
             let asked = crate::present::suggest::on(&self.ag.hub.setting(crate::present::suggest::ON).await.unwrap_or_default());
             let same = self.ag.world().await.threads.get(&self.th).is_some_and(|t| t.session == self.cx.session); // (not once the thread was given another session: another account)
@@ -3590,7 +3643,7 @@ impl Actor {
             let text = String::new(); ev.extend(self.cx.end(code, &text, at)); if code == 4 && !self.last_user.is_empty() { ev.push(set(format!("failed.{}", self.last_user), "1".into(), at)) }
             self.live_close().await;
         }
-        self.commit(ev).await;
+        self.write_events(ev, true).await;
         if self.mcp_disconnected && !self.cx.running && !self.cmds.open("") {
             self.recycle_mcp_disconnected(at).await;
         }
