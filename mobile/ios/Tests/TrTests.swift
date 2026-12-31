@@ -205,6 +205,17 @@ check(!Tr.dateTime(ms: Double(dec30_2026_ms), locale: us, timeZone: ny, now: now
 check(Tr.dateTime(ms: Double(jan01_2027_ms), locale: us, timeZone: ny, now: nowNy2026).contains("2027"), "dateTime other year in NY includes year", Tr.dateTime(ms: Double(jan01_2027_ms), locale: us, timeZone: ny, now: nowNy2026))
 check(Tr.dateTime(ms: Double(dec30_2026_ms), locale: us, timeZone: utc, now: nowNy2026).contains("2026"), "dateTime same instant in UTC includes 2026", Tr.dateTime(ms: Double(dec30_2026_ms), locale: us, timeZone: utc, now: nowNy2026))
 
+// Live locale (24-hour clock / region) and system time zone changes flush cached formatters and calendars
+check(StampFormatCache.cachedFormatterCount > 0 && StampFormatCache.cachedCalendarCount > 0, "formatters and calendars are cached after formatting", "\(StampFormatCache.cachedFormatterCount)/\(StampFormatCache.cachedCalendarCount)")
+NotificationCenter.default.post(name: NSLocale.currentLocaleDidChangeNotification, object: nil)
+check(StampFormatCache.cachedFormatterCount == 0 && StampFormatCache.cachedCalendarCount == 0, "currentLocaleDidChangeNotification clears cached formatters and calendars", "\(StampFormatCache.cachedFormatterCount)/\(StampFormatCache.cachedCalendarCount)")
+let afterLocaleReset = Tr.dateTime(ms: Double(jan01_2027_ms), locale: us, timeZone: ny, now: nowNy2026)
+check(afterLocaleReset.contains("2027") && StampFormatCache.cachedFormatterCount == 1, "formatting after locale change rebuilds cache", afterLocaleReset)
+NotificationCenter.default.post(name: .NSSystemTimeZoneDidChange, object: nil)
+check(StampFormatCache.cachedFormatterCount == 0 && StampFormatCache.cachedCalendarCount == 0, "NSSystemTimeZoneDidChange clears cached formatters and calendars", "\(StampFormatCache.cachedFormatterCount)/\(StampFormatCache.cachedCalendarCount)")
+let afterTzReset = dStampFormat(ms: jan01_2027_ms, lang: "en", timeZone: ny, now: nowNy2026)
+check(afterTzReset == "Fri 1 Jan 2027 00:30" && StampFormatCache.cachedFormatterCount == 1, "formatting after time zone change rebuilds cache", afterTzReset)
+
 // Settings, Machines: whether the bot may run builds and tools on a paired machine (the hub's English, the names filled in), and its buttons
 let toolsSaid: [(String, String, String)] = [
     ("Bub can run builds and tools on hub-b", "Bub は hub-b でビルドやツールを実行できます", "Bub puede ejecutar compilaciones y herramientas en hub-b"),
