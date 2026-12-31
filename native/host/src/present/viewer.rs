@@ -1203,7 +1203,8 @@ fn normalize_sheet_file(root: &str, file: &str) -> Option<String> {
         let eq = if r_win || f_win { rs.eq_ignore_ascii_case(fs) } else { rs == fs };
         if !eq { return None; }
     }
-    let clean_file = format!("{f_pre}{}", f_segs.join("/"));
+    let root_base = root.trim_end_matches(['/', '\\']);
+    let clean_file = format!("{root_base}/{}", f_segs[r_segs.len()..].join("/"));
     let lower = clean_file.to_ascii_lowercase();
     if !(lower.ends_with(".kicad_sch") || lower.ends_with(".schdoc")) { return None; }
     Some(clean_file)
@@ -5113,9 +5114,10 @@ mod tests {
         assert_eq!(normalize_sheet_file("/proj", ""), Some(String::new()));
         assert_eq!(normalize_sheet_file("/proj", "/proj/sub/power.kicad_sch").as_deref(), Some("/proj/sub/power.kicad_sch"));
         assert_eq!(normalize_sheet_file("/proj/", "/proj/sub/../shared/reg.kicad_sch").as_deref(), Some("/proj/shared/reg.kicad_sch"));
-        assert_eq!(normalize_sheet_file(r"C:\proj", r"c:\proj\sub\io.kicad_sch").as_deref(), Some("C:/proj/sub/io.kicad_sch"));
-        assert_eq!(normalize_sheet_file(r"C:\proj\", r"C:\proj\sub\..\top.SCHDOC").as_deref(), Some("C:/proj/top.SCHDOC"));
-        assert_eq!(normalize_sheet_file(r"\\srv\share\proj", r"\\srv\share\proj\sub\io.kicad_sch").as_deref(), Some("//srv/share/proj/sub/io.kicad_sch"));
+        assert_eq!(normalize_sheet_file(r"C:\proj", r"c:\proj\sub\io.kicad_sch").as_deref(), Some(r"C:\proj/sub/io.kicad_sch"));
+        assert_eq!(normalize_sheet_file(r"C:\proj", "c:/proj/sub/io.kicad_sch").as_deref(), Some(r"C:\proj/sub/io.kicad_sch"));
+        assert_eq!(normalize_sheet_file(r"C:\proj\", r"C:\proj\sub\..\top.SCHDOC").as_deref(), Some(r"C:\proj/top.SCHDOC"));
+        assert_eq!(normalize_sheet_file(r"\\srv\share\proj", r"\\srv\share\proj\sub\io.kicad_sch").as_deref(), Some(r"\\srv\share\proj/sub/io.kicad_sch"));
         assert!(normalize_sheet_file(r"\\srv\share\proj", r"\\srv\other\proj\sub\io.kicad_sch").is_none());
         assert!(normalize_sheet_file("/proj", "/proj/../etc/evil.kicad_sch").is_none());
         assert!(normalize_sheet_file("/proj", "/other/power.kicad_sch").is_none());

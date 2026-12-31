@@ -227,11 +227,17 @@ pub fn boards_of(pro: &str) -> u64 {
 
 /// The schematic files of a project: its root sheet and every sheet it reaches (once each, at most MAX_SHEETS), with their bytes.
 pub fn read_sheets(root: &str) -> Vec<bom::Sheet> {
-    let (mut todo, mut seen, mut out): (VecDeque<String>, HashSet<String>, Vec<bom::Sheet>) = (VecDeque::from([root.to_string()]), HashSet::from([root.to_string()]), vec![]);
+    let (mut todo, mut seen, mut out): (VecDeque<String>, HashSet<String>, Vec<bom::Sheet>) = (
+        VecDeque::from([root.to_string()]),
+        HashSet::from([plotread::sheet_key(root)]),
+        vec![],
+    );
     while let Some(p) = todo.pop_front() {
         if out.len() >= MAX_SHEETS { break }
         let Ok(bs) = crate::plat::read_file(&p) else { continue };
-        for (_, f) in plotread::kids(&p, &bs).sheets { if seen.insert(f.clone()) { todo.push_back(f) } }
+        for (_, f) in plotread::kids(&p, &bs).sheets {
+            if seen.insert(plotread::sheet_key(&f)) { todo.push_back(f) }
+        }
         out.push(bom::Sheet { path: p, text: bs });
     }
     out
@@ -656,8 +662,8 @@ mod tests {
         std::fs::write(&b, "(kicad_sch (version 20250114) (sheet (at 0 0) (size 10 10) (uuid \"s2\") (property \"Sheetname\" \"A\" (at 0 0 0)) (property \"Sheetfile\" \"a.kicad_sch\" (at 0 0 0))))").unwrap();
         let shs = read_sheets(a.to_str().unwrap());
         assert_eq!(shs.len(), 2);
-        assert_eq!(shs[0].path, a.to_str().unwrap());
-        assert_eq!(shs[1].path, b.to_str().unwrap());
+        assert_eq!(std::path::Path::new(&shs[0].path), a.as_path());
+        assert_eq!(std::path::Path::new(&shs[1].path), b.as_path());
     }
     #[test] fn a_part_number_alone_does_not_distinguish_the_makers_of_a_555() {
         let v: Value = serde_json::from_str(include_str!("parts_fixtures/batch.json")).unwrap();

@@ -1940,7 +1940,7 @@ mod tests {
     #[test]
     fn files_of_single_walk_and_names_answer_cache_parity_and_bench() {
         let d = crate::plat::tmp::dir("xprobe-single-walk-bench");
-        let bdir = d.join("boards/amp");
+        let bdir = d.join("boards").join("amp");
         std::fs::create_dir_all(&bdir).unwrap();
         let pro = bdir.join("amp.kicad_pro");
         let pcb = bdir.join("amp.kicad_pcb");

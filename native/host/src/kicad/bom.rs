@@ -88,24 +88,25 @@ fn sheet(project: &str, sh: &Sheet) -> Vec<Part> {
 /// counted once per placement, its parts named as Altium names them on the board by default ($Component_$RoomName: `IC1_CAN1`).
 fn altium_parts(shs: &[Sheet]) -> Vec<Part> {
     use std::collections::HashMap;
-    let kids: HashMap<&str, Vec<(String, String)>> = shs.iter().map(|s| (s.path.as_str(), super::plotread::kids(&s.path, &s.text).sheets)).collect();
+    let kids: HashMap<String, Vec<(String, String)>> = shs.iter().map(|s| (super::plotread::sheet_key(&s.path), super::plotread::kids(&s.path, &s.text).sheets)).collect();
     // each sheet's placements: the suffixes its parts get ("" for the root and for a sheet placed once along a single path)
     let mut inst: HashMap<String, Vec<String>> = HashMap::new();
     let Some(root) = shs.first() else { return vec![] };
-    let mut todo = vec![(root.path.clone(), String::new(), 0)];
+    let mut todo = vec![(super::plotread::sheet_key(&root.path), String::new(), 0)];
     while let Some((p, suffix, depth)) = todo.pop() {
         inst.entry(p.clone()).or_default().push(suffix.clone());
         if depth > 16 { continue }
-        let ks = kids.get(p.as_str()).cloned().unwrap_or_default();
+        let ks = kids.get(&p).cloned().unwrap_or_default();
         for (name, f) in &ks {
-            let many = ks.iter().filter(|(_, g)| g == f).count() > 1 || !suffix.is_empty();
-            todo.push((f.clone(), if many { format!("{suffix}_{name}") } else { String::new() }, depth + 1));
+            let fk = super::plotread::sheet_key(f);
+            let many = ks.iter().filter(|(_, g)| super::plotread::sheet_key(g) == fk).count() > 1 || !suffix.is_empty();
+            todo.push((fk, if many { format!("{suffix}_{name}") } else { String::new() }, depth + 1));
         }
     }
     let mut out = vec![];
     for sh in shs {
         let ps = altium_sheet(sh);
-        let sfx = inst.get(&sh.path).cloned().unwrap_or_else(|| vec![String::new()]);
+        let sfx = inst.get(&super::plotread::sheet_key(&sh.path)).cloned().unwrap_or_else(|| vec![String::new()]);
         let mut seen = std::collections::HashSet::new();
         for s in sfx { if !seen.insert(s.clone()) { continue } for p in &ps { let mut q = p.clone(); q.reference = format!("{}{s}", p.reference); out.push(q) } }
     }
