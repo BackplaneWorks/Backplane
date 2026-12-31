@@ -1,7 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { EntryItem } from "../src/chat";
 import type { PendingAttachment } from "../src/composer";
-import { discard, Outgoing, sendAgain, sendMessage, takeBack, type ReplyTarget, type SendMessageContext, type WirePicture } from "../src/send-message";
+import { discard, Outgoing, sendAgain, sendMessage, takeBack, withFiles, type ReplyTarget, type SendMessageContext, type WirePicture } from "../src/send-message";
 import { HubRpcError } from "../src/ws";
 import { claimLeft, SentOnce, withoutLeft } from "../src/sent-once";
 
@@ -877,4 +877,26 @@ test("a message with files is carried by the page until it is sent, has failed o
   failed.uploadCalls[0].defer.reject(new Error("too large"));
   await Promise.all(failed.pendingSends);
   expect([failed.outgoing.get("cid-1")!.entry.localState, failed.outgoing.carries()]).toEqual(["failed", false]);
+});
+
+test("a message is the same one with other spaces around it: once at the hub, and its draft goes when it turns up", () => {
+  const sent = new SentOnce();
+  let n = 0;
+  const start = (text: string) => sent.start({ thread: "t", text, reply: "", parts: [] }, () => `c${++n}`);
+  expect(start("    go()\n")).toBe("c1");
+  sent.failed("c1");
+  expect(start("go()")).toBe("c1");
+  sent.failed("c1");
+  // the words that went out last are the ones a late arrival is compared with
+  expect(sent.arrived("t", [{ id: "c1" }]).map((s) => s.text)).toEqual(["go()"]);
+  expect(start("    go()\n")).toBe("c2");
+  const { composer } = createHarness();
+  composer.setDraft("    go()\n");
+  const holds = (text: string) => ComposerView.prototype.holds.call({ textarea: { value: composer.getDraft() }, attachments: [] } as never, text, []);
+  expect([holds("    go()\n"), holds("go()"), holds("go(1)")]).toEqual([true, true, false]);
+});
+
+test("a file under pasted code leaves the code as it is", () => {
+  expect(withFiles("    go()\n", [{ path: "/a.pdf" }])).toBe("    go()\n\n\n[attachment: /a.pdf]");
+  expect(withFiles("  \n", [{ path: "/a.pdf" }])).toBe("[attachment: /a.pdf]");
 });

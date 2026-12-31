@@ -182,7 +182,7 @@ export function mountDiffPane(stage: HTMLElement, api: ViewerHostApi, threadId: 
   async function submit(send: boolean): Promise<void> {
     const c = composer;
     if (submitting || !c || !c.text.trim() || !page) return;
-    const text = c.text.trim();
+    const text = c.text;
     submitting = true;
     render();
     let ok = false;

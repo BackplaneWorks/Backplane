@@ -125,8 +125,7 @@ export function parts(m: Pick<OutgoingMessage, "attachments" | "videos">): Pendi
 /** The words, then a line for each file that went up. */
 export function withFiles(text: string, files: ReadonlyArray<{ path: string }>): string {
   if (!files.length) return text;
-  const trimmed = text.trimEnd();
-  return `${trimmed}${trimmed ? "\n\n" : ""}${files.map((u) => `[attachment: ${u.path}]`).join("\n")}`;
+  return `${text.trim() ? `${text}\n\n` : ""}${files.map((u) => `[attachment: ${u.path}]`).join("\n")}`;
 }
 
 function revoke(ctx: SendMessageContext, m: OutgoingMessage): void {

@@ -21,6 +21,9 @@ const KEY = "bp.sentonce.v1";
 const KEEP = 20;
 const MAX_TEXT = 64 * 1024;
 
+/** Whether two texts are one message: the spaces and line breaks around it are kept, and do not make it another one. */
+export function sameWords(a: string, b: string): boolean { return a.trim() === b.trim(); }
+
 export function sameParts(a: ReadonlyArray<string | File>, b: ReadonlyArray<string | File>): boolean {
   return a.length === b.length && a.every((x, i) => x === b[i]);
 }
@@ -65,11 +68,12 @@ export class SentOnce {
 
   /** The id for this message: the one it already went out with, when it failed and nothing in it has changed since. */
   start(m: Omit<Sent, "clientId" | "parts"> & { parts: ReadonlyArray<string | File> }, newId: () => string): string {
-    const again = this.sends.find((s) => s.failed && s.thread === m.thread && s.text === m.text && s.reply === m.reply
+    const again = this.sends.find((s) => s.failed && s.thread === m.thread && sameWords(s.text, m.text) && s.reply === m.reply
       && s.parts !== null && sameParts(s.parts, m.parts));
     if (again) {
       again.failed = again.loose = false;
       again.page = this.page;
+      again.text = m.text;
       this.save();
       return again.clientId;
     }

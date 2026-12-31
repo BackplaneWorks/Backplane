@@ -33,7 +33,7 @@ import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./secon
 import { ensureLocale, folderSilent, getLocale, NOT_FOR_BROWSER, onLocaleChange, refusedLine, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { isTransientSendError, WebOutbox } from "./outbox";
-import { claimLeft, newPage, SentOnce, withoutLeft } from "./sent-once";
+import { claimLeft, newPage, sameWords, SentOnce, withoutLeft } from "./sent-once";
 import { PostOnce } from "./post-once";
 import {
   discard, Outgoing, parts, sendAgain, sendMessage as dispatchSendMessage, takeBack, withFiles,
@@ -3873,7 +3873,7 @@ function mountApp(): void {
       if (here) composer.clearError();
       const reconcileDraft = () => {
         const nowHere = threadId === selectedThreadId;
-        if (nowHere ? composer.holds(s.text, s.parts) : draftStore.get(threadId).trim() === s.text && holdsParts(draftStore.getAttachments(threadId), s.parts)) {
+        if (nowHere ? composer.holds(s.text, s.parts) : sameWords(draftStore.get(threadId), s.text) && holdsParts(draftStore.getAttachments(threadId), s.parts)) {
           draftStore.clear(threadId);
           if (!nowHere) return;
           composer.setAttachments([]);

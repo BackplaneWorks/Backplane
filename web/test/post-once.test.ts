@@ -11,3 +11,10 @@ test("a swarm post sent again unchanged after an error keeps its id; a changed o
   once.done("r1");
   expect([post("r1", "go on", "AB"), post("r2", "go")]).toEqual(["c6", "c2"]);
 });
+
+test("a space or line break around a post does not make it another one: sent again after an error it is not posted twice", () => {
+  const once = new PostOnce();
+  let n = 0;
+  const post = (text: string) => once.start("r1", text, [], () => `c${++n}`);
+  expect([post("    go()\n"), post("    go()"), post("go()"), post("go(1)")]).toEqual(["c1", "c1", "c1", "c2"]);
+});
