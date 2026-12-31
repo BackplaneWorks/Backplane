@@ -298,8 +298,14 @@ impl RpcHandler for GitRpc {
                     let n: u64 = raw("turn", "0").parse().unwrap_or(0);
                     let (c, t) = (cwd.clone(), thread.clone());
                     let r = reach::apart(&cwd, move || async move { git::checkpoint_revert(&c, &t, n).await }).await.unwrap_or_else(|s| format!("error: {s}"));
-                    let what = format!("reverted to turn {n}");
-                    note(hub, &thread, if git::failed(&r) { "error" } else { "info" }, &format!("{what}{}", if r.is_empty() { String::new() } else { format!(": {}", r.trim()) })).await;
+                    if git::failed(&r) {
+                        let why = r.trim().strip_prefix("error: ").unwrap_or(&r);
+                        let hint = if why == "fatal: Needed a single revision" { " The checkpoint could not be read. Choose another turn." } else { "" };
+                        note(hub, &thread, "error", &format!("Could not revert to turn {n}.{hint} {why}")).await;
+                    } else {
+                        let detail = if r.is_empty() { String::new() } else { format!(": {}", r.trim()) };
+                        note(hub, &thread, "info", &format!("reverted to turn {n}{detail}")).await;
+                    }
                     vec![reply(!git::failed(&r), json!({"text":r,"thread":thread}))]
                 }
             }
@@ -383,6 +389,24 @@ mod boundary_tests {
 
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
+    #[tokio::test]
+    async fn a_refused_revert_never_claims_success() {
+        let (hub, root) = world().await;
+        assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap().success());
+        for rebase in [false, true] {
+            if rebase { std::fs::create_dir(root.join(".git/rebase-merge")).unwrap() }
+            let reply = hub.hub.rpc_for("git.revert").unwrap().call(&hub.hub, &Caller { gen: "g".into(), client: 1 },
+                &json!(5), "git.revert", &json!({"thread":"ok","turn":94})).await.remove(0);
+            assert_eq!(reply["ok"], false);
+            let store = &hub.hub.store;
+            let row: Value = serde_json::from_str(&store.get(store.len() - 1).unwrap()).unwrap();
+            let text = row["summary"].as_str().unwrap();
+            assert_eq!(row["tone"], "error");
+            assert!(text.starts_with("Could not revert to turn 94"), "{text}");
+            assert!(text.contains(if rebase { "git rebase --continue" } else { "checkpoint" }), "{text}");
+        }
+    }
+
     /// A folder that does not answer is said so by every request about it, with the words and the code, and none calls it "not a repository" or empty.
     #[tokio::test] async fn a_silent_folder_is_an_answer_of_its_own() {
         let (hub, proj) = world().await; let root = proj.to_string_lossy().into_owned();
