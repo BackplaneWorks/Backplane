@@ -44,12 +44,17 @@ pub struct Record {
     pub at: u64,
 }
 
+#[cfg(test)]
+thread_local! { pub(crate) static DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 /// Parse a `launched.msg.*` setting value into records.
 pub fn parse_records(raw: &str) -> Vec<Record> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Vec::new();
     }
+    #[cfg(test)]
+    DECODED.with(|n| n.set(n.get() + 1));
     serde_json::from_str::<Vec<Record>>(raw).unwrap_or_default()
 }
 

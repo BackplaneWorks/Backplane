@@ -1583,11 +1583,14 @@ async fn restore_push(hub: &Hub, th: &str, act: &str) -> Option<Value> {
 
 /// Attach `launched` thread pills onto user/assistant entries of a local thread from `launched.msg.<th_id>/*`.
 async fn enrich_launched(hub: &Hub, th: &str, entries: &mut [Value]) {
-    if entries.is_empty() || !entries.iter().any(|e| matches!(e["kind"].as_str(), Some("user" | "assistant"))) {
-        return;
-    }
-    let prefix = format!("{}{th}/", crate::present::launched::PREFIX);
-    let map = hub.settings_with_prefix(&prefix).await;
+    let keys: Vec<_> = entries.iter()
+        .filter(|e| matches!(e["kind"].as_str(), Some("user" | "assistant")))
+        .filter_map(|e| e["id"].as_str().filter(|id| !id.is_empty()))
+        .map(|id| crate::present::launched::key(th, id))
+        .collect();
+    if keys.is_empty() { return }
+    let exact: Vec<_> = keys.iter().map(String::as_str).collect();
+    let map = hub.settings_batch(&[], &exact).await;
     if map.is_empty() {
         return;
     }

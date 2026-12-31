@@ -4365,3 +4365,25 @@ async fn viewer_selection_and_activity_follow_the_watched_drawing() {
     hidden["layer_bits"] = json!(0);
     assert_eq!(ask(&mut ws, 5, "viewer.box_select", hidden).await["result"]["hits"],json!([]));
 }
+
+#[tokio::test]
+async fn only_decode_the_launches_on_the_page() {
+    use crate::present::launched::{key, DECODED};
+    let mut counts = Vec::new();
+    for total in [20, 2000] {
+        let mut more = String::new();
+        for i in 0..total {
+            let raw = json!([{"threadId":format!("worker{i}"),"title":"Worker"}]).to_string();
+            more.push_str(&json!({"$":"SettingSet","key":key("t1",&format!("m{i}")),"value":raw,"at":1700000021}).to_string());
+            more.push('\n');
+        }
+        let (hub, _) = up_with("launch-page", &more).await;
+        let mut page = [json!({"kind":"user","id":"m1","text":"one"}), json!({"kind":"assistant","id":"m3","text":"two"})];
+        DECODED.with(|n| n.set(0));
+        enrich_launched(&hub, "t1", &mut page).await;
+        counts.push(DECODED.with(|n| n.get()));
+        assert_eq!(page[0]["launched"][0]["threadId"], "worker1");
+        assert_eq!(page[1]["launched"][0]["threadId"], "worker3");
+    }
+    assert_eq!(counts, [4, 4]); // two for the name lookup and two to draw the links
+}
