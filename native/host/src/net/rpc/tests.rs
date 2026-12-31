@@ -31,6 +31,39 @@ async fn side_with(tag: &str, with_feed: bool, hang: bool, copy: bool) -> (Node,
     *slot.lock().unwrap() = Some(fs.clone());
     (n, fs)
 }
+#[cfg(unix)]
+#[tokio::test]
+async fn short_write_never_answers_queued_for_an_unsaved_message() {
+    use crate::store::short_write;
+    if !short_write::child() { return }
+    let (a, _) = side("queue-source", false, false).await;
+    let (b, sync) = side("queue-here", false, false).await;
+    let l = link(&a, &b, true).await;
+    let file = b.home.join("far-sends.json");
+    let out = Outbox::open(Some(file.clone()));
+    let router = Router::with_outbox(sync, false, out.clone());
+    router.working.store(true, Relaxed); // inspect the held list before delivery
+    let params = |id| json!({"thread":format!("{l}~t"),"msg":id,"text":"keep this"});
+    let ask = async |p: &Value| { router.hold(&b.hub, &json!(1), "turn.start", p).await.unwrap() };
+    assert_eq!(ask(&params("first")).await["ok"], true);
+    let before = std::fs::read(&file).unwrap();
+    let cap = short_write::limit(32);
+    let reply = ask(&params("later")).await;
+    drop(cap);
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(!reply["error"].as_str().unwrap().is_empty());
+    assert_eq!(out.items().len(), 1);
+    assert_eq!(ask(&params("later")).await["ok"], true);
+    assert_eq!(ask(&params("later")).await["ok"], true);
+    assert_eq!(Outbox::open(Some(file.clone())).items().len(), 2);
+    let cap = short_write::limit(32);
+    let removed = out.remove(&format!("{l}~t"), "first");
+    drop(cap);
+    assert!(removed.is_err());
+    assert_eq!(out.items(), Outbox::open(Some(file)).items());
+}
+
 async fn link(a: &Node, b: &Node, own: bool) -> String {
     know(a, b); know(b, a);
     let id = link_by_code(b, a).await; assert_eq!(live_ids(b), vec![id.clone()]);
@@ -288,7 +321,7 @@ impl crate::api::FarMcp for Srv {
     let (b, fb) = side("rfm-b", false, false).await;
     let out = Outbox::open(None); let rb = Arc::new(Router::with_outbox(fb.clone(), false, out.clone()));
     let l = link(&a, &b, true).await; rb.work(&b.hub);
-    out.hold_m(&format!("{l}~t"), &l, "mcp.call", "fs1", json!({"tool":"thread_send","from":"t9","args":{"threadId":"t","text":"look again","_msg":"fs1"}}), farsend::now_ms());
+    out.hold_m(&format!("{l}~t"), &l, "mcp.call", "fs1", json!({"tool":"thread_send","from":"t9","args":{"threadId":"t","text":"look again","_msg":"fs1"}}), farsend::now_ms()).unwrap();
     for _ in 0..60 { if out.items().first().map_or(false, |h| h.state == "away") { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await; }
     assert_eq!(out.rows(&format!("{l}~t"), farsend::now_ms())[0]["tag"], "Unsent"); assert!(mcp.0.lock().unwrap().is_empty());
     down.store(false, std::sync::atomic::Ordering::SeqCst); let back = std::time::Instant::now();
@@ -313,7 +346,7 @@ impl crate::api::FarMcp for Srv {
         let rec = Rec::new(ALL); a.hub.register_rpc(rec.clone());
         let (b, fb) = side(&format!("rfc-b-{copy}"), false, false).await;
         let l = link(&a, &b, true).await;
-        let out = Outbox::open(None); out.hold(&format!("{l}~t"), &l, json!({"thread":"t","text":"go on","msg":"fc1"}), farsend::now_ms());
+        let out = Outbox::open(None); out.hold(&format!("{l}~t"), &l, json!({"thread":"t","text":"go on","msg":"fc1"}), farsend::now_ms()).unwrap();
         let rb = Arc::new(Router::with_outbox(fb.clone(), copy, out.clone())); rb.work(&b.hub);
         for _ in 0..80 { if !copy && out.items().is_empty() { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
         if copy { assert!(rec.seen().is_empty(), "a copy posts no held message: {:?}", rec.seen()); assert_eq!(out.items().len(), 1, "it stays held") }

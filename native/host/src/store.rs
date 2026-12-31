@@ -1204,6 +1204,38 @@ impl Store {
     }
 }
 
+/// A real short write in a private test process. File size limits apply to every
+/// thread, so never change them in the test runner.
+#[cfg(all(test, unix))]
+pub(crate) mod short_write {
+    pub fn child() -> bool {
+        let thread = std::thread::current();
+        let name = thread.name().unwrap();
+        if std::env::var("BP_SHORT_WRITE_TEST").as_deref() == Ok(name) { return true }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture"]).env("BP_SHORT_WRITE_TEST", name).output().unwrap();
+        eprint!("{}", String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains("1 passed"),
+            "{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        false
+    }
+
+    pub fn limit(bytes: u64) -> impl Drop {
+        struct Restore(libc::rlimit);
+        impl Drop for Restore {
+            fn drop(&mut self) { assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &self.0) }, 0); }
+        }
+        unsafe {
+            libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+            let mut old = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut old), 0);
+            let cap = libc::rlimit { rlim_cur: bytes as _, rlim_max: old.rlim_max };
+            assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &cap), 0);
+            Restore(old)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
