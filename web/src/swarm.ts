@@ -1,3 +1,4 @@
+import { copyText } from "./copy-text";
 import { selectionText } from "./selection-text";
 import { ChatFeed } from "./chat-feed";
 // Swarm board view: full parity with GPUI desktop and mobile swarm rooms.
@@ -1009,7 +1010,7 @@ export class SwarmView {
     copyBtn.type = "button";
     copyBtn.setAttribute("data-bp-no-copy", "1");
     copyBtn.addEventListener("click", () => {
-      navigator.clipboard?.writeText(p.text).then(() => {
+      copyText(p.text).then(() => {
         copyBtn.textContent = "✓";
         window.setTimeout(() => { copyBtn.textContent = t("common.copy", "Copy"); }, 1200);
       }).catch(() => {});

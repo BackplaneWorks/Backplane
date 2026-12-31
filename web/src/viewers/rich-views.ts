@@ -1,3 +1,4 @@
+import { copyText } from "../copy-text";
 import { mediaCopyButton } from "../media-copy";
 import { isImeEvent } from "../dom";
 // The Files viewers that read a file's bytes or shape (files-explorer.ts mounts them): the hex inspector, the archive inspector
@@ -438,7 +439,7 @@ export function mountJsonView(host: HTMLElement, text: string, name: string, hoo
   tree.setAttribute("role", "tree");
   host.append(wrap);
 
-  const copy = (s: string, what: string) => { void navigator.clipboard?.writeText(s).then(() => hooks.note(`Copied ${what}`), () => hooks.note("Could not copy", true)); };
+  const copy = (s: string, what: string) => { void copyText(s).then(() => hooks.note(`Copied ${what}`), () => {}); };
   let q = "";
   const matches = (k: string, v: unknown): boolean => {
     if (!q) return true;
@@ -594,7 +595,7 @@ export function mountFontView(host: HTMLElement, src: ByteSource, hooks: RichHoo
         c.style.fontFamily = `"${family}"`;
         g.append(c, el("span", "bp-fx-glyphu", `U+${(ch.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`));
         g.title = "Copy this character";
-        g.addEventListener("click", () => void navigator.clipboard?.writeText(ch).then(() => hooks.note(`Copied ${ch}`)));
+        g.addEventListener("click", () => void copyText(ch).then(() => hooks.note(`Copied ${ch}`), () => {}));
         grid.append(g);
       }
       scroll.append(grid);

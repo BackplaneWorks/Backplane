@@ -1,6 +1,7 @@
 // Add project dialog (docs/CLONE.md): "Open folder" (a folder browser over dirs.list, project.add) and "Clone from git" (clone.repos
 // suggestions, clone.dest, clone.start, its progress from the hub's {"t":"d","k":"clone"} pushes, Cancel, Try again, GitHub's sign-in).
 // The clone runs in the hub; every decision (where it goes, whether it may, its words) comes from the hub's answers.
+import { copyText } from "./copy-text";
 import { goesAtOnce, isNewer, newJobId, type CloneJob } from "./clone-model";
 import { isImeEvent } from "./dom";
 import { t, trs } from "./i18n";
@@ -996,7 +997,7 @@ export class AddProjectDialog {
         const code = el("span", "bp-ap-code", s.code || "");
         code.setAttribute("data-testid", "clone-signin-code");
         const copy = btn(this.copied ? t("web.clone.copied", "Copied") : t("common.copy", "Copy"), "bp-btn-line", () => {
-          void navigator.clipboard?.writeText(s.code || "").then(() => {
+          void copyText(s.code || "").then(() => {
             this.copied = true;
             this.renderSignin();
           }).catch(() => {});

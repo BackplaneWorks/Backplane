@@ -1,6 +1,7 @@
 // Hub-driven Onboarding Overlay for Backplane Web UI.
 // 1:1 visual, copy, and state parity with native/gpui/src/screens/onboard.rs.
 // Driven exclusively by the hub presenter (`onboard.view` / `onboard.act` with `{ web: true }`).
+import { copyText } from "./copy-text";
 import type { Family } from "./methods";
 import { isImeEvent, trapDialog } from "./dom";
 import { catPicker } from "./cat-picker";
@@ -889,7 +890,7 @@ export function renderOnboardTour(
     } else if (action === "ob-open-accounts" && cb.onOpenAccounts) {
       cb.onOpenAccounts();
     } else if (action === "copy") {
-      navigator.clipboard?.writeText(value).catch(() => {});
+      copyText(value).catch(() => {});
     } else {
       cb.onAction(action, value);
     }

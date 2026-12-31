@@ -1,5 +1,6 @@
 // Standalone browser pairing page (served at / when unpaired).
 // Strict CSP: zero inline scripts, zero credentials in URL or client storage.
+import { copyText } from "./copy-text";
 import { t } from "./i18n";
 import { pairInfo, shouldResume, STUCK_MS } from "./pair-resume";
 import { renderQrSvg } from "./qr";
@@ -165,7 +166,7 @@ function mount(): void {
     const copyLbl = t("common.copy", "Copy");
     copyAddr.textContent = copyLbl;
     copyAddr.addEventListener("click", () => {
-      navigator.clipboard?.writeText(fullUrl).then(() => {
+      copyText(fullUrl).then(() => {
         copyAddr.textContent = t("web.clone.copied", "Copied");
         window.setTimeout(() => { copyAddr.textContent = copyLbl; }, 1200);
       }).catch(() => {});

@@ -3,6 +3,7 @@
 // Shares the hub's live `term.*` session state with the right-side Terminal pane and supports
 // one-click handoff ("Side pane") to dock the same session on the right.
 
+import { copyText } from "../copy-text";
 import { restCaret } from "./terminal-caret";
 import { ReadPlace } from "./terminal-place";
 import { termKeys } from "./terminal-keys";
@@ -367,7 +368,7 @@ export function mountInlineTerminalCard(
   copyBtn.addEventListener("click", () => {
     const text = term.hasSelection?.() ? (term.getSelection?.() ?? "") : readBufferText(term);
     if (!text) return;
-    void navigator.clipboard?.writeText(text).then(
+    void copyText(text).then(
       () => {
         if (!alive) return;
         copyBtn.textContent = "Copied";
