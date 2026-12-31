@@ -515,6 +515,7 @@ pub async fn on_line(hub: &Arc<Hub>, acc: Option<&Arc<crate::settings::accounts_
         let had = seen.take().is_some(); let mut ev = vec![]; seen_transient(hub, thread, None);
         for k in [format!("account.failover.pending.{thread}"), format!("fallback.pending.{thread}")] { if had || !hub.setting(&k).await.unwrap_or_default().is_empty() { ev.push(set(&k, "", now_ms() / 1000)) } }
         // a turn that completed on its login is the proof the login is not out: its holds are over (they had outlived the limit by a day on Nov 7)
+        if end == Some("completed") { early_over(hub, thread) }
         if end == Some("completed") && !had { ev.extend(proven_events(hub, thread, &provider, &model).await) }
         if end == Some("completed") && !hub.setting(&fb::transient_key(thread)).await.unwrap_or_default().is_empty() { ev.push(set(&fb::transient_key(thread), "", now_ms() / 1000)) } // a turn that came back: its tries start again
         return Verdict { events: ev, ..Default::default() };
@@ -717,7 +718,9 @@ fn hold_is_start(w: &World, provider: &str, model: &str, account: Option<(&str, 
 }
 
 /// The reset a waiting thread was waiting for has come: it goes on where it can, which is not always where it was (the earliest reset may be another account's). Nothing free: it waits on, said once.
-pub(crate) async fn resume_on(ag: &Arc<Agents>, th: &str, msg: &str, retry: bool, mut ev: Vec<Value>, now_s: u64) {
+pub(crate) async fn resume_on(ag: &Arc<Agents>, th: &str, msg: &str, retry: bool, ev: Vec<Value>, now_s: u64) { go_on(ag, th, msg, retry, false, ev, now_s).await }
+/// `early`: it goes on before the reset it waited for, on an account that is free (`early_resumes`): the message says that, and no reset.
+async fn go_on(ag: &Arc<Agents>, th: &str, msg: &str, retry: bool, early: bool, mut ev: Vec<Value>, now_s: u64) {
     if ag.rests(th).await { return rest_waits(ag, now_s).await }
     let hub = ag.hub.clone();
     let (provider, model) = { let m = hub.model().await; match m.threads.get(th) { Some(t) => (t.provider.clone(), t.model.clone()), None => return } };
@@ -769,7 +772,7 @@ pub(crate) async fn resume_on(ag: &Arc<Agents>, th: &str, msg: &str, retry: bool
     }
     match apply(&hub, &w, step).await {
         Ok(true) => {
-            let head = if is_retry { RETRY_TEXT } else { RESUME_TEXT };
+            let head = if is_retry { RETRY_TEXT } else if early { EARLY_TEXT } else { RESUME_TEXT };
             let orig = original(&hub, th).await;
             let text = if orig.trim().is_empty() || orig.starts_with("[Backplane]") { head.to_string() } else { format!("{head}\n\nOriginal request (context, not a new task):\n{orig}") };
             let _ = ag.deliver(th, msg, &text, None, ev).await;
@@ -1590,6 +1593,9 @@ pub fn resume_ready(f: &ResumeFacts, rec: &Value, now: u64) -> bool {
 pub const RESUME_TEXT: &str = "[Backplane] The provider's reported limit reset has arrived. Continue from your last step. Check completed tool results and any work still running before repeating an action.";
 /// The same for a wait on a start that failed here (`on_missing`): nothing reset, the start is tried again.
 pub const RETRY_TEXT: &str = "[Backplane] The provider could not start on this machine earlier, so this turn is being tried again. Continue from your last step. Check completed tool results and any work still running before repeating an action.";
+/// The same for a thread that goes on before the reset it waited for (`early_resumes`).
+pub const EARLY_TEXT: &str = "[Backplane] An account that can run this thread is free, so the turn goes on now. Continue from your last step. Check completed tool results and any work still running before repeating an action.";
+pub const EARLY_SAY: &str = "An account is free; continuing from the last step";
 /// The timeline note logged when a waiting thread resumes.
 pub fn resume_summary(retry: bool) -> &'static str {
     if retry { "Trying again: the provider could not start on this machine" } else { "Provider limit reset; continuing from the last step" }
@@ -1663,8 +1669,58 @@ pub async fn run_resumes<F, Fut>(copy: bool, hub: &Arc<Hub>, now_s: u64, deliver
     for (k, th, retry) in ready_resumes(hub, now_s).await {
         // the message and the record's clearing are one commit; a failed start leaves the record for the next tick
         // the log's length is read at each thread: the commit before it moved it
+        early_over(hub, &th);
         let seq = hub.revision().await;
         deliver(th.clone(), crate::agents::lines::hub_id("resume", now_s, seq), retry, resume_events(&k, &th, now_s, seq, retry)).await;
+    }
+}
+/// Whether the thread can run now although the reset it waits for has not come: an account of its provider, its own login or a target of the order is free by what is known
+/// now. `next` alone does not say it: its Stay is also what a provider without accounts gets with the order off, and what an account that is signed out gets.
+fn free_now(w: &World, rec: &Value) -> bool {
+    let get = |k: &str| w.get(k);
+    let (id, epoch) = w.binding();
+    match next(w) {
+        Next::Wait { .. } => false,
+        Next::Chain { .. } => true,
+        // the account whose sign-in the thread waits for: `signed_in` goes on with it, at its new number
+        Next::Account { id, .. } => rec["signin"] != id.as_str(),
+        Next::Stay if !w.managed() => { let t = fb::Target { provider: w.provider.clone(), model: w.model.clone() }; !fb::target_held(&get, &t, w.now) && w.reading_out(&t).is_none() }
+        Next::Stay if id.is_empty() => fb::exhausted(&fb::default_profile(&w.provider, &w.get(&format!("allowance.{}", w.provider))), w.now, &w.model).is_none(),
+        Next::Stay => rec["signin"] != id.as_str() && w.inventory().iter().any(|p| p["id"] == id.as_str() && p["epoch"].as_u64() == Some(epoch) && fb::eligible(&get, w.now, &w.provider, &w.model, p)),
+    }
+}
+/// A waiting thread that went on early: when it last did, and the pause before it may again. The pause is [`fb::UNKNOWN_HOLD_S`] and doubles with each early start of the same
+/// wait (one that is asked for again was refused), so an account whose reading says it is free and whose turns are refused all the same is asked ever more seldom.
+struct Early { home: std::path::PathBuf, th: String, at: u64, pause: u64 }
+impl Early { fn of(&self, hub: &Hub, th: &str) -> bool { self.th == th && self.home == hub.cfg.home } }
+static EARLY: std::sync::Mutex<Vec<Early>> = std::sync::Mutex::new(Vec::new());
+fn early() -> std::sync::MutexGuard<'static, Vec<Early>> { EARLY.lock().unwrap_or_else(|e| e.into_inner()) }
+/// The thread's wait is over (a turn ended well, or the reset it waited for has come): the next one starts with the first pause.
+fn early_over(hub: &Hub, th: &str) { early().retain(|e| !e.of(hub, th)) }
+/// A thread waits for the earliest reset known when it stopped. An account can be free before that: its limit was reset early, another one was added or signed in again, the
+/// person chose one that has allowance left. The thread goes on then, as it would at the reset. Not one that waits for a start that failed here (`retry`): it has its own rule.
+pub(crate) async fn early_resumes(ag: &Arc<Agents>, now_s: u64) {
+    let hub = &ag.hub;
+    for (k, raw) in waits(hub).await {
+        let rec: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+        let reset = rec["reset"].as_u64().unwrap_or(0);
+        if !rec.is_object() || rec["retry"] == true || reset > 0 && now_s >= reset { continue }
+        let th = k.trim_start_matches("provider.resume.").to_string();
+        // (a start that lies ahead is from before the clock was set back)
+        if early().iter().any(|e| e.of(hub, &th) && e.at <= now_s + 60 && now_s < e.at + e.pause) { continue }
+        let mut due = rec.clone(); due["reset"] = json!(now_s);
+        if !resume_ready(&resume_facts(hub, &th).await, &due, now_s) { continue }
+        let Some((provider, model)) = ({ let m = hub.model().await; m.threads.get(&th).map(|t| (t.provider.clone(), t.model.clone())) }) else { continue };
+        let mut w = world_of(hub, &th, provider, model).await;
+        w.now = now_s; w.settings.remove(&tried_key(&th));
+        if !free_now(&w, &rec) { continue }
+        { let mut all = early(); match all.iter_mut().find(|e| e.of(hub, &th)) {
+            Some(e) => { e.at = now_s; e.pause *= 2 }
+            None => all.push(Early { home: hub.cfg.home.clone(), th: th.clone(), at: now_s, pause: fb::UNKNOWN_HOLD_S }),
+        } }
+        let seq = hub.revision().await;
+        let mut ev = resume_events(&k, &th, now_s, seq, false); ev[1]["summary"] = json!(EARLY_SAY);
+        go_on(ag, &th, &crate::agents::lines::hub_id("resume", now_s, seq), false, true, ev, now_s).await;
     }
 }
 impl Ticker for ResumeTicker {
@@ -1675,7 +1731,7 @@ impl Ticker for ResumeTicker {
             let Some(ag) = crate::agents::handle() else { return vec![] };
             rest_waits(&ag, now_s).await; // of a project removed before a hub did this, or as one ended
             run_resumes(false, hub, now_s, |th, msg, retry, ev| { let ag = ag.clone(); async move { resume_on(&ag, &th, &msg, retry, ev, now_s).await } }).await;
-            sweep_holds(hub, now_s).await; returns(hub, Some(&ag), now_s).await;
+            sweep_holds(hub, now_s).await; early_resumes(&ag, now_s).await; returns(hub, Some(&ag), now_s).await;
             vec![]
         })
     }

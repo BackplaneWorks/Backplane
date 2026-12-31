@@ -90,7 +90,7 @@ impl Rig {
     async fn tick(&self, at: u64) {
         let ag = self.ag.clone();
         driver::run_resumes(false, &self.hub, at, |th, msg, retry, ev| { let ag = ag.clone(); async move { driver::resume_on(&ag, &th, &msg, retry, ev, at).await } }).await;
-        driver::sweep_holds(&self.hub, at).await; driver::returns(&self.hub, Some(&self.ag), at).await;
+        driver::sweep_holds(&self.hub, at).await; driver::early_resumes(&self.ag, at).await; driver::returns(&self.hub, Some(&self.ag), at).await;
     }
 }
 
@@ -502,4 +502,75 @@ impl Rig {
     assert_eq!(r.hub.setting(&format!("fallback.intent.{T}")).await.unwrap_or_default(), "", "the lead's choice clears the chain's");
     r.say(T, "m5", "FIFTH").await; r.rest(T, "completed", 7).await; let t = &r.turns()[6];
     assert_eq!(t["who"], "w@x.com"); assert!(t["text"].as_str().unwrap().contains("answered by c@x.com"), "what Codex did after the fallback goes back with it:\n{}", t["text"]);
+}
+
+// ---- a thread that waits for a reset goes on as soon as an account is free ----
+impl Rig {
+    /// Both Claude accounts are out for six days, and the thread waits.
+    async fn six_days(&self) -> ((String, u64), (String, u64)) {
+        let (w, p) = self.two("claude").await; let far = now() + 6 * 86400;
+        for x in ["w", "p"] { self.mode(&format!("{x}@x.com"), &format!("limit:{far}")) }
+        self.say(T, "m1", "THE-REQUEST").await; self.rest(T, "interrupted", 2).await; self.said(T, |l| l.starts_with("Every claude account is out")).await;
+        self.tick(now()).await; tokio::time::sleep(Duration::from_millis(300)).await; assert_eq!(self.turns().len(), 2, "nothing is free: it waits");
+        (w, p)
+    }
+    /// What the program reports of an account's use, read now.
+    async fn reads(&self, who: &str, id: &str, used: u32) {
+        std::fs::write(self.dir.join(format!("usage.{who}")), json!({"five_hour":{"utilization":used,"resets_at":now()+7000}}).to_string()).unwrap();
+        tokio::time::sleep(Duration::from_millis(1100)).await; // later than the hold, in whole seconds
+        let end = Instant::now() + Duration::from_secs(PATIENCE);
+        loop {
+            let _ = self.mgr.request(&json!({"op":"status","profile":id,"asked":true})).await;
+            if ac::profile(&self.hub.setting("accounts.inventory").await.unwrap_or_default(), id)["allowance"]["windows"][0]["used_percent"].as_f64() == Some(used as f64) { return }
+            assert!(Instant::now() < end, "the reading never came"); tokio::time::sleep(Duration::from_millis(100)).await
+        }
+    }
+    async fn went_on(&self, n: usize, who: &str) {
+        self.rest(T, "completed", n).await; let ts = self.turns();
+        assert_eq!((ts.len(), ts[n - 1]["who"].as_str().unwrap()), (n, who), "{:?}", self.lines(T));
+        assert!(ts[n - 1]["text"].as_str().unwrap().contains(driver::EARLY_TEXT)); self.said(T, |l| l == driver::EARLY_SAY).await; self.cleared(&format!("provider.resume.{T}")).await;
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_waiting_thread_goes_on_when_an_account_is_reset_early() {
+    let r = rig("early", "claude").await; let (_w, p) = r.six_days().await;
+    r.mode("p@x.com", "ok"); r.reads("p@x.com", &p.0, 3).await;
+    r.tick(now()).await; r.went_on(3, "p@x.com").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_waiting_thread_goes_on_with_an_account_added_meanwhile_and_with_the_one_the_person_chooses() {
+    let r = rig("added", "claude").await; r.six_days().await;
+    let al = json!({"provider":"claude","state":"ok","phase":"complete","at":now(),"windows":[{"scope":"five_hour","used_percent":1.0}]});
+    let n = r.mgr.plant("claude", "New", "n@x.com", al).await; r.settled(&[&n.0]).await;
+    r.tick(now()).await; r.went_on(3, "n@x.com").await;
+    let r = rig("chosen", "claude").await; let (_w, p) = r.six_days().await; r.mode("p@x.com", "ok");
+    assert_eq!(r.pick(T, &p).await["ok"], true); r.tick(now()).await; r.went_on(3, "p@x.com").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_thread_that_waits_for_a_reset_goes_on_when_another_accounts_sign_in_is_back() {
+    let r = rig("signback", "claude").await; let (w, _p, _c) = r.across().await; let far = now() + 6 * 86400;
+    r.say(T, "m0", "HELLO").await; r.rest(T, "completed", 1).await; let dead = std::path::Path::new(r.turns()[0]["home"].as_str().unwrap()).join("dead");
+    std::fs::write(&dead, "").unwrap(); for x in ["p", "c"] { r.mode(&format!("{x}@x.com"), &format!("limit:{far}")) }
+    r.say(T, "m1", "THE-REQUEST").await; r.said(T, |l| l.starts_with("Every account is out")).await; r.rest(T, "interrupted", 4).await;
+    std::fs::remove_file(&dead).unwrap(); r.reads("w@x.com", &w.0, 5).await;
+    r.tick(now()).await; r.tick(now()).await; r.went_on(5, "w@x.com").await;
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_reading_that_is_wrong_starts_a_waiting_thread_ever_more_seldom() {
+    let r = rig("wrong", "claude").await; let (_w, p) = r.six_days().await; r.reads("p@x.com", &p.0, 3).await; // it says 3 %, its turns are refused all the same
+    let waits = |r: &Rig| r.lines(T).iter().filter(|l| l.starts_with("Every claude account is out")).count();
+    // the reading goes on being wrong: what is known of the account at `at` is that it is free
+    let free = |at: u64| { let (hub, k) = (r.hub.clone(), fb::hold_key("claude", &p.0, p.1)); async move { hub.commit(&json!({"$":"SettingSet","key":k,"value":"","at":at})).await.unwrap(); } };
+    let mut at = now(); let mut turns = 2;
+    for hours in [1u64, 2, 4, 8] {
+        free(at).await; r.tick(at).await; turns += 1; r.rest(T, "interrupted", turns).await;
+        let end = Instant::now() + Duration::from_secs(PATIENCE); while waits(&r) < turns - 1 { assert!(Instant::now() < end, "{:?}", r.lines(T)); tokio::time::sleep(Duration::from_millis(40)).await }
+        free(at).await; r.tick(at + hours * 3600 - 30).await; tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(r.turns().len(), turns, "refused: not again within {hours} h: {:?}", r.lines(T));
+        at += hours * 3600;
+    }
+    // a turn that ends well is the end of it: the next wait starts with an hour again
+    r.mode("p@x.com", "ok"); free(at).await; r.tick(at).await; turns += 1; r.went_on(turns, "p@x.com").await;
+    r.mode("p@x.com", &format!("limit:{}", now() + 6 * 86400)); let before = waits(&r); r.say(T, "m2", "MORE").await;
+    let end = Instant::now() + Duration::from_secs(PATIENCE); while waits(&r) == before { assert!(Instant::now() < end, "{:?}", r.lines(T)); tokio::time::sleep(Duration::from_millis(40)).await }
+    r.rest(T, "interrupted", turns + 1).await; turns = r.turns().len();
+    free(at).await; r.tick(at + 60).await; r.rest(T, "interrupted", turns + 1).await; turns += 1;
+    let end = Instant::now() + Duration::from_secs(PATIENCE); while waits(&r) < before + 2 { assert!(Instant::now() < end, "{:?}", r.lines(T)); tokio::time::sleep(Duration::from_millis(40)).await }
+    free(at).await; r.tick(at + 60 + 3600).await; r.rest(T, "interrupted", turns + 1).await;
 }
