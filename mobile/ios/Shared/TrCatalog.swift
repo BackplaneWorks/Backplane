@@ -1190,7 +1190,7 @@ settings.kicad.blood.try	Backplane-eCAD (Experimental)	Backplane-eCAD（実験�
 settings.kicad.blood.try.ask	Install Backplane-eCAD (Experimental)?	Backplane-eCAD（実験的）を導入しますか？	¿Instalar Backplane-eCAD (Experimental)?
 settings.kicad.blood.label	Backplane-eCAD (Experimental)	Backplane-eCAD（実験的）	Backplane-eCAD (Experimental)
 settings.kicad.blood.use	Use Backplane-eCAD	Backplane-eCAD を使う	Usar Backplane-eCAD
-settings.kicad.blood.losses	Not included yet: design blocks, Append Board, some less used commands, and KiCad's separate windows. The simulator needs ngspice on the computer KiCad runs on.	まだ未対応: デザインブロック、ボードの追加（Append Board）、使用頻度の低い一部のコマンド、独立した KiCad ウィンドウ。シミュレータを使うには、KiCad を実行するコンピュータに ngspice が必要です。	Aún no incluido: los bloques de diseño, añadir otra placa (Append Board), algunos comandos menos usados y las ventanas independientes de KiCad. El simulador necesita ngspice en el ordenador donde se ejecuta KiCad.
+settings.kicad.blood.losses	Rare design rule findings and some shoved tracks can still differ from KiCad's, so check fabrication files against regular KiCad.	まれに、デザインルールチェックの結果や押しのけた配線が KiCad と異なる場合があります。製造用ファイルは通常の KiCad と照合してください。	Algunos resultados poco frecuentes de las reglas de diseño y algunas pistas empujadas todavía pueden diferir de los de KiCad; compara los archivos de fabricación con el KiCad normal.
 settings.kicad.blood.back	Go back to {version}	{version} に戻す	Volver a {version}
 settings.kicad.blood.hub.note	Downloads and installs on the computer running Backplane, not on this device.	この端末ではなく、Backplane を実行しているコンピュータにダウンロードしてインストールされます。	Se descarga e instala en el ordenador que ejecuta Backplane, no en este dispositivo.
 settings.voice	Voice	音声	Voz
@@ -5415,7 +5415,6 @@ hub.view.system.unnamed	That board is not in this project's system any more.	そ
 hub.view.system.missing	That board's file is missing.	その基板のファイルが見つかりません。	Falta el archivo de esa placa.
 hub.view.system.outside	That board is outside this project's folder. Open its own project to see it.	その基板はこのプロジェクトのフォルダーの外にあります。表示するには、その基板のプロジェクトを開いてください。	Esa placa está fuera de la carpeta de este proyecto. Abre su propio proyecto para verla.
 hub.view.system.far	A system's boards open on the machine that has them.	システムの基板は、それがあるマシンで開きます。	Las placas de un sistema se abren en la máquina que las tiene.
-gpui.c.system.desktop	The schematic and the 3D assembly open in the Backplane desktop app.	回路図と3Dアセンブリは、Backplaneのデスクトップアプリで開けます。	El esquema y el ensamblaje 3D se abren en la aplicación de escritorio de Backplane.
 gpui.mgmt.bom.stocknote	Stock and prices come from one distributor's catalogue. To check others, add their API keys in Settings › API keys and ask your agent.	在庫と価格は一つの販売店のカタログから取得しています。他の販売店を確認するには、設定 › API キーでその API キーを追加し、エージェントに頼んでください。	El stock y los precios vienen del catálogo de un solo distribuidor. Para consultar otros, añade sus claves API en Ajustes › Claves API y pídeselo a tu agente.
 hub.order.pick.more	More parts of the project (optional)	プロジェクトの他の部品（任意）	Más piezas del proyecto (opcional)
 hub.order.pick.phone	Answer "all", or say what to leave out and any parts to add.	「all」と答えるか、外すものと追加する部品を書いてください。	Responde «all», o di qué dejar fuera y qué piezas añadir.
