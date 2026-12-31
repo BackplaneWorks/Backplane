@@ -347,6 +347,9 @@ impl Tokens for MemTokens {
     fn del(&self, id: &str) { self.0.lock().unwrap().remove(id); }
     fn open(&self) -> bool { true }
 }
+/// How many accounts the five-minute check looks at at once, by the memory there is (MB): each look runs the provider's CLI, and four of them can take several hundred MB,
+/// which on a small computer a working agent may need. Not known: as on a small one.
+fn at_once(mb: Option<u64>) -> usize { if mb.is_some_and(|m| m >= 6 << 10) { 4 } else { 2 } }
 /// How long before a profile's allowance reading is marked `"stale"` in `Profile::public`.
 /// Kept above the 300s background refresh interval so an in-flight poll never races the
 /// staleness boundary and flickers `'ok' -> 'stale' -> 'ok'`.
@@ -451,6 +454,8 @@ pub struct Accounts { root: PathBuf, inner: Mutex<Inner>, resolve: Arc<dyn Fn(&s
     usage_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Single-flight gate for background `refresh()` passes so overlapping 1-second ticks never duplicate checks.
     refresh_lock: tokio::sync::Mutex<()>,
+    /// The five-minute checks write the list one after the other (`update_checked`).
+    writing: tokio::sync::Mutex<()>,
     /// Where sync accounts' tokens and gateway accounts' keys are kept (the vault; memory in a test).
     tokens: Mutex<Arc<dyn Tokens>>,
     /// A gateway account's models list request (claude_usage.rs `curl_gateway`); None in a unit test and a copy (the CLI's own list is all a test reads).
@@ -730,7 +735,7 @@ impl Accounts {
         let usage = real.then(|| (super::claude_usage::curl(), super::claude_usage::default_dir()));
         // a gateway is the person's own endpoint: its list is read on a test hub too (a stand-in rig's fake gateway), never in a unit test or on a copy
         let gateway = !cfg!(test) && std::env::var("BACKPLANE_COPY").map_or(true, |v| v != "1");
-        Accounts { root, inner: Mutex::new(inner), resolve, models_get: Mutex::new(real.then(super::claude_usage::curl_models)), usage: Mutex::new(usage), usage_locks: Mutex::new(HashMap::new()), refresh_lock: tokio::sync::Mutex::new(()), tokens: Mutex::new(Arc::new(VaultTokens)),
+        Accounts { root, inner: Mutex::new(inner), resolve, models_get: Mutex::new(real.then(super::claude_usage::curl_models)), usage: Mutex::new(usage), usage_locks: Mutex::new(HashMap::new()), refresh_lock: tokio::sync::Mutex::new(()), writing: tokio::sync::Mutex::new(()), tokens: Mutex::new(Arc::new(VaultTokens)),
             gateway_get: Mutex::new(gateway.then(super::claude_usage::curl_gateway)), rev_notify: Arc::new(tokio::sync::Notify::new()), check_limits: Mutex::new((CLI_LIMIT, SIGNED_IN_LIMIT)) }
     }
     /// The registry's folder (`<home>/providers/accounts-v1`).
@@ -789,6 +794,7 @@ impl Accounts {
     /// Applies a background `refresh()` check result to one profile: skips the synchronous `profiles.json` rewrite + `fsync`
     /// when none of the persisted registry fields changed, and offloads disk `fsync` to `spawn_blocking` when they did.
     async fn update_checked(&self, id: &str, np: Profile) -> Result<(), ()> {
+        let _one = self.writing.lock().await; // checks end side by side: each writes the list with what the one before it changed
         let needs_write = {
             let mut g = self.inner.lock().unwrap();
             let before = Self::registry_body(&g.profiles);
@@ -1951,28 +1957,36 @@ impl Accounts {
                 .collect();
             (ids, busy)
         };
-        for id in busy {
-            self.inner.lock().unwrap().refresh_at.insert(format!("usage:{id}"), now.max(now_s()));
-            let Ok(p) = self.profile(&id) else { continue };
-            let r = self.claude_usage(Some(&p)).await; let n = now_s();
-            // the read was refused as a dead login: said now, before the next turn of it finds out; stamp refresh_at from completion so the next tick waits the full 5 minutes
-            if matches!(&r, Err(reason) if fb_auth(reason)) {
-                self.inner.lock().unwrap().refresh_at.insert(id.clone(), now.max(n));
-                self.expire(&id, p.epoch);
-                continue
-            }
-            let _ = self.with_profile(&id, |slot, g| { match r {
-                Ok(u) => slot.allowance = Some(u.allowance(n, "")),
-                Err(reason) => if slot.allowance.as_ref().map_or(true, |a| a["state"] != "ok") { slot.allowance = Some(json!({"provider":"claude","state":"unavailable","at":0,"attempted_at":n,"source":"claude-cli-usage","reason":reason,"windows":[]})) },
-            } g.revision += 1; });
+        // side by side, a few at a time: one account that does not answer (up to a minute) does not hold the others' readings up until they count as old
+        use futures_util::StreamExt; let many = at_once(bp_kicad_core::mem::size_mb());
+        use futures_util::FutureExt;
+        // the CLIs' own logins are one of them, first in line: no more programs than `many` run at any moment
+        let mut jobs = vec![self.read_defaults(now.max(now_s())).boxed()];
+        jobs.extend(busy.into_iter().map(|id| self.read_busy(id, now).boxed())); jobs.extend(ids.into_iter().map(|id| self.check(id, now).boxed()));
+        futures_util::stream::iter(jobs).for_each_concurrent(many, |job| job).await;
+    }
+    /// The usage of an account with a turn running (`refresh`): read only, its sign-in is in use.
+    async fn read_busy(self: &Arc<Self>, id: String, now: u64) {
+        self.inner.lock().unwrap().refresh_at.insert(format!("usage:{id}"), now.max(now_s()));
+        let Ok(p) = self.profile(&id) else { return };
+        let r = self.claude_usage(Some(&p)).await; let n = now_s();
+        // the read was refused as a dead login: said now, before the next turn of it finds out; stamp refresh_at from completion so the next tick waits the full 5 minutes
+        if matches!(&r, Err(reason) if fb_auth(reason)) {
+            self.inner.lock().unwrap().refresh_at.insert(id.clone(), now.max(n));
+            self.expire(&id, p.epoch);
+            return
         }
-        for id in ids {
-            self.inner.lock().unwrap().refresh_at.insert(id.clone(), now.max(now_s()));
-            let dead = self.profile(&id).map_or(false, |p| p.state == "expired");
-            let Ok(_job) = self.hold(&id, "refresh", !dead) else { continue };
-            if let Ok(p) = self.profile(&id) { if let Ok(np) = self.verify(&p, false).await { let _ = self.update_checked(&id, np).await; } }
-        }
-        self.read_defaults(now.max(now_s())).await;
+        let _ = self.with_profile(&id, |slot, g| { match r {
+            Ok(u) => slot.allowance = Some(u.allowance(n, "")),
+            Err(reason) => if slot.allowance.as_ref().map_or(true, |a| a["state"] != "ok") { slot.allowance = Some(json!({"provider":"claude","state":"unavailable","at":0,"attempted_at":n,"source":"claude-cli-usage","reason":reason,"windows":[]})) },
+        } g.revision += 1; });
+    }
+    /// One account's five-minute check (`refresh`): its sign-in and its usage.
+    async fn check(self: &Arc<Self>, id: String, now: u64) {
+        self.inner.lock().unwrap().refresh_at.insert(id.clone(), now.max(now_s()));
+        let dead = self.profile(&id).map_or(false, |p| p.state == "expired");
+        let Ok(_job) = self.hold(&id, "refresh", !dead) else { return };
+        if let Ok(p) = self.profile(&id) { if let Ok(np) = self.verify(&p, false).await { let _ = self.update_checked(&id, np).await; } }
     }
     /// Who each provider's CLI login is (`default_login`), and the Claude login's usage (`default_allowance`), every five minutes: `claude auth status`, Codex's
     /// `account/read`, with no profile's store. A provider whose CLI is not here has none.
@@ -3309,6 +3323,30 @@ for l in sys.stdin:
         let n_calls = std::fs::read_to_string(&calls).unwrap_or_default().lines().count();
         assert_eq!(n_calls, 1, "single-flight must spawn CLI once despite 3 concurrent bg requests");
         let _ = std::fs::remove_dir_all(&h);
+    }
+
+    /// A `claude` that says who is signed in at once, or, for an account with a file `slow` in its folder, only when `<h>/go` is there.
+    #[cfg(unix)] fn slow_claude(h: &Path) -> Arc<Accounts> {
+        let prog = h.join("bin").join("claude");
+        crate::plat::tmp::exe(&prog, format!("#!/bin/sh\n[ \"$1\" = auth ] || exit 1\nn=0; while [ -e \"$CLAUDE_CONFIG_DIR/slow\" ] && [ ! -e '{}' ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done\nprintf '{{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"configDirectory\":\"%s\",\"email\":\"a@example.com\",\"orgId\":\"o\"}}\\n' \"$CLAUDE_CONFIG_DIR\"\n", h.join("go").display()));
+        let a = Arc::new(Accounts::open(h, Arc::new(move |p: &str| if p == "claude" { Ok(prog.clone()) } else { Err("not here".into()) })));
+        a.check_limits.lock().unwrap().0 = PATIENCE; a
+    }
+    #[test] fn a_small_computer_looks_at_two_accounts_at_once() {
+        for (mb, n) in [(None, 2), (Some(2_048), 2), (Some(6_143), 2), (Some(6_144), 4), (Some(32_000), 4)] { assert_eq!(at_once(mb), n, "{mb:?}") }
+    }
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn an_account_that_does_not_answer_holds_no_other_accounts_check_up() {
+        let (h, _) = dirs("side-by-side"); let a = slow_claude(&h); let mut ids = vec![];
+        for i in 0..6 { ids.push(a.plant("claude", &format!("A{i}"), "a@example.com", Value::Null).await.0) }
+        a.mutate_save(|g| for p in &mut g.profiles { p.checked_at = 0 }).unwrap();
+        std::fs::write(a.directory(&a.profile(&ids[0]).unwrap()).unwrap().join("slow"), "").unwrap();
+        let a2 = a.clone(); let round = tokio::spawn(async move { a2.refresh().await });
+        let looked = |i: usize| prof(&a.snapshot(), &ids[i])["checkedAt"].as_u64().unwrap() > 0;
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !(1..6).all(looked) && std::time::Instant::now() < end { tokio::time::sleep(Duration::from_millis(20)).await }
+        assert_eq!((0..6).map(looked).collect::<Vec<_>>(), [false, true, true, true, true, true], "the first has not answered yet");
+        std::fs::write(h.join("go"), "").unwrap(); round.await.unwrap(); assert!(looked(0));
+        let again = Accounts::open(&h, Arc::new(|_: &str| Err("not here".into()))); assert_eq!(again.inner.lock().unwrap().profiles.iter().filter(|p| !p.fingerprint.is_empty()).count(), 6, "the list on the disk has what every check found");
     }
 
     #[test] fn managed_account_stores_keep_at_least_one_year_of_history() {

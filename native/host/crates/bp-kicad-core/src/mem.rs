@@ -133,6 +133,22 @@ pub fn total_mb() -> Option<u64> {
     None
 }
 
+/// The memory this process has to share with what it starts, in MB: the machine's ([`total_mb`]), or less under a limit (Linux: its cgroup's or a parent's).
+pub fn size_mb() -> Option<u64> {
+    let total = total_mb();
+    #[cfg(target_os = "linux")]
+    if let Some(own) = std::fs::read_to_string("/proc/self/cgroup").ok().as_deref().and_then(|t| t.lines().find_map(|l| l.strip_prefix("0::/"))) {
+        return size_under(std::path::Path::new("/sys/fs/cgroup"), own, total)
+    }
+    total
+}
+/// `total`, or the tightest `memory.max` or `memory.high` from the group `own` up to below `root`.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn size_under(root: &std::path::Path, own: &str, total: Option<u64>) -> Option<u64> {
+    root.join(own).ancestors().take_while(|d| *d != root).flat_map(|d| ["memory.max", "memory.high"].map(|f| d.join(f)))
+        .filter_map(|f| std::fs::read_to_string(f).ok()?.trim().parse::<u64>().ok()).map(|b| b >> 20).chain(total).min()
+}
+
 /// The share of the last 10 s in which every non-idle task waited for memory at once (Linux PSI `/proc/pressure/memory`, `full avg10`,
 /// percent): the machine thrashing. Not `some`: system-wide it counts a task stalled inside a capped cgroup (a build slot reclaiming against
 /// its own memory.max), which read 18 on a Linux build host with 12.8 GB free. None elsewhere or unreadable (a kernel without PSI): no pressure.
@@ -179,6 +195,15 @@ mod tests {
         assert_eq!(psi_full_avg10("some avg10=4.00 avg60=1.00 avg300=0.20 total=1\n"), None, "no full line: unknown");
         assert_eq!(psi_full_avg10(""), None);
     }
+    #[test] fn a_limit_of_the_group_or_of_one_above_it_is_the_size() {
+        let root = std::env::temp_dir().join(format!("bp-mem-size-{}", std::process::id())); let own = root.join("a/b"); std::fs::create_dir_all(&own).unwrap();
+        let put = |f: &str, t: &str| std::fs::write(root.join(f), t).unwrap();
+        assert_eq!(size_under(&root, "a/b", Some(32_000)), Some(32_000), "no limit");
+        put("a/b/memory.max", "max\n"); put("memory.max", "1048576\n"); assert_eq!(size_under(&root, "a/b", Some(32_000)), Some(32_000), "max is none, and the root's is not asked");
+        put("a/memory.max", "2147483648\n"); assert_eq!(size_under(&root, "a/b", Some(32_000)), Some(2048));
+        put("a/b/memory.high", "1073741824\n"); assert_eq!(size_under(&root, "a/b", Some(32_000)), Some(1024)); assert_eq!(size_under(&root, "a/b", Some(512)), Some(512), "the machine is smaller");
+        assert_eq!(size_under(&root, "a/b", None), Some(1024)); let _ = std::fs::remove_dir_all(&root);
+    }
     /// On each system the tests run on: a reading of 0 would let any limit through.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     #[test] fn this_process_and_the_machine_have_a_reading() {
@@ -186,7 +211,7 @@ mod tests {
         let held = std::hint::black_box(vec![1u8; 64 << 20]); // written, so it is really there
         let with = own_mb().unwrap();
         assert!(with >= 60 && with >= before, "64 MB held, read {with} MB (before: {before})"); drop(held);
-        assert!(free_mb().unwrap() > 0 && avail_mb().unwrap() > 0 && avail_mb() <= total_mb());
+        assert!(free_mb().unwrap() > 0 && avail_mb().unwrap() > 0 && avail_mb() <= total_mb()); assert!(size_mb().unwrap() > 0 && size_mb() <= total_mb());
     }
     #[test] fn a_memory_limit_leaves_what_is_not_used_for_good() {
         let stat = "anon 1073741824\nfile 8589934592\nshmem 536870912\nslab_reclaimable 104857600\nslab_unreclaimable 536870912\n";
