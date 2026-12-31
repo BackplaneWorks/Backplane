@@ -567,6 +567,34 @@ final class Journeys: XCTestCase {
         Thread.sleep(forTimeInterval: 1.5); d.shot("05-share-sheet")
     }
 
+    /// The System tab (DataViewer.swift DataSystemTab) against scripts/mobile/ios-system-journey.sh's hub: a project's two-board system is listed, a
+    /// press opens a board on the Board tab, and "Open the 3D assembly" opens both boards on the Mech tab.
+    func test_system() {
+        d = Driver("system"); defer { d.finish() }
+        d.app.terminate()
+        // No BACKPLANE_VTAB: it picks its tab again whenever the files are read, which a press here causes.
+        d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": "viewer:t1", "BACKPLANE_PERFORMANCE": "1"]
+        d.app.launch(); d.skipTour()
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard"); if sb.buttons["Allow"].waitForExistence(timeout: 4) { sb.buttons["Allow"].tap() }
+        let page = d.el("data.vtab.System"), list = d.el("data.system.list"), assembly = d.el("data.system.0.assembly")
+        // What was opened must stay: a page that falls back to the list is a failure.
+        func stays(_ what: String, _ shot: String, _ there: () -> Bool) {
+            Thread.sleep(forTimeInterval: 10)
+            d.step(what, timeout: 90, act: {}, expect: { !list.exists && there() })
+            d.shot(shot)
+        }
+        guard d.step("the viewer has a System tab", timeout: 60, act: {}, expect: { page.exists }),
+              d.step("it lists the system and its assembly", timeout: 60, act: { d.tap(page) }, expect: { d.label("Two-Board Mezzanine Sample").exists && assembly.exists }) else { d.shot("00-stuck"); return }
+        let boards = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.system.0.board.'"))
+        d.step("both boards are listed and can be opened", act: {}, expect: { boards.count == 2 && boards.element(boundBy: 0).isEnabled && boards.element(boundBy: 1).isEnabled })
+        d.shot("01-system")
+        d.step("a board leaves the list", timeout: 30, act: { d.tap(boards.element(boundBy: 1)) }, expect: { !list.exists })
+        stays("the board is drawn and stays", "02-board") { self.d.el("data.viewer.surface").exists }
+        guard d.step("the System tab is back", timeout: 60, act: { d.tap(page) }, expect: { assembly.exists }) else { d.shot("02-stuck"); return }
+        d.step("the assembly leaves the list", timeout: 30, act: { d.tap(assembly) }, expect: { !list.exists })
+        stays("the 3D assembly is drawn and stays", "03-assembly") { (self.d.el("data.mech.surface").value as? String ?? "").contains("system.kicad_mbasm") }
+    }
+
     /// Box select and an agent at work (AgentLive.swift, BoxSelect.swift) against scripts/mobile/ios-duo-journey.sh's hub. A phone has the prompt bar over the
     /// viewer and the banner over the thread; a wide screen has the viewer beside the thread, and the chip in its composer.
     private func duo(_ page: String, _ more: [String: String] = [:]) {

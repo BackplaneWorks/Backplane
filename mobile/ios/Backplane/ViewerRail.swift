@@ -300,7 +300,8 @@ struct ViewerRailState: Equatable {
         hasRail: Bool,
         gerbersSupported: Bool,
         currentTab: String,
-        hasFileLink: Bool
+        hasFileLink: Bool,
+        openedTab: String = ""
     ) -> ViewerRailReconcileOutcome {
         guard hasRail, token.threadId == threadId, token.requestSeq == requestSeq else {
             return ViewerRailReconcileOutcome(state: self, tab: currentTab, stopWatch: false, accepted: false, refetch: false)
@@ -322,7 +323,11 @@ struct ViewerRailState: Equatable {
             return has != nil && has!.available("Gerbers")
         }()
         let currentEntry = tabs.first { $0.tab == currentTab }
+        // `openedTab`: the tab that shows a file the person opened (from Files, a link or the System page). It holds that file even in a
+        // project with no board or part of its own, so a refresh leaves it on show.
+        let opened = !openedTab.isEmpty && openedTab == currentTab
         let currentValid: Bool = {
+            if opened { return true }
             if currentTab == "Split" { return splitAvailable }
             if currentTab == "Gerbers" { return gerbersAvailable }
             // the shell is the app's own tab, in no hub's list: once the person opened it, a refresh leaves it on show
@@ -337,7 +342,7 @@ struct ViewerRailState: Equatable {
             nextTab = hubOnTab
                 ?? tabs.first { isAvailable($0) }?.tab
                 ?? ""
-        } else if hasFileLink || localSelectionSeq > 0 {
+        } else if hasFileLink || opened || localSelectionSeq > 0 {
             nextTab = currentTab
         } else {
             nextTab = hubOnTab ?? currentTab

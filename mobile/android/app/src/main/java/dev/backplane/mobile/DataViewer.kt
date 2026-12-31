@@ -212,6 +212,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 gerbersSupported = DataClient.has("gerbers"),
                 currentTab = tab,
                 hasFileLink = file.isNotEmpty(),
+                openedTab = target?.tab.orEmpty(),
             )
             if (out.refetch) {
                 railRefreshTick++

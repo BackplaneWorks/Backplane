@@ -249,6 +249,7 @@ data class ViewerRailState(
         gerbersSupported: Boolean,
         currentTab: String,
         hasFileLink: Boolean,
+        openedTab: String = "",
     ): ViewerRailReconcileOutcome {
         if (!hasRail || token.threadId != threadId || token.requestSeq != requestSeq) {
             return ViewerRailReconcileOutcome(this, currentTab, stopWatch = false, accepted = false, refetch = false)
@@ -272,7 +273,10 @@ data class ViewerRailState(
             has != null && has.available("Gerbers")
         }
         val currentEntry = tabs.firstOrNull { it.tab == currentTab }
-        val currentValid = when (currentTab) {
+        // `openedTab`: the tab that shows a file the person opened (from Files, a link or the System page). It holds that file even in a
+        // project with no board or part of its own, so a refresh leaves it on show.
+        val opened = openedTab.isNotEmpty() && openedTab == currentTab
+        val currentValid = opened || when (currentTab) {
             "Split" -> splitAvailable
             "Gerbers" -> gerbersAvailable
             else -> currentEntry != null && isAvailable(currentEntry)
@@ -284,7 +288,7 @@ data class ViewerRailState(
             hubOnTab
                 ?: tabs.firstOrNull { isAvailable(it) }?.tab
                 ?: ""
-        } else if (hasFileLink || localSelectionSeq > 0) {
+        } else if (hasFileLink || opened || localSelectionSeq > 0) {
             currentTab
         } else {
             hubOnTab ?: currentTab
