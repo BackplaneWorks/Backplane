@@ -29,7 +29,7 @@ import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "./desk-presence";
 import type { DeliveryView } from "./delivery-ladder";
 import { renderMemoryConflicts, type MemoryConflictCard } from "./memory-conflicts";
 import { renderSecondMachinePrompt, type SecondMachinePromptView } from "./second-machine";
-import { folderSilent, NOT_FOR_BROWSER, onLocaleChange, refusedLine, setLocale, t, trs } from "./i18n";
+import { ensureLocale, folderSilent, getLocale, NOT_FOR_BROWSER, onLocaleChange, refusedLine, setLocale, t, trs } from "./i18n";
 import { deleteError, deleteParams, postDeleteParams } from "./message-delete";
 import { isTransientSendError, WebOutbox } from "./outbox";
 import { claimLeft, newPage, SentOnce, withoutLeft } from "./sent-once";
@@ -1935,8 +1935,13 @@ function mountApp(): void {
     onSetLocalePref: (next) => {
       localePref = next;
       try {
-        if (next === "auto") localStorage.removeItem("bp.locale");
-        else localStorage.setItem("bp.locale", next);
+        if (next === "auto") {
+          localStorage.removeItem("bp.locale");
+          document.cookie = "bp_locale=; Path=/; SameSite=Lax; Max-Age=0";
+        } else {
+          localStorage.setItem("bp.locale", next);
+          document.cookie = `bp_locale=${next}; Path=/; SameSite=Lax; Max-Age=31536000`;
+        }
       } catch { /* ignore */ }
       applyEffectiveLocale();
     },
@@ -4039,6 +4044,7 @@ function mountApp(): void {
         hubLocale = hello.locale;
         applyEffectiveLocale();
       }
+      void ensureLocale(getLocale());
       if (hello.theme) applyHubTheme(hello.theme);
       if (typeof hello.notifySound === "boolean") notifySound.setEnabled(hello.notifySound);
       if (typeof hello.notifySoundVolume === "number") notifySound.setVolume(hello.notifySoundVolume);
@@ -4658,6 +4664,7 @@ function mountPopoutApp(spec: PopoutSpec): void {
         hubLocale = hello.locale;
         applyEffectiveLocale();
       }
+      void ensureLocale(getLocale());
       if (hello.theme) applyHubTheme(hello.theme);
       void refreshRail();
     }

@@ -2,10 +2,22 @@
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore virtual module injected by web/build.ts
 import { CATALOGS } from "virtual:i18n";
+import { assetUrl } from "./asset-url";
 import { interpolate, orderNote, silentFolder } from "./i18n-format";
+
+const preloadedI18n = (globalThis as { __bpI18n?: Record<string, Record<string, string>> }).__bpI18n;
+if (preloadedI18n) {
+  for (const lang in preloadedI18n) {
+    CATALOGS[lang] = { ...CATALOGS[lang], ...preloadedI18n[lang] };
+  }
+}
+
+/** Languages whose words for the page itself are in. (The viewer pane brings its own few words in every language: having some is not having these.) */
+const pageWords = new Set(Object.keys(CATALOGS).filter((lang) => Object.keys(CATALOGS[lang]).length > 0));
 
 let currentLocale = detectLocale();
 const localeListeners = new Set<(locale: string) => void>();
+const loadingLocales = new Map<string, Promise<void>>();
 
 // Reverse lookup: English string -> catalog key (mirrors GPUI's trs() for hub-supplied labels & whys).
 const EN_TO_KEY = new Map<string, string>();
@@ -40,6 +52,34 @@ export function onLocaleChange(fn: (locale: string) => void): () => void {
   return () => { localeListeners.delete(fn); };
 }
 
+export function ensureLocale(locale: string): Promise<void> {
+  if (locale !== "es" && locale !== "ja") return Promise.resolve();
+  if (pageWords.has(locale)) return Promise.resolve();
+  if (typeof document === "undefined" || !document.head) return Promise.resolve();
+  const existing = loadingLocales.get(locale);
+  if (existing) return existing;
+  const p = new Promise<void>((resolve) => {
+    const s = document.createElement("script");
+    s.src = assetUrl(`i18n-${locale}.js`);
+    s.onload = () => {
+      const got = (globalThis as { __bpI18n?: Record<string, Record<string, string>> }).__bpI18n?.[locale];
+      if (got) {
+        addWords({ [locale]: got });
+        pageWords.add(locale);
+        if (currentLocale === locale) {
+          for (const fn of localeListeners) fn(currentLocale);
+        }
+      }
+      loadingLocales.delete(locale);
+      resolve();
+    };
+    s.onerror = () => { loadingLocales.delete(locale); resolve(); };
+    document.head.appendChild(s);
+  });
+  loadingLocales.set(locale, p);
+  return p;
+}
+
 export function setLocale(locale: string | undefined | null): boolean {
   if (!locale) return false;
   const low = locale.toLowerCase();
@@ -48,6 +88,7 @@ export function setLocale(locale: string | undefined | null): boolean {
   const changed = next !== currentLocale;
   currentLocale = next;
   syncDocumentLang();
+  if (next !== "en") void ensureLocale(next);
   if (changed) {
     for (const fn of localeListeners) fn(currentLocale);
   }
