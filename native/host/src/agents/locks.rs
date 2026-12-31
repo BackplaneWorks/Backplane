@@ -42,6 +42,8 @@ async fn until_held<F: std::future::Future<Output = Value>>(woke: &tokio::sync::
 /// A timed-out job that holds a lock: the row stays, watched, until the command really ends.
 pub const TIMED_OUT: &str = "watching (timed out, still running)";
 
+/// What the log did not take has not happened.
+pub(super) const UNCHANGED: &str = "Backplane could not save it, so nothing has changed (the disk may be full)";
 fn change(name: &str, l: &Lock, at: u64) -> Value { json!({"$":"LockChanged","name":name,"lock":l.json(),"at":at}) }
 /// Who holds a flock on this file, from /proc/locks: {"pid","cmd","since"}. Elsewhere (no /proc), or with the holder out of sight, nobody is named.
 fn who_holds(path: &std::path::Path, now: u64) -> Option<Value> {
@@ -139,13 +141,14 @@ impl Agents {
     pub async fn tool_lock_release(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         if crate::copy::on() { return fail(COPY_LINE) }
         let mut tells = vec![];
-        let released = { let _g = self.work_lock.lock().await; self.lock_free(s(a, "name"), thread, &mut tells).await };
+        let name = s(a, "name"); let r = { let _g = self.work_lock.lock().await; let l = self.lock_get(name).await; if l.owner() == thread { self.lock_out(name, l, thread, vec![], &mut tells).await.map(|_| true) } else { Ok(false) } };
         self.flush_lock_tells(tells).await;
-        (true, json!({"released":released}))
+        match r { Ok(released) => (true, json!({"released":released})), Err(e) => fail(&e) }
     }
     pub async fn tool_lock_cancel(self: &Arc<Self>, thread: &str, a: &Value) -> (bool, Value) {
         if crate::copy::on() { return fail(COPY_LINE) }
-        let _g = self.work_lock.lock().await; (true, json!({"cancelled":self.lock_leave(s(a, "name"), thread).await}))
+        let _g = self.work_lock.lock().await; let name = s(a, "name"); let l = self.lock_get(name).await; if l.position(thread) == 0 { return (true, json!({"cancelled":false})) }
+        match self.lock_out(name, l, thread, vec![], &mut vec![]).await { Ok(()) => (true, json!({"cancelled":true})), Err(e) => fail(&e) }
     }
     // ---- a swarm member on a linked machine (bots/xswarm.rs): its claim's locks are taken here, on the swarm's home, the one arbiter for every machine ----
     /// `id` (`<link>~<thread>`) takes `name` or queues for it, as a thread of this hub would: {held, position, holder}. A repeat keeps its place.
@@ -329,6 +332,12 @@ impl Agents {
     pub(super) async fn lock_leave(self: &Arc<Self>, name: &str, id: &str) -> bool {
         let mut l = self.lock_get(name).await; if !l.cancel(id) { return false }
         self.commit_events(vec![change(name, &l, now_s())]).await; self.lock_words(name, &l).await; true
+    }
+    /// `id` gives the lock back or leaves its queue, with `ev` in the same commit, as somebody asked and is told: not stored, nothing has changed. Under `work_lock`.
+    pub(super) async fn lock_out(self: &Arc<Self>, name: &str, mut l: Lock, id: &str, mut ev: Vec<Value>, tells: &mut Vec<LockTell>) -> Result<(), String> {
+        let held = l.owner() == id; if held { l.release(id); } else { l.cancel(id); }
+        ev.push(change(name, &l, now_s())); self.stored(ev).await.map_err(|_| UNCHANGED.to_string())?;
+        if held { self.guard_drop(name, id); self.lock_grant(name, tells).await } else { self.lock_words(name, &l).await } Ok(())
     }
     /// A queued job's row says where it stands (Locks.wait).
     async fn lock_words(&self, name: &str, l: &Lock) {

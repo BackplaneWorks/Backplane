@@ -120,3 +120,18 @@ fn hub_queue(hub: &Hub, msg: &str) -> bool { hub.store.all().iter().filter_map(|
         ag.shutdown();
     }
 }
+/// Work that waits for a lock, a lock given back and a place in its queue: what the log did not take is answered with the reason and has changed nothing. With space it is as asked.
+#[tokio::test(flavor = "multi_thread")] async fn a_cancel_the_log_did_not_take_is_said_and_the_work_still_waits() {
+    const UNCHANGED: &str = super::super::locks::UNCHANGED;
+    let (hub, ag, _h, w) = locks_up("ns-lock", |_| String::new()).await; let made = w.join("made");
+    assert_eq!(ag.tool_lock_acquire(T1, &json!({"name":"x"})).await.1["held"], true);
+    let (_, j) = ag.tool_work_run(T2, &json!({"command":format!("touch '{}'", made.display()),"lock":"x","note":"zq job"})).await; let id = j["id"].as_str().unwrap().to_string();
+    assert_eq!(ag.tool_lock_acquire(T3, &json!({"name":"x"})).await.1["position"], 2);
+    let from = len(&hub).await; let before = lock_now(&ag, "x").await; full(&hub, true);
+    assert_eq!(rpc(&hub, "work.cancel", json!({"thread":T2,"id":id})).await["error"], UNCHANGED, "the person's Stop");
+    for (ok, r) in [ag.tool_work_cancel(T2, &json!({"id":id})).await, ag.tool_lock_cancel(T3, &json!({"name":"x"})).await, ag.tool_lock_release(T1, &json!({"name":"x"})).await] { assert!(!ok && r["error"] == UNCHANGED, "{r}") }
+    full(&hub, false); assert_eq!(len(&hub).await, from); assert_eq!(lock_now(&ag, "x").await, before); assert_eq!(ag.rows_of(T2).await.len(), 1, "its row still shows it");
+    assert_eq!(ag.tool_work_cancel(T2, &json!({"id":id})).await.1["state"], "cancelled"); assert_eq!(ag.tool_lock_cancel(T3, &json!({"name":"x"})).await.1["cancelled"], true); assert_eq!(ag.tool_lock_release(T1, &json!({"name":"x"})).await.1["released"], true);
+    let l = lock_now(&ag, "x").await; assert!(l["holder"].is_null() && l["waiters"].as_array().unwrap().is_empty(), "{l}"); assert!(ag.rows_of(T2).await.is_empty());
+    tokio::time::sleep(Duration::from_millis(500)).await; assert!(!made.exists(), "it never started"); ag.shutdown();
+}
