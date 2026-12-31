@@ -31,7 +31,7 @@ export function isSearchableQuery(q: string): boolean {
 export class CommandPalette {
   private root: HTMLElement;
   private cb: CommandPaletteCallbacks;
-  private backdrop: HTMLElement | null = null;
+  private backdrop: HTMLDialogElement | null = null;
   private inputEl: HTMLInputElement | null = null;
   private listEl: HTMLElement | null = null;
   private query = "";
@@ -70,7 +70,9 @@ export class CommandPalette {
     this.searchPending = false;
     this.searchGen++;
 
-    const backdrop = document.createElement("div");
+    const backdrop = document.createElement("dialog");
+    backdrop.addEventListener("cancel", (e) => { e.preventDefault(); this.close(); });
+    backdrop.addEventListener("close", () => { if (this.backdrop === backdrop) this.close(); });
     backdrop.className = "bp-palette-backdrop";
     backdrop.setAttribute("data-testid", "command-palette");
     backdrop.setAttribute("role", "dialog");
@@ -87,6 +89,9 @@ export class CommandPalette {
     input.className = "bp-palette-input";
     input.setAttribute("data-testid", "palette-input");
     input.placeholder = t("gpui.jump.to.a.thread.run", "Jump to a thread, run a command or find what was said");
+    input.setAttribute("role", "combobox");
+    input.setAttribute("aria-expanded", "true");
+    input.setAttribute("aria-controls", "bp-command-options");
     input.value = this.query;
     input.autocomplete = "off";
     input.spellcheck = false;
@@ -94,6 +99,7 @@ export class CommandPalette {
 
     const list = document.createElement("div");
     list.className = "bp-palette-list";
+    list.id = "bp-command-options";
     list.setAttribute("role", "listbox");
     list.setAttribute("data-testid", "palette-list");
 
@@ -113,7 +119,10 @@ export class CommandPalette {
 
     input.addEventListener("keydown", (e) => {
       if (isImeEvent(e)) return;
-      if (e.key === "Escape") {
+      if (e.key === "Tab") {
+        // The only tab stop is the search box. Arrows choose an option, Escape leaves.
+        e.preventDefault();
+      } else if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
         this.close();
@@ -139,6 +148,7 @@ export class CommandPalette {
     this.inputEl = input;
     this.listEl = list;
     this.root.appendChild(backdrop);
+    backdrop.showModal();
 
     this.renderList();
     if (isSearchableQuery(this.query)) this.scheduleSearch();
@@ -152,6 +162,7 @@ export class CommandPalette {
     }
     this.searchGen++;
     if (this.backdrop) {
+      this.backdrop.close();
       this.backdrop.remove();
       this.backdrop = null;
       this.inputEl = null;
@@ -207,6 +218,7 @@ export class CommandPalette {
 
   private renderList(scrollActive = false): void {
     if (!this.listEl) return;
+    this.inputEl?.removeAttribute("aria-activedescendant");
     const state = this.cb.getState();
     const trimmed = this.query.trim();
     if (this.searchPending && trimmed.length >= 2 && trimmed !== this.searchHitsQuery) {
@@ -240,6 +252,8 @@ export class CommandPalette {
       const it = this.listed[i];
       const row = document.createElement("button");
       row.type = "button";
+      row.tabIndex = -1;
+      row.id = `bp-command-option-${i}`;
       row.className = "bp-palette-row" + (i === this.activeIdx ? " active" : "");
       row.setAttribute("role", "option");
       row.setAttribute("aria-selected", i === this.activeIdx ? "true" : "false");
@@ -302,6 +316,7 @@ export class CommandPalette {
     }
 
     this.listEl.replaceChildren(frag);
+    if (activeEl) this.inputEl?.setAttribute("aria-activedescendant", activeEl.id);
     if (scrollActive && activeEl) {
       activeEl.scrollIntoView({ block: "nearest" });
     }
@@ -312,6 +327,7 @@ export class CommandPalette {
     const children = this.listEl.children;
     for (let i = 0; i < children.length; i++) {
       const isAct = i === this.activeIdx;
+      if (isAct) this.inputEl?.setAttribute("aria-activedescendant", children[i].id);
       children[i].classList.toggle("active", isAct);
       children[i].setAttribute("aria-selected", isAct ? "true" : "false");
     }
