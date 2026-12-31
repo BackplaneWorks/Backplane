@@ -99,3 +99,24 @@ fn hub_queue(hub: &Hub, msg: &str) -> bool { hub.store.all().iter().filter_map(|
     full(&hub, true); let (ok, r) = ag.tool_review_comment(T1, &a).await; full(&hub, false); assert_eq!((ok, r), (false, json!({"error":NOT_STORED}))); assert!(ag.review_list(T1).await.is_empty());
     let (ok, r) = ag.tool_review_comment(T1, &a).await; assert!(ok && r["id"].is_string(), "{r}"); assert_eq!(ag.review_list(T1).await.len(), 1); ag.shutdown();
 }
+/// A Stop on a full disk stops the agent and says that it was not saved. The log hears of it once there is space, with the text written by then: by itself, by a second Stop, or
+/// ahead of the next message. Claude and Codex.
+#[tokio::test(flavor = "multi_thread")] async fn a_stop_the_log_did_not_take_is_said_and_kept_once_there_is_space() {
+    for (cx, how) in [(false, "press"), (true, "press"), (false, "alone"), (false, "message")] {
+        let claude = dir("ns-stop-bin"); script(&claude, "claude", HALF);
+        let (hub, ag, _a, _b) = if cx { let (h, a, sd) = codex_start("ns-stop-cx").await; (h, a, Some(sd), None) } else { let (h, a, x, y) = start("ns-stop", |w| base_log(w, 1, ""), |_| Cli::standin(&claude)).await; (h, a, Some(x), Some(y)) };
+        let who = format!("codex {cx}, {how}"); assert_eq!(send(&hub, "m-1", "slow first").await["ok"], true); streamed(&ag, 1).await; let from = len(&hub).await;
+        full(&hub, true); let r = rpc(&hub, "turn.interrupt", json!({"thread":T1})).await; assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some(STOP_NOT_STORED)), "{who}");
+        assert!(hub.live_snapshot().is_empty(), "{who}: the agent is stopped");
+        // (what the turn's own start still writes meanwhile, as the agent's session, is none of this)
+        let said = log_from(&hub, from).await; assert!(!said.iter().any(|e| turn_is(e, "interrupted") || is(e, "MessagePosted")), "{who}: nothing of the stop is in the log: {said:?}");
+        if how == "press" { assert_eq!(rpc(&hub, "turn.interrupt", json!({"thread":T1})).await["error"], STOP_NOT_STORED, "{who}: still no space") }
+        if how == "message" { refused(&send(&hub, "m-2", "zq second").await) }
+        full(&hub, false);
+        match how { "press" => assert_eq!(rpc(&hub, "turn.interrupt", json!({"thread":T1})).await["ok"], true), "message" => assert_eq!(send(&hub, "m-2", "zq second").await["ok"], true), _ => {} }
+        let ev = until(&hub, from, 20, |ev| ev.iter().any(|e| turn_is(e, "interrupted"))).await; tokio::time::sleep(Duration::from_millis(300)).await; let all = log_from(&hub, from).await;
+        assert_eq!(all.iter().filter(|e| turn_is(e, "interrupted")).count(), 1, "{who}: once: {all:?}"); assert_eq!(ev.iter().filter(|e| is(e, "MessagePosted") && e["role"] == "assistant").count(), 1, "{who}: what it had written is kept: {ev:?}");
+        if how == "message" { assert!(ev.iter().position(|e| turn_is(e, "interrupted")) < all.iter().position(|e| e["msg"] == "m-2"), "{all:?}"); assert_eq!(mine(&all, "m-2"), 1) } else { assert!(!ag.world().await.running(T1), "{who}") }
+        ag.shutdown();
+    }
+}

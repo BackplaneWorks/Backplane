@@ -71,7 +71,7 @@ pub enum Cmd {
     /// `cmd`, sent while the thread's first worktree was being made: how that job ends counts for it (`own_folder`), also when it has ended by the time the actor gets to it.
     Way(Box<Cmd>, crate::commands::worktree::Job),
     User { targets: Value, person: bool, msg: String, text: String, role: String, origin: Option<(String, String, String)>, extra: Vec<Value>, /** the Stops pressed when it was put in the queue (`HistEnds::presses`) */ presses: u64, reply: oneshot::Sender<Result<(), String>> },
-    Interrupt { reply: oneshot::Sender<()> },
+    Interrupt { reply: oneshot::Sender<Result<(), String>> },
     /// The thread panel's Stop on one subagent or background shell: Claude's stop_task for that task, the rest of the turn untouched.
     StopTask { id: String, reply: oneshot::Sender<Result<(), String>> },
     /// The person tightened the permissions while a turn runs: told to the running process (`mode_tighten`). true: the thread will be told what came of it.
@@ -105,6 +105,8 @@ impl Cmd { fn on_way(self, job: Option<crate::commands::worktree::Job>) -> Cmd {
 pub const UNSURE: &str = "the thread's agent stopped";
 /// The log took nothing of a message (a full disk): it is in no thread, no agent got it, and the same id sent again is a new one.
 pub const NOT_STORED: &str = "Backplane could not save it, so it was not sent (the disk may be full)";
+/// A Stop the log did not take: the agent is stopped all the same.
+pub const STOP_NOT_STORED: &str = "Stopped, but Backplane could not save that (the disk may be full). Press Stop again once there is space, or it goes on after a restart";
 /// A limit the person set holds the thread, and nothing was started. Only `start_one` says so; the other queued starts answer Ok to it (`unpaused`).
 const BUDGET_PAUSE: &str = "This thread is paused: its task budget is reached";
 const QUOTA_PAUSE: &str = "This thread is paused: it reached the usage limit set for unattended turns";
@@ -752,7 +754,7 @@ impl Agents {
         matches!(tokio::time::timeout(MODE_ACK, rx).await, Ok(Ok(true)))
     }
     /// The Stop is in the thread's queue when this returns: what is sent to the thread from now on comes after it.
-    fn interrupt_sent(self: &Arc<Self>, thread: &str) -> Result<oneshot::Receiver<()>, String> {
+    fn interrupt_sent(self: &Arc<Self>, thread: &str) -> Result<oneshot::Receiver<Result<(), String>>, String> {
         let ends = self.ends_of(thread); let tx = self.actor(thread); let (reply, rx) = oneshot::channel();
         let _line = ends.line.lock().unwrap();
         let place = tx.try_reserve().map_err(|_| "too many requests are waiting for this thread".to_string())?; // a Stop that is refused ends nothing
@@ -761,7 +763,7 @@ impl Agents {
         place.send(Cmd::Interrupt { reply });
         Ok(rx)
     }
-    async fn interrupted(sent: Result<oneshot::Receiver<()>, String>) -> Result<(), String> { sent?.await.map_err(|_| "the thread's agent stopped".to_string()) }
+    async fn interrupted(sent: Result<oneshot::Receiver<Result<(), String>>, String>) -> Result<(), String> { sent?.await.map_err(|_| "the thread's agent stopped".to_string())? }
 
     /// Hub.recover.k (Rec.turn) and Carry: a turn the restart cut short is marked stopped with a note; with restart.continue on
     /// (and not repeating itself) it goes on with a message: the oldest-running BURST at once, then the rest one by one, as soon as there is room (carry.rs) and at the latest every CARRY_GAP_S, so none stays stopped and a restart with many
@@ -1399,6 +1401,8 @@ struct Actor {
     mode_asked: Vec<(String, u8, Instant)>,
     /// the message `claude_send` gets next was written into a turn that runs
     into: bool,
+    /// what a Stop wrote and the log did not take (`stop_said`)
+    stop_owed: Vec<Value>,
     /// Set when the live Claude process reported that Backplane's own MCP server (`backplane`) failed or
     /// disconnected (e.g. `failedMcpServers` / `deferred_tools_delta` / disconnected tool error). Because Claude
     /// Code does not rediscover a failed HTTP MCP server inside the same process (claude-code#101280), the turn is
@@ -1639,7 +1643,7 @@ async fn suggests(ag: &Agents, th: &str, by_person: bool, prog: &std::path::Path
 }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { mode_asked: vec![], into: false, tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { mode_asked: vec![], into: false, stop_owed: vec![], tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -1657,6 +1661,7 @@ impl Actor {
             && self.pacing.is_none()
             && self.prog.pend.is_empty()
             && self.live.is_empty()
+            && self.stop_owed.is_empty()
             && !self.next_ride
             && self.acct_tries == 0
             && self.writer_lock_tries == 0
@@ -1741,7 +1746,7 @@ impl Actor {
                 _ = tokio::time::sleep_until(tsk.unwrap_or_else(Instant::now).into()), if tsk.is_some() => { self.task_stops_due().await }
                 _ = tokio::time::sleep_until(mode.unwrap_or_else(Instant::now).into()), if mode.is_some() => { self.mode_silent(Instant::now()).await }
                 _ = tokio::time::sleep_until(held.unwrap_or_else(Instant::now).into()), if held.is_some() => { self.held_go().await }
-                _ = tick.tick(), if self.cx.running || !self.prog.pend.is_empty() => { self.beat().await }
+                _ = tick.tick(), if self.cx.running || !self.prog.pend.is_empty() || !self.stop_owed.is_empty() => { if now_s() % 5 == 0 { self.stop_said().await; } self.beat().await }
             }
         }
         self.stop().await;
@@ -1940,7 +1945,7 @@ impl Actor {
             Cmd::Way(..) => {} // taken apart in `run`
             Cmd::User { person, msg, text, role, origin, extra, targets, presses, reply } => { self.early = Some(reply); self.late = presses != self.hist_ends.presses.load(Relaxed); let r = self.user(person, msg, text, role, origin, extra, targets).await; self.late = false; self.dials = None; if let Some(re) = self.early.take() { let _ = re.send(r); } }
             Cmd::HaltWait { go, reply } => { self.halt_go(go).await; let _ = reply.send(()); }
-            Cmd::Interrupt { reply } => { self.interrupt().await; let _ = reply.send(()); }
+            Cmd::Interrupt { reply } => { let r = self.interrupt().await; let _ = reply.send(r); }
             Cmd::Tighten { runtime, reply } => self.mode_tighten(&runtime, reply).await,
             Cmd::StopTask { id, reply } => {
                 // only a task this thread lists as at work, and only through the process that runs it
@@ -2031,6 +2036,7 @@ impl Actor {
             self.recent.push_back(msg); if self.recent.len() > RECENT { self.recent.pop_front(); }
             return Ok(());
         }
+        if !self.stop_said().await { return Err(NOT_STORED.into()) }
         let (t, cwd, cx, ride, root, has_retry, has_resume) = {
             let w = self.ag.world().await;
             let Some(t) = w.threads.get(&self.th).cloned() else { return Err("unknown thread".into()) };
@@ -3212,8 +3218,13 @@ impl Actor {
     /// Hub.interrupt: only a running turn is stopped (or a second Stop / Stop with hung background shells escalates immediately).
     /// What streamed so far is posted as the reply; Claude keeps its process when it acknowledges Stop cleanly within `INTERRUPT_GRACE_MS`,
     /// otherwise Backplane terminates the whole process tree (Job Object / process group) so blocked tool calls never hang or leak children.
-    async fn interrupt(&mut self) {
+    /// Err: the agent is stopped, but the log did not take it (`STOP_NOT_STORED`).
+    async fn interrupt(&mut self) -> Result<(), String> {
         self.ag.stats.interrupts.fetch_add(1, Relaxed);
+        if !self.stop_owed.is_empty() && !self.cx.running { // the agent is stopped already: only the log does not know
+            if self.interrupt_deadline.is_some() { self.interrupt_escalate(true).await }
+            return if self.stop_said().await { Ok(()) } else { Err(STOP_NOT_STORED.into()) }
+        }
         self.ag.cancel_questions(&self.th).await;
         self.asked.clear(); let back = std::mem::take(&mut self.back);
         let (running, world_last_user, has_retry, has_resume, ride) = {
@@ -3227,16 +3238,16 @@ impl Actor {
             )
         };
         if !running {
-            self.halt_drop().await; // it waited to go on by itself: it does not
+            let mut kept = self.halt_drop().await; // it waited to go on by itself: it does not
             if self.next_ride {
                 if let Some(held) = codex::ride_stop_rooms(&ride) {
-                    self.commit(vec![set(format!("ride.{}", self.th), held, now_s())]).await;
+                    kept &= self.commit(vec![set(format!("ride.{}", self.th), held, now_s())]).await;
                 }
             }
             if self.interrupt_deadline.is_some() || (self.live_proc.is_some() && bg::running(&self.cx.bg) > 0) {
                 self.interrupt_escalate(true).await;
             }
-            return
+            return if kept { Ok(()) } else { Err(STOP_NOT_STORED.into()) }
         }
         let (now, th) = (now_s(), self.th.clone()); let mut ev = vec![];
         if !self.live.trim().is_empty() && self.live.len() < LIVE_CAP {
@@ -3271,10 +3282,17 @@ impl Actor {
             let say = if n == 1 { format!("Stop cancelled a message the agent had not read yet: {q}. Send it again if you still want it.") } else { format!("Stop cancelled {n} messages the agent had not read yet: {q}. Send them again if you still want them.") };
             ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("u", now, self.ag.seq()),"tone":"error","kind":"stop","summary":say,"at":now}));
         }
-        self.live_close().await; self.commit(ev).await; self.cx.running = false; self.writer_lock_tries = 0; self.jobs_end();
+        self.live_close().await; let kept = self.commit(ev.clone()).await; self.cx.running = false; self.writer_lock_tries = 0; self.jobs_end();
+        if !kept { self.stop_owed = ev }
         if let (Some(d), Some(p)) = (self.driver.as_mut(), self.live_proc.as_ref()) { for s in d.on_stop() { let _ = p.input.try_send(s); } }
         if self.codex { self.queue_stop(); self.lines = None; self.exit = None; self.next_ride = false; self.codex_next().await } // AgentStop ends the process (awaited before next codex_run without delaying Interrupt reply); mail waiting starts the next turn (ride_interrupted_starts)
         else if let Some(p) = &self.live_proc { self.interrupt_deadline = Some((p.pid, Instant::now() + interrupt_grace())); }
+        if kept { Ok(()) } else { Err(STOP_NOT_STORED.into()) }
+    }
+    /// What a Stop could not save, ahead of whatever the log takes next from this thread: the turn's end, and the text its agent had written by then.
+    async fn stop_said(&mut self) -> bool {
+        if self.stop_owed.is_empty() { return true }
+        let ev = self.stop_owed.clone(); if !self.commit(ev).await { return false } self.stop_owed.clear(); true
     }
 
     /// The wait of a task's own stop is over: one that ended (or left the list) is forgotten; one still at work is marked and the thread says so.
@@ -3324,7 +3342,7 @@ impl Actor {
     }
     /// The second Stop on a task that ignored the first: the turn, if one runs, is stopped as Stop does, and the process tree goes at once.
     async fn task_force(&mut self) {
-        if self.cx.running { self.interrupt().await }
+        if self.cx.running { let _ = self.interrupt().await; }
         if self.live_proc.is_some() { self.interrupt_escalate(true).await }
     }
 

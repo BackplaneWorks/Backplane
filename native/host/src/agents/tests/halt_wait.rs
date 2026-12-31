@@ -114,6 +114,7 @@ fn waiting(t: &str, until: u64) -> String {
     let (hub, ag, _h, _w) = start("hp", |w| base_log(w, 8, &(on() + &(0..8).map(|i| waiting(&th(i), if i == 7 { now_s() - 1 } else { end })).collect::<String>())), |_| Cli::standin(&sd)).await;
     assert_eq!(waits(&ag, &th(0)).await, "oom1-1");
     assert_eq!(rpc(&hub, "turn.start", json!({"thread":th(0),"text":"never mind, do this"})).await["ok"], true);
+    hub.fail_writes.store(true, Relaxed); assert_eq!(rpc(&hub, "turn.interrupt", json!({"thread":th(1)})).await["error"], STOP_NOT_STORED); hub.fail_writes.store(false, Relaxed); assert_eq!(waits(&ag, &th(1)).await, "oom1-1", "a full disk: said, and the next Stop is kept");
     assert_eq!(rpc(&hub, "turn.interrupt", json!({"thread":th(1)})).await["ok"], true); assert_eq!(waits(&ag, &th(1)).await, "", "Stop, at once");
     assert_eq!(rpc(&hub, "thread.halt", json!({"thread":th(2),"act":"oom1-1","do":"stop"})).await["ok"], true); assert_eq!(waits(&ag, &th(2)).await, "", "the card's Stop, at once");
     assert_eq!(rpc(&hub, "thread.halt", json!({"thread":th(3),"act":"oom1-1","do":"resume"})).await["ok"], true);
