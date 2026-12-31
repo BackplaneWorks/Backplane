@@ -6,7 +6,7 @@ mod availability;
 pub(crate) mod discovery;
 mod hungstart;
 pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod halt_wait; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod first; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod arrive; mod carry; pub mod given; mod toolwait; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod sandbox; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
-pub mod ask; pub mod context; pub mod harness_guide; pub mod solidcad; pub mod blender; pub mod sexcrandr; pub mod tier;
+pub mod ask; pub mod context; pub mod harness_guide; pub mod pick; pub mod solidcad; pub mod blender; pub mod sexcrandr; pub mod tier;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
 
@@ -463,12 +463,12 @@ impl Agents {
         self.refresh_kicad_env().await.unwrap_or_else(|| self.host.kicad.clone())
     }
     async fn prompt_base_tiered(&self, th: &str, cwd: &str, tier: tier::ModelTier, is_bot: bool, turn_text: Option<&str>, machines: String) -> (String, bool) {
-        let (ipc, orders, lang, buy, code, plan, th_hw, th_title) = { let w = self.world().await;
+        let (ipc, orders, lang, buy, code, plan, th_hw, th_title, kept, begun) = { let w = self.world().await;
             let t = w.threads.get(th);
             let code = t.filter(|_| w.setting(&format!("kicad.main.{th}")) == "on").map(|t| (t.worktree.clone(), t.branch.clone()));
             let th_hw = t.is_some_and(|t| t.hardware_intent);
             let th_title = t.map(|t| t.title.clone()).unwrap_or_default();
-            (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(&w.setting(crate::plan::SETTING)), th_hw, th_title) };
+            (w.setting("kicad.ipc") != "off", w.setting("order.enabled") != "off", w.setting("agent.lang").to_string(), !w.setting(&format!("buy.{th}")).is_empty(), code, crate::plan::is_on(&w.setting(crate::plan::SETTING)), th_hw, th_title, w.setting(&pick::key(th)).to_string(), t.is_some_and(|t| !t.session.is_empty())) };
         // Codex receives the composed turn here. Old hardware mentions in
         // injected memory, projects or triage must not switch the system prompt.
         let turn_hw = turn_text.is_some_and(|text| if is_bot {
@@ -485,7 +485,9 @@ impl Agents {
             let has_mech = prompt::has_mech_files(&main);
             let has_cad = !cad.kicad.is_empty() || !cad.altium.is_empty() || !f.pro.is_empty() || !f.pcb.is_empty() || !f.sch.is_empty() || has_mech;
             let greenfield = !is_bot && prompt::is_greenfield_project(&main);
-            let hardware_intent = th_hw || turn_hw || prompt::has_hardware_intent(&th_title) || prompt::intent_md_has_hardware_intent(&main);
+            // the project's intent file counts unless it is plainly a code project; what the thread began with stays (agents/pick.rs)
+            let pick = pick::Pick::now(&kept, begun, || pick::Pick::of_folder(&main, is_bot));
+            let hardware_intent = th_hw || turn_hw || prompt::has_hardware_intent(&th_title) || pick.hw || !pick.code && prompt::intent_md_has_hardware_intent(&main);
             let include_hardware = has_cad || greenfield || hardware_intent;
             let locks: Vec<(String, String)> = [&f.pcb, &f.sch].into_iter().filter(|d| !d.is_empty()).map(|d| (d.clone(), crate::files::kicad::canonical::doc_lock(d))).collect();
             let design = if f.pcb.is_empty() && f.sch.is_empty() { String::new() } else if tier.is_frontier() { prompt::design_words_frontier(&main, code.as_ref().filter(|c| !c.0.is_empty()).map(|c| (c.0.as_str(), c.1.as_str())), &locks) } else { prompt::design_words(&main, code.as_ref().filter(|c| !c.0.is_empty()).map(|c| (c.0.as_str(), c.1.as_str())), &locks) };
@@ -2550,6 +2552,7 @@ impl Actor {
         let text = if fresh { self.ag.recall_turn(&th, text).await } else { text.to_string() };
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let t_ctx = Instant::now();
+        self.ag.pick_at_start(&th, cwd, &session).await;
         // Resumed standalone `agy` CLI turns do not send `a.prompt` (`agy_cli::input` only prepends instructions when session is empty).
         let skip_prompt = standalone_agy && !session.is_empty();
         let (prompt, mcp_launch) = tokio::join!(
@@ -3202,6 +3205,7 @@ impl Actor {
         let model = crate::settings::models::sanitize_model_now("claude", &t.model);
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let isolated_ctx = self.person || !acct_env.is_empty();
+        self.ag.pick_at_start(&th, cwd, &session).await;
         let (prompt, mcp, suggest) = tokio::join!(
             async { self.ag.prompt_context_with(&th, cwd, &t.provider, &model, isolated_ctx, turn_text, fresh).await.text() },
             crate::mcpx::svc::launch(&th, "claude", &url, cwd),

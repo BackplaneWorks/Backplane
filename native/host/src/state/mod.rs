@@ -612,6 +612,7 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
         "turn.last.",
         "turn.speed.",
         "turn.tier.",
+        "prompt.pick.",
         "turn.models.",
         "turn.dur.",
         "usage.",
