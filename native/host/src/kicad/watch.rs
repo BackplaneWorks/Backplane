@@ -233,7 +233,7 @@ pub static TOLD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 pub fn notify_dir(hub: &Arc<Hub>, dir: &std::path::Path) {
     #[cfg(test)] TOLD.lock().unwrap().push(dir.to_path_buf());
     let plots = plots_registry().lock().unwrap().get(&hub.cfg.home).and_then(|w| w.upgrade());
-    if let Some(p) = plots { p.notify_under(hub, dir); }
+    if let Some(p) = plots { p.notify_under(dir); }
 }
 
 fn norm_cmp_path(p: &str) -> String {
@@ -260,7 +260,7 @@ impl Plots {
         let target = norm_cmp_path(path);
         let target_is_sch = target.to_ascii_lowercase().ends_with(".kicad_sch");
         let target_dir = target.rsplit_once('/').map(|(d, _)| d).unwrap_or("");
-        let mut to_read = vec![];
+        let mut checks = vec![];
         {
             let mut st = self.st.lock().unwrap();
             let watched: std::collections::HashSet<String> = st.subs.values().flatten().map(|s| s.key.clone()).collect();
@@ -276,44 +276,41 @@ impl Plots {
                 };
                 if !direct && !sch_sibling { continue }
                 if s.busy { s.again = true; continue }
-                let rt = (!s.root.is_empty()).then(|| std::path::Path::new(&s.root));
-                let now = stamp_in(&s.file, rt);
-                if s.stamp.as_ref() != Some(&now) { to_read.push((k.clone(), s.file.clone())); }
+                checks.push((k.clone(), s.read_gen, s.file.clone(), s.root.clone()));
             }
         }
-        self.wake.notify_one();
-        for (k, file) in to_read {
+        // Stamping can read a whole folder. Recheck the watch after that wait, as the poll does.
+        for (k, gen, file, root) in checks {
+            let now = stamp_in(&file, (!root.is_empty()).then(|| std::path::Path::new(&root)));
+            {
+                let st = self.st.lock().unwrap();
+                let Some(s) = st.srcs.get(&k) else { continue };
+                if s.busy || s.read_gen != gen || s.file != file || s.root != root || s.stamp.as_ref() == Some(&now) { continue }
+                if !st.subs.values().flatten().any(|sub| sub.key == k) { continue }
+            }
             self.owe_warm(&file, false);
             self.read(hub, &k);
             self.pay_warm(hub, &file, false);
         }
+        self.wake.notify_one();
     }
 
-    /// Event-driven immediate refresh for any watched source under `dir` (e.g. after remote `/far/ws` pull).
-    pub fn notify_under(self: &Arc<Self>, hub: &Arc<Hub>, dir: &std::path::Path) {
+    /// A folder edit (SolidCraft or a mirror pull) already wakes the poll. Let its per-folder
+    /// workers check idle sources once. A read in progress still needs a second pass.
+    fn notify_under(&self, dir: &std::path::Path) {
         let prefix = norm_cmp_path(&dir.to_string_lossy());
         if prefix.is_empty() { return }
         let prefix_slash = format!("{prefix}/");
-        let mut to_read = vec![];
         {
             let mut st = self.st.lock().unwrap();
             let watched: std::collections::HashSet<String> = st.subs.values().flatten().map(|s| s.key.clone()).collect();
             for (k, s) in st.srcs.iter_mut() {
-                if !watched.contains(k) || is_version(&s.file) { continue }
+                if !s.busy || !watched.contains(k) || is_version(&s.file) { continue }
                 let sf = norm_cmp_path(&s.file);
-                if sf != prefix && !sf.starts_with(&prefix_slash) { continue }
-                if s.busy { s.again = true; continue }
-                let rt = (!s.root.is_empty()).then(|| std::path::Path::new(&s.root));
-                let now = stamp_in(&s.file, rt);
-                if s.stamp.as_ref() != Some(&now) { to_read.push((k.clone(), s.file.clone())); }
+                if sf == prefix || sf.starts_with(&prefix_slash) { s.again = true; }
             }
         }
         self.wake.notify_one();
-        for (k, file) in to_read {
-            self.owe_warm(&file, false);
-            self.read(hub, &k);
-            self.pay_warm(hub, &file, false);
-        }
     }
     /// The info text of the drawing on show for `ky`: from memory until its file is written, so nobody waits for the disk or reads an older one's.
     fn index(&self, st: &State, ky: &str) -> Index { match st.srcs.get(ky).and_then(|s| s.index.clone()) { Some(t) => Index::Kept(t), None => Index::File(self.infos(ky)) } }
@@ -2344,6 +2341,45 @@ mod tests {
         (p, n, r)
     }
     async fn comes(out: &mut crate::hub::Outbox, what: impl Fn(&(usize, usize, Vec<String>)) -> bool) -> bool { for _ in 0..400 { if what(&came(out)) { return true } tokio::time::sleep(Duration::from_millis(25)).await; } false }
+    // Install a watch without starting the poll. Only the edit notification can ask the folder.
+    async fn edit_on_missing_drive(directory: bool) {
+        use crate::files::reach::tests::{asked, silence};
+        let (hub, plots, _home, dir) = a_hub(if directory { "edit-dir" } else { "edit-file" }).await;
+        let root = dir.to_string_lossy().into_owned();
+        let file = dir.join("part.step").to_string_lossy().into_owned();
+        let key = key(2, &root, &file);
+        let before = stamp(&file);
+        {
+            let mut st = plots.st.lock().unwrap();
+            st.srcs.insert(key.clone(), Src { kind: 2, root: root.clone(), file: file.clone(), stamp: Some(before), ..Default::default() });
+            st.subs.insert(7, vec![Sub { key, held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None }]);
+        }
+        let quiet = silence(&root);
+        let folder = dir.to_path_buf();
+        let editor = tokio::task::spawn_blocking(move || {
+            if directory { notify_dir(&hub, &folder) } else { notify_changed(&hub, &file) }
+        });
+        let until = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !editor.is_finished() && asked(&root) == 0 && tokio::time::Instant::now() < until {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let free = plots.st.try_lock().is_ok();
+        let checks = asked(&root);
+        drop(quiet);
+        editor.await.unwrap();
+        assert!(free, "a drive that stopped answering held the shared viewer lock (checks = {checks})");
+        assert_eq!(checks, usize::from(!directory), "only a direct file save needs an immediate check");
+        tokio::time::timeout(Duration::from_secs(1), plots.wake.notified()).await.expect("wake the poll");
+        if directory {
+            plots.st.lock().unwrap().srcs.values_mut().next().unwrap().busy = true;
+            plots.notify_under(&dir);
+            assert!(plots.st.lock().unwrap().srcs.values().next().unwrap().again);
+        }
+    }
+
+    #[tokio::test] async fn edit_notification_on_a_silent_folder() { edit_on_missing_drive(true).await }
+    #[tokio::test] async fn edit_notification_on_a_silent_file() { edit_on_missing_drive(false).await }
+
     /// Two boards on show, then the drive of one goes: the other's saves are still drawn. The lost one keeps its picture, and its last save is drawn once it is back.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_board_whose_drive_went_stops_no_other_board() {
         let (hub, plots, _home, x) = a_hub("board-away").await; let y = crate::plat::tmp::dir("board-near");
