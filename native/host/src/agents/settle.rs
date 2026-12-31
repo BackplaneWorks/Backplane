@@ -76,12 +76,12 @@ impl Agents {
             w.threads.iter().filter(|(th, t)| t.project == project && (held.contains(th) || !t.settled && !t.archived && !t.deleted)).map(|(th, _)| th.clone()).collect() };
         for th in ths { self.delete_work(&th).await }
     }
-    /// A hub that ended between ThreadDeleted (or ProjectRemoved) and the end of what the thread owned: this start finishes it. First, before `recover` carries a cut turn on, the
+    /// A hub that ended between Delete, manual Settle or Remove project and the end of what the thread owned: this start finishes it. First, before `recover` carries a cut turn on, the
     /// tasks that thread had delegated and that were still at work.
     pub(super) async fn left_tasks(self: &Arc<Self>) {
         if crate::copy::on() { return }
         let now = super::now_s();
-        let ev: Vec<_> = { let w = self.world().await; let gone = |th: &str| w.threads.get(th).is_some_and(|t| t.deleted || t.off);
+        let ev: Vec<_> = { let w = self.world().await; let gone = |th: &str| w.threads.get(th).is_some_and(|t| t.deleted || t.off || t.manual_settle);
             w.tasks.iter().filter(|(_, k)| !k.terminal() && gone(&k.parent) && w.running(&k.child)).flat_map(|(id, k)| [
                 json!({"$":"TaskStateSet","task":id,"state":"cancelled","summary":"cancelled by the parent","at":now}), json!({"$":"TurnChanged","thread":k.child,"state":"interrupted","at":now})]).collect() };
         if !ev.is_empty() { self.commit_events(ev).await }
@@ -89,7 +89,7 @@ impl Agents {
     /// Then its commands, which `work_rearm` has just taken up again, and before a lock is given to one that still waits.
     pub(super) async fn left_work(self: &Arc<Self>) {
         if crate::copy::on() { return }
-        let left: Vec<String> = { let w = self.world().await; w.watch_nonempty.iter().filter(|(th, rows)| w.threads.get(*th).is_some_and(|t| t.deleted || t.off) && bg::lines(rows).iter().any(|l| bg::alive(l))).map(|(th, _)| th.clone()).collect() };
+        let left: Vec<String> = { let w = self.world().await; w.watch_nonempty.iter().filter(|(th, rows)| w.threads.get(*th).is_some_and(|t| t.deleted || t.off || t.manual_settle) && bg::lines(rows).iter().any(|l| bg::alive(l))).map(|(th, _)| th.clone()).collect() };
         for th in left { self.delete_work(&th).await }
     }
 }
