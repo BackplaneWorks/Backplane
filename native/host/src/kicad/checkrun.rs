@@ -334,6 +334,7 @@ impl Proj {
                 let going = x.sched.running_since > 0 && !x.sched.running_editor && x.sched.running_rev == x.sched.disk_rev;
                 if saved && (going || (state_word(x) == "fresh" && !(x.in_editor && x.unsaved))) { continue }
                 x.sched.demand = true;
+                x.deferred.clear(); // why an earlier run waits says nothing of this one: the loop looks at the machine again
                 x.full_next = full;
                 x.saved_next |= saved;
             }

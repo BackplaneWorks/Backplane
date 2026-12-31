@@ -58,6 +58,7 @@ pub fn md(run: &Value, notes: &str) -> String {
     let fs: Vec<&Value> = run["findings"].as_array().into_iter().flatten().collect();
     let mut s = format!("# Design review\n\n{} · scope {} · {} must change, {} should, {} notes\n", run["verdict"].as_str().unwrap_or(""), run["scope"].as_str().unwrap_or(""), run["counts"]["error"], run["counts"]["warning"], run["counts"]["info"]);
     { let n = drc_note(run); if !n.is_empty() { s.push_str(&format!("\nDRC: {n}.\n")) } }
+    for n in run["not_run"].as_array().into_iter().flatten().filter_map(Value::as_str) { s.push_str(&format!("\n{n}.\n")) }
     { let n = parts_line(run); if !n.is_empty() { s.push_str(&format!("\n{n}\n")) } }
     if let Some(g) = run.get("gerber_iso").filter(|v| v.is_object()) {
         let verdict = g["verdict"].as_str().unwrap_or("");
@@ -348,6 +349,7 @@ fn why_not(s: &Value, waited: u64) -> String {
     let long = if waited % 60 == 0 { format!("{} minutes", waited / 60) } else { format!("{waited} seconds") };
     let reason = s["reason"].as_str().unwrap_or("").trim();
     match s["state"].as_str().unwrap_or("") {
+        "deferred" if reason.starts_with(fd::LOW_MEMORY) => reason[fd::LOW_MEMORY.len()..].trim().trim_start_matches('(').trim_end_matches(')').into(),
         "failed" => if reason.is_empty() { "it failed".into() } else { reason.into() },
         "deferred" => format!("it was put off for {long} ({reason})"),
         "running" => format!("it had not ended after {long}"),
@@ -356,6 +358,17 @@ fn why_not(s: &Value, waited: u64) -> String {
         _ => "the files were saved again before it ended".into(),
     }
 }
+/// Whether a check that is no check of the saved files yet is worth waiting for. One put off for memory is not, once it was asked for: what
+/// is free seldom changes within minutes on a computer that small. `beside`: a check of this project ran at this look or the one before; what
+/// it held may be free now, so the other is looked at again.
+fn worth_waiting(sum: &Value, beside: bool) -> bool {
+    ["drc", "erc"].iter().map(|k| &sum[*k]).any(|s| {
+        let short = s["state"] == "deferred" && s["asked"] == true && s["reason"].as_str().unwrap_or("").starts_with(fd::LOW_MEMORY);
+        !s.is_null() && !of_saved(s) && (s["asked"] == true || s["state"] == "running" || s["state"] == "deferred") && (beside || !short)
+    })
+}
+/// A run in which DRC or ERC did not run is never "ok", whatever else it found.
+fn verdict_of_unrun(v: &mut Value) { if v["not_run"].as_array().is_some_and(|a| !a.is_empty()) { v["verdict"] = json!("issues") } }
 struct Checked { findings: Vec<Finding>, skipped: Vec<String>, not_run: Vec<String>, rev: Value }
 /// The project's E-side DRC and ERC: their findings when they are of the files on disk now (`watch_now`, not the loop's last look), run by
 /// kicad-cli on the saved files when they are not, and waited for (`wait_secs`). With them each one's revision, null for what did not run,
@@ -376,14 +389,15 @@ async fn drc_erc(hub: &Arc<Hub>, pro: &str) -> Checked {
     let waited = wait_secs();
     if each(&sum, &|s| !of_saved(s)) {
         let _ = cr::request(hub, "kicad.checks.run", &json!({"project": pro, "saved": true})).await;
-        let end = std::time::Instant::now() + Duration::from_secs(waited);
+        let end = std::time::Instant::now() + Duration::from_secs(waited); let mut ran = false;
         // until each has run or failed: one asked for is waited on however long the loop takes to start it
         while std::time::Instant::now() < end {
             tokio::time::sleep(Duration::from_secs(2)).await;
             if let Ok(v) = cr::watch_now(hub, pro).await { if !v.is_null() { sum = v } }
             // a save took the place of the run asked for, and the one after it waits as a background run does: this one is asked for too
             if each(&sum, &|s| s["state"] == "deferred" && s["asked"] != true) { let _ = cr::request(hub, "kicad.checks.run", &json!({"project": pro, "saved": true})).await; }
-            if !each(&sum, &|s| !of_saved(s)) || !each(&sum, &|s| s["asked"] == true || s["state"] == "running" || s["state"] == "deferred") { break }
+            let runs = each(&sum, &|s| s["state"] == "running");
+            if !worth_waiting(&sum, runs || std::mem::replace(&mut ran, runs)) { break }
         }
     }
     for k in ["drc", "erc"] {
@@ -579,7 +593,7 @@ pub async fn run(hub: &Arc<Hub>, root: &Path, scope: &str) -> Result<Value, Stri
     let v = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let mut v = run_json(crate::agents::now_s(), &scope2, if same { &fp } else { "" }, &rev, &fs, &skipped, crate::hub::now_ms() - t0);
         if let Some(iso) = iso_json { v["gerber_iso"] = iso; }
-        if let Some(n) = not_run { v["not_run"] = json!(n) }
+        if let Some(n) = not_run { v["not_run"] = json!(n); verdict_of_unrun(&mut v) }
         if let Some(p) = parts { v["parts"] = p }
         // the agent-judged section stays while the design is the one it judged
         if let Some(old) = crate::plat::read_text(r.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) { if old["judged"]["fingerprint"] == json!(fp) { v["judged"] = old["judged"].clone() } }
@@ -646,6 +660,7 @@ fn with_bom(run: &Value, (bom, said): (Vec<Finding>, Vec<String>), open: Option<
     let mut skipped: Vec<String> = was[..i].to_vec(); skipped.extend(said); skipped.extend(was[i..].iter().filter(|s| !s.starts_with("BOM")).cloned());
     let new = run_json(at, "", "", &Value::Null, &fs, &skipped, 0);
     let mut v = run.clone(); for k in ["at", "counts", "by_source", "verdict", "findings", "skipped"] { v[k] = new[k].clone() }
+    verdict_of_unrun(&mut v);
     match open { Some(p) => v["parts"] = p, None => { if let Some(o) = v.as_object_mut() { o.remove("parts"); } } }
     v
 }
@@ -720,7 +735,7 @@ pub fn info_key(pro: &str) -> String { format!("review.{}", crate::files::kicad:
 /// The last run kept in the project, whatever design it was of: its summary (no findings).
 pub fn last(root: &Path) -> Value {
     let Some(v) = crate::plat::read_text(root.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Value::Null };
-    json!({"at": v["at"], "scope": v["scope"], "verdict": v["verdict"], "counts": v["counts"], "by_source": v["by_source"], "skipped": v["skipped"], "took_ms": v["took_ms"], "parts_line": parts_line(&v)})
+    json!({"at": v["at"], "scope": v["scope"], "verdict": v["verdict"], "counts": v["counts"], "by_source": v["by_source"], "skipped": v["skipped"], "not_run": v["not_run"], "took_ms": v["took_ms"], "parts_line": parts_line(&v)})
 }
 /// Only an order review checks the quote options. A newer save or full run cannot stand in for it.
 fn kept_order(root: &Path, fingerprint: &str) -> Option<Value> {
@@ -810,7 +825,7 @@ pub fn judged_def() -> Value {
             "checked": {"type": "array", "items": {"type": "string"}, "description": "the references you checked"}, "unchecked": {"type": "array", "items": {"type": "string"}, "description": "the references you could not check (no datasheet)"}}, "required": ["findings", "checked"]}})
 }
 pub fn tool_def() -> Value {
-    json!({"name": TOOL, "description": "Run Backplane's design review of this project: deterministic checks, each finding with its severity (must change, should, note), where it is (references, nets, files) and how to fix it. Sources: drc and erc (KiCad's, waited for fresh), fab (the project's fab limits DRC rules cannot say: options, board size, the narrowest track and smallest via against the free and costs-more limits, and whether the DRC rules hold the fab's section), bom (MPNs; stock and lifecycle where the BOM has them), outputs (Gerbers and drill files in mfg/: layers, outline, drill sizes, plus exact integer-nanometre Gerber-to-netlist short/open isomorphism verification), assembly (sides, fiducials, the placement file), mech (fab files' own DFM results). It writes .backplane/review.md and keeps the run; order_review record then takes its verdict and must-changes. scope: full (default) or order (also checks each ordered part’s options against the quote catalog), or save (file checks only, quick); judged hands you the parts to check against their datasheets (symbol pins, footprint pads and pitch) with how to answer (design_review_judged): run it on request and before an order.",
+    json!({"name": TOOL, "description": "Run Backplane's design review of this project: deterministic checks, each finding with its severity (must change, should, note), where it is (references, nets, files) and how to fix it. Sources: drc and erc (KiCad's, waited for fresh), fab (the project's fab limits DRC rules cannot say: options, board size, the narrowest track and smallest via against the free and costs-more limits, and whether the DRC rules hold the fab's section), bom (MPNs; stock and lifecycle where the BOM has them), outputs (Gerbers and drill files in mfg/: layers, outline, drill sizes, plus exact integer-nanometre Gerber-to-netlist short/open isomorphism verification), assembly (sides, fiducials, the placement file), mech (fab files' own DFM results). It writes .backplane/review.md and keeps the run; order_review record then takes its verdict and must-changes. The verdict is issues, too, when DRC or ERC did not run (not_run says why): the design is then not checked, not clean. scope: full (default) or order (also checks each ordered part’s options against the quote catalog), or save (file checks only, quick); judged hands you the parts to check against their datasheets (symbol pins, footprint pads and pitch) with how to answer (design_review_judged): run it on request and before an order.",
         "inputSchema": {"type": "object", "properties": {"scope": {"type": "string", "description": "full (default), order, save or judged"}, "max": {"type": "number", "description": "findings in the answer (default 60); all are in .backplane/review.md"}}, "required": []}})
 }
 impl crate::agents::mcp::ToolSet for Tools {
@@ -867,6 +882,23 @@ mod tests {
         for key in ["b.fab.json", "via_fill", "impedance", "impedance_tolerance_pct", "stackup"] {
             assert!(issues[0].contains(key), "{issues:?}");
         }
+    }
+    #[test] fn only_a_check_put_off_for_memory_ends_the_wait() {
+        let s = |state: &str, asked: bool, reason: &str| json!({"state": state, "asked": asked, "reason": reason});
+        let low = || s("deferred", true, "low memory (it needs about 2.0 GB free and 0.6 GB is free)"); let sum = |d: Value, e: Value| json!({"drc": d, "erc": e});
+        assert!(!worth_waiting(&sum(low(), low()), false)); assert!(!worth_waiting(&sum(low(), Value::Null), false), "no schematic");
+        assert!(!worth_waiting(&sum(low(), s("fresh", false, "")), false)); assert!(!worth_waiting(&sum(low(), s("failed", false, "x")), false));
+        assert!(worth_waiting(&sum(low(), s("fresh", false, "")), true), "the ERC that has just ended held memory: looked at once more");
+        assert!(worth_waiting(&sum(low(), s("running", false, "")), true)); assert!(worth_waiting(&sum(low(), s("none", true, "")), false), "not started yet");
+        for r in ["a DRC in KiCad is running", "another kicad-cli is running"] { assert!(worth_waiting(&sum(s("deferred", true, r), Value::Null), false), "{r}") }
+        assert!(worth_waiting(&sum(s("deferred", false, "low memory (x)"), Value::Null), false), "a background run's: this one is asked for first");
+        assert_eq!(why_not(&low(), 300), "it needs about 2.0 GB free and 0.6 GB is free"); assert_eq!(why_not(&s("deferred", true, "a DRC in KiCad is running"), 300), "it was put off for 5 minutes (a DRC in KiCad is running)");
+    }
+    #[test] fn a_run_without_drc_is_never_ok() {
+        let mut v = run_json(1, "full", "fp", &Value::Null, &[], &[], 3); v["not_run"] = json!([]); verdict_of_unrun(&mut v); assert_eq!(v["verdict"], "ok");
+        let line = "DRC did not run on the saved board: it needs about 2.0 GB free and 0.6 GB is free";
+        v["not_run"] = json!([line]); verdict_of_unrun(&mut v); assert_eq!(v["verdict"], "issues"); assert_eq!((&answer(&v, 9)["verdict"], &answer(&v, 9)["not_run"]), (&json!("issues"), &json!([line])));
+        assert!(md(&v, "").contains(&format!("\n{line}.\n"))); assert_eq!(with_bom(&v, (vec![], vec![]), None, 9)["verdict"], "issues", "new answers about parts do not make up for it");
     }
     #[test] fn parts_without_an_answer_are_said_beside_the_verdict_and_change_nothing_else() {
         let f = |src: &str, sev: &str, rule: &str| Finding { source: src.into(), severity: sev.into(), rule: rule.into(), id: format!("{src}:{rule}"), ..Default::default() };

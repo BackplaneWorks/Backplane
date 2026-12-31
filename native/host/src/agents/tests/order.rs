@@ -421,7 +421,7 @@ fn review_case(case: &str) {
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, std::env::current_exe().unwrap());
     c.args(["agents::tests::order::review_probe", "--exact", "--nocapture", "--test-threads=1"]).env("BP_REVIEW_PROBE", case).env("BP_REVIEW_DIR", &*d)
         .env("BACKPLANE_KICAD_CLI", &cli).env("BACKPLANE_STOCK_KICAD_CLI", d.join("none")).env("BACKPLANE_PCBPARTS_URL", parts_service(case, &d).unwrap_or("http://127.0.0.1:9/mcp".into())).env("BACKPLANE_PARTS_GAP_MS", "0")
-        .env("BACKPLANE_CHECKS_FREE_MB", if case == "memory" { "100" } else { "64000" }).env("BACKPLANE_REVIEW_WAIT_SECS", if ["never", "memory", "long"].contains(&case) { "4" } else { "300" }).env("BACKPLANE_CHECKS_NO_SCOPE", "1");
+        .env("BACKPLANE_CHECKS_FREE_MB", if case == "memory" { "100" } else { "64000" }).env("BACKPLANE_REVIEW_WAIT_SECS", if ["never", "long"].contains(&case) { "4" } else { "300" }).env("BACKPLANE_CHECKS_NO_SCOPE", "1");
     let o = c.output().unwrap(); let out = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && out.contains("review_probe ... ok"), "{out}{}", String::from_utf8_lossy(&o.stderr));
 }
@@ -573,8 +573,12 @@ fn review_case(case: &str) {
             assert_eq!(record().await["verdict"], "ok"); assert_eq!(runs("pcb drc"), n + 2, "a run in which all ran is kept");
         }
         "never" | "memory" => {
-            let out = record().await; assert_eq!(out["verdict"], "issues", "{out}"); let is = read("review.json")["issues"].clone();
-            let why = if case == "never" { "it had not started after 4 seconds" } else { "it was put off for 4 seconds (" };
+            let t = Instant::now(); let out = record().await; assert_eq!(out["verdict"], "issues", "{out}"); let is = read("review.json")["issues"].clone();
+            let why = if case == "never" { "it had not started after 4 seconds" } else { "it needs about 2.0 GB free and 0.0 GB is free" };
+            if case == "memory" { // the wait is five minutes here, and the agent's own review does not say "ok" either
+                assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed()); let (_, t) = call(&r.ag, "design_review", json!({})).await; let v: Value = serde_json::from_str(&t).unwrap();
+                assert_eq!((&v["verdict"], &v["counts"]["error"], &v["not_run"]), (&json!("issues"), &json!(0), &is), "{v}");
+            }
             assert!(is[0].as_str().unwrap().starts_with(&format!("DRC did not run on the saved board: {why}")), "{is}");
             assert!(is[1].as_str().unwrap().starts_with(&format!("ERC did not run on the saved schematic: {why}")), "{is}");
             assert!(gate().await.contains("found issues"));
