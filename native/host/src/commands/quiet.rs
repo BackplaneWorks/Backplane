@@ -27,6 +27,11 @@ struct Kept { files: u64, lane: Lane, /** the mains it was found not to be in */
 pub struct Quiet { kept: std::sync::Mutex<HashMap<(String, String, String), Kept>>, young: Duration }
 impl Default for Quiet { fn default() -> Self { Quiet { kept: Default::default(), young: YOUNG } } }
 
+// Move tests use a fixed observation time (2100-01-01 UTC) after all fixture writes.
+// Even with no minimum age a fresh Windows timestamp can be ahead of the wall clock.
+#[cfg(test)]
+fn fixture_now() -> SystemTime { UNIX_EPOCH + Duration::from_secs(4_102_444_800) }
+
 impl Quiet {
     #[cfg(test)] pub(super) fn at_once() -> Quiet { Quiet { young: Duration::ZERO, ..Default::default() } }
     /// `merge::lane`, and whether the answer is a kept one.
@@ -59,7 +64,11 @@ impl Quiet {
 
 fn files(root: &str, branch: &str, wt: &str, young: Duration) -> Option<u64> {
     if crate::files::git::git_env_set() { return None }
-    let mut s = Files { h: DefaultHasher::new(), old: SystemTime::now().checked_sub(young)? };
+    #[cfg(not(test))]
+    let now = SystemTime::now();
+    #[cfg(test)]
+    let now = if young.is_zero() { fixture_now() } else { SystemTime::now() };
+    let mut s = Files { h: DefaultHasher::new(), old: now.checked_sub(young)? };
     let (own, common) = s.checkout(Path::new(root))?;
     s.config(&own.join("config.worktree"))?;
     s.repository(&common)?;
@@ -250,10 +259,13 @@ mod tests {
         let (d, wt) = repo("young"); let l = Lanes { q: Quiet { young: Duration::from_secs(3600), ..Default::default() }, n: NotIn::default(), r: d.to_str().unwrap().into(), wt };
         for _ in 0..4 { assert!(!l.ask().await.1) }
         assert!(l.q.kept.lock().unwrap().is_empty());
-        // one dated in the future is never known
-        let l = Lanes { q: at_once(), ..l }; l.settle("old enough").await;
+        // Tomorrow is old enough for the fixture clock, but never known against the real one.
+        let mut l = Lanes { q: at_once(), ..l }; l.settle("old enough").await;
         std::fs::File::options().append(true).open(d.join(".git/config")).unwrap().set_modified(SystemTime::now() + Duration::from_secs(86400)).unwrap();
+        l.settle("ahead of the wall clock").await;
+        l.q.young = Duration::from_nanos(1); // real clock, even with the smallest positive age
         for _ in 0..4 { assert!(!l.ask().await.1) }
+        assert!(l.q.kept.lock().unwrap().is_empty());
     }
     #[tokio::test] async fn one_no_is_not_enough_and_an_hour_is() {
         let (d, wt) = repo("twice"); let mut l = Lanes { q: at_once(), n: NotIn::default(), r: d.to_str().unwrap().into(), wt }; let k = (l.r.clone(), "w1".to_string(), l.wt.clone());
