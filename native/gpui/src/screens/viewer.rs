@@ -2066,10 +2066,13 @@ pub fn mech_native(thread: &Value) -> bool {
 /// The `viewer.mech` setting last seen (0 not yet, 1 SolidCraft, 2 Backplane).
 static MECH_SETTING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 pub fn mech_native_of(chosen: u8, setting: &str) -> bool { match chosen { 1 => true, 2 => false, _ => setting == "backplane" } }
-/// This window's choice from now on; the part's model is asked for at once when it moves to Backplane's viewer.
-pub fn set_mech_native(this: &mut Backplane, native: bool) {
+/// This window's choice from now on; reuse the current model, asking only if missing.
+pub fn set_mech_native(this: &mut Backplane, native: bool, cx: &mut Context<Backplane>) {
     MECH_VIEW.store(if native { 1 } else { 2 }, std::sync::atomic::Ordering::Relaxed);
-    WATCHED.lock().unwrap().clear();
+    // The source can arrive while SolidCraft owns the tile. A redraw alone won't bind it.
+    this.sync_mech_view(cx);
+    let held = this.screens.solid_slot.as_ref().filter(|key| native && this.screens.solids.contains_key(*key));
+    *WATCHED.lock().unwrap() = held.cloned().unwrap_or_default();
     follow(&this.tx, &this.data["thread"]);
 }
 /// The Mech header's switch between the two viewers: "View in Backplane" while SolidCraft shows the part (the way "Open in KiCad" goes the other

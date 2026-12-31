@@ -886,30 +886,17 @@ impl Backplane {
         }
     }
 
+    pub(super) fn sync_mech_view(&mut self, cx: &mut Context<Self>) {
+        self.sync_solid_slot();
+        self.sync_tile_solids(cx);
+    }
+
     fn sync_tile_solids(&mut self, cx: &mut Context<Self>) {
-        let mech_tiles: std::collections::HashSet<String> = self.data["thread"]["viewer"]["tiles"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(_, row)| row["kind"] == "mech")
-            .map(|(id, _)| id.clone())
-            .collect();
-        // Backplane's own viewer for Mech (viewer::mech_native): its tiles take a 3D page as the 3D tiles do; else SolidCraft has them
-        let mech_tiles = if super::viewer::mech_native(&self.data["thread"]) { std::collections::HashSet::new() } else { mech_tiles };
+        let thread = &self.data["thread"];
         let screens = &mut self.screens;
-        let wanted: std::collections::HashMap<_, _> = screens.plots.tiles.iter().filter_map(|(id, tile)| {
-            if mech_tiles.contains(id) { return None; }
-            let key = tile.keys.iter().find(|k| crate::viewers::solid::is_solid_key(k))?;
-            Some((tile.slot, key.clone()))
-        }).collect();
-        screens.tile_pages.retain(|slot, (key, page)| {
-            if wanted.get(slot) == Some(key) { return true; }
-            screens.retired_solids.push(page.clone());
-            false
-        });
-        for (slot, key) in wanted {
-            if self.screens.tile_pages.contains_key(&slot) { continue; }
-            let Some(source) = self.screens.solids.get(&key).cloned() else { continue };
+        let missing = solid_pages_to_bind(&thread["viewer"], super::viewer::mech_native(thread),
+            &screens.plots.tiles, &screens.solids, &mut screens.tile_pages, &mut screens.retired_solids);
+        for (slot, (key, source)) in missing {
             let back = self.local.viewer_backdrop(self.light());
             let page = cx.new(|cx| {
                 let mut page = crate::viewers::solid::SolidPage::for_source(&source, cx);
@@ -1320,3 +1307,68 @@ pub(crate) fn kept_plot_key(viewer: &Value, diff_on: bool) -> Option<&str> {
     viewer["key"].as_str().filter(|k| !k.is_empty())
 }
 
+
+// Keep each tile's camera when its source is unchanged. A missing source will bind
+// on its first frame, using this same reconciliation as a viewer switch.
+fn solid_pages_to_bind<P: Clone>(
+    viewer: &Value, native: bool, tiles: &std::collections::HashMap<String, super::TileSlot>,
+    sources: &std::collections::HashMap<String, P>, pages: &mut std::collections::HashMap<usize, (String, P)>, retired: &mut Vec<P>,
+) -> Vec<(usize, (String, P))> {
+    let mut wanted: std::collections::HashMap<_, _> = tiles.iter().filter_map(|(id, tile)| {
+        if !native && viewer["tiles"][id]["kind"] == "mech" { return None; }
+        let key = tile.keys.iter().find(|k| crate::viewers::solid::is_solid_key(k))?;
+        Some((tile.slot, key.clone()))
+    }).collect();
+    pages.retain(|slot, (key, page)| {
+        if wanted.get(slot) == Some(key) { wanted.remove(slot); return true; }
+        retired.push(page.clone());
+        false
+    });
+    wanted.into_iter().filter_map(|(slot, key)| {
+        let source = sources.get(&key)?.clone();
+        Some((slot, (key, source)))
+    }).collect()
+}
+
+#[cfg(test)]
+mod mech_switch_tests {
+    use super::solid_pages_to_bind;
+    use super::super::TileSlot;
+    use std::collections::HashMap;
+
+    #[test]
+    fn mech_switch_binds_before_or_after_the_first_frame_and_preserves_other_cameras() {
+        let viewer = serde_json::json!({"tiles":{"a":{"kind":"mech"},"b":{"kind":"mech"},"pcb":{"kind":"3d"}}});
+        let tile = |slot, key: &str| TileSlot {
+            slot, source: serde_json::Value::Null, keys: vec![key.to_owned()], pending: vec![],
+        };
+        let tiles = HashMap::from([
+            ("a".into(), tile(3, "2|p|a.step")), ("b".into(), tile(4, "2|p|b.step")),
+            ("pcb".into(), tile(5, "2|p|pcb")),
+        ]);
+        // Frame handling and the click run serially on the window thread. Cover both orders.
+        for held in [false, true] {
+            let mut sources = HashMap::from([("2|p|b.step".into(), 20), ("2|p|pcb".into(), 30)]);
+            let mut pages = HashMap::from([(5, ("2|p|pcb".into(), 99))]);
+            let mut retired = Vec::new();
+            if held { sources.insert("2|p|a.step".into(), 10); }
+            assert!(solid_pages_to_bind(&viewer, false, &tiles, &sources, &mut pages, &mut retired).is_empty());
+            let bind = solid_pages_to_bind(&viewer, true, &tiles, &sources, &mut pages, &mut retired);
+            pages.extend(bind);
+            assert_eq!(pages.contains_key(&3), held);
+            assert_eq!(pages[&4].1, 20);
+            pages.get_mut(&4).unwrap().1 = 21; // moved camera
+            sources.insert("2|p|a.step".into(), 10);
+            let bind = solid_pages_to_bind(&viewer, true, &tiles, &sources, &mut pages, &mut retired);
+            assert_eq!(bind.len(), usize::from(!held));
+            pages.extend(bind);
+            assert_eq!((pages[&3].1, pages[&4].1), (10, 21));
+            assert!(solid_pages_to_bind(&viewer, false, &tiles, &sources, &mut pages, &mut retired).is_empty());
+            assert_eq!(retired.len(), 2);
+            let again = solid_pages_to_bind(&viewer, true, &tiles, &sources, &mut pages, &mut retired);
+            assert_eq!(again.len(), 2);
+            pages.extend(again);
+            assert_eq!((pages[&3].1, pages[&4].1, pages[&5].1), (10, 20, 99));
+        }
+    }
+}
