@@ -207,7 +207,9 @@ export class RailView {
     this.render();
   }
 
-  public setItems(items: RailEntry[]): void {
+  /** `waiting`: the buttons are still to come, and the bar keeps its place (a phone's bar has none while it is empty). */
+  public setItems(items: RailEntry[], waiting = false): void {
+    this.el.classList.toggle("bp-rail-wait", waiting);
     // Draw the hub's `viewer.rail` list, omitting legacy `commands`, `layout` actions, and `fold: true` rows.
     this.rawItems = items;
     this.items = visibleRailEntries(items);
