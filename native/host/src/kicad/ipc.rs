@@ -2624,7 +2624,7 @@ mod tests {
             }
             let (_id_bc, req_bc) = stand_in::read_req(&mut s1).await.unwrap();
             assert!(String::from_utf8_lossy(&req_bc).contains("BeginCommit"));
-            // Do NOT reply on s1 -> triggers timeout_override_ms (250 ms) and drops s1.
+            // Do NOT reply on s1 -> triggers timeout_override_ms and drops s1.
 
             // Case (a): Conn 2 (after timeout dropped s1): follow-up Ping SUCCEEDS (reads work while BeginCommit timed out).
             let (mut s2, _) = stand_in::accept(&l).await;
@@ -2648,7 +2648,7 @@ mod tests {
             me: tx.clone(), home: String::new(), rt, hub_pid: std::process::id(),
             helper: None, gen: 0, pend: HashMap::new(), next: 0,
             srvs: vec![], srv_gen: HashMap::new(), wait: vec![], shown: String::new(),
-            env: Env::default(), lines, timeout_override_ms: Some(250),
+            env: Env::default(), lines, timeout_override_ms: Some(1500), // also the limit of the first Ping, on a computer full of builds
         };
         tokio::spawn(async move { while let Some(m) = rx.recv().await { a.handle(m) } });
         let ipc = Ipc { tx };
@@ -2660,7 +2660,7 @@ mod tests {
             ..Default::default()
         };
 
-        // Case (a): BeginCommit times out in ~250ms, Ping succeeds -> actionable error saying reads/Ping still work, server stays ready.
+        // Case (a): BeginCommit times out, Ping succeeds -> actionable error saying reads/Ping still work, server stays ready.
         let o1 = ask_detailed(&ipc, &project, &env, "kiapi.common.commands.BeginCommit", json!({})).await;
         assert!(is_timeout_error(&o1.reply), "expected timeout error, got: {}", o1.reply);
         let msg1 = explain_begin_commit_timeout_headless(&ipc, &project, &env, &o1.reply, &o1.sock, o1.launch_gen).await;
