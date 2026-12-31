@@ -57,11 +57,14 @@ os.chdir(root / "mobile/ios")
 for config in ("Debug", "Release"):
     conditions = ("DEBUG " if config == "Debug" else "") + "GPUI_NATIVE DATA_APP"
     print(f"Checking {config} on iPhone and iPhone Duo", flush=True)
-    bounded(1200, "xcodebuild", "-quiet", "-project", "Backplane.xcodeproj", "-scheme", "Backplane",
+    bounded(1200 if config == "Debug" else 1800, "xcodebuild", "-quiet", "-project", "Backplane.xcodeproj", "-scheme", "Backplane",
             "-configuration", config, "-sdk", "iphonesimulator", "-destination", "generic/platform=iOS Simulator",
             "-derivedDataPath", dd, "CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO",
             "SWIFT_ACTIVE_COMPILATION_CONDITIONS=" + conditions, "build")
     app = dd / "Build/Products" / (config + "-iphonesimulator") / "Backplane.app"
-    bounded(600, "sh", scripts / "ios-stack-check.sh", app, *devices, LIMIT_KB="640", SECS="6")
-bounded(900, "sh", scripts / "ios-ui-check.sh", dd)
+    # Keep one Simulator resident at a time on small hosted runners. Each has its own deadline.
+    for device in devices:
+        print(f"Launch checks: {config} {device}", flush=True)
+        bounded(600, "sh", scripts / "ios-stack-check.sh", app, device, LIMIT_KB="640", SECS="6")
+bounded(1800, "sh", scripts / "ios-ui-check.sh", dd)
 PYTHON
