@@ -41,6 +41,7 @@ pub mod devbar;
 pub mod hubbar;
 pub mod head;
 pub mod hubpick;
+pub(crate) mod confirm;
 pub mod ctxmenu;
 pub mod badge;
 pub mod machines;

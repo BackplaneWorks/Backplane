@@ -337,3 +337,42 @@ mod tests {
         });
     }
 }
+
+/// Give each test its own GPUI application, process and empty home.
+#[cfg(test)]
+macro_rules! isolated_window {
+    ($name:ident, $body:expr) => {
+        #[core::prelude::v1::test]
+        fn $name() {
+            let home = crate::tmp::dir(stringify!($name));
+            let test = format!("{}::window", std::thread::current().name().unwrap());
+            let out = crate::screens::size_matrix::child(&test, &home).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            assert!(String::from_utf8_lossy(&out.stdout).contains("1 passed"));
+        }
+        mod $name {
+            use super::*;
+            #[core::prelude::v1::test]
+            #[ignore = "launched in an isolated home"]
+            fn window() { crate::screens::text_bounds::run_window($body); }
+        }
+    };
+}
+#[cfg(test)]
+pub(crate) use isolated_window;
+
+#[cfg(test)]
+pub(crate) fn run_window(check: fn(&mut crate::Backplane, &mut gpui::Context<crate::Backplane>, &mut tokio::sync::mpsc::Receiver<crate::hub::Command>)) {
+    use gpui::prelude::*;
+    gpui::enable_headless_windows();
+    gpui::Application::headless().with_assets(crate::art::Assets).run(move |cx| {
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let window = cx.open_window(Default::default(), |w, cx| cx.new(|cx| test_app(w, cx, home.join("token")))).unwrap();
+        window.update(cx, |a, _, cx| {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(32);
+            a.tx = tx;
+            check(a, cx, &mut rx);
+        }).unwrap();
+        cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+    });
+}

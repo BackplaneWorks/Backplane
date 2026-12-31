@@ -175,6 +175,7 @@ fn use_hub(this: &mut Backplane, prev: &str, new_key: &str, ws: &str, token_file
 /// Switch to the first hub in `this.hubs` in-process (zero OS relaunch) with 0 ms cached paint when
 /// returning to a previously visited hub; falls back to `restart` only when a local hub must be launched.
 fn switch_hub(this: &mut Backplane, prev_key: &str, cx: &mut Context<Backplane>) {
+    super::confirm::clear(cx);
     if this.pair.is_none() {
         if let Some((ws, token_file, paired)) = resolve_target(&this.hubs) {
             // asked of the hub that is left, before the switch: a terminal on another machine is reached only through it
@@ -211,7 +212,7 @@ fn restart(this: &mut Backplane, cx: &mut Context<Backplane>) {
 }
 pub fn act(this: &mut Backplane, a: Act, cx: &mut Context<Backplane>) {
     match a {
-        Act::Menu => { this.hub_menu = !this.hub_menu; this.screens.offers.forget_arm = None; cx.notify(); }
+        Act::Menu => { this.hub_menu = !this.hub_menu; super::confirm::clear(cx); cx.notify(); }
         Act::Add => crate::screens::pair::add(this, cx),
         Act::Use(k) => {
             this.hub_menu = false;
@@ -228,6 +229,8 @@ pub fn act(this: &mut Backplane, a: Act, cx: &mut Context<Backplane>) {
             cx.notify();
         }
         Act::Forget(k) => {
+            if !super::confirm::accept(cx, format!("hub:forget:{k}")) { return }
+            this.hub_menu = false;
             this.screens.offers.hub_cache.take(&k);
             match hubs::forget_saved(&k) {
                 Ok(Some((list, moved))) => { this.hubs = list; note("forget", &k); if moved { switch_hub(this, "", cx) } else { cx.notify() } }
@@ -254,8 +257,6 @@ pub struct Offers {
     pub done: Vec<String>,
     /// the home hub's key while the connection failed over to it
     pub on_home: Option<String>,
-    /// the picker's Forget pressed once on this hub: a second press forgets it
-    pub forget_arm: Option<String>,
     /// last rendered picture per hub key, so switching back to a hub paints at 0 ms while reconnecting
     hub_cache: crate::ThreadCache,
 }
