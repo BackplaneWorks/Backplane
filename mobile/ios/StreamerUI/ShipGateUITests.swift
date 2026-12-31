@@ -66,11 +66,12 @@ final class ShipGateUITests: XCTestCase {
         point(0.3).press(forDuration: 0.05, thenDragTo: point(0.65), withVelocity: .slow, thenHoldForDuration: 0.3)
         let latest = element("data.thread.bottom")
         XCTAssertTrue(latest.waitForExistence(timeout: 5))
-        // Resolve the button before the gesture. A query on the app waits for scrolling to settle.
-        let button = latest.frame
-        let tap = screen.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: button.midX, dy: button.midY))
+        latest.tap()
+        XCTAssertTrue(latest.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(end.isHittable)
+        XCTAssertFalse(element("gate.interrupted").exists)
+        // FlingActivation triggers the same button during UIKit deceleration.
         point(0.25).press(forDuration: 0.02, thenDragTo: point(0.7), withVelocity: XCUIGestureVelocity(3200), thenHoldForDuration: 0)
-        tap.tap()
         XCTAssertTrue(element("gate.interrupted").waitForExistence(timeout: 3), "Tap must stop an active fling at the bottom synchronously")
         XCTAssertTrue(latest.waitForNonExistence(timeout: 3))
         XCTAssertTrue(end.isHittable)
