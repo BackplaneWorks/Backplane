@@ -4390,7 +4390,7 @@ function mountApp(): void {
         else threads.unshift(th);
         sidebar.setData(projects, threads, bots, rooms);
         if (th.id === selectedThreadId) {
-          chat.updateThreadMeta(th);
+          chat.updateThreadMeta(th, threadSubId !== null && p.sub === threadSubId);
           updateHeader();
           composer.setState(true, th.state === "working");
           composer.syncPickerRuntime(permissionMode.reconcileRuntime(th.id, th.runtime));

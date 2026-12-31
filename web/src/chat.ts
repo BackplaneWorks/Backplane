@@ -368,6 +368,11 @@ function formatDuration(deltaMs: number): string {
   return s > 0 ? `${m}m ${s}s` : `${m}m`;
 }
 
+// A quiet thread need not have finished. The hub distinguishes waiting, failure and completion.
+function noticeOf(thread: ThreadItem): string {
+  return thread.state === "asking" ? "asking" : thread.status === "finished" && thread.state === "idle" ? "finished" : "";
+}
+
 function machineOf(thread: ThreadItem | null): string {
   const id = thread?.id ?? "";
   const i = id.indexOf("~");
@@ -644,6 +649,8 @@ export class ChatView {
   private topSpacerEl: HTMLElement;
   private bottomSpacerEl: HTMLElement;
   private olderStatusEl: HTMLElement;
+  private notice = document.createElement("div");
+  private lastNotice: string | null = null;
   private feed: ChatFeed;
   private cb: ChatCallbacks;
   private thread: ThreadItem | null = null;
@@ -764,7 +771,10 @@ export class ChatView {
     this.grantNoticeHost.className = "bp-chat-grant-notice";
     attachTimelineCopyHandler(this.scrollEl);
     this.scrollEl.append(this.olderStatusEl, this.listEl, this.live.el, this.taskHost, this.grantNoticeHost);
-    container.append(this.bannerEl, this.pushBannerEl, this.scrollEl, this.feed.bar);
+    this.notice.setAttribute("role", "status");
+    this.notice.setAttribute("aria-live", "polite");
+    this.notice.style.cssText = "position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)";
+    container.append(this.notice, this.bannerEl, this.pushBannerEl, this.scrollEl, this.feed.bar);
   }
 
   private renderGrantNotice(): void {
@@ -1113,6 +1123,7 @@ export class ChatView {
 
   public setLoading(thread: ThreadItem | null): void {
     this.live.set([]);
+    this.resetNotice(null);
     this.thread = thread;
     this.entries = [];
     this.hasMore = false;
@@ -1136,6 +1147,7 @@ export class ChatView {
 
   public setError(thread: ThreadItem | null, message: string, onRetry: () => void): void {
     this.live.set([]);
+    this.resetNotice(null);
     this.thread = thread;
     this.entries = [];
     this.hasMore = false;
@@ -1170,6 +1182,7 @@ export class ChatView {
 
   /** A new connection to the hub is up: pictures that failed are asked for again. */
   public connected(): void {
+    this.resetNotice(null);
     this.pictures.connected();
   }
 
@@ -1191,6 +1204,7 @@ export class ChatView {
     review: ReviewBar | null,
     unanswered: UnansweredNotice | null,
   ): void {
+    this.resetNotice(thread);
     const switching = (this.thread?.id ?? "") !== (thread?.id ?? "");
     if (switching && this.grantNotice && this.grantNotice.threadId !== (thread?.id ?? "")) {
       this.grantNotice = null;
@@ -1221,8 +1235,22 @@ export class ChatView {
     this.renderEntries(this.feed.pinned);
   }
 
-  public updateThreadMeta(thread: ThreadItem): void {
+  // Opening or reconnecting sets a baseline. Only the open subscription speaks, never list copies or paragraphs.
+  private resetNotice(thread: ThreadItem | null): void {
+    this.lastNotice = thread ? noticeOf(thread) : null;
+    this.notice.textContent = "";
+  }
+
+  public updateThreadMeta(thread: ThreadItem, fromOpenThread = false): void {
     if (!this.thread || this.thread.id !== thread.id) return;
+    if (fromOpenThread && this.lastNotice !== null) {
+      const next = noticeOf(thread);
+      if (next !== this.lastNotice) {
+        this.lastNotice = next;
+        this.notice.textContent = next === "asking" ? t("ask.input", "The agent asks")
+          : next === "finished" ? t("notify.finished", "Finished") : "";
+      }
+    }
     this.thread = thread;
   }
 
