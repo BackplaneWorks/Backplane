@@ -7372,6 +7372,7 @@ settings.row.local.handler = A local handler needs the same path on this compute
 settings.row.managed.app = Managed in the desktop or phone app.
 settings.row.fleet.scope = Backplane and agent CLIs, on this computer and paired machines.
 web.media.copy.unsupported = This browser cannot copy this file type.
+settings.row.no.longer.lists.this.computer = {name} no longer lists this computer. Nothing here was deleted. Remove it here too, or pair the two again.
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.
 thread.fetch.late.undated = Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.

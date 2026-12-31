@@ -7395,6 +7395,7 @@ settings.row.local.handler = ローカルハンドラーには、このコンピ
 settings.row.managed.app = デスクトップまたはスマートフォンのアプリで管理します。
 settings.row.fleet.scope = このコンピューターとペアリング済みマシンのBackplaneとエージェントCLI。
 web.media.copy.unsupported = このブラウザではこの種類のファイルをコピーできません。
+settings.row.no.longer.lists.this.computer = {name}の一覧にこのコンピュータはもうありません。こちらでは何も削除されていません。こちらでも削除するか、もう一度ペアリングしてください。
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = {base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。
 thread.fetch.late.undated = {base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。

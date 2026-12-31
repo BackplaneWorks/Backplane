@@ -18,6 +18,8 @@ pub struct Mirrors { st: RwLock<States>, names: OnceLock<Names>, origins: RwLock
     rels: RwLock<HashMap<String, String>>, away: RwLock<std::collections::HashSet<String>>, here: RwLock<String>,
     /// when each away link stopped answering (unix ms), for the home's `awaySince` (docs/PHONE-DATA.md, The home)
     away_at: RwLock<HashMap<String, u64>>,
+    /// the links whose machine said it no longer has them (`set_unlisted`)
+    unlisted: RwLock<std::collections::HashSet<String>>,
     /// the links that said their projects' origins (an origin of one of theirs is known, "" when it has none); `asked` wakes the watch for a new one
     known: RwLock<std::collections::HashSet<String>>, asked: tokio::sync::Notify,
     /// each linked machine's `models` info JSON string (from `/far/ws` `hello`/`models` or `machine_list`), by link id
@@ -628,6 +630,10 @@ impl Mirrors {
     /// Whether a linked machine answered when last asked (the origin watch asks each one every minute).
     pub fn set_away(&self, link: &str, away: bool) { let mut g = self.away.write().unwrap(); let was = g.contains(link); if away { g.insert(link.to_string()); } else { g.remove(link); }
         { let mut at = self.away_at.write().unwrap(); if !away { at.remove(link); } else if !was { at.insert(link.to_string(), crate::hub::now_ms()); } } if was != away { eprintln!("machines: {link} {}", if away { "is away" } else { "answers" }); drop(g); self.bump(); self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed); } }
+    /// Whether the machine behind `link` says it no longer has this link: it was removed there. Only shown here; it is asked again as before,
+    /// and any other answer takes it back.
+    pub fn set_unlisted(&self, link: &str, on: bool) { let mut g = self.unlisted.write().unwrap(); if if on { g.insert(link.to_string()) } else { g.remove(link) } { drop(g); self.bump(); self.enrich_gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed); } }
+    pub fn unlisted(&self, link: &str) -> bool { self.unlisted.read().unwrap().contains(link) }
     /// Since when `link` has not answered (unix ms), None while it answers.
     pub fn away_since(&self, link: &str) -> Option<u64> { if !self.away.read().unwrap().contains(link) { return None } Some(self.away_at.read().unwrap().get(link).copied().unwrap_or(0)) }
     pub fn bump(&self) { self.gen.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }

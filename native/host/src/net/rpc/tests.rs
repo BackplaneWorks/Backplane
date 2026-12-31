@@ -14,6 +14,19 @@ impl RpcHandler for Rec {
         Box::pin(async move { self.1.lock().unwrap().push((m.to_string(), p.clone())); vec![json!({"t":"reply","id":id,"ok":true,"result":{"thread":p["thread"]}, "thread": p["thread"]})] })
     }
 }
+/// What the other machine's answer says of the link: only its one sentence for a removed link counts, and any other answer takes it back.
+#[tokio::test] async fn only_the_refusal_of_a_removed_link_says_so() {
+    let (b, _) = side("rpc-unlisted", false, false).await;
+    let after = |code: u16, body: &str| { let (h, r) = (b.hub.clone(), botnet::Resp { code, body: body.to_string() }); async move { told(&h, "p1", r).await; h.mirrors().unlisted("p1") } };
+    let gone = crate::net::peering::UNLISTED;
+    // a clock that is off, a signature that is not right, an older version, a machine that shares nothing: none of them is a removal
+    for (code, body) in [(401, "bad or stale signature"), (401, "already seen"), (401, "unknown sender"), (403, gone), (403, "threads are shared with the owner's own machines"), (500, gone), (404, ""), (0, "")] {
+        assert!(!after(code, body).await, "{code} {body}");
+    }
+    assert!(after(401, gone).await);
+    assert!(after(0, "").await && after(503, "").await, "no answer changes nothing");
+    assert!(!after(200, "{}").await, "it answers as before: taken back");
+}
 const ALL: &[&str] = &["thread.rename", "thread.delete", "project.remove", "fs.list", "turn.start", "setting.set"];
 /// A hub with a FarSync, its /far/rpc served (after `hang`, a peer that never answers in time), and a router installed.
 async fn side(tag: &str, with_feed: bool, hang: bool) -> (Node, Arc<FarSync>) { side_with(tag, with_feed, hang, false).await }
