@@ -265,7 +265,7 @@ pub fn slopes(p: &[(f64, f64)]) -> Vec<f64> {
 
 /// The zone's offset from UTC at `t`, in seconds east.
 fn offset(zone: &str, t: u64) -> i64 {
-    let tm = crate::plat::time::local_tm(zone, t);
+    let tm = crate::settings::zone::local_tm(zone, t);
     let (y, m, d) = (tm.tm_year as i64 + 1900, tm.tm_mon as i64 + 1, tm.tm_mday as i64);
     let y = if m <= 2 { y - 1 } else { y }; let era = y.div_euclid(400); let yoe = y - era * 400;
     let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
