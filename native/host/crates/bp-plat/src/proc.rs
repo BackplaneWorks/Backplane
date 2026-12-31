@@ -205,6 +205,44 @@ fn build_parallelism_env(kind: Kind) -> Vec<(&'static str, String)> {
         .map(|k| (k, jobs.clone()))
         .collect()
 }
+/// Curl checks lowercase first. Other clients check uppercase. Keep each existing
+/// list (including a lone wildcard), and copy it if only one spelling is set.
+fn local_exclusions(lower: &str, upper: &str, tailnet: bool) -> [(&'static str, String); 2] {
+    let local = if tailnet { "localhost,127.0.0.1,::1,.ts.net" } else { "localhost,127.0.0.1,::1" };
+    let extend = |own: &str, other: &str| {
+        let list = if own.is_empty() { other } else { own };
+        if list.is_empty() { local.to_string() }
+        else if list.trim() == "*" || list.ends_with(local) { list.to_string() }
+        else { format!("{list},{local}") }
+    };
+    [("no_proxy", extend(lower, upper)), ("NO_PROXY", extend(upper, lower))]
+}
+
+fn tailnet_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => matches!(ip.octets(), [100, 64..=127, _, _]),
+        std::net::IpAddr::V6(ip) => ip.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
+/// In userspace mode the proxy may be the only route to Tailscale.
+pub fn has_tailnet_interface() -> bool {
+    crate::plat::net::interface_ips().into_iter().any(|(_, ip)| tailnet_ip(ip))
+}
+
+fn hub_curl(kind: Kind, program: &str) -> bool {
+    let name = program.rsplit(['/', '\\']).next().unwrap_or("");
+    kind == Kind::Net && (name.eq_ignore_ascii_case("curl") || name.eq_ignore_ascii_case("curl.exe"))
+}
+
+fn proxy_env(kind: Kind, program: &str) -> Option<[(&'static str, String); 2]> {
+    if !hub_curl(kind, program) && !matches!(kind, Kind::Agent | Kind::PersonTurn) { return None }
+    if !["http_proxy", "https_proxy", "all_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"]
+        .iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())) { return None }
+    let tailnet = kind == Kind::Net && has_tailnet_interface();
+    Some(local_exclusions(&std::env::var("no_proxy").unwrap_or_default(), &std::env::var("NO_PROXY").unwrap_or_default(), tailnet))
+}
+
 fn hub_only_present() -> Vec<std::ffi::OsString> { std::env::vars_os().map(|(k, _)| k).filter(|k| k.to_str().map_or(false, hub_only)).collect() }
 
 fn dead(program: &str, why: &str) -> String { eprintln!("{why}"); format!("/nonexistent/backplane-copy-refused/{}", program.rsplit('/').next().unwrap_or(program)) }
@@ -221,6 +259,7 @@ fn tokio_cmd_inner<S: AsRef<OsStr>>(kind: Kind, program: S, lower_qos: bool) -> 
     c.env_remove(KICAD_BRIDGE);
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
+    if let Some(env) = proxy_env(kind, &p) { c.envs(env); }
     for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
     c
 }
@@ -264,7 +303,8 @@ pub fn tokio_cmd_in<S: AsRef<OsStr>>(kind: Kind, program: S, wrap: Option<Vec<St
 /// program is started by nothing, and a stand-in is known by its own path, not the launcher's.
 #[allow(dead_code)] // bp-plot includes this file and starts no agent
 pub fn tokio_cmd_boxed<S: AsRef<OsStr>>(kind: Kind, program: S, wrap: Option<Vec<String>>, sandbox: &[String]) -> tokio::process::Command {
-    if refusal(kind, &program.as_ref().to_string_lossy()).is_some() { return tokio_cmd(kind, program) }
+    let p = program.as_ref().to_string_lossy();
+    if refusal(kind, &p).is_some() { return tokio_cmd(kind, program) }
     if wrap.is_none() && sandbox.is_empty() { return tokio_cmd(kind, program) }
     let (prog, pre) = crate::plat::hub::launch(program.as_ref());
     // BACKPLANE_SYSTEMD_RUN: a stand-in (a test hub's; scopeprobe.rs reads the same)
@@ -283,6 +323,7 @@ pub fn tokio_cmd_boxed<S: AsRef<OsStr>>(kind: Kind, program: S, wrap: Option<Vec
     c.env_remove(KICAD_BRIDGE);
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
+    if let Some(env) = proxy_env(kind, &p) { c.envs(env); }
     for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
     c
 }
@@ -728,6 +769,7 @@ pub fn std_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> std::process::Command
     c.env_remove(KICAD_BRIDGE);
     if let Some(d) = pycache_for(kind) { c.env("PYTHONPYCACHEPREFIX", d); }
     if let Some(d) = userbase_for(kind) { c.env("PYTHONUSERBASE", d); }
+    if let Some(env) = proxy_env(kind, &p) { c.envs(env); }
     for (k, v) in build_parallelism_env(kind) { c.env(k, v); }
     c
 }
@@ -735,6 +777,39 @@ pub fn std_cmd<S: AsRef<OsStr>>(kind: Kind, program: S) -> std::process::Command
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn proxy_exclusions_keep_local_links_and_existing_exceptions_direct() {
+        for (lower, upper) in [("", "example.test"), ("example.test", ""), ("example.test", "example.test")] {
+            let lists = local_exclusions(lower, upper, false);
+            for (_, list) in &lists {
+                for name in ["example.test", "127.0.0.1", "localhost", "::1"] {
+                    assert!(list.split(',').any(|item| item == name));
+                }
+            }
+            assert_eq!(local_exclusions(&lists[0].1, &lists[1].1, false), lists);
+        }
+        let lists = local_exclusions("one.test", "two.test", false);
+        assert!(lists[0].1.starts_with("one.test,") && lists[1].1.starts_with("two.test,"));
+        for (_, list) in local_exclusions("", "*", true) { assert_eq!(list, "*"); }
+        assert!(proxy_env(Kind::Shell, "curl").is_none());
+    }
+
+    #[test]
+    fn proxy_keeps_the_userspace_tailnet_route() {
+        for name in ["100.64.0.1", "100.127.255.255", "fd7a:115c:a1e0::1"] { assert!(tailnet_ip(name.parse().unwrap())); }
+        for name in ["100.63.0.1", "100.128.0.0", "fd7a:115c:a1e1::1", "::1"] { assert!(!tailnet_ip(name.parse().unwrap())); }
+        for (kind, program, interface, bypass) in [
+            (Kind::Net, "curl", false, false), (Kind::Net, "/usr/bin/curl", true, true),
+            (Kind::Net, "curl.exe", true, true), (Kind::Net, "git", true, false),
+            (Kind::Agent, "curl", true, false), (Kind::PersonTurn, "agent", true, false),
+        ] {
+            for (_, list) in local_exclusions("", "", hub_curl(kind, program) && interface) {
+                assert_eq!(list.contains(".ts.net"), bypass);
+            }
+        }
+        assert!(local_exclusions("", ".ts.net", false)[0].1.contains(".ts.net"));
+    }
 
     #[test] fn no_child_is_given_another_kicad() {
         let dropped = |c: &std::process::Command| c.get_envs().any(|(k, v)| k == KICAD_BRIDGE && v.is_none());
