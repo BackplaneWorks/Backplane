@@ -45,7 +45,10 @@ const SIGNIN_DEFAULT: &str = "Sign-in could not be verified. Retry or check the 
 const DIRECTORY_ERR: &str = "Claude must report its isolated account directory (Claude Code 2.1.268 or later)";
 
 fn fb_auth(s: &str) -> bool { super::fallback::auth_text(s) }
-fn last_of(inner: &Mutex<Inner>, key: &str) -> u64 { inner.lock().unwrap().refresh_at.get(key).copied().unwrap_or(0) }
+/// The latest of these looks, for how long ago it was. One that lies ahead was made before the clock was set back and says nothing: counted, it would put the next look off
+/// until the clock has caught up. (A minute ahead is no such thing: clocks are nudged.)
+fn latest(looks: &[u64], now: u64) -> u64 { looks.iter().copied().filter(|at| *at <= now + 60).max().unwrap_or(0) }
+fn last_of(inner: &Mutex<Inner>, key: &str) -> u64 { latest(&[inner.lock().unwrap().refresh_at.get(key).copied().unwrap_or(0)], now_s()) }
 fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 /// A name shown to the person: no control characters, at most 64, trimmed.
@@ -1119,7 +1122,7 @@ impl Accounts {
         let mut p = p.clone();
         let (identity, fp_identity, mut catalog, mut allowance); let mut limits_read = false; // the allowance is this check's own, not the one from before
         let mut fact = Fact::Unproven;
-        let last = |k: &str| self.inner.lock().unwrap().refresh_at.get(k).copied().unwrap_or(0).max(p.allowance.as_ref().and_then(|a| a["at"].as_u64()).unwrap_or(0));
+        let last = |k: &str| latest(&[self.inner.lock().unwrap().refresh_at.get(k).copied().unwrap_or(0), p.allowance.as_ref().and_then(|a| a["at"].as_u64()).unwrap_or(0)], now_s());
         if p.kind == GATEWAY {
             // no sign-in to ask about: the key is in the vault, and the gateway's models list (read-only, no credit spent) proves the gateway takes it. No usage
             // limits are read: a gateway bills per request, and has none of claude.ai's windows.
@@ -1946,13 +1949,13 @@ impl Accounts {
             // an expired login is checked too, busy or not (a process of it can do nothing): a sign-in made elsewhere, or a provider that recovered, brings it back
             let ids: Vec<String> = g.profiles.iter()
                 .filter(|p| (matches!(p.state.as_str(), "connected" | "unchecked") && g.busy.get(&p.id).copied().unwrap_or(0) == 0 || p.state == "expired") && !g.jobs.contains_key(&p.id))
-                .filter(|p| { let at = g.refresh_at.get(&p.id).copied().unwrap_or(0).max(p.allowance.as_ref().and_then(|a| a["at"].as_u64()).unwrap_or(0)); at == 0 || now.saturating_sub(at) >= 300 })
+                .filter(|p| { let at = latest(&[g.refresh_at.get(&p.id).copied().unwrap_or(0), p.allowance.as_ref().and_then(|a| a["at"].as_u64()).unwrap_or(0)], now); at == 0 || now.saturating_sub(at) >= 300 })
                 .map(|p| p.id.clone())
                 .collect();
             // a profile with a turn running is not verified again (its sign-in is in use), but its usage is a read-only request and is kept current
             let busy: Vec<String> = g.profiles.iter()
                 .filter(|p| p.provider == "claude" && p.kind != GATEWAY && p.state == "connected" && !g.jobs.contains_key(&p.id) && g.busy.get(&p.id).copied().unwrap_or(0) > 0)
-                .filter(|p| { let at = g.refresh_at.get(&format!("usage:{}", p.id)).copied().unwrap_or(0).max(p.allowance.as_ref().and_then(|a| a["at"].as_u64()).unwrap_or(0)); at == 0 || now.saturating_sub(at) >= 300 })
+                .filter(|p| { let at = latest(&[g.refresh_at.get(&format!("usage:{}", p.id)).copied().unwrap_or(0), p.allowance.as_ref().and_then(|a| a["at"].as_u64()).unwrap_or(0)], now); at == 0 || now.saturating_sub(at) >= 300 })
                 .map(|p| p.id.clone())
                 .collect();
             (ids, busy)
@@ -1993,7 +1996,7 @@ impl Accounts {
     pub async fn read_defaults(self: &Arc<Self>, now: u64) {
         let claim = |k: &str| {
             let mut g = self.inner.lock().unwrap();
-            let at = g.refresh_at.get(k).copied().unwrap_or(0);
+            let at = latest(&[g.refresh_at.get(k).copied().unwrap_or(0)], now);
             if at == 0 || now.saturating_sub(at) >= 300 {
                 g.refresh_at.insert(k.to_string(), now);
                 true
@@ -3347,6 +3350,17 @@ for l in sys.stdin:
         assert_eq!((0..6).map(looked).collect::<Vec<_>>(), [false, true, true, true, true, true], "the first has not answered yet");
         std::fs::write(h.join("go"), "").unwrap(); round.await.unwrap(); assert!(looked(0));
         let again = Accounts::open(&h, Arc::new(|_: &str| Err("not here".into()))); assert_eq!(again.inner.lock().unwrap().profiles.iter().filter(|p| !p.fingerprint.is_empty()).count(), 6, "the list on the disk has what every check found");
+    }
+
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn a_clock_set_back_does_not_stop_the_five_minute_checks() {
+        let (h, _) = dirs("clock-back"); let a = slow_claude(&h); let (id, _) = a.plant("claude", "Work", "a@example.com", Value::Null).await;
+        let ahead = now_s() + 86_400; // the last look, by the clock as it stood a day ahead
+        { let mut g = a.inner.lock().unwrap(); for k in [id.clone(), format!("usage:{id}"), "default-claude".into()] { g.refresh_at.insert(k, ahead); }
+          let p = g.profiles.iter_mut().find(|p| p.id == id).unwrap(); p.checked_at = 0; p.allowance = Some(json!({"provider":"claude","state":"ok","at":ahead,"windows":[]})); }
+        a.refresh().await; assert!(prof(&a.snapshot(), &id)["checkedAt"].as_u64().unwrap() > 0, "looked at by the clock as it is now");
+        let looks = || { let g = a.inner.lock().unwrap(); [id.clone(), format!("usage:{id}"), "default-claude".into()].map(|k: String| g.refresh_at[&k]) };
+        let first = looks(); assert!(first.iter().all(|t| *t < ahead), "{first:?}");
+        tokio::time::sleep(Duration::from_millis(1100)).await; a.refresh().await; assert_eq!(looks(), first, "and not again before five minutes are over");
     }
 
     #[test] fn managed_account_stores_keep_at_least_one_year_of_history() {
