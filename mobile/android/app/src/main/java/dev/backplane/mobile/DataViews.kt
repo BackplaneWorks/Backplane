@@ -101,15 +101,8 @@ internal fun dStateWord(s: String) = when (s) { "working" -> "working"; "asking"
 internal fun statusLabel(w: String) = when (w) { "working" -> Msg.android_state_working; "needs you" -> Msg.state_needsyou; "failed" -> Msg.state_failed; "inactive" -> Msg.android_state_inactive; "finished" -> Msg.android_state_finished; "settled" -> Msg.android_state_settled; "stalled" -> Msg.android_state_stalled; "waiting" -> Msg.state_waiting; "monitoring" -> Msg.android_state_monitoring; else -> Tr.t(w) }
 /** The STATE strip's word: the hub's (`status`) when it sends one, as the desktop's header says it; else the turn's. */
 internal fun dStatusWord(t: DThread) = when (t.status) { "" -> dStateWord(t.state); "active" -> "working"; "blocked" -> "needs you"; else -> t.status }
-private val dClock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
-private val dDay = java.text.SimpleDateFormat("EEE d MMM HH:mm", java.util.Locale.ENGLISH)
-private val dDayJa = java.text.SimpleDateFormat("M月d日(E) HH:mm", java.util.Locale.JAPANESE)
-private val dDayEs = java.text.SimpleDateFormat("EEE d MMM HH:mm", java.util.Locale("es", "ES"))
-/** A message's time: the clock today, the day too on another. */
-internal fun dStamp(ms: Long): String {
-    if (ms <= 0) return ""
-    val d = java.util.Date(ms); return (if (android.text.format.DateUtils.isToday(ms)) dClock else if (Tr.lang == "ja") dDayJa else if (Tr.lang == "es") dDayEs else dDay).format(d)
-}
+/** A message's time: the clock today, the day too on another (and the year when it differs from the current local year). */
+internal fun dStamp(ms: Long): String = HubSays.stamp(ms)
 internal fun dAgo(ms: Long): String {
     val s = (System.currentTimeMillis() - ms) / 1000
     return when { ms <= 0 -> ""; s < 60 -> Msg.android_ago_now; s < 3600 -> Msg.android_ago_m(s / 60); s < 86400 -> Msg.android_ago_h(s / 3600); else -> Msg.android_ago_d(s / 86400) }
