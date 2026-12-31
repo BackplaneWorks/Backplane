@@ -264,6 +264,20 @@ describe("the sidebar draws once for a push", () => {
 });
 
 describe("a project's swarms and rooms", () => {
+  test("a failed section request leaves project rooms reachable in the fallback list", () => {
+    const { sb, host } = sidebar();
+    const rooms = [{ id: "r1", name: "Layout", project: "p1" }, { id: "r2", name: "Bots", project: "" }];
+    sb.setSections(null, [], rooms as never);
+    sb.setData([{ id: "p1", title: "Amp" }], [], [], rooms as never);
+    sb.setActiveTab("crew");
+    expect(host.find("crew-room-r2")).not.toBeNull();
+    expect(host.find("crew-room-r1")).not.toBeNull();
+
+    const row = { ...proj("p1", "Amp"), rooms: [{ id: "h|r1", name: "Layout", project: "Amp" }] };
+    sb.setSections([{ id: "projects", kind: "projects", title: "Projects", rows: [row] }] as unknown as Secs, [], rooms as never);
+    expect(host.find("crew-room-r1")).toBeNull();
+    expect(host.find("project-room-r1")).not.toBeNull();
+  });
   test("they are in its tree and fold with it; a room of no one project is in Crew", () => {
     const { sb, host } = sidebar();
     const rooms = [{ id: "r1", name: "Layout", project: "p1" }, { id: "r2", name: "Bots", project: "" }];
