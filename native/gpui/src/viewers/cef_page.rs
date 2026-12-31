@@ -486,7 +486,7 @@ impl CefPage {
                 "backspace" => { self.bar_text.pop(); self.bar_edit = true; }
                 "v" if m.control || m.platform => { if let Some(t) = cx.read_from_clipboard().and_then(|c| c.text()) { self.bar_text.push_str(t.lines().next().unwrap_or("")); self.bar_edit = true; } }
                 "a" if m.control || m.platform => { self.bar_text.clear(); self.bar_edit = true; }
-                _ => if let Some(c) = &k.key_char { if !m.control && !m.platform { self.bar_text.push_str(c); self.bar_edit = true; } },
+                _ => if let Some(c) = &k.key_char { if !m.platform && (!m.control || m.alt) { self.bar_text.push_str(c); self.bar_edit = true; } },
             }
             cx.stop_propagation(); cx.notify(); return;
         }
@@ -505,7 +505,7 @@ impl CefPage {
         }
         if let Some(vk) = cef::vk(&k.key) {
             t.key(0, mods, vk, vk, vk as u16);
-            if let Some(c) = &k.key_char { if !(m.control || m.platform) { for u in c.encode_utf16() { t.key(2, mods, vk, vk, u); } } }
+            if let Some(c) = &k.key_char { if !m.platform && (!m.control || m.alt) { for u in c.encode_utf16() { t.key(2, mods, vk, vk, u); } } }
             else if k.key == "enter" { t.key(2, mods, 13, 13, 13); }
         } else if let Some(c) = &k.key_char { for u in c.encode_utf16() { t.key(2, mods, 0, 0, u); } }
         cx.stop_propagation();

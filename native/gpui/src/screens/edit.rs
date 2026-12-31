@@ -38,6 +38,12 @@ impl Editor {
 
     /// Replace everything (a thread switch, a restored draft, a sent message). History is dropped.
     pub fn set(&mut self, text: &str) { *self = Self::new(text); }
+    /// `set`, but a word the input method is composing stays after `text`, still open: thrown away, it would be typed a second time or not at all.
+    pub fn set_while_composing(&mut self, text: &str) {
+        let word = self.marked.clone().map(|r| self.text[self.clamp(r.start)..self.clamp(r.end).max(self.clamp(r.start))].to_string());
+        self.set(text);
+        if let Some(w) = word.filter(|w| !w.is_empty()) { self.ime(None, &w, true, None); self.undo.clear(); }
+    }
 
     fn snap(&self) -> Snap { Snap { text: self.text.clone(), anchor: self.anchor, head: self.head } }
     fn record(&mut self, kind: Kind) {
@@ -245,5 +251,15 @@ mod tests {
         e.ime(None, "q", false, None); assert_eq!(e.text(), "abq");
         let mut f = typed("abc"); f.ime(None, "d", true, None); f.select_all(); f.cut(); assert!(f.marked.is_none());
         f.ime(Some(5..9), "!", false, None); assert_eq!(f.text(), "!");
+    }
+    #[test] fn a_draft_from_the_hub_leaves_the_word_being_composed() {
+        for (hub, now, done) in [("", "に", "日本"), ("back again ", "back again に", "back again 日本")] {
+            let mut e = typed("/goal x"); e.ime(None, "に", true, None);
+            e.set_while_composing(hub);
+            assert_eq!((e.text(), e.marked.clone()), (now, Some(hub.len()..now.len())));
+            e.ime(None, "日本", false, None); // the input method's word, chosen
+            assert_eq!((e.text(), e.head(), e.marked.is_none()), (done, done.len(), true));
+        }
+        let mut e = typed("old"); e.set_while_composing("new"); assert_eq!((e.text(), e.marked.is_none()), ("new", true));
     }
 }

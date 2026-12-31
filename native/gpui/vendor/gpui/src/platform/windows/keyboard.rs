@@ -112,31 +112,40 @@ impl WindowsKeyboardLayout {
     }
 
     pub(crate) fn uses_altgr(&self) -> bool {
-        // Check if this is a known AltGr layout by examining the layout ID
-        // The layout ID is a hex string like "00000409" (US) or "00000407" (German)
-        // Extract the language ID (last 4 bytes)
+        // Check if this is a known AltGr layout by examining the layout ID (KLID)
+        // The layout ID is an 8-hex-digit string like "00000409" (US), "00020409" (US-International), or "00000407" (German).
+        if self.id.eq_ignore_ascii_case("00020409") {
+            return true; // US-International (uses AltGr, unlike plain US 00000409)
+        }
         let id_bytes = self.id.as_bytes();
         if id_bytes.len() >= 4 {
             let lang_id = &id_bytes[id_bytes.len() - 4..];
-            // List of keyboard layouts that use AltGr (non-exhaustive)
+            // List of keyboard layouts that use AltGr
             matches!(
                 lang_id,
-                b"0407" | // German
-                b"040C" | // French
-                b"040A" | // Spanish
+                b"0407" | b"0807" | // German, Swiss German
+                b"040C" | b"080C" | b"0C0C" | b"100C" | // French, Belgian French, Canadian French, Swiss French
+                b"040A" | b"080A" | // Spanish, Latin American Spanish
+                b"0410" | // Italian
                 b"0415" | // Polish
-                b"0413" | // Dutch
-                b"0816" | // Portuguese
+                b"0413" | b"0813" | // Dutch, Belgian Dutch
+                b"0416" | b"0816" | // Brazilian Portuguese (ABNT2), European Portuguese
+                b"0406" | // Danish
                 b"041D" | // Swedish
                 b"0414" | // Norwegian
                 b"040B" | // Finnish
+                b"040F" | // Icelandic
+                b"0809" | b"1809" | b"1009" | // UK, Irish, Canadian Multilingual
+                b"0408" | // Greek
                 b"041F" | // Turkish
                 b"0419" | // Russian
                 b"0405" | // Czech
                 b"040E" | // Hungarian
+                b"041A" | // Croatian
                 b"0424" | // Slovenian
                 b"041B" | // Slovak
-                b"0418" // Romanian
+                b"0418" | // Romanian
+                b"0425" | b"0426" | b"0427" // Estonian, Latvian, Lithuanian
             )
         } else {
             false

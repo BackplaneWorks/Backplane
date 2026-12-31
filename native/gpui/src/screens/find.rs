@@ -44,8 +44,16 @@ pub fn step_at(ix: usize, occ: usize, occs: usize, n: usize, forward: bool) -> (
 /// The place `at` names among `occs` places.
 pub fn place_of(at: At, occs: usize) -> usize { match at { At::First => 0, At::Last => occs.saturating_sub(1), At::Nth(k) => k.min(occs.saturating_sub(1)) } }
 
-/// The query the hub is asked for: two characters or more (its own rule).
-pub fn query_of(q: &str) -> Option<String> { let t = q.trim(); (t.chars().count() >= 2).then(|| t.to_string()) }
+pub(crate) fn is_cjk_char(c: char) -> bool {
+    matches!(c as u32, 0x3040..=0x30FF | 0x3130..=0x318F | 0x3400..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF)
+}
+
+/// The query the hub is asked for: two characters or more, or a single CJK/Kana/Hangul character (its own rule).
+pub fn query_of(q: &str) -> Option<String> {
+    let t = q.trim();
+    let n = t.chars().count();
+    (n >= 2 || (n == 1 && t.chars().any(is_cjk_char))).then(|| t.to_string())
+}
 /// The next (or previous) match, wrapping round.
 pub fn step(ix: usize, n: usize, forward: bool) -> usize { if n == 0 { 0 } else if forward { (ix + 1) % n } else { (ix + n - 1) % n } }
 /// The match to show when an answer comes: `want` when it is there, else the newest (the last).
@@ -70,21 +78,77 @@ pub fn row_of(rows: &[Value], msg: &str) -> Option<usize> { rows.iter().position
 /// when it is nowhere, its first word's (the hub finds every word, anywhere in the message). Places never overlap.
 pub fn matches_in(blocks: &[&str], q: &str) -> Vec<(usize, std::ops::Range<usize>)> {
     let q = q.trim();
-    let all = |w: &str| blocks.iter().enumerate().flat_map(|(i, t)| find_all_ci(t, w).into_iter().map(move |at| (i, at..at + w.len()))).collect::<Vec<_>>();
+    let all = |w: &str| blocks.iter().enumerate().flat_map(|(i, t)| find_all_ci_ranges(t, w).into_iter().map(move |r| (i, r))).collect::<Vec<_>>();
     if q.is_empty() { return vec![] }
     let whole = all(q);
     if !whole.is_empty() { return whole }
     q.split_whitespace().next().filter(|w| *w != q).map_or(vec![], all)
 }
-/// Every place of `w` in `t`, ASCII case aside (byte offsets of `t`), one after another.
-fn find_all_ci(t: &str, w: &str) -> Vec<usize> {
+/// Every place of `w` in `t`, Unicode case aside (byte ranges of `t`), one after another, capped at `limit`.
+/// When `w` is ASCII, uses a zero-allocation byte scan over any UTF-8 `t` (bytes >= 0x80 never match ASCII).
+/// When `w` is non-ASCII, folds line by line so extra memory is bounded by a single line.
+pub(crate) fn find_all_ci_ranges_capped(t: &str, w: &str, limit: usize) -> Vec<std::ops::Range<usize>> {
     let mut out = vec![];
-    if w.is_empty() || w.len() > t.len() { return out }
-    let mut i = 0;
-    while i + w.len() <= t.len() {
-        if t.is_char_boundary(i) && t.as_bytes()[i..i + w.len()].eq_ignore_ascii_case(w.as_bytes()) { out.push(i); i += w.len(); } else { i += 1; }
+    if w.is_empty() || limit == 0 { return out }
+    if w.is_ascii() {
+        let tb = t.as_bytes();
+        let wb = w.as_bytes();
+        if wb.len() > tb.len() { return out }
+        let mut i = 0;
+        while i + wb.len() <= tb.len() {
+            if tb[i..i + wb.len()].eq_ignore_ascii_case(wb) {
+                out.push(i..i + wb.len());
+                if out.len() >= limit { break }
+                i += wb.len();
+            } else {
+                i += 1;
+            }
+        }
+        return out;
+    }
+    let wl = w.to_lowercase();
+    if wl.is_empty() { return out }
+    let mut folded = String::new();
+    let mut orig_start = Vec::new();
+    let mut orig_end = Vec::new();
+    let mut line_off = 0usize;
+    for line in t.split_inclusive('\n') {
+        folded.clear();
+        orig_start.clear();
+        orig_end.clear();
+        for (rel_start, ch) in line.char_indices() {
+            let start = line_off + rel_start;
+            let end = start + ch.len_utf8();
+            for lc in ch.to_lowercase() {
+                let mut buf = [0u8; 4];
+                let s = lc.encode_utf8(&mut buf);
+                folded.push_str(s);
+                for _ in 0..s.len() {
+                    orig_start.push(start);
+                    orig_end.push(end);
+                }
+            }
+        }
+        let mut pos = 0;
+        while let Some(rel) = folded[pos..].find(&wl) {
+            let a = pos + rel;
+            let b = a + wl.len();
+            if a < orig_start.len() && b > a && b <= orig_end.len() {
+                let (s, e) = (orig_start[a], orig_end[b - 1]);
+                if t.is_char_boundary(s) && t.is_char_boundary(e) && s < e {
+                    out.push(s..e);
+                    if out.len() >= limit { return out }
+                }
+            }
+            pos = b;
+        }
+        line_off += line.len();
     }
     out
+}
+
+pub(crate) fn find_all_ci_ranges(t: &str, w: &str) -> Vec<std::ops::Range<usize>> {
+    find_all_ci_ranges_capped(t, w, usize::MAX)
 }
 /// How far into its message the list starts so the found line stands a third of the way down the list (`y`: the line's top within the message).
 pub fn scroll_into(y: Pixels, list_h: Pixels) -> Pixels { (y - list_h / 3.).max(px(0.)) }
@@ -263,5 +327,40 @@ pub fn bar(cx: &mut Context<Backplane>, light: bool, f: &Find) -> Option<AnyElem
         /* i18n-ok: a control id */ .child(btn("find-next", "↓", "Next match").on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
         /* i18n-ok: a control id */ .child(crate::ui::with_rect(div().id("find-close"), || "ui:Close find".to_string()).cursor_pointer().p_1().hover(|s| s.bg(c("raise"))).child(crate::art::icon("x", 14., c("dim"))).on_click(cx.listener(|this, _, _, cx| { this.find_close(cx); }))))
         .into_any_element())
+}
+
+#[cfg(test)]
+mod r124_find_tests {
+    use super::{matches_in, query_of};
+
+    #[test]
+    fn unicode_case_insensitive_and_single_cjk_search() {
+        assert_eq!(query_of("電").as_deref(), Some("電"));
+        assert_eq!(query_of("a"), None);
+
+        let m_de = matches_in(&["Hallo Müller!"], "müller");
+        assert_eq!(m_de.len(), 1);
+        assert_eq!(&"Hallo Müller!"[m_de[0].1.clone()], "Müller");
+
+        let m_ru = matches_in(&["Привет мир"], "привет");
+        assert_eq!(m_ru.len(), 1);
+        assert_eq!(&"Привет мир"[m_ru[0].1.clone()], "Привет");
+
+        let m_gr = matches_in(&["Καλημέρα"], "καλημέρα");
+        assert_eq!(m_gr.len(), 1);
+        assert_eq!(&"Καλημέρα"[m_gr[0].1.clone()], "Καλημέρα");
+
+        // Turkish İ (2B -> 3B under to_lowercase) must not panic or shift offsets
+        let m_tr = matches_in(&["İa test"], "a");
+        assert_eq!(m_tr.len(), 1);
+        assert_eq!(&"İa test"[m_tr[0].1.clone()], "a");
+
+        // Multi-line non-ASCII search finds matches across lines without whole-file allocation
+        let multi = "erste Zeile\nHallo Müller!\nNoch ein MÜLLER hier\n";
+        let m_ml = matches_in(&[multi], "müller");
+        assert_eq!(m_ml.len(), 2);
+        assert_eq!(&multi[m_ml[0].1.clone()], "Müller");
+        assert_eq!(&multi[m_ml[1].1.clone()], "MÜLLER");
+    }
 }
 

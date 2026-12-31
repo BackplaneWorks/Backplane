@@ -40,8 +40,8 @@ pub struct Palette { can_embed: bool, pub(crate) viewer_out: bool, pub(crate) ed
 
 /// Ask tags of the palette's searches (above the project page's).
 pub const TAG: u64 = 1 << 49;
-/// The search a text asks the hub for: the words of two characters or more (the hub's own rule), else none.
-pub fn search_of(q: &str) -> Option<String> { let t = q.trim(); (t.chars().count() >= 2).then(|| t.to_string()) }
+/// The search a text asks the hub for: two characters or more, or a single CJK/Kana/Hangul character (the hub's own rule), else none.
+pub fn search_of(q: &str) -> Option<String> { super::find::query_of(q) }
 /// Where the text's first word is in a found line (bytes, case ignored), to mark it; none when lower-casing would move the bytes.
 pub fn mark(label: &str, q: &str) -> Option<std::ops::Range<usize>> {
     let w = q.split_whitespace().next()?.to_lowercase(); let low = label.to_lowercase();
