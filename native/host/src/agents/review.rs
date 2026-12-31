@@ -12,7 +12,7 @@ impl Agents {
         let (now, by) = (now_s(), self.world().await.threads.get(thread).map(|t| t.provider.clone()).unwrap_or_default());
         let aid = hub_id("r", now, self.seq_n());
         let id = if op == "add" { aid.clone() } else { s(a, "id").to_string() };
-        self.commit_events(vec![json!({"$":"ActivityLogged","thread":thread,"act":aid,"tone":rv::TONE,"kind":op,"summary":rv::op_summary(&op, &aid, &p, &by),"at":now})]).await;
+        if let Err(e) = self.stored(vec![json!({"$":"ActivityLogged","thread":thread,"act":aid,"tone":rv::TONE,"kind":op,"summary":rv::op_summary(&op, &aid, &p, &by),"at":now})]).await { return (false, json!({"error":e})) }
         (true, json!({"id":id}))
     }
     /// A thread's review comments, folded from the ops the world keeps per thread (caught up with the log first, so a comment just committed is in it).
