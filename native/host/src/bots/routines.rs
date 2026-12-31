@@ -219,10 +219,12 @@ impl Bots {
     /// Mail.due: with the mailroom on, a snooze that is over reopens its conversation unread
     pub async fn mail_due(&self, now: u64) {
         if crate::copy::on() { return }
+        // Snapshot `DiskMap` (O(1) Arc clone) and check `mail.on` OFF `bots.world` and before `tx_lock()`.
+        let settings = { self.world_read().await.settings.clone() };
+        if settings.get("mail.on").as_deref() != Some("on") { return }
         let _tx = self.tx_lock().await;
         let evs: Vec<Value> = {
             let w = self.world_read().await;
-            if w.setting("mail.on", "off") != "on" { return }
             w.mail.due(now).into_iter().map(|m| json!({"$":"MailMarked","bot":m.bot,"conv":m.conv,"status":"unread","seen":m.seen,"until":0,"at":now})).collect()
         };
         if !evs.is_empty() { if let Err(e) = self.hub.commit_many(&evs).await { eprintln!("mail: {e:#}") } }

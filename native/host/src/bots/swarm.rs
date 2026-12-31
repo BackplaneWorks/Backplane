@@ -498,7 +498,11 @@ pub(super) fn member_name_from_settings(settings: &crate::ckpt::DiskMap, room: &
 fn claims(w: &World, room: &str) -> Vec<(String, Value)> { claims_from_settings(&w.settings, room) }
 
 /// The hub's need facts of a swarm (present/swarm_need.rs `key`): who a pause is for, the budget part that ran out, the members that failed and why.
-fn need_rec(w: &World, room: &str) -> Value { serde_json::from_str::<Value>(&w.setting(&need::key(room), "")).ok().filter(Value::is_object).unwrap_or_else(|| json!({})) }
+fn need_rec_settings(settings: &crate::ckpt::DiskMap, room: &str) -> Value {
+    let raw = settings.get(&need::key(room)).map(|s| s.into_owned()).unwrap_or_default();
+    serde_json::from_str::<Value>(&raw).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
+}
+fn need_rec(w: &World, room: &str) -> Value { need_rec_settings(&w.settings, room) }
 fn need_ev(room: &str, rec: &Value, now: u64) -> Value {
     let empty = rec.as_object().map_or(true, |o| o.iter().all(|(_, v)| v.is_null() || v == &json!("") || v == &json!([])));
     json!({"$":"SettingSet","key":need::key(room),"value":if empty { String::new() } else { rec.to_string() },"at":now})
@@ -510,7 +514,11 @@ fn with_pause(rec: &Value, to: Option<(&str, &str)>) -> Value {
     r
 }
 /// Whether hub-enforced budgets and limits are enabled (`limits.budgets`, default on).
-fn budgets_on(w: &World) -> bool { crate::agents::budget::enabled(&w.setting(crate::agents::budget::ENABLED_KEY, "")) }
+fn budgets_on_settings(settings: &crate::ckpt::DiskMap) -> bool {
+    let raw = settings.get(crate::agents::budget::ENABLED_KEY).map(|s| s.into_owned()).unwrap_or_default();
+    crate::agents::budget::enabled(&raw)
+}
+fn budgets_on(w: &World) -> bool { budgets_on_settings(&w.settings) }
 
 /// Whether a bot or the uberbot started the swarm (its routine pauses are the starter's, by policy: swarm_need::policy).
 fn by_bot(w: &World, r: &Room) -> bool { !r.by.is_empty() && (w.run_bot(&r.by).is_some() || w.chat_is(&r.by) || w.triage_thread() == r.by) }
@@ -892,20 +900,26 @@ impl Bots {
             self.members_failed(&r, &infos, now).await;
             if r.paused() {
                 let _tx = self.tx_lock().await;
-                let stale_plan = {
+                let stale_snap = {
                     let w = self.world_read().await;
                     let Some(cur) = w.room(&r.id).cloned() else { continue };
                     if cur.paused() && !cur.ended() && all_idle && now.saturating_sub(cur.last) >= crate::sidebar::SWARM_STALE {
-                        let all_claims = claims(&w, &cur.id);
-                        let evs = vec![
-                            cur.set_ev(now, |x| { x.state = "stopped".into(); x.reason = "idle".into() }),
-                            need_ev(&cur.id, &with_pause(&need_rec(&w, &cur.id), None), now),
-                            self.guard_post(&cur.id, "Idle for 24 hours: swarm ended automatically.", &[], true, now),
-                        ];
-                        Some((w.also(now, evs), all_claims))
+                        Some((cur, w.settings.clone()))
                     } else { None }
                 };
-                if let Some((evs, all_claims)) = stale_plan {
+                if let Some((cur, cur_settings)) = stale_snap {
+                    // Read DiskMap (`claims`, `need_rec`) OFF `bots.world`.
+                    let all_claims = claims_from_settings(&cur_settings, &cur.id);
+                    let need_v = need_rec_settings(&cur_settings, &cur.id);
+                    let base_evs = vec![
+                        cur.set_ev(now, |x| { x.state = "stopped".into(); x.reason = "idle".into() }),
+                        need_ev(&cur.id, &with_pause(&need_v, None), now),
+                        self.guard_post(&cur.id, "Idle for 24 hours: swarm ended automatically.", &[], true, now),
+                    ];
+                    let evs = {
+                        let w = self.world_read().await;
+                        w.also(now, base_evs)
+                    };
                     if self.hub.commit_many(&evs).await.is_ok() {
                         drop(_tx);
                         self.release_later(all_claims, now);
@@ -914,18 +928,29 @@ impl Bots {
                 continue
             }
             let _tx = self.tx_lock().await;
-            let pause_check = {
+            let (cur, room_used, cur_settings) = {
                 let w = self.world_read().await;
                 let Some(cur) = w.room(&r.id).cloned() else { continue };
                 if cur.paused() { continue }
-                let used = xswarm::used_all(&w, &r.id);
-                let why = if budgets_on(&w) && cur.budget.hit(&used).is_some() { Some("budget") } else if all_idle && now.saturating_sub(cur.last) >= LIMITS.idle && self.swarm.clock(&r.id).try_lock().is_ok_and(|clock| clock.due.is_empty()) { Some("idle") } else { None };
-                // the idle pause names the members it could not ask: "critic@Desk (Desk out of reach for 12 minutes)"
-                let extra = if why == Some("idle") && !away.is_empty() { format!(" Out of reach: {}.", away.iter().map(|(th, since)| { let mach = self.x_machine(&farid::link(th));
-                    format!("{} ({mach} out of reach for {})", xswarm::label(&member_name(&w, &cur.id, &format!("{THREAD}{th}")), &mach), xswarm::away_for(now.saturating_sub(*since))) }).collect::<Vec<_>>().join(", ")) } else { String::new() };
-                why.map(|why| (cur, why, used, extra))
+                (cur, w.room_used.get(&r.id).copied().unwrap_or_default(), w.settings.clone())
             };
-            if let Some((cur, why, used, extra)) = pause_check {
+            // Evaluate `DiskMap`-backed budget usage & budget toggle OFF `bots.world`.
+            let used = xswarm::used_all_with_settings(room_used, &cur_settings, &cur.id);
+            let why = if budgets_on_settings(&cur_settings) && cur.budget.hit(&used).is_some() {
+                Some("budget")
+            } else if all_idle && now.saturating_sub(cur.last) >= LIMITS.idle && self.swarm.clock(&cur.id).try_lock().is_ok_and(|clock| clock.due.is_empty()) {
+                Some("idle")
+            } else {
+                None
+            };
+            if let Some(why) = why {
+                // the idle pause names the members it could not ask: "critic@Desk (Desk out of reach for 12 minutes)"
+                let extra = if why == "idle" && !away.is_empty() {
+                    format!(" Out of reach: {}.", away.iter().map(|(th, since)| {
+                        let mach = self.x_machine(&farid::link(th));
+                        format!("{} ({mach} out of reach for {})", xswarm::label(&member_name_from_settings(&cur_settings, &cur.id, &format!("{THREAD}{th}")), &mach), xswarm::away_for(now.saturating_sub(*since)))
+                    }).collect::<Vec<_>>().join(", "))
+                } else { String::new() };
                 let after = self.guard_pause_unlocked(&cur, why, &used, &extra, now).await;
                 drop(_tx);
                 match after { After::Tell(n) => self.tell_starter_now(&cur, &n, now).await, After::Wake => { let ths = cur.threads(); self.give_later(&cur.id, &ths, &ths, now).await } After::Nothing => {} }
@@ -937,26 +962,35 @@ impl Bots {
     /// Caller holds `tx_lock()` and must NOT hold `bots.world`.
     async fn guard_pause_unlocked(&self, r: &Room, why: &str, used: &Budget, extra: &str, now: u64) -> After {
         enum Plan { Raise, Resume(Vec<Value>, Vec<usize>), Pause(Vec<Value>, String) }
-        let plan = {
+        let (bot, cur_settings) = {
             let w = self.world_read().await;
-            let bot = by_bot(&w, r);
-            let part = if why == "budget" { r.budget.hit(used).unwrap_or("") } else { "" };
-            let auto = w.setting(&auto_key(&r.id), "").parse::<u64>().unwrap_or(0);
-            let pol = need::policy(bot, why, auto, part_of(&r.budget, part), part_of(&gate::SWARM_BUDGET, part));
-            match pol {
-                need::Policy::Raise(_) => Plan::Raise,
-                need::Policy::Resume => {
-                    let text = format!("Every member was idle for {} minutes: the hub woke them ({} of {}). Carry on from the board, or post a synthesis if the goal is met.", LIMITS.idle / 60, auto + 1, need::AUTO_RESUMES);
-                    let evs = w.also(now, vec![self.guard_post(&r.id, &text, &["resume"], false, now), json!({"$":"SettingSet","key":auto_key(&r.id),"value":(auto + 1).to_string(),"at":now})]);
-                    let lines = w.room_lines.get(&r.id).cloned().unwrap_or_default();
-                    Plan::Resume(evs, lines)
-                }
-                need::Policy::Starter | need::Policy::Person => {
-                    let note = format!("{}{extra}", gate::pause_text(why, &LIMITS));
-                    let to = if pol == need::Policy::Starter { "starter" } else { "person" };
-                    let evs = w.also(now, vec![r.set_ev(now, |x| { x.state = "paused".into(); x.reason = why.into() }), self.guard_post(&r.id, &note, &["pause"], true, now), need_ev(&r.id, &with_pause(&need_rec(&w, &r.id), Some((to, part))), now)]);
-                    Plan::Pause(evs, note)
-                }
+            (by_bot(&w, r), w.settings.clone())
+        };
+        // Read DiskMap (`auto_key`, `need_rec`) OFF `bots.world`.
+        let part = if why == "budget" { r.budget.hit(used).unwrap_or("") } else { "" };
+        let auto = cur_settings.get(&auto_key(&r.id)).and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        let pol = need::policy(bot, why, auto, part_of(&r.budget, part), part_of(&gate::SWARM_BUDGET, part));
+        let plan = match pol {
+            need::Policy::Raise(_) => Plan::Raise,
+            need::Policy::Resume => {
+                let text = format!("Every member was idle for {} minutes: the hub woke them ({} of {}). Carry on from the board, or post a synthesis if the goal is met.", LIMITS.idle / 60, auto + 1, need::AUTO_RESUMES);
+                let base_evs = vec![self.guard_post(&r.id, &text, &["resume"], false, now), json!({"$":"SettingSet","key":auto_key(&r.id),"value":(auto + 1).to_string(),"at":now})];
+                let (evs, lines) = {
+                    let w = self.world_read().await;
+                    (w.also(now, base_evs), w.room_lines.get(&r.id).cloned().unwrap_or_default())
+                };
+                Plan::Resume(evs, lines)
+            }
+            need::Policy::Starter | need::Policy::Person => {
+                let note = format!("{}{extra}", gate::pause_text(why, &LIMITS));
+                let to = if pol == need::Policy::Starter { "starter" } else { "person" };
+                let need_v = need_rec_settings(&cur_settings, &r.id);
+                let base_evs = vec![r.set_ev(now, |x| { x.state = "paused".into(); x.reason = why.into() }), self.guard_post(&r.id, &note, &["pause"], true, now), need_ev(&r.id, &with_pause(&need_v, Some((to, part))), now)];
+                let evs = {
+                    let w = self.world_read().await;
+                    w.also(now, base_evs)
+                };
+                Plan::Pause(evs, note)
             }
         };
         match plan {
@@ -1940,5 +1974,33 @@ impl RpcHandler for SwarmRpc {
                 _ => err(id, "unknown method"),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod off_lock_tests {
+    use super::*;
+
+    #[test]
+    fn off_lock_settings_helpers_match_world_wrappers() {
+        let mut w = World::default();
+        w.room_used.insert("r1".into(), Budget { posts: 3, turns: 5, tokens: 1000 });
+        w.settings.insert("room.xused.r1.peerA".into(), json!({"turns": 2, "tokens": 500}).to_string());
+        w.settings.insert("room.xused.r1.peerB".into(), json!({"turns": 4, "tokens": 750}).to_string());
+        w.settings.insert(crate::agents::budget::ENABLED_KEY.into(), "off".into());
+        w.settings.insert(need::key("r1"), json!({"for": "person", "part": "turns"}).to_string());
+
+        let snap = w.settings.clone();
+        let u_world = xswarm::used_all(&w, "r1");
+        let u_off = xswarm::used_all_with_settings(w.room_used.get("r1").copied().unwrap_or_default(), &snap, "r1");
+        assert_eq!(u_world.posts, u_off.posts);
+        assert_eq!(u_world.turns, u_off.turns);
+        assert_eq!(u_world.tokens, u_off.tokens);
+        assert_eq!(u_off.turns, 11);
+        assert_eq!(u_off.tokens, 2250);
+
+        assert_eq!(budgets_on(&w), budgets_on_settings(&snap));
+        assert!(!budgets_on_settings(&snap));
+        assert_eq!(need_rec(&w, "r1"), need_rec_settings(&snap, "r1"));
     }
 }

@@ -887,25 +887,168 @@ fn seen_hashes_from_store(store: &crate::store::Store) -> HashSet<[u8; 32]> {
     }
     seen
 }
-/// O(1) logical byte size + O(threads) projectless-thread provider discovery from `hub.store.archive_stats()`
-/// and `hub.model()`, eliminating the full-archive `store.range` scan that `on_peer_connected` -> `preflight`
-/// triggered for every connected peer on every boot.
+struct ProvidersCache {
+    store_path: std::path::PathBuf,
+    hub_epoch: String,
+    lines: usize,
+    /// Non-deleted projectless thread id -> raw provider string ("" means "claude").
+    by: HashMap<String, String>,
+    /// Sorted, deduplicated provider names derived from `by`.
+    providers: Vec<String>,
+}
+
+static PROVIDERS_CACHE: std::sync::LazyLock<std::sync::Mutex<Option<ProvidersCache>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(None));
+
+fn providers_from_map(by: &HashMap<String, String>) -> Vec<String> {
+    let mut seen: crate::state::FastSet<&str> = Default::default();
+    for p in by.values() {
+        seen.insert(if p.is_empty() { "claude" } else { p.as_str() });
+    }
+    let mut v: Vec<String> = seen.into_iter().map(str::to_string).collect();
+    v.sort_unstable();
+    v
+}
+
+enum ApplyProviderRes {
+    Unchanged,
+    Changed,
+    NeedRebuild,
+}
+
+/// Apply log lines incrementally to `by`. Returns `NeedRebuild` if a rare `ThreadProjectSet` moved
+/// an existing thread back to an empty project (requiring a cold rebuild from `Model` to read its provider).
+fn apply_provider_lines(by: &mut HashMap<String, String>, lines: &[String]) -> ApplyProviderRes {
+    let mut changed = false;
+    for l in lines {
+        let need_parse = match crate::session::event_type(l) {
+            Some("ThreadCreated" | "ThreadProjectSet" | "ProviderSet" | "ThreadDeleted") => true,
+            Some(_) => false,
+            None => true,
+        };
+        if !need_parse { continue }
+        let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
+        match gs(&e, "$") {
+            "ThreadCreated" => {
+                let id = gs(&e, "id");
+                if gs(&e, "project").is_empty() {
+                    let prov = gs(&e, "provider").to_string();
+                    if by.insert(id.to_string(), prov.clone()).as_deref() != Some(prov.as_str()) {
+                        changed = true;
+                    }
+                } else if by.remove(id).is_some() {
+                    changed = true;
+                }
+            }
+            "ThreadProjectSet" => {
+                let id = gs(&e, "id");
+                if gs(&e, "project").is_empty() {
+                    if !by.contains_key(id) {
+                        return ApplyProviderRes::NeedRebuild;
+                    }
+                } else if by.remove(id).is_some() {
+                    changed = true;
+                }
+            }
+            "ProviderSet" => {
+                if let Some(p) = by.get_mut(gs(&e, "id")) {
+                    let np = gs(&e, "provider");
+                    if p.as_str() != np {
+                        *p = np.to_string();
+                        changed = true;
+                    }
+                }
+            }
+            "ThreadDeleted" => {
+                if by.remove(gs(&e, "id")).is_some() {
+                    changed = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    if changed { ApplyProviderRes::Changed } else { ApplyProviderRes::Unchanged }
+}
+
+/// O(1) logical byte size + cached/incremental off-lock projectless-thread provider discovery,
+/// eliminating both the full-archive `store.range` scan and repeated 16k-thread `model.read` scans
+/// during `homemove::preflight`.
 pub async fn providers_and_bytes_fast(hub: &Hub) -> (u64, Vec<String>) {
+    const MAX_INCR_DELTA: usize = 4096;
     let st = hub.store.archive_stats();
     let bytes = st.archived_raw_bytes.saturating_add(st.hot_bytes);
-    let mut v: Vec<String> = {
-        let m = hub.model().await;
-        let mut seen: crate::state::FastSet<&str> = Default::default();
-        for t in m.threads.values() {
-            if !t.deleted && t.project.is_empty() {
-                let p = if t.provider.is_empty() { "claude" } else { t.provider.as_str() };
-                seen.insert(p);
+    let store_path = hub.store.path();
+    let cur_lines = hub.store.len();
+
+    enum CacheStep {
+        Hit(Vec<String>),
+        Incr(usize),
+        Rebuild,
+    }
+    let step = {
+        let g = PROVIDERS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        match g.as_ref() {
+            Some(c) if c.store_path == store_path && c.hub_epoch == hub.epoch && c.lines == cur_lines => {
+                CacheStep::Hit(c.providers.clone())
+            }
+            Some(c) if c.store_path == store_path && c.hub_epoch == hub.epoch && cur_lines > c.lines && cur_lines - c.lines <= MAX_INCR_DELTA => {
+                CacheStep::Incr(c.lines)
+            }
+            _ => CacheStep::Rebuild,
+        }
+    };
+
+    match step {
+        CacheStep::Hit(v) => return (bytes, v),
+        CacheStep::Incr(from_lines) => {
+            // Read only the newly appended log lines OFF `model.read` and OFF `PROVIDERS_CACHE`.
+            if let Ok(delta) = hub.store.range(from_lines, cur_lines) {
+                let mut g = PROVIDERS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(c) = g.as_mut() {
+                    if c.store_path == store_path && c.hub_epoch == hub.epoch && c.lines == from_lines {
+                        match apply_provider_lines(&mut c.by, &delta) {
+                            ApplyProviderRes::Unchanged => {
+                                c.lines = from_lines + delta.len();
+                                return (bytes, c.providers.clone());
+                            }
+                            ApplyProviderRes::Changed => {
+                                c.lines = from_lines + delta.len();
+                                c.providers = providers_from_map(&c.by);
+                                return (bytes, c.providers.clone());
+                            }
+                            ApplyProviderRes::NeedRebuild => {}
+                        }
+                    } else if c.store_path == store_path && c.hub_epoch == hub.epoch && c.lines == cur_lines {
+                        return (bytes, c.providers.clone());
+                    }
+                }
             }
         }
-        seen.into_iter().map(str::to_string).collect()
+        CacheStep::Rebuild => {}
+    }
+
+    let (m_lines, by) = {
+        let m = hub.model().await;
+        let mut by: HashMap<String, String> = HashMap::new();
+        for (id, t) in &m.threads {
+            if !t.deleted && t.project.is_empty() {
+                by.insert(id.clone(), t.provider.clone());
+            }
+        }
+        (m.lines as usize, by)
     };
-    v.sort_unstable();
-    (bytes, v)
+    let providers = providers_from_map(&by);
+    {
+        let mut g = PROVIDERS_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *g = Some(ProvidersCache {
+            store_path: store_path.to_path_buf(),
+            hub_epoch: hub.epoch.clone(),
+            lines: m_lines,
+            by,
+            providers: providers.clone(),
+        });
+    }
+    (bytes, providers)
 }
 
 /// Streaming provider discovery + total logical byte size over `store`.
@@ -4276,6 +4419,42 @@ mod tests {
         assert_eq!(fast, from_store, "providers_and_bytes_fast must match providers_and_bytes_from_store");
         assert_eq!(fast.1, vec!["antigravity", "claude", "codex", "grok", "opencode"]);
 
+        // Incremental cache parity: add new projectless provider, switch provider, delete, move out/into empty project.
+        hub.commit_many(&[
+            json!({"$":"ThreadCreated","id":"r_incr","project":"","title":"Incr","provider":"muse","at":40_000}),
+            json!({"$":"MessagePosted","thread":"t_00001","msg":"m1","role":"user","text":"noise","at":40_001}),
+        ]).await.unwrap();
+        let fast2 = providers_and_bytes_fast(&hub).await;
+        assert_eq!(fast2, providers_and_bytes_from_store(&hub.store));
+        assert!(fast2.1.contains(&"muse".to_string()));
+
+        hub.commit_many(&[
+            json!({"$":"ProviderSet","id":"r_incr","provider":"pi","model":"m","at":40_002}),
+        ]).await.unwrap();
+        let fast3 = providers_and_bytes_fast(&hub).await;
+        assert_eq!(fast3, providers_and_bytes_from_store(&hub.store));
+        assert!(!fast3.1.contains(&"muse".to_string()));
+        assert!(fast3.1.contains(&"pi".to_string()));
+
+        hub.commit_many(&[
+            json!({"$":"ThreadProjectSet","id":"r_incr","project":"p1","at":40_003}),
+        ]).await.unwrap();
+        let fast4 = providers_and_bytes_fast(&hub).await;
+        assert!(!fast4.1.contains(&"pi".to_string()), "moving thread into a project removes its projectless provider");
+
+        hub.commit_many(&[
+            json!({"$":"ThreadProjectSet","id":"r_incr","project":"","at":40_004}),
+        ]).await.unwrap();
+        let fast5 = providers_and_bytes_fast(&hub).await;
+        assert!(fast5.1.contains(&"pi".to_string()), "moving thread back to empty project restores provider via fallback rebuild");
+
+        hub.commit_many(&[
+            json!({"$":"ThreadDeleted","id":"r_incr","at":40_005}),
+        ]).await.unwrap();
+        let fast6 = providers_and_bytes_fast(&hub).await;
+        assert_eq!(fast6, providers_and_bytes_from_store(&hub.store));
+        assert!(!fast6.1.contains(&"pi".to_string()));
+
         // Microbenchmark: 16,000 threads (~10,000 projectless)
         let iters = 50usize;
         let t_before = Instant::now();
@@ -4293,6 +4472,7 @@ mod tests {
         }
         let before_ms = t_before.elapsed().as_secs_f64() * 1000.0 / iters as f64;
 
+        // Warm exact-hit benchmark + incremental-delta benchmark (zero model.read)
         let t_after = Instant::now();
         for _ in 0..iters {
             let res = providers_and_bytes_fast(&hub).await;
