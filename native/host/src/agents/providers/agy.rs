@@ -400,9 +400,9 @@ pub fn info_about(a: &Info) -> Value {
 // ---- The driver ----
 /// Agt.go: the runner script with the sign-in the settings name (agy.auth, agy.account, agy.gcp.project, agy.gcp.location), when Backplane's pinned
 /// agent is installed; otherwise the person's own `agy` CLI (agy_cli.rs), signed in as they are in a terminal. `prepare` decides.
-pub struct AgyDriver { turn: AgyTurn, st: Acp, cli: Option<std::path::PathBuf>, cs: super::agy_cli::St, bases: Vec<Base>, unset: Vec<&'static str>, need_ssh: bool, /** where agy keeps its conversations */ home: String }
+pub struct AgyDriver { turn: AgyTurn, st: Acp, cli: Option<std::path::PathBuf>, cs: super::agy_cli::St, bases: Vec<Base>, unset: Vec<&'static str>, need_ssh: bool, /** where agy keeps its conversations */ home: String, /** the person's own deny rules, read when a policy adds to them */ own_deny: Vec<String> }
 impl AgyDriver {
-    pub fn new() -> AgyDriver { AgyDriver { turn: AgyTurn::default(), st: Acp::default(), cli: None, cs: Default::default(), bases: vec![], unset: vec![], need_ssh: false, home: String::new() } }
+    pub fn new() -> AgyDriver { AgyDriver { turn: AgyTurn::default(), st: Acp::default(), cli: None, cs: Default::default(), bases: vec![], unset: vec![], need_ssh: false, home: String::new(), own_deny: vec![] } }
     #[cfg(test)] pub fn with_cli(p: &str) -> AgyDriver { AgyDriver { cli: Some(p.into()), ..AgyDriver::new() } }
     /// Whether this turn runs the person's agy CLI.
     #[cfg(test)] pub fn on_cli(&self) -> bool { self.cli.is_some() }
@@ -421,6 +421,7 @@ impl Driver for AgyDriver {
             let home = std::path::PathBuf::from(crate::plat::dirs::home_or_empty());
             if let super::agy_cli::Mcp::Skipped(why) = super::agy_cli::ensure_mcp(&super::agy_cli::mcp_config(&home), !a.pcbparts_url.is_empty(), &a.mcp.ids) { self.cs.note = format!("Backplane's tools are not available to Antigravity this turn: {why}.") }
             self.home = if cfg!(test) { a.home.clone() } else { home.to_string_lossy().into_owned() };
+            if a.denied.any() { self.own_deny = super::agy_cli::own_deny(std::path::Path::new(&self.home))?; }
             self.bases = bases_cached(&bases_path(&a.home)); // the probe's folded list: model + effort -> agy's variant
             self.unset = super::agy_cli::storage_unset_here(&home); // the sign-in's store, as it is at this turn's start
             self.need_ssh = super::agy_cli::storage_need_ssh_here(&home);
@@ -432,7 +433,7 @@ impl Driver for AgyDriver {
         write_runner(&root(&a.home)).map_err(|e| e.to_string())
     }
     fn argv(&self, a: &TurnIn) -> Vec<String> {
-        if let Some(p) = &self.cli { let mut v = vec!["-c".to_string(), super::agy_cli::RUN.into(), crate::agents::kicadsel::sh_path(&p.to_string_lossy(), cfg!(windows))]; v.extend(super::agy_cli::args(a, &self.bases)); return v }
+        if let Some(p) = &self.cli { let mut v = vec!["-c".to_string(), super::agy_cli::RUN.into(), crate::agents::kicadsel::sh_path(&p.to_string_lossy(), cfg!(windows))]; v.extend(super::agy_cli::args(a, &self.bases)); v.extend(super::agy_cli::denied_args(&a.denied, &self.own_deny)); return v }
         let r = root(&a.home);
         args(&r, &format!("{}/secrets/api.env", a.home), a.setting("agy.auth"), a.setting("agy.account"), a.setting("agy.gcp.project"), a.setting("agy.gcp.location"))
     }

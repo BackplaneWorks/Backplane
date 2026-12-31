@@ -2474,7 +2474,9 @@ impl Actor {
                 let id = b["id"].as_str().unwrap_or("");
                 if id.is_empty() { String::new() } else { format!("{id}:{}", b["epoch"].as_u64().unwrap_or(0)) }
             } else { String::new() };
-            format!("{}|{}|{}|{}|{}|cwd:{cwd}|speed:{want_speed}|acct:{acct_binding}|mcp:{mcp_fp}|cli:{agy_stamp}", t.provider, model, effort, t.runtime, t.interaction)
+            format!("{}|{}|{}|{}|{}|cwd:{cwd}|speed:{want_speed}|acct:{acct_binding}|mcp:{mcp_fp}|cli:{agy_stamp}{}", t.provider, model, effort, t.runtime, t.interaction,
+                // a stricter policy (or one lifted) starts agy again at its next turn; no policy: the key is as it was
+                if denied.any() { format!("|policy:{denied:?}") } else { String::new() })
         } else {
             String::new()
         };
