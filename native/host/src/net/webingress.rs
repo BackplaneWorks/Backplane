@@ -56,7 +56,7 @@ mod tests {
     }
     #[test]
     fn terminal_lazy_assets_require_paired_session() {
-        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js", "/assets/cat-lounge.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js"] {
+        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js", "/assets/cat-lounge.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js", "/assets/i18n-es.js", "/assets/i18n-ja.js"] {
             assert!(static_asset(path, false).is_none(), "{path} must require pairing");
             assert!(static_asset(path, true).is_some(), "{path} must be served when paired");
         }
@@ -109,7 +109,7 @@ mod tests {
         const BROWSER: &str = "Accept-Encoding: gzip, deflate, br, zstd\r\n";
 
         let (mut first, mut again) = (0, 0);
-        for path in ["/", "/assets/style.css", "/assets/app.js", "/assets/favicon.svg", "/assets/terminal.js", "/assets/editor.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js", "/assets/mesh-worker.js", "/assets/xterm.css", "/assets/pair.js", "/assets/notify.mp3"] {
+        for path in ["/", "/assets/style.css", "/assets/app.js", "/assets/favicon.svg", "/assets/terminal.js", "/assets/editor.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js", "/assets/i18n-es.js", "/assets/i18n-ja.js", "/assets/mesh-worker.js", "/assets/xterm.css", "/assets/pair.js", "/assets/notify.mp3"] {
             let plain = static_asset(path, true).unwrap().plain;
             let (head, body) = get("GET", path, format!("{cookie}{BROWSER}")).await;
             assert!(head.starts_with("HTTP/1.1 200 "), "{path}: {head}");
@@ -191,6 +191,26 @@ mod tests {
         assert!(oh.starts_with("HTTP/1.1 200 ") && oh.contains("Cache-Control: private, no-cache\r\n") && !oh.contains("immutable") && ob == vb, "{oh}");
         let (oh304, ob304) = get("GET", &old_app, format!("{cookie}{BROWSER}If-None-Match: {v_etag}\r\n")).await;
         assert!(oh304.starts_with("HTTP/1.1 304 ") && ob304.is_empty() && oh304.contains("Cache-Control: private, no-cache\r\n"), "{oh304}");
+
+        // open page over an update: old-hash i18n-ja.js and viewer-pane.css still resolve with no-cache
+        for name in ["i18n-ja.js", "viewer-pane.css"] {
+            let (h, b) = get("GET", &format!("/assets/~{old_hash}/{name}"), format!("{cookie}{BROWSER}")).await;
+            assert!(h.starts_with("HTTP/1.1 200 ") && h.contains("Cache-Control: private, no-cache\r\n") && !h.contains("immutable") && !b.is_empty(), "{name}: {h}");
+        }
+
+        // English index.html has no sidecar i18n script; Spanish browser (Accept-Language or bp_locale cookie) gets i18n-es.js before app.js
+        assert!(!root_html.contains("i18n-es.js") && !root_html.contains("i18n-ja.js"), "English page must not inject i18n sidecar: {root_html}");
+        let (_, es_body) = get("GET", "/", format!("{cookie}{BROWSER}Accept-Language: es-ES,es;q=0.9\r\n")).await;
+        let es_html = String::from_utf8(es_body).unwrap();
+        let es_pos = es_html.find(&format!("<script src=\"{prefix}i18n-es.js\"></script>")).expect("Spanish Accept-Language must inject i18n-es.js");
+        let app_pos = es_html.find(&format!("<script type=\"module\" src=\"{prefix}app.js\"></script>")).expect("app.js tag");
+        assert!(es_pos < app_pos, "i18n-es.js must appear before app.js");
+        // the hub's own setting goes before the browser's language, and this browser's choice before both
+        hub.commit(&serde_json::json!({"$":"SettingSet","key":"ui.lang","value":"en","at":2})).await.unwrap();
+        let (_, en_body) = get("GET", "/", format!("{cookie}{BROWSER}Accept-Language: es-ES,es;q=0.9\r\n")).await;
+        assert!(!String::from_utf8(en_body).unwrap().contains("i18n-es.js"));
+        let (_, es_c_body) = get("GET", "/", format!("{}; bp_locale=es\r\n{BROWSER}", cookie.trim_end())).await;
+        assert!(String::from_utf8(es_c_body).unwrap().contains(&format!("{prefix}i18n-es.js")));
 
         // garbage under /assets/~...: 404 when paired
         for bad in ["/assets/~/app.js", "/assets/~nothex/app.js", "/assets/~deadbeef/a/app.js", "/assets/~deadbeef/nope.js", &format!("/assets/~{BUNDLE_HASH}/../app.js")] {
@@ -1450,6 +1470,15 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
         let paired = crate::net::start::registry(&hub.cfg.home)
             .and_then(|r| crate::auth::browser_device(&r, &req, &login)).is_some();
         match static_asset(&req.target, paired) {
+            Some(asset) if paired && req.target == "/" => {
+                let hub_lang = hub.setting("ui.lang").await.unwrap_or_default();
+                if let Some(lang) = page_locale(&req, &hub_lang) {
+                    let body = inject_i18n_script(asset.plain, lang);
+                    crate::wire::response_for("200 OK", asset.mime, SECURITY_HEADERS, body.as_bytes())
+                } else {
+                    asset.reply(&req)
+                }
+            }
             Some(asset) => asset.reply(&req),
             None if !paired => json_response("401 Unauthorized", json!({"state":"unpaired"}), ""),
             None => json_response("404 Not Found", json!({}), ""),
@@ -1598,6 +1627,46 @@ impl Asset {
     }
 }
 
+fn norm_non_en_locale(raw: &str) -> Option<&'static str> {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.starts_with("ja") { Some("ja") }
+    else if low.starts_with("es") { Some("es") }
+    else { None }
+}
+
+/// Resolve non-English catalog to inject into index.html: browser `bp_locale` cookie -> hub `ui.lang` -> `Accept-Language`.
+/// Returns `None` for English so English pages take the untouched `asset.reply(&req)` path.
+fn page_locale(req: &crate::auth::Req, hub_lang: &str) -> Option<&'static str> {
+    for part in req.header("cookie").split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if k.trim() == "bp_locale" {
+                let low = v.trim().to_ascii_lowercase();
+                if low.starts_with("en") { return None; }
+                if let Some(l) = norm_non_en_locale(&low) { return Some(l); }
+            }
+        }
+    }
+    if !hub_lang.is_empty() {
+        let low = hub_lang.trim().to_ascii_lowercase();
+        if low.starts_with("en") { return None; }
+        if let Some(l) = norm_non_en_locale(&low) { return Some(l); }
+    }
+    for part in req.header("accept-language").split(',') {
+        let tag = part.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        if tag.starts_with("en") { return None; }
+        if let Some(l) = norm_non_en_locale(&tag) { return Some(l); }
+    }
+    None
+}
+
+/// Inject versioned `<script src="/assets/~<hash>/i18n-<lang>.js"></script>` immediately before `app.js`.
+fn inject_i18n_script(plain: &[u8], lang: &str) -> String {
+    let html = String::from_utf8_lossy(plain);
+    let app_tag = format!("<script type=\"module\" src=\"/assets/~{BUNDLE_HASH}/app.js\"></script>");
+    let i18n_tag = format!("<script src=\"/assets/~{BUNDLE_HASH}/i18n-{lang}.js\"></script>\n  {app_tag}");
+    html.replacen(&app_tag, &i18n_tag, 1)
+}
+
 /// Parse `/` or `/assets/<name>` or `/assets/~<hex>/<name>` into `(canonical_path, is_current_bundle_hash)`.
 fn parse_asset_path(path: &str) -> Option<(std::borrow::Cow<'_, str>, bool)> {
     if path == "/" {
@@ -1664,6 +1733,9 @@ fn static_asset_built(path: &str, paired: bool, immutable: bool) -> Option<Asset
         "/assets/settings.js" if paired => asset!("application/javascript", "assets/settings.js"),
         // Management strip and Plan floorplanner canvas, prefetched on idle or loaded when needed
         "/assets/mgmt.js" if paired => asset!("application/javascript", "assets/mgmt.js"),
+        // Non-English catalogs injected into index.html in parallel with app.js
+        "/assets/i18n-es.js" if paired => asset!("application/javascript", "assets/i18n-es.js"),
+        "/assets/i18n-ja.js" if paired => asset!("application/javascript", "assets/i18n-ja.js"),
         "/assets/xterm.css" if paired => asset!("text/css", "assets/xterm.css"),
         "/assets/style.css" => asset!("text/css", "assets/style.css"),
         "/assets/favicon.svg" => asset!("image/svg+xml", "assets/favicon.svg"),

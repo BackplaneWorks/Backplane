@@ -337,7 +337,7 @@ function collectI18nKeys(tsFiles: string[]): string[] {
   return [...keys].sort();
 }
 
-function buildI18nBundle(keys: string[]) {
+function buildI18nBundle(keys: string[], bundleLangs: readonly string[] = ["en", "es", "ja"]) {
   const catalogs: Record<string, Record<string, string>> = {};
   for (const lang of ["en", "es", "ja"]) {
     const all = parseMsg(join(I18N_DIR, `${lang}.msg`));
@@ -351,8 +351,9 @@ function buildI18nBundle(keys: string[]) {
   const fingerprint = sha256(`export const CATALOGS: Record<string, Record<string, string>> = ${JSON.stringify(catalogs)};\n`);
   // Ship the key list only once. JSON null preserves missing translations
   // separately from empty strings, so the normal locale fallback still works.
-  const translations = Object.fromEntries(Object.entries(catalogs).map(([lang, messages]) =>
-    [lang, keys.map(key => messages[key])]));
+  const translations = Object.fromEntries(
+    bundleLangs.filter((l) => catalogs[l]).map((lang) => [lang, keys.map((key) => catalogs[lang][key] ?? null)]),
+  );
   const source = `
     const keys = ${JSON.stringify(keys)};
     export const CATALOGS: Record<string, Record<string, string>> = {};
@@ -364,7 +365,12 @@ function buildI18nBundle(keys: string[]) {
       CATALOGS[lang] = messages;
     }
   `;
-  return { source, fingerprint };
+  const sidecars: Record<string, string> = {};
+  for (const lang of ["es", "ja"]) {
+    const vals = keys.map((k) => catalogs[lang][k] ?? null);
+    sidecars[lang] = `(()=>{const k=${JSON.stringify(keys)},v=${JSON.stringify(vals)},m={};for(let i=0;i<v.length;i++)if(v[i]!==null)m[k[i]]=v[i];(globalThis.__bpI18n=globalThis.__bpI18n||{})[${JSON.stringify(lang)}]=m;})();\n`;
+  }
+  return { source, fingerprint, sidecars };
 }
 
 function extractBaseTokens(cssText: string): string {
@@ -448,7 +454,7 @@ async function buildInto(outDir: string): Promise<void> {
   const viewerWord = (k: string) => /^(web\.browser|solidcraft\.web|gpui\.mech)\./.test(k);
   const early = literalI18nKeys(tsFiles.filter((f) => !f.startsWith(join(SRC_DIR, "viewers") + sep))).filter(viewerWord);
   if (early.length) throw new Error(`the viewer pane's words are used before it is loaded: ${early.join(", ")}`);
-  const { source: i18nSource } = buildI18nBundle(i18nKeys.filter((k) => !viewerWord(k)));
+  const { source: i18nSource, sidecars: i18nSidecars } = buildI18nBundle(i18nKeys.filter((k) => !viewerWord(k)), ["en"]);
 
   const i18nPlugin = (source: string): Bun.BunPlugin => ({
     name: "backplane-i18n",
@@ -623,6 +629,9 @@ async function buildInto(outDir: string): Promise<void> {
   if (existsSync(wasmCoreBin)) writeFileSync(join(assetsDir, "bp-wasm-core.wasm"), readFileSync(wasmCoreBin));
   writeFileSync(join(assetsDir, "style.css"), buildCss(), "utf8");
   writeFileSync(join(assetsDir, "viewer-pane.css"), buildViewerPaneCss(), "utf8");
+  for (const [lang, code] of Object.entries(i18nSidecars)) {
+    writeFileSync(join(assetsDir, `i18n-${lang}.js`), code, "utf8");
+  }
   const xtermCss = join(WEB_DIR, "vendor/xterm/xterm.css");
   if (existsSync(xtermCss)) writeFileSync(join(assetsDir, "xterm.css"), readFileSync(xtermCss));
   for (const icon of ["favicon.svg", "favicon-light.svg"]) {
