@@ -6363,7 +6363,7 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
   .bp-center { min-height: 0; overflow-y: auto; }
   .bp-timeline-scroll { min-height: 20px; padding: 4px 8px; }
   .bp-composer { padding: 3px 6px; }
-  .bp-composer-input { min-height: 24px; max-height: 44px; padding: 3px 6px; }
+  .bp-composer-input { min-height: 24px; max-height: max(44px, 25vh); padding: 3px 6px; }
   .bp-composer-bar { gap: 4px; flex-wrap: wrap; padding-top: 2px; }
   .bp-composer-btns { flex-wrap: wrap; }
 }
