@@ -102,6 +102,7 @@ fn item_el(cx: &mut Context<Backplane>, light: bool, at: usize, p: &Proposal, it
     if !many || p.stale { return row.child(words).into_any_element() }
     let (ask, key) = (p.ask.clone(), it.key.clone());
     row.cursor_pointer().hover(|s| s.bg(c("raise"))).when(!on, |d| d.opacity(0.55)).child(tick(light, on)).child(words)
+        .map(|d| super::asks::stop(d, light, false))
         .on_click(cx.listener(move |this, _, _, cx| { this.screens.proposals.toggle(&ask, &key); cx.notify(); })).into_any_element()
 }
 fn button(cx: &mut Context<Backplane>, light: bool, at: usize, id: &'static str, label: String, ask: &str, value: Option<String>, primary: bool) -> AnyElement {
@@ -110,7 +111,7 @@ fn button(cx: &mut Context<Backplane>, light: bool, at: usize, id: &'static str,
     let d = if primary { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else { d.bg(c("raise")).border_color(c("line")).text_color(c("text")) };
     let ask = ask.to_string();
     match value {
-        Some(v) => d.cursor_pointer().hover(|s| s.opacity(0.9)).child(label).on_click(cx.listener(move |this, _, _, cx| { this.screens.proposals.sent(&ask); let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); })).into_any_element(),
+        Some(v) => super::asks::stop(d, light, v.ends_with("|decline")).cursor_pointer().hover(|s| s.opacity(0.9)).child(label).on_click(cx.listener(move |this, _, _, cx| { this.screens.proposals.sent(&ask); let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); })).into_any_element(),
         None => d.opacity(0.45).child(label).into_any_element(),
     }
 }

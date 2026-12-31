@@ -1087,7 +1087,7 @@ impl Backplane {
     /// The thread's open asks in the messages' own column (screens/asks.rs); None when nothing waits.
     pub(crate) fn ask_rows(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let s = &self.screens;
-        let el = crate::screens::asks::view(cx, &s.reg, self.light(), &s.ask_inputs, &self.data["thread"]["asks"], &s.proposals, &s.plan_expanded, s.plan_revising.as_deref(), self.browser_offered())?;
+        let el = crate::screens::asks::view(&s.ask_keys, cx, &s.reg, self.light(), &s.ask_inputs, &self.data["thread"]["asks"], &s.proposals, &s.plan_expanded, s.plan_revising.as_deref(), self.browser_offered())?;
         Some(timeline_center_shell().child(timeline_row_shell(false, self.light()).py_2().child(el)).into_any_element())
     }
     /// The Crew pane body, a cached part of its own (part.rs) so moving cats only repaint this small pane
@@ -1576,6 +1576,8 @@ impl Render for Backplane {
             self.screens.root_focus.focus(window);
         }
         let mut focused_backplane = false;
+        let lost_card = self.screens.ask_keys.lost_focus(window, cx);
+        if lost_card { self.want_focus = true; }
         if self.want_focus && self.screens.pad.is_none() { self.want_focus = false; self.shown_focus(cx).focus(window); focused_backplane = true; }
         if std::mem::take(&mut self.screens.acct.script_menu) { self.combo_account(window, cx); }
         if self.models_pending { self.models_pending = false; self.picker_toggle(window, cx); }
@@ -1652,6 +1654,9 @@ impl Render for Backplane {
         }
         // whoever gave the message box the keys: not while something else is drawn over it (screens/shown.rs)
         if self.screens.pad.is_none() && self.keys_go() != crate::screens::shown::Keys::Message && self.input.focus_handle(cx).is_focused(window) { self.shown_focus(cx).focus(window); focused_backplane = true; }
+        if lost_card && self.input.focus_handle(cx).is_focused(window) {
+            self.screens.ask_keys.returned_at = Some(std::time::Instant::now());
+        }
         if focused_backplane { self.solidcraft_reclaim_to(window, cx); }
         self.term_layout(window, cx);
         self.frame_marks(window, cx);
@@ -2227,7 +2232,9 @@ impl Render for Backplane {
                         }
                     });
                 }).absolute().size(px(0.))
-            }).on_action(cx.listener(|this, _: &crate::OpenPaletteKey, _, cx| if !this.palette_close(cx) { this.palette_open(cx) })).on_action(cx.listener(|this, _: &crate::screens::composer::FieldMenu, _, cx| this.field_menu(cx))).on_action(cx.listener(|this, _: &crate::screens::improvements::Toggle, _, cx| crate::screens::improvements::toggle(this, cx))).on_action(cx.listener(|this, _: &crate::ToggleSidebarKey, _, cx| this.side_flip(cx))).on_action(cx.listener(|this, _: &crate::FocusSearchKey, _, cx| if !this.palette_close(cx) { this.palette_open_find(cx) })).on_action(cx.listener(|this, _: &crate::FindInThreadKey, _, cx| this.find_open(cx))).on_action(cx.listener(Self::send)).on_action(cx.listener(Self::close_popup)).on_action(cx.listener(Self::copy_selection)).on_action(cx.listener(Self::select_all_keyed))
+            }).on_action(cx.listener(|this, _: &crate::OpenPaletteKey, _, cx| if !this.palette_close(cx) { this.palette_open(cx) })).on_action(cx.listener(|this, _: &crate::screens::composer::FieldMenu, _, cx| this.field_menu(cx))).on_action(cx.listener(|this, _: &crate::screens::improvements::Toggle, _, cx| crate::screens::improvements::toggle(this, cx))).on_action(cx.listener(|this, _: &crate::ToggleSidebarKey, _, cx| this.side_flip(cx))).on_action(cx.listener(|this, _: &crate::FocusSearchKey, _, cx| if !this.palette_close(cx) { this.palette_open_find(cx) })).on_action(cx.listener(|this, _: &crate::FindInThreadKey, _, cx| this.find_open(cx))).on_action(cx.listener(|this, action: &crate::Send, w, cx| {
+                if !this.screens.ask_keys.just_returned() { this.send(action, w, cx); }
+            })).on_action(cx.listener(Self::close_popup)).on_action(cx.listener(Self::copy_selection)).on_action(cx.listener(Self::select_all_keyed))
             // the dev build strip, only while a build is being made or waits to relaunch
             .children(self.screens.devbar.clone().map(|b| crate::screens::devbar::strip(cx, &b, light, self.screens.devbar_confirm.is_some())))
             .children({ let s = std::mem::take(&mut self.screens.hubbar); let far = self.screens.elsewhere.as_ref().map(|e| e.0.clone()); let e = crate::screens::hubbar::strip(cx, &s, far.as_deref(), light); self.screens.hubbar = s; e })
