@@ -277,6 +277,20 @@ async fn git_dir_fast(top: &str) -> Result<String, String> {
     ok(g_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse")
 }
 
+/// Where `last_object` looked.
+#[cfg(test)] pub static LOOKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(vec![]);
+/// When git last wrote an object of `root`'s repository (each one changes its folder's time): whether a snapshot that takes long gets on. None: no
+/// repository, or a folder that does not answer.
+pub async fn last_object(root: &str) -> Option<std::time::SystemTime> {
+    #[cfg(test)] LOOKED.lock().unwrap_or_else(|e| e.into_inner()).push(root.to_string());
+    let gd = tokio::time::timeout(std::time::Duration::from_secs(15), git_dir_fast(root)).await.ok()?.ok()?;
+    let look = tokio::task::spawn_blocking(move || {
+        let own = Path::new(&gd); let common = std::fs::read_to_string(own.join("commondir")).map_or_else(|_| own.to_path_buf(), |c| own.join(c.trim()));
+        std::fs::read_dir(common.join("objects")).ok()?.flatten().filter_map(|e| e.metadata().ok()?.modified().ok()).max()
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(15), look).await.ok()?.ok()?
+}
+
 /// Combined repository config read in one `git config` call: safe filter-blanking env, `backplane.created`, and `core.splitIndex`.
 struct RepoCfg {
     safe_env: Vec<(String, String)>,
