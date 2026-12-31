@@ -246,6 +246,11 @@ impl Outbox {
         if let Err(e) = self.save(&k.v) { k.v.insert(i, h); return Err(e) }
         super::bump_enrich_state(); Ok(h.text().to_string())
     }
+    /// Nobody wants it any more, whether or not it is on its way now (a move that was cancelled: net/threadmove.rs).
+    pub fn forget(&self, msg: &str) {
+        let mut g = self.items.lock().unwrap(); let n = g.v.len(); g.v.retain(|h| h.msg != msg);
+        if g.v.len() != n { if let Err(e) = self.save(&g.v) { eprintln!("outbox: {e}") } super::bump_enrich_state(); }
+    }
     /// The messages to post now (`due`), each on its way from here until its `Trip` is dropped.
     pub fn take_due(self: &Arc<Self>, now: u64) -> Vec<Trip> {
         let mut g = self.items.lock().unwrap(); let k = &mut *g;

@@ -372,7 +372,8 @@ impl RpcHandler for Commands {
                 if self.giving.lock().unwrap_or_else(|e| e.into_inner()).contains(&row) { return vec![json!({"t":"reply","id":id,"ok":false,"error":plan::NOT_WAITING})] }
             }
             let Some(mut pl) = plan(&f, now_s(), id, method, p, &cx) else { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})] };
-            if method == "thread.create" && who.client == 0 { if let Some(e) = pl.reply["thread"].as_str().filter(|_| !pl.events.is_empty()).and_then(|th| crate::agents::first::asked(p, th, now_s())) { pl.events.push(e) } } // the hub's own (/give to a project)
+            if method == "thread.create" && who.client == 0 { if let Some(e) = pl.reply["thread"].as_str().filter(|_| !pl.events.is_empty()).and_then(|th| crate::agents::first::asked(p, th, now_s())) { pl.events.push(e) }
+                if let (Some(n), Some(th)) = (p["_move"].as_str(), pl.reply["thread"].as_str().filter(|_| !pl.events.is_empty())) { pl.events.push(crate::net::threadmove::made_ev(n, th, p["project"].as_str().unwrap_or(""))) } } // the hub's own (/give to a project)
             // Retire.archive: a running turn is interrupted first (the stop logged as Stop logs it), then AgentStop every time so an idle
             // process goes too; the agents module owns both (`agents.stop` when it registers one)
             if let Some(th) = pl.stop.clone() {

@@ -640,10 +640,14 @@ fn thread_menu_for_q(q: &str, f: &Th, p: &MergedProject, folders: &[TaskFolder],
     use std::sync::OnceLock;
     static MOVE_SUB_TMPL: OnceLock<serde_json::Map<String, Value>> = OnceLock::new();
     let mut v = thread_menu_vec_q(q, f, &p.key, folders, folder_id);
-    let targets = match pre_move {
+    let mut targets = match pre_move {
         Some(pm) => pm.build_for_q(q, f.t),
         None => move_machine_targets_q(q, p, f.t, peering_live),
     };
+    // a move whose machine has not answered (net/threadmove.rs): the way out of it
+    if let Some(m) = f.t.src.filter(|_| f.t.machine.is_empty()).and_then(|st| st.settings.get(&crate::net::threadmove::moving_key(&f.t.id))).and_then(|v| serde_json::from_str::<Value>(&v).ok()).filter(|m| m["name"].is_string()) {
+        targets.push(json!({"id":"machine","label":format!("Cancel the move to {}", m["name"].as_str().unwrap_or("")),"action":"row-move-machine","value":format!("{q}\u{1f}@cancel")}));
+    }
     if !targets.is_empty() {
         let mut m = MOVE_SUB_TMPL.get_or_init(|| {
             let mut m = serde_json::Map::with_capacity(5);

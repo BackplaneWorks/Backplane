@@ -564,6 +564,7 @@ async fn send_held(sync: Arc<FarSync>, hub: std::sync::Weak<Hub>, out: Arc<Outbo
             let (sync, hub2, out2) = (sync.clone(), h.clone(), out.clone());
             tokio::spawn(async move {
                 let item = &trip.item;
+                if !super::threadmove::wanted(&hub2, item).await { out2.forget(&item.msg); return }
                 let body = item.body().to_string();
                 let images = if item.m == "bots.post" && item.p["attachments"].is_array() {
                     match crate::bots::api::of(&hub2) {
