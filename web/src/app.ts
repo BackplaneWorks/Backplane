@@ -2393,6 +2393,11 @@ function mountApp(): void {
     sidebarEl.classList.toggle("bp-sidebar-open");
     sidebarEl.classList.toggle("bp-sidebar-collapsed");
   });
+  // the dimmed chat beside an open drawer is the drawer's own ::after: a press there closes the drawer and reaches nothing under it
+  const onDim = (e: MouseEvent) => e.target === sidebarEl && e.clientX >= sidebarEl.getBoundingClientRect().right;
+  let dimPress = false;
+  sidebarEl.addEventListener("pointerdown", (e) => { dimPress = onDim(e); });
+  sidebarEl.addEventListener("click", (e) => { if (dimPress && onDim(e)) sidebarEl.classList.remove("bp-sidebar-open"); });
 
   function updateHeader(): void {
     // a project's home or swarm board is on show: the bar names it and offers nothing of a thread
