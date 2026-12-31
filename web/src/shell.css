@@ -3132,7 +3132,7 @@ body.bp-resizing iframe {
     border-top: 1px solid var(--rule);
     overflow: hidden;
   }
-  .bp-rail:not(:has(.bp-rail-btn)) { display: none; }
+  .bp-rail:not(:has(.bp-rail-btn)):not(.bp-rail-wait) { display: none; }
   .bp-rail-cap { display: none; }
   .bp-rail-split-plus { display: none !important; }
   .bp-rail-pages {

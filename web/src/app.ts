@@ -501,7 +501,7 @@ function mountApp(): void {
   rightAreaEl.append(resizeHandleEl, rightTopEl);
 
   const railEl = document.createElement("nav");
-  railEl.className = "bp-rail";
+  railEl.className = "bp-rail bp-rail-wait"; // until the first thread names its buttons
   railEl.setAttribute("aria-label", "Viewer rail");
   railEl.setAttribute("data-testid", "viewer-rail");
 
@@ -3328,7 +3328,7 @@ function mountApp(): void {
     } else {
       chat.setLoading(th);
       railItems = [];
-      rail.setItems([]);
+      rail.setItems([], hub.hasFeature("rail"));
     }
     composer.setState(true, th?.state === "working");
 
