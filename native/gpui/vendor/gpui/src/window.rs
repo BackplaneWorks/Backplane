@@ -4412,7 +4412,7 @@ impl Window {
 
         cx.prompt_builder = Some(prompt_builder);
 
-        receiver
+        cx.tell_of_dialog(message, receiver)
     }
 
     fn build_custom_prompt(

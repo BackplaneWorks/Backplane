@@ -25,6 +25,8 @@ data class BoardSystem(
     val sch: String = "",
     val asm: String = "",
     val asmMissing: Boolean = false,
+    /** The assembly's path from the project's folder; "" when it cannot be opened from here. */
+    val asmRel: String = "",
     /** Files that could not be read, each with the hub's code for why. */
     val unread: List<Pair<String, String>> = emptyList(),
     val boards: List<SystemBoard> = emptyList(),
@@ -43,6 +45,7 @@ object ViewerSystem {
             sch = s.optString("sch"),
             asm = s.optString("asm"),
             asmMissing = s.optBoolean("asm_missing", false),
+            asmRel = s.optString("asm_rel"),
             unread = rows(s.optJSONArray("unread")).map { it.optString("file") to it.optString("why") },
             boards = rows(s.optJSONArray("boards")).map {
                 SystemBoard(it.optString("title"), it.optString("path"), it.optString("rel"), it.optInt("placed", 0), it.optBoolean("missing", false), it.optBoolean("outside", false))

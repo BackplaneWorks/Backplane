@@ -8,7 +8,7 @@ use std::{fs, io, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicUsize
 fn design(low: &[u8]) -> bool {
     let has = |x: &[u8]| low.windows(x.len()).any(|w| w == x); let name = low.rsplit(|b| *b == b'/').next().unwrap_or(low);
     low.starts_with(b"mech/") || low.starts_with(b"mfg/") || has(b"/mech/") || has(b"/mfg/") || has(b".pretty/") || has(b".3dshapes/")
-        || [".kicad_pcb", ".kicad_sch", ".kicad_pro", ".kicad_prl", ".kicad_sym", ".kicad_mod", ".kicad_dru", ".kicad_wks", ".step", ".stp", ".wrl", ".fcstd", ".fab.json"].iter().any(|x| low.ends_with(x.as_bytes()))
+        || [".kicad_pcb", ".kicad_sch", ".kicad_pro", ".kicad_prl", ".kicad_sym", ".kicad_mod", ".kicad_dru", ".kicad_wks", ".kicad_mbsch", ".kicad_mbasm", ".step", ".stp", ".wrl", ".fcstd", ".fab.json"].iter().any(|x| low.ends_with(x.as_bytes()))
         || matches!(name, b"fp-lib-table" | b"sym-lib-table") || (name.len() > 15 && name.ends_with(b".backplane.json"))
 }
 /// Never carried: a design file, KiCad's backups, locks and autosaves.
@@ -179,6 +179,10 @@ mod tests {
         assert_eq!((fs::read_link(w.join("dangling")).unwrap(), fs::read_link(w.join("inner/l")).unwrap()), (PathBuf::from("nowhere"), PathBuf::from("f")));
         assert_eq!(m("dangling").mtime_nsec(), fs::symlink_metadata(d.join("dangling")).unwrap().mtime_nsec());
         if let Some(p) = odd { assert_eq!(fs::read_to_string(w.join(p)).unwrap(), "bytes") }
+    }
+    #[test] fn multi_board_files_are_not_carried_away_from_their_boards() {
+        for f in ["system.kicad_mbsch", "sys/stack.kicad_mbasm", "a/b.kicad_pcb"] { assert!(left_out(f.as_bytes()), "{f}") }
+        assert!(!left_out(b"src/main.c"));
     }
     #[test] fn a_file_gone_by_its_turn_is_left_out_and_one_written_meanwhile_is_taken() {
         let (a, b) = (crate::plat::tmp::dir("carry-a"), crate::plat::tmp::dir("carry-b")); for p in ["gone", "grows", "stays"] { put(&a, p, "1") } put(&b, "gone", "committed");

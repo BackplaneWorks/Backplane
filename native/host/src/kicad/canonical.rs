@@ -128,7 +128,7 @@ pub fn is_design(rel: &str) -> bool {
         || name.ends_with(".fab.json") || name.ends_with(".backplane.json") && name != ".backplane.json"
         || dirs.iter().any(|d| *d == "mech" || *d == "mfg" || d.ends_with(".pretty") || d.ends_with(".3dshapes"))
 }
-const DESIGN_EXT: &[&str] = &[".kicad_pcb", ".kicad_sch", ".kicad_pro", ".kicad_prl", ".kicad_sym", ".kicad_mod", ".kicad_dru", ".kicad_wks", ".step", ".stp", ".stpx", ".stpz", ".stepz", ".step.gz", ".stp.gz", ".osd", ".sc", ".solidcraft", ".iges", ".igs", ".stl", ".3mf", ".obj", ".glb", ".wrl", ".fcstd",
+const DESIGN_EXT: &[&str] = &[".kicad_pcb", ".kicad_sch", ".kicad_pro", ".kicad_prl", ".kicad_sym", ".kicad_mod", ".kicad_dru", ".kicad_wks", ".kicad_mbsch", ".kicad_mbasm", ".step", ".stp", ".stpx", ".stpz", ".stepz", ".step.gz", ".stp.gz", ".osd", ".sc", ".solidcraft", ".iges", ".igs", ".stl", ".3mf", ".obj", ".glb", ".wrl", ".fcstd",
     ".prjpcb", ".pcbdoc", ".schdoc", ".schlib", ".pcblib", ".intlib", ".outjob", ".prjpcbstructure"]; // Altium's project, documents and libraries
 fn is_scratch(low: &str) -> bool { (low.starts_with("history/") || low.contains("/history/")) && (low.ends_with(".zip") || low.contains(".schdoc") || low.contains(".pcbdoc") || low.contains(".prjpcb")) || low.contains("__previews/") || low.ends_with(".schdocpreview") || low.ends_with(".pcbdocpreview") || low.contains("-backups/") || low.ends_with(".lck") || low.ends_with("fp-info-cache") || low.contains("_autosave-") || low.contains("/.backplane/") || low.starts_with(".backplane/") }
 /// The documents one writer at a time holds: boards and schematics.
@@ -883,6 +883,10 @@ mod tests {
         (r, main.clone(), format!("{main}/.backplane/worktrees/lane"))
     }
 
+    #[test] fn multi_board_files_stay_with_their_boards_in_the_main_checkout() {
+        for f in ["system.kicad_mbsch", "sys/stack.kicad_mbasm", "Sys/Stack.KICAD_MBASM"] { assert!(is_design(f), "{f}"); assert_eq!(crate::files::mirrorlist::rank(f), 0, "{f}") }
+        for f in ["_autosave-system.kicad_mbsch", "notes.mbsch"] { assert!(!is_design(f), "{f}") }
+    }
     #[test] fn subfolder_boards_project_is_canonical_from_the_worktree() {
         let (_r, main, wt) = fixture("sub");
         let f = for_cwd(&wt); use crate::plat::tmp::sl;

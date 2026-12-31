@@ -1824,7 +1824,7 @@ pub(crate) async fn save_continue_open_docs(gui: &GuiRoute) -> Result<Vec<String
         }
         let docs = open["message"]["documents"].as_array().cloned().unwrap_or_default();
         for doc in &docs {
-            // KiCad Blood's save of the root writes its changed sheets too
+            // Backplane-eCAD's save of the root writes its changed sheets too
             let is_mod = blood || super::savegate::modified_result(gui, doc).await
                 .map_err(|e| format!("GetDocumentModifiedState ({kind}) failed (fail-closed): {e}"))?;
             if is_mod {
@@ -4210,7 +4210,7 @@ impl Actor {
     }
 }
 
-/// One request to an editor's socket that has no session here: KiCad Blood's, in a Desktop (blood_events.rs).
+/// One request to an editor's socket that has no session here: Backplane-eCAD's, in a Desktop (blood_events.rs).
 pub(super) async fn ask_socket(sock: &str, desc: &str, ty: &str, msg: Value, timeout: u64) -> Value {
     let Some(me) = ACTOR_TX.get().and_then(|t| t.lock().ok()?.clone()) else { return json!({"ok": false, "error": "embed actor stopped"}) };
     raw_on(&me, sock, desc, ty, msg, timeout).await

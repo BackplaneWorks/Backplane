@@ -1221,7 +1221,7 @@ pub fn attach_step(pane_is_this_design: bool, pane: ShowBy, why: ShowBy) -> Atta
 /// A chord KiCad handed back that the window acts on at once (the comment window: screens/kcomment.rs).
 pub struct PaneKey(pub String);
 impl EventEmitter<PaneKey> for KicadPane {}
-/// KiCad Blood's comment key was pressed in this frame ("SCH" or "PCB"): it may show another than the pane's tab.
+/// Backplane-eCAD's comment key was pressed in this frame ("SCH" or "PCB"): it may show another than the pane's tab.
 pub struct PaneComment(pub &'static str);
 impl EventEmitter<PaneComment> for KicadPane {}
 /// KiCad closed the editor frame the pane shows (Ctrl+W / Cmd+W, File > Close, its own quit of that frame; KiCad asked about unsaved
@@ -1426,7 +1426,7 @@ impl KicadPane {
         if self.why == ShowBy::Automatic { self.why = ShowBy::Deliberate; eprintln!("GPUI_LOG {}", json!({"kicad_auto_to_deliberate": by})); }
     }
     fn rpc(&self, name: &str, mut params: Value) {
-        // KiCad Blood is no program of the hub's to place or show: only what the person presses in the strip goes to it through the hub
+        // Backplane-eCAD is no program of the hub's to place or show: only what the person presses in the strip goes to it through the hub
         const PRESSED: [&str; 4] = ["editor.kicad.cancel", "editor.kicad.save_continue", "editor.kicad.coedit_keep", "editor.kicad.resolve"];
         if self.native && name.starts_with("editor.kicad.") && !PRESSED.contains(&name) { return }
         if self.only.is_some() && !PRESSED.contains(&name) && !super::kicad_parts::part_asks(name) { return }
@@ -1741,7 +1741,7 @@ impl KicadPane {
         let j = v["jobs"].as_array().cloned().unwrap_or_default();
         if j != self.jobs { self.jobs = j; cx.notify(); }
     }
-    /// The jobs the strip draws: of an editor that is up. The hub has no state for KiCad Blood, which is up while the pane has it.
+    /// The jobs the strip draws: of an editor that is up. The hub has no state for Backplane-eCAD, which is up while the pane has it.
     fn jobs_now(&self) -> Vec<Value> {
         #[cfg(feature = "kicad-blood")]
         let blood = self.blood.is_some();
@@ -1756,7 +1756,7 @@ impl KicadPane {
         let _ = cx;
         self.rpc("editor.kicad.notice.dismiss", json!({"project": self.project, "id": id}));
     }
-    /// The notice in the strip: KiCad's, from the hub, or KiCad Blood's own.
+    /// The notice in the strip: KiCad's, from the hub, or Backplane-eCAD's own.
     pub fn notice(&self, cx: &gpui::App) -> Option<(u64, String)> {
         #[cfg(feature = "kicad-blood")]
         if let Some(editor) = &self.blood { return editor.read(cx).notice.clone().map(|text| (0, text)) }
@@ -1921,7 +1921,7 @@ impl KicadPane {
     /// What a comment is made on: the project and the editor on show (PCB or SCH; the 3D view comments on its board), when one is.
     pub fn comment_target(&self) -> Option<(String, &'static str)> {
         if self.is_away() { return None }
-        // KiCad Blood has no window of KiCad's to look for: it is here once it was drawn
+        // Backplane-eCAD has no window of KiCad's to look for: it is here once it was drawn
         #[cfg(feature = "kicad-blood")]
         let here = self.blood.is_some();
         #[cfg(not(feature = "kicad-blood"))]

@@ -93,10 +93,10 @@ pub const LINUX: Package = Package { platform: "linux-x86_64", version: "10.99.0
 pub const LINUX_ARM: Package = Package { platform: "linux-aarch64", version: "", release: "", asset: "", sha256: "PIN-ME", format: "tar.gz", cli: "bin/kicad-cli", size: 0, caps: &[], min_os: &[] };
 pub const MAC: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.17.5", release: "backplane-kicad-v10.99.0-bp.17.5", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.17.5.tar.gz", sha256: "fdf5024e2b389f867e085b841cf599df60ebc63b9401d677651ee4a0164f06de", format: "tar.gz", cli: "bin/kicad-cli", size: 1119665563, caps: &[], min_os: &[26, 0] };
 pub const WINDOWS: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.17.5", release: "backplane-kicad-v10.99.0-bp.17.5", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.17.5.zip", sha256: "f360d5f1bcd3d615327825ce9edaf2e8ff719fab5b39dee4d2e65e541a555b1d", format: "zip", cli: "bin/kicad-cli.exe", size: 877414239, caps: &[], min_os: &[] };
-// Backplane-eCAD runtimes (10.99.0-bp.18.0+, now 18.2 from source e668ecac7a). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
-pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.2", release: "backplane-kicad-v10.99.0-bp.18.2", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.2.tar.gz", sha256: "d540884f3ef8070074270f232b164ae7897461a76fbec823b1bc3c003a0cd657", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 844536781, caps: &[], min_os: &[] };
-pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.2", release: "backplane-kicad-v10.99.0-bp.18.2", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.2.tar.gz", sha256: "749beb43ea382acc799f4c8272c40fc5ad49a5e3517063f0063455cd3c790efe", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 757042346, caps: &[], min_os: &[15, 0] };
-pub const WINDOWS_BLOOD: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.18.2", release: "backplane-kicad-v10.99.0-bp.18.2", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.18.2.zip", sha256: "4d8aea5f2739ac43d936088e3033111b8bfee31797eef8e56fa2a3787d68af57", format: "zip", cli: "bin/blood-kicad-cli.exe", size: 787740610, caps: &[], min_os: &[] };
+// Backplane-eCAD runtimes (10.99.0-bp.18.0+, now 18.3 from source 7ffa58d88a). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
+pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.3", release: "backplane-kicad-v10.99.0-bp.18.3", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.3.tar.gz", sha256: "04cf0c49ec77a7f97ed5652d09da00ebeda2608440fe4215ee5df08936d9a98b", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 854369731, caps: &[], min_os: &[] };
+pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.3", release: "backplane-kicad-v10.99.0-bp.18.3", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.3.tar.gz", sha256: "1fe393be7bf9ab0af6d8ccc8af302ab97dfa0580224d632a95043d652e6a36fb", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 760995285, caps: &[], min_os: &[15, 0] };
+pub const WINDOWS_BLOOD: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.18.3", release: "backplane-kicad-v10.99.0-bp.18.3", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.18.3.zip", sha256: "8257f1b7a031a17a14ddf146551f72dbf6fce30ab320db260082def817b8d70c", format: "zip", cli: "bin/blood-kicad-cli.exe", size: 795333990, caps: &[], min_os: &[] };
 /// Whether Settings > Labs offers to download and install experimental Backplane-eCAD (18.0+) and `kicad.install` accepts it.
 /// False stops new downloads of it; whoever has it keeps it.
 /// "Use Backplane-eCAD" and "Go back" depend only on what is on disk.
@@ -158,7 +158,7 @@ pub fn blood_package() -> Option<&'static Package> {
         .filter(|p| too_old(p, &os_version()).is_none())
 }
 /// What Backplane-eCAD does not have, or needs, compared with regular Backplane KiCad.
-pub const BLOOD_LOSSES: &str = "Not included yet: design blocks, Append Board, some less used commands, and KiCad's separate windows. The simulator needs ngspice on the computer KiCad runs on.";
+pub const BLOOD_LOSSES: &str = "Rare design rule findings and some shoved tracks can still differ from KiCad's, so check fabrication files against regular KiCad.";
 /// Upfront file-format note for Backplane KiCad (10.99 dev format vs stock KiCad 10.0).
 pub const KICAD_FORMAT_NOTE: &str = "Backplane KiCad saves KiCad 10.99 files; use Export project for KiCad 10… to open a copy in stock KiCad 10.";
 /// This hub's package (the hub's own OS, never a connecting client's); None where none is published or this OS is older than the package's
@@ -421,6 +421,33 @@ pub fn manifest_ok(text: &str, p: &Package) -> Result<(), String> {
     let m: serde_json::Value = serde_json::from_str(text).map_err(|_| "KiCad manifest is not JSON".to_string())?;
     if m["version"] != p.version { return Err("KiCad manifest version mismatch".into()) }
     if m["platform"] != p.platform { return Err("KiCad manifest platform mismatch".into()) }
+    Ok(())
+}
+// Older manifests predate the bundled solver. When a package advertises it,
+// check the files used by both IPC and the editor before replacing the runtime.
+fn check_spice(runtime: &Path, manifest: &str, ext: &str) -> Result<(), String> {
+    let m: serde_json::Value = serde_json::from_str(manifest).map_err(|e| e.to_string())?;
+    let Some(entry) = m.get("ngspice") else { return Ok(()) };
+    let solver = if ext.is_empty() { "bin/ngspice" } else { "bin/ngspice_con.exe" };
+    if entry.as_str() != Some(solver) { return Err("Invalid ngspice path".into()) }
+    let check = |name: &str| {
+        if !std::fs::metadata(runtime.join(name)).is_ok_and(|m| m.is_file() && m.len() > 0) {
+            return Err(format!("Backplane-eCAD is missing {name}"))
+        }
+        Ok(())
+    };
+    check(solver)?;
+    check("share/backplane/spice/spinit")?;
+    for model in ["analog", "digital", "spice2poly", "table", "tlines", "xtradev", "xtraevt"] {
+        check(&format!("lib/ngspice/{model}.cm"))?;
+    }
+    #[cfg(unix)]
+    if ext.is_empty() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::metadata(runtime.join(solver)).map_or(0, |m| m.permissions().mode()) & 0o111 == 0 {
+            return Err("The ngspice program is not executable".into())
+        }
+    }
     Ok(())
 }
 pub(crate) fn sha256_file(f: &Path) -> Result<String, String> {
@@ -732,6 +759,8 @@ pub(crate) async fn fetch_with_cancel(t: &Tools, base: &str, parent: &Path, p: &
     let cli = runtime.join(p.cli);
     let has = |f: &Path| std::fs::metadata(f).map_or(false, |m| m.is_file() && m.len() > 0);
     if !cli.is_file() || !has(&runtime.join("manifest.json")) || !has(&runtime.join("share/backplane/api.desc")) { return Err("KiCad archive runtime layout is incomplete".into()) }
+    let manifest = std::fs::read_to_string(runtime.join("manifest.json")).unwrap_or_default();
+    manifest_ok(&manifest, p)?;
     if super::blood::is_cli(&cli) {
         let ext = if p.platform == "windows-x86_64" { ".exe" } else { "" };
         let lib = match p.platform {
@@ -739,6 +768,7 @@ pub(crate) async fn fetch_with_cancel(t: &Tools, base: &str, parent: &Path, p: &
             "darwin-arm64" => "libkicad_blood.dylib",
             _ => "libkicad_blood.so",
         };
+        check_spice(&runtime, &manifest, ext)?;
         for sibling in [format!("kicad-blood-ipc{ext}"), format!("backplane-step2glb{ext}"), lib.to_string()] {
             if !has(&cli.with_file_name(&sibling)) { return Err("KiCad archive runtime layout is incomplete".into()) }
         }
@@ -749,7 +779,6 @@ pub(crate) async fn fetch_with_cancel(t: &Tools, base: &str, parent: &Path, p: &
     } else {
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; if std::fs::metadata(&cli).map_or(0, |m| m.permissions().mode()) & 0o111 == 0 { return Err("KiCad launcher is not executable".into()) } }
     }
-    manifest_ok(&std::fs::read_to_string(runtime.join("manifest.json")).unwrap_or_default(), p)?;
     if !crate::update::bundles::visible(&dir) {
         if cancelled() { cleanup_partial(&pkg); return Err(CANCELLED_ERR.into()) }
         say(step, "Testing the new KiCad CLI".into());
@@ -1284,6 +1313,23 @@ mod tests {
     #[cfg(unix)] fn exe(p: &Path, body: &str) { crate::plat::tmp::exe(p, body) }
     #[cfg(unix)]
     fn rt() -> tokio::runtime::Runtime { tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap() }
+
+    #[test] fn bundled_spice_requires_solver_startup_and_models() {
+        let root = tmp("solver");
+        let manifest = r#"{"ngspice":"bin/ngspice_con.exe"}"#;
+        assert!(check_spice(&root, "{}", ".exe").is_ok());
+        assert!(check_spice(&root, manifest, "").is_err());
+        assert!(check_spice(&root, manifest, ".exe").is_err());
+        for name in ["bin/ngspice_con.exe", "share/backplane/spice/spinit", "lib/ngspice/analog.cm",
+                     "lib/ngspice/digital.cm", "lib/ngspice/spice2poly.cm", "lib/ngspice/table.cm",
+                     "lib/ngspice/tlines.cm", "lib/ngspice/xtradev.cm", "lib/ngspice/xtraevt.cm"] {
+            assert!(check_spice(&root, manifest, ".exe").is_err());
+            let file = root.join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"fixture").unwrap();
+        }
+        assert!(check_spice(&root, manifest, ".exe").is_ok());
+    }
 
     #[test] fn blood_package_pin_and_version_comparison_work() {
         // Regular pins stay intact and download from Backplane_KiCad; Backplane-eCAD pins download from Backplane-eCAD

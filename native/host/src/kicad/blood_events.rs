@@ -1,8 +1,8 @@
-//! What happens in KiCad Blood's editor in a Desktop, as embed.rs hears it from regular KiCad: `NextEvents` on `<socket>.events`, waited
+//! What happens in Backplane-eCAD's editor in a Desktop, as embed.rs hears it from regular KiCad: `NextEvents` on `<socket>.events`, waited
 //! for there so that it holds up no request. The editor is a view in the Desktop's own window, so nothing here moves windows or frames.
 //!
 //! A Desktop makes the socket with its editor and says so to nobody: the hub looks for new ones every `LOOK`. The Desktops built from
-//! KiCad Blood 18.0 have no events socket, and nothing is asked of them.
+//! Backplane-eCAD 18.0 have no events socket, and nothing is asked of them.
 use super::{blood, embed, ipc};
 use crate::hub::Hub;
 use serde_json::{Value, json};

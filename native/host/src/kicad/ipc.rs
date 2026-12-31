@@ -1334,6 +1334,15 @@ pub async fn runtime(hub: &Arc<Hub>) -> Env {
     }
     native.filter(|_| !super::blood::schema().is_empty()).unwrap_or(installed)
 }
+/// The command that puts a multi-board assembly together: Backplane-eCAD's, also while another KiCad is the one selected. "" without it here.
+pub async fn assembly_cli(hub: &Arc<Hub>) -> String {
+    let chosen = runtime(hub).await.cli;
+    if super::blood::is_cli(&chosen) { return chosen }
+    let places = places(&hub.cfg.home, hub.setting("kicad.path").await);
+    let mut managed = vec![PathBuf::from(&places.data).join("backplane/kicad"), places.install.clone(), places.hub_home.join("kicad")];
+    managed.dedup();
+    super::blood::runtime_in(&managed).await.map(|e| e.cli).unwrap_or_default()
+}
 /// The Backplane library a runtime pins, as Settings says it: "2026.11.13 (314532f)", from its manifest's `backplaneLibrary` (`version`, the
 /// fork's bundle label, and `commit`, the pin; the short commit keeps the label from reading as a tag of the library's repository). ""
 /// for a runtime without one (stock KiCad, bp.12.x and older).

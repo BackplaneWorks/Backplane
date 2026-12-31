@@ -201,7 +201,7 @@ pub fn builtin() -> Arc<Schema> {
                         ("progress", 7, Opt(T::Message, ".kiapi.backplane.embed.Progress")), ("checks", 9, Opt(T::Message, ".kiapi.backplane.embed.Checks")),
                         ("reserved_key", 11, Opt(T::Message, ".kiapi.backplane.embed.ReservedKey")),
                     ]),
-                    // KiCad Blood's api.desc has none of the embed messages: its editor's events and comments are read with these
+                    // Backplane-eCAD's api.desc has none of the embed messages: its editor's events and comments are read with these
                     msg_of("ItemNames", &[], &[("references", 1, Rep(T::String, "")), ("nets", 2, Rep(T::String, "")), ("pins", 3, Rep(T::String, ""))]),
                     msg_of("BoxMm", &[], &[("x_min", 1, Opt(T::Double, "")), ("y_min", 2, Opt(T::Double, "")), ("x_max", 3, Opt(T::Double, "")), ("y_max", 4, Opt(T::Double, ""))]),
                     msg_of("CommentItem", &[], &[

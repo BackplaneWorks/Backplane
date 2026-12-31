@@ -52,6 +52,11 @@ mod entity_map;
 #[cfg(any(test, feature = "test-support"))]
 mod test_context;
 
+/// Backplane patch: who is told when a file chooser or a question of the system opens (true) and closes, with its title.
+#[derive(Default)]
+pub struct SystemDialogs(pub Vec<Rc<dyn Fn(&str, bool)>>);
+impl Global for SystemDialogs {}
+
 /// The duration for which futures returned from [Context::on_app_quit] can run before the application fully quits.
 pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(100);
 
@@ -1122,7 +1127,9 @@ impl App {
         &self,
         options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
-        self.platform.prompt_for_paths(options)
+        let title = options.prompt.clone().unwrap_or_else(|| "Open".into());
+        let answer = self.platform.prompt_for_paths(options);
+        self.tell_of_dialog(&title, answer)
     }
 
     /// Displays a platform modal for selecting a new path where a file can be saved.
@@ -1136,7 +1143,32 @@ impl App {
         directory: &Path,
         suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
-        self.platform.prompt_for_new_path(directory, suggested_name)
+        let answer = self.platform.prompt_for_new_path(directory, suggested_name);
+        self.tell_of_dialog("Save As", answer)
+    }
+
+    /// Backplane patch: tells `SystemDialogs` that a dialog is open, and that it closed once `answer` is there.
+    pub(crate) fn tell_of_dialog<T: 'static>(
+        &self,
+        title: &str,
+        answer: oneshot::Receiver<T>,
+    ) -> oneshot::Receiver<T> {
+        let Some(told) = self.try_global::<SystemDialogs>().map(|d| d.0.clone()) else {
+            return answer;
+        };
+        let title = title.to_owned();
+        told.iter().for_each(|tell| tell(&title, true));
+        let (sender, receiver) = oneshot::channel();
+        self.foreground_executor
+            .spawn(async move {
+                let answer = answer.await;
+                told.iter().for_each(|tell| tell(&title, false));
+                if let Ok(answer) = answer {
+                    let _ = sender.send(answer);
+                }
+            })
+            .detach();
+        receiver
     }
 
     /// Reveals the specified path at the platform level, such as in Finder on macOS.

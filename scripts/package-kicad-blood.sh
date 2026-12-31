@@ -12,6 +12,7 @@
 #     kicad-blood-ipc[.exe]         Blood IPC server
 #     backplane-step2glb[.exe]      static STEP->GLB converter (beside blood-kicad-cli; no dynamic libTK*)
 #     libkicad_blood.{so,dylib} | kicad_blood.dll
+#     ngspice or ngspice_con.exe    console solver, with XSPICE models under lib/ngspice
 #   licenses/
 #     LICENSE, LICENSE.README, SOURCE   Blood GPL-3.0-or-later
 #     LICENSE.CC-BY-SA-4.0              KiCad libraries CC-BY-SA-4.0
@@ -33,7 +34,7 @@ die() { echo "package-kicad-blood: $*" >&2; exit 1; }
 
 out_dir=
 stock=
-version=10.99.0-bp.18.2
+version=10.99.0-bp.18.3
 platform=
 blood_dir=
 step2glb_bin=
@@ -80,6 +81,9 @@ case "$platform" in
     fmt=zip; exe=.exe; lib=kicad_blood.dll; build_target=windows-x64;;
   *) die "unsupported platform: $platform";;
 esac
+
+# A Mac program runs only from the version it was linked for: never the builder's own.
+if [ "$build_target" = macos ]; then export MACOSX_DEPLOYMENT_TARGET=$min_os; fi
 
 # Validate stock KiCad share/kicad + licences
 stock_share=
@@ -173,6 +177,11 @@ cp -p "$blood_dir/REVISION" "$stage/REVISION"
 cp -p "$blood_dir/share/backplane/api.desc" "$stage/share/backplane/api.desc"
 chmod 0644 "$stage/share/backplane/api.desc" "$stage/REVISION"
 
+# Build the solver from pinned source on the builder. The installed app needs no PATH setup.
+solver=ngspice
+if [ "$platform" = windows-x86_64 ]; then solver=ngspice_con.exe; fi
+BP_TMP="$work" python3 "$root/scripts/bundle-ngspice.py" "$platform" "$stage"
+
 # 2. Per-platform share/kicad entries matching each system's 17.3 package (dereferencing symlinks)
 mkdir -p "$stage/share/kicad"
 share_entries=(3dmodels backplane-library colors footprints libwmf plugins resources schemas symbols template design-block-lib-table fp-lib-table sym-lib-table)
@@ -212,7 +221,7 @@ cp -p "$root/deploy/licenses/step2glb/NOTICE.md" \
       "$stage/licenses/step2glb/"
 
 # Guard: refuse builder home paths inside packaged binaries (ASCII & UTF-16LE)
-python3 - "$stage/bin/blood-kicad-cli$exe" "$stage/bin/kicad-blood-ipc$exe" "$stage/bin/$lib" "$stage/bin/backplane-step2glb$exe" <<'PY'
+python3 - "$stage/bin/blood-kicad-cli$exe" "$stage/bin/kicad-blood-ipc$exe" "$stage/bin/$lib" "$stage/bin/backplane-step2glb$exe" "$stage/bin/$solver" "$stage"/lib/ngspice/*.cm <<'PY'
 import os, re, sys
 
 home = os.environ.get("HOME", "")
@@ -250,10 +259,19 @@ PY
 stray=$(find "$stage" -maxdepth 4 -type f \( -name 'kicad-cli' -o -name 'kicad-cli.exe' -o -name 'kicad' -o -name 'kicad.exe' -o -name 'pcbnew' -o -name 'pcbnew.exe' -o -name 'eeschema' -o -name 'eeschema.exe' \) || true)
 [ -z "$stray" ] || die "refusing package containing regular KiCad binaries: $stray"
 
-# Guard: on Linux, refuse glibc > 2.35 or newer ELF ABI tags (DT_RELR / GNU2_TLS) so Ubuntu 22.04 (glibc 2.35) can run all 4 binaries
+# Guard: on macOS, refuse a program that needs a newer system than the package says
+if [[ "$platform" == darwin-* ]]; then
+  for bin in "$stage/bin/blood-kicad-cli" "$stage/bin/kicad-blood-ipc" "$stage/bin/$lib" "$stage/bin/backplane-step2glb" "$stage/bin/ngspice" "$stage"/lib/ngspice/*.cm; do
+    needs=$("$otool_bin" -l "$bin" | awk '$1 == "cmd" { c = $2 } c == "LC_BUILD_VERSION" && $1 == "minos" { print $2 } c == "LC_VERSION_MIN_MACOSX" && $1 == "version" { print $2 }' | sort -V | tail -n 1)
+    [ -n "$needs" ] || die "$(basename "$bin") does not say which macOS it needs"
+    [ "$(printf '%s\n' "$needs" "$min_os" | sort -V | tail -n 1)" = "$min_os" ] || [ "$needs" = "$min_os.0" ] || die "refusing $(basename "$bin"): it needs macOS $needs, and the package says $min_os"
+  done
+fi
+
+# Guard: on Linux, refuse glibc > 2.35 or newer ELF ABI tags (DT_RELR / GNU2_TLS) so Ubuntu 22.04 (glibc 2.35) can run all binaries
 if [[ "$platform" == linux-* ]]; then
   command -v readelf >/dev/null 2>&1 || die "readelf is required to verify Linux glibc compatibility"
-  for bin in "$stage/bin/blood-kicad-cli" "$stage/bin/kicad-blood-ipc" "$stage/bin/$lib" "$stage/bin/backplane-step2glb"; do
+  for bin in "$stage/bin/blood-kicad-cli" "$stage/bin/kicad-blood-ipc" "$stage/bin/$lib" "$stage/bin/backplane-step2glb" "$stage/bin/ngspice" "$stage"/lib/ngspice/*.cm; do
     bad_abi=$(readelf -V "$bin" 2>&1 | grep -E 'Name: (GLIBC_ABI_DT_RELR|GLIBC_ABI_GNU2_TLS|GLIBC_2\.(3[6-9]|[4-9][0-9]))' || true)
     [ -z "$bad_abi" ] || die "refusing $(basename "$bin") requiring newer glibc/ABI (> 2.35): $bad_abi"
   done
@@ -332,6 +350,7 @@ manifest = {
     "platform": platform,
     "kicadVersion": kicad_version,
     "apiVersion": api_version,
+    "ngspice": "bin/ngspice_con.exe" if platform.startswith("windows-") else "bin/ngspice",
     "apiDescriptor": "share/backplane/api.desc",
     "cli": "bin/blood-kicad-cli.exe" if platform.startswith("windows-") else "bin/blood-kicad-cli",
     "capabilities": caps,

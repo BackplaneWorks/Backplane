@@ -39,14 +39,16 @@ struct DBoardSystem: Decodable, Equatable {
     var sch: String
     var asm: String
     var asmMissing: Bool
+    /// The assembly's path from the project's folder; "" when it cannot be opened from here.
+    var asmRel: String
     /// Files that could not be read, each with the hub's code for why.
     var unread: [DSystemUnread]
     var boards: [DSystemBoard]
-    enum CodingKeys: String, CodingKey { case title, sch, asm, asmMissing = "asm_missing", unread, boards }
+    enum CodingKeys: String, CodingKey { case title, sch, asm, asmMissing = "asm_missing", asmRel = "asm_rel", unread, boards }
     init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         func s(_ k: CodingKeys) -> String { (try? c.decode(String.self, forKey: k)) ?? "" }
-        title = s(.title); sch = s(.sch); asm = s(.asm)
+        title = s(.title); sch = s(.sch); asm = s(.asm); asmRel = s(.asmRel)
         asmMissing = (try? c.decode(Bool.self, forKey: .asmMissing)) ?? false
         unread = (try? c.decode([DSystemUnread].self, forKey: .unread)) ?? []
         boards = (try? c.decode([DSystemBoard].self, forKey: .boards)) ?? []

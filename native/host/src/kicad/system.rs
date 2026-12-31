@@ -23,6 +23,13 @@ pub struct Member { pub id: String, pub title: String, pub path: String, pub ful
     /// not in the project's folder, links followed
     pub outside: bool }
 
+/// A board's block on the multi-board schematic (mm), with its connectors in the file's order: the editor's places for them follow from it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Block { pub id: String, pub title: String, pub at: [f64; 2], pub size: [f64; 2], pub entries: Vec<(String, String, usize)> }
+/// A connection between two blocks' connectors: `from` and `to` are (block, connector).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Link { pub id: String, pub label: String, pub kind: String, pub from: [String; 2], pub to: [String; 2], pub pins: Vec<[String; 3]> }
+
 /// A schematic with its assembly, or one of the two alone. Paths from the project's root; `asm` may lie outside it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct System { pub title: String, pub sch: String, pub asm: String,
@@ -31,7 +38,9 @@ pub struct System { pub title: String, pub sch: String, pub asm: String,
     pub boards: Vec<Member>, pub unread: Vec<(String, Unread)>,
     /// Unreadable or unsafe at discovery. Never authorize these paths in wire.
     pub(crate) sch_unsafe: bool,
-    pub(crate) asm_unsafe: bool }
+    pub(crate) asm_unsafe: bool,
+    /// What the schematic draws.
+    pub blocks: Vec<Block>, pub links: Vec<Link> }
 
 fn inspect_inside(root: &Path, target: &Path) -> Inside { inspect_inside_with(root, None, target) }
 
@@ -50,11 +59,27 @@ fn read<T>(p: &Path, kind: &str, take: impl FnOnce(&Node) -> T) -> Result<T, Unr
     if x.name() == kind { Ok(take(&x)) } else { Err(Unread::Other) }
 }
 
-struct Sheet { title: String, asm: String, modules: Vec<[String; 5]> }
+struct Sheet { title: String, asm: String, modules: Vec<[String; 5]>, blocks: Vec<Block>, links: Vec<Link> }
 struct Assembly { title: String, sch: String, boards: Vec<[String; 3]> }
 fn sheet(p: &Path) -> Result<Sheet, Unread> {
     read(p, "kicad_mbsch", |x| Sheet { title: x.attr("title").into(), asm: x.attr("assembly").into(),
-        modules: x.all("module").map(|m| [m.arg(0), m.attr("title"), m.attr("pcb"), m.attr("project"), m.attr("schematic")].map(str::to_owned)).collect() })
+        modules: x.all("module").map(|m| [m.arg(0), m.attr("title"), m.attr("pcb"), m.attr("project"), m.attr("schematic")].map(str::to_owned)).collect(),
+        blocks: x.all("module").map(block).collect(), links: x.all("connection").map(link).collect() })
+}
+/// The two numbers of `x`'s list `name`, or what the editor takes when they are not there.
+fn pair(x: &Node, name: &str, or: [f64; 2]) -> [f64; 2] {
+    let k = x.all(name).next();
+    [0, 1].map(|i| k.and_then(|k| k.arg(i).parse::<f64>().ok()).filter(|v| v.is_finite()).unwrap_or(or[i]))
+}
+fn block(m: &Node) -> Block {
+    let title = if m.attr("title").is_empty() { m.arg(0) } else { m.attr("title") };
+    Block { id: m.arg(0).into(), title: title.into(), at: pair(m, "at", [20.0, 20.0]), size: pair(m, "size", [70.0, 50.0]).map(|v| v.max(1.0)),
+        entries: m.all("entry").map(|e| (e.arg(0).to_owned(), e.attr("value").to_owned(), e.all("pin").count())).collect() }
+}
+fn link(c: &Node) -> Link {
+    let end = |name: &str| c.all(name).next().map(|k| [k.arg(0).to_owned(), k.arg(1).to_owned()]).unwrap_or_default();
+    Link { id: c.arg(0).into(), label: c.attr("label").into(), kind: c.attr("type").into(), from: end("from"), to: end("to"),
+        pins: c.all("pin_map").map(|p| [p.arg(0), p.arg(1), p.attr("system_net")].map(str::to_owned)).collect() }
 }
 fn assembly(p: &Path) -> Result<Assembly, Unread> {
     read(p, "kicad_mbasm", |x| Assembly { title: x.attr("name").into(), sch: x.attr("schematic").into(),
@@ -137,6 +162,7 @@ pub fn systems(root: &Path, files: &[String]) -> Vec<System> {
         match sheet(&real_p) {
             Err(why) => { s.sch_unsafe = true; s.unread.push((f.clone(), why)); }
             Ok(x) => {
+                (s.blocks, s.links) = (x.blocks, x.links);
                 if !x.title.is_empty() { s.title = x.title }
                 for [id, title, pcb, pro, sch] in &x.modules {
                     let (m, pro_out) = member_with(root, rr, &base, id, title, pcb, pro);
@@ -254,11 +280,17 @@ pub fn wire(root: &Path, all: &[System]) -> serde_json::Value {
     };
     serde_json::Value::Array(all.iter().map(|s| {
         let mut item = json!({"title": s.title, "sch": s.sch, "asm": s.asm, "asm_missing": s.asm_missing,
+            "blocks": s.blocks.iter().map(|b| json!({"id": b.id, "title": b.title, "at": b.at, "size": b.size, "entries": b.entries.iter().map(|(r, v, n)| json!({"ref": r, "value": v, "pins": n})).collect::<Vec<_>>()})).collect::<Vec<_>>(),
+            "links": s.links.iter().map(|l| json!({"id": l.id, "label": l.label, "kind": l.kind, "from": l.from, "to": l.to, "pins": l.pins})).collect::<Vec<_>>(),
             "unread": s.unread.iter().map(|(f, why)| json!({"file": f, "why": why.code()})).collect::<Vec<_>>(),
             "boards": s.boards.iter().map(|b| json!({"id": b.id, "title": b.title, "path": b.path, "full": b.full, "rel": if b.missing || b.outside { String::new() } else { shown(root, Path::new(&b.full)) }, "pro": b.pro, "placed": b.placed, "missing": b.missing, "outside": b.outside})).collect::<Vec<_>>()
         });
         if let Some(p) = file(&s.sch, "kicad_mbsch", s.sch_unsafe) { item["sch_file"] = p.into() }
-        if let Some(p) = file(&s.asm, "kicad_mbasm", s.asm_unsafe || s.sch_unsafe) { item["asm_file"] = p.into() }
+        if let Some(p) = file(&s.asm, "kicad_mbasm", s.asm_unsafe || s.sch_unsafe) {
+            // the same for a page that asks by paths from the root, as the web's does
+            item["asm_rel"] = shown(root, Path::new(&p)).into();
+            item["asm_file"] = p.into();
+        }
         item
     }).collect())
 }
@@ -324,6 +356,17 @@ mod tests {
         assert!(of("gone").missing && of("gone").path == "gone/gone.kicad_pcb" && of("gone").full.ends_with("/p/gone/gone.kicad_pcb"));
         assert!(of("blank").missing && of("blank").full.is_empty());
         assert_eq!((of("extra").placed, of("extra").missing), (1, false));
+    }
+    #[test] fn what_the_schematic_draws_goes_to_the_clients() {
+        let d = Dir::new("draws");
+        d.put("p/s.kicad_mbsch", r#"(kicad_mbsch (assembly "a/s.kicad_mbasm") (module "m" (title "Main") (at 15 20) (size 60 40) (entry "J1" (value "Hdr") (pin "1" "A" "GND" ground 0 0) (pin "2" "B" "SDA" passive 0 1)))
+            (module "n") (connection "C" (label "BUS") (type cable) (from "m" "J1") (to "n" "J9") (pin_map "1" "2" (system_net "GND"))))"#);
+        d.put("p/a/s.kicad_mbasm", &ASM.replace("sys.kicad_mbsch", "../s.kicad_mbsch"));
+        let w = wire(&d.0.join("p"), &d.systems());
+        assert_eq!(w[0]["asm_rel"], "a/s.kicad_mbasm");
+        assert_eq!(w[0]["blocks"][0], serde_json::json!({"id": "m", "title": "Main", "at": [15.0, 20.0], "size": [60.0, 40.0], "entries": [{"ref": "J1", "value": "Hdr", "pins": 2}]}));
+        assert_eq!((&w[0]["blocks"][1]["at"], &w[0]["blocks"][1]["size"]), (&serde_json::json!([20.0, 20.0]), &serde_json::json!([70.0, 50.0])), "the editor's own defaults");
+        assert_eq!(w[0]["links"][0], serde_json::json!({"id": "C", "label": "BUS", "kind": "cable", "from": ["m", "J1"], "to": ["n", "J9"], "pins": [["1", "2", "GND"]]}));
     }
     #[test] fn one_of_the_two_files_is_enough_and_an_assembly_not_there_is_told() {
         let d = Dir::new("alone");

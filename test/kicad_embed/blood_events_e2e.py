@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comments and events between the Desktop's KiCad Blood editor and the hub, on a copy of a project.
+"""Comments and events between the Desktop's Backplane-eCAD editor and the hub, on a copy of a project.
 
   BACKPLANE_KICAD_BLOOD=<runtime> blood_events_e2e.py [--released] PROJECT/NAME.kicad_pro REFERENCE
   BACKPLANE_KICAD_BLOOD=<runtime> blood_events_e2e.py --sheet FILE --others ON_THE_SHEET,ON_THE_ROOT PROJECT/NAME.kicad_pro REFERENCE
@@ -9,7 +9,7 @@ picture, and the keyboard goes back: R then turns the part. An agent has saved b
 Ctrl+S it may. An agent that goes on with person_seen while the person's edit is
 not saved changes the open editor and not the file: the person's Ctrl+S writes both. Only with save: true does it write the person's too, and its
 answer says so. Then `;` alone opens the window too, and the hub hears when the editor closes.
---released: a Desktop built from KiCad Blood 18.0, which tells no events and has no comment key: both keys do nothing, and the rest works.
+--released: a Desktop built from Backplane-eCAD 18.0, which tells no events and has no comment key: both keys do nothing, and the rest works.
 --sheet: the same in the schematic editor. The person works on that sheet, below the root; each edit of the agent's goes through
 the root and changes both --others, one on that sheet and one on the root, so a save has two files to write."""
 import argparse, json, os, re, sys, tempfile, time

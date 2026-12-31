@@ -550,7 +550,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 "Diff" -> DiffTab(thread)
                 "Review" -> ReviewTab(thread)
                 "Mech" -> MechTab(thread, target?.path?.takeIf { target?.tab == "Mech" })
-                "System" -> SystemTab(files?.systems) { rel ->
+                "System" -> SystemTab(files?.systems, { rel -> target = Target("Mech", rel); tab = "Mech"; railState = railState.onLocalSelect() }) { rel ->
                     target = Target("Board", rel)
                     files?.let { selectBoard(rel, it) }
                     tab = "Board"
@@ -580,13 +580,12 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
     }
 }
 
-/** The project's multi-board systems as a list: the schematic and the 3D assembly are drawn by the desktop app. A press opens a board. */
+/** The project's multi-board systems as a list. A press opens a board, or the 3D assembly on the Mech tab. */
 @Composable
-private fun SystemTab(systems: List<BoardSystem>?, open: (String) -> Unit) {
+private fun SystemTab(systems: List<BoardSystem>?, openAssembly: (String) -> Unit, open: (String) -> Unit) {
     if (systems == null) { CircularProgressIndicator(Modifier.padding(24.dp)); return }
     if (systems.isEmpty()) { DText(Msg.hub_view_system_none, dcs.onSurfaceVariant, 14, Modifier.padding(24.dp).testTag("system.none"), lines = 4); return }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("system.list")) {
-        DText(Msg.gpui_c_system_desktop, dcs.onSurfaceVariant, 13, Modifier.padding(horizontal = 12.dp, vertical = 10.dp), lines = 4)
         systems.forEachIndexed { i, s ->
             DLine()
             Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -595,6 +594,10 @@ private fun SystemTab(systems: List<BoardSystem>?, open: (String) -> Unit) {
                 ViewerSystem.troubles(s).forEach { DText(it, dwarn, 13, Modifier.padding(top = 6.dp), lines = 6) }
                 if (s.boards.isEmpty() && s.unread.isEmpty()) DText(Msg.gpui_c_system_no_boards, dcs.onSurfaceVariant, 13, Modifier.padding(top = 6.dp), lines = 2)
             }
+            if (s.asmRel.isNotEmpty()) Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { openAssembly(s.asmRel) }.padding(horizontal = 12.dp, vertical = 8.dp).testTag("system.$i.assembly"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) { DText(Msg.gpui_c_system_assembly, dcs.primary, 14, bold = true, lines = 1) }
             s.boards.forEach { b ->
                 val note = ViewerSystem.note(b)
                 Row(
@@ -1371,17 +1374,19 @@ private fun MechTab(thread: DThread, open: String?) {
         }
     }
     val m = mech
+    // a file asked for that the project's list does not name (a multi-board assembly) comes first in it
+    val parts = m?.let { if (open.isNullOrEmpty() || open in it.parts) it.parts else listOf(open) + it.parts }
     Column(Modifier.fillMaxSize()) {
         when {
-            m == null -> CircularProgressIndicator(Modifier.padding(24.dp))
-            m.parts.isEmpty() -> DMono(Msg.android_mech_none, dcs.onSurfaceVariant, 12, Modifier.padding(24.dp))
+            parts == null -> CircularProgressIndicator(Modifier.padding(24.dp))
+            parts.isEmpty() -> DMono(Msg.android_mech_none, dcs.onSurfaceVariant, 12, Modifier.padding(24.dp))
             else -> {
                 Row(
                     Modifier.fillMaxWidth().background(dcs.surfaceVariant).horizontalScroll(rememberScrollState()).padding(8.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    m.parts.forEach { p ->
+                    parts.forEach { p ->
                         DMono(
                             p.substringAfterLast('/'),
                             if (p == part) dcs.onPrimary else dcs.onSurface,
@@ -1430,7 +1435,7 @@ private fun MechTab(thread: DThread, open: String?) {
                 if (errMsg.isNotEmpty()) {
                     DMono(errMsg, dcs.error, 11, Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 12.dp, vertical = 4.dp))
                 }
-                if (part == null) LaunchedEffect(m) { part = m.parts.first() }
+                if (part == null) LaunchedEffect(m) { part = parts.first() }
                 part?.let { MechSolid(thread, it) }
             }
         }
