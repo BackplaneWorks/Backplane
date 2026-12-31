@@ -552,7 +552,7 @@ A peer is another hub, linked by an invite: the inviting hub makes
 `bp1:<url>:<peer id>:<secret hex>`; the other pastes it, and both keep the
 32-byte secret. The inviting hub records each invite it makes with the
 device invitations (`effects/pairing.js`, kind `machine`): an invite links
-once, within ten minutes, unless it was revoked. **Settings → Devices →
+once, within ten minutes, unless it was revoked. **Settings → Machines →
 Pairing links** lists them beside the device invitations, each with the
 machine that used it; revoking one not yet used stops it, and revoking a
 used one unlinks that machine. An unused invite's secret is removed once it

@@ -5,7 +5,7 @@ description: "Use when discovering, testing, scoping, or registering custom MCP 
 
 # add-mcp-server
 
-Backplane keeps one hub-managed list of MCP servers (`mcp_*` tools and Settings › MCP servers) and delivers each enabled, in-scope server to every provider it runs (Claude Code, Codex, Antigravity/`agy`, Grok, OpenCode, and Muse where supported). Editing `~/.claude.json` or `~/.codex/config.toml` directly does not register a server with Backplane.
+Backplane keeps one hub-managed list of MCP servers (`mcp_*` tools and Settings › Agents › MCP servers) and delivers each enabled, in-scope server to every provider it runs (Claude Code, Codex, Antigravity/`agy`, Grok, OpenCode, and Muse where supported). Editing `~/.claude.json` or `~/.codex/config.toml` directly does not register a server with Backplane.
 
 ## Workflow
 
@@ -17,7 +17,7 @@ Backplane keeps one hub-managed list of MCP servers (`mcp_*` tools and Settings 
    - Never pass real API keys, tokens, or passwords in plain text in `env`, `headers`, or `snippet` — `mcp_add` refuses plaintext keys.
    - Call `secret_request {name, purpose}` first if the secret is not yet in the vault (end your turn if needed so the person can enter it).
    - Reference vault secrets as `{"secret": "<vault-name>"}` in `env` or `headers` (add `"prefix": "Bearer "` for bearer auth headers).
-   - If an imported config file contains plaintext keys, ask the person to import it via Settings › MCP servers › Import so keys move directly into the vault.
+   - If an imported config file contains plaintext keys, ask the person to import it via Settings › Agents › MCP servers › Import so keys move directly into the vault.
 
 3. **Register or import the server.**
    - **`mcp_add` with explicit fields:**
@@ -40,4 +40,4 @@ Backplane keeps one hub-managed list of MCP servers (`mcp_*` tools and Settings 
    - Adding, enabling, or changing what a server runs opens a one-tap approval card (`mcp_server`) unless the project allows agents (`mcp.agents.<project>`). End your turn when `status == "awaiting person"`; Backplane notifies you once approved, and agents receive the server on their next turn.
    - Run `mcp_test {id}` after registration to verify `initialize` and `tools/list`, and inspect any stderr on failure.
    - To hand control to the person in the UI, include:
-     [Open Settings › MCP servers](backplane://settings/mcp)
+     [Open Settings › Agents › MCP servers](backplane://settings/mcp)

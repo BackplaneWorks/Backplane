@@ -116,7 +116,7 @@ To turn it on:
 Pair against a hub on the tailnet with a few threads, then check. Everything
 below is unverified, needs a real iOS build:
 
-- [ ] A fresh install pairs (scan the QR in Settings → Devices, a
+- [ ] A fresh install pairs (scan the QR in Settings → Machines, a
       `backplane://pair` link from the Camera app, or a pasted link).
 - [ ] Kill the app and open it: still paired.
 - [ ] Notifications arrive when a turn ends, and tapping one opens that thread.
@@ -124,6 +124,6 @@ below is unverified, needs a real iOS build:
 - [ ] Keyboard: the composer stays above it; rotate to landscape and back.
 - [ ] Attach a photo and a file from the composer.
 - [ ] Several hubs: pair a second one and switch between them.
-- [ ] Revoke this phone in Settings → Devices on the computer: the app asks
+- [ ] Revoke this phone in Settings → Machines on the computer: the app asks
       for a new invitation.
 - [ ] Dark and light appearance.

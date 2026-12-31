@@ -77,7 +77,7 @@ All hub data: `mgmt.plan.<digest>` (the panel and the bands) and `plan.<digest>`
 ## What agents are told
 
 Planning before routing is the person's choice and is **off** by default: the setting `plan.routing` (`on`/`off`), switched in
-Settings › CAD ("Plan before routing") or at the top of the Plan panel (`plan.enable {on, pro}`). It is not Claude's plan mode
+Settings › Editors ("Plan before routing") or at the top of the Plan panel (`plan.enable {on, pro}`). It is not Claude's plan mode
 (the thread's interaction mode) and never stops a task the person asked for unless they turned it on.
 
 Off, a project with a KiCad board on Backplane KiCad bp.11+ gets `plan::guidance_off`: route as the person asks, and use the plan_*

@@ -19,17 +19,12 @@ labels, notes and also words (this device's rows too, with a small table of thei
 what it found ("N found", one line a setting: its label, its note on one line, its page at the right; a page found only by its name is its
 own line), and the page list stays whole and in place: pages with nothing found dimmed, the others with their count. A press on a result
 (or Enter, on the one Up and Down highlight) opens its page, opens Advanced if the row is under it, scrolls the row into view and lights it
-for 1.5 s (Esc or another page puts the light out at once); the search text stays, and Esc or an empty box returns to the page as it was. Eight pages were folded into their
-neighbours: the ids `web`, `ring`, `import`, `developer`, `timezone`, `writing`, `git` and `network` still open Devices, Voice, Setup,
-Setup, Notifications, Agents, Threads and git, and About and updates (`canon`: a `settings-page` press, a saved session, a
-`backplane://settings/<id>` link). A test (`settings_inventory_is_all_still_reachable`) holds the list of every setting, action and field
+for 1.5 s (Esc or another page puts the light out at once); the search text stays, and Esc or an empty box returns to the page as it was. Old links still open the corresponding topic. For example, `backplane://settings/cad` opens Editors and `backplane://settings/devices` opens Machines.
+A test (`settings_inventory_is_all_still_reachable`) holds the list of every setting, action and field
 the pages had before they were regrouped, so none is lost. The desktop puts this computer's own settings on the page of their topic, under
 "This device" above the hub's rows ("Every device", left out where the hub's part opens with a heading of its own, Notifications' Notify me for):
-Language, Theme, Text size, Font, the 3D background and the layout on Appearance,
-Desktop notifications on Notifications, Streamer mode on Privacy. It adds three pages of its own: Keyboard (before Mouse and trackpad;
-Shortcuts to defaults first, the keys that cannot be changed under Advanced), Hubs (after Machines), both kept on this computer, and
-Accounts (leading Agents). A page opens at its top. The gear opens Settings on the page it was left on while the app runs (Appearance the
-first time; `settings::reopen`). Notifications puts the Time zone right after the quiet hours it governs; automatic, its note says so on a
+Language, Theme, Text size, the 3D background, layout and Streamer mode on General, and Desktop notifications on Notifications.
+The desktop adds Keybinds after General. Notifications puts the Time zone right after the quiet hours it governs; automatic, its note says so on a
 second line (no row of its own), and set by hand a row offers going back to automatic. What the hub refuses of a press in Settings (a Pair,
 a Save) is said in red on the page title's line (no row moves) until the next press, page or close, not on the thread behind; a row whose note is an error
 (quiet times, a zone name, the webhook's address) has `"tone": "bad"`. The phones keep their own pages (`devices.page`, `ring.page`, `notify.page`, ...), unchanged by

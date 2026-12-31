@@ -8,7 +8,7 @@ This guide follows the setup Backplane runs the first time you open it on a comp
 
 ```sh
 { curl -fsSL https://github.com/BackplaneWorks/Backplane/releases/latest/download/install.sh 2>/dev/null || wget -qO- https://github.com/BackplaneWorks/Backplane/releases/latest/download/install.sh; } | sh
-backplane
+"$HOME/.local/bin/backplane-app"
 ```
 
 It takes curl, or wget where there is no curl (a stock Ubuntu desktop has only wget).
@@ -34,17 +34,17 @@ Press Use this folder to take the default, or Choose a folder for another. A fol
 
 To change it, open Settings, About, Setup & migration, go to step 1 and press Choose another. The old home stays as it is.
 
-Connect to a hub on another computer connects this window to a hub that is already running. On that machine, open Settings, Devices, Add a device. Paste the pairing link here, or type the address and the short code.
+Connect to a hub on another computer connects this window to a hub that is already running. On that machine, open Settings, Machines, Add a device. Paste the pairing link here, or type the address and the short code.
 
 ### Moving from 0.14
 
-Backplane 0.14 keeps its data in `~/.backplane-bend`. This version never changes that folder and refuses to use it as a home. Stop 0.14, then copy your threads into a new home:
+Close 0.14. In Backplane on the same computer, open **Settings → About → Setup & migration → Import from 0.14**. Choose **Count** to see what is new. **Import** copies your work into the current home, even if it already contains threads. Choose **Import with keys** only if you also want keys and sign-ins copied. The [importer](IMPORT-0.14.md) leaves the old home unchanged.
+
+On Linux, if you have a source checkout and want to copy the old home into an empty or missing folder before first launch, you can instead run this from the checkout. This also copies devices and secrets.
 
 ```sh
 scripts/migrate-from-bend.sh ~/.backplane-bend ~/.backplane/hub
 ```
-
-The destination must be empty or missing, so run this before the first launch.
 
 ## What setup does
 
@@ -102,7 +102,7 @@ Create bot makes the bot with that name and colour and opens your new project. S
 
 ## Keyboard shortcuts
 
-Press `?` when no text box has the keyboard, or F1 anywhere, or pick Keyboard shortcuts in the palette (Ctrl+K, Cmd+K on macOS). The sheet lists every key by where it works, with this device's choices. Settings, Keyboard changes them.
+Press `?` when no text box has the keyboard, or F1 anywhere, or pick Keyboard shortcuts in the palette (Ctrl+K, Cmd+K on macOS). The sheet lists every key by where it works, with this device's choices. Change them in Settings → Keybinds.
 
 ## Linking another computer
 
@@ -110,7 +110,7 @@ Each computer runs its own hub. Linked hubs show each other's projects and threa
 
 ## Updates
 
-A hub installed from a release checks for a new build every hour on its channel and installs it once no turn is running. If the new build fails its health check, the hub goes back to the one it had. A hub from a system package is updated by that package instead. Settings, Network and updates shows the version and the channel.
+A hub installed from a release checks for a new build every hour on its channel and installs it once no turn is running. If the new build fails its health check, the hub goes back to the one it had. A hub from a system package is updated by that package instead. Settings → About shows the version and the channel.
 
 ## Run setup again
 

@@ -1,6 +1,6 @@
 # MCP servers
 
-Settings > MCP servers is one list of MCP servers that every agent Backplane runs gets: Claude, Codex, Antigravity, Grok, OpenCode. Adding a server to Codex or Claude Code on the desktop does not change Backplane. It keeps its own list, and Import brings theirs in. Backplane's own `backplane` server is always there. `pcbparts`, the parts search, is built in and can be turned off.
+Settings › Agents › MCP servers is one list of MCP servers that every agent Backplane runs gets: Claude, Codex, Antigravity, Grok, OpenCode. Adding a server to Codex or Claude Code on the desktop does not change Backplane. It keeps its own list, and Import brings theirs in. Backplane's own `backplane` server is always there. `pcbparts`, the parts search, is built in and can be turned off.
 
 The code is in `native/host/src/mcpx/`. The pages are drawn by `native/gpui/src/screens/cards.rs`, `mobile/ios/Backplane/DataMcp.swift` and `mobile/android/.../DataMcp.kt`.
 
@@ -78,7 +78,7 @@ Muse, Pi and Oh My Pi still get Backplane's own server and none of the list.
 - The address carries the thread's key, and whoever has the key can call Backplane's tools as that thread. The variables an agent's process may hold it in are one list, `gen::KEY_VARS`: a person's own stdio server is started without them, and a test reads every provider's `env` against it.
 - Oh My Pi asks all its servers at the same time and registers them in one order (Backplane's own, pcbparts, the project's), each as soon as those before it are in.
 - The agy CLI always has the service's own address: its config file is shared by all threads and cannot hold a thread's key.
-- The card in Settings > MCP says when the service itself last answered the hub, or how it failed.
+- The card in Settings → Agents → MCP servers says when the service itself last answered the hub, or how it failed.
 
 **Changes apply from each thread's next turn, without a hub restart.** Codex and the ACP agents start a session per turn. A Claude process lives across turns, so the list's fingerprint is part of its agent key: when its servers change, it is started again at its next turn on the same session.
 
@@ -142,7 +142,7 @@ The `backplane` MCP server has these tools (`tools.rs`):
 
 They use the same list and the same per-provider config as Settings.
 
-**Confirm by default.** A server runs code on this machine. So adding one, turning one on, or changing what it runs opens an approval card in the thread (tool `mcp_server`), and the person accepts with one tap. Turning a server off, narrowing its scope, turning tools off and removing a server apply at once. Settings > MCP servers > Agents adding servers lets a project's agents skip the card (`mcp.agents.<project>` = `allow`). The agent's turn ends, and a message tells it the result. It gets the server from its next turn.
+**Confirm by default.** A server runs code on this machine. So adding one, turning one on, or changing what it runs opens an approval card in the thread (tool `mcp_server`), and the person accepts with one tap. Turning a server off, narrowing its scope, turning tools off and removing a server apply at once. Settings → Agents → Server changes → Add tool servers without asking lets a project's agents skip the card (`mcp.agents.<project>` = `allow`). The agent's turn ends, and a message tells it the result. It gets the server from its next turn.
 
 **Secrets.** A key in plain text is refused, with the fix in the error: `secret_request` a name, then pass `{"secret": "<name>"}` (with `"prefix": "Bearer "` for a header). A snippet that carries a real key is refused the same way. An import whose file has keys in it must be done by the person, because only their Import moves keys to the vault.
 

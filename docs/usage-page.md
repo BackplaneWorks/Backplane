@@ -1,6 +1,6 @@
 # Usage page
 
-Open Settings → Usage on the machine you want to inspect. The phone's App
+Open Settings → Accounts → Usage on the machine you want to inspect. The phone's App
 settings also retains a separate Usage section for each paired machine,
 including its stable key and connection status. Cached offline readings stay
 with that machine.
@@ -105,11 +105,9 @@ historical scans are outside this page.
 
 ## Token stats in threads
 
-Settings → Usage → Token stats (off until turned on) puts a chip by a
-thread's send button: how much of the model's context the session holds
-("62k · 31%"), or, from a provider that gives no context reading, the tokens
-the thread's turns used. While it is on, the model chip drops its own
-"ctx" tail. Clicking the chip opens a panel with what the provider told:
+When there is room beside the send button, the context chip shows how much
+of the model's context the session holds ("62k · 31%"), or the tokens used
+when the provider gives no context reading. Click it for details including
 the context held and the room left, the last turn's input, cache read,
 cache write, output (and reasoning) and cost, the thread's totals with its
 cache hit share, and for Claude its models this session (helpers and

@@ -19,7 +19,7 @@ The workflow (`.github/workflows/kicad-pins.yml`) runs only from main. Its signi
 3. writes the next document: the current pins with this platform's replaced, the sequence one higher, and a new expiry;
 4. signs it with `BACKPLANE_RELEASE_KEY`, verifies the signature against `release.pub`, and uploads it as `kicad-pins.json` on the release `kicad-pins` of this repo (a prerelease, so it is never the latest release).
 
-Hubs pick it up within 6 hours, at their next start, or the next time an editor opens at Edit (at most every 15 minutes). The update row above the pane and Settings, CAD then offer it like a compiled pin.
+Hubs pick it up within 6 hours, at their next start, or the next time an editor opens at Edit (at most every 15 minutes). The update row above the pane and Settings, Editors then offer it like a compiled pin.
 
 Per release, the KiCad lead:
 - publishes the KiCad release as now;

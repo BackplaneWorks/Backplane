@@ -66,7 +66,7 @@ For example, C1, C2 and C3 resolve to the same catalogue item and C4 is DNP. Fiv
 With 12 available, all three populated lines show `out`. At the 15-unit price of $0.01 each, these parts cost
 $0.03 per board. The estimated extended fee applies once for the item.
 
-The fab's stock comes from the `pcbparts` MCP server (Settings > MCP servers can turn it off: `mcp.pcbparts`; the tests' stand-in is
+The fab's stock comes from the `pcbparts` MCP server (Settings › Agents › MCP servers can turn it off: `mcp.pcbparts`; the tests' stand-in is
 `BACKPLANE_PCBPARTS_URL`), through the hub (`kicad/parts.rs`): a fab number by `jlc_get_part`; an MPN by `jlc_get_part`, then
 `jlc_stock_check` (it also finds parts out of stock), then the fab number's price breaks; a part found before (within 7 days) is asked
 by its fab number only, one call. One worker asks, one call every 3 s at most and 300 an hour. What waits goes up to 50 parts in one
