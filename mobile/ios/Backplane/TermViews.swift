@@ -124,9 +124,40 @@ private struct TermInputRepresentable: UIViewRepresentable {
     }
 }
 
+struct DuoTerminal: View {
+    let client: DataClient
+    let thread: DThread
+    @State private var key = ""
+    @State private var problem = ""
+    @State private var retry = 0
+
+    var body: some View {
+        Group {
+            if !key.isEmpty {
+                TermFullView(client: client, route: TermRoute(key: key, title: thread.title), embedded: true)
+            } else if problem.isEmpty {
+                ProgressView()
+            } else {
+                VStack {
+                    Text(verbatim: problem)
+                    Button(Tr.t("Retry")) { retry += 1 }.buttonStyle(DButton())
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: retry) {
+            guard key.isEmpty else { return }
+            problem = ""
+            do { key = try await client.terms.chatShell(ChatTerm.key(thread: thread.id)) }
+            catch { if !Task.isCancelled { problem = error.localizedDescription } }
+        }
+    }
+}
+
 struct TermFullView: View {
     let client: DataClient
     let route: TermRoute
+    var embedded = false
     @AppStorage("term.font") private var font = 12.0
     @State private var scroll = 0
     @State private var selecting = false
@@ -140,7 +171,7 @@ struct TermFullView: View {
         let screen = terms.screen(route.key)
         VStack(spacing: 0) {
             HStack(spacing: 4) {
-                Button { terms.closeMachine(route.key); dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44).foregroundStyle(BackplaneDesign.dim).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("term.close")
+                if !embedded { Button { terms.closeMachine(route.key); dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44).foregroundStyle(BackplaneDesign.dim).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("term.close") }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(terms.machineLinks[route.key] != nil ? route.title : screen.title.isEmpty ? (route.title.isEmpty ? Tr.t("Terminal") : route.title) : screen.title).dmono(13, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
                     TermState(state: terms.machineLinks[route.key] != nil
