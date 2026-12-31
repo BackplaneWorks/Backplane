@@ -1619,7 +1619,7 @@ function mountApp(): void {
     getThreadId: () => selectedThreadId,
     getDraft: () => composer.getDraft(),
     getCaret: () => composer.getCaret(),
-    setDraft: (text) => composer.setDraft(text),
+    setDraft: (text, caret) => composer.dictate(text, caret),
     setRecording: (active) => composer.setVoiceRecording(active),
     setLevel: (level) => composer.setVoiceLevel(level),
     showError: (msg) => composer.showError(msg),

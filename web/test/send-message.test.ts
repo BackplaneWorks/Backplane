@@ -4,6 +4,7 @@ import type { PendingAttachment } from "../src/composer";
 import { discard, Outgoing, sendAgain, sendMessage, takeBack, withFiles, type ReplyTarget, type SendMessageContext, type WirePicture } from "../src/send-message";
 import { HubRpcError } from "../src/ws";
 import { claimLeft, SentOnce, withoutLeft } from "../src/sent-once";
+import { BoxUndo } from "../src/box-undo";
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 mock.module("virtual:provider-marks", () => ({ PROVIDER_MARKS: {} }));
@@ -71,7 +72,7 @@ function createHarness() {
     focus() {},
   };
 
-  const composer = Object.assign(Object.create(ComposerView.prototype), {
+  const composer = Object.assign(Object.create(ComposerView.prototype), { undo: new BoxUndo(),
     enabled: true,
     suggestion: new Suggestion(),
     textarea,
