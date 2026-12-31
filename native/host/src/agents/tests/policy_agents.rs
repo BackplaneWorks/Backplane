@@ -47,6 +47,37 @@ fn words(v: &[String]) -> String { v.join(" ") }
     for t in ["{", r#"{"permissions":{"deny":"x"}}"#, r#"{"permissions":{"deny":[1]}}"#] { put(t); assert!(own_deny(&d).unwrap_err().contains("settings.json"), "{t}: their rules would be lost") }
 }
 
+/// Pi has no switch that is Backplane's to give, but every tool goes through Backplane's extension first: run by node itself, with a stand-in for Pi.
+#[test] fn pis_tools_the_policy_takes_are_stopped_by_the_extension() {
+    let env = |d| providers::driver("pi").unwrap().driver.env(&turn("full-access", d)).into_iter().find(|(k, _)| k == "BACKPLANE_PI_DENIED").map(|(_, v)| v);
+    assert_eq!((env(NONE), env(Denied { search: true, fetch: true, ..NONE }), env(Denied { shell: true, ..NONE }), env(ALL)), (None, None, Some("bash".into()), Some("bash,edit,write".into())));
+    let Some(node) = crate::agents::proc::find_in(crate::agents::proc::search_dirs(), "node", cfg!(windows)) else { eprintln!("no node on this machine: the extension is not run here"); return };
+    let d = dir("pa-pi"); std::fs::write(d.join("pi.mjs"), include_str!("../providers/pi_ext.js")).unwrap();
+    std::fs::write(d.join("t.mjs"), r#"
+import pi from './pi.mjs';
+const run = async (mode, denied, toolName) => {
+  process.env.BACKPLANE_PI_MODE = mode; if (denied === null) delete process.env.BACKPLANE_PI_DENIED; else process.env.BACKPLANE_PI_DENIED = denied;
+  const on = {}; pi({ registerMcpServer() {}, on: (e, f) => { on[e] = f; } }); let asked = 0;
+  const r = await on.tool_call({ toolName, input: {} }, { ui: { confirm: async () => { asked++; return true; } } });
+  return (r?.block ? 'blocked' : 'ran') + (asked ? ' asked' : '');
+};
+const out = [];
+for (const mode of ['ask', 'edit', 'allow']) for (const denied of [null, 'bash', 'bash,edit,write']) out.push(`${mode}/${denied}: ` + (await Promise.all(['bash', 'write', 'edit', 'read', 'mcp__backplane__x'].map(t => run(mode, denied, t)))).join(', '));
+console.log(out.join('\n'));
+"#).unwrap();
+    let o = std::process::Command::new(node).arg("t.mjs").current_dir(&*d).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "\
+ask/null: ran asked, ran asked, ran asked, ran, ran
+ask/bash: blocked, ran asked, ran asked, ran, ran
+ask/bash,edit,write: blocked, blocked, blocked, ran, ran
+edit/null: ran asked, ran, ran, ran, ran
+edit/bash: blocked, ran, ran, ran, ran
+edit/bash,edit,write: blocked, blocked, blocked, ran, ran
+allow/null: ran, ran, ran, ran, ran
+allow/bash: blocked, ran, ran, ran, ran
+allow/bash,edit,write: blocked, blocked, blocked, ran, ran", "{}", String::from_utf8_lossy(&o.stderr));
+}
+
 /// A turn as a routine's message comes, not through `turn.start`.
 async fn go(hub: &Arc<Hub>, ag: &Arc<Agents>, n: usize) {
     let from = len(hub).await; ag.deliver(T1, &format!("m-pa{n}"), "zq go", None, vec![]).await.unwrap();

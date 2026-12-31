@@ -40,8 +40,11 @@ export default function (pi) {
   });
   const reads = new Set(['read', 'grep', 'find', 'ls']);
   const edits = new Set(['edit', 'write']);
+  // Pi's own tools the company's policy takes away (BACKPLANE_PI_DENIED), in every mode.
+  const denied = new Set((process.env.BACKPLANE_PI_DENIED || '').split(',').filter(Boolean));
   pi.on('tool_call', async (event, ctx) => {
     const name = String(event.toolName);
+    if (denied.has(name)) return { block: true, reason: 'Blocked by your organization\'s policy.' };
     if (mode === 'allow' || reads.has(name) || name.startsWith('mcp__backplane__') || name.startsWith('mcp__pcbparts__')) return;
     if (mode === 'edit' && edits.has(name)) return;
     const ok = await ctx.ui.confirm('backplane:approval', JSON.stringify({ tool: name, input: event.input }), { signal: ctx.signal });

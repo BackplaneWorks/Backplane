@@ -282,6 +282,9 @@ impl Driver for PiDriver {
     /// BACKPLANE_PI_MCP and BACKPLANE_PI_MODE: what Backplane's extension reads.
     fn env(&self, a: &TurnIn) -> Vec<(String, String)> {
         let mut env = vec![("BACKPLANE_PI_MCP".into(), a.mcp_url.clone()), ("BACKPLANE_PI_PCBPARTS".into(), a.pcbparts_url.clone()), ("BACKPLANE_PI_MODE".into(), mode(&a.runtime).into())];
+        // Pi has no web tools of its own; the extension stops these two kinds before they run
+        let denied: Vec<&str> = [(a.denied.shell, "bash"), (a.denied.write, "edit,write")].iter().filter(|(no, _)| *no).map(|(_, t)| *t).collect();
+        if !denied.is_empty() { env.push(("BACKPLANE_PI_DENIED".into(), denied.join(","))); }
         env.extend(crate::mcpx::gen::extension_env(&a.mcp.acp, "BACKPLANE_PI_SERVERS"));
         env
     }
