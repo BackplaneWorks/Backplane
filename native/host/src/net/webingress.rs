@@ -1057,9 +1057,8 @@ async fn pair_response(hub: &crate::hub::Hub, req: &Req, login: &str) -> Vec<u8>
                 return json_response("401 Unauthorized", json!({"state":"unpaired"}), "");
             };
             let result = registry.revoke(&device);
+            hub.close_clients(&crate::net::routes::revoked("revoke", &result).0);
             if result["ok"] == true {
-                let clients = result["clients"].as_array().into_iter().flatten().filter_map(|id| id.as_u64()).collect::<Vec<_>>();
-                hub.close_clients(&clients);
                 return json_response("200 OK", json!({"state":"revoked"}), &cookie_header("__Host-bp_web", "", 0));
             }
             "storage_unavailable"

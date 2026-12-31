@@ -119,7 +119,13 @@ impl RpcHandler for DevicesPage {
                     }]
                 }
                 // the registry and the listener are written to disk: off the async threads
-                let patch = tokio::task::spawn_blocking(move || crate::present::settings::device_act(&a, &v)).await.ok().flatten();
+                let patch = if matches!(a.as_str(), "device-revoke" | "device-uninvite") {
+                    let h = hub.clone();
+                    match tokio::task::spawn_blocking(move || super::start::revoke_on(&h, &a, &v)).await.unwrap_or(Err("Could not revoke access.")) {
+                        Ok(()) => Some(json!({})),
+                        Err(msg) => return vec![json!({"t":"reply","id":id,"ok":false,"error":msg})],
+                    }
+                } else { tokio::task::spawn_blocking(move || crate::present::settings::device_act(&a, &v)).await.ok().flatten() };
                 match patch { Some(patch) => crate::session::patch::merge(&mut session, &patch), None => return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown action"})] }
             }
             let mut r = json!({"t":"reply","id":id,"ok":true});

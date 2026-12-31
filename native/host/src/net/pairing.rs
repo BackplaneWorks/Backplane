@@ -49,6 +49,7 @@ impl Budget {
 mod browser;
 
 struct Inner {
+    pending_revokes: HashSet<String>,
     browser: browser::Requests,
     devices: Vec<Value>, invites: Vec<Value>, attempts: Budget, claims: Budget,
     clients: HashMap<u64, String>, retired: HashSet<u64>, swept: HashSet<String>,
@@ -93,7 +94,7 @@ impl Registry {
     /// A registry that holds nothing and persists nothing: what the routes get when the real file cannot be read. The file is not touched.
     pub fn empty(home: &Path) -> Registry {
         let file = home.join("guard").join("devices-unreadable.json");
-        Registry { home: home.into(), root: String::new(), file, now: Box::new(|| 0), random: Box::new(urandom), inner: Mutex::new(Inner { browser: Default::default(), devices: vec![], invites: vec![], attempts: Budget::default(), claims: Budget::default(), clients: HashMap::new(), retired: HashSet::new(), swept: HashSet::new() }) }
+        Registry { home: home.into(), root: String::new(), file, now: Box::new(|| 0), random: Box::new(urandom), inner: Mutex::new(Inner { pending_revokes: HashSet::new(), browser: Default::default(), devices: vec![], invites: vec![], attempts: Budget::default(), claims: Budget::default(), clients: HashMap::new(), retired: HashSet::new(), swept: HashSet::new() }) }
     }
     pub fn with(home: &Path, root: &str, now: Box<dyn Fn() -> u64 + Send + Sync>, random: Box<dyn Fn(usize) -> Vec<u8> + Send + Sync>) -> Result<Registry, String> {
         let file = home.join("devices-v1.json");
@@ -108,7 +109,7 @@ impl Registry {
             use crate::plat::fs::PermissionsExt;
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).map_err(|_| "Cannot read or initialize device registry; existing pairings were preserved".to_string())?;
         }
-        Ok(Registry { home: home.into(), root: root.into(), file, now, random, inner: Mutex::new(Inner { browser: Default::default(), devices, invites, attempts: Budget::default(), claims: Budget::default(), clients: HashMap::new(), retired: HashSet::new(), swept: HashSet::new() }) })
+        Ok(Registry { home: home.into(), root: root.into(), file, now, random, inner: Mutex::new(Inner { pending_revokes: HashSet::new(), browser: Default::default(), devices, invites, attempts: Budget::default(), claims: Budget::default(), clients: HashMap::new(), retired: HashSet::new(), swept: HashSet::new() }) })
     }
     /// The 0.14 import: another home's paired devices (its devices-v1.json `devices`). Each live, valid one whose id and token hash are not here yet is
     /// added as it was, so a phone paired with 0.14 is let in by this hub without pairing again. Ok(how many were added).
@@ -150,6 +151,7 @@ impl Registry {
             crate::plat::fs::sync_dir(&self.home)
         })();
         if r.is_err() { let _ = std::fs::remove_file(&tmp); return Err("storage_unavailable".into()) }
+        g.pending_revokes.clear(); // every write includes the full registry
         g.devices = devices; g.invites = invites; Ok(())
     }
     /// The newest 100 closed invitations stay listed; an open one is never dropped.
@@ -332,9 +334,11 @@ impl Registry {
             Value::Object(m)
         }).collect();
         let devices: Vec<Value> = g.devices.iter().map(|d| { let mut m = d.as_object().cloned().unwrap_or_default(); m.remove("hash"); Value::Object(m) }).collect();
-        json!({"devices": devices, "invitations": invitations})
+        let mut list = json!({"devices": devices, "invitations": invitations});
+        if !g.pending_revokes.is_empty() { list["pendingRevokes"] = json!(g.pending_revokes); }
+        list
     }
-    /// Every retired device loses its connections and its docking layouts (data/layout.rs); only called after the registry's persistence succeeded.
+    /// Every retired device loses its connections and its docking layouts (data/layout.rs); even if the write failed.
     fn retire(&self, g: &mut Inner, ids: &[String]) -> Vec<u64> {
         // LOCK ORDER: the registry's mutex is held here, so the layout store may take only its own locks and must never call back into the registry (data/layout.rs)
         for id in ids { crate::data::layout::forget_device_file(&self.home, id) }
@@ -342,16 +346,27 @@ impl Registry {
         for c in &gone { g.retired.insert(*c); }
         gone
     }
+    // Deny access immediately. A later successful registry write saves all pending revocations.
+    fn revoke_device(&self, g: &mut Inner, id: &str, paired: &[String], devices: Vec<Value>, invites: Vec<Value>) -> Value {
+        let mut reply = match self.persist(g, devices.clone(), invites.clone()) {
+            Ok(()) => json!({"ok": true}),
+            Err(e) => {
+                g.devices = devices;
+                g.invites = invites;
+                g.pending_revokes.insert(id.to_owned());
+                Self::err(&e)
+            }
+        };
+        reply["clients"] = json!(self.retire(g, paired));
+        reply
+    }
     /// POST /auth/revoke with a device id: its credential stops working, its open connections are named.
     pub fn revoke(&self, id: &str) -> Value {
         let mut g = self.inner.lock().unwrap();
         if !g.devices.iter().any(|d| d["id"] == id) { return Self::err("unknown_device") }
         let devs = g.devices.iter().map(|d| if d["id"] == id { let mut y = d.clone(); y["revoked"] = json!(true); y } else { d.clone() }).collect();
         let invs = g.invites.clone();
-        if let Err(e) = self.persist(&mut g, devs, invs) { return Self::err(&e) }
-        let clients = self.retire(&mut g, &[id.to_string()]);
-        drop(g);
-        json!({"ok": true, "clients": clients})
+        self.revoke_device(&mut g, id, &[id.to_string()], devs, invs)
     }
     /// POST /auth/revoke with an invitation id: unused, it never enrolls; used, the device it paired loses
     /// access too. A machine invite's secret goes, and the link it made is removed by the caller (`peer`).
@@ -372,8 +387,7 @@ impl Registry {
         let paired: Vec<String> = inv["device"].as_str().filter(|d| g.devices.iter().any(|x| x["id"] == *d)).map(|d| vec![d.to_string()]).unwrap_or_default();
         let devs = g.devices.iter().map(|d| if d["id"].as_str().map_or(false, |i| paired.iter().any(|p| p == i)) { let mut y = d.clone(); y["revoked"] = json!(true); y } else { d.clone() }).collect();
         let invs = g.invites.iter().map(|x| if x["id"] == id { let mut y = x.clone(); y["revoked"] = json!(true); y["revokedAt"] = json!(at); y } else { x.clone() }).collect();
-        if let Err(e) = self.persist(&mut g, devs, invs) { return Self::err(&e) }
-        json!({"ok": true, "clients": self.retire(&mut g, &paired)})
+        self.revoke_device(&mut g, id, &paired, devs, invs)
     }
     /// Whether a connection admitted before a revocation may still be published.
     pub fn active(&self, client: u64) -> bool { !self.inner.lock().unwrap().retired.contains(&client) }
