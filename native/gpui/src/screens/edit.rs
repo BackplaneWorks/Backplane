@@ -72,6 +72,8 @@ impl Editor {
         self.text.replace_range(range.clone(), with);
         self.head = range.start + with.len(); self.anchor = self.head;
     }
+    /// The draft with a picked row's word in it: one undo step, as if it had been typed.
+    pub fn pick(&mut self, text: &str, caret: usize) { self.replace(0..self.text.len(), text, Kind::Other); let c = self.clamp(caret); self.anchor = c; self.head = c; }
     /// Words from dictation at a range: one undo step, the caret where the hub says.
     pub fn dictate(&mut self, range: Range<usize>, with: &str, caret: usize) { let r = self.clamp(range.start)..self.clamp(range.end); self.replace(r, with, Kind::Other); let c = self.clamp(caret); self.anchor = c; self.head = c; }
     /// Typing and paste. Line endings are normalised to \n.
@@ -261,6 +263,11 @@ mod tests {
         // a composition: every update and the word chosen are one step, given up it leaves nothing
         let mut e = Editor::default(); keys(&mut e, "a "); for w in ["n", "ni", "に"] { e.ime(None, w, true, None); } e.ime(None, "日本", false, None); keys(&mut e, "b");
         assert_eq!(e.text(), "a 日本b"); assert_eq!([(); 3].map(|_| back(&mut e)), ["a 日本", "a ", ""]);
+    }
+    #[test] fn a_picked_row_is_one_undo_step() {
+        let mut e = typed("ask >be"); e.pick("ask >beta ", 10); assert_eq!((e.text(), e.head()), ("ask >beta ", 10));
+        e.insert("now"); assert!(e.undo()); assert_eq!(e.text(), "ask >beta "); assert!(e.undo()); assert_eq!((e.text(), e.head()), ("ask >be", 7)); assert!(e.undo()); assert_eq!(e.text(), "");
+        assert!(e.redo() && e.redo()); assert_eq!((e.text(), e.head()), ("ask >beta ", 10));
     }
     #[test] fn editing_during_composition_clears_the_mark_and_a_stale_range_is_clamped() {
         let mut e = typed("ab"); e.ime(None, "ni", true, None); assert!(e.marked.is_some());
