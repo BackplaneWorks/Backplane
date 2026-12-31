@@ -318,11 +318,11 @@ enum Tr {
         return f.string(from: NSNumber(value: major)) ?? ""
     }
 
-    /// A moment that may be days away (unix ms): the day and the time, as `locale` writes them ("Dec 7, 3:04 PM", "12月7日 15:04").
-    static func dateTime(ms: Double, locale: Locale = Tr.locale, timeZone: TimeZone = .current) -> String {
-        let f = DateFormatter()
-        f.locale = locale; f.timeZone = timeZone; f.setLocalizedDateFormatFromTemplate("MMMdjmm")
-        return f.string(from: Date(timeIntervalSince1970: ms / 1000.0))
+    /// A moment that may be days away (unix ms): the day and the time, as `locale` writes them ("Dec 7, 3:04 PM", "12月7日 15:04"),
+    /// adding the year only when it differs from `now` in `timeZone`.
+    static func dateTime(ms: Double, locale: Locale = Tr.locale, timeZone: TimeZone = .current, now: Date = Date()) -> String {
+        let d = Date(timeIntervalSince1970: ms / 1000.0)
+        return StampFormatCache.formatDateTime(d, locale: locale, timeZone: timeZone, now: now)
     }
 
     /// A line the hub names by key, with its values: nil for a key this build has no words for and for a line left with an unfilled
@@ -583,4 +583,86 @@ struct DPresenceArg: Codable, Hashable {
     static func vars(_ args: [DPresenceArg]) -> [String: String] {
         Dictionary(args.compactMap { a in a.written.map { (a.k, $0) } }, uniquingKeysWith: { a, _ in a })
     }
+}
+
+/// Cached `DateFormatter` and `Calendar` store keyed by `(language/locale, form, timeZone.identifier)` so scrolling 2,000 rows
+/// never allocates a `DateFormatter` per row.
+private enum StampFormatCache {
+    private static let lock = NSLock()
+    private static var calendars: [String: Calendar] = [:]
+    private static var formatters: [String: DateFormatter] = [:]
+
+    private static func calendar(for timeZone: TimeZone) -> Calendar {
+        let id = timeZone.identifier
+        if let c = calendars[id] { return c }
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = timeZone
+        calendars[id] = c
+        return c
+    }
+
+    static func formatDateTime(_ d: Date, locale: Locale, timeZone: TimeZone, now: Date) -> String {
+        lock.lock(); defer { lock.unlock() }
+        let cal = calendar(for: timeZone)
+        let otherYear = cal.component(.year, from: d) != cal.component(.year, from: now)
+        let template = otherYear ? "yMMMdjmm" : "MMMdjmm"
+        let key = "dt|\(locale.identifier)|\(template)|\(timeZone.identifier)"
+        let f: DateFormatter
+        if let existing = formatters[key] {
+            f = existing
+        } else {
+            let made = DateFormatter()
+            made.locale = locale
+            made.timeZone = timeZone
+            made.setLocalizedDateFormatFromTemplate(template)
+            formatters[key] = made
+            f = made
+        }
+        return f.string(from: d)
+    }
+
+    static func formatStamp(_ d: Date, lang: String, timeZone: TimeZone, now: Date) -> String {
+        lock.lock(); defer { lock.unlock() }
+        let cal = calendar(for: timeZone)
+        let form: String
+        let localeId: String
+        let pattern: String
+        if cal.isDate(d, inSameDayAs: now) {
+            form = "hm"; localeId = ""; pattern = "HH:mm"
+        } else {
+            let otherYear = cal.component(.year, from: d) != cal.component(.year, from: now)
+            if lang == "ja" {
+                form = otherYear ? "jay" : "ja"
+                localeId = "ja_JP"
+                pattern = otherYear ? "yyyy年M月d日(EEE) HH:mm" : "M月d日(EEE) HH:mm"
+            } else if lang == "es" {
+                form = otherYear ? "esy" : "es"
+                localeId = "es_ES"
+                pattern = otherYear ? "EEE d MMM yyyy HH:mm" : "EEE d MMM HH:mm"
+            } else {
+                form = otherYear ? "eny" : "en"
+                localeId = "en_US_POSIX"
+                pattern = otherYear ? "EEE d MMM yyyy HH:mm" : "EEE d MMM HH:mm"
+            }
+        }
+        let key = "st|\(form)|\(timeZone.identifier)"
+        let f: DateFormatter
+        if let existing = formatters[key] {
+            f = existing
+        } else {
+            let made = DateFormatter()
+            if !localeId.isEmpty { made.locale = Locale(identifier: localeId) }
+            made.timeZone = timeZone
+            made.dateFormat = pattern
+            formatters[key] = made
+            f = made
+        }
+        return f.string(from: d)
+    }
+}
+
+/// A message's time: the clock today, the day too on another day of the same year, and the year when it differs from `now` in `timeZone`.
+func dStampFormat(ms: Int, lang: String = Tr.lang, timeZone: TimeZone = .current, now: Date = Date()) -> String {
+    guard ms > 0 else { return "" }
+    return StampFormatCache.formatStamp(Date(timeIntervalSince1970: Double(ms) / 1000), lang: lang, timeZone: timeZone, now: now)
 }
