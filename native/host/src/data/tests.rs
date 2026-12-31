@@ -1924,6 +1924,36 @@ async fn threads_list_single_pass_parity_and_zero_lock_batch() {
     }
 }
 
+#[tokio::test]
+async fn the_prompt_switch_applies_to_both_ends_of_a_list() {
+    let mut events = String::new();
+    let mut ids = Vec::new();
+    for i in 0..257 {
+        let id = format!("row-{i}");
+        for e in [
+            json!({"$":"ThreadCreated","id":id,"title":"T","project":"p1","provider":"claude","at":1700000050}),
+            json!({"$":"TurnChanged","thread":id,"state":"running","at":1700000051}),
+            json!({"$":"TurnChanged","thread":id,"state":"completed","at":1700000052}),
+            json!({"$":"SettingSet","key":format!("suggest.{id}"),"value":"hello","at":1700000053}),
+        ] { events.push_str(&format!("{e}\n")); }
+        ids.push(id);
+    }
+    let (h, _) = up_with("prompt-switch", &events).await;
+    let pol = boot_unshared_policies(&h.hub).await;
+    for id in [&ids[0], &ids[256]] {
+        assert_eq!(pol.with_state(|st| crate::present::suggest::shown(st, id) == Some("hello")), Some(true));
+    }
+    let policy = crate::statehost::policy_of(&h.hub).unwrap();
+    let chunks = ids.chunks(256).inspect(|chunk| {
+        if chunk[0] == ids[256] {
+            policy.fold_quiet(1, vec![json!({"$":"SettingSet","key":"agent.suggest","value":"off","at":1700000054})]);
+        }
+    });
+    let batch = ThreadRowBatch::build_chunks(&h.hub, ids.len(), chunks);
+    assert_eq!(batch.rows[&ids[256]].suggest, "");
+    assert_eq!(batch.rows[&ids[0]].suggest, "");
+}
+
 // the next prompt a thread's agent predicted (present/suggest.rs) is on its row in a list, by itself and in a batch, and a change of it, or of its switch in Settings, sends the row
 #[tokio::test]
 async fn a_predicted_prompt_goes_with_its_threads_row() {
