@@ -472,7 +472,7 @@ async function buildInto(outDir: string): Promise<void> {
 
   // The viewer pane (viewers/viewer-lazy.ts) is a chunk of its own. These it takes from app.js, which is always loaded before it and exports what the pane
   // uses: no second copy is sent, and the language is one for both. (An ES module is run once: importing app.js again does nothing.)
-  const VIEWER_SHARED = new Set(["i18n", "md", "editor", "media-copy", "sidebar", "viewer-popout-model", "viewers/media-player", "viewers/kicad-icons"].map((n) => join(SRC_DIR, n)));
+  const VIEWER_SHARED = new Set(["i18n", "md", "editor", "media-copy", "sidebar", "viewer-popout-model", "viewers/media-player", "viewers/kicad-icons", "viewers/viewer-lazy"].map((n) => join(SRC_DIR, n)));
   const SETTINGS_SHARED = new Set([
     "i18n", "editor", "keybinds", "machines-tools", "cloud-cost-card", "streamer", "sidebar",
     "notify-sound", "bot-tasks", "dom", "prefs-model", "provider-mark", "sandbox",

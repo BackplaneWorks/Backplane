@@ -5,6 +5,7 @@
 
 import { addWords, folderSilent, onLocaleChange, refusedLine, t, trs } from "../i18n";
 import { assetUrl } from "../asset-url";
+import { loadTerminalChunk } from "./viewer-lazy";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore virtual module injected by web/build.ts: the words only this chunk says
 import { CATALOGS } from "virtual:i18n";
@@ -2002,9 +2003,8 @@ export function mountViewerPane(container: HTMLElement, api: ViewerHostApi): {
         activePane = mountBrowserPane(stage, api, threadId, header);
       } else if (page === "terminal") {
         setOverlay("loading", "Loading terminal…");
-        const termUrl = assetUrl("terminal.js");
-        void import(/* @vite-ignore */ termUrl).then(
-          (mod: { mountTerminalPane?: (s: HTMLElement, a: ViewerHostApi, t: string, l: boolean) => { setTheme(l: boolean): void; destroy(): void } }) => {
+        void loadTerminalChunk().then(
+          (mod) => {
             if (gen !== watchGen) return;
             setOverlay("none");
             if (mod?.mountTerminalPane) {
