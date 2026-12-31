@@ -65,6 +65,19 @@ pub fn big_in_the_way(top: &Path, rel: &Path, limit: u64) -> Option<PathBuf> {
     for c in rel.components() { at.push(c); match fs::symlink_metadata(top.join(&at)) { Ok(m) if m.is_dir() => {} Ok(_) => return inside(top, at, limit), Err(_) => return None } }
     inside(top, at, limit)
 }
+/// What putting `rel` into `top` would take away and `known` does not have: the file or link at `rel`, one where a folder on the way is to be, and
+/// those inside a folder that is where the file is to be.
+pub fn unknown_in_the_way(top: &Path, rel: &Path, known: &dyn Fn(&Path) -> bool) -> Vec<PathBuf> {
+    fn inside(top: &Path, rel: PathBuf, known: &dyn Fn(&Path) -> bool, out: &mut Vec<PathBuf>) {
+        let Ok(m) = fs::symlink_metadata(top.join(&rel)) else { return }; if known(&rel) { return }
+        if !m.is_dir() { return out.push(rel) }
+        match fs::read_dir(top.join(&rel)) { Ok(d) => for e in d.flatten() { inside(top, rel.join(e.file_name()), known, out) }, Err(_) => out.push(rel) }
+    }
+    let mut at = PathBuf::new(); let mut out = vec![];
+    for c in rel.components() { at.push(c); match fs::symlink_metadata(top.join(&at)) { Ok(m) if m.is_dir() => {} Ok(_) => break, Err(_) => return out } }
+    // (a folder put where a folder is takes nothing away; what is put here is a file, or a submodule's empty folder)
+    inside(top, at, known, &mut out); out
+}
 /// A rename, or a copy where the two are on different disks (a linked worktree away from its repository).
 fn mv(from: &Path, to: &Path) -> io::Result<()> {
     match fs::rename(from, to) {

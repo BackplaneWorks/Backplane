@@ -176,6 +176,28 @@ fn listed(d: &Path, r: &str) -> Vec<(String, String)> { serde_json::from_str(mes
     assert_eq!((fs::read_to_string(d.join("a.txt")).unwrap(), d.join("gone.txt").exists(), d.join("new/new.txt").exists()), ("one\n".into(), true, false), "the rest is restored"); assert!(!left(&d));
 }
 
+/// Going back to before a file was ignored: its text now is in no snapshot (and must not be put into one), so the file stays unless git has that text.
+#[tokio::test] async fn an_ignored_file_whose_text_is_saved_nowhere_is_left_and_named() {
+    for revert in [false, true] { for (n, now) in ["mine, new\n", "old\n", "kept elsewhere\n"].into_iter().enumerate() {
+        let d = crate::plat::tmp::dir(&format!("restore-ignored-{revert}-{n}")); git(&d, &["init", "-q", "-b", "main"]); put(&d, "a.txt", "one\n"); put(&d, "in the way/x", "x\n"); git(&d, &["add", "."]); git(&d, &["commit", "-qm", "i"]);
+        let folder = "J\u{f6}rg's"; let env = format!("{folder}/.env"); put(&d, &env, "old\n"); put(&d, "place", "a file\n"); put(&d, "logs/a.log", "log\n");
+        let top = top_of(&d.to_string_lossy()).await.unwrap().unwrap();
+        if revert { git::checkpoint_capture(&top, "t", 0).await.unwrap(); } else { snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap(); }
+        // ignored since; a folder of ignored files stands where a file was, and a file where a folder was
+        put(&d, ".gitignore", ".env\n/place/\n/logs\n"); git(&d, &["add", ".gitignore"]); git(&d, &["commit", "-qm", "ignore"]);
+        put(&d, &env, now); fs::remove_file(d.join("place")).unwrap(); put(&d, "place/secret", "s3\n"); fs::remove_dir_all(d.join("logs")).unwrap(); put(&d, "logs", "one file\n");
+        put(&d, "a.txt", "two\n"); put(&d, "elsewhere.txt", "kept elsewhere\n"); git(&d, &["add", "elsewhere.txt"]);
+        let left = if n == 0 { format!("{folder}/.env, logs, place/secret") } else { "logs, place/secret".into() };
+        let want = format!("Left as they are, because git ignores them now and their text is saved nowhere: {left}. They stay ignored (.git/info/exclude).");
+        if revert { assert_eq!(git::checkpoint_revert(&top, "t", 0).await, want) } else { let r = restore(&top, "t", &snap_ref("t", 1), "t", true).await.unwrap(); assert_eq!((r.left_note(), r.unsaved.as_str()), (format!(" {want}"), "")) }
+        let at = |p: &str| fs::read_to_string(d.join(p)).unwrap_or_else(|_| "<gone>".into());
+        assert_eq!((at(&env).as_str(), at("a.txt").as_str(), at("place/secret").as_str(), at("logs").as_str()), (if n == 0 { now } else { "old\n" }, "one\n", "s3\n", "one file\n"), "{revert} {n}");
+        // and the text is in no object the hub made, now or by the next snapshot, though the old .gitignore is back
+        assert!(!d.join(".gitignore").exists()); snapshot(&top, "t", &snap_ref("t", 9), "m", true).await.unwrap(); git::checkpoint_capture(&top, "t", 9).await.unwrap();
+        let id = git(&d, &["hash-object", "place/secret"]); assert!(!Command::new("git").arg("-C").arg(&*d).args(["cat-file", "-e", &id]).output().unwrap().status.success(), "an ignored file's text was stored"); // (a password)
+    } }
+}
+
 /// Only the case of a name differs, or how an accent is spelt (one name on macOS): on a disk where both are one file it is neither lost nor left out.
 #[tokio::test] async fn a_name_that_changed_only_in_case_is_restored_with_its_file() {
     for (then, now) in [("README.md", "readme.md"), ("Docs/a", "docs/a"), ("caf\u{e9}.txt", "cafe\u{301}.txt")] { for edited in [false, true] {
