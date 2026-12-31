@@ -45,6 +45,9 @@ pub struct MoveRuntime {
     preflight: Mutex<Option<HashMap<String, Value>>>,
     preflight_in_flight: Mutex<HashSet<String>>,
     pub ownership: tokio::sync::Mutex<()>,
+    /// what the machine of an open switch was called, when its link is gone since
+    switch_name: Mutex<Option<String>>,
+    #[cfg(test)] cut: std::sync::atomic::AtomicU8,
 }
 
 /// Sanitize raw transport / RPC / OS error strings into plain-English user-facing copy.
@@ -549,6 +552,63 @@ pub async fn set_reclaim_confirm(hub: &Arc<Hub>, open: bool) -> Result<Value, St
     Ok(json!({"confirm": open}))
 }
 
+/// A switch that was never confirmed (the hub ended, or the line broke, between "this machine lets go" and "it is there"): `{link, name}` of the
+/// machine it was going to, None while the home is here or known to be elsewhere, or while the move still runs.
+async fn open_switch(hub: &Arc<Hub>) -> Option<Value> {
+    let link = hub.setting("home.switching").await.filter(|l| !l.is_empty())?;
+    if !hub.setting("home.at").await.unwrap_or_default().is_empty() || !uber(hub).await.is_empty() || job(hub)["state"] == "moving" { return None }
+    let name = hub.far_machines().into_iter().find(|(l, _, _)| *l == link).map(|(_, n, _)| n).filter(|n| !n.is_empty())
+        .or_else(|| hub.home_move.switch_name.lock().unwrap().clone()).unwrap_or_else(|| "the other machine".into());
+    Some(json!({"link": link, "name": name}))
+}
+/// The answer an open switch still lacks: the machine it was going to says that it holds this very uberbot. Then the move is done, as if its answer had come at once,
+/// and what waited here goes there. One of the two wins, this or a Reclaim (`ownership`): after a Reclaim there is no open switch left to close. False: nothing is known yet.
+async fn close_switch(hub: &Arc<Hub>, link: &str) -> bool {
+    let same = |v: Option<Value>| v.filter(|v| gs(v, "link") == link);
+    let Some(sw) = same(open_switch(hub).await) else { return false };
+    let Ok(st) = far_move(hub, link, "home.state", &json!({})).await else { return false };
+    let their = gs(&st, "uber").to_string(); if their.is_empty() || !hub.mirrors().has_bot(link, &their) { return false }
+    let (store, now) = (hub.store.clone(), now_s());
+    let Ok(Ok((was, _, _))) = tokio::task::spawn_blocking(move || reclaim_events_from_store(&store, now)).await else { return false };
+    if !was.iter().any(|e| e["$"] == "UberSet" && gs(e, "bot") == their) { return false } // it has one of its own
+    let one = hub.home_move.ownership.lock().await;
+    if same(open_switch(hub).await).is_none() { return false }
+    let url = hub.far_machines().into_iter().find(|(l, _, _)| l == link).map(|(_, _, u)| u).unwrap_or_default();
+    let at = json!({"link": link, "mid": gs(&st, "mid"), "name": gs(&sw, "name"), "url": url, "at": now}).to_string();
+    let ev: Vec<Value> = [("home.at", at.as_str()), ("home.here", ""), ("home.switching", ""), ("home.moving", "")].iter().map(|(k, v)| json!({"$":"SettingSet","key":k,"value":v,"at":now})).collect();
+    if hub.commit_many(&ev).await.is_err() { return false }
+    *hub.home_move.state.lock().unwrap() = None; hub.set_info("home.move", "").await;
+    let _ = set_reclaim_confirm(hub, false).await; publish_switch(hub).await; publish_offer(hub).await;
+    drop(one); release(hub, true).await;
+    if let Some(b) = crate::bots::api::of(hub) { b.ring_publish().await; }
+    eprintln!("backplane: home move: {} has the home; the move that was cut short is done", gs(&sw, "name"));
+    true
+}
+/// Publish `open_switch` to `info["home.switch"]` for Settings → Machines (`open_switch_rows`).
+async fn publish_switch(hub: &Arc<Hub>) {
+    let v = open_switch(hub).await.map_or(String::new(), |v| v.to_string());
+    hub.set_info("home.switch", &v).await;
+    hub.bump_views();
+}
+/// The value of the press that answers the question about an open switch: it reclaims nothing else.
+pub const SWITCH: &str = "switch";
+/// The Uberbot rows of Settings → Machines while a switch is open: what is known, and the way out.
+pub fn open_switch_rows(switch: &Value, confirm: bool) -> Vec<Value> {
+    let name = gs(switch, "name");
+    let ask = json!({"label": "Reclaim here now", "action": "machine-home-reclaim-ask", "value": "reclaim", "on": true});
+    let mut r = vec![json!({"label": "Uberbot", "tone": "warn", "buttons": [ask], "note": format!(
+        "The move to {name} was cut short. Uberbot and its bots no longer run on this computer, and {name} did not confirm that they run there. What you send them waits here.")})];
+    if confirm {
+        r.push(json!({"label": format!("Reclaim Uberbot from {name}?"), "sub": true, "tone": "warn", "note": format!(
+            "Uberbot and its bots run on this computer again, as they were when the move was cut short, and what waited here is delivered to them. If {name} did finish the move, its copy stops as soon as the two machines are connected. Until then both run, and what the copy on {name} did is not brought back."),
+            "buttons": [
+                json!({"label": "Confirm reclaim here now", "action": "machine-home-reclaim", "value": SWITCH, "on": true}),
+                json!({"label": "Cancel", "action": "machine-home-reclaim-cancel", "value": "reclaim", "on": false}),
+            ]}));
+    }
+    r
+}
+
 /// Build the full local demotion event list for a stale remote hub (Uberbot, local bots, routines, rooms, hooks).
 /// Also returns the retired hook ids so the caller can forget their on-disk secrets via `hooks::forget`.
 async fn local_demote_events(hub: &Arc<Hub>, now: u64) -> (Vec<Value>, usize, usize, usize, usize, Vec<String>) {
@@ -694,6 +754,8 @@ pub fn on_peer_connected(hub: &Arc<Hub>, link: &str, hello: &Value) {
                 .unwrap_or_else(|| l.clone());
             let _ = apply_demotion(&h, &l, peer_epoch, "", "", &peer_name).await;
         }
+        // a move that was never confirmed: this machine can say now whether it has the home (its bots may show here a moment after it does)
+        for _ in 0..15 { if local_holds || open_switch(&h).await.is_none_or(|v| gs(&v, "link") != l) || !super::peerws::connected(&h.cfg.home, &l) || close_switch(&h, &l).await { break } tokio::time::sleep(std::time::Duration::from_secs(2)).await; }
         invalidate_preflight_on_peer_hello(&h, &l, &hello_ver, &hello_commit, &hello_feats).await;
         let has_cached = h
             .home_move
@@ -764,6 +826,7 @@ async fn apply_demotion(hub: &Arc<Hub>, link: &str, epoch: u64, expected_uid: &s
     *hub.home_move.state.lock().unwrap() = None;
     hub.home_move.warn.lock().unwrap().clear();
     hub.set_info("home.move", "").await;
+    publish_switch(hub).await;
     publish_offer(hub).await;
     if let Some(b) = crate::bots::api::of(hub) {
         b.ring_publish().await;
@@ -784,13 +847,26 @@ async fn apply_demotion(hub: &Arc<Hub>, link: &str, epoch: u64, expected_uid: &s
 /// Immediately reclaim Uberbot and its bots/rooms/hooks on this computer from the local event log
 /// (without waiting for the remote holder to run `home.pull`). Bumps persisted `reclaim_epoch`,
 /// notifies the old holder if reachable, and automatically demotes any stale copy when it reconnects.
-pub async fn reclaim(hub: &Arc<Hub>) -> Result<Value, String> {
+pub async fn reclaim(hub: &Arc<Hub>) -> Result<Value, String> { reclaim_as(hub, "").await }
+/// `asked`: `SWITCH` when the person answered the question about an open switch. The other machine's answer may have come while it was open: then the home is there, which is
+/// not what they were asked, and nothing is reclaimed.
+pub async fn reclaim_as(hub: &Arc<Hub>, asked: &str) -> Result<Value, String> {
     let _guard = hub.home_move.ownership.lock().await;
     let _ = set_reclaim_confirm(hub, false).await;
     if !uber(hub).await.is_empty() {
         return Ok(already_here());
     }
-    let at: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).unwrap_or(Value::Null);
+    if asked == SWITCH && open_switch(hub).await.is_none() && job(hub)["state"] != "moving" {
+        let at: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).unwrap_or(Value::Null);
+        return Err(format!("{} has confirmed the move meanwhile: Uberbot and its bots run there. Nothing was changed.", if gs(&at, "name").is_empty() { "The other machine" } else { gs(&at, "name") }));
+    }
+    // a switch that was never confirmed: the machine it went to may hold a copy, so it is told as a known holder is
+    let open = hub.setting("home.switching").await.filter(|l| !l.is_empty());
+    if open.is_some() && job(hub)["state"] == "moving" { return Err("a move is running".into()) }
+    let at: Value = match open_switch(hub).await {
+        Some(v) => v,
+        None => serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).unwrap_or(Value::Null),
+    };
     let old_link = gs(&at, "link").to_string();
     let old_name = if gs(&at, "name").is_empty() { old_link.clone() } else { gs(&at, "name").to_string() };
     let now = now_s();
@@ -807,7 +883,9 @@ pub async fn reclaim(hub: &Arc<Hub>) -> Result<Value, String> {
         let w = bots.world_read().await;
         if !uid.is_empty() {
             let me = if w.me().is_empty() { holder_mid.clone() } else { w.me() };
-            let next_term = w.lease().1.saturating_add(1).max(new_epoch);
+            // (the machine of an open switch may hold the next term already: this one is past it)
+            let held = serde_json::from_str::<Value>(&w.reg(&uid, "lease")).ok().and_then(|v| v["term"].as_u64()).unwrap_or(0);
+            let next_term = held.saturating_add(if open.is_some() { 2 } else { 1 }).max(new_epoch);
             revive.extend(w.ops_as(&uid, &me, now, &[crate::bots::uber::b_lease(&me, next_term)]));
         }
     }
@@ -818,6 +896,7 @@ pub async fn reclaim(hub: &Arc<Hub>) -> Result<Value, String> {
         "holder_name": holder_name,
         "from_link": old_link,
         "from_name": old_name,
+        "cut": open.is_some(),
         "at": now,
         "demoted": old_link.is_empty(),
         "demoted_at": if old_link.is_empty() { now } else { 0 },
@@ -833,7 +912,10 @@ pub async fn reclaim(hub: &Arc<Hub>) -> Result<Value, String> {
     hub.home_move.warn.lock().unwrap().clear();
     hub.set_info("home.move", "").await;
     publish_reclaim_info(hub).await;
+    publish_switch(hub).await;
     publish_offer(hub).await;
+    // what the person and the bots sent since the switch waited here: it goes to them now (nothing waits so for an ordinary reclaim: what was sent on to that machine is the far outbox's)
+    if open.is_some() { let h = hub.clone(); tokio::spawn(async move { release(&h, false).await }); }
     if let Some(b) = crate::bots::api::of(hub) { b.ring_publish().await; }
     let mut demoted_now = old_link.is_empty();
     if !old_link.is_empty() {
@@ -1296,6 +1378,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let _guard = hub.home_move.ownership.lock().await;
             *hub.home_move.seen.lock().unwrap() = None;
             homelog::done(hub).await;
+            let was_open = hub.setting("home.switching").await.is_some_and(|l| !l.is_empty());
             let mut ev: Vec<Value> = p["revive"].as_array().cloned().unwrap_or_default().into_iter().filter(|e| matches!(gs(e, "$"), "BotSet" | "RoomSet" | "HookSet" | "UberSet")).collect();
             let now = now_s();
             let local_epoch = current_reclaim_epoch(hub).await;
@@ -1315,6 +1398,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             }
             ev.push(json!({"$":"SettingSet","key":"home.here","value":json!({"from":link,"at":now}).to_string(),"at":now}));
             ev.push(json!({"$":"SettingSet","key":"home.at","value":"","at":now}));
+            ev.push(json!({"$":"SettingSet","key":"home.switching","value":"","at":now})); // (a switch from here that was never confirmed: the home is here again)
             ev.push(json!({"$":"SettingSet","key":"home.moving","value":"","at":now})); // (one asked back that `watch_back` had given up on)
             if incoming_epoch > local_epoch {
                 ev.push(json!({"$":"SettingSet","key":RECLAIM_EPOCH_KEY,"value":incoming_epoch.to_string(),"at":now}));
@@ -1355,6 +1439,8 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             }
             if let Err(e) = hub.commit_many(&ev).await { return no(&format!("{e:#}")) }
             drop(_tx);
+            publish_switch(hub).await;
+            if was_open && hub.home_move.state.lock().unwrap().as_ref().map_or(true, |s| s["state"] != "moving") { let h = hub.clone(); tokio::spawn(async move { release(&h, false).await }); }
             if job(hub)["state"] == "failed" { tell(hub, "done", "moved", "this machine").await }
             // the ring's front door (bots/front.rs): this hub owns its hooks now. When it is the front, it takes them itself; otherwise it asks the front to pass them here
             let front = hub.setting("ring.front").await.unwrap_or_default();
@@ -2729,6 +2815,7 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
         hub.commit_many(&retire).await.map_err(|e| format!("{e:#}"))?;
         term
     };
+    #[cfg(test)] if hub.home_move.cut.load(std::sync::atomic::Ordering::SeqCst) == 1 { return Err("cut".into()) }
     for h in &c.hooks { crate::bots::hooks::forget(&home, h); }
     let n1 = hub.store.len();
     let later = hub.store.range(n0, n1).unwrap_or_default();
@@ -2745,6 +2832,7 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
         Ok(())
     }.await;
     let at = json!({"link": link, "mid": gs(&st, "mid"), "name": name, "url": url, "at": now_s()}).to_string();
+    #[cfg(test)] if hub.home_move.cut.load(std::sync::atomic::Ordering::SeqCst) == 2 { return Err("cut".into()) }
     let verified = match fin { Ok(()) => verify(hub, link, &c).await, Err(e) => Err(e) };
     if let Err(e) = verified {
         // undo: this hub takes the home back as it was, the receiver lets go
@@ -2862,7 +2950,7 @@ pub async fn begin_with(hub: &Arc<Hub>, l: &str, replace: bool) -> Result<(), St
                 set_moving(&h, json!({"to": name, "state": "failed", "why": e, "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()})).await;
             }
         }
-        if r.is_ok() || !uber(&h).await.is_empty() { release(&h, r.is_ok()).await; }
+        if r.is_ok() || !uber(&h).await.is_empty() { release(&h, r.is_ok()).await; } else { publish_switch(&h).await }
     });
     Ok(())
 }
@@ -3296,7 +3384,15 @@ pub fn rows_with_fleet(
     if uber && !has_remote_holder && rec.is_object() && rec["dismissed"] != true && rec["epoch"].as_u64().unwrap_or(0) > 0 {
         let from_name = if gs(&rec, "from_name").is_empty() { "the previous machine" } else { gs(&rec, "from_name") };
         let demoted = rec["demoted"] == true;
-        let (label, note, tone, btns) = if demoted {
+        let never = rec["cut"] == true && rec["retired_bots"].as_u64().unwrap_or(0) == 0;
+        let (label, note, tone, btns) = if demoted && never {
+            (
+                "Uberbot reclaimed on this computer".to_string(),
+                format!("Uberbot is active on this computer. {from_name} had not taken it over, so only this one runs."),
+                "ok",
+                vec![json!({"label": "Dismiss", "action": "machine-home-reclaim-dismiss", "value": "reclaim", "on": false})],
+            )
+        } else if demoted {
             let n_bots = rec["retired_bots"].as_u64().unwrap_or(0);
             let n_routines = rec["retired_routines"].as_u64().unwrap_or(0);
             let detail = if n_bots > 0 || n_routines > 0 {
@@ -3454,7 +3550,7 @@ impl RpcHandler for HomeRpc {
                 "home.status" => reply(hub.home_move.state.lock().unwrap().clone().unwrap_or(json!({"state":"idle"}))),
                 "home.move" => match start_with(hub, gs(p, "to"), p["replace"] == true).await { Ok(v) => reply(v), Err(e) => fail(&e) },
                 "home.move.dismiss" => reply(dismiss(hub).await),
-                "home.reclaim" => match reclaim(hub).await { Ok(v) => reply(v), Err(e) => fail(&e) },
+                "home.reclaim" => match reclaim_as(hub, gs(p, "asked")).await { Ok(v) => reply(v), Err(e) => fail(&e) },
                 "home.reconcile" => {
                     let to = gs(p, "to");
                     match hub.far_machines().into_iter().find(|(lid, n, _)| lid == to || n.eq_ignore_ascii_case(to)).map(|(lid, _, _)| lid) {
@@ -3509,12 +3605,17 @@ pub fn install(hub: &Arc<Hub>) {
     hub.register_rpc(Arc::new(HomeRpc));
     let h = hub.clone(); tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_secs(2)).await; publish_offer(&h).await; publish_reclaim_info(&h).await;
+        if let Ok(v) = serde_json::from_str::<Value>(&h.setting("home.moving").await.unwrap_or_default()) { if !gs(&v, "to").is_empty() { *h.home_move.switch_name.lock().unwrap() = Some(gs(&v, "to").to_string()) } }
+        publish_switch(&h).await;
         // a move cut by a restart: what it held goes now (once the agents answer `thread.deliver`)
         for _ in 0..30 { if h.rpc_for("thread.deliver").is_some() && h.rpc_for("turn.start").is_some() { break } tokio::time::sleep(std::time::Duration::from_secs(1)).await; }
         recover(&h).await;
         // a row still saying "Moving to" after a restart cut the move: it says the move did not happen, or nothing once the home is there
         if let Ok(v) = serde_json::from_str::<Value>(&h.setting("home.moving").await.unwrap_or_default()) {
-            if gs(&v, "state") == "moving" && h.home_move.moving.lock().unwrap().is_none() {
+            if let Some(sw) = open_switch(&h).await.filter(|_| gs(&v, "state") == "moving") {
+                let rc = botmove::PreflightReasonCode::TransferFailed.as_str();
+                set_moving(&h, json!({"to": gs(&v, "to"), "state": "failed", "why": format!("the move was cut short before {} confirmed it: Settings, Machines brings Uberbot back to this computer", gs(&sw, "name")), "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()})).await;
+            } else if gs(&v, "state") == "moving" && h.home_move.moving.lock().unwrap().is_none() {
                 let there = !h.setting("home.at").await.unwrap_or_default().is_empty();
                 let rc = botmove::PreflightReasonCode::RestartedDuringMove.as_str();
                 set_moving(&h, if there { Value::Null } else { json!({"to": gs(&v, "to"), "state": "failed", "why": "this machine restarted during the move; Uberbot stayed on this computer", "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()}) }).await;
@@ -3536,7 +3637,7 @@ pub fn install(hub: &Arc<Hub>) {
                 {
                     let _ = reconcile_peer(&h, &from_link).await;
                 }
-            }
+            } else if let Some(sw) = open_switch(&h).await.filter(|v| super::peerws::connected(&h.cfg.home, gs(v, "link"))) { close_switch(&h, gs(&sw, "link")).await; }
             tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         }
     });
@@ -4418,6 +4519,192 @@ mod tests {
         ob_b.abort();
         srv_b.abort();
         mock_srv.abort();
+    }
+
+    /// A home move cut in the middle of the switch.
+    mod cut {
+    use super::*;
+    use crate::api::{Caller, Fut, RpcHandler};
+    use crate::net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}, peerws};
+    use std::{sync::atomic::{AtomicUsize, Ordering}, time::Duration};
+    struct CountTurn(Arc<AtomicUsize>);
+    impl RpcHandler for CountTurn {
+        fn methods(&self) -> &'static [&'static str] { &["turn.start"] }
+        fn call<'a>(&'a self, _h: &'a Arc<Hub>, _w: &'a Caller, id: &'a Value, _m: &'a str, _p: &'a Value) -> Fut<'a, Vec<Value>> {
+            self.0.fetch_add(1, Ordering::SeqCst); Box::pin(async move { vec![json!({"t":"reply","id":id,"ok":true})] })
+        }
+    }
+
+    /// Two hubs that see each other over a real `/far/ws`, the first with an uberbot.
+    struct Two { a: crate::net::peering::tests::Node, b: crate::net::peering::tests::Node, link: String, url_b: String, sa: Arc<FarSync>, _sb: Arc<FarSync>, bots_a: Arc<crate::bots::Bots>, bots_b: Arc<crate::bots::Bots>, tasks: Vec<tokio::task::JoinHandle<()>> }
+    impl Two {
+        async fn new(tag: &str) -> Two {
+            let a = node_extra(&format!("{tag}-a"), false, false, None).await;
+            let b = node_extra(&format!("{tag}-b"), false, false, None).await;
+            know(&a, &b); know(&b, &a);
+            let link = link_by_code(&b, &a).await;
+            let bots_a = crate::bots::Bots::start_with(a.hub.clone(), Arc::new(DummyInbox)).await;
+            let bots_b = crate::bots::Bots::start_with(b.hub.clone(), Arc::new(DummyInbox)).await;
+            let (sa, sb) = (FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone()), FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone()));
+            let mut tasks = vec![];
+            for (n, s) in [(&a, &sa), (&b, &sb)] {
+                let f = crate::net::feed::Feed::new(); let rx = f.pushes(); f.start(&n.hub).await; let _ = s.feed.set(f);
+                let (h, p) = (n.hub.clone(), n.p.clone()); tasks.push(tokio::spawn(async move { crate::net::outbox::run(h, p, crate::net::outbox::Outbox::new(), rx).await; }));
+                n.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(s.clone(), false)));
+                peerws::start(&n.hub, s.clone());
+            }
+            let lb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let url_b = format!("http://127.0.0.1:{}", lb.local_addr().unwrap().port());
+            let hb = b.hub.clone(); tasks.push(tokio::spawn(async move { while let Ok((s, _)) = lb.accept().await { let h = hb.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } }));
+            let mut two = Two { a, b, link, url_b, sa, _sb: sb, bots_a, bots_b, tasks };
+            two.connect().await;
+            // signed in on both, so that the check before a move does not depend on this machine
+            let live = json!({"profiles":[{"provider":"claude","state":"connected","label":"Synced"}]}).to_string();
+            for n in [&two.a, &two.b] { n.hub.set_info("accounts.live", &live).await; }
+            two.a.hub.commit_many(&[
+                json!({"$":"ThreadCreated","id":"t-bub","project":"","title":"Bub","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+                json!({"$":"BotSet","id":"b-bub","name":"Bub","thread":"t-bub","look":8,"persona":"ready","at":1}),
+                json!({"$":"BotSet","id":"b-scout","name":"Scout","thread":"t-scout","look":7,"persona":"","at":1}),
+                json!({"$":"UberSet","bot":"b-bub","uid":"u-cut","at":1}),
+                json!({"$":"MessagePosted","thread":"t-bub","msg":"m1","role":"user","text":"hello bub","at":4}),
+            ]).await.unwrap();
+            two
+        }
+        fn up(&self) -> bool { peerws::connected(&self.a.home, &self.link) && peerws::connected(&self.b.home, &self.link) }
+        async fn connect(&mut self) {
+            let (h, s, l, u) = (self.a.hub.clone(), self.sa.clone(), self.link.clone(), self.url_b.clone());
+            self.tasks.push(tokio::spawn(async move { peerws::connect_outbound(h, s, l, u).await; }));
+            for _ in 0..200 { if self.up() { return } tokio::time::sleep(Duration::from_millis(25)).await; }
+            panic!("the two hubs did not connect");
+        }
+        fn break_line(&mut self) {
+            self.tasks.pop().unwrap().abort();
+            for n in [&self.a, &self.b] { peerws::disconnect(&n.home, &self.link); peerws::disconnect_for_test(&n.home, &self.link); }
+        }
+        async fn ubers(&self) -> (String, String) { (self.bots_a.world_read().await.uber_bot(), self.bots_b.world_read().await.uber_bot()) }
+        async fn until(&self, what: &str, want: (&str, &str)) {
+            for _ in 0..200 { let u = self.ubers().await; if (u.0.as_str(), u.1.as_str()) == want { return } tokio::time::sleep(Duration::from_millis(50)).await; }
+            panic!("{what}: {:?}, wanted {want:?}", self.ubers().await);
+        }
+        fn note(&self) -> Value { serde_json::from_str(self.a.hub.info_arc()["home.switch"].as_str().unwrap_or("")).unwrap_or(Value::Null) }
+    }
+    impl Drop for Two { fn drop(&mut self) { for t in &self.tasks { t.abort() } } }
+
+    /// The id of what waits: one of its own for each pair, since the outbox of a test run is one for all and keeps an id once.
+    fn waits(two: &Two) -> String { format!("w1-{}", two.link) }
+    /// A press for a bot while its home is under way, then the switch cut at `cut`: 1 before the other machine took the home, 2 after it did.
+    async fn cut_switch(two: &Two, cut: u8) {
+        let hub = &two.a.hub;
+        hold_for(hub, &two.link, &["t-bub"]);
+        hub.home_move.cut.store(cut, Ordering::SeqCst);
+        assert_eq!(move_to_with(hub, &two.link, false).await.unwrap_err(), "cut");
+        hub.home_move.cut.store(0, Ordering::SeqCst);
+        // the hub ends and starts again: nothing of the move is left in memory
+        forget_in_memory(hub); *hub.home_move.state.lock().unwrap() = None;
+        recover(hub).await; publish_switch(hub).await;
+        assert_eq!(intercept(hub, "t-bub", &json!({"thread":"t-bub","msg":waits(two),"text":"are you there"}), false).await, Some(Ok(())), "kept, not refused");
+        assert_eq!(held_now(hub), 1);
+        assert_eq!(two.note()["link"], json!(two.link), "Settings is told of the open switch");
+        assert!(start(hub, &two.link).await.is_err() && start(hub, "back").await.is_err(), "no other press gets out of it");
+    }
+    async fn reclaimed(two: &Two, turns: &Arc<AtomicUsize>) {
+        reclaim(&two.a.hub).await.expect("the way out");
+        assert_eq!(two.ubers().await.0, "b-bub");
+        assert!(two.a.hub.setting("home.switching").await.unwrap_or_default().is_empty() && two.note().is_null());
+        for _ in 0..100 { if turns.load(Ordering::SeqCst) > 0 { break } tokio::time::sleep(Duration::from_millis(20)).await; }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(turns.load(Ordering::SeqCst), 1, "what waited here goes to the bot, once, without another start");
+        assert!(!held_path(&two.a.home).exists());
+    }
+    async fn demoted(two: &Two) { for _ in 0..200 { if reclaim_record(&two.a.hub).await["demoted"] == true { return } tokio::time::sleep(Duration::from_millis(50)).await; } panic!("the other machine was never told: {}", reclaim_record(&two.a.hub).await) }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_switch_cut_before_the_other_machine_took_the_home_is_reclaimed_here() {
+        let two = Two::new("cut-1").await; let turns = Arc::new(AtomicUsize::new(0)); two.a.hub.register_rpc(Arc::new(CountTurn(turns.clone())));
+        cut_switch(&two, 1).await;
+        assert_eq!(two.ubers().await, (String::new(), String::new()), "no machine runs the bots");
+        reclaimed(&two, &turns).await; demoted(&two).await;
+        assert_eq!(two.ubers().await, ("b-bub".into(), String::new()));
+        // the finish of the cut move, late: it does not make a second home
+        let late = serve(&two.b.hub, &two.link, "home.finish", &json!({"revive": [json!({"$":"BotSet","id":"b-bub","name":"Bub","thread":"t-bub","at":9}), json!({"$":"UberSet","bot":"b-bub","uid":"u-cut","at":9})], "leaseTerm": 2, "reclaimEpoch": 0})).await;
+        assert_eq!(late["ok"], false, "{late}"); assert_eq!(two.ubers().await.1, "");
+        // and the home can move again
+        move_to_with(&two.a.hub, &two.link, false).await.expect("a new move after the reclaim");
+        two.until("moved", ("", "b-bub")).await;
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_switch_cut_after_the_other_machine_took_the_home_leaves_one_home() {
+        let two = Two::new("cut-2").await; let turns = Arc::new(AtomicUsize::new(0)); two.a.hub.register_rpc(Arc::new(CountTurn(turns.clone())));
+        cut_switch(&two, 2).await;
+        assert_eq!(two.ubers().await, (String::new(), "b-bub".into()), "the other machine had finished");
+        reclaimed(&two, &turns).await;
+        two.until("its copy stops at once, the machines are connected", ("b-bub", "")).await; demoted(&two).await;
+        assert!(two.bots_b.world_read().await.bots.values().all(|b| b.deleted), "none of its bots runs on");
+        move_to_with(&two.a.hub, &two.link, false).await.expect("a new move after the reclaim");
+        two.until("moved", ("", "b-bub")).await;
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_home_reclaimed_with_the_line_down_stops_the_other_copy_when_they_see_each_other() {
+        let mut two = Two::new("cut-3").await; let turns = Arc::new(AtomicUsize::new(0)); two.a.hub.register_rpc(Arc::new(CountTurn(turns.clone())));
+        let there = Arc::new(AtomicUsize::new(0)); two.b.hub.register_rpc(Arc::new(CountTurn(there.clone())));
+        cut_switch(&two, 2).await; two.break_line();
+        reclaimed(&two, &turns).await;
+        assert_eq!(two.ubers().await, ("b-bub".into(), "b-bub".into()), "both run while the line is down, as the question says");
+        two.connect().await;
+        two.until("the older copy ends by itself", ("b-bub", "")).await; demoted(&two).await;
+        // it stays that way, and what waited was said once: here, not there too
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(two.ubers().await, ("b-bub".into(), String::new())); assert!(two.bots_b.world_read().await.bots.values().all(|b| b.deleted), "none of its bots runs on");
+        assert_eq!((turns.load(Ordering::SeqCst), there.load(Ordering::SeqCst)), (1, 0)); assert!(sent_on(&two).is_empty(), "nothing is on its way to it");
+    }
+    /// What this hub's far outbox holds for the other machine: (thread, message).
+    fn sent_on(two: &Two) -> Vec<(String, String)> { crate::net::farsend::set_global(crate::net::farsend::Outbox::open(None)).items().into_iter().filter(|h| h.link == two.link).map(|h| (h.thread, h.msg)).collect() }
+    async fn closed_as_moved(two: &Two) {
+        for _ in 0..200 { if two.note().is_null() && !two.a.hub.setting("home.at").await.unwrap_or_default().is_empty() { break } tokio::time::sleep(Duration::from_millis(50)).await; }
+        assert!(two.note().is_null() && two.a.hub.setting("home.switching").await.unwrap_or_default().is_empty(), "the switch is closed"); assert!(two.a.hub.setting("home.at").await.unwrap_or_default().contains(&two.link), "the home is there");
+        assert_eq!(two.ubers().await, (String::new(), "b-bub".into()));
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_switch_the_other_machine_confirms_late_is_done_and_the_open_question_reclaims_nothing() {
+        let mut two = Two::new("cut-4").await; sent_on(&two); let turns = Arc::new(AtomicUsize::new(0)); two.a.hub.register_rpc(Arc::new(CountTurn(turns.clone())));
+        cut_switch(&two, 2).await; two.break_line();
+        assert!(!close_switch(&two.a.hub, &two.link).await, "away: nothing is known"); assert!(!two.note().is_null());
+        // the person has the question open when the machine comes back
+        set_reclaim_confirm(&two.a.hub, true).await.unwrap(); two.connect().await; closed_as_moved(&two).await;
+        assert_eq!(two.a.hub.info_arc()["home.reclaim.confirm"].as_str().unwrap_or(""), "", "the question is gone");
+        let e = reclaim_as(&two.a.hub, SWITCH).await.unwrap_err(); assert!(e.contains("has confirmed the move meanwhile"), "{e}"); closed_as_moved(&two).await;
+        for _ in 0..100 { if !sent_on(&two).is_empty() { break } tokio::time::sleep(Duration::from_millis(20)).await; }
+        assert_eq!(sent_on(&two), [(crate::net::far::id(&two.link, "t-bub"), waits(&two))], "what waited goes there, once"); assert_eq!(turns.load(Ordering::SeqCst), 0, "and not to the copy here");
+        // the ordinary way back is there as after any move
+        reclaim(&two.a.hub).await.expect("an ordinary reclaim"); two.until("back here", ("b-bub", "")).await;
+    }
+    /// The answer and the press at the same moment: one of them wins whole.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_late_confirmation_and_a_reclaim_at_once_leave_one_home() {
+        for round in 0..4 {
+            let two = Two::new(&format!("cut-5-{round}")).await; sent_on(&two); let turns = Arc::new(AtomicUsize::new(0)); two.a.hub.register_rpc(Arc::new(CountTurn(turns.clone())));
+            cut_switch(&two, 2).await; let (h, l) = (two.a.hub.clone(), two.link.clone());
+            let (closed, back) = tokio::join!(close_switch(&h, &l), async { tokio::time::sleep(Duration::from_millis(round * 15)).await; reclaim_as(&h, SWITCH).await });
+            assert_ne!(closed, back.is_ok(), "{round}: {back:?}"); tokio::time::sleep(Duration::from_millis(500)).await;
+            if closed { closed_as_moved(&two).await; assert_eq!((turns.load(Ordering::SeqCst), sent_on(&two).len()), (0, 1), "{round}") }
+            else { two.until("reclaimed", ("b-bub", "")).await; assert_eq!((turns.load(Ordering::SeqCst), sent_on(&two).len()), (1, 0), "{round}") }
+        }
+    }
+    /// An ordinary reclaim, the other machine away: what is held or on its way to it is not given to anyone here.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_ordinary_reclaim_delivers_nothing_that_waits_for_a_machine_away() {
+        let mut two = Two::new("cut-6").await; sent_on(&two); let turns = Arc::new(AtomicUsize::new(0)); two.a.hub.register_rpc(Arc::new(CountTurn(turns.clone())));
+        move_to_with(&two.a.hub, &two.link, false).await.expect("moved"); two.until("moved", ("", "b-bub")).await; two.break_line();
+        let far = crate::net::far::id(&two.link, "t-elsewhere"); crate::net::farsend::global().unwrap().hold(&far, &two.link, json!({"thread":"t-elsewhere","msg":"o1","text":"for the machine that is away"}), 1).unwrap();
+        hold_for(&two.a.hub, &two.link, &["t-x"]); assert_eq!(intercept(&two.a.hub, "t-x", &json!({"thread":"t-x","msg":"h1","text":"held"}), false).await, Some(Ok(())));
+        reclaim(&two.a.hub).await.expect("an ordinary reclaim"); assert_eq!(two.ubers().await.0, "b-bub"); tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!((turns.load(Ordering::SeqCst), held_now(&two.a.hub)), (0, 1)); assert_eq!(sent_on(&two), [(far, "o1".to_string())]);
+    }
+    #[test] fn an_open_switch_says_what_a_reclaim_does() {
+        let sw = json!({"link": "L1", "name": "boat"});
+        let r = open_switch_rows(&sw, false); assert_eq!(r.len(), 1); assert_eq!(r[0]["buttons"][0]["action"], "machine-home-reclaim-ask");
+        let r = open_switch_rows(&sw, true); assert_eq!((&r[1]["buttons"][0]["action"], &r[1]["buttons"][0]["value"]), (&json!("machine-home-reclaim"), &json!(SWITCH)));
+        assert!(gs(&r[1], "note").contains("its copy stops as soon as the two machines are connected"));
+    }
     }
 
     #[tokio::test]

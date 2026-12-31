@@ -441,7 +441,7 @@ impl Hub {
     pub fn set_tailnet(&self, on: bool) { self.tailnet.store(on, Relaxed); }
 
     /// Keys of `extra_info` read by `enrich_shown` (`home`, `presence`, `machinespage`, `signin_there`).
-    const ENRICH_INFO_KEYS: [&'static str; 9] = [
+    const ENRICH_INFO_KEYS: [&'static str; 10] = [
         "alwayson",
         "enterprise",
         "signin.summary",
@@ -449,6 +449,7 @@ impl Hub {
         "home.move",
         "home.preflight",
         "home.reclaim",
+        "home.switch",
         "home.reclaim.confirm",
         "fleet.update",
     ];
