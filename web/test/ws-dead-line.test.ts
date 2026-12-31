@@ -83,6 +83,20 @@ test("back at the page after a sleep the line is asked at once, and kept when it
   expect(FakeSocket.all).toHaveLength(1);
 });
 
+test("a line that died while the person was away for a few seconds is found when they come back", async () => {
+  await wait(5_000);
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(FakeSocket.all[0].sent).toHaveLength(1);
+  await wait(7_000);
+  expect(FakeSocket.all).toHaveLength(2);
+});
+
+test("a line heard just now is not asked when the page is looked at again", async () => {
+  await wait(1_000);
+  doc.dispatchEvent(new Event("visibilitychange"));
+  expect(FakeSocket.all[0].sent).toHaveLength(0);
+});
+
 test("a big scene on its way is not taken for silence", async () => {
   hub.rpc("kicad.blood.scene", {}, 120_000).catch(() => {});
   await wait(90_000);

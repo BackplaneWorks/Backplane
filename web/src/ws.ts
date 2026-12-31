@@ -177,7 +177,7 @@ export class HubClient {
     this.watching = true;
     window.setInterval(() => this.checkLine(35_000), 5_000);
     // somebody looks at the page now: this line's own pace says how long an answer may take. Nothing answered on it yet: the usual 5 s
-    const awake = (): void => this.checkLine(16_000, Math.min(5_000, Math.max(1_500, 4 * quickestAnswer)));
+    const awake = (): void => this.checkLine(3_000, Math.min(5_000, Math.max(1_500, 4 * quickestAnswer)));
     window.addEventListener("online", awake);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) awake(); });
   }
