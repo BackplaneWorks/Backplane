@@ -605,7 +605,10 @@ struct FlowRow: Layout {
     private func place(_ width: CGFloat, _ subviews: Subviews, _ origin: CGPoint?) -> CGSize {
         var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, w: CGFloat = 0
         for s in subviews {
-            let z = s.sizeThatFits(.unspecified)
+            // Wrap short chips at their ideal width. A single long title must get
+            // a finite proposal so its label can truncate without widening the thread.
+            let ideal = s.sizeThatFits(.unspecified)
+            let z = ideal.width > width ? s.sizeThatFits(ProposedViewSize(width: width, height: nil)) : ideal
             if x > 0, x + z.width > width { x = 0; y += row + spacing; row = 0 }
             if let o = origin { s.place(at: CGPoint(x: o.x + x, y: o.y + y), proposal: ProposedViewSize(z)) }
             x += z.width + spacing; row = max(row, z.height); w = max(w, x - spacing)

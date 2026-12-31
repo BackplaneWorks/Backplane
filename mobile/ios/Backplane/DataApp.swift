@@ -18,7 +18,13 @@ struct DataApp: App {
                     .preferredColorScheme(ProcessInfo.processInfo.environment["BACKPLANE_THEME"] == "light" ? .light : .dark)
             } else if let box = duoDebugFrame() {
                 Color.black.ignoresSafeArea().overlay(alignment: .topLeading) {
-                    DataRoot(client: client).frame(width: box.width, height: box.height).clipped().offset(x: 40, y: 40)
+                    Group {
+                        if ProcessInfo.processInfo.environment["BACKPLANE_WIDE_THREAD"] == "1" {
+                            NavigationStack { DataThreadView(client: client, id: "preview") }
+                                .environment(\.duoDense, DuoDensity.dense(screenHeight: box.height))
+                                .onAppear { client.previewWideThread() }
+                        } else { DataRoot(client: client) }
+                    }.frame(width: box.width, height: box.height).clipped().offset(x: 40, y: 40)
                 }.ignoresSafeArea()
             } else { DataRoot(client: client) }
             #else
