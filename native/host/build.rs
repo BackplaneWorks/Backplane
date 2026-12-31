@@ -45,7 +45,7 @@ fn web_assets() {
     let (dist_assets, out) = (dist.join("assets"), out_web.join("assets"));
     fs::create_dir_all(&out).unwrap();
     let mut bundle = sha2::Sha256::new();
-    for name in ["app.js", "mesh-worker.js", "terminal.js", "editor.js", "kicad-editor.js", "solid3d.js", "usage-chart.js", "cat-lounge.js", "viewer-pane.js", "viewer-pane.css", "settings.js", "mgmt.js", "i18n-es.js", "i18n-ja.js", "pair.js", "style.css", "xterm.css", "favicon.svg", "favicon-light.svg",
+    for name in ["app.js", "mesh-worker.js", "terminal.js", "editor.js", "kicad-editor.js", "solid3d.js", "usage-chart.js", "cat-lounge.js", "viewer-pane.js", "viewer-pane.css", "settings.js", "mgmt.js", "swarm.js", "i18n-es.js", "i18n-ja.js", "pair.js", "style.css", "xterm.css", "favicon.svg", "favicon-light.svg",
         "tool-kicad.svg", "tool-kicad-blood.svg", "tool-tscircuit.svg", "tool-solidcraft.svg", "tool-freecad.svg", "notify.mp3"] {
         println!("cargo:rerun-if-changed=../../web/dist/assets/{name}");
         let plain = fs::read(dist_assets.join(name)).unwrap_or_else(|e| panic!("web/dist/assets/{name}: {e}"));

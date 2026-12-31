@@ -56,7 +56,7 @@ mod tests {
     }
     #[test]
     fn terminal_lazy_assets_require_paired_session() {
-        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js", "/assets/cat-lounge.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js", "/assets/i18n-es.js", "/assets/i18n-ja.js"] {
+        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js", "/assets/cat-lounge.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js", "/assets/swarm.js", "/assets/i18n-es.js", "/assets/i18n-ja.js"] {
             assert!(static_asset(path, false).is_none(), "{path} must require pairing");
             assert!(static_asset(path, true).is_some(), "{path} must be served when paired");
         }
@@ -149,7 +149,7 @@ mod tests {
         const BROWSER: &str = "Accept-Encoding: gzip, deflate, br, zstd\r\n";
 
         let (mut first, mut again) = (0, 0);
-        for path in ["/", "/assets/style.css", "/assets/app.js", "/assets/favicon.svg", "/assets/terminal.js", "/assets/editor.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js", "/assets/i18n-es.js", "/assets/i18n-ja.js", "/assets/mesh-worker.js", "/assets/xterm.css", "/assets/pair.js", "/assets/notify.mp3"] {
+        for path in ["/", "/assets/style.css", "/assets/app.js", "/assets/favicon.svg", "/assets/terminal.js", "/assets/editor.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js", "/assets/swarm.js", "/assets/i18n-es.js", "/assets/i18n-ja.js", "/assets/mesh-worker.js", "/assets/xterm.css", "/assets/pair.js", "/assets/notify.mp3"] {
             let plain = static_asset(path, true).unwrap().plain;
             let (head, body) = get("GET", path, format!("{cookie}{BROWSER}")).await;
             assert!(head.starts_with("HTTP/1.1 200 "), "{path}: {head}");
@@ -204,7 +204,7 @@ mod tests {
             // HEAD was never served here
             assert!(get("HEAD", path, format!("{cookie}If-None-Match: {etag}\r\n")).await.0.starts_with("HTTP/1.1 401 "));
         }
-        assert!(first < 900_000, "every file once: {first} bytes");
+        assert!(first < 950_000, "every file once: {first} bytes"); // compressed, all of them: each has its own limit in web_dist_tests
         assert!(again < 1_000, "every file again: {again} bytes");
 
         // versioned asset folder `/assets/~<hash>/<name>`: current hash is immutable, old hash is no-cache, garbage is 404, unpaired is 401
@@ -1777,6 +1777,8 @@ fn static_asset_built(path: &str, paired: bool, immutable: bool) -> Option<Asset
         "/assets/settings.js" if paired => asset!("application/javascript", "assets/settings.js"),
         // Management strip and Plan floorplanner canvas, prefetched on idle or loaded when needed
         "/assets/mgmt.js" if paired => asset!("application/javascript", "assets/mgmt.js"),
+        // Swarm board view, prefetched on idle or loaded when a swarm room is opened
+        "/assets/swarm.js" if paired => asset!("application/javascript", "assets/swarm.js"),
         // Non-English catalogs injected into index.html in parallel with app.js
         "/assets/i18n-es.js" if paired => asset!("application/javascript", "assets/i18n-es.js"),
         "/assets/i18n-ja.js" if paired => asset!("application/javascript", "assets/i18n-ja.js"),
