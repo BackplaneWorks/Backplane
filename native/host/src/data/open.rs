@@ -176,7 +176,9 @@ async fn shell_local_raw(hub: &Hub, proj_ids: &[String]) -> Vec<(String, u32, u6
         let mut seen: Option<std::collections::HashSet<String>> = (attempt == 2).then(std::collections::HashSet::new);
         let mut membership = None;
         let mut pidx: usize = 0;
-        let mut tidx: usize = 0;
+        // Take groups from the end. A swap_remove can then move a previously
+        // read ID into the unread prefix (deduplicated below), never the reverse.
+        let mut before = usize::MAX;
         let mut chunk_i: usize = 0;
         while pidx < proj_ids.len() {
             if chunk_i > 0 {
@@ -193,22 +195,19 @@ async fn shell_local_raw(hub: &Hub, proj_ids: &[String]) -> Vec<(String, u32, u6
                 let pid = &proj_ids[pidx];
                 if pid.is_empty() || pid == crate::sidebar::SCRATCH {
                     pidx += 1;
-                    tidx = 0;
+                    before = usize::MAX;
                     continue;
                 }
                 let Some(bucket) = g.threads_by_project.get(pid.as_str()) else {
                     pidx += 1;
-                    tidx = 0;
+                    before = usize::MAX;
                     continue;
                 };
                 let slice = bucket.as_slice();
-                if tidx >= slice.len() {
-                    pidx += 1;
-                    tidx = 0;
-                    continue;
-                }
-                let take = (slice.len() - tidx).min(budget);
-                for id in &slice[tidx..tidx + take] {
+                let end = before.min(slice.len());
+                before = end.saturating_sub(budget);
+                budget -= end - before;
+                for id in &slice[before..end] {
                     if crate::state::is_mail_run_id(id) {
                         continue;
                     }
@@ -225,11 +224,9 @@ async fn shell_local_raw(hub: &Hub, proj_ids: &[String]) -> Vec<(String, u32, u6
                     }
                     out.push((id.clone(), pidx as u32, ms(t.activity.max(t.created))));
                 }
-                tidx += take;
-                budget -= take;
-                if tidx >= slice.len() {
+                if before == 0 {
                     pidx += 1;
-                    tidx = 0;
+                    before = usize::MAX;
                 }
             }
         }
@@ -764,7 +761,10 @@ mod tests {
         moved.sort();
         assert_eq!(moved, [("t-0002".to_string(), 38), ("t-0039".to_string(), 2)]);
 
-        // A third change during attempt 2 finishes chunked (no unbounded lock hold) and deduplicates.
+        // On the last try move the first ID out, swapping the newest into its slot.
+        // That newest thread never moves, so no later push will put it back.
+        hub.commit(&json!({"$":"ThreadCreated","id":"unchanged","project":"p-00","title":"Most recent","at":2004})).await.unwrap();
+        let first = hub.model().await.threads_by_project["p-00"].as_slice()[0].clone();
         let read = shell_local_raw(&hub, &proj_ids);
         tokio::pin!(read);
         tokio::select! { biased; _ = &mut read => panic!("expected chunk yield 1"), _ = std::future::ready(()) => {} }
@@ -772,8 +772,12 @@ mod tests {
         tokio::select! { biased; _ = &mut read => panic!("expected chunk yield 2"), _ = std::future::ready(()) => {} }
         hub.commit(&json!({"$":"ThreadProjectSet","id":"t-0039","project":"p-00","at":2005})).await.unwrap();
         tokio::select! { biased; _ = &mut read => panic!("expected chunk yield 3"), _ = std::future::ready(()) => {} }
-        hub.commit(&json!({"$":"ThreadProjectSet","id":"t-0039","project":"p-39","at":2006})).await.unwrap();
+        hub.commit_many(&[
+            json!({"$":"ThreadProjectSet","id":"t-0039","project":"p-39","at":2006}),
+            json!({"$":"ThreadProjectSet","id":first,"project":"p-39","at":2006}),
+        ]).await.unwrap();
         let deduped = read.await;
+        assert!(deduped.iter().any(|(id, idx, _)| id == "unchanged" && *idx == 0), "newest thread which never moved was lost");
         let uniq: std::collections::HashSet<&str> = deduped.iter().map(|(id, _, _)| id.as_str()).collect();
         assert_eq!(uniq.len(), deduped.len(), "final chunked attempt must never emit duplicate thread IDs");
 
@@ -845,7 +849,7 @@ mod tests {
         let mut total_chunks = 0usize;
         for _ in 0..iters {
             let mut pidx = 0usize;
-            let mut tidx = 0usize;
+            let mut before = usize::MAX;
             total_chunks = 0;
             while pidx < proj_ids.len() {
                 total_chunks += 1;
@@ -854,11 +858,12 @@ mod tests {
                 let mut out = Vec::with_capacity(SHELL_THREAD_CHUNK);
                 while pidx < proj_ids.len() && budget > 0 {
                     let pid = &proj_ids[pidx];
-                    let Some(bucket) = m.threads_by_project.get(pid.as_str()) else { pidx += 1; tidx = 0; continue };
+                    let Some(bucket) = m.threads_by_project.get(pid.as_str()) else { pidx += 1; before = usize::MAX; continue };
                     let slice = bucket.as_slice();
-                    if tidx >= slice.len() { pidx += 1; tidx = 0; continue }
-                    let take = (slice.len() - tidx).min(budget);
-                    for id in &slice[tidx..tidx + take] {
+                    let end = before.min(slice.len());
+                    before = end.saturating_sub(budget);
+                    budget -= end - before;
+                    for id in &slice[before..end] {
                         if crate::state::is_mail_run_id(id) { continue }
                         if let Some(t) = m.threads.get(id.as_str()) {
                             if !t.deleted && !t.archived {
@@ -866,9 +871,7 @@ mod tests {
                             }
                         }
                     }
-                    tidx += take;
-                    budget -= take;
-                    if tidx >= slice.len() { pidx += 1; tidx = 0; }
+                    if before == 0 { pidx += 1; before = usize::MAX; }
                 }
                 std::hint::black_box(out);
                 new_max_chunk_ms = new_max_chunk_ms.max(tc.elapsed().as_secs_f64() * 1000.0);
