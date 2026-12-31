@@ -103,9 +103,13 @@ pub fn rehome(home: &Path, from: &str, to: &str, file: &str) -> std::io::Result<
 /// Removes what has waited longer than `keep` since its last piece, and folders left empty.
 pub fn sweep(home: &Path, keep: Duration) -> usize {
     let mut gone = 0;
+    if !std::fs::symlink_metadata(root(home)).is_ok_and(|m| m.is_dir()) { return 0 }
     for d in std::fs::read_dir(root(home)).into_iter().flatten().flatten() {
+        if !d.file_type().is_ok_and(|t| t.is_dir()) { continue }
         for f in std::fs::read_dir(d.path()).into_iter().flatten().flatten() {
-            let old = f.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e >= keep);
+            if !f.file_type().is_ok_and(|t| t.is_file()) { continue }
+            let _one = APPEND.lock().unwrap_or_else(|e| e.into_inner());
+            let old = std::fs::symlink_metadata(f.path()).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e >= keep);
             if old && std::fs::remove_file(f.path()).is_ok() { gone += 1 }
         }
         let _ = std::fs::remove_dir(d.path()); // only when empty
@@ -116,6 +120,17 @@ pub fn sweep(home: &Path, keep: Duration) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test] fn r120_waiting_sweep_stays_inside_real_folders() {
+        let home = crate::plat::tmp::dir("waiting-link");
+        let other = home.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("original"), b"keep").unwrap();
+        std::fs::create_dir_all(root(&home)).unwrap();
+        std::os::unix::fs::symlink(&other, root(&home).join("t1")).unwrap();
+        assert_eq!(sweep(&home, Duration::ZERO), 0);
+        assert_eq!(std::fs::read(other.join("original")).unwrap(), b"keep");
+    }
     const K: &str = "0123456789abcdef";
     async fn post(home: &Path, extra: &[(&str, &str)], body: &[u8], len: u64) -> (&'static str, Value) {
         let get = |k: &str| extra.iter().find(|(n, _)| *n == k).map(|(_, v)| v.to_string()).unwrap_or_else(|| match k { "thread" => "t1", "key" => K, "name" => "a b", "mime" => "image/png", _ => "" }.into());
