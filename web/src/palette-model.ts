@@ -430,6 +430,7 @@ export function filterPaletteItems(
     }
   }
 
+  const hubThreads = new Set((search?.threads ?? []).map((th) => th.id));
   const queryLow = trimmed.toLowerCase();
   const alnumQuery = !empty && isPureAsciiAlnum(queryLow);
   const kindOrder = (k: string, sc: number): number => {
@@ -448,6 +449,7 @@ export function filterPaletteItems(
       : (() => {
           const labelRank = rankLabelNorm(it.label, queryLow, alnumQuery);
           if (labelRank >= 1) return labelRank;
+          if (it.action.type === "thread" && hubThreads.has(it.action.id)) return 1; // its words stand apart in the title
           return it.place ? Math.min(1, rankLabelNorm(it.place, queryLow, alnumQuery)) : 0;
         })();
     if (score === 0) continue;

@@ -858,11 +858,15 @@ async fn search(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let q = s(p, "q").trim().to_lowercase(); let lim = limit_of(p, 30, 100); let arch = p["archived"] == true;
     if q.is_empty() { return Ok(json!({"threads":[],"projects":[]})) }
     let asks = open_ask_counts(hub);
+    let words = crate::session::search::words(&q);
     // Fast path: query PebbleIndex in policy State (zero 7,500-thread scan under hub.model().await)
     // Rank threads identically to GPUI's `present::sections::jump` (needs/running first, then newest activity).
     let indexed = crate::statehost::policies().and_then(|pol| pol.with_state(|st| {
+        // the words as they stand together, then the titles that have every one of them somewhere, as the desktop's search does
+        let mut held = std::collections::HashSet::new();
+        let apart = if words.iter().any(|w| *w != q) { st.pebble.search_titles(&words, arch, usize::MAX) } else { vec![] };
         let mut ranked: Vec<(u8, u8, u64, String)> = st.pebble.search_threads_with_project(&q, arch, usize::MAX)
-            .into_iter()
+            .into_iter().chain(apart).filter(|t| held.insert(t.id.as_str()))
             .filter_map(|t| {
                 let id = t.id.as_str();
                 if crate::state::visible::swarm_member(st, id) || st.pebble.is_bot_thread(id) { return None }
@@ -885,7 +889,7 @@ async fn search(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
             Some((tids, pids)) => (tids, pids),
             None => {
                 let mut ts: Vec<(u64, String)> = g.threads.iter()
-                    .filter(|(i, t)| !t.deleted && !crate::state::is_mail_run_id(i) && (arch || !t.archived) && (contains(&t.title, &q) || (t.project != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(&t.project) && g.projects.get(&t.project).map_or(false, |x| contains(&x.title, &q)))))
+                    .filter(|(i, t)| !t.deleted && !crate::state::is_mail_run_id(i) && (arch || !t.archived) && (contains(&t.title, &q) || { let l = t.title.to_lowercase(); words.iter().all(|w| l.contains(w.as_str())) } || (t.project != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(&t.project) && g.projects.get(&t.project).map_or(false, |x| contains(&x.title, &q)))))
                     .map(|(i, t)| (ms(t.activity.max(t.created)), i.clone())).collect();
                 ts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
                 let tids: Vec<String> = ts.into_iter().map(|(_, i)| i).collect();
