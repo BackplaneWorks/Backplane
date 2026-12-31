@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 968344,
+  "totalAssetGzipBytes": 968349,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1344,7 +1344,7 @@
     "web/src/sub-view.ts": "0ac8eda61f6b8da0da689bd8703e178b9466bc8eac9c5c5442c119e702d17a8b",
     "web/src/suggest.ts": "f2763f5e9ed22cb5d1602da1c398274a6c64ad37bab0e44fa27fd6037a26055d",
     "web/src/swarm-need.ts": "503bbf5ffe0389f068847571c792321b0ad5c8d26a18c73b8e41c0a8989e227f",
-    "web/src/swarm.ts": "e20860c2eb3853323edc82b2aa56570b9242994ed8c405bde7f05500c5c99033",
+    "web/src/swarm.ts": "723901300a65a3b73a4418a9706b68b170a11b96ff3f965158b42109867a9644",
     "web/src/thread-context.ts": "030eb1d8ad70ea03e48b631e6cac68607d58053c4805fa5f1f3b33b9237b76d6",
     "web/src/tz-dropdown.ts": "9da3639c435e44ce81a20751ec448db7510b2be0ab98d43e72b0b5f52cec57ec",
     "web/src/usage-chart-model.ts": "26191a929e4b78518845fe700a82b03da1213d3f8e54bb89b03863f665228900",
@@ -1434,9 +1434,9 @@
   },
   "outputs": {
     "assets/app.js": {
-      "bytes": 863548,
-      "gzipBytes": 261469,
-      "sha256": "93acbb81927062b8eea7991b15cd25964da4a8e12f905c9e56a54089f3188664"
+      "bytes": 863593,
+      "gzipBytes": 261474,
+      "sha256": "ef31711127e5621ad8d92fa40a934fe0358514422d9061d711c7a6ba4d3b86b1"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,
