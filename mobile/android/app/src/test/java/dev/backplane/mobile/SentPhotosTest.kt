@@ -45,10 +45,36 @@ class SentPhotosTest {
         dir.delete(); File(dir, "b.tmp/0").mkdirs(); File(dir, "b.tmp/0/x").writeText("x"); dir.setWritable(false); val ok = s.keep(message("b")); dir.setWritable(true)
         assertEquals(if (ok) listOf("b") else emptyList<String>(), s.of("h").map { it.clientId })
     }
-    /** The app ended while it was written, or while it was deleted: nothing half comes back, and nothing stays behind. */
-    @Test fun aHalfWrittenOneGoes() {
+    @Test fun aReadFailureLeavesTheMessageForLater() {
+        val s = SentPhotos(dir); s.keep(message("a")); s.keep(message("b"))
+        for ((name, hub) in listOf("a/message.json" to "other", "b/0" to "h")) {
+            val file = File(dir, name); val held = File(dir, "held")
+            assertTrue(file.renameTo(held))
+            assertFalse(s.of(hub).any { it.clientId == name.take(1) })
+            assertTrue(held.renameTo(file))
+            assertTrue(s.one(name.take(1))!!.pictures.first().bytes.contentEquals(message("x").pictures.first().bytes))
+        }
+    }
+    @Test fun oldStagingGoesButAnUnreadableMessageCanComeBack() {
+        val day = 86_400_000L
+        var clock = System.currentTimeMillis()
+        val s = SentPhotos(dir, 5_000) { clock }
+        assertTrue(s.keep(message("a", size = 3_000)))
+        val old = File(dir, "a"); val tmp = File(dir, "x.tmp")
+        assertTrue(tmp.mkdir()); File(tmp, "0").writeBytes(ByteArray(5000))
+        File(old, "0").writeBytes(ByteArray(2_900))
+        clock = maxOf(tmp.lastModified(), old.lastModified()) + day / 2
+        assertTrue(s.of("h").isEmpty()); assertTrue(tmp.exists())
+        clock += day
+        assertFalse(s.keep(message("b", size = 3_000))); assertFalse(tmp.exists())
+        clock += 14 * day
+        assertTrue(s.keep(message("b", size = 3_000)))
+        File(old, "0").writeBytes(ByteArray(3_000)); assertTrue(s.one("a") != null)
+        assertFalse(s.keep(message("c", size = 3_000)))
+    }
+    @Test fun aHalfWrittenOneStaysHidden() {
         val s = SentPhotos(dir); s.keep(message("a")); s.keep(message("b")); s.keep(message("c")); s.keep(message("d", 9))
         File(dir, "a").renameTo(File(dir, "a.tmp")); File(dir, "b/0").delete(); File(dir, "c/0").writeBytes(ByteArray(10))
-        assertEquals(listOf("d"), s.of("h").map { it.clientId }); assertEquals(listOf("d"), dir.list()!!.toList())
+        assertEquals(listOf("d"), s.of("h").map { it.clientId })
     }
 }
