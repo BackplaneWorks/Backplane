@@ -237,7 +237,7 @@ impl Press {
             Self::Simulate => this.open_simulation(cx),
             Self::SolidCraftFull => this.solidcraft_toggle_full(cx),
             // back to SolidCraft: its pane is made now, not on the hub's next change (which may never come: the hub's state did not change)
-            Self::MechView(native) => { super::viewer::set_mech_native(this, *native); if !*native { this.solidcraft_sync(cx); } cx.notify(); }
+            Self::MechView(native) => { super::viewer::set_mech_native(this, *native, cx); if !*native { this.solidcraft_sync(cx); } cx.notify(); }
             Self::FollowMode => {
                 let next = super::follow::toggle_mode();
                 if next == super::follow::Mode::Layer && this.data["thread"]["viewer"]["follow"]["paused"] == true {

@@ -2839,7 +2839,7 @@ impl Backplane {
             SolidCraftEvent::ViewNative(always) => {
                 // the default from now on: the hub's setting (Settings › CAD › Mech tab); this window switches at once either way
                 if *always { let _ = this.tx.try_send(Command::Action("setting".into(), "viewer.mech=backplane".into())); }
-                crate::screens::viewer::set_mech_native(this, true);
+                crate::screens::viewer::set_mech_native(this, true, cx);
                 cx.notify();
             }
         })
