@@ -80,10 +80,12 @@ pub fn line(a: &mut Acp, t: &OcpTurn, o: &Value) -> Out {
 }
 
 /// Oc.perm / Oc.config / Oc.args: the model and permissions as config (no flag takes them).
-pub fn config(model: &str, runtime: &str) -> String {
+/// What a company's policy takes away is `deny`, whatever the mode; `websearch` is named only then.
+pub fn config(model: &str, runtime: &str, denied: &super::Denied) -> String {
     let perm = match runtime { "approval-required" => "ask", "auto-accept-edits" => "edit", _ => "allow" };
     let mut m = Map::new(); if picked(model) { m.insert("model".into(), json!(model)); }
     m.insert("permission".into(), json!({"edit": if perm == "ask" { "ask" } else { "allow" }, "bash": if perm == "allow" { "allow" } else { "ask" }, "webfetch": if perm == "allow" { "allow" } else { "ask" }}));
+    for (no, k) in [(denied.write, "edit"), (denied.shell, "bash"), (denied.fetch, "webfetch"), (denied.search, "websearch")] { if no { m["permission"][k] = json!("deny"); } }
     Value::Object(m).to_string()
 }
 pub const GONE: &str = "opencode exited before the turn ended (is it signed in? run `opencode auth login`)";
@@ -93,7 +95,7 @@ pub struct OcDriver { pub turn: OcpTurn, pub a: Acp }
 impl OcDriver { pub fn new() -> OcDriver { OcDriver { turn: OcpTurn::default(), a: Acp::new() } } }
 impl Driver for OcDriver {
     fn argv(&self, _: &TurnIn) -> Vec<String> { vec!["acp".into()] }
-    fn env(&self, a: &TurnIn) -> Vec<(String, String)> { vec![("OPENCODE_CONFIG_CONTENT".into(), config(&a.model, &a.runtime))] }
+    fn env(&self, a: &TurnIn) -> Vec<(String, String)> { vec![("OPENCODE_CONFIG_CONTENT".into(), config(&a.model, &a.runtime, &a.denied))] }
     fn start(&mut self, a: &TurnIn) -> Vec<String> {
         self.turn = OcpTurn { acp: AcpTurn { cwd: a.cwd.clone(), mcp: a.mcp_url.clone(), prompt: a.prompt.clone(), text: a.text.clone(), session: a.session.clone(), ask: super::grok::asks(&a.runtime), servers: a.mcp.acp.clone() , model: String::new() }, model: a.model.clone() };
         vec![acp::init()]
@@ -186,9 +188,9 @@ mod tests {
     }
     #[test] fn rel_is_inside_the_threads_folder_only() { assert_eq!(rel("/tmp/p", "/tmp/p/x"), "x"); assert_eq!(rel("/tmp/p", "/tmp/pq/x"), "/tmp/pq/x"); }
     #[test] fn the_config_carries_the_model_and_permissions() {
-        assert_eq!(config("m/x", "approval-required"), r#"{"model":"m/x","permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}"#);
-        assert_eq!(config("", "auto-accept-edits"), r#"{"permission":{"edit":"allow","bash":"ask","webfetch":"ask"}}"#);
-        assert_eq!(config("default", "full-access"), r#"{"permission":{"edit":"allow","bash":"allow","webfetch":"allow"}}"#);
+        assert_eq!(config("m/x", "approval-required", &Default::default()), r#"{"model":"m/x","permission":{"edit":"ask","bash":"ask","webfetch":"ask"}}"#);
+        assert_eq!(config("", "auto-accept-edits", &Default::default()), r#"{"permission":{"edit":"allow","bash":"ask","webfetch":"ask"}}"#);
+        assert_eq!(config("default", "full-access", &Default::default()), r#"{"permission":{"edit":"allow","bash":"allow","webfetch":"allow"}}"#);
     }
 
     // ---- the laws: each a Rust test named after it ----
