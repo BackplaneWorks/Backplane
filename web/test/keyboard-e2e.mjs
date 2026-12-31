@@ -198,6 +198,28 @@ try {
   });
   assert.equal(await notice.textContent(), "");
   console.log("Only changes on the open thread announce a question or finish");
+
+  await page.mouse.move(1200, 700);
+  await page.evaluate(async () => {
+    const { ChatView } = await import("/chat.js");
+    document.body.innerHTML = '<div class="bp-center"></div>';
+    window.deletes = [];
+    const view = new ChatView(document.querySelector(".bp-center"), { onDeleteEntry: e => deletes.push(e.id) });
+    view.setThread(th, [{ id: "a", kind: "assistant", text: "Hello" }], false, null, null);
+  });
+  const trash = page.getByTestId("entry-delete-a");
+  assert.equal(await trash.count(), 1);
+  await page.getByRole("button", { name: "Reply", exact: true }).focus();
+  await press("Tab");
+  assert.ok(await trash.evaluate(el => el.matches(":focus-visible") && getComputedStyle(el).opacity === "1"));
+  await press("Enter");
+  assert.equal(await page.getByTestId("entry-delete-ask-a").count(), 1);
+  assert.deepEqual(await page.evaluate(() => deletes), []);
+  assert.equal(await page.locator(".bp-entry-del-ask button:last-child:focus").count(), 1);
+  await press("Shift+Tab");
+  await press("Space");
+  assert.deepEqual(await page.evaluate(() => deletes), ["a"]);
+  console.log("Tab reaches Delete and Enter still asks first");
 } finally {
   await browser.close();
 }
