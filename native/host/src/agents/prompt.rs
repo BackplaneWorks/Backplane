@@ -103,10 +103,7 @@ pub use super::world::has_hardware_intent;
 pub fn intent_md_has_hardware_intent(root: &str) -> bool {
     if root.is_empty() { return false }
     let path = std::path::Path::new(root).join(".backplane/intent.md");
-    let Ok(f) = std::fs::File::open(path) else { return false };
-    use std::io::Read;
-    let mut buf = Vec::new();
-    if f.take(8192).read_to_end(&mut buf).is_err() { return false }
+    let Ok(buf) = crate::plat::read_head(path, 8192) else { return false };
     let text = String::from_utf8_lossy(&buf);
     has_hardware_intent(&text)
 }

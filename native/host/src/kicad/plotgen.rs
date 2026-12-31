@@ -102,7 +102,7 @@ impl NetTheme {
         if path.is_empty() { return NetTheme::default(); }
         let low = path.to_ascii_lowercase();
         let Some(stem) = low.strip_suffix(".kicad_pcb").map(|s| &path[..s.len()]) else { return NetTheme::default(); };
-        let Ok(raw) = std::fs::read_to_string(format!("{stem}.kicad_pro")) else { return NetTheme::default(); };
+        let Ok(raw) = crate::plat::read_text(format!("{stem}.kicad_pro")) else { return NetTheme::default(); };
         Self::from_pro_str(&raw)
     }
 

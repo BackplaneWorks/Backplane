@@ -114,7 +114,7 @@ pub(super) fn drawing(path: &str, root: Option<&Path>) -> Settings {
         let p = project.unwrap_or_else(|| Path::new(&sheet).with_extension("kicad_pro"));
         version(&format!("{}{}", &path[..path.len()-sheet.len()], p.display()))
     } else {
-        project.and_then(|p| std::fs::read(p).ok()).unwrap_or_default()
+        project.and_then(|p| crate::plat::read_file(p).ok()).unwrap_or_default()
     };
     Settings::from_project(&raw)
 }

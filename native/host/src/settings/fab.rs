@@ -61,7 +61,7 @@ fn scs_validation(path: &str, o: &Value, root: Option<&Path>) -> String {
             let (Some(want), Some(f)) = (s["dfm"][key].as_str(), file.as_str()) else { continue };
             let rel = dir.join(f);
             if rel.is_absolute() || rel.components().any(|c| matches!(c, std::path::Component::ParentDir)) { v.push(format!("{path}: {f} is outside the project")); continue }
-            match std::fs::read(root.join(&rel)) {
+            match crate::plat::read_file(root.join(&rel)) {
                 Ok(b) => { use sha2::Digest; if hex::encode(sha2::Sha256::digest(&b)) != want { v.push(format!("{path}: {f} changed since its SendCutSend check: run the sendcutsend skill's fab again")) } }
                 Err(_) => v.push(format!("{path}: {f} is missing")),
             }
@@ -93,7 +93,7 @@ pub fn parts_in(files: &[(String, String)], root: Option<&Path>) -> Vec<Value> {
 /// The finish KiCad says for a fab file's board: its `source` board's stackup (from the fab file's folder), else the project's board's.
 pub fn board_finish(cwd: &Path, part: &Value, project_pcb: &str) -> Option<&'static str> {
     let path = part["path"].as_str().unwrap_or("");
-    let fab: Value = std::fs::read_to_string(cwd.join(path)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    let fab: Value = crate::plat::read_text(cwd.join(path)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let src = fab["source"].as_str().filter(|s| s.ends_with(".kicad_pcb") && crate::settings::order::safe(s));
     let dir = Path::new(path).parent().map(Path::to_path_buf).unwrap_or_default();
     src.and_then(|s| crate::fab::finish::of_pcb(&cwd.join(&dir).join(s))).or_else(|| (!project_pcb.is_empty()).then(|| crate::fab::finish::of_pcb(Path::new(project_pcb))).flatten())
@@ -333,8 +333,8 @@ pub async fn look(hub: &Arc<Hub>, thread: &str) -> Value {
 pub fn look_in(home: &Path, cwd: Option<&Path>, thread: &str, est_on: bool, server: &str, buy: &[String]) -> Value {
     prof!("fab.look_in");
     let Some(cwd) = cwd else { return card(thread, "", &[], 0, &Value::Null, est_on, &[], "", "") };
-    let intent = std::fs::read_to_string(cwd.join(".backplane/intent.md")).unwrap_or_default();
-    let files: Vec<(String, String)> = find_fab(cwd).into_iter().map(|p| { let t = std::fs::read_to_string(cwd.join(&p)).unwrap_or_default(); (p, t) }).collect();
+    let intent = crate::plat::read_text(cwd.join(".backplane/intent.md")).unwrap_or_default();
+    let files: Vec<(String, String)> = find_fab(cwd).into_iter().map(|p| { let t = crate::plat::read_text(cwd.join(&p)).unwrap_or_default(); (p, t) }).collect();
     let ps = parts_in(&files, Some(cwd));
     // the boards are read where `boards.list` reads them (files/misc.rs): a hardware project's main checkout, never the thread's code worktree,
     // which holds none. Both answers set the same `fab.boards` info, so a card read in the worktree emptied the viewer's Boards menu each time

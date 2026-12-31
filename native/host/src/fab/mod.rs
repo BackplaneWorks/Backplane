@@ -25,9 +25,9 @@ pub fn tools(hub: &Arc<Hub>, ag: &Arc<crate::agents::Agents>) { ag.add_tools(Arc
 
 /// The project's fab files (as settings::fab reads them) and the head of its KiCad board.
 fn project_inputs(root: &Path) -> (Vec<(String, String)>, String) {
-    let files = crate::settings::fab::find_fab(root).into_iter().map(|p| { let t = std::fs::read_to_string(root.join(&p)).unwrap_or_default(); (p, t) }).collect();
+    let files = crate::settings::fab::find_fab(root).into_iter().map(|p| { let t = crate::plat::read_text(root.join(&p)).unwrap_or_default(); (p, t) }).collect();
     let pcb = crate::files::kicad::project::read(&root.to_string_lossy()).pcb;
-    let head = std::fs::File::open(&pcb).ok().map(|f| { use std::io::Read; let mut s = Vec::new(); let _ = f.take(256 * 1024).read_to_end(&mut s); String::from_utf8_lossy(&s).into_owned() }).unwrap_or_default();
+    let head = crate::plat::read_head(&pcb, 256 * 1024).map(|s| String::from_utf8_lossy(&s).into_owned()).unwrap_or_default();
     (files, head)
 }
 pub fn choice(root: &Path) -> project::Choice { let (f, b) = project_inputs(root); project::choice_in(root, &f, &b, &store::ordering_fab()) }
@@ -54,7 +54,7 @@ pub fn view_in(home: &Path, root: Option<&Path>) -> Result<Value, String> {
     let c = choice(root);
     let p = profile_of(home, &c.fab)?;
     let mut v = view_of(&p, &c, home); v["fabs"] = json!(store::fabs(home)); v["kinds"] = json!(model::KINDS); v["gathered"] = gather::last(home, &p.fab);
-    if let Some((dru, plan)) = drc_plan(root, &p, &c) { let text = std::fs::read_to_string(&dru).unwrap_or_default(); let mut s = drc::status(&text, &plan); s["file"] = json!(rel(root, &dru)); v["drc"] = s }
+    if let Some((dru, plan)) = drc_plan(root, &p, &c) { let text = crate::plat::read_text(&dru).unwrap_or_default(); let mut s = drc::status(&text, &plan); s["file"] = json!(rel(root, &dru)); v["drc"] = s }
     Ok(v)
 }
 /// `p` from `root`, with "/" on every system (the project-relative form agents and clients read; Windows joined it with "\\")
@@ -63,8 +63,8 @@ fn rel(root: &Path, p: &Path) -> String { let s = p.strip_prefix(root).unwrap_or
 pub fn drc_plan(root: &Path, p: &Profile, c: &project::Choice) -> Option<(PathBuf, drc::Plan)> {
     let pro = crate::files::kicad::project::read(&root.to_string_lossy()).pro;
     let dru = drc::dru_path(&pro)?;
-    let rules = drc::project_rules(&std::fs::read_to_string(&pro).unwrap_or_default());
-    let text = std::fs::read_to_string(&dru).unwrap_or_default();
+    let rules = drc::project_rules(&crate::plat::read_text(&pro).unwrap_or_default());
+    let text = crate::plat::read_text(&dru).unwrap_or_default();
     let mut plan = drc::plan(p, c, &rules, &text);
     // an open KiCad that places new rules first takes the whole fab section ahead of the person's rules (drc::Plan.insert_first)
     crate::files::kicad::canonical::exact_name(&pro); // (this reads the project's files anyway)
@@ -156,7 +156,7 @@ pub async fn act_in(hub: &Arc<Hub>, root: Option<PathBuf>, a: &Value) -> Result<
                 project::write(r, &c, &fab, &kind, &options, &tier, p.rev)?;
                 // a rules file that has the fab's rules follows the new pick (below, through KiCad when it is open)
                 let mut v = view_in(&home, Some(r))?;
-                if drc_plan(r, &p, &choice(r)).map_or(false, |(dru, _)| drc::present(&std::fs::read_to_string(&dru).unwrap_or_default())) { v["_rewrite"] = json!(true) }
+                if drc_plan(r, &p, &choice(r)).map_or(false, |(dru, _)| drc::present(&crate::plat::read_text(&dru).unwrap_or_default())) { v["_rewrite"] = json!(true) }
                 Ok(v)
             }
             x => Err(format!("unknown action {x:?}: get, pick, seen, drc or refresh")),

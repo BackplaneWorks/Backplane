@@ -1725,7 +1725,7 @@ fn file_page(kind: &str, abs: &str) -> Value {
             } else {
                 use std::io::Read;
                 let mut b = Vec::new();
-                if std::fs::File::open(abs).map(|f| f.take(256 << 10).read_to_end(&mut b)).is_ok() {
+                if crate::plat::open_file(abs).map(|f| f.take(256 << 10).read_to_end(&mut b)).is_ok() {
                     let base = crate::md::doc::Base::for_file(std::path::Path::new(abs));
                     let blocks = std::sync::Arc::new(crate::md::nodes_json(&crate::md::doc::render(&String::from_utf8_lossy(&b), &base)));
                     {

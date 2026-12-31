@@ -302,7 +302,7 @@ async fn drawing_step(stage: &str, pcb: &str, tag: &str, commit: &str) -> Result
     if pcb.is_empty() { return Ok(vec![]) }
     let (stage, pcb, tag, commit) = (stage.to_string(), pcb.to_string(), tag.to_string(), commit.to_string());
     tokio::task::spawn_blocking(move || {
-        let board = std::fs::read(&pcb).map_err(|e| format!("drawings: the board could not be read: {e}"))?;
+        let board = crate::plat::read_file(&pcb).map_err(|e| format!("drawings: the board could not be read: {e}"))?;
         let (f, name) = (drawings::facts(&board), release::stem(&pcb));
         let m = drawings::Meta { name: &name, tag: &tag, commit: &commit };
         for (kind, bytes) in [("fabrication", drawings::fabrication(&f, &m)), ("drill", drawings::drill(&f, &m))] {

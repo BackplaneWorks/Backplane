@@ -43,7 +43,7 @@ impl Sums {
     }
     /// A file's cksum and size. It is opened each time (it may have become unreadable), and read when its stamp is new.
     fn sum(&self, path: &Path) -> Option<(u32, u64)> {
-        let mut f = File::open(path).ok()?;
+        let mut f = crate::plat::open_file(path).ok()?;
         let (now, before) = (SystemTime::now(), stamp(&f)?);
         if let Some((s, sum)) = self.kept.lock().unwrap_or_else(|e| e.into_inner()).get(path) { if *s == before { return Some((*sum, s.len)) } }
         let (sum, len) = cksum(&mut f).ok()?;

@@ -48,7 +48,7 @@ fn board_of(root: &Path, order: &Path, p: &Value) -> Result<Option<PathBuf>, Str
     let mut hits: Vec<&String> = all.iter().filter(|b| { let s = split(b).1; named(&s) && Some(s.len()) == long }).collect();
     if hits.is_empty() { hits = all.iter().collect() }
     if hits.len() > 1 {
-        let dirs: Vec<String> = super::fab::find_fab(root).into_iter().filter(|f| std::fs::read_to_string(root.join(f)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|j| j["name"].is_string() && j["name"] == p["name"]))
+        let dirs: Vec<String> = super::fab::find_fab(root).into_iter().filter(|f| crate::plat::read_text(root.join(f)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).is_some_and(|j| j["name"].is_string() && j["name"] == p["name"]))
             .map(|f| f.rsplit_once('/').map_or(String::new(), |x| x.0.to_string())).collect();
         hits.retain(|b| dirs.contains(&split(b).0));
     }

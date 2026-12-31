@@ -157,9 +157,9 @@ where F: Fn(&'static str, Value) -> Fut, Fut: std::future::Future<Output = Value
     let mut root = root.clone();
     if root["sheet_path"]["path"].as_array().map_or(true, Vec::is_empty) {
         // the project's top-level sheet first (KiCad keys the hierarchy by it: Hubble_DK's differs from its file's uuid), else the file's
-        let top = root_file.and_then(|f| std::fs::read_to_string(std::path::Path::new(f).with_extension("kicad_pro")).ok())
+        let top = root_file.and_then(|f| crate::plat::read_text(std::path::Path::new(f).with_extension("kicad_pro")).ok())
             .and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["sheets"][0][0].as_str().map(str::to_string));
-        if let Some(u) = top.or_else(|| root_file.and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| root_uuid(&t))) { root["sheet_path"]["path"] = json!([{"value": u}]); }
+        if let Some(u) = top.or_else(|| root_file.and_then(|f| crate::plat::read_text(f).ok()).and_then(|t| root_uuid(&t))) { root["sheet_path"]["path"] = json!([{"value": u}]); }
     }
     let mut docs = vec![root.clone()]; let mut i = 0;
     while i < docs.len() && docs.len() < 400 {
@@ -353,7 +353,7 @@ fn match_close(t: &str) -> usize {
     t.len()
 }
 /// The schematic's sheet files (the root and every .kicad_sch beside it).
-fn sheet_texts(sch: &str) -> Vec<String> { super::savegate::files_of(sch).iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect() }
+fn sheet_texts(sch: &str) -> Vec<String> { super::savegate::files_of(sch).iter().filter_map(|f| crate::plat::read_text(f).ok()).collect() }
 /// What the panel says when other instances take the value too.
 pub fn shared_note(refs: &[String], shared: &[String]) -> Option<String> {
     (!shared.is_empty()).then(|| format!("{} sits in a sheet used more than once, and KiCad keeps one value per symbol there: {} has it too", refs.join(", "), shared.join(", ")))

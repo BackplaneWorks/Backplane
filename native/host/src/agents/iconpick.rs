@@ -109,7 +109,7 @@ impl Agents {
     async fn icon_pick(&self, id: &str) {
         let (title, root) = { let w = self.world().await; (w.projects.get(id).map(|p| p.0.clone()).unwrap_or_default(), w.roots.get(id).cloned().unwrap_or_default()) };
         let (r, t2) = (root.clone(), title.clone());
-        let text = tokio::task::spawn_blocking(move || { let p = Path::new(&r); let intent = std::fs::read_to_string(p.join(".backplane/intent.md")).map(|m| intent_part(&m)).unwrap_or_default(); input(&t2, &r, &intent, &entries(p)) }).await.unwrap_or_default();
+        let text = tokio::task::spawn_blocking(move || { let p = Path::new(&r); let intent = crate::plat::read_text(p.join(".backplane/intent.md")).map(|m| intent_part(&m)).unwrap_or_default(); input(&t2, &r, &intent, &entries(p)) }).await.unwrap_or_default();
         // on a Claude login that can take it, in the failover's order (the default login may be out for the week while a named account is not)
         match self.shot_healthy(textgen::TITLE_MODEL, &system(), &text, &format!("icons: {id} ({title})")).await {
             Some(a) => {

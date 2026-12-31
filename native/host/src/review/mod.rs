@@ -96,9 +96,9 @@ pub fn md(run: &Value, notes: &str) -> String {
 
 /// Everything a run reads that is not the hub's: the project's files.
 fn read_files(root: &Path) -> (Vec<(String, String)>, String, String) {
-    let files: Vec<(String, String)> = crate::settings::fab::find_fab(root).into_iter().map(|p| { let t = std::fs::read_to_string(root.join(&p)).unwrap_or_default(); (p, t) }).collect();
+    let files: Vec<(String, String)> = crate::settings::fab::find_fab(root).into_iter().map(|p| { let t = crate::plat::read_text(root.join(&p)).unwrap_or_default(); (p, t) }).collect();
     let f = crate::files::kicad::project::read(&root.to_string_lossy());
-    (files, std::fs::read_to_string(&f.pcb).unwrap_or_default(), f.pcb)
+    (files, crate::plat::read_text(&f.pcb).unwrap_or_default(), f.pcb)
 }
 /// Findings that name a symbol by reference (the BOM's) get its KIID and sheet path from the schematic, so they show as markers on it.
 fn place_symbols(fs: &mut [Finding], root: &str) {
@@ -142,7 +142,7 @@ fn newest_outputs_for(root: &Path, pcb: Option<&str>) -> (Option<checks::Outputs
     let Some((_, d)) = chosen else { return (None, None) };
     let rel = |p: &Path| p.strip_prefix(&bound).unwrap_or(p).to_string_lossy().replace('\\', "/");
     let names: Vec<String> = std::fs::read_dir(&d).map(|r| r.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
-    let drills = names.iter().filter(|n| n.ends_with(".drl") || n.ends_with(".xln")).map(|n| (n.clone(), std::fs::read_to_string(d.join(n)).unwrap_or_default())).collect();
+    let drills = names.iter().filter(|n| n.ends_with(".drl") || n.ends_with(".xln")).map(|n| (n.clone(), crate::plat::read_text(d.join(n)).unwrap_or_default())).collect();
     // the placement file: beside the Gerbers or one folder up (a CPL or -pos/-top-pos csv)
     let pos = [d.clone(), d.parent().map(Path::to_path_buf).unwrap_or_default()].iter().find_map(|dd| std::fs::read_dir(dd).ok()?.flatten().map(|e| e.path()).find(|p| { let n = p.file_name().map(|n| n.to_string_lossy().to_ascii_lowercase()).unwrap_or_default(); n.ends_with(".csv") && (n.contains("cpl") || n.contains("pos")) }))
         .and_then(|p| Some((rel(&p), std::fs::read_to_string(&p).ok()?)));
@@ -582,7 +582,7 @@ pub async fn run(hub: &Arc<Hub>, root: &Path, scope: &str) -> Result<Value, Stri
         if let Some(n) = not_run { v["not_run"] = json!(n) }
         if let Some(p) = parts { v["parts"] = p }
         // the agent-judged section stays while the design is the one it judged
-        if let Some(old) = std::fs::read_to_string(r.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) { if old["judged"]["fingerprint"] == json!(fp) { v["judged"] = old["judged"].clone() } }
+        if let Some(old) = crate::plat::read_text(r.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) { if old["judged"]["fingerprint"] == json!(fp) { v["judged"] = old["judged"].clone() } }
         keep(&r, &v)?;
         Ok(v)
     }).await.map_err(|_| "the review failed".to_string())??;
@@ -719,12 +719,12 @@ pub async fn publish_checks(hub: &Arc<Hub>, pro: &str, run: &Value) {
 pub fn info_key(pro: &str) -> String { format!("review.{}", crate::files::kicad::kserve::digest(pro)) }
 /// The last run kept in the project, whatever design it was of: its summary (no findings).
 pub fn last(root: &Path) -> Value {
-    let Some(v) = std::fs::read_to_string(root.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Value::Null };
+    let Some(v) = crate::plat::read_text(root.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { return Value::Null };
     json!({"at": v["at"], "scope": v["scope"], "verdict": v["verdict"], "counts": v["counts"], "by_source": v["by_source"], "skipped": v["skipped"], "took_ms": v["took_ms"], "parts_line": parts_line(&v)})
 }
 /// Only an order review checks the quote options. A newer save or full run cannot stand in for it.
 fn kept_order(root: &Path, fingerprint: &str) -> Option<Value> {
-    let v: Value = serde_json::from_str(&std::fs::read_to_string(root.join(FILE)).ok()?).ok()?;
+    let v: Value = serde_json::from_str(&crate::plat::read_text(root.join(FILE)).ok()?).ok()?;
     (v["scope"] == "order" && v["fingerprint"].as_str()? == fingerprint).then_some(v)
 }
 /// The kept order review, when it is of the design as it is now: by its fingerprint, and by the files its DRC and ERC ran on. A run kept
@@ -755,7 +755,7 @@ pub async fn judged_evidence(root: &Path) -> Result<Value, String> {
         let sheets = crate::files::kicad::bompanel::read_sheets(&sch);
         let texts: Vec<String> = sheets.iter().map(|s| String::from_utf8_lossy(&s.text).into_owned()).collect();
         let parts = crate::files::kicad::bom::parts(&crate::files::kicad::bompanel::project_name(&f.pro), &sheets);
-        let pcb = std::fs::read_to_string(&f.pcb).unwrap_or_default();
+        let pcb = crate::plat::read_text(&f.pcb).unwrap_or_default();
         let (ev, more) = judged::evidence(&parts, &texts, &pcb, 24);
         Ok(json!({"scope": "judged", "parts": ev, "more": more, "how": judged::HOW, "answer_with": "design_review_judged {findings: [{reference, pin?, severity, title, detail, page, confidence, fix?}], checked: [references], unchecked: [references]}"}))
     }).await.map_err(|_| "failed".to_string())?
@@ -769,7 +769,7 @@ pub async fn judged_record(hub: &Arc<Hub>, root: &Path, a: &Value) -> Result<Val
     let (r, fs2, c2, u2) = (root.to_path_buf(), fs.clone(), checked.clone(), unchecked.clone());
     let v = tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let fp = crate::settings::order::fingerprint(&r);
-        let mut v = std::fs::read_to_string(r.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(json!({"findings": [], "skipped": [], "counts": {}, "verdict": "ok"}));
+        let mut v = crate::plat::read_text(r.join(FILE)).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).unwrap_or(json!({"findings": [], "skipped": [], "counts": {}, "verdict": "ok"}));
         v["judged"] = json!({"at": crate::agents::now_s(), "fingerprint": fp, "findings": fs2.iter().map(fd::to_json).collect::<Vec<_>>(), "checked": c2, "unchecked": u2, "counts": fd::counts(&fs2).to_json()});
         std::fs::create_dir_all(r.join(".backplane")).map_err(|e| e.to_string())?;
         std::fs::write(r.join(FILE), serde_json::to_string(&v).unwrap_or_default() + "\n").map_err(|e| e.to_string())?;

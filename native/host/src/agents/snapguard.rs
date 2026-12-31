@@ -529,7 +529,7 @@ pub async fn design_losses(top: &str, reference: &str) -> Vec<String> {
         let Some(old) = git::show(&gd, &format!("{reference}:{d}")).await else { continue };
         let sch = d.ends_with(".kicad_sch");
         let before = sn::count_items(&String::from_utf8_lossy(&old), sch);
-        let now = std::fs::read_to_string(std::path::Path::new(top).join(&d)).ok();
+        let now = crate::plat::read_text(std::path::Path::new(top).join(&d)).ok();
         match now {
             None if before > 0 => out.push(format!("{d} was deleted")),
             Some(t) => { if let Some(l) = sn::mass_loss(&d, before, sn::count_items(&t, sch)) { out.push(l) } }

@@ -220,7 +220,7 @@ pub fn annotate(l: &mut Value, hist: &HashMap<String, Vec<Value>>) {
 pub fn boards_of(pro: &str) -> u64 {
     let Some(dir) = std::path::Path::new(pro).parent() else { return 1 };
     crate::settings::fab::find_fab(dir).into_iter()
-        .filter_map(|rel| serde_json::from_str::<Value>(&std::fs::read_to_string(dir.join(rel)).ok()?).ok())
+        .filter_map(|rel| serde_json::from_str::<Value>(&crate::plat::read_text(dir.join(rel)).ok()?).ok())
         .find(|v| crate::fab::model::KINDS.contains(&v["kind"].as_str().unwrap_or("")) && v["order"] != false)
         .and_then(|v| v["qty"].as_u64()).filter(|q| *q > 0).unwrap_or(1)
 }

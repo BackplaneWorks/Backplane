@@ -690,7 +690,7 @@ fn cached_parse_file(path: &Path, is_board: bool) -> (Option<FileStamp>, Option<
             return (Some(stamp), Some(Arc::clone(hit)));
         }
     }
-    let Ok(b) = std::fs::read(path) else { return (Some(stamp), None) };
+    let Ok(b) = crate::plat::read_file(path) else { return (Some(stamp), None) };
     #[cfg(test)]
     XPROBE_PARSE_COUNT.set(XPROBE_PARSE_COUNT.get() + 1);
     let (mut refs, mut nets) = (BTreeSet::new(), BTreeSet::new());
@@ -1091,7 +1091,7 @@ fn sheet_uses(root: &Path, texts: &mut HashMap<PathBuf, Vec<u8>>) -> Vec<SheetUs
     fn walk(file: PathBuf, ids: String, names: String, above: &mut Vec<PathBuf>, texts: &mut HashMap<PathBuf, Vec<u8>>, kids: &mut HashMap<PathBuf, (String, Vec<[String; 3]>)>, out: &mut Vec<SheetUse>) {
         if above.contains(&file) || above.len() > 32 || out.len() >= 4096 { return }
         if !texts.contains_key(&file) {
-            let Ok(b) = std::fs::read(&file) else { return };
+            let Ok(b) = crate::plat::read_file(&file) else { return };
             let mut own = (String::new(), vec![]);
             for f in sexpr::forms(&b).unwrap_or_default() {
                 if f.starts_with(b"(uuid") { own.0 = sexpr::parse(f).arg(0).to_string() }
