@@ -233,7 +233,7 @@ fn wait_all(w: &World, profiles: &[Value], from: &str, cur_id: &str, cur_epoch: 
         else if until > 0 { format!("Every {} account is out{list}. Continuing at {}, when the first one resets.", w.provider, rules::when(&w.zone(), until, at)) } else { format!("Every {} account is out{list} and no reset time is known. Waiting for you.", w.provider) };
     let mut rec = json!({"target":from,"reset":until,"reason":if signin { "sign-in expired" } else if retry { "could not start here" } else { "account usage limit" }});
     if retry { rec["retry"] = json!(true) }
-    if signin { rec["signin"] = json!(cur_id) }
+    if signin { rec["signin"] = json!(cur_id); rec["signinEpoch"] = json!(cur_epoch) }
     let mut events = vec![set(&format!("provider.resume.{th}"), &rec.to_string(), at)];
     if until == 0 { events.push(json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":at})) } // nothing will start it again: its task and launcher hear it stopped
     events.push(act_row(th, "warn", "provider-wait", &say, at));
@@ -725,6 +725,14 @@ async fn go_on(ag: &Arc<Agents>, th: &str, msg: &str, retry: bool, early: bool, 
     let hub = ag.hub.clone();
     let (provider, model) = { let m = hub.model().await; match m.threads.get(th) { Some(t) => (t.provider.clone(), t.model.clone()), None => return } };
     let mut w = world_of(&hub, th, provider, model).await;
+    // The sign-in may have changed after the ticker collected this wait.
+    let wait: Value = serde_json::from_str(&hub.setting(&format!("provider.resume.{th}")).await.unwrap_or_default()).unwrap_or_default();
+    if !wait["refusedEpoch"].is_null() { return }
+    if let Some(id) = wait["signin"].as_str() {
+        let (bound, epoch) = w.binding();
+        let p = accounts::profile(&w.get("accounts.inventory"), id);
+        if bound != id || !accounts::matches_epoch(&p, &json!(epoch)) { return }
+    }
     w.now = now_s; w.settings.remove(&tried_key(th)); // a window reset: every account may be asked again
     let mut step = next(&w);
     let target_provider = match &step {
@@ -787,7 +795,7 @@ pub const SIGNIN_TEXT: &str = "[Backplane] This account was signed in again afte
 pub fn signin_ready(f: &ResumeFacts, rec: &Value, profile: &str) -> bool {
     !profile.is_empty() && rec["signin"].as_str() == Some(profile) && f.exists && f.live && !(f.held || f.dormant || f.ephemeral) && f.interrupted && f.pending == 0 && rec["target"].as_str().unwrap_or("") == f.target
 }
-/// An account whose sign-in had expired is connected again (accounts_hub `found`): every thread its expiry stopped goes on, on that account at its new epoch, with the
+/// An account whose sign-in had expired is connected again (accounts_hub `found`): only threads waiting for this proven login go on, with the
 /// conversation handed over (a new sign-in is a new store: the old native session is not there). A person's pin on the account moves to the new epoch with it.
 pub(crate) async fn signed_in(ag: &Arc<Agents>, profile: &str, now_s: u64) -> usize {
     let hub = ag.hub.clone();
@@ -825,6 +833,20 @@ pub(crate) async fn signed_in(ag: &Arc<Agents>, profile: &str, now_s: u64) -> us
         let rec: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
         if rec["signin"].as_str() != Some(profile) { continue }
         if ag.rests(&th).await || !signin_ready(&resume_facts(&hub, &th).await, &rec, profile) { continue }
+        // Older waits have no epoch. Only the binding of this very profile
+        // can supply it. A later choice of another profile takes precedence.
+        let bound: Value = serde_json::from_str(&hub.setting(&accounts::binding_key(&th, &provider)).await.unwrap_or_default()).unwrap_or_default();
+        let saved = rec.get("signinEpoch").unwrap_or(&bound["epoch"]);
+        if bound["id"] != profile || bound["epoch"] != *saved || !accounts::matches_epoch(&p, saved) {
+            if rec["refusedEpoch"] != epoch {
+                let mut wait = rec.clone();
+                wait["refusedEpoch"] = json!(epoch);
+                wait["reason"] = json!(super::accounts_io::IDENTITY_CHANGED);
+                let _ = hub.commit_many(&[set(&k, &wait.to_string(), now_s),
+                    act_row(&th, "warn", "account", super::accounts_io::IDENTITY_CHANGED, now_s)]).await;
+            }
+            continue
+        }
         let chosen = hub.setting(&accounts::chosen_key(&th, &provider)).await.unwrap_or_default();
         let c: Value = serde_json::from_str(&chosen).unwrap_or(Value::Null);
         if c["by"] == "person" && c["id"] == profile { let _ = hub.commit_many(&[set(&accounts::chosen_key(&th, &provider), &accounts::chosen_show(profile, epoch, "person", c["who"].as_str().unwrap_or(""), now_s), now_s)]).await; }
@@ -1588,7 +1610,7 @@ pub struct ResumeFacts { pub exists: bool, pub live: bool, pub held: bool, pub d
 /// record's target is still the thread's current provider/model (a person who changed it is not resumed on the old one).
 pub fn resume_ready(f: &ResumeFacts, rec: &Value, now: u64) -> bool {
     let reset = rec["reset"].as_u64().unwrap_or(0);
-    f.exists && f.live && !(f.held || f.dormant || f.ephemeral) && f.interrupted && reset > 0 && now >= reset && f.pending == 0 && rec["target"].as_str().unwrap_or("") == f.target
+    rec["refusedEpoch"].is_null() && f.exists && f.live && !(f.held || f.dormant || f.ephemeral) && f.interrupted && reset > 0 && now >= reset && f.pending == 0 && rec["target"].as_str().unwrap_or("") == f.target
 }
 pub const RESUME_TEXT: &str = "[Backplane] The provider's reported limit reset has arrived. Continue from your last step. Check completed tool results and any work still running before repeating an action.";
 /// The same for a wait on a start that failed here (`on_missing`): nothing reset, the start is tried again.
@@ -1997,7 +2019,11 @@ mod tests {
         match next(&lim_w) { Next::Wait { events, .. } => { let rec: Value = serde_json::from_str(events[0]["value"].as_str().unwrap()).unwrap(); assert!(rec["signin"].is_null()) } n => panic!("{n:?}") }
     }
     #[test] fn a_sign_in_goes_on_with_exactly_the_threads_it_stopped() {
-        let r = json!({"target":"claude/opus","reset":0,"signin":"w"});
+        let r = json!({"target":"claude/opus","reset":0,"signin":"w","signinEpoch":2});
+        assert!(accounts::matches_epoch(&json!({"epoch":2}), &r["signinEpoch"]));
+        assert!(accounts::matches_epoch(&json!({"epoch":4,"sameEpochs":[2]}), &r["signinEpoch"]));
+        assert!(!accounts::matches_epoch(&json!({"epoch":4,"sameEpochs":[3]}), &r["signinEpoch"]));
+        assert!(!accounts::matches_epoch(&json!({"epoch":4}), &Value::Null));
         assert!(signin_ready(&facts(), &r, "w")); assert!(!signin_ready(&facts(), &r, "p"), "another account's"); assert!(!signin_ready(&facts(), &rec(0), "w"), "a limit's wait");
         assert!(!signin_ready(&ResumeFacts { pending: 1, ..facts() }, &r, "w"), "the person queued something: theirs goes first");
         assert!(!signin_ready(&ResumeFacts { target: "claude/sonnet".into(), ..facts() }, &r, "w"), "the person changed it"); assert!(!signin_ready(&ResumeFacts { interrupted: false, ..facts() }, &r, "w"));
@@ -2006,6 +2032,8 @@ mod tests {
     fn facts() -> ResumeFacts { ResumeFacts { exists: true, live: true, interrupted: true, target: "claude/opus".into(), ..Default::default() } }
     fn rec(reset: u64) -> Value { json!({"target":"claude/opus","reset":reset,"reason":"x"}) }
     #[test] fn a_resume_waits_for_exactly_an_interrupted_thread_whose_reset_has_come_and_whose_target_is_unchanged() {
+        let mut refused = rec(50); refused["refusedEpoch"] = json!(3);
+        assert!(!resume_ready(&facts(), &refused, 51));
         assert!(resume_ready(&facts(), &rec(50), 50), "the reset has come");
         assert!(!resume_ready(&facts(), &rec(51), 50), "not yet"); assert!(!resume_ready(&facts(), &rec(0), 50), "an unknown reset waits for the person");
         for (name, f) in [("completed", ResumeFacts { interrupted: false, ..facts() }), ("held", ResumeFacts { held: true, ..facts() }), ("dormant", ResumeFacts { dormant: true, ..facts() }),

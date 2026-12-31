@@ -1,6 +1,8 @@
 # Goal
 Reach full feature parity with today's Backplane on a Rust hub and native apps (GPUI desktop, SwiftUI, Compose), keeping for small pure rules and today's layout and theme.
 
+Keep Claude defaults across refreshes and repeat sign-ins only when the account and organization match. Recover provable stale selections and refuse changed identities before failover.
+
 # Parts
 GPUI experiment — native/gpui/ — Rust desktop client; software, nothing to order.
 iOS experiment — mobile/ios/ — native SwiftUI iPhone/iPad app, separate experimental identity; nothing to order.

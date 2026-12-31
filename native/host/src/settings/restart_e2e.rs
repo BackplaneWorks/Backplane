@@ -292,7 +292,7 @@ async fn the_retire_watch_cuts_a_turn_running_on_the_changed_account_but_not_one
     let end = Instant::now() + Duration::from_secs(30); while b.turns().len() <= before { assert!(Instant::now() < end, "{:?} {:?}", up.mgr.runs_on(&tid(0)), lines(&up.hub, &tid(0))); tokio::time::sleep(Duration::from_millis(20)).await }
     assert_eq!(b.turns()[before]["who"], "w@x.com"); assert_eq!(up.mgr.runs_on(&tid(0)).as_deref(), Some(ps[0].0.as_str()), "and the hub knows it runs on Work");
     let store = std::fs::read_dir(home.join("providers/accounts-v1").join(&ps[0].0)).unwrap().flatten().map(|e| e.path()).find(|p| p.join("login.json").exists()).expect("Work's store");
-    std::fs::write(store.join("login.json"), json!({"email":"someone-else@x.com"}).to_string()).unwrap();
+    std::fs::write(store.join("login.json"), json!({"email":"someone-else@x.com","accountUuid":"other","orgUuid":"o1"}).to_string()).unwrap();
     let s = up.mgr.request(&json!({"op":"status","profile":ps[0].0})).await; assert_eq!(s["error"], "", "{s}");
     // two watches at once (the hub's own 1-second loop is one more): the turn is cut once, not once for each that read it as running
     { let (snap, ag) = (up.mgr.snapshot(), Some(up.ag.clone())); tokio::join!(accounts_hub::found(&up.hub, &ag, &snap), accounts_hub::found(&up.hub, &ag, &snap)); }
@@ -301,8 +301,10 @@ async fn the_retire_watch_cuts_a_turn_running_on_the_changed_account_but_not_one
     quiet(&up.mgr, &threads(1)).await; let _ = std::fs::remove_file(b.rec.join("mode.w@x.com"));
     let cuts = lines(&up.hub, &tid(0)).iter().filter(|l| cut(l)).count();
     assert_eq!(cuts, 1, "cut once: {:?}", lines(&up.hub, &tid(0)));
-    // the next start: Work is not the account the thread chose any more, so it goes to Personal, where a routine check is running: the start waits for it (launch_plan
-    // waits out a check), running and on no login, and the watch runs then
+    // A changed login cannot trigger failover. Disconnect the test profile
+    // to exercise the separate unavailable-account route during a check.
+    let gone = up.mgr.request(&json!({"op":"disconnect","profile":ps[0].0})).await;
+    assert_eq!(gone["error"], "", "{gone}");
     assert!(up.mgr.hold_check(&ps[1].0).await, "Personal comes free for the check");
     let before = b.turns().len();
     // deliver returns once the turn's events are durable (guard_turn_start answers early), so the actor continues and blocks in launch_plan on Personal's check
@@ -456,10 +458,10 @@ async fn an_account_signed_in_again_as_the_same_login_keeps_its_threads_and_the_
     let up = boot(&home, &b).await; all(&up.hub, &threads(1), "completed", 60).await; up.ag.stop(BUB_T).await.unwrap();
     let (dk, bk) = ("account.default.claude", ac::binding_key(&tid(0), "claude"));
     let moved = || lines(&up.hub, &tid(0)).iter().filter(|l| l.starts_with("Started on Personal")).count();
-    // the login it had did not say whose it is: nothing moves, as before
+    // Status alone supplied both IDs before the first re-login.
     let e = sign_in(&up, &b, &work, "w@x.com").await; assert_eq!(e, ps[0].1 + 1);
-    assert_eq!(up.hub.setting(dk).await.unwrap(), ac::binding_show(&work, ps[0].1), "unproven: outdated, and left");
-    assert_eq!(say(&up, &b, "m-1", "first").await["who"], "p0@x.com"); assert_eq!(moved(), 1);
+    assert_eq!(up.hub.setting(dk).await.unwrap(), ac::binding_show(&work, e), "both IDs match");
+    assert_eq!(say(&up, &b, "m-1", "first").await["who"], "w@x.com"); assert_eq!(moved(), 0);
     // the person says it is still the one, for new threads and for this one, and signs in once more: the same login
     let set = |k: &str, v: String| json!({"$":"SettingSet","key":k,"value":v,"at":now()});
     up.hub.commit_many(&[set(dk, ac::binding_show(&work, e)), set(&bk, ac::binding_show(&work, e)), set(&ac::chosen_key(&tid(0), "claude"), ac::chosen_show(&work, e, "person", "", 1))]).await.unwrap();
@@ -467,14 +469,19 @@ async fn an_account_signed_in_again_as_the_same_login_keeps_its_threads_and_the_
     assert_eq!(up.hub.setting(dk).await.unwrap(), ac::binding_show(&work, e), "the default moved with the inventory");
     let t = say(&up, &b, "m-2", "second").await;
     assert_eq!((t["who"].as_str().unwrap(), t["resume"].as_str().unwrap()), ("w@x.com", ""), "on its own account, in a new session: {t}");
-    assert!(t["text"].as_str().unwrap().contains("first"), "with the conversation: {t}"); assert_eq!(moved(), 1, "no other account took it");
+    assert!(t["text"].as_str().unwrap().contains("first"), "with the conversation: {t}"); assert_eq!(moved(), 0, "no other account took it");
     assert_eq!(up.hub.setting(&bk).await.unwrap(), ac::binding_show(&work, e)); assert_eq!(up.hub.setting(&accounts_hub::fallback_key(&tid(0))).await.unwrap_or_default(), "");
     let pin: Value = serde_json::from_str(&up.hub.setting(&ac::chosen_key(&tid(0), "claude")).await.unwrap()).unwrap(); assert_eq!((pin["epoch"].clone(), pin["by"].clone()), (json!(e), json!("person")), "still the person's pick");
-    assert_ne!(say(&up, &b, "m-3", "third").await["home"], "", "and it goes on there"); assert_eq!(moved(), 1);
+    assert_ne!(say(&up, &b, "m-3", "third").await["home"], "", "and it goes on there"); assert_eq!(moved(), 0);
     // somebody else signs in to it: the default and the thread stay on the login they were given, which is gone
     sign_in(&up, &b, &work, "z@x.com").await;
     assert_eq!(up.hub.setting(dk).await.unwrap(), ac::binding_show(&work, e), "another login: outdated, and left");
-    assert_eq!(say(&up, &b, "m-4", "fourth").await["who"], "p0@x.com"); assert_eq!(moved(), 2);
+    let before = b.turns().len();
+    up.ag.deliver_person(&tid(0), "m-4", "fourth", vec![]).await.unwrap();
+    all(&up.hub, &[tid(0)], "failed", 60).await;
+    assert!(lines(&up.hub, &tid(0)).iter().any(|l| l.contains(super::accounts_io::IDENTITY_CHANGED)));
+    assert_eq!(b.turns().len(), before, "no turn on the new identity or a fallback");
+    assert_eq!(moved(), 0);
     assert_eq!(up.hub.setting(&bk).await.unwrap(), ac::binding_show(&work, e));
     up.ag.shutdown(); let _ = std::fs::remove_dir_all(&home);
 }

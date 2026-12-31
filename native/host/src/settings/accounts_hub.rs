@@ -142,7 +142,7 @@ pub fn changes(get: &dyn Fn(&str) -> String, snapshot: &Value, at: u64) -> Vec<V
             let saved: Value = serde_json::from_str(&get(&key)).unwrap_or(Value::Null);
             let id = saved["id"].as_str().unwrap_or("").to_string();
             if let Some(p) = profiles.iter().find(|p| !id.is_empty() && p["id"] == id.as_str()) {
-                if saved["epoch"].is_u64() && p["sameEpochs"].as_array().is_some_and(|a| a.contains(&saved["epoch"])) { out.push(set(&key, accounts::binding_show(&id, p["epoch"].as_u64().unwrap_or(0)))) }
+                if p["provider"] == provider && p["epoch"] != saved["epoch"] && accounts::matches_epoch(p, &saved["epoch"]) { out.push(set(&key, accounts::binding_show(&id, p["epoch"].as_u64().unwrap_or(0)))) }
                 continue
             }
             let known = !id.is_empty() && accounts::profile(&get("accounts.inventory"), &id)["id"].as_str() == Some(id.as_str());
@@ -432,7 +432,7 @@ pub async fn found_seen(hub: &Arc<Hub>, agents: &Option<Arc<Agents>>, snapshot: 
     if !snapshot["error"].as_str().unwrap_or("").is_empty() { return }
     let (_, back) = signin_steps(seen, snapshot);
     let profiles = snapshot["profiles"].as_array().cloned().unwrap_or_default();
-    // back: the alert is over, and every thread the expiry stopped goes on
+    // back: the alert is over. Only threads with a matching sign-in resume
     for id in &back {
         let provider = profiles.iter().find(|p| p["id"] == id.as_str()).and_then(|p| p["provider"].as_str()).unwrap_or("").to_string();
         let akey = alert_key(&provider);
