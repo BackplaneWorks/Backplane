@@ -674,6 +674,8 @@ html, body {
   animation: bpw-indeterminate 1.2s ease-in-out infinite;
 }
 
+@media (prefers-reduced-motion: reduce) { .bpw-progress-bar { animation: none; margin-inline: auto; } }
+
 @keyframes bpw-indeterminate {
   0% { transform: translateX(-100%); }
   100% { transform: translateX(260%); }

@@ -3342,6 +3342,7 @@ dialog.bp-modal-backdrop::backdrop, dialog.bp-palette-backdrop::backdrop { backg
 .bp-ap-bar-fill { height: 100%; width: 0; background: var(--accent); transition: width 0.2s linear; }
 .bp-ap-bar.indeterminate .bp-ap-bar-fill { position: absolute; width: 30%; animation: bp-ap-slide 1.2s ease-in-out infinite; }
 @keyframes bp-ap-slide { from { left: -30%; } to { left: 100%; } }
+@media (prefers-reduced-motion: reduce) { .bp-ap-bar.indeterminate .bp-ap-bar-fill { animation: none; left: 35%; } }
 .bp-ap-notes { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--dim); }
 
 /* Thread context inspector */
@@ -5721,6 +5722,7 @@ body.bp-popout-body { margin: 0; overflow: hidden; background: var(--view); }
 .bp-btn-busy { display:inline-flex; align-items:center; gap:6px; opacity:0.72; cursor:progress; }
 .bp-btn-busy::before { content:""; width:10px; height:10px; border:1.5px solid currentColor; border-right-color:transparent; border-radius:50%; animation:bp-btn-spin 0.75s linear infinite; }
 @keyframes bp-btn-spin { to { transform:rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .bp-btn-busy::before { animation: none; } }
 .bp-device-code { width:fit-content; margin:8px 0; padding:8px 12px; background:var(--raise); border:1px solid var(--line); }
 .bp-device-code code { font-size:20px; letter-spacing:2px; user-select:all; }
 .bp-ready-check { margin:4px 0; justify-content:space-between; border-bottom:1px solid var(--line); padding:4px 0; }

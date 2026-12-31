@@ -19,6 +19,7 @@
 .bp-mp-spin { position: absolute; width: 26px; height: 26px; border: 2px solid rgba(255,255,255,.25); border-top-color: #fff; border-radius: 50%; animation: bp-mp-spin .8s linear infinite; pointer-events: none; }
 .bp-mp-spin[hidden] { display: none; animation: none; }
 @keyframes bp-mp-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .bp-mp-spin { animation: none; } }
 .bp-mp-name { padding: 7px 10px 0; font: 12px var(--mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp-mp-bar { display: flex; align-items: center; gap: 2px; flex: none; min-width: 0; height: 34px; padding: 0 6px; background: var(--panel); border-top: 1px solid var(--line); }
 .bp-mp.is-audio .bp-mp-bar { border-top: 0; }
