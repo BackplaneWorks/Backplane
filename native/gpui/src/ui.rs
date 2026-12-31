@@ -1651,8 +1651,7 @@ impl Render for Backplane {
         let (lights, strips) = (sh::lights(window), hub_strip.is_some() || self.screens.devbar.is_some());
         let inset = if lights && !strips { sh::LIGHTS } else { 0. };
         let (shell_crew, top_crew) = if shell { (top_crew, None) } else { (None, top_crew) };
-        let shell_top = if shell { vec![sh::top(self, inset, shell_crew, window, cx), sh::tools(self, shell_page_up, cx)] } else { vec![] };
-        let shell_status = shell.then(|| sh::status(self, self.status == "Connected", lights, cx));
+        let shell_top = if shell { vec![sh::top(self, inset, self.status == "Connected", waiting, shell_crew, window, cx), sh::tools(self, shell_page_up, cx)] } else { vec![] };
         let shell_menu = if shell { sh::menu(self, window, cx) } else { None };
         let thread = &self.data["thread"];
         let dictating = self.screens.voice.views.get(&self.selected).map_or(false, |v| v["on"] == true);
@@ -2420,7 +2419,6 @@ impl Render for Backplane {
                 .child(div().w(px(72.)).h_full().flex_shrink_0().relative().when(shell, |d| d.absolute()).child(art::probe("rail")).children(crate::perf::mark("rail")).border_l_1().border_color(c("rule")).flex().flex_col().pt(px(4.)).pb_2().when(kscreen || sc_full, |d| d.w(px(0.)).border_l_0().py_0().overflow_hidden()).when(tools_only && !kscreen, |d| d.w(px(0.)).border_l_0().py_0())
                     .map(|d| if kscreen || sc_full { d } else if tools_only { d.child(div().absolute().top(crate::scale::tpx(5.)).right(px(8.)).flex().gap_1().children(rail_tools)) }
                         else { d.child(rail_sections(self.screens.rail_scroll.clone(), reveal, rail_pages, rail_tools, c("rail-rule"))) })))
-            .children(shell_status)
             // the one-time telemetry notice (screens/tmnotice.rs)
             .children({ let (n, shown) = (self.screens.tm_notice.clone(), self.screens.tm_shown.clone()); crate::screens::tmnotice::strip(cx, n.as_ref(), &shown, light) })
             // the one-time notice that the hub no longer pushes on its own (#1171)

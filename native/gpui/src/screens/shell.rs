@@ -490,11 +490,17 @@ fn corner_glyph_metrics(bar_h: f32, btn_h: f32, base_r: f32) -> (f32, f32) {
     (radius, gap)
 }
 /// Along the top of the window: the menus, the design's pages, the command bar. `inset`: room for the window's buttons (LIGHTS), or 0.
-pub fn top(app: &mut Backplane, inset: f32, top_crew: Option<AnyElement>, window: &mut Window, cx: &mut Context<Backplane>) -> AnyElement {
+pub fn top(app: &mut Backplane, inset: f32, connected: bool, waiting: bool, top_crew: Option<AnyElement>, window: &mut Window, cx: &mut Context<Backplane>) -> AnyElement {
     let l = Look::of(app.light()); let k = kind(app, cx);
+    let dot_tok = if waiting { "accent" } else if connected { "ok" } else { "bad" };
+    let conn_tip = if waiting { crate::i18n::t("gpui.startup.hub") } else if connected { trs("Connected") } else { trs("Not connected") };
     let mut row = crate::ui::over_window(div().id("shell-top").occlude(), cx).flex_none().h(l.h(34.)).w_full().flex().items_center().bg(l.bar()).map(theme::heads).child(crate::art::probe("shell:top"))
         .when(inset > 0., |d| d.child(drags(div().id("shell-lights")).flex_none().h_full().w(px(inset))))
-        .child(div().id("shell-mark").flex_none().h_full().px(px(10.)).flex().items_center().cursor_pointer().child(crate::art::logo(l.light, 17., "shell-logo")).on_click(cx.listener(|this, _, w, cx| press(this, "ui:splash", w, cx))));
+        .child(div().id("shell-mark").flex_none().h_full().px(px(10.)).flex().items_center().cursor_pointer()
+            .tooltip(crate::keys::tip_raw(&conn_tip, "", l.light))
+            .child(div().relative().size(px(17.)).child(crate::art::logo(l.light, 17., "shell-logo"))
+                .child(div().absolute().right(px(-2.)).bottom(px(-1.)).size(px(6.)).rounded_full().bg(l.c(dot_tok))))
+            .on_click(cx.listener(|this, _, w, cx| press(this, "ui:splash", w, cx))));
     let titles = app.screens.shell.titles.clone();
     for (i, (name, _)) in menus(&k).into_iter().enumerate() {
         let on = app.screens.shell.menu == Some(i); let t = titles.clone();
@@ -916,15 +922,16 @@ pub fn stage(app: &mut Backplane, page: AnyElement, cx: &mut Context<Backplane>)
         area = area.child(s);
     }
     col = col.child(area.child(div().flex_1().min_w_0().h_full().relative().overflow_hidden().child(page)));
+    if app.screens.shell.kicad || matches!(k.as_str(), "PCB" | "SCH") || !app.screens.shell.error.is_empty() { // i18n-ok: wire frame kind
+        col = col.child(stage_status(app, &l, &k, &st, cx));
+    }
     col.into_any_element()
 }
 
-/// Along the bottom: the keys that work now, what KiCad has to say, and how the design stands. `curved`: windowed macOS with 16 px bottom bezel corners.
-pub fn status(app: &mut Backplane, connected: bool, curved: bool, cx: &mut Context<Backplane>) -> AnyElement {
-    let l = Look::of(app.light()); let k = kind(app, cx); let st = app.screens.shell.state();
-    let pad_x = if curved { 18. } else { 10. };
-    let mut row = div().id("shell-status").flex_none().h(l.h(if curved { 27. } else { 25. })).w_full().px(px(pad_x)).flex().items_center().gap(px(12.)).overflow_hidden().text_size(tpx(12.)).bg(l.c("bg")).border_t_1().border_color(l.c("rule")).text_color(l.c("dim")).child(crate::art::probe("shell:status"));
-    let keys: &[(&str, &str)] = match k.as_str() { "PCB" => &[("M", "Move"), ("R", "Rotate"), ("X", "Route"), ("F", "Flip"), ("V", "Via"), ("E", "Properties")], "SCH" => &[("M", "Move"), ("R", "Rotate"), ("W", "Wire"), ("A", "Symbol"), ("L", "Label"), ("E", "Properties")], _ => &[] }; // i18n-ok: drawn through trs
+/// Along the bottom of the Board / Schematic stage: canvas hotkeys, KiCad jobs/errors, cursor coordinates, selection, and checks.
+fn stage_status(app: &mut Backplane, l: &Look, k: &str, st: &Value, cx: &mut Context<Backplane>) -> AnyElement {
+    let mut row = crate::ui::over_window(div().id("shell-status").occlude(), cx).flex_none().h(l.h(25.)).w_full().px(px(10.)).flex().items_center().gap(px(12.)).overflow_hidden().text_size(tpx(12.)).bg(l.c("panel")).border_t_1().border_color(l.c("rule")).text_color(l.c("dim")).child(crate::art::probe("shell:status"));
+    let keys: &[(&str, &str)] = match k { "PCB" => &[("M", "Move"), ("R", "Rotate"), ("X", "Route"), ("F", "Flip"), ("V", "Via"), ("E", "Properties")], "SCH" => &[("M", "Move"), ("R", "Rotate"), ("W", "Wire"), ("A", "Symbol"), ("L", "Label"), ("E", "Properties")], _ => &[] }; // i18n-ok: drawn through trs
     for (key, what) in keys { row = row.child(div().flex_none().flex().items_center().gap(px(5.)).child(div().px(px(5.)).py(px(1.)).bg(l.c("raise")).rounded(l.r(3.)).text_color(l.c("text")).font_weight(FontWeight::BOLD).child(*key)).child(trs(what))); }
     if !app.screens.shell.error.is_empty() { row = row.child(with_rect(div().id("shell-error"), || "shell:error".into()).min_w_0().h(l.h(19.)).px(px(7.)).flex().items_center().gap(px(6.)).rounded(l.r(2.)).bg(l.c("bad").opacity(0.16)).border_1().border_color(l.c("bad").opacity(0.5)).cursor_pointer().text_color(l.c("bad"))
         .child(one_line(app.screens.shell.error.clone())).child(l.ic("x", 11., "bad")).on_click(cx.listener(|this, _, _, cx| { this.screens.shell.error.clear(); cx.notify(); }))); }
@@ -940,7 +947,7 @@ pub fn status(app: &mut Backplane, connected: bool, curved: bool, cx: &mut Conte
     if let Some((text, tone)) = super::mgmt_checks::chip_for(&app.screens.mgmt.checks, &app.screens.shell.project) {
         row = row.child(with_rect(div().id("shell-checks"), || "shell:checks".into()).flex_none().cursor_pointer().text_color(l.c(tone)).hover(|s| s.text_color(l.c("text"))).child(text).on_click(cx.listener(|this, _, _, cx| open_panel(this, "checks", cx))));
     }
-    row.child(div().flex_none().flex().items_center().gap(px(5.)).child(div().size(px(7.)).rounded_full().bg(l.c(if connected { "ok" } else { "bad" }))).child(trs(if connected { "Connected" } else { "Not connected" }))).into_any_element() // i18n-ok: drawn through trs
+    row.into_any_element()
 }
 // The docks ----------------------------------------------------------------------------------------------------------------------
 
@@ -963,7 +970,7 @@ fn keep(app: &mut Backplane) { let t = dock(app).text(); if app.local.dock != t 
 /// The room for the docks this frame: as measured last, and grown or shrunk with the window since, so nothing lags a window being resized.
 fn area(app: &Backplane, window: &Window) -> R {
     let v = window.viewport_size(); let v = (f32::from(v.width), f32::from(v.height)); let (r, at) = app.screens.shell.area.get();
-    let r = if at.0 > 0. { R { w: r.w + v.0 - at.0, h: r.h + v.1 - at.1, ..r } } else { let s = crate::scale::s(); R::new(0., 72. * s, v.0, v.1 - 97. * s) };
+    let r = if at.0 > 0. { R { w: r.w + v.0 - at.0, h: r.h + v.1 - at.1, ..r } } else { let s = crate::scale::s(); R::new(0., 72. * s, v.0, v.1 - 72. * s) };
     R::new(r.x + gap(), r.y + gap(), (r.w - 2. * gap()).max(1.), (r.h - 2. * gap()).max(1.))
 }
 fn last_area(app: &Backplane) -> R { let (r, _) = app.screens.shell.area.get(); R::new(r.x + gap(), r.y + gap(), (r.w - 2. * gap()).max(1.), (r.h - 2. * gap()).max(1.)) }
