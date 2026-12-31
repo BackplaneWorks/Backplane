@@ -102,10 +102,17 @@ pub fn take(store: &Store) {
     }
 }
 
+fn to_check(spare: &Path) -> bool { FOLDS.iter().any(|f| spare.join(format!("{}.taken", f.file)).exists()) }
+/// A fold or a check runs on this home, or a check is still to come: one more would wait for the disk with it, or end it.
+pub fn busy(home: &Path) -> bool {
+    let spare = home.join(DIR);
+    to_check(&spare) || std::fs::OpenOptions::new().read(true).write(true).open(spare.join("lock")).is_ok_and(|f| !crate::plat::hub::lock(&f))
+}
+
 /// The files this start took, compared with a whole fold of the log: in a process of its own at idle priority, once the hub has served for a while. It ends with the hub.
 pub fn check_taken(home: &Path) {
     let spare = home.join(DIR); let home = home.to_path_buf();
-    let any = move || FOLDS.iter().any(|f| spare.join(format!("{}.taken", f.file)).exists());
+    let any = move || to_check(&spare);
     if !any() { return }
     let wait = Duration::from_secs(std::env::var("BACKPLANE_PREFOLD_CHECK_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(120));
     // (the thread that starts the process stays for its whole life: Linux ends the process with it)

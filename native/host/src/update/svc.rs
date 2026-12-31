@@ -151,7 +151,9 @@ pub struct Updates { bundles: super::bundles::Schedule, st: Mutex<Status>, worki
     /// A download that stopped goes on at this time, not before (0: none).
     next: Mutex<u64>,
     /// The staged build that was given its fold (`fold.rs`): one for each, however it ended. `no_fold`: switched off.
-    folded: Mutex<String>, no_fold: bool }
+    folded: Mutex<String>, no_fold: bool,
+    /// One fold at a time: held by the one that runs. `since`: the first tick of this hub's clock.
+    folding: tokio::sync::Mutex<()>, since: std::sync::OnceLock<std::time::Instant> }
 impl Updates {
     fn hold(&self, hub: &Hub) -> Option<(No, String)> {
         let pending = self.local_hold.lock().unwrap().clone();
@@ -322,9 +324,25 @@ impl Updates {
     /// The staged build folds the log for its start, once, while this hub serves. "Update now" does without, and ends one that runs; so does a build no longer wanted.
     /// Nothing here can fail an update: whatever happens, the pass goes on.
     async fn fold(&self, hub: &Arc<Hub>, b: &Path, tag: &str, channel: &str, silent: bool, cap: std::time::Duration) {
-        if self.no_fold || self.forced.load(SeqCst) || std::mem::replace(&mut *self.folded.lock().unwrap(), tag.to_string()) == tag { return }
+        if self.no_fold || self.forced.load(SeqCst) { return }
+        let _one = self.folding.lock().await; // (`early` ends at once when the build is no longer "ready", and lets go)
+        if std::mem::replace(&mut *self.folded.lock().unwrap(), tag.to_string()) == tag { return }
         // "waiting": the state in which the clients offer Update now
         self.tell(hub, |s| { s.state = "waiting".into(); s.available = tag.to_string(); s.note = format!("Downloaded {tag} — getting ready to install."); }).await;
+        self.folds(hub, b, tag, cap, || self.unwanted(hub, channel, silent)).await;
+    }
+    /// A build that waits for the person's word folds as well, so that "Update now" finds it done: once for each, when this hub has been up for a while and no fold or check of ours runs or is
+    /// still to come. The state stays "ready". It ends when the build is no longer that; what is saved stays, and whichever fold comes next goes on from there.
+    async fn early(&self, hub: &Arc<Hub>, b: &Path, up: std::time::Duration, cap: std::time::Duration) {
+        let ready = || { let s = self.st.lock().unwrap(); (s.state == "ready").then(|| s.available.clone()) };
+        let Some(tag) = ready() else { return };
+        if self.no_fold || up < fold::SETTLED || self.forced.load(SeqCst) || *self.folded.lock().unwrap() == tag || crate::prefold::busy(&hub.cfg.home) { return }
+        let Ok(_one) = self.folding.try_lock() else { return };
+        *self.folded.lock().unwrap() = tag.clone();
+        if self.folds(hub, b, &tag, cap, || std::future::ready(ready().as_ref() != Some(&tag))).await { self.folded.lock().unwrap().clear() }
+    }
+    /// Starts the fold and waits for its end. True: it was ended before its own, by "Update now" or because `over` said so (asked once a second).
+    async fn folds<F: std::future::Future<Output = bool>>(&self, hub: &Arc<Hub>, b: &Path, tag: &str, cap: std::time::Duration, over: impl Fn() -> F) -> bool {
         let stop = Arc::new(AtomicBool::new(false));
         let mut end = fold::start(&b.join("builds").join(tag).join(format!("backplane-hub{}", std::env::consts::EXE_SUFFIX)), &hub.cfg.home, cap, stop.clone());
         let mut looks = 0u32;
@@ -332,12 +350,13 @@ impl Updates {
             r = &mut end => break r.unwrap_or_else(|_| "did not start: no thread".into()),
             _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {
                 looks += 1;
-                if !self.forced.load(SeqCst) && (looks % 10 != 0 || !self.unwanted(hub, channel, silent).await) { continue }
+                if !self.forced.load(SeqCst) && (looks % 10 != 0 || !over().await) { continue }
                 stop.store(true, SeqCst); // killed within 50 ms; one the kernel is slow to end is not waited for
                 break tokio::time::timeout(std::time::Duration::from_secs(1), &mut end).await.ok().and_then(Result::ok).unwrap_or_else(|| "ended for the update".into())
             }
         } };
         eprintln!("update: {tag} folding the log before the switch: {how}");
+        stop.load(SeqCst)
     }
     /// The build is staged: the guard is asked for it, once no turn runs.
     async fn hand_over(&self, hub: &Arc<Hub>, tag: String, now: u64) {
@@ -412,6 +431,7 @@ impl Ticker for Hourly {
     fn tick<'a>(&'a self, hub: &'a Arc<Hub>, now_s: u64) -> Fut<'a, Vec<Value>> {
         Box::pin(async move {
             self.0.bundles.check(hub, now_s);
+            let up = self.0.since.get_or_init(std::time::Instant::now).elapsed();
             // a wish waits for the turns and open dialogs to end here, not by asking the feed each minute: GitHub allows 60 unsigned calls an hour
             let last = *self.0.last.lock().unwrap();
             let silent_on = Updates::silent(hub).await;
@@ -423,6 +443,9 @@ impl Ticker for Hourly {
             if !silent_on && !wanted && due(now_s, last) && !off() { if let Some(b) = builds() { let _ = tokio::task::spawn_blocking(move || part::forget(&b)).await; } }
             let go = (silent_on && (due(now_s, last) || next != 0)) || (wanted && idle);
             if go { let (u, h) = (self.0.clone(), hub.clone()); tokio::spawn(async move { u.pass(&h, now_s).await; }); }
+            else if !off() { if let Some(b) = builds() {
+                let (u, h) = (self.0.clone(), hub.clone()); tokio::spawn(async move { u.early(&h, &b, up, fold::CAP).await; });
+            } }
             vec![]
         })
     }
@@ -562,6 +585,35 @@ mod tests {
         // switched off
         let (n, u) = (starts().len(), Updates { no_fold: true, ..Default::default() }); u.fold(&hub, &b, "v1", "beta", true, cap).await; assert_eq!(starts().len(), n);
         assert!(fold::off(Some("1".into())) && !fold::off(Some("".into())) && !fold::off(None));
+    }
+    /// A build that waits for the person's word is folded beforehand: once, not in a hub's first minutes, not beside another fold or before a check, and "Update now" ends it.
+    #[cfg(unix)] #[tokio::test] async fn a_build_that_waits_for_the_person_folds_too() {
+        use crate::{hub::Cfg, presenter::Canned}; use std::{os::unix::fs::PermissionsExt, time::{Duration, Instant}};
+        let d = crate::plat::tmp::dir("upd-early"); let (home, b, ran) = (d.join("home"), d.join("b"), d.join("ran")); fs::create_dir_all(&home).unwrap();
+        let hub = Hub::start(Cfg { home: home.clone(), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let spare = home.join(crate::prefold::DIR); fs::create_dir_all(&spare).unwrap(); // (a start without checkpoints takes it away)
+        let build = |tag: &str, does: &str| { let p = b.join("builds").join(tag); fs::create_dir_all(&p).unwrap(); let p = p.join("backplane-hub");
+            fs::write(&p, format!("#!/bin/sh\necho \"$$ $*\" >> '{}'\n{does}\n", ran.display())).unwrap(); fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap(); };
+        let starts = || lines_of(&ran); let gone = |line: &str| !crate::plat::proc::alive(line.split(' ').next().unwrap().parse().unwrap());
+        let (cap, up) = (Duration::from_secs(30), fold::SETTLED); let u = Updates::default(); let state = || u.st.lock().unwrap().state.clone();
+        let is = |state: &'static str, tag: &'static str| u.tell(&hub, move |s| { s.state = state.into(); s.available = tag.into(); });
+        for tag in ["v1", "v2"] { build(tag, "exit 0") }
+        for other in ["idle", "available", "downloading", "waiting", "installing"] { is(other, "v1").await; u.early(&hub, &b, up, cap).await; } assert!(starts().is_empty(), "only a build that is here and waits");
+        is("ready", "v1").await; u.early(&hub, &b, up - Duration::from_secs(1), cap).await; assert!(starts().is_empty(), "the hub has just started");
+        fs::write(spare.join("agents.json.taken"), "").unwrap(); u.early(&hub, &b, up, cap).await; assert!(starts().is_empty(), "a file this start took is checked first"); fs::remove_file(spare.join("agents.json.taken")).unwrap();
+        { let f = fs::File::create(spare.join("lock")).unwrap(); assert!(crate::plat::hub::lock(&f)); u.early(&hub, &b, up, cap).await; assert!(starts().is_empty(), "another fold runs"); }
+        for _ in 0..3 { u.early(&hub, &b, up, cap).await; } assert_eq!(starts().len(), 1, "once"); assert!(starts()[0].contains(" --prefold ")); assert_eq!(state(), "ready", "the person sees what they saw");
+        // the automatic update of the same build finds it done; a newer one is folded for itself
+        u.fold(&hub, &b, "v1", "stable", true, cap).await; assert_eq!(starts().len(), 1); is("ready", "v2").await; u.early(&hub, &b, up, cap).await; assert_eq!(starts().len(), 2);
+        // Update now ends it at once
+        build("v3", "exec sleep 60"); is("ready", "v3").await;
+        let begun = |n: usize| async move { while starts().len() < n { tokio::time::sleep(Duration::from_millis(20)).await } };
+        let press = async { begun(3).await; u.forced.store(true, SeqCst); Instant::now() };
+        let (_, t) = tokio::join!(u.early(&hub, &b, up, cap), press); assert!(t.elapsed() < Duration::from_secs(2) && gone(starts().last().unwrap()));
+        u.early(&hub, &b, up, cap).await; assert_eq!(starts().len(), 3, "and none is started then"); u.forced.store(false, SeqCst);
+        // an automatic update that comes meanwhile waits for it to let go, and goes on with it
+        is("ready", "v3").await; let auto = async { begun(4).await; build("v3", "exit 0"); is("verifying", "v3").await; u.fold(&hub, &b, "v3", "stable", true, cap).await; };
+        tokio::join!(u.early(&hub, &b, up, cap), auto); assert_eq!(starts().len(), 5); assert!(gone(&starts()[3]));
     }
     /// A turn that began during the fold holds the switch, as one that began during the download does.
     #[tokio::test] async fn a_turn_begun_during_the_fold_still_decides() {
