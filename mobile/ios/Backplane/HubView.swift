@@ -116,7 +116,7 @@ struct DataAlertsBanner: View {
     private var short: some View {
         let words = Text(Tr.t("Bub can alert you when a thread needs you.")).dui(13).foregroundStyle(BackplaneDesign.text)
         let allow = Button { Task { await client.enablePush(ask: true) } } label: {
-            Text(Tr.t("Allow alerts")).dui(13, weight: .semibold).foregroundStyle(BackplaneDesign.accent).lineLimit(1).fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            Text(Tr.t("Allow alerts")).dui(13, weight: .semibold).foregroundStyle(BackplaneDesign.accent).lineLimit(typeSize.isAccessibilitySize ? 2 : 1).multilineTextAlignment(.leading).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("alerts.allow")
         let later = Button { client.alertsLater() } label: {
             Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle())
@@ -131,7 +131,7 @@ struct DataAlertsBanner: View {
         .padding(.leading, 12).frame(maxWidth: .infinity, alignment: .leading).background(BackplaneDesign.raised)
     }
     var body: some View {
-        if client.alertsAsk && client.conn == .online, dense, !typeSize.isAccessibilitySize { short }
+        if client.alertsAsk && client.conn == .online, dense { short }
         else if client.alertsAsk && client.conn == .online {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .top, spacing: 8) {
