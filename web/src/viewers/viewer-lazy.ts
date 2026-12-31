@@ -22,6 +22,40 @@ function loadPane(load: Load): Promise<Mount> {
   return loaded;
 }
 
+export interface ViewerNetInfo {
+  saveData?: boolean;
+  effectiveType?: string;
+}
+
+export function shouldPrefetchViewer(conn?: ViewerNetInfo | null): boolean {
+  const c = conn !== undefined
+    ? conn
+    : (typeof navigator !== "undefined" ? (navigator as Navigator & { connection?: ViewerNetInfo }).connection : undefined);
+  if (!c) return true;
+  if (c.saveData) return false;
+  if (c.effectiveType === "2g" || c.effectiveType === "slow-2g") return false;
+  return true;
+}
+
+export function prefetchViewerPane(load: Load = fetchChunk, conn?: ViewerNetInfo | null): void {
+  if (loaded || !shouldPrefetchViewer(conn)) return;
+  void loadPane(load).catch(() => {});
+}
+
+export class ViewerPrefetchGate {
+  private baseDone = false;
+  private threadDrawn = false;
+  private scheduled = false;
+  constructor(private readonly schedule: (run: () => void) => void, private readonly prefetch: () => void) {}
+  markBasePrefetched(): void { this.baseDone = true; this.maybeRun(); }
+  markFirstThreadDrawn(): void { this.threadDrawn = true; this.maybeRun(); }
+  private maybeRun(): void {
+    if (this.scheduled || !this.baseDone || !this.threadDrawn) return;
+    this.scheduled = true;
+    this.schedule(this.prefetch);
+  }
+}
+
 /** `ready` runs once the pane's own elements are in `container`. `load` is the tests'. */
 export function mountViewerPane(container: HTMLElement, api: ViewerHostApi, ready?: () => void, load: Load = fetchChunk): ReturnType<Mount> {
   let pane: ReturnType<Mount> | null = null;
