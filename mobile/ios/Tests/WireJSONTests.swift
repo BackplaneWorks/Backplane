@@ -263,5 +263,12 @@ for raw in ["{}", #"{"title":null,"count":null,"open":null}"#, #"{"title":[],"co
 let filled = WireJSON.decode(frame(#"{"title":"Board","count":4.5,"open":true}"#), as: SparseRow.self)
 check(filled?.title == "Board" && filled?.count == 4 && filled?.open == true, "filled row and fractional count", "")
 
+let launchedEntry = WireJSON.decode(frame(#"{"id":"say1","kind":"assistant","text":"On it","at":1700000000000,"launched":[{"threadId":"t1","title":"Fix rail","projectName":"Board","label":"%Board · Fix rail","url":"backplane://thread/t1"},{"threadId":"t1","title":"Dup"},{"threadId":"L1~t2","title":"Remote build","projectName":"Core","machine":"bench"},{"threadId":""}]}"#), as: DEntry.self)
+check(launchedEntry?.launched.count == 2, "entry decodes and deduplicates launched threads", String(describing: launchedEntry?.launched))
+check(launchedEntry?.launched.first?.displayLabel == "%Board · Fix rail", "launched pill keeps hub label", launchedEntry?.launched.first?.displayLabel ?? "")
+check(launchedEntry?.launched.first?.openUrl == "backplane://thread/t1", "launched pill keeps hub url", launchedEntry?.launched.first?.openUrl ?? "")
+check(launchedEntry?.launched.last?.displayLabel == "%Core · Remote build · ~bench", "launched pill formats fallback label with machine", launchedEntry?.launched.last?.displayLabel ?? "")
+check(launchedEntry?.launched.last?.openUrl == "backplane://thread/L1~t2", "launched pill falls back to backplane thread url", launchedEntry?.launched.last?.openUrl ?? "")
+
 print("wire-json: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

@@ -4653,6 +4653,9 @@ button.bp-home-row:focus-visible { outline: 1px solid var(--accent); outline-off
 .bp-push-next-lbl { flex-shrink: 0; color: var(--accent); font-family: var(--mono); font-size: 10px; font-weight: 700; letter-spacing: 0.04em; }
 .bp-push-next-text { flex: 1 1 0; font-size: 12.5px; line-height: 1.5; }
 .bp-push-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin-top: 3px; }
+.bp-launched-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; margin-top: 6px; }
+.bp-launched-row.is-user { justify-content: flex-end; }
+.bp-launched-pill .bp-launched-branch { color: var(--accent); }
 .bp-push-pill {
   display: inline-flex;
   align-items: center;

@@ -162,6 +162,14 @@ class SnapshotCache(private val rootDir: File) {
                 o.copy?.let { put("copy", copyJson(it)) }
                 o.handoff?.let { put("handoff", handoffJson(it)) }
                 o.push?.let { put("push", pushJson(it)) }
+                if (o.launched.isNotEmpty()) {
+                    put("launched", JSONArray(o.launched.map { l ->
+                        JSONObject().put("threadId", l.threadId).put("title", l.title)
+                            .put("projectId", l.projectId).put("projectName", l.projectName)
+                            .put("machine", l.machine).put("label", l.label)
+                            .put("url", l.url).put("replyTo", l.replyTo).put("at", l.at)
+                    }))
+                }
                 o.term?.let { t ->
                     put("term", JSONObject().put("key", t.key).put("id", t.id).put("title", t.title)
                         .put("cols", t.cols).put("rows", t.rows).put("cmd", t.cmd))

@@ -2410,6 +2410,7 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
                     confirmButton = { TextButton({ asking = false; DataClient.restore(tid, r) }, Modifier.testTag("thread.restore.yes")) { Text(Msg.thread_restore_go, color = dcs.error) } },
                     dismissButton = { TextButton({ asking = false }) { Text(Msg.common_cancel) } })
             }
+            if (e.launched.isNotEmpty()) LaunchedThreadPills(tid, e.launched, alignEnd = true)
             Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 // spoken: the mic, and how sure the engine was (edited when typed in); just sent by voice: Undo, for a moment
                 e.voice?.let { v ->
@@ -2438,6 +2439,7 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
             e.files.filter { it.open == "download" || VideoMedia.isVideoName(it.name) }.forEach {
                 MessageFile(DAttachedFile(it.name, it.path), tid)
             }
+            if (e.launched.isNotEmpty()) LaunchedThreadPills(tid, e.launched, alignEnd = false)
             // the footer: the time, Reply; a long-press on it (the text keeps its own selection) is Reply and Copy
             if (!e.live) { var menu by remember { mutableStateOf(false) }
                 Row(Modifier.padding(top = 4.dp).combinedClickable(onClick = {}, onLongClick = { if (rr != null || canDel) menu = true }), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2524,6 +2526,33 @@ private fun PushBar(tid: String, list: List<DEntry>) {
  * A mailroom push card: one update, or a burst of them in one card. A hairline card on the panel colour, a small square and a word for what it is,
  * the hub's Markdown drawn as a reply's is (never a raw mark), its links as pills that wrap, and one line once it was read.
  */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun LaunchedThreadPills(tid: String, items: List<DLaunchedThread>, alignEnd: Boolean) {
+    val pills = dedupeLaunchedThreads(items)
+    if (pills.isEmpty()) return
+    FlowRow(
+        Modifier.fillMaxWidth().padding(top = 6.dp).testTag("thread.entry.launched"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp, if (alignEnd) Alignment.End else Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        pills.forEach { item ->
+            Row(
+                Modifier.clip(CircleShape)
+                    .border(BorderStroke(1.dp, dcs.outlineVariant), CircleShape)
+                    .clickable { DataClient.openLink(item.openUrl(), tid) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                    .testTag("thread.entry.launched.pill"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                DMono(item.displayLabel(), dcs.onSurface, 11)
+                DMono("↗", dcs.onSurface.copy(alpha = .7f), 10)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply: (DReplyRef) -> Unit) {

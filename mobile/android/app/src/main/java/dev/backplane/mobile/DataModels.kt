@@ -72,6 +72,7 @@ data class DEntry(
     val term: DTermRef? = null, // a chat terminal (feature `terms`, kind "term"): its card
     val handoff: DHandoff? = null, // a `/give` received (kind "handoff"): its card
     val push: DPush? = null, // mailroom push notification card (data/1 `push`)
+    val launched: List<DLaunchedThread> = emptyList(), // threads kicked off by `thread_launch` in this turn (data/1 `launched`)
     val replyTo: DReplyTo? = null, // the person's reply to a message (data/1 `replyTo`): the chip over the bubble
     val voice: DVoiceMark? = null, // spoken (data/1 `voice`): the mic on the bubble, the engine and its confidence
     val copy: List<CopyPiece>? = null, // what of a reply or a notice is to copy (feature `copy`, data/1 `copy`); null: the hub said nothing
@@ -84,6 +85,61 @@ data class DEntry(
     val refs: List<DPillRef> = emptyList(), // the person's message: its reference words as the hub resolved them (data/1 `refs`): each a pill in the word's place
     val links: List<DNamedLink> = emptyList(), // what the hub calls the Backplane references of the text (data/1 `links`): shown in the id's place (RefLinks.kt)
     val imageEntry: String = "", // what `message.image` is asked with for a message of a linked machine; "": its id
+)
+/** A thread kicked off by `thread_launch` during a turn (data/1 `launched`), shown as a compact clickable pill. */
+data class DLaunchedThread(
+    val threadId: String,
+    val title: String = "",
+    val projectId: String = "",
+    val projectName: String = "",
+    val machine: String = "",
+    val label: String = "",
+    val url: String = "",
+    val replyTo: String = "",
+    val at: Long = 0L,
+) {
+    fun displayLabel(): String {
+        val trimmed = label.trim()
+        if (trimmed.isNotEmpty()) return trimmed
+        val p = projectName.trim().trimStart('%')
+        val t = title.trim()
+        val tid = threadId.trim()
+        val base = when {
+            p.isNotEmpty() && t.isNotEmpty() -> "%$p · $t"
+            t.isNotEmpty() -> t
+            p.isNotEmpty() -> "%$p · $tid"
+            else -> tid
+        }
+        val m = machine.trim().trimStart('~')
+        return if (m.isEmpty()) base else "$base · ~$m"
+    }
+    fun openUrl(): String = url.trim().ifEmpty { "backplane://thread/${threadId.trim()}" }
+}
+fun dedupeLaunchedThreads(items: List<DLaunchedThread>): List<DLaunchedThread> {
+    if (items.isEmpty()) return emptyList()
+    val seen = HashSet<String>()
+    val out = ArrayList<DLaunchedThread>(items.size)
+    for (item in items) {
+        val tid = item.threadId.trim()
+        if (tid.isEmpty() || !seen.add(tid)) continue
+        out.add(if (tid == item.threadId) item else item.copy(threadId = tid))
+    }
+    return out
+}
+fun parseLaunchedThreads(a: JSONArray?): List<DLaunchedThread> = dedupeLaunchedThreads(
+    a.list {
+        DLaunchedThread(
+            threadId = it.str("threadId"),
+            title = it.str("title"),
+            projectId = it.str("projectId"),
+            projectName = it.str("projectName"),
+            machine = it.str("machine"),
+            label = it.str("label"),
+            url = it.str("url"),
+            replyTo = it.str("replyTo"),
+            at = it.lng("at"),
+        )
+    },
 )
 /**
  * A reference word of a message or a draft (data/1 `refs`; docs/PHONE-DATA.md, Pills): the word as written with its sigil, what kind of thing
@@ -333,6 +389,7 @@ fun parseEntry(o: JSONObject) = DEntry(
     term = o.optJSONObject("term")?.let { DTermRef(it.str("key"), it.str("id"), it.str("title"), it.optInt("cols", 80), it.optInt("rows", 24), it.str("cmd")) },
     handoff = o.optJSONObject("handoff")?.let(::parseHandoff),
     push = o.optJSONObject("push")?.let(::parsePush),
+    launched = parseLaunchedThreads(o.optJSONArray("launched")),
     replyTo = o.optJSONObject("replyTo")?.takeIf { it.str("id").isNotEmpty() }?.let { DReplyTo(it.str("id"), it.str("quote")) },
     voice = o.optJSONObject("voice")?.let(::parseVoiceMark),
     copy = parseCopy(o.optJSONArray("copy")),
