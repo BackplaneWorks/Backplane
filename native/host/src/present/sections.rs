@@ -3406,7 +3406,7 @@ fn hydrate_local_th_by_id<'a>(
 
 /// Hydrate a single `CachedMergedThread` into a `ThOwned` (applying `far_word` and `hidden_at`
 /// for remote threads) and verify `listed_pre`. Only called for the tiny fraction of threads
-/// whose title matches `q` via `word_hit`.
+/// whose title matches the query.
 fn hydrate_cached_merged_thread_for_query<'a>(
     st: &'a State,
     df: &DeferredFacts<'a>,
@@ -3536,7 +3536,7 @@ fn deferred_project_any_word_hit<'a>(
     false
 }
 
-/// Hydrate up to `limit` listed threads of a deferred project whose title matches `qm` (single pass,
+/// Return up to `limit` listed threads of a deferred project whose title matches `qm` (single pass,
 /// reusable across both project filtering and row rendering without a second scan).
 fn hydrate_deferred_query_matches_base<'a>(
     st: &'a State,
@@ -3553,8 +3553,27 @@ fn hydrate_deferred_query_matches_base<'a>(
         if let Some(ls) = df.lazy {
             if let Some(cm_idx) = ls.deferred[pi] {
                 let cp = &ls.cm.projects[cm_idx];
+                // A deferred project keeps its membership and peer order. Local
+                // activity can still change, including live swarm turns that
+                // don't advance the project revision (see CachedMerged::hydrate_lazy_all).
+                let mut changed = cp.here.as_deref()
+                    .and_then(|pid| st.proj_dirty_threads_since(pid, cp.proj_sidebar_rev))
+                    .unwrap_or_default();
+                for &i in &cp.live_swarm_indices {
+                    let ct = &cp.threads[i as usize];
+                    let id = cp.thread_id_of(ct);
+                    if ct.state_idx == Some(0) && st.threads.get(id).is_some_and(|t| t.activity.max(t.created) != ct.activity) {
+                        changed.push(id);
+                    }
+                }
+                changed.sort_unstable();
+                changed.dedup();
+                // The first limit unchanged matches suffice even when a thread moved down.
                 for ct in &cp.threads {
                     if out.len() >= limit { break }
+                    if !changed.is_empty() && ct.state_idx == Some(0) && changed.binary_search(&cp.thread_id_of(ct)).is_ok() {
+                        continue;
+                    }
                     let title: &str = match ct.state_idx {
                         Some(0) => match st.threads.get(cp.thread_id_of(ct)) {
                             Some(t) => t.title.as_str(),
@@ -3570,6 +3589,19 @@ fn hydrate_deferred_query_matches_base<'a>(
                     if let Some(to) = hydrate_cached_merged_thread_for_query(st, df, p, ls.cm, cp, ct, now, &mut kbuf) {
                         out.push(to);
                     }
+                }
+                if !changed.is_empty() {
+                    // Merge matches from anywhere in the saved order before applying the cutoff.
+                    for id in changed {
+                        let Some(t) = st.threads.get(id) else { continue };
+                        if t.deleted || t.pebble_bits & crate::state::PB_RUN != 0 || crate::state::is_mail_run_id(id)
+                            || !qm.matches(&t.title) { continue }
+                        if let Some(to) = hydrate_local_th_by_id(st, id, df.uber_local, &df.pre_local, &mut kbuf) {
+                            if listed_pre(&to.as_th(), df.pre_local.has_pagehost) { out.push(to); }
+                        }
+                    }
+                    out.sort_unstable_by(|a, b| b.t.activity.cmp(&a.t.activity).then_with(|| a.t.id.cmp(&b.t.id)));
+                    out.truncate(limit);
                 }
             }
         }
@@ -6016,7 +6048,9 @@ fn build_with_deferred<'a>(
             } else {
                 any_active_snooze
             };
-            if let Some(qm) = query_matcher.as_ref().filter(|_| !proj_snooze) {
+            // look_up_facts already rejects snoozes here and on contributing peers.
+            // A snooze elsewhere must not send remote matches to the local-only fallback.
+            if let Some(qm) = query_matcher.as_ref() {
                 // Fast query path for deferred projects: reuse bounded matches memoized during
                 // the project-filter pass (O(1), zero second scan) or scan once if project/room/swarm matched.
                 let mut matched_owned = deferred_query_cache
@@ -6027,7 +6061,7 @@ fn build_with_deferred<'a>(
                 let mini_ths: Vec<Th<'_>> = matched_owned.iter().map(ThOwned::as_th).collect();
                 return project_row_with_vu(
                     st, c, it.p, &mini_ths, it.sw, &it.rooms, it.wait, &it.gid, groups_list, &folders, &folder_of_thread,
-                    Some(&peering_live), &lookups, proj_snooze, it.pflags, is_held, vu_out, Some(df.listed_counts[it.pi]), base_meta_out, Some(qm),
+                    Some(&peering_live), &lookups, false, it.pflags, is_held, vu_out, Some(df.listed_counts[it.pi]), base_meta_out, Some(qm),
                 );
             }
             if c.query.is_empty() && !proj_snooze && (no_folders || !every_mode) && !every_sel_special {
