@@ -667,7 +667,7 @@ impl Render for CefPage {
                     *bounds.lock().unwrap() = Some(b);
                     // windowed: where the pane is in this frame (after_frame puts Chromium's window there); a hitbox, so a cached replay keeps it
                     if windowed { *marker.lock().unwrap() = Some(window.insert_hitbox(b, HitboxBehavior::Normal).id); }
-                    if let Some(t) = &tab_for_size { let (w, h) = (f32::from(b.size.width) as u32, f32::from(b.size.height) as u32); if t.size() != (w.max(1), h.max(1)) { t.resize(w, h, window.scale_factor()); } }
+                    if let Some(t) = &tab_for_size { let (w, h) = (f32::from(b.size.width) as u32, f32::from(b.size.height) as u32); t.resize_if_needed(w, h, window.scale_factor()); }
                     b
                 }, move |b, _, window, cx| { window.handle_input(&focus, ElementInputHandler::new(b, me), cx); }).absolute().size_full())
                 .children(self.image.clone().map(|i| img(i).absolute().size_full().object_fit(ObjectFit::Fill)))

@@ -585,9 +585,16 @@ impl Tab {
     pub fn ready(&self) -> bool { self.browser.lock().unwrap().is_some() }
     pub fn cursor(&self) -> Cur { *self.cursor.lock().unwrap() }
     pub fn take_frame(&self) -> Option<Frame> { let mut st = self.st.lock().unwrap(); if st.fresh { st.fresh = false; st.frame.take() } else { None } }
+    pub fn resize_if_needed(&self, w: u32, h: u32, scale: f32) {
+        if self.size() != (w.max(1), h.max(1)) || self.scale_milli.load(Ordering::Relaxed) != (scale * 1000.) as u32 {
+            self.resize(w, h, scale);
+        }
+    }
     pub fn resize(&self, w: u32, h: u32, scale: f32) {
         let (w, h, sm) = (w.max(1), h.max(1), (scale * 1000.0) as u32);
-        let changed = self.w.swap(w, Ordering::Relaxed) != w || self.h.swap(h, Ordering::Relaxed) != h || self.scale_milli.swap(sm, Ordering::Relaxed) != sm;
+        // Publish all three values before notifying Chromium, even when the width changed.
+        let old = (self.w.swap(w, Ordering::Relaxed), self.h.swap(h, Ordering::Relaxed), self.scale_milli.swap(sm, Ordering::Relaxed));
+        let changed = old != (w, h, sm);
         if changed { *self.resize_at.lock().unwrap() = Some((std::time::Instant::now(), (w as f32 * scale).round() as u32)); }
         self.host(|h| { h.notify_screen_info_changed(); h.was_resized(); });
     }
@@ -783,6 +790,16 @@ fn child_of(wi: &mut WindowInfo, h: native::Host, r: native::R) {
 mod tests {
     use super::*;
     use super::downloads::unique_path;
+    #[test] fn a_tab_tracks_scale_and_both_dimensions_in_one_pass() {
+        let tab = Tab::detached("", 800, 600, 1., async_channel::bounded(1).0, None);
+        let mut seen = vec![];
+        for (w, h, scale) in [(800,600,1.5), (800,600,1.5), (750,500,2.), (750,500,2.), (750,500,1.)] {
+            tab.resize_if_needed(w, h, scale);
+            let change = tab.resize_at.lock().unwrap().take().map(|(_, width)| width);
+            seen.push((tab.size(), tab.scale_milli.load(Ordering::Relaxed), change));
+        }
+        assert_eq!(seen, vec![((800,600),1500,Some(1200)), ((800,600),1500,None), ((750,500),2000,Some(1500)), ((750,500),2000,None), ((750,500),1000,Some(750))]);
+    }
     #[test] fn downloads_never_overwrite_and_names_are_plain() {
         let d = crate::tmp::dir("dl-cef");
         assert_eq!(unique_path(&d, "a.txt"), d.join("a.txt")); std::fs::write(d.join("a.txt"), b"x").unwrap();
