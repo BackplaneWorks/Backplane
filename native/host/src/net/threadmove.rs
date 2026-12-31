@@ -481,6 +481,17 @@ async fn cancel_move(hub: &Arc<Hub>, tid: &str) -> Result<Value, Value> {
     hub.bump_views();
     Ok(json!({"state": "cancelled", "source": tid, "machine": name, "note": note}))
 }
+/// The link to a machine is removed: no move to it is open any more. What the outbox held for it is said there (farsend.rs `unlinked`); a move that was sent and not answered is said here.
+pub async fn unlinked(hub: &Arc<Hub>, out: &farsend::Outbox, link: &str, name: &str) {
+    let at = now_s(); let mut ev = vec![];
+    for (k, v) in hub.settings_with_prefix(&moving_key("")).await {
+        let Ok(m) = serde_json::from_str::<Value>(&v) else { continue }; if gs(&m, "link") != link { continue }
+        let tid = k.strip_prefix(&moving_key("")).unwrap_or(""); ev.push(set_ev(k.clone(), ""));
+        if !out.items().iter().any(|h| h.msg == gs(&m, "move_id")) { ev.push(json!({"$": "ActivityLogged", "thread": tid, "act": format!("mv{at}-{}-ul", MOVE_SEQ.fetch_add(1, Ordering::Relaxed)), "tone": "warn", "kind": "handoff",
+            "summary": format!("The move to {name} was cancelled: it is no longer linked. This thread goes on here. If {name} had it already, a copy is there too."), "at": at})) }
+    }
+    if !ev.is_empty() { let _ = hub.commit_many(&ev).await; hub.bump_views(); }
+}
 /// A move the outbox holds is still asked for (one held by an older version has no mark, and goes as it did).
 pub async fn wanted(hub: &Arc<Hub>, h: &farsend::Held) -> bool { h.m != "home.thread_adopt" || h.p["mark"].is_null() || moving(hub, &h.thread).await.is_some_and(|m| gs(&m, "move_id") == h.msg) }
 
@@ -1622,6 +1633,18 @@ mod tests {
         assert_eq!(p.b.setting(&adopted_setting_key("mv-downgrade")).await.unwrap_or_default(), ""); assert!(p.open().await); assert_eq!(p.settled(), 0);
         // this version goes on with it, and only then it is finished
         assert_eq!(p.press("L").await.unwrap()["stays"], false); assert_eq!((p.copies().await, p.settled()), ((1, 1), 1)); assert!(!p.b.setting(&adopted_setting_key("mv-downgrade")).await.unwrap_or_default().is_empty());
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_link_ends_the_move_that_went_there_and_the_next_one_is_free() {
+        for held in [true, false] { // in the outbox still, or sent and not answered
+            let p = Pair::new(&format!("removed-{held}")).await; p.way(if held { Way::Away } else { Way::AnswerLost }); p.press("L").await.unwrap_err();
+            let m = moving(&p.a, "t1").await.unwrap(); let out = farsend::Outbox::open(None);
+            if held { out.hold_m("t1", "L", "home.thread_adopt", gs(&m, "move_id"), json!({"mark":m["mark"]}), 1).unwrap(); }
+            farsend::unlinked(&p.a, &out, "M", "Lap").await; assert!(p.open().await, "another machine's link");
+            farsend::unlinked(&p.a, &out, "L", "Desk").await; assert!(out.items().is_empty() && !p.open().await); assert!(p.told().contains("was cancelled"), "{}", p.told()); assert_eq!(p.told().contains("a copy is there too"), !held);
+            assert_eq!(p.log().iter().filter(|e| e["kind"] == "handoff" && gs(e, "summary").contains("was cancelled")).count(), 1, "said once");
+            p.way(Way::Good); assert_eq!(p.press("M").await.unwrap()["state"], "moved");
+        }
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn a_queued_message_edited_to_the_same_length_counts_as_added() {

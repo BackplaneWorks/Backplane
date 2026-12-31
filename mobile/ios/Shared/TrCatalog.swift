@@ -7205,6 +7205,11 @@ settings.row.remove.uberbot.unreachable	Uberbot lives on {name}, which cannot be
 settings.row.remove.uberbot.lives.there	Uberbot lives on {name}. Move it back first: if you remove {name} now, its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines.	Uberbotは{name}にあります。先に戻してください。今{name}を削除すると、そこにあるコピーは単独で動き続け、こちらでUberbotを取り戻すと、ルーティンが両方のマシンで動くことがあります。	Uberbot está en {name}. Tráelo de vuelta primero: si quitas {name} ahora, su copia allí sigue funcionando por su cuenta y, cuando recuperes Uberbot aquí, las rutinas podrían ejecutarse en ambas máquinas.
 settings.row.remove.anyway	Remove anyway	それでも削除	Quitar de todos modos
 settings.row.move.back	Move back	元に戻す	Traer de vuelta
+settings.row.remove.waiting.one	1 message waits for {name}. It will not be sent; you get it back on this page.	{name}宛てのメッセージが1件待機中です。送信されず、このページに戻ります。	1 mensaje espera a {name}. No se enviará; lo recuperas en esta página.
+settings.row.remove.waiting.many	{n} messages wait for {name}. They will not be sent; you get them back on this page.	{name}宛てのメッセージが{n}件待機中です。送信されず、このページに戻ります。	{n} mensajes esperan a {name}. No se enviarán; los recuperas en esta página.
+settings.row.remove.working.one	1 agent is working on {name}. It goes on there, and you cannot stop it from here any more.	{name}で1件のエージェントが作業中です。そこで作業を続け、ここからは止められなくなります。	1 agente está trabajando en {name}. Sigue allí y ya no podrás detenerlo desde aquí.
+settings.row.remove.working.many	{n} agents are working on {name}. They go on there, and you cannot stop them from here any more.	{name}で{n}件のエージェントが作業中です。そこで作業を続け、ここからは止められなくなります。	{n} agentes están trabajando en {name}. Siguen allí y ya no podrás detenerlos desde aquí.
+settings.row.unsent	Not sent to {name}	{name}に未送信	No enviado a {name}
 thread.fetch.late	Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.	{base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la copia obtenida hace {age}.
 thread.fetch.late.undated	Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.	{base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。	Obtener {base} tardó más de 2 s, así que este hilo empieza con la última copia obtenida.
 review.parts.silent	Parts not checked: the service did not answer, {n} of {of} lines. This matters only if the fab places the parts.	部品は未確認です：部品サービスが応答しませんでした（{of}行中{n}行）。製造元が部品を実装する場合にだけ関係します。	Piezas sin comprobar: el servicio no respondió, {n} de {of} líneas. Solo importa si el fabricante monta las piezas.
@@ -11624,6 +11629,21 @@ settings.restore.skipped	Some settings were invalid or unsupported. Entries skip
 
     /// settings.row.remove.uberbot.lives.there = Uberbot lives on {name}. Move it back first: if you remove {name} now, its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines.
     static func settings_row_remove_uberbot_lives_there(name: String) -> String { f("settings.row.remove.uberbot.lives.there", ["name": name]) }
+
+    /// settings.row.remove.waiting.one = 1 message waits for {name}. It will not be sent; you get it back on this page.
+    static func settings_row_remove_waiting_one(name: String) -> String { f("settings.row.remove.waiting.one", ["name": name]) }
+
+    /// settings.row.remove.waiting.many = {n} messages wait for {name}. They will not be sent; you get them back on this page.
+    static func settings_row_remove_waiting_many(n: String, name: String) -> String { f("settings.row.remove.waiting.many", ["n": n, "name": name]) }
+
+    /// settings.row.remove.working.one = 1 agent is working on {name}. It goes on there, and you cannot stop it from here any more.
+    static func settings_row_remove_working_one(name: String) -> String { f("settings.row.remove.working.one", ["name": name]) }
+
+    /// settings.row.remove.working.many = {n} agents are working on {name}. They go on there, and you cannot stop them from here any more.
+    static func settings_row_remove_working_many(n: String, name: String) -> String { f("settings.row.remove.working.many", ["n": n, "name": name]) }
+
+    /// settings.row.unsent = Not sent to {name}
+    static func settings_row_unsent(name: String) -> String { f("settings.row.unsent", ["name": name]) }
 
     /// thread.fetch.late = Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.
     static func thread_fetch_late(base: String, age: String) -> String { f("thread.fetch.late", ["base": base, "age": age]) }

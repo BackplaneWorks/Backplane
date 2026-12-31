@@ -192,6 +192,29 @@ fn side(hub: &Arc<Hub>, own: &crate::state::State) -> Vec<Value> {
     assert!(!fs.store.links().contains(&link) && !b.home.join(format!("far/{link}.jsonl")).exists(), "and its files");
     assert!(!FarStore::open(&b.home).unwrap().links().contains(&link), "it does not come back after a restart");
 }
+/// What waited for a removed machine: the person's text is kept under its thread's title, and the threads here that sent something there or were to move hear it.
+#[tokio::test] async fn far_what_waited_for_a_removed_machine_comes_back() {
+    use crate::net::farsend::{unlinked, Outbox};
+    let a = node("fa7", false).await; let (b, fs) = mirror("fb7").await;
+    let link = linked(&a, &b).await;
+    b.hub.set_far(fs.store.clone());
+    fs.store.take(&link, "e", 0, 0, &[]).unwrap();
+    fs.take(&b.hub, &link, "e", 0, 1, vec![thread_item(1, "t")]).await.unwrap(); settle().await;
+    let far = format!("{link}~t"); let title = b.hub.mirrors().title(&link, &far); assert!(!title.is_empty());
+    for t in ["here", "mover"] { b.hub.commit(&json!({"$":"ThreadCreated","id":t,"project":"","title":t,"env":"","branch":"","worktree":"","provider":"claude","model":"","at":1})).await.unwrap(); }
+    let out = Outbox::open(None);
+    out.hold(&far, &link, json!({"thread":"t","text":"please look","msg":"m1"}), 1).unwrap();
+    out.hold_m(&far, &link, "mcp.call", "a1", json!({"tool":"thread_send","from":"here","args":{"text":"hi"}}), 1).unwrap();
+    out.hold_m("mover", &link, "home.thread_adopt", "mv1", json!({"thread":"mover"}), 1).unwrap();
+    let from = b.hub.store.len();
+    unlinked(&b.hub, &out, &link, "box").await;
+    assert!(out.items().is_empty(), "nothing waits for it any more");
+    let r = out.returned(); assert_eq!((r.len(), r[0].title.as_str(), r[0].text.as_str(), r[0].name.as_str()), (1, title.as_str(), "please look", "box"));
+    let said: Vec<Value> = b.hub.store.range(from, b.hub.store.len()).unwrap().iter().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let of = |t: &str| said.iter().filter(|e| e["$"] == "ActivityLogged" && e["thread"] == t).map(|e| e["summary"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>();
+    assert_eq!(of("here"), ["What was sent to box did not go: it is no longer linked."]);
+    assert_eq!(of("mover"), ["The move to box was cancelled: it is no longer linked. This thread stays here."]);
+}
 fn hub_mirror_gone(hub: &Arc<Hub>, link: &str) -> bool { hub.mirrors().counts().iter().all(|(l, _, _)| l != link) }
 /// A mirror on disk of a link the log revoked (an invite revoked, the machine unlinked elsewhere) is found to drop, once the table is read.
 #[tokio::test] async fn far_the_mirror_of_a_revoked_link_is_gone() {

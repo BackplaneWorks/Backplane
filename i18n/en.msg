@@ -7380,6 +7380,11 @@ settings.row.remove.uberbot.unreachable = Uberbot lives on {name}, which cannot 
 settings.row.remove.uberbot.lives.there = Uberbot lives on {name}. Move it back first: if you remove {name} now, its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines.
 settings.row.remove.anyway = Remove anyway
 settings.row.move.back = Move back
+settings.row.remove.waiting.one = 1 message waits for {name}. It will not be sent; you get it back on this page.
+settings.row.remove.waiting.many = {n} messages wait for {name}. They will not be sent; you get them back on this page.
+settings.row.remove.working.one = 1 agent is working on {name}. It goes on there, and you cannot stop it from here any more.
+settings.row.remove.working.many = {n} agents are working on {name}. They go on there, and you cannot stop them from here any more.
+settings.row.unsent = Not sent to {name}
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = Fetching {base} took more than 2 s, so this thread starts from the copy fetched {age} ago.
 thread.fetch.late.undated = Fetching {base} took more than 2 s, so this thread starts from the last fetched copy.

@@ -173,6 +173,10 @@ impl Mirrors {
     pub fn counts(&self) -> Vec<(String, usize, usize)> {
         let mut v: Vec<_> = self.read().iter().map(|(l, s)| (l.clone(), s.threads.len(), s.projects.len())).collect(); v.sort(); v
     }
+    /// The title of `<link>~<id>`, "" when it is not known.
+    pub fn title(&self, link: &str, thread: &str) -> String { self.read().get(link).and_then(|s| s.threads.get(thread)).map_or(String::new(), |t| t.title.clone()) }
+    /// How many threads of that machine work now.
+    pub fn working(&self, link: &str) -> usize { self.read().get(link).map_or(0, |s| s.threads.values().filter(|t| !t.deleted && t.turn == crate::state::Turn::Running).count()) }
     /// The shown links with their machine's name, in display order (none before the net lane says).
     pub fn names(&self) -> Vec<(String, String)> { self.names.get().map(|n| n()).unwrap_or_default() }
     /// The shown machines' states, in `names` order: `f(&[(machine, state)])`. What needs this hub's state too reads it inside `f`, not around this. A link with no name callback yet (or not in it) is not shown.

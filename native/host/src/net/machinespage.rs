@@ -116,6 +116,11 @@ pub fn agents_note(name: &str, sum: &Value, uber_id: &str) -> Agents {
 /// link does not answer, `unlisted` while it says it no longer has this link.
 pub fn with_presence(hub: &Hub, mut d: Value) -> Value {
     d["me"] = json!(hub.mirrors().here());
+    if let Some(out) = super::farsend::global() {
+        d["unsent"] = json!(out.returned());
+        // what the question before a Remove counts
+        if let Some(l) = hub.info_now()[REMOVE_ASK].as_str().and_then(|id| d["linked"].as_array_mut()?.iter_mut().find(|l| s(l, "id") == id)) { let id = s(l, "id").to_string(); l["waiting"] = json!(out.waiting(&id)); l["working"] = json!(hub.mirrors().working(&id)) }
+    }
     for l in d["linked"].as_array_mut().into_iter().flatten() { if hub.mirrors().away_since(s(l, "id")).is_some() { l["away"] = json!(true) } if hub.mirrors().unlisted(s(l, "id")) { l["unlisted"] = json!(true) } }
     d
 }
@@ -276,6 +281,12 @@ fn remove_question(l: &Value, f: &Facts, pi: &ParsedInfo) -> Option<Value> {
     let mut x = if s(&pi.at, "link") != id { row(&format!("Remove {name}?"), "", vec![btn("Remove", "machine-remove", id, true), cancel]) }
         else if l["away"] == true || l["unlisted"] == true { row(&format!("Remove {name}?"), &format!("Uberbot lives on {name}, which cannot be reached to move it back. Its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines."), vec![btn("Remove anyway", "machine-remove", id, false), cancel]) }
         else { row(&format!("Remove {name}?"), &format!("Uberbot lives on {name}. Move it back first: if you remove {name} now, its copy there goes on by itself, and once you reclaim Uberbot here, routines may run on both machines."), vec![btn("Move back", "machine-home", "back", true), btn("Remove anyway", "machine-remove", id, false), cancel]) };
+    let (waiting, working) = (l["waiting"].as_u64().unwrap_or(0), l["working"].as_u64().unwrap_or(0));
+    let more = [
+        match waiting { 0 => String::new(), 1 => format!("1 message waits for {name}. It will not be sent; you get it back on this page."), n => format!("{n} messages wait for {name}. They will not be sent; you get them back on this page.") },
+        match working { 0 => String::new(), 1 => format!("1 agent is working on {name}. It goes on there, and you cannot stop it from here any more."), n => format!("{n} agents are working on {name}. They go on there, and you cannot stop them from here any more.") },
+    ];
+    x["note"] = json!([s(&x, "note"), &more[0], &more[1]].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"));
     x["sub"] = json!(true); x["tone"] = json!("warn"); x["removing"] = json!(true);
     Some(x)
 }
@@ -366,6 +377,12 @@ fn page_parsed(f: &Facts, pi: &ParsedInfo, draft: &dyn Fn(&str) -> String, for_m
         if let Some(fleet_row) = fleet_update_row(f) { r.push(fleet_row); }
         if home_away { top["note"] = json!(format!("Projects stay here; assistant on {} is currently unreachable.", s(at, "name"))); }
         r.push(top);
+        // the person's messages that waited for a machine when it was removed: their threads are not here any more
+        for u in d["unsent"].as_array().into_iter().flatten() {
+            let text = s(u, "text"); let short: String = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(300).collect();
+            let mut x = row(&format!("Not sent to {}", s(u, "name")), &[s(u, "title"), &short].into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n"), vec![btn("Copy", "copy", text, false), btn("Dismiss", "machine-unsent-dismiss", s(u, "msg"), false)]);
+            x["tone"] = json!("warn"); r.push(x);
+        }
         for q in d["requests"].as_array().into_iter().flatten() {
             r.push(row(&format!("{} wants to pair", s(q, "name")), &format!("{} · check code {} (it must match the one on that machine) · {}", s(q, "url"), s(q, "check"), left_words(q["left"].as_u64().unwrap_or(0))),
                 vec![btn("Approve", "machine-approve", s(q, "id"), true), btn("Deny", "machine-deny", s(q, "id"), false)]));
@@ -582,6 +599,7 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
     if matches!(action, "machine-remove" | "machine-remove-cancel" | "machine-home") { ask_remove(hub, "").await }
     match action {
         "machine-remove-cancel" => Ok(json!({})),
+        "machine-unsent-dismiss" => { if let Some(out) = super::farsend::global() { out.seen_returned(value)?; } hub.bump_views(); Ok(json!({})) }
         "machine-remove-ask" => {
             if !p.table.with(|t| t.peer(value).map_or(false, |r| !r.revoked)) { return Err("no such link".into()) }
             ask_remove(hub, value).await;
@@ -642,7 +660,7 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
             let name = p.table.with(|t| t.peer(value).map(|r| r.name.clone()).unwrap_or_default());
             hub.commit(&ev).await.map_err(|e| format!("{e:#}"))?;
             // removed: its threads, bots and asks leave this machine's views now, and its mirror goes from the disk
-            if action == "machine-remove" { p.unpeered(value); super::farsync::forget_link(hub, value, &name).await; }
+            if action == "machine-remove" { p.unpeered(value); if let Some(out) = super::farsend::global() { super::farsend::unlinked(hub, out, value, &name).await } super::farsync::forget_link(hub, value, &name).await; }
             Ok(json!({}))
         }
         "machine-introduce" => {
@@ -771,11 +789,29 @@ mod tests {
         let q = question(&asked(&home, &[], "p1")).unwrap();
         assert_eq!(acts(&q), ["machine-home", "machine-remove", "machine-remove-cancel"]);
         assert!(s(&q, "note").starts_with("Uberbot lives on cloud-vm. Move it back first") && q["buttons"][0]["value"] == "back" && q["buttons"][0]["on"] == true && q["buttons"][1]["on"] == false, "{q}");
+        // what waits for it and what works there, counted
+        let count = |waiting: u64, working: u64| {
+            let mut d = paired(); d["linked"][0]["waiting"] = json!(waiting); d["linked"][0]["working"] = json!(working);
+            let info = inf(json!({"machine.remove.ask": "p1"}));
+            s(&question(&page(&facts(&d, &info, ""), &|_| String::new())).unwrap(), "note").to_string()
+        };
+        assert_eq!(count(0, 0), "");
+        assert!(count(1, 0).starts_with("1 message waits for cloud-vm.") && !count(1, 0).contains("working"));
+        assert!(count(3, 2).starts_with("3 messages wait for cloud-vm.") && count(3, 2).contains("\n2 agents are working on cloud-vm."));
         for gone in ["away", "unlisted"] {
             let q = question(&asked(&home, &[gone], "p1")).unwrap();
             assert_eq!(acts(&q), ["machine-remove", "machine-remove-cancel"], "{gone}");
             assert!(s(&q, "note").contains("goes on by itself") && s(&q, "note").contains("routines may run on both machines"), "{q}");
         }
+    }
+    #[test]
+    fn a_message_a_removed_machine_never_got_is_listed_with_its_whole_text_to_copy() {
+        let text = format!("first\nline {}", "x".repeat(400));
+        let d = json!({"me": "desk", "linked": [], "unsent": [{"msg": "m1", "name": "box", "title": "Layout", "text": text}]});
+        let rs = page(&facts(&d, &Value::Null, ""), &|_| String::new());
+        let r = rs.iter().find(|r| s(r, "label") == "Not sent to box").unwrap();
+        assert!(s(r, "note").starts_with("Layout\nfirst line x") && s(r, "note").len() < 320, "{r}");
+        assert_eq!((s(&r["buttons"][0], "value"), s(&r["buttons"][1], "action"), s(&r["buttons"][1], "value")), (text.as_str(), "machine-unsent-dismiss", "m1"));
     }
     /// A holder that is not linked any more: no promise that its copy will be stopped, before the reclaim and after it.
     #[test]

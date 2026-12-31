@@ -7403,6 +7403,11 @@ settings.row.remove.uberbot.unreachable = Uberbotは{name}にありますが、�
 settings.row.remove.uberbot.lives.there = Uberbotは{name}にあります。先に戻してください。今{name}を削除すると、そこにあるコピーは単独で動き続け、こちらでUberbotを取り戻すと、ルーティンが両方のマシンで動くことがあります。
 settings.row.remove.anyway = それでも削除
 settings.row.move.back = 元に戻す
+settings.row.remove.waiting.one = {name}宛てのメッセージが1件待機中です。送信されず、このページに戻ります。
+settings.row.remove.waiting.many = {name}宛てのメッセージが{n}件待機中です。送信されず、このページに戻ります。
+settings.row.remove.working.one = {name}で1件のエージェントが作業中です。そこで作業を続け、ここからは止められなくなります。
+settings.row.remove.working.many = {name}で{n}件のエージェントが作業中です。そこで作業を続け、ここからは止められなくなります。
+settings.row.unsent = {name}に未送信
 # ---- thread start: the fetch before a new worktree (GPUI, web, iOS, Android) ----
 thread.fetch.late = {base} の取得に2秒以上かかったため、このスレッドは{age}前に取得した内容から始めます。
 thread.fetch.late.undated = {base} の取得に2秒以上かかったため、このスレッドは最後に取得した内容から始めます。
