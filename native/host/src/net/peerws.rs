@@ -1213,6 +1213,7 @@ where
     let (joins_tx, mut joins) = watch::channel(None::<bool>);
     let mut held = Vec::new();
     let alive = life.clone();
+    let (theirs, to) = (sync.clone(), link.clone());
     let writer = tokio::spawn(async move {
         let mut encoder = peerpack::History::default();
         let mut ready = Vec::with_capacity(peerpack::BATCH);
@@ -1224,6 +1225,9 @@ where
                     if count == 0 { break }
                     let mut sent = 0;
                     while sent < count {
+                        // Every sender of the hub goes through here. Most of them do not ask whose connection this is, so it is asked here,
+                        // each time: nothing leaves for a machine that was removed, not even what was waiting already.
+                        if !theirs.mine(&to) { let _ = writer_shutdown.send(true); return }
                         let (b, n) = if outgoing.load(Ordering::Acquire) {
                             encoder.next(&mut ready[sent..])
                         } else {
@@ -1269,10 +1273,17 @@ where
     };
 
     let mut last_rx = tokio::time::Instant::now();
+    let mut table = sync.peering.table.changes();
+    table.mark_changed(); // (it may have been removed since this connection was let in)
     loop {
         let msg = tokio::select! {
             _ = shutdown_rx.changed() => {
                 if *shutdown_rx.borrow() { break }
+                continue
+            }
+            // the machine was removed (or sync with it set off): the connection closes, for both ends
+            _ = table.changed() => {
+                if !sync.mine(&link) { break }
                 continue
             }
             _ = tokio::time::sleep_until(last_rx + IDLE_TIMEOUT) => {
@@ -1955,6 +1966,66 @@ mod tests {
 
         conn.abort();
         srv.abort();
+    }
+
+    /// Two linked hubs with their connection open: (A, B, the link, and what must live as long as the test).
+    async fn joined(tag: &str) -> (crate::net::peering::tests::Node, crate::net::peering::tests::Node, String, Vec<tokio::task::JoinHandle<()>>) {
+        use crate::net::{farstore::FarStore, peering::tests::{know, link_by_code, node_extra}};
+        let (a, b) = (node_extra(&format!("{tag}-a"), false, false, None).await, node_extra(&format!("{tag}-b"), false, false, None).await);
+        know(&a, &b);
+        know(&b, &a);
+        let link = link_by_code(&a, &b).await;
+        let (sa, sb) = (FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone()), FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone()));
+        a.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sa.clone(), false)));
+        b.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sb.clone(), false)));
+        start(&a.hub, sa.clone());
+        start(&b.hub, sb.clone());
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let (ha, hb, l2) = (a.hub.clone(), b.hub.clone(), link.clone());
+        let tasks = vec![
+            tokio::spawn(async move { while let Ok((s, _)) = l.accept().await { let h = ha.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } }),
+            tokio::spawn(async move { let _ = connect_outbound(hb, sb, l2, url).await; }),
+        ];
+        assert!(until(|| connected(&a.home, &link) && connected(&b.home, &link)).await, "the two hold their connection");
+        (a, b, link, tasks)
+    }
+    async fn until(f: impl Fn() -> bool) -> bool {
+        for _ in 0..3000 { if f() { return true } tokio::time::sleep(Duration::from_millis(20)).await }
+        false
+    }
+    /// The next streamed text `at` is told of the other machine's thread t1, None when none comes in `wait`.
+    async fn heard(rx: &mut tokio::sync::broadcast::Receiver<Value>, thread: &str, wait: Duration) -> Option<String> {
+        tokio::time::timeout(wait, async {
+            loop { if let Ok(f) = rx.recv().await { if f["t"] == "delta" && f["thread"] == thread { return f["text"].as_str().unwrap_or("").to_string() } } }
+        }).await.ok()
+    }
+
+    /// Every road to a removal ends in this one line of the log (the Machines page, bots.unpeer, a deleted Cloud VM, a revoked invitation).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_machine_hears_nothing_more_and_the_connection_closes_at_both_ends() {
+        let long = Duration::from_secs(60);
+        for road in ["removed", "sync off"] {
+            let (a, b, link, tasks) = joined(&format!("peerws-gone-{}", road.len())).await;
+            let (far_a, mut at_b) = (far::id(&link, "t1"), b.hub.frames.subscribe());
+            a.hub.live_delta("t1", "before").await.unwrap();
+            assert_eq!(heard(&mut at_b, &far_a, long).await.as_deref(), Some("before"), "{road}: linked, B is told what A's agent writes");
+            // another link's removal and a new name of this one leave the connection alone
+            let session = reg().lock().unwrap().peers[&(a.home.to_path_buf(), link.clone())].clone();
+            a.hub.commit_many(&[json!({"$":"PeerSet","id":"another","name":"","url":"","revoked":true,"at":5}), json!({"$":"PeerSet","id":link,"name":"renamed","url":"","revoked":false,"at":5})]).await.unwrap();
+            a.hub.live_delta("t1", "still").await.unwrap();
+            assert_eq!(heard(&mut at_b, &far_a, long).await.as_deref(), Some("still"), "{road}");
+            assert!(Arc::ptr_eq(&session, &reg().lock().unwrap().peers[&(a.home.to_path_buf(), link.clone())]), "{road}: the same connection");
+
+            let e = if road == "removed" { json!({"$":"PeerSet","id":link,"name":"","url":"","revoked":true,"at":6}) } else { json!({"$":"SettingSet","key":crate::net::machines::sync_key("renamed"),"value":"off","at":6}) };
+            a.hub.commit(&e).await.unwrap();
+            // straight after the press, through the handle a sender may still hold
+            for n in 0..50 { a.hub.live_delta("t1", &format!("after {n}")).await.unwrap(); let _ = session.tx.try_send(encode_json(&json!({"k":"live","thread":"t1","text":"held"}))); }
+            assert_eq!(heard(&mut at_b, &far_a, Duration::from_secs(3)).await, None, "{road}: nothing of A reaches B any more");
+            assert!(until(|| !connected(&a.home, &link)).await, "{road}: A let go of it");
+            assert!(until(|| !connected(&b.home, &link)).await, "{road}: and so B's end closed");
+            for t in tasks { t.abort() }
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
