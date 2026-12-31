@@ -48,6 +48,8 @@ pub struct Caps {
     pub seatbelt: bool, pub seatbelt_error: String,
     /// Windows: a restricted low-integrity token could be made.
     pub win_token: bool, pub win_error: String,
+    /// Something here only ran out of time: no answer about this machine (probe.rs `LATE_FOR`).
+    pub late: bool,
     /// This hub's own program, which applies Landlock (Linux) or starts the restricted child (Windows).
     pub helper: Option<PathBuf>,
     pub kernel: String,
@@ -362,6 +364,8 @@ pub async fn for_thread(ag: &super::Agents, th: &str, cwd: &str, program: &Path,
         (policy::resolve(&get, &project, &home), w.roots.get(&project).cloned().unwrap_or_default()) };
     if policy.profile == Profile::Off { view::ended(th); return Ok(None) }
     let caps = caps_now().await;
+    // the kept answer is an old one that ran out of time: this start goes with it, the next with what is found now
+    if probe::due() { let h = ag.hub.clone(); tokio::spawn(async move { rpc::look_again(&h).await }); }
     let mut reads: Vec<PathBuf> = vec![]; reads.extend(ag.host.kistack.clone()); reads.extend(ag.host.bundled.clone());
     if let Ok(me) = std::env::current_exe() { if let Some(d) = me.parent() { reads.push(d.to_path_buf()) } }
     let port = ag.mcp.get().map(|m| m.port);
