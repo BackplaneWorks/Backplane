@@ -1,34 +1,23 @@
 ---
 name: sexcrandr
-description: Photoreal Cycles-grade PCB renders and interactive native 3D studio viewer (SexyRendr). Use when the user asks for sexy renders, SexyRendr, sexcrandr, photoreal PCB shots, marketing renders, studio board photos, or close-up PCB renders.
+description: "Photoreal Cycles-grade PCB renders and interactive native 3D viewer (SexyRendr) for studio board photos and close-ups."
 ---
 
 # SexyRendr (`sexcrandr`)
 
-Native `wgpu-native` (Metal on macOS, Vulkan on Linux, D3D12 on Windows) + Dear ImGui photoreal PCB studio renderer featuring:
-- **GPU Compute BVH2 4-Bounce MIS Path Tracer + OIDN v2.5.1** (`mode: "pathtrace"`, default) — matches Blender 5 Cycles (`31.75 dB PSNR / 0.9593 SSIM`) at **13–78× faster** render speeds (~0.55 s on Apple Silicon Metal, ~3.3 s on Intel Arc Vulkan) with real multi-softbox area shadows, true component-to-component and board clearcoat reflections, and multi-bounce diffuse GI.
-- **Ultra-Fast Deferred PBR Mode** (`mode: "deferred"`) — 60+ FPS interactive orbiting that automatically settles into live progressive path tracing in the companion window.
-- **Universal PCB Realism:** organic FR4 7628 fiberglass weave, micro-beveled copper traces, raised silkscreen, reflowed solder fillets, chamfered procedural 3D fallback components for missing footprints, automatic coplanar z-fighting elimination, physical bokeh DoF, and exact Blender 5 AgX Medium High Contrast tonemapping.
+Native `wgpu` (Metal/Vulkan/D3D12) + ImGui PCB renderer: `pathtrace` (default, GPU BVH2 4-bounce MIS + OIDN v2.5.1, 32 spp, Cycles-matched) and `deferred` (60+ FPS rasterizer, 64 spp; settles to pathtrace in companion window). Auto-synthesizes FR4 weave, beveled copper, silkscreen, solder fillets, procedural 3D fallbacks, z-fighting fix, DoF, AgX tonemapping.
 
-## Important Rules for Best Results
+## Rules & Lean Defaults
+1. **Call `sexcrandr_render` directly**—no manual `kicad-cli` exports, DRC, or 3D symlinks; it auto-exports, caches the scene, and adds procedural fallbacks (avoids redundant STEP/GLB files).
+2. **Keep default dark studio** (`studio: "dark"`, `mode: "pathtrace"`, `mat: true`, omit `hdri`/`exposure`, `dof: true`) for hero/closeup shots; `mat: false` only for plain obsidian tabletop.
+3. **Keep `dof: true` and default `exposure`** on hero/closeup (`fstop: 22` if tall parts soften foreground); disable DoF or set `ortho: true` only for flat technical docs.
+4. **Alternate `hdri`** (`machine_shop_02`, `studio_small_09`, `aerodynamics_workshop`, `venice_sunset`, etc.) or `studio: "light"` only when requested.
+5. **Pass `watermark: true`** on presentation renders unless unwatermarked plates are requested.
+6. **Stay lean:** keep default `1920x1080` @ `32` spp unless print/4K (`3840x2160`, up to `256` spp) is requested—minimizes render time and PNG wire size.
 
-1. **Call `sexcrandr_render` directly — ZERO manual `kicad-cli` exports, DRC runs, or 3D model symlinks are needed.** `sexcrandr_render` automatically exports layers, synthesizes PBR textures, generates procedural 3D fallbacks for any unpopulated footprints, adds reflowed solder fillets, and caches the scene.
-2. **Keep the default calibrated dark studio (`studio: "dark"`, `mode: "pathtrace"`, `mat: true`, omit `hdri`, omit `exposure`, keep `dof: true`)** for your primary hero and close-up renders! The default dark studio (`hdri: ""`) engages our Cycles-matched 4-softbox studio rig + negative-fill gobos and sleek matte-black metric cutting mat tabletop (pass `mat: false` only if the user asks for a plain dark obsidian tabletop without the cutting mat).
-3. **Never disable `dof` or raise `exposure` on hero/closeup shots** unless the user specifically asks for flat/orthographic technical documentation (`ortho: true` for flat top/bottom views). If the foreground is slightly soft on a tall capacitor, try `fstop: 22` rather than turning DoF off.
-4. **Only pass an alternate `hdri` (`machine_shop_02`, `studio_small_09`, `aerodynamics_workshop`, `venice_sunset`, etc.) or `studio: "light"`** when the user specifically asks for an environmental/alternate lighting mood or a white product backdrop.
-5. **Use `watermark: true`** on presentation renders unless the user asks for clean unwatermarked plates.
+## Tools & Workflow
+- `sexcrandr_status`: probe `backplane-sexcrandr`, GPU backend, `kicad-cli`, modes, shots, HDRIs.
+- `sexcrandr_render`: studio PNG of `.kicad_pcb` (auto-detects if `pcb` omitted). Shots: `hero` (default 3/4), `closeup`, `corner`, `edge`, `top`, `bottom`, `front`, `back`, `left`, `right`.
+- `sexcrandr_open`: detached interactive window (60 FPS orbit + live pathtrace settle).
 
-## Tools
-
-- **`sexcrandr_status`**: Probe native `backplane-sexcrandr`, GPU backend/engine (`wgpu`), `kicad-cli`, and available modes/shots/HDRIs.
-- **`sexcrandr_render`**: Render a Cycles-grade studio PNG still of a `.kicad_pcb` (auto-detects the project's PCB if `pcb` is omitted).
-  - **Modes**: `pathtrace` (default — GPU 4-bounce MIS path tracer + OIDN v2.5.1, default `32` spp), `deferred` (fast studio rasterizer, default `64` spp).
-  - **Shots**: `hero` (default 3/4), `closeup` (macro), `corner`, `edge` (low grazing), `top`, `bottom`, `front`, `back`, `left`, `right`.
-  - **Resolution & quality**: default `1920x1080` at `32` spp path-traced + OIDN (~0.6–4 s on GPU); supports up to `3840x2160` (4K) and `256` spp.
-- **`sexcrandr_open`**: Launch the interactive **SexyRendr** companion OS window detached on the board (60 FPS realtime orbit + live progressive path-traced settle).
-
-## Recommended One-Shot Workflow
-
-1. Call `sexcrandr_render` with `{ "shot": "hero", "width": 1920, "height": 1080, "watermark": true }` (keep defaults for `mode`, `studio`, `hdri`, `dof`, `exposure`).
-2. Optionally render `{ "shot": "closeup", "width": 1920, "height": 1080, "watermark": true }` and/or `{ "shot": "edge", "width": 1920, "height": 1080, "watermark": true }`.
-3. Inspect the rendered PNGs and present them to the user.
+Workflow: `sexcrandr_render {"shot":"hero","width":1920,"height":1080,"watermark":true}` (optionally `closeup`/`edge`), inspect PNGs, present.
