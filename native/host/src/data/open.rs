@@ -137,6 +137,9 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
     Ok(Value::Object(out))
 }
 
+const SHELL_SNAP_CHUNK: usize = 64;
+const SHELL_THREAD_CHUNK: usize = 512;
+
 async fn shell_snaps(hub: &Hub, all_ids: &[String]) -> HashMap<String, ThreadSnap> {
     let cached_previews = ThreadSnap::snapshot_previews(hub.store.path(), all_ids.iter().map(String::as_str));
     let mut snaps = HashMap::with_capacity(all_ids.len());
@@ -146,7 +149,7 @@ async fn shell_snaps(hub: &Hub, all_ids: &[String]) -> HashMap<String, ThreadSna
     'retry: for attempt in 0..2 {
         snaps.clear();
         let mut lines = None;
-        for (i, chunk) in all_ids.chunks(256).enumerate() {
+        for (i, chunk) in all_ids.chunks(SHELL_SNAP_CHUNK).enumerate() {
             if i > 0 { tokio::task::yield_now().await; }
             let g = hub.model().await;
             if attempt == 0 && lines.is_some_and(|n| n != g.lines) { continue 'retry }
@@ -158,38 +161,54 @@ async fn shell_snaps(hub: &Hub, all_ids: &[String]) -> HashMap<String, ThreadSna
     snaps
 }
 
-const SHELL_PROJ_CHUNK: usize = 16;
-
 async fn shell_local_raw(hub: &Hub, proj_ids: &[String]) -> Vec<(String, u32, u64)> {
     if proj_ids.is_empty() {
         return Vec::new();
     }
     let mut out: Vec<(String, u32, u64)> = Vec::new();
-    // A move between groups can list a thread twice or miss it entirely. Retry
-    // in groups first. Only if membership changes again take one consistent read.
-    // Ordinary activity (including streaming) never needs the longer lock.
-    'retry: for width in [SHELL_PROJ_CHUNK, SHELL_PROJ_CHUNK, proj_ids.len()] {
+    // Bound every `model.read` hold to at most `SHELL_THREAD_CHUNK` threads so a large
+    // project never holds `model.read` across 10k+ threads. Retry chunked up to twice if
+    // project membership changes mid-scan; if membership keeps racing, finish chunked
+    // and deduplicate by thread ID (the connection's `lists` subscription delivers any
+    // concurrent moves immediately after this reply).
+    'retry: for attempt in 0..3 {
         out.clear();
+        let mut seen: Option<std::collections::HashSet<String>> = (attempt == 2).then(std::collections::HashSet::new);
         let mut membership = None;
-        for (chunk_i, chunk) in proj_ids.chunks(width).enumerate() {
+        let mut pidx: usize = 0;
+        let mut tidx: usize = 0;
+        let mut chunk_i: usize = 0;
+        while pidx < proj_ids.len() {
             if chunk_i > 0 {
                 tokio::task::yield_now().await;
             }
-            let base_pidx = (chunk_i * width) as u32;
+            chunk_i += 1;
             let g = hub.model().await;
-            if membership.is_some_and(|n| n != g.membership_seq) {
+            if attempt < 2 && membership.is_some_and(|n| n != g.membership_seq) {
                 continue 'retry;
             }
             membership = Some(g.membership_seq);
-            for (offset, pid) in chunk.iter().enumerate() {
+            let mut budget = SHELL_THREAD_CHUNK;
+            while pidx < proj_ids.len() && budget > 0 {
+                let pid = &proj_ids[pidx];
                 if pid.is_empty() || pid == crate::sidebar::SCRATCH {
+                    pidx += 1;
+                    tidx = 0;
                     continue;
                 }
-                let pidx = base_pidx + offset as u32;
-                let Some(tids) = g.threads_by_project.get(pid.as_str()) else {
+                let Some(bucket) = g.threads_by_project.get(pid.as_str()) else {
+                    pidx += 1;
+                    tidx = 0;
                     continue;
                 };
-                for id in tids {
+                let slice = bucket.as_slice();
+                if tidx >= slice.len() {
+                    pidx += 1;
+                    tidx = 0;
+                    continue;
+                }
+                let take = (slice.len() - tidx).min(budget);
+                for id in &slice[tidx..tidx + take] {
                     if crate::state::is_mail_run_id(id) {
                         continue;
                     }
@@ -199,7 +218,18 @@ async fn shell_local_raw(hub: &Hub, proj_ids: &[String]) -> Vec<(String, u32, u6
                     if t.deleted || t.archived {
                         continue;
                     }
-                    out.push((id.clone(), pidx, ms(t.activity.max(t.created))));
+                    if let Some(ref mut s) = seen {
+                        if !s.insert(id.clone()) {
+                            continue;
+                        }
+                    }
+                    out.push((id.clone(), pidx as u32, ms(t.activity.max(t.created))));
+                }
+                tidx += take;
+                budget -= take;
+                if tidx >= slice.len() {
+                    pidx += 1;
+                    tidx = 0;
                 }
             }
         }
@@ -657,11 +687,14 @@ mod tests {
             proj_ids.push(pid);
         }
         proj_ids.push(crate::sidebar::SCRATCH.to_string());
-        for i in 0..400usize {
+        for i in 0..1_200usize {
             let pid = if i % 25 == 0 {
                 String::new()
             } else if i % 23 == 0 {
                 crate::sidebar::SCRATCH.to_string()
+            } else if i < 650 && i % 40 != 39 && i != 2 {
+                // Force a mega-project bucket > SHELL_THREAD_CHUNK (512) to test mid-bucket chunking.
+                "p-00".to_string()
             } else {
                 format!("p-{:02}", i % 40)
             };
@@ -731,6 +764,19 @@ mod tests {
         moved.sort();
         assert_eq!(moved, [("t-0002".to_string(), 38), ("t-0039".to_string(), 2)]);
 
+        // A third change during attempt 2 finishes chunked (no unbounded lock hold) and deduplicates.
+        let read = shell_local_raw(&hub, &proj_ids);
+        tokio::pin!(read);
+        tokio::select! { biased; _ = &mut read => panic!("expected chunk yield 1"), _ = std::future::ready(()) => {} }
+        hub.commit(&json!({"$":"ThreadProjectSet","id":"t-0039","project":"p-39","at":2004})).await.unwrap();
+        tokio::select! { biased; _ = &mut read => panic!("expected chunk yield 2"), _ = std::future::ready(()) => {} }
+        hub.commit(&json!({"$":"ThreadProjectSet","id":"t-0039","project":"p-00","at":2005})).await.unwrap();
+        tokio::select! { biased; _ = &mut read => panic!("expected chunk yield 3"), _ = std::future::ready(()) => {} }
+        hub.commit(&json!({"$":"ThreadProjectSet","id":"t-0039","project":"p-39","at":2006})).await.unwrap();
+        let deduped = read.await;
+        let uniq: std::collections::HashSet<&str> = deduped.iter().map(|(id, _, _)| id.as_str()).collect();
+        assert_eq!(uniq.len(), deduped.len(), "final chunked attempt must never emit duplicate thread IDs");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -740,7 +786,7 @@ mod tests {
     fn perf_bench_shell_sync_16k() {
         let mut m = crate::model::Model::default();
         let n_projects = 117usize;
-        let n_threads = 16_241usize;
+        let n_threads = 16_265usize;
         let mut proj_ids = Vec::with_capacity(n_projects);
         let mut proj_idx = HashMap::with_capacity(n_projects);
         for p in 0..n_projects {
@@ -751,8 +797,14 @@ mod tests {
         for i in 0..n_threads {
             let id = format!("t-{i:05}");
             let turn = if i < 6 { "running" } else { "completed" };
+            // Realistic skewed distribution: 10,000 threads in p-000 + 6,265 across 116 other projects.
+            let proj = if i < 10_000 {
+                "p-000".to_string()
+            } else {
+                format!("p-{:03}", 1 + (i - 10_000) % (n_projects - 1))
+            };
             m.threads.insert(id, crate::model::ThreadMeta {
-                project: format!("p-{:03}", i % n_projects),
+                project: proj,
                 title: format!("Thread {i}"),
                 turn: turn.into(),
                 created: 1_700_000_000 - i as u64,
@@ -762,39 +814,12 @@ mod tests {
         }
         m.rebuild_secondary_indexes();
 
-        let iters = 50;
-        // 1. any_running check: full scan vs active_turns
-        let t0 = std::time::Instant::now();
+        let iters = 30;
+        // BEFORE: project-chunked (16 projects => first chunk scans 10,000+ threads in one model.read hold)
+        let mut old_max_chunk_ms = 0.0f64;
         for _ in 0..iters {
-            std::hint::black_box(m.threads.values().any(|t| !t.deleted && t.turn == "running"));
-        }
-        let run_old = t0.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-        let t1 = std::time::Instant::now();
-        for _ in 0..iters {
-            std::hint::black_box(m.active_turns.iter().any(|id| m.threads.get(id).is_some_and(|t| !t.deleted && t.turn == "running")));
-        }
-        let run_new = t1.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-
-        // 2. local_raw: unbroken full scan vs max single chunk (16 projects) via threads_by_project
-        let t2 = std::time::Instant::now();
-        for _ in 0..iters {
-            let mut out = Vec::new();
-            for (id, t) in &m.threads {
-                if t.deleted || t.archived || t.project.is_empty() || t.project == crate::sidebar::SCRATCH || crate::state::is_mail_run_id(id) {
-                    continue;
-                }
-                if let Some(&pidx) = proj_idx.get(t.project.as_str()) {
-                    out.push((id.clone(), pidx, ms(t.activity.max(t.created))));
-                }
-            }
-            std::hint::black_box(out);
-        }
-        let raw_old = t2.elapsed().as_secs_f64() * 1000.0 / iters as f64;
-
-        let mut max_chunk_ms = 0.0f64;
-        for _ in 0..iters {
-            for (chunk_i, chunk) in proj_ids.chunks(SHELL_PROJ_CHUNK).enumerate() {
-                let base_pidx = (chunk_i * SHELL_PROJ_CHUNK) as u32;
+            for (chunk_i, chunk) in proj_ids.chunks(16).enumerate() {
+                let base_pidx = (chunk_i * 16) as u32;
                 let tc = std::time::Instant::now();
                 let mut out = Vec::new();
                 for (offset, pid) in chunk.iter().enumerate() {
@@ -811,16 +836,48 @@ mod tests {
                     }
                 }
                 std::hint::black_box(out);
-                max_chunk_ms = max_chunk_ms.max(tc.elapsed().as_secs_f64() * 1000.0);
+                old_max_chunk_ms = old_max_chunk_ms.max(tc.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+
+        // AFTER: thread-bounded chunking (at most SHELL_THREAD_CHUNK = 512 threads per model.read hold)
+        let mut new_max_chunk_ms = 0.0f64;
+        let mut total_chunks = 0usize;
+        for _ in 0..iters {
+            let mut pidx = 0usize;
+            let mut tidx = 0usize;
+            total_chunks = 0;
+            while pidx < proj_ids.len() {
+                total_chunks += 1;
+                let tc = std::time::Instant::now();
+                let mut budget = SHELL_THREAD_CHUNK;
+                let mut out = Vec::with_capacity(SHELL_THREAD_CHUNK);
+                while pidx < proj_ids.len() && budget > 0 {
+                    let pid = &proj_ids[pidx];
+                    let Some(bucket) = m.threads_by_project.get(pid.as_str()) else { pidx += 1; tidx = 0; continue };
+                    let slice = bucket.as_slice();
+                    if tidx >= slice.len() { pidx += 1; tidx = 0; continue }
+                    let take = (slice.len() - tidx).min(budget);
+                    for id in &slice[tidx..tidx + take] {
+                        if crate::state::is_mail_run_id(id) { continue }
+                        if let Some(t) = m.threads.get(id.as_str()) {
+                            if !t.deleted && !t.archived {
+                                out.push((id.clone(), pidx as u32, ms(t.activity.max(t.created))));
+                            }
+                        }
+                    }
+                    tidx += take;
+                    budget -= take;
+                    if tidx >= slice.len() { pidx += 1; tidx = 0; }
+                }
+                std::hint::black_box(out);
+                new_max_chunk_ms = new_max_chunk_ms.max(tc.elapsed().as_secs_f64() * 1000.0);
             }
         }
         eprintln!(
-            "BENCH shell_sync (16,241 threads, 117 projects):\n\
-             - any_running:                  {run_old:.3} ms -> {run_new:.4} ms ({:.1}x faster)\n\
-             - local_raw max lock hold:      {raw_old:.3} ms -> {max_chunk_ms:.3} ms ({:.1}x lower max hold across {} chunks)",
-            run_old / run_new.max(0.00001),
-            raw_old / max_chunk_ms.max(0.0001),
-            proj_ids.chunks(SHELL_PROJ_CHUNK).count(),
+            "BENCH shell_local_raw (16,265 threads, 10k in p-000, 117 projects):\n\
+             - max single model.read hold (16-proj chunk vs 512-thread chunk): {old_max_chunk_ms:.3} ms -> {new_max_chunk_ms:.3} ms ({:.1}x lower max hold across {total_chunks} chunks)",
+            old_max_chunk_ms / new_max_chunk_ms.max(0.0001),
         );
     }
 }

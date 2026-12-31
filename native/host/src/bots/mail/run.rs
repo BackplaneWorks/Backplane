@@ -334,6 +334,11 @@ impl Bots {
                         if let Ok(serde_json::Value::Array(arr)) = serde_json::from_str::<serde_json::Value>(raw) {
                             if let Some(head) = arr.first().and_then(serde_json::Value::as_str).filter(|s| !s.is_empty()) {
                                 queue_heads.push(format!("owner.mail.id.{head}"));
+                                if let Ok(parts) = serde_json::from_str::<Vec<String>>(&k[13..]) {
+                                    if let Ok([bot, _conv]) = <[String; 2]>::try_from(parts) {
+                                        queue_heads.push(Ctx::triage_key(&bot, head));
+                                    }
+                                }
                             }
                         }
                     }
@@ -699,7 +704,16 @@ impl Bots {
         self.arm_done_timer().await;
     }
     /// Run.queue.start for RunNext
-    pub async fn run_next(self: &Arc<Self>, bot: String, conv: String) { let outs = self.decide(&[], |c| c.queue_start(&bot, &conv)).await; self.perform(outs).await }
+    pub async fn run_next(self: &Arc<Self>, bot: String, conv: String) {
+        let preload_keys = vec![
+            Ctx::hold_key(&bot, &conv),
+            Ctx::queue_key(&bot, &conv),
+            Ctx::triage_key(&bot, &format!("queue-missing:{conv}")),
+            format!("told.mail-person-{bot}-{conv}"),
+        ];
+        let outs = self.decide_acc_at_extra_preload(&[], &[], &preload_keys, true, now_s(), None, |c| ((), c.queue_start(&bot, &conv))).await.1;
+        self.perform(outs).await
+    }
     pub(crate) fn perform(self: &Arc<Self>, outs: Vec<RouteOut>) -> crate::api::Fut<'_, ()> { Box::pin(async move {
         for o in outs {
             match o {
@@ -758,6 +772,7 @@ impl Bots {
                         preload_keys.push(Ctx::triage_key(&r.bot, &r.mail));
                         preload_keys.push(Ctx::queue_key(&r.bot, &r.conv));
                         preload_keys.push(Ctx::hold_key(&r.bot, &r.conv));
+                        preload_keys.push(format!("told.mail-person-{}-{}", r.bot, r.conv));
                     }
                 }
                 StepEnd::Ask { .. } | StepEnd::RoomReply { .. } => {}
@@ -1221,6 +1236,69 @@ mod perf_tests {
             fallbacks,
             0,
             "route_body + done_tick_at + arm_done_timer must have 0 Ctx::setting DiskMap fallbacks under bots.world"
+        );
+    }
+
+    #[tokio::test]
+    async fn route_body_and_run_next_zero_diskmap_fallbacks_all_paths() {
+        let dir = crate::plat::tmp::dir("route-body-run-next-zero-fb");
+        let hub = Hub::start(
+            Cfg {
+                home: dir.to_path_buf(),
+                version: "0.17.4".into(),
+                commit: "c".into(),
+                listen: "127.0.0.1:0".into(),
+                os: "linux".into(),
+                arch: "x64".into(),
+            },
+            Arc::new(crate::presenter::Canned { reply: json!({}) }),
+        )
+        .await
+        .unwrap();
+        let hub = TestHub::new(hub, dir);
+        let now = 1_750_000_000u64;
+        hub.commit_many(&[
+            json!({"$":"ProjectCreated","id":"p1","title":"P1","root":"/tmp/p1","at":1}),
+            json!({"$":"ThreadCreated","id":"tb","project":"p1","title":"Bub","provider":"claude","model":"opus","at":2}),
+            json!({"$":"ThreadCreated","id":"td","project":"p1","title":"Dev","provider":"claude","model":"sonnet","at":3}),
+            json!({"$":"BotSet","id":"bub","name":"Bub","thread":"tb","at":4}),
+            json!({"$":"BotSet","id":"dev","name":"Dev","thread":"td","at":5}),
+            json!({"$":"SettingSet","key":"uber.bot","value":"bub","at":6}),
+            json!({"$":"SettingSet","key":"mail.on","value":"on","at":7}),
+            json!({"$":"SettingSet","key":"owner.mail.id.m-spawn","value":"owner:k1","at":8}),
+            json!({"$":"SettingSet","key":"owner.mail.id.m-queued","value":"owner:k2","at":9}),
+            json!({"$":"SettingSet","key":Ctx::queue_key("bub", "c-queue"),"value":"[\"m-queued\"]","at":10}),
+            json!({"$":"MailConv","id":"c-queue","subject":"Queued","kind":"dm","parts":["bot:bub","person"],"project":"p1","at":10}),
+            json!({"$":"MailFiled","id":"m-queued","conv":"c-queue","from":"person","to":"bot:bub","kind":"note","ref":"","want":"act","head":"queued","size":10,"at":10}),
+        ])
+        .await
+        .unwrap();
+        let bots = Bots::start_with((*hub).clone(), Arc::new(NoopInbox)).await;
+
+        let spawn_body = super::super::Body {
+            conv: super::super::Conv { id: "c-spawn".into(), subject: "Spawn".into(), kind: "dm".into(), parts: vec!["bot:bub".into(), "person".into()], project: "p1".into(), ..Default::default() },
+            mail: super::super::Hdr { id: "m-spawn".into(), conv: "c-spawn".into(), from: "person".into(), to: "bot:bub".into(), kind: "note".into(), want: "act".into(), head: "hi".into(), size: 5, at: now, ..Default::default() },
+            text: "Please handle this".into(),
+        };
+        let room_body = super::super::Body {
+            conv: super::super::Conv { id: "room:r1".into(), subject: "Room".into(), kind: "room".into(), parts: vec!["bot:bub".into(), "bot:dev".into(), "person".into()], project: "p1".into(), ..Default::default() },
+            mail: super::super::Hdr { id: "m-room".into(), conv: "room:r1".into(), from: "person".into(), to: "room:r1".into(), kind: "room".into(), want: "fyi".into(), head: "room".into(), size: 12, at: now + 1, ..Default::default() },
+            text: "@Dev please check this".into(),
+        };
+
+        let fallbacks = super::super::route::CTX_FALLBACK_COUNT.scope(std::cell::Cell::new(0), async {
+            // 1. route_body -> spawn_new + owner_claim
+            bots.route_body(spawn_body).await;
+            // 2. route_body -> room: with multiple bots (uber + non-uber)
+            bots.route_body(room_body).await;
+            // 3. run_next -> queue_start + owner_claim
+            bots.run_next("bub".into(), "c-queue".into()).await;
+            super::super::route::CTX_FALLBACK_COUNT.with(|c| c.get())
+        }).await;
+        assert_eq!(
+            fallbacks,
+            0,
+            "route_body (spawn_new+owner_claim, room:) and run_next (queue_start+owner_claim) must have 0 DiskMap fallbacks under bots.world"
         );
     }
 

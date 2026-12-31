@@ -55,6 +55,53 @@ pub fn register(r: &Value, now: u64) -> Vec<Value> {
 
 /// Owner.remote: this machine has an uberbot of the same conversation and is not its holder
 pub fn remote(w: &World) -> bool { w.ub_on() && !w.holder_me() }
+/// Off-lock equivalent of `World::holder_me()` using pre-snapshotted RAM fields + `DiskMap`
+/// so `owner_outbox` / `owner_received` perform ZERO `DiskMap` reads while holding `bots.world`.
+pub fn holder_me_off_lock(me: &str, uid: &str, lease_raw: &str, settings: &crate::ckpt::DiskMap) -> bool {
+    let parsed = serde_json::from_str::<Value>(lease_raw).ok();
+    let holder = parsed
+        .as_ref()
+        .and_then(|v| v["holder"].as_str())
+        .unwrap_or("");
+    let probation = settings.get("update.probation").as_deref() == Some("on");
+    if holder.is_empty() {
+        return !probation;
+    }
+    let mut g = crate::bots::lease::LeaseGuard::new(me);
+    if probation {
+        g.set_probation(true);
+    }
+    if let Some(ref v) = parsed {
+        let term = v["term"].as_u64().unwrap_or(0);
+        let state = match v["state"].as_str() {
+            Some("offered") => crate::bots::ident::LeaseState::Offered,
+            _ => crate::bots::ident::LeaseState::Held,
+        };
+        let arbiter = match v["arbiter"].as_str() {
+            Some("control_plane") => crate::bots::lease::Arbiter::ControlPlane,
+            _ => crate::bots::lease::Arbiter::Person,
+        };
+        let rec = crate::bots::lease::LeaseRecord {
+            bid: crate::bots::ident::BotId::new(uid),
+            holder: holder.to_string(),
+            term,
+            state,
+            from: v["from"].as_str().unwrap_or("").to_string(),
+            why: v["why"].as_str().unwrap_or("").to_string(),
+            arbiter,
+            granted_boot_ms: v["granted_boot_ms"].as_u64().unwrap_or(0),
+            ttl_ms: v["ttl_ms"].as_u64().unwrap_or(crate::bots::lease::DEFAULT_LEASE_TTL_MS),
+            margin_ms: v["margin_ms"].as_u64().unwrap_or(crate::bots::lease::DEFAULT_FENCE_MARGIN_MS),
+            revoked: v["revoked"].as_bool().unwrap_or(false),
+        };
+        g.apply_replicated(rec);
+    }
+    g.may_act(&crate::bots::ident::BotId::new(uid), crate::bots::lease::boot_time_ms()).is_ok()
+}
+/// Off-lock equivalent of `owner::remote(&w)`: zero `DiskMap` reads under `bots.world`.
+pub fn remote_off_lock(ub_on: bool, me: &str, uid: &str, lease_raw: &str, settings: &crate::ckpt::DiskMap) -> bool {
+    ub_on && !holder_me_off_lock(me, uid, lease_raw, settings)
+}
 pub fn addr(w: &World) -> String { format!("bot:{}", w.uber_bot()) }
 
 /// Owner.response / Owner.response.is: only this exact protocol and key acknowledges (an older hub may answer 200 with an unknown-method error)
@@ -108,8 +155,6 @@ impl World {
     }
     /// Ub.link of the sender is the link the request arrived on
     fn owner_peer(&self, link: &str, p: &Value) -> bool { self.ub_on() && gs(p, "uid") == self.uid() && !link.is_empty() && self.link_of(gs(p, "sender")) == link }
-    /// Owner.accept: the holder, at the lease term the sender used
-    fn owner_accept(&self, link: &str, p: &Value) -> bool { self.ub_on() && self.holder_me() && gs(p, "uid") == self.uid() && gn(p, "term") == self.lease().1 && self.owner_peer(link, p) }
 }
 
 // A walk has at most 16 tickets. Read each journal on first use, keeping the original ticket order.
@@ -174,30 +219,30 @@ impl Bots {
             Drop,
             Check { hdr_to: String },
         }
-        let (is_remote, live_bot_threads, live_bot_convs, settings, raw_snaps) = {
+        let (ub_on, me, uid, lease_raw, live_bot_threads, live_bot_convs, settings, raw_snaps) = {
             let w = self.world_read().await;
-            let is_remote = remote(&w);
+            let ub_on = w.ub_on();
+            let me = w.me();
+            let uid = w.uid();
+            let lease_raw = if ub_on { w.reg(&uid, "lease") } else { String::new() };
             let bots: std::collections::HashMap<String, String> = w.bots.values()
                 .filter(|b| !b.deleted)
                 .map(|b| (b.id.clone(), b.thread.clone()))
                 .collect();
-            if is_remote {
-                (true, bots, std::collections::HashSet::new(), w.settings.clone(), Vec::new())
-            } else {
-                let live_convs: std::collections::HashSet<(String, String)> = w.mail.live_runs()
-                    .map(|r| (r.bot.clone(), r.conv.clone()))
-                    .collect();
-                let snaps: Vec<RawSnap> = records.iter().map(|r| {
-                    if !gs(r, "to").is_empty() { return RawSnap::Keep }
-                    let (conv, id) = (gs(r, "conv"), gs(r, "id"));
-                    if conv.is_empty() || id.is_empty() { return RawSnap::Drop }
-                    let Some(hdr) = w.mail.headers(conv).iter().find(|h| h.id == id) else { return RawSnap::Keep };
-                    if hdr.kind == "launch" || super::done::triage_end_thread_of_id(id).is_some() { return RawSnap::Keep }
-                    RawSnap::Check { hdr_to: hdr.to.clone() }
-                }).collect();
-                (false, bots, live_convs, w.settings.clone(), snaps)
-            }
+            let live_convs: std::collections::HashSet<(String, String)> = w.mail.live_runs()
+                .map(|r| (r.bot.clone(), r.conv.clone()))
+                .collect();
+            let snaps: Vec<RawSnap> = records.iter().map(|r| {
+                if !gs(r, "to").is_empty() { return RawSnap::Keep }
+                let (conv, id) = (gs(r, "conv"), gs(r, "id"));
+                if conv.is_empty() || id.is_empty() { return RawSnap::Drop }
+                let Some(hdr) = w.mail.headers(conv).iter().find(|h| h.id == id) else { return RawSnap::Keep };
+                if hdr.kind == "launch" || super::done::triage_end_thread_of_id(id).is_some() { return RawSnap::Keep }
+                RawSnap::Check { hdr_to: hdr.to.clone() }
+            }).collect();
+            (ub_on, me, uid, lease_raw, bots, live_convs, w.settings.clone(), snaps)
         };
+        let is_remote = remote_off_lock(ub_on, &me, &uid, &lease_raw, &settings);
         let (ub, ub_is_owner) = super::run::resolve_uber_off_lock(&settings, &live_bot_threads);
         let (skip_filter, snaps) = if is_remote || ub.is_empty() || !ub_is_owner {
             (true, Vec::new())
@@ -257,7 +302,14 @@ impl Bots {
             let to = gs(&r, "to").to_string();
             if to.is_empty() {
                 let _tx = self.tx_lock().await;
-                let (is_remote, lease) = { let w = self.world_read().await; (remote(&w), w.lease()) };
+                let (ub_on, me, uid, lease_raw, lease, settings) = {
+                    let w = self.world_read().await;
+                    let ub_on = w.ub_on();
+                    let uid = w.uid();
+                    let lease_raw = if ub_on { w.reg(&uid, "lease") } else { String::new() };
+                    (ub_on, w.me(), uid, lease_raw, w.lease(), w.settings.clone())
+                };
+                let is_remote = remote_off_lock(ub_on, &me, &uid, &lease_raw, &settings);
                 if is_remote {
                     let evs = self.owner_plan_snap(is_remote, &lease, &r).await;
                     self.owner_commit(evs).await;
@@ -297,7 +349,14 @@ impl Bots {
                 }
                 Some((409, body)) if response_is(&body, &r, "moved") => {
                     let _tx = self.tx_lock().await;
-                    let (is_remote, lease) = { let w = self.world_read().await; (remote(&w), w.lease()) };
+                    let (ub_on, me, uid, lease_raw, lease, settings) = {
+                        let w = self.world_read().await;
+                        let ub_on = w.ub_on();
+                        let uid = w.uid();
+                        let lease_raw = if ub_on { w.reg(&uid, "lease") } else { String::new() };
+                        (ub_on, w.me(), uid, lease_raw, w.lease(), w.settings.clone())
+                    };
+                    let is_remote = remote_off_lock(ub_on, &me, &uid, &lease_raw, &settings);
                     let evs = self.owner_plan_snap(is_remote, &lease, &r).await;
                     self.owner_commit(evs).await
                 }
@@ -511,10 +570,16 @@ impl Bots {
         let k = key(&r);
         let rk = receipt_key(gs(p, "sender"), gn(p, "term"), &k);
         let tx = self.tx_lock().await;
-        let (peer_ok, accept_ok) = {
+        let (peer_ok, ub_on, me, uid, lease_raw, term_match, settings) = {
             let w = self.world_read().await;
-            (w.owner_peer(link, p), w.owner_accept(link, p))
+            let peer_ok = w.owner_peer(link, p);
+            let ub_on = w.ub_on();
+            let uid = w.uid();
+            let lease_raw = if ub_on { w.reg(&uid, "lease") } else { String::new() };
+            let term_match = gs(p, "uid") == uid && gn(p, "term") == w.lease().1;
+            (peer_ok, ub_on, w.me(), uid, lease_raw, term_match, w.settings.clone())
         };
+        let accept_ok = ub_on && peer_ok && term_match && holder_me_off_lock(&me, &uid, &lease_raw, &settings);
         if !peer_ok { return (403, "owner identity mismatch".into()) }
         if !self.setting_or_empty(&rk).await.is_empty() { return (200, response(&r, "committed")) }
         if !accept_ok { return (409, response(&r, "moved")) }
@@ -560,4 +625,111 @@ fn one_journal_pass_per_conversation_in_an_outbox_walk() {
     for id in ids { assert_eq!(found[&id].text, id); }
     tickets[3]["conv"] = json!("other");
     assert_eq!(journal_groups(&tickets).len(), 2);
+}
+
+#[test]
+fn owner_remote_off_lock_parity_with_world() {
+    let dir = crate::plat::tmp::dir("owner-remote-parity");
+    let mut dm = crate::ckpt::DiskMap::default();
+    for i in 0..1000u32 {
+        dm.insert(format!("z.pad.{i:04}"), format!("v{i}"));
+    }
+    let dm_path = dir.join("settings.bin");
+    dm.compact_to(&dm_path).unwrap();
+
+    for probation in [false, true] {
+        for lease_case in ["", "me_held", "other_held", "me_offered", "me_revoked"] {
+            for ub_on in [false, true] {
+                let mut w = World::default();
+                w.settings = dm.clone();
+                if probation {
+                    w.settings.insert("update.probation".into(), "on".into());
+                } else {
+                    w.settings.remove("update.probation");
+                }
+                w.apply("BotSet", &json!({"id":"bub","name":"Bub","thread":"tb","at":1}));
+                w.apply("SettingSet", &json!({"key":"uber.bot","value":"bub","at":1}));
+                w.apply("SettingSet", &json!({"key":"uber.uid","value":"u1","at":1}));
+                if ub_on {
+                    w.apply("SettingSet", &json!({"key":"machine.id","value":"m-self","at":1}));
+                }
+                let boot = crate::bots::lease::boot_time_ms();
+                let lease_val = match lease_case {
+                    "me_held" => json!({"holder":"m-self","term":2,"state":"held","granted_boot_ms":boot,"ttl_ms":600_000,"margin_ms":10_000,"revoked":false}).to_string(),
+                    "other_held" => json!({"holder":"m-other","term":2,"state":"held","granted_boot_ms":boot,"ttl_ms":600_000,"margin_ms":10_000,"revoked":false}).to_string(),
+                    "me_offered" => json!({"holder":"m-self","term":2,"state":"offered","granted_boot_ms":boot,"ttl_ms":600_000,"margin_ms":10_000,"revoked":false}).to_string(),
+                    "me_revoked" => json!({"holder":"m-self","term":2,"state":"held","granted_boot_ms":boot,"ttl_ms":600_000,"margin_ms":10_000,"revoked":true}).to_string(),
+                    _ => String::new(),
+                };
+                if !lease_val.is_empty() {
+                    w.apply("SettingSet", &json!({"key":"uber.r.u1.lease","value":lease_val,"at":2}));
+                }
+                let uid = w.uid();
+                let lease_raw = if w.ub_on() { w.reg(&uid, "lease") } else { String::new() };
+                assert_eq!(
+                    holder_me_off_lock(&w.me(), &uid, &w.reg(&uid, "lease"), &w.settings),
+                    w.holder_me(),
+                    "holder_me parity failed: probation={probation} lease={lease_case} ub_on={ub_on}"
+                );
+                assert_eq!(
+                    remote_off_lock(w.ub_on(), &w.me(), &uid, &lease_raw, &w.settings),
+                    remote(&w),
+                    "remote parity failed: probation={probation} lease={lease_case} ub_on={ub_on}"
+                );
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore = "perf microbenchmark; run with --ignored --nocapture"]
+fn perf_bench_owner_outbox_off_lock_129k_settings() {
+    use std::time::Instant;
+    let dir = crate::plat::tmp::dir("bench-owner-outbox");
+    let mut w = World::default();
+    w.apply("BotSet", &json!({"id":"bub","name":"Bub","thread":"tb","at":1}));
+    w.apply("SettingSet", &json!({"key":"uber.bot","value":"bub","at":1}));
+    w.apply("SettingSet", &json!({"key":"uber.uid","value":"u1","at":1}));
+    w.apply("SettingSet", &json!({"key":"machine.id","value":"m-self","at":1}));
+    let boot = crate::bots::lease::boot_time_ms();
+    w.apply("SettingSet", &json!({
+        "key":"uber.r.u1.lease",
+        "value":json!({"holder":"m-self","term":2,"state":"held","granted_boot_ms":boot,"ttl_ms":600_000,"margin_ms":10_000,"revoked":false}).to_string(),
+        "at":2
+    }));
+    let mut dm = crate::ckpt::DiskMap::default();
+    dm.insert("uber.bot".into(), "bub".into());
+    for i in 0..129_262u32 {
+        dm.insert(format!("z.pad.{i:06}"), format!("v{i}"));
+    }
+    let dm_path = dir.join("settings.bin");
+    dm.compact_to(&dm_path).unwrap();
+    w.settings = dm;
+
+    let iters = 500usize;
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        // BEFORE: owner::remote(&w) reads update.probation from DiskMap while holding bots.world
+        std::hint::black_box((remote(&w), w.lease()));
+    }
+    let before_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+    let t1 = Instant::now();
+    for _ in 0..iters {
+        // AFTER: under bots.world, only RAM fields + O(1) DiskMap Arc clone
+        let ub_on = w.ub_on();
+        let uid = w.uid();
+        let lease_raw = if ub_on { w.reg(&uid, "lease") } else { String::new() };
+        std::hint::black_box((ub_on, w.me(), uid, lease_raw, w.lease(), w.settings.clone()));
+    }
+    let after_us = t1.elapsed().as_secs_f64() * 1e6 / iters as f64;
+
+    eprintln!(
+        "BENCH owner_outbox bots.world hold (129,262 DiskMap settings):\n\
+         - BEFORE (remote(&w) DiskMap pread under lock): {before_us:.2} us\n\
+         - AFTER  (RAM snapshot + Arc clone under lock): {after_us:.2} us ({:.1}x faster)",
+        before_us / after_us.max(0.01),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }
