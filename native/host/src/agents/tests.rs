@@ -2978,3 +2978,23 @@ async fn several_answers_at_once_decide_once_and_leave_no_grant_after_a_deny() {
     assert!(!approval_grants_now(&hub, 1_700_000_000_000).await.iter().any(|g| g.id == "pgr-appr-full"));
     ag.shutdown();
 }
+#[tokio::test(flavor="multi_thread", worker_threads=2)]
+async fn r152_foreign_first_snapshot_does_not_block_the_project() {
+    let bin = dir("foreign-bin");
+    script(&bin, "claude", "#!/bin/sh\ncat > /dev/null\n");
+    let other = dir("foreign");
+    std::fs::write(other.join("bot"), "only here").unwrap();
+    let cwd = other.to_string_lossy();
+    let extra = format!("{}\n", json!({"$":"WorktreeSet","id":T1,"worktree":cwd,"branch":"","at":1700000003}));
+    let (hub, ag, _home, work) = start("foreign", |w| base_log(w, 2, &extra), |_| Cli::standin(&bin)).await;
+    ag.take_snapshot(T1, &cwd).await.unwrap();
+    let second = "t1700001001-1";
+    ag.deliver_person(second, "second", "hello", vec![]).await.unwrap();
+    let recorded = |ev: &[Value]| ev.iter().filter(|e| e["key"] == "git.history.p1").count();
+    let ev = until(&hub, 0, 10, |ev| recorded(ev) > 0).await;
+    assert_eq!(recorded(&ev), 1);
+    std::fs::write(work.join("edit"), "next").unwrap();
+    ag.take_snapshot(second, &work.to_string_lossy()).await.unwrap();
+    assert_eq!(recorded(&log_from(&hub, 0).await), 1);
+    ag.shutdown();
+}

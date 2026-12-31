@@ -80,7 +80,13 @@ async fn on(name: &str, standin: &str, log: &str) -> (Arc<Hub>, Arc<Agents>, cra
 #[tokio::test(flavor = "multi_thread")] async fn the_stopped_background_work_is_said_again_when_the_turn_is_cut_again() {
     let (hub, ag, sd) = on("gv-bg1", NOTES, &(msg("m1", "measure the rails", None) + &turn("running") + BG_ROW + &list(&["m1"]))).await; let t = text(&lines_at_least(&sd, 1).await[0]);
     assert_eq!((t.matches("Rail widths").count(), t.matches("measure the rails").count()), (1, 1), "{t}"); let log: String = log_from(&hub, 0).await.iter().skip_while(|e| !is(e, "MessagePosted")).map(|e| format!("{e}\n")).collect(); ag.shutdown();
-    let (hub, ag, sd) = on("gv-bg2", NOTES, &log).await; let t = text(&lines_at_least(&sd, 1).await[0]);
+    // A restart keeps the project and its Git history. Keep the first sd alive
+    // (it owns the checkout), but give the second stand-in a fresh input log.
+    let root = PathBuf::from(&hub.model().await.projects["p1"].root);
+    let bin = dir("gv-bg2-bin");
+    script(&bin, "claude", NOTES);
+    let (hub, ag, _home, _work) = start("gv-bg2", |_| base_log(&root, 2, &log), |_| Cli::standin(&bin)).await;
+    let t = text(&lines_at_least(&bin, 1).await[0]);
     assert_eq!((t.matches("Rail widths").count(), t.matches("measure the rails").count(), t.matches(world::CARRY_TEXT).count()), (1, 1, 1), "{t}"); assert_eq!(bg_rows(&log_from(&hub, 0).await).as_deref(), Some("")); ag.shutdown();
 }
 

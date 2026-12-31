@@ -398,6 +398,19 @@ impl RpcHandler for Commands {
                     if let Err(e) = f.sync(&hub.store) { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")})] }
                 }
             } }
+            let mut clear = Vec::new();
+            for event in &pl.events {
+                let Some(owner) = event["id"].as_str() else { continue };
+                let key = match event["$"].as_str() {
+                    Some("ThreadDeleted") => format!("git.confirm.{owner}"),
+                    Some("ProjectRemoved") => crate::files::history_guard::history(owner),
+                    _ => continue,
+                };
+                if hub.setting(&key).await.is_some_and(|s| !s.is_empty()) {
+                    clear.push(crate::files::history_guard::setting(&key, ""));
+                }
+            }
+            pl.events.extend(clear);
             // a queued message leaves the queue in the commit in which its agent takes it: on a full disk, or when the hub ends in between, it would be in neither
             let (mut with, mut giving) = (vec![], None);
             if method == "queue.steer" && pl.act.is_some() {

@@ -1,6 +1,7 @@
 //! M6 files stream: the Files tab (`files.dir`), `/img`, and what follows (plots, git, KiCad IPC).
 //! Registers its handlers with the hub through api.rs; the one line in main.rs is `files::start`.
 pub mod dir;
+pub(crate) mod history_guard;
 pub mod explore;
 pub mod export10;
 pub mod attach;
@@ -253,6 +254,12 @@ impl RpcHandler for GitRpc {
                 let f = kicad::canonical::for_cwd(&cwd); // history names main's canonical board, never the worktree twin
                 return vec![reply(true, json!({"thread":thread,"git":at(0),"top":at(1),"refs":ls.iter().skip(2).copied().collect::<Vec<_>>().join("\n"),"pcb":f.pcb,"sch":f.sch}))];
             }
+            if matches!(method, "git.act" | "git.revert" | "git.hunk") {
+                if let Err(why) = history_guard::check(hub, &thread, None).await {
+                    note(hub, &thread, "error", &why).await;
+                    return vec![reply(false, json!({"text":why,"thread":thread}))];
+                }
+            }
             let init = method == "git.act" && s("action") == "init";
             let repo = if init { true } else { match git::repo_probe(&cwd).await {
                 Ok((_, Some(e))) => {
@@ -482,6 +489,63 @@ mod boundary_tests {
             tc("ok", "p1", ""), tc("gone", "p1", ""), tc("rm", "p2", ""), tc("badwt", "p1", "relative/wt"), tc("badroot", "p3", ""), tc("priv", "", ""),
             json!({"$":"ThreadDeleted","id":"gone","at":3}), json!({"$":"ProjectRemoved","id":"p2","at":3})]).await.unwrap();
         (crate::hub::TestHub { hub, _tmp: home }, proj)
+    }
+    #[tokio::test]
+    async fn r152_commit_leaves_replacement_unstaged() {
+        let (hub, proj) = world().await;
+        let git = |args: &[&str]| {
+            let r = std::process::Command::new("git").current_dir(proj.path())
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgSign=false"]).args(args).output().unwrap();
+            assert!(r.status.success());
+            String::from_utf8(r.stdout).unwrap()
+        };
+        git(&["init", "-q"]);
+        git(&["commit", "--allow-empty", "-qm", "replacement"]);
+        let oid = "1".repeat(40);
+        hub.commit(&json!({"$":"SettingSet","key":"git.history.p1","value":format!("{oid} {oid}"),"at":5})).await.unwrap();
+        let who = Caller { gen: "g".into(), client: 1 };
+        let r = hub.rpc_for("git.act").unwrap().call(&hub, &who, &json!(7), "git.act",
+            &json!({"thread":"ok","action":"commit","message":"wrong folder"})).await.remove(0);
+        assert!(r["ok"] == false && r.to_string().contains("different Git history"), "{r}");
+        assert_eq!(git(&["log","-1","--format=%s"]).trim(), "replacement");
+        assert!(git(&["diff","--cached","--name-only"]).is_empty());
+    }
+    #[tokio::test]
+    async fn r152_known_base_and_confirmation_bound_to_notice() {
+        use super::history_guard::{check, notice, setting};
+        let (hub, proj) = world().await;
+        let git = |args: &[&str]| {
+            let r = std::process::Command::new("git").current_dir(proj.path())
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgSign=false"]).args(args).output().unwrap();
+            assert!(r.status.success());
+            String::from_utf8(r.stdout).unwrap().trim().to_string()
+        };
+        check(&hub, "ok", None).await.unwrap();
+        let other = "1".repeat(40);
+        hub.commit(&setting("git.history.p1", &other)).await.unwrap();
+        assert!(check(&hub, "ok", None).await.unwrap_err().contains("drive connected"));
+        assert!(!proj.join(".git").exists());
+        let empty = notice(&hub, "ok").await.unwrap();
+        git(&["init", "-q"]);
+        git(&["commit", "--allow-empty", "-qm", "replacement"]);
+        assert!(check(&hub, "ok", Some(&empty)).await.is_err());
+        let first = notice(&hub, "ok").await.unwrap();
+        assert!(check(&hub, "badwt", None).await.is_err());
+        // A routine cannot confirm, nor can a send after yet another change.
+        assert!(check(&hub, "ok", None).await.is_err());
+        git(&["commit", "--allow-empty", "-qm", "changed"]);
+        assert!(check(&hub, "ok", Some(&first)).await.is_err());
+        let current = notice(&hub, "ok").await.unwrap();
+        check(&hub, "ok", Some(&current)).await.unwrap();
+        check(&hub, "ok", None).await.unwrap();
+        assert!(notice(&hub, "ok").await.is_none());
+        check(&hub, "badwt", None).await.unwrap();
+        assert!(notice(&hub, "badwt").await.is_none());
+        let head = git(&["rev-parse","HEAD"]);
+        for known in [super::history_guard::remember(&format!("{other} {other}"), &head), format!("{other} {head}"), format!("{head} {other}")] {
+            hub.commit(&setting("git.history.p1", &known)).await.unwrap();
+            check(&hub, "ok", None).await.unwrap();
+        }
     }
     #[tokio::test]
     async fn r126_discovery_reports_gits_ownership_refusal() {

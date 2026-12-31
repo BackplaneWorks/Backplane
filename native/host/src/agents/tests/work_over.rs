@@ -161,6 +161,7 @@ fn turn_is_running(e: &Value) -> bool { is(e, "TurnChanged") && e["state"] == "r
     let bin = dir("sm-bin"); script(&bin, "claude", "#!/bin/sh\ncat > /dev/null\n"); let gone = dir("sm-gone"); let x = gone.to_string_lossy().into_owned();
     std::fs::write(gone.join("b.kicad_pro"), "{}").unwrap(); std::fs::write(gone.join("b.kicad_pcb"), "(kicad_pcb)").unwrap();
     for a in [&["init", "-q", "-b", "main"][..], &["add", "."], &["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "1"]] { assert!(std::process::Command::new("git").args(a).current_dir(&*gone).status().unwrap().success()) }
+    let known = String::from_utf8(std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&*gone).output().unwrap().stdout).unwrap();
     let away: Vec<String> = (0..4).map(|i| format!("t170000999{i}-9")).collect(); let fresh = "t1700009998-9"; let tree = "t1700009997-9"; let none = format!("{x}-none");
     let mut more = format!("{}\n{}\n", json!({"$":"ProjectCreated","id":"p2","title":"away","root":x,"at":1700000000}), json!({"$":"ProjectCreated","id":"p3","title":"none","root":none,"at":1700000000}));
     for th in away.iter().map(String::as_str).chain([fresh]) { more += &format!("{}\n{}\n", json!({"$":"ThreadCreated","id":th,"project":"p2","title":"Away","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000009}), json!({"$":"SettingSet","key":format!("kicad.main.{th}"),"value":"on","at":1700000009})) }
@@ -170,10 +171,12 @@ fn turn_is_running(e: &Value) -> bool { is(e, "TurnChanged") && e["state"] == "r
     { let quiet = quiet.clone(); std::thread::spawn(move || if late.recv_timeout(WAIT * 10).is_err() { quiet.lock().unwrap().take(); }); }
     let (hub, ag, _home, _work) = start("sm", |w| base_log(w, 1, &more), |_| Cli::standin(&bin)).await;
     assert!(silent(&x), "the hub started only once the folder was back"); assert_eq!(hub.setting("projects.missing").await.unwrap_or_default(), " p3 ", "the folder that is not there, and not the silent one");
+    hub.commit(&crate::files::history_guard::setting("git.history.p2", known.trim())).await.unwrap();
     let send = |th: &str, n: usize| { let (ag, th) = (ag.clone(), th.to_string()); tokio::spawn(async move { let _ = ag.deliver_person(&th, &format!("m{n}-{th}"), "hello", vec![]).await; }); };
     let posted = |ev: &[Value]| ev.iter().filter(|e| is(e, "MessagePosted") && e["text"] == "hello").count();
     let from = len(&hub).await; let t = Instant::now(); for th in away.iter().map(String::as_str).chain([T1]) { send(th, 1) }
     let ev = until(&hub, from, 10, |ev| posted(ev) == 5).await; let took = t.elapsed(); assert!(posted(&ev) == 5 && silent(&x) && took < WAIT, "{} of 5 after {took:?}", posted(&ev));
+    assert!(!crate::files::git::started(&x).iter().any(|a| a.iter().any(|v| v=="cat-file")));
     let t = Instant::now(); crate::commands::worktree::again(&hub, fresh, &x, "", ""); assert!(t.elapsed() < WAIT / 2, "{:?}", t.elapsed());
     // a thread that has to have a worktree is refused with the reason: it must not start in the project's own folder should the drive be back a moment later
     let e = ag.deliver_person(tree, "m-tree", "own tree", vec![]).await.unwrap_err(); assert!(e.contains("does not answer") && silent(&x), "{e}");
