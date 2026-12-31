@@ -39,7 +39,7 @@ STACKS = {
     "guard": ["native/guard/**", "native/host/src/update/**", "native/host/vendor/ed25519-compact/**"],
     "android": ["mobile/android/**", "test/mobile/**", "i18n/**", "scripts/i18n-android.py", "scripts/check-android-i18n.py", "scripts/i18n-check.py"],
     "windows": ["native/host/**", "native/gpui/**", "skills/**", "assets/**", "test/windows/**"],
-    "ios": ["mobile/ios/**", "scripts/mobile/ios-unit-tests.sh", "i18n/**", "scripts/i18n-check.py", "scripts/i18n-ios.py", "scripts/check-ios-i18n.py",
+    "ios": ["mobile/ios/**", "scripts/mobile/ios-unit-tests.sh", "scripts/mobile/ios-stack-check.sh", "test/e2e/ios/stack/**", "i18n/**", "scripts/i18n-check.py", "scripts/i18n-ios.py", "scripts/check-ios-i18n.py",
             "test/mobile/**", "test/fixtures/voice-edits.json"],
 }
 

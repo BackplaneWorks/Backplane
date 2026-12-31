@@ -358,6 +358,12 @@ jobs:
           key: ${{ steps.ios-dd-cache.outputs.cache-primary-key }}
       - name: unit tests
         run: scripts/mobile/ios-unit-tests.sh
+      # the simulator gives the main thread 8 MB and a phone 1: a screen too deep for a phone passed every test and crashed at launch
+      - name: a thread opened at launch fits a phone's stack
+        run: |
+          dd=mobile/ios/build/dd; heavy=
+          if [ -n "${BP_CI_CACHE:-}" ]; then dd="$BP_CI_CACHE/ios-dd/$RUNNER_NAME"; heavy="lockf -k /tmp/bp-mac-heavy.lockf"; fi
+          $heavy scripts/mobile/ios-stack-check.sh "$dd/Build/Products/Debug-iphonesimulator/Backplane.app"
 
   # The one result to wait for (and the one name a ruleset needs): green only when every job passed, or was skipped because `plan` said the change
   # does not touch it. always(): a cancelled or failed job must still give a failing check, and a skipped job reports success to a ruleset.

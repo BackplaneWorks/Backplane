@@ -359,6 +359,7 @@
 				CODE_SIGN_ENTITLEMENTS = "$(BP_ENTITLEMENTS)";
 				EXCLUDED_SOURCE_FILE_NAMES = "$(BP_SHARE_LEFT_OUT_$(BP_SHARE))";
 				DEVELOPMENT_TEAM = "";
+				"ENABLE_DEBUG_DYLIB[sdk=iphonesimulator*]" = NO;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
@@ -372,6 +373,10 @@
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
+				);
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"-Wl,-stack_size,0x100000",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BASE_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -402,6 +407,10 @@
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
+				);
+				"OTHER_LDFLAGS[sdk=iphonesimulator*]" = (
+					"$(inherited)",
+					"-Wl,-stack_size,0x100000",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = "$(BASE_BUNDLE_ID)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
