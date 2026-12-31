@@ -48,6 +48,7 @@ button.primary.stop {
 /* ---- Pairing page ---- */
 .bp-pair-shell {
   min-height: 100vh;
+  min-height: 100dvh;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -127,6 +128,7 @@ button.primary.stop {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  height: 100dvh;
   width: 100vw;
   overflow: hidden;
   background: var(--bg);
