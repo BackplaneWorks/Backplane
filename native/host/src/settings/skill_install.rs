@@ -21,7 +21,7 @@ pub fn install(home: &str, url: &str, provider: &str, replace: bool) -> Result<(
     let (name, _d) = crate::agents::skills::check_download(&body, &raw)?;
     let dir = crate::agents::skills::install_dir(home, provider).join(&name);
     if !replace && dir.join("SKILL.md").exists() { return Err(format!("{name} is already installed")) }
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?; std::fs::write(dir.join("SKILL.md"), body).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?; crate::kept::replace_text(&dir.join("SKILL.md"), &body, None).map_err(|e| e.to_string())?;
     crate::agents::skills::invalidate_popup_cache();
     Ok((name, dir.to_string_lossy().into_owned()))
 }
@@ -47,6 +47,27 @@ mod tests {
         std::thread::spawn(move || { use std::io::{Read, Write}; for _ in 0..5 { let Ok((mut s, _)) = l.accept() else { return }; let mut b = [0u8; 2048]; let _ = s.read(&mut b); let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()); } });
         format!("http://127.0.0.1:{port}/skills/unslop-zq/SKILL.md")
     }
+    #[cfg(unix)]
+    #[test]
+    fn short_write_preserves_the_installed_skill() {
+        use crate::store::short_write;
+        if !short_write::child() { return }
+        if crate::proc::std_cmd(crate::proc::Kind::Net, "curl").arg("--version").output().is_err() { return }
+        let h = crate::plat::tmp::dir("replace-skill");
+        let home = h.to_string_lossy();
+        let url = serve("---\nname: unslop-zq\ndescription: sample\n---\nNew words.");
+        let f = crate::agents::skills::install_dir(&home, "claude").join("unslop-zq/SKILL.md");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "old words").unwrap();
+        let cap = short_write::limit(8);
+        let r = install(&home, &url, "claude", true);
+        drop(cap);
+        assert!(r.is_err());
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "old words");
+        install(&home, &url, "claude", true).unwrap();
+        assert!(std::fs::read_to_string(&f).unwrap().ends_with("New words."));
+    }
+
     #[test] fn a_skill_link_installs_once_into_the_providers_folder() {
         if crate::proc::std_cmd(crate::proc::Kind::Net, "curl").arg("--version").output().is_err() { eprintln!("no curl: skipped"); return }
         let h = crate::plat::tmp::uncreated("inst"); let hs = h.to_string_lossy().into_owned();
