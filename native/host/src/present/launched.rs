@@ -199,11 +199,30 @@ pub fn push_urls(push: Option<&Value>) -> Vec<String> {
     out
 }
 
-/// Build the deduplicated `entry["launched"]` JSON items for a message entry.
-///
-/// `live_lookup(thread_id, project_id)` returns `(live_thread_title, live_project_name)` when known
-/// locally so renamed threads/projects reflect their latest titles while remote/deleted ones keep
-/// the snapshot saved at launch time.
+/// Keep the current project and its name together. A move can also take a thread
+/// out of any project, so an empty current project is different from no answer.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Live {
+    pub title: String,
+    pub project: String,
+    pub name: String,
+}
+
+pub fn live(st: &crate::state::State, id: &str) -> Option<Live> {
+    let t = st.threads.get(id).filter(|t| !t.deleted)?;
+    let name = st.projects.get(&t.project).map(|p| p.title.clone()).unwrap_or_default();
+    Some(Live { title: t.title.clone(), project: t.project.clone(), name })
+}
+
+/// A cached link follows both renames and moves without copying names on cache hits.
+pub fn unchanged(st: &crate::state::State, id: &str, old: Option<&Live>) -> bool {
+    let Some(t) = st.threads.get(id).filter(|t| !t.deleted) else { return old.is_none() };
+    old.is_some_and(|v| v.title == t.title && v.project == t.project
+        && v.name == st.projects.get(&t.project).map(|p| p.title.as_str()).unwrap_or(""))
+}
+
+/// Build the deduplicated links for a message. Unknown and deleted children
+/// retain the snapshot saved at launch.
 pub fn for_entry<F>(
     raw: &str,
     entry_text: &str,
@@ -211,7 +230,7 @@ pub fn for_entry<F>(
     mut live_lookup: F,
 ) -> Vec<Value>
 where
-    F: FnMut(&str, &str) -> (String, String),
+    F: FnMut(&str) -> Option<Live>,
 {
     let records = parse_records(raw);
     if records.is_empty() {
@@ -229,23 +248,19 @@ where
         {
             continue;
         }
-        let (live_title, live_proj) = live_lookup(tid, &rec.project_id);
-        let title = if !live_title.trim().is_empty() {
-            live_title.trim().to_string()
-        } else {
-            rec.title.trim().to_string()
+        let live = live_lookup(tid);
+        let title = live.as_ref().map(|v| v.title.trim()).filter(|s| !s.is_empty()).unwrap_or(rec.title.trim());
+        let project_id = live.as_ref().map_or(rec.project_id.as_str(), |v| v.project.as_str());
+        let project_name = match &live {
+            Some(v) if v.project != rec.project_id || !v.name.trim().is_empty() => v.name.trim(),
+            _ => rec.project_name.trim(),
         };
-        let project_name = if !live_proj.trim().is_empty() {
-            live_proj.trim().to_string()
-        } else {
-            rec.project_name.trim().to_string()
-        };
-        let label = pill_label(&project_name, &title, tid, &rec.machine);
+        let label = pill_label(project_name, title, tid, &rec.machine);
         let url = format!("backplane://thread/{tid}");
         let mut obj = json!({
             "threadId": tid,
             "title": title,
-            "projectId": rec.project_id,
+            "projectId": project_id,
             "projectName": project_name,
             "label": label,
             "url": url,
@@ -435,13 +450,7 @@ mod tests {
             &raw,
             "Launched [Already Linked](backplane://thread/t2) and more.",
             &[],
-            |tid, _| {
-                if tid == "t1" {
-                    ("Fresh Title".into(), "Alpha".into())
-                } else {
-                    (String::new(), String::new())
-                }
-            },
+            |tid| (tid == "t1").then(|| Live { title: "Fresh Title".into(), project: "p1".into(), name: "Alpha".into() }),
         );
         assert_eq!(items.len(), 2);
         assert_eq!(items[0]["threadId"], "t1");
@@ -451,5 +460,11 @@ mod tests {
         assert_eq!(items[1]["label"], "%Board · Remote Build · ~mac-mini");
         assert_eq!(items[1]["url"], "backplane://thread/p9~t3");
         assert_eq!(items[1]["machine"], "mac-mini");
+
+        let moved = for_entry(&raw, "", &[], |_| Some(Live {
+            title: "No project".into(), project: String::new(), name: String::new(),
+        }));
+        assert_eq!(moved[0]["projectId"], "");
+        assert_eq!(moved[0]["label"], "No project");
     }
 }

@@ -1513,6 +1513,7 @@ struct CachedTimeline {
     backend: bool,
     watched_settings: Vec<(String, String)>,
     watched_titles: Vec<(String, String)>,
+    watched_launches: Vec<(String, Option<super::launched::Live>)>,
     /// the references the messages name and what they were called (reflabel.rs)
     watched_labels: Vec<(md::refs::Ref, Option<super::reflabel::Label>)>,
     label_rev: std::sync::atomic::AtomicU64,
@@ -1636,6 +1637,7 @@ fn cached_timeline_valid(e: &CachedTimeline, cur_rel_ver: u64, st: &State, proje
             e.label_rev.store(cur_stamp, std::sync::atomic::Ordering::Relaxed);
         }
     }
+    if !e.watched_launches.iter().all(|(id, old)| super::launched::unchanged(st, id, old.as_ref())) { return false }
     for (tid, title) in &e.watched_titles {
         if st.threads.get(tid).map(|t| t.title.as_str()).unwrap_or("") != title.as_str() {
             return false;
@@ -2595,6 +2597,7 @@ pub(super) fn thread_with_projects(
             b
         };
         let fold_open_fn = |id: &str| super::window::fold_choice_with_session(params, session, id);
+        let mut watched_launches = Vec::new();
         let mut watched_titles: Vec<(String, String)> = Vec::new();
         let mut watched_projects: Vec<super::mailpush::ProjectWatch> = Vec::new();
         let mut watched_labels: Vec<(md::refs::Ref, Option<super::reflabel::Label>)> = Vec::new();
@@ -2701,13 +2704,10 @@ pub(super) fn thread_with_projects(
                         if !raw.is_empty() {
                             let text = e["text"].as_str().unwrap_or("");
                             let push_urls = super::launched::push_urls(e.get("push"));
-                            let items = super::launched::for_entry(&raw, text, &push_urls, |tid, pid| {
-                                let t = st.threads.get(tid).map(|x| x.title.as_str()).unwrap_or("");
-                                if !t.is_empty() {
-                                    watched_titles.push((tid.to_string(), t.to_string()));
-                                }
-                                let p = st.projects.get(pid).map(|x| x.title.as_str()).unwrap_or("");
-                                (t.to_string(), p.to_string())
+                            let items = super::launched::for_entry(&raw, text, &push_urls, |tid| {
+                                let live = super::launched::live(st, tid);
+                                watched_launches.push((tid.to_string(), live.clone()));
+                                live
                             });
                             if !items.is_empty() {
                                 e["launched"] = Value::Array(items);
@@ -2762,6 +2762,7 @@ pub(super) fn thread_with_projects(
             let mut rel_ver_out = watched_rel_ver.get();
             if let Some(prev) = prev_opt {
                 ws.extend(prev.watched_settings.iter().cloned());
+                watched_launches.extend(prev.watched_launches.iter().cloned());
                 watched_titles.extend(prev.watched_titles.iter().cloned());
                 for w in &prev.watched_labels { if !watched_labels.contains(w) { watched_labels.push(w.clone()) } }
                 for w in &prev.watched_refs {
@@ -2782,6 +2783,8 @@ pub(super) fn thread_with_projects(
             }
             ws.sort_unstable();
             ws.dedup();
+            watched_launches.sort_unstable();
+            watched_launches.dedup();
             watched_titles.sort_unstable();
             watched_titles.dedup();
             rel_hrefs.sort_unstable();
@@ -2805,6 +2808,7 @@ pub(super) fn thread_with_projects(
                 backend,
                 watched_settings: ws,
                 watched_titles,
+                watched_launches,
                 watched_labels,
                 label_rev: std::sync::atomic::AtomicU64::new(label_stamp(projects)),
                 watched_projects,
@@ -2845,6 +2849,8 @@ pub(super) fn thread_with_projects(
                 let mut ws = watched_settings.into_inner();
                 ws.sort_unstable();
                 ws.dedup();
+                watched_launches.sort_unstable();
+                watched_launches.dedup();
                 watched_titles.sort_unstable();
                 watched_titles.dedup();
                 let mut rel_hrefs = watched_rel_hrefs.into_inner();
@@ -2868,6 +2874,7 @@ pub(super) fn thread_with_projects(
                     backend,
                     watched_settings: ws,
                     watched_titles,
+                    watched_launches,
                     watched_labels,
                     label_rev: std::sync::atomic::AtomicU64::new(label_stamp(projects)),
                     watched_projects,
@@ -4140,12 +4147,18 @@ mod tests {
         assert_eq!(say1["launched"][0]["label"], "%Board · Initial Title");
         assert_eq!(say1["launched"][0]["url"], "backplane://thread/t-child");
 
-        // Renaming the launched thread refreshes the pill label via `watched_titles`.
+        // Renaming the launched thread refreshes the pill label via `watched_launches`.
         assert!(st.apply(&json!({"$":"ThreadRenamed","id":"t-child","title":"Renamed Title","at":14})));
         let (_, _, de2, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-chat", &p, &session, &hub_info, "", false, true).unwrap();
         let e2 = de2.unwrap().materialize();
         let say2 = e2.as_array().unwrap().iter().find(|e| e["id"] == "say1").unwrap();
         assert_eq!(say2["launched"][0]["label"], "%Board · Renamed Title");
+        assert!(st.apply(&json!({"$":"ProjectCreated","id":"p2","title":"Radio","root":"/radio","at":15})));
+        assert!(st.apply(&json!({"$":"ThreadProjectSet","id":"t-child","project":"p2","at":16})));
+        let (_, _, de3, _) = thread_object_checked_with_session_and_info_defer(&st, "h", "t-chat", &p, &session, &hub_info, "", false, true).unwrap();
+        let e3 = de3.unwrap().materialize();
+        let say3 = e3.as_array().unwrap().iter().find(|e| e["id"] == "say1").unwrap();
+        assert_eq!(say3["launched"][0]["label"], "%Radio · Renamed Title");
     }
 
     #[test]
