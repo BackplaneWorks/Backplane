@@ -5,6 +5,8 @@ use std::{fs, path::Path, process::Stdio, sync::{atomic::{AtomicBool, Ordering::
 
 /// An automatic update waits this long at most (scripts/fresh-watch.sh has the same).
 pub(super) const CAP: Duration = Duration::from_secs(600);
+/// How long a hub has been up before a build that waits for the person folds: its start is over, and the check of what it took (`prefold::check_taken`, after two minutes) has begun.
+pub(super) const SETTLED: Duration = Duration::from_secs(300);
 /// `BACKPLANE_NO_PREFOLD` set to anything: no build folds before an update, as before there was a fold.
 pub(super) fn off(v: Option<std::ffi::OsString>) -> bool { v.is_some_and(|v| !v.is_empty()) }
 
