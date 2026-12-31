@@ -35,6 +35,20 @@ pub struct TurnIn {
     pub codex_home: String,
     /// Codex: this run does not ask the desktop's password store (agents/hungstart.rs).
     pub no_store: bool,
+    /// what the company's policy takes away from this turn (nothing without one)
+    pub denied: Denied,
+}
+/// The agent's own abilities a company's policy takes away. Each driver passes them the way its program takes them; docs/providers.md says which cannot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Denied { pub shell: bool, pub write: bool, pub search: bool, pub fetch: bool }
+impl Denied {
+    pub fn by(pol: &crate::enterprise::policy::PolicyState) -> Denied {
+        use crate::enterprise::policy::Capability::*;
+        if !pol.is_enforced() { return Denied::default() }
+        let no = |cap| pol.check_capability(cap).is_err();
+        Denied { shell: no(ToolsShellExec), write: no(ToolsFilesWrite), search: no(ToolsWebSearch), fetch: no(ToolsWebFetch) }
+    }
+    pub fn any(&self) -> bool { *self != Denied::default() }
 }
 /// The settings the actor copies into `TurnIn.settings` (add a key here when a driver needs one).
 pub const SETTINGS: &[&str] = &["agy.auth", "agy.account", "agy.gcp.project", "agy.gcp.location", "agy.oauth.optin"];

@@ -12,7 +12,7 @@ impl CodexDriver {
     pub fn new() -> Self { Self { profile: None, profile_file: None } }
     fn extra(a: &TurnIn) -> Vec<String> { [a.mcp.codex_args.clone(), crate::mcpx::gen::codex_approve(&a.mcp.ids, &a.runtime), a.speed_args.clone(), if a.no_store { vec!["-c".into(), "mcp_oauth_credentials_store=\"file\"".into()] } else { vec![] }].concat() }
     fn args_in<'a>(a: &'a TurnIn, extra: &'a [String]) -> c::ArgsIn<'a> {
-        c::ArgsIn { model: &a.model, session: &a.session, runtime: &a.runtime, effort: &a.effort, think: a.think, images: &a.images, mcp_url: &a.mcp_url, pcbparts: &a.pcbparts_url, prompt: &a.prompt, extra }
+        c::ArgsIn { model: &a.model, session: &a.session, runtime: &a.runtime, effort: &a.effort, think: a.think, images: &a.images, mcp_url: &a.mcp_url, pcbparts: &a.pcbparts_url, prompt: &a.prompt, extra, denied: a.denied }
     }
 }
 impl Default for CodexDriver { fn default() -> Self { Self::new() } }

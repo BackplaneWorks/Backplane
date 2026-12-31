@@ -1141,10 +1141,9 @@ impl RpcHandler for Rpc {
 }
 /// Claude's own tools that the company's policy takes away now (none without a policy).
 fn policy_denies(pol: &crate::enterprise::policy::PolicyState) -> Vec<String> {
-    use crate::enterprise::policy::Capability::*;
-    if !pol.is_enforced() { return vec![] }
-    let tools: [(_, &[&str]); 4] = [(ToolsShellExec, &["Bash"]), (ToolsFilesWrite, &["Write", "Edit", "MultiEdit", "NotebookEdit"]), (ToolsWebSearch, &["WebSearch"]), (ToolsWebFetch, &["WebFetch"])];
-    tools.into_iter().filter(|(cap, _)| pol.check_capability(*cap).is_err()).flat_map(|(_, names)| names.iter().map(|n| n.to_string())).collect()
+    let d = providers::Denied::by(pol);
+    let tools: [(bool, &[&str]); 4] = [(d.shell, &["Bash"]), (d.write, &["Write", "Edit", "MultiEdit", "NotebookEdit"]), (d.search, &["WebSearch"]), (d.fetch, &["WebFetch"])];
+    tools.into_iter().filter(|(no, _)| *no).flat_map(|(_, names)| names.iter().map(|n| n.to_string())).collect()
 }
 impl Agents {
     /// `turn.start` for a thread of this hub: the person's message (counted by the star nudge, mentions told), or the hub's own.
@@ -2463,6 +2462,7 @@ impl Actor {
         // infinite context (agents/recall.rs): a new turn runs in a fresh session with the view ahead of its text; a steer keeps the running turn's session
         let fresh = !self.person && !self.steering && self.ag.recall_on(&th);
 
+        let denied = providers::Denied::by(&ent_pol);
         // Persistent warm-process key (e.g. standalone `agy` CLI): reuse live process when model, effort, runtime, interaction, cwd, speed, account binding, MCP, and CLI are unchanged.
         let standalone_agy = t.provider == "antigravity" && !providers::agy::pinned(&self.ag.host.home.to_string_lossy());
         let reuse_key = if standalone_agy {
@@ -2569,7 +2569,7 @@ impl Actor {
         let acct_codex_home = acct_env.iter().find(|(k, _)| k == "CODEX_HOME").map(|(_, v)| v.as_str());
         let codex_home = codex::resolve_codex_home(acct_codex_home, self.ag.cli.test_mode(), self.person, person_home.as_deref(), &self.ag.host.user_home);
         let settings = { let w = self.ag.world().await; providers::SETTINGS.iter().map(|k| (k.to_string(), w.setting(k).to_string())).collect() };
-        let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session, runtime: t.runtime.clone(), effort, think, text: body, images: imgs, prompt, mcp_url: url.clone(), pcbparts_url: String::new(), gen: gen.clone(), settings, mcp: mcp_launch, speed: String::new(), speed_args: vec![], codex_home, no_store: self.relaunch };
+        let a = providers::TurnIn { thread: th.clone(), cwd: cwd.into(), home: self.ag.host.home.to_string_lossy().into_owned(), model: model.clone(), session, runtime: t.runtime.clone(), effort, think, text: body, images: imgs, prompt, mcp_url: url.clone(), pcbparts_url: String::new(), gen: gen.clone(), settings, mcp: mcp_launch, speed: String::new(), speed_args: vec![], codex_home, no_store: self.relaunch, denied };
         let a = providers::TurnIn { pcbparts_url: a.mcp.parts.clone(), ..a };
         // the speed dial (agents/speed.rs): the mode the thread's model takes, passed the provider's way; recorded for the thread's usage (`turn.tier.<thread>`)
         let a = { let info = speed::info_now();
