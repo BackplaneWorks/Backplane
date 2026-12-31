@@ -67,4 +67,24 @@ class TrTest {
         assertEquals("keys (run python3 scripts/i18n-android.py)", en.keys.toList(), Msg.keys.toList())
         Msg.keys.forEachIndexed { i, k -> assertEquals(k, en[k], Msg.en[i]); assertEquals(k, ja[k], Msg.ja[i]); assertEquals(k, es[k], Msg.es[i]) }
     }
+
+    @Test fun stampShowsYearOnlyWhenDifferentInViewersZone() {
+        val ny = java.util.TimeZone.getTimeZone("America/New_York")
+        val utc = java.util.TimeZone.getTimeZone("UTC")
+        // 2026-12-31 23:30 EST == 2027-01-01 04:30 UTC (still 2026 in NY, already 2027 in UTC)
+        val nowNy2026 = 1_798_777_800_000L
+        val dec30_2026 = 1_798_657_500_000L // 2026-12-30 14:05 EST / 19:05 UTC
+        val jan01_2027 = 1_798_781_400_000L // 2027-01-01 00:30 EST / 05:30 UTC
+
+        assertEquals("Wed 30 Dec 14:05", HubSays.stamp(dec30_2026, lang = "en", zone = ny, nowMs = nowNy2026))
+        assertEquals("Fri 1 Jan 2027 00:30", HubSays.stamp(jan01_2027, lang = "en", zone = ny, nowMs = nowNy2026))
+        assertEquals("Wed 30 Dec 2026 19:05", HubSays.stamp(dec30_2026, lang = "en", zone = utc, nowMs = nowNy2026))
+        assertEquals("05:30", HubSays.stamp(jan01_2027, lang = "en", zone = utc, nowMs = nowNy2026))
+        val jaNext = HubSays.stamp(jan01_2027, lang = "ja", zone = ny, nowMs = nowNy2026)
+        assertTrue(jaNext, jaNext.startsWith("2027年1月1日(") && jaNext.endsWith("00:30"))
+        val esNext = HubSays.stamp(jan01_2027, lang = "es", zone = ny, nowMs = nowNy2026)
+        assertTrue(esNext, "2027 00:30" in esNext)
+        val esSame = HubSays.stamp(dec30_2026, lang = "es", zone = ny, nowMs = nowNy2026)
+        assertTrue(esSame, "2026" !in esSame)
+    }
 }

@@ -616,6 +616,44 @@ object HubSays {
     fun dateTime(ms: Long, locale: java.util.Locale = this.locale, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): String =
         java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT, locale).also { it.timeZone = zone }.format(java.util.Date(ms))
 
+    private val stampCals = ThreadLocal.withInitial { HashMap<String, java.util.Calendar>() }
+    private val stampFmts = ThreadLocal.withInitial { HashMap<String, java.text.SimpleDateFormat>() }
+
+    /** A message's time: `HH:mm` today, day + clock on another day of the same year, and with the year when it differs from [nowMs] in [zone]. */
+    fun stamp(ms: Long, lang: String = Tr.lang, zone: java.util.TimeZone = java.util.TimeZone.getDefault(), nowMs: Long = System.currentTimeMillis()): String {
+        if (ms <= 0L) return ""
+        val zid = zone.id
+        val cals = stampCals.get()!!
+        val cal = cals.getOrPut(zid) { java.util.Calendar.getInstance(zone) }
+        cal.timeInMillis = nowMs
+        val nowYear = cal.get(java.util.Calendar.YEAR)
+        val nowDoy = cal.get(java.util.Calendar.DAY_OF_YEAR)
+        cal.timeInMillis = ms
+        val sameYear = cal.get(java.util.Calendar.YEAR) == nowYear
+        val sameDay = sameYear && cal.get(java.util.Calendar.DAY_OF_YEAR) == nowDoy
+        val form = when {
+            sameDay -> "hm"
+            lang == "ja" -> if (sameYear) "ja" else "jay"
+            lang == "es" -> if (sameYear) "es" else "esy"
+            else -> if (sameYear) "en" else "eny"
+        }
+        val key = "$form|$zid"
+        val fmt = stampFmts.get()!!.getOrPut(key) {
+            val f = when (form) {
+                "hm" -> java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault())
+                "ja" -> java.text.SimpleDateFormat("M月d日(E) HH:mm", java.util.Locale.JAPANESE)
+                "jay" -> java.text.SimpleDateFormat("yyyy年M月d日(E) HH:mm", java.util.Locale.JAPANESE)
+                "es" -> java.text.SimpleDateFormat("EEE d MMM HH:mm", java.util.Locale("es", "ES"))
+                "esy" -> java.text.SimpleDateFormat("EEE d MMM yyyy HH:mm", java.util.Locale("es", "ES"))
+                "en" -> java.text.SimpleDateFormat("EEE d MMM HH:mm", java.util.Locale.ENGLISH)
+                else -> java.text.SimpleDateFormat("EEE d MMM yyyy HH:mm", java.util.Locale.ENGLISH)
+            }
+            f.timeZone = zone
+            f
+        }
+        return fmt.format(java.util.Date(ms))
+    }
+
     /** One value as the catalog takes it; null when it cannot be said (its place stays unfilled, so its line draws nothing). */
     fun arg(a: JSONObject, locale: java.util.Locale = this.locale, zone: java.util.TimeZone = java.util.TimeZone.getDefault()): Any? {
         val v = a.opt("v")?.takeIf { it != JSONObject.NULL }
