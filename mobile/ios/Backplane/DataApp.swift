@@ -7,13 +7,28 @@ struct DataApp: App {
     private let webCache: Void = WebCache.memoryOnly() // the first: nothing has asked a hub yet
     @UIApplicationDelegateAdaptor private var push: PushDelegate
     @State private var client = DataClient.shared
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var canvasHeight: CGFloat = 0
+    #endif
     private let monoFonts: Void = Mono.register()
     var body: some Scene {
         WindowGroup {
             #if DEBUG
             if let scene = ProcessInfo.processInfo.environment["BP_GATE_SCENE"] {
                 #if targetEnvironment(simulator)
-                GatePreview(client: client, scene: scene)
+                if let box = duoDebugFrame() {
+                    // Pin the top of the viewport while the keyboard reduces the available height.
+                    GeometryReader { canvas in
+                        let top = max(canvasHeight, canvas.size.height) - box.height
+                        GatePreview(client: client, scene: scene)
+                            .environment(\.duoDense, DuoDensity.dense(screenHeight: box.height))
+                            .frame(width: box.width, height: max(0, canvas.size.height - top))
+                            .clipped().offset(x: 40, y: top)
+                            .onAppear { canvasHeight = canvas.size.height }
+                    }.ignoresSafeArea(.container)
+                } else {
+                    GatePreview(client: client, scene: scene)
+                }
                 #else
                 DataRoot(client: client)
                 #endif
@@ -62,6 +77,7 @@ private struct GatePreview: View {
                     let room = try! JSONDecoder().decode(DRoom.self, from: Data(#"{"id":"preview-room","name":"Garden"}"#.utf8))
                     DataRoomView(client: client, room: room)
                         .overlay(alignment: .top) {
+                            Text(verbatim: String(client.gateReads)).accessibilityIdentifier("gate.reads")
                             if !client.lastLink.isEmpty { Text(verbatim: client.lastLink).accessibilityIdentifier("gate.link") }
                         }
                 } else {
