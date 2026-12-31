@@ -149,3 +149,30 @@ extension Pairing {
         return origin.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/#token=" + token
     }
 }
+
+/// Spare only alerts known to come from another pairing. A hub may give a public
+/// name different from the address used to pair, or no name at all.
+struct HubAlerts {
+    let hub: String
+    private let others: Set<String>
+
+    init(hub: String, links: [String]) {
+        self.hub = hub
+        let paired = Set(links.compactMap(Pairing.key))
+        let here = paired.contains(hub) ? hub : (Pairing.key(hub) ?? hub)
+        others = hub.isEmpty || paired.count < 2 ? [] : paired.subtracting([here])
+    }
+    private func elsewhere(_ info: [AnyHashable: Any]) -> Bool {
+        guard !others.isEmpty, let source = info["hub"] as? String else { return false }
+        return others.contains(source) || Pairing.key(source).map(others.contains) == true
+    }
+    func stale(_ info: [AnyHashable: Any], keeping keys: Set<String>) -> Bool {
+        !elsewhere(info) && !keys.contains(info["key"] as? String ?? "")
+    }
+    func clears(_ info: [AnyHashable: Any], keys: Set<String>, ask: String = "", thread: String = "", all: Bool = false) -> Bool {
+        guard !elsewhere(info) else { return false }
+        let key = info["key"] as? String ?? ""
+        return (all && !key.isEmpty) || keys.contains(key) || (!ask.isEmpty && info["ask"] as? String == ask)
+            || (!thread.isEmpty && info["thread"] as? String == thread && (info["ask"] as? String ?? "").isEmpty)
+    }
+}
