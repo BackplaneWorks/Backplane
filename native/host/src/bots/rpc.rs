@@ -315,6 +315,7 @@ impl Bots {
         agents.set_recall(Arc::new(super::recall::Seam(rc.clone()))); agents.add_tools(Arc::new(super::recall::Tools(rc.clone()))); rc.start();
         let cut = agents.cut_at_start(); { let b = b.clone(); tokio::spawn(async move { b.left_deletes().await }); } b.run_recover(&cut).await; b.owner_legacy().await;
         b.file_owed().await; b.launch_owed().await; agents.first_words().await; // what the last run owed, now that the agents have their tools
+        { let b = b.clone(); tokio::spawn(async move { b.homes_left().await }); }
         b.wake_missed();
         b
     }
@@ -650,6 +651,16 @@ impl Bots {
             true
         }).await.unwrap_or(false);
         if ran { let _ = self.hub.commit(&json!({"$":"WorktreeSet","id":thread,"branch":"","worktree":path.to_string_lossy(),"at":now_s()})).await; }
+    }
+
+    /// At start: a bot whose folder has no repository (the hub ended while it was being made) gets it now; its files are kept as they are.
+    pub(super) async fn homes_left(&self) {
+        if crate::copy::on() || !self.hub.setting("home.at").await.unwrap_or_default().is_empty() { return } // (the bots are on another machine)
+        let root = super::relocate::root(&self.hub.cfg.home);
+        let dirs: Vec<std::path::PathBuf> = { let w = self.world_read().await; w.bots.iter().filter(|(id, b)| !b.deleted && safe_id(id)).map(|(id, _)| root.join(id)).collect() };
+        let _ = tokio::task::spawn_blocking(move || for d in dirs {
+            if d.is_dir() && !d.join(".git").exists() { let _ = crate::proc::std_cmd(crate::proc::Kind::Local, "git").args(["init", "-q"]).current_dir(&d).output(); }
+        }).await;
     }
 
     async fn edit(&self, id: &Value, p: &Value) -> Vec<Value> {
