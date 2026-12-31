@@ -787,6 +787,7 @@ history.old.label = Old: {label}
 history.new.label = New: {label}
 web.terminal.pinned = {title} · pinned at the top
 web.terminal.inactive = {title} · inactive, click to restart
+web.popout.reconnecting = Reconnecting to the hub…
 subagents.heading = Subthreads · {state}
 fold.tooltip = {open, select, yes {Hide } other {Show }}{kind, select, work {what the agent did} other {these tool calls}}
 composer.enter.tip = Enter or Ctrl+Enter to send

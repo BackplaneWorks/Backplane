@@ -807,6 +807,7 @@ history.old.label = 旧版：{label}
 history.new.label = 新版：{label}
 web.terminal.pinned = {title}・先頭にピン留め
 web.terminal.inactive = {title}・停止中、クリックで再開
+web.popout.reconnecting = ハブに再接続しています…
 subagents.heading = サブスレッド・{state}
 fold.tooltip = {kind, select, work {エージェントの作業} other {ツール呼び出し}}{open, select, yes {を隠す} other {を表示}}
 composer.enter.tip = Enter または Ctrl+Enterで送信

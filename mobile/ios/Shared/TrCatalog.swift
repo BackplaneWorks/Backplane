@@ -1521,6 +1521,7 @@ history.old.label	Old: {label}	旧版：{label}	Anterior: {label}
 history.new.label	New: {label}	新版：{label}	Nueva: {label}
 web.terminal.pinned	{title} · pinned at the top	{title}・先頭にピン留め	{title} · fijada arriba
 web.terminal.inactive	{title} · inactive, click to restart	{title}・停止中、クリックで再開	{title} · inactiva, clic para reiniciar
+web.popout.reconnecting	Reconnecting to the hub…	ハブに再接続しています…	Reconectando con el hub…
 subagents.heading	Subthreads · {state}	サブスレッド・{state}	Subhilos · {state}
 fold.tooltip	{open, select, yes {Hide } other {Show }}{kind, select, work {what the agent did} other {these tool calls}}	{kind, select, work {エージェントの作業} other {ツール呼び出し}}{open, select, yes {を隠す} other {を表示}}	{open, select, yes {Ocultar } other {Mostrar }}{kind, select, work {lo que hizo el agente} other {estas llamadas a herramientas}}
 composer.enter.tip	Enter or Ctrl+Enter to send	Enter または Ctrl+Enterで送信	Enter o Ctrl+Enter para enviar
