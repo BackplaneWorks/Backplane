@@ -2315,7 +2315,7 @@ export function mountViewerPane(
       return;
     }
 
-    const params: Record<string, unknown> = { thread: threadId, places: true, patch: true }; // equal parts of a 3D model come once (mesh-worker.ts unfold), a changed one as a patch (byte-patch.ts)
+    const params: Record<string, unknown> = { thread: threadId, places: true, pack: true, patch: true }; // equal parts of a 3D model come once (mesh-worker.ts unfold), its meshes packed (mesh-pack.ts), a changed one as a patch (byte-patch.ts)
     if (force) params.force = true;
 
     if (page === "mech") {

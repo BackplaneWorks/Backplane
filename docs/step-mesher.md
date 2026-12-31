@@ -33,6 +33,10 @@ A STEP is meshed by `backplane-step2glb` (`native/step2glb/step2glb.cpp`): OpenC
   under three quarters of the bytes; every other client gets the whole mesh. Both are the same model to the byte: the hub makes the whole mesh by the
   same `unfold` the clients run. `BACKPLANE_STEP_FLAT=1` in the hub's environment turns this off without a new version (from the hub's next
   start): the mesher gets `--flat`, and every client the whole mesh, also of models kept from before. The parts streamed before it carry their places in the part frames every client already reads.
+- **Packed meshes:** a client whose watch says `pack: true` (the desktop, the web) gets every mesh of a model, of its equal parts and of the
+  streamed parts with each corner written once (`bp-kicad-core/src/meshpack.rs`; the frame says `packed: 1` and names the model in `id`).
+  Triangles, colours and faces are the same to the bit; those of one face come in another order. Every other client gets the plain mesh. On ten
+  STEPs of 6,000 to 580,000 triangles it was 1.8 to 5.5 times smaller than the plain mesh, both after the socket's own `deflate`.
 - **Streaming:** with `--parts DIR`, each batch of placed solids is written as its own GLB the moment its meshes are done (about 20,000
   triangles, or 60 ms, a batch) and announced on stdout. The hub (`watch.rs` `run_native`, `step_stream`) sends each batch to the views
   as the board's part frames, in the model's own integer coordinates (`solid::part_mesh`). The whole model follows and replaces them, and

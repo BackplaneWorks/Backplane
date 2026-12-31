@@ -10,6 +10,7 @@ use crate::i18n::{t, tf, trs};
 use super::raster;
 #[cfg(test)] use super::raster::render;
 #[path = "../../../host/crates/bp-kicad-core/src/unfold.rs"] #[allow(dead_code)] mod unfold;
+#[path = "../../../host/crates/bp-kicad-core/src/meshpack.rs"] #[allow(dead_code)] mod meshpack;
 use std::sync::{atomic::{AtomicU64, Ordering}, Arc, Condvar, Mutex};
 
 pub const MAX_TRIANGLES: usize = (64 << 20) / 84;
@@ -421,26 +422,36 @@ pub fn parse_frame(b: &[u8]) -> Option<SolidFrame> {
         return Some(SolidFrame::Stage(key, (*text).to_string(), ms("ms"), ms("about")))
     }
     if let Some(ItemRef::Parts(of)) = get("parts") { return Some(SolidFrame::Parts(key, *of)) }
+    // meshes the hub packed for this window (`pack: true`, hub.rs): the frame's bytes are read as the mesh they stand for
+    let packed = matches!(get("packed"), Some(ItemRef::Int(1)));
+    let count = match get("n") { Some(ItemRef::Int(n)) if *n >= 0 && *n as usize <= MAX_TRIANGLES => *n as u32, _ => 0 };
+    let bytes = |k: &str, un: &dyn Fn(&[u8]) -> Option<Vec<u8>>| match get(k) {
+        Some(ItemRef::Bytes(b)) if packed => un(b).map(|b| Some(std::borrow::Cow::Owned(b))),
+        Some(ItemRef::Bytes(b)) => Some(Some(std::borrow::Cow::Borrowed(*b))),
+        _ => Some(None),
+    };
+    /* i18n-ok: the note is drawn through note_words */ let Some(mesh) = bytes("mesh", &|b| meshpack::unpack(count, b)) else { return Some(SolidFrame::Bad("Invalid or oversized model".into())) };
     if let Some(ItemRef::Text(_id)) = get("part") {
-        /* i18n-ok: the note is drawn through note_words */ let (Some(ItemRef::Bytes(mesh)), Some(ItemRef::Bytes(at))) = (get("mesh"), get("at")) else { return Some(SolidFrame::Bad("part without its model".into())) };
+        /* i18n-ok: the note is drawn through note_words */ let (Some(mesh), Some(ItemRef::Bytes(at))) = (mesh, get("at")) else { return Some(SolidFrame::Bad("part without its model".into())) };
         /* i18n-ok: the note is drawn through note_words */ let n = match get("n") { Some(ItemRef::Int(n)) if *n > 0 => *n as usize, _ => return Some(SolidFrame::Bad("missing triangle count".into())) };
         let done = match get("done") { Some(ItemRef::Int(d)) if *d >= 0 => (*d).min(u32::MAX as i64) as u32, _ => 0 };
         let runs = match get("faces") { Some(ItemRef::Bytes(b)) => *b, _ => &[] };
         // each instance's reference (one an instance, or none of them: a list of another length names nothing)
         let refs: Vec<String> = match get("refs") { Some(ItemRef::Array(a)) if a.len().saturating_mul(48) == at.len() => a.iter().map(|r| match r { ItemRef::Text(t) => (*t).to_string(), _ => String::new() }).collect(), _ => Vec::new() };
-        return Some(match decode_part_faces(n, mesh, at, runs) { Ok(mut m) => { m.refs = refs; SolidFrame::Part(key, m, done) } Err(e) => SolidFrame::Bad(e) })
+        return Some(match decode_part_faces(n, &mesh, at, runs) { Ok(mut m) => { m.refs = refs; SolidFrame::Part(key, m, done) } Err(e) => SolidFrame::Bad(e) })
     }
-    let Some(ItemRef::Bytes(mesh)) = get("mesh") else { return None }; // a note about the parts is not a model
+    let Some(mesh) = mesh else { return None }; // a note about the parts is not a model
     let count = match get("n") { Some(ItemRef::Int(n)) if *n >= 0 => *n as usize, _ => 0 };
     let runs = match get("faces") { Some(ItemRef::Bytes(b)) => *b, _ => &[] };
-    let whole = match get("same") {
-        Some(ItemRef::Bytes(same)) => match unfold::unfold(&unfold::Short { n: count as u32, d: mesh.to_vec(), faces: runs.to_vec(), same: same.to_vec() }, MAX_TRIANGLES) {
+    /* i18n-ok: the note is drawn through note_words */ let Some(same) = bytes("same", &meshpack::unpack_same) else { return Some(SolidFrame::Bad("Invalid or oversized model".into())) };
+    let whole = match same {
+        Some(same) => match unfold::unfold(&unfold::Short { n: count as u32, d: mesh.to_vec(), faces: runs.to_vec(), same: same.to_vec() }, MAX_TRIANGLES) {
             Some(w) => Some(w),
             /* i18n-ok: the note is drawn through note_words */ None => return Some(SolidFrame::Bad("Invalid or oversized model".into())),
         },
         _ => None,
     };
-    let (n, mesh, runs) = whole.as_ref().map_or((count, *mesh, runs), |(n, d, f)| (*n as usize, d.as_slice(), f.as_slice()));
+    let (n, mesh, runs) = whole.as_ref().map_or((count, &*mesh, runs), |(n, d, f)| (*n as usize, d.as_slice(), f.as_slice()));
     /* i18n-ok: the note is drawn through note_words */ if n == 0 { return Some(SolidFrame::Bad("missing triangle count".into())) }
     let without = match get("without") { Some(ItemRef::Text(w)) => LeftOut::of(w), _ => LeftOut::Nothing };
     Some(match decode_mesh_faces(n, mesh, runs) { Ok(mut m) => { m.without = without; SolidFrame::Model(key, m) } Err(e) => SolidFrame::Bad(e) })
@@ -1558,7 +1569,7 @@ mod tests {
         assert!(!super::note_keeps_model("", "2|/b|"));
     }
     // not `use super::*`: that glob brings gpui's own `test` attribute macro into scope and #[test] then expands into itself
-    use super::{decode_mesh, parse_frame, render, wheel_zoom, Camera, Drawer, Layers, LeftOut, Mesh, Scene, SolidFrame, add, dot, has_refs, lit_color, lit_layers, pick, same_part, unfold};
+    use super::{decode_mesh, parse_frame, render, wheel_zoom, Camera, Drawer, Layers, LeftOut, Mesh, Scene, SolidFrame, add, dot, has_refs, lit_color, lit_layers, pick, same_part, meshpack, unfold};
     use std::sync::Arc;
     
     fn put(out: &mut Vec<u8>, mut v: u32) { loop { let b = (v & 0x7f) as u8; v >>= 7; if v == 0 { out.push(b); return } out.push(b | 0x80); } }
@@ -1649,6 +1660,15 @@ mod tests {
         assert!(matches!(&short, Some(SolidFrame::Model(_, m)) if m.tris.len() == 3), "{short:?}");
         assert_eq!(short, parse_frame(&frame(3, &d, &faces, None)));
         assert!(matches!(parse_frame(&frame(0, &[], &[], Some(&same[..40]))), Some(SolidFrame::Bad(_))));
+        // the same frames with their meshes packed; cut, they are no model
+        let packed = |mut f: Vec<u8>| { f[0] += 1; cbor_text(&mut f, "packed"); f.push(1); f };
+        let (pd, ps) = (meshpack::pack(3, &d, &faces).unwrap(), meshpack::pack_same(&same).unwrap());
+        assert_eq!(parse_frame(&packed(frame(3, &pd, &faces, None))), short);
+        assert_eq!(parse_frame(&packed(frame(0, &meshpack::pack(0, &[], &[]).unwrap(), &[], Some(&ps)))), short);
+        let at: Vec<u8> = ID.iter().flat_map(|x| x.to_le_bytes()).collect();
+        let part = |mesh: &[u8]| { let mut f = frame(3, mesh, &faces, None); f[0] += 2; cbor_text(&mut f, "part"); cbor_text(&mut f, "step1"); cbor_text(&mut f, "at"); bytes(&mut f, &at); f };
+        assert!(matches!(parse_frame(&part(&d)), Some(SolidFrame::Part(..)))); assert_eq!(parse_frame(&packed(part(&pd))), parse_frame(&part(&d)));
+        for bad in [packed(frame(3, &pd[..pd.len() - 1], &faces, None)), packed(frame(3, &d, &faces, None)), packed(frame(0, &[], &[], Some(&ps[..40]))), packed(part(&pd[..9]))] { assert!(matches!(parse_frame(&bad), Some(SolidFrame::Bad(_)))) }
     }
     #[test] fn the_cpu_mesh_grows_by_the_parts_that_came_and_is_the_same_as_made_whole() {
         let m = mesh(); let (a, b, c) = (at(&m, [0.0; 3]), at(&m, [3.0, 0.0, 0.0]), at(&m, [0.0, 7.0, 0.0]));

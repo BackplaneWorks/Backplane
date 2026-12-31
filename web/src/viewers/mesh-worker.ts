@@ -2,6 +2,8 @@
 // Mirrors native/gpui/src/viewers/solid.rs (decode_mesh_faces, decode_part_faces)
 // and native/gpui/src/viewers/raster.rs (smooth_normals_in).
 
+import { unpackMesh, unpackSame } from "./mesh-pack";
+
 const MAX_TRIANGLES = Math.floor((64 << 20) / 84);
 const CREASE_COS = 0.574;
 
@@ -529,6 +531,11 @@ if (typeof self !== "undefined") {
   self.onmessage = (ev: MessageEvent) => {
     const msg = ev.data;
     try {
+      if (msg.packed) {
+        if (msg.n > MAX_TRIANGLES) throw new Error("Invalid or oversized model");
+        msg.mesh = unpackMesh(msg.n, msg.mesh);
+        if (msg.same) msg.same = unpackSame(msg.same);
+      }
       if (msg.kind === "solid") {
         const whole = msg.same ? unfold(msg.n, msg.mesh, msg.faces ?? new Uint8Array(0), msg.same) : msg;
         const res = decodeSolid(whole.n, whole.mesh, whole.faces);
