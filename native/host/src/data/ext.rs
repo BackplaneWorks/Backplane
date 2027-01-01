@@ -86,7 +86,7 @@ async fn picker(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let now = if th.is_empty() { Value::Null } else { thread_now(hub, th).await? };
     let far_link = far_link_of(p);
     let is_far = !far_link.is_empty();
-    // a new thread: what the phone has chosen so far, else the hub's default agent, and approvals on (the phones' default)
+    // a new thread: what the phone has chosen so far, else what `thread.create` gives one that names nothing: the hub's default agent and model, and `new_thread_runtime`
     let setting = |k: &str| crate::statehost::policies().and_then(|x| x.with_state(|st| st.settings.get(k).cloned())).flatten().unwrap_or_default();
     let pick = |k: &str, dflt: String| if p.get(k).is_some() { s(p, k).to_string() } else if th.is_empty() { dflt } else { s(&now, k).to_string() };
     let info = models_info_for(hub, &far_link);
@@ -103,7 +103,7 @@ async fn picker(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let info = if !is_far && !th.is_empty() && p.get("provider").is_none() { crate::statehost::policies().and_then(|x| x.with_state(|st| crate::present::keys::info_for_thread(st, th, &info))).unwrap_or(info) } else { info };
     let model = crate::settings::models::sanitize_model(&provider, &raw_model, info.is_object().then_some(&info));
     let models = crate::settings::models::all_value_of(&info);
-    let mut out = picker_sections_of(&info, &models, &provider, &model, &pick("effort", String::new()), &pick("speed", String::new()), &pick("runtime", "approval-required".into()));
+    let mut out = picker_sections_of(&info, &models, &provider, &model, &pick("effort", String::new()), &pick("speed", String::new()), &pick("runtime", new_thread_runtime(hub).into()));
     let ent_pol = crate::enterprise::policy::state_for(&hub.cfg.home);
     if ent_pol.is_enforced() {
         if let Some(sections) = out["sections"].as_array_mut() {
@@ -1565,7 +1565,7 @@ async fn composer_run(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, 
             });
             Ok(json!({"kind":"btw","q":q}))
         }
-        Some(Word::Spawn) => super::positional::run(hub, c, p, Some("approval-required")).await,
+        Some(Word::Spawn) => super::positional::run(hub, c, p).await,
         Some(Word::Give) => rpc(hub, c, "bots.give", json!({"thread":th,"text":text.trim()})).await.map(|_| json!({"kind":"give"})),
         Some(Word::Secret(name)) => Ok(json!({"kind":"secret","name":name})),
         Some(Word::Settle) => rpc(hub, c, "thread.settle", json!({"thread":th})).await.map(|_| json!({"kind":"settle"})),

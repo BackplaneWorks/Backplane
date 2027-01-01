@@ -1884,7 +1884,7 @@ object DataClient {
     /** `images`: the pictures of the first message (New thread's Attach and Draw), sent with it as a reply's are (`attachments`). */
     suspend fun createThread(project: String, text: String, choice: DNewThreadChoice = DNewThreadChoice(), images: List<ByteArray> = emptyList(), box: String = ""): DThread {
         val (id, samePics) = if (box.isEmpty()) UUID.randomUUID().toString() to true else BoxDraft.start(box, images.map { it.size }, ::draft, ::setDraft) { UUID.randomUUID().toString() }
-        val p = choice.into(JSONObject().put("project", project).put("clientId", id).put("permission", "ask"), skipEmpty = true)
+        val p = choice.into(JSONObject().put("project", project).put("clientId", id), skipEmpty = true)
         if (text.isNotBlank()) p.put("text", text.trim())
         if (images.isNotEmpty()) p.put("attachments", attachmentsJson(images))
         if (box.isNotEmpty()) starting = starting + box

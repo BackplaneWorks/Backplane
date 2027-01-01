@@ -106,6 +106,18 @@ class OutboxTest {
         assertEquals("The hub did not answer", BoxDraft.still("The hub did not answer", "Offline", true)) // still true with a line
     }
 
+    // ---- what a new thread is asked for with
+    @Test fun aNewThreadIsAskedForWithThePicksAlone() {
+        fun sent(c: DNewThreadChoice) = c.into(org.json.JSONObject(), skipEmpty = true).let { o -> o.keys().asSequence().associateWith { o.getString(it) } }
+        assertEquals(emptyMap<String, String>(), sent(DNewThreadChoice())) // the rest is the hub's default, as on the desktop
+        assertEquals(mapOf("provider" to "claude", "model" to "", "runtime" to "approval-required"), sent(DNewThreadChoice().set("provider", "claude").set("runtime", "approval-required"))) // the default model is a pick too
+    }
+    @Test fun theNewThreadScreenSaysTheApprovalLevelTheHubSays() {
+        fun of(s: String) = parsePicker(org.json.JSONObject(s)).approval
+        assertEquals("Full access", of("""{"chip":"claude / opus / auto","sections":[{"title":"Permissions","action":"runtime","choices":[{"label":"Approval required","value":"approval-required","on":false},{"label":"Full access","value":"full-access","on":true}]}]}"""))
+        assertEquals("", of("""{"chip":"x","sections":[]}"""))
+    }
+
     // a pressed Start that waits for the line
     private val pressed = StartWait(1_000_000, "aa", "p1", DNewThreadChoice(provider = "claude", model = ""), listOf(10, 20), left = false)
     private fun StartWait.at(now: Long, mark: String = "aa", pics: List<Int> = listOf(10, 20), once: Boolean = true) = goes(now, mark, pics, once)

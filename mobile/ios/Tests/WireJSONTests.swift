@@ -270,5 +270,13 @@ check(launchedEntry?.launched.first?.openUrl == "backplane://thread/t1", "launch
 check(launchedEntry?.launched.last?.displayLabel == "%Core · Remote build · ~bench", "launched pill formats fallback label with machine", launchedEntry?.launched.last?.displayLabel ?? "")
 check(launchedEntry?.launched.last?.openUrl == "backplane://thread/L1~t2", "launched pill falls back to backplane thread url", launchedEntry?.launched.last?.openUrl ?? "")
 
+// A new thread: what was not picked is not sent, and is then the hub's default, as on the desktop; the screen shows the level the hub says.
+check(DNewThreadChoice().sent.isEmpty, "nothing picked, nothing sent", "\(DNewThreadChoice().sent)")
+var picks = DNewThreadChoice(); picks.set("provider", "claude"); picks.set("runtime", "approval-required")
+check(picks.sent as? [String: String] == ["provider": "claude", "model": "", "runtime": "approval-required"], "a pick is sent, the default model too", "\(picks.sent)")
+let levels = WireJSON.decode(frame(#"{"chip":"claude / opus / auto","sections":[{"title":"Permissions","action":"runtime","choices":[{"label":"Approval required","value":"approval-required","on":false},{"label":"Full access","value":"full-access","on":true}]}]}"#), as: DPicker.self)
+check(levels?.approval == "Full access", "the approval level the hub says", levels?.approval ?? "")
+check(WireJSON.decode(frame(#"{"chip":"x","sections":[]}"#), as: DPicker.self)?.approval == "", "a hub that lists none", "")
+
 print("wire-json: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

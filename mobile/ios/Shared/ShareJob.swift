@@ -101,7 +101,7 @@ final class ShareJob {
             let k = to.id + "|" + model.sorted { $0.key < $1.key }.map { $0.key + "=" + $0.value }.joined(separator: "&")
             if let t = threads[k] { thread = t } else {
                 let id = starts[k] ?? UUID().uuidString; starts[k] = id
-                let d = try await wire.call(to.hub, "thread.create", model.merging(["project": to.ref, "permission": "ask", "clientId": id]) { _, b in b })
+                let d = try await wire.call(to.hub, "thread.create", model.merging(["project": to.ref, "clientId": id]) { _, b in b })
                 thread = try JSONDecoder().decode(Made.self, from: d).thread.id
                 threads[k] = thread
             }

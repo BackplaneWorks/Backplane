@@ -227,6 +227,41 @@ final class Journeys: XCTestCase {
         d.shot("relaunch")
     }
 
+    // A new thread starts as the desktop's does (scripts/mobile/data-hub.sh, project "demo"): the sheet says the approval level before Start, one thread goes
+    // as it is and one with a level picked by hand. What each was made with is read back from the hub by whoever runs this.
+    func test_new_thread_defaults() {
+        d = Driver("new-thread-defaults"); defer { d.finish() }
+        d.launch()
+        func sheet() -> Bool {
+            let plus = d.app.buttons["data.new"]; _ = plus.waitForExistence(timeout: 20)
+            let later = d.app.buttons["alerts.later"]; if later.exists { later.tap() }
+            let b = d.app.buttons["data.new.thread"]
+            for _ in 0..<10 where !b.exists { if plus.isHittable { plus.tap() }; _ = b.waitForExistence(timeout: 2) }
+            return d.step("new thread sheet", act: { b.tap() }, expect: { d.el("data.thread.new.text").exists })
+        }
+        func says(_ level: String) -> Bool { d.step("it says \(level)", act: {}, expect: { d.el("data.thread.new.approval").label.contains(level) }) }
+        func start(_ words: String) {
+            d.type(d.el("data.thread.new.text"), words)
+            // the system keyboard's own tip, once per fresh simulator
+            let tip = d.app.buttons["Continue"]; if tip.exists { tip.tap(); sleep(1) }
+            d.shot(words.replacingOccurrences(of: " ", with: "-"))
+            d.step("start \(words)", timeout: 30, act: { d.tap(d.el("data.thread.new.start")) }, expect: { d.el("thread.composer").exists && !d.el("data.thread.new.text").exists })
+        }
+        guard sheet(), says("Full access") else { return }
+        start("defaults as they are")
+        // (a launch would open this thread again)
+        d.step("back to the list", act: { d.tap(d.app.buttons["data.back"]) }, expect: { d.app.buttons["data.new"].exists })
+        guard sheet(), says("Full access") else { return }
+        d.tap(d.el("data.thread.new.approval"))
+        let pick = d.el("data.pick.runtime.approval-required")
+        for _ in 0..<12 where !(pick.exists && pick.isHittable) { d.app.swipeUp() }
+        d.step("pick Approval required", act: { d.tap(pick) }, expect: { pick.isSelected })
+        d.shot("picked")
+        d.tap(d.el("data.picker.done"))
+        guard says("Approval required") else { return }
+        start("picked by hand")
+    }
+
     // The composer's own commands on a Rust hub seeded by the lane rig (project "demo": t1 "Fix the ecc83 board", t2 "BOM review"; stand-in agents):
     // the Send button reads the hub's label, /btw answers in a card and posts nothing, /give hands over, /secret opens the masked box, /intent saves.
     // Links in a message (docs/PHONE-DATA.md "Links in messages"): the hub is scripts/mobile/data-hub.sh with LINKS=1 (thread t3 "Links" holds every kind, test/mobile/links-fixture.md).
