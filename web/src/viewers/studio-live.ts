@@ -2,7 +2,7 @@
 import { t } from "../i18n";
 import { mediaCopyButton } from "../media-copy";
 import type { HubClient } from "../ws";
-import type { Standins } from "./sexcrandr";
+import type { Standins, Tell } from "./sexcrandr";
 import { kicadIcon, type KicadIconName } from "./kicad-icons";
 
 export type Move = [string, ...(string | number | boolean)[]];
@@ -21,6 +21,8 @@ interface Reply {
   total?: number;
   png?: string;
   updating?: boolean;
+  /** The update under way that can still be cancelled; 0 once the renderer loads its scene. */
+  update?: number;
   missing?: boolean;
   standins?: Standins | null;
 }
@@ -66,7 +68,7 @@ const TOGGLES: [string, string, string][] = [
 
 const bytes = (b64: string) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 
-export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, pcb: string, progress: (r: Reply) => string, standins: (s?: Standins | null) => string) {
+export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, pcb: string, progress: (r: Reply) => string, standins: (s?: Standins | null) => string, tell: Tell = () => {}) {
   const box = document.createElement("div");
   box.className = "bp-studio bp-studio-live";
   const bar = document.createElement("div");
@@ -86,7 +88,12 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   status.setAttribute("role", "status");
   stage.append(canvas, status);
 
-  let dead = false, session = "", seen = 0, sending = false, opened = false;
+  let dead = false, session = "", seen = 0, sending = false, opened = false, shown = false, update = 0;
+  // Until the first picture the pane shows something else and says this in its own row.
+  function say(text: string, pending = false) {
+    status.textContent = text;
+    if (!dead) tell({ text, pending, shown });
+  }
   let onUnavailable = () => {};
   const queue: Move[] = [];
   const request = (action: import("../methods").Sent<"sexcrandr.pane">["action"], extra: Record<string, unknown> = {}, wait?: number) =>
@@ -280,7 +287,7 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
       image.close();
       canvas.dataset.samples = String(r.samples ?? 0);
       if (!r.samples) { camera++; copy.hidden = true; }
-      opened = true;
+      opened = shown = true;
       void pump();
     }
     shot = r.shot ?? shot;
@@ -291,11 +298,15 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
     ortho.setAttribute("aria-pressed", String(!!r.ortho));
     ortho.classList.toggle("is-on", !!r.ortho);
     if (r.png) void arrived(r.png);
-    if (!waiting) {
+    update = r.updating ? r.update ?? 0 : 0;
+    const pending = !r.missing && (!opened || update > 0);
+    // a still being saved has the line here to itself
+    if (waiting) { if (!dead) tell({ text: status.textContent ?? "", pending, shown }); }
+    else {
       canvas.hidden = !!r.missing;
-      status.textContent = r.missing ? t("android.viewer.noboard", "No board in this project yet")
+      say(r.missing ? t("android.viewer.noboard", "No board in this project yet")
         : r.updating ? t("fleet.updating", "Updating…")
-        : r.phase === "frame" ? standins(r.standins) : progress(r);
+        : r.phase === "frame" ? standins(r.standins) : progress(r), pending);
     }
   }
 
@@ -305,13 +316,13 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
     while (!dead) {
       try {
         if (!session) {
-          status.textContent = progress({ phase: "prepare" });
+          say(progress({ phase: "prepare" }), true);
           const [width, height] = size();
           const r = await request("live", { width, height, shot });
           if (dead) { if (r.session) void request("cancel", { session: r.session }).catch(() => {}); return; }
           if (r.phase === "unavailable") { onUnavailable(); return; }
           if (!r.session) {
-            status.textContent = r.phase === "board" ? t("android.viewer.noboard", "No board in this project yet") : progress(r);
+            say(r.phase === "board" ? t("android.viewer.noboard", "No board in this project yet") : progress(r), r.phase !== "board");
             await pause(3000);
             continue;
           }
@@ -325,9 +336,10 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
         if (r.phase === "unavailable") { onUnavailable(); return; }
         if (r.phase === "gone" || r.phase === "failed") {
           session = "";
+          opened = false;
           waiting?.(false);
           if (r.phase === "failed" && ++failures > 2) {
-            status.textContent = t("sexcrandr.phone.error", "Render failed");
+            say(t("sexcrandr.phone.error", "Render failed"));
             return;
           }
           continue;
@@ -346,6 +358,12 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   return {
     start(unavailable: () => void) { onUnavailable = unavailable; layout(); void follow(); },
     fit: fitView,
+    // After a save the picture there is stays, and its camera works on. A session that has no picture yet, also one opened again, ends.
+    cancel() {
+      if (!shown || !opened || !session) return false;
+      if (update) void request("cancel", { session, update }).catch(() => {});
+      return true;
+    },
     destroy() {
       dead = true;
       clearTimeout(sizing);

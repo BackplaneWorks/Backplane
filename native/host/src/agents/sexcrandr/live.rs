@@ -42,6 +42,9 @@ struct Session {
     picture: watch::Sender<Picture>,
     touched: Mutex<Instant>,
     stop: Notify,
+    /// The last update the browser cancelled (`update` in the picture's fields, 0 once the renderer loads the scene): the picture there is
+    /// stays, and that save is not prepared again.
+    skip: watch::Sender<u64>,
 }
 
 impl Session {
@@ -116,7 +119,9 @@ async fn read_pictures(session: &Session, out: ChildStdout) -> Result<()> {
             out.read_exact(&mut jpeg).await?;
             session.show(meta, Some(jpeg));
         } else if row.trim() == "loaded" {
-            session.set(json!({"updating":false}));
+            // not that of a later save, still prepared
+            let newer = session.picture.borrow().meta["update"].as_u64().unwrap_or(0) > 0;
+            if !newer { session.set(json!({"updating":false})); }
         } else if let Some(state) = row.trim().strip_prefix("png ") {
             let path = png_path(session);
             let home = session.home.clone();
@@ -141,6 +146,7 @@ fn png_path(session: &Session) -> PathBuf {
 
 /// Reload the scene after a save of the board, keeping the camera.
 async fn follow(hub: &Arc<Hub>, session: &Session, inst: &runtime::Installation, root: &Path, pcb: &Path, mut revision: String) {
+    let (mut update, mut skip) = (0u64, session.skip.subscribe());
     loop {
         tokio::time::sleep(Duration::from_millis(650)).await;
         let Ok(reply) = mobile::check_revision(&session.home, root, pcb.to_str(), &revision).await else { continue };
@@ -150,20 +156,25 @@ async fn follow(hub: &Arc<Hub>, session: &Session, inst: &runtime::Installation,
                 session.set(json!({"missing":true}));
             }
             Some("changed") => {
-                session.set(json!({"missing":false,"updating":true}));
-                match ensure_scene(hub, inst, pcb, false, None).await {
+                update += 1;
+                session.set(json!({"missing":false,"updating":true,"update":update}));
+                let made = tokio::select! {
+                    made = ensure_scene(hub, inst, pcb, false, None) => made,
+                    _ = skip.wait_for(|n| *n >= update) => Err(anyhow::anyhow!("Cancelled")),
+                };
+                match made {
                     Ok((scene, meta)) => {
                         revision = meta["revision"].as_str().unwrap_or_default().into();
-                        session.set(json!({"standins":standins(&meta)}));
+                        session.set(json!({"standins":standins(&meta),"update":0}));
                         // `updating` ends when the renderer answers `loaded`.
                         if let Some(scene) = scene.to_str().filter(|s| !s.contains(['\n', '\r'])) {
                             let _ = session.input.send(format!("load {scene}")).await;
                         }
                     }
-                    // Not a board right now (half an edit): wait for the next save.
+                    // Not a board right now (half an edit), or cancelled: wait for the next save.
                     Err(_) => {
                         revision = reply["revision"].as_str().unwrap_or_default().into();
-                        session.set(json!({"updating":false}));
+                        session.set(json!({"updating":false,"update":0}));
                     }
                 }
             }
@@ -182,7 +193,7 @@ struct Opening {
 
 async fn drive(hub: &Arc<Hub>, session: &Session, open: &Opening, input: &mut mpsc::Receiver<String>) -> Result<()> {
     let progress = |phase: &str, step: u32, total: u32| session.set(json!({"phase":phase,"step":step,"total":total}));
-    let capture = Capture { path: Path::new(""), progress: &progress };
+    let capture = Capture { path: Path::new(""), progress: &progress, prepared: &|_| () };
     let (scene, meta) = ensure_scene(hub, &open.inst, &open.pcb, false, Some(&capture)).await?;
     session.set(json!({"standins":standins(&meta)}));
     progress("render", 0, 0);
@@ -267,6 +278,7 @@ async fn open(hub: &Arc<Hub>, client: u64, thread: &str, p: &Value) -> Result<Va
         picture: watch::Sender::new(Picture { seq: 1, meta: json!({"phase":"prepare"}), ..Default::default() }),
         touched: Mutex::new(Instant::now()),
         stop: Notify::new(),
+        skip: watch::Sender::new(0),
     });
     LIVE.lock().unwrap().insert(id.clone(), session.clone());
     let reply = json!({"phase":"live","session":id,"shots":SHOTS});
@@ -308,7 +320,7 @@ async fn frame(session: &Session, seen: u64) -> Value {
     out
 }
 
-/// Actions `live`, `input`, `frame`, `png`, and `cancel` with a session.
+/// Actions `live`, `input`, `frame`, `png`, and `cancel` with a session (`update`: only that one of its preparations after a save).
 pub(super) async fn call(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Value> {
     let thread = p["thread"].as_str().context("Missing thread")?;
     let action = p["action"].as_str().unwrap_or("");
@@ -339,7 +351,8 @@ pub(super) async fn call(hub: &Arc<Hub>, client: u64, p: &Value) -> Result<Value
             Ok(json!({"phase":"ok"}))
         }
         "cancel" => {
-            session.stop.notify_one();
+            // by its number: a late press does not end the update after it
+            match p["update"].as_u64() { Some(n) => { session.skip.send_replace(n); } None => session.stop.notify_one() }
             Ok(json!({"phase":"cancelled"}))
         }
         _ => bail!("Unknown action"),
@@ -357,6 +370,7 @@ mod tests {
             picture: watch::Sender::new(Picture { seq: 1, meta: json!({"phase":"prepare"}), ..Default::default() }),
             touched: Mutex::new(Instant::now()),
             stop: Notify::new(),
+            skip: watch::Sender::new(0),
         };
         (Arc::new(s), rx)
     }
@@ -401,6 +415,36 @@ mod tests {
         assert_eq!(next["updating"], true);
         assert!(next["jpeg"].is_null());
         assert_eq!(frame(&s, 0).await["jpeg"], "AQID");
+    }
+
+    /// A save of the board starts a preparation; Cancel ends it, the session and its picture stay, and the same save is not prepared again.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_cancelled_update_keeps_the_session_and_waits_for_the_next_save() {
+        let (hub, board, pids) = crate::agents::sexcrandr::pane::tests::stuck("live-cancel").await;
+        let home = hub.cfg.home.clone();
+        let inst = runtime::probe(&home).unwrap();
+        let root = board.parent().unwrap().to_path_buf();
+        let (s, _rx) = session(1);
+        // the revision check looks below the session's own home
+        let s = Arc::new(Session { home: home.clone(), id: s.id.clone(), client: 1, thread: "t".into(), input: s.input.clone(),
+            picture: watch::Sender::new(Picture { seq: 1, at: 1, meta: json!({"phase":"frame"}), ..Default::default() }),
+            touched: Mutex::new(Instant::now()), stop: Notify::new(), skip: watch::Sender::new(0) });
+        let following = tokio::spawn({ let (hub, s) = (hub.clone(), s.clone()); async move { follow(&hub, &s, &inst, &root, &board, "before".into()).await } });
+        let mut rx = s.picture.subscribe();
+        timeout(Duration::from_secs(20), rx.wait_for(|p| p.meta["updating"] == true)).await.expect("an update").unwrap();
+        let exporter = crate::agents::sexcrandr::pane::tests::started(&pids).await;
+        assert_eq!(rx.borrow().meta["update"], 1);
+        s.skip.send_replace(0);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(crate::plat::proc::alive(exporter), "a cancel of an update before this one");
+        s.skip.send_replace(1);
+        timeout(Duration::from_secs(20), rx.wait_for(|p| p.meta["updating"] == false)).await.expect("its end").unwrap();
+        crate::agents::sexcrandr::pane::tests::ended(exporter).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert_eq!(s.picture.borrow().meta["updating"], false, "the same save again");
+        assert!(!following.is_finished());
+        following.abort();
     }
 
     #[test]

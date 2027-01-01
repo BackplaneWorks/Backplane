@@ -16,7 +16,7 @@ use std::{
     process::{Child, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -55,19 +55,10 @@ fn shot_label(shot: &str) -> String {
     }
 }
 
-// Atomic saves may briefly remove the name. Two consecutive misses, one
-// poll apart, retire the scene and ask the hub to resolve the board again.
-fn executable() -> Option<PathBuf> {
-    let mut bin = std::env::current_exe().ok()?;
-    bin.set_file_name(if cfg!(windows) {
-        "backplane-sexcrandr.exe"
-    } else {
-        "backplane-sexcrandr"
-    });
-    let bin = std::env::var_os("BACKPLANE_SEXCRANDR")
-        .map(PathBuf::from)
-        .unwrap_or(bin);
-    (bin.is_absolute() && bin.is_file()).then_some(bin)
+/// The home of the hub on this machine, for a hub that does not say its own with the scene.
+fn hub_home() -> Option<PathBuf> {
+    let saved = crate::hubs::local_target(&crate::hubs::load());
+    saved.and_then(|(_, token)| crate::launch::home_of_token(&token))
 }
 
 type FileStamp = (PathBuf, bp_plat::plat::FileStamp);
@@ -166,10 +157,21 @@ struct ChildPane {
     scene: PathBuf,
     modified: bp_plat::plat::FileStamp,
     embedded: bool,
+    /// The board its scene is of: kept warm over a change of board, it is not shown for another.
+    board: String,
+    /// It has drawn a picture of that board. Its window is there long before, while shaders and the scene load.
+    drawn: bool,
+    /// It says when it has (`present`, `loaded`): one from before those words is started anew for another board.
+    says: bool,
+    /// Since when its first picture of the board is waited for.
+    waits: Instant,
     started: Instant,
     top: u64,
     container: u64,
     frame: Option<u64>,
+    /// When its window was taken into the pane, and whether it has said a word by then or since (set where its output is read).
+    adopted: Option<Instant>,
+    heard: Arc<AtomicBool>,
     marker: Arc<Mutex<Option<HitboxId>>>,
     placed: Option<(nc::R, Vec<nc::R>)>,
     root: (i32, i32),
@@ -189,24 +191,24 @@ impl ChildPane {
     fn ready(&self) -> bool {
         #[cfg(any(windows, target_os = "macos"))]
         {
-            self.stream.image.is_some()
+            self.drawn && self.stream.image.is_some()
         }
         #[cfg(not(any(windows, target_os = "macos")))]
         {
-            self.frame.is_some()
+            self.frame.is_some() && self.drawn
         }
     }
-    fn start(scene: &Path, cx: &mut Context<Backplane>) -> Option<Self> {
-        let bin = executable()?;
+    /// `home`: the hub's. The program and its assets are looked for as the hub does (bp_plat::sexcrandr).
+    fn start(scene: &Path, home: Option<&Path>, cx: &mut Context<Backplane>) -> Option<Self> {
+        let bin = bp_plat::sexcrandr::find_binary(home)?;
+        let assets = bp_plat::sexcrandr::find_assets(&bin, home)
+            .filter(|dir| bp_plat::sexcrandr::is_wgpu_assets(dir))?;
         if !scene.is_absolute() || !scene.is_file() {
             return None;
         }
         let mut cmd = bp_plat::proc::std_cmd(bp_plat::proc::Kind::Local, &bin);
         cmd.env("BACKPLANE_SEXCRANDR_EMBED", "1") // i18n-ok: child process environment
-            .env(
-                "SEXCRANDR_ASSETS_DIR", // i18n-ok: child process environment
-                bin.parent()?.join("sexcrandr-assets"),
-            )
+            .env("SEXCRANDR_ASSETS_DIR", assets) // i18n-ok: child process environment
             .env(
                 "BACKPLANE_STUDIO_LABELS", // i18n-ok: child environment variable
                 json!({
@@ -281,9 +283,12 @@ impl ChildPane {
         });
         let (sender, events) =
             async_channel::bounded(if cfg!(any(windows, target_os = "macos")) { 2 } else { 32 });
+        let heard = Arc::new(AtomicBool::new(false));
+        let hears = heard.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
             while let Some(mut line) = (&mut reader).lines().next().and_then(Result::ok) {
+                hears.store(true, Ordering::Relaxed);
                 #[cfg(any(windows, target_os = "macos"))]
                 if picture::header(&line) {
                     let Some(data) = picture::read(&line, &mut reader) else {
@@ -355,7 +360,12 @@ impl ChildPane {
                         };
                         #[cfg(any(windows, target_os = "macos"))]
                         {
+                            // the next pictures are of the scene it was given last
+                            p.drawn |= event == "loaded";
                             if let Some(image) = picture {
+                                if !p.drawn {
+                                    return true;
+                                }
                                 p.stream.image = Some(image.clone());
                                 if let Some(old) = last_frame.replace(image) {
                                     cx.drop_image(old, None);
@@ -444,6 +454,13 @@ impl ChildPane {
                             }
                         }
                         p.embedded |= event == "window";
+                        // `present` comes with the first picture of a scene, the other two with any
+                        #[cfg(not(any(windows, target_os = "macos")))]
+                        if event == "present" {
+                            (p.drawn, p.says) = (true, true);
+                        } else if !p.says && (event.starts_with("status ") || event.starts_with("state ")) {
+                            p.drawn = true;
+                        }
                         if event == "window" || p.frame.is_none() {
                             p.tick();
                         }
@@ -480,9 +497,15 @@ impl ChildPane {
             scene: scene.to_owned(),
             modified: bp_plat::plat::file_stamp(scene).ok().flatten(),
             embedded: cfg!(any(windows, target_os = "macos")),
+            board: String::new(),
+            drawn: cfg!(any(windows, target_os = "macos")),
+            says: cfg!(any(windows, target_os = "macos")),
+            waits: started,
             top: 0,
             container: 0,
             frame: None,
+            adopted: None,
+            heard,
             marker: Default::default(),
             placed: None,
             root: (i32::MIN, 0),
@@ -566,9 +589,10 @@ impl ChildPane {
             nc::place(self.container, None, None, None, &mut self.root);
         }
         if at.is_some() != self.placed.is_some() {
+            // out of sight it rests, but for the picture that is waited for
             let _ = self
                 .commands
-                .send(if at.is_some() { "1" } else { "0" }.into());
+                .send(if at.is_some() || !self.drawn { "1" } else { "0" }.into());
         }
         self.placed = at;
     }
@@ -581,14 +605,31 @@ impl ChildPane {
             self.frame = nc::adopt_window(self.child.id(), self.container, self.top)
                 .first()
                 .copied();
+            // It draws its first picture unseen: until then the pane shows the picture before, or the regular view.
+            if self.frame.is_some() {
+                self.adopted = Some(Instant::now());
+                let _ = self.commands.send("1".into());
+            }
         }
         if self.container != 0 {
             nc::discard_events_for(self.container);
         }
+        // A renderer from before it said anything, its window included: taken as drawn soon after its window is there.
+        if mute(self.adopted, self.heard.load(Ordering::Relaxed)) {
+            self.drawn = true;
+        }
         // A software GPU can take longer to compile shaders before its first frame.
-        let timeout = if cfg!(windows) { 60 } else { 15 };
-        self.ready() || self.started.elapsed() < Duration::from_secs(timeout)
+        let timeout = if cfg!(windows) || self.frame.is_some() { 60 } else { 15 };
+        self.ready() || self.waits.elapsed() < Duration::from_secs(timeout)
     }
+}
+
+/// How long a renderer may say nothing before it counts as one that never does.
+const MUTE: Duration = Duration::from_secs(4);
+
+/// Whether a renderer whose window the pane took in then is one that never says anything.
+fn mute(adopted: Option<Instant>, heard: bool) -> bool {
+    !heard && adopted.is_some_and(|at| at.elapsed() > MUTE)
 }
 
 #[derive(Default)]
@@ -600,6 +641,10 @@ pub struct Studio {
     child: Option<ChildPane>,
     job: String,
     request: u64,
+    /// The last request for a scene: while it is `request`, the hub prepares one.
+    scene: u64,
+    /// The person's cancel until the hub answers it, which names the save that was being drawn: no check for a new one before.
+    ended: u64,
     revision: Option<String>,
     checking: u64,
     pending_revision: Option<String>,
@@ -616,9 +661,29 @@ pub struct Studio {
     absent: bool,
     pressed: bool,
     status: String,
+    /// The last render ended without a picture, and what it was to be, and whether forced: Retry asks for that again.
+    retry: bool,
+    again: Option<(Ask, bool)>,
+    forced: bool,
     /// The parts drawn as simple shapes, having no 3D model; empty when every part has its own.
     standins: String,
+    /// Those of a picture on its way.
+    coming: String,
     blob: String,
+    /// What the picture `blob` was asked as, and the picture before it: that one stays on show until the next is here.
+    drawn: Ask,
+    before: Option<(String, Ask)>,
+    /// The picture `blob` is on its way from the hub.
+    loading: bool,
+    /// SexyRendr draws this board, or is getting ready to. Otherwise the regular 3D view has the pane.
+    on: bool,
+    /// The hub has a renderer, so the choice is offered; `probing` is the request that asks. Kept when the board changes.
+    offered: bool,
+    probing: u64,
+    /// The connection went before it was answered.
+    unasked: bool,
+    /// The boards (`here`) whose render was cancelled: coming back to one does not start another.
+    stopped: std::collections::HashSet<String>,
     timer: u64,
     parked: Option<Instant>,
     width: f32,
@@ -655,18 +720,17 @@ fn board_key(v: &Value) -> Option<&str> {
     pcb_key(key)
 }
 
-pub fn retry(cx: &mut Context<Backplane>) -> AnyElement {
-    div()
-        .id("studio-retry")
-        .max_w_full()
-        .whitespace_normal()
-        .px_2()
-        .text_size(crate::scale::tpx(11.))
-        .cursor_pointer()
-        .child(format!("{} · {}", t("sexcrandr.failed"), t("tools.retry")))
-        .on_click(cx.listener(|app, _, _, cx| app.studio_action("open", cx)))
-        .into_any_element()
+/// What a capture was asked as: a still of its own, in full size, and its camera.
+type Ask = (bool, bool, usize);
+
+/// What the 3D page draws for a board: the choice of renderer, and SexyRendr's picture when it has one. Without a picture the page
+/// draws its regular 3D view.
+#[derive(Default)]
+pub struct Pane {
+    pub choice: Option<AnyElement>,
+    pub picture: Option<AnyElement>,
 }
+
 impl Studio {
     pub fn reclaim(&self, window: &Window) {
         if let Some(p) = &self.child {
@@ -697,8 +761,11 @@ impl Studio {
         if action == "start" {
             self.starts.insert(tag, self.thread.clone());
         }
+        if matches!(action, "scene" | "start") {
+            self.forced = std::mem::take(&mut self.force);
+        }
         if action == "scene" {
-            self.force = false;
+            self.scene = tag;
         }
         self.request = tag;
         self.since = Some(Instant::now());
@@ -710,6 +777,8 @@ impl Studio {
             return;
         };
         if self.request != 0
+            // (an answer that never comes does not end the watch)
+            || (self.ended != 0 && self.checked.is_none_or(|at| at.elapsed() < Duration::from_secs(10)))
             || (!self.job.is_empty() && self.blob.is_empty())
             || self.parked.is_some()
             || self.fallback
@@ -741,10 +810,12 @@ impl Studio {
                     self.request = 0;
                     self.job.clear();
                 }
+                self.retry = false;
                 self.missing = true;
                 self.revision = Some(String::new());
                 self.status = t("android.viewer.noboard");
                 self.blob.clear();
+                self.before = None;
                 if let Some(p) = &self.child {
                     *p.marker.lock().unwrap() = None;
                 }
@@ -781,31 +852,182 @@ impl Studio {
     fn fail(&mut self) {
         self.child = None;
         self.request = 0;
+        self.before = None;
         self.status.clear();
         self.fallback = true;
     }
-    fn clear(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
-        if !self.job.is_empty() {
-            self.ask(tx, "cancel");
+    /// What was cancelled had prepared this save of the board: it is not taken for a new one.
+    fn saw(&mut self, id: u64, reply: &Value) {
+        if (id == self.ended || id == self.scene) && self.request == 0 && self.revision.is_some()
+            && let Some(prepared) = reply["result"]["revision"].as_str()
+        {
+            self.revision = Some(prepared.into());
+            self.checking = 0; // a check still out asked about the save before: its answer would start this one again
         }
+        if id == self.ended {
+            self.ended = 0;
+        }
+    }
+    fn here(&self) -> String {
+        format!("{}|{}", self.thread, self.key)
+    }
+    /// The hub stops what it does for this board: a capture, or a scene in preparation (a request without a job).
+    fn stop(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) -> u64 {
+        let mut told = 0;
+        if !self.job.is_empty() || (self.request != 0 && self.request == self.scene) {
+            self.ask(tx, "cancel");
+            told = self.request;
+        }
+        self.request = 0;
+        self.ended = 0;
+        self.job.clear();
+        self.status.clear();
+        self.retry = false;
+        told
+    }
+    /// Back to the picture there was before the render that ended without one.
+    fn restore(&mut self) {
+        self.again = Some(((self.still, self.high, self.shot), self.forced || self.force));
+        if self.child.as_ref().is_some_and(|p| p.board != self.key) {
+            self.child = None;
+        }
+        if self.child.as_ref().is_some_and(ChildPane::ready) {
+            (self.still, self.high) = (false, false);
+            self.blob.clear();
+        } else {
+            if let Some((blob, drawn)) = self.before.take() {
+                (self.blob, self.drawn) = (blob, drawn);
+            }
+            if !self.blob.is_empty() {
+                (self.still, self.high, self.shot) = self.drawn;
+            }
+        }
+    }
+    /// A render ended without a picture, with the one before still there: why, and Retry.
+    fn broke(&mut self, why: String) {
+        self.job.clear();
+        self.restore();
+        self.status = why;
+        self.retry = true;
+    }
+    /// The connection ended, and with it every answer still to come.
+    fn lost(&mut self) {
+        self.starts.clear();
+        (self.checking, self.ended) = (0, 0);
+        self.unasked |= std::mem::take(&mut self.probing) != 0;
+        let waited = self.request != 0 || (!self.job.is_empty() && self.blob.is_empty());
+        self.request = 0;
+        self.job.clear();
+        if self.on && !self.fallback && waited {
+            self.broke(capture_label("error", &t("notify.failed")));
+        }
+    }
+    /// Whether a render or its scene is under way: what Cancel ends.
+    fn pending(&self) -> bool {
+        self.on
+            && !self.fallback
+            && (self.request != 0
+                || self.loading
+                || (!self.job.is_empty() && self.blob.is_empty())
+                || self.child.as_ref().is_some_and(|p| !p.ready()))
+    }
+    /// Cancel: the picture before this render stays, and a save it was for is not rendered again. With none, the regular view has the pane.
+    fn cancel(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
+        let told = self.stop(tx);
+        self.ended = told;
+        self.checking = 0;
+        self.fallback = false;
+        if let Some(attempted) = self.pending_revision.take() {
+            self.revision = Some(attempted);
+        }
+        self.checked = Some(Instant::now());
+        if std::mem::take(&mut self.loading) {
+            self.blob.clear();
+        }
+        self.restore();
+        self.again = None;
+        if self.blob.is_empty() && !self.child.as_ref().is_some_and(ChildPane::ready) {
+            self.regular(tx);
+            self.stopped.insert(self.here());
+        }
+    }
+    /// The regular 3D view takes the pane.
+    fn regular(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
+        self.stop(tx);
+        (self.child, self.before, self.revision, self.pending_revision) = (None, None, None, None);
+        self.blob.clear();
+        self.standins.clear();
+        (self.on, self.fallback, self.still, self.high, self.loading, self.missing, self.more) = Default::default();
+        (self.checking, self.shot) = (0, 0);
+        // the choice stays there, also when a render was the first thing the window asked of the hub
+        if !self.offered && self.probing == 0 {
+            self.probe(tx);
+        }
+    }
+    /// Look after what runs: the program, a request without an answer, a capture's progress. False when there is nothing to look after.
+    fn tick(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) -> bool {
+        if self.fallback || !self.on {
+            return false;
+        }
+        if self.child.as_mut().is_some_and(|p| !p.tick()) {
+            self.child = None;
+            // a still being made does not need it
+            if !self.still {
+                self.fail();
+                return true;
+            }
+        }
+        if self.request != 0 {
+            // an open view goes on while its next scene is made, however long that takes; the hub gives a preparation 5 minutes itself
+            let patience = Duration::from_secs(if self.request == self.scene { 330 } else { 120 });
+            if self.child.is_none() && self.since.is_some_and(|s| s.elapsed() > patience) {
+                self.stop(tx);
+                self.fail();
+            }
+        } else if !self.job.is_empty() && self.blob.is_empty() {
+            self.ask(tx, "poll");
+        } else {
+            // a finished picture is still watched for a save of the board
+            return self.child.is_some() || self.revision.is_some();
+        }
+        true
+    }
+    /// Ask whether the hub has a renderer, without starting one.
+    fn probe(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
+        let tag = NEXT.fetch_add(1, Ordering::Relaxed);
+        let p = json!({"action":"status","quick":true,"thread":self.thread,"pcb":self.pcb});
+        if tx.try_send(Command::Ask("sexcrandr.pane".into(), p, tag)).is_ok() {
+            self.probing = tag;
+        }
+    }
+    fn clear(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
+        self.stop(tx);
         // A start can finish after switching boards. Its reply still needs
         // the original owner to release the hub's single capture slot.
         let starts = std::mem::take(&mut self.starts);
+        let stopped = std::mem::take(&mut self.stopped);
         *self = Self {
             starts,
+            stopped,
+            offered: self.offered,
+            unasked: self.unasked,
             ..Default::default()
         };
     }
     fn start(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
         self.checking = 0;
-        if !self.job.is_empty() {
-            self.ask(tx, "cancel");
-            self.job.clear();
-        }
-        if self.still || !self.local {
+        self.stop(tx);
+        self.again = None;
+        if !self.local {
             self.child = None;
         }
-        self.blob.clear();
+        self.on = true;
+        self.stopped.remove(&self.here());
+        let (blob, loading) = (std::mem::take(&mut self.blob), std::mem::take(&mut self.loading));
+        // one that has not arrived yet was never on show
+        if !blob.is_empty() && !loading {
+            self.before = Some((blob, self.drawn));
+        }
         self.fallback = false;
         self.absent = false;
         self.status = t("sexcrandr.starting");
@@ -851,6 +1073,24 @@ impl Backplane {
             return;
         }
         st.more = false;
+        let shown = self.studio_shown();
+        let st = &mut self.screens.studio;
+        if matches!(action, "regular" | "open") {
+            let choice = if action == "open" { "sexyrendr" } else { "regular" }; // i18n-ok: stored setting
+            if self.local.board_3d != choice {
+                self.local.board_3d = choice.into();
+                self.local.save();
+            }
+        }
+        match action {
+            "regular" => st.regular(&self.tx),
+            "cancel" => st.cancel(&self.tx),
+            _ => {}
+        }
+        if matches!(action, "regular" | "cancel") {
+            cx.notify();
+            return;
+        }
         if SHOTS.contains(&action)
             || matches!(action, "fit" | "ortho" | "inspector" | "export" | "copy")
         {
@@ -872,6 +1112,11 @@ impl Backplane {
         self.studio_leave_editor(cx);
         let st = &mut self.screens.studio;
         st.pressed = true;
+        // chosen again where it already draws, or is about to: nothing to start
+        if shown && action == "open" && st.on && !st.fallback && !st.retry && !(st.still && st.local) {
+            cx.notify();
+            return;
+        }
         match action {
             "next" => st.shot = (st.shot + 1) % SHOTS.len(),
             "refresh" => {
@@ -882,23 +1127,29 @@ impl Backplane {
                 st.high = true;
                 st.still = true;
             }
+            "retry" => {
+                if let Some(((still, high, shot), force)) = st.again.take() {
+                    (st.still, st.high, st.shot, st.force) = (still, high, shot, force);
+                }
+            }
             _ => {
                 st.high = false;
                 st.still = false;
                 st.shot = 0;
             }
         }
-        if !matches!(
-            self.data["thread"]["viewer"]["open"].as_str(),
-            Some("3d" | "split")
-        ) || (self.data["thread"]["viewer"]["open"] == "split"
-            && (action == "open" || !crate::screens::viewer::split_visible().contains(&"3d")))
-        {
-            self.rail_press("view-kind", "3d", cx);
-        } else if !st.thread.is_empty() {
-            if action != "open" || st.child.is_none() {
-                st.start(&self.tx);
+        if shown {
+            st.start(&self.tx);
+        } else {
+            let st = &mut self.screens.studio;
+            // A live view kept for a quick return is taken up again. Anything else starts when the page draws its board.
+            if !st.thread.is_empty() && (st.parked.is_none() || action == "png") {
+                let asked = (st.still, st.high, st.shot, st.force);
+                st.clear(&self.tx);
+                (st.still, st.high, st.shot, st.force) = asked;
             }
+            st.pressed = true;
+            self.rail_press("view-kind", "3d", cx);
         }
         if self.screens.detach.window.is_some() {
             self.viewer_show_window(cx);
@@ -918,19 +1169,32 @@ impl Backplane {
             }
             return true;
         }
+        let r = &reply["result"];
+        let phase = r["phase"].as_str().unwrap_or_default();
+        if st.probing == id {
+            st.probing = 0;
+            st.offered = phase == "ready";
+            cx.notify();
+            return true;
+        }
+        st.saw(id, reply);
         if st.retire_stale(&self.tx, id, reply) {
             return true;
         }
         st.request = 0;
-        let r = &reply["result"];
         st.absent = r["absent"] == true;
-        let phase = r["phase"].as_str().unwrap_or_default();
+        st.offered = !st.absent && (st.offered || matches!(phase, "ready" | "scene"));
         if let Some(job) = r["job"].as_str() {
             st.job = job.into();
         }
         if matches!(phase, "scene" | "done") {
             st.revision = r["revision"].as_str().map(String::from);
-            st.standins = standins(&r["standins"]);
+            let missing = standins(&r["standins"]);
+            if phase == "scene" {
+                st.standins = missing;
+            } else {
+                st.coming = missing;
+            }
             st.missing = false;
             st.pending_revision = None;
         }
@@ -965,15 +1229,29 @@ impl Backplane {
                         if !p.embedded {
                             return false;
                         }
+                        // For another board its picture is not shown until it says it has one of this.
+                        if p.board != st.key {
+                            if !p.says || !p.ready() {
+                                return false;
+                            }
+                            (p.drawn, p.waits) = (false, Instant::now());
+                            #[cfg(any(windows, target_os = "macos"))]
+                            {
+                                p.stream.image = None;
+                            }
+                            let _ = p.commands.send("1".into());
+                        }
                         p.scene = path.into();
                         p.modified = modified;
                         p.commands.send(format!("load {s}\n")).is_ok() // i18n-ok: child IPC command
                     });
                 if !reused {
-                    st.child = scene.and_then(|path| ChildPane::start(path, cx));
+                    let home = r["home"].as_str().map(PathBuf::from).or_else(hub_home);
+                    st.child = scene.and_then(|path| ChildPane::start(path, home.as_deref(), cx));
                 }
                 if let Some(child) = &mut st.child {
                     child.generation = id;
+                    child.board = st.key.clone();
                     child.dependencies = Arc::new(dependencies);
                 } else {
                     st.still = true;
@@ -987,9 +1265,8 @@ impl Backplane {
                 if let Some(attempted) = st.pending_revision.take() {
                     st.revision = Some(attempted);
                 }
-                st.job.clear();
                 st.checked = Some(Instant::now());
-                st.status = capture_label("error", &t("notify.failed"));
+                st.broke(capture_label("error", &t("notify.failed")));
             }
             _ if st.local && !st.still => {
                 // Even loopback hubs may have a different filesystem or no
@@ -1009,11 +1286,15 @@ impl Backplane {
                     })
                     .unwrap_or_default()
                     .into();
+                st.drawn = (st.still, st.high, st.shot);
+                st.loading = true;
                 if st.blob.is_empty() {
-                    st.fail();
+                    st.broke(capture_label("error", &t("notify.failed")));
                 }
             }
-            "busy" => st.status = capture_label("busy", &t("gpui.keybinds.busy")),
+            "busy" => {
+                st.broke(capture_label("busy", &t("gpui.keybinds.busy")));
+            }
             "failed" | "unavailable" | "board" | "cancelled" | "" => st.fail(),
             _ if !st.job.is_empty() => {
                 let mut label = match phase {
@@ -1023,6 +1304,10 @@ impl Backplane {
                 };
                 if let (Some(i), Some(n)) = (r["step"].as_u64(), r["total"].as_u64()) {
                     label.push_str(&format!(" {i}/{n}"));
+                }
+                // the save it draws: cancelled now, that one is not rendered again
+                if let Some(prepared) = r["revision"].as_str() {
+                    st.pending_revision = Some(prepared.into());
                 }
                 st.status = label;
             }
@@ -1058,30 +1343,12 @@ impl Backplane {
                             return false;
                         }
                         st.watch(&app.tx);
-                        if let Some(p) = st.child.as_mut() {
-                            let pending = !p.ready();
-                            if !p.tick() {
-                                st.fail();
-                                cx.notify();
-                            } else if pending && p.ready() {
-                                cx.notify();
-                            }
-                        } else if st.request != 0 {
-                            if st
-                                .since
-                                .is_some_and(|s| s.elapsed() > Duration::from_secs(120))
-                            {
-                                st.fail();
-                                cx.notify();
-                            }
-                        } else if st.revision.is_some()
-                            && !st.fallback
-                            && (st.job.is_empty() || !st.blob.is_empty())
-                        {
-                            // Keep watching a completed capture, including on macOS.
-                        } else if !st.job.is_empty() && !st.fallback && st.blob.is_empty() {
-                            st.ask(&app.tx, "poll");
-                        } else {
+                        let was = (st.fallback, st.child.as_ref().is_some_and(ChildPane::ready));
+                        let goes_on = st.tick(&app.tx);
+                        if was != (st.fallback, st.child.as_ref().is_some_and(ChildPane::ready)) {
+                            cx.notify();
+                        }
+                        if !goes_on {
                             st.timer = 0;
                             return false;
                         }
@@ -1096,6 +1363,39 @@ impl Backplane {
         .detach();
     }
 
+    /// Whether the page `v` has a 3D view of the board the studio is bound to; `seen`: one that is drawn, not behind a maximized tile.
+    fn studio_has(&self, v: &Value, seen: bool) -> bool {
+        let st = &self.screens.studio;
+        if crate::screens::viewer::is_tiled(v) {
+            let max = v["layout"]["maximized"].as_str();
+            v["tiles"].as_object().is_some_and(|tiles| {
+                tiles.iter().any(|(id, row)| {
+                    row["kind"] == "3d"
+                        && (!seen || max.is_none_or(|m| m == id.as_str()))
+                        && self.screens.plots.tile_keys(id).first() == Some(&st.key)
+                })
+            })
+        } else {
+            board_key(v) == Some(&st.key)
+                && (!seen || v["open"] != "split" || crate::screens::viewer::split_visible().contains(&"3d"))
+        }
+    }
+
+    /// Whether the studio's board is on the page now, so that a press acts there.
+    fn studio_shown(&self) -> bool {
+        let (st, th) = (&self.screens.studio, &self.data["thread"]);
+        !st.thread.is_empty()
+            && st.parked.is_none()
+            && attach::raw_id(th["id"].as_str().unwrap_or("")) == st.thread
+            && !th["diff"].is_object()
+            && self.studio_has(&th["viewer"], true)
+    }
+
+    /// The connection to the hub ended.
+    pub(crate) fn studio_lost(&mut self) {
+        self.screens.studio.lost();
+    }
+
     pub(crate) fn studio_sync(&mut self) {
         let st = &self.screens.studio;
         if st.thread.is_empty() {
@@ -1103,15 +1403,7 @@ impl Backplane {
         }
         let th = &self.data["thread"];
         let v = &th["viewer"];
-        let active = if crate::screens::viewer::is_tiled(v) {
-            v["tiles"].as_object().is_some_and(|tiles| {
-                tiles.iter().any(|(id, row)| {
-                    row["kind"] == "3d" && self.screens.plots.tile_keys(id).first() == Some(&st.key)
-                })
-            })
-        } else {
-            board_key(v) == Some(&st.key)
-        };
+        let active = self.studio_has(v, false);
         if attach::raw_id(th["id"].as_str().unwrap_or("")) != st.thread || th["diff"].is_object() {
             self.studio_close();
         } else if !active && st.parked.is_none() {
@@ -1124,6 +1416,7 @@ impl Backplane {
                 p.generation = 0;
                 *p.marker.lock().unwrap() = None;
                 st.parked = Some(Instant::now());
+                st.pressed = false;
             } else {
                 self.studio_close();
             }
@@ -1135,7 +1428,75 @@ impl Backplane {
         tile: Option<&str>,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    ) -> Pane {
+        match self.studio_picture(tile, window, cx) {
+            Some(picture) => Pane { choice: self.studio_choice(cx), picture },
+            None => Pane::default(),
+        }
+    }
+
+    /// The row over a board's 3D view, whoever draws it: which renderer, and what SexyRendr is doing with a way to stop it.
+    fn studio_choice(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let light = self.light();
+        let c = |n: &str| theme::color(light, n);
+        let st = &self.screens.studio;
+        let trouble = st.trouble();
+        let drawing = st.on && !st.fallback;
+        if !st.offered && !drawing && !trouble {
+            return None;
+        }
+        let button = |cx: &mut Context<Self>, id: &'static str, label: String, active: bool| {
+            div()
+                .id(id)
+                .when(crate::art::rects_on(), |d| {
+                    d.relative().child(crate::art::probe_rect(format!("studio:{id}")))
+                })
+                .flex_none()
+                .px_2()
+                .py_1()
+                .border_1()
+                .border_color(c(if active { "accent" } else { "line" }))
+                .text_color(c(if active { "accent" } else { "text" }))
+                .cursor_pointer()
+                .hover(|s| s.bg(c("raise")))
+                .child(label)
+                .on_click(cx.listener(move |app, _, _, cx| app.studio_action(id, cx)))
+        };
+        let pending = st.pending();
+        let retry = !pending && (trouble || st.retry);
+        let say = if trouble {
+            t("sexcrandr.failed")
+        } else if pending || retry || st.missing {
+            st.status.clone()
+        } else {
+            String::new()
+        };
+        let row = div()
+            .id("studio-choice")
+            .flex_none()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .py_1()
+            .text_size(crate::scale::tpx(12.))
+            .child(button(cx, "regular", t("sexcrandr.regular"), !drawing))
+            .child(button(cx, "open", BRAND.into(), drawing))
+            .child(div().flex_1().min_w_0().px_1().truncate().text_color(c("dim")).child(say))
+            .when(pending, |d| d.child(button(cx, "cancel", t("common.cancel"), false)))
+            .when(retry, |d| d.child(button(cx, "retry", t("tools.retry"), false)));
+        Some(row.into_any_element())
+    }
+
+    /// None: no board here. Some(None): the regular 3D view draws it, also while SexyRendr has nothing to show yet.
+    fn studio_picture(
+        &mut self,
+        tile: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Option<AnyElement>> {
         let th = &self.data["thread"];
         let v = &th["viewer"];
         if tile.is_none()
@@ -1155,14 +1516,16 @@ impl Backplane {
         let local = cfg!(any(target_os = "linux", windows, target_os = "macos"))
             && self.screens.offers.on_home.is_none()
             && target.is_some_and(|t| kicad_pane::local(Some(&t.addr), th))
-            && kicad_pane::top_of(window).is_some()
-            && executable().is_some();
+            && kicad_pane::top_of(window).is_some();
+        let chosen = self.local.board_3d == "sexyrendr"; // i18n-ok: stored setting
         let light = self.light();
         let c = |n: &str| theme::color(light, n);
+        let connected = self.status == "Connected"; // i18n-ok: protocol status
         let st = &mut self.screens.studio;
         if st.parked.is_some() || st.key != key || st.thread != thread || st.local != local {
-            let png = st.thread.is_empty() && st.high;
-            let pressed = st.thread.is_empty() && st.pressed;
+            // pressed while its board was not on the page: this is the page it was pressed for
+            let asked = (st.thread.is_empty() && st.pressed).then_some((st.still, st.high, st.shot, st.force));
+            let pressed = asked.is_some() || (st.parked.is_some() && st.pressed);
             let resume = st.parked.is_some() && st.key == key;
             let width = st.width;
             let warm = if local && st.local && st.thread == thread {
@@ -1177,10 +1540,14 @@ impl Backplane {
             st.key = key.into();
             st.local = local;
             st.pcb = key.splitn(3, '|').nth(2)?.into();
-            st.still = png;
-            st.high = png;
+            (st.still, st.high, st.shot, st.force) = asked.unwrap_or_default();
             st.pressed = pressed;
-            st.start(&self.tx);
+            if pressed || (chosen && !st.stopped.contains(&st.here())) {
+                st.start(&self.tx);
+            } else {
+                st.child = None;
+                st.probe(&self.tx);
+            }
             if resume && let Some(p) = st.child.as_ref() {
                 let files = p.dependencies.clone();
                 let request = st.request;
@@ -1203,6 +1570,9 @@ impl Backplane {
                 })
                 .detach();
             }
+        }
+        if connected && std::mem::take(&mut st.unasked) && !st.on {
+            st.probe(&self.tx);
         }
         let button = |cx: &mut Context<Self>, id: &'static str, label: String| {
             div()
@@ -1227,19 +1597,48 @@ impl Backplane {
             .flex_col()
             .text_size(crate::scale::tpx(12.))
             .text_color(c("dim"));
-        if st.fallback {
-            return None;
+        if st.fallback || !st.on {
+            return Some(None);
+        }
+        let mut still = None;
+        let was_loading = std::mem::take(&mut st.loading);
+        if !st.blob.is_empty() {
+            match self.screens.images.get(target, &st.blob) {
+                images::Slot::Ready(image) => {
+                    still = Some((image, st.blob.clone(), st.drawn.2));
+                    st.before = None;
+                    st.child = None;
+                    if was_loading {
+                        st.standins = std::mem::take(&mut st.coming);
+                        st.status.clear();
+                    }
+                }
+                images::Slot::Failed => {
+                    // forgotten, or the same picture made again would fail without being fetched
+                    self.screens.images.retry();
+                    st.blob.clear();
+                    st.broke(capture_label("error", &t("notify.failed")));
+                    cx.notify();
+                }
+                _ => {
+                    st.loading = true;
+                    st.status = capture_label("download", &t("gpui.c.solidcraft.downloading"));
+                }
+            }
         }
         if let Some(p) = st.child.as_mut() {
             #[cfg(not(any(windows, target_os = "macos")))]
             if p.bind(window, cx).is_none() {
                 st.fail();
-                return None;
+                return Some(None);
             }
             if p.frame.is_none() {
                 p.tick();
             }
-            if !st.missing && p.ready() && (p.generation != 0 || st.request == 0) {
+            if !st.missing && p.ready() && p.board == st.key && (p.generation != 0 || st.request == 0) {
+                if !st.still {
+                    st.before = None;
+                }
                 #[cfg(not(any(windows, target_os = "macos")))]
                 let marker = p.marker.clone();
                 let scheme = crate::mousecfg::solid();
@@ -1460,138 +1859,94 @@ impl Backplane {
                     );
                 }
                 self.studio_tick(cx);
-                return Some(panel.child(row).child(viewport).into_any_element());
+                return Some(Some(panel.child(row).child(viewport).into_any_element()));
             }
         }
-        if st.still || !st.local {
-            let mut bar = div()
-                .flex()
-                .items_center()
-                .flex_wrap()
-                .gap_1()
-                .child(div().max_w_full().truncate().child(BRAND));
-            if st.local {
-                bar = bar.child(button(cx, "open", trs("3D")));
-            }
-            if st.request == 0 && (st.job.is_empty() || !st.blob.is_empty()) {
-                for &shot in SHOTS {
-                    bar = bar.child(
-                        button(cx, shot, shot_label(shot))
-                            .when(shot == SHOTS[st.shot], |b| b.text_color(c("accent"))),
-                    );
-                }
-                bar = bar.child(button(cx, "refresh", trs("Refresh")));
-            }
-            if !st.blob.is_empty() {
-                match self.screens.images.get(target, &st.blob) {
-                    images::Slot::Ready(image) => {
-                        let save = images::Save {
-                            img: image.clone(),
-                            name: format!("{}.png", SHOTS[st.shot]),
-                            src: target.cloned().map(|t| (t, st.blob.clone())),
-                            shrunk: self.screens.images.shrunk(&st.blob).is_some(),
-                            sent: false,
-                        };
-                        let copy = save.clone();
-                        let key = format!("studio-{}", st.blob);
-                        let label = media_copy::label(&self.screens.media_copy, &key);
-                        bar = bar
-                            .child(
-                                div()
-                                    .id("studio-save")
-                                    .max_w_full()
-                                    .truncate()
-                                    .px_2()
-                                    .cursor_pointer()
-                                    .child(format!("{} {}", t("common.save"), PNG))
-                                    .on_click(cx.listener(move |app, _, _, cx| {
-                                        app.save_image(save.clone(), cx)
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("studio-copy")
-                                    .max_w_full()
-                                    .truncate()
-                                    .tooltip(crate::keys::tip_raw(&t("image.copy"), "", light))
-                                    .px_2()
-                                    .cursor_pointer()
-                                    .child(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let (save, key) = (copy.clone(), key.clone());
-                                        let images = this.screens.images.clone();
-                                        cx.spawn(async move |weak, cx| {
-                                            let original = cx
-                                                .background_executor()
-                                                .spawn(async move { images.original(&save) })
-                                                .await;
-                                            let _ = weak.update(cx, |app, cx| {
-                                                let ok = original.is_ok_and(|img| {
-                                                    copy_render(&img, |image| {
-                                                        cx.try_write_image(image)
-                                                    })
-                                                });
-                                                app.media_feedback(key, ok, cx);
-                                            });
-                                        })
-                                        .detach();
-                                    })),
-                            );
-                        return Some(
-                            panel
-                                .child(bar)
-                                .child(
-                                    img(image)
-                                        .flex_1()
-                                        .min_h_0()
-                                        .w_full()
-                                        .object_fit(ObjectFit::Contain),
-                                )
-                                .when(!st.standins.is_empty(), |d| {
-                                    d.child(div().w_full().px_2().py_1().truncate().child(st.standins.clone()))
-                                })
-                                .into_any_element(),
-                        );
-                    }
-                    images::Slot::Failed => {
-                        st.fail();
-                        return None;
-                    }
-                    _ => st.status = capture_label("download", &t("gpui.c.solidcraft.downloading")),
-                }
-            }
-            panel = panel.child(bar);
+        if still.is_none()
+            && let Some((blob, (_, _, shot))) = &st.before
+            && let images::Slot::Ready(image) = self.screens.images.get(target, blob)
+        {
+            still = Some((image, blob.clone(), *shot));
         }
-        let status = st.status.clone();
+        let Some((image, blob, shot)) = still.filter(|_| !st.missing) else {
+            self.studio_tick(cx);
+            return Some(None);
+        };
+        let mut bar = div().flex().items_center().flex_wrap().gap_1();
+        if st.local {
+            bar = bar.child(button(cx, "open", trs("3D")));
+        }
+        for &name in SHOTS {
+            bar = bar.child(
+                button(cx, name, shot_label(name))
+                    .when(name == SHOTS[st.shot], |b| b.text_color(c("accent"))),
+            );
+        }
+        bar = bar.child(button(cx, "refresh", trs("Refresh")));
+        let save = images::Save {
+            img: image.clone(),
+            name: format!("{}.png", SHOTS[shot]),
+            src: target.cloned().map(|t| (t, blob.clone())),
+            shrunk: self.screens.images.shrunk(&blob).is_some(),
+            sent: false,
+        };
+        let copy = save.clone();
+        let key = format!("studio-{blob}");
+        let label = media_copy::label(&self.screens.media_copy, &key);
+        bar = bar
+            .child(
+                div()
+                    .id("studio-save")
+                    .max_w_full()
+                    .truncate()
+                    .px_2()
+                    .cursor_pointer()
+                    .child(format!("{} {}", t("common.save"), PNG))
+                    .on_click(cx.listener(move |app, _, _, cx| app.save_image(save.clone(), cx))),
+            )
+            .child(
+                div()
+                    .id("studio-copy")
+                    .max_w_full()
+                    .truncate()
+                    .tooltip(crate::keys::tip_raw(&t("image.copy"), "", light))
+                    .px_2()
+                    .cursor_pointer()
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let (save, key) = (copy.clone(), key.clone());
+                        let images = this.screens.images.clone();
+                        cx.spawn(async move |weak, cx| {
+                            let original = cx
+                                .background_executor()
+                                .spawn(async move { images.original(&save) })
+                                .await;
+                            let _ = weak.update(cx, |app, cx| {
+                                let ok = original
+                                    .is_ok_and(|img| copy_render(&img, |image| cx.try_write_image(image)));
+                                app.media_feedback(key, ok, cx);
+                            });
+                        })
+                        .detach();
+                    })),
+            );
+        let standins = st.standins.clone();
         self.studio_tick(cx);
-        Some(
+        Some(Some(
             panel
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .min_w_0()
-                        .w_full()
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .px_2()
-                                .text_center()
-                                .whitespace_normal()
-                                .child(status),
-                        ),
-                )
+                .child(bar)
+                .child(img(image).flex_1().min_h_0().w_full().object_fit(ObjectFit::Contain))
+                .when(!standins.is_empty(), |d| {
+                    d.child(div().w_full().px_2().py_1().truncate().child(standins))
+                })
                 .into_any_element(),
-        )
+        ))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, Studio, board_key, unchanged};
+    use super::{Command, Instant, Studio, board_key, unchanged};
     use serde_json::json;
     #[test]
     fn a_raw_picture_is_drawn_byte_for_byte_and_a_jpeg_still_decodes() {
@@ -1723,6 +2078,154 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::channel(4);
         st.start(&tx);
         assert!(!st.trouble() && !st.absent, "a new start asks again");
+    }
+
+    fn asked(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> Vec<(String, String)> {
+        let mut all = vec![];
+        while let Ok(Command::Ask(_, p, _)) = rx.try_recv() {
+            all.push((p["action"].as_str().unwrap().into(), p["job"].as_str().unwrap_or("").into()));
+        }
+        all
+    }
+
+    #[test]
+    fn a_first_render_that_is_cancelled_leaves_the_regular_view_and_does_not_come_back() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let mut st = Studio { thread: "t".into(), key: "2|root|a.kicad_pcb".into(), offered: true, ..Default::default() };
+        st.probe(&tx);
+        assert!(!st.on && !st.pending() && st.probing != 0);
+        let Ok(Command::Ask(_, p, _)) = rx.try_recv() else { panic!() };
+        assert_eq!((p["action"].as_str(), p["quick"].as_bool()), (Some("status"), Some(true)), "asks, starts nothing");
+        st.start(&tx);
+        assert!(st.on && st.pending());
+        (st.request, st.job) = (0, "j1".into());
+        assert!(st.pending());
+        st.cancel(&tx);
+        assert_eq!(asked(&mut rx), [("status".into(), "".into()), ("cancel".into(), "j1".into())]);
+        assert!(!st.on && !st.pending() && !st.fallback && st.status.is_empty());
+        assert!(st.stopped.contains(&st.here()));
+        st.clear(&tx);
+        // the first thing asked of the hub: whether it has a renderer is still to be learned, or the choice would go
+        let mut new = Studio { thread: "n".into(), local: true, ..Default::default() };
+        new.start(&tx);
+        new.cancel(&tx);
+        assert!(!new.on && new.probing != 0);
+        asked(&mut rx);
+        // another board's render does not forget it
+        (st.thread, st.key) = ("t".into(), "2|root|b.kicad_pcb".into());
+        st.start(&tx);
+        st.clear(&tx);
+        (st.thread, st.key) = ("t".into(), "2|root|a.kicad_pcb".into());
+        assert!(st.offered && st.stopped.contains(&st.here()), "known when the person comes back");
+        st.start(&tx);
+        assert!(st.stopped.is_empty(), "asked for again");
+        // a scene in preparation has no job: the hub is told all the same, and its late answer changes nothing
+        asked(&mut rx);
+        st.local = true;
+        st.start(&tx);
+        let scene = st.request;
+        st.cancel(&tx);
+        assert_eq!(asked(&mut rx), [("scene".into(), "".into()), ("cancel".into(), "".into())]);
+        assert!(st.retire_stale(&tx, scene, &json!({"result":{"phase":"scene"}})));
+        // so is one that another render or another board takes the place of
+        st.start(&tx);
+        st.still = true;
+        st.start(&tx);
+        assert_eq!(asked(&mut rx).iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), ["scene", "cancel", "status"]);
+        st.still = false;
+        st.start(&tx);
+        st.clear(&tx);
+        assert_eq!(asked(&mut rx).iter().map(|a| a.0.as_str()).collect::<Vec<_>>(), ["scene", "cancel"]);
+    }
+
+    #[test]
+    fn a_render_that_broke_keeps_the_picture_and_retry_asks_for_the_same_again() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let mut st = Studio { thread: "t".into(), on: true, blob: "/blob/a".into(), revision: Some("r1".into()), ..Default::default() };
+        (st.shot, st.still, st.high) = (3, true, true);
+        st.start(&tx);
+        st.probe(&tx);
+        assert!(st.pending() && !st.retry);
+        st.lost();
+        assert_eq!((st.blob.as_str(), st.shot, st.request, st.probing), ("/blob/a", 0, 0, 0));
+        assert!(!st.pending() && st.retry && !st.status.is_empty() && st.unasked);
+        assert_eq!(st.again, Some(((true, true, 3), false)));
+        assert_eq!((st.still, st.high), (false, false), "as the picture on show");
+        asked(&mut rx);
+        st.start(&tx);
+        assert!(!st.retry && st.again.is_none());
+        st.cancel(&tx);
+        assert!(!st.retry && st.again.is_none(), "a cancel is no failure");
+        // a still on show stays one when the live view it was left for is cancelled
+        st.drawn = (true, true, 3);
+        (st.local, st.still, st.high, st.shot, st.force) = (true, false, false, 0, true);
+        st.start(&tx);
+        assert!(st.forced && !st.force && st.pending());
+        st.cancel(&tx);
+        assert_eq!((st.blob.as_str(), st.still, st.high, st.shot), ("/blob/a", true, true, 3));
+        // with nothing under way the picture is not touched
+        st.lost();
+        assert!(!st.retry && st.blob == "/blob/a");
+    }
+
+    #[test]
+    fn only_a_renderer_that_never_spoke_is_shown_unasked() {
+        let long = Instant::now().checked_sub(super::MUTE * 2);
+        assert!(super::mute(long, false));
+        assert!(!super::mute(long, true), "a slow one says when it has drawn");
+        assert!(!super::mute(Some(Instant::now()), false) && !super::mute(None, false), "counted from its window on, not from its start");
+    }
+
+    #[test]
+    fn a_picture_stays_until_the_next_one_and_a_cancelled_save_is_not_rendered_again() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let mut st = Studio { thread: "t".into(), on: true, offered: true, blob: "/blob/a".into(), revision: Some("r1".into()), ..Default::default() };
+        // another camera
+        st.shot = 3;
+        st.start(&tx);
+        assert_eq!(st.before, Some(("/blob/a".into(), (false, false, 0))));
+        st.start(&tx);
+        assert_eq!(st.before, Some(("/blob/a".into(), (false, false, 0))), "a second press keeps it too");
+        st.cancel(&tx);
+        assert_eq!((st.blob.as_str(), st.shot, st.on), ("/blob/a", 0, true));
+        // a picture on its way was never on show: the one before it stays the one to go back to
+        st.shot = 3;
+        st.start(&tx);
+        (st.blob, st.drawn, st.loading) = ("/blob/b".into(), (false, false, 3), true);
+        st.shot = 4;
+        st.start(&tx);
+        assert_eq!(st.before, Some(("/blob/a".into(), (false, false, 0))));
+        st.cancel(&tx);
+        assert_eq!((st.blob.as_str(), st.shot), ("/blob/a", 0));
+        // a save of the board
+        st.pending_revision = Some("r2".into());
+        assert!(st.watch_answer(&tx, "changed"));
+        st.cancel(&tx);
+        assert_eq!((st.blob.as_str(), st.revision.as_deref(), st.ended), ("/blob/a", Some("r2"), 0), "the picture before is no render to end");
+        asked(&mut rx);
+        st.checked = None;
+        st.watch(&tx);
+        assert_eq!(asked(&mut rx), [("revision".into(), "".into())]);
+        // the hub had prepared that save when the capture was cancelled: its answer says which one it is now
+        st.job = "j".into();
+        st.cancel(&tx);
+        let ended = st.ended;
+        st.saw(ended + 1000, &json!({"result":{"revision":"other"}}));
+        st.checked = None;
+        st.watch(&tx);
+        assert_eq!((st.revision.as_deref(), asked(&mut rx)), (Some("r2"), vec![("cancel".into(), "j".into())]), "no check before the answer");
+        st.saw(ended, &json!({"result":{"phase":"cancelled","revision":"r3"}}));
+        assert_eq!((st.revision.as_deref(), st.ended), (Some("r3"), 0));
+        // a check that went out while that answer was late asked about the save before: its answer is nobody's
+        (st.ended, st.checking) = (ended, ended + 1);
+        st.saw(ended, &json!({"result":{"phase":"cancelled","revision":"r4"}}));
+        assert_eq!((st.revision.as_deref(), st.checking), (Some("r4"), 0));
+        // the regular view, chosen
+        st.regular(&tx);
+        assert!(!st.on && st.blob.is_empty() && st.before.is_none() && !st.tick(&tx));
+        st.checked = None;
+        st.watch(&tx);
+        assert!(asked(&mut rx).is_empty(), "nothing is watched for it");
     }
 
     #[test]

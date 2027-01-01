@@ -3,7 +3,7 @@ use crate::proc::{tokio_cmd, Kind};
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::Value;
 use std::{
-    env,
+    env, fs,
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -21,76 +21,10 @@ pub struct Installation {
     pub is_wgpu: bool,
 }
 
-fn exe_name() -> &'static str {
-    if cfg!(windows) {
-        "backplane-sexcrandr.exe"
-    } else {
-        "backplane-sexcrandr"
-    }
-}
-
-fn dev_exe_name() -> &'static str {
-    if cfg!(windows) {
-        "sexcrandr.exe"
-    } else {
-        "sexcrandr"
-    }
-}
-
-/// Find the companion `backplane-sexcrandr` binary beside the hub, in `<home>`, or via env override.
+/// Where the program and its assets are: the rule the desktop follows too.
+pub use bp_plat::sexcrandr::{find_assets, is_wgpu_assets};
 pub fn find_binary(home: &Path) -> Option<PathBuf> {
-    if let Ok(p) = env::var("BACKPLANE_SEXCRANDR") {
-        let p = PathBuf::from(p);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    let mut cands = Vec::new();
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            cands.push(dir.join(exe_name()));
-            cands.push(dir.join(dev_exe_name()));
-        }
-    }
-    cands.push(home.join("sexcrandr").join(exe_name()));
-    cands.push(home.join("sexcrandr").join(dev_exe_name()));
-    if let Some(path_var) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_var) {
-            cands.push(dir.join(exe_name()));
-        }
-    }
-    cands.into_iter().find(|p| p.is_file())
-}
-
-fn is_wgpu_assets(dir: &Path) -> bool {
-    dir.join("shaders").join("pathtrace.wgsl").is_file()
-}
-
-fn is_valid_assets(dir: &Path) -> bool {
-    is_wgpu_assets(dir) || dir.join("board.filamat").is_file()
-}
-
-/// Find the SexyRendr assets folder (`shaders/pathtrace.wgsl` for wgpu-native, or `board.filamat` for legacy Filament).
-pub fn find_assets(bin: &Path, home: &Path) -> Option<PathBuf> {
-    if let Ok(p) = env::var("SEXCRANDR_ASSETS_DIR") {
-        let p = PathBuf::from(p);
-        if is_valid_assets(&p) {
-            return Some(p);
-        }
-    }
-    let mut cands = Vec::new();
-    if let Some(dir) = bin.parent() {
-        cands.push(dir.join("sexcrandr-assets"));
-        cands.push(dir.join("assets"));
-    }
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            cands.push(dir.join("sexcrandr-assets"));
-            cands.push(dir.join("assets"));
-        }
-    }
-    cands.push(home.join("sexcrandr").join("assets"));
-    cands.into_iter().find(|d| is_valid_assets(d))
+    bp_plat::sexcrandr::find_binary(Some(home))
 }
 
 /// Find the standalone `cli.py` scene-preparation helper shipped beside the hub or in `deploy/sexcrandr`.
@@ -114,7 +48,7 @@ pub fn find_prep_cli(home: &Path) -> Option<PathBuf> {
 
 pub fn probe(home: &Path) -> Option<Installation> {
     let bin = find_binary(home)?;
-    let assets = find_assets(&bin, home)?;
+    let assets = find_assets(&bin, Some(home))?;
     let prep_cli = find_prep_cli(home).or_else(|| bin.parent().map(|dir| dir.join("sexcrandr-py/cli.py")).filter(|cli| cli.is_file()));
     let is_wgpu = is_wgpu_assets(&assets);
     Some(Installation {
@@ -319,6 +253,32 @@ where
     unreachable!()
 }
 
+/// The folder a preparation works in, beside the board's scenes: removed for one that was ended from outside and cannot do it itself.
+struct Staging { scenes: Option<PathBuf>, run: String }
+impl Staging {
+    fn new(pcb: &Path) -> Self {
+        let scenes = crate::plat::fs::canonicalize(pcb).ok().and_then(|p| Some(p.parent()?.join(".kicad-mcp/sexcrandr")));
+        Self { scenes, run: format!("{}_", hex::encode(crate::net::pairing::urandom(8))) }
+    }
+    fn left(scenes: &Path, run: &str) -> Vec<PathBuf> {
+        let ours = |n: &str| n.starts_with(".tmp_") && n.contains(run);
+        fs::read_dir(scenes).into_iter().flatten().flatten().filter(|e| e.file_name().to_str().is_some_and(ours)).map(|e| e.path()).collect()
+    }
+}
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let Some(scenes) = self.scenes.take() else { return };
+        let run = std::mem::take(&mut self.run);
+        // what it ran may hold its files for a moment yet
+        std::thread::spawn(move || for _ in 0..50 {
+            let left = Self::left(&scenes, &run);
+            if left.is_empty() { return }
+            for dir in left { let _ = fs::remove_dir_all(dir); }
+            std::thread::sleep(Duration::from_millis(100));
+        });
+    }
+}
+
 async fn prepare_once(
     home: &Path,
     prep_cli: &Path,
@@ -343,13 +303,20 @@ async fn prepare_once(
         cmd.arg("--force");
     }
     cmd.envs(models.iter().map(|(k, v)| (k, v)));
+    // declared before the process and its group, so dropped after them
+    let staging = Staging::new(pcb);
+    cmd.env("BACKPLANE_SCENE_RUN", &staging.run);
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // It runs kicad-cli for the longest part: a preparation that is dropped (cancelled, timed out) takes that along.
+    use crate::plat::proc::ScopedGroup;
+    ScopedGroup::prepare(&mut cmd);
     let mut child = cmd
         .spawn()
         .context("Failed to start SexyRendr scene preparation")?;
+    let mut group = ScopedGroup::attach(child.id().unwrap_or(0));
     let mut stdout_pipe = child.stdout.take().context("Missing stdout pipe")?;
     let stderr_pipe = child.stderr.take().context("Missing stderr pipe")?;
 
@@ -376,6 +343,7 @@ async fn prepare_once(
     })
     .await
     .context("SexyRendr scene preparation timed out after 300s")??;
+    group.disarm();
 
     let stdout = stdout_task.await.unwrap_or_default();
     ensure!(

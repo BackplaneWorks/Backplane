@@ -7187,6 +7187,7 @@ cloud.onboard.use.local = ローカルを使用
 cloud.onboard.move.uberbot = UberbotをCloud Hubへ移動
 
 # ---- SexyRendr ----
+sexcrandr.regular = 通常の3D
 sexcrandr.realtime = リアルタイム
 sexcrandr.trace = パストレース
 sexcrandr.exposure = 露出

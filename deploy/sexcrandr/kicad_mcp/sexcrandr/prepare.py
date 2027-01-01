@@ -424,8 +424,10 @@ def prepare_scene(
 
     scene_dir.parent.mkdir(parents=True, exist_ok=True)
     kicad_cli = find_kicad_cli()
+    # The hub kills a preparation it no longer wants, and then removes the folder that has its run's name.
+    run = os.environ.get("BACKPLANE_SCENE_RUN", "")
     with tempfile.TemporaryDirectory(
-        prefix=f".tmp_{digest}_", dir=scene_dir.parent
+        prefix=f".tmp_{digest}_{run}", dir=scene_dir.parent
     ) as staging, ThreadPoolExecutor(max_workers=4) as workers:
         tmp_dir = Path(staging)
         # 1. Export board-only GLB and components-only GLB separately
