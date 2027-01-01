@@ -70,43 +70,58 @@ pub fn names(writers: &[Writer]) -> String {
     shown
 }
 
-type Offers = HashMap<(std::path::PathBuf,String), (String,u64,bool,Vec<Writer>,Instant)>;
+/// Which way back: `/restore <turn>`, a Revert to the end of a turn, or `/restore revert-<n>`, the state before the thread's nth revert.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Back { Restore(u64), Revert(u64), Undo(u64) }
+
+type Offers = HashMap<(std::path::PathBuf,String), (String,Back,Vec<Writer>,Instant)>;
 static OFFERS: LazyLock<Mutex<Offers>> = LazyLock::new(Default::default);
 
-pub async fn before(hub: &Arc<Hub>, th: &str, cwd: &str, turn: u64, revert: bool, person: bool) -> Result<(),String> {
+pub async fn before(hub: &Arc<Hub>, th: &str, cwd: &str, back: Back, person: bool) -> Result<(),String> {
     let others = active(hub,th,cwd).await;
     let key = (hub.cfg.home.clone(),th.to_owned());
     let message = {
         let mut offers = OFFERS.lock().unwrap_or_else(|e|e.into_inner());
-        offers.retain(|_,v| v.4.elapsed().as_secs() < 60);
+        offers.retain(|_,v| v.3.elapsed().as_secs() < 60);
         if others.is_empty() { offers.remove(&key); return Ok(()) }
         if person {
-            if offers.remove(&key).is_some_and(|v| v.0==cwd && v.1==turn && v.2==revert && v.3==others) { return Ok(()) }
-            offers.insert(key,(cwd.to_owned(),turn,revert,others.clone(),Instant::now()));
+            if offers.remove(&key).is_some_and(|v| v.0==cwd && v.1==back && v.2==others) { return Ok(()) }
+            offers.insert(key,(cwd.to_owned(),back,others.clone(),Instant::now()));
         }
         let (verb,whose,them) = if others.len()==1 {("is","its","it")} else {("are","their","them")};
-        let retry = if revert { "do the same again".to_string() } else { format!("send /restore {turn} in this thread") };
+        let retry = match back {
+            Back::Restore(turn) => format!("send /restore {turn} in this thread"),
+            Back::Revert(_) => "do the same again".to_string(),
+            Back::Undo(n) => format!("send /restore revert-{n} in this thread"),
+        };
         format!("{} {verb} working in this folder, and {whose} changes would be put back too. Stop {them} first, or {retry} within a minute to go on.", names(&others))
     };
     super::note(hub,th,"warn",&message).await;
     Err(message)
 }
 
+/// When the commit a ref names was made.
+async fn made(cwd: &str, reference: &str) -> Option<u64> { git::run_ro(cwd,&["show","-s","--format=%ct",reference]).await.out.trim().parse().ok() }
+
+/// The other threads hear of it. `saved`: the ref of the state just before; `kept`: the number of the state a Revert kept, when it kept one.
 // The checkpoint is a fresh Git commit. A snapshot can reuse an old HEAD,
 // so date that one by its activity in the thread instead.
-pub fn after(hub: &Arc<Hub>, th: &str, cwd: &str, turn: u64, saved: Option<&str>) {
+pub fn after(hub: &Arc<Hub>, th: &str, cwd: &str, back: Back, saved: Option<&str>, kept: Option<u64>) {
     let (hub, th, cwd, saved) = (hub.clone(), th.to_owned(), cwd.to_owned(), saved.map(str::to_owned));
     tokio::spawn(async move {
-        let (since,what) = if let Some(commit) = saved {
+        let recover = |commit: &str| format!("To recover a file from immediately before this restore, run git restore --source={commit} --worktree -- <file> from the project root.");
+        let title = hub.model().await.threads.get(&th).map(|t|t.title.clone()).unwrap_or_else(||th.clone());
+        let (since,what) = match back { Back::Restore(turn) => {
             let point = snapshot_line(&hub,&th,Some(turn)).await;
             let Some(seq) = point else { return };
-            (Since::Line(seq),format!("to before turn {turn}. To recover a file from immediately before this restore, run git restore --source={commit} --worktree -- <file> from the project root."))
-        } else {
-            let r = git::run_ro(&cwd,&["show","-s","--format=%ct",&git::checkpoint_ref(&th,turn)]).await;
-            let Ok(at) = r.out.trim().parse() else { return };
-            (Since::Time(at),format!("to the end of turn {turn}."))
-        };
-        let title = hub.model().await.threads.get(&th).map(|t|t.title.clone()).unwrap_or_else(||th.clone());
+            (Since::Line(seq),format!("to before turn {turn}. {}",recover(saved.as_deref().unwrap_or_default())))
+        } Back::Revert(turn) => {
+            let Some(at) = made(&cwd,&git::checkpoint_ref(&th,turn)).await else { return };
+            (Since::Time(at),format!("to the end of turn {turn}.{}",kept.map_or(String::new(),|n| format!(" Send /restore revert-{n} in '{title}' to bring it back."))))
+        } Back::Undo(n) => {
+            let Some(at) = made(&cwd,&super::snapshot::revert_ref(&th,n)).await else { return };
+            (Since::Time(at),format!("to before its revert {n}. {}",recover(saved.as_deref().unwrap_or_default())))
+        } };
         for w in writers(&hub,&th,&cwd,since).await {
             super::note(&hub,&w.id,"info",&format!("'{title}' put the project back {what}")).await;
         }

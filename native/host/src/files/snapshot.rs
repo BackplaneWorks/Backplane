@@ -967,7 +967,7 @@ pub(super) async fn with_note(top: &str, tree: &str, msg: &str, safe: &[(String,
     note(top, tree, safe).await.map_or_else(|| msg.to_string(), |n| format!("{msg}\n\n{n}"))
 }
 /// What a revert put away before it changed a file (`keep`), and its number.
-pub(super) struct Kept { n: u64, files: Vec<String> }
+pub(super) struct Kept { pub(super) n: u64, files: Vec<String> }
 impl Kept { pub fn note(&self) -> String { format!("What it changed that no commit has just as it was is kept, {} file{}: {}. To get everything back as it was before, send /restore revert-{}.", self.files.len(), if self.files.len() == 1 { "" } else { "s" }, some(&self.files).replace(|c: char| c.is_control(), "?"), self.n) } }
 /// A revert's answer without what it says it kept.
 #[cfg(test)] pub(crate) fn plain(said: String) -> String {

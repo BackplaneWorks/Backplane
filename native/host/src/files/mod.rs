@@ -310,15 +310,15 @@ impl RpcHandler for GitRpc {
                 }
                 _ => { // git.revert
                     let n: u64 = raw("turn", "0").parse().unwrap_or(0);
-                    if let Err(why) = others::before(hub, &thread, &cwd, n, true, _who.client > 0).await { return vec![reply(false, json!({"text":why,"thread":thread}))] }
+                    if let Err(why) = others::before(hub, &thread, &cwd, others::Back::Revert(n), _who.client > 0).await { return vec![reply(false, json!({"text":why,"thread":thread}))] }
                     let (c, t) = (cwd.clone(), thread.clone());
-                    let r = reach::apart(&cwd, move || async move { git::checkpoint_revert(&c, &t, n).await }).await.unwrap_or_else(|s| format!("error: {s}"));
+                    let (r, kept) = reach::apart(&cwd, move || async move { git::checkpoint_revert_kept(&c, &t, n).await }).await.unwrap_or_else(|s| (format!("error: {s}"), None));
                     if git::failed(&r) {
                         let why = r.trim().strip_prefix("error: ").unwrap_or(&r);
                         let hint = if why == "fatal: Needed a single revision" { " The checkpoint could not be read. Choose another turn." } else { "" };
                         note(hub, &thread, "error", &format!("Could not revert to turn {n}.{hint} {why}")).await;
                     } else {
-                        others::after(hub, &thread, &cwd, n, None);
+                        others::after(hub, &thread, &cwd, others::Back::Revert(n), None, kept);
                         let detail = if r.is_empty() { String::new() } else { format!(": {}", r.trim()) };
                         note(hub, &thread, "info", &format!("reverted to turn {n}{detail}")).await;
                     }

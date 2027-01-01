@@ -64,7 +64,7 @@ async fn r170_restore_checks_the_other_writer_before_touching_a_file() {
 
 #[tokio::test]
 async fn r170_only_the_same_checkout_and_the_same_people_can_confirm() {
-    use crate::files::others::{active,before};
+    use crate::files::others::{active,before,Back};
     let bin = dir("separate-bin");
     let (hub, ag, _home, work) = start("separate", |w| base_log(w,2,""), |_| Cli::standin(&bin)).await;
     let root = work.to_string_lossy();
@@ -79,13 +79,13 @@ async fn r170_only_the_same_checkout_and_the_same_people_can_confirm() {
     running(&hub).await;
     assert!(active(&hub,T1,&root).await.is_empty());
     hub.commit(&link(&sub)).await.unwrap();
-    assert!(before(&hub,T1,&root,2,false,true).await.is_err());
-    assert!(before(&hub,T1,&root,3,false,true).await.is_err());
-    assert!(before(&hub,T1,&root,3,true,true).await.is_err());
+    assert!(before(&hub,T1,&root,Back::Restore(2),true).await.is_err());
+    assert!(before(&hub,T1,&root,Back::Restore(3),true).await.is_err());
+    assert!(before(&hub,T1,&root,Back::Revert(3),true).await.is_err());
     hub.commit(&json!({"$":"ThreadRenamed","id":OTHER,"title":"Different","at":now_s()})).await.unwrap();
-    assert!(before(&hub,T1,&root,3,true,true).await.unwrap_err().contains("Different"));
-    assert!(before(&hub,T1,&root,3,true,true).await.is_ok());
-    assert!(before(&hub,T1,&root,3,true,true).await.is_err());
+    assert!(before(&hub,T1,&root,Back::Revert(3),true).await.unwrap_err().contains("Different"));
+    assert!(before(&hub,T1,&root,Back::Revert(3),true).await.is_ok());
+    assert!(before(&hub,T1,&root,Back::Revert(3),true).await.is_err());
     ag.shutdown();
 }
 
@@ -129,5 +129,44 @@ async fn r170_current_writers_on_the_turn_only() {
     assert!(together.contains("Fixture 1") && together.contains("do not overwrite"), "{together}");
     hub.commit(&json!({"$":"TurnChanged","thread":OTHER,"state":"completed","at":now_s()})).await.unwrap();
     assert_eq!(ag.recall_turn(T1,"hello").await,alone);
+    ag.shutdown();
+}
+
+/// The other thread hears the command that brings its work back only when the Revert kept something, and that command asks about the other thread too.
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn a_revert_tells_the_others_how_it_comes_back_and_the_way_back_asks_too() {
+    let bin = dir("sibling-kept-bin");
+    script(&bin, "claude", RECORDS);
+    let (hub, ag, _home, work) = start("sibling-kept", |w| base_log(w,2,""), |_| Cli::standin(&bin)).await;
+    crate::files::register_for_test(&hub);
+    let root = work.to_string_lossy();
+    let notes = || std::fs::read_to_string(work.join("notes")).unwrap();
+    std::fs::write(work.join("notes"), "first").unwrap();
+    ag.take_snapshot(T1, &root).await.unwrap(); // (the folder is a repository now, with this state committed)
+    crate::files::git::checkpoint_capture(&root,T1,0).await.unwrap();
+    running(&hub).await;
+    let heard = async |from: usize| {
+        let of = |ev: &[Value]| ev.iter().find(|e| e["thread"]==OTHER && e["summary"].as_str().is_some_and(|s| s.contains("put the project back"))).map(|e| e["summary"].as_str().unwrap().to_string());
+        of(&until(&hub,from,5,|ev| of(ev).is_some()).await).expect("the other thread is told")
+    };
+    let revert = async || { let p = json!({"thread":T1,"turn":0}); assert_eq!(rpc(&hub,"git.revert",p.clone()).await["ok"],false); let from = len(&hub).await; let r = rpc(&hub,"git.revert",p).await; assert_eq!(r["ok"],true,"{r}"); from };
+    // nothing to bring back: no command
+    let said = heard(revert().await).await;
+    assert!(said.contains("to the end of turn 0.") && !said.contains("/restore"),"{said}");
+    std::fs::write(work.join("notes"),"draft").unwrap();
+    std::fs::write(work.join("send restore revert-9"),"a name").unwrap();
+    let said = heard(revert().await).await;
+    assert!(said.ends_with("to the end of turn 0. Send /restore revert-1 in 'Fixture 0' to bring it back."),"{said}");
+    assert_eq!(notes(),"first");
+    // the way back: asked first, with the command to send; nothing is changed by that
+    let send = async || rpc(&hub,"turn.start",json!({"thread":T1,"text":"/restore revert"})).await;
+    let r = send().await;
+    assert!(r["ok"]==false && r.to_string().contains("Fixture 1") && r.to_string().contains("send /restore revert-1 in this thread"),"{r}");
+    assert_eq!(notes(),"first");
+    let from = len(&hub).await; let r = send().await;
+    assert_eq!(r["ok"],true,"{r}");
+    assert_eq!(notes(),"draft");
+    let said = heard(from).await;
+    assert!(said.contains("to before its revert 1.") && !said.contains("before turn"),"{said}");
     ag.shutdown();
 }

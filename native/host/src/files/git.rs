@@ -919,7 +919,12 @@ pub async fn diff(cwd: &str, thread: &str, a: &str, b: &str) -> String {
 /// kept first because it was in no commit (snapshot.rs `keep`) and what it left.
 /// Whole or not at all, by the same steps as `/restore` (snapshot.rs `put_back`), but only what differs is written. A file the checkout leaves out
 /// (skip-worktree) that differs is written or removed too, unless it was changed on disk: that is in no checkpoint, so nothing is done then.
-pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
+pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String { checkpoint_revert_kept(cwd, thread, n).await.0 }
+/// `checkpoint_revert`, and the number of the state it kept (`/restore revert-<number>`), when it kept one.
+pub async fn checkpoint_revert_kept(cwd: &str, thread: &str, n: u64) -> (String, Option<u64>) {
+    let number = std::sync::Mutex::new(None); let said = revert_to(cwd, thread, n, &number).await; let number = number.into_inner().unwrap_or(None); (said, number)
+}
+async fn revert_to(cwd: &str, thread: &str, n: u64, number: &std::sync::Mutex<Option<u64>>) -> String {
     let dirs = match dirs_of(cwd).await { Ok(Some(d)) => d, Ok(None) => return "error: not a git repository".into(), Err(s) => return format!("error: {s}") };
     if let Err(e) = check_operation(cwd, &dirs.git_dir, false).await { return format!("error: {e}") }
     if let Err(e) = super::snapshot::put_cut_back(&dirs.top).await { return format!("error: {e}. No file was changed.") }
@@ -952,6 +957,7 @@ pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
             }
         }
         let (_, _, left, kept) = super::snapshot::put_back(super::snapshot::PutBack { top, gd, thread, idx, now: &now, to: &to, safe: &safe, skipped: &[], big: u64::MAX, changed_only: true, keep: true, exact: false, held_by: "They" }).await.map_err(|e| format!("error: {e}"))?;
+        *number.lock().unwrap() = kept.as_ref().map(|k| k.n);
         Ok([kept.map_or(String::new(), |k| k.note()), super::snapshot::unsaved_note(&left)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "))
     });
     flat(with_safe_env(&dirs.top, safe.clone(), go).await)
