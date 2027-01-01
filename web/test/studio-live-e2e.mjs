@@ -411,6 +411,14 @@ try {
           assert.ok(await pressed(regular) && await studio.count() === 0, 'the regular view after a reload');
           step('the choice is remembered');
 
+          // The choice speaks the app's language, which may be another than the browser's.
+          await page.evaluate(() => localStorage.setItem('bp.locale', 'ja'));
+          await reopen();
+          await pane.getByRole('button', { name: '通常の3D', exact: true }).waitFor({ timeout: 60000 });
+          assert.equal(await sexy.textContent(), 'SexyRendr');
+          await page.evaluate(() => localStorage.removeItem('bp.locale'));
+          step('the language of the app');
+
           // On a phone the modes and marks are the regular view's: SexyRendr covers them, and they are back with it.
           await page.setViewportSize({ width: 390, height: 844 });
           const cdp = await context.newCDPSession(page);

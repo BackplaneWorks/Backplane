@@ -101,6 +101,7 @@ export function board3d({ hub, thread, pcb, view, covered, again }: Board3dPane)
     state(text, false, failed);
   }
   function begin(): void {
+    if (gone) return; // the pane was made again meanwhile, with a choice of its own
     stopped.delete(at);
     const box = over = document.createElement("div");
     box.className = "bp-board3d-over";
