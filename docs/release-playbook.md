@@ -38,7 +38,7 @@ This page comes from docs/release-retro-0.16.0.md. Times are relative to the pla
 
 ## The full suites: the release-candidate pass
 
-A merge runs only the fast gate (`scripts/land-gate.sh`: `cargo check --all-targets` and the unit tests of the crates a PR touches, for the client also a check with the embedded browser engine, no e2e, on Boat). Everything else runs here, once per candidate, before the rows above sign it off. Each failure goes to the lead who owns its area, with the test name and the candidate's commit.
+A merge runs only the fast gate (`scripts/land-gate.sh`: the tests of the crates a PR touches, a Windows cross-compile check, for the hub also `cargo check --bins`, for the client also a check with the embedded browser engine; no e2e suites; on Boat). Everything else runs here, once per candidate, before the rows above sign it off. Each failure goes to the lead who owns its area, with the test name and the candidate's commit.
 
 | Suite | How | Where |
 |---|---|---|
