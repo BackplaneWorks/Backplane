@@ -228,7 +228,7 @@ Each dry run prints every command and stages every file it would install (`--sta
    Check: `scripts/runners/setup-linux.sh status`.
 3. **macOS CI**: copy `scripts/` there and run `sudo sh scripts/runners/setup-macos.sh --apply --role ci --daemon --token-file FILE`. It makes a hidden account
    without admin rights and a LaunchDaemon that runs as it, so the runner is back after a restart with nobody signed in. CMake, Ninja, cliclick and Xcode are
-   the machine's.
+   the machine's. One Mac runs the jobs that open windows: add `--desktop` there, and let the account sign in by itself at boot (`--help` says how).
 4. **macOS signing**: in the account that has the signing identity:
    `sh scripts/runners/setup-macos.sh --apply --role signing --token-file ~/.bp-reg`.
 5. **Windows host**: in an elevated PowerShell, from a copy of `scripts\`:

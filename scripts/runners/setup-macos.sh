@@ -11,6 +11,9 @@
 # (hidden, no password, no login shell, not an admin, and with a group of its own: an account in `staff` could read into the other homes), puts everything in
 # --root (/opt/bp-ci), and keeps the hooks, their roles file and the runner's .env owned by root (.env with the system immutable flag), so a job
 # cannot take the guard off for the next one. --sccache-gb and --min-free-gb fit the caches to a small disk.
+# --desktop (with --daemon): the runner works in the account's own desktop session and has the label backplane-gui too, for the jobs that open a
+# window. The account must sign in by itself at boot: give it a password and a login shell, choose it under System Settings, Users & Groups,
+# Automatically log in as (FileVault off). hooks/run-in-session.sh waits for that session; until there is one the runner stays offline.
 #
 # Two roles, two runners, and never one account for both (scripts/runner-guard.sh):
 #   ci       labels self-hosted, macos, arm64, backplane. ci.yml's macOS jobs: main, and this repository's own pull requests. It must run in an
@@ -32,7 +35,7 @@ REPO_URL=https://github.com/BackplaneWorks/Backplane
 RUNNER_V=2.338.2; RUNNER_SHA=25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388        # actions-runner-osx-arm64
 SCCACHE_V=0.19.0; SCCACHE_SHA=a35a0b7d622618774bc1bb8102d72562dfb21e619f88b153b370d7f89bc286af     # sccache aarch64-apple-darwin
 
-apply=0; cmd=install; role=ci; root=; name=; token_file=; stage=; daemon=0; user=bp-ci; sccache_gb=30; min_free_gb=40
+apply=0; cmd=install; role=ci; root=; name=; token_file=; stage=; daemon=0; desktop=0; user=bp-ci; sccache_gb=30; min_free_gb=40
 die() { echo "setup-macos: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -43,6 +46,7 @@ while [ $# -gt 0 ]; do
     --token-file) token_file=${2:?}; shift;;
     --stage) stage=${2:?}; shift;;
     --daemon) daemon=1;;
+    --desktop) desktop=1;;
     --user) user=${2:?}; shift;;
     --sccache-gb) sccache_gb=${2:?}; shift;;
     --min-free-gb) min_free_gb=${2:?}; shift;;
@@ -59,6 +63,8 @@ case "$role" in
 esac
 case "$user" in *[!a-z0-9-]*|'') die "--user takes lower-case letters, digits and -";; esac
 for n in "$sccache_gb" "$min_free_gb"; do case "$n" in ''|*[!0-9]*) die "not a number: $n";; esac; done
+[ "$desktop" = 0 ] || [ "$daemon" = 1 ] || die "--desktop goes with --daemon (an agent is in a session already)"
+[ "$desktop" = 0 ] || label=$label,backplane-gui
 if [ "$daemon" = 1 ]; then
   [ "$role" = ci ] || die "--daemon is for the ci role: the signing identity is in a person's login keychain"
   [ -n "$root" ] || root=/opt/bp-ci
@@ -67,9 +73,9 @@ fi
 [ -n "$root" ] || root=$HOME/bp-runner-$role
 [ -n "$name" ] || name=$(hostname -s 2>/dev/null | tr -c 'A-Za-z0-9._\n-' '-')-$role
 case "$root" in /*) ;; *) die "--root must be an absolute path";; esac
-# --daemon: the caches, and so every target/, are not under /opt: the agents' strict sandbox lets an agent read /opt as part of the system, and its own
-# tests (native/host/src/agents/sandbox/live_tests.rs) lay a person's home out beside the test program and check that it is hidden
-cache=$root/cache; [ "$daemon" = 0 ] || cache=/private/var/$(basename "$root")/cache
+# --daemon: the caches, and so every target/, are under /Users, where a person's are: the agents' strict sandbox hides /Users on a Mac and nothing else of
+# that size, and its tests (native/host/src/agents/sandbox/live_tests.rs) lay a person's folders out beside the test program and check that they are hidden
+cache=$root/cache; [ "$daemon" = 0 ] || cache=/Users/$(basename "$root")/cache
 case "$name" in *[!A-Za-z0-9._-]*|'') die "--name takes letters, digits, . _ -";; esac
 [ -z "$token_file" ] || [ -s "$token_file" ] || die "--token-file $token_file is missing or empty"
 agent=works.backplane.runner.$role; plist=$HOME/Library/LaunchAgents/$agent.plist; uid=$(id -u); domain=gui/$uid
@@ -79,6 +85,9 @@ if [ "$apply" = 1 ]; then
   if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then die "--apply runs on an Apple silicon Mac (this is $(uname -s) $(uname -m)); without it, this is a dry run anywhere"; fi
 fi
 if [ "$apply" = 1 ] && [ "$daemon" = 1 ] && [ "$uid" != 0 ]; then die "--daemon --apply runs as root (sudo)"; fi
+if [ "$apply" = 1 ] && [ "$cmd" != status ] && pgrep -f "$root/runner/bin/Runner.Worker" >/dev/null; then
+  die "a job is running on this runner: starting it again would end the job. Run this when it is done"
+fi
 if [ "$role" = ci ] && [ "$daemon" = 0 ]; then
   # the tier wall on a Mac: CI code and the signing identity never share an account
   for f in "$HOME/.bp-sign" "$HOME/backplane-ios/signing.env" "$HOME/Library/Keychains/backplane-signing.keychain-db"; do
@@ -110,6 +119,7 @@ fi
 [ -n "$stage" ] || stage=$(mktemp -d "${TMPDIR:-/tmp}/bp-runner-stage.XXXXXX")
 mkdir -p "$stage/hooks"
 cp "$here/../runner-guard.sh" "$here/job-completed.sh" "$stage/hooks/"; chmod 755 "$stage/hooks/runner-guard.sh" "$stage/hooks/job-completed.sh"
+if [ "$desktop" = 1 ]; then cp "$here/run-in-session.sh" "$stage/hooks/"; chmod 755 "$stage/hooks/run-in-session.sh"; fi
 echo "$roles" > "$stage/hooks/runner-guard.roles"
 {
   echo "ACTIONS_RUNNER_HOOK_JOB_STARTED=$root/hooks/runner-guard.sh"
@@ -136,13 +146,18 @@ echo "$roles" > "$stage/hooks/runner-guard.roles"
     echo "PATH=$HOME/.cargo/bin:$root/tools/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
   fi
 } > "$stage/env"
+if [ "$desktop" = 1 ]; then program="<string>$root/hooks/run-in-session.sh</string><string>$user</string><string>$root</string>"; as=   # as root, to enter the session
+else
+  program="<string>$root/runner/run.sh</string>"
+  as=$([ "$daemon" = 0 ] || printf '\n  <key>UserName</key><string>%s</string>\n  <key>GroupName</key><string>%s</string>' "$user" "$user")
+fi
 cat > "$stage/$agent.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>$agent</string>
-  <key>ProgramArguments</key><array><string>$root/runner/run.sh</string></array>
-  <key>WorkingDirectory</key><string>$root/runner</string>$([ "$daemon" = 0 ] || printf '\n  <key>UserName</key><string>%s</string>\n  <key>GroupName</key><string>%s</string>' "$user" "$user")
+  <key>ProgramArguments</key><array>$program</array>
+  <key>WorkingDirectory</key><string>$root/runner</string>$as
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>15</integer>
@@ -176,7 +191,7 @@ if [ "$daemon" = 1 ]; then
   run install -d -o root -g wheel -m 755 "$root" "$root/hooks"
   run install -d -o root -g wheel -m 755 "$(dirname "$cache")"
   # caches of a setup from before they moved out of --root are taken along
-  run sh -c "[ ! -d '$root/cache' ] || [ -e '$cache' ] || mv '$root/cache' '$cache'"
+  for old in "$root/cache" "/private/var/$(basename "$root")/cache"; do run sh -c "[ ! -d '$old' ] || [ -e '$cache' ] || mv '$old' '$cache'"; done
   run install -d -o "$user" -g "$user" -m 750 "$root/runner" "$root/tools" "$root/tools/bin" "$cache" "$cache/sccache" "$cache/target" "$root/home"
   run sh -c ": >> '$root/runner.log'; chown '$user:$user' '$root/runner.log'"
   # unlocked while this runs; locked again below
@@ -197,7 +212,8 @@ as_ci sh -c "tar -xzf '$root/tools/sccache.tgz' -C '$root/tools' && install -m 7
 if [ "$role" = ci ]; then
   as_ci env "RUSTUP_HOME=$cache/rustup" "CARGO_HOME=$cache/cargo" sh -c "[ -x '$cache/cargo/bin/rustup' ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable"
 fi
-for f in runner-guard.sh job-completed.sh; do run install -m 555 "$stage/hooks/$f" "$root/hooks/$f"; done
+session=; [ "$desktop" = 0 ] || session=run-in-session.sh
+for f in runner-guard.sh job-completed.sh $session; do run install -m 555 "$stage/hooks/$f" "$root/hooks/$f"; done
 run install -m 444 "$stage/hooks/runner-guard.roles" "$root/hooks/runner-guard.roles"
 run install -m 644 "$stage/env" "$root/runner/.env"
 if [ -n "$token_file" ]; then
