@@ -1107,7 +1107,9 @@ pub(crate) mod tests {
         assert!(a.resolve("claude").is_ok());
         assert_eq!(a.resolve("codex").unwrap_err(), format!("{} has no runnable codex", d.display()));
         assert!(a.resolve("../claude").is_err()); assert!(a.resolve("/bin/sh").is_err());
-        std::fs::write(d.join("grok"), "x").unwrap(); assert!(a.resolve("grok").is_err()); // not executable
+        #[cfg(unix)] std::fs::write(d.join("grok"), "x").unwrap(); // not executable
+        #[cfg(windows)] std::fs::create_dir(d.join("grok")).unwrap(); // no Unix execute bit
+        assert!(a.resolve("grok").is_err());
         let outside = dir("res-out"); script(&outside, "muse", "exit 0"); crate::plat::fs::symlink(outside.join("muse"), d.join("muse")).unwrap();
         assert!(a.resolve("muse").is_err()); // a link out of the folder is refused
     }
@@ -1257,7 +1259,7 @@ pub(crate) mod tests {
         assert!(!alive(p.pid));
     }
     #[tokio::test] async fn terminate_kills_the_whole_group_and_leaves_no_zombie() {
-        let d = dir("grp"); script(&d, "tree", "sleep 60 &\necho $!\nwait");
+        let d = dir("grp"); script(&d, "tree", "sleep 60 &\n{ if [ -r /proc/$!/winpid ]; then cat /proc/$!/winpid; else echo $!; fi; }\nwait");
         let mut p = spawn(&d.join("tree"), &[], &d, None, &[]).unwrap();
         let kid: u32 = p.lines.recv().await.unwrap().trim().parse().unwrap(); assert!(alive(kid));
         terminate(p.pid, std::time::Duration::from_secs(1));
