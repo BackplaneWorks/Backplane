@@ -32,13 +32,14 @@ const PLACE: &str = "footprint-place-from-library";
 /// (ipc.rs, embed.rs), so another KiCad is asked nothing more.
 pub fn place_refused(ours: bool, caps: &[String], ty: &str, msg: &Value) -> Option<String> {
     if !ours || caps.iter().any(|c| c == PLACE) { return None }
-    let dry = match ty.rsplit('.').next().unwrap_or(ty) {
-        "PlaceFootprintFromLibrary" => false,
-        "ImportNetlist" => msg["dry_run"] == true,
-        "UpdateBoardFromSchematic" => msg["settings"]["dry_run"] == true,
+    // (only about the command itself: what an edit did before it may be saved)
+    let (dry, not) = match ty.rsplit('.').next().unwrap_or(ty) {
+        "PlaceFootprintFromLibrary" => (false, "The part was not placed."),
+        "ImportNetlist" => (msg["dry_run"] == true, "The netlist was not imported."),
+        "UpdateBoardFromSchematic" => (msg["settings"]["dry_run"] == true, "The board was not updated from the schematic."),
         _ => return None,
     };
-    (!dry).then(|| "This version of Backplane-eCAD cannot put footprints from a library on a board safely: once such a part is turned, its pads are turned wrong when KiCad opens the board. Nothing was changed. Use regular KiCad to place parts or to update the board from the schematic; parts already on the board can be edited here.".into())
+    (!dry).then(|| format!("This version of Backplane-eCAD cannot put footprints from a library on a board safely: once such a part is turned, its pads are turned wrong when KiCad opens the board. {not} Use regular KiCad to place parts or to update the board from the schematic; parts already on the board can be edited here."))
 }
 
 /// Err(why) for a command that is not to be sent. `ask` sends a command to the KiCad this one would go to and gives its message. Only
@@ -103,7 +104,7 @@ where
         return Ok(());
     }
     if cap == UPDATE {
-        return Err("This Backplane-eCAD can damage a board when it updates its footprints from a library: parts on the back come out on the front, or KiCad cannot open the board any more. Nothing was changed. Use regular KiCad's Update Footprints from Library.".into());
+        return Err("This Backplane-eCAD can damage a board when it updates its footprints from a library: parts on the back come out on the front, or KiCad cannot open the board any more. No footprint was updated. Use regular KiCad's Update Footprints from Library.".into());
     }
     Err(format!("This Backplane-eCAD does not save {what} yet. Nothing was written to the library. {instead}"))
 }
@@ -384,7 +385,7 @@ mod tests {
         let ty = "kiapi.backplane.UpdateFootprintsFromLibrary";
         for msg in [json!({}), json!({"dry_run": false}), json!({"dry_run": null})] {
             let why = goes(ty, msg.clone(), &server(OURS, &[DEFINITION, SYMBOLS, FOOTPRINT, DRAWINGS])).await.0.unwrap_err();
-            assert!(why.contains("Nothing was changed"), "{why}");
+            assert!(why.contains("No footprint was updated.") && !why.contains("Nothing was"), "{why}");
             for able in [server(OURS, &[UPDATE]), server("10.99.0-bp.17.5", &[])] { assert_eq!(goes(ty, msg.clone(), &able).await, (Ok(()), 1)); }
         }
         assert_eq!(goes(ty, json!({"dry_run": true}), &server(OURS, &[])).await, (Ok(()), 0));
@@ -400,7 +401,8 @@ mod tests {
             (update, json!({})), (update, json!({"dry_run": true})), (update, json!({"settings": {"update_footprints": false}}))] {
             let why = place_refused(true, &old, ty, &msg).unwrap();
             // (kicad_edit takes "not found" for a library that is still loading, and asks again)
-            assert!(why.contains("Nothing was changed") && !why.contains("not found"), "{why}");
+            let not = if ty == import { "The netlist was not imported." } else if ty == update { "The board was not updated from the schematic." } else { "The part was not placed." };
+            assert!(why.contains(not) && !why.contains("Nothing was") && !why.contains("not found"), "{why}");
             assert_eq!(place_refused(true, &[PLACE.into()], ty, &msg), None, "{ty}");
             assert_eq!(place_refused(false, &old, ty, &msg), None, "{ty}");
         }
