@@ -2,7 +2,13 @@ import Foundation
 
 // Standalone swiftc test. The app's section types live in a SwiftUI screen.
 // Only the input fields read by HomeFeed are needed here.
-struct DSecRow { var id: String; var unread = false }
+struct DSecFolder { var open: Bool; var threads: [DSecRow] }
+struct DSecRow {
+    var id: String
+    var unread = false, folded = false
+    var threads: [DSecRow] = []
+    var shownFolders: [DSecFolder] = []
+}
 struct DSection {
     var id: String
     var rows: [DSecRow] = []
@@ -56,6 +62,18 @@ precondition(feed.recent.prefix(6).map(\.id) == ["t11", "t10", "remote~t1", "t29
 let ids = feed.recent.map(\.id)
 precondition(ids.count == 290 && Set(ids).count == ids.count)
 precondition(Set(ids).isDisjoint(with: (0...9).map { row($0).id } + ["t13"]))
+// Rows hidden by a closed folder, folded project or section limit still need a route.
+let card = DSecRow(id: "project", threads: [row(1)], shownFolders: [
+    DSecFolder(open: true, threads: [row(2)]),
+    DSecFolder(open: false, threads: [row(3)])
+])
+let folded = DSecRow(id: "folded", folded: true, threads: [row(4)])
+let bench = HomeFeed(sections: [
+    DSection(id: "running", rows: [5, 1, 4, 2, 3].map(row)),
+    DSection(id: "active", rows: [card, folded], kind: "projects")
+], threads: [], bots: [], hasSwarm: true)
+precondition(bench.runningOutsideProjects.map(\.id) == ["t5", "t4", "t3"])
+precondition(feed.runningOutsideProjects.map(\.id) == ["t3", "t0"])
 let legacy = HomeFeed(sections: [], threads: threads, bots: [], hasSwarm: false)
 precondition(legacy.recent.contains { $0.id == "t6" })
 precondition(legacy.recent.first?.id == "remote~t1")
