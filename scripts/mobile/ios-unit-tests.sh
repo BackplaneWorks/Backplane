@@ -121,6 +121,7 @@ run room-refresh RoomRefreshTests.swift "" RoomRefresh.swift
 run room-posting RoomPostingTests.swift "" RoomPosting.swift
 run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.swift
 run thread-scroll-logic ThreadScrollLogicTests.swift "$ROOT/mobile/ios/Backplane/DataViews.swift" ThreadScrollLogic.swift
+run home-feed HomeModelTests.swift "" HomeModel.swift HomeFeed.swift
 run duo-layout DuoLayoutTests.swift "" DuoLayout.swift DuoSplit.swift
 run composer-shape ComposerShapeTests.swift "" ComposerShape.swift
 run favorite-models FavoriteModelsTests.swift "$ROOT/test/mobile/favorite_models_cases.json" FavoriteModels.swift
