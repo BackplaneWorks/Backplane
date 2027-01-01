@@ -105,7 +105,7 @@ $path = @("$Root\cargo\bin", "$tools\bin", $nodeDir, "$sz\Files\7-Zip", "$tools\
   'LANG=en_US.UTF-8'
 ) | Set-Content -Encoding ascii "$runner\.env"
 
-# NETWORK SERVICE writes everything under $Root, nothing else
+# NETWORK SERVICE writes nothing outside $Root
 # ... and may make symbolic links (setup-bun links bunx.exe to bun.exe; without the right its two tries fail and npm installs bun): the one user right
 $inf = "$dl\symlink.inf"; $db = "$dl\symlink.sdb"
 secedit /export /cfg $inf /areas USER_RIGHTS | Out-Null
@@ -118,6 +118,15 @@ if (-not $line -or $line -notmatch 'S-1-5-20') {
 }
 Remove-Item -Force -ErrorAction SilentlyContinue $inf, $db
 icacls $Root /grant '*S-1-5-20:(OI)(CI)M' /T /Q | Out-Null
+if ($LASTEXITCODE) { throw "icacls /grant: $LASTEXITCODE" }
+# ... and no other account of this machine opens $Root. A folder made at a drive's top lets every signed-in user read and change it: a CI account
+# here could take the runner's login or swap a tool of a signed build. SYSTEM and the administrators keep theirs.
+icacls $Root /inheritance:d /Q | Out-Null
+if ($LASTEXITCODE) { throw "icacls /inheritance: $LASTEXITCODE" }
+icacls $Root /remove:g '*S-1-5-11' '*S-1-5-32-545' /Q | Out-Null   # Authenticated Users, Users
+if ($LASTEXITCODE) { throw "icacls /remove: $LASTEXITCODE" }
+$open = (Get-Acl $Root, "$runner\.env").Access | Where-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -in 'S-1-5-11', 'S-1-5-32-545', 'S-1-1-0' }
+if ($open) { throw "$Root is still open to every user of this machine" }
 
 if ($TokenFile) {
   $tok = (Get-Content -Raw $TokenFile).Trim(); Remove-Item -Force $TokenFile
