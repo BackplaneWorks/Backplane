@@ -3029,7 +3029,8 @@ struct DataThreadView: View {
 
     private var hasFind: Bool { client.has("find") || client.has("search") }
     private var findButton: some View {
-        Button { if client.has("find") { findOpen = true; findFocus = true } else { finding = true } } label: { Label(client.has("find") ? Tr.k("ios.find.bar") : Tr.t("Search in thread"), systemImage: "magnifyingglass") }
+        let bar = client.has("find"), word = bar ? Tr.k("ios.find.bar") : Tr.t("Search in thread")
+        return Button { if bar { findOpen = true; findFocus = true } else { finding = true } } label: { Label(word, systemImage: "magnifyingglass") }
             .accessibilityIdentifier("data.thread.find")
     }
     private var hasTerminal: Bool { client.has("termChat") && !ChatTerm.key(thread: id).isEmpty }
