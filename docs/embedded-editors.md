@@ -6,6 +6,8 @@ The GPUI viewers (Board, Schematic, 3D, Mech) stay for quick looks, for remote h
 
 The experimental Backplane-eCAD editor runs inside the desktop process. Closing Backplane with unsaved KiCad edits lists the affected files and offers **Save all**, **Discard** or **Cancel**. Automatic restarts wait until the edits are saved or discarded.
 
+Desktop and hub reach the open editor over sockets in `backplane-blood`, a folder of this user alone (`native/ecad_socket.rs`): in `$XDG_RUNTIME_DIR` on Linux, in the system's folder for the user (`getconf DARWIN_USER_DIR`) on macOS, where `XDG_RUNTIME_DIR` is not read. Windows has no such socket yet. When macOS has no usable folder, or something else is at the socket's place, agents' edits are refused with the reason, because nobody can tell whether the person has unsaved edits.
+
 Status: built for Linux (X11 and XWayland), KiCad 10.0 and Backplane KiCad 10.99.0-bp.8; tested by test/kicad_embed (docs/kicad-embed-e2e.md). Windows and macOS are not yet built (see the platform table); FreeCAD is not yet built.
 
 ## What the person sees

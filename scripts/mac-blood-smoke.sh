@@ -6,16 +6,17 @@
 # Packaged QPP Studio requires KICAD10_3DMODEL_DIR and backplane-step2glb beside the hub.
 # Append CHILD.kicad_sch PIN [STORED_PIN] to test root-to-child pin focus.
 # Example for a repeated channel sheet: channel.kicad_sch U301.1 U201.1
+# XDG_RUNTIME_DIR is unset, as on every Mac: Desktop and hub have to find the same socket folder by themselves. On the open board an agent's
+# edit has to arrive in the editor, and no agent may write the file while the person's edit there is not saved. Needs bun.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-if [ "$#" -gt 1 ]; then
-    export MAC_RPC_JS="$root/test/kicad_embed/lib/hub_rpc.mjs"
-    export MAC_JS_BIN="$(command -v bun || command -v node)"
-fi
+export MAC_ROOT="$root" MAC_RPC_JS="$root/test/kicad_embed/lib/hub_rpc.mjs"
+MAC_JS_BIN=$(command -v bun || echo "$HOME/.bun/bin/bun"); export MAC_JS_BIN
+[ -x "$MAC_JS_BIN" ] || { echo "Requires bun" >&2; exit 2; }
 [ "$(uname -s)" = Darwin ] || { echo "Requires a macOS desktop" >&2; exit 2; }
 : "${HUB_BIN:?}" "${CLIENT_BIN:?}"
 . "$(dirname "$0")/lib-bptmp.sh"
-unset KICAD_CLI BACKPLANE_KICAD_CLI BACKPLANE_KICAD_ENGINE BLOOD_KICAD_BRIDGE KICAD_BLOOD_LIB BACKPLANE_TEST_HUB_PID
+unset KICAD_CLI BACKPLANE_KICAD_CLI BACKPLANE_KICAD_ENGINE BLOOD_KICAD_BRIDGE KICAD_BLOOD_LIB BACKPLANE_TEST_HUB_PID XDG_RUNTIME_DIR
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 exec python3 - "$@" <<'PY'
 import json, math, os, re, shutil, socket, subprocess, sys, tempfile, time
@@ -40,7 +41,7 @@ if board.suffix != ".kicad_pcb":
 out = Path(tempfile.mkdtemp(dir=os.environ["BP_TMP"], prefix="mac."))
 print("Smoke artifacts", out, flush=True)
 project = out / "project"
-for name in ("home", "project", "hub", "run", "agents"):
+for name in ("home", "project", "hub", "agents"):
     (out / name).mkdir(mode=0o700)
 for source in (board, board.with_suffix(".kicad_pro"), board.with_suffix(".kicad_sch")):
     shutil.copyfile(source, project / source.name)
@@ -62,8 +63,9 @@ for folder, dirs, files in os.walk(board.parent):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, dest)
 os.environ.update(HOME=str(out / "home"), BACKPLANE_AGENTS=str(out / "agents"),
-                  BACKPLANE_NO_UPDATE="1", XDG_RUNTIME_DIR=str(out / "run"),
-                  GPUI_TEST_OCCLUDED_FRAMES="1", BACKPLANE_GPUI_HOLD="1", BACKPLANE_GPUI_RECTS="1")
+                  BACKPLANE_NO_UPDATE="1",
+                  GPUI_TEST_OCCLUDED_FRAMES="1", BACKPLANE_GPUI_HOLD="1", BACKPLANE_GPUI_RECTS="1",
+                  BACKPLANE_GPUI_SHOT_DIR=str(out))
 # Exercise discovery before Studio can populate a mesh cache. The package places
 # the helper beside the hub, one directory above the CLI. Run outside both folders.
 if packaged and os.environ.get("MAC_STUDIO") == "1" and board.stem == "quad_power_profiler":
@@ -100,6 +102,15 @@ if packaged and os.environ.get("MAC_STUDIO") == "1" and board.stem == "quad_powe
     if not counts or max(counts) <= 36:
         raise ValueError("No detailed QPP component mesh found")
     print("PASS packaged STEP discovery", len(scene["nodes"]), "nodes", parts.stat().st_size, "bytes", flush=True)
+
+sys.path.insert(0, os.environ["MAC_ROOT"] + "/test/kicad_embed")
+from blood_edit_e2e import CALL
+standin = out / "agents/claude"
+standin.write_text(f"""#!/bin/sh
+export BP_STANDIN_MCPCALL_MAX=4000000 FAKE_LOG="{out}/said.log"
+exec "{os.environ['MAC_JS_BIN']}" "{os.environ['MAC_ROOT']}/test/tools/claude_standin.ts" "$@"
+""")
+standin.chmod(0o700)
 
 now = int(time.time() * 1000)
 with (out / "hub/events.jsonl").open("w") as events:
@@ -150,15 +161,73 @@ def check_camera(camera):
         if not size or len(size) != 2 or not all(1 < n < math.inf for n in size):
             raise ValueError(camera)
 
-def probe_pin(child, pin, stored_pin=None):
-    def rpc(method, **params):
-        steps = json.dumps([dict(method=method, params=params)])
-        cmd = [os.environ["MAC_JS_BIN"], os.environ["MAC_RPC_JS"], port, token, steps]
-        reply = json.loads(subprocess.check_output(cmd, timeout=30).splitlines()[0])
-        if not reply["ok"]:
-            raise RuntimeError(reply["error"])
-        return reply["result"]
+def editor_socket():
+    """Where the editor of the project listens: named by the system's folder for this user and the project file's real path."""
+    folder = subprocess.check_output(["/usr/bin/getconf", "DARWIN_USER_DIR"], text=True).strip()
+    name = 0xcbf29ce484222325
+    for byte in os.fsencode(os.path.realpath(project / board.with_suffix(".kicad_pro").name)):
+        name = (name ^ byte) * 0x100000001b3 & 0xffffffffffffffff
+    return Path(folder) / "backplane-blood" / f"{name:016x}.sock"
 
+def rpc(method, **params):
+    steps = json.dumps([dict(method=method, params=params)])
+    cmd = [os.environ["MAC_JS_BIN"], os.environ["MAC_RPC_JS"], port, token, steps]
+    reply = json.loads(subprocess.check_output(cmd, timeout=30).splitlines()[0])
+    if not reply["ok"]:
+        raise RuntimeError(reply["error"])
+    return reply["result"]
+
+def agent(tool, **args):
+    """One tool call of an agent's in the thread: whether it was done, and its answer."""
+    script = out / (tool + ".mjs")
+    script.write_text(CALL.replace("kicad_edit", tool).replace("slice(19)", f"slice({len(tool) + 9})"))
+    run = subprocess.run([os.environ["MAC_JS_BIN"], script, port, out / "hub", "t1", out / "said.log", json.dumps(args)],
+                         capture_output=True, text=True, timeout=110)
+    if run.returncode:
+        raise RuntimeError(run.stdout + run.stderr)
+    result = json.loads(run.stdout)["result"]
+    return not result.get("isError"), "".join(c.get("text", "") for c in result["content"])
+
+def live_editing(client):
+    """An agent edits the open board, and nobody writes the file behind the person's unsaved edit."""
+    target = (project / board.name).resolve(strict=True)
+    place = dict(root=str(project), path=str(target))
+    def edit(words, y, **more):
+        item = {"text": {"text": words, "at": [20, y], "layer": "Dwgs.User", "size": 1}}
+        return agent("kicad_edit", path=str(target), ops=[{"add": [item]}], check=False, show=False, **more)
+    def drawn(words):
+        return words in json.dumps(rpc("kicad.blood.scene", **place))
+    def dirty():
+        return rpc("kicad.blood.scene", **place)["dirty"]
+    # R turns the selected part, as the person presses it.
+    part = next(i for i in rpc("kicad.blood.scene", **place)["items"] if i.get("ref"))
+    request("selection.set", ids=[part["uuid"]])
+    disk = target.read_bytes()
+    (out / "person.done").touch()
+    ready(client, dirty)
+    # The hub hears of it by the editor's events.
+    time.sleep(1)
+    for tool, (done, said) in (("kicad_edit", edit("AGENT-TOO-SOON", 24)),
+                               ("files_write", agent("files_write", path=target.name, content="(kicad_pcb)"))):
+        assert not done and "unsaved" in said and dirty() and target.read_bytes() == disk, (tool, said)
+        print("PASS refused over the person's unsaved edit:", tool, said[:160], flush=True)
+    done, said = edit("AGENT-BESIDE", 28, person_seen=True)
+    assert done and drawn("AGENT-BESIDE") and dirty() and target.read_bytes() == disk, said
+    print("PASS an agent that has seen it edits beside it, and the file stays", flush=True)
+    rpc("kicad.blood.edit", **place, ops=[{"save": True}])
+    saved = target.read_bytes()
+    assert b"AGENT-BESIDE" in saved and b"AGENT-TOO-SOON" not in saved and not dirty()
+    print("PASS the person's save writes both", flush=True)
+
+    disk = target.read_bytes()
+    done, said = edit("AGENT-LIVE", 20, save=False, person_seen=True)
+    assert done and dirty() and drawn("AGENT-LIVE") and target.read_bytes() == disk, said
+    rpc("kicad.blood.edit", **place, ops=[{"save": True}])
+    disk = target.read_bytes()
+    assert b"AGENT-LIVE" in disk and not dirty()
+    print("PASS an agent's edit is live in the editor", flush=True)
+
+def probe_pin(child, pin, stored_pin=None):
     target = (project / child).resolve(strict=True)
     target.relative_to(project)
     items = rpc("kicad.blood.scene", root=str(project), path=str(target))["items"]
@@ -219,15 +288,18 @@ with ExitStack() as hub:
             print("PASS live Metal", traced[-1], size, flush=True)
         (out/"CLIENT.log").rename(out/"studio.log")
     for rail, doc in (("Board", "pcb"), ("Schematic", "sch")):
-        runtime = out / "run"
+        path = editor_socket()
         script = out / (doc+".json")
+        person = [{"shot": "person"}, {"key": "r"}] if doc == "pcb" else []
         script.write_text(json.dumps([{"select":0},{"wait":2000},{"click":"rail:"+rail},
-                                      {"wait":2500},{"click":"ui:Edit"},{"wait":60000}]))
+                                      {"wait":2500},{"click":"ui:Edit"},{"wait":5000},*person,{"wait":100000}]))
         with ExitStack() as client:
             gui = launch(client, "CLIENT", "--url", url, "--token-file", token,
-                         "--script", script, "--exit-after", "70")
-            ready(gui, lambda: any(runtime.glob("backplane-blood/*.sock")))
-            path, = runtime.glob("backplane-blood/*.sock")
+                         "--script", script, "--exit-after", "170")
+            try:
+                ready(gui, path.is_socket, 180)
+            except TimeoutError:
+                raise RuntimeError(f"The editor is open, and does not listen at {path}") from None
             def request(command, **params):
                 with socket.socket(socket.AF_UNIX) as conn:
                     conn.settimeout(10)
@@ -252,6 +324,8 @@ with ExitStack() as hub:
             camera = request("camera.get")
             check_camera(camera)
             print(rail, camera, flush=True)
+            if doc == "pcb":
+                live_editing(gui)
             if doc == "sch" and len(sys.argv) > 2:
                 probe_pin(*sys.argv[2:])
         log = (out/"CLIENT.log").rename(out/(doc+".log"))

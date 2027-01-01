@@ -162,30 +162,71 @@ fn standalone_editor_in(
 pub(super) const VERSION: &str = "10.99.0-bp.17.4+blood";
 
 #[cfg(unix)]
-pub(super) fn desktop_socket(project: &str) -> Option<String> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    if std::env::var("BACKPLANE_KICAD_ENGINE").as_deref() == Ok("legacy") {
-        return None;
-    }
-    let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("backplane-blood");
-    if !dir.is_absolute() {
-        return None;
-    }
-    let stat = dir.symlink_metadata().ok()?;
-    if !stat.is_dir() || stat.mode() & 0o077 != 0 || stat.uid() != unsafe { libc::geteuid() } {
-        return None;
-    }
-    let sock = dir.join(format!("{:016x}.sock", project_hash(&super::canonical::name_of(project)))); // (its last known name: this never waits for the project's drive)
-    let meta = sock.symlink_metadata().ok()?;
-    if !meta.file_type().is_socket() || meta.uid() != stat.uid() || (settled(&meta) && left_behind(&sock)) {
-        return None;
-    }
-    Some(sock.to_str()?.into())
+#[path = "../../../ecad_socket.rs"]
+mod ecad_socket;
+
+/// The Desktop's editor of a project, as far as its socket says.
+#[cfg(unix)]
+#[derive(Debug, PartialEq)]
+enum Editor {
+    Here(String),
+    Closed,
+    /// One may be open, with unsaved edits, and cannot be asked.
+    Unknown(String),
 }
+#[cfg(unix)]
+fn editor_in(folder: Result<Option<PathBuf>, String>, project: &str) -> Editor {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let dir = match folder {
+        Ok(Some(dir)) => dir,
+        Ok(None) => return Editor::Closed,
+        Err(why) => return Editor::Unknown(why),
+    };
+    let sock = dir.join(format!("{:016x}.sock", project_hash(&super::canonical::name_of(project)))); // (its last known name: this never waits for the project's drive)
+    let meta = match sock.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Editor::Closed,
+        Err(e) => return Editor::Unknown(format!("{}: {e}", sock.display())),
+    };
+    // The Desktop does not listen where something else is.
+    if !meta.file_type().is_socket() || meta.uid() != unsafe { libc::geteuid() } {
+        return Editor::Unknown(format!("{} is not this user's socket. Delete it, then open the editor again", sock.display()));
+    }
+    if settled(&meta) && left_behind(&sock) {
+        return Editor::Closed;
+    }
+    sock.to_str().map_or(Editor::Closed, |s| Editor::Here(s.into()))
+}
+#[cfg(unix)]
+fn editor(project: &str) -> Editor {
+    if std::env::var("BACKPLANE_KICAD_ENGINE").as_deref() == Ok("legacy") {
+        return Editor::Closed;
+    }
+    editor_in(ecad_socket::folder(false), project)
+}
+#[cfg(unix)]
+pub(super) fn desktop_socket(project: &str) -> Option<String> {
+    match editor(project) { Editor::Here(sock) => Some(sock), _ => None }
+}
+/// Where the Desktop's editor of a project listens. None where there is no folder for it.
+#[cfg(all(test, unix))]
+pub(super) fn socket_for_test(project: &str) -> Option<PathBuf> {
+    Some(ecad_socket::folder(true).ok()??.join(format!("{:016x}.sock", project_hash(&super::canonical::name_of(project)))))
+}
+/// Why an agent may not write `project`'s files now: whether the Desktop's editor has unsaved edits of them cannot be found out.
+#[cfg(unix)]
+pub(super) fn cannot_ask(project: &str) -> Option<String> {
+    match editor(project) {
+        Editor::Unknown(why) => Some(format!("Nothing was changed. Backplane cannot reach the Backplane-eCAD editor on this computer, so it cannot tell whether the person has unsaved edits in this project, and writing the file could lose them. The reason: {why}. Tell the person")),
+        _ => None,
+    }
+}
+#[cfg(windows)]
+pub(super) fn cannot_ask(_: &str) -> Option<String> { None }
 /// The editors here that tell events, by their request socket. Whose they are, and whether to trust them, `desktop_socket` says.
 #[cfg(unix)]
 pub(super) fn events_sockets() -> Vec<String> {
-    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(|d| PathBuf::from(d).join("backplane-blood")).filter(|d| d.is_absolute()) else { return vec![] };
+    let Ok(Some(dir)) = ecad_socket::folder(false) else { return vec![] };
     let Ok(all) = std::fs::read_dir(&dir) else { return vec![] };
     all.flatten()
         .filter_map(|e| Some(dir.join(e.file_name().to_str()?.strip_suffix(".events").filter(|n| n.ends_with(".sock"))?).to_str()?.to_owned()))
@@ -240,6 +281,23 @@ fn left_behind(sock: &std::path::Path) -> bool {
         libc::connect(fd.as_raw_fd(), (&raw const to).cast(), len) != 0
             && std::io::Error::last_os_error().kind() == std::io::ErrorKind::ConnectionRefused
     }
+}
+#[cfg(all(test, unix))]
+#[test]
+fn an_editor_that_cannot_be_asked_is_not_a_closed_one() {
+    let dir = crate::plat::tmp::short_dir("blood-ask");
+    let (dir, pro) = (PathBuf::from(&*dir), "/p/blood-ask/a.kicad_pro");
+    let look = || editor_in(Ok(Some(dir.clone())), pro);
+    assert_eq!(editor_in(Ok(None), pro), Editor::Closed);
+    assert_eq!(look(), Editor::Closed);
+    let sock = dir.join(format!("{:016x}.sock", project_hash(&super::canonical::name_of(pro))));
+    std::fs::write(&sock, "").unwrap();
+    assert!(matches!(look(), Editor::Unknown(_)), "the Desktop does not listen there");
+    std::fs::remove_file(&sock).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    assert_eq!(look(), Editor::Here(sock.to_str().unwrap().into()));
+    drop(listener);
+    assert_eq!(editor_in(Err("no folder".into()), pro), Editor::Unknown("no folder".into()));
 }
 #[cfg(all(test, unix))]
 #[test]
@@ -1046,6 +1104,9 @@ pub(super) async fn rpc(hub: &Arc<Hub>, method: &str, p: &Value) -> Result<Value
     }
     if crate::copy::on() {
         return Err("Edits are unavailable in a copy".into());
+    }
+    if let Some(why) = super::embed::cannot_ask(&pro) {
+        return Err(why);
     }
     if method == "kicad.blood.takeover" {
         return v2::takeover(&socket.ok_or("No active Blood server")?, path, p).await;
