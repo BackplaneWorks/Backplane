@@ -11,6 +11,22 @@ struct HomeFeed {
     let unreadIDs: Set<String>
     let recent: [DThread]
 
+    /// A project key doesn't guarantee a row. The hub can fold a project,
+    /// omit children beyond its limit, or send its running section first.
+    var runningOutsideProjects: [DSecRow] {
+        guard !running.isEmpty else { return [] }
+        var visible = Set<String>()
+        for section in projects {
+            for project in section.rows where !project.folded {
+                for row in project.threads { visible.insert(row.id) }
+                for folder in project.shownFolders where folder.open {
+                    for row in folder.threads { visible.insert(row.id) }
+                }
+            }
+        }
+        return running.filter { !visible.contains($0.id) }
+    }
+
     @MainActor init(client: DataClient) {
         self.init(sections: client.sections, threads: client.threads, bots: client.bots,
                   hasSwarm: client.has("swarm"))
