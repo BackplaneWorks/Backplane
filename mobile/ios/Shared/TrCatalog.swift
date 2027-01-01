@@ -6991,6 +6991,7 @@ cloud.onboard.setup.failed	Cloud Hub setup failed	Cloud Hubセットアップに
 cloud.onboard.setup.incomplete	Cloud Hub setup did not finish.	Cloud Hubセットアップが完了しませんでした。	La configuración de Cloud Hub no se completó.
 cloud.onboard.use.local	Use local instead	ローカルを使用	Usar local en su lugar
 cloud.onboard.move.uberbot	Move Uberbot to Cloud Hub	UberbotをCloud Hubへ移動	Mover Uberbot a Cloud Hub
+sexcrandr.regular	Regular 3D	通常の3D	3D normal
 sexcrandr.realtime	Realtime	リアルタイム	Tiempo real
 sexcrandr.trace	Path trace	パストレース	Trazado de caminos
 sexcrandr.exposure	Exposure	露出	Exposición

@@ -31,6 +31,7 @@ export HOME="$rig/user" XDG_CACHE_HOME="$rig/user/cache" XDG_CONFIG_HOME="$rig/u
 export XDG_DATA_HOME="$rig/user/data" BACKPLANE_LOCK_DIR="$rig" BACKPLANE_NO_UPDATE=1
 export BACKPLANE_AGENTS="$rig/bin" BACKPLANE_GPUI_LOCAL="$rig/local.json" BACKPLANE_GPUI_RECTS=1
 export QT_QPA_PLATFORM=offscreen
+echo '{"board_3d":"sexyrendr"}' >"$rig/local.json"  # the regular 3D view is the default
 port=$(python3 - "$rig" <<'PY'
 import json, socket, sys, time
 r = sys.argv[1]

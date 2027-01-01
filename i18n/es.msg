@@ -7164,6 +7164,7 @@ cloud.onboard.use.local = Usar local en su lugar
 cloud.onboard.move.uberbot = Mover Uberbot a Cloud Hub
 
 # ---- SexyRendr ----
+sexcrandr.regular = 3D normal
 sexcrandr.realtime = Tiempo real
 sexcrandr.trace = Trazado de caminos
 sexcrandr.exposure = Exposición

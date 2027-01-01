@@ -239,8 +239,8 @@ try {
           const settled = async () => {
             const handle = await page.waitForFunction(
               (min) => {
-                const none = document.querySelector('.bp-studio-none');
-                if (none) return { failed: none.textContent?.trim() || 'studio unavailable' };
+                const retry = document.querySelector('[data-testid="board3d-retry"]');
+                if (retry && !retry.hidden) return { failed: document.querySelector('.bp-board3d-choice [role="status"]')?.textContent || 'studio unavailable' };
                 const live = document.querySelector('.bp-studio-live');
                 if (!live) {
                   const st = document.querySelector('.bp-studio [role="status"]');
@@ -265,8 +265,38 @@ try {
             await act();
             await settled();
           };
+          // The regular 3D view first, and it stays until the person chooses SexyRendr and that has a picture.
+          const solid = pane.locator('canvas.bp-viewer-canvas'), says = pane.locator('.bp-board3d-choice [role="status"]');
+          const regular = tid('board3d-regular'), sexy = tid('board3d-sexyrendr'), cancel = tid('board3d-cancel');
+          const pressed = async (b) => (await b.getAttribute('aria-pressed')) === 'true';
+          const drawnSolid = () => page.waitForFunction(() => {
+            const c = document.querySelector('canvas.bp-viewer-canvas');
+            if (!c?.width) return false;
+            const s = document.createElement('canvas');
+            s.width = s.height = 64;
+            const g = s.getContext('2d');
+            g.drawImage(c, 0, 0, 64, 64);
+            return new Set(new Uint32Array(g.getImageData(0, 0, 64, 64).data.buffer)).size > 20;
+          }, null, { timeout: 60000 });
+          await regular.waitFor({ timeout: 60000 });
+          await drawnSolid();
+          assert.ok(await pressed(regular) && !await pressed(sexy), 'the regular view until chosen');
+          assert.equal(await studio.count(), 0, 'nothing rendered unasked');
+          await shot(page, 'live-0-regular');
+          await sexy.click();
+          await cancel.waitFor();
+          assert.ok(await pressed(sexy));
+          assert.ok(await solid.isVisible() && !await canvas.isVisible(), 'the regular view while SexyRendr prepares');
+          assert.ok((await says.textContent()).trim(), 'says what it does');
+          await shot(page, 'live-0-rendering');
+          await cancel.click();
+          assert.equal(await studio.count(), 0);
+          assert.ok(await pressed(regular) && await solid.isVisible(), 'cancelled: the regular view');
+          step('regular view first, kept while rendering, cancel');
           const t0 = Date.now();
+          await sexy.click();
           await settled();
+          assert.ok(await canvas.isVisible() && !await cancel.isVisible());
           step('first path-traced picture', { ms: Date.now() - t0 });
           await shot(page, 'live-1-hero');
           const hero = await pixels();
@@ -342,6 +372,35 @@ try {
           await save(text); // its scene is still there, so this one can be too quick to say Updating
           assert.equal(await pixels(), same, 'taking it out again gives the first picture back');
           step('hot reload', { ms });
+
+          // An update is cancelled like a first render: the picture there is stays.
+          await fs.writeFile(pcb + '.new', text.slice(0, text.lastIndexOf(')')) + ring.replace(Number(x) + 9, Number(x) + 5) + '\n)\n');
+          await fs.rename(pcb + '.new', pcb);
+          await cancel.click({ timeout: 15000 });
+          await cancel.waitFor({ state: 'hidden', timeout: 15000 });
+          await Bun.sleep(2000);
+          assert.ok(await canvas.isVisible() && !await cancel.isVisible(), 'the picture stays and the same save is not prepared again');
+          assert.equal(await pixels(), same);
+          await save(text);
+          step('cancel an update');
+
+          // The choice is kept, and the regular view is one press away. (A reload opens the thread without its pane.)
+          const reopen = async () => {
+            await page.reload();
+            await tid('timeline').waitFor();
+            await tid('rail-3d').click();
+          };
+          await reopen();
+          await settled();
+          assert.ok(await pressed(sexy), 'SexyRendr after a reload');
+          await regular.click();
+          assert.equal(await studio.count(), 0);
+          await drawnSolid();
+          await reopen();
+          await regular.waitFor({ timeout: 60000 });
+          await drawnSolid();
+          assert.ok(await pressed(regular) && await studio.count() === 0, 'the regular view after a reload');
+          step('the choice is remembered');
 
           assert.deepEqual(errors, [], 'no browser page/CSP errors');
           step('zero page/CSP errors');

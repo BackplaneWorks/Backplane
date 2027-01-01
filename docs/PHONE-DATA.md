@@ -196,7 +196,10 @@ Use the thread and PCB shown by Board, 3D or Split. Send `action: "status"`
 with `thread` and `pcb`. A ready hub returns `phase: "ready"`, `modes`,
 `shots` and the installed `hdris` (an empty identifier selects studio lighting).
 A missing board returns `board`. A missing runtime, a far thread, a log copy
-or a policy restriction returns `unavailable`.
+or a policy restriction returns `unavailable`. With `quick: true` the reply is
+only whether the hub has a renderer (`ready`) for a viewer that offers the
+choice: Python and KiCad are not checked, and `modes`, `shots` and `hdris` are
+left out.
 
 Send `action: "start"` with the same board, `mode` (`pathtrace` or `deferred`),
 `shot`, `hdri` and `high` (2560 × 1440 when true, 1280 × 720 otherwise).

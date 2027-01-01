@@ -257,7 +257,9 @@ with ExitStack() as hub:
     ready(server, lambda: token.exists() and urlopen(url+"/hello", timeout=1).status == 200)
     if os.environ.get("MAC_STUDIO") == "1":
         os.environ.update(BACKPLANE_STUDIO_TIMING="1", BACKPLANE_GPUI_AUDIT="1",
-                          BACKPLANE_GPUI_SNAP_DIR=str(out))
+                          BACKPLANE_GPUI_SNAP_DIR=str(out), BACKPLANE_GPUI_LOCAL=str(out/"studio-local.json"))
+        # the regular 3D view is the default
+        (out/"studio-local.json").write_text('{"board_3d":"sexyrendr"}')
         script = out / "studio.json"
         script.write_text(json.dumps([{"select": 0}, {"wait": 2000}, {"click": "rail:3D"},
                                       {"wait": 16000}, {"pointer": "studio:top"}, {"wait": 4000},

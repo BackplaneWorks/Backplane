@@ -238,7 +238,7 @@ impl Backplane {
         if matches!(&event,Event::Status(_)|Event::Error(_)) {self.silent=None;}
         if let Some(s)=hub::status_for(&event){
             if self.status=="Connected" { // i18n-ok: protocol status
-                self.lost=Some(Instant::now());
+                self.lost=Some(Instant::now());self.studio_lost();
                 cx.spawn(async move |weak,cx|{cx.background_executor().timer(reconnect::QUIET).await;let _=weak.update(cx,|this,cx|if this.lost.is_some(){cx.notify();});}).detach();
             }
             self.status=s.into();

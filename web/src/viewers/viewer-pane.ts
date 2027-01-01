@@ -268,6 +268,9 @@ function isNonPlotPane(p: string): boolean {
   return p === "files" || p === "diff" || p === "review" || p === "browser" || p === "terminal" || p === "system";
 }
 
+/** The renderer chosen for boards in 3D, where the browser could not keep it: for every pane of this page. */
+let board3d: "regular" | "sexyrendr" | null = null;
+
 export function mountViewerPane(
   container: HTMLElement,
   api: ViewerHostApi,
@@ -416,6 +419,22 @@ export function mountViewerPane(
   const keepMech = (th: string, rel: string): void => {
     try {
       if (rel) localStorage.setItem(mechKey(th), rel);
+    } catch {}
+  };
+  /** Who draws a board in 3D, kept on this browser: the regular view until the person chooses SexyRendr. */
+  const keptBoard3d = (): "regular" | "sexyrendr" => {
+    if (board3d) return board3d;
+    try {
+      return localStorage.getItem("bp.board3d") === "sexyrendr" ? "sexyrendr" : "regular";
+    } catch {
+      return "regular";
+    }
+  };
+  const keepBoard3d = (who: "regular" | "sexyrendr"): void => {
+    board3d = who;
+    try {
+      localStorage.setItem("bp.board3d", who);
+      board3d = null;
     } catch {}
   };
   /** The files the design on show links that the project has (`written` as the design names them, the project path): SolidCraft Web
@@ -650,7 +669,13 @@ export function mountViewerPane(
   let liveFrame: Plot2DFrame | null = null;
   let sceneReload = 0;
   let activePlotKey = "";
+  /** SexyRendr over the regular 3D view of `studioOver`'s board; it covers that view from its first picture on. */
   let capture: ReturnType<typeof StudioFn> | null = null;
+  let studioShown = false;
+  /** The regular view said something while it was covered: it is made again when it is shown. */
+  let solidSaid = false;
+  /** The boards whose render was cancelled: coming back to one starts none. */
+  const studioStopped = new Set<string>();
   let solid3d: Solid3DViewer | null = null;
   let scWebEmbed: SolidCraftWebEmbed | null = null;
   let scWebStatus: SolidCraftWebStatus | null = null;
@@ -796,7 +821,7 @@ export function mountViewerPane(
   }
 
   function renderSolidBar(): void {
-    const show = ((page === "3d" || page === "split") && !!solid3d) || (page === "mech" && scWebEmbed === null);
+    const show = ((page === "3d" || page === "split") && !!solid3d && !studioShown) || (page === "mech" && scWebEmbed === null);
     solidBarEl.hidden = !show;
     if (!show) return;
     if (solidBarEl.childElementCount > 0) return;
@@ -1163,6 +1188,10 @@ export function mountViewerPane(
 
   // big: a 3D model the hub refused for its size; a browser may not ask for it all the same (webpolicy.rs), so the card says where it can be opened
   function setOverlay(mode: "none" | "loading" | "empty" | "error", text = "", retryable = false, big = false, retry?: () => void): void {
+    if (studioShown && mode !== "none") {
+      solidSaid = true;
+      return;
+    }
     if (mode === "none") {
       overlayEl.hidden = true;
       overlayEl.replaceChildren();
@@ -1517,7 +1546,7 @@ export function mountViewerPane(
       const btn = document.createElement("button");
       btn.className = "bp-v-btn";
       kicadLabel(btn, "3d", "SexyRendr");
-      btn.onclick = () => api.openStudio?.(studioBoard(selectedPath, filesInfo.pcb));
+      btn.onclick = () => openSexy(studioBoard(selectedPath, filesInfo.pcb));
       controlsEl.append(btn);
     }
     // The browser rail omits the desktop's three-pane Split. Our two panes
@@ -1856,6 +1885,7 @@ export function mountViewerPane(
     plot2d = null;
     capture?.destroy();
     capture = null;
+    studioShown = solidSaid = false;
     solid3d?.destroy();
     solid3d = null;
     scWebEmbed?.destroy();
@@ -1924,13 +1954,7 @@ export function mountViewerPane(
           openSheet(resolveSheetPath(activeKicadDocPath(), sheetFile));
         },
         onOpen3D: () => {
-          const pcb = studioBoard(selectedPath, filesInfo.pcb);
-          if (api.openStudio && pcb) {
-            api.openStudio(pcb);
-          } else {
-            page = "3d";
-            void startWatch(false);
-          }
+          openSexy(studioBoard(selectedPath, filesInfo.pcb));
         },
         // a phone has no room for tools that do nothing: without a scene it keeps the plain viewer, with its modes
         onSceneFailed: (why) => {
@@ -1981,7 +2005,97 @@ export function mountViewerPane(
     overflow = false;
   }
 
-  async function startWatch(force: boolean, legacy = false, files?: () => Promise<ViewerFilesReply>): Promise<void> {
+  /** SexyRendr asked for from another page: the choice, also for a board whose render was cancelled. */
+  function openSexy(pcb: string): void {
+    if (pcb) {
+      keepBoard3d("sexyrendr");
+      studioStopped.delete(`${threadId}|${pcb}`);
+    }
+    if (api.openStudio && pcb) api.openStudio(pcb);
+    else {
+      page = "3d";
+      void startWatch(false);
+    }
+  }
+
+  /** The choice of 3D renderer over a board's view, when the hub has one to choose. The regular view stays below and is what shows until
+   * SexyRendr has a picture, or when it is cancelled or fails. */
+  async function offerStudio(row: HTMLElement, view: HTMLElement, pcb: string, gen: number): Promise<void> {
+    const has = await api.hub.rpc<{ phase?: string }>("sexcrandr.pane", { action: "status", quick: true, thread: threadId, pcb }).catch(() => null);
+    if (gen !== watchGen || has?.phase !== "ready") return;
+    const at = `${threadId}|${pcb}`;
+    const button = (id: string, label: string, press: () => void) => {
+      const el = document.createElement("button");
+      el.type = "button";
+      el.className = "bp-v-btn";
+      el.textContent = label;
+      el.setAttribute("data-testid", "board3d-" + id);
+      el.onclick = press;
+      return el;
+    };
+    const say = document.createElement("span");
+    say.setAttribute("role", "status");
+    const regular = button("regular", t("sexcrandr.regular", "Regular 3D"), () => { keepBoard3d("regular"); drop(); });
+    const sexy = button("sexyrendr", "SexyRendr", () => { keepBoard3d("sexyrendr"); if (!capture) void begin(); });
+    const cancel = button("cancel", t("common.cancel", "Cancel"), () => {
+      if (capture?.cancel()) return;
+      studioStopped.add(at);
+      drop();
+    });
+    const retry = button("retry", t("tools.retry", "Retry"), () => { drop(); void begin(); });
+    row.className = "bp-board3d-choice";
+    row.append(regular, sexy, say, cancel, retry);
+    let over: HTMLElement | null = null;
+    const state = (text: string, pending = false, failed = false) => {
+      for (const [el, on] of [[regular, !over], [sexy, !!over]] as const) {
+        el.classList.toggle("is-on", on);
+        el.setAttribute("aria-pressed", String(on));
+      }
+      say.textContent = text;
+      cancel.hidden = !pending;
+      retry.hidden = !failed;
+    };
+    const drop = (text = "", failed = false) => {
+      capture?.destroy();
+      capture = null;
+      over?.remove();
+      over = null;
+      studioShown = false;
+      if (solidSaid) { void startWatch(false); return; }
+      renderSolidBar();
+      state(text, false, failed);
+    };
+    const begin = async () => {
+      studioStopped.delete(at);
+      const box = over = document.createElement("div");
+      box.className = "bp-board3d-over";
+      view.append(box);
+      state(t("sexcrandr.phone.render", t("mech.rendering", "Rendering…")), true);
+      const mod = await loadKicadEditorMod().catch(e => String(e));
+      if (gen !== watchGen || over !== box) return;
+      if (typeof mod === "string") { drop(mod, true); return; }
+      capture = mod.studio(box, api.hub, threadId, pcb, s => {
+        if (gen !== watchGen || over !== box) return;
+        if (s.shown !== studioShown) {
+          // what the regular view says below is said again when it is back
+          if (s.shown) { solidSaid ||= !overlayEl.hidden; setOverlay("none"); }
+          studioShown = s.shown;
+          box.classList.toggle("is-shown", s.shown);
+          renderSolidBar();
+        }
+        // what a picture on show says it says itself
+        state(s.shown && !s.pending ? "" : s.text, s.pending, !s.shown && !s.pending && !!s.text);
+      });
+      capture.start(() => {
+        if (gen === watchGen && over === box) drop(t("sexcrandr.phone.unavailable", "This hub needs SexyRendr, KiCad and the scene preparation tools."), true);
+      });
+    };
+    state("");
+    row.hidden = false;
+    if (keptBoard3d() === "sexyrendr" && !studioStopped.has(at)) void begin();
+  }
+
+  async function startWatch(force: boolean, files?: () => Promise<ViewerFilesReply>): Promise<void> {
     if (!threadId || !page) return;
     const gen = ++watchGen;
     recovering.clear();
@@ -2291,29 +2405,21 @@ export function mountViewerPane(
         plot2d.setTheme(light);
       }
       const pcb = studioBoard(selectedPath, filesInfo.pcb);
-      // SexyRendr first. Published packages do not carry it, so a hub without it
-      // comes back here with `legacy` and gets the plain 3D board.
-      if (!legacy && filesInfo.sexcrandr && pcb) {
-        const mod = await loadKicadEditorMod().catch(e => {
-          if (gen === watchGen) setOverlay("error", String(e), true);
-          return null;
-        });
-        if (!mod || gen !== watchGen) return;
-        setOverlay("none");
-        capture = mod.studio(model, api.hub, threadId, pcb);
-        capture.start(() => {
-          if (gen === watchGen) void startWatch(force, true);
-        });
-        if (page === "3d") {
-          void api.hub.rpc("viewer.watch", {thread: threadId, kind: ""}).catch(() => {});
-          return;
-        }
-      } else {
-        const SolidCtor = await solidCtor();
-        if (!SolidCtor || gen !== watchGen) return;
-        solid3d = createSolidViewer(SolidCtor, model);
-        renderSolidBar();
+      const choice = pcb && filesInfo.sexcrandr ? document.createElement("div") : null;
+      if (choice) {
+        const box = document.createElement("div");
+        const view = document.createElement("div");
+        box.className = "bp-board3d";
+        choice.hidden = true;
+        box.append(choice, view);
+        model.append(box);
+        model = view;
       }
+      if (choice) void offerStudio(choice, model, pcb, gen);
+      const SolidCtor = await solidCtor();
+      if (!SolidCtor || gen !== watchGen) return;
+      solid3d = createSolidViewer(SolidCtor, model);
+      renderSolidBar();
     } else if (page === "board" || page === "schematic" || page === "gerbers") {
       plot2d = new Plot2DViewer(stage, {
         markupKey: () => activePlotKey,
@@ -2351,9 +2457,9 @@ export function mountViewerPane(
       params.kind = "3d";
       params.path = selectedMech;
     } else {
-      params.kind = capture ? "board" : page;
-      if (page === "split" && viewerBoard(selectedPath) && !capture) params.board = selectedPath;
-      if (viewerBoard(selectedPath) && (page === "3d" || capture)) params.path = selectedPath;
+      params.kind = page;
+      if (page === "split" && viewerBoard(selectedPath)) params.board = selectedPath;
+      if (viewerBoard(selectedPath) && page === "3d") params.path = selectedPath;
       if (selectedPath && (page === "board" || page === "schematic")) {
         params.path = selectedPath;
       }
@@ -2365,7 +2471,7 @@ export function mountViewerPane(
         const kept = solid3d.keptToken();
         if (kept) params.kept = kept;
       }
-      const plainBoard = page === "3d" && !capture && !!studioBoard(selectedPath, filesInfo.pcb);
+      const plainBoard = page === "3d" && !!studioBoard(selectedPath, filesInfo.pcb);
       const offer = plotOffer(page, plainBoard, force, api.hub.hasFeature("keptChunks"), chunkCache);
       if (offer) params.keptChunks = offer;
     }
@@ -2645,7 +2751,7 @@ export function mountViewerPane(
       selectedPath = nextPath;
       filesTarget = kind === "files" && target?.path ? { path: target.path, line: target.line } : undefined;
       if (kind === "mech" && selectedPath) selectedMech = selectedPath;
-      void startWatch(false, false, target?.files);
+      void startWatch(false, target?.files);
     },
     reconcileHas(has: RailHas) {
       if (page && !pageHasBacking(page, has)) {

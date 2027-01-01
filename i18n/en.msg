@@ -7164,6 +7164,7 @@ cloud.onboard.use.local = Use local instead
 cloud.onboard.move.uberbot = Move Uberbot to Cloud Hub
 
 # ---- SexyRendr ----
+sexcrandr.regular = Regular 3D
 sexcrandr.realtime = Realtime
 sexcrandr.trace = Path trace
 sexcrandr.exposure = Exposure

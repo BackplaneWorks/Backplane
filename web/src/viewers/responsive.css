@@ -1453,7 +1453,15 @@ html.light .bp-v-overlay {
 .bp-studio-live > div:last-child:active { cursor: grabbing; }
 .bp-studio-live > div:last-child:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 .bp-studio-live .bp-v-btn { display: inline-flex; align-items: center; gap: 5px; }
-.bp-studio-none { position: absolute; inset: 0; display: grid; place-items: center; padding: 16px; text-align: center; }
+/* the choice of 3D renderer over a board's view; SexyRendr lies over the regular one, laid out but unseen until it has a picture */
+.bp-board3d { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.bp-board3d > div:last-child { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+/* above the regular view's own message (.bp-v-overlay), which covers the whole page */
+.bp-board3d-choice { position: relative; z-index: 6; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 5px 10px; background: var(--panel); border-bottom: 1px solid var(--rule); }
+.bp-board3d-choice span { flex: 1; min-width: 0; padding: 0 6px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bp-board3d-choice[hidden], .bp-board3d-choice button[hidden] { display: none; }
+.bp-board3d-over { position: absolute; inset: 0; z-index: 1; background: var(--bg); visibility: hidden; }
+.bp-board3d-over.is-shown { visibility: visible; }
 .bp-studio a[hidden], .bp-studio button[hidden] { display: none; }
 @media (min-aspect-ratio: 2/1) { .bp-pcb-split { flex-direction: row; } }
 .bp-studio .bp-mp-files { margin-left: auto; gap: 4px; max-width: 100%; flex-wrap: wrap; }

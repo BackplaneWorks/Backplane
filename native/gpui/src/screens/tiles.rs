@@ -175,7 +175,7 @@ pub(crate) fn page(app: &mut Backplane, window:&mut Window, cx: &mut Context<Bac
     let mut studio=v["tiles"].as_object().into_iter().flatten()
         .filter(|(id,row)|row["kind"]=="3d" && v["layout"]["maximized"].as_str().is_none_or(|m| m==id.as_str()))
         .max_by_key(|(id,_)|v["layout"]["focus"]==id.as_str()).map(|(id,_)|id.clone())
-        .and_then(|id|app.studio_view(Some(&id),window,cx).map(|el|(id,el)));
+        .map(|id|{let pane=app.studio_view(Some(&id),window,cx);(id,pane)});
     let thread = &app.data["thread"];
     let viewer = &thread["viewer"];
     let layout = &viewer["layout"];
@@ -218,8 +218,8 @@ pub(crate) fn page(app: &mut Backplane, window:&mut Window, cx: &mut Context<Bac
         } else if let Some(page) = super::tile_pages::body_with_panel(&mut app.screens, thread, row, light, cx,
             if focused && kind == "review" { review_panel.take() } else { None }) {
             page
-        } else if studio.as_ref().is_some_and(|(tile,_)|tile==id) {
-            studio.take().unwrap().1
+        } else if let Some(picture) = studio.as_mut().filter(|(tile,_)|tile==id).and_then(|(_,pane)|pane.picture.take()) {
+            picture
         } else if let Some(solid) = app.screens.tile_solid(id) {
             let probe_card = (kind == "3d").then(|| super::viewer::solid_probe_card(viewer, app.screens.plots.mounted_cards())).flatten();
             if let Some(card) = probe_card {
@@ -230,6 +230,8 @@ pub(crate) fn page(app: &mut Backplane, window:&mut Window, cx: &mut Context<Bac
         } else {
             panestate::view(light,&PaneState::loading(if kind == "mech" { panestate::loading_for_mech(super::viewer::mech_native(thread)) } else { panestate::loading_for(kind,false) }),None)
         };
+        let choice = studio.as_mut().filter(|(tile,_)|tile==id).and_then(|(_,pane)|pane.choice.take());
+        let body = super::viewer::under_choice(choice, body);
         let key = id.clone();
         let body = with_rect(div().flex_1().min_h_0().min_w_0().overflow_hidden().child(body),||format!("tile-body:{id}"));
         let tile = with_rect(div().id(SharedString::from(format!("dock-{id}"))),||format!("tile:{id}"))

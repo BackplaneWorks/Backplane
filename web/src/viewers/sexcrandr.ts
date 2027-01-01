@@ -90,35 +90,33 @@ export async function watchScene(
   }
 }
 
-/** The board's 3D view: a live camera, or preset stills from a hub whose renderer predates one. */
-export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb: string) {
-  let view: ReturnType<typeof stills> = liveStudio(parent, hub, thread, pcb, captureProgress, standinsText);
+/** What a studio tells its pane. `shown`: it has a picture, so it may cover the regular 3D view. `pending`: a render that `cancel` ends. */
+export interface StudioState { text: string; pending: boolean; shown: boolean }
+export type Tell = (s: StudioState) => void;
+
+/** SexyRendr for a board: a live camera, or preset stills from a hub whose renderer predates one. */
+export function studio(parent: HTMLElement, hub: HubClient, thread: string, pcb: string, tell: Tell = () => {}) {
+  let view: ReturnType<typeof stills> = liveStudio(parent, hub, thread, pcb, captureProgress, standinsText, tell);
   let dead = false;
   return {
+    /** `onFallback`: this hub cannot render the board. */
     start(onFallback: () => void) {
       view.start(() => {
         if (dead) return;
         view.destroy();
-        view = stills(parent, hub, thread, pcb);
-        view.start(() => {
-          view.destroy();
-          const note = document.createElement("div");
-          note.className = "bp-studio-none";
-          note.setAttribute("role", "status");
-          note.textContent = t("sexcrandr.phone.unavailable", "This hub needs SexyRendr, KiCad and the scene preparation tools.");
-          parent.append(note);
-          view = { start() {}, fit() {}, destroy: () => note.remove() };
-          onFallback();
-        });
+        view = stills(parent, hub, thread, pcb, tell);
+        view.start(onFallback);
       });
     },
     fit: () => view.fit(),
+    /** Ends the render. False when there is no earlier picture to go back to. */
+    cancel: () => view.cancel(),
     destroy() { dead = true; view.destroy(); },
   };
 }
 
 // A busy GPU or a broken connection keeps the studio visible and retryable.
-function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string) {
+function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string, tell: Tell) {
   const box = document.createElement("div");
   box.className = "bp-studio";
   const bar = document.createElement("div");
@@ -134,12 +132,12 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
   const projection = button(t("viewer.c.proj.ortho", "Ortho"));
   let ortho = false;
   projection.setAttribute("aria-pressed", "false");
-  projection.onclick = () => {
-    ortho = !ortho;
-    projection.setAttribute("aria-pressed", String(ortho));
-    projection.classList.toggle("is-on", ortho);
-    run();
+  const project = (on: boolean) => {
+    ortho = on;
+    projection.setAttribute("aria-pressed", String(on));
+    projection.classList.toggle("is-on", on);
   };
+  projection.onclick = () => { project(!ortho); run(); };
   const more = button("…");
   more.setAttribute("aria-label", t("common.more", "More"));
   const menu = document.createElement("div");
@@ -149,6 +147,8 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
   menu.ontoggle = () => more.setAttribute("aria-expanded", String(menu.matches(":popover-open")));
   const cameras = new Map<string, HTMLButtonElement>();
   let camera = "";
+  // the camera and the projection of the picture on show
+  let shot = "", flat = false;
   function layout() {
     // Measure translated controls in their actual font, including browser text scaling.
     bar.style.flexWrap = "nowrap";
@@ -207,14 +207,25 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
     if (e.pointerId === drag) { x += e.movementX; y += e.movementY; paint(); }
   };
 
-  let dead = false, job = "", url = "", generation = 0;
-  let revision: string | undefined;
+  let dead = false, job = "", url = "", generation = 0, halted = false;
+  function say(text: string, pending = false) {
+    status.textContent = text;
+    if (!dead) tell({ text, pending, shown: !!url });
+  }
+  // `prepared`: of the scene the render under way draws; cancelled then, that save of the board is not rendered again
+  let revision: string | undefined, prepared: string | undefined;
   let watchAbort: AbortController | null = null;
-  const download = new AbortController();
+  let download = new AbortController();
   const request = (action: import("../methods").Sent<"sexcrandr.pane">["action"], extra = {}) =>
     hub.rpc<Reply>("sexcrandr.pane", { action, thread, pcb, ...extra });
+  // a cancel the hub has not answered yet: no check for another save before
+  let ending: Promise<unknown> = Promise.resolve();
   function cancel() {
-    if (job) void request("cancel", { job }).catch(() => {});
+    if (job) ending = request("cancel", { job }).then(r => {
+      if (!halted || !r.revision) return;
+      prepared = r.revision;
+      if (!refresh.disabled) revision = prepared;
+    }).catch(() => {});
     job = "";
   }
   async function render(live: boolean, attempted?: string): Promise<boolean> {
@@ -222,30 +233,33 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
     watchAbort?.abort();
     watchAbort = null;
     const active = ++generation;
+    prepared = undefined;
+    halted = false;
+    download = new AbortController();
     projection.disabled = refresh.disabled = true;
     for (const el of cameras.values()) el.disabled = true;
     save.hidden = copy.hidden = true;
     image.hidden = !url;
     image.style.opacity = "0.52";
-    status.textContent = captureProgress({ phase: "prepare" });
+    say(captureProgress({ phase: "prepare" }), true);
     try {
       const caps = await request("status");
       if (dead || caps.phase === "unavailable") return false;
-      if (caps.phase !== "ready") throw Error();
+      if (halted || caps.phase !== "ready") throw Error();
       if (!cameras.size) {
-        for (const shot of cameraOrder(caps.shots ?? ["hero"])) {
-          const label = shot === "hero" ? t("viewer.c.view.iso", "Iso")
-            : t("sexcrandr.shot." + shot, t("viewer.c.view." + shot, shot));
+        for (const name of cameraOrder(caps.shots ?? ["hero"])) {
+          const label = name === "hero" ? t("viewer.c.view.iso", "Iso")
+            : t("sexcrandr.shot." + name, t("viewer.c.view." + name, name));
           const el = button(label);
           el.disabled = true;
           el.onclick = () => {
             if (menu.matches(":popover-open")) menu.hidePopover();
             viewport.focus();
-            camera = shot;
+            camera = name;
             run();
           };
-          cameras.set(shot, el);
-          if (!camera) camera = shot;
+          cameras.set(name, el);
+          if (!camera) camera = name;
         }
         layout();
       }
@@ -256,23 +270,28 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
       let r = await request("start", { shot: camera, ortho, mode: "pathtrace", high: true });
       job = r.job ?? "";
       if (dead || r.phase === "unavailable") return false;
-      if (r.phase === "busy") { status.textContent = captureProgress(r); return true; }
+      if (r.phase === "busy") { say(captureProgress(r)); return true; }
       if (!job) throw Error();
       while (!dead && r.phase !== "done") {
+        prepared = r.revision ?? prepared;
+        if (halted) throw Error();
         if (r.phase === "unavailable") return false;
         if (["failed", "cancelled", "board"].includes(r.phase)) throw Error();
-        status.textContent = captureProgress(r);
+        say(captureProgress(r), true);
         await new Promise(resolve => setTimeout(resolve, 400));
         if (dead) return true;
         r = await request("poll", { job });
       }
+      prepared = r.revision ?? prepared;
       if (dead) return true;
+      if (halted) throw Error();
       if (!r.blob || !/^\/blob\/[a-zA-Z0-9_-]+$/.test(r.blob)) throw Error();
-      status.textContent = t("sexcrandr.phone.download", "Downloading…");
+      say(t("sexcrandr.phone.download", "Downloading…"), true);
       const response = await fetch(r.blob, {signal: download.signal});
       if (!response.ok) throw Error();
       const png = await response.blob();
       if (dead) return true;
+      if (halted) throw Error();
       if (url) URL.revokeObjectURL(url);
       rendered = png;
       url = URL.createObjectURL(png);
@@ -282,10 +301,18 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
       image.hidden = save.hidden = copy.hidden = false;
       revision = r.revision;
       if (!live) fit();
-      status.textContent = standinsText(r.standins);
+      shot = camera;
+      flat = ortho;
+      say(standinsText(r.standins));
     } catch {
-      revision = attempted ?? revision;
-      status.textContent = t("sexcrandr.phone.error", "Render failed");
+      revision = prepared ?? attempted ?? revision;
+      // the picture there was stays, with the camera it has
+      if (url) { camera = shot; project(flat); save.hidden = copy.hidden = false; }
+      for (const [name, el] of cameras) {
+        el.classList.toggle("is-on", camera === name);
+        el.setAttribute("aria-pressed", String(camera === name));
+      }
+      say(halted ? "" : t("sexcrandr.phone.error", "Render failed"));
     } finally {
       cancel();
       image.style.opacity = "";
@@ -296,14 +323,14 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
         watchAbort = new AbortController();
         void watchScene(
           () => !dead && generation === active,
-          () => request("revision", { revision }),
+          () => ending.then(() => request("revision", { revision })),
           () => {
             revision = "";
             image.hidden = save.hidden = copy.hidden = true;
             if (url) URL.revokeObjectURL(url);
             url = "";
             rendered = undefined;
-            status.textContent = t("android.viewer.noboard", "No board in this project yet");
+            say(t("android.viewer.noboard", "No board in this project yet"));
           },
           next => run(true, next),
           undefined,
@@ -333,6 +360,7 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
       run();
     },
     fit,
+    cancel() { halted = true; download.abort(); cancel(); return !!url; },
     destroy() { dead = true; watchAbort?.abort(); watchAbort = null; rendered = undefined; resize.disconnect(); download.abort(); cancel(); if (url) URL.revokeObjectURL(url); box.remove(); },
   };
 }

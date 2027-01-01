@@ -480,6 +480,8 @@ try {
               await rail3d.click();
               let rendered3d = false;
               if (hasSexcrandrRuntime) {
+                // the regular view is what opens; SexyRendr is chosen (and then kept for the next board)
+                await page.getByTestId('board3d-sexyrendr').click({ timeout: 45000 });
                 await pane.locator('.bp-studio').first().waitFor({ timeout: 10000 });
                 await page.waitForFunction(
                   () => {
@@ -506,7 +508,7 @@ try {
               if (!hasSexcrandrRuntime) {
                 // Published packages carry no renderer: the tab must end on the plain 3D board, not on a note
                 await pane.locator('canvas.bp-viewer-canvas').first().waitFor({ timeout: 45000 });
-                assert.equal(await pane.locator('.bp-studio, .bp-studio-none').count(), 0, `${b.name}: expected the plain 3D board without SexyRendr`);
+                assert.equal(await pane.locator('.bp-studio, .bp-board3d-choice:not([hidden])').count(), 0, `${b.name}: expected the plain 3D board without SexyRendr`);
                 // and draw something: a blank canvas has one colour
                 await page.waitForFunction(() => {
                   const c = document.querySelector('[data-testid="viewer-pane"] canvas.bp-viewer-canvas');
