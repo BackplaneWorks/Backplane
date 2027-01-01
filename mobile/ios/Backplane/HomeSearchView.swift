@@ -316,29 +316,42 @@ struct HomeSearchResultsView: View {
 }
 
 /// Reusable pill search field built on DesignKit for thumb-reachable bottom bars or top search chrome.
-/// Auto-focuses on appear (`autoFocus`) and always offers Cancel when `onCancel` is provided so an empty search can be dismissed.
+/// Auto-focuses on appear (`autoFocus`), always offers Cancel when `onCancel` is provided, and adapts
+/// via `AnyLayout` (preserving `TextField` identity and focus) for narrow 184–200 pt Duo sidebars and AX sizes.
 struct HomeSearchBar: View {
     @Binding var text: String
     var autoFocus: Bool = true
     var onCancel: (() -> Void)? = nil
+
+    @Environment(\.dynamicTypeSize) private var typeSize
     @FocusState private var focused: Bool
+    @State private var measuredWidth: CGFloat = 0
+
+    private var compact: Bool { measuredWidth > 0 && measuredWidth < 240 }
+    private var stacked: Bool { compact || typeSize.isAccessibilitySize }
 
     var body: some View {
-        HStack(spacing: Kit.Space.small) {
-            HStack(spacing: Kit.Space.small) {
-                Image(systemName: "magnifyingglass")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Kit.secondary)
-                    .accessibilityHidden(true)
+        let container = stacked
+            ? AnyLayout(VStackLayout(alignment: .trailing, spacing: Kit.Space.tight))
+            : AnyLayout(HStackLayout(spacing: Kit.Space.small))
 
-                TextField(Tr.k("ios.search.field"), text: $text)
+        container {
+            HStack(spacing: compact ? Kit.Space.tight : Kit.Space.small) {
+                if !compact {
+                    Image(systemName: "magnifyingglass")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Kit.secondary)
+                        .accessibilityHidden(true)
+                }
+
+                TextField(compact ? Tr.t("Search") : Tr.k("ios.search.field"), text: $text)
                     .font(Kit.TypeRole.row)
                     .foregroundStyle(Kit.ink)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.search)
                     .focused($focused)
-                    .frame(minHeight: Kit.touch)
+                    .frame(maxWidth: .infinity, minHeight: Kit.touch)
                     .accessibilityIdentifier("data.search")
 
                 if !text.isEmpty {
@@ -348,8 +361,8 @@ struct HomeSearchBar: View {
                     .accessibilityIdentifier(onCancel == nil ? "data.search.cancel" : "data.search.clear")
                 }
             }
-            .padding(.leading, Kit.Space.medium)
-            .padding(.trailing, text.isEmpty ? Kit.Space.medium : Kit.Space.tight)
+            .padding(.leading, compact ? Kit.Space.small + Kit.Space.hair : Kit.Space.medium)
+            .padding(.trailing, text.isEmpty ? (compact ? Kit.Space.small + Kit.Space.hair : Kit.Space.medium) : Kit.Space.tight)
             .background(Kit.well, in: Capsule(style: .continuous))
 
             if let onCancel {
@@ -359,9 +372,17 @@ struct HomeSearchBar: View {
                     onCancel()
                 }
                 .buttonStyle(.kitPlain)
+                .fixedSize()
                 .accessibilityIdentifier("data.search.cancel")
             }
         }
+        .background(
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { measuredWidth = geo.size.width }
+                    .onChange(of: geo.size.width) { _, w in measuredWidth = w }
+            }
+        )
         .onAppear {
             if autoFocus { focused = true }
         }
