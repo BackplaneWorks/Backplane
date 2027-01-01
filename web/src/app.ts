@@ -2163,6 +2163,9 @@ function mountApp(): void {
 
   let onboardAccountsPanel: AccountsPanel | null = null;
   let onboardAccountsGen = 0;
+  let onboardAccountsOf = "";
+  /** the press that waits for the accounts chunk */
+  let onboardSignIn = false;
   const onboard = new LazyOnboardOverlay({
     rpc: (method, params) => hub.rpc(method, params),
     onOpen: () => { settings.prefetch(); },
@@ -2170,6 +2173,8 @@ function mountApp(): void {
       onboardAccountsGen++;
       onboardAccountsPanel?.dispose();
       onboardAccountsPanel = null;
+      onboardAccountsOf = "";
+      onboardSignIn = false;
       sendDeskLook();
       void loadLists().then(() => {
         if (!land) return;
@@ -2190,7 +2195,15 @@ function mountApp(): void {
         onboardResumeEl.classList.add("bp-hidden");
       }
     },
-    mountConnectPanel: (host) => {
+    mountConnectPanel: (host, provider, pressed) => {
+      // setup draws itself again after every check: the box, its sign-in and what is typed in it stay
+      if (onboardAccountsPanel && onboardAccountsOf === provider) {
+        host.replaceChildren(onboardAccountsPanel.root);
+        if (pressed) void onboardAccountsPanel.begin(provider);
+        return;
+      }
+      if (pressed) onboardSignIn = true;
+      if (onboardAccountsOf !== provider) { onboardAccountsOf = provider; onboardSignIn = !!pressed; }
       const gen = ++onboardAccountsGen;
       onboardAccountsPanel?.dispose();
       onboardAccountsPanel = null;
@@ -2207,7 +2220,10 @@ function mountApp(): void {
           hubName: () => hostDisplayName,
         },
         () => gen === onboardAccountsGen && onboard.isOpen(),
-        (panel) => { onboardAccountsPanel = panel; },
+        (panel) => {
+          onboardAccountsPanel = panel;
+          if (onboardSignIn) { onboardSignIn = false; void panel.begin(provider); }
+        },
       );
     },
   }, () => hub.getState() === "connected");
