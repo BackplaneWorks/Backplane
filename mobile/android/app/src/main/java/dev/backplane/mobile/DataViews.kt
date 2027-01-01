@@ -699,11 +699,12 @@ internal fun FileChip(name: String, modifier: Modifier = Modifier, remove: (() -
     }
 }
 
-/** The composer's model chip: the hub's "claude / opus / high" in a line box; a tap opens the picker. */
+/** The composer's model chip: the hub's "claude / opus / high" in a line box; a tap opens the picker, held it shows the [favorites] under the same finger. */
 @Composable
-internal fun ModelChip(text: String, tag: String, modifier: Modifier = Modifier, provider: String = "", resetAt: Long = 0, onClick: () -> Unit) {
+internal fun ModelChip(text: String, tag: String, modifier: Modifier = Modifier, provider: String = "", resetAt: Long = 0, favorites: FavoriteMenuState? = null, onClick: () -> Unit) {
     val pv = remember(provider, text) { provider.ifEmpty { ProviderMarks.providerOfChip(text) } }
-    Box(modifier.height(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable(onClick = onClick).padding(horizontal = 10.dp).testTag(tag), contentAlignment = Alignment.CenterStart) {
+    Box(modifier.height(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).then(if (favorites != null) Modifier.favoritePress(favorites) else Modifier).clickable(onClick = onClick).padding(horizontal = 10.dp).testTag(tag), contentAlignment = Alignment.CenterStart) {
+        favorites?.let { FavoriteMenu(it) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (pv.isNotEmpty()) ProviderMark(pv, 14.dp)
             val parts = text.split(" / ", limit = 3)
@@ -2104,7 +2105,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             }
             if (!chrome.inlineComposer) {
                 Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) ModelChip(thread.chip.ifEmpty { "${thread.provider} / ${thread.model.ifEmpty { Msg.common_default }}" }, "thread.model", Modifier.weight(1f), provider = thread.provider, resetAt = thread.chipResetAt) { models = true } else Spacer(Modifier.weight(1f))
+                    if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) ModelChip(thread.chip.ifEmpty { "${thread.provider} / ${thread.model.ifEmpty { Msg.common_default }}" }, "thread.model", Modifier.weight(1f), provider = thread.provider, resetAt = thread.chipResetAt, favorites = rememberFavoriteMenu(id, { models = true }, { notice = it })) { models = true } else Spacer(Modifier.weight(1f))
                     if (DataClient.has("plan") && planMode != null) {
                         val pcol = if (planActive) planTint else dcs.onSurfaceVariant
                         Box(

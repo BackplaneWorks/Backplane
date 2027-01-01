@@ -55,6 +55,8 @@ final class AppSettings {
 // A tap's feedback, unless it is switched off (read straight from the
 // defaults: the plot view calls it off the main actor)
 enum Haptics {
+    static var on: Bool { UserDefaults.standard.object(forKey: "app.haptics") as? Bool ?? true }
+
     static func impact(_ style: UIImpactFeedbackGenerator.FeedbackStyle = .medium) {
         guard UserDefaults.standard.object(forKey: "app.haptics") as? Bool ?? true else { return }
         UIImpactFeedbackGenerator(style: style).impactOccurred()

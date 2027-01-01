@@ -76,7 +76,7 @@ run_outbox() {
 
 # Start outbox (swift test) early since it is the longest single test.
 run_outbox
-run wire-json WireJSONTests.swift "" WireJSON.swift DataModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
+run wire-json WireJSONTests.swift "" WireJSON.swift DataModels.swift FavoriteModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
 run surface SurfaceTests.swift "" ../Shared/Glance.swift ../Shared/WidgetBlueprint.swift ../Shared/HubWire.swift ../Shared/SurfaceVault.swift ../Shared/SurfaceRoute.swift ../Shared/FocusFilter.swift ../Shared/HomeActions.swift ../Shared/ShareJob.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run hub-list HubListTests.swift "$ROOT/test/mobile/hubs_cases.json" HubList.swift
 run hub-alerts HubAlertsTests.swift "" Hub.swift AppIdentity.swift HubList.swift EnterpriseLogic.swift
@@ -123,6 +123,7 @@ run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.
 run thread-scroll-logic ThreadScrollLogicTests.swift "$ROOT/mobile/ios/Backplane/DataViews.swift" ThreadScrollLogic.swift
 run duo-layout DuoLayoutTests.swift "" DuoLayout.swift DuoSplit.swift
 run composer-shape ComposerShapeTests.swift "" ComposerShape.swift
+run favorite-models FavoriteModelsTests.swift "$ROOT/test/mobile/favorite_models_cases.json" FavoriteModels.swift
 run duo-split DuoSplitTests.swift "" DuoSplit.swift
 run box-select BoxSelectTests.swift "" BoxSelect.swift
 run connect-lifecycle ConnectLifecycleTests.swift "" ConnectLifecycle.swift
@@ -130,7 +131,7 @@ run settings-model SettingsModelTests.swift "" SettingsModel.swift
 run live-paras LiveParasTests.swift "" LiveParas.swift
 run spoken-answer SpokenAnswerTests.swift "" SpokenAnswer.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run spoken-turn SpokenTurnTests.swift "" SpokenTurn.swift SpokenAnswer.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
-run snapshot-store SnapshotStoreTests.swift "" SnapshotStore.swift DataModels.swift HomeModel.swift WireJSON.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
+run snapshot-store SnapshotStoreTests.swift "" SnapshotStore.swift DataModels.swift HomeModel.swift WireJSON.swift FavoriteModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
 
 wait
 

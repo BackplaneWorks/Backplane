@@ -303,13 +303,13 @@ fun parseMemory(o: JSONObject?) = o?.takeIf { it.has("total") }?.let { DMemory(i
 // the picker under the composer (`thread.picker`): sections the hub lists, drawn in order; a press is `thread.pick`
 data class DChoice(val label: String, val value: String, val on: Boolean, val ok: Boolean, val why: String, val cost: String = "", val note: String = "") // cost: a speed detent's against Normal; note: CLI description (e.g. Codex effort note)
 data class DPickerSection(val title: String, val action: String, val choices: List<DChoice>, val dial: Boolean = false) // dial: the speed dial (issue #1166)
-data class DPicker(val chip: String, val sections: List<DPickerSection>)
+data class DPicker(val chip: String, val sections: List<DPickerSection>, val favorites: List<DFavorite>? = null) // favorites: the starred models (`models.favorites`, the same on every machine and client); null from a hub that keeps none
 /** What a new thread will run with, chosen before it exists. */
 data class DNewThreadChoice(val provider: String? = null, val model: String? = null, val effort: String? = null, val runtime: String? = null, val speed: String? = null) {
     fun set(action: String, value: String) = when (action) { "provider" -> copy(provider = value, model = "", effort = "", speed = ""); "model" -> copy(model = value); "effort" -> copy(effort = value); "speed" -> copy(speed = value); else -> copy(runtime = value) }
     fun into(p: JSONObject, skipEmpty: Boolean = false): JSONObject { listOf("provider" to provider, "model" to model, "effort" to effort, "runtime" to runtime, "speed" to speed).forEach { (k, v) -> if (v != null && (v.isNotEmpty() || !skipEmpty)) p.put(k, v) }; return p }
 }
-fun parsePicker(o: JSONObject) = DPicker(o.str("chip"), o.optJSONArray("sections").list { s -> DPickerSection(s.str("title"), s.str("action"), s.optJSONArray("choices").list { c -> DChoice(c.str("label").ifEmpty { c.str("value") }, c.str("value"), c.optBoolean("on"), c.optBoolean("ok", true), c.str("why"), c.str("cost"), c.str("note")) }, s.optBoolean("dial")) })
+fun parsePicker(o: JSONObject) = DPicker(o.str("chip"), o.optJSONArray("sections").list { s -> DPickerSection(s.str("title"), s.str("action"), s.optJSONArray("choices").list { c -> DChoice(c.str("label").ifEmpty { c.str("value") }, c.str("value"), c.optBoolean("on"), c.optBoolean("ok", true), c.str("why"), c.str("cost"), c.str("note")) }, s.optBoolean("dial")) }, o.optJSONArray("favorites")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map(::parseFavorite) })
 /** Multi-word case-insensitive filter shared by composer and swarm model pickers (never truncates; normalizes version hyphens and dots with digit boundaries). */
 object ModelFilter {
     private fun isAsciiDigit(c: Char): Boolean = c in '0'..'9'

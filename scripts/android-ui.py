@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # usage: android-ui.py dump|find TEXT|has TEXT|count TEXT  (reads the emulator's UI via uiautomator)
+# UI_WINDOWS=1: every window, also a popup that leaves the keyboard its focus (else the focused one only)
 import subprocess, sys, re, os
 import xml.etree.ElementTree as ET
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 emu = ROOT + "/scripts/android-emu.sh"
 def dump():
-    subprocess.run([emu, "adb", "shell", "uiautomator", "dump", "/sdcard/ui.xml"], capture_output=True)
+    subprocess.run([emu, "adb", "shell", "uiautomator", "dump", *(["--windows"] if os.environ.get("UI_WINDOWS") else []), "/sdcard/ui.xml"], capture_output=True)
     x = subprocess.run([emu, "adb", "shell", "cat", "/sdcard/ui.xml"], capture_output=True, text=True).stdout
     try: return ET.fromstring(x[x.index("<?xml"):] if "<?xml" in x else x)
     except Exception: return None

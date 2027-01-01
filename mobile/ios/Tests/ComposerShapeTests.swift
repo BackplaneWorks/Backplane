@@ -5,8 +5,8 @@ var passed = 0, failed = 0
 func check(_ cond: Bool, _ name: String, _ got: Any = "") { if cond { passed += 1 } else { failed += 1; print("FAIL \(name): got \(got)") } }
 typealias S = ComposerShape
 
-// the widths it is used at: half an open Duo and a phone; the cover; a Duo on its side
-for (w, room) in [(300, .narrow), (390, .narrow), (419, .narrow), (420, .medium), (466, .medium), (559, .medium), (560, .wide), (626, .wide), (867, .wide)] as [(CGFloat, S.Room)] {
+// the widths it is used at: half an open Duo and a small phone; the cover beside its camera (382) and phones; a Duo on its side
+for (w, room) in [(300, .narrow), (375, .narrow), (376, .medium), (382, .medium), (390, .medium), (466, .medium), (559, .medium), (560, .wide), (626, .wide), (867, .wide)] as [(CGFloat, S.Room)] {
     check(S.room(w) == room, "room \(w)", S.room(w))
 }
 
@@ -24,7 +24,7 @@ check(!rest.row && rest.model == .chip && rest.meter && !rest.swaps, "at rest", 
 let open = S(room: .wide, typing: false, dense: false)
 check(open.row && open.model == .chip && open.meter && !open.swaps, "open Duo at rest", open)
 // the model never goes missing: by name, by mark or in the menu
-check(S(room: .narrow, typing: true, dense: false).model == .menu, "a phone's model is in the menu while typing")
+check(S(room: .narrow, typing: true, dense: false).model == .menu, "a small phone's model is in the menu while typing")
 check(S(room: .medium, typing: false, dense: true).model == .mark, "the cover has the maker's mark")
 check(S(room: .narrow, typing: true, dense: false).swaps && !S(room: .wide, typing: true, dense: true).swaps, "the mic gives Send its place only where it is narrow")
 // a row is 44 pt with its padding, and no press area is smaller

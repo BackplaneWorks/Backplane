@@ -3398,6 +3398,7 @@ gpui.picker.speed.normal.only	{model} runs at Normal speed only	{model}は標準
 gpui.picker.favorites	Favorites	お気に入り	Favoritos
 gpui.picker.favorite.add	Add to favorites	お気に入りに追加	Añadir a favoritos
 gpui.picker.favorite.remove	Remove from favorites	お気に入りから外す	Quitar de favoritos
+model.favorites.none	No favorites yet: star models in the picker	お気に入りはまだありません。モデル一覧で星を付けてください	Aún no hay favoritos: marca modelos en el selector
 gpui.speed.normal	Normal	標準	Normal
 gpui.speed.fast	Fast	高速	Rápido
 gpui.speed.ultrafast	UltraFast	超高速	Ultrarrápido

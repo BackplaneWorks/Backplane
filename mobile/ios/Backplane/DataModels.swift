@@ -674,8 +674,9 @@ struct DPickerSection: Decodable, Identifiable {
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); title = c.str(.title); action = c.str(.action); choices = (try? c.decode([DChoice].self, forKey: .choices)) ?? []; dial = c.bool(.dial) }
 }
 struct DPicker: Decodable { var chip: String; var sections: [DPickerSection]
-    enum CodingKeys: String, CodingKey { case chip, sections }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); chip = c.str(.chip); sections = (try? c.decode([DPickerSection].self, forKey: .sections)) ?? [] } }
+    var favorites: [DFavorite]? // the starred models (`models.favorites`, the same on every machine and client); nil from a hub that keeps none
+    enum CodingKeys: String, CodingKey { case chip, sections, favorites }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); chip = c.str(.chip); sections = (try? c.decode([DPickerSection].self, forKey: .sections)) ?? []; favorites = try? c.decode([DFavorite].self, forKey: .favorites) } }
 struct DPickerReply: Decodable { var picker: DPicker }
 /// Buy it (feature buy, `thread.buy`): the desktop header's button for a thread, in the hub's words; `order.buy` answers the buy thread made.
 struct DBuy: Decodable, Equatable { var label = ""; var tip = ""
