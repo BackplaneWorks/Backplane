@@ -11,7 +11,7 @@
 #   * --restart unless-stopped: they come back with the machine. Nothing is a cache GitHub holds: /ci/cache stays on this disk, sccache within --sccache-gb.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-count=2; cpu_pct=75; mem_pct=40; prefix=linux; state=$HOME/bp-ci-runners; sccache_gb=12; min_free_gb=20; dry=0; light=1
+count=1; cpu_pct=75; mem_pct=40; prefix=linux; state=$HOME/bp-ci-runners; sccache_gb=12; min_free_gb=20; dry=0; light=1
 die() { echo "up-ci: $*" >&2; exit 1; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -48,6 +48,7 @@ PATH=/ci/cache/cargo/bin:/opt/android-sdk/platform-tools:/opt/android-sdk/emulat
 LANG=C.UTF-8
 EOF
 chmod 644 "$state/hooks/env" "$state/hooks/runner-guard.roles"
+[ "$mem_mb" -ge 14000 ] || echo "up-ci: WARNING: ${mem_mb} MiB a runner: compiling the hub takes more than 9 GB; fewer runners or a higher --mem-pct" >&2
 echo "up-ci: $count runner(s) ${prefix}-ci-1..$count, each $cpus CPUs, ${mem_mb} MiB, cargo -j $jobs"
 run docker build -q -t "$image" -f "$here/Dockerfile.ci" "$here"
 kvm=(); [ ! -e /dev/kvm ] || kvm=(--device /dev/kvm --group-add "$(stat -c %g /dev/kvm)")   # the Android emulator

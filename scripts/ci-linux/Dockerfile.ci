@@ -32,6 +32,9 @@ RUN set -eu; mkdir -p $ANDROID_HOME/cmdline-tools; cd /tmp; \
     yes | $S --licenses > /dev/null; \
     $S --install platform-tools "platforms;android-36" "platforms;android-34" "build-tools;36.0.0" "build-tools;35.0.0" emulator "system-images;android-34;google_apis;x86_64" > /dev/null
 ENV PATH=/opt/android-sdk/platform-tools:/opt/android-sdk/emulator:/opt/android-sdk/cmdline-tools/latest/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Node by pinned sha256: Ubuntu's own is older than Playwright and the e2e scripts take
+RUN set -eu; cd /tmp; curl -sSfLo n.txz https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz; \
+    echo "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17  n.txz" | sha256sum -c -; tar -xJf n.txz -C /usr/local --strip-components=1 --no-same-owner --exclude='*.md' --exclude=LICENSE; rm n.txz; node --version
 # the SDK stays root's: a job reads it and cannot change it for the next one
 RUN useradd -m -u $UID -s /bin/bash bp-ci && rm -rf /tmp/* /tmp/.[!.]*
 COPY entrypoint-ci.sh /opt/bp/entrypoint-ci.sh
