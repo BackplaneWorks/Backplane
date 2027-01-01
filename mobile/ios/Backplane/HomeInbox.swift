@@ -1,0 +1,455 @@
+import SwiftUI
+
+// Home as an inbox: what needs the person first, each request answered where it stands; then what runs; then the hub's other lists. Projects and the crew are
+// one press away in the switch at the top. Bub, search and New stay at the bottom, under the thumb. The hub decides what is in each list and its order.
+
+/// The three things home can show. The raw values are the hub's pane names, so a link that asks for a pane finds its place.
+enum HomeScope: String, CaseIterable, Identifiable {
+    case now = "focus", projects, crew
+    var id: String { rawValue }
+}
+
+/// What a press on home does, handed in by the screen that owns the navigation.
+struct HomeDoor {
+    var thread: (String) -> Void
+    var swarm: (String, String) -> Void      // room id, name
+    var project: (String, String) -> Void    // key, title
+    var search: () -> Void
+    var focus: () -> Void
+}
+
+private enum InboxLook {
+    static let page = BackplaneDesign.color(0xf1f0ec, 0x0d0f12)
+    static let card = BackplaneDesign.color(0xffffff, 0x171b21)
+    static let gutter: CGFloat = 16
+    static let radius: CGFloat = 16
+    /// Requests shown whole; the rest are rows until asked for.
+    static let whole = 2
+    static let running = 5
+}
+
+// MARK: the screen
+
+struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
+    @Bindable var client: DataClient
+    @Binding var scope: String
+    let bub: DBot?
+    let bubAsks: Bool
+    let selected: String
+    /// Beside an open page: narrower, and the page beside it holds the requests in full.
+    let beside: Bool
+    /// The system's bar at the side of a folded Duo already holds Bub, search and New.
+    let barAtSide: Bool
+    let focusOn: Bool
+    let door: HomeDoor
+    @ViewBuilder let top: () -> Top
+    @ViewBuilder let projects: () -> Projects
+    @ViewBuilder let crew: () -> Crew
+    @ViewBuilder let newMenu: () -> NewMenu
+    @State private var center = SurfaceCenter.shared
+    @State private var allNeeds = false
+    @State private var allRunning = false
+    @Environment(\.dynamicTypeSize) private var size
+
+    private var current: HomeScope { HomeScope(rawValue: scope) ?? .now }
+    private var scopes: [HomeScope] {
+        let hub = client.sideTabs.compactMap { HomeScope(rawValue: $0.id) }
+        return hub + HomeScope.allCases.filter { !hub.contains($0) }
+    }
+
+    var body: some View {
+        let feed = HomeFeed(client: client)
+        List {
+            top()
+            if current == .now { InboxTitle(needs: needsCount(feed), running: feed.running.count, small: beside).inboxRow() }
+            picker.inboxRow(top: 2, bottom: 10)
+            switch current {
+            case .now: now(feed)
+            case .projects: projects()
+            case .crew: crew()
+            }
+            Color.clear.frame(height: 8).inboxRow()
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+        .environment(\.defaultMinListRowHeight, 1)
+        .background(InboxLook.page)
+        .refreshable { await client.refresh() }
+        .accessibilityIdentifier("home.inbox")
+        .safeAreaInset(edge: .bottom, spacing: 0) { if !barAtSide { bar } }
+    }
+
+    private var picker: some View {
+        Picker(Tr.t("Tabs"), selection: $scope) {
+            ForEach(scopes) { s in Text(title(s)).tag(s.rawValue) }
+        }
+        .pickerStyle(.segmented)
+        .onChange(of: scope) { Haptics.impact(.light) }
+        .accessibilityIdentifier("home.scope")
+    }
+    private func title(_ s: HomeScope) -> String {
+        let t = client.sideTabs.first { $0.id == s.rawValue }?.title ?? ""
+        if !t.isEmpty { return streamed(Tr.t(t)) }
+        switch s {
+        case .now: return Tr.t("Focus")
+        case .projects: return Tr.t("Projects")
+        case .crew: return Tr.t("Crew")
+        }
+    }
+
+    // MARK: now
+
+    private func needsCount(_ feed: HomeFeed) -> Int {
+        Home.needsBadge(feed.needs.count + feed.waitingBots.count + elsewhere(feed).count, prompt: client.secondPrompt?.card != nil, conflicts: client.memoryCards.count)
+    }
+    /// The request a row stands for, when the hub sent its words: it can be answered here.
+    private func ask(_ thread: String) -> Overview.AskAt? {
+        center.overview.asks.first { $0.hub == client.usingKey && $0.ask.thread == thread }
+    }
+    /// Requests on the other paired hubs, which this hub's lists do not hold.
+    private func elsewhere(_ feed: HomeFeed) -> [Overview.AskAt] { center.overview.asks.filter { $0.hub != client.usingKey } }
+
+    @ViewBuilder private func now(_ feed: HomeFeed) -> some View {
+        needs(feed)
+        if focusOn { DataFocusHomeEntry(client: client, onOpen: door.focus).inboxRow(side: 0) }
+        running(feed.running)
+        ForEach(rest) { s in rows(of: s) }
+    }
+
+    @ViewBuilder private func needs(_ feed: HomeFeed) -> some View {
+        let shown = beside ? 0 : InboxLook.whole
+        if let prompt = client.secondPrompt?.card { DataSecondPromptCard(client: client, card: prompt).inboxCard().inboxRow() }
+        ForEach(client.memoryCards) { DataMemoryConflictCard(client: client, card: $0).inboxCard().inboxRow() }
+        ForEach(Array(feed.needs.enumerated()), id: \.element.id) { i, r in
+            if let room = r.swarmRoom, let n = r.need {
+                DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { door.swarm(room, r.title) }, openThread: door.thread)
+                    .inboxCard().inboxRow()
+            } else if i < shown || allNeeds {
+                NeedCard(r: r, ask: ask(r.id)) { open(r) }.inboxRow().threadPress(r, client, door)
+            } else {
+                line(r)
+            }
+        }
+        if !allNeeds && !beside && feed.needs.count > shown { more(feed.needs.count - shown, id: "home.needs.more") { allNeeds = true } }
+        ForEach(feed.waitingBots) { b in
+            InboxLine(title: b.name, word: Tr.t("Needs you"), tone: "bad", place: "", time: "", chosen: b.thread == selected) { door.thread(b.thread) }.inboxRow()
+        }
+        ForEach(elsewhere(feed)) { a in
+            VStack(alignment: .leading, spacing: 10) { AskText(a: a, lines: 3); AskButtons(a: a) }
+                .padding(InboxLook.gutter).frame(maxWidth: .infinity, alignment: .leading).inboxCard().inboxRow()
+        }
+    }
+
+    @ViewBuilder private func running(_ all: [DSecRow]) -> some View {
+        if !all.isEmpty {
+            InboxHead(title: Tr.t("Running"), count: all.count).inboxRow()
+            ForEach(allRunning ? all : Array(all.prefix(InboxLook.running))) { line($0) }
+            if !allRunning && all.count > InboxLook.running { more(all.count - InboxLook.running, id: "home.running.more") { allRunning = true } }
+        }
+    }
+
+    /// The hub's other lists on this tab, in its order.
+    private var rest: [DSection] {
+        client.sections.filter { Home.tab(section: $0.id, kind: $0.kind, tab: $0.tab) == .inbox && $0.id != "needs" && $0.id != "running" }
+    }
+
+    @ViewBuilder private func rows(of s: DSection) -> some View {
+        if s.kind == "note" {
+            DataNoteSection(s: s, onHeadAct: act).inboxRow(side: 0)
+        } else {
+            InboxHead(title: SidebarText.section(s.title, id: s.id), count: s.count, open: s.fold ? s.open : nil, act: s.headAction, toggle: { client.toggleSection(s.toggle) }, press: act)
+                .inboxRow().accessibilityIdentifier("data.section." + s.id)
+            ForEach(s.rows) { r in
+                if s.kind == "agenda" {
+                    InboxLine(title: r.title, word: Tr.t(r.status), tone: "", place: r.project, time: r.when, symbol: r.kind == "reminder" ? "bell" : "checklist", chosen: false) { open(r) }
+                        .disabled(r.nav.isEmpty).inboxRow()
+                } else { line(r) }
+            }
+            if s.more > 0 && !s.toggle.isEmpty { more(s.more, id: "home.more." + s.id) { client.toggleSection(s.toggle) } }
+        }
+    }
+    private func act(_ a: DSecAction) { Task { await client.rowAct(a.action, a.value) } }
+
+    private func line(_ r: DSecRow) -> some View {
+        InboxLine(r: r, chosen: !selected.isEmpty && (r.nav == selected || r.swarmRoom == selected), press: act) { open(r) }
+            .inboxRow().threadPress(r, client, door)
+    }
+    private func open(_ r: DSecRow) {
+        if r.off { return }
+        if let room = r.swarmRoom { door.swarm(room, r.title) }
+        else if r.nav.hasPrefix("@room:") { door.swarm(String(r.nav.dropFirst(6)), r.title) }
+        else if r.kind == "wait" || r.kind == "project" { if let k = [r.projectKey, r.key].first(where: { !$0.isEmpty }) { door.project(k, r.title) } }
+        else if !r.nav.isEmpty { door.thread(r.nav) }
+    }
+    private func more(_ n: Int, id: String, _ show: @escaping () -> Void) -> some View {
+        Button { withAnimation(.snappy(duration: 0.25)) { show() } } label: {
+            Text(Tr.gpui_mgmt_checks_more(n: n)).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.accentText)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).inboxRow().accessibilityIdentifier(id)
+    }
+
+    // MARK: the bar under the thumb
+
+    private var bar: some View {
+        HStack(spacing: 10) {
+            if let b = bub {
+                Button { door.thread(b.thread) } label: {
+                    Group {
+                        if client.has("cats") { DBouncingBotCat(client: client, look: b.look, color: b.color, size: 34, bouncing: bubAsks) }
+                        else { Text(verbatim: "@").dmono(18, bold: true).foregroundStyle(BackplaneDesign.accent) }
+                    }
+                    .frame(width: 50, height: 50).background(InboxLook.card, in: Circle())
+                    .overlay(alignment: .topTrailing) { if bubAsks { Circle().fill(BackplaneDesign.bad).frame(width: 10, height: 10).offset(x: -3, y: 3) } }
+                }
+                .accessibilityLabel(streamed(b.name)).accessibilityValue(bubAsks ? Tr.t("Needs you") : "").accessibilityIdentifier("data.home.bub")
+            }
+            if client.has("search") {
+                Button(action: door.search) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium))
+                        Text(Tr.t("Search")).dui(16).lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, minHeight: 50).background(InboxLook.card, in: Capsule()).contentShape(Capsule())
+                }
+                .accessibilityLabel(Tr.t("Search")).accessibilityIdentifier("data.home.search")
+            } else { Spacer(minLength: 0) }
+            Menu { newMenu() } label: {
+                Image(systemName: "plus").font(.system(size: 20, weight: .semibold)).foregroundStyle(BackplaneDesign.onAccent)
+                    .frame(width: 50, height: 50).background(BackplaneDesign.accent, in: Circle()).contentShape(Circle())
+            }
+            .accessibilityLabel(Tr.t("New")).accessibilityIdentifier("data.new")
+        }
+        .buttonStyle(.plain).dChromeCap()
+        .shadow(color: .black.opacity(0.10), radius: 10, y: 3)
+        .padding(.horizontal, InboxLook.gutter).padding(.vertical, 8)
+        .background { LinearGradient(colors: [InboxLook.page.opacity(0), InboxLook.page], startPoint: .top, endPoint: .center).ignoresSafeArea(edges: .bottom) }
+    }
+}
+
+// MARK: pieces
+
+/// The state of the work in one line: how many things wait, and what runs.
+private struct InboxTitle: View {
+    let needs: Int
+    let running: Int
+    let small: Bool
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(needs > 0 ? Tr.surface_needs_count(n: needs) : Tr.t("All clear"))
+                .dui(small ? 22 : 30, weight: .bold).foregroundStyle(BackplaneDesign.text).contentTransition(.numericText())
+            Text(running > 0 ? Tr.ios_sections_running(n: running) : Tr.t("Nothing is running."))
+                .dui(15).foregroundStyle(BackplaneDesign.dim)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
+        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader).accessibilityIdentifier("home.title")
+    }
+}
+
+/// A list's head: a word in plain case, its count, and the one thing the hub offers to do with the whole list.
+private struct InboxHead: View {
+    let title: String
+    let count: Int
+    /// nil for a list that does not fold
+    var open: Bool?
+    var act: DSecAction?
+    var toggle: () -> Void = {}
+    var press: (DSecAction) -> Void = { _ in }
+    var body: some View {
+        HStack(spacing: 8) {
+            if let open {
+                Button(action: toggle) { HStack(spacing: 8) { words; Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim) }.frame(minHeight: 44).contentShape(Rectangle()) }
+                    .buttonStyle(.plain)
+            } else { words.frame(minHeight: 44) }
+            Spacer(minLength: 4)
+            if let act, !act.label.isEmpty {
+                Button(streamed(Tr.t(act.label))) { press(act) }.dui(15, weight: .medium).foregroundStyle(BackplaneDesign.accentText)
+                    .buttonStyle(.plain).frame(minWidth: 44, minHeight: 44)
+            }
+        }
+        .padding(.top, 10).dChromeCap()
+    }
+    private var words: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(title).dui(20, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
+            Text(verbatim: "\(count)").dui(17).foregroundStyle(BackplaneDesign.dim)
+        }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// One thing that waits on the person: whose, what it asks, and the answer.
+private struct NeedCard: View {
+    let r: DSecRow
+    let ask: Overview.AskAt?
+    let open: () -> Void
+    private var place: String { [r.project, r.mark.map { dAway($0.short, $0.away) } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") }
+    private var words: String { [ask?.ask.quick ?? "", ask?.ask.text ?? "", r.detail, r.next].first { !$0.isEmpty } ?? "" }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button(action: open) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        if let p = r.pill { Label(Tr.t(p.label), systemImage: p.symbol).labelStyle(.titleAndIcon).dui(13, weight: .semibold).foregroundStyle(dGlyphColor(p.tone)).fixedSize() }
+                        Text(place).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(r.ago).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize()
+                    }.dChromeCap()
+                    Text(r.title).dui(17, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(3)
+                    if !words.isEmpty {
+                        if ask?.ask.approval == true {
+                            Text(words).dmono(13).foregroundStyle(BackplaneDesign.secondaryText).lineLimit(4)
+                                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(InboxLook.page, in: RoundedRectangle(cornerRadius: 10))
+                        } else { Text(words).dui(15).foregroundStyle(BackplaneDesign.secondaryText).lineLimit(4) }
+                    }
+                }
+                .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
+            if let ask { AskButtons(a: ask) }
+        }
+        .padding(InboxLook.gutter).inboxCard().opacity(r.off ? 0.55 : 1)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("home.need." + r.id)
+    }
+}
+
+/// A thread in one or two lines: its name leads, its state and place follow.
+private struct InboxLine: View {
+    let title: String
+    let word: String
+    let tone: String
+    let place: String
+    let time: String
+    var symbol = ""
+    var unread = false
+    var pinned = false
+    var detail = ""
+    var refs: [DSecRef] = []
+    var actions: [DSecAction] = []
+    var faded = false
+    let chosen: Bool
+    var press: (DSecAction) -> Void = { _ in }
+    let open: () -> Void
+    @Environment(\.openURL) private var openURL
+    @Environment(\.dynamicTypeSize) private var size
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button(action: open) {
+                HStack(alignment: .top, spacing: 12) {
+                    mark.frame(width: 20, height: 22)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(title).dui(16, weight: unread || tone == "bad" ? .semibold : .regular).foregroundStyle(BackplaneDesign.text).lineLimit(size.isAccessibilitySize ? 4 : 2)
+                            if pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(BackplaneDesign.dim).accessibilityLabel(Tr.t("Pinned")) }
+                        }
+                        if !under.isEmpty { Text(under).dui(13).foregroundStyle(tone == "bad" ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(size.isAccessibilitySize ? 3 : 1) }
+                    }
+                    Spacer(minLength: 4)
+                    if !size.isAccessibilitySize { Text(time).dui(13).monospacedDigit().foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize().dChromeCap() }
+                }
+                .multilineTextAlignment(.leading).padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if !refs.isEmpty || !actions.isEmpty {
+                FlowRow(spacing: 8) {
+                    ForEach(refs.prefix(3)) { ref in
+                        if let u = URL(string: ref.url), !ref.url.isEmpty { Button(ref.label) { openURL(u) }.buttonStyle(DButton(compact: true)) }
+                        else if !ref.label.isEmpty { Text(ref.label).dui(13).foregroundStyle(BackplaneDesign.dim) }
+                    }
+                    ForEach(Array(actions.enumerated()), id: \.element.id) { i, a in Button(streamed(Tr.t(a.label))) { press(a) }.buttonStyle(DButton(primary: i == 0)) }
+                }.padding(.leading, 32).padding(.bottom, 8)
+            }
+        }
+        .opacity(faded ? 0.55 : 1)
+        .padding(.horizontal, 10).padding(.horizontal, -10)
+        .background { if chosen { RoundedRectangle(cornerRadius: 10).fill(BackplaneDesign.accent.opacity(0.14)).padding(.horizontal, -8) } }
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+    /// The state as a word, so colour never says it alone; then what it does and where.
+    private var under: String { [word, detail, place, size.isAccessibilitySize ? time : ""].filter { !$0.isEmpty }.joined(separator: " · ") }
+    @ViewBuilder private var mark: some View {
+        if tone == "run" { RunningMark() }
+        else if !symbol.isEmpty { Image(systemName: symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(dGlyphColor(tone)) }
+        else if unread { Circle().fill(BackplaneDesign.accent).frame(width: 9, height: 9) }
+        else { Circle().strokeBorder(BackplaneDesign.line, lineWidth: 1.5).frame(width: 9, height: 9) }
+    }
+}
+extension InboxLine {
+    init(r: DSecRow, chosen: Bool, press: @escaping (DSecAction) -> Void, open: @escaping () -> Void) {
+        let snoozed = !r.wake.isEmpty
+        let pill = snoozed ? nil : r.pill
+        var place = [r.project]
+        if r.kind == "swarm" && r.members > 0 { place.append(r.working > 0 ? "\(r.working)/\(r.members)" : "\(r.members)") }
+        if let m = r.mark { place.append(dAway(m.short, m.away)) }
+        let wait = [r.waitTag, r.waitWhen].filter { !$0.isEmpty }.map { Tr.t($0) }.joined(separator: " · ")
+        self.init(title: r.title, word: snoozed ? Tr.t("Snoozed") : !wait.isEmpty ? wait : pill?.tone == "run" ? "" : pill.map { Tr.t($0.label) } ?? "",
+                  tone: snoozed ? "" : r.waitOver ? "bad" : pill?.tone ?? "", place: place.filter { !$0.isEmpty }.joined(separator: " · "),
+                  time: snoozed ? Tr.mobile_snooze_wakes(time: r.ago) : r.ago, symbol: snoozed || r.kind == "wait" ? "clock" : r.glyph.isEmpty ? "" : dGlyphSymbol(r.glyph),
+                  unread: r.unread, pinned: r.pinned, detail: [r.detail, r.next].first { !$0.isEmpty } ?? "", refs: r.refs, actions: r.actions, faded: r.off || r.faded, chosen: chosen, press: press, open: open)
+    }
+}
+
+/// Work going on: a dot with a slow ring. Still under Reduce Motion.
+private struct RunningMark: View {
+    @Environment(\.accessibilityReduceMotion) private var still
+    @State private var out = false
+    var body: some View {
+        ZStack {
+            Circle().stroke(BackplaneDesign.accent, lineWidth: 1.5).frame(width: 9, height: 9).scaleEffect(out ? 2 : 1).opacity(out ? 0 : 0.7)
+            Circle().fill(BackplaneDesign.accent).frame(width: 9, height: 9)
+        }
+        .onAppear { if !still { withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) { out = true } } }
+        .accessibilityLabel(Tr.t("Working"))
+    }
+}
+
+// MARK: the open half of an unfolded Duo
+
+/// Before a thread is open beside the list: the requests in full, as wide as they read well, so the unfolded screen answers them without opening anything.
+struct HomeInboxDetail: View {
+    @Bindable var client: DataClient
+    let door: HomeDoor
+    @State private var center = SurfaceCenter.shared
+    var body: some View {
+        let feed = HomeFeed(client: client)
+        let asks = center.overview.asks
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: 12, alignment: .top)], alignment: .leading, spacing: 12) {
+                ForEach(feed.needs.filter { $0.need == nil }) { r in
+                    NeedCard(r: r, ask: asks.first { $0.hub == client.usingKey && $0.ask.thread == r.id }) {
+                        if let room = r.swarmRoom { door.swarm(room, r.title) } else if !r.off, !r.nav.isEmpty { door.thread(r.nav) }
+                    }
+                }
+            }.padding(InboxLook.gutter)
+            if !feed.recent.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    InboxHead(title: Tr.t("Recent"), count: feed.recent.count)
+                    ForEach(feed.recent.prefix(12)) { t in
+                        InboxLine(title: t.title, word: "", tone: "", place: client.projects.first { $0.id == t.project }?.title ?? "", time: dAgo(t.updatedAt), unread: feed.unreadIDs.contains(t.id), chosen: false) { door.thread(t.id) }
+                    }
+                }.padding(.horizontal, InboxLook.gutter)
+            }
+        }
+        .background(InboxLook.page).accessibilityIdentifier("home.inbox.detail")
+    }
+}
+
+// MARK: row dressing
+
+private extension View {
+    func inboxRow(side: CGFloat = InboxLook.gutter, top: CGFloat = 0, bottom: CGFloat = 0) -> some View {
+        listRowInsets(EdgeInsets(top: top, leading: side, bottom: bottom, trailing: side)).listRowSeparator(.hidden).listRowBackground(InboxLook.page)
+    }
+    func inboxCard() -> some View {
+        background(InboxLook.card, in: RoundedRectangle(cornerRadius: InboxLook.radius, style: .continuous)).padding(.bottom, 10)
+    }
+    /// A thread row's swipes and its long press, with its project first: the name is no small target inside the row any more.
+    func threadPress(_ r: DSecRow, _ client: DataClient, _ door: HomeDoor) -> some View {
+        rowSwipes(r, client).contextMenu {
+            if !r.projectKey.isEmpty { Button(streamed(r.project), systemImage: "folder") { door.project(r.projectKey, r.project) } }
+            DSectionThreadMenu(r: r, client: client)
+        }
+    }
+}
