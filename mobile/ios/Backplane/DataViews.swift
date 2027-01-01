@@ -539,7 +539,7 @@ struct DataThreadsView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(Kit.ground, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         } else if role == .detail && bench {
-            HomeBenchDetail(client: client, door: homeDoor)
+            HomeBenchDetail(client: client, bub: bub, door: homeDoor, newThread: { newThread = client.projects.first { $0.id != Home.chats }?.id ?? Home.chats })
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(Kit.ground, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         } else if role == .detail {

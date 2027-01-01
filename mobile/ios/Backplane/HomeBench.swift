@@ -63,6 +63,8 @@ struct HomeBench: View {
     @State private var open = Set<String>()
     @State private var asksShown = false
     @State private var stopping: DSecRow?
+    /// Beside a viewer on an unfolded Duo the list is 184 to 200 pt wide: symbols and counts there, no words in a bar.
+    @State private var narrow = false
 
     private var lists: [DSection] {
         client.sections.filter { Home.tab(section: $0.id, kind: $0.kind, tab: $0.tab) == .inbox && $0.id != "needs" && $0.id != "running" }
@@ -101,6 +103,7 @@ struct HomeBench: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { foot(asks) }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 280 } action: { narrow = $0 }
         .sheet(isPresented: $asksShown) { BenchAsksPage(client: client, door: door) }
         .confirmationDialog(Tr.surface_car_stop_ask(title: streamed(stopping?.title ?? "")), isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible) {
             Button(Tr.t("Stop"), role: .destructive) { if let r = stopping { Task { await center.stop(client.usingKey, thread: r.id) } } }
@@ -180,10 +183,10 @@ struct HomeBench: View {
 
     @ViewBuilder private func foot(_ asks: [BenchAsk]) -> some View {
         VStack(spacing: Kit.Space.small) {
-            if !asks.isEmpty && !beside { BenchDeck(client: client, asks: asks, door: door) { asksShown = true } }
+            if !asks.isEmpty && !beside { BenchDeck(client: client, asks: asks, narrow: narrow, door: door) { asksShown = true } }
             if !barAtSide { bar(quietNew: !asks.isEmpty && !beside) }
         }
-        .padding(.horizontal, Kit.Space.gutter).padding(.vertical, Kit.Space.small)
+        .padding(.horizontal, narrow ? Kit.Space.small : Kit.Space.gutter).padding(.vertical, Kit.Space.small)
         .background { LinearGradient(colors: [Kit.ground.opacity(0), Kit.ground], startPoint: .top, endPoint: .center).ignoresSafeArea(edges: .bottom) }
     }
     /// Search and New. New is the filled button, unless a request over it has one.
@@ -191,10 +194,13 @@ struct HomeBench: View {
         HStack(spacing: Kit.Space.small) {
             if client.has("search") {
                 Button(action: door.search) {
-                    Label(Tr.t("Search"), systemImage: "magnifyingglass").font(Kit.TypeRole.row).foregroundStyle(Kit.secondary).lineLimit(1)
-                        .padding(.horizontal, Kit.Space.gutter).frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                    Group {
+                        if narrow { Image(systemName: "magnifyingglass").frame(maxWidth: .infinity, minHeight: 50) }
+                        else { Label(Tr.t("Search"), systemImage: "magnifyingglass").lineLimit(1).padding(.horizontal, Kit.Space.gutter).frame(maxWidth: .infinity, minHeight: 50, alignment: .leading) }
+                    }
+                        .font(Kit.TypeRole.row).foregroundStyle(Kit.secondary)
                         .contentShape(Capsule()).kitFloating(in: Capsule())
-                }.accessibilityIdentifier("data.home.search")
+                }.accessibilityLabel(Tr.t("Search")).accessibilityIdentifier("data.home.search")
             } else { Spacer(minLength: 0) }
             // a press starts a thread; held, it offers the rest
             Menu { parts.newMenu } label: { BenchNew(quiet: quietNew) } primaryAction: { parts.newThread() }
@@ -531,6 +537,8 @@ private struct BenchRow: View {
 private struct BenchDeck: View {
     let client: DataClient
     let asks: [BenchAsk]
+    /// Too narrow for a request: how many wait, and a press for the list.
+    let narrow: Bool
     let door: HomeDoor
     let all: () -> Void
     @State private var at = ""
@@ -539,20 +547,20 @@ private struct BenchDeck: View {
 
     /// The one on show stays while others come and go; when it is answered, the next takes its place.
     private var index: Int { asks.firstIndex { $0.id == at } ?? 0 }
-    private var line: Bool { shut || size.isAccessibilitySize }
+    private var line: Bool { shut || narrow || size.isAccessibilitySize }
     var body: some View {
         VStack(alignment: .leading, spacing: Kit.Space.small) {
             HStack(spacing: 0) {
                 Button(action: all) {
-                    Label(Tr.surface_needs_count(n: asks.count), systemImage: KitStatus.needs.symbol).font(Kit.TypeRole.section).foregroundStyle(Kit.bad)
+                    Label { Text(narrow ? "\(asks.count)" : Tr.surface_needs_count(n: asks.count)) } icon: { Image(systemName: KitStatus.needs.symbol) }.font(Kit.TypeRole.section).foregroundStyle(Kit.bad)
                         .frame(maxWidth: .infinity, minHeight: Kit.touch, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("surface.needs.all")
+                }.buttonStyle(.plain).accessibilityLabel(Tr.surface_needs_count(n: asks.count)).accessibilityIdentifier("surface.needs.all")
                 if asks.count > 1 && !line {
                     KitIconButton(symbol: "chevron.left", label: Tr.t("Previous"), tint: Kit.secondary) { step(-1) }
                     Text(verbatim: "\(index + 1)/\(asks.count)").font(Kit.TypeRole.meta).monospacedDigit().foregroundStyle(Kit.secondary)
                     KitIconButton(symbol: "chevron.right", label: Tr.t("Next"), tint: Kit.secondary) { step(1) }
                 }
-                if !size.isAccessibilitySize {
+                if !size.isAccessibilitySize && !narrow {
                     KitIconButton(symbol: shut ? "chevron.up" : "chevron.down", label: Tr.t(shut ? "Expand" : "Collapse"), tint: Kit.secondary) { shut.toggle() }.accessibilityIdentifier("home.deck.fold")
                 }
             }
@@ -668,7 +676,9 @@ private struct BenchAsksPage: View {
 /// With no thread open: every request with its answer, then what runs, each with its Stop.
 struct HomeBenchDetail: View {
     @Bindable var client: DataClient
+    let bub: DBot?
     let door: HomeDoor
+    let newThread: () -> Void
     @State private var center = SurfaceCenter.shared
     @State private var stopping: DSecRow?
     var body: some View {
@@ -682,6 +692,10 @@ struct HomeBenchDetail: View {
                     KitSectionHeader(title: Tr.t("Running"), count: feed.running.count).padding(.top, Kit.Space.medium)
                     VStack(spacing: 0) { ForEach(feed.running) { running($0, last: $0.id == feed.running.last?.id) } }.kitCard(padding: 0)
                 }
+                FlowRow(spacing: Kit.Space.small) {
+                    Button(action: newThread) { Label(Tr.t("New thread"), systemImage: "plus") }.buttonStyle(KitButton(kind: asks.isEmpty ? .filled : .tinted)).accessibilityIdentifier("duo.welcome.new")
+                    if let b = bub { Button(Tr.t("Talk to Bub")) { door.thread(b.thread) }.buttonStyle(.kitTinted).accessibilityIdentifier("duo.welcome.bub") }
+                }.padding(.top, Kit.Space.medium)
             }.padding(Kit.Space.gutter)
         }
         .background(Kit.ground).accessibilityIdentifier("home.bench.detail")
