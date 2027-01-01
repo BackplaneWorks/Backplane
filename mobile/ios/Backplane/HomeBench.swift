@@ -77,7 +77,7 @@ struct HomeBench: View {
             List {
                 head(feed, asks: asks.count)
                 replies
-                // work of no project has no card to stand in
+                // running work that no card below shows: of no project, or in a folded one
                 loose(feed)
                 ForEach(feed.projects) { s in
                     BenchProjects(client: client, section: s, needs: feed.needs, selected: selected, door: door, parts: parts, stop: { stopping = $0 })
@@ -135,7 +135,7 @@ struct HomeBench: View {
     }
 
     @ViewBuilder private func loose(_ feed: HomeFeed) -> some View {
-        let rows = feed.running.filter { $0.projectKey.isEmpty }
+        let rows = feed.runningOutsideProjects
         if !rows.isEmpty {
             Section { ForEach(rows) { thread($0, place: true) } } header: { KitSectionHeader(title: Tr.t("Running"), count: rows.count) }
         }
