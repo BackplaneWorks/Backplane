@@ -2,7 +2,7 @@
 
 The 12 gate journeys (`../journeys.json`, same ids) on the iOS simulator with **real taps, typing and a real pasteboard paste**: an XCUITest
 bundle (`E2E.xcodeproj`, `UITests/`) drives the installed app (`dev.backplane.gpui`) by bundle id through accessibility identifiers
-(`thread.row.*`, `thread.composer`, `thread.send`, `viewer.open`, `viewer.choice.*`, `pair.address`, ...). Screen recording is `simctl io recordVideo`.
+(`data.section.thread.*`, `data.thread.row.*`, `thread.composer`, `thread.send`, `viewer.open`, `viewer.choice.*`, `pair.address`, ...). Screen recording is `simctl io recordVideo`.
 
 - `run.sh JOURNEY...|all` (Mac, under the `mac-heavy` lock): env `HUB_HOST HUB_PORT HUB_TOKEN_FILE SIM_UDID OUT`, optional `HUB_CTL LONG_SECS APP`.
   Writes `$OUT/<journey>.{json,mp4}`, per-step screenshots, `<journey>.xcresult`, `<journey>.assert.txt` (the XCTest failure text),
