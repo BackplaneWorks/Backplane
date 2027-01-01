@@ -59,7 +59,7 @@ where
             let why = match msg["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
                 // (KiCad takes one written like a path for that folder, whatever library the table has under the same name)
                 Some(_) if foldery(msg["library"].as_str().unwrap_or("")) => Err("A library named by its folder cannot be looked through first. Name it as the project's table does (lib_table lists them), without a path or .pretty.".into()),
-                Some(name) => match one_folder(&ask).await {
+                Some(name) => match same_folder(&ask).await {
                     Ok(()) => listed(&ask, msg["library"].as_str().unwrap_or("").trim(), &[name]).await,
                     no => no,
                 },
@@ -78,31 +78,27 @@ fn foldery(library: &str) -> bool {
     l.ends_with(".pretty") || l.contains(['/', '\\', '$', '%'])
 }
 
-/// Err(why) unless everything that is open belongs to one folder. KiCad lists the library of the first open document's project and replaces in
-/// that of the board: with two projects open, the same library name can be two libraries.
-async fn one_folder<F, R>(ask: &F) -> Result<(), String>
+/// Err(why) unless KiCad looks for libraries in the board's folder. It lists those of the project the first open document is part of, and
+/// replaces in the board's: with another board open, or a sheet of a project further up, the same library name can be two libraries. The path
+/// of the project's library table says where it looks.
+async fn same_folder<F, R>(ask: &F) -> Result<(), String>
 where
     F: Fn(&'static str, Value) -> R,
     R: Future<Output = Result<Value, String>>,
 {
-    let mut folder: Option<String> = None;
-    for kind in ["DOCTYPE_PCB", "DOCTYPE_SCHEMATIC"] {
-        let r = match ask("kiapi.common.commands.GetOpenDocuments", json!({"type": kind})).await {
-            Ok(r) => r,
-            // (nothing of this kind is open; the board to copy from has to be)
-            Err(why) if kind == "DOCTYPE_SCHEMATIC" && why.contains("no handler available") => continue,
-            Err(why) => return Err(format!("Which project the library belongs to could not be read: {why}")),
-        };
-        for d in r["documents"].as_array().map(Vec::as_slice).unwrap_or_default() {
-            let Some(at) = d["project"]["path"].as_str().map(|p| p.trim_end_matches(['/', '\\'])).filter(|p| !p.is_empty()) else {
-                return Err("Which project the library belongs to could not be read.".into());
-            };
-            if folder.get_or_insert_with(|| at.into()) != at {
-                return Err("Documents of more than one folder are open in KiCad, so the library could be another one of the same name. Close the others first.".into());
-            }
-        }
+    let unread = |why: &str| format!("Which project the library belongs to could not be read: {why}.");
+    let plain = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_string();
+    let r = ask("kiapi.common.commands.GetOpenDocuments", json!({"type": "DOCTYPE_PCB"})).await.map_err(|why| unread(&why))?;
+    let boards = r["documents"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let folders: Option<Vec<String>> = boards.iter().map(|d| d["project"]["path"].as_str().map(plain).filter(|p| !p.is_empty())).collect();
+    let Some(folders) = folders.filter(|f| !f.is_empty()) else { return Err(unread("KiCad names no folder for an open board")) };
+    let r = ask("kiapi.common.commands.GetLibraryTable", json!({"type": "LT_FOOTPRINT", "scope": "LTS_PROJECT"})).await.map_err(|why| unread(&why))?;
+    let table = r["table"]["path"].as_str().map(plain).unwrap_or_default();
+    let Some((at, _)) = table.rsplit_once('/') else { return Err(unread("KiCad names no library table of the project")) };
+    if folders.iter().all(|f| f == at) {
+        return Ok(());
     }
-    if folder.is_some() { Ok(()) } else { Err("Which project the library belongs to could not be read: no board is open.".into()) }
+    Err("Documents of another project are open in KiCad too, so the library could be another one of the same name. Close them first.".into())
 }
 
 /// Err(why) unless the footprint library lists every one of `names` exactly as written.
@@ -149,7 +145,12 @@ mod tests {
             async move {
                 if ty == "kiapi.backplane.GetCapabilities" { return Ok(caps.clone()) }
                 if ty == "kiapi.common.commands.GetOpenDocuments" {
-                    return match &caps["open"][q["type"].as_str().unwrap()] { Value::String(why) => Err(why.clone()), docs => Ok(json!({"documents": docs})) };
+                    assert_eq!(q["type"], "DOCTYPE_PCB");
+                    return match &caps["open"] { Value::String(why) => Err(why.clone()), docs => Ok(json!({"documents": docs})) };
+                }
+                if ty == "kiapi.common.commands.GetLibraryTable" {
+                    assert_eq!(q, json!({"type": "LT_FOOTPRINT", "scope": "LTS_PROJECT"}));
+                    return match &caps["table"] { Value::Bool(_) => Err("busy".into()), path => Ok(json!({"table": {"path": path}})) };
                 }
                 assert_eq!((ty, &q["type"]), ("kiapi.common.commands.GetLibraryItems", &json!("LT_FOOTPRINT")));
                 match &caps["list"] { Value::String(why) => Err(why.clone()), items => Ok(json!({"items": items})) }
@@ -212,7 +213,8 @@ mod tests {
     fn holds(names: &[&str]) -> Value {
         let mut s = server(OURS, &[FOOTPRINT]);
         s["list"] = names.iter().map(|n| json!({"library_nickname": "L", "entry_name": n})).collect();
-        s["open"] = json!({"DOCTYPE_PCB": at(&["/p"]), "DOCTYPE_SCHEMATIC": "no handler available for request"});
+        s["open"] = at(&["/p"]);
+        s["table"] = json!("/p/fp-lib-table");
         s
     }
     async fn delete(names: &[&str], s: &Value) -> Result<(), String> {
@@ -267,18 +269,19 @@ mod tests {
         }
     }
 
-    /// The list is the first open document's, the write goes to the board's.
+    /// The list is that of the first open document's project, the write goes to the board's.
     #[tokio::test]
-    async fn with_two_folders_open_nothing_is_replaced() {
-        const P: &str = "DOCTYPE_PCB"; const S: &str = "DOCTYPE_SCHEMATIC";
-        for (pcb, sch, ok) in [
-            (at(&["/p"]), at(&["/p"]), true), (at(&["/p", "/p/"]), at(&[]), true),
-            (at(&["/p", "/p/sub"]), at(&[]), false), (at(&["/p"]), at(&["/q"]), false), (at(&["", "/p"]), at(&[]), false), (at(&["/p"]), json!([{}]), false),
-            (at(&[]), at(&[]), false), (json!("no handler available"), at(&["/p"]), false), (at(&["/p"]), json!("busy"), false),
+    async fn nothing_is_replaced_when_the_list_is_of_another_folder() {
+        for (boards, table, ok) in [
+            (at(&["/p"]), json!("/p/fp-lib-table"), true), (at(&["/p", "/p/"]), json!("/p/fp-lib-table"), true), (at(&[r"C:\p"]), json!("C:/p/fp-lib-table"), true),
+            // (two boards; a sheet of the project in the folder above)
+            (at(&["/p", "/p/sub"]), json!("/p/fp-lib-table"), false), (at(&["/p/sub"]), json!("/p/fp-lib-table"), false), (at(&["/p"]), json!("/p/sub/fp-lib-table"), false),
+            (at(&[]), json!("/p/fp-lib-table"), false), (at(&["", "/p"]), json!("/p/fp-lib-table"), false), (json!([{}]), json!("/p/fp-lib-table"), false), (json!("no handler available"), json!("/p/fp-lib-table"), false),
+            (at(&["/p"]), json!(""), false), (at(&["/p"]), json!(null), false), (at(&["/p"]), json!(false), false),
         ] {
             let mut s = holds(&["R"]);
-            s["open"] = json!({P: pcb, S: sch});
-            assert_eq!(save("R", true, &s).await.is_ok(), ok, "{}", s["open"]);
+            s["open"] = boards; s["table"] = table;
+            assert_eq!(save("R", true, &s).await.is_ok(), ok, "{} {}", s["open"], s["table"]);
             assert_eq!(save("R", false, &s).await, Ok(()));
         }
     }
