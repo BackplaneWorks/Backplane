@@ -233,6 +233,7 @@ struct DataSandboxBadge: View {
             if client.has("sandbox"), let v = view {
                 Button { open = true } label: {
                     Image(systemName: sandboxSymbol(v.icon)).foregroundStyle(sandboxTone(v.tone))
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
                 }
                 .accessibilityLabel("\(Tr.t("Sandbox")): \(v.label ?? "")")
                 .accessibilityHint(v.headline ?? "")
