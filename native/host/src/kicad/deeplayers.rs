@@ -1,7 +1,7 @@
-//! Boards with more than 32 copper layers. Backplane-eCAD up to 10.99.0-bp.18.7 knows the layers to In30.Cu: what lies deeper it leaves out
-//! of design rule checks, zone fills and exports, and says that all went well (a board with a short passes). Until it says that it knows all
-//! 64 (`CAP`, in the package's manifest.json and among the server's capabilities), Backplane does not send it such a board's checks, fills,
-//! exports and edits, and says why. Regular KiCad has no such limit and goes on.
+//! Boards with more than 32 copper layers, which is KiCad's limit. Backplane-eCAD up to 10.99.0-bp.18.7 knows the layers to In30.Cu: what lies
+//! deeper it leaves out of design rule checks, zone fills and exports, and says that all went well (a board with a short passes). Backplane does
+//! not send it such a board's checks, fills, exports and edits, and says why; a server or package that lists `CAP` is sent them. Regular KiCad
+//! is left alone: it opens such a board, though its checks are not right there either.
 //! The board is asked as it is on disk; raising an open one past the limit is refused too, so the file says what the server has.
 use serde_json::Value;
 use std::io::Read;
@@ -12,7 +12,7 @@ const MOST: usize = 32;
 
 /// What is said instead of a result.
 fn why(n: usize) -> String {
-    format!("This board has {n} copper layers, and this version of Backplane-eCAD handles at most {MOST}: it would leave the deeper ones out of checks, zone fills and exports without saying so. Nothing was run or changed. Use regular KiCad for this board.")
+    format!("This board has {n} copper layers. KiCad supports at most {MOST}, and Backplane-eCAD would leave the deeper ones out of checks, zone fills and exports without saying so. Nothing was run or changed. Regular KiCad opens such a board, but its checks are not reliable there either.")
 }
 
 /// The copper layers a board file's text lists in its `(layers ...)`; None when the list is not (whole) in `b`.
@@ -98,7 +98,7 @@ pub fn cmd_checked(run: &str) -> String {
     format!("if /I \"%~2\"==\"import\" goto run\r\n:next\r\nif \"%~1%~2%~3\"==\"\" goto run\r\nif /I \"%~x1\"==\".kicad_pcb\" findstr /R{find} \"%~f1\" >nul 2>nul && goto deep\r\nshift\r\ngoto next\r\n:run\r\n{run}exit /b %errorlevel%\r\n:deep\r\necho {SHELL_WHY} 1>&2\r\nexit /b 2\r\n")
 }
 // (no quotes, brackets or signs that sh or cmd would read)
-const SHELL_WHY: &str = "Backplane: this board has more than 32 copper layers, and this version of Backplane-eCAD would leave the deeper ones out without saying so. Nothing was run. Use regular KiCad for this board.";
+const SHELL_WHY: &str = "Backplane: this board has more than 32 copper layers, which is the most KiCad supports, and Backplane-eCAD would leave the deeper ones out without saying so. Nothing was run. Regular KiCad opens such a board, but its checks are not reliable there either.";
 
 /// The commands that go on for such a board: what reads it, opens and closes it, shows or selects in it, and what is not about a board at all
 /// (libraries, simulations). Everything else would check, fill, export or change it, and so would a command that is new here.
@@ -216,7 +216,7 @@ mod tests {
                 assert_eq!(args_refused(&cli, &args(32)), None);
                 for n in [34, 48] {
                     let why = args_refused(&cli, &args(n)).unwrap();
-                    assert!(why.contains(&format!("{n} copper layers")) && why.contains("at most 32") && why.contains("regular KiCad"), "{why}");
+                    assert!(why.contains(&format!("{n} copper layers")) && why.contains("at most 32") && why.contains("Regular KiCad"), "{why}");
                 }
             }
             assert_eq!(args_refused(&cli, &["sch", "erc", "a.kicad_sch"]), None);
