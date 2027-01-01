@@ -2190,6 +2190,8 @@ async fn send_gui_raw(route: &GuiRoute, ty: &str, msg: Value, client: &str, time
     }
 }
 async fn gui_call_in(route: &GuiRoute, ty: &str, msg: Value, client: &str, patient: Option<Duration>) -> Value {
+    // (a caller that knows the file has asked already, ipc.rs; here the message alone says whether it is the board)
+    if let Some(why) = super::deeplayers::ipc_refused(route.mode == "blood", &route.caps, &route.pro, "", ty, &msg) { return json!({"ok": false, "error": why}) }
     // every request but the checks' own is counted, so an in-editor check never starts while another client waits (kicad/checkrun.rs)
     // a named client's (an agent, the person's edit from a panel or a phone) also holds checks a moment after it ends; the hub's own
     // unnamed reads (the live BOM's poll, every second) only while in flight
