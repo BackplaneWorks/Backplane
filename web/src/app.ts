@@ -4715,6 +4715,7 @@ function mountApp(): void {
   window.addEventListener("storage", (e) => {
     const id = selectedThreadId ?? "";
     if (draftStore.follow(e, composer.busy() ? id : "").includes(id)) composer.setDraft(draftStore.get(id), false, false);
+    if (e.key === "bp.outbox.v1" && outbox.syncFromStorage()) syncOutboxBubbles(selectedThreadId);
     if (e.key === "bp.streamer") {
       applyStreamer();
       void refreshStreamerIds();
