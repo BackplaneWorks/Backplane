@@ -165,6 +165,20 @@ env -i PATH="$PATH" BP_CI_CACHE="$tmp/cache" RUNNER_NAME=r1 BP_CI_MIN_FREE_GB=99
 h=$tmp/hook; mkdir -p "$h/bin"; cp scripts/ci-linux/job-started.sh "$h/"; : > "$h/runner-guard.sh"; echo "$h/the.lock" > "$h/heavy.lock"
 printf '#!/bin/sh\necho Darwin\n' > "$h/bin/uname"; printf '#!/bin/sh\nexit 127\n' > "$h/bin/nohup"; printf '#!/bin/sh\nexit 0\n' > "$h/bin/sleep"
 printf '#!/bin/sh\n[ "$1 $2 $4" = "-k -t %s" ] || exit 64\nshift 4; exec "$@"\n' "$h/the.lock" > "$h/bin/lockf"; chmod +x "$h"/bin/*
-PATH=$h/bin:$PATH sh "$h/job-started.sh" > "$h/out" 2>&1 || { cat "$h/out" >&2; echo "the Mac's job-started hook did not get the free lock" >&2; exit 1; }
+# The runner's worker starts the hook, then works. The lock's holder (its pid is in the.pid) lives as long as the worker, and no longer.
+printf '#!/bin/sh\nexec /bin/sleep 0.1\n' > "$h/bin/sleep"
+printf '#!/bin/sh\n[ "$1 $2 $4" = "-k -t %s" ] || exit 64\nshift 4; echo $$ > "%s"; exec "$@"\n' "$h/the.lock" "$h/the.pid" > "$h/bin/lockf"
+printf '#!/bin/sh\nsh "%s" > "%s" 2>&1 || { echo failed >> "%s"; exit 1; }\necho working >> "%s"\ncat > /dev/null\n' "$h/job-started.sh" "$h/out" "$h/out" "$h/out" > "$h/Runner.Worker"; chmod +x "$h/Runner.Worker"
+mkfifo "$h/job"; PATH=$h/bin:$PATH sh "$h/Runner.Worker" < "$h/job" & worker=$!
+exec 8> "$h/job"
+for _ in $(seq 100); do grep -q "working\|failed" "$h/out" 2>/dev/null && break; /bin/sleep 0.1; done
+grep -q working "$h/out" || { cat "$h/out" >&2; echo "the Mac's job-started hook did not get the free lock" >&2; exit 1; }
 has "$h/out" "the lock is ours"
+holder=$(cat "$h/the.pid"); /bin/sleep 0.5; kill -0 "$holder" 2>/dev/null || fail "the Mac's lock must be held while the job works"
+exec 8>&-; wait "$worker"
+for _ in $(seq 50); do kill -0 "$holder" 2>/dev/null || break; /bin/sleep 0.1; done
+if kill -0 "$holder" 2>/dev/null; then kill "$holder"; fail "the Mac's lock must go with the job's worker"; fi
+printf '#!/bin/sh\nexit 0\n' > "$h/bin/ps"; chmod +x "$h/bin/ps"   # nobody above it is a worker (on a CI runner somebody is)
+if PATH=$h/bin:$PATH sh "$h/job-started.sh" > "$h/out" 2>&1; then fail "a lock nothing would give back must not be taken"; fi
+has "$h/out" "no Runner.Worker above this hook"
 echo "runner_setup_test: ok (Linux, macOS$win; job-completed)"

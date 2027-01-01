@@ -632,10 +632,6 @@ jobs:
         timeout-minutes: 10
         shell: pwsh
         run: test/windows/setup-smoke.ps1 "$PWD\Backplane-Setup.exe" $env:TAG
-      - name: Smoke test drag installation
-        if: matrix.target == 'darwin-arm64'
-        timeout-minutes: 6
-        run: python3 -I test/update/mac-dmg.py "backplane-$TAG-darwin-arm64.dmg" "$TAG"
       - name: verify packaged telemetry on the target
         if: github.event_name != 'workflow_dispatch' || inputs.nightly
         env:
@@ -770,10 +766,37 @@ jobs:
         if: always()
         run: rm -f "$RUNNER_TEMP/release.keystore"
 
+  # The disk image as a person uses it: dragged out, started, its window drawn, its hub answering. The client counts as usable only once it has drawn, and the
+  # Mac that builds draws nothing (its runner is a daemon of an account nobody is signed in on), so this runs on the release Mac that is signed in.
+  # publish needs it: a disk image that does not start is never published.
+  drag:
+    needs: build
+    if: ${{ !inputs.platforms || inputs.platforms == 'all' }}
+    name: drag installation darwin-arm64
+    runs-on: ${{ vars.RELEASE_MAC_SMOKE_RUNNER || 'bp-mac-smoke' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          clean: false
+          persist-credentials: false
+      - name: clean all but target/   # as in build: the same runner may hold its warm trees
+        run: git clean -ffdx -e native/host/target -e native/gpui/target -e native/guard/target -e native/voice/target
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: archive-darwin-arm64, path: dmg }
+      - name: Smoke test drag installation
+        timeout-minutes: 6
+        run: python3 -I test/update/mac-dmg.py "dmg/backplane-$TAG-darwin-arm64.dmg" "$TAG"
+      - name: leave no disk image behind
+        if: always()
+        run: rm -rf dmg
+
   publish:
-    needs: [build, android]
+    needs: [build, android, drag]
     # a tag publishes only with every job green; a dry run (workflow_dispatch) or nightly still publishes when android failed or was skipped (platforms=linux/linux-x64)
-    if: always() && needs.build.result == 'success' && (needs.android.result == 'success' || github.event_name == 'workflow_dispatch' || inputs.nightly)
+    if: always() && needs.build.result == 'success' && (needs.drag.result == 'success' || inputs.platforms == 'linux' || inputs.platforms == 'linux-x64') && (needs.android.result == 'success' || github.event_name == 'workflow_dispatch' || inputs.nightly)
     runs-on: bp-linux-ops   # the release tier's small runner: its own checkout, so build's warm target/ is not swept away by this one
     permissions:
       contents: write
