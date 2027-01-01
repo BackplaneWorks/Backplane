@@ -241,6 +241,98 @@ impl Rig {
     let end = Instant::now() + Duration::from_secs(PATIENCE); while r.log().iter().filter(|e| e["$"] == "TaskStateSet").filter_map(|e| e["state"].as_str().map(str::to_string)).last().as_deref() != Some("done") { assert!(Instant::now() < end, "the task never ended: {:?}", r.log().iter().filter(|e| e["$"] == "TaskStateSet").collect::<Vec<_>>()); tokio::time::sleep(Duration::from_millis(40)).await }
     let log = r.log(); let states: Vec<&str> = log.iter().filter(|e| e["$"] == "TaskStateSet").filter_map(|e| e["state"].as_str()).collect();
     assert!(!states.contains(&"interrupted") && !states.contains(&"failed"), "{states:?}"); assert_eq!(states.last(), Some(&"done"), "the task ends once, when the child has finished: {states:?}");
+    let told = r.told_n(1).await; assert!(told.len() == 1 && told[0].contains("finished") && told[0].contains("answered by p@x.com"), "its parent hears the result, and nothing of the switch (#3928): {told:#?}");
+}
+impl Rig {
+    /// The thread is a launcher in the middle of a Codex turn of its own, on a login no worker uses; its workers run on Claude's Work, then Personal (#3928).
+    async fn lead(&self) -> ((String, u64), (String, u64)) {
+        let two = self.two("claude").await;
+        let al = json!({"provider":"codex","state":"ok","phase":"complete","at":now(),"windows":[{"scope":"five_hour","used_percent":5.0}]});
+        let q = self.mgr.plant("codex", "Lead", "q@x.com", al).await; self.settled(&[&q.0]).await; self.bind(T, "codex", &q).await;
+        self.hub.commit(&json!({"$":"SettingSet","key":"fallback.chain","value":"claude","at":now()})).await.unwrap();
+        self.mode("q@x.com", "slow:300"); self.say(T, "m1", "LEAD-WORK").await;
+        let end = Instant::now() + Duration::from_secs(PATIENCE); while self.turns().is_empty() { assert!(Instant::now() < end, "the launcher never began"); tokio::time::sleep(Duration::from_millis(40)).await }
+        two
+    }
+    async fn worker(&self, prompt: &str, account: &str) -> String {
+        let (ok, v) = self.tool(T, "thread_launch", json!({"prompt":prompt,"account":account})).await; assert!(ok, "{v}"); v["threadId"].as_str().unwrap().to_string()
+    }
+    /// What the launcher was sent, other than the person's own message.
+    fn told(&self) -> Vec<String> { self.log().iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == T && e["role"] != "assistant" && e["msg"] != "m1").map(|e| e["text"].as_str().unwrap_or("").to_string()).collect() }
+    async fn told_n(&self, n: usize) -> Vec<String> {
+        let end = Instant::now() + Duration::from_secs(PATIENCE);
+        while self.told().len() < n { assert!(Instant::now() < end, "told {:#?}, not {n} times", self.told()); tokio::time::sleep(Duration::from_millis(40)).await }
+        tokio::time::sleep(Duration::from_millis(500)).await; self.told() // and no more than that (a report of a switch went out before the request started again, so ahead of the result)
+    }
+}
+/// #3928: each switch of a worker's account was a message to its launcher, which cut into the launcher's own turn ("Steered"). The switch is a line of the worker's
+/// timeline; the launcher hears the result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_worker_that_changes_accounts_and_goes_on_does_not_interrupt_its_launcher() {
+    let r = rig("quiet", "codex").await; r.lead().await; r.mode("w@x.com", &format!("limit:{}", now() + 900));
+    let child = r.worker("WORKER-JOB", "w@x.com").await; r.rest(&child, "completed", 3).await;
+    r.said(&child, |l| l.starts_with("Switched to Personal: Work ran out (resets ")).await;
+    let told = r.told_n(1).await;
+    assert!(told.len() == 1 && told[0].contains("completed") && told[0].contains("answered by p@x.com"), "the result, and nothing of the switch: {told:#?}");
+    r.said(T, |l| l.starts_with("Steered")).await;
+    assert_eq!(r.lines(T).iter().filter(|l| l.starts_with("Steered")).count(), 1, "the launcher's turn was cut into for the result alone: {:#?}", r.lines(T));
+    r.ag.shutdown();
+}
+/// A switch is silent because the request goes on. When it does not, the launcher is told, once each time (#3928): a budget pause, a pause for the usage limit set for
+/// unattended turns (also one the worker was in already), a start that is refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_worker_that_cannot_start_again_after_a_switch_is_told_to_its_launcher() {
+    let r = rig("stuck", "codex").await; let (w, _) = r.lead().await; let set = |k: &str, v: &str| json!({"$":"SettingSet","key":k,"value":v,"at":now()});
+    let child = r.worker("WORKER-JOB", "w@x.com").await; r.rest(&child, "completed", 2).await; r.told_n(1).await;
+    // the person writes to the worker, which has spent its budget, and the account runs out in that turn: it switches, and may not start by itself
+    let budget = crate::agents::budget::thread_key(&child);
+    r.hub.commit_many(&[json!({"$":"TurnUsage","thread":child,"provider":"claude","model":"opus","key":"u1","input":1000,"cread":0,"cwrite":0,"output":500,"reasoning":0,"cost":5_500_000_000u64,"known":"co","basis":"c:1","at":now()}), set(&budget, "5")]).await.unwrap();
+    r.mode("w@x.com", &format!("limit:{}", now() + 900));
+    r.say(&child, "m2", "MORE").await; r.said(&child, |l| l.starts_with("Switched to Personal: Work ran out (resets ")).await;
+    let told = r.told_n(2).await; assert!(told.len() == 2 && told[1].contains("paused: its task budget is reached"), "{told:#?}");
+    // (Personal is 10% used, the launcher's own login 5%)
+    r.hub.commit_many(&[set(&budget, "off"), set(crate::agents::quota::FIVE_HOUR_KEY, "8")]).await.unwrap();
+    let failure = json!({"provider":"claude","model":"opus","account":w.0,"reason":"You've hit your limit","reset":0}); let begun = r.ag.begun(&child);
+    for n in [3, 4] {
+        driver::start_again(&r.ag, &child, begun, "go on", &failure).await;
+        let told = r.told_n(n).await; assert!(told.len() == n && told[n - 1].contains("The worker is paused"), "{told:#?}");
+    }
+    r.hub.commit_many(&[set(crate::agents::quota::FIVE_HOUR_KEY, ""), json!({"$":"ProviderSet","id":child,"provider":"nobody","model":"","at":now()})]).await.unwrap();
+    driver::start_again(&r.ag, &child, begun, "go on", &failure).await;
+    let told = r.told_n(5).await; assert!(told.len() == 5 && told[4].contains("The worker stopped.") && told[4].contains("Could not carry on: nobody threads are not run"), "{told:#?}");
+    r.said(&child, |l| l.starts_with("Could not carry on: nobody threads are not run")).await;
+    r.ag.shutdown();
+}
+/// A message begins a turn while the one before it is still being moved or reconnected: what is left of that (the end of its process, the switch, its start, the word that it
+/// failed) neither stops the new turn nor asks the old request again, while the new one runs and once it is over.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_late_retry_does_not_touch_the_turn_a_message_began() {
+    let r = rig("late", "claude").await; let (_, p) = r.two("claude").await; let begun = r.ag.begun(T);
+    r.mode("w@x.com", "until:150"); r.say(T, "m1", "NEW-TURN").await; r.rest(T, "running", 1).await;
+    let failure = json!({"provider":"claude","model":"","account":"","reason":"out","reset":0});
+    let late = || async {
+        for act in [driver::Act::Retry { text: "OLD-REQUEST".into(), delay_ms: 1, failure: failure.clone() }, driver::Act::Restart { text: "OLD-REQUEST".into(), failure: failure.clone() }] { driver::carry_on(r.ag.clone(), T.into(), begun, act).await }
+        driver::start_again(&r.ag, T, begun, "OLD-REQUEST", &failure).await; driver::not_started(&r.ag, T, begun, &failure, "Could not switch accounts: late").await;
+    };
+    let spawned = || r.ag.stats.procs_spawned.load(std::sync::atomic::Ordering::Relaxed); let procs = spawned();
+    late().await; assert!(!r.ag.stop_turn(T, begun).await, "nor does the switch stop its process"); assert_eq!(r.turn_of(T).await, "running");
+    r.mode("w@x.com", "ok"); r.say(T, "m2", "AND-THIS").await; r.rest(T, "completed", 2).await;
+    assert_eq!(spawned(), procs, "the process that answers is the one that was at work");
+    for m in ["accounts.choose", "fallback.switch"] { // the thread is at rest again: what the switch asks for is refused all the same
+        let x = r.hub.rpc_for(m).unwrap().call(&r.hub, &Caller { gen: "driver".into(), client: 0 }, &json!(1), m, &json!({"_turn":begun,"thread":T,"provider":"codex","model":"","profile":p.0,"epoch":p.1,"by":"failover"})).await.remove(0);
+        assert!(x["ok"] != true && x["error"] == crate::agents::OVERTAKEN, "{m}: {x}");
+    }
+    late().await; assert_eq!(r.turn_of(T).await, "completed");
+    let ts = r.turns(); assert!(ts.len() == 2 && !ts.iter().any(|t| t["text"].as_str().unwrap().contains("OLD-REQUEST")), "{ts:#?}");
+    assert!(ts.iter().all(|t| t["who"] == "w@x.com") && !r.lines(T).iter().any(|l| l.contains("Could not") || l.starts_with("Switched")), "{:#?}", r.lines(T));
+    r.ag.shutdown();
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_worker_with_no_account_left_is_told_to_its_launcher_once_and_so_is_its_result() {
+    let r = rig("loud", "codex").await; r.lead().await; let (rw, rp) = (now() + 7200, now() + 3600);
+    r.mode("w@x.com", &format!("limit:{rw}")); r.mode("p@x.com", &format!("limit:{rp}"));
+    let child = r.worker("WORKER-JOB", "w@x.com").await; r.rest(&child, "interrupted", 3).await;
+    let told = r.told_n(1).await;
+    assert!(told.len() == 1 && told[0].contains(&child) && told[0].contains("waiting for a reset") && told[0].contains(&rp.to_string()), "the wait, and no switch before it: {told:#?}");
+    std::fs::remove_file(r.dir.join("mode.p@x.com")).unwrap(); r.tick(rp + 1).await; r.said(&child, |l| l.contains("reset")).await;
+    let told = r.told_n(2).await; assert!(told.len() == 2 && told[1].contains("completed") && told[1].contains("answered by p@x.com"), "{told:#?}");
+    r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_bot_cannot_move_a_thread_the_person_pinned_unless_the_person_asked() {
     let r = rig("pin", "claude").await; let (w, p) = r.two("claude").await; let t2 = "t1700000099-9";

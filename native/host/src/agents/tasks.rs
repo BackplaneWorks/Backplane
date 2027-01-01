@@ -219,6 +219,14 @@ fn repair_plan_at(w: &super::world::World, now: u64) -> Vec<Repair> {
             (None, note(id, &k.provider, &k.model, word_of(&k.state), &if k.summary.is_empty() { last } else { k.summary.clone() }))
         } else {
             let turn = w.threads.get(&k.child).map(|t| t.turn.as_str()).unwrap_or("");
+            // its last turn stopped to wait for a reset, or for a pause to be lifted: the task is as open as it was before the restart
+            let waits = w.threads.get(&k.child).is_some_and(|t| {
+                let rec = |key: String| serde_json::from_str::<Value>(&w.setting(&key)).unwrap_or_default();
+                let wait = rec(format!("provider.resume.{}", k.child));
+                wait["reset"].as_u64().is_some_and(|r| r > 0) && wait["target"] == format!("{}/{}", t.provider, t.model)
+                    || [super::budget::paused_key(&k.child), super::quota::paused_key(&k.child)].into_iter().any(|key| rec(key)["at"].as_u64().is_some_and(|at| at >= t.running_at))
+            });
+            if turn == "interrupted" && waits && w.threads.get(&k.child).is_some_and(|t| t.goes_on) { continue }
             match (turn, w.ready(&k.child)) {
                 ("completed", true) => (Some(("done".to_string(), last.clone())), note(id, &k.provider, &k.model, "finished", &last)),
                 // its first message never came (a hub older than agents/first.rs ended in between): it would say "running" for ever
@@ -305,6 +313,16 @@ mod laws {
         let p = repair_plan_at(&bare("k1000-1", &[]), 1000 + 90_000); assert!(p[0].has && !p[0].wake, "days ago: ended without a word");
     }
 
+    #[test] fn a_restart_does_not_fail_a_task_whose_agent_waits_for_a_reset_or_is_paused() {
+        let set = |k: &str, v: &str| json!({"$":"SettingSet","key":k,"value":v,"at":9}).to_string(); let go = tc("t1", "running");
+        let cut = json!({"$":"TurnChanged","thread":"t1","state":"interrupted","failover":true,"at":9}).to_string();
+        let owed = |k: &str, v: &str| repair_plan(&world(&[&go, &cut, &set(k, v)])).len();
+        for (k, v) in [("provider.resume.t1", r#"{"target":"codex/","reset":99}"#), ("task.budget.paused.t1", r#"{"at":9}"#), ("quota.stop.paused.t1", r#"{"at":9}"#)] { assert_eq!(owed(k, v), 0, "{k}") }
+        // nothing starts it again: no reset is known, the wait was another model's, the pause was before its last turn
+        for (k, v) in [("provider.resume.t1", r#"{"target":"codex/","reset":0}"#), ("provider.resume.t1", r#"{"target":"claude/opus","reset":99}"#), ("quota.stop.paused.t1", r#"{"at":8}"#), ("task.budget.paused.t1", "")] { assert_eq!(owed(k, v), 1, "{k} {v}") }
+        // the budget ran out in a turn that was then stopped for good
+        assert_eq!(repair_plan(&world(&[&go, &set("task.budget.paused.t1", r#"{"at":9}"#), &tc("t1", "interrupted")])).len(), 1);
+    }
     #[test] fn a_cancelled_task_is_not_reported_by_its_interrupted_turn() { let w = world(&["{\"$\":\"TaskStateSet\",\"task\":\"k1\",\"state\":\"cancelled\",\"summary\":\"cancelled by the parent\",\"at\":3}", &tc("t1", "interrupted")]); assert!(finish_plan(&w, "t1", "interrupted").is_none()) }
     #[test] fn the_end_is_judged_against_the_child_as_it_is_now() {
         assert!(finish_plan(&world(&[&tc("t1", "running")]), "t1", "completed").is_none(), "the child goes on");
