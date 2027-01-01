@@ -92,6 +92,14 @@ for check in Debug-build Debug-phone-stack Debug-duo-stack Release-build Release
   rm "$home/fail-$check"
 done
 [ "$(cat "$home/gates")" = $'units\nbuild Debug\nstack Debug phone\nstack Debug duo\nbuild Release\nstack Release phone\nstack Release duo\nui' ] || fail "missing Simulator coverage"
+# What blocks a merge is the quick part, and only an explicit word asks for it: an archive gives none (build.sh, above), so it can never go out on it.
+: > "$home/gates"; PATH="$bin:$PATH" HOME="$home" sh "$repo/scripts/mobile/ios-ship-gate.sh" "$tmp/dd" merge > /dev/null || fail "the merge part"
+[ "$(cat "$home/gates")" = $'units\nbuild Debug\nstack Debug phone\nstack Debug duo' ] || fail "the merge part ran $(tr '\n' ',' < "$home/gates")"
+for check in Debug-build Debug-phone-stack Debug-duo-stack; do
+  touch "$home/fail-$check"; ! PATH="$bin:$PATH" HOME="$home" sh "$repo/scripts/mobile/ios-ship-gate.sh" "$tmp/dd" merge > /dev/null || fail "the merge part ignored $check"; rm "$home/fail-$check"
+done
+: > "$home/gates"; ! HOME="$home" sh "$repo/scripts/mobile/ios-ship-gate.sh" "$tmp/dd" quick 2> /dev/null && [ ! -s "$home/gates" ] || fail "an unknown part must stop the gate"
+grep -qx '  sh ../../scripts/mobile/ios-ship-gate.sh' "$ROOT/mobile/ios/build.sh" || fail "an archive must run the whole gate"
 mv "$repo/scripts/mobile/ios-ship-gate.sh" "$tmp/gate"
 if out=$(arch IOS_ARCHIVE_FORCE=1 2>&1); then fail "forced upload without a gate"; fi
 grep -q "ios-ship-gate.sh" <<<"$out" || fail "missing gate did not reach archive entry point"

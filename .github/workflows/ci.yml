@@ -309,7 +309,7 @@ jobs:
     if: ${{ !cancelled() && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base) }}
     name: ${{ (github.event.action == 'closed' || (github.event.action == 'edited' && !github.event.changes.base) || (github.event_name == 'pull_request' && github.base_ref != 'main')) && 'ios-other' || 'ios' }}
     runs-on: ${{ fromJSON(needs.plan.outputs.on_ios || '"ubuntu-latest"') }}
-    timeout-minutes: 150
+    timeout-minutes: 90
     steps:
       - name: the plan said what to do
         env:
@@ -327,7 +327,9 @@ jobs:
         if: needs.plan.outputs.ios == 'true'
         with:
           persist-credentials: false
-      - name: Debug and Release launch, stack, unit and UI tests
+      # What blocks a merge, about 8 minutes. The Release build, the Duo's sizes, the UI journeys and the keyboard run before every TestFlight upload,
+      # on the sources that are uploaded (mobile/ios/build.sh archive runs the whole gate before it signs).
+      - name: unit tests, Simulator build, launch and stack check
         if: needs.plan.outputs.ios == 'true'
         run: |
           set -eu
@@ -335,7 +337,7 @@ jobs:
           dd="${BP_CI_CACHE:?Mac CI cache required}/ios-dd/${RUNNER_NAME:?}"
           # Only the module and SDK caches need to survive a job. Each runner owns its directory.
           trap 'rm -rf "$dd/Build" "$dd/Logs" "$dd/Index.noindex" "$dd/TestResults"' EXIT
-          lockf -k /tmp/bp-mac-heavy.lockf sh scripts/mobile/ios-ship-gate.sh "$dd"
+          lockf -k /tmp/bp-mac-heavy.lockf sh scripts/mobile/ios-ship-gate.sh "$dd" merge
 
   # The one result to wait for (and the one name a ruleset needs): green only when every job passed, or was skipped because `plan` said the change
   # does not touch it. always(): a cancelled or failed job must still give a failing check, and a skipped job reports success to a ruleset.

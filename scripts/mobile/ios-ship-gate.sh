@@ -1,11 +1,14 @@
 #!/bin/sh
 # CI and every archive enter here, under the caller's Mac lock. No measurement flags in Release.
+#   ios-ship-gate.sh [DERIVED_DATA]         all of it: what every archive runs before it is signed (mobile/ios/build.sh), on the sources it uploads
+#   ios-ship-gate.sh DERIVED_DATA merge     what blocks a merge (ci.yml's `ios`, about 8 minutes): the unit tests and catalog checks, the Debug
+#                                           Simulator build, and both phones' launch and thread-stack check. Not the Release build, not the UI tests.
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD
 dd=${1:-"$root/mobile/ios/build/ship-dd"}
 # CI has a job timeout. Direct uploads also need a deadline when Simulator or Xcode stops answering.
-exec python3 -I - "$dd" <<'PYTHON'
+exec python3 -I - "$dd" "${2:-all}" <<'PYTHON'
 import os
 from pathlib import Path
 import signal
@@ -16,6 +19,9 @@ root = Path.cwd()
 scripts = root / "scripts/mobile"
 dd = Path(sys.argv[1]).resolve()
 devices = ("iPhone 17 Pro", "iPhone Duo")
+mode = sys.argv[2]
+if mode not in ("all", "merge"):
+    sys.exit(f"ios-ship-gate: unknown mode {mode!r} (merge, or nothing for all of it)")
 
 
 def bounded(seconds, *args, **env):
@@ -54,7 +60,7 @@ for sig in signals:
 
 bounded(600, "sh", scripts / "ios-unit-tests.sh")
 os.chdir(root / "mobile/ios")
-for config in ("Debug", "Release"):
+for config in ("Debug", "Release") if mode == "all" else ("Debug",):
     conditions = ("DEBUG " if config == "Debug" else "") + "GPUI_NATIVE DATA_APP"
     print(f"Checking {config} on iPhone and iPhone Duo", flush=True)
     bounded(1200 if config == "Debug" else 1800, "xcodebuild", "-quiet", "-project", "Backplane.xcodeproj", "-scheme", "Backplane",
@@ -66,5 +72,6 @@ for config in ("Debug", "Release"):
     for device in devices:
         print(f"Launch checks: {config} {device}", flush=True)
         bounded(600, "sh", scripts / "ios-stack-check.sh", app, device, LIMIT_KB="640", SECS="6")
-bounded(1800, "sh", scripts / "ios-ui-check.sh", dd)
+if mode == "all":
+    bounded(1800, "sh", scripts / "ios-ui-check.sh", dd)
 PYTHON

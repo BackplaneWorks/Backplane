@@ -32,7 +32,7 @@ unverified, needs a real iOS build). `mobile/ios/build.sh` has three modes:
 
 Every archive, including a forced upload, runs `scripts/mobile/ios-ship-gate.sh`
 from the same source tree before signing. Run that script on a Mac to test
-without archiving. CI uses it too. It requires Xcode with iPhone 17 Pro,
+without archiving. A merge needs only its quick part (`docs/ci.md`). It requires Xcode with iPhone 17 Pro,
 iPhone Duo and iPad Pro 13-inch (M4) simulators and the software keyboard.
 It runs the SwiftUI policy, catalog and unit tests, checks both Debug and
 optimized Release launches with a 640 KB stack ceiling, and drives the Debug
