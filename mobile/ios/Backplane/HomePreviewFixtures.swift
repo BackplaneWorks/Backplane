@@ -668,6 +668,9 @@ enum HomePreviewFixtures {
             seq += 1
         }
 
+        if out.count > count {
+            out = Array(out.prefix(count))
+        }
         return out
     }
 
