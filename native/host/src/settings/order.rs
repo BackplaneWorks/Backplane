@@ -526,14 +526,16 @@ pub(super) fn linked(cwd: &Path, dir: &str) -> bool {
 }
 fn sha(b: &[u8]) -> String { hex::encode(Sha256::digest(b)) }
 /// Order.ask.detail: what the person approves before anything is sent: how many files, from where, to where they ship, and each file (the first 40).
-pub fn ask_detail(dir: &str, m: &Value, ps: &[String], server: &str) -> String {
+/// `says`: what the person should know of this package first, a line each.
+pub fn ask_detail(dir: &str, m: &Value, ps: &[String], server: &str, says: &[String]) -> String {
     let parts: Vec<String> = m["parts"].as_array().into_iter().flatten().map(|p| {
         let qty = match &p["qty"] { Value::Null => "1".to_string(), Value::String(s) => s.clone(), v => v.to_string() };
         let name = p["name"].as_str().unwrap_or("?"); let asm = match &p["assemble"] { Value::Null => String::new(), Value::String(s) => s.clone(), v => v.to_string() };
         if asm.is_empty() || asm == "0" { format!("{name} ×{qty}") } else { format!("{name} ×{qty} ({asm} assembled)") } }).collect();
     let n = ps.len(); let mut list: String = ps.iter().take(40).map(|p| format!("\n{p}")).collect(); if n > 40 { list.push_str("\n…") }
     let to = match (m["ship_to"].as_str().unwrap_or("?"), m["ship_region"].as_str().map(str::trim).filter(|r| !r.is_empty())) { (c, Some(r)) => format!("{c} ({r})"), (c, None) => c.to_string() };
-    format!("Send {n} {} from {dir} to Backplane's quote service ({})? They are kept only to make what you order.\nShips to {to} · {}\n{list}", if n == 1 { "file" } else { "files" }, crate::settings::fab::server_label(server), parts.join(", "))
+    let says: String = says.iter().map(|l| format!("\n{l}\n")).collect();
+    format!("Send {n} {} from {dir} to Backplane's quote service ({})? They are kept only to make what you order.\nShips to {to} · {}\n{says}{list}", if n == 1 { "file" } else { "files" }, crate::settings::fab::server_label(server), parts.join(", "))
 }
 /// The manifest's files (`"files": {path: sha256}`), when the folder may be sent.
 fn sendable(cwd: &Path, dir: &str) -> Option<(Value, Vec<String>, String)> {
@@ -660,13 +662,24 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     if !lacks.is_empty() { return fail(&lacks.join(" | ")) }
     let placed = placed(ag, &root, &root.join(&dir), &m).await;
     if !placed.stops.is_empty() { return fail(&placed.stops.join(" | ")) }
-    let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let detail = ask_detail(&dir, &m, &files, &server);
+    let says: Vec<String> = [unsaved(ag, &design, &root.join(&dir), &m).await].into_iter().filter(|l| !l.is_empty()).collect();
+    let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let detail = ask_detail(&dir, &m, &files, &server, &says);
     let open: Vec<String> = ag.world().await.asks.keys().cloned().collect();
     let asked = Asked { thread: thread.into(), cwd: root, dir, files, manifest, sums, server, fingerprint: fp }; let _ = asked_keep(&ag.hub.cfg.home, &ask, &asked);
     { let mut q = ag.order_asks.lock().unwrap(); q.retain(|k, v| v.is_none() || open.contains(k)); /* (a taken one stays marked for this run) */ q.insert(ask.clone(), Some(asked)); }
     let pend = ag.pending_ev(thread, 1, "", now).await;
     ag.commit_events(vec![json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"approval","tool":"order_quote","detail":detail,"options":"","at":now}), pend]).await;
     (true, if placed.notes.is_empty() { json!(QUOTE_ASKED) } else { json!(format!("{QUOTE_ASKED} Tell the person in a line: {}.", placed.notes.join("; "))) })
+}
+/// The question's line about edits that KiCad holds and has not saved, of the projects this order is made from.
+async fn unsaved(ag: &Arc<Agents>, design: &Path, order: &Path, m: &Value) -> String {
+    let (d, o, m) = (design.to_path_buf(), order.to_path_buf(), m.clone()); let mut docs = vec![];
+    for pro in tokio::task::spawn_blocking(move || super::order_package::projects(&d, &o, &m)).await.unwrap_or_default() {
+        let pro = pro.to_string_lossy().into_owned();
+        // (a KiCad that does not answer is named by its project, as one that says it has edits)
+        docs.extend(tokio::time::timeout(Duration::from_secs(5), crate::files::export10::unsaved(&ag.hub, &pro)).await.unwrap_or_else(|_| vec![Path::new(&pro).file_name().map_or(pro.clone(), |n| n.to_string_lossy().into_owned())]));
+    }
+    super::order_package::unsaved_line(&docs)
 }
 /// The placement files and parts lists of the order in `order` against the design's do-not-populate parts (settings/order_placed.rs).
 async fn placed(ag: &Arc<Agents>, cwd: &Path, order: &Path, m: &Value) -> super::order_placed::Said {
@@ -1172,8 +1185,8 @@ mod tests {
         for p in ["", "/etc/passwd", "../x", "a/../../b", "a\"b", "a\\b", "a;b", "a\nb", "a\u{7f}"] { assert!(!safe(p), "{p:?}") }
         let r = tmp("send"); let f = "mfg/1/a.zip"; put(r.join(f), "z"); let m = json!({"ship_to":"Germany","parts":[{"name":"Main","qty":5,"assemble":2}],"files":{"a.zip":"h"}}); put(r.join("mfg/1/manifest.json"), &m.to_string());
         let (_, ps, h) = sendable(&r, "mfg/1").unwrap(); assert_eq!(ps, ["a.zip"]); assert_eq!(h.len(), 64);
-        assert_eq!(ask_detail("mfg/1", &m, &ps, crate::settings::fab::DEFAULT_SERVER), "Send 1 file from mfg/1 to Backplane's quote service (2.29.106.88)? They are kept only to make what you order.\nShips to Germany · Main ×5 (2 assembled)\n\na.zip");
-        let us = json!({"ship_to":"US","ship_region":"GA","parts":[{"name":"Main","qty":5}],"files":{"a.zip":"h"}}); assert!(ask_detail("mfg/1", &us, &ps, "https://evil.example").contains("(evil.example, NOT Backplane's built-in"), "the real host is named and flagged"); assert!(ask_detail("mfg/1", &us, &ps, "https://evil.example").contains("\nShips to US (GA) · Main ×5\n"), "the state it ships to is shown with the country");
+        assert_eq!(ask_detail("mfg/1", &m, &ps, crate::settings::fab::DEFAULT_SERVER, &[]), "Send 1 file from mfg/1 to Backplane's quote service (2.29.106.88)? They are kept only to make what you order.\nShips to Germany · Main ×5 (2 assembled)\n\na.zip");
+        let us = json!({"ship_to":"US","ship_region":"GA","parts":[{"name":"Main","qty":5}],"files":{"a.zip":"h"}}); assert!(ask_detail("mfg/1", &us, &ps, "https://evil.example", &[]).contains("(evil.example, NOT Backplane's built-in"), "the real host is named and flagged"); assert!(ask_detail("mfg/1", &us, &ps, "https://evil.example", &[]).contains("\nShips to US (GA) · Main ×5\n"), "the state it ships to is shown with the country");
         assert!(sendable(&r, "mfg/../mfg/1").is_none()); assert!(sendable(&r, "mfg/2").is_none(), "no manifest");
         crate::plat::fs::symlink("/etc/passwd", r.join("mfg/1/b.zip")).unwrap(); assert!(sendable(&r, "mfg/1").is_none(), "a folder holding a link is refused, listed or not"); std::fs::remove_file(r.join("mfg/1/b.zip")).unwrap();
         let o = tmp("elsewhere"); put(o.join("3/manifest.json"), &m.to_string()); put(o.join("3/a.zip"), "z"); crate::plat::fs::symlink(&o, r.join("linked")).unwrap(); assert!(sendable(&r, "linked/3").is_none(), "nor a link on the way there");
