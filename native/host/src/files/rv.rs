@@ -664,9 +664,12 @@ mod tests {
         g(vec!["add", "."], d.to_string()).await; g(vec!["commit", "-qm", "i"], d.to_string()).await;
         let c = g(vec!["rev-parse", "HEAD"], d.to_string()).await.out.trim().to_string();
         let o = check_run("", &d, &c, &home, "manual").await; assert!(o.get_str("err", "").contains("release input"), "{o:?}");
-        crate::plat::fs::symlink("/etc/passwd", format!("{d}/l")).unwrap(); g(vec!["add", "."], d.to_string()).await; g(vec!["commit", "-qm", "l"], d.to_string()).await;
+        crate::plat::fs::symlink("a.kicad_pro", format!("{d}/l")).unwrap(); g(vec!["add", "."], d.to_string()).await; g(vec!["commit", "-qm", "l"], d.to_string()).await;
         let c = g(vec!["rev-parse", "HEAD"], d.to_string()).await.out.trim().to_string();
         let o = check_run("", &d, &c, &home, "manual").await; assert!(o.get_str("err", "").contains("snapshot contains symlinks"), "{o:?}");
+        assert_eq!(g(vec!["tag", "linked"], d.to_string()).await.code, 0);
+        let release = release_child("", &d, "linked", &c).await;
+        assert!(release.get_str("err", "").contains("snapshot contains symlinks"), "{release:?}");
         assert_eq!(check_run("", &d, "nosuchcommit", &home, "manual").await.get("gate"), None);
     }
     /// a stand-in kicad-cli: every export writes what -o names, ERC and DRC write empty reports
