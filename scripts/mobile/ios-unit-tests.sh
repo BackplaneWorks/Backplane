@@ -134,6 +134,8 @@ run live-paras LiveParasTests.swift "" LiveParas.swift
 run spoken-answer SpokenAnswerTests.swift "" SpokenAnswer.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run spoken-turn SpokenTurnTests.swift "" SpokenTurn.swift SpokenAnswer.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run snapshot-store SnapshotStoreTests.swift "" SnapshotStore.swift DataModels.swift HomeModel.swift WireJSON.swift FavoriteModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
+run home-preview-fixtures HomePreviewFixturesTests.swift "" HomePreviewFixtures.swift DataModels.swift HomeModel.swift WireJSON.swift FavoriteModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
+run home-search HomeSearchModelTests.swift "" HomeSearchModel.swift HomePreviewFixtures.swift DataModels.swift HomeModel.swift WireJSON.swift FavoriteModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
 
 wait
 # alone, after the others: it runs on a clock ten times as fast as life, so a Mac busy compiling beside it is a line that stalls for seconds
