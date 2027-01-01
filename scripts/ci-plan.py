@@ -50,6 +50,7 @@ LABELS = {
     "light": ["self-hosted", "linux", "x64", "backplane-light"],
     "linux": ["self-hosted", "linux", "x64", "backplane"],
     "macos": ["self-hosted", "macos", "arm64", "backplane"],
+    "ios": ["self-hosted", "macos", "arm64", "backplane-ios"],   # a Mac that takes nothing else of ci.yml: a merge waits for this job, never behind a build
     "windows": ["self-hosted", "windows", "x64", "backplane"],
 }
 SYSTEMS = ("linux", "macos", "windows")
@@ -148,7 +149,8 @@ def main():
     todo = stacks(a.event, paths)
     for name, on in todo.items():
         print("%s=%s" % (name, "true" if on else "false"))
-    routes["ios"] = routes["macos"] if todo["ios"] else routes["light"]
+    if not todo["ios"]:
+        routes["ios"] = routes["light"]
     for system, labels in routes.items():
         print("on_%s=%s" % (system, json.dumps(labels, separators=(",", ":"))))
     if listing is not None:

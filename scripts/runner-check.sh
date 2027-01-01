@@ -46,7 +46,7 @@ runners = json.loads(sys.argv[2]).get("runners", [])
 online = [{l["name"].lower() for l in r.get("labels", [])} for r in runners if r.get("status") == "online"]
 online_labels = set().union(*online) if online else set()
 # the CI fleet's labels, as scripts/ci-plan.py hands them out
-CI = {"linux (light)": {"self-hosted", "linux", "x64", "backplane-light"}, "linux": {"self-hosted", "linux", "x64", "backplane"}, "macos": {"self-hosted", "macos", "arm64", "backplane"}, "macos (desktop)": {"self-hosted", "macos", "arm64", "backplane-gui"},
+CI = {"linux (light)": {"self-hosted", "linux", "x64", "backplane-light"}, "linux": {"self-hosted", "linux", "x64", "backplane"}, "macos": {"self-hosted", "macos", "arm64", "backplane"}, "macos (ios)": {"self-hosted", "macos", "arm64", "backplane-ios"}, "macos (desktop)": {"self-hosted", "macos", "arm64", "backplane-gui"},
       "windows": {"self-hosted", "windows", "x64", "backplane"}}
 warn = False
 values = {v["name"]: v["value"] for v in vars_list}

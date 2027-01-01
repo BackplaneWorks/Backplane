@@ -1,3 +1,3 @@
 # the labels of our own runners (docs/ci.md)
 self-hosted-runner:
-  labels: [backplane, backplane-light, backplane-gui, backplane-signing]
+  labels: [backplane, backplane-light, backplane-gui, backplane-ios, backplane-signing]

@@ -21,7 +21,7 @@ for row in rows:
 json.dump({"runners": rs}, open(out, "w"))
 PY
 }
-runners "$tmp/all-up.json" "l1:online:self-hosted,Linux,X64,backplane" "s1:online:self-hosted,Linux,X64,backplane-light" "m1:online:self-hosted,macOS,ARM64,backplane" "w1:online:self-hosted,Windows,X64,backplane"
+runners "$tmp/all-up.json" "l1:online:self-hosted,Linux,X64,backplane" "s1:online:self-hosted,Linux,X64,backplane-light" "m1:online:self-hosted,macOS,ARM64,backplane" "m2:online:self-hosted,macOS,ARM64,backplane-ios" "w1:online:self-hosted,Windows,X64,backplane"
 runners "$tmp/mac-down.json" "l1:online:self-hosted,Linux,X64,backplane" "s1:online:self-hosted,Linux,X64,backplane-light" "m1:offline:self-hosted,macOS,ARM64,backplane" "sign:online:self-hosted,macOS,ARM64,backplane-signing"
 # want KEY=VALUE... -- ci-plan arguments: every KEY=VALUE must be a line of the output
 t() {
@@ -36,7 +36,7 @@ refuses() {
   { [ "$rc" = 2 ] && [ ! -s "$tmp/r.out" ] && grep -q '^::error::' "$tmp/r.err" && grep -qF -- "$text" "$tmp/r.err"; } || { echo "FAIL: ci-plan $* should have stopped with '$text' (exit $rc)"; cat "$tmp/r.out" "$tmp/r.err"; fail=1; }
 }
 L='on_linux=["self-hosted","linux","x64","backplane"]'; M='on_macos=["self-hosted","macos","arm64","backplane"]'; W='on_windows=["self-hosted","windows","x64","backplane"]'
-S='on_light=["self-hosted","linux","x64","backplane-light"]'; ALL="linux macos windows"
+I='on_ios=["self-hosted","macos","arm64","backplane-ios"]'; S='on_light=["self-hosted","linux","x64","backplane-light"]'; ALL="linux macos windows"
 T=(--event-path "$tmp/same.json" --runners "$ALL")   # a pull request from this repository by a person
 
 # --- stacks
@@ -53,7 +53,7 @@ for input in mobile/ios/Shared/HubWire.swift mobile/ios/Backplane.xcodeproj/proj
   native/host/src/data/positional.rs native/host/src/wire_dict.rs native/host/src/present/badge.rs native/host/src/wire/mod.rs \
   scripts/mobile/ios-ship-gate.sh scripts/check-ios-stack.py scripts/ios-archive.sh scripts/ios-testflight-auto.sh \
   test/ci/ios_stack_check_test.sh .github/workflows/testflight.yml scripts/i18n-ios.py test/e2e/ios/stack/open-thread.json test/fixtures/skill_pills.json; do
-  printf '%s\n' "$input" > "$tmp/input"; t ios=true "${M/on_macos/on_ios}" -- --event pull_request "${T[@]}" --paths "$tmp/input"
+  printf '%s\n' "$input" > "$tmp/input"; t ios=true "$I" -- --event pull_request "${T[@]}" --paths "$tmp/input"
 done
 t ios=true android=true gpui=true host=false -- --event pull_request "${T[@]}" --paths "$tmp/i18n"
 t gpui=true guard=true host=false -- --event pull_request "${T[@]}" --paths "$tmp/appkeep"
@@ -68,7 +68,7 @@ printf 'native/host/src/main.rs\n' | t host=true ios=false -- --event pull_reque
 t "$L" "$M" "$W" "$S" -- --event push --ref refs/heads/main --runners "$ALL"
 t "$L" "$M" "$W" "$S" -- --event workflow_dispatch --ref refs/heads/main --runners "linux,macos,windows"
 t "$L" "$M" "$W" "$S" -- --event pull_request "${T[@]}"
-t ios=true "${M/on_macos/on_ios}" -- --event pull_request "${T[@]}" --paths "$tmp/ios"
+t ios=true "$I" -- --event pull_request "${T[@]}" --paths "$tmp/ios"
 t ios=false "${S/on_light/on_ios}" "$M" -- --event pull_request "${T[@]}" --paths "$tmp/docs"
 # THE gate: a fork, a bot, an unreadable payload, any other event or branch: no label, and the run stops
 for p in fork bot junk missing; do refuses "not a trusted run" -- --event pull_request --event-path "$tmp/$p.json" --runners "$ALL"; done
@@ -88,7 +88,7 @@ refuses "solaris" -- --event push --ref refs/heads/main --runners "linux macos w
 # a machine that is off: its labels stay, and the log says so (a signing runner is not CI's)
 t "$L" "$M" "$W" "$S" -- --event push --ref refs/heads/main --runners "$ALL" --online "$tmp/mac-down.json"
 warns() { local want=$1 f=$2 got; n=$((n + 1)); got=$(python3 "$plan" --event push --ref refs/heads/main --runners "$ALL" --online "$tmp/$f" 2>&1 >/dev/null | grep -c '^::warning::' || true); [ "$got" = "$want" ] || { echo "FAIL: $f: $got warnings, want $want"; fail=1; }; }
-warns 0 all-up.json; warns 2 mac-down.json; warns 0 junk.json; warns 0 missing.json
+warns 0 all-up.json; warns 3 mac-down.json; warns 0 junk.json; warns 0 missing.json
 
 # --- every label list is valid JSON for fromJSON(), and the stack table has no duplicate path
 python3 "$plan" --event push --ref refs/heads/main --runners "$ALL" 2>/dev/null | sed -n 's/^on_[a-z]*=//p' | while read -r j; do python3 -c 'import json,sys; assert isinstance(json.loads(sys.argv[1]), list)' "$j"; done
