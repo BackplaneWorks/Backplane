@@ -448,13 +448,25 @@ mod tests {
         fn forward(&self) { assert!(self.seen.windows(2).all(|w| w[0] < w[1]), "pictures never go back: {:?}", self.seen); }
         /// two questions are open, both on connections that have answered before (a new one that breaks is an error to show): the person acts on a line where a picture downloads faster than the round trip
         fn two(&mut self) {
-            self.shows(9); self.asks.act(); let mut n = 9;
-            while self.hub.kept.load(SeqCst) < 2 || self.asks.open() < 2 {
-                if self.asks.open() == 2 {
-                    self.until_advancing("both questions waiting at hub", ms(super::POLL_MS), |r| r.hub.asking.load(SeqCst) == 2 || r.asks.open() < 2);
-                }
-                n += 1; assert!(n < 80, "no second question"); self.draw(n); self.shows(n);
-            }
+            self.shows(9);
+            self.asks.act();
+            self.draw(10);
+            self.shows(10);
+            self.until("both questions waiting at hub", |r| r.hub.asking.load(SeqCst) == 2);
+
+            // A fast connection can win every frame if we acknowledge each one immediately.
+            // Hold the first draw so only the other connection can deliver the second frame.
+            self.hidden = true;
+            self.draw(11);
+            self.shows(11);
+            self.draw(12);
+            self.shows(12);
+            self.hidden = false;
+            let newest = lock(&self.asks.pace).0;
+            self.asks.drawn(newest);
+            self.until_advancing("both connections reused", ms(super::POLL_MS), |r| {
+                r.hub.kept.load(SeqCst) == 2 && r.asks.open() == 2 && r.hub.asking.load(SeqCst) == 2
+            });
         }
     }
     impl Drop for Rig { fn drop(&mut self) { self.stop.store(true, SeqCst); self.asks.end(); let _ = self.wake.try_send(()); } }
@@ -493,8 +505,8 @@ mod tests {
         assert!(!st.quick(), "once a fast sample (< FAR) arrives, min(trips) turns quick() false");
     }
     #[test] fn a_far_line_has_two_questions_while_the_person_acts_and_a_thin_one_never() {
-        let (mut far, _fclk) = rig_clock(true, 40, 0); far.two(); let mut n = *far.seen.last().unwrap();
-        while far.hub.most.load(SeqCst) < 2 { n += 1; assert!(n < 200, "never two at the hub"); far.draw(n); far.shows(n); } far.forward(); assert_eq!(far.hub.most.load(SeqCst), 2);
+        let (mut far, _fclk) = rig_clock(true, 40, 0); far.two();
+        far.forward(); assert_eq!(far.hub.most.load(SeqCst), 2);
         let (mut thin, _tclk) = rig_clock(true, 10, 60); thin.shows(9); thin.asks.act();
         for n in 10..40 { thin.draw(n); thin.shows(n); }
         thin.forward(); assert_eq!(thin.hub.most.load(SeqCst), 1);
