@@ -3028,6 +3028,7 @@ struct DataThreadView: View {
     }
 
     private var hasFind: Bool { client.has("find") || client.has("search") }
+    private var findOnTop: Bool { deck?.wide == true && !dense }
     private var findButton: some View {
         let bar = client.has("find"), word = bar ? Tr.k("ios.find.bar") : Tr.t("Search in thread")
         return Button { if bar { findOpen = true; findFocus = true } else { finding = true } } label: { Label(word, systemImage: "magnifyingglass") }
@@ -3085,7 +3086,7 @@ struct DataThreadView: View {
             if running, !bar.contains(.stop) { Button(Tr.t("Stop"), systemImage: "stop.fill") { Task { await client.interrupt(id) } }.accessibilityIdentifier("data.thread.stop") }
             if let b = buy, !bar.contains(.buy) { Button(streamed(Tr.t(b.label)), systemImage: "cart") { startBuy() } }
             // the find bar when the hub has `find`; else the older sheet of hits
-            if hasFind, !bar.contains(.find) { findButton }
+            if hasFind, !bar.contains(.find), barAtSide || !findOnTop { findButton }
             Button(Tr.t("Usage & Models"), systemImage: "chart.bar") { usageOpen = true }.accessibilityIdentifier("data.thread.usage.menu")
             if client.has("threadContext") { Button(Tr.t("Context & Prompt"), systemImage: "doc.text.magnifyingglass") { contextOpen = true } }
             if let t = thread, client.has("actions") {
@@ -3111,6 +3112,8 @@ struct DataThreadView: View {
                     Image(systemName: "cart").font(.system(size: 16)).foregroundStyle(BackplaneDesign.accent).frame(width: 40, height: 44).contentShape(Rectangle())
                 }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
             }
+            // an open Duo held upright has the width for it
+            if findOnTop, hasFind { findButton.labelStyle(.iconOnly).foregroundStyle(BackplaneDesign.dim).frame(width: 40, height: 44).contentShape(Rectangle()) }
             if client.has("viewers") && !client.streamer {
                 Button { viewerPressed() } label: { viewerIcon }.accessibilityLabel(Tr.t("Viewer")).accessibilityAddTraits(deck?.isOpen(id) == true ? .isSelected : []).accessibilityIdentifier("data.thread.design")
             }
@@ -3137,12 +3140,13 @@ struct DataThreadView: View {
     }
 
     @ToolbarContentBuilder private var topItems: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
-            DuoLeading { dismiss() }
-        }.dflat()
-        ToolbarItem(placement: .principal) {
-            threadTitle
-        }.dflat()
+        // beside the list nothing is before the title: it begins the row, as it does on the other ways a Duo is held
+        if BarLeading.first(deck) {
+            ToolbarItem(placement: .topBarLeading) { HStack(spacing: 4) { DuoLeading { dismiss() }; threadTitle } }.dflat()
+        } else {
+            ToolbarItem(placement: .topBarLeading) { DuoLeading { dismiss() } }.dflat()
+            ToolbarItem(placement: .principal) { threadTitle }.dflat()
+        }
         // one item, not one each: the bar puts a gap around every item, and four of them left a compact phone's title a few letters
         ToolbarItem(placement: .topBarTrailing) { threadTools }.dflat()
     }
