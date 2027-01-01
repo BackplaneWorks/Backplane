@@ -24,3 +24,8 @@ fn order(t: &Path, gerber: &str) -> (PathBuf, Value) {
     let t = crate::plat::tmp::dir("pk-other"); let (o, mut p) = order(&t, "panel-F_Cu.gtl"); p["options"]["layers"] = json!(4);
     assert!(numbers(&t, &o, &json!({"parts": [p]})).is_empty(), "the project's only board, and Gerbers of another name");
 }
+#[test] fn unsaved_edits_are_one_line() {
+    let v = |n: usize| (0..n).map(|i| format!("s{i}.kicad_sch")).collect::<Vec<_>>();
+    assert_eq!(unsaved_line(&[]), ""); assert_eq!(unsaved_line(&v(1)), "KiCad has changes that are not saved (s0.kicad_sch). They are not in this package.");
+    assert_eq!(unsaved_line(&v(5)), "KiCad has changes that are not saved (s0.kicad_sch, s1.kicad_sch, s2.kicad_sch and 2 more). They are not in this package.");
+}

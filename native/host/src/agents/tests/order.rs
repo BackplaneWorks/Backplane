@@ -725,6 +725,17 @@ fn board_order(d: &std::path::Path, change: impl Fn(&mut Value)) {
     r.ag.shutdown();
 }
 
+#[tokio::test(flavor = "multi_thread")] async fn the_question_says_that_kicad_has_unsaved_edits() {
+    use crate::files::kicad::embed;
+    let (r, _f, d) = buy_rig("or-unsaved", 0).await; board_order(&d, |_| {}); let pro = d.join("b.kicad_pro").to_string_lossy().into_owned();
+    let (_route, _rx) = embed::register_stand_in_route(&pro); embed::set_unsaved_docs_for_test(&pro, vec!["b.kicad_pcb".into()]);
+    let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}"); let ask = ask_of(&r, from).await;
+    embed::set_unsaved_docs_for_test(&pro, vec![]); let q = ask["detail"].as_str().unwrap();
+    assert!(q.contains("\n\nKiCad has changes that are not saved (b.kicad_pcb). They are not in this package.\n\nb/gerbers/b-F_Cu.gtl"), "{q}");
+    let from = len(&r.hub).await; assert!(call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await.0); let ask = ask_of(&r, from).await; assert!(!ask["detail"].as_str().unwrap().contains("not saved"), "{ask}");
+    r.ag.shutdown();
+}
+
 // ---- what the person approved is what leaves this computer ----
 
 const DRILL: &str = "M48\nT1C0.3\nX1Y1\nM30\n";

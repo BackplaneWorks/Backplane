@@ -16,6 +16,17 @@ fn made_from(root: &Path, order: &Path, p: &Value) -> Option<PathBuf> {
     std::fs::read_dir(order.join(g)).ok()?.flatten().any(|e| e.file_name().to_string_lossy().strip_prefix(stem.as_str()).is_some_and(|r| r.starts_with(['-', '.']))).then_some(pcb)
 }
 
+/// The project files of the saved boards the order is made from, each once.
+pub fn projects(root: &Path, order: &Path, m: &Value) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = boards(m).filter_map(|p| made_from(root, order, p)).map(|b| b.with_extension("kicad_pro")).collect(); v.sort(); v.dedup(); v
+}
+/// The line in the person's question about edits KiCad has not written yet; "" for none. An export reads the saved files.
+pub fn unsaved_line(docs: &[String]) -> String {
+    if docs.is_empty() { return String::new() }
+    let more = if docs.len() > 3 { format!(" and {} more", docs.len() - 3) } else { String::new() };
+    format!("KiCad has changes that are not saved ({}{more}). They are not in this package.", docs[..docs.len().min(3)].join(", "))
+}
+
 /// Numbers of the manifest that cannot be right, each with both numbers: more boards assembled than made, boards assembled from no list at
 /// all, and another number of copper layers than the saved board has.
 pub fn numbers(root: &Path, order: &Path, m: &Value) -> Vec<String> {
