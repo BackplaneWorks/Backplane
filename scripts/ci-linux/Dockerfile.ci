@@ -33,7 +33,7 @@ RUN set -eu; mkdir -p $ANDROID_HOME/cmdline-tools; cd /tmp; \
     $S --install platform-tools "platforms;android-36" "platforms;android-34" "build-tools;36.0.0" "build-tools;35.0.0" emulator "system-images;android-34;google_apis;x86_64" > /dev/null
 ENV PATH=/opt/android-sdk/platform-tools:/opt/android-sdk/emulator:/opt/android-sdk/cmdline-tools/latest/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # the SDK stays root's: a job reads it and cannot change it for the next one
-RUN useradd -m -u $UID -s /bin/bash bp-ci
+RUN useradd -m -u $UID -s /bin/bash bp-ci && rm -rf /tmp/* /tmp/.[!.]*
 COPY entrypoint-ci.sh /opt/bp/entrypoint-ci.sh
 USER bp-ci
 WORKDIR /ci
