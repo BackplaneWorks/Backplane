@@ -181,5 +181,27 @@ check(afterRetry.count == Swarm.minMembers && afterRetry.allSatisfy { $0.provide
 check(afterRetry[0].id == waitingMember.id && afterRetry[0].role == "review" && afterRetry[0].machine == "far", "retry keeps typed roles and machines")
 check(Swarm.providers(["p": [DModelRow(value: "off", ok: false)]]).isEmpty, "disabled models cannot start a swarm")
 
+// redesigned swarm chrome & layout decisions (keyboard-up chat space budget, member counts, sync inline, tag tones)
+let roster = [
+    DSwarmMember(member: "t1", thread: "t1", name: "opus-1", state: "working"),
+    DSwarmMember(member: "t2", thread: "t2", name: "astra-1", state: "idle"),
+    DSwarmMember(member: "t3", thread: "t3", name: "neon-1", state: "working"),
+    DSwarmMember(member: "t4", thread: "t4", name: "old", state: "removed"),
+]
+check(Swarm.activeMemberCount(roster) == 3, "activeMemberCount skips removed", Swarm.activeMemberCount(roster))
+check(Swarm.workingMemberCount(roster) == 2, "workingMemberCount counts working", Swarm.workingMemberCount(roster))
+check(Swarm.showMemberStrip(keyboardUp: false, memberCount: 3), "member strip shows when keyboard down")
+check(!Swarm.showMemberStrip(keyboardUp: true, memberCount: 3), "member strip collapses when keyboard up")
+check(!Swarm.showMemberStrip(keyboardUp: false, memberCount: 0), "member strip hides when empty")
+let liveSync = DSwarmSync(state: "live", title: "Runs here", say: "", tone: "ok")
+let offlineSync = DSwarmSync(state: "offline", title: "Runs here", say: "Desk offline", tone: "warn")
+check(Swarm.showSyncInline(liveSync, keyboardUp: false), "live sync visible when keyboard down")
+check(!Swarm.showSyncInline(liveSync, keyboardUp: true), "live sync collapses when keyboard up")
+check(Swarm.showSyncInline(offlineSync, keyboardUp: true), "offline sync stays visible when keyboard up")
+check(!Swarm.showSyncInline(nil, keyboardUp: false), "nil sync hidden")
+check(Swarm.composerLineLimit(keyboardUp: true) == 1...4 && Swarm.composerLineLimit(keyboardUp: false) == 1...6, "composer line limit tightens when keyboard up")
+check(Swarm.tagTone("claim") == .claim && Swarm.tagTone("done") == .done && Swarm.tagTone("critique") == .critique && Swarm.tagTone("idea") == .idea && Swarm.tagTone("question") == .question && Swarm.tagTone("other") == .plain, "tagTone maps known tags")
+check(Swarm.needsAttention(state: "paused", sync: nil) && Swarm.needsAttention(state: "active", sync: offlineSync) && !Swarm.needsAttention(state: "active", sync: liveSync), "needsAttention")
+
 print("swarm-model: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)
