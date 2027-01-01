@@ -97,6 +97,14 @@ import plistlib, sys
 d = plistlib.load(open(sys.argv[1], "rb"))
 assert d["UserName"] == d["GroupName"] == "bp-ci" and d["KeepAlive"] is True and d["RunAtLoad"] is True and d["Nice"] == 10, d
 PY
+# --desktop: in the account's own session, with the label of the jobs that open a window; only ever with --daemon
+sh "$R/setup-macos.sh" --stage "$tmp/mac-g" --role ci --daemon --desktop --name mini-g > "$out" 2>&1 || { cat "$out"; fail "setup-macos.sh desktop dry run"; }
+has "$out" "backplane,backplane-gui"; has "$tmp/mac-g/works.backplane.runner.ci.plist" "<string>/opt/bp-ci/hooks/run-in-session.sh</string><string>bp-ci</string>"
+[ -x "$tmp/mac-g/hooks/run-in-session.sh" ] || fail "setup-macos.sh --desktop did not stage run-in-session.sh"
+if grep -q "UserName" "$tmp/mac-g/works.backplane.runner.ci.plist"; then fail "--desktop must start as root: it enters the account's session"; fi
+if grep -q "backplane-gui" "$tmp/mac-d/works.backplane.runner.ci.plist" "$tmp/mac-d/env"; then fail "a runner without --desktop got backplane-gui"; fi
+has "$tmp/mac-d/env" "BP_CI_CACHE=/Users/bp-ci/cache"
+if sh "$R/setup-macos.sh" --stage "$tmp/mac-x" --role ci --desktop >/dev/null 2>&1; then fail "setup-macos.sh took --desktop without --daemon"; fi
 if sh "$R/setup-macos.sh" --stage "$tmp/mac-x" --role signing --daemon >/dev/null 2>&1; then fail "setup-macos.sh put the signing role in the CI daemon"; fi
 # THE tier wall on a Mac: the ci role refuses an account that holds the signing identity
 mkdir -p "$mh/.bp-sign"
