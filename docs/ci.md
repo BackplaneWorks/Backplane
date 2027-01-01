@@ -12,12 +12,17 @@ online. Release and nightly runners are in [release-runners.md](release-runners.
 | Linux | Linux CI host | `self-hosted, linux, x64, backplane` | `scripts/ci-linux/up-ci.sh` (containers, no sudo), or `scripts/runners/setup-linux.sh` (systemd units) | `ci` |
 | Linux, seconds only | Linux CI host | `self-hosted, linux, x64, backplane-light` | `scripts/ci-linux/up-ci.sh` | `ci` |
 | macOS | macOS host, dedicated CI account | `self-hosted, macos, arm64, backplane` | `scripts/runners/setup-macos.sh --role ci --daemon` | `ci` |
+| macOS, `ios` alone | a second macOS host | `self-hosted, macos, arm64, backplane-ios`, without `backplane` | the same, then the labels (below) | `ci` |
 | macOS, with a desktop | the same, where the CI account signs in by itself at boot | also `backplane-gui` | `--daemon --desktop` | `ci` |
 | Windows | Windows CI host | `self-hosted, windows, x64, backplane` | `scripts/runners/setup-windows.ps1` | `ci` |
 | macOS, signing | macOS host, signing account | `self-hosted, macos, arm64, backplane-signing` | `scripts/runners/setup-macos.sh --role signing` | `release nightly testflight` |
 
 `backplane` is the CI fleet's label and nothing else has it: the release runners register without the default labels (`bp-mac`,
 `bp-linux-release`, `bp-winbuild-release`), and the signing runner has `backplane-signing`. So a CI job can never land on a machine that signs.
+
+**`ios` has a Mac of its own.** A merge waits for it, so it must not queue behind main's builds. Its runner has `backplane-ios` and not `backplane`:
+`gh api -X POST repos/OWNER/REPO/actions/runners/ID/labels -f 'labels[]=backplane-ios'`, then `gh api -X DELETE .../labels/backplane`. While that Mac is off,
+give the label to the other one.
 
 `ci.yml`'s first job, `plan`, runs `scripts/ci-plan.py` and every other job reads its outputs: which stacks the change touches, and our labels. It stops
 the run, with the reason, when one of these does not hold:
