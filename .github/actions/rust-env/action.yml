@@ -79,7 +79,7 @@ runs:
       if: inputs.nextest == 'true'
       shell: bash
       run: if command -v cargo-nextest >/dev/null 2>&1; then echo "nextest=true" >> "$GITHUB_OUTPUT"; fi
-    - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
+    - uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
       if: inputs.nextest == 'true' && steps.have.outputs.nextest != 'true'
       with:
         tool: nextest
