@@ -1365,7 +1365,7 @@
     "web/src/notify-model.ts": "49f5e192258a481ef434b7800f4507d7dea6625825fd6453c4b0d7b2f510eafd",
     "web/src/notify-sound.ts": "ee373c93164043d415c04e289917bb4af7881d140fb234797e5b1e4191c6c660",
     "web/src/onboard-lazy.ts": "0b9b60600756bf4c864d5b801b1a8aefde320c5867e369a513a144ada54b4c97",
-    "web/src/onboard.ts": "a05f383ba5e459286ed2c5e3797826afc0b17ff81ffd90a30962b1bc3125225b",
+    "web/src/onboard.ts": "dd50518a9aa2b6cf07ae3b2d3c5e0ac75989ebe7d73b56760895f472d681c94d",
     "web/src/outbox.ts": "28e34bccff296ddbd792b7c73308478ee41f842f9a0d3809d77e4e0e8ba036ee",
     "web/src/overflow-edges.ts": "980d6f605012f13c2b4dcf056bd18d9e7a6cdd8d8dd564a8ab54f72601c85db9",
     "web/src/pair-resume.ts": "1d234639dc3e4cdc87ce3da83014c984c35fd2e7be798b641e2a9c6add04ca61",
