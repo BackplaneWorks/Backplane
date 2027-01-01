@@ -429,8 +429,14 @@ fn recovery_owner(name: &str) -> Option<(u64, u32)> {
 const RECOVERY_KEEP_S: u64 = 14 * 24 * 60 * 60;
 fn kept_dir(dir: &Path) -> PathBuf { dir.with_file_name("recovery-kept") }
 
-/// Whether a program holds this recovery entry's lock file.
-fn held(lock: &Path) -> bool { std::fs::File::open(lock).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))) }
+/// Whether a program holds this recovery entry's lock file. The probe's own lock is given back with unlock, not by closing the file: a program the hub
+/// starts at that moment has a copy of the open file until its exec, and would keep the lock. The entry's next file then counted as held and stayed behind.
+fn held(lock: &Path) -> bool {
+    std::fs::File::open(lock).is_ok_and(|f| match f.try_lock() {
+        Ok(()) => { let _ = f.unlock(); false }
+        Err(e) => matches!(e, std::fs::TryLockError::WouldBlock),
+    })
+}
 /// Expire only archived entries. A failed move leaves the original for SolidCraft.
 fn keep_recovery(dir: &Path, is_alive: impl Fn(u32) -> bool) -> usize {
     let kept = kept_dir(dir);
@@ -2557,6 +2563,29 @@ mod tests {
                 assert_eq!(file.exists(), i != 1 && i != 2, "{file:?}");
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_starting_does_not_keep_the_probes_lock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = crate::plat::tmp::dir("sc-probe");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("1-100-1.lock");
+        std::fs::write(&lock, "x").unwrap();
+        let stop = AtomicBool::new(false);
+        let wrong = std::thread::scope(|s| {
+            s.spawn(|| while !stop.load(Ordering::Relaxed) { let _ = std::process::Command::new("true").status(); });
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            let mut wrong = 0;
+            while std::time::Instant::now() < until { wrong += held(&lock) as u32; }
+            stop.store(true, Ordering::Relaxed);
+            wrong
+        });
+        assert_eq!(wrong, 0, "a free lock counted as held");
+        let holder = std::fs::File::open(&lock).unwrap();
+        holder.lock().unwrap();
+        assert!(held(&lock), "a held lock counts as held");
     }
 
     #[test]
