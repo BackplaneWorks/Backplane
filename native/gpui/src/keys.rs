@@ -11,7 +11,7 @@ actions!(keys, [NewProject, NewThread, NewChat, OpenDiff, OpenFiles, StopTurn, M
     PickUp, PickDown, PickLeft, PickRight, PickTab, PickBackTab, PickEnter, MenuUp, MenuDown, MenuHome, MenuEnd, MenuEnter,
     Project1, Project2, Project3, Project4, Project5, Project6, Project7, Project8, Project9,
     Thread1, Thread2, Thread3, Thread4, Thread5, Thread6, Thread7, Thread8, Thread9,
-    StudioOpen, StudioPng, RailBoard, RailSchematic, Rail3d, RailGerbers, RailSimulation, RailSplit, RailMech, RailFiles, RailDiff, RailReview, RailBrowser, ToggleTerminal, DismissTerminal, ShowKeys, RenameThread, TextBigger, TextSmaller, TextReset, FoldProject, UnfoldProject, MgmtBom, MgmtChecks, MgmtLife, MgmtFab, MgmtPlan, TogglePlanMode, CommentKicad, Quit, CloseWindow, HideApp, HideOthers, ShowAll, ToggleViewerWindow, ToggleEditorWindow, TimelinePageUp, TimelinePageDown, TimelineHome, TimelineEnd]);
+    StudioOpen, StudioPng, RailBoard, RailSchematic, Rail3d, RailGerbers, RailSimulation, RailSplit, RailMech, RailFiles, RailDiff, RailReview, RailBrowser, ToggleTerminal, DismissTerminal, ShowKeys, FocusNext, FocusPrev, RenameThread, TextBigger, TextSmaller, TextReset, FoldProject, UnfoldProject, MgmtBom, MgmtChecks, MgmtLife, MgmtFab, MgmtPlan, TogglePlanMode, CommentKicad, Quit, CloseWindow, HideApp, HideOthers, ShowAll, ToggleViewerWindow, ToggleEditorWindow, TimelinePageUp, TimelinePageDown, TimelineHome, TimelineEnd]);
 
 // Shared exclusions keep the rail, timeline and viewer shortcuts in sync when a field is added.
 macro_rules! outside_fields {
@@ -55,6 +55,8 @@ pub fn escape_is_the_pages(window: &Window) -> bool { window.context_stack().ite
 /// Where Ctrl+=/-/0 change the text size: as `NOT_SHELL`, and not over a picture's lightbox (images.rs) or Files image preview (filesui/picture.rs).
 /* i18n-ok: key contexts */ const ZOOM: &str = concat!(file_shortcut_scope!(), " && !Terminal && !CefBar && !CefPage && !Lightbox && !FileImagePreview && !PdfPreview");
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ const NOT_FIELD: &str = outside_fields!("!Terminal && !CefBar && !CefPage");
+/// Where Tab goes from one thing to the next: as `NOT_FIELD`, and not where Tab is a web page's, a drawing's or a menu's. The fields have their own Tab.
+/* i18n-ok: key contexts */ const TAB: &str = outside_fields!("!Composer && !AccountMenu && !Picker && !CtxMenu && !Terminal && !BrowserBar && !BrowserView && !CefBar && !CefPage && !DrawPad && !Lightbox && !Setup");
 /// The open model menu has its keys wherever the keyboard is: the window says `Picker` while it is open, and these bind at the depth of each text field, after the field's own keys, so they come first.
 /* i18n-ok: key contexts */ const PICK_SCOPES: [&str; 6] = ["Picker", "Picker > Composer", "Picker > PickInput", "Picker > TextInput", "Picker > AskInput", "Picker > ImpInput"];
 /// An open right-click menu (ctxmenu.rs) has its keys wherever the keyboard is, as the model menu: the window says `CtxMenu` while it is open, and
@@ -208,6 +210,7 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
         /* i18n-ok: key contexts */ KeyBinding::new(&k("back"), GoBack, Some(&own("back", NOT_FIELD, " && !BrowserView"))), KeyBinding::new(&k("forward"), GoForward, Some(&own("forward", NOT_FIELD, " && !BrowserView"))),
         KeyBinding::new(&k("uber"), UberChat, APP_SHORTCUT), KeyBinding::new(&k("always"), AlwaysOn, APP_SHORTCUT), KeyBinding::new(&k("settle"), SettleThread, APP_SHORTCUT), KeyBinding::new(&k("layers"), CycleLayers, Some(NOT_FIELD)), KeyBinding::new(&k("perf"), PerfOverlay, APP_SHORTCUT), KeyBinding::new(&k("studio-open"), StudioOpen, APP_SHORTCUT), KeyBinding::new(&k("studio-png"), StudioPng, APP_SHORTCUT), KeyBinding::new(&k("viewer-window"), ToggleViewerWindow, APP_SHORTCUT), KeyBinding::new(&k("editor-window"), ToggleEditorWindow, APP_SHORTCUT), KeyBinding::new(&k("editor-window"), ToggleEditorWindow, Some("BloodEditor")),
         KeyBinding::new("/", FocusComposer, Some(SLASH)), KeyBinding::new(&k("focus-key"), FocusComposer, Some(&own("focus-key", NOT_SHELL, NOT_WEB))), KeyBinding::new(&k("find"), crate::FindInThreadKey, Some(NOT_SHELL)),
+        KeyBinding::new("tab", FocusNext, Some(TAB)), KeyBinding::new("shift-tab", FocusPrev, Some(TAB)),
         KeyBinding::new("?", ShowKeys, Some(FREE)), KeyBinding::new("shift-/", ShowKeys, Some(FREE)), KeyBinding::new("shift-?", ShowKeys, Some(FREE)), KeyBinding::new("f1", ShowKeys, APP_SHORTCUT), KeyBinding::new("f2", RenameThread, Some(NOT_FIELD)),
         // the text size (Settings, This device, Text size), as a browser, an editor or a terminal zooms: Ctrl+= or Ctrl++ up, Ctrl+- down, Ctrl+0 back to 100%.
         // Not from the shell or the embedded engine's page, whose own they stay, nor over a picture's lightbox, which zooms the picture (images.rs)
@@ -659,6 +662,9 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
     let el = on!(el, FoldProject, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_fold(true, cx));
     let el = on!(el, UnfoldProject, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_fold(false, cx));
     let el = on!(el, CommentKicad, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| this.kcomment_key(w, cx));
+    // not under something that covers the page: what it would reach there cannot be seen
+    let el = on!(el, FocusNext, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| if !this.covered() && this.over_focus(cx).is_none() { w.focus_next(); });
+    let el = on!(el, FocusPrev, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| if !this.covered() && this.over_focus(cx).is_none() { w.focus_prev(); });
     let el = on!(el, ShowKeys, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.keysheet_toggle(cx));
     // the Settings slider's own steps (Local::set "text": a stop up or down, kept in its range; "text-reset": 100%), saved on this device
     let el = on!(el, TextBigger, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.local_press("text", "+", cx));
@@ -785,6 +791,11 @@ mod tests {
         assert_eq!(d("/", &["Viewer", "FilesPage"]), "", "the Files page's filter"); assert_eq!(d("/", &["Viewer", "Terminal"]), "", "the shell's");
         assert_eq!(d("ctrl-alt-shift-s", &[]), "keys::StreamerToggle");
         assert_eq!(d("ctrl-shift-s", &[]), "keys::SettleThread");
+    }
+    #[test] fn tab_goes_from_button_to_button_only_where_no_field_page_or_menu_has_it() {
+        for c in [&[][..], &["Viewer"][..], &["Viewer Plot"][..], &["FilesPage"][..], &["Sidebar"][..], &["Copyable"][..]] { assert_eq!((d("tab", c), d("shift-tab", c)), ("keys::FocusNext".into(), "keys::FocusPrev".into()), "{c:?}"); }
+        for c in ["Terminal", "CefPage Viewer", "BrowserView Viewer", "BrowserBar Viewer", "BloodEditor", "DrawPad", "Lightbox", "Setup"] { assert_eq!(d("tab", &[c]), "", "{c}"); }
+        for c in ["Composer", "AskInput", "CodeInput", "ImpInput", "PickInput", "FindInput"] { assert_eq!(d("tab", &[c]), "composer::Tab", "{c}"); }
     }
     #[test] fn the_pad_has_its_keys_and_they_never_reach_the_composer() {
         assert_eq!(d("ctrl-z", &["DrawPad"]), "pad::Undo"); assert_eq!(d("delete", &["DrawPad"]), "pad::Delete"); assert_eq!(d("backspace", &["DrawPad"]), "pad::Delete");
