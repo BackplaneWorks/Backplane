@@ -2942,8 +2942,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
     // Skip all action dispatchers (including `onboard::act`, `swarmform::act`, `botforms::act`, `settings::act`)
     // on idle `view.update` calls (`action.is_empty()`).
     if !action.is_empty() {
-    let store_opt=SECTION_HUB.with(|h|h.borrow().upgrade().map(|hub|hub.store.clone()));
-    let dispatched=crate::session::dispatch::dispatch_with_session(&crate::session::dispatch::StoreStateFacts(st,store_opt.as_ref()),p,&session);
+    let (store_opt,far_view)=SECTION_HUB.with(|h|h.borrow().upgrade().map_or((None,None),|hub|(Some(hub.store.clone()),hub.far())));
+    let far_at=far_view.and_then(|v|far.iter().find(|(_,f)|f.threads.contains_key(thread)).map(|(_,f)|(&**f,v)));
+    let dispatched=crate::session::dispatch::dispatch_with_session(&crate::session::dispatch::StoreStateFacts{st,store:store_opt.as_ref(),far:far_at},p,&session);
     if let Some(out)=dispatched {
         session=out.session; cmds=[read_cmds.clone(),out.cmds].concat();
         if action=="select" && session["drafts"].is_object() { session["drafts"]["@ppage"]=json!(""); } // a thread opened: the project page it came from shuts
