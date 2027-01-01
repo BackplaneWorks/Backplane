@@ -34,7 +34,7 @@ jobs:
   # a job if it does not exist, unprotected, so this job checks first that it exists with a reviewer and a main-only policy, and sign runs only after it.
   protected:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: bp-linux-ops
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -49,7 +49,7 @@ jobs:
   sign:
     needs: protected
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: bp-linux-ops
     environment: kicad-pins
     permissions:
       contents: write
@@ -98,9 +98,8 @@ jobs:
           [ -n "$KEY" ] || { echo "::error::no BACKPLANE_RELEASE_KEY: nothing is published"; exit 1; }
           # the key signing is the one hubs trust: its id is release.keyid, and its signature verifies under release.pub (below)
           [ "$KEY_ID" = "$(tr -d '[:space:]' < native/host/src/update/release.keyid)" ] || { echo "::error::BACKPLANE_RELEASE_KEY_ID is not release.keyid"; exit 1; }
-          umask 077; printf '%s\n' "$KEY" > k.pem
-          openssl pkeyutl -sign -inkey k.pem -rawin -in w/body.json -out w/body.sig
-          rm -f k.pem
+          k=$(mktemp "$RUNNER_TEMP/k.XXXXXX"); trap 'rm -f "$k"' EXIT; printf '%s\n' "$KEY" > "$k"   # 0600, and gone however this step ends
+          openssl pkeyutl -sign -inkey "$k" -rawin -in w/body.json -out w/body.sig
           python3 -I scripts/kicad-pins.py seal w/body.json w/body.sig "$KEY_ID" > kicad-pins.json
           python3 -I scripts/kicad-pins.py open kicad-pins.json > /dev/null
           echo "signed sequence $(jq .sequence w/body.json)"

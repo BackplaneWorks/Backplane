@@ -4,12 +4,15 @@
 # mounted read-only over the runner's own, so a job can neither change nor remove it. First start: /ci/.reg (a registration token, removed once used).
 set -euo pipefail
 R=/ci/runner; V=2.338.2; SHA=baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40   # scripts/runners/setup-linux.sh pins the same
-for f in runner-guard.sh job-completed.sh runner-guard.roles env; do
+for f in runner-guard.sh job-started.sh job-completed.sh runner-guard.roles env; do
   [ -r "/opt/bp/hooks/$f" ] || { echo "no $f in /opt/bp/hooks: refusing to start" >&2; exit 1; }
   [ ! -w "/opt/bp/hooks/$f" ] || { echo "/opt/bp/hooks/$f is writable here: refusing to start" >&2; exit 1; }
 done
 [ "$(cat /opt/bp/hooks/runner-guard.roles)" = ci ] || { echo "this container takes the ci role alone" >&2; exit 1; }
-set -a; . /opt/bp/hooks/env; set +a
+set -a
+# shellcheck disable=SC1091  # written by up-ci.sh
+. /opt/bp/hooks/env
+set +a
 mkdir -p "$HOME" "$CARGO_HOME" "$RUSTUP_HOME" "$BP_CI_CACHE/sccache" "$BP_CI_CACHE/target" "$GRADLE_USER_HOME" "$ANDROID_USER_HOME"
 if [ ! -x "$R/run.sh" ]; then
   cd "$R"; curl -sSfLo /tmp/r.tgz "https://github.com/actions/runner/releases/download/v$V/actions-runner-linux-x64-$V.tar.gz"

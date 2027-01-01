@@ -35,23 +35,8 @@ second builds nothing when the first built this main), or by hand from the Actio
 accepts `all` for a full multi-platform nightly, `linux` for `linux-x64` + `linux-arm64`, or `linux-x64` for a fast ~10-15 min Cloud Hub update
 that skips macOS, Windows, and Android without suppressing the next scheduled full nightly).
 
-`release.yml`'s build jobs take a runner per target from repo variables. The `NIGHTLY_*` ones apply to nightlies only. The `RELEASE_*` ones (docs/release-runners.md) apply to every run while set, and come first:
-
-| variable | what | unset |
-| --- | --- | --- |
-| `NIGHTLY_LINUX_RUNNER` | `boat` (the Boat CI app) | ubuntu-22.04 |
-| `NIGHTLY_MAC_RUNNER` | a self-hosted runner label | macos-latest |
-| `NIGHTLY_WIN_RUNNER` | a self-hosted runner label | windows-latest |
-
-None is set. bp-win was tried as `NIGHTLY_WIN_RUNNER` (its runner `bp-win-nightly` is registered, refuses all but the nightly, and comes back after a
-restart; its Windows Update active hours are 05:00 to 23:00 UTC): it built in 34 minutes against GitHub's 75, but restarted for an update mid-build and
-then went offline (the Azure VM is stopped outside these runs), so Windows builds on GitHub until bp-win stays up. The wall time is Windows's (12 to 25 minutes on GitHub), longer than Linux (7 to 16) and macOS (13 to 18), so a faster Linux or macOS machine
-does not finish a nightly sooner while Windows builds on GitHub; bp-win (4 vCPU, 16 GB) is the size of GitHub's Windows runner. Linux moves to Boat once the
-Boat CI app is on the org and a Boat build is shown to run on Ubuntu 22.04's glibc (releases are built on 22.04 for that reason).
-
-A self-hosted runner on this public repo must refuse everything but the nightly and the release: a fork's pull request runs its own copy of the
-workflows. Each runner's job-started hook (`scripts/runner-guard.sh`, `scripts/runner-guard.ps1`) takes only nightly.yml on main and release.yml on main or a
-v* tag. docs/release-runners.md has the rules and the machines.
+`release.yml` builds it on the release runners, our own machines, one a target ([release-runners.md](release-runners.md)). `plan` and `prune` run on `bp-linux-ops`.
+Nothing of a nightly runs on GitHub's machines, and no pull request ever runs on these.
 
 ## The checks every night
 

@@ -51,7 +51,7 @@ bash -n "$ROOT/scripts/ci-linux/up-ci.sh"; bash -n "$ROOT/scripts/ci-linux/entry
 up() { BP_CI_NCPU=16 BP_CI_MEM_KB=33554432 bash "$ROOT/scripts/ci-linux/up-ci.sh" --dry-run --state "$tmp/up" "$@"; }
 printf 'SECRET-REG-TOKEN\n' | up --prefix box --count 2 > "$out" 2>&1 || { cat "$out"; fail "up-ci.sh dry run"; }
 has "$out" "dry run, nothing was started"; has "$out" "put the registration token in bp-ci-1"; hasnt "$out" "SECRET-REG-TOKEN"
-[ "$(grep -c 'docker run -d ' "$out")" = 3 ] || fail "two runners and the light one"
+[ "$(grep -c 'docker run -d ' "$out")" = 4 ] || fail "two runners and the two small ones"
 grep 'docker run -d ' "$out" > "$tmp/up.runs"
 while read -r line; do
   for w in "--cap-drop ALL" "--security-opt no-new-privileges" "--restart unless-stopped" "$tmp/up/hooks:/opt/bp/hooks:ro" "$tmp/up/hooks/env:/ci/runner/.env:ro"; do
@@ -63,7 +63,7 @@ has "$tmp/up.runs" "--name box-ci-2 --hostname box-ci-2"; has "$tmp/up.runs" "RU
 has "$tmp/up.runs" "--cpus 6 --cpu-shares 512 --memory 6553m --memory-swap 6553m"   # 75 % of 16 cores and 40 % of 32 GB, by two
 [ "$(cat "$tmp/up/hooks/runner-guard.roles")" = ci ] || fail "the containers' role is ci"
 cmp -s "$tmp/up/hooks/runner-guard.sh" "$ROOT/scripts/runner-guard.sh" || fail "the containers' guard is not scripts/runner-guard.sh"
-has "$tmp/up/hooks/env" "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/bp/hooks/runner-guard.sh"; has "$tmp/up/hooks/env" "BP_CI_OWN_TMP=1"
+has "$tmp/up/hooks/env" "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/bp/hooks/job-started.sh"; has "$tmp/up/hooks/env" "BP_CI_OWN_TMP=1"
 up --no-light < /dev/null > "$out" 2>&1; hasnt "$out" "backplane-light"; hasnt "$out" "registration token in"
 for bad in "--count 0" "--count 9" "--mem-pct 95" "--cpu-pct 5" "--prefix a;b" "--bogus"; do
   # shellcheck disable=SC2086
@@ -161,4 +161,10 @@ mkdir -p "$tmp/cache/target/r2/native/host"
 env -i PATH="$PATH" BP_CI_CACHE="$tmp/cache" RUNNER_NAME=r1 BP_CI_MIN_FREE_GB=99999999 sh "$R/job-completed.sh" >/dev/null
 { [ -z "$(ls -A "$tmp/cache/target/r1")" ] && [ -d "$tmp/cache/target/r2/native/host" ]; } || fail "low disk: only this runner's target directories go"
 
+# the heavy lock on a Mac whose runner launchd started: macOS's nohup ends at once there ("can't detach from console"), so the hook may not need it
+h=$tmp/hook; mkdir -p "$h/bin"; cp scripts/ci-linux/job-started.sh "$h/"; : > "$h/runner-guard.sh"; echo "$h/the.lock" > "$h/heavy.lock"
+printf '#!/bin/sh\necho Darwin\n' > "$h/bin/uname"; printf '#!/bin/sh\nexit 127\n' > "$h/bin/nohup"; printf '#!/bin/sh\nexit 0\n' > "$h/bin/sleep"
+printf '#!/bin/sh\n[ "$1 $2 $4" = "-k -t %s" ] || exit 64\nshift 4; exec "$@"\n' "$h/the.lock" > "$h/bin/lockf"; chmod +x "$h"/bin/*
+PATH=$h/bin:$PATH sh "$h/job-started.sh" > "$h/out" 2>&1 || { cat "$h/out" >&2; echo "the Mac's job-started hook did not get the free lock" >&2; exit 1; }
+has "$h/out" "the lock is ours"
 echo "runner_setup_test: ok (Linux, macOS$win; job-completed)"

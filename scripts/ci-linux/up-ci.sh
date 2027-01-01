@@ -4,7 +4,8 @@
 # or without a token to put new hooks or limits in place on runners that are registered already. --dry-run prints the docker commands and stages the files.
 #
 # What holds (and setup-linux.sh's systemd units hold the same way):
-#   * beside them one small runner, label backplane-light, for the jobs of seconds (plan, author, check): they never wait behind a build. --no-light leaves it out.
+#   * beside them two small runners, label backplane-light, for the short jobs (plan, author, check): they never wait behind a build, and a plan not behind
+#     another run's author job, which takes minutes. --no-light leaves them out.
 #   * role ci only: labels self-hosted, linux, x64, backplane (or backplane-light). The guard, its roles and the runner's .env are mounted read-only from the host.
 #   * the job's account has no sudo, no capability and no-new-privileges, sees no home of the host and no Docker socket, and writes only to /ci.
 #   * all runners together get --cpu-pct of the cores (75) and --mem-pct of the memory (40), at half the CPU weight of everything else. Each is one container.
@@ -30,9 +31,9 @@ cpus=$((ncpu * cpu_pct / 100 / count)); [ "$cpus" -ge 1 ] || cpus=1; mem_mb=$((m
 run() { if [ "$dry" = 1 ]; then printf 'would run:'; printf ' %q' "$@"; printf '\n'; else "$@"; fi; }
 token=; if [ ! -t 0 ]; then token=$(head -c 200 | tr -d '[:space:]'); fi
 mkdir -p "$state/hooks"
-install -m 755 "$here/../runner-guard.sh" "$here/../runners/job-completed.sh" "$state/hooks/"; rm -f "$state/hooks/runner-guard.roles"; echo ci > "$state/hooks/runner-guard.roles"
+install -m 755 "$here/../runner-guard.sh" "$here/job-started.sh" "$here/../runners/job-completed.sh" "$state/hooks/"; rm -f "$state/hooks/runner-guard.roles"; echo ci > "$state/hooks/runner-guard.roles"
 cat > "$state/hooks/env" <<EOF
-ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/bp/hooks/runner-guard.sh
+ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/bp/hooks/job-started.sh
 ACTIONS_RUNNER_HOOK_JOB_COMPLETED=/opt/bp/hooks/job-completed.sh
 BP_CI_CACHE=/ci/cache
 BP_CI_MIN_FREE_GB=$min_free_gb
@@ -51,11 +52,13 @@ chmod 644 "$state/hooks/env" "$state/hooks/runner-guard.roles"
 [ "$mem_mb" -ge 14000 ] || echo "up-ci: WARNING: ${mem_mb} MiB a runner: compiling the hub takes more than 9 GB; fewer runners or a higher --mem-pct" >&2
 echo "up-ci: $count runner(s) ${prefix}-ci-1..$count, each $cpus CPUs, ${mem_mb} MiB, cargo -j $jobs"
 run docker build -q --label works.backplane.runner=ci -t "$image" -f "$here/Dockerfile.ci" "$here"
+echo "one heavy job at a time" > "$state/heavy.lock"; : > "$state/hooks/heavy.lock"   # shared with a release runner on the same machine (up.sh, BP_CI_HEAVY_LOCK): one heavy job at a time
 kvm=(); [ ! -e /dev/kvm ] || kvm=(--device /dev/kvm --group-add "$(stat -c %g /dev/kvm)")   # the Android emulator
-names=$(seq 1 "$count"); [ "$light" = 0 ] || names="$names light"
+names=$(seq 1 "$count"); [ "$light" = 0 ] || names="$names light light-2"
 for i in $names; do
   n=$prefix-ci-$i; vol=bp-ci-$i; label=backplane; c=$cpus; m=$mem_mb
-  [ "$i" != light ] || { label=backplane-light; c=2; m=3072; }
+  heavy=(-v "$state/heavy.lock:/opt/bp/hooks/heavy.lock:ro"); [ "$count" = 1 ] || heavy=()
+  case "$i" in light*) label=backplane-light; c=2; m=3072; heavy=();; esac
   run docker volume create "$vol"; run docker volume create bp-ci-cache   # the cache is one for all: sccache, cargo, rustup, gradle; target/ is a runner's own
   # the volume's top, and the runner's directory with root's .env in it, belong to the job's account; the file itself is mounted over below
   run docker run --rm --user 0 --entrypoint sh -v "$vol:/ci" -v "bp-ci-cache:/ci/cache" "$image" -c "mkdir -p /ci/runner && touch /ci/runner/.env && chown $uid:$uid /ci /ci/runner /ci/cache"
@@ -67,7 +70,7 @@ for i in $names; do
   run docker run -d --name "$n" --hostname "$n" --restart unless-stopped --init --stop-timeout 120 -e RUNNER_NAME="$n" -e RUNNER_LABEL="$label" \
     --cap-drop ALL --security-opt no-new-privileges --pids-limit 8192 \
     --cpus "$c" --cpu-shares 512 --memory "${m}m" --memory-swap "${m}m" --shm-size 1g --oom-score-adj 500 --log-opt max-size=20m --log-opt max-file=2 \
-    "${kvm[@]}" -v "$vol:/ci" -v "bp-ci-cache:/ci/cache" -v "$state/hooks:/opt/bp/hooks:ro" -v "$state/hooks/env:/ci/runner/.env:ro" "$image"
+    "${kvm[@]}" -v "$vol:/ci" -v "bp-ci-cache:/ci/cache" -v "$state/hooks:/opt/bp/hooks:ro" -v "$state/hooks/env:/ci/runner/.env:ro" "${heavy[@]}" "$image"
 done
 run docker image prune -f --filter label=works.backplane.runner=ci   # the images this one replaced
 if [ "$dry" = 1 ]; then echo "up-ci: dry run, nothing was started"; else docker ps --filter "name=$prefix-ci-" --format '{{.Names}} {{.Status}}'; fi

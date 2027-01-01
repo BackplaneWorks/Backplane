@@ -239,6 +239,8 @@ if ($Desktop) {
     $o = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE'; New-Item -Path $o -Force | Out-Null   # no page of questions over the desktop at the first sign-in
     Set-ItemProperty $o -Name DisablePrivacyExperience -Type DWord -Value 1
     & powercfg.exe /change monitor-timeout-ac 0; & powercfg.exe /change standby-timeout-ac 0
+    # a program that listens is still blocked from outside, but no firewall question dims the desktop over the window under test
+    Set-NetFirewallProfile -All -NotifyOnListen False
     $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$hooks\run-in-session.ps1`" -Root `"$Root`""
     $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
     Register-ScheduledTask -Force -TaskName $task -Action $act -Settings $set -Trigger (New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\$User") `

@@ -21,8 +21,8 @@
 #            account that holds nothing worth taking: this script refuses an account with the signing keychain, ~/.bp-sign or an App Store Connect
 #            key in it. Make a standard (not admin) account for it, sign it in once (a launchd agent runs in a login session; set automatic login),
 #            and run this there. Its builds get a home of their own (<root>/home), so they read no settings of the account either.
-#   signing  labels self-hosted, macos, arm64, backplane-signing. testflight.yml, and release.yml and nightly.yml when RELEASE_MAC_RUNNER or
-#            NIGHTLY_MAC_RUNNER name the label. The account that has the signing identity (docs/ios-build.md). It takes no pull request, whoever
+#   signing  labels self-hosted, macos, arm64, backplane-signing. testflight.yml, and release.yml when RELEASE_MAC_RUNNER names
+#            the label. The account that has the signing identity (docs/ios-build.md). It takes no pull request, whoever
 #            wrote it, and no ci.yml job.
 # Both: hooks in <root>/hooks (runner-guard.sh with its roles file; job-completed.sh deletes the checkout after every job), the runner and sccache
 # fetched by pinned sha256, low priority (launchd: nice 10, low-priority IO; not ProcessType Background, which keeps a build on the efficiency cores alone), and every heavy step waits on the Mac's own build lock
@@ -215,6 +215,8 @@ if [ "$role" = ci ]; then
 fi
 session=; [ "$desktop" = 0 ] || session=run-in-session.sh
 [ "$daemon" = 0 ] || run pmset -a sleep 0 displaysleep 0   # a Mac that sleeps takes its runners offline
+# macOS remembers that the automatic sign-in's screen was locked when the Mac went down, and locks it again at the next one: forgotten here, then restart once
+[ "$desktop" = 0 ] || run defaults write /Library/Preferences/com.apple.loginwindow autoLoginUserScreenLocked -bool false
 for f in runner-guard.sh job-completed.sh $session; do run install -m 555 "$stage/hooks/$f" "$root/hooks/$f"; done
 run install -m 444 "$stage/hooks/runner-guard.roles" "$root/hooks/runner-guard.roles"
 run install -m 644 "$stage/env" "$root/runner/.env"
