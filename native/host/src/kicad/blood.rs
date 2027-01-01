@@ -986,7 +986,6 @@ impl kedit::Call for Browser<'_> {
     }
     fn check<'a>(&'a self) -> kedit::Fut<'a> {
         Box::pin(async move {
-            if let Some(why) = super::checkrun::refused(self.hub, self.path).await { return Err(why) }
             super::checkrun::report_of(self.hub, self.path)
                 .await
                 .ok_or_else(|| "KiCad returned no check report".to_string())
@@ -1115,6 +1114,10 @@ pub(super) async fn rpc(hub: &Arc<Hub>, method: &str, p: &Value) -> Result<Value
     let ops = p["ops"]
         .as_array()
         .ok_or("Expected KiCad edit operations")?;
+    // before anything here reaches the project's server, which is the package's own: its edits, undo and redo, save and check
+    if board {
+        if let Some(why) = super::checkrun::refused(hub, path).await { return Err(why) }
+    }
     if let [op] = ops.as_slice() {
         if op["check"] == true {
             // Prefer the open document including unsaved edits. A CLI check
@@ -1147,10 +1150,6 @@ pub(super) async fn rpc(hub: &Arc<Hub>, method: &str, p: &Value) -> Result<Value
                 }
             }
             if let Some(sock) = live {
-                if board {
-                    // (the server of this project, whether the editor's or the headless one, is the package's own)
-                    if let Some(why) = super::checkrun::refused(hub, path).await { return Err(why) }
-                }
                 let cmd = if board { "PcbRunDrc" } else { "SchRunErc" };
                 let mut report = v2::call(&sock, &root, cmd, json!({})).await?;
                 if report["ok"] != true {
@@ -1170,7 +1169,6 @@ pub(super) async fn rpc(hub: &Arc<Hub>, method: &str, p: &Value) -> Result<Value
                 }
                 return Ok(report);
             }
-            if let Some(why) = super::checkrun::refused(hub, path).await { return Err(why) }
             let mut report = super::checkrun::report_of(hub, path)
                 .await
                 .ok_or("KiCad did not return a check report")?;

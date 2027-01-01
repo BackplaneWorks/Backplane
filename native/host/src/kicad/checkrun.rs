@@ -871,7 +871,7 @@ async fn run_cli(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &str, cancel:
 
 /// Why the KiCad here does not check the board at `path` (a board with more copper layers than it knows); None for any other document.
 pub async fn refused(hub: &Arc<Hub>, path: &str) -> Option<String> {
-    if !path.ends_with(".kicad_pcb") { return None }
+    if !super::deeplayers::is_board(path) { return None }
     let (cli, path) = (ipc::runtime(hub).await.cli.clone(), PathBuf::from(path));
     tokio::task::spawn_blocking(move || super::deeplayers::board_refused(&cli, &path)).await.ok().flatten()
 }

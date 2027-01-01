@@ -357,6 +357,11 @@ mod tests {
         let (code, out, err) = run(&["pcb", "drc", deep]); assert_eq!((code, out.as_str()), (Some(2), "")); assert!(err.contains("more than 32 copper layers"), "{err}");
         assert_eq!(run(&["pcb", "drc", flat]), (Some(0), format!("ran pcb drc {flat}"), String::new()));
         assert_eq!(run(&["--version"]).1, "ran --version"); assert_eq!(run(&["pcb", "import", deep]).0, Some(0));
+        // however the layer is written; what a text says does not count
+        for layer in ["(64\t\"In31.Cu\"\tpower)", "(64\n\"In31.Cu\"\nsignal)", "( 64 In31.Cu signal)"] {
+            let p = d.join("c.KICAD_PCB"); std::fs::write(&p, format!("(kicad_pcb (layers\n{layer}\n))")).unwrap(); assert_eq!(run(&["pcb", "export", "step", p.to_str().unwrap()]).0, Some(2), "{layer}");
+        }
+        let p = d.join("t.kicad_pcb"); std::fs::write(&p, r#"(kicad_pcb (gr_text "In31.Cu signal") (gr_text "(64 \"In31.Cu\" signal)"))"#).unwrap(); assert_eq!(run(&["pcb", "drc", p.to_str().unwrap()]).0, Some(0));
         // one that knows them all runs on every board
         std::fs::write(d.join("manifest.json"), format!(r#"{{"capabilities":["{}"]}}"#, crate::files::kicad::deeplayers::CAP)).unwrap(); write_shims(&shims, &cli).unwrap();
         assert_eq!(run(&["pcb", "drc", deep]), (Some(0), format!("ran pcb drc {deep}"), String::new()));

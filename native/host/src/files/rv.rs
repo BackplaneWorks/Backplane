@@ -45,6 +45,7 @@ async fn kicad(argv: &[String]) -> Ran { kicad_with(argv, false).await }
 async fn kicad_with(argv: &[String], ro: bool) -> Ran {
     let Some((c, rest)) = argv.split_first() else { return Ran::of(127, MISSING) };
     if c.is_empty() { return Ran::of(127, MISSING) }
+    if let Some(why) = super::kicad::deeplayers::args_refused(c, rest) { return Ran::of(2, &why) }
     let a = rest.iter().map(String::as_str).collect::<Vec<_>>();
     let models = super::kicad::blood::model_env(c);
     let env = models.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>();
