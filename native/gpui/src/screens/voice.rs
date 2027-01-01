@@ -217,7 +217,7 @@ impl Win {
                             if !lost && (!going || w.selected != thread_owned) { return w.voice_send_composed(&thread_owned, text, cx) }
                             // not without its file: the words are back in the box, and the line says what became of it
                             w.voice_back(&thread_owned, &text, cx);
-                            if !w.say_lost() && !lost { w.error = crate::i18n::trs("The file is still on its way. Send again when it is there."); }
+                            if !w.say_lost() && !lost { w.error = crate::i18n::trs("Your message and files are still here."); }
                             cx.notify();
                         });
                     }).detach();
