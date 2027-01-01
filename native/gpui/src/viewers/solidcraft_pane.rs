@@ -411,6 +411,10 @@ pub fn install_words(runtime: &Value) -> String {
         None => crate::i18n::t("gpui.c.solidcraft.install.desc.nosize"),
     }
 }
+/// Why the SolidCraft on this computer cannot be used (a Flatpak too old, or without a program), in the hub's words; None when there is none.
+fn problem_words(runtime: &Value) -> Option<String> {
+    runtime["flatpak"]["problem"].as_str().filter(|p| !p.is_empty()).map(|p| /* i18n-ok: hub words */ format!("{p}."))
+}
 /// Result of deciding how to reclaim focus from the embedded SolidCraft child window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ReclaimDecision {
@@ -1846,7 +1850,7 @@ impl Render for SolidCraftPane {
                     .child(
                         div()
                             .text_color(c("text"))
-                            .child(trs("SolidCraft is not installed.")),
+                            .child(problem_words(&self.info["runtime"]).unwrap_or_else(|| trs("SolidCraft is not installed."))),
                     )
                     .child(
                         div()

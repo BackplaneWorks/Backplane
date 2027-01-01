@@ -329,6 +329,8 @@ fn below(root: u32, skip: u32, deep: usize, kids: &dyn Fn(&[u32]) -> Vec<Vec<u32
 }
 
 #[cfg(target_os = "linux")]
+mod sandbox;
+#[cfg(target_os = "linux")]
 mod imp {
     use super::{Frame, R};
     use std::{os::{fd::AsRawFd, unix::net::UnixDatagram}, sync::{Arc, Mutex, MutexGuard, OnceLock, atomic::{AtomicBool, Ordering}}, time::Instant};
@@ -797,7 +799,7 @@ mod imp {
             if at.elapsed() < std::time::Duration::from_millis(150) { return true }
             let Some(t) = c.query_tree(*w).ok().and_then(|r| r.reply().ok()) else { return false }; // gone
             if t.parent == container { return false }
-            if prop32(c, *w, atom(c, "_NET_WM_PID"), AtomEnum::CARDINAL).first() != Some(&pid) { return false }
+            if !is_of(c, *w, atom(c, "_NET_WM_PID"), pid) { return false }
             let viewable = c.get_window_attributes(*w).ok().and_then(|r| r.reply().ok()).map_or(false, |a| a.map_state == MapState::VIEWABLE);
             if viewable { // KiCad showed it again (it raises frames while opening a project): withdrawn again, and another wait
                 let _ = c.unmap_window(*w);
@@ -825,8 +827,23 @@ mod imp {
         };
         let ws = super::below(root, skip, deep, &kids);
         let asked: Vec<_> = ws.iter().map(|w| c.get_property(false, *w, pid_atom, AtomEnum::CARDINAL, 0, 64).ok()).collect();
-        let is: Vec<bool> = asked.into_iter().map(|r| r.and_then(|r| r.reply().ok()).and_then(|r| r.value32().and_then(|mut v| v.next())) == Some(pid)).collect();
-        ws.into_iter().zip(is).filter_map(|(w, is)| is.then_some(w)).collect()
+        let said: Vec<Option<u32>> = asked.into_iter().map(|r| r.and_then(|r| r.reply().ok()).and_then(|r| r.value32().and_then(|mut v| v.next()))).collect();
+        let inside = sandboxed(pid);
+        ws.into_iter().zip(said).filter_map(|(w, said)| owns(c, w, said, pid, inside).then_some(w)).collect()
+    }
+    /// Whether a window whose _NET_WM_PID is `said` is the program `pid`'s. One in a Flatpak sandbox writes its number in there (2, as
+    /// every other such program does), so the X server is asked which process the window's connection is from.
+    fn owns(c: &RustConnection, w: Window, said: Option<u32>, pid: u32, inside: Option<super::sandbox::Inside>) -> bool {
+        use x11rb::protocol::res::{ClientIdMask, ClientIdSpec, ConnectionExt as _};
+        if said == Some(pid) { return true }
+        let Some(i) = inside.filter(|i| said == Some(i.there)) else { return false };
+        c.res_query_client_ids(&[ClientIdSpec { client: w, mask: ClientIdMask::LOCAL_CLIENT_PID }]).ok().and_then(|r| r.reply().ok())
+            .is_some_and(|r| r.ids.iter().any(|x| x.value.first() == Some(&i.here)))
+    }
+    fn sandboxed(pid: u32) -> Option<super::sandbox::Inside> { super::sandbox::inside(pid) }
+    /// [`owns`] for one window, its property read.
+    fn is_of(c: &RustConnection, w: Window, pid_atom: u32, pid: u32) -> bool {
+        owns(c, w, prop32(c, w, pid_atom, AtomEnum::CARDINAL).first().copied(), pid, sandboxed(pid))
     }
 
     /// The program's dialogs (top-levels transient for one of its frames, which the window manager no longer knows) made transient for the
@@ -1290,7 +1307,7 @@ mod imp {
             if w as u64 == container || w as u64 == frame { return (true, false) }
             let tree = c.query_tree(w).ok();
             if !ours && pid != 0 {
-                ours = prop32(c, w, atom(c, "_NET_WM_PID"), AtomEnum::CARDINAL).first() == Some(&pid);
+                ours = is_of(c, w, atom(c, "_NET_WM_PID"), pid);
             }
             let Some(parent) = tree.and_then(|r| r.reply().ok()) else { break };
             w = parent.parent;
@@ -1313,7 +1330,7 @@ mod imp {
         let root = root(c).unwrap_or(0);
         for _ in 0..32 {
             if w == root || w <= 1 { return None }
-            if prop32(c, w, pid_atom, AtomEnum::CARDINAL).first() == Some(&pid) { return Some(w.into()) }
+            if is_of(c, w, pid_atom, pid) { return Some(w.into()) }
             w = c.query_tree(w).ok()?.reply().ok()?.parent;
         }
         None

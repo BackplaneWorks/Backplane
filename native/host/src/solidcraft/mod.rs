@@ -3,10 +3,12 @@
 //!     the pinned release (downloaded, checked against the digest pinned here and the release's SHA256SUMS, unpacked, moved into place).
 //!   - `embed`: one GUI SolidCraft per project in the desktop's pane (`editor.solidcraft.*`, info `editor.solidcraft.<digest>`), started
 //!     with its control channel on a port and a token the hub chose, so the hub (file follow) and the agent's MCP bridge reach that window.
+//!   - `flatpak`: SolidCraft installed as a Flatpak, and the one way any SolidCraft program is started (`flatpak::launch`).
 //!   - `render`: pictures of a model from `solidcraft-cli snapshot`, with no window (viewer_render).
 //! The hub does no window work: the client adopts the program's window by its pid, as it does stock KiCad's.
 pub mod catalog;
 pub mod embed;
+pub mod flatpak;
 pub mod mechtab;
 pub mod remote;
 pub mod render;
@@ -125,10 +127,12 @@ pub fn die_with_hub_tokio(c: &mut tokio::process::Command) {
 
 pub fn start(hub: &Arc<Hub>) {
     let home = hub.cfg.home.clone();
-    crate::files::kicad::solidread::set_solidcraft_hook(Box::new(move || {
+    crate::files::kicad::solidread::set_solidcraft_hook(Box::new(move |file, out| {
         let cli = runtime::cli_path()?;
         if !crate::copy::on() { let _ = embed::seed_settings(&home); }
-        Some((cli, embed::data_env(&home)))
+        let mut dirs = flatpak::around(file); dirs.push(out.into());
+        let run = flatpak::launch(&cli, &flatpak::Start { env: &embed::data_env(&home), dirs: &dirs, ends: true, ..Default::default() });
+        Some((run.program, run.args, run.env))
     }));
     runtime::start(hub);
     embed::start(hub);

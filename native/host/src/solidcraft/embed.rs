@@ -15,7 +15,7 @@
 //! control_port, container, toplevel, version, reason, install_progress: {done, total}, runtime: {installed, path, source, ...}}`.
 //! RPCs: `editor.solidcraft.{attach, open, detach, bring_back, close}`, each answering with that picture; `install {consent}` and
 //! `runtime {}` (look for the programs again) are the machine's, not a project's.
-use super::runtime;
+use super::{flatpak, runtime};
 use crate::{api::{Caller, Fut, RpcHandler}, hub::Hub};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::{Path, PathBuf}, process::Stdio, sync::{Arc, Mutex, OnceLock}, time::Duration};
@@ -71,6 +71,8 @@ pub struct Session {
     /// kept open when a mid-import edit prevented closing the superseded tab during reload, so subsequent
     /// write guards continue to protect their source files (including revision-only edits when active).
     pub preserved_imports: HashMap<String, (String, Option<u64>)>,
+    /// The folders a Flatpak's program was given (empty for any other: it sees them all).
+    pub sees: Vec<PathBuf>,
 }
 
 /// File stat + optional fast content fingerprint for change detection on disk.
@@ -393,10 +395,17 @@ fn snapshot(root: &str) -> Session { with(root, |s| s.clone()) }
 /// The live window's control channel for a project root: what the agent's MCP bridge connects to
 /// (`solidcraft-cli mcp --connect 127.0.0.1:<port> --token <token>`). None while no window is ready.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Control { pub port: u16, pub token: String, pub file: String }
+pub struct Control { pub port: u16, pub token: String, pub file: String, sees: Vec<PathBuf> }
+impl Control {
+    /// Why a Flatpak's window cannot reach `file`, when it is outside the folders it was given.
+    fn unseen(&self, file: &str) -> Option<String> {
+        if self.sees.is_empty() || self.sees.iter().any(|d| path_under(file, &d.to_string_lossy())) { return None }
+        Some(flatpak::unseen(file))
+    }
+}
 pub fn control(root: &str) -> Option<Control> {
     let m = sessions().lock().unwrap();
-    m.get(&path_key(root)).filter(|s| s.pid != 0 && matches!(s.state.as_str(), "ready" | "unresponsive")).map(|s| Control { port: s.port, token: s.token.clone(), file: s.file.clone() })
+    m.get(&path_key(root)).filter(|s| s.pid != 0 && matches!(s.state.as_str(), "ready" | "unresponsive")).map(|s| Control { port: s.port, token: s.token.clone(), file: s.file.clone(), sees: s.sees.clone() })
 }
 /// The folders the program keeps its control files and settings in, under the hub's home.
 pub fn control_dir(home: &Path) -> PathBuf { home.join("solidcraft").join("control") }
@@ -420,6 +429,8 @@ fn recovery_owner(name: &str) -> Option<(u64, u32)> {
 const RECOVERY_KEEP_S: u64 = 14 * 24 * 60 * 60;
 fn kept_dir(dir: &Path) -> PathBuf { dir.with_file_name("recovery-kept") }
 
+/// Whether a program holds this recovery entry's lock file.
+fn held(lock: &Path) -> bool { std::fs::File::open(lock).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))) }
 /// Expire only archived entries. A failed move leaves the original for SolidCraft.
 fn keep_recovery(dir: &Path, is_alive: impl Fn(u32) -> bool) -> usize {
     let kept = kept_dir(dir);
@@ -455,8 +466,10 @@ fn keep_recovery(dir: &Path, is_alive: impl Fn(u32) -> bool) -> usize {
     let mut moved = 0;
     for e in entries.flatten() {
         if !e.file_type().is_ok_and(|ft| ft.is_file()) { continue }
-        let Some((_, pid)) = recovery_owner(&e.file_name().to_string_lossy()) else { continue };
-        if is_alive(pid) { continue }
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some((_, pid)) = recovery_owner(&name) else { continue };
+        // (a sandboxed program's pid says nothing here; every SolidCraft holds its entry's lock file while it runs)
+        if is_alive(pid) || held(&dir.join(name.split('.').next().unwrap_or("")).with_extension("lock")) { continue }
         let dst = kept.join(e.file_name());
         if std::fs::create_dir_all(&kept).is_err() || !matches!(dst.symlink_metadata(), Err(err) if err.kind() == std::io::ErrorKind::NotFound) { continue }
         if std::fs::rename(e.path(), &dst).is_ok() { moved += 1 }
@@ -491,7 +504,7 @@ pub fn prune_dead_locks_with(root: &Path, is_alive: impl Fn(u32) -> bool) -> usi
     }
     n
 }
-pub fn prune_dead_locks(root: &str) -> usize { prune_dead_locks_with(Path::new(root), crate::plat::proc::alive) }
+pub fn prune_dead_locks(root: &str) -> usize { prune_dead_locks_with(Path::new(root), |p| crate::plat::proc::alive(p) || flatpak::pid_inside(p)) }
 pub fn keep_stale_recovery(home: &Path) -> usize {
     keep_recovery(&recovery_dir(home), crate::plat::proc::alive)
 }
@@ -581,10 +594,15 @@ pub async fn command(root: &str, cmd: &str, params: Value, limit: Duration) -> R
 /// A discard with multiple tabs open must identify the design losing its edits.
 async fn command_on(root: &str, cmd: &str, params: Value, document: Option<&str>, limit: Duration) -> Result<Value, String> {
     let c = control(root).ok_or("SolidCraft is not open for this project")?;
+    let unseen = params["path"].as_str().and_then(|f| c.unseen(f));
+    // (a save there would be answered with "ok" and be gone with the sandbox)
+    if let Some(why) = unseen.clone().filter(|_| cmd == "file.save_as") { return Err(why) }
     let (m, mut p) = execute(cmd, params);
     if let Some(id) = document.filter(|id| !id.is_empty()) { p["document"] = json!(id); }
-    call(c.port, &c.token, m, p, limit).await
+    call(c.port, &c.token, m, p, limit).await.map_err(|why| unseen.map_or(why.clone(), |note| format!("{why}. {note}")))
 }
+/// What the person is told when there is no window program to start.
+fn not_usable(rt: &runtime::Runtime) -> String { rt.problem().unwrap_or("SolidCraft is not installed").to_string() }
 
 async fn publish(hub: &Arc<Hub>, root: &str) -> Value {
     let info = hub.info_now();
@@ -614,7 +632,7 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
     // locks an earlier program of this computer left on the project's designs (it was killed, or crashed): removed before a new one opens them
     { let r = root.to_string(); let _ = tokio::task::spawn_blocking(move || prune_dead_locks(&r)).await; }
     let rt = { let h = hub.cfg.home.clone(); tokio::task::spawn_blocking(move || runtime::find(&h)).await.unwrap_or_default() };
-    let gui = rt.gui.clone().ok_or_else(|| if rt.cli.is_some() { "This computer has SolidCraft's command-line program but not its window program".to_string() } else { "SolidCraft is not installed".to_string() })?;
+    let gui = rt.gui.clone().ok_or_else(|| if rt.cli.is_some() { "This computer has SolidCraft's command-line program but not its window program".to_string() } else { not_usable(&rt) })?;
     let (port, token) = (free_port()?, new_token()?);
     let home = hub.cfg.home.clone();
     {
@@ -626,11 +644,19 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
         }).await.map_err(|e| e.to_string())??;
     }
     let spawn_stamp = (!file.is_empty()).then(|| file_stamp(file)).flatten();
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &gui);
-    c.args(argv(port, file)).current_dir(root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
-        .env("SOLIDCRAFT_CONTROL_TOKEN", &token).envs(data_env(&home))
-        // the pane takes an X11 window in (Linux): the program is kept off Wayland, as KiCad is
-        .env_remove("WAYLAND_DISPLAY").env("WINIT_UNIX_BACKEND", "x11").env_remove("SOLIDCRAFT_CONTROL_PORT");
+    // the pane takes an X11 window in (Linux): the program is kept off Wayland, as KiCad is
+    let mut env = data_env(&home); env.push(("WINIT_UNIX_BACKEND", "x11".into()));
+    // what a sandboxed one sees: the project, the file's own folder, and the agent session's (it draws and keeps checkpoints there)
+    let session = home.join("solidcad").join(crate::files::kicad::kserve::digest(&norm_root(root)));
+    let mut sees = vec![PathBuf::from(root), session];
+    if !file.is_empty() && !path_under(file, root) { sees.extend(flatpak::around(Path::new(file))) }
+    let run = flatpak::launch(&gui, &flatpak::Start { env: &env, dirs: &sees, cwd: Some(Path::new(root)), window: true, ends: false });
+    if run.sandboxed { let _ = std::fs::create_dir_all(&sees[1]); } else { sees.clear() }
+    let sandboxed = run.sandboxed;
+    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &run.program);
+    c.args(&run.args).args(argv(port, file)).current_dir(root).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
+        .env("SOLIDCRAFT_CONTROL_TOKEN", &token).envs(run.env)
+        .env_remove("WAYLAND_DISPLAY").env_remove("SOLIDCRAFT_CONTROL_PORT");
     if !display.is_empty() { c.env("DISPLAY", display); }
     crate::plat::proc::own_group_tokio(&mut c);
     let mut child = c.spawn().map_err(|e| format!("Could not start {}: {e}", gui.display()))?;
@@ -638,7 +664,7 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
     let gen = with(root, |s| {
         let gen = s.gen + 1;
         let (remote, sync) = (s.remote.clone(), s.sync.clone());
-        *s = Session { root: s.root.clone(), file: file.to_string(), state: "starting".into(), pid, gen, port, token: token.clone(), container, toplevel, display: display.to_string(), version: rt.version.clone(), remote, sync, ..Default::default() };
+        *s = Session { root: s.root.clone(), file: file.to_string(), state: "starting".into(), pid, gen, port, token: token.clone(), container, toplevel, display: display.to_string(), version: rt.version.clone(), remote, sync, sees, ..Default::default() };
         // Capture pre-spawn file stamp immediately so disk edits landing while SolidCraft boots are detected on ready.
         if let Some(st) = spawn_stamp {
             let key = path_key(file);
@@ -717,6 +743,7 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
     // its exit
     { let (hub, root, home) = (hub.clone(), root.to_string(), home.clone()); tokio::spawn(async move {
         let status = crate::proc::wait(&mut child).await;
+        if sandboxed { flatpak::end_group(pid).await }
         let code = status.ok().and_then(|s| s.code());
         tokio::time::sleep(Duration::from_millis(50)).await; // the last stderr lines
         let tail = tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
@@ -730,7 +757,7 @@ async fn spawn(hub: &Arc<Hub>, root: &str, file: &str, display: &str, container:
         });
         if ours && pid != 0 {
             let h = home.clone();
-            let moved = tokio::task::spawn_blocking(move || keep_pid_recovery(&h, pid)).await.unwrap_or(0);
+            let moved = tokio::task::spawn_blocking(move || if sandboxed { keep_stale_recovery(&h) } else { keep_pid_recovery(&h, pid) }).await.unwrap_or(0);
             if !clean_exit && moved > 0 {
                 with(&root, |s| if s.gen == gen && s.state == "failed" {
                     s.reason.push_str(&format!(" Look for a recovered .sc file in {}.", kept_dir(&recovery_dir(&home)).display()));
@@ -2085,10 +2112,11 @@ impl RpcHandler for EmbedRpc {
                     if remote.is_none() && !file.is_empty() && !Path::new(&file).is_file() && !super::is_design(&file) {
                         return err_reply(id, &format!("{file} does not exist"))
                     }
-                    if runtime::publish(hub).await.gui.is_none() {
+                    let rt = runtime::publish(hub).await;
+                    if rt.gui.is_none() {
                         with(&root, |x| {
                             x.state = "stopped".into();
-                            x.reason = "SolidCraft is not installed".into();
+                            x.reason = not_usable(&rt);
                             x.file = file.clone();
                             if let Some((ref l, ref pid)) = remote {
                                 x.remote = Some(format!("{l}~{pid}"));
@@ -2608,6 +2636,58 @@ mod tests {
         // whoever asks after that waits for an answer of their own
         let mut late = coedit_gate(&root).ask(json!({})); assert!(tokio::time::timeout(Duration::from_millis(50), late.answer()).await.is_err()); coedit_gate(&root).leave(late.request);
         set_live_for_test(&root, false); srv.abort();
+    }
+
+    /// A recovery entry whose program still holds its lock is not archived, whatever its pid says out here (a sandboxed one is always 2).
+    #[test]
+    fn a_held_recovery_entry_is_left_alone() {
+        let d = crate::plat::tmp::dir("sc-held"); let rec = d.join("recovery"); std::fs::create_dir_all(&rec).unwrap();
+        for n in ["70-2-0.sc", "70-2-0.lock", "60-2-0.sc", "60-2-0.lock"] { std::fs::write(rec.join(n), "x").unwrap(); }
+        let live = std::fs::File::open(rec.join("70-2-0.lock")).unwrap(); live.lock().unwrap();
+        assert_eq!(keep_recovery(&rec, |_| false), 2);
+        assert!(rec.join("70-2-0.sc").exists() && rec.join("70-2-0.lock").exists() && !rec.join("60-2-0.sc").exists());
+        live.unlock().unwrap(); assert_eq!(keep_recovery(&rec, |_| false), 2, "its program gone, it is archived");
+    }
+
+    /// A window of SolidCraft's Flatpak, from attach to close, through a stand-in `flatpak`.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_flatpak_session_gets_its_folders_and_ends_whole() {
+        let base = crate::plat::tmp::short_dir("sc-fp"); let (home, proj, fp) = (base.join("home"), base.join("proj"), base.join("flatpak"));
+        std::fs::create_dir_all(proj.join("mech")).unwrap(); std::fs::write(proj.join("mech/a.step"), "ISO-10303-21;").unwrap(); std::fs::create_dir_all(&home).unwrap();
+        let noted = base.join("noted"); let gone = base.join("gone");
+        flatpak::stand_in_program(&fp);
+        // slow to go, as a program that saves its recovery files is
+        flatpak::stand_in(&base.join("user"), flatpak::IDS[0], "0.79.0", &format!("#!/bin/sh\ntrap 'sleep 0.4; echo x > \"{g}\"; exit 0' TERM\necho \"$$ $SOLIDCRAFT_CONTROL_TOKEN $DISPLAY [$WAYLAND_DISPLAY] $XDG_DATA_HOME $SOLIDCRAFT_SETTINGS_DIR $WINIT_UNIX_BACKEND $PWD $1 $3 $4\" > '{n}.tmp'; mv '{n}.tmp' '{n}'\nwhile :; do sleep 0.05; done\n", g = gone.display(), n = noted.display()), "#!/bin/sh\n");
+        runtime::test_flatpaks().lock().unwrap().insert(home.clone(), (vec![flatpak::Place { dir: base.join("user"), option: "--user".into(), name: "user".into() }], fp.clone()));
+        let cfg = crate::hub::Cfg { home: home.clone(), version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap(); start(&hub);
+        let root = proj.to_string_lossy().into_owned();
+        let _ = hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"case","root":root,"at":1})).await; let (mut conn, _) = hub.connect(true);
+        let r = hub.request(&mut conn, &json!({"id": 1, "m": "editor.solidcraft.attach", "p": {"project": root, "file": "mech/a.step", "container": 9, "toplevel": 8, "display": ":99"}})).await.into_iter().find(|f| f["t"] == "reply").unwrap();
+        assert_eq!((r["state"].as_str(), r["version"].as_str(), r["runtime"]["flatpak"]["id"].as_str()), (Some("starting"), Some("0.79.0"), Some(flatpak::IDS[0])), "{r}");
+        for _ in 0..400 { if noted.is_file() { break } tokio::time::sleep(Duration::from_millis(25)).await; }
+        let args = std::fs::read_to_string(base.join("flatpak.args")).unwrap(); let a: Vec<&str> = args.lines().collect(); let port = r["control_port"].to_string();
+        let session = home.join("solidcad").join(crate::files::kicad::kserve::digest(&root)); assert!(session.is_dir());
+        let p = |p: &Path| p.to_string_lossy().into_owned();
+        let want = [vec!["run", "--user", "--arch=x86_64", "--branch=stable", "--nosocket=wayland", "--nosocket=fallback-x11", "--socket=x11"].into_iter().map(String::from).collect(), vec![format!("--cwd={root}")],
+            [proj.clone(), session, settings_dir(&home), control_dir(&home), data_dir(&home)].iter().map(|d| format!("--filesystem={}", p(d))).collect(),
+            vec![format!("--env=SOLIDCRAFT_SETTINGS_DIR={}", p(&settings_dir(&home))), format!("--env=SOLIDCRAFT_CONTROL_DIR={}", p(&control_dir(&home))), "--env=SOLIDCRAFT_NO_TELEMETRY=1".into(), "--env=SOLIDCRAFT_UPDATE_CHECK=0".into(), "--env=WINIT_UNIX_BACKEND=x11".into(),
+                "--command=env".into(), flatpak::IDS[0].into(), format!("XDG_DATA_HOME={}", p(&data_dir(&home))), "solidcraft".into(), "--control".into(), port, "--new-instance".into(), p(&proj.join("mech/a.step"))]].concat();
+        assert_eq!(a, want, "the token is in no argument");
+        assert!(!std::fs::read_to_string(base.join("flatpak.data")).unwrap().contains(&p(&home)), "flatpak itself would look for the person's apps there");
+        let text = std::fs::read_to_string(&noted).unwrap(); let n: Vec<&str> = text.trim().split(' ').collect(); let inner: u32 = n[0].parse().unwrap();
+        assert_eq!((n[1].len(), &n[2..]), (64, &[":99", "[]", &p(&data_dir(&home)), &p(&settings_dir(&home)), "x11", &root, "--control", "--new-instance", &p(&proj.join("mech/a.step"))][..]));
+        // a file outside: refused before a save that would vanish, explained after an open that fails
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        with(&root, |s| { s.state = "ready".into(); s.port = l.local_addr().unwrap().port(); });
+        let why = command(&root, "file.save_as", json!({"path": "/elsewhere/a.sc"}), Duration::from_secs(5)).await.unwrap_err(); assert!(why.contains("runs as a Flatpak") && why.contains("/elsewhere/a.sc"), "{why}");
+        assert!(control(&root).unwrap().unseen(&p(&proj.join("mech/new.sc"))).is_none());
+        // closed: the program inside is waited for, though `flatpak run` went at once
+        close(&hub, &root, false, None).await.unwrap();
+        for _ in 0..400 { if !is_live(&root) { break } tokio::time::sleep(Duration::from_millis(25)).await; }
+        assert!(gone.is_file() && !crate::plat::proc::alive(inner) && snapshot(&root).state == "stopped");
+        runtime::test_flatpaks().lock().unwrap().remove(&home);
     }
 
     /// The whole of a session against a stand-in program: it notes its arguments and environment and waits; the test answers on the

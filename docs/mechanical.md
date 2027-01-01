@@ -48,7 +48,16 @@ tab is for the KiCad board; standalone models belong on **Mech**.
 
 ## Model a part with an agent
 
-Install **SolidCraft** (`v0.78.0`) from onboarding or **Settings → Editors** (one-click download), or set `BACKPLANE_SOLIDCRAFT` when starting the hub; you can also install FreeCAD optionally for legacy `.FCStd` workflows (`BACKPLANE_FREECAD`). Existing GLB models can be viewed without a conversion.
+Install **SolidCraft** (`v0.78.0`) from onboarding or **Settings → Editors** (one-click download), or use one you already have (below); you can also install FreeCAD optionally for legacy `.FCStd` workflows (`BACKPLANE_FREECAD`). Existing GLB models can be viewed without a conversion.
+
+Backplane looks for SolidCraft in this order, and **Settings → Editors** says what it found:
+
+1. The folder in `BACKPLANE_SOLIDCRAFT` (set when starting the hub), else the one in **Settings → Editors**. On Linux either can also name SolidCraft's Flatpak: its app ID, `io.tangencylabs.solidcraft`, or its exported command (`…/flatpak/exports/bin/io.tangencylabs.solidcraft`).
+2. The copy Backplane installed.
+3. The hub's `PATH`, then the places SolidCraft's packages use.
+4. On Linux, SolidCraft's Flatpak: your own installation, the system's, then any other an administrator added.
+
+The Flatpak needs SolidCraft 0.50.0 or newer. Backplane runs it with `flatpak run` and gives it the project's folder and Backplane's own SolidCraft folders, nothing more of your files; what the Flatpak allows itself (Documents) stays allowed. A model outside the project can be opened first, but a running window cannot reach one: copy it into the project.
 
 In the desktop **Mech** pane, open a local `.sc` file and choose **Code Mode**. Type `inspect.measure({}).total` and choose **Dry run** to see the result. Enter inserts a newline and Tab indents. **Run** applies the TypeScript to the current model and saves changes. Save any manual edits first. **Close Code Mode** returns to the full viewport. Your script stays in memory while the pane is open. The `.sc` file contains the design. From chat, ask an agent to use `solidcraft_run_script` for a checked edit or dry run.
 

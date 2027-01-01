@@ -1314,11 +1314,18 @@ pub fn solidcraft_rows(st: &State, session: &Value, info: &Value) -> Vec<Value> 
     let g = |v: &Value, k: &str| v[k].as_str().unwrap_or("").to_string();
     let (gui, cli, version, source) = (g(&rt, "gui"), g(&rt, "cli"), g(&rt, "version"), g(&rt, "source"));
     let saved = set(st, "solidcraft.path", "");
-    let by = match source.as_str() { "managed" => " · installed by Backplane", "set" => " · the folder set here", "env" => " · BACKPLANE_SOLIDCRAFT", _ => "" };
+    let by = match source.as_str() { "managed" => " · installed by Backplane", "set" if rt["flatpak"].is_object() => " · set here", "set" => " · the folder set here", "env" => " · BACKPLANE_SOLIDCRAFT", _ => "" };
+    let fp = &rt["flatpak"];
+    let (fp_id, fp_problem) = (g(fp, "id"), g(fp, "problem"));
+    // a Flatpak by its app ID: the path of its program is no command to run
+    let flat = |path: &str| if fp_id.is_empty() || !path.contains(&format!("/app/{fp_id}/")) { path.to_string() } else {
+        format!("Flatpak {fp_id} ({})", match g(fp, "installation").as_str() { "user" => "installed for you".to_string(), "system" => "installed system-wide".to_string(), n => format!("in the installation \"{n}\"") }) };
+    let (gui, cli) = (flat(&gui), flat(&cli));
     let ver = if version.is_empty() { "found".to_string() } else { format!("version {version}") };
     let status = if !gui.is_empty() { format!("{ver} · {gui}{by}") }
         else if !cli.is_empty() { format!("command line only · {cli}{by}. Agents model and render with it; the 3D pane needs its window program.") }
         else if rt.is_null() { "checking".to_string() }
+        else if !fp_problem.is_empty() { format!("{fp_problem}.") }
         else if !saved.trim().is_empty() { "SolidCraft was not found in that folder.".to_string() }
         else { "Not found. Install below or set a custom folder.".to_string() };
     let status = if !saved.trim().is_empty() && source != "set" && (!gui.is_empty() || !cli.is_empty()) { format!("{status}. Nothing runs in {}, so this one is used.", saved.trim()) } else { status };
@@ -3098,6 +3105,15 @@ mod tests {
         assert_eq!((lit(&[], "Always on"), lit(&[ON], "Always on"), lit(&[ON, ("voice.always", "")], "Always on")), (vec!["Off".to_string()], vec!["On".to_string()], vec!["Off".to_string()]));
         assert_eq!((lit(&[], "Auto-send dictation"), lit(&[("voice.auto_send", "off")], "Auto-send dictation"), lit(&[("voice.auto_send", "off"), ("voice.auto_send", "")], "Auto-send dictation")), (vec!["On".to_string()], vec!["Off".to_string()], vec!["On".to_string()]));
         assert_eq!((lit(&[], "Send when I'm done"), lit(&[("voice.eot", "off")], "Send when I'm done"), lit(&[("voice.eot", "off"), ("voice.eot", "")], "Send when I'm done")), (vec!["On".to_string()], vec!["Off".to_string()], vec!["On".to_string()]));
+    }
+    #[test] fn solidcrafts_flatpak_is_shown_with_its_version_or_why_it_is_not_used() {
+        let status = |rt: Value| solidcraft_rows(&State::new(), &json!({}), &json!({"solidcraft.runtime": rt.to_string()})).iter().map(|r| format!("{} | {}", s(r, "label"), s(r, "note"))).collect::<Vec<_>>().join("\n");
+        let offer = json!({"available": true, "window": true, "version": "0.79.0", "size": 1, "from": "x", "folder": "/f"});
+        let bin = "/var/lib/flatpak/app/io.tangencylabs.solidcraft/current/active/files/bin";
+        let ok = status(json!({"gui": format!("{bin}/solidcraft"), "cli": format!("{bin}/solidcraft-cli"), "version": "0.79.0", "source": "flatpak", "offer": offer, "flatpak": {"id": "io.tangencylabs.solidcraft", "installation": "system", "version": "0.79.0", "problem": ""}}));
+        assert!(ok.contains("version 0.79.0 · Flatpak io.tangencylabs.solidcraft (installed system-wide)") && !ok.contains("Install SolidCraft"), "{ok}");
+        let old = status(json!({"gui": "", "cli": "", "version": "", "source": "", "offer": offer, "flatpak": {"id": "io.tangencylabs.solidcraft", "installation": "user", "version": "0.49.1", "problem": "SolidCraft's Flatpak is too old"}}));
+        assert!(old.contains("SolidCraft's Flatpak is too old.") && old.contains("Install SolidCraft") && !old.contains("Not found"), "{old}");
     }
     #[test] fn about_and_bug_url_read_version_from_info_without_global_state() {
         let s = State::new();

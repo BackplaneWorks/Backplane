@@ -525,6 +525,8 @@ pub fn solidcraft_row(info: &Value) -> Value {
         // the command-line program alone: agents model and render; the pane needs the window program, where a download has one
         return row("SolidCraft", &format!("SolidCraft's command line{} at {cli}. Agents model with it.{}", v(s(&rt, "version")), if can { " Its window program, for the 3D pane, is not installed." } else { "" }), install("Install SolidCraft"))
     }
+    let problem = s(&rt["flatpak"], "problem");
+    if !problem.is_empty() { return warn(row("SolidCraft", &format!("{problem}."), install("Install SolidCraft"))) }
     if can { return row("SolidCraft", &format!("Not installed · {} MB", mb(offer["size"].as_u64().unwrap_or(0))), install("Install SolidCraft")) }
     row("SolidCraft", "Not found. No SolidCraft download is published for this computer.", vec![])
 }
