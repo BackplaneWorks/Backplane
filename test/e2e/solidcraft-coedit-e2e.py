@@ -916,6 +916,11 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
                 shot_rem_before = shot("08_remote_conflict_banner")
                 # Mandatory GPUI Discard & Reload click + mandatory banner dismissal (no RPC fallback!)
                 rem_clicked = rem_banner_seen and click_rect("solidcraft:conflict_reload")
+                if rem_clicked:
+                    # Reload asks in place. Wait past the double-click guard (350 ms)
+                    # and click the newly laid out confirmation before it expires.
+                    time.sleep(0.6)
+                    rem_clicked = "solidcraft:conflict_reload" in latest_probes() and click_rect("solidcraft:conflict_reload")
                 rem_banner_cleared = False
                 if rem_clicked:
                     for _ in range(60):
