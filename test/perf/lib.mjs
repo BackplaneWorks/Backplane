@@ -19,7 +19,7 @@ export function makeStandins(dir,env={}){mkdirSync(dir,{recursive:true});writeFi
 export async function startHub({bin,home,port,standins,host,extraEnv={},extraArgs=[],cap='3700M',log,unsetEnv=[]}){
  if(home.includes('.backplane-bend')||home.includes('/.backplane/'))throw Error('live home refused');
  mkdirSync(home,{recursive:true});
- const direct=!!process.env.NO_SCOPE||process.platform!=='linux'; // on Boat the sandbox is the hard cap; on the desktop every hub runs in its own capped scope (systemd: Linux alone has it)
+ const direct=!!process.env.NO_SCOPE||process.platform!=='linux'||!existsSync('/run/systemd/system'); // on Boat the sandbox is the hard cap; on the desktop every hub runs in its own capped scope (systemd: not on a Mac, nor in a container)
  const args=direct?[]:['--user','--scope','--quiet','-p',`MemoryMax=${cap}`,'-p','MemorySwapMax=0',...(unsetEnv.length?['env',...unsetEnv.flatMap(k=>['-u',k])]:[]),bin];if(direct)args.push('--home',home,'--port',String(port),'--no-tailscale','--foreground');else args.push('--home',home,'--port',String(port),'--no-tailscale','--foreground');
  if(host)args.push('--host',host);
  for(const a of extraArgs)args.push(a); // e.g. the Rust hub's --policy-bin and --window-bin
