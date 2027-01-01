@@ -50,7 +50,7 @@ mut ci.yml 's.replace("needs: [plan, author, guard, ", "needs: [plan, guard, ")'
 mut ci.yml 're.sub(r"    if: \$\{\{ !cancelled\(\)[^\n]*", "    if: needs.plan.outputs.ios == \x27true\x27", s)'
 mut ci.yml 's.replace("[ \"$RESULT\" = success ] && ", "true && ")'
 mut ci.yml 're.sub(r"    name: \$\{\{ \(github\.event\.action == \x27closed\x27[^\n]*", "    name: ios", s)'
-mut ci.yml 's.replace("      - name: Debug and Release launch, stack, unit and UI tests\n        if: needs.plan.outputs.ios == \x27true\x27\n", "      - name: Debug and Release launch, stack, unit and UI tests\n        if: false\n")'
+mut ci.yml 's.replace("      - name: unit tests, Simulator build, launch and stack check\n        if: needs.plan.outputs.ios == \x27true\x27\n", "      - name: unit tests, Simulator build, launch and stack check\n        if: false\n")'
 mut ci.yml 's.replace("android: \"android\"}", "android: \"android\", ios: \"ios\"}")'
 # the signing workflow started by a stranger's event, or left open to a fork's own Actions
 mut testflight.yml 's.replace("  workflow_dispatch:", "  pull_request:\n  workflow_dispatch:", 1)'
@@ -66,7 +66,7 @@ mut ci.yml 's.replace("group: ci-${{ github.event.pull_request.number || github.
 mut ci-hub.yml 's.replace("      - name: build and test\n", "      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n      - name: build and test\n")'
 # TestFlight archiving before the app's tests ran
 mut ci.yml 's.replace("scripts/mobile/ios-ship-gate.sh", "true")'
-mut ci.yml 's.replace("ios-ship-gate.sh \"$dd\"", "ios-ship-gate.sh \"$dd\" || true")'
+mut ci.yml 's.replace("ios-ship-gate.sh \"$dd\" merge", "ios-ship-gate.sh \"$dd\" merge || true")'
 mut ci.yml 's.replace("$dd/Build", "$dd/Missing")'
 mut ci.yml 's.replace("!cancelled()", "always()")'
 mut ci.yml 's.replace("reopened, closed, edited", "reopened, closed")'

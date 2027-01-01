@@ -179,8 +179,12 @@ A rebase requires a result on the new head. Each wait allows three hours
 including queue time, with LAND_TRIES waits at most (default three).
 
 The automatic uploader can start before CI finishes. Every entry point goes
-through `mobile/ios/build.sh archive`, which runs the same
-`scripts/mobile/ios-ship-gate.sh` as CI before signing. The archive job stages
+through `mobile/ios/build.sh archive`, which runs the
+whole `scripts/mobile/ios-ship-gate.sh` before signing. CI's `ios` runs its
+quick part (`merge`: unit tests and catalogs, the Debug Simulator build, both
+phones' launch and stack check, about 8 minutes). The Release build, the Duo's
+sizes, the UI journeys and the keyboard block the upload, not the merge: no
+upload can skip them, a forced one included. The archive job stages
 its own copy so another upload or simulator build cannot replace the tested
 sources. See [the iOS build guide](ios-build.md) for the device matrix.
 
