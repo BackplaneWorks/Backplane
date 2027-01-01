@@ -254,6 +254,7 @@ python3 test/update/mac_dmg_test.py             # macOS DMG smoke test guard-exi
 sh test/runner-guard.sh                         # 159 cases against runner-guard.sh, and runner-guard.ps1 when pwsh is installed
 bash test/ci/ci_plan_test.sh                    # stacks and routing, forks and bots included
 bash test/ci/runner_setup_test.sh               # the three setup scripts' dry runs, the job-completed hook
+bash test/ci/ios_stack_check_test.sh            # a simulator that stops answering: ended, one more try, never a pass
 bash test/ci/testflight_test.sh                 # the upload path with stand-ins for Xcode and App Store Connect
 bash test/ci/check_tag_ruleset_test.sh          # the nightly's tag ruleset check
 sh scripts/check-action-pins.sh                 # every external action pinned to a commit
