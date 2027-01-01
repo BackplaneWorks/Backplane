@@ -53,7 +53,7 @@ import { BrowserReveal, browserOffered } from "./browser-reveal";
 import { LazyMgmtStrip } from "./mgmt-lazy";
 import { NotifySoundPlayer } from "./notify-sound";
 import { WebNotifier, type WebNotifyTarget } from "./web-notify";
-import { OnboardOverlay, renderOnboardTour } from "./onboard";
+import { LazyOnboardOverlay } from "./onboard-lazy";
 import { CommandPalette, type PaletteAction, type PaletteSearchResult } from "./palette";
 import { ProjectHomeView, type HomeThreadRow } from "./project-home";
 import { parseProjectHome, projectCrumbTarget, rawProjectId } from "./project-home-model";
@@ -144,7 +144,7 @@ export { loadTerminalChunk } from "./viewers/viewer-lazy";
 export { canPopOut } from "./viewer-popout-model";
 export { keybindPage } from "./keybinds";
 export { machineToolsLine, machineToolsLines } from "./machines-tools";
-export { renderCloudCostCard } from "./cloud-cost-card";
+export { catPicker } from "./cat-picker";
 export { CHANGE_EVENT, isStreamerOn, setStreamer } from "./streamer";
 export { clampNotifyVolume } from "./notify-sound";
 export { formatArgValue } from "./bot-tasks";
@@ -2107,7 +2107,7 @@ function mountApp(): void {
   function scheduleIdlePrefetch(): void {
     if (prefetched) return;
     prefetched = true;
-    const run = () => { settings.prefetch(); mgmt.prefetch(); swarmView.prefetch(); addProject.prefetch(); viewerPrefetchGate.markBasePrefetched(); };
+    const run = () => { settings.prefetch(); mgmt.prefetch(); swarmView.prefetch(); addProject.prefetch(); composer.prefetchUsage(); viewerPrefetchGate.markBasePrefetched(); };
     requestAnimationFrame(() => {
       const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number }).requestIdleCallback;
       if (ric) ric(run, { timeout: 1500 });
@@ -2123,7 +2123,7 @@ function mountApp(): void {
 
   let onboardAccountsPanel: AccountsPanel | null = null;
   let onboardAccountsGen = 0;
-  const onboard = new OnboardOverlay({
+  const onboard = new LazyOnboardOverlay({
     rpc: (method, params) => hub.rpc(method, params),
     onOpen: () => { settings.prefetch(); },
     onClose: (land) => {
@@ -2170,8 +2170,7 @@ function mountApp(): void {
         (panel) => { onboardAccountsPanel = panel; },
       );
     },
-  });
-  (window as unknown as Record<string, unknown>).__bpRenderOnboard = renderOnboardTour;
+  }, () => hub.getState() === "connected");
   const deskPresence = new DeskPresenceTracker();
 
   function activeViewedThread(): string {

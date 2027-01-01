@@ -23,7 +23,7 @@ try {
       } catch { return r.fulfill({ status: 404, body: "" }); }
     });
     await page.goto("http://127.0.0.1:39929/");
-    await page.waitForFunction(() => window.__bpRenderOnboard, null, { timeout: 10000 });
+    await page.evaluate(async () => { window.drawSetup = (await import("/assets/onboard.js")).renderOnboardTour; });
     for (const [name, tour] of Object.entries(pages)) {
       const wide = await page.evaluate(([tour, light]) => {
         document.documentElement.classList.toggle("light", light);
@@ -31,7 +31,7 @@ try {
         const host = document.createElement("div");
         host.id = "shot"; host.className = "bp-ob-backdrop"; host.style.zIndex = "99999";
         document.body.append(host);
-        window.__bpRenderOnboard(host, tour, { onAction() {}, onFieldChange() {} });
+        window.drawSetup(host, tour, { onAction() {}, onFieldChange() {} });
         const s = host.querySelector(".bp-ob-scroll");
         return { over: s.scrollWidth - s.clientWidth, tall: s.scrollHeight - s.clientHeight };
       }, [tour, theme === "light"]);

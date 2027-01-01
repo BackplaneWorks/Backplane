@@ -489,7 +489,7 @@ async function buildInto(outDir: string): Promise<void> {
   // uses: no second copy is sent, and the language is one for both. (An ES module is run once: importing app.js again does nothing.)
   const VIEWER_SHARED = new Set(["i18n", "md", "editor", "media-copy", "sidebar", "viewer-popout-model", "viewers/media-player", "viewers/kicad-icons", "viewers/viewer-lazy"].map((n) => join(SRC_DIR, n)));
   const SETTINGS_SHARED = new Set([
-    "i18n", "editor", "keybinds", "machines-tools", "cloud-cost-card", "streamer", "sidebar",
+    "i18n", "editor", "keybinds", "machines-tools", "streamer", "sidebar",
     "notify-sound", "bot-tasks", "dom", "prefs-model", "provider-mark", "sandbox",
   ].map((n) => join(SRC_DIR, n)));
   const MGMT_SHARED = new Set(["i18n", "viewers/kicad-icons"].map((n) => join(SRC_DIR, n)));
@@ -498,6 +498,8 @@ async function buildInto(outDir: string): Promise<void> {
     "i18n", "picture-state", "message-delete", "md", "sidebar", "model-picker-model",
   ].map((n) => join(SRC_DIR, n)));
   const ADDPROJECT_SHARED = new Set(["dom", "i18n"].map((n) => join(SRC_DIR, n)));
+  const ONBOARD_SHARED = new Set(["dom", "i18n", "cat-picker", "provider-mark", "prefs-model"].map((n) => join(SRC_DIR, n)));
+  const USAGE_SHARED = new Set(["i18n"].map((n) => join(SRC_DIR, n)));
   const sharedPlugin = (name: string, set: Set<string>): Bun.BunPlugin => ({
     name,
     setup(build) {
@@ -574,6 +576,8 @@ async function buildInto(outDir: string): Promise<void> {
     [[join(SRC_DIR, "mgmt.ts")], i18nSource, [mgmtSharedPlugin]],
     [[join(SRC_DIR, "swarm.ts")], i18nSource, [swarmSharedPlugin]],
     [[join(SRC_DIR, "addproject.ts")], i18nSource, [addProjectSharedPlugin]],
+    [[join(SRC_DIR, "onboard.ts")], i18nSource, [sharedPlugin("backplane-onboard-shared", ONBOARD_SHARED)]],
+    [[join(SRC_DIR, "usage-popover.ts")], i18nSource, [sharedPlugin("backplane-usage-shared", USAGE_SHARED)]],
     [[pair], buildI18nBundle(literalI18nKeys([pair])).source],
     // the cat lounge at the end of Settings, Agents: loaded by the first press on its paw, its words with it
     [[lounge], buildI18nBundle(literalI18nKeys([lounge])).source],
@@ -614,7 +618,7 @@ async function buildInto(outDir: string): Promise<void> {
   }
   // a name a lazy chunk imports and app.js does not export would stop it from loading in the browser
   const given = new Set([...readFileSync(join(assetsDir, "app.js"), "utf8").matchAll(/export\s*\{([^}]*)\}/g)].flatMap((m) => m[1].split(",").map((x) => x.trim().split(/\s+as\s+/).pop())));
-  for (const chunk of ["viewer-pane.js", "settings.js", "mgmt.js", "swarm.js", "addproject.js"]) {
+  for (const chunk of ["viewer-pane.js", "settings.js", "mgmt.js", "swarm.js", "addproject.js", "onboard.js", "usage-popover.js"]) {
     for (const m of readFileSync(join(assetsDir, chunk), "utf8").matchAll(/import\s*\{([^}]*)\}\s*from\s*"\.\/app\.js"/g)) {
       const missing = m[1].split(",").map((x) => x.trim().split(/\s+as\s+/)[0]).filter((n) => !given.has(n));
       if (missing.length) { console.error(`${chunk} imports from app.js what it does not export: ${missing.join(", ")}`); process.exit(1); }

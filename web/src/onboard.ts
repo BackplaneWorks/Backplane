@@ -1175,8 +1175,17 @@ export function renderOnboardTour(
   host.append(root);
 }
 
+export interface OnboardOptions {
+  rpc: (method: Family<"onboard">, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  onOpen?: () => void;
+  onClose: (land: OnboardLandTarget | null) => void;
+  onOpenAccounts: () => void;
+  onResumeChange?: (resume: OnboardResumeBanner | null) => void;
+  mountConnectPanel?: (host: HTMLElement, provider: string) => void;
+}
+
 /**
- * Live controller mounted inside Backplane Web UI (`app.ts`).
+ * Live controller mounted inside Backplane Web UI (`app.ts`, through `onboard-lazy.ts`).
  */
 export class OnboardOverlay {
   private host: HTMLElement;
@@ -1200,14 +1209,7 @@ export class OnboardOverlay {
   private mountConnectPanel?: (host: HTMLElement, provider: string) => void;
   private keyHandler: (ev: KeyboardEvent) => void;
 
-  constructor(opts: {
-    rpc: (method: Family<"onboard">, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
-    onOpen?: () => void;
-    onClose: (land: OnboardLandTarget | null) => void;
-    onOpenAccounts: () => void;
-    onResumeChange?: (resume: OnboardResumeBanner | null) => void;
-    mountConnectPanel?: (host: HTMLElement, provider: string) => void;
-  }) {
+  constructor(opts: OnboardOptions) {
     this.rpc = opts.rpc;
     this.onOpen = opts.onOpen;
     this.onClose = opts.onClose;
@@ -1236,6 +1238,12 @@ export class OnboardOverlay {
 
   public async open(mode: "start" | "resume" = "resume"): Promise<void> {
     await this.act("ob-open", mode);
+  }
+
+  /** Draws what the hub answered while this chunk was still on its way. */
+  public show(tour: OnboardTour, resume: OnboardResumeBanner | null): void {
+    this.setResume(resume);
+    this.applyTour(tour);
   }
 
   public async refresh(force = false): Promise<void> {
