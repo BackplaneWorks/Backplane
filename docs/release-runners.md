@@ -64,5 +64,5 @@ A key that has to be a file is written to the job's temp directory, readable by 
   in its `.env`, and `HOMEBREW_NO_*`. Where a CI runner shares the Mac, the hook is `scripts/ci-linux/job-started.sh` and holds the Mac's build lock for the whole job. The build holds every Mach-O to the macOS 13.0 floor. Keep 20 GB free. TestFlight's is `scripts/runners/setup-macos.sh --role signing`.
 - **Android** (`bp-android-release`): a Linux host with the Android SDK, a systemd user unit with lingering on.
 - **Windows** (`bp-win-release`, `bp-win-smoke`): an automatic service with Visual Studio Build Tools, the Windows SDK (`fxc.exe`), Python 3, and Rust and sccache directories of its own
-  (`scripts/winvm/release-runner-setup.ps1`). The cloud VM `bp-winbuild-release` ([winbuild-vm.md](winbuild-vm.md)) is a spare that costs money while it runs: start it by hand, name it in
+  (`scripts/winvm/release-runner-setup.ps1`, which also closes the folder to every other account of the machine: a CI runner may live there too). The cloud VM `bp-winbuild-release` ([winbuild-vm.md](winbuild-vm.md)) is a spare that costs money while it runs: start it by hand, name it in
   `RELEASE_WIN_RUNNER`, and stop it after. It has no `nightly` role.
