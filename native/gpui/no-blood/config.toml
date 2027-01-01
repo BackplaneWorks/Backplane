@@ -4,7 +4,7 @@
 # and no code. scripts/pin-kicad-blood.sh writes them.
 [source.kicad-blood]
 git = "https://github.com/BackplaneWorks/kicad-blood"
-rev = "a4ac96ec12ef9b1648e6948f3b60afdfdb61051d"
+rev = "f16c402fc4c9a022584ca3c3956566d481f35c1e"
 replace-with = "no-blood"
 
 [source.no-blood]
