@@ -2762,7 +2762,7 @@ struct DataThreadView: View {
                 .onChange(of: openRuns) { _, now in splitRuns.formUnion(now); prependPosition.leaveEnd(); prependPosition.touched() }
                 // over the rows, not one of them: it comes and goes without moving what is being read
                 .overlay(alignment: .top) { DOlderNotice(client: client, thread: id, retry: { readEarlier(retry: true) }) }
-                .modifier(ChatDock(atEnd: atEnd, items: list, tag: "thread", floats: dense || typing) {
+                .modifier(ChatDock(atEnd: atEnd, items: list, tag: "thread", floats: ThreadChrome.floatingLatest(accessibility: denseType.isAccessibilitySize, typing: typing)) {
                     restoreTask?.cancel()
                     restoringAnchor = false
                     expandingInitialWindow = false
@@ -2781,7 +2781,7 @@ struct DataThreadView: View {
             if ownBar { DuoBar(back: { dismiss() }) { threadTitle } tools: { threadTools } }
             else if ownTitle {
                 HStack(spacing: 8) { threadTitle.frame(maxWidth: .infinity, alignment: .leading); DataSandboxBadge(client: client, thread: id, state: thread?.state ?? ""); if client.streamer { StreamerBadge(compact: true) } }
-                    .padding(.horizontal, 12).frame(minHeight: 44).background(BackplaneDesign.panel.ignoresSafeArea(edges: .top)).overlay(alignment: .bottom) { DLine() }
+                    .padding(.horizontal, 12).frame(minHeight: chrome.titleHeight).background(BackplaneDesign.panel.ignoresSafeArea(edges: .top)).overlay(alignment: .bottom) { DLine() }
             }
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
@@ -2927,10 +2927,43 @@ struct DataThreadView: View {
         })
     }
 
-    private var threadTitle: some View {
-        VStack(alignment: dense || barAtSide ? .leading : .center, spacing: 1) {
-            Text(thread?.title.isEmpty == false ? thread!.title : Tr.t("Thread"))
+    private var chrome: ThreadChrome {
+        ThreadChrome(side: barAtSide, typing: typing, readingHistory: userHasScrolled && !atEnd,
+                     accessibility: denseType.isAccessibilitySize,
+                     hasProject: onOpenProject != nil && projectRoute != nil,
+                     needsStatus: client.restartLine != .none || DPlanMode.effective(for: thread)?.isActive == true)
+    }
+
+    private var threadName: some View {
+        Text(thread?.title.isEmpty == false ? thread!.title : Tr.t("Thread"))
                 .dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).minimumScaleFactor(client.streamer ? 0.85 : 1).allowsTightening(true).truncationMode(.tail)
+                .accessibilityIdentifier("data.thread.title")
+    }
+
+    @ViewBuilder private var threadTitle: some View {
+        if chrome.singleLine, let t = thread {
+            HStack(spacing: 6) {
+                threadName
+                if let route = projectRoute, let open = onOpenProject {
+                    Button { open(route) } label: {
+                        Image(systemName: "folder").foregroundStyle(BackplaneDesign.accent)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(streamed(Tr.t("Open project home") + ": " + route.title))
+                    .accessibilityIdentifier("data.thread.project")
+                }
+                Spacer(minLength: 0)
+                threadStatusLine(t, project: 0).fixedSize()
+            }
+        } else {
+            detailedThreadTitle
+        }
+    }
+
+    private var detailedThreadTitle: some View {
+        VStack(alignment: dense || barAtSide ? .leading : .center, spacing: 1) {
+            threadName
             if let t = thread {
                 // the whole line; else a shorter project name; else the state alone: half a screen never cuts every word to "…"
                 ViewThatFits(in: .horizontal) {
@@ -2971,7 +3004,7 @@ struct DataThreadView: View {
     }
 
     private var threadMenu: some View {
-        Menu { threadMenuItems } label: { Image(systemName: "ellipsis").foregroundStyle(BackplaneDesign.dim).frame(width: 40, height: 44).contentShape(Rectangle()) }
+        Menu { threadMenuItems } label: { Image(systemName: "ellipsis").foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle()) }
             .accessibilityLabel(Tr.t("Thread actions")).accessibilityIdentifier("data.thread.more")
     }
     @ViewBuilder private var threadMenuItems: some View {
@@ -3006,7 +3039,7 @@ struct DataThreadView: View {
         return Image(systemName: deck?.wide == true ? split : "square.grid.2x2").font(.system(size: 16, weight: on ? .semibold : .regular))
             .foregroundStyle(on ? BackplaneDesign.onAccent : BackplaneDesign.accent)
             .frame(width: 36, height: 32).background(on ? BackplaneDesign.accent : .clear, in: RoundedRectangle(cornerRadius: DRadius.pill))
-            .frame(width: 40, height: 44).contentShape(Rectangle())
+            .frame(width: 44, height: 44).contentShape(Rectangle())
     }
 
     private var threadTools: some View {
@@ -3014,7 +3047,7 @@ struct DataThreadView: View {
             DataSandboxBadge(client: client, thread: id, state: thread?.state ?? "")
             if let b = buy {
                 Button { startBuy() } label: {
-                    Image(systemName: "cart").font(.system(size: 16)).foregroundStyle(BackplaneDesign.accent).frame(width: 40, height: 44).contentShape(Rectangle())
+                    Image(systemName: "cart").font(.system(size: 16)).foregroundStyle(BackplaneDesign.accent).frame(width: 44, height: 44).contentShape(Rectangle())
                 }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
             }
             if client.has("viewers") && !client.streamer {
