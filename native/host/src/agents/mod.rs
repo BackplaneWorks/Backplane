@@ -1400,10 +1400,18 @@ pub(crate) enum HistJob { Start(String, String), Step(String, String), End(Strin
 const HIST_CAP: usize = 256; const HIST_STEPS_MAX: usize = 128;
 const HIST_IDLE: Duration = Duration::from_secs(300); const HIST_JOB: Duration = Duration::from_secs(120);
 /// The worker behind `hist`: jobs one at a time in arrival order; ends when idle for `idle` or when every sender is gone; gives a job up after `per_job`.
+/// A capture takes the files as they are when it runs, so the steps that already wait behind one as it begins have nothing left to find: that one stands for them, and for
+/// the first of their calls, as before. Each ran all the same, up to HIST_STEPS_MAX of them, and the next turn waits for the end behind them: 1.2 s apiece outside a git
+/// repository on Windows, so a bot stood still for up to two minutes after a turn of many quick calls.
 pub(crate) async fn hist_worker<F, Fut>(mut rx: mpsc::Receiver<(Option<JobGuard>, HistJob)>, idle: Duration, per_job: Duration, mut run: F) where F: FnMut(HistJob) -> Fut, Fut: std::future::Future<Output = ()> {
+    let mut next = None;
     loop {
-        match tokio::time::timeout(idle, rx.recv()).await {
-            Ok(Some((_g, j))) => { if tokio::time::timeout(per_job, run(j.clone())).await.is_err() { eprintln!("agents: a design-history capture ({j:?}) took more than {per_job:?}: no longer waited for (its git child, if started, is not killed), the later ones go on") } }
+        let got = match next.take() { Some(x) => Ok(Some(x)), None => tokio::time::timeout(idle, rx.recv()).await };
+        match got {
+            Ok(Some((_g, j))) => {
+                if let HistJob::Step(cwd, _) = &j { while let Ok(x) = rx.try_recv() { if !matches!(&x.1, HistJob::Step(c, _) if c == cwd) { next = Some(x); break } } }
+                if tokio::time::timeout(per_job, run(j.clone())).await.is_err() { eprintln!("agents: a design-history capture ({j:?}) took more than {per_job:?}: no longer waited for (its git child, if started, is not killed), the later ones go on") }
+            }
             _ => break,
         }
     }
