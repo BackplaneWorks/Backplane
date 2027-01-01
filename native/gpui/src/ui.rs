@@ -1645,7 +1645,7 @@ impl Render for Backplane {
         let (shell_thread, shell_side) = (docks.thread, docks.projects);
         // a narrow thread: the model has a line of its own under the message
         let shell_tight = shell_thread.map(|r| r.w).filter(|w| *w < 620. * crate::scale::s());
-        let shell_page = if shell_page_up { docks.page.map(|r| { let page = self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx); sh::put(div(), r).overflow_hidden().flex().flex_col().when(crate::art::rects_on(), |d| d.child(crate::art::probe_rect("tile:main".into()))).child(page) }) } else { None };
+        let shell_page = if shell_page_up { docks.page.map(|r| { let page = self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx); sh::put_corners(div(), r, docks.page_r).overflow_hidden().flex().flex_col().when(crate::art::rects_on(), |d| d.child(crate::art::probe_rect("tile:main".into()))).child(page) }) } else { None };
         // macOS: the window's buttons stand in the topmost row (main.rs main_window_options). Our bar is that row and keeps room for them, except
         // under a strip about the hub or a build, or with no bar (an editor at full size): they have a row of their own then
         let hub_strip = { let s = std::mem::take(&mut self.screens.hubbar); let e = crate::screens::hubbar::strip(cx, &s, light); self.screens.hubbar = s; e };
@@ -2275,7 +2275,7 @@ impl Render for Backplane {
                 // sidebar
                 // folded: the 44 px strip, its unfold chevron where the fold chevron is (screens/siderow.rs)
                 .when(!side_shown && !kscreen && !sc_full, |d| d.child(div().id("side-strip").w(px(44.)).h_full().flex_shrink_0().overflow_hidden().bg(c("bg")).border_r_1().border_color(c("rule")).flex().flex_col().children(self.side_strip(cx, light))))
-                .child(div().w(px(if side_shown { self.local.sidebar_px as f32 } else { 0. })).overflow_hidden().h_full().flex_shrink_0().relative().when(shell, |d| d.absolute().h(px(0.))).when_some(shell_side, |d, r| sh::put(d, r)).child(art::probe("sidebar")).children(crate::perf::mark("sidebar")).bg(c(if shell { theme::ground() } else { "bg" })).when(side_shown, |d| d.border_r_1()).border_color(c("rule")).flex().flex_col()
+                .child(div().w(px(if side_shown { self.local.sidebar_px as f32 } else { 0. })).overflow_hidden().h_full().flex_shrink_0().relative().when(shell, |d| d.absolute().h(px(0.))).when_some(shell_side, |d, r| sh::put_corners(d, r, docks.projects_r)).child(art::probe("sidebar")).children(crate::perf::mark("sidebar")).bg(c(if shell { theme::ground() } else { "bg" })).when(side_shown, |d| d.border_r_1()).border_color(c("rule")).flex().flex_col()
                     // two rows over the list: fold, which machines it shows (and the hub, screens/machines.rs) and New; then the search box
                     .child({
                         /* i18n-ok: a ui: id the drivers press */ let fold = with_rect(div().id("fold-sidebar"), || "ui:Fold sidebar".to_string()).flex_none().cursor_pointer().tooltip(crate::keys::tip("Fold the sidebar", &crate::keys::hint(&self.local, "sidebar"), light)).child(ic(light, "chevron-left", 16., "dim")).on_click(cx.listener(|this, _, _, cx| this.side_flip(cx)));
@@ -2295,7 +2295,7 @@ impl Render for Backplane {
                 .child(div().flex_1().min_w(px(thread_least)).when(pane_full, |d| d.flex_none().w(px(0.)).overflow_hidden()).h_full().relative().child(art::probe("main")).children(crate::perf::mark("main")).flex().flex_col()
                     // the editor interface docks the thread wherever the person has it
                     .when(shell, |d| d.absolute().h(px(0.)).bg(c(theme::ground())))
-                    .when_some(shell_thread, |d, r| sh::put(d, r))
+                    .when_some(shell_thread, |d, r| sh::put_corners(d, r, docks.thread_r).overflow_hidden())
                     .children(shows_bot_overlay(has_home).then(|| crate::screens::bots::bar(cx, light, &self.data["bot"])).flatten())
                     .children(head_row)
                     .children(chrome.then(|| crate::screens::mailpush::summary_bar(cx, light, thread, &self.selected)).flatten())

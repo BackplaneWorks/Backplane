@@ -485,10 +485,27 @@ pub fn drags<E: StatefulInteractiveElement>(d: E) -> E {
 /// Concentric corner radius and right-edge gap for a top-bar icon button sitting inside a curved macOS window corner (`R_outer = 16 px`).
 /// Matching the right gap to the vertical inset keeps the hover background's arc equidistant from the window bezel (`R_inner = R_outer - inset`).
 const MAC_WINDOW_RADIUS: f32 = 16.;
+const WIN_WINDOW_RADIUS: f32 = 8.;
 fn corner_glyph_metrics(bar_h: f32, btn_h: f32, base_r: f32) -> (f32, f32) {
     let gap = ((bar_h - btn_h) * 0.5).max(0.);
     let radius = (MAC_WINDOW_RADIUS - gap).max(base_r).min(btn_h * 0.5);
     (radius, gap)
+}
+/// Outer bottom corner radius of the OS window frame (`0` in fullscreen or on square-cornered platforms).
+fn window_corner_radius(window: &Window) -> f32 {
+    if window.is_fullscreen() { return 0. }
+    if cfg!(target_os = "macos") { MAC_WINDOW_RADIUS }
+    else if cfg!(target_os = "windows") { WIN_WINDOW_RADIUS }
+    else { 0. }
+}
+/// Concentric `(bottom_left, bottom_right)` corner radii for a docked surface `rect` inside `dock_area`,
+/// inset by `inset` px from an OS window bezel of radius `outer_r`. Only outer bottom corners curve; interior corners stay square.
+fn dock_bottom_radii(rect: R, dock_area: R, outer_r: f32, inset: f32) -> (f32, f32) {
+    let r = if outer_r <= 0. { 0. } else { (outer_r - inset).max(0.) };
+    if r <= 0. || (rect.y + rect.h - (dock_area.y + dock_area.h)).abs() > 1.5 { return (0., 0.) }
+    let bl = if (rect.x - dock_area.x).abs() <= 1.5 { r } else { 0. };
+    let br = if (rect.x + rect.w - (dock_area.x + dock_area.w)).abs() <= 1.5 { r } else { 0. };
+    (bl, br)
 }
 /// Along the top of the window: the menus, the design's pages, the command bar. `inset`: room for the window's buttons (LIGHTS), or 0.
 pub fn top(app: &mut Backplane, inset: f32, connected: bool, waiting: bool, top_crew: Option<AnyElement>, window: &mut Window, cx: &mut Context<Backplane>) -> AnyElement {
@@ -1082,11 +1099,15 @@ fn dropped(app: &mut Backplane, cx: &mut Context<Backplane>) {
 /// The docks of one frame, in the order they are drawn: panels in their places, then (ui.rs) the page, the frames of loose panels ui.rs fills
 /// itself, the thread and the projects, the other loose ones, and what a drag shows over it all. The places are in the docks' own space.
 #[derive(Default)]
-pub struct Docks { pub low: Vec<AnyElement>, pub mid: Vec<AnyElement>, pub top: Vec<AnyElement>, pub over: Vec<AnyElement>, pub page: Option<R>, pub thread: Option<R>, pub projects: Option<R> }
+pub struct Docks { pub low: Vec<AnyElement>, pub mid: Vec<AnyElement>, pub top: Vec<AnyElement>, pub over: Vec<AnyElement>, pub page: Option<R>, pub thread: Option<R>, pub projects: Option<R>, pub page_r: (f32, f32), pub thread_r: (f32, f32), pub projects_r: (f32, f32) }
 /// Says where the thing it is in was drawn, to whatever drives the window.
 fn spy(name: impl FnOnce() -> String) -> Option<AnyElement> { crate::art::rects_on().then(|| crate::art::probe_rect(name())) }
 /// `d` at `r`.
 pub fn put(d: Div, r: R) -> Div { d.absolute().left(px(r.x)).top(px(r.y)).w(px(r.w)).h(px(r.h)) }
+/// `d` at `r` with optional concentric bottom-left / bottom-right corner radii.
+pub fn put_corners(d: Div, r: R, (bl, br): (f32, f32)) -> Div {
+    put(d, r).when(bl > 0., |d| d.rounded_bl(px(bl))).when(br > 0., |d| d.rounded_br(px(br)))
+}
 
 pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut Context<Backplane>) -> Docks {
     let l = Look::of(app.light()); let k = kind(app, cx); let area = area(app, window); let s = crate::scale::s();
@@ -1134,7 +1155,16 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
     let plan = std::rc::Rc::new(plan); app.screens.shell.plan = plan.clone();
     let (o, _) = app.screens.shell.area.get(); let o = if app.screens.shell.area.get().1.0 > 0. { (o.x, o.y) } else { (area.x - gap(), area.y - gap()) };
     let here = |r: R| R { x: r.x - o.0, y: r.y - o.1, ..r };
-    let mut out = Docks { page: plan.body(PAGE).map(here), thread: plan.body("thread").map(here), projects: plan.body("projects").map(here), ..Default::default() };
+    let outer_r = window_corner_radius(window); let inset = gap();
+    let body_radii = |id: &str| {
+        if plan.of(id).is_some_and(|g| g.float.is_some()) { (0., 0.) }
+        else { plan.body(id).map_or((0., 0.), |b| dock_bottom_radii(b, area, outer_r, inset)) }
+    };
+    let mut out = Docks {
+        page: plan.body(PAGE).map(here), thread: plan.body("thread").map(here), projects: plan.body("projects").map(here),
+        page_r: body_radii(PAGE), thread_r: body_radii("thread"), projects_r: body_radii("projects"),
+        ..Default::default()
+    };
 
     let gone = app.screens.shell.held.borrow().as_ref().and_then(|h| match h { Held::Tabs { live: true, on, .. } => Some(on.clone()), _ => None });
     for g in &plan.groups {
@@ -1148,7 +1178,8 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
             id => { let id = id.to_string(); Some(super::mgmt::panel_body(app, &id, l.light, cx)) }
         } };
         let probe = g.on.clone(); let r = here(g.rect);
-        let mut f = put(div(), r).group(name.clone()).flex().flex_col().overflow_hidden().bg(l.floor()).children(spy(move || format!("shell:group:{probe}"))).child(strip)
+        let corners = if loose { (0., 0.) } else { dock_bottom_radii(g.rect, area, outer_r, inset) };
+        let mut f = put_corners(div(), r, corners).group(name.clone()).flex().flex_col().overflow_hidden().bg(l.floor()).children(spy(move || format!("shell:group:{probe}"))).child(strip)
             .children(body.map(|b| div().flex_1().min_h_0().w_full().relative().overflow_hidden().flex().flex_col().child(b)));
         let c = l.panel(); f.style().refine(&c.base); f = f.children(c.marks);
         if loose {
@@ -1172,8 +1203,10 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); let was = dock(this).clone(); if let Some(f) = was.floats.iter().find(|f| f.group.tabs.contains(&on)) { let from = f.at; *this.screens.shell.held.borrow_mut() = Some(Held::Size { on: on.clone(), start: pt(e.position), from, was }); cx.notify(); } })).into_any_element();
             let to = if matches!(g.on.as_str(), "thread" | "projects") { &mut out.mid } else { &mut out.top }; to.push(frame); to.push(f.into_any_element()); out.top.push(grip); // i18n-ok: ids
         } else {
-            let t = l.st().fine; if t.frame > 0. { out.low.push(put(div(), R::new(r.x - 1., r.y - 1., r.w + 2., r.h + 2.)).rounded(l.r(1.)).bg(l.lit("panel", t.frame)).into_any_element()); }
-            if l.st().edge > 0. { out.low.push(put(div(), R::new(r.x - 1., r.y - 1., r.w + 2., r.h + 2.)).rounded(l.r(1.)).bg(l.grad(mix(l.c("line"), l.c("accent"), l.st().edge), l.c("line"))).into_any_element()); }
+            let (bl, br) = corners;
+            let frame_corners = (if bl > 0. { bl + 1. } else { 0. }, if br > 0. { br + 1. } else { 0. });
+            let t = l.st().fine; if t.frame > 0. { out.low.push(put_corners(div().rounded(l.r(1.)), R::new(r.x - 1., r.y - 1., r.w + 2., r.h + 2.), frame_corners).bg(l.lit("panel", t.frame)).into_any_element()); }
+            if l.st().edge > 0. { out.low.push(put_corners(div().rounded(l.r(1.)), R::new(r.x - 1., r.y - 1., r.w + 2., r.h + 2.), frame_corners).bg(l.grad(mix(l.c("line"), l.c("accent"), l.st().edge), l.c("line"))).into_any_element()); }
             out.low.push(f.into_any_element());
             // the page, the thread and the projects are drawn over their panels: the frame once more over them
             if matches!(g.on.as_str(), PAGE | "thread" | "projects") && !g.folded { let c = l.panel(); if !c.marks.is_empty() { out.top.push(put(div(), r).children(c.marks).into_any_element()); } } // i18n-ok: ids
@@ -1417,6 +1450,22 @@ mod tests {
         assert_eq!(r + gap, MAC_WINDOW_RADIUS);
         let (r_compact, gap_compact) = corner_glyph_metrics(30., 22., 2.);
         assert_eq!((r_compact, gap_compact), (11., 4.));
+    }
+    #[test] fn dock_bottom_corners_are_concentric_with_window_bezel() {
+        let area = R::new(4., 76., 1432., 820.);
+        // Bottom-left panel gets only bottom-left concentric radius (16 - 4 = 12 px on macOS)
+        assert_eq!(dock_bottom_radii(R::new(4., 76., 260., 820.), area, 16., 4.), (12., 0.));
+        // Bottom-right panel gets only bottom-right concentric radius
+        assert_eq!(dock_bottom_radii(R::new(1136., 76., 300., 820.), area, 16., 4.), (0., 12.));
+        // Center bottom panel touches neither outer side edge -> square
+        assert_eq!(dock_bottom_radii(R::new(268., 600., 864., 296.), area, 16., 4.), (0., 0.));
+        // Top-right panel not touching bottom -> square
+        assert_eq!(dock_bottom_radii(R::new(1136., 76., 300., 400.), area, 16., 4.), (0., 0.));
+        // Full-width bottom panel (or maximized panel) gets both concentric corners
+        assert_eq!(dock_bottom_radii(area, area, 16., 4.), (12., 12.));
+        // Windows 11 (8 px outer - 4 px gap = 4 px) and fullscreen/Linux (0 px)
+        assert_eq!(dock_bottom_radii(area, area, 8., 4.), (4., 4.));
+        assert_eq!(dock_bottom_radii(area, area, 0., 4.), (0., 0.));
     }
     #[test] fn studio_without_a_design_page_gives_agent_the_main_stage_in_every_layout() {
         let area = R::new(0., 0., 1440., 900.);

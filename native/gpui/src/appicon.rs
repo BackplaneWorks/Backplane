@@ -79,12 +79,52 @@ impl Rendered {
             Rendered::Mono => include_bytes!("../../../assets/icon/variants/mono.png"),
         }
     }
-    fn image(self) -> Arc<Image> {
-        static CACHE: OnceLock<Vec<Arc<Image>>> = OnceLock::new();
-        CACHE.get_or_init(|| {
-            Self::ALL.iter().map(|r| Arc::new(Image::from_bytes(ImageFormat::Png, r.bytes().to_vec()))).collect()
+    fn image_for(self, logical_size: f32) -> Arc<Image> {
+        static CACHE_FULL: OnceLock<Vec<Arc<Image>>> = OnceLock::new();
+        static CACHE_TILE: OnceLock<Vec<Arc<Image>>> = OnceLock::new();
+        static CACHE_MINI: OnceLock<Vec<Arc<Image>>> = OnceLock::new();
+        let (cache, target) = if logical_size <= 24. {
+            (&CACHE_MINI, Some(40))
+        } else if logical_size <= 56. {
+            (&CACHE_TILE, Some(96))
+        } else {
+            (&CACHE_FULL, None)
+        };
+        cache.get_or_init(|| {
+            Self::ALL.iter().map(|r| {
+                let bytes = match target {
+                    Some(sz) => downsample_png(r.bytes(), sz).unwrap_or_else(|| r.bytes().to_vec()),
+                    None => r.bytes().to_vec(),
+                };
+                Arc::new(Image::from_bytes(ImageFormat::Png, bytes))
+            }).collect()
         })[self.idx()].clone()
     }
+}
+
+/// Premultiplied Catmull-Rom downsampler for embedded 256×256 icon PNGs so small GPUI `img()` elements
+/// (which sample without GPU mipmaps) render razor-sharp at 20 pt (40 px @ 2×) and 36–48 pt (96 px @ 2×).
+fn downsample_png(src: &[u8], target: u32) -> Option<Vec<u8>> {
+    let mut img = image::load_from_memory_with_format(src, image::ImageFormat::Png).ok()?.to_rgba8();
+    for p in img.pixels_mut() {
+        let a = p[3] as f32 / 255.0;
+        p[0] = (p[0] as f32 * a).round() as u8;
+        p[1] = (p[1] as f32 * a).round() as u8;
+        p[2] = (p[2] as f32 * a).round() as u8;
+    }
+    let mut small = image::imageops::resize(&img, target, target, image::imageops::FilterType::CatmullRom);
+    for p in small.pixels_mut() {
+        let a = p[3];
+        if a > 0 {
+            let inv = 255.0 / a as f32;
+            p[0] = (p[0] as f32 * inv).round().min(255.0) as u8;
+            p[1] = (p[1] as f32 * inv).round().min(255.0) as u8;
+            p[2] = (p[2] as f32 * inv).round().min(255.0) as u8;
+        }
+    }
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(small).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).ok()?;
+    Some(out)
 }
 
 /// Resolved palette & optional Apple Icon Composer Liquid Glass render for one icon instance.
@@ -236,7 +276,7 @@ fn paint_mark(b: Bounds<Pixels>, window: &mut Window, tx: f32, ty: f32, sc: f32,
 /// Squircle app-icon preview drawn in GPUI (Settings and Theme panel tiles).
 pub fn preview(spec: IconSpec, size: f32) -> AnyElement {
     if let Some(r) = spec.rendered {
-        return img(ImageSource::Image(r.image())).size(px(size)).into_any_element();
+        return img(ImageSource::Image(r.image_for(size))).size(px(size)).into_any_element();
     }
     let r = (size * (44.0 / 224.0)).max(4.0);
     let bg = linear_gradient(180., linear_color_stop(Hsla::from(rgb(spec.top)), 0.), linear_color_stop(Hsla::from(rgb(spec.bot)), 1.));
@@ -267,7 +307,7 @@ pub fn mini_logo(spec: IconSpec, size: f32, name: &'static str) -> AnyElement {
         return div()
             .relative()
             .size(px(size))
-            .child(img(ImageSource::Image(r.image())).size_full())
+            .child(img(ImageSource::Image(r.image_for(size))).size_full())
             .child(
                 canvas(|_, _, _| (), move |b, _, w, _| crate::art::report(name, b, w.scale_factor()))
                     .absolute()
@@ -604,5 +644,16 @@ mod tests {
             Some(PathBuf::from("/Applications/Backplane.app"))
         );
         assert_eq!(bundle_path_from(None, Some(Path::new("/usr/local/bin/backplane-gpui"))), None);
+    }
+
+    #[test]
+    fn downsampled_mini_and_tile_icons_keep_alpha_and_exact_dimensions() {
+        for target in [40u32, 96u32] {
+            let png = downsample_png(Rendered::StudioBlue.bytes(), target).expect("valid png");
+            let dec = image::load_from_memory_with_format(&png, image::ImageFormat::Png).unwrap().to_rgba8();
+            assert_eq!(dec.dimensions(), (target, target));
+            assert_eq!(dec.get_pixel(0, 0)[3], 0, "squircle corner stays transparent");
+            assert_eq!(dec.get_pixel(target / 2, target / 2)[3], 255, "center stays opaque");
+        }
     }
 }
