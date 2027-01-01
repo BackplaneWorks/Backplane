@@ -314,6 +314,27 @@ fn cut_here(top: &str) -> Option<(String, usize)> { super::super::swap::cut(Path
         restore(&top, "t", &snap_ref("t", 1), "t", true).await.unwrap(); assert_eq!(fs::read_to_string(&a).unwrap(), "one\n", "{how}");
     }
 }
+/// The second hub came to the folder before it came to the lock in it: it moved away or removed what the first had put aside.
+#[tokio::test] async fn a_restore_another_hub_begins_is_not_cleared_away() {
+    for revert in [false, true] { let d = crate::plat::tmp::dir("undo-begins"); let top = every_kind(&d).await; snapshot(&top, "t", &snap_ref("t", 1), "m", true).await.unwrap(); git::checkpoint_capture(&top, "t", 0).await.unwrap(); put(&d, "a.txt", "three\n"); let now = disk(&d);
+        // (what a look at the files writes: the snapshot before the restore, and the thread's index)
+        let index = || fs::read_dir(d.join(".git")).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".index")).map(|e| (e.path(), fs::read(e.path()).unwrap())).collect::<std::collections::BTreeMap<_, _>>(); let index0 = index();
+        let go = || async { if revert { git::checkpoint_revert(&top, "t", 0).await } else { restore(&top, "t", &snap_ref("t", 1), "t", true).await.err().unwrap_or_default() } };
+        let other = fs::File::create(d.join(".git/backplane-undo-lock")).unwrap(); other.try_lock().unwrap();
+        // it is at work in the folder, then it holds the lock and has not made the folder yet
+        for made in [true, false] { if made { put(&d, ".git/backplane-undo/o/0", "an old file"); } else { fs::remove_dir_all(d.join(".git/backplane-undo")).unwrap(); }
+            let e = go().await; assert_eq!(d.join(".git/backplane-undo/o/0").exists(), made, "the other's file: {e}"); assert_eq!(disk(&d), now); assert!(e.contains("another Backplane is restoring"), "{made} {e}");
+            assert!(index() == index0 && git::run_ro(&top, &["rev-parse", "--verify", "-q", &format!("{}-before-restore", snap_ref("t", 1))]).await.code != 0, "looked at the files before it had the lock: {made}"); }
+        other.unlock().unwrap(); let e = go().await; assert!(!e.contains("another Backplane"), "{e}"); assert_ne!(disk(&d), now);
+    }
+}
+/// The second took its snapshot before the first had written: the first one's file was in neither list, and stayed.
+#[tokio::test] async fn of_two_restores_at_once_the_later_one_is_whole() {
+    let d = crate::plat::tmp::dir("undo-both"); let top = every_kind(&d).await;
+    for (n, f) in [(1, "first.txt"), (2, "second.txt")] { put(&d, f, "x\n"); snapshot(&top, "t", &snap_ref("t", n), "m", true).await.unwrap(); fs::remove_file(d.join(f)).unwrap(); }
+    let (r1, r2) = (snap_ref("t", 1), snap_ref("t", 2)); let (a, b) = tokio::join!(restore(&top, "t", &r1, "one", true), restore(&top, "t", &r2, "two", true)); a.unwrap(); b.unwrap();
+    assert_ne!(d.join("first.txt").exists(), d.join("second.txt").exists(), "the files of both");
+}
 /// Another hub is at work there: it is not taken for one that was cut, and not put back.
 #[tokio::test] async fn a_restore_another_hub_is_at_is_left_alone() {
     let d = crate::plat::tmp::dir("undo-other"); let top = every_kind(&d).await; assert!(killed(&top, "the_restore_that_is_killed", 18)); let now = disk(&d); let side = d.join(".git/backplane-undo"); assert!(cut_here(&top).is_some());

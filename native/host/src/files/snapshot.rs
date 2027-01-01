@@ -707,7 +707,10 @@ pub fn snap_msg(thread: &str, turn: u64, title: &str, when: &str) -> String {
 /// HEAD itself when clean.
 pub async fn snapshot(top: &str, thread: &str, reference: &str, msg: &str, off_branch: bool) -> Result<Snap, String> {
     if crate::copy::on() { return Err("a hub on a copy takes no snapshots".into()) }
-    let _l = repo_lock(top).await;
+    let _l = repo_lock(top).await; snapshot_locked(top, thread, reference, msg, off_branch).await
+}
+/// `snapshot` for one who has the repository locked.
+async fn snapshot_locked(top: &str, thread: &str, reference: &str, msg: &str, off_branch: bool) -> Result<Snap, String> {
     let t0 = std::time::Instant::now();
     let cfg = read_repo_cfg(top).await;
     let t_cfg = t0.elapsed();
@@ -1088,12 +1091,14 @@ pub async fn restore(top: &str, thread: &str, to_ref: &str, what: &str, off_bran
     git::check_operation(top, &git::own_git_dir(top).await?, false).await?;
     let to = ok(git::run_ro(top, &["rev-parse", "--verify", &format!("{to_ref}^{{commit}}")]).await, "rev-parse")?;
     let back = put_cut_back(top).await.map_err(|e| format!("{e}. No file was changed."))?;
-    let before = snapshot(top, thread, &format!("{to_ref}-before-restore"), &format!("Backplane: snapshot before restoring {what}"), off_branch).await
-        .map_err(|e| format!("the current state could not be snapshotted first ({e}). No file was changed."))?;
-    let (removed, left, ignored, _) = {
-        let _l = repo_lock(top).await; let safe = read_repo_cfg(top).await.safe_env;
-        let held: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String>> + Send + '_>> = Box::pin(restore_held(top, thread, &before, &to, to_ref, &safe));
-        git::with_safe_env(top, safe.clone(), held).await?
+    let (before, (removed, left, ignored, _)) = {
+        // both locks before the look at the files, or another restore's work would be missing in it, and stay beside this one's
+        let _l = repo_lock(top).await; let one = alone(&git::own_git_dir(top).await?).await?;
+        let before = snapshot_locked(top, thread, &format!("{to_ref}-before-restore"), &format!("Backplane: snapshot before restoring {what}"), off_branch).await
+            .map_err(|e| format!("the current state could not be snapshotted first ({e}). No file was changed."))?;
+        let safe = read_repo_cfg(top).await.safe_env;
+        let held: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String>> + Send + '_>> = Box::pin(restore_held(top, thread, &before, &to, to_ref, &safe, &one));
+        let done = git::with_safe_env(top, safe.clone(), held).await?; (before, done)
     };
     let after = snapshot(top, thread, &format!("{to_ref}-restored"), &format!("Backplane: restore {what}"), off_branch).await;
     let (commit, unsaved) = match after { Ok(s) => (s.commit, String::new()), Err(e) => (String::new(), e) };
@@ -1118,17 +1123,27 @@ pub fn cut_restores(folders: &std::collections::HashSet<String>) -> Vec<(String,
 /// Whether `/restore` has such a one to put back.
 pub fn is_cut(top: &str) -> bool { super::swap::git_folder(Path::new(top)).is_some_and(|(g, _)| super::swap::cut(Path::new(top), &g.join("backplane-undo")).is_some()) }
 /// The files of `restore`, its repository locked: how many it removed, and the big ones it left.
-async fn restore_held(top: &str, thread: &str, before: &Snap, to: &str, to_ref: &str, safe: &[(String, String)]) -> Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String> {
+async fn restore_held(top: &str, thread: &str, before: &Snap, to: &str, to_ref: &str, safe: &[(String, String)], alone: &super::swap::Held) -> Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String> {
     let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse").map_err(|e| format!("{e}. No file was changed."))?;
     let own = git::free_index(format!("{gd}/backplane-restore-{}.index", git::b64url(thread))).await; // a killed hub's lock would fail the read-tree
-    let r = put_back(PutBack { top, gd: &gd, thread, idx: &own.idx, now: &before.reference, to, safe, skipped: &before.skipped, big: BIG, changed_only: false, keep: false, exact: revert_number(to_ref).is_some(), held_by: &format!("Snapshot {} has them, and they", before.commit) }).await;
+    let r = put_back(PutBack { top, gd: &gd, thread, idx: &own.idx, alone, now: &before.reference, to, safe, skipped: &before.skipped, big: BIG, changed_only: false, keep: false, exact: revert_number(to_ref).is_some(), held_by: &format!("Snapshot {} has them, and they", before.commit) }).await;
     let _ = std::fs::remove_file(&own.idx);
     r
+}
+/// The restores of this project for this hub alone (swap.rs `alone`), asked for some times: another may only be looking whether one was cut.
+pub(super) async fn alone(gd: &str) -> Result<super::swap::Held, String> {
+    let side = Path::new(gd).join("backplane-undo"); let whole = |e: String| format!("{e}. No file was changed.");
+    let mut one = super::swap::alone(&side);
+    for _ in 0..10 { if !one.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) { break } tokio::time::sleep(std::time::Duration::from_millis(20)).await; one = super::swap::alone(&side); }
+    let one = one.map_err(|e| whole(e.to_string()))?;
+    if side.join("o.steps").is_file() && !side.join("o.done").exists() { return Err(whole("another restore of this project was cut in the middle just now. Do this again".into())) }
+    Ok(one)
 }
 /// The work tree `top` from the tree `now` to the tree `to`, whole or not at all (`restore`, git.rs `checkpoint_revert`; the repository locked).
 pub(super) struct PutBack<'a> {
     pub top: &'a str, pub gd: &'a str, pub thread: &'a str,
     /** a private index: it holds `to` afterwards */ pub idx: &'a str,
+    /** taken before `now` was made */ pub alone: &'a super::swap::Held,
     pub now: &'a str, pub to: &'a str,
     /** the filters not run (`Cfg.safe_env`) */ pub safe: &'a [(String, String)],
     /** big files `now` does not hold as they are */ pub skipped: &'a [String],
@@ -1188,7 +1203,7 @@ pub(super) fn unsaved_note(names: &[String]) -> String {
 }
 /// How many files it removed, the big ones it left, the ignored ones it left (`unsaved_in_the_way`), and what it kept first.
 pub(super) async fn put_back(b: PutBack<'_>) -> Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String> {
-    let PutBack { top, idx, safe, big: limit, .. } = b;
+    let PutBack { top, idx, safe, big: limit, alone: _held_by_the_caller, .. } = b;
     let whole = |e: String| format!("{e}. No file was changed.");
     let (now, now_names) = entries(top, b.now).await.map_err(whole)?;
     let (want, want_names) = entries(top, b.to).await.map_err(whole)?;

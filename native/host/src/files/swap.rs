@@ -206,16 +206,30 @@ impl Is {
 /// hub (`lock`, let go by the system when the hub is killed) until `Held` is dropped. The folder is new or empty.
 pub fn begin(side: &Path, thread: &str) -> io::Result<Held> {
     for d in ["n", "o"] { step(side)?; fs::create_dir_all(side.join(d))? }
-    fs::write(side.join("who"), thread)?; hold(side)
+    fs::write(side.join("who"), thread)?; lock(&side.join("lock"))
 }
 /// Let go by hand: a git started just then has the file too until it is on its way, and would hold on to the lock.
 pub struct Held(fs::File);
 impl Drop for Held { fn drop(&mut self) { let _ = self.0.unlock(); } }
 /// Err(WouldBlock): another hub is at work there. A disk without locks has none.
-fn hold(side: &Path) -> io::Result<Held> {
-    let f = fs::OpenOptions::new().write(true).create(true).truncate(false).open(side.join("lock"))?;
-    match f.try_lock() { Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(io::ErrorKind::WouldBlock, "another Backplane is restoring this project")), _ => Ok(Held(f)) }
+fn lock(at: &Path) -> io::Result<Held> {
+    let f = fs::OpenOptions::new().write(true).create(true).truncate(false).open(at)?;
+    loop { return match f.try_lock() {
+        Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(io::ErrorKind::WouldBlock, "another Backplane is restoring this project")),
+        Err(fs::TryLockError::Error(e)) if e.kind() == io::ErrorKind::Interrupted => continue,
+        Err(fs::TryLockError::Error(e)) if !no_locks(&e) => Err(io::Error::new(e.kind(), format!("the lock of this project's restores could not be taken: {e}"))),
+        _ => Ok(Held(f)) } }
 }
+/// The disk says it has no locks at all (a network folder without its lock service says ENOLCK), and not that this one failed.
+fn no_locks(e: &io::Error) -> bool {
+    #[cfg(unix)] let of_the_disk = [libc::ENOLCK, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP];
+    #[cfg(not(unix))] let of_the_disk = [1, 50, 120]; // ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED, ERROR_CALL_NOT_IMPLEMENTED
+    e.kind() == io::ErrorKind::Unsupported || e.raw_os_error().is_some_and(|c| of_the_disk.contains(&c))
+}
+/// The folder `side` and all that is done with it, for this hub alone: taken before anyone looks into it, held until it is cleared away, and so beside it. It is
+/// never removed, or two hubs could each hold one of that name. (The lock inside is for a hub from before, which knows only that one, and has to be let go
+/// before the folder can be moved on Windows.)
+pub fn alone(side: &Path) -> io::Result<Held> { lock(&side.with_file_name("backplane-undo-lock")) }
 /// The git folder of the project `at` is in, and the project's own, read from the disk.
 pub fn git_folder(at: &Path) -> Option<(PathBuf, PathBuf)> {
     // (a folder that may not be looked into is not one without a `.git`: the one above is another project)
@@ -302,7 +316,7 @@ fn files_in(done: &[Step]) -> std::collections::HashSet<PathBuf> { done.iter().f
 fn files_of(done: &[Step]) -> usize { files_in(done).len() }
 /// A restore in `top` a killed hub did not end: its thread, and how many files are half way. None while a hub is at work there.
 pub fn cut(top: &Path, side: &Path) -> Option<(String, usize)> {
-    if !side.join("o.steps").is_file() { return None } let _l = hold(side).ok()?;
+    if !side.join("o.steps").is_file() { return None } let _one = alone(side).ok()?; let _l = lock(&side.join("lock")).ok()?;
     // a file changed since then may have its step in `done` as well, and counts once; steps that cannot be read count as one
     let n = left_over(top, side).map_or(1, |(done, changed)| { let mut all = files_in(&done); all.extend(changed.iter().map(|p| top.join(p))); all.len() });
     (n > 0).then(|| (fs::read_to_string(side.join("who")).unwrap_or_default(), n))
@@ -310,7 +324,7 @@ pub fn cut(top: &Path, side: &Path) -> Option<(String, usize)> {
 /// The files of such a restore put back as they were before it: how many. When one was changed since, nothing is touched: the old files go to a
 /// folder of their own, under their names, and Err says so; the next call then finds nothing to put back.
 pub fn put_back(top: &Path, side: &Path) -> Result<usize, String> {
-    if !side.is_dir() { return Ok(0) } let lock = hold(side).map_err(|e| e.to_string())?; if !side.join("o.steps").is_file() { return Ok(0) }
+    if !side.is_dir() { return Ok(0) } let _one = alone(side).map_err(|e| e.to_string())?; if !side.is_dir() { return Ok(0) } let lock = lock(&side.join("lock")).map_err(|e| e.to_string())?; if !side.join("o.steps").is_file() { return Ok(0) }
     let (done, changed) = match left_over(top, side) {
         Ok(pair) => pair,
         Err(e) => {
@@ -515,5 +529,9 @@ mod tests {
         let d = crate::plat::tmp::dir("swap-lost"); let top = d.join("top"); put(&top, &[("a", "old")]); let kept = d.join("kept"); fs::create_dir(&kept).unwrap();
         let mut s = Swap { top: &top, kept: &kept, log: None, done: vec![] }; s.aside(&top.join("a")).unwrap(); fs::create_dir_all(top.join("a/in-the-way")).unwrap();
         assert_eq!(s.back(), [top.join("a")]); assert_eq!(fs::read_to_string(kept.join("0")).unwrap(), "old");
+    }
+    #[test] fn only_a_disk_without_locks_goes_without_one() {
+        assert!(no_locks(&io::ErrorKind::Unsupported.into()));
+        #[cfg(unix)] { for c in [libc::ENOLCK, libc::ENOTSUP] { assert!(no_locks(&io::Error::from_raw_os_error(c)), "{c}") } for c in [libc::EIO, libc::EBADF, libc::ESTALE] { assert!(!no_locks(&io::Error::from_raw_os_error(c)), "{c}") } }
     }
 }
