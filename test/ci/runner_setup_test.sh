@@ -49,7 +49,7 @@ done
 # --- Linux as containers: the plan for a made-up 16-core, 32 GB machine; nothing is built or started
 bash -n "$ROOT/scripts/ci-linux/up-ci.sh"; bash -n "$ROOT/scripts/ci-linux/entrypoint-ci.sh"
 up() { BP_CI_NCPU=16 BP_CI_MEM_KB=33554432 bash "$ROOT/scripts/ci-linux/up-ci.sh" --dry-run --state "$tmp/up" "$@"; }
-printf 'SECRET-REG-TOKEN\n' | up --prefix box > "$out" 2>&1 || { cat "$out"; fail "up-ci.sh dry run"; }
+printf 'SECRET-REG-TOKEN\n' | up --prefix box --count 2 > "$out" 2>&1 || { cat "$out"; fail "up-ci.sh dry run"; }
 has "$out" "dry run, nothing was started"; has "$out" "put the registration token in bp-ci-1"; hasnt "$out" "SECRET-REG-TOKEN"
 [ "$(grep -c 'docker run -d ' "$out")" = 3 ] || fail "two runners and the light one"
 grep 'docker run -d ' "$out" > "$tmp/up.runs"
