@@ -17,10 +17,15 @@ another of ours for a target, for as long as the usual one is off.
 | build android | `bp-android-release` | `RELEASE_ANDROID_RUNNER` |
 | publish (signs `manifest.json`) | `bp-linux-ops` | none |
 | drag installation darwin-arm64 (before publish: the disk image started, its window drawn) | `bp-mac-smoke` | `RELEASE_MAC_SMOKE_RUNNER` |
-| smoke linux-x64, darwin-arm64, windows-x64 | `bp-linux-ops`, `bp-mac-smoke`, `bp-win-smoke` | `RELEASE_LINUX_SMOKE_RUNNER`, `RELEASE_MAC_SMOKE_RUNNER`, `RELEASE_WIN_SMOKE_RUNNER` |
+| smoke linux-x64, darwin-arm64 | `bp-linux-ops`, `bp-mac-smoke` | `RELEASE_LINUX_SMOKE_RUNNER`, `RELEASE_MAC_SMOKE_RUNNER` |
+| smoke windows-x64 (waits for `windows-rc.yml`, below) | `bp-linux-release` | `RELEASE_LINUX_RUNNER` |
 | `nightly.yml` plan and prune, `kicad-pins.yml`, `ci-watchdog.yml` | `bp-linux-ops` | none |
 | `e2e-linux.yml` (by hand) | `bp-linux-ops`, `bp-linux-arm64` | none |
 | `testflight.yml` | `backplane-signing` | `TESTFLIGHT_RUNNER` names it, and unset turns the workflow off |
+
+The Windows smoke opens windows, and the Windows release runner is a service, which cannot. So the release run starts `windows-rc.yml` (`part: smoke`) from main on the
+CI fleet, whose Windows runner sits in a signed-in session, and waits for its verdict (`scripts/release-windows-smoke.sh`). That runner downloads the run's
+files with a read-only token and sends nothing back: no secret of the release reaches it, and no file from it goes into a release.
 
 When a runner is off, GitHub keeps its job in the queue for 24 hours and says nothing. `scripts/release-dispatch.sh check` and `scripts/runner-check.sh` say it at
 once. Bring the machine up, or set the variable and start the run again (GitHub reads the variables when a run is made). Delete the variable after.
@@ -64,6 +69,6 @@ A key that has to be a file is written to the job's temp directory, readable by 
 - **macOS**: `bp-mac` builds, as a launchd daemon that runs as its account (nobody has to sign in); `bp-mac-smoke` draws, so it is a launchd agent of an account that is signed in. Both with a `HOME`, `CARGO_HOME`, `RUSTUP_HOME`, `SCCACHE_DIR` and KiCad folders of the runner's own
   in its `.env`, and `HOMEBREW_NO_*`. Where a CI runner shares the Mac, the hook is `scripts/ci-linux/job-started.sh` and holds the Mac's build lock for the whole job. The lock's holder watches the job's `Runner.Worker` and ends with it: the runner cannot end it, macOS hides the environment of the system's own programs from it. The build holds every Mach-O to the macOS 13.0 floor. Keep 20 GB free. TestFlight's is `scripts/runners/setup-macos.sh --role signing`.
 - **Android** (`bp-android-release`): a Linux host with the Android SDK, a systemd user unit with lingering on.
-- **Windows** (`bp-win-release`, `bp-win-smoke`): an automatic service with Visual Studio Build Tools, the Windows SDK (`fxc.exe`), Python 3, and Rust and sccache directories of its own
+- **Windows** (`bp-win-release`): an automatic service with Visual Studio Build Tools, the Windows SDK (`fxc.exe`), Python 3, and Rust and sccache directories of its own
   (`scripts/winvm/release-runner-setup.ps1`, which also closes the folder to every other account of the machine: a CI runner may live there too). The cloud VM `bp-winbuild-release` ([winbuild-vm.md](winbuild-vm.md)) is a spare that costs money while it runs: start it by hand, name it in
   `RELEASE_WIN_RUNNER`, and stop it after. It has no `nightly` role.

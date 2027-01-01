@@ -50,7 +50,7 @@ FLEET_FILES = {"browser-e2e.yml": TRUSTED, "e2e-sizes.yml": TRUSTED, "studio-liv
 # on a CI runner, never on GitHub's
 OURS_ONLY = {"testflight.yml"}
 OPS = "bp-linux-ops"
-RELEASE_LABELS = {"bp-linux-release", "bp-linux-arm64", "bp-linux-ops", "bp-mac", "bp-mac-smoke", "bp-win-release", "bp-win-smoke", "bp-android-release"}
+RELEASE_LABELS = {"bp-linux-release", "bp-linux-arm64", "bp-linux-ops", "bp-mac", "bp-mac-smoke", "bp-win-release", "bp-android-release"}
 RELEASE_FILES = {"release.yml", "nightly.yml", "kicad-pins.yml", "ci-watchdog.yml", "e2e-linux.yml"}
 UNTRUSTED_EVENTS = {"pull_request", "pull_request_target", "workflow_run", "issue_comment", "issues", "discussion", "discussion_comment", "fork", "watch"}
 

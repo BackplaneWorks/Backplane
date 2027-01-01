@@ -27,7 +27,7 @@ DEFAULTS = {
     "build android": ("RELEASE_ANDROID_RUNNER", "bp-android-release"), "publish": (None, "bp-linux-ops"),
     "drag installation darwin-arm64": ("RELEASE_MAC_SMOKE_RUNNER", "bp-mac-smoke"),
     "smoke linux-x64": ("RELEASE_LINUX_SMOKE_RUNNER", "bp-linux-ops"), "smoke darwin-arm64": ("RELEASE_MAC_SMOKE_RUNNER", "bp-mac-smoke"),
-    "smoke windows-x64": ("RELEASE_WIN_SMOKE_RUNNER", "bp-win-smoke"),
+    "smoke windows-x64": ("RELEASE_LINUX_RUNNER", "bp-linux-release"),
 }
 up = {label["name"] for r in json.loads(os.environ["RUNNERS"]).get("runners", []) if r.get("status") == "online" for label in r.get("labels", [])}
 off = 0

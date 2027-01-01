@@ -36,7 +36,8 @@ the run, with the reason, when one of these does not hold:
 
 `plan`, `author` and `check` are short and have small runners of their own (`backplane-light`, two), so they never wait behind a build. `browser-e2e.yml`,
 `e2e-sizes.yml`, `studio-live-e2e.yml` and `windows-install.yml` name the fleet's labels themselves, and every job of theirs carries the same trust
-condition in its `if`. `e2e-macos.yml`, `windows-debug.yml` and `windows-rc.yml` start by hand from main.
+condition in its `if`. `e2e-macos.yml`, `windows-debug.yml` and `windows-rc.yml` start by hand from main
+(a release or nightly run also starts `windows-rc.yml` for its Windows smoke and waits for it: [release-runners.md](release-runners.md)).
 
 **What still touches a GitHub-hosted runner here:** the untrusted half of `ci.yml`. A fork's or a bot's pull request gets `plan`, `ios` and `check` on
 GitHub's image for the seconds it takes them to fail. Nothing of it is tested until somebody here has read it and pushed it from a branch of this repository.
