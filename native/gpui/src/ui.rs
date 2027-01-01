@@ -1572,7 +1572,7 @@ impl Render for Backplane {
         if !self.data["folders"].is_object()
             && self.screens.projects.folder.as_ref().is_some_and(|e| e.focus_handle(cx).is_focused(window))
         {
-            self.screens.root_focus.focus(window);
+            self.want_focus = true; // (the message box has the keys again, as after every other dialog)
         }
         let mut focused_backplane = false;
         let lost_card = self.screens.ask_keys.lost_focus(window, cx);
@@ -1652,7 +1652,7 @@ impl Render for Backplane {
             if export10_open { window.focus(&self.screens.export10_focus); focused_backplane = true; } else { self.want_focus = true; }
         }
         // whoever gave the message box the keys: not while something else is drawn over it (screens/shown.rs)
-        if self.screens.pad.is_none() && self.keys_go() != crate::screens::shown::Keys::Message && self.input.focus_handle(cx).is_focused(window) { self.shown_focus(cx).focus(window); focused_backplane = true; }
+        if self.screens.pad.is_none() && (self.keys_go() != crate::screens::shown::Keys::Message || self.over_focus(cx).is_some()) && self.input.focus_handle(cx).is_focused(window) { self.shown_focus(cx).focus(window); focused_backplane = true; }
         if lost_card && self.input.focus_handle(cx).is_focused(window) {
             self.screens.ask_keys.returned_at = Some(std::time::Instant::now());
         }
@@ -2472,7 +2472,7 @@ impl Render for Backplane {
             .children({ let title = crate::screens::badge::from_machine(&self.data["thread"]["mark"], &string(&self.data["thread"], "title")); crate::screens::term::view(cx, window, light, &self.local, &title, &self.screens.term, if self.screens.side_shown { self.local.sidebar_px as f32 } else { crate::screens::viewer::STRIP_W }) })
             // a 0.14 home coming across: over setup and everything else of the window
             // the keys sheet, over setup too (? and F1 work there)
-            .children(crate::screens::keysheet::view(cx, light, self.screens.keysheet, &self.local))
+            .children(crate::screens::keysheet::view(cx, light, self.screens.keysheet, &self.local, &self.screens.keysheet_focus, &self.screens.keysheet_scroll))
             // the comment window over the KiCad pane (Ctrl+;)
             .children(crate::screens::kcomment::view(self, cx, light, window))
             .children(crate::screens::migrate::view(cx, light, &self.data["migrate"]))

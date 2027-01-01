@@ -487,7 +487,7 @@ impl Backplane {
         cmd
     }
     /// A bare key does nothing while something covers the page.
-    pub(crate) fn covered(&self) -> bool { self.screens.palette.open || self.screens.lightbox.is_some() || self.screens.picker_open || self.screens.acct.menu || crate::screens::settings::is_open(self) || self.data["tour"].is_object() || crate::screens::migrate::is_up(&self.data) }
+    pub(crate) fn covered(&self) -> bool { self.screens.keysheet || self.screens.palette.open || self.screens.lightbox.is_some() || self.screens.picker_open || self.screens.acct.menu || crate::screens::settings::is_open(self) || self.data["tour"].is_object() || crate::screens::migrate::is_up(&self.data) }
     /// The hints on show now: what is held, but none while the window is not the one in use, something covers it, the pad is open or the keyboard is in the shell
     /// (every key is the shell's there); on a Mac Alt shows nothing from the message box, where Option+digit types a character.
     pub(crate) fn hint_mode(&self, window: &Window, cx: &App) -> Held {
@@ -651,10 +651,10 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
     let el = on!(el, ToggleEditorWindow, |this: &mut Backplane, _: &mut Window, cx: &mut Context<Backplane>| this.kicad_part_toggle(cx));
     let el = on!(el, ToggleViewerWindow, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| this.viewer_window_toggle(Some(w), cx));
     let el = on!(el, PerfOverlay, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.perf_toggle(cx));
-    let el = on!(el, TimelinePageUp, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.covered() { this.timeline_page(-1, cx); });
-    let el = on!(el, TimelinePageDown, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.covered() { this.timeline_page(1, cx); });
-    let el = on!(el, TimelineHome, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.covered() { this.timeline_to_top(cx); });
-    let el = on!(el, TimelineEnd, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.covered() { this.timeline_to_end(); cx.notify(); });
+    let el = on!(el, TimelinePageUp, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.keysheet_key("pageup", cx) && !this.covered() { this.timeline_page(-1, cx); });
+    let el = on!(el, TimelinePageDown, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.keysheet_key("pagedown", cx) && !this.covered() { this.timeline_page(1, cx); });
+    let el = on!(el, TimelineHome, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.keysheet_key("home", cx) && !this.covered() { this.timeline_to_top(cx); });
+    let el = on!(el, TimelineEnd, |this: &mut Backplane, _, cx: &mut Context<Backplane>| if !this.keysheet_key("end", cx) && !this.covered() { this.timeline_to_end(); cx.notify(); });
     #[cfg(feature = "dev-profile")] let el = on!(el, crate::devprof::ToggleHud, |_: &mut Backplane, _, cx: &mut Context<Backplane>| crate::devprof::toggle(cx));
     let el = on!(el, FoldProject, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_fold(true, cx));
     let el = on!(el, UnfoldProject, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_fold(false, cx));

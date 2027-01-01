@@ -225,7 +225,12 @@ pub fn toggle(this: &mut Backplane, cx: &mut Context<Backplane>) {
 }
 fn close(this: &mut Backplane, cx: &mut Context<Backplane>) {
     if this.screens.imp.rec.is_some() { return }   // a recording ends with its own Stop or Cancel
-    save_soon(this); this.screens.imp.open = false; this.screens.imp.hidden = false; cx.notify();
+    save_soon(this); this.screens.imp.open = false; this.screens.imp.hidden = false; this.want_focus = true; cx.notify();
+}
+/// The panel's description box while the panel is on the screen: what has the keys then (shown.rs).
+pub fn first_field(this: &Backplane, cx: &Context<Backplane>) -> Option<FocusHandle> {
+    let imp = &this.screens.imp;
+    (imp.open && !imp.hidden).then(|| imp.inputs.as_ref().map(|i| i.text.focus_handle(cx))).flatten()
 }
 /// Esc: close the panel if it is the thing on top.
 pub fn escape(this: &mut Backplane, cx: &mut Context<Backplane>) -> bool { if this.screens.imp.open && this.screens.imp.rec.is_none() { close(this, cx); true } else { false } }
