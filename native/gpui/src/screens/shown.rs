@@ -236,6 +236,22 @@ mod over_tests {
                 show(cx, json!({form: null})); assert!(message(cx), "{form} shut"); assert_eq!(text(cx), half);
             }
 
+            // Commands' Find file: Files is asked for, and its search box has the keys once it is there
+            run(cx, |a, cx| { a.want_focus = true; crate::screens::filesui::find_file(a, cx) });
+            let mut asked = false; while let Ok(c) = rx.try_recv() { if let Command::Action(_, v) = c { asked |= v == "files"; } } assert!(asked, "Files was not asked for");
+            show(cx, json!({"thread": {"id": "t1", "title": "one", "entries": [], "viewer": {"open": "files", "tabs": [], "files": {"rows": []}}}}));
+            let filter = |cx: &mut App| window.update(cx, |a, w, cx| a.screens.files.filter.as_ref().is_some_and(|f| f.focus_handle(cx).is_focused(w))).unwrap();
+            assert!(filter(cx), "the search box of Files has the keys");
+            // with a file open there: back to the list, not the pane shut (then the next word went to the agent after all)
+            show(cx, json!({"thread": {"id": "t1", "title": "one", "entries": [], "viewer": {"open": "text", "tabs": [{"value": "files", "label": "Files", "on": true}], "file": {"rel": "main.c"}}}}));
+            while rx.try_recv().is_ok() {}
+            run(cx, |a, cx| { a.want_focus = true; crate::screens::filesui::find_file(a, cx) });
+            let mut asked = vec![]; while let Ok(c) = rx.try_recv() { if let Command::Action(a, v) = c { if a.starts_with("fm") || a.starts_with("view") { asked.push((a, v)); } } }
+            assert_eq!(asked, [("fm".to_string(), String::new())]);
+            show(cx, json!({"thread": {"id": "t1", "title": "one", "entries": [], "viewer": {"open": "files", "tabs": [], "files": {"rows": []}}}})); assert!(filter(cx), "its search box has the keys");
+            back(cx); show(cx, json!({"thread": {"id": "t1", "title": "one", "entries": [], "viewer": {"open": "files", "tabs": [], "files": {"rows": []}}}})); assert!(message(cx), "only once");
+            show(cx, json!({}));
+
             // Improvements
             run(cx, |a, cx| { a.want_focus = true; crate::screens::improvements::toggle(a, cx) }); assert!(!message(cx), "its description box has the keys");
             key(cx, "escape"); assert!(message(cx)); assert_eq!(text(cx), half);

@@ -95,6 +95,8 @@ pub enum Text { Loading, Ready(String), Failed(String) }
 #[derive(Default)]
 pub struct FilesUi {
     pub filter: Option<Entity<Composer>>, pub name: Option<Entity<Composer>>, pub focus: Option<FocusHandle>,
+    /// Commands' Find file was asked for: the search box takes the keys once Files is on show (not long after: the person may be typing again).
+    find_want: Option<std::time::Instant>,
     /// The selected row, as an index into the *visible* rows (after the filter).
     pub sel: Option<usize>,
     owner: String,
@@ -626,6 +628,29 @@ fn commit_name(this: &mut Backplane, cx: &mut Context<Backplane>) {
         _ => return,
     }
     this.screens.files.mode = Mode::Browse; cx.notify();
+}
+
+/// Commands' Find file: Files, with the keyboard in its search box.
+pub fn find_file(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let viewer = &this.data["thread"]["viewer"];
+    if viewer["open"] != "files" {
+        // a file is open in Files: back to the list, as its own "Files" button goes (a press on the rail shuts the pane then)
+        if viewer["open"].as_str().is_some_and(|o| !o.is_empty()) && super::viewer::active_kind(viewer, None) == "files" { let _ = this.tx.try_send(Command::Action("fm".into(), String::new())); }
+        else { this.rail_press("view-kind", "files", cx); }
+    }
+    this.screens.files.video = None; this.screens.files.inspect.binary = None; // (these two are drawn in the list's place)
+    this.screens.files.find_want = Some(std::time::Instant::now());
+    cx.notify();
+}
+/// While drawing: the search box takes the keys `find_file` asked for. True when it did.
+pub fn find_focus(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) -> bool {
+    let Some(at) = this.screens.files.find_want else { return false };
+    if at.elapsed() > std::time::Duration::from_secs(3) || this.screens.detach.out() { this.screens.files.find_want = None; return false }
+    if this.data["thread"]["viewer"]["open"] != "files" { return false }
+    let Some(f) = this.screens.files.filter.clone() else { return false };
+    this.screens.files.find_want = None;
+    window.focus(&f.focus_handle(cx));
+    true
 }
 
 /// Escape (the window's ClosePopup action runs before any key listener): while the Files page has the keys (its list, filter or name field focused) it clears the
