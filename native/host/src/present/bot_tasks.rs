@@ -1159,7 +1159,7 @@ fn format_utc_short_date(ms: u64) -> String {
 /// - Persists a bounded time-box (`UntilTime`, clamped to `MAX_GRANT_HOURS`) or project grant
 ///   (keyed by `project_id` so every thread in that project is covered!) to
 ///   `<home>/bots/approval_grants.jsonl`.
-/// - Commits `AskAnswered` into `hub.store` and returns `ApplyApprovalOutcome::Decided`.
+/// - Only after its own answer closed the ask; `ApplyApprovalOutcome::Stale` when somebody else's did.
 pub async fn apply_approval(
     hub: &Arc<Hub>,
     ask_id: &str,
@@ -1207,6 +1207,51 @@ pub async fn apply_approval(
         None
     };
 
+    let answer = if deny {
+        "decline"
+    } else if scope == ApprovalScopeKind::Session {
+        "session"
+    } else {
+        "accept"
+    };
+    // The ask is decided first, and a lasting permission written only by the answer that closed it: somebody else's Deny leaves none behind.
+    let mut c = crate::hub::Conn {
+        local_view_socket: false,
+        sent: vec![],
+        client: 0,
+        gen: String::new(),
+        view_id: String::new(),
+        target: Value::Null,
+        cbor: false,
+        lastrev: 0,
+    };
+    let mine = if hub.rpc_for("ask.answer").is_some() {
+        let p = json!({"id": ask.id, "answer": answer, "receipt": true});
+        let replies = hub.request_here(&mut c, &json!({"id": 0, "m": "ask.answer", "p": p})).await;
+        let reply = replies.iter().find(|v| v["t"] == "reply").ok_or("No answer from the hub")?;
+        if reply["ok"] != true {
+            return Err(reply["error"].as_str().unwrap_or("The answer was not taken").to_string());
+        }
+        reply["result"]["alreadyClosed"] != true
+    } else {
+        // A hub without agents (unit tests) has no such handler: the same guard, and the log is written here.
+        let _guard = crate::data::answering(hub, &ask.id).await;
+        let open = open_approval_asks(hub).iter().any(|a| a.id == ask.id);
+        if open {
+            let ev = json!({"$": "AskClosed", "id": ask.id, "thread": ask.thread, "answer": answer, "at": now_ms / 1000});
+            hub.commit(&ev).await.map_err(|e| e.to_string())?;
+        }
+        open
+    };
+    if !mine {
+        let cards = approval_cards_now(hub).await;
+        return Ok(ApplyApprovalOutcome::Stale {
+            stale: true,
+            label_key: "approval.stale".to_string(),
+            cards,
+        });
+    }
+
     if !deny && matches!(scope, ApprovalScopeKind::UntilTime | ApprovalScopeKind::ThisProject) {
         let grant = PersonalApprovalGrant {
             id: format!("pgr-{ask_id}"),
@@ -1219,45 +1264,8 @@ pub async fn apply_approval(
             revoked: false,
             revoked_at_ms: None,
         };
-        save_timebox_grant(&hub.cfg.home, &grant).map_err(|e| e.to_string())?;
-    }
-
-    let answer = if deny {
-        "decline"
-    } else if scope == ApprovalScopeKind::Session {
-        "session"
-    } else {
-        "accept"
-    };
-    // Wake the live permission_prompt waiter via `ask.answer` when Agents is registered;
-    // fall back to committing `AskAnswered` directly for standalone unit-test hubs.
-    let mut c = crate::hub::Conn {
-        local_view_socket: false,
-        sent: vec![],
-        client: 0,
-        gen: String::new(),
-        view_id: String::new(),
-        target: Value::Null,
-        cbor: false,
-        lastrev: 0,
-    };
-    let answered_live = hub
-        .request_here(
-            &mut c,
-            &json!({"id": 0, "m": "ask.answer", "p": {"id": ask.id, "answer": answer}}),
-        )
-        .await
-        .into_iter()
-        .any(|v| v["t"] == "reply" && v["ok"] == true);
-    if !answered_live {
-        let ev = json!({
-            "$": "AskClosed",
-            "id": ask.id,
-            "thread": ask.thread,
-            "answer": answer,
-            "at": now_ms / 1000,
-        });
-        hub.commit(&ev).await.map_err(|e| e.to_string())?;
+        save_timebox_grant(&hub.cfg.home, &grant)
+            .map_err(|_| "Allowed once, the longer permission could not be saved.".to_string())?;
     }
     if !deny && matches!(scope, ApprovalScopeKind::UntilTime | ApprovalScopeKind::ThisProject) {
         let summary = if scope == ApprovalScopeKind::ThisProject {
@@ -1442,7 +1450,7 @@ impl crate::api::RpcHandler for BotTasksRpc {
                     .await
                     {
                         Ok(out) => reply(true, serde_json::to_value(out).unwrap_or(Value::Null)),
-                        Err(_) => reply(false, json!({"code": "internal"})),
+                        Err(e) => reply(false, json!({"code": "internal", "message": e})),
                     }
                 }
                 "approval.grants.get" => {
