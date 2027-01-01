@@ -77,6 +77,7 @@ In review mode:
 - The restore ask (kind input, tool `snapshot_restore`): **Restore to before this turn** or **Keep this turn's changes**. It shows on
   every client, as asks do, and the next turn closes it as kept.
 - `/restore` (the thread's last turn) or `/restore <n>` sent as a message. The hub restores, no agent turn starts.
+- `/restore revert-<n>` (or `/restore revert` for the last one) puts the project back as it was before one of the thread's reverts, see below.
 - **Restore to before this** on the person's message (hover on the desktop, long-press on the phones). The hub puts `restore: {turn, commit, info}`
   on the message that started the turn (`present::thread::restore_points`: each snapshot line goes to the newest message of the person's since
   the snapshot before it). The confirm shows `info` (`Turn 12 · 0bac077 · on its own ref; your branch is untouched`), and Restore sends
@@ -121,6 +122,17 @@ restore or revert it puts the files back first, too. It writes only what
 differs and has no limit of 50 MB. A file a sparse checkout leaves out is written or removed too when it differs, unless it was changed on disk:
 then nothing is reverted, and the message names it. The same when something else is in the place of a submodule left out, unless the turn has
 nothing there: then it stays.
+
+A revert can take away what nobody else has: a file made or edited after the turn is in no checkpoint and in no commit. So before the first
+file changes, the state is kept as `refs/backplane/snapshots/<thread>/revert-<n>`, each revert under its own number, and the note in the thread
+says how many files that is and which command brings them back. When the ref cannot be written, or a file is saved while the revert is under way, nothing is reverted. When everything that changes is in HEAD,
+and git would write it out byte for byte as it is on disk, there is no ref and no note. The commit has the whole state; its parent has the changed files byte for byte, because
+git's own tree may hold another text (mixed line ends, `$Id$`), and `/restore revert-<n>` writes those. A file neither the revert nor anybody since
+changed is left alone. It works in the folder the revert changed: for a hardware project's thread its own worktree, while `/restore <n>` puts back the
+main checkout. When the thread has another folder now, or that worktree is gone, it writes nothing and says which ref has the files. A worktree
+only moved is the same one, once the thread has its new path. The ref stays, like the
+thread's other restore points: the hub deletes none of them. Files over 50 MB are kept too, but `/restore` does not write over one that is there: `git cat-file blob <ref>^:<file>` has it. An ignored file is neither
+kept nor touched, but for one in the way of a file the turn had, of which git already has the text: that one is replaced, and kept with its own bytes.
 
 A file over 50 MB is in no snapshot as it is on disk, so a restore never replaces or removes one. It is named: `Left as they are, over 50 MB
 each: ...`. The rest is restored.

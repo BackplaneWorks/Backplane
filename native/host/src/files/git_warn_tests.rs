@@ -63,7 +63,7 @@ async fn top(d: &str) -> String { let t = sn::top_of(d).await.unwrap().unwrap();
     ends(git::checkpoint_next(&d, "th").await); put(&d, "f", "2\n"); let c = ends(git::checkpoint_next(&d, "th").await);
     assert_eq!(g(&d, &["rev-parse", &git::checkpoint_ref("th", 1)]), c); assert_eq!(g(&d, &["rev-parse", &format!("{c}^")]), g(&d, &["rev-parse", &git::checkpoint_ref("th", 0)]), "the last one is its parent");
     let t = git::diff(&d, "th", "0", "1").await; assert!(t.ends_with("\n-1\n+2\n"), "{t}");
-    assert_eq!(git::checkpoint_revert(&d, "th", 0).await, ""); assert_eq!(has(&d, "f"), "1\n");
+    assert_eq!(crate::files::snapshot::plain(git::checkpoint_revert(&d, "th", 0).await), ""); assert_eq!(has(&d, "f"), "1\n");
 }
 #[tokio::test] async fn the_diff_page_shows_the_changes_and_nothing_else() {
     let Some(d) = repo("page") else { return }; git::checkpoint_capture(&d, "th", 0).await.unwrap(); put(&d, "f", "2\n");

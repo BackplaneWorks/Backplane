@@ -100,6 +100,21 @@ pub async fn owned(top: &str) -> bool { g_ro(top, &["config", "--bool", OWNED_KE
 /// The ref of a thread's snapshot before its turn `n`.
 pub fn snap_ref(thread: &str, n: u64) -> String { format!("refs/backplane/snapshots/{}/{n}", git::b64url(thread)) }
 fn snap_prefix(thread: &str) -> String { format!("refs/backplane/snapshots/{}/", git::b64url(thread)) }
+/// The ref of the state before a thread's revert `n` (`keep`).
+pub fn revert_ref(thread: &str, n: u64) -> String { format!("{}revert-{n}", snap_prefix(thread)) }
+fn revert_number(reference: &str) -> Option<u64> { reference.rsplit('/').next()?.strip_prefix("revert-")?.parse().ok() }
+/// The number of the thread's last revert that kept something; 0 for none.
+pub async fn last_revert(top: &str, thread: &str) -> Result<u64, String> {
+    Ok(ok(g_ro(top, &["for-each-ref", "--format=%(refname)", &snap_prefix(thread)]).await, "for-each-ref")?.lines().filter_map(revert_number).max().unwrap_or(0))
+}
+/// `swap::worktree_name`, for a sentence.
+pub fn worktree_name(top: &str) -> Result<String, String> { super::swap::worktree_name(Path::new(top)).map_err(|e| format!("which worktree this is could not be read ({e})")) }
+/// The folder a revert changed, as `keep` wrote it in its commit (`worktree_name`). A commit that does not say it is an error, not the main folder.
+pub async fn revert_in(top: &str, reference: &str) -> Result<String, String> {
+    let c = ok(g_ro(top, &["cat-file", "commit", reference]).await, "cat-file")?; let l = c.rsplit('\n').next().unwrap_or("");
+    if l == IN_MAIN { Ok(String::new()) } else { l.strip_prefix(IN).filter(|w| !w.is_empty()).map(str::to_string).ok_or_else(|| format!("{reference} does not say which folder it was")) }
+}
+const IN: &str = "Worktree: "; const IN_MAIN: &str = "Main folder";
 /// The snapshots a thread has: (turn number, commit), oldest first.
 pub async fn snaps(top: &str, thread: &str) -> Vec<(u64, String)> {
     let r = g_ro(top, &["for-each-ref", "--format=%(refname) %(objectname)", &snap_prefix(thread)]).await;
@@ -951,6 +966,99 @@ pub(super) async fn note(top: &str, tree: &str, safe: &[(String, String)]) -> Op
 pub(super) async fn with_note(top: &str, tree: &str, msg: &str, safe: &[(String, String)]) -> String {
     note(top, tree, safe).await.map_or_else(|| msg.to_string(), |n| format!("{msg}\n\n{n}"))
 }
+/// What a revert put away before it changed a file (`keep`), and its number.
+pub(super) struct Kept { n: u64, files: Vec<String> }
+impl Kept { pub fn note(&self) -> String { format!("What it changed that no commit has just as it was is kept, {} file{}: {}. To get everything back as it was before, send /restore revert-{}.", self.files.len(), if self.files.len() == 1 { "" } else { "s" }, some(&self.files).replace(|c: char| c.is_control(), "?"), self.n) } }
+/// A revert's answer without what it says it kept.
+#[cfg(test)] pub(crate) fn plain(said: String) -> String {
+    let Some((a, b)) = said.split_once("What it changed that no commit has just as it was is kept, ") else { return said }; let (_, b) = b.split_once("send /restore revert-").unwrap(); format!("{a}{}", b.split_once('.').unwrap().1.trim_start())
+}
+/// Every entry of a commit or tree under its name's own bytes: mode, kind and id.
+async fn exact_entries(top: &str, c: &str) -> Result<std::collections::BTreeMap<Vec<u8>, String>, String> {
+    let raw = git::run_ro_bytes(top, &["ls-tree", "-r", "-z", c], &[]).await.map_err(|e| format!("git ls-tree: {e}"))?;
+    Ok(raw.split(|b| *b == 0).filter_map(|e| { let t = e.iter().position(|b| *b == b'\t')?; Some((e[t + 1..].to_vec(), String::from_utf8_lossy(&e[..t]).into_owned())) }).collect())
+}
+fn on_disk(name: &[u8]) -> std::path::PathBuf {
+    #[cfg(unix)] { use std::os::unix::ffi::OsStrExt; std::ffi::OsStr::from_bytes(name).into() }
+    #[cfg(not(unix))] { String::from_utf8_lossy(name).into_owned().into() }
+}
+fn name_of(p: &Path) -> Vec<u8> {
+    #[cfg(unix)] { use std::os::unix::ffi::OsStrExt; p.as_os_str().as_bytes().to_vec() }
+    #[cfg(not(unix))] { p.to_string_lossy().replace('\\', "/").into_bytes() }
+}
+/// The mode git has for the file as it is on disk; where the disk knows no such mark, or the repository ignores it, `git` may say another.
+fn mode_of(f: &Path, git: &str) -> String {
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = git; if std::fs::symlink_metadata(f).is_ok_and(|m| m.permissions().mode() & 0o100 != 0) { "100755".into() } else { "100644".into() } }
+    #[cfg(not(unix))] { let _ = f; git.into() }
+}
+/// Gives `f` the executable mark of `mode`.
+fn set_mode(f: &Path, mode: &str) -> std::io::Result<()> {
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let m = std::fs::symlink_metadata(f)?.permissions().mode(); let run = mode == "100755"; if (m & 0o100 != 0) != run { std::fs::set_permissions(f, std::fs::Permissions::from_mode(if run { m | (m & 0o444) >> 2 } else { m & !0o111 }))? } }
+    #[cfg(not(unix))] { let _ = (f, mode); }
+    Ok(())
+}
+/// The ids of the files as their bytes are on disk, no line end, keyword or encoding turned into git's own; with `write` git has them then, too.
+async fn exact_ids(top: &str, dir: &str, names: &[&Vec<u8>], write: bool) -> Result<Vec<String>, String> {
+    if names.is_empty() { return Ok(vec![]) }
+    // quoted as git reads it, so that a name may hold a line end or a quote
+    let mut list = vec![]; for n in names { list.push(b'"'); for c in dir.bytes().chain(n.iter().copied()) { match c { b'"' | b'\\' => list.extend([b'\\', c]), b'\n' => list.extend(b"\\n"), _ => list.push(c) } } list.extend(b"\"\n") }
+    let a: &[&str] = if write { &["hash-object", "-w", "--no-filters", "--stdin-paths"] } else { &["hash-object", "--no-filters", "--stdin-paths"] };
+    let ids: Vec<String> = ok(g_in(top, None, a, &list).await, "hash-object")?.lines().map(str::to_string).collect();
+    if ids.len() == names.len() { Ok(ids) } else { Err("git hash-object did not answer for every file".into()) }
+}
+/// The state before a revert on a ref of its own, before the first file changes: a file made or edited since the last turn is in no checkpoint and in no
+/// commit, and git may call one unchanged whose bytes it cannot give back (mixed line ends, `$Id$`). None when HEAD gives back all that changes, byte for
+/// byte. The commit has the tree `now` and the ignored files that are replaced (`also`); its parent has the files that change with the bytes and the mark they have on disk, and `/restore revert-<n>` (`restore`) writes those.
+#[allow(clippy::too_many_arguments)]
+async fn keep(top: &str, thread: &str, side: &Path, now: &str, had: &std::collections::BTreeMap<String, String>, want: &std::collections::BTreeMap<String, String>, also: &[std::path::PathBuf], safe: &[(String, String)], known: &mut super::swap::Known) -> Result<Option<Kept>, String> {
+    if let Some(why) = git::write_refused(crate::copy::on(), true, "git") { return Err(why) }
+    let changes = |p: &str| had.get(p) != want.get(p); let sub = |e: Option<&String>| e.is_some_and(|e| e.starts_with("160000"));
+    let head = if g_ro(top, &["rev-parse", "--verify", "-q", "HEAD^{commit}"]).await.code == 0 { entries(top, "HEAD").await?.0 } else { Default::default() };
+    let all: std::collections::BTreeSet<&String> = had.keys().chain(want.keys()).collect();
+    // (what is in a submodule is not touched)
+    let (same, mut files): (Vec<String>, Vec<String>) = all.into_iter().filter(|p| changes(p) && !sub(had.get(*p)) && (had.contains_key(*p) || !sub(want.get(*p)))).cloned().partition(|p| had.get(p) == head.get(p));
+    let idx = side.join("exact.index"); let idx = Some(idx.to_str().ok_or("the folder's name is not text")?); const WHOLE: [&str; 2] = ["-c", "core.splitIndex=false"];
+    let tree = exact_entries(top, now).await?;
+    let at = |n: &[u8]| Path::new(top).join(on_disk(n)); let here = |n: &[u8]| std::fs::symlink_metadata(at(n)).is_ok_and(|m| m.is_file());
+    let touched = |n: &[u8]| { let p = String::from_utf8_lossy(n); changes(&p) || p.contains('\u{fffd}') };
+    // What the swap may take away (swap.rs `swap_known`): only what git has by its own bytes. A file saved after it was read here is not that, and the revert is taken back.
+    for (n, e) in tree.iter().filter(|(n, e)| e.starts_with("120000") && touched(n)) { known.add(Path::new(top), on_disk(n), "120000", e.rsplit(' ').next().unwrap_or("")) }
+    // those git calls unchanged, as it would write them, beside the ones on disk
+    let same: std::collections::HashSet<String> = same.into_iter().collect(); let ask: Vec<(&Vec<u8>, &str)> = tree.iter().filter(|(n, e)| e.starts_with("100") && same.contains(&*String::from_utf8_lossy(n)) && here(n)).map(|(n, e)| (n, &e[..6])).collect();
+    if !ask.is_empty() {
+        let to = side.join("git"); let prefix = format!("--prefix={}/", to.to_string_lossy()); let mut list = vec![]; for (n, _) in &ask { list.extend(*n); list.push(0) } let names: Vec<&Vec<u8>> = ask.iter().map(|a| a.0).collect();
+        ok(g(top, idx, &[&WHOLE[..], &["read-tree", now]].concat()).await, "read-tree")?;
+        ok(git::with_safe_env(top, unrequired(safe), g_in(top, idx, &["checkout-index", "-f", "-z", "--stdin", &prefix], &list)).await, "checkout-index")?;
+        let (gits, disks) = (exact_ids(top, &format!("{}/", to.to_string_lossy()), &names, false).await?, exact_ids(top, "", &names, false).await?); let _ = std::fs::remove_dir_all(&to);
+        for (((n, mode), git), disk) in ask.iter().zip(&gits).zip(&disks) { if git == disk && mode_of(&at(n), mode) == *mode { known.add(Path::new(top), on_disk(n), mode, git) } else { files.push(String::from_utf8_lossy(n).into_owned()) } }
+    }
+    files.extend(also.iter().map(|p| p.to_string_lossy().into_owned())); files.sort(); files.dedup();
+    if files.is_empty() { return Ok(None) }
+    let mut exact: Vec<(Vec<u8>, String)> = tree.iter().filter(|(n, e)| e.starts_with("100") && touched(n) && here(n)).map(|(n, e)| (n.clone(), mode_of(&at(n), &e[..6]))).collect();
+    let many = exact.len(); exact.extend(also.iter().map(|p| (name_of(p), mode_of(&Path::new(top).join(p), "100644"))));
+    let ids = exact_ids(top, "", &exact.iter().map(|e| &e.0).collect::<Vec<_>>(), true).await?;
+    for ((n, mode), id) in exact.iter().zip(&ids) { known.add(Path::new(top), on_disk(n), mode, id) }
+    let lines: Vec<Vec<u8>> = exact.iter().zip(&ids).map(|((n, mode), id)| [format!("{mode} {id}\t").as_bytes(), n, &[0]].concat()).collect();
+    // (an index somebody removed is an empty one to git, and no error: the tree is counted)
+    let from = |base: Vec<String>, add: Vec<u8>, count: usize| async move {
+        let base: Vec<&str> = WHOLE.iter().copied().chain(["read-tree"]).chain(base.iter().map(String::as_str)).collect(); ok(g(top, idx, &base).await, "read-tree")?;
+        ok(g_in(top, idx, &[&WHOLE[..], &["update-index", "-z", "--index-info"]].concat(), &add).await, "update-index")?;
+        let t = tree_ok(g(top, idx, &["write-tree"]).await)?; if exact_entries(top, &t).await?.len() == count { Ok(t) } else { Err("git did not take every file".to_string()) }
+    };
+    let files_of = from(vec!["--empty".into()], lines.concat(), exact.len()).await?;
+    let now = if also.is_empty() { now.to_string() } else { from(vec![now.into()], lines[many..].concat(), tree.len() + also.len()).await? };
+    let bytes = ok(g(top, None, &["commit-tree", "--no-gpg-sign", "-m", "Backplane: the files a revert changed, byte for byte as they were", &files_of]).await, "commit-tree")?;
+    let said = format!("Backplane: before a revert of {thread}") + &match worktree_name(top)? { w if w.is_empty() => format!("\n\n{IN_MAIN}"), w => format!("\n\n{IN}{w}") };
+    let c = ok(g(top, None, &["commit-tree", "--no-gpg-sign", "-p", &bytes, "-m", &said, &now]).await, "commit-tree")?;
+    let none = "0".repeat(c.len());
+    for _ in 0..20 {
+        // never over one that is there, another hub's too
+        let n = last_revert(top, thread).await? + 1; let r = revert_ref(thread, n); let a = ["update-ref", r.as_str(), c.as_str(), none.as_str()];
+        let u = super::mend::again(top, &r, || g(top, None, &a)).await; if u.code == 0 { return Ok(Some(Kept { n, files })) }
+        if g_ro(top, &["rev-parse", "--verify", "-q", &r]).await.code != 0 { return Err(format!("git update-ref: {}", u.out.trim())) }
+    }
+    Err("other reverts are under way".into())
+}
 /// What a snapshot's ref names when the snapshot is a commit of the person's branch: that commit, or, when there is a note to add, one of the
 /// ref's own on top of it with the same tree (the branch and its messages are not touched).
 async fn noted_point(top: &str, commit: &str, msg: &str, safe: &[(String, String)]) -> String {
@@ -982,9 +1090,9 @@ pub async fn restore(top: &str, thread: &str, to_ref: &str, what: &str, off_bran
     let back = put_cut_back(top).await.map_err(|e| format!("{e}. No file was changed."))?;
     let before = snapshot(top, thread, &format!("{to_ref}-before-restore"), &format!("Backplane: snapshot before restoring {what}"), off_branch).await
         .map_err(|e| format!("the current state could not be snapshotted first ({e}). No file was changed."))?;
-    let (removed, left, ignored) = {
+    let (removed, left, ignored, _) = {
         let _l = repo_lock(top).await; let safe = read_repo_cfg(top).await.safe_env;
-        let held: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(usize, Vec<String>, Vec<String>), String>> + Send + '_>> = Box::pin(restore_held(top, thread, &before, &to, &safe));
+        let held: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String>> + Send + '_>> = Box::pin(restore_held(top, thread, &before, &to, to_ref, &safe));
         git::with_safe_env(top, safe.clone(), held).await?
     };
     let after = snapshot(top, thread, &format!("{to_ref}-restored"), &format!("Backplane: restore {what}"), off_branch).await;
@@ -1010,10 +1118,10 @@ pub fn cut_restores(folders: &std::collections::HashSet<String>) -> Vec<(String,
 /// Whether `/restore` has such a one to put back.
 pub fn is_cut(top: &str) -> bool { super::swap::git_folder(Path::new(top)).is_some_and(|(g, _)| super::swap::cut(Path::new(top), &g.join("backplane-undo")).is_some()) }
 /// The files of `restore`, its repository locked: how many it removed, and the big ones it left.
-async fn restore_held(top: &str, thread: &str, before: &Snap, to: &str, safe: &[(String, String)]) -> Result<(usize, Vec<String>, Vec<String>), String> {
+async fn restore_held(top: &str, thread: &str, before: &Snap, to: &str, to_ref: &str, safe: &[(String, String)]) -> Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String> {
     let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse").map_err(|e| format!("{e}. No file was changed."))?;
     let own = git::free_index(format!("{gd}/backplane-restore-{}.index", git::b64url(thread))).await; // a killed hub's lock would fail the read-tree
-    let r = put_back(PutBack { top, gd: &gd, thread, idx: &own.idx, now: &before.reference, to, safe, skipped: &before.skipped, big: BIG, changed_only: false, held_by: &format!("Snapshot {} has them, and they", before.commit) }).await;
+    let r = put_back(PutBack { top, gd: &gd, thread, idx: &own.idx, now: &before.reference, to, safe, skipped: &before.skipped, big: BIG, changed_only: false, keep: false, exact: revert_number(to_ref).is_some(), held_by: &format!("Snapshot {} has them, and they", before.commit) }).await;
     let _ = std::fs::remove_file(&own.idx);
     r
 }
@@ -1026,6 +1134,8 @@ pub(super) struct PutBack<'a> {
     /** big files `now` does not hold as they are */ pub skipped: &'a [String],
     /** a file over this many bytes is left as it is */ pub big: u64,
     /** only what differs between the two is written, not every file; and the empty folder of a submodule `to` lacks goes */ pub changed_only: bool,
+    /** keep `now` first (`keep`): nobody has it yet */ pub keep: bool,
+    /** `to` is one that `keep` made: the bytes its parent has are written */ pub exact: bool,
     /** who has a file that could not be put back: "<this> are in <folder>" */ pub held_by: &'a str,
 }
 /// A repo-relative path as git writes it, with `/`: on Windows the disk's walk gives `\`, which git's own lists do not have and `info/exclude` takes for
@@ -1033,8 +1143,9 @@ pub(super) struct PutBack<'a> {
 fn git_name(p: &Path) -> String { let s = p.to_string_lossy(); if cfg!(windows) { s.replace('\\', "/") } else { s.into_owned() } }
 /// Takes out of `files`, the ones about to be put into `top`, each that would take away a text nobody else has: the state now (`now`) lacks a file git
 /// ignores, so what stands there is neither in the snapshot taken first nor, when git has no object with that text, anywhere. It is not put into one
-/// either: a file is often ignored for a password in it. Answers what was left alone, as the disk names it.
-async fn unsaved_in_the_way(top: &str, new: &Path, files: &mut Vec<std::path::PathBuf>, now: &std::collections::BTreeMap<String, String>, safe: &[(String, String)]) -> Result<Vec<String>, String> {
+/// either: a file is often ignored for a password in it. Answers what was left alone, as the disk names it, and the unknown ones that are replaced, for `keep`:
+/// the text git has may be another form of it (line ends), or one nothing points to.
+async fn unsaved_in_the_way(top: &str, new: &Path, files: &mut Vec<std::path::PathBuf>, now: &std::collections::BTreeMap<String, String>, safe: &[(String, String)]) -> Result<(Vec<String>, Vec<std::path::PathBuf>), String> {
     let (t, new, list, names) = (std::path::PathBuf::from(top), new.to_path_buf(), files.clone(), now.keys().cloned().collect::<Vec<_>>());
     let ways = tokio::task::spawn_blocking(move || {
         let exact: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect(); let folded: std::cell::OnceCell<std::collections::HashMap<String, &str>> = Default::default();
@@ -1045,7 +1156,7 @@ async fn unsaved_in_the_way(top: &str, new: &Path, files: &mut Vec<std::path::Pa
             || !s.is_ascii() && super::swap::file_id(&t.join(p)).is_some_and(|id| accents.get_or_init(|| names.iter().filter(|n| !n.is_ascii()).filter_map(|n| super::swap::file_id(&t.join(n))).collect()).contains(&id)) };
         list.into_iter().filter(|f| !super::swap::same(&new.join(f), &t.join(f))).filter_map(|f| { let w = super::swap::unknown_in_the_way(&t, &f, &known); (!w.is_empty()).then_some((f, w)) }).collect::<Vec<_>>()
     }).await.map_err(|e| e.to_string())?;
-    if ways.is_empty() { return Ok(vec![]) }
+    if ways.is_empty() { return Ok(Default::default()) }
     // which of them git has the text of. A link, and a name hash-object cannot be asked by, count as not had
     let ask: Vec<&str> = ways.iter().flat_map(|w| &w.1).filter(|p| std::fs::symlink_metadata(Path::new(top).join(p)).is_ok_and(|m| m.is_file())).filter_map(|p| p.to_str()).filter(|p| !p.contains('\n') && !p.starts_with('"')).collect();
     let mut had = std::collections::HashSet::new();
@@ -1055,9 +1166,9 @@ async fn unsaved_in_the_way(top: &str, new: &Path, files: &mut Vec<std::path::Pa
         let there = ok(git::run_env_in(top, &["cat-file", "--batch-check=%(objecttype)"], &[("GIT_NO_LAZY_FETCH", "1")], format!("{ids}\n").as_bytes()).await, "cat-file")?;
         if ids.lines().count() == ask.len() && there.lines().count() == ask.len() { for (p, t) in ask.iter().zip(there.lines()) { if t == "blob" { had.insert(std::path::PathBuf::from(p)); } } }
     }
-    let mut left = std::collections::BTreeSet::new(); let mut stay = std::collections::HashSet::new();
-    for (f, way) in ways { let lost: Vec<_> = way.into_iter().filter(|p| !had.contains(p)).collect(); if !lost.is_empty() { stay.insert(f); left.extend(lost.iter().map(|p| git_name(p))); } }
-    files.retain(|f| !stay.contains(f)); Ok(left.into_iter().collect())
+    let mut left = std::collections::BTreeSet::new(); let mut stay = std::collections::HashSet::new(); let mut go = std::collections::BTreeSet::new();
+    for (f, way) in ways { let (is, lost): (Vec<_>, Vec<_>) = way.into_iter().partition(|p| had.contains(p)); if lost.is_empty() { go.extend(is) } else { stay.insert(f); left.extend(lost.iter().map(|p| git_name(p))); } }
+    files.retain(|f| !stay.contains(f)); Ok((left.into_iter().collect(), go.into_iter().collect()))
 }
 /// `files` (repo-relative) ignored from here on in this clone alone, whatever its .gitignore files say: each by its name in the repository's own
 /// `info/exclude`, once.
@@ -1075,12 +1186,13 @@ pub(super) fn unsaved_note(names: &[String]) -> String {
     if names.is_empty() { return String::new() }
     let one = names.len() == 1; format!("Left as {}, because git ignores {} now and {} text is saved nowhere: {}. {} ignored (.git/info/exclude).", if one { "it is" } else { "they are" }, if one { "it" } else { "them" }, if one { "its" } else { "their" }, some(names), if one { "It stays" } else { "They stay" })
 }
-/// How many files it removed, the big ones it left, and the ignored ones it left (`unsaved_in_the_way`).
-pub(super) async fn put_back(b: PutBack<'_>) -> Result<(usize, Vec<String>, Vec<String>), String> {
+/// How many files it removed, the big ones it left, the ignored ones it left (`unsaved_in_the_way`), and what it kept first.
+pub(super) async fn put_back(b: PutBack<'_>) -> Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String> {
     let PutBack { top, idx, safe, big: limit, .. } = b;
     let whole = |e: String| format!("{e}. No file was changed.");
     let (now, now_names) = entries(top, b.now).await.map_err(whole)?;
     let (want, want_names) = entries(top, b.to).await.map_err(whole)?;
+    let exact = if b.exact { exact_entries(top, &format!("{}^", b.to)).await.map_err(whole)? } else { Default::default() };
     let side = Path::new(b.gd).join("backplane-undo");
     let step = || super::swap::step(Path::new(top)).map_err(|e| whole(e.to_string()));
     let r = async {
@@ -1113,7 +1225,7 @@ pub(super) async fn put_back(b: PutBack<'_>) -> Result<(usize, Vec<String>, Vec<
             let said = noted(top, b.to).await; let sizes: std::collections::HashMap<_, _> = now_names.iter().map(|(n, s)| (String::from_utf8_lossy(n), *s)).collect();
             let here: Vec<(&str, &str, u64)> = changed.iter().filter_map(|(p, _)| Some((p.as_str(), blob(now.get(*p))?, *sizes.get(p.as_str())?))).collect();
             let here = held(top, &here, safe).await.map_err(whole)?; let many = here.is_none(); let here = here.unwrap_or_default(); let is = |h: &Held, p: &str, id: &str| h.contains(&(p.to_string(), id.to_string()));
-            let not_then: Vec<_> = changed.iter().filter(|(p, _)| then.contains_key(*p) && blob(want.get(*p)).is_some_and(|id| !matches!(&said, Noted::Held(h) if is(h, p, id)))).collect();
+            let not_then: Vec<_> = changed.iter().filter(|(p, _)| then.contains_key(*p) && !exact.contains_key(p.as_bytes()) && blob(want.get(*p)).is_some_and(|id| !matches!(&said, Noted::Held(h) if is(h, p, id)))).collect();
             let not_now: Vec<_> = changed.iter().filter(|(p, _)| blob(now.get(*p)).is_some_and(|id| !is(&here, p, id))).collect();
             let lost_now = not_then.is_empty(); let (bad, why) = if !not_then.is_empty() { (not_then, match said {
                 Noted::Nothing => "This restore point is from before the update, or from before the filter was set: it does not say whether it has the file as it was on disk",
@@ -1136,13 +1248,19 @@ pub(super) async fn put_back(b: PutBack<'_>) -> Result<(usize, Vec<String>, Vec<
         let prefix = format!("--prefix={}/", new.to_string_lossy()); let mut files = vec![];
         let (mut lists, mut size): (Vec<Vec<u8>>, u64) = (vec![], u64::MAX);
         for (n, s) in &want_names {
-            let p = String::from_utf8_lossy(n); if (b.changed_only || filtered.contains_key(&*p)) && now.get(&*p) == want.get(&*p) { continue }
+            let p = String::from_utf8_lossy(n); if (b.changed_only || filtered.contains_key(&*p) || b.exact && !exact.contains_key(n)) && now.get(&*p) == want.get(&*p) { continue }
             size = size.saturating_add(*s); if size > AT_ONCE { lists.push(vec![]); size = *s }
             if let Some(l) = lists.last_mut() { l.extend(n); l.push(0) }
         }
         let named: std::sync::Arc<std::collections::HashSet<std::path::PathBuf>> = std::sync::Arc::new(now.keys().map(Into::into).collect());
         for list in lists {
             step()?; ok(git::with_safe_env(top, unrequired(safe), g_in(top, Some(idx), &["checkout-index", "-f", "-z", "--stdin", &prefix], &list)).await, "checkout-index").map_err(whole)?;
+            let those: Vec<&Vec<u8>> = list.split(|b| *b == 0).filter_map(|n| exact.get_key_value(n)).map(|(n, _)| n).collect();
+            for (n, id) in those.iter().zip(exact_ids(top, &format!("{}/", new.to_string_lossy()), &those, false).await.map_err(whole)?) {
+                let (e, f) = (&exact[*n], new.join(on_disk(n))); set_mode(&f, &e[..6]).map_err(|e| whole(e.to_string()))?;
+                let Some(is) = e.rsplit(' ').next().filter(|is| **is != id) else { continue };
+                let bytes = git::run_ro_bytes(top, &["cat-file", "blob", is], &[]).await.map_err(|e| whole(format!("git cat-file: {e}")))?; std::fs::write(&f, bytes).map_err(|e| whole(e.to_string()))?;
+            }
             // there already: only under the very name the disk was last seen to have, or the file goes with its old spelling in `gone`
             let (t, n, named) = (std::path::PathBuf::from(top), new.clone(), named.clone()); let have: std::collections::HashSet<std::path::PathBuf> = files.iter().cloned().collect();
             let (more, big) = tokio::task::spawn_blocking(move || super::swap::written(&n).map(|v| {
@@ -1155,11 +1273,13 @@ pub(super) async fn put_back(b: PutBack<'_>) -> Result<(usize, Vec<String>, Vec<
             })).await.map_err(|e| whole(e.to_string()))?.map_err(|e| whole(e.to_string()))?;
             files.extend(more); left.extend(big.iter().map(|b| b.to_string_lossy().into_owned()));
         }
-        let unsaved = unsaved_in_the_way(top, &new, &mut files, &now, safe).await.map_err(whole)?;
+        let (unsaved, unknown) = unsaved_in_the_way(top, &new, &mut files, &now, safe).await.map_err(whole)?;
+        let mut known = super::swap::Known::default();
+        let first = if b.keep { step()?; keep(top, b.thread, &side, b.now, &now, &want, &unknown, safe, &mut known).await.map_err(|e| whole(format!("the state before it could not be kept ({e})")))? } else { None };
         // the .gitignore put back may not name them, and the next snapshot would take them in
         if !unsaved.is_empty() { step()?; keep_ignored(b.gd, &unsaved).map_err(|e| whole(format!("{} could not be kept ignored: {e}", some(&unsaved))))? }
         let gone: Vec<std::path::PathBuf> = gone.into_iter().filter(|p| big(p).map(|b| left.insert(b)).is_none()).map(Into::into).collect(); let n = gone.len(); let (t, k) = (std::path::PathBuf::from(top), kept.clone());
-        let (r, gone) = tokio::task::spawn_blocking(move || (super::swap::swap(&t, &new, &files, &gone, &k), gone)).await.map_err(|e| e.to_string())?;
+        let keeps = b.keep; let (r, gone) = tokio::task::spawn_blocking(move || (super::swap::swap_known(&t, &new, &files, &gone, &k, keeps.then_some(&known)), gone)).await.map_err(|e| e.to_string())?;
         if let Err(u) = r {
             if u.lost.is_empty() { return Err(whole(u.why)) }
             let lost: Vec<String> = u.lost.iter().map(|p| p.to_string_lossy().into_owned()).collect();
@@ -1172,7 +1292,7 @@ pub(super) async fn put_back(b: PutBack<'_>) -> Result<(usize, Vec<String>, Vec<
         for p in &gone { let mut d = Path::new(top).join(p); while d.pop() && d != Path::new(top) { if d.strip_prefix(top).is_ok_and(sub) || std::fs::remove_dir(&d).is_err() { break } } }
         // one file under two spellings is named once, as the disk has it
         if left.len() > 1 { let all = left.clone(); left.retain(|p| now.contains_key(p) || !all.iter().any(|q| q != p && q.to_lowercase() == p.to_lowercase() && super::swap::one_file(Path::new(top), Path::new(p), Path::new(q)))) }
-        Ok((n, left.into_iter().collect(), unsaved))
+        Ok((n, left.into_iter().collect(), unsaved, first))
     }.await;
     if !r.as_ref().is_err_and(|e| e.contains("could not be put back")) { let _ = std::fs::remove_dir_all(&side); }
     r

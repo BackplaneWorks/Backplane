@@ -26,7 +26,7 @@ pub fn same(a: &Path, b: &Path) -> bool {
     let (Ok(x), Ok(y)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else { return false };
     if x.file_type() != y.file_type() { return false }
     if x.is_dir() { return true }
-    if x.file_type().is_symlink() { return matches!((fs::read_link(a), fs::read_link(b)), (Ok(p), Ok(q)) if p == q) }
+    if x.file_type().is_symlink() { return matches!((fs::read_link(a), fs::read_link(b)), (Ok(p), Ok(q)) if p.as_os_str() == q.as_os_str()) } // (two paths are equal with and without a `/` at the end, and a link is not)
     #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; if (x.permissions().mode() ^ y.permissions().mode()) & 0o100 != 0 { return false } }
     x.len() == y.len() && same_bytes(a, b).unwrap_or(false)
 }
@@ -135,21 +135,58 @@ impl Swap<'_> {
     }
 }
 /// `gone` removed from `top` and every file of `new` (`written`) moved in; what was there goes to `kept`. All of it, or nothing.
-pub fn swap(top: &Path, new: &Path, files: &[PathBuf], gone: &[PathBuf], kept: &Path) -> Result<(), Undone> {
+pub fn swap(top: &Path, new: &Path, files: &[PathBuf], gone: &[PathBuf], kept: &Path) -> Result<(), Undone> { swap_known(top, new, files, gone, kept, None) }
+/// `swap`, and nothing is done when a file it moved aside is not one of `known` as it was then: somebody saved it in between, and nobody else has that text.
+pub fn swap_known(top: &Path, new: &Path, files: &[PathBuf], gone: &[PathBuf], kept: &Path, known: Option<&Known>) -> Result<(), Undone> {
     let steps = kept.with_extension("steps");
     let log = fs::File::create(&steps).map_err(|e| Undone { why: format!("{} could not be written: {e}", steps.display()), lost: vec![] })?;
     let mut s = Swap { top, kept, log: Some(log), done: vec![] };
+    let mut other = None;
     let mut go = || -> Result<(), (PathBuf, io::Error)> {
         // the removed first: a name whose case alone changed, and a file where a folder is to be
         for p in gone { let at = top.join(p); if fs::symlink_metadata(&at).is_ok_and(|m| !m.is_dir()) { s.aside(&at).map_err(|e| (p.clone(), e))? } }
         for p in files { s.put(top, p, &new.join(p)).map_err(|e| (p.clone(), e))? }
+        if let Some(known) = known {
+            other = s.done.iter().find_map(|d| if let Step::Aside(p, k) = d { known.other_than(p.strip_prefix(top).unwrap_or(p), k).filter(|_| !same(p, k)) } else { None }); // (one that is there again as it was is not lost)
+            if let Some(p) = &other { return Err((p.clone(), io::ErrorKind::Other.into())) }
+        }
         // from here on it is done, and nothing is to be taken back
         s.log = None; step(top).and_then(|_| fs::rename(&steps, kept.with_extension("done"))).map_err(|e| (steps.clone(), e))
     };
     let r = go();
-    r.map_err(|(p, e)| Undone { why: format!("{} could not be replaced: {e}", p.display()), lost: s.back().into_iter().map(|p| p.strip_prefix(top).map(Path::to_path_buf).unwrap_or(p)).collect() })
+    r.map_err(|(p, e)| Undone { why: if other.is_some() { format!("{} was changed just now, so nothing else has it as it is. Do this again, or move it out of the project first", p.display()) } else { format!("{} could not be replaced: {e}", p.display()) }, lost: s.back().into_iter().map(|p| p.strip_prefix(top).map(Path::to_path_buf).unwrap_or(p)).collect() })
 }
 
+/// The mode and the blob id git gives a file or a link for the bytes it has on disk, no line end or keyword turned into another; `long`: a repository of SHA-256.
+fn git_id(p: &Path, long: bool) -> io::Result<(&'static str, String)> {
+    use sha2::Digest; fn sum<D: Digest>(len: u64, mut from: impl io::Read) -> io::Result<String> {
+        let (mut d, mut b, mut n) = (D::new(), vec![0; 1 << 16], 0); d.update(format!("blob {len}\0"));
+        loop { let k = from.read(&mut b)?; if k == 0 { break } n += k as u64; d.update(&b[..k]) }
+        if n == len { Ok(d.finalize().iter().map(|b| format!("{b:02x}")).collect()) } else { Err(io::Error::other("it is being written")) }
+    }
+    let m = fs::symlink_metadata(p)?; let of = |len, from: &mut dyn io::Read| if long { sum::<sha2::Sha256>(len, from) } else { sum::<sha1::Sha1>(len, from) };
+    if m.file_type().is_symlink() { let t = fs::read_link(p)?; let t = t.as_os_str().as_encoded_bytes().to_vec(); #[cfg(windows)] let t: Vec<u8> = t.into_iter().map(|c| if c == b'\\' { b'/' } else { c }).collect(); return Ok(("120000", of(t.len() as u64, &mut &t[..])?)) }
+    if !m.is_file() { return Err(io::Error::other("neither a file nor a link")) }
+    #[cfg(unix)] let mode = { use std::os::unix::fs::PermissionsExt; if m.permissions().mode() & 0o100 != 0 { "100755" } else { "100644" } }; #[cfg(not(unix))] let mode = "";
+    Ok((mode, of(m.len(), &mut fs::File::open(p)?)?))
+}
+/// The files and links git has, byte for byte, by their path in the project: mode and id.
+#[derive(Default)] pub struct Known(std::collections::HashMap<PathBuf, (String, String, Option<(u64, u64)>)>);
+impl Known {
+    pub fn add(&mut self, top: &Path, rel: PathBuf, mode: &str, id: &str) { let at = file_id(&top.join(&rel)); self.0.insert(rel, (mode.into(), id.into(), at)); }
+    /// What is at `now`, moved there from `rel`, when git does not have it just so, or it cannot be read; inside a folder the first such file.
+    fn other_than(&self, rel: &Path, now: &Path) -> Option<PathBuf> {
+        let other = Some(rel.to_path_buf()); let Ok(m) = fs::symlink_metadata(now) else { return other };
+        if m.is_dir() { let Ok(d) = fs::read_dir(now) else { return other }; for e in d { let Ok(e) = e else { return other }; if let Some(p) = self.other_than(&rel.join(e.file_name()), &e.path()) { return Some(p) } } return None }
+        let Ok((mode, id)) = git_id(now, self.0.values().next().is_some_and(|k| k.1.len() == 64)) else { return other };
+        // (where the disk or the repository has no links, git keeps the target's text in a file; where the disk has no mark to run a file, `mode` is "")
+        let is = |k: &(String, String, Option<(u64, u64)>)| k.1 == id && (k.0 == mode || mode != "120000" && (mode.is_empty() || k.0 == "120000"));
+        if self.0.get(rel).is_some_and(is) { return None }
+        // the disk may take two spellings for one file (capitals, an accent): known by the other one
+        let (low, at) = (rel.to_string_lossy().to_lowercase(), file_id(now));
+        if self.0.iter().any(|(p, k)| is(k) && (at.is_some() && k.2 == at || p.to_string_lossy().to_lowercase() == low)) { None } else { other }
+    }
+}
 /// What a file is, to tell later whether it is still that one: a folder, or its kind, length and time.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 struct Is(u8, u64, u64);
@@ -181,7 +218,27 @@ fn hold(side: &Path) -> io::Result<Held> {
 }
 /// The git folder of the project `at` is in, and the project's own, read from the disk.
 pub fn git_folder(at: &Path) -> Option<(PathBuf, PathBuf)> {
-    at.ancestors().find_map(|d| { let g = d.join(".git"); if g.is_dir() { return Some((g, d.into())) } Some((d.join(fs::read_to_string(&g).ok()?.strip_prefix("gitdir:")?.trim()), d.into())) })
+    // (a folder that may not be looked into is not one without a `.git`: the one above is another project)
+    at.ancestors().find(|d| !fs::symlink_metadata(d.join(".git")).is_err_and(|e| matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))).and_then(|d| Some((git_of(d).ok()?, d.into())))
+}
+/// The git folder that `d`'s own `.git` is or names. Read as git reads it: only the line's end is taken off, a name may end in a space of another kind.
+fn git_of(d: &Path) -> io::Result<PathBuf> {
+    let g = d.join(".git"); if fs::metadata(&g)?.is_dir() { return Ok(g) }
+    let t = fs::read(&g)?; let mut t = t.strip_prefix(b"gitdir: ").ok_or_else(|| io::Error::other(".git is not a file of git's"))?;
+    while let [a @ .., b'\n' | b'\r'] = t { t = a }
+    #[cfg(unix)] { use std::os::unix::ffi::OsStrExt; Ok(d.join(std::ffi::OsStr::from_bytes(t))) }
+    #[cfg(not(unix))] { Ok(d.join(std::str::from_utf8(t).map_err(io::Error::other)?)) }
+}
+/// Which of a repository's folders `top` is: the name git has for a worktree, whatever its path is now; "" for the main one. An error when that cannot
+/// be read, never another's name. Two names never give one text: what is no plain character of a text, and `%`, is written as `%` and its bytes.
+pub fn worktree_name(top: &Path) -> io::Result<String> {
+    let g = git_of(top)?.canonicalize()?; // (git's folder for a worktree that was cleared away is an error here)
+    match fs::metadata(g.join("commondir")) { Ok(_) => {} Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(String::new()), Err(e) => return Err(e) }
+    let name = g.file_name().ok_or_else(|| io::Error::other("the worktree has no name in git"))?;
+    #[cfg(unix)] let name = { use std::os::unix::ffi::OsStrExt; name.as_bytes() };
+    #[cfg(not(unix))] let name = name.to_str().ok_or_else(|| io::Error::other("the worktree's name in git is no text"))?.as_bytes();
+    let hex = |b: &[u8]| b.iter().map(|b| format!("%{b:02X}")).collect::<String>();
+    Ok(name.utf8_chunks().map(|c| c.valid().chars().map(|x| if x == '%' || x.is_whitespace() || x.is_control() { hex(x.to_string().as_bytes()) } else { x.to_string() }).collect::<String>() + &hex(c.invalid())).collect())
 }
 /// The steps a killed hub did in `top` and did not take back, and the files that are no longer as it left them. A step was done when its file
 /// is no longer where it came from.
@@ -304,6 +361,42 @@ mod tests {
     use super::*;
     fn tree(d: &Path) -> Vec<(PathBuf, Vec<u8>)> { let mut v: Vec<_> = written(d).unwrap().into_iter().map(|p| { let b = fs::read(d.join(&p)).unwrap_or_default(); (p, b) }).collect(); v.sort(); v }
     fn put(d: &Path, files: &[(&str, &str)]) { for (p, t) in files { let p = d.join(p); fs::create_dir_all(p.parent().unwrap()).unwrap(); fs::write(p, t).unwrap() } }
+    #[test] fn a_file_saved_since_it_was_recorded_is_put_back() {
+        for how in ["same", "the same put there", "saved", "stamp", "new", "inside", "spelling", "link", "link, then a file", "file, then a link", "cannot be read"] {
+            if cfg!(windows) && (how.contains("link") || how == "cannot be read") { continue }
+            let d = crate::plat::tmp::dir("swap-known"); let (top, new, kept) = (d.join("p"), d.join("n"), d.join("o")); for x in [&top, &new, &kept] { fs::create_dir(x).unwrap() }
+            for (p, t) in [("a", "old"), ("gone", "old"), ("dir/x", "old")] { fs::create_dir_all(top.join(p).parent().unwrap()).unwrap(); fs::write(top.join(p), t).unwrap() } for p in ["a", "b", "dir"] { fs::write(new.join(p), "new").unwrap() }
+            #[cfg(unix)] if how.starts_with("link") { fs::remove_file(top.join("a")).unwrap(); std::os::unix::fs::symlink("old", top.join("a")).unwrap() }
+            let mut known = Known::default(); for p in ["a", "gone", "dir/x"] { let (m, id) = git_id(&top.join(p), false).unwrap(); known.add(&top, if how == "spelling" && p == "a" { "A".into() } else { p.into() }, m, &id) }
+            let who = match how { "saved" | "stamp" | "link, then a file" | "file, then a link" | "cannot be read" => "a", "new" => "b", "inside" => "dir/y", _ => "" }; let at = top.join(who);
+            match how {
+                "the same put there" => fs::write(top.join("b"), "new").unwrap(),
+                "stamp" => { let t = fs::metadata(&at).unwrap().modified().unwrap(); fs::write(&at, "own").unwrap(); fs::File::options().write(true).open(&at).unwrap().set_modified(t).unwrap() }
+                "link, then a file" => { fs::remove_file(&at).unwrap(); fs::write(&at, "own").unwrap() }
+                #[cfg(unix)] "file, then a link" => { fs::remove_file(&at).unwrap(); std::os::unix::fs::symlink("old", &at).unwrap() }
+                #[cfg(unix)] "cannot be read" => { use std::os::unix::fs::PermissionsExt; fs::set_permissions(&at, fs::Permissions::from_mode(0)).unwrap(); if fs::read(&at).is_ok() { continue } }
+                _ => if !who.is_empty() { fs::write(&at, "saved by a person").unwrap() }
+            }
+            let was = (fs::symlink_metadata(&at).unwrap().file_type(), fs::read(&at).ok()); let r = swap_known(&top, &new, &["a".into(), "b".into(), "dir".into()], &["gone".into()], &kept, Some(&known));
+            if who.is_empty() { r.unwrap(); assert_eq!((fs::read_to_string(top.join("a")).unwrap(), top.join("gone").exists(), top.join("dir").is_file()), ("new".into(), false, true), "{how}"); continue }
+            let e = r.unwrap_err(); assert!(e.lost.is_empty() && e.why.replace('\\', "/").starts_with(&format!("{who} was changed just now")), "{how}: {e:?}");
+            assert_eq!((fs::symlink_metadata(&at).unwrap().file_type(), fs::read(&at).ok()), was, "{how}"); assert!(top.join("gone").exists() && fs::read_to_string(top.join("dir/x")).unwrap() == "old", "{how}"); if who != "a" { assert_eq!(fs::read_to_string(top.join("a")).unwrap(), "old", "{how}") }
+        }
+    }
+    /// `same/` leads nowhere when `same` is a file, and git has another blob for it.
+    #[cfg(unix)] #[test] fn a_link_with_a_slash_at_its_end_is_another_one() {
+        use std::os::unix::fs::symlink; let d = crate::plat::tmp::dir("swap-slash"); let (top, new, kept) = (d.join("p"), d.join("n"), d.join("o")); for x in [&top, &new, &kept] { fs::create_dir(x).unwrap() }
+        symlink("was", top.join("l")).unwrap(); let mut known = Known::default(); let (m, id) = git_id(&top.join("l"), false).unwrap(); known.add(&top, "l".into(), m, &id);
+        symlink("same", new.join("l")).unwrap(); fs::remove_file(top.join("l")).unwrap(); symlink("same/", top.join("l")).unwrap(); assert!(!same(&new.join("l"), &top.join("l")));
+        let e = swap_known(&top, &new, &["l".into()], &[], &kept, Some(&known)).unwrap_err(); assert!(e.why.starts_with("l was changed just now"), "{e:?}"); assert_eq!(fs::read_link(top.join("l")).unwrap().as_os_str(), "same/");
+    }
+    /// The ids are git's own, for a text, a file that can be run and a link.
+    #[cfg(unix)] #[test] fn the_id_of_a_file_is_the_one_git_gives_it() {
+        use std::os::unix::fs::PermissionsExt; let d = crate::plat::tmp::dir("swap-id"); fs::write(d.join("f"), "1\r\n2\n").unwrap(); fs::write(d.join("run"), vec![7u8; 200_000]).unwrap(); fs::set_permissions(d.join("run"), fs::Permissions::from_mode(0o755)).unwrap(); std::os::unix::fs::symlink("f", d.join("l")).unwrap();
+        for long in [false, true] { let g = d.join(if long { "long" } else { "short" }); let git = |a: &[&str]| { let o = std::process::Command::new("git").arg(format!("--git-dir={}", g.display())).arg(format!("--work-tree={}", d.display())).args(a).current_dir(&*d).output().unwrap(); assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr)); String::from_utf8(o.stdout).unwrap() };
+            git(&["init", "-q", if long { "--object-format=sha256" } else { "--object-format=sha1" }]); git(&["add", "f", "run", "l"]); let has = git(&["ls-files", "-s"]);
+            for f in ["f", "run", "l"] { let (m, id) = git_id(&d.join(f), long).unwrap(); assert!(has.contains(&format!("{m} {id} 0\t{f}\n")), "{f} {m} {id}: {has}") } }
+    }
     #[test] fn broken_restore_log_keeps_the_originals() {
         let d = crate::plat::tmp::dir("swap-log");
         let side = d.join("side");
@@ -389,6 +482,17 @@ mod tests {
         assert_eq!(put_back(&top, &side), Ok(1));
         assert_eq!(fs::read_to_string(top.join("a")).unwrap(), "first");
         assert_eq!(fs::read_to_string(b).unwrap(), "second");
+    }
+    /// Git takes only the line's end off `gitdir: `: `code` and `code` with a no-break space at its end are two worktrees.
+    #[test] fn a_worktrees_name_is_the_exact_one_or_an_error() {
+        let d = crate::plat::tmp::dir("swap-names"); let made = |n: &str, text: Option<&[u8]>| { let (at, g) = (d.join(format!("at-{}", n.len())), d.join("main/.git/worktrees").join(n)); fs::create_dir_all(&at).unwrap(); fs::create_dir_all(&g).unwrap(); fs::write(g.join("commondir"), "../..\n").unwrap(); fs::write(at.join(".git"), text.map_or_else(|| [b"gitdir: ", g.to_str().unwrap().as_bytes(), b"\n"].concat(), <[u8]>::to_vec)).unwrap(); at };
+        assert_eq!(worktree_name(&made("code\u{a0}", None)).unwrap(), "code%C2%A0"); assert_eq!(git_folder(&d.join("at-6")).unwrap().0, d.join("main/.git/worktrees/code\u{a0}"), "with no `code` beside it");
+        assert_eq!(worktree_name(&made("code", None)).unwrap(), "code"); assert_eq!(worktree_name(&d.join("at-6")).unwrap(), "code%C2%A0"); assert_eq!(worktree_name(&d.join("main")).unwrap(), ""); assert_eq!(worktree_name(&made("code%C2%A0", None)).unwrap(), "code%25C2%25A0"); assert_eq!(worktree_name(&made("größe-of-it", None)).unwrap(), "größe-of-it");
+        // no answer is an error, never the main folder or the one above
+        fs::create_dir_all(d.join("main/in/w")).unwrap(); let w = d.join("main/in/w"); assert!(worktree_name(&w).is_err(), "no .git of its own"); assert_eq!(git_folder(&w).unwrap().1, d.join("main"));
+        for t in [&b""[..], b"code", b"gitdir:x", b"gitdir: /nowhere/at/all\n"] { fs::write(w.join(".git"), t).unwrap(); assert!(worktree_name(&w).is_err(), "{t:?}"); assert!(git_folder(&w).is_none_or(|g| g.1 == w), "{t:?}"); }
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let mark = |m| fs::set_permissions(&w, fs::Permissions::from_mode(m)).unwrap(); mark(0o400); let (shut, got, name) = (fs::read(w.join(".git")).is_err(), git_folder(&w), worktree_name(&w)); mark(0o755); if shut { assert!(got.is_none() && name.is_err(), "a folder that may not be looked into: {got:?}") } }
+        #[cfg(target_os = "linux")] { use std::os::unix::ffi::OsStrExt; let g = d.join("main/.git/worktrees").join(std::ffi::OsStr::from_bytes(b"w\xff")); fs::create_dir_all(&g).unwrap(); fs::write(g.join("commondir"), "../..\n").unwrap(); fs::write(w.join(".git"), [b"gitdir: ", g.as_os_str().as_bytes(), b"\r\n"].concat()).unwrap(); assert_eq!(worktree_name(&w).unwrap(), "w%FF"); }
     }
     #[test] fn edited_after_interruption_keeps_the_original_under_its_name() {
         let d = crate::plat::tmp::dir("swap-name");

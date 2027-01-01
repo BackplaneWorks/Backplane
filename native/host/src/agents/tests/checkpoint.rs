@@ -33,7 +33,7 @@ async fn a_turn_started_the_moment_the_last_one_ends_is_not_inside_the_earlier_c
     }
     for _ in 0..100 { if crate::files::git::checkpoint_count(&wp, T1).await >= 3 { break } tokio::time::sleep(Duration::from_millis(100)).await }
     assert!(crate::files::git::checkpoint_count(&wp, T1).await >= 3, "checkpoints 0, 1 and 2 exist");
-    assert_eq!(crate::files::git::checkpoint_revert(&wp, T1, 1).await, "");
+    assert_eq!(crate::files::snapshot::plain(crate::files::git::checkpoint_revert(&wp, T1, 1).await), "");
     assert!(work.join("first.txt").exists(), "checkpoint 1 has what turn 1 wrote");
     assert!(!work.join("second.txt").exists(), "checkpoint 1 does not have what turn 2 wrote");
     ag.shutdown();
