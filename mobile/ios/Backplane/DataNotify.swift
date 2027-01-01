@@ -366,6 +366,8 @@ final class NotifyModel {
 struct DataNotifySection: View {
     @Bindable var client: DataClient
     @State private var refusal: String?
+    @State private var pickTick = 0
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private func press(action: String, value: String) {
         let hub = client.usingKey
@@ -378,148 +380,19 @@ struct DataNotifySection: View {
     var highlighted: Bool = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: Kit.Space.large) {
             if let st = client.notify.status {
-                // 1. What to notify me about
-                DHeading(text: Tr.k("push.ui.sec.categories"))
-                if st.all_off || PushNotifyHelpers.areAllOff(st.settings) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(Tr.k("push.ui.all.off.title")).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(BackplaneDesign.panel)
-                    .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(BackplaneDesign.warn, lineWidth: 1))
-                    .clipShape(RoundedRectangle(cornerRadius: DRadius.control))
-                    .accessibilityIdentifier("notify.all.off")
-                }
-                ForEach(PushNotifyHelpers.categories) { cat in
-                    let isOn = PushNotifyHelpers.isCategoryOn(st.settings, cat)
-                    let catKey = cat.key
-                    let setAction = "setting"
-                    Toggle(isOn: Binding(
-                        get: { isOn },
-                        set: { v in press(action: setAction, value: "\(catKey)=\(v ? "on" : "off")"); return }
-                    )) {
-                        Text(Tr.k(cat.titleKey)).dui(14).foregroundStyle(BackplaneDesign.text)
-                    }
-                    .toggleStyle(.switch)
-                    .tint(BackplaneDesign.accent)
-                    .accessibilityIdentifier("notify.cat.\(cat.key)")
-                }
-
-                DLine()
-
-                // 2. While I'm active on desktop or web
-                DHeading(text: Tr.k("push.ui.timeout.label"))
-                    .id("notify.timeout")
-                let curTimeout = PushNotifyHelpers.normalizeTimeout(st.timeout_s)
-                DChoices(
-                    options: PushNotifyHelpers.timeoutPresets.map { (label: Tr.k($0.key), value: $0.value) },
-                    value: Binding(
-                        get: { curTimeout },
-                        set: { v in press(action: "setting", value: "notify.desk.timeout.s=\(v)"); return }
-                    )
-                )
-                .accessibilityIdentifier("notify.timeout")
-                Text(curTimeout == "0" ? Tr.k("push.ui.timeout.off.note") : Tr.k("push.ui.timeout.note"))
-                    .dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
-                if (st.any_active && curTimeout != "0") || st.deferred_count > 0 { activeSummary(st, curTimeout: curTimeout) }
+                categoriesGroup(st)
+                desktopActiveGroup(st)
 
                 // the hub's rows this page has no control of its own for: sounds, quiet hours and urgent asks
                 DPageRows(title: "", idPrefix: "notify", rows: PushNotifyHelpers.others(client.notify.rows), highlighted: highlighted) { _, b, fields in
                     await client.notify.act(action: b.action, value: b.value, fields: fields)
                 }
 
-                // Notification volume slider (synced via `notify.sound.volume`)
-                VStack(alignment: .leading, spacing: 6) {
-                    let storedVol = Int(st.settings["notify.sound.volume"] ?? "") ?? client.notifySoundVolume
-                    let curVol = max(0, min(100, storedVol))
-                    HStack {
-                        Text(Tr.k("settings.notify.volume")).dui(14).foregroundStyle(BackplaneDesign.text)
-                        Spacer()
-                        Text("\(client.notifySoundVolume)%").dmono(12).foregroundStyle(BackplaneDesign.dim)
-                    }
-                    Slider(
-                        value: Binding(
-                            get: { Double(client.notifySoundVolume) },
-                            set: { v in client.notifySoundVolume = max(0, min(100, Int((v / 5.0).rounded() * 5))) }
-                        ),
-                        in: 0...100,
-                        step: 5,
-                        onEditingChanged: { editing in
-                            if !editing {
-                                let v = client.notifySoundVolume
-                                press(action: "setting", value: "notify.sound.volume=\(v)")
-                            }
-                        }
-                    )
-                    .tint(BackplaneDesign.accent)
-                    .accessibilityIdentifier("notify.sound.volume")
-                    .onAppear { client.notifySoundVolume = curVol }
-                    .onChange(of: curVol) { _, v in client.notifySoundVolume = v }
-                }
-
-                DLine()
-
-                // 3. Devices & delivery
-                HStack(spacing: 8) {
-                    DHeading(text: Tr.k("push.ui.sec.devices"))
-                    Spacer()
-                    Text(Tr.k(PushNotifyHelpers.transportKey(for: st.transport)))
-                        .dmono(11)
-                        .foregroundStyle(st.transport == "unconfigured" ? BackplaneDesign.warn : BackplaneDesign.ok)
-                        .accessibilityIdentifier("notify.transport")
-                }
-                .id("notify.devices")
-
-                if st.transport == "unconfigured" {
-                    Text(Tr.k("push.ui.err.apnsunconfigured"))
-                        .dui(12)
-                        .foregroundStyle(BackplaneDesign.dim)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(BackplaneDesign.panel)
-                        .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(BackplaneDesign.warn, lineWidth: 1))
-                        .clipShape(RoundedRectangle(cornerRadius: DRadius.control))
-                        .accessibilityIdentifier("notify.transport.unconfigured")
-                }
-
-                if st.devices.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(Tr.k("push.ui.devices.empty.mobile.title")).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text)
-                        Text(Tr.k("push.ui.devices.empty.mobile.note")).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(BackplaneDesign.panel)
-                    .clipShape(RoundedRectangle(cornerRadius: DRadius.control))
-                    .accessibilityIdentifier("notify.devices.empty")
-                } else {
-                    ForEach(st.devices) { dev in
-                        deviceCard(dev)
-                    }
-                }
-
-                // Send test notification
-                HStack(spacing: 10) {
-                    Button(streamed(client.notify.testBusy ? Tr.k("push.ui.test.sending") : Tr.k("push.ui.test.btn"))) {
-                        Task { await client.notify.sendTest(force: false) }
-                    }
-                    .buttonStyle(DButton(primary: !st.devices.isEmpty))
-                    .disabled(client.notify.testBusy || st.devices.isEmpty)
-                    .accessibilityIdentifier("notify.test.btn")
-                }
-                .id("notify.test")
-                if st.devices.isEmpty {
-                    Text(Tr.k("push.ui.test.disabled.nodevices")).dui(12).foregroundStyle(BackplaneDesign.dim)
-                }
-                if !client.notify.testError.isEmpty {
-                    Text(client.notify.testError).dui(12).foregroundStyle(BackplaneDesign.bad)
-                } else if let res = client.notify.testResult {
-                    testResultView(res)
-                }
+                volumeGroup(st)
+                devicesGroup(st)
+                testSection(st)
             } else {
                 // Fallback for older hubs that only expose notify.page
                 DPageRows(title: Tr.t("Notifications"), idPrefix: "notify", rows: client.notify.rows, empty: Tr.t("Not connected")) { _, b, fields in
@@ -530,10 +403,99 @@ struct DataNotifySection: View {
             // the Enterprise account: a hub with no APNs key of its own sends this phone's alerts through it
             EnterpriseAccountView(client: client, showHubs: false)
         }
+        .kitHaptic(.pick, trigger: pickTick)
         .task(id: client.conn) { if client.conn == .online { await client.notify.load() } }
         .alert(Tr.t("Notifications"), isPresented: Binding(get: { refusal != nil }, set: { if !$0 { refusal = nil } })) {
             Button(Tr.k("common.close"), role: .cancel) { refusal = nil }
         } message: { Text(Tr.t(refusal ?? "")) }
+    }
+
+    // MARK: - 1. Categories
+
+    @ViewBuilder
+    private func categoriesGroup(_ st: PushStatusReply) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            if st.all_off || PushNotifyHelpers.areAllOff(st.settings) {
+                DCalloutBanner(
+                    tone: .warn,
+                    symbol: "bell.slash.fill",
+                    title: Tr.k("push.ui.all.off.title")
+                )
+                .accessibilityIdentifier("notify.all.off")
+            }
+
+            DInsetGroup(header: Tr.k("push.ui.sec.categories")) {
+                ForEach(Array(PushNotifyHelpers.categories.enumerated()), id: \.element.id) { idx, cat in
+                    if idx > 0 { DInsetDivider() }
+                    let isOn = PushNotifyHelpers.isCategoryOn(st.settings, cat)
+                    let catKey = cat.key
+                    let setAction = "setting"
+                    Toggle(isOn: Binding(
+                        get: { isOn },
+                        set: { v in
+                            pickTick += 1
+                            press(action: setAction, value: "\(catKey)=\(v ? "on" : "off")")
+                        }
+                    )) {
+                        Text(Tr.k(cat.titleKey))
+                            .font(Kit.TypeRole.row)
+                            .foregroundStyle(Kit.ink)
+                    }
+                    .toggleStyle(.switch)
+                    .tint(Kit.accent)
+                    .padding(.horizontal, Kit.Space.gutter)
+                    .padding(.vertical, Kit.Space.small + 2)
+                    .frame(minHeight: Kit.touch)
+                    .accessibilityIdentifier("notify.cat.\(cat.key)")
+                }
+            }
+        }
+    }
+
+    // MARK: - 2. Active on desktop / web
+
+    @ViewBuilder
+    private func desktopActiveGroup(_ st: PushStatusReply) -> some View {
+        let curTimeout = PushNotifyHelpers.normalizeTimeout(st.timeout_s)
+        let timeoutBinding = Binding<String>(
+            get: { curTimeout },
+            set: { v in
+                pickTick += 1
+                press(action: "setting", value: "notify.desk.timeout.s=\(v)")
+            }
+        )
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            DInsetGroup(
+                header: Tr.k("push.ui.timeout.label"),
+                footer: curTimeout == "0" ? Tr.k("push.ui.timeout.off.note") : Tr.k("push.ui.timeout.note"),
+                contentPadding: Kit.Space.medium
+            ) {
+                if typeSize.isAccessibilitySize {
+                    FlowRow(spacing: Kit.Space.small) {
+                        ForEach(PushNotifyHelpers.timeoutPresets, id: \.value) { preset in
+                            Button(streamed(Tr.k(preset.key))) {
+                                timeoutBinding.wrappedValue = preset.value
+                            }
+                            .buttonStyle(KitButton(kind: curTimeout == preset.value ? .filled : .tinted))
+                            .accessibilityAddTraits(curTimeout == preset.value ? .isSelected : [])
+                        }
+                    }
+                } else {
+                    Picker(Tr.k("push.ui.timeout.label"), selection: timeoutBinding) {
+                        ForEach(PushNotifyHelpers.timeoutPresets, id: \.value) { preset in
+                            Text(Tr.k(preset.key)).tag(preset.value)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+            .id("notify.timeout")
+            .accessibilityIdentifier("notify.timeout")
+
+            if (st.any_active && curTimeout != "0") || st.deferred_count > 0 {
+                activeSummary(st, curTimeout: curTimeout)
+            }
+        }
     }
 
     private func activeSummary(_ st: PushStatusReply, curTimeout: String) -> some View {
@@ -549,18 +511,106 @@ struct DataNotifySection: View {
                 parts.append(Tr.f("push.ui.active.deferred", ["count": String(st.deferred_count)]))
             }
         }
-        return Text(parts.joined(separator: " · "))
-            .dmono(11)
-            .foregroundStyle(BackplaneDesign.dim)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(BackplaneDesign.panel)
-            .clipShape(RoundedRectangle(cornerRadius: DRadius.control))
+        return DCalloutBanner(
+            tone: .accent,
+            symbol: kind == "web" ? "globe" : "desktopcomputer",
+            title: parts.joined(separator: " · ")
+        )
+    }
+
+    // MARK: - Volume
+
+    @ViewBuilder
+    private func volumeGroup(_ st: PushStatusReply) -> some View {
+        let storedVol = Int(st.settings["notify.sound.volume"] ?? "") ?? client.notifySoundVolume
+        let curVol = max(0, min(100, storedVol))
+        DInsetGroup(contentPadding: Kit.Space.gutter) {
+            VStack(alignment: .leading, spacing: Kit.Space.small) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(Tr.k("settings.notify.volume"))
+                        .font(Kit.TypeRole.row)
+                        .foregroundStyle(Kit.ink)
+                    Spacer()
+                    Text("\(client.notifySoundVolume)%")
+                        .dmono(12, bold: true)
+                        .foregroundStyle(Kit.secondary)
+                        .monospacedDigit()
+                }
+                HStack(spacing: Kit.Space.medium) {
+                    Image(systemName: "speaker.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Kit.tertiary)
+                        .accessibilityHidden(true)
+                    Slider(
+                        value: Binding(
+                            get: { Double(client.notifySoundVolume) },
+                            set: { v in client.notifySoundVolume = max(0, min(100, Int((v / 5.0).rounded() * 5))) }
+                        ),
+                        in: 0...100,
+                        step: 5,
+                        onEditingChanged: { editing in
+                            if !editing {
+                                let v = client.notifySoundVolume
+                                press(action: "setting", value: "notify.sound.volume=\(v)")
+                            }
+                        }
+                    )
+                    .tint(Kit.accent)
+                    .accessibilityIdentifier("notify.sound.volume")
+                    Image(systemName: "speaker.wave.3.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Kit.tertiary)
+                        .accessibilityHidden(true)
+                }
+            }
+            .onAppear { client.notifySoundVolume = curVol }
+            .onChange(of: curVol) { _, v in client.notifySoundVolume = v }
+        }
+    }
+
+    // MARK: - 3. Devices & delivery
+
+    @ViewBuilder
+    private func devicesGroup(_ st: PushStatusReply) -> some View {
+        let transportStatus: KitStatus = st.transport == "unconfigured" ? .waiting : .done
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            if st.transport == "unconfigured" {
+                DCalloutBanner(
+                    tone: .warn,
+                    symbol: "exclamationmark.triangle.fill",
+                    title: Tr.k("push.ui.err.apnsunconfigured")
+                )
+                .accessibilityIdentifier("notify.transport.unconfigured")
+            }
+
+            DInsetGroup(
+                header: Tr.k("push.ui.sec.devices"),
+                count: st.devices.isEmpty ? nil : st.devices.count,
+                trailingStatus: transportStatus,
+                trailingWord: Tr.k(PushNotifyHelpers.transportKey(for: st.transport)),
+                trailingId: "notify.transport"
+            ) {
+                if st.devices.isEmpty {
+                    DStateView(
+                        symbol: "iphone.slash",
+                        title: Tr.k("push.ui.devices.empty.mobile.title"),
+                        detail: Tr.k("push.ui.devices.empty.mobile.note"),
+                        compact: true
+                    )
+                    .accessibilityIdentifier("notify.devices.empty")
+                } else {
+                    ForEach(Array(st.devices.enumerated()), id: \.element.id) { idx, dev in
+                        if idx > 0 { DInsetDivider() }
+                        deviceRow(dev)
+                    }
+                }
+            }
+            .id("notify.devices")
+        }
     }
 
     @ViewBuilder
-    private func deviceCard(_ dev: PushDeviceDiag) -> some View {
+    private func deviceRow(_ dev: PushDeviceDiag) -> some View {
         let hasErr = dev.last_status == "error" || dev.last_status == "dead" || !dev.last_raw_code.isEmpty
         let regStr = Tr.push_ui_device_registered(time: PushNotifyHelpers.relativeTime(epoch: dev.registered_at))
         let lastStr = dev.last_at > 0
@@ -569,66 +619,99 @@ struct DataNotifySection: View {
                 time: PushNotifyHelpers.relativeTime(epoch: dev.last_at)
             )
             : Tr.k("push.ui.device.last.none")
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 8) {
-                VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
+            HStack(alignment: .top, spacing: Kit.Space.medium) {
+                Image(systemName: dev.platform == "android" ? "smartphone" : "iphone")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(hasErr ? Kit.bad : Kit.secondary)
+                    .frame(width: 24, alignment: .center)
+                    .padding(.top, 2)
+                    .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: Kit.Space.tight) {
                     Text(PushNotifyHelpers.displayDeviceName(dev.name))
-                        .dui(14, weight: .semibold)
-                        .foregroundStyle(BackplaneDesign.text)
+                        .font(Kit.TypeRole.rowStrong)
+                        .foregroundStyle(Kit.ink)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 6) {
+                    HStack(spacing: Kit.Space.small) {
                         Text(dev.platform == "android" ? Tr.k("push.ui.platform.android") : Tr.k("push.ui.platform.ios"))
-                            .dmono(10)
-                            .foregroundStyle(BackplaneDesign.dim)
+                            .font(Kit.TypeRole.meta)
+                            .foregroundStyle(Kit.secondary)
                         Text(Tr.k(PushNotifyHelpers.envKey(for: dev.env)))
-                            .dmono(10)
-                            .foregroundStyle(dev.env == "sandbox" ? BackplaneDesign.warn : BackplaneDesign.dim)
+                            .dmono(11)
+                            .foregroundStyle(dev.env == "sandbox" ? Kit.warn : Kit.tertiary)
+                        if dev.mute {
+                            KitStatusLabel(status: .waiting, word: Tr.k("push.ui.device.muted"))
+                        }
                     }
+                    Text("\(regStr) · \(lastStr)")
+                        .font(Kit.TypeRole.meta)
+                        .foregroundStyle(Kit.tertiary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
                 Button(streamed(dev.mute ? Tr.k("push.ui.device.unmute.btn") : Tr.k("push.ui.device.mute.btn"))) {
+                    pickTick += 1
                     press(action: "notify-mute", value: "\(dev.handle)=\(dev.mute ? "off" : "on")")
                 }
-                .buttonStyle(DButton())
+                .buttonStyle(.kitTinted)
             }
-            Text("\(regStr) · \(lastStr)\(dev.mute ? " · " + Tr.k("push.ui.device.muted") : "")")
-                .dmono(11)
-                .foregroundStyle(BackplaneDesign.dim)
-                .fixedSize(horizontal: false, vertical: true)
+
             if hasErr {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Tr.k(PushNotifyHelpers.errorKey(forRawCode: dev.last_raw_code)))
-                        .dui(12)
-                        .foregroundStyle(BackplaneDesign.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if !dev.last_raw_code.isEmpty {
-                        Text(Tr.push_ui_err_code(code: dev.last_raw_code))
-                            .dmono(10)
-                            .foregroundStyle(BackplaneDesign.dim)
-                    }
-                }
-                .padding(8)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(BackplaneDesign.background)
-                .clipShape(RoundedRectangle(cornerRadius: DRadius.control))
+                DCalloutBanner(
+                    tone: .bad,
+                    symbol: "xmark.octagon.fill",
+                    title: Tr.k(PushNotifyHelpers.errorKey(forRawCode: dev.last_raw_code)),
+                    detail: dev.last_raw_code.isEmpty ? "" : Tr.push_ui_err_code(code: dev.last_raw_code)
+                )
             }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BackplaneDesign.panel)
-        .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(hasErr ? BackplaneDesign.bad : BackplaneDesign.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: DRadius.control))
+        .padding(.horizontal, Kit.Space.gutter)
+        .padding(.vertical, Kit.Space.medium)
         .accessibilityIdentifier("notify.device.\(dev.handle)")
+    }
+
+    // MARK: - Send test notification
+
+    @ViewBuilder
+    private func testSection(_ st: PushStatusReply) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            Button(streamed(client.notify.testBusy ? Tr.k("push.ui.test.sending") : Tr.k("push.ui.test.btn"))) {
+                Task { await client.notify.sendTest(force: false) }
+            }
+            .buttonStyle(KitButton(kind: st.devices.isEmpty ? .tinted : .filled, wide: true))
+            .disabled(client.notify.testBusy || st.devices.isEmpty)
+            .accessibilityIdentifier("notify.test.btn")
+            .id("notify.test")
+
+            if st.devices.isEmpty {
+                Text(Tr.k("push.ui.test.disabled.nodevices"))
+                    .font(Kit.TypeRole.meta)
+                    .foregroundStyle(Kit.secondary)
+                    .padding(.horizontal, Kit.Space.tight)
+            }
+
+            if !client.notify.testError.isEmpty {
+                DCalloutBanner(tone: .bad, symbol: "xmark.octagon.fill", title: client.notify.testError)
+            } else if let res = client.notify.testResult {
+                testResultView(res)
+            }
+        }
     }
 
     @ViewBuilder
     private func testResultView(_ res: PushTestReply) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
             if res.suppressed {
                 let supMsg = PushNotifyHelpers.reasonKey(for: res.reason_code).map { Tr.k($0) } ?? Tr.k("push.ui.test.suppressed")
-                Text(supMsg).dui(12).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)
-                Button(Tr.k("push.ui.test.anyway")) { Task { await client.notify.sendTest(force: true) } }
-                    .buttonStyle(DButton(primary: true))
+                DCalloutBanner(
+                    tone: .warn,
+                    symbol: "bell.slash.fill",
+                    title: supMsg,
+                    actionLabel: Tr.k("push.ui.test.anyway"),
+                    onAction: { Task { await client.notify.sendTest(force: true) } }
+                )
             } else {
                 let summary: String = {
                     if res.sent > 0 && res.failed > 0 {
@@ -639,23 +722,22 @@ struct DataNotifySection: View {
                         return Tr.f("push.ui.test.sent", ["count": String(res.sent)])
                     }
                 }()
-                Text(summary)
-                    .dui(12, weight: .medium)
-                    .foregroundStyle(res.failed > 0 ? BackplaneDesign.bad : BackplaneDesign.ok)
-                ForEach(res.results) { r in
-                    let base = "\(PushNotifyHelpers.displayDeviceName(r.name)): \(Tr.k(PushNotifyHelpers.statusKey(for: r.status)))"
-                    let line = r.raw_code.isEmpty
-                        ? base
-                        : "\(base) — \(Tr.k(PushNotifyHelpers.errorKey(forRawCode: r.raw_code))) (\(Tr.push_ui_err_code(code: r.raw_code)))"
-                    Text(line).dmono(11).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: Kit.Space.small) {
+                    KitStatusLabel(status: res.failed > 0 ? .failed : .done, word: summary)
+                    ForEach(res.results) { r in
+                        let base = "\(PushNotifyHelpers.displayDeviceName(r.name)): \(Tr.k(PushNotifyHelpers.statusKey(for: r.status)))"
+                        let line = r.raw_code.isEmpty
+                            ? base
+                            : "\(base) — \(Tr.k(PushNotifyHelpers.errorKey(forRawCode: r.raw_code))) (\(Tr.push_ui_err_code(code: r.raw_code)))"
+                        Text(line)
+                            .dmono(11)
+                            .foregroundStyle(Kit.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
+                .kitCard()
             }
         }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BackplaneDesign.panel)
-        .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(res.suppressed ? BackplaneDesign.warn : BackplaneDesign.line, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: DRadius.control))
         .accessibilityIdentifier("notify.test.result")
     }
 }
