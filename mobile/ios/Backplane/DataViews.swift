@@ -369,6 +369,7 @@ struct DataThreadsView: View {
     @Binding var path: NavigationPath
     /// The whole list on one column; the list beside an open page; the sidebar's slim form, icons alone; or the page column itself, which opens its
     /// pages and shows a welcome until then.
+    @Environment(\.barEdge) private var barEdge
     enum Role { case stack, sidebar, rail, detail }
     var role = Role.stack
     @Environment(DuoDeck.self) private var deck: DuoDeck?
@@ -512,7 +513,7 @@ struct DataThreadsView: View {
             DataNoProviderBanner(client: client)
             if showBanner && !client.hasCachedSidebar { DataConnectionBanner(client: client) }
             // the sidebar's main actions, each a labelled button of its own; Search puts its field in their place while it is used
-            if !searching { if role == .sidebar { sidebarActions } else if !dense { actionBar } } // (dense: in the head's own row)
+            if !searching { if role == .sidebar { sidebarActions } else if !dense && !barAtSide { actionBar } } // (dense: in the head's own row)
             if searching || (!sectioned && client.has("search") && (client.conn == .online || !client.projects.isEmpty)) {
                 HStack(spacing: 8) {
                     if client.has("search") {
@@ -539,7 +540,8 @@ struct DataThreadsView: View {
         .onAppear { client.markFirstPaint("sidebar") }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
-        .toolbar(.hidden, for: .navigationBar)) // (homeHead is the bar)
+        .toolbar(barAtSide ? .visible : .hidden, for: .navigationBar) // (homeHead is the bar where the system's would take a row)
+        .toolbar { if barAtSide { sideItems } })
     }
 
     @ViewBuilder private var newMenu: some View {
@@ -608,6 +610,21 @@ struct DataThreadsView: View {
                 .accessibilityLabel(Tr.t("Settings")).accessibilityIdentifier("data.settings")
         }
     }
+    /// The cover of a Duo: the four actions in the system's bar at the side, and the machine alone at the head of the list.
+    private var barAtSide: Bool { barEdge != nil && role == .stack }
+    @ToolbarContentBuilder private var sideItems: some ToolbarContent {
+        ToolbarItem(placement: .finishing) { Menu { newMenu } label: { Label(Tr.t("New"), systemImage: "plus") }.accessibilityIdentifier("data.new") }
+        if client.has("search") {
+            ToolbarItem(placement: .topBarTrailing) { Button { searching = true; searchFocus = true } label: { Label(Tr.t("Search"), systemImage: "magnifyingglass") }.accessibilityIdentifier("data.home.search") }
+        }
+        if sectioned, let b = bub {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { path.append(b.thread) } label: { Label(streamed(b.name), systemImage: botNeeds(b) ? "exclamationmark.bubble" : "bubble.left.and.bubble.right") }
+                    .accessibilityValue(Tr.t(botStatusInfo(b).word)).accessibilityIdentifier("data.home.bub")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) { Button { path.append(DPage(name: "settings")) } label: { Label(Tr.t("Settings"), systemImage: "gearshape") }.accessibilityIdentifier("data.settings") }
+    }
     private func actionIcon(_ name: String, _ color: Color) -> some View {
         Image(systemName: name).font(.system(size: 18, weight: .medium)).foregroundStyle(color)
     }
@@ -662,8 +679,8 @@ struct DataThreadsView: View {
                 sidebarConnStatus.frame(minHeight: 44)
                 // (beside an open page Bub's row and the Crew section are always on show)
                 if role == .sidebar { DuoSidebarToggle() } else {
-                    if dense { headActions }
-                    if sectioned, !dense || (deck?.layout.size.width ?? 0) >= DuoDensity.headWithCrew { crewPill }
+                    if dense && !barAtSide { headActions }
+                    if sectioned, !dense || barAtSide || (deck?.layout.size.width ?? 0) >= DuoDensity.headWithCrew { crewPill }
                 }
             }.fixedSize()
         }
@@ -2445,13 +2462,13 @@ struct DataThreadView: View {
     @State private var room = ComposerShape.Room.medium
     /// The software keyboard is up, whichever field has it.
     @State private var typing = false
-    /// The system's bar was asked to stand in the side strip and took a row at the top all the same.
-    @State private var barOnTop = false
+    @Environment(\.barEdge) private var barEdge
     private var shape: ComposerShape { ComposerShape(room: room, typing: typing, dense: dense) }
-    /// The bar's buttons go into the strip at the side, where they cost no height (not with the viewer between the thread and that strip).
-    private var barAtSide: Bool { dense && deck?.sideStrip == true && !barOnTop && deck?.isOpen(id) != true }
+    /// The system's bar stands at the side, where it costs no height: Back, the viewer and the thread's menu are in it, and only the title is on the page.
+    private var barAtSide: Bool { barEdge != nil }
     /// The page draws its own head: none while typing on a screen held on its side, where the keyboard leaves about 300 pt to read in.
     private var ownBar: Bool { dense && !barAtSide && !(typing && deck?.landscape == true) }
+    private var ownTitle: Bool { barAtSide && !(typing && deck?.landscape == true) }
     private var designSession: DesignSession { deck?.session(id) ?? ownSession }
     /// The viewer: beside the conversation where there is room for both, else over it.
     private func viewerPressed() { if let deck, deck.wide { deck.togglePane(id) } else { openViewer = true } }
@@ -2757,6 +2774,10 @@ struct DataThreadView: View {
     private var threadContent: AnyView {
         AnyView(VStack(spacing: 0) {
             if ownBar { DuoBar(back: { dismiss() }) { threadTitle } tools: { threadTools } }
+            else if ownTitle {
+                HStack(spacing: 8) { threadTitle.frame(maxWidth: .infinity, alignment: .leading); DataSandboxBadge(client: client, thread: id, state: thread?.state ?? ""); if client.streamer { StreamerBadge(compact: true) } }
+                    .padding(.horizontal, 12).frame(minHeight: 44).background(BackplaneDesign.panel.ignoresSafeArea(edges: .top)).overlay(alignment: .bottom) { DLine() }
+            }
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
             liveBanner
@@ -2902,7 +2923,7 @@ struct DataThreadView: View {
     }
 
     private var threadTitle: some View {
-        VStack(alignment: dense ? .leading : .center, spacing: 1) {
+        VStack(alignment: dense || barAtSide ? .leading : .center, spacing: 1) {
             Text(thread?.title.isEmpty == false ? thread!.title : Tr.t("Thread"))
                 .dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).minimumScaleFactor(client.streamer ? 0.85 : 1).allowsTightening(true).truncationMode(.tail)
             if let t = thread {
@@ -2945,7 +2966,10 @@ struct DataThreadView: View {
     }
 
     private var threadMenu: some View {
-        Menu {
+        Menu { threadMenuItems } label: { Image(systemName: "ellipsis").foregroundStyle(BackplaneDesign.dim).frame(width: 40, height: 44).contentShape(Rectangle()) }
+            .accessibilityLabel(Tr.t("Thread actions")).accessibilityIdentifier("data.thread.more")
+    }
+    @ViewBuilder private var threadMenuItems: some View {
             if client.has("viewers") {
                 Button(Tr.t("Viewer"), systemImage: "square.grid.2x2") { viewerPressed() }.accessibilityIdentifier("data.thread.viewer")
             }
@@ -2968,8 +2992,6 @@ struct DataThreadView: View {
             if let t = thread, client.has("actions") {
                 DataThreadActions(client: client, thread: t, renaming: $renaming, deleting: $deleting)
             }
-        } label: { Image(systemName: "ellipsis").foregroundStyle(BackplaneDesign.dim).frame(width: 40, height: 44).contentShape(Rectangle()) }
-            .accessibilityLabel(Tr.t("Thread actions")).accessibilityIdentifier("data.thread.more")
     }
 
     /// Beside the conversation the button stays lit while the viewer is open: the same press puts it away.
@@ -3001,11 +3023,9 @@ struct DataThreadView: View {
     private var threadNavigation: AnyView {
         AnyView(threadWithUpdates
         .background(BackplaneDesign.background)
-        .navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(true)
+        .navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(!barAtSide || BarLeading.first(deck))
         .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         .toolbar(dense && !barAtSide ? .hidden : .visible, for: .navigationBar) // (dense: DuoBar at the head of threadContent)
-        .onGeometryChange(for: CGFloat.self) { $0.safeAreaInsets.top } action: { top in if barAtSide, top >= (deck?.layout.top ?? 0) + 30 { barOnTop = true } }
-        .onChange(of: deck?.sideStrip) { barOnTop = false }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
             guard let frame = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             let up = ComposerShape.typing(keyboard: frame, screen: (n.object as? UIScreen ?? .main).bounds)
@@ -3013,16 +3033,35 @@ struct DataThreadView: View {
         }
         // Run in terminal in this chat (a project's thread, a bot's chat, the uberbot's): its own shell (term.new {chat})
         .environment(\.runInTerminal, dRunIn(client, chat: ChatTerm.key(thread: id), title: thread?.title ?? ""))
-        .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                DuoLeading { dismiss() }
-            }.dflat()
-            ToolbarItem(placement: .principal) {
-                threadTitle
-            }.dflat()
-            // one item, not one each: the bar puts a gap around every item, and four of them left a compact phone's title a few letters
-            ToolbarItem(placement: .topBarTrailing) { threadTools }.dflat()
-        })
+        .toolbar { if barAtSide { sideItems } else { topItems } }
+        .barOverflow(barAtSide) { threadMenuItems })
+    }
+
+    @ToolbarContentBuilder private var topItems: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            DuoLeading { dismiss() }
+        }.dflat()
+        ToolbarItem(placement: .principal) {
+            threadTitle
+        }.dflat()
+        // one item, not one each: the bar puts a gap around every item, and four of them left a compact phone's title a few letters
+        ToolbarItem(placement: .topBarTrailing) { threadTools }.dflat()
+    }
+    /// The bar at the side: an item each, as the system stacks them, with the thread's other actions in the system's own menu.
+    @ToolbarContentBuilder private var sideItems: some ToolbarContent {
+        BarLeading(deck: deck)
+        if client.has("viewers") && !client.streamer {
+            ToolbarItem(placement: .topBarTrailing) {
+                Toggle(isOn: Binding(get: { deck?.isOpen(id) == true }, set: { _ in viewerPressed() })) { Label(Tr.t("Viewer"), systemImage: deck?.wide == true ? "rectangle.split.2x1" : "square.grid.2x2") }
+                    .tint(BackplaneDesign.accent).accessibilityIdentifier("data.thread.design")
+            }.keptInBar()
+        }
+        if running {
+            ToolbarItem(placement: .topBarTrailing) { Button { Task { await client.interrupt(id) } } label: { Label(Tr.t("Stop"), systemImage: "stop.fill") }.accessibilityIdentifier("data.thread.stop.bar") }
+        }
+        if let b = buy {
+            ToolbarItem(placement: .topBarTrailing) { Button { startBuy() } label: { Label(streamed(Tr.t(b.label)), systemImage: "cart") }.disabled(buying).accessibilityIdentifier("data.thread.buy") }
+        }
     }
 
     private var threadDestinations: AnyView {

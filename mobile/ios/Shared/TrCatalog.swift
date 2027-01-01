@@ -7406,10 +7406,28 @@ duo.split.half	Half	半分	Mitad
 duo.viewer.close	Close viewer	ビューアを閉じる	Cerrar visor
 viewer.box	Box select	範囲選択	Selección por recuadro
 viewer.box.attach	Attach selection	選択を添付	Adjuntar selección
+viewer.box.attached	Added to the message	メッセージに追加しました	Añadido al mensaje
 viewer.box.drop	Remove selection	選択を外す	Quitar selección
 viewer.box.ask	What should change here?	ここをどう変更しますか？	¿Qué debe cambiar aquí?
 viewer.box.none	Nothing is selected	何も選択されていません	No hay nada seleccionado
 viewer.box.nopicture	The message has four pictures already, so this one was left out	メッセージにはすでに画像が4枚あるため、この画像は添付されませんでした	El mensaje ya tiene cuatro imágenes, así que esta quedó fuera
+viewer.mode.select	Select	選択	Seleccionar
+viewer.mode.text	Text box	テキストボックス	Cuadro de texto
+viewer.mode.more	More tools	その他のツール	Más herramientas
+viewer.mode.move.hint	One finger moves the view · two fingers zoom	1本指で移動 · 2本指で拡大・縮小	Un dedo mueve la vista · dos dedos amplían
+viewer.mode.turn.hint	One finger turns the model · two fingers move and zoom	1本指で回転 · 2本指で移動と拡大・縮小	Un dedo gira el modelo · dos dedos mueven y amplían
+viewer.mode.select.hint	Drag a box, or tap a part	ドラッグで囲むか、部品をタップ	Arrastra un recuadro o toca una pieza
+viewer.mode.tap.hint	Tap a part to see what it is	部品をタップすると内容が表示されます	Toca una pieza para ver qué es
+viewer.mode.text.hint	Tap where the text goes	テキストを置く場所をタップ	Toca donde va el texto
+viewer.mode.box.hint	Tap or drag to draw a box	タップまたはドラッグで枠を描く	Toca o arrastra para dibujar un recuadro
+viewer.mode.arrow.hint	Tap what the arrow points at, or drag	矢印で指す場所をタップ、またはドラッグ	Toca lo que señala la flecha, o arrastra
+viewer.mode.pin.hint	Tap to drop a pin	タップでピンを置く	Toca para poner un marcador
+viewer.mode.zone.hint	Trace around the area	範囲をなぞって囲む	Traza el contorno de la zona
+viewer.mark.words	Type here	ここに入力	Escribe aquí
+viewer.mark.edit	Edit text	テキストを編集	Editar texto
+viewer.mark.smaller	Smaller text	文字を小さく	Texto más pequeño
+viewer.mark.larger	Larger text	文字を大きく	Texto más grande
+viewer.mark.clear	Remove all marks	すべてのマークを削除	Quitar todas las marcas
 viewer.live.edit	Editing	編集中	Editando
 viewer.live.move	Moving	移動中	Moviendo
 viewer.live.route	Routing	配線中	Trazando

@@ -1,4 +1,5 @@
 import {Redline, type PostMarkup} from "./redline";
+import type { MarkHand } from "./mark-hand";
 // Canvas2D renderer for Backplane 2D plots: Board, Schematic, Gerbers, and Gerber Compare.
 // Mirrors native/gpui/src/screens/plotview.rs — hub decides chunk order, colors, and layer masks;
 // this renderer is a pure camera + hit-tester with zero idle repaint loops.
@@ -317,6 +318,8 @@ export interface PickHit {
 export interface Plot2DCallbacks {
   onMarkup?: PostMarkup;
   markupKey?: () => string;
+  /** On a phone: the modes and marks by thumb, in place of the desktop's markup bar. */
+  hand?: ((plot: Plot2DViewer) => MarkHand) | null;
   onPick?: (hit: PickHit | null) => void;
   onSheet?: (id: string) => void;
   onUserMove?: () => void;
@@ -335,12 +338,21 @@ function rgbCss(color: number, alpha: number): string {
 
 export class Plot2DViewer {
   private markup?:Redline;
+  hand?: MarkHand;
+  /** The camera as viewer.redline takes it. */
+  camera() {
+    return {
+      key: this.cbs.markupKey?.() ?? this.frame?.key ?? "", size: [this.canvas.clientWidth, this.canvas.clientHeight] as [number, number],
+      scale: this.scale * 1000, center: [this.cx / 1000, this.cy / 1000] as [number, number], light: this.lightTheme, ...this.masks,
+      off: this.masks.off >>> 0, dim: this.masks.dim >>> 0,
+    };
+  }
   dockMarkup(toolbar?: HTMLElement) { this.markup?.dock(toolbar); }
-  private canvas: HTMLCanvasElement;
+  canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private layerCanvas: HTMLCanvasElement;
   private layerCtx: CanvasRenderingContext2D;
-  private frame: Plot2DFrame | null = null;
+  frame: Plot2DFrame | null = null;
   private masks: LayerMasks = { off: 0, dim: 0, lift: NO_LIFT };
   private highlights = new Set<string>();
   private lightTheme = false;
@@ -366,14 +378,14 @@ export class Plot2DViewer {
   private toolDragging = false;
 
   // Camera: world (µm) -> screen CSS px: sx = (wx - cx) * scale + w/2
-  private cx = 0;
-  private cy = 0;
-  private scale = 1e-4;
+  cx = 0;
+  cy = 0;
+  scale = 1e-4;
   private fitScale = 1e-4;
   private fittedKey = "";
   private fitW = 0;
   private fitH = 0;
-  private userMoved = false;
+  userMoved = false;
   private dirty = false;
   private rafId = 0;
 
@@ -403,11 +415,8 @@ export class Plot2DViewer {
     if (!lctx) throw new Error("Offscreen Canvas2D unavailable");
     this.layerCtx = lctx;
 
-    if(cbs.onMarkup)this.markup=new Redline(this.canvas,()=>({
-      key:cbs.markupKey?.()??this.frame?.key??"",size:[this.canvas.clientWidth,this.canvas.clientHeight],
-      scale:this.scale*1000,center:[this.cx/1000,this.cy/1000],light:this.lightTheme,...this.masks,
-      off:this.masks.off>>>0,dim:this.masks.dim>>>0
-    }),()=>this.scheduleDraw(),cbs.onMarkup);
+    if (cbs.hand) this.hand = cbs.hand(this);
+    else if (cbs.onMarkup) this.markup = new Redline(this.canvas, () => this.camera(), () => this.scheduleDraw(), cbs.onMarkup);
     this.resizeObs = new ResizeObserver(() => this.scheduleDraw());
     this.resizeObs.observe(this.canvas);
 
@@ -439,6 +448,7 @@ export class Plot2DViewer {
     } else {
       this.scheduleDraw();
     }
+    this.hand?.shown();
   }
 
   setLayers(masks: LayerMasks): void {
@@ -453,6 +463,7 @@ export class Plot2DViewer {
   }
 
   setToolMode(mode: PlotToolMode): void {
+    this.hand?.toolTaken(mode);
     if (this.toolMode !== mode) {
       this.toolMode = mode;
       this.toolDragging = false;
@@ -655,7 +666,7 @@ export class Plot2DViewer {
     this.scheduleDraw();
   }
 
-  private scheduleDraw(): void {
+  scheduleDraw(): void {
     if (this.dirty) return;
     this.dirty = true;
     this.rafId = requestAnimationFrame(() => {
@@ -663,10 +674,11 @@ export class Plot2DViewer {
       this.rafId = 0;
       this.draw();
       this.markup?.paint(this.ctx);
+      this.hand?.paint();
     });
   }
 
-  private draw(): void {
+  draw(): void {
     const rect = this.canvas.getBoundingClientRect();
     const w = Math.max(1, Math.round(rect.width));
     const h = Math.max(1, Math.round(rect.height));
@@ -1577,9 +1589,10 @@ export class Plot2DViewer {
     if(this.markup?.event(ev))return;
     this.canvas.setPointerCapture(ev.pointerId);
     this.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (this.hand?.down(ev, this.pointers.size)) { this.downKey = this.frame?.key ?? ""; return; }
 
     // In interactive tool modes, left-button drives the active EDA tool; middle/right button pans.
-    if (!this.markup?.drawing && this.toolMode !== "pan" && ev.button === 0 && this.pointers.size === 1) {
+    if (!this.markup?.drawing && this.toolMode !== "pan" && !this.hand && ev.button === 0 && this.pointers.size === 1) {
       this.toolDragging = true;
       this.toolDownPos = { x: ev.clientX, y: ev.clientY, key: this.frame?.key ?? "" };
       this.dragStart = null;
@@ -1607,6 +1620,7 @@ export class Plot2DViewer {
 
   private onPointerMove = (ev: PointerEvent): void => {
     if(this.markup?.event(ev))return;
+    if (this.hand?.move(ev)) { this.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY }); return; }
     const rect = this.canvas.getBoundingClientRect();
     const sx = ev.clientX - rect.left;
     const sy = ev.clientY - rect.top;
@@ -1678,6 +1692,12 @@ export class Plot2DViewer {
 
   private onPointerUp = (ev: PointerEvent): void => {
     if(this.markup?.event(ev))return;
+    const own = this.hand?.up(ev);
+    if (own) {
+      this.pointers.delete(ev.pointerId);
+      if (own === "tap" && this.downKey === (this.frame?.key ?? "")) this.cbs.onPick?.(this.hitTest(...this.hand!.at(ev)));
+      return;
+    }
     if (this.toolDragging) {
       const down = this.toolDownPos;
       this.toolDownPos = null;
@@ -1727,6 +1747,8 @@ export class Plot2DViewer {
       const rect = this.canvas.getBoundingClientRect();
       const sx = ev.clientX - rect.left;
       const sy = ev.clientY - rect.top;
+      if (this.hand?.tapped([sx, sy])) return;
+      if (this.hand?.editsWith(this.toolMode)) { this.emitToolPointer("down", ev); this.emitToolPointer("up", ev); return; }
       if (this.cbs.onViolationClick) {
         const vHit = this.hitTestViolation(sx, sy);
         if (vHit) {
@@ -1778,7 +1800,7 @@ export class Plot2DViewer {
   };
 
   private onDblClick = (ev: MouseEvent): void => {
-    if (this.markup?.drawing) return;
+    if (this.markup?.drawing || (this.hand && this.hand.mode !== "move")) return;
     if (this.toolMode !== "pan" && this.toolMode !== "select") return;
     const now = performance.now();
     if (this.navigatingFrom && now - this.navigatingFrom.at < 600) return;
@@ -1810,6 +1832,7 @@ export class Plot2DViewer {
     this.layerCanvas.width = 0;
     this.layerCanvas.height = 0;
     this.markup?.destroy();
+    this.hand?.destroy();
     this.canvas.remove();
   }
 }

@@ -207,3 +207,8 @@ export function plotOffer(page: string, pcb: boolean, force: boolean, supported:
   }
   return undefined;
 }
+
+/** A phone: a narrow page, or a touch screen that is not a large one. */
+export function phoneHand(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 700px), (pointer: coarse) and (max-width: 1000px)").matches;
+}

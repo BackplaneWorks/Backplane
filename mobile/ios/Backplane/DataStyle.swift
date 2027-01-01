@@ -69,8 +69,11 @@ private struct DBar: ViewModifier {
     var onSubtitleTap: (() -> Void)? = nil
     var subtitleId: String = ""
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.barEdge) private var barEdge
+    @Environment(\.duoClose) private var close
+    @Environment(DuoDeck.self) private var deck: DuoDeck?
     func body(content: Content) -> some View {
-        content.navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(back)
+        content.navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(back && (barEdge == nil || close != nil || BarLeading.first(deck)))
             .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 if DataClient.shared.streamer {
@@ -80,7 +83,10 @@ private struct DBar: ViewModifier {
                         StreamerBadge(compact: width > 100)
                     }.dflat()
                 }
-                if back {
+                if back, barEdge != nil {
+                    // a bar at the side takes items with a word and a symbol; its Back is the system's own
+                    if let close { BarClose(act: close) } else { BarLeading(deck: deck) }
+                } else if back {
                     ToolbarItem(placement: .topBarLeading) {
                         DuoLeading { dismiss() }
                     }.dflat()

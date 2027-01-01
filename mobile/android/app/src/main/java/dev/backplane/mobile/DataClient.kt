@@ -1787,7 +1787,7 @@ object DataClient {
         backToDraft(tid, text)
     }
     /** Words come back into this thread's draft, whatever is on show. */
-    private fun backToDraft(tid: String, text: String) {
+    internal fun backToDraft(tid: String, text: String) {
         val t = Outbox.draft(field(tid).text, text)
         setField(tid, TextFieldValue(t, androidx.compose.ui.text.TextRange(t.length)), typed = false)
     }

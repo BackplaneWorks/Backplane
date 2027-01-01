@@ -36,6 +36,7 @@ import type { KicadWebEditor } from "./kicad-editor";
 import { aeLayerSwatchRgb } from "./ae-theme";
 import type { studio as StudioFn } from "./sexcrandr";
 import type { Solid3DViewer } from "./solid3d";
+import type { HandView } from "./mark-hand";
 
 function viewerBoard(selected?: string, project?: string): string {
   return [selected, project].find(path => path && /\.(kicad_pcb|pcbdoc)$/i.test(path)) ?? "";
@@ -52,6 +53,7 @@ import { newMechPickerState, renderMechPicker, renderMechStrip, type MechCatalog
 import {
   HistoryStripState,
   matchesCompareKey,
+  phoneHand,
   plotOffer,
   SOLID_VIEW_PRESETS,
   type ViewerRef,
@@ -71,6 +73,7 @@ function lazyMod<T>(name: string): Promise<T> {
   })) as Promise<T>;
 }
 const loadKicadEditorMod = () => lazyMod<typeof import("./kicad-editor")>("kicad-editor.js");
+const loadHandMod = () => lazyMod<typeof import("./mark-hand")>("mark-hand.js");
 const loadSolid3dMod = () => lazyMod<typeof import("./solid3d")>("solid3d.js");
 
 interface LayerRow {
@@ -642,6 +645,7 @@ export function mountViewerPane(
   let plot2d: Plot2DViewer | null = null;
   let kicadEditor: KicadWebEditor | null = null;
   let kicadEditMode = true;
+  let editAsked = false; // (the person tapped Edit: then it says why it cannot)
   // The drawn frame is the editor's live scene, so a pick indexes its items (a hub plot indexes its own).
   let liveFrame: Plot2DFrame | null = null;
   let sceneReload = 0;
@@ -1382,13 +1386,14 @@ export function mountViewerPane(
       editBtn.setAttribute("aria-pressed", String(kicadEditMode));
       editBtn.setAttribute("data-testid", "viewer-kicad-edit-btn");
       editBtn.addEventListener("click", () => {
-        kicadEditMode = !kicadEditMode;
+        kicadEditMode = editAsked = !kicadEditMode;
         if (kicadEditMode) {
           mountKicadEditorIfNeeded();
         } else {
           kicadEditor?.destroy();
           kicadEditor = null;
           liveFrame = null;
+          plot2d?.hand?.setEditor(false);
           plot2d?.setToolMode("pan");
           plot2d?.setGhost(null);
           void startWatch(true);
@@ -1833,6 +1838,10 @@ export function mountViewerPane(
     }
   }
 
+  // The modes and marks of a phone are a chunk of their own (mark-hand.ts); this is what it asks this page.
+  let handMod: typeof import("./mark-hand") | null = null;
+  const hand = (view: HandView | Plot2DViewer) => handMod!.markHand(view, api, () => ({ page, threadId, selectedMech, selectedPath, filesInfo, activePlotKey, activeKeys, watchGen, plot2d, solid3d }), clearProbe, setBanner);
+
   function clearStage(): void {
     activePane?.destroy();
     activePane = null;
@@ -1890,7 +1899,9 @@ export function mountViewerPane(
         return out;
       };
       kicadEditor?.destroy();
+      const phone = phoneHand();
       const editor: KicadWebEditor = new Ctor({
+        narrow: phone,
         dockMarkup: bar => targetPlot.dockMarkup(bar),
         hub: api.hub,
         getRoot: () => filesInfo.root || "",
@@ -1921,14 +1932,23 @@ export function mountViewerPane(
             void startWatch(false);
           }
         },
+        // a phone has no room for tools that do nothing: without a scene it keeps the plain viewer, with its modes
+        onSceneFailed: (why) => {
+          if (!phone || !editor.root.hidden || kicadEditor !== editor) return;
+          editor.destroy(); kicadEditor = null; kicadEditMode = false;
+          if (editAsked) setBanner(why, true);
+          renderHeader();
+        },
         onSceneReloaded: (_scene, rawFfi) => {
           if (gen !== watchGen || plot2d !== targetPlot || kicadEditor !== editor) return;
+          if (editor.root.hidden) { editor.root.hidden = false; targetPlot.setToolMode("select"); }
           if (!rawFfi || typeof rawFfi !== "object") return;
           const payload = rawFfi as BloodFfiScenePayload;
           if (Array.isArray(payload.primitives) && payload.primitives.length > 0) {
             const frame = decodeBloodFfiSceneFrame(payload, `blood:${docPath}`);
             liveFrame = frame;
             plot2d.setFrame(frame);
+            plot2d.hand?.setEditor(true);
             editor.root.dataset.live = "1";
             setOverlay("none");
           }
@@ -1936,7 +1956,7 @@ export function mountViewerPane(
       });
       kicadEditor = editor;
       stage.appendChild(editor.root);
-      plot2d.setToolMode("select");
+      if (phone) editor.root.hidden = true; else plot2d.setToolMode("select");
       void kicadEditor.loadScene();
     }).catch(e => {
       if (gen === watchGen) setBanner(String(e), true);
@@ -2075,6 +2095,8 @@ export function mountViewerPane(
     if (page === "3d" || page === "mech" || page === "split") {
       solidP = startSolid();
     }
+    // (without it, a phone keeps the plain view until the next opening asks again)
+    const handP = phoneHand() && page !== "split" ? loadHandMod().catch(() => null) : null;
 
     // Fetch project viewer metadata once per thread. For board and schematic,
     // viewer.watch does not need filesInfo before starting, so ask for both at once.
@@ -2101,6 +2123,7 @@ export function mountViewerPane(
       }
     }
 
+    handMod = handP && await handP;
     if (gen !== watchGen) return;
     if (page === "gerbers" && filesInfo.hasGerbers === false) {
       setOverlay("empty", "No Gerbers in this project", false);
@@ -2122,6 +2145,7 @@ export function mountViewerPane(
           }
         },
         onUserMove: () => void pauseFollowOnUserMove(),
+        hand: handMod && hand,
       });
       viewer.setTheme(light);
       return viewer;
@@ -2293,6 +2317,7 @@ export function mountViewerPane(
     } else if (page === "board" || page === "schematic" || page === "gerbers") {
       plot2d = new Plot2DViewer(stage, {
         markupKey: () => activePlotKey,
+        hand: handMod && hand,
         onMarkup: page==="gerbers" ? undefined : payload=>api.hub.rpc("viewer.redline",{thread:threadId,...payload}),
         onPick: (hit) => {
           if (hit && liveFrame && kicadEditor?.hasScene()) {
@@ -2464,6 +2489,7 @@ export function mountViewerPane(
     if (map.mesh instanceof Uint8Array || map.parts) {
       if (!map.part && !map.parts) recovering.delete(key);
       solid3d?.handleFrame(map);
+      solid3d?.hand?.shown();
       return;
     }
 

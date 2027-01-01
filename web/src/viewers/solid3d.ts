@@ -9,6 +9,8 @@
 import { fnv1a64Hex, type CborValue } from "./cbor";
 import { assetUrl } from "../asset-url";
 import { solidViewAngles, type SolidViewName } from "./viewer-tools";
+import type { HandView, MarkHand } from "./mark-hand";
+import { rayHit, type MarkView, type Pt, type Vec3 } from "./design-marks";
 
 export type SolidWireMode = "off" | "overlay" | "only";
 export type SolidShadeMode = "studio" | "clay" | "normals";
@@ -16,7 +18,11 @@ export type SolidShadeMode = "studio" | "clay" | "normals";
 export interface Solid3DCallbacks {
   onStatus?: (msg: string, streaming?: boolean) => void;
   onUserMove?: () => void;
+  /** On a phone: the modes, and marks that stay where they are put on the model. Given from outside: this chunk is loaded alone. */
+  hand?: ((view: HandView) => MarkHand) | null;
 }
+
+const FOV = (35 * Math.PI) / 180;
 
 interface GpuSubBatch {
   vao: WebGLVertexArrayObject;
@@ -365,6 +371,54 @@ export class Solid3DViewer {
   private pinchDist = 0;
   private resizeObs: ResizeObserver;
   private cbs: Solid3DCallbacks;
+  hand?: MarkHand;
+  /** The corners of what is on show, for the place under a finger (kept only where there are marks). */
+  private corners: Float32Array[] = [];
+  private tapAt: { id: number; x: number; y: number } | null = null;
+
+  /** The camera: what a model point (mm) is multiplied with, its eye and its axes. */
+  private pose(w: number, h: number) {
+    const cp = Math.cos(this.pitch), sp = Math.sin(this.pitch), cy = Math.cos(this.yaw), sy = Math.sin(this.yaw), g = this.target;
+    const eye: Vec3 = [g[0] + this.dist * cp * sy, g[1] - this.dist * cp * cy, g[2] + this.dist * sp];
+    const fwd = normalize3([g[0] - eye[0], g[1] - eye[1], g[2] - eye[2]]);
+    const worldUp: Vec3 = Math.abs(fwd[2]) > 0.99 ? [0, 1, 0] : [0, 0, 1];
+    const right = normalize3(cross3(fwd, worldUp)), up = cross3(right, fwd);
+    const view = new Float32Array([
+      right[0], up[0], -fwd[0], 0,
+      right[1], up[1], -fwd[1], 0,
+      right[2], up[2], -fwd[2], 0,
+      -dot3(right, eye), -dot3(up, eye), dot3(fwd, eye), 1,
+    ]);
+    const near = Math.max(0.01, this.dist * 0.01), far = Math.max(this.dist * 12, this.radius * 24);
+    return { eye, fwd, right, up, mvp: mul4(perspective(FOV, w / h, near, far), view) };
+  }
+  /** The plane through a mark's place that faces the reader, as a flat view in mm. */
+  private lens(anchor?: Vec3): MarkView | null {
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    if (!anchor || !w || !h) return null;
+    const { eye, fwd, right, up } = this.pose(w, h), d: Vec3 = [anchor[0] - eye[0], anchor[1] - eye[1], anchor[2] - eye[2]], depth = dot3(d, fwd);
+    if (depth <= this.dist * 0.01) return null;
+    const scale = h / 2 / Math.tan(FOV / 2) / depth;
+    return { w, h, x: w / 2 + dot3(d, right) * scale, y: h / 2 - dot3(d, up) * scale, scale };
+  }
+  /** The place on the model under a finger; beside it, in the plane the camera turns about. */
+  private place(p: Pt): Vec3 | undefined {
+    const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+    if (!w || !h) return undefined;
+    const { eye, fwd, right, up } = this.pose(w, h), k = Math.tan(FOV / 2) / (h / 2), x = (p[0] - w / 2) * k, y = (h / 2 - p[1]) * k;
+    const d = [0, 1, 2].map((i) => fwd[i] + right[i] * x + up[i] * y) as Vec3;
+    let t = Infinity;
+    for (const c of this.corners) { const hit = rayHit(c, eye, d); if (hit !== null && hit < t) t = hit; }
+    if (t === Infinity) t = this.dist;
+    return [eye[0] + d[0] * t, eye[1] + d[1] * t, eye[2] + d[2] * t];
+  }
+  /** The pose viewer.mech_select takes: for the hub's own points (µm, y down), depth 0 to 1. */
+  hubPose(): number[] {
+    const m = Array.from(this.pose(this.canvas.clientWidth || 1, this.canvas.clientHeight || 1).mvp);
+    for (let c = 0; c < 4; c++) m[c * 4 + 2] = (m[c * 4 + 2] + m[c * 4 + 3]) / 2;
+    return m.map((v, i) => (i < 12 ? (v / 1000) * (i >= 4 && i < 8 ? -1 : 1) : v));
+  }
+  size(): [number, number] { return [this.canvas.clientWidth, this.canvas.clientHeight]; }
 
   constructor(container: HTMLElement, cbs: Solid3DCallbacks = {}) {
     this.cbs = cbs;
@@ -413,6 +467,7 @@ export class Solid3DViewer {
     this.resizeObs = new ResizeObserver(() => this.scheduleDraw());
     this.resizeObs.observe(this.canvas);
 
+    if (cbs.hand) this.hand = cbs.hand({ canvas: this.canvas, draw: () => { this.draw(performance.now()); }, view: (a) => this.lens(a), place: (p) => this.place(p), panBy: (dx, dy) => { this.slide(dx, dy); this.scheduleDraw(); }, keep: () => { const was = [...this.target]; return () => { was.forEach((v, i) => { this.target[i] = v; }); this.scheduleDraw(); }; } });
     this.canvas.addEventListener("pointerdown", this.onPointerDown);
     this.canvas.addEventListener("pointermove", this.onPointerMove);
     this.canvas.addEventListener("pointerup", this.onPointerUp);
@@ -577,6 +632,7 @@ export class Solid3DViewer {
     if (msg.kind === "solid") {
       this.deleteBatch(this.boardBatch);
       this.boardBatch = this.uploadBatch(msg.positions, msg.normals, msg.colors, 0);
+      if (this.hand) this.corners = [msg.positions];
       this.center = [msg.center[0], msg.center[1], msg.center[2]];
       this.target = [msg.center[0], msg.center[1], msg.center[2]];
       this.radius = msg.radius;
@@ -586,6 +642,7 @@ export class Solid3DViewer {
     } else if (msg.kind === "part") {
       const batch = this.uploadBatch(msg.positions, msg.normals, msg.colors, performance.now());
       if (batch) this.partBatches.push(batch);
+      if (this.hand) this.corners.push(msg.positions);
       this.partsDone = msg.done || this.partsDone + 1;
       if (this.partsTotal > 0 && this.partsDone < this.partsTotal) {
         this.cbs.onStatus?.(`Loading parts ${this.partsDone}/${this.partsTotal}…`, true);
@@ -735,6 +792,7 @@ export class Solid3DViewer {
   private clearParts(): void {
     for (const b of this.partBatches) this.deleteBatch(b);
     this.partBatches = [];
+    this.corners = this.corners.slice(0, 1);
   }
 
   fit(): void {
@@ -770,6 +828,7 @@ export class Solid3DViewer {
       this.dirty = false;
       this.rafId = 0;
       const animating = this.draw(now);
+      this.hand?.paint();
       // Only keep rAF alive while a streaming part fade-in is in flight (zero idle repaint loop!)
       if (animating) this.scheduleDraw();
     });
@@ -821,34 +880,7 @@ export class Solid3DViewer {
       gl.bindVertexArray(null);
     }
 
-    const cp = Math.cos(this.pitch);
-    const sp = Math.sin(this.pitch);
-    const cy = Math.cos(this.yaw);
-    const sy = Math.sin(this.yaw);
-    const eye: [number, number, number] = [
-      this.target[0] + this.dist * cp * sy,
-      this.target[1] - this.dist * cp * cy,
-      this.target[2] + this.dist * sp,
-    ];
-    const fwd = normalize3([
-      this.target[0] - eye[0],
-      this.target[1] - eye[1],
-      this.target[2] - eye[2],
-    ]);
-    const worldUp: [number, number, number] = Math.abs(fwd[2]) > 0.99 ? [0, 1, 0] : [0, 0, 1];
-    const right = normalize3(cross3(fwd, worldUp));
-    const up = cross3(right, fwd);
-
-    const view = new Float32Array([
-      right[0], up[0], -fwd[0], 0,
-      right[1], up[1], -fwd[1], 0,
-      right[2], up[2], -fwd[2], 0,
-      -dot3(right, eye), -dot3(up, eye), dot3(fwd, eye), 1,
-    ]);
-    const near = Math.max(0.01, this.dist * 0.01);
-    const far = Math.max(this.dist * 12, this.radius * 24);
-    const proj = perspective((35 * Math.PI) / 180, pw / ph, near, far);
-    const mvp = mul4(proj, view);
+    const { eye, fwd, right, up, mvp } = this.pose(pw, ph);
 
     gl.useProgram(this.prog);
     gl.uniformMatrix4fv(this.uMvp, false, mvp);
@@ -919,9 +951,12 @@ export class Solid3DViewer {
       button: ev.button,
       shift: ev.shiftKey,
     });
+    this.tapAt = this.pointers.size === 1 && ev.button === 0 ? { id: ev.pointerId, x: ev.clientX, y: ev.clientY } : null;
+    if (this.hand?.down(ev, this.pointers.size)) return;
     if (this.pointers.size === 2) {
       const [a, b] = Array.from(this.pointers.values());
       this.pinchDist = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+      this.pinchMid = [(a.x + b.x) / 2, (a.y + b.y) / 2];
     }
   };
 
@@ -932,6 +967,8 @@ export class Solid3DViewer {
     const dy = ev.clientY - prev.y;
     prev.x = ev.clientX;
     prev.y = ev.clientY;
+    if (this.hand?.move(ev)) return;
+    if (this.tapAt && Math.hypot(ev.clientX - this.tapAt.x, ev.clientY - this.tapAt.y) > 6) this.tapAt = null;
 
     if (this.pointers.size === 2) {
       const [a, b] = Array.from(this.pointers.values());
@@ -940,6 +977,10 @@ export class Solid3DViewer {
         this.dist = Math.max(Math.min(this.radius * 0.015, 0.5), Math.min(this.radius * 20, this.dist * (this.pinchDist / dist)));
       }
       this.pinchDist = dist;
+      // on a phone two fingers also move the view: the hint says so, and one finger only turns it
+      const mid: [number, number] = [(a.x + b.x) / 2, (a.y + b.y) / 2];
+      if (this.hand) this.slide(mid[0] - this.pinchMid[0], mid[1] - this.pinchMid[1]);
+      this.pinchMid = mid;
       this.cbs.onUserMove?.();
       this.scheduleDraw();
       return;
@@ -962,8 +1003,18 @@ export class Solid3DViewer {
     this.scheduleDraw();
   };
 
+  private pinchMid: [number, number] = [0, 0];
+  /** The view moved by px. */
+  private slide(dx: number, dy: number): void {
+    const h = this.canvas.clientHeight || 1, { right, up } = this.pose(this.canvas.clientWidth || 1, h), k = (2 * this.dist * Math.tan(FOV / 2)) / h;
+    for (const i of [0, 1, 2] as const) this.target[i] += (up[i] * dy - right[i] * dx) * k;
+  }
+
   private onPointerUp = (ev: PointerEvent): void => {
+    const own = this.hand?.up(ev);
     this.pointers.delete(ev.pointerId);
+    if (!own && this.hand && ev.type === "pointerup" && this.tapAt?.id === ev.pointerId) { const r = this.canvas.getBoundingClientRect(); this.hand.tapped([ev.clientX - r.left, ev.clientY - r.top]); }
+    this.tapAt = null;
     if (this.pointers.size < 2) this.pinchDist = 0;
   };
 
@@ -976,6 +1027,7 @@ export class Solid3DViewer {
   };
 
   private onDblClick = (): void => {
+    if (this.hand && this.hand.mode !== "move") return;
     this.fit();
   };
 
@@ -984,6 +1036,7 @@ export class Solid3DViewer {
   };
 
   destroy(): void {
+    this.hand?.destroy();
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.resizeObs.disconnect();
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);

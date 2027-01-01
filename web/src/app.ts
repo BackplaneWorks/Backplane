@@ -129,6 +129,8 @@ import { outsideLink } from "./ref-links";
 
 // What the viewer pane and lazy chunks take from this one instead of a second copy (build.ts VIEWER_SHARED / SETTINGS_SHARED)
 export { addWords, folderSilent, getLocale, onLocaleChange, refusedLine, t, trs } from "./i18n";
+export { assetUrl } from "./asset-url";
+export { copyText } from "./copy-text";
 export { renderMarkdown } from "./md";
 export { editorButton, editorTarget, openEditor, opensProgram } from "./editor";
 export { mediaCopyButton } from "./media-copy";
@@ -145,6 +147,7 @@ export { mountMediaPlayer } from "./viewers/media-player";
 export { kicadIcon, kicadLabel } from "./viewers/kicad-icons";
 export { loadTerminalChunk } from "./viewers/viewer-lazy";
 export { canPopOut } from "./viewer-popout-model";
+export { isFilePage } from "./rail";
 export { keybindPage } from "./keybinds";
 export { machineToolsLine, machineToolsLines } from "./machines-tools";
 export { catPicker } from "./cat-picker";
@@ -184,6 +187,10 @@ export interface ViewerHostApi {
   onPageChange?: (kind: string, label: string, file: string, path: string) => void;
   /** Surface a late refusal (e.g. a file operation that failed after switching threads). */
   onError?: (msg: string) => void;
+  /** Puts lines into the thread's message (what a box in the viewer holds). */
+  insertDraft?: (text: string) => void;
+  /** Sends a picture of the view with words, as a message of the thread on show. */
+  sendPicture?: (text: string, png: Blob) => Promise<void>;
 }
 
 export type ViewerMountFn = (el: HTMLElement, api: ViewerHostApi) => {
@@ -1750,16 +1757,23 @@ function mountApp(): void {
     getThreadId: () => selectedThreadId,
     getThreadGen: () => threadGen,
     onSendText: (text) => { void sendMessage(text); },
-    onInsertDraft: (text) => {
-      const body = text.trim();
-      if (!body) return;
-      const cur = composer.getDraft();
-      const prefix = !cur || cur.endsWith("\n\n") ? "" : cur.endsWith("\n") ? "\n" : "\n\n";
-      composer.setDraft(`${cur}${prefix}${body}\n\n`);
-      composer.focus();
-    },
+    onInsertDraft: (text) => { putInDraft(text); composer.focus(); },
     onOpenChange: () => syncRightArea(),
   });
+
+  function putInDraft(text: string): void {
+    const body = text.trim();
+    if (!body) return;
+    const cur = composer.getDraft();
+    const prefix = !cur || cur.endsWith("\n\n") ? "" : cur.endsWith("\n") ? "\n" : "\n\n";
+    composer.setDraft(`${cur}${prefix}${body}\n\n`);
+  }
+  /** A picture of a viewer with its words: a message like one the composer sends. */
+  async function sendViewPicture(text: string, png: Blob): Promise<void> {
+    if (!selectedThreadId || activeViewerThread() !== selectedThreadId) throw new Error(t("gpui.redline.error", "Could not send the markup"));
+    if (!hub.hasFeature("images")) throw new Error(t("gpui.redline.error", "Could not send the markup"));
+    await sendMessage(text, [{ name: "markup.png", mime: "image/png", bytes: png.size, data: "", previewUrl: URL.createObjectURL(png), key: pictureKey(), blob: png, ready: Promise.resolve() }]);
+  }
 
   function renameThread(th: ThreadItem): void {
     const next = window.prompt("Rename thread", th.title || "");
@@ -2874,6 +2888,8 @@ function mountApp(): void {
         },
         getHostThread: () => activeHostThreadInfo(),
         onOpenThread: (id) => { void openThread(id); },
+        insertDraft: putInDraft,
+        sendPicture: sendViewPicture,
         ...(popout.supported ? { popOut: (k: string, tg?: { path?: string }) => popOutViewer(k, tg, false) } : {}),
       });
     }
@@ -2909,6 +2925,8 @@ function mountApp(): void {
         openLink: (href, project) => { void handleMessageLink(href, project); },
         getHostThread: () => activeHostThreadInfo(),
         onOpenThread: (id) => { void openThread(id); },
+        insertDraft: putInDraft,
+        sendPicture: sendViewPicture,
         ...(popout.supported ? { popOut: (k: string, tg?: { path?: string }) => popOutViewer(k, tg, true) } : {}),
       });
     }

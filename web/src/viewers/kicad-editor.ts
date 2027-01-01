@@ -153,6 +153,10 @@ export interface KicadEditorCallbacks {
   onOpen3D?: () => void;
   onFixViolation?: (v: KicadEditorViolation) => void;
   onSceneReloaded?: (scene: BloodSceneSnapshot, rawFfi?: unknown) => void;
+  /** There is no scene to edit (no Backplane-eCAD on the hub, or it cannot read the file). */
+  onSceneFailed?: (why: string) => void;
+  /** A phone: the side panel (layers, inspector, checks) waits for its button. */
+  narrow?: boolean;
 }
 
 export const GRID_STEPS_MM: ReadonlyArray<number> = [0.05, 0.1, 0.25, 0.5, 1.0, 1.27, 2.54];
@@ -765,6 +769,7 @@ export class KicadWebEditor {
   constructor(cb: KicadEditorCallbacks) {
     adoptStyles();
     this.cb = cb;
+    if (cb.narrow) this.activePanel = null;
 
     this.root = document.createElement("div");
     this.root.className = "bp-ke-shell";
@@ -1052,7 +1057,9 @@ export class KicadWebEditor {
       this.scene = null;
       this.selectedItem = null;
       this.renderPanel();
-      this.setStatus(err instanceof Error ? err.message : "Failed to load Blood scene", "warn");
+      const why = err instanceof Error ? err.message : "Failed to load Blood scene";
+      this.setStatus(why, "warn");
+      this.cb.onSceneFailed?.(why);
     }
     return null;
   }

@@ -19,6 +19,9 @@ struct Mark {
     intent: String,
     color: u32,
     points: Vec<Pt>,
+    /// Only a Text mark: the height of its letters, in design mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text_mm: Option<f32>,
 }
 fn normal_width() -> f32 {
     2.6
@@ -146,12 +149,12 @@ struct Region {
 impl Region {
     fn new(m: &Mark) -> Result<Self, &'static str> {
         let count = m.points.len();
-        let closed = matches!(m.tool.as_str(), "Box" | "Ellipse" | "Polygon");
+        let closed = matches!(m.tool.as_str(), "Box" | "Ellipse" | "Polygon" | "Text");
         if !match m.tool.as_str() {
             "Pin" => count == 1,
             "Pen" => count >= 1,
             "Polygon" => count >= 3,
-            "Box" | "Ellipse" | "Arrow" => count == 2,
+            "Box" | "Ellipse" | "Arrow" | "Text" => count == 2,
             _ => false,
         } {
             return Err("Incomplete markup");
@@ -159,7 +162,7 @@ impl Region {
         let [x, y] = m.points[0];
         let [u, v] = m.points[count - 1];
         let p = match m.tool.as_str() {
-            "Box" => vec![[x, y], [u, y], [u, v], [x, v]],
+            "Box" | "Text" => vec![[x, y], [u, y], [u, v], [x, v]],
             "Ellipse" => (0..96)
                 .map(|i| {
                     let (s, c) = (i as f32 * std::f32::consts::TAU / 96.).sin_cos();
@@ -346,6 +349,70 @@ fn caption(img: &mut Pixmap, text: &str, [x, y]: Pt, h: f32, ink: u32, centered:
         }
     }
 }
+/// The lines of `text` in a box `w` wide, broken at spaces and inside a word only when the word alone is too long.
+fn wrap(text: &str, size: f32, w: f32) -> Vec<String> {
+    let wide = |t: &str| bp_kicad_core::strokefont::width(t, size * 0.91) > w;
+    let mut out = vec![];
+    for row in text.lines() {
+        let mut line = String::new();
+        for word in row.split_whitespace() {
+            let next = if line.is_empty() {
+                word.to_owned()
+            } else {
+                format!("{line} {word}")
+            };
+            if !wide(&next) {
+                line = next;
+                continue;
+            }
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            for c in word.chars() {
+                line.push(c);
+                if line.chars().count() > 1 && wide(&line) {
+                    line.pop();
+                    out.push(std::mem::replace(&mut line, c.to_string()));
+                }
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+const LINE: f32 = 1.5;
+/// A text box: all of its words, the letters no larger than `size` and smaller when the box is small for them. Below a readable size the box grows down instead.
+fn text_box(img: &mut Pixmap, b: [f32; 4], text: &str, size: f32, s: f32, ink: u32) -> [f32; 4] {
+    let pad = 6. * s;
+    let (w, h) = ((b[2] - b[0] - 2. * pad).max(8. * s), b[3] - b[1] - 2. * pad);
+    let least = 9. * s;
+    let mut size = size.max(least);
+    let mut lines = wrap(text, size, w);
+    while size > least && lines.len() as f32 * size * LINE > h {
+        size = (size * 0.94).max(least);
+        lines = wrap(text, size, w);
+    }
+    let b = [
+        b[0],
+        b[1],
+        b[2],
+        b[3].max(b[1] + 2. * pad + lines.len() as f32 * size * LINE),
+    ];
+    let edge = [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]];
+    draw(img, &edge, true, 0., 0x101722, 225);
+    draw(img, &edge, true, 1.4 * s, ink, 255);
+    for (i, line) in lines.iter().enumerate() {
+        caption(
+            img,
+            line,
+            [b[0] + pad, b[1] + pad + (i as f32 + 0.5) * size * LINE],
+            size,
+            0xe4edf8,
+            false,
+        );
+    }
+    b
+}
 fn pin(img: &mut Pixmap, at: Pt, n: usize, s: f32, color: u32) {
     draw(img, &[at], false, 31. * s, 0x101722, 255);
     draw(img, &[at], false, 27. * s, color, 255);
@@ -507,13 +574,17 @@ pub(super) fn render(
         || r.marks.len() > 99
         || r.marks.iter().map(|m| m.points.len()).sum::<usize>() > 8192
         || r.labels.len() > 99
-        || r.labels.iter().any(|v| v.len() > 200)
+        || r.labels.iter().enumerate().any(|(i, v)| {
+            let text = r.marks.get(i).is_some_and(|m| m.tool == "Text");
+            v.len() > if text { 2000 } else { 200 }
+        })
         || r.marks.iter().any(|m| {
             !(1.0..=8.0).contains(&m.stroke_px)
                 || !matches!(
                     m.intent.as_str(),
                     "Issue" | "Keepout" | "Placement" | "Pour" | "Corridor"
                 )
+                || m.text_mm.is_some_and(|v| !(0.0..=1e5).contains(&v))
                 || m.points
                     .iter()
                     .flatten()
@@ -626,6 +697,7 @@ pub(super) fn render(
     let mut summaries = vec![];
     let mut badges = Vec::new();
     let mut pins = Vec::new();
+    let mut texts = Vec::new();
     for (m, reg) in r.marks.iter().zip(regions) {
         let mut mark = json!(m);
         mark["hits"] = json!(reg
@@ -670,6 +742,12 @@ pub(super) fn render(
             }
         }
         let p = reg.p.iter().copied().map(project).collect::<Vec<_>>();
+        if m.tool == "Text" {
+            let size = m.text_mm.filter(|v| *v > 0.).map_or(16. * s, |v| v * r.scale * s);
+            texts.push((bounds(&p), label, size, m.color));
+            marks.push(mark);
+            continue;
+        }
         if !label.is_empty() {
             let anchor = if m.tool == "Arrow" {
                 p[0]
@@ -767,6 +845,10 @@ pub(super) fn render(
         let r = 15. * s;
         occupied.push([x - r, y - r, x + r, y + r]);
     }
+    // over the other marks: words stay readable
+    for (b, text, size, ink) in texts {
+        occupied.push(text_box(&mut img, b, &text, size, s, ink));
+    }
     for ([x, y], label, ink, pin) in badges {
         let text = label.chars().take(18).collect::<String>();
         let width = bp_kicad_core::strokefont::width(&text, 9.1 * s) + 14. * s;
@@ -836,3 +918,56 @@ pub(super) fn render(
     Ok(json!({"thread":r.thread,"note":note,"image":path,"geometry":geometry}))
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn request(marks: Value, labels: Value) -> Value {
+        json!({"key":"0|/p|","thread":"t","note":"","center":[50.,50.],"size":[400.,400.],"scale":4.,"off":0,"dim":0,"lift":255,"light":false,"marks":marks,"labels":labels})
+    }
+    fn text(points: Value, text_mm: f32) -> Value {
+        json!({"tool":"Text","points":points,"intent":"Issue","color":0xff465a,"stroke_px":2.6,"text_mm":text_mm})
+    }
+    fn sent(req: Value) -> Result<(Value, Pixmap), &'static str> {
+        let dir = crate::plat::tmp::dir("redline-text");
+        let out = render(req, vec![], "", "", dir.to_path_buf())?;
+        let img = Pixmap::load_png(out["image"].as_str().unwrap()).unwrap();
+        let geometry = serde_json::from_slice(&std::fs::read(out["geometry"].as_str().unwrap()).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        Ok((geometry, img))
+    }
+    #[test]
+    fn text_lines_keep_every_word_and_fit_the_width() {
+        let words = "Move this connector two millimetres left and keep the antenna clear";
+        let lines = wrap(words, 10., 140.);
+        assert!(lines.len() > 2);
+        assert_eq!(lines.join(" "), words);
+        let wide = |l: &String| bp_kicad_core::strokefont::width(l, 9.1) <= 140.;
+        assert!(lines.iter().all(wide), "{lines:?}");
+        // one long word is broken, never cut off
+        assert_eq!(wrap("/very/long/net/name/without/spaces", 10., 60.).concat(), "/very/long/net/name/without/spaces");
+        assert_eq!(wrap("one\ntwo", 10., 500.), ["one", "two"]);
+    }
+    #[test]
+    fn a_text_box_is_drawn_whole_and_told_whole() {
+        let words = "Long enough to be far more than the eighteen letters of a badge, over several lines";
+        let (g, img) = sent(request(json!([text(json!([[20., 20.], [60., 24.]]), 3.)]), json!([words]))).unwrap();
+        assert_eq!(g["marks"][0]["label"], words);
+        assert_eq!(g["marks"][0]["text_mm"], 3.);
+        // the box is too low for its words: it grows down, and its letters are there
+        let s = img.width() as f32 / 400.;
+        let at = |x: f32, y: f32| img.pixel(((200. + (x - 50.) * 4.) * s) as u32, ((200. + (y - 50.) * 4.) * s) as u32).unwrap();
+        let light = |p: PremultipliedColorU8| p.red() > 180 && p.green() > 180 && p.blue() > 180;
+        let below = (20..60).any(|x| (25..40).any(|y| (0..4).any(|k| light(at(x as f32 + k as f32 / 4., y as f32)))));
+        assert!(below, "the words under the box's own height are drawn");
+    }
+    #[test]
+    fn only_a_text_box_takes_long_words() {
+        let long = "x".repeat(900);
+        let pin = json!({"tool":"Pin","points":[[50.,50.]],"intent":"Issue","color":1,"stroke_px":2.6});
+        assert!(sent(request(json!([text(json!([[20., 20.], [60., 40.]]), 3.)]), json!([long]))).is_ok());
+        assert!(sent(request(json!([pin]), json!([long]))).is_err());
+        assert!(sent(request(json!([text(json!([[20., 20.]]), 3.)]), json!(["a"]))).is_err(), "a text box has two corners");
+        assert!(sent(request(json!([text(json!([[20., 20.], [60., 40.]]), f32::MAX)]), json!(["a"]))).is_err());
+    }
+}
