@@ -62,6 +62,10 @@ jobs:
               - '.github/workflows/e2e-sizes.yml'
             ios:
               - 'mobile/ios/**'
+              - 'mobile/shared/**'
+              - 'schema/**'
+              - 'i18n/**'
+              - 'scripts/i18n-ios.py'
               - 'native/host/**'
               - 'test/e2e/layout/**'
               - 'test/e2e/ios/**'
@@ -445,7 +449,8 @@ jobs:
         run: |
           PERF_REPO=$PWD bun test/e2e/layout/android-fixture.mjs --hub-bin sizes-ios-build/backplane-hub --root "$RUNNER_TEMP/fx" --port 3883 --threads 6 > "$RUNNER_TEMP/fx.log" 2>&1 &
           for _ in $(seq 1 120); do [ -s "$RUNNER_TEMP/fx/fixture.json" ] && break; sleep 1; done
-          cat "$RUNNER_TEMP/fx.log"
+          # The fixture log contains the pairing link and local paths.
+          test -s "$RUNNER_TEMP/fx/fixture.json" || { echo "::error::fixture hub did not start"; exit 1; }
       - name: sizes
         run: |
           quick=; [ "${{ github.event_name }}" = pull_request ] && quick=1
