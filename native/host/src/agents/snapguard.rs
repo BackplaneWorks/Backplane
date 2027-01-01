@@ -511,20 +511,30 @@ impl Agents {
         crate::files::history_guard::check(&self.hub, th, None).await?;
         let cwd = self.world().await.cwd(th);
         let top = match reach::design_root(&cwd).await { Ok(r) => sn::top_of(&r).await, Err(s) => Err(s) };
-        // after a restore that was cut, `/restore` alone only repairs: the last turn's work is not taken away with it
-        let top = match top { Ok(Some(t)) if turn == 0 => { let d = t.clone(); reach::apart(&t, move || async move { sn::is_cut(&d) }).await.map(|cut| Some((t, cut))) } o => o.map(|t| t.map(|t| (t, false))) };
         let top = match top { Ok(t) => t, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
-        let Some((top, cut)) = top else { self.guard_say(th, "warn", "Nothing to restore: this project is not a git repository yet (its next turn makes it one).".into()).await; return Ok(()) };
-        if cut && !self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") {
-            match sn::put_cut_back(&top).await {
-                Ok(n) => self.guard_say(th, "info", format!("Put back {n} file{} of the restore that was cut in the middle: the project is as it was before it.", if n == 1 { "" } else { "s" })).await,
-                Err(e) => self.guard_say(th, "error", format!("Not put back: {e}.")).await,
+        let Some(top) = top else { self.guard_say(th, "warn", "Nothing to restore: this project is not a git repository yet (its next turn makes it one).".into()).await; return Ok(()) };
+        // after a restore that was cut, `/restore` alone only repairs: the last turn's work is not taken away with it
+        if turn == 0 && !self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") {
+            let mut cut = vec![];
+            let tops = match self.tops_of(th).await { Ok(t) => t, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
+            for t in tops { let d = t.clone(); match reach::apart(&t, move || async move { sn::is_cut(&d) }).await { Ok(true) => cut.push(t), Ok(false) => {} Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } } }
+            for t in &cut {
+                match sn::put_cut_back(t).await {
+                    Ok(n) => self.guard_say(th, "info", format!("Put back {n} file{} of the restore that was cut in the middle: {} is as it was before it.", if n == 1 { "" } else { "s" }, if *t == top { "the project" } else { "this thread's worktree" })).await,
+                    Err(e) => self.guard_say(th, "error", format!("Not put back: {e}.")).await,
+                }
             }
-            return Ok(())
+            if !cut.is_empty() { return Ok(()) }
         }
         let turn = if turn == 0 { sn::snaps(&top, th).await.last().map_or(0, |x| x.0) } else { turn };
         if turn == 0 { self.guard_say(th, "warn", "Nothing to restore: this thread has no snapshot yet.".into()).await; return Ok(()) }
         self.restore_turn(th, &top, turn).await.map(|_| ())
+    }
+    /// The checkouts a restore or a revert of this thread changes: the one its design is in, and its own folder (a hardware thread's worktree).
+    async fn tops_of(&self, th: &str) -> Result<Vec<String>, reach::Silent> {
+        let cwd = self.world().await.cwd(th); let mut all = vec![reach::design_root(&cwd).await?]; all.extend(crate::files::root_of(&self.hub, th).await.map(|r| r.to_string_lossy().into_owned()));
+        let mut tops = vec![]; for d in all { if let Some(t) = sn::top_of(&d).await? { if !tops.contains(&t) { tops.push(t) } } }
+        Ok(tops)
     }
     /// `/restore revert-<n>` (0: the last): the project as it was before that revert, in the folder the revert changed (files/mod.rs `git.revert`): a
     /// hardware thread's own worktree, not the main checkout its snapshots are of. When the thread has another folder now, or that one is gone,
@@ -570,14 +580,19 @@ impl Agents {
     /// Each different folder is asked for itself, so one that does not answer keeps no other's from being said; a few are read at a time.
     pub async fn say_cut_restores(self: &Arc<Self>) {
         if crate::copy::on() { return }
-        let folders: std::collections::HashSet<String> = { let w = self.world().await; w.threads.iter().filter(|(_, t)| !t.archived && !t.deleted).map(|(id, _)| w.cwd(id)).collect() };
+        // each with the threads that work there: a hardware thread has its own worktree beside the main checkout
+        let folders = { let w = self.world().await; let mut f = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+            for (id, t) in w.threads.iter().filter(|(_, t)| !t.archived && !t.deleted) { for d in [w.cwd(id), t.worktree.clone()] { if !d.is_empty() { f.entry(d).or_default().insert(id.clone()); } } } f };
         let (few, mut all) = (Arc::new(tokio::sync::Semaphore::new(8)), tokio::task::JoinSet::new());
-        for dir in folders { let (me, few) = (self.clone(), few.clone()); all.spawn(async move {
+        for (dir, there) in folders { let (me, few) = (self.clone(), few.clone()); all.spawn(async move {
             if reach::ask(&dir).await.is_err() { return }
             let _one = few.acquire_owned().await;
-            let cut = reach::blocking(move || sn::cut_restores(&[kc::design_root(&dir)].into())).await;
-            for (th, n) in cut {
-                if !me.world().await.threads.contains_key(&th) { continue }
+            let cut = reach::blocking(move || sn::cut_restores(&[kc::design_root(&dir), dir].into())).await;
+            for (th, n, top) in cut {
+                // its thread, when `/restore` there reaches this folder; else one that works in it (a worktree made for a fork of that thread)
+                let reaches = match me.tops_of(&th).await { Ok(tops) => reach::blocking(move || tops.iter().any(|t| same_folder(t, &top))).await, Err(_) => false };
+                let told = if reaches { Some(th) } else { there.iter().next().cloned() };
+                let Some(th) = told else { continue };
                 me.guard_say(&th, "warn", format!("Backplane was stopped in the middle of a restore: {n} file{} half way. /restore puts {} back as before it.", if n == 1 { " is" } else { "s are" }, if n == 1 { "it" } else { "them" })).await
             }
         }); }
@@ -600,6 +615,9 @@ impl Agents {
         r
     }
 }
+
+/// Whether two paths name one folder, links and letter case aside.
+fn same_folder(a: &str, b: &std::path::Path) -> bool { match (std::fs::canonicalize(a), b.canonicalize()) { (Ok(a), Ok(b)) => a == b, _ => false } }
 
 // A snapshot comparison sees all writers, including KiCad local history restores.
 /// Keep the loss warning and recovery option without attributing the write to a turn.

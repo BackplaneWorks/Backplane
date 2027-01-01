@@ -113,7 +113,8 @@ blob and the file as it is now is held the same way. Otherwise nothing is restor
 before this line existed is refused in the same way when such a file changed.
 
 Each step is written down in `<git dir>/backplane-undo` before it is done. When Backplane is killed on the way, the next start says so once in
-the thread and does nothing else. `/restore` alone then only puts the files back as they were before the cut restore; `/restore <turn>` and the
+the thread and does nothing else. That holds for the main checkout and for a thread's own worktree; when the restore's
+thread does not work in that folder, a thread that does is told. `/restore` alone then only puts the files back as they were before the cut restore; `/restore <turn>` and the
 Restore button do that first and go on. When one of those files was changed since, nothing is touched: the message names it
 and the folder with the old files, and the next try goes on without them. After a power cut the last steps may be missing from that record.
 

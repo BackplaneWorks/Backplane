@@ -1114,11 +1114,11 @@ pub async fn put_cut_back(top: &str) -> Result<usize, String> {
     let _l = repo_lock(top).await; let t = std::path::PathBuf::from(top);
     tokio::task::spawn_blocking(move || super::swap::git_folder(&t).map_or(Ok(0), |(g, _)| super::swap::put_back(&t, &g.join("backplane-undo")))).await.map_err(|e| e.to_string())?
 }
-/// The restores cut in the middle in the projects of these folders: thread and number of files, each once however often the hub starts
+/// The restores cut in the middle in the projects of these folders: thread, number of files and folder, each once however often the hub starts
 /// and however many ask at once (two projects in one repository).
-pub fn cut_restores(folders: &std::collections::HashSet<String>) -> Vec<(String, usize)> {
+pub fn cut_restores(folders: &std::collections::HashSet<String>) -> Vec<(String, usize, std::path::PathBuf)> {
     let at: std::collections::HashSet<_> = folders.iter().filter_map(|f| super::swap::git_folder(Path::new(f))).collect();
-    at.into_iter().filter_map(|(g, top)| { let side = g.join("backplane-undo"); if side.join("told").exists() { return None } let c = super::swap::cut(&top, &side)?; std::fs::File::create_new(side.join("told")).ok()?; Some(c) }).collect()
+    at.into_iter().filter_map(|(g, top)| { let side = g.join("backplane-undo"); if side.join("told").exists() { return None } let (th, n) = super::swap::cut(&top, &side)?; std::fs::File::create_new(side.join("told")).ok()?; Some((th, n, top)) }).collect()
 }
 /// Whether `/restore` has such a one to put back.
 pub fn is_cut(top: &str) -> bool { super::swap::git_folder(Path::new(top)).is_some_and(|(g, _)| super::swap::cut(Path::new(top), &g.join("backplane-undo")).is_some()) }
