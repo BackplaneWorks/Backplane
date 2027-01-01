@@ -96,13 +96,21 @@ pub fn install(src: &Path, prefix: &Path, tag: &str) -> std::io::Result<PathBuf>
     std::fs::create_dir_all(&builds)?;
     if !dest.join("backplane-gpui.exe").is_file() {
         let _ = std::fs::remove_dir_all(&tmp);
-        copy_tree(src, &tmp)?;
-        let _ = std::fs::remove_dir_all(&dest);
-        std::fs::rename(&tmp, &dest)?;
+        // Another attempt gets another PID. Return the space now, especially on a full disk.
+        if let Err(e) = copy_tree(src, &tmp).and_then(|()| {
+            let _ = std::fs::remove_dir_all(&dest);
+            std::fs::rename(&tmp, &dest)
+        }) {
+            let _ = std::fs::remove_dir_all(&tmp);
+            return Err(e);
+        }
     }
     let guard = prefix.join("backplane.exe");
     let fresh = prefix.join(format!(".backplane-{}.exe", std::process::id()));
-    std::fs::copy(dest.join("backplane.exe"), &fresh)?;
+    if let Err(e) = std::fs::copy(dest.join("backplane.exe"), &fresh) {
+        let _ = std::fs::remove_file(&fresh);
+        return Err(e);
+    }
     // A previous install may still be running from backplane.exe.old. Use the
     // same disposable names as guard refresh, which collects them later.
     let old = prefix.join(format!(".backplane-{}.exe.old", std::process::id()));
@@ -393,6 +401,16 @@ mod tests {
         panic!("not within 10 s: {what}")
     }
 
+    #[test] fn a_failed_copy_gives_back_its_staging_folder() {
+        let (src, pre) = (tmp("missing-source"), tmp("failed-copy"));
+        std::fs::create_dir_all(pre.join("builds/v1")).unwrap();
+        std::fs::write(pre.join("CURRENT"), "v1").unwrap();
+        let e = install(&src.join("gone"), &pre, "v2").unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(std::fs::read_dir(pre.join("builds")).unwrap().count(), 1);
+        assert!(pre.join("builds/v1").is_dir());
+        assert_eq!(std::fs::read_to_string(pre.join("CURRENT")).unwrap(), "v1");
+    }
     #[test] fn the_install_is_install_sh_s_layout_and_keeps_what_is_there() {
         let (src, pre) = (tmp("src"), tmp("pre"));
         for f in ["backplane-gpui.exe", "backplane-hub.exe", "backplane.exe", "COMMIT"] { std::fs::write(src.join(f), f).unwrap(); }
