@@ -167,6 +167,25 @@ export class WebOutbox {
     }
   }
 
+  /** Reconcile in-memory outbox rows with shared storage after another tab writes `bp.outbox.v1`. */
+  public syncFromStorage(): boolean {
+    const stored = this.readStored();
+    if (!stored) return false;
+    const before = JSON.stringify(this.items);
+    const localOnly = this.items.filter((x) => !this.persistedIds.has(x.clientId));
+    const storedIds = new Set(stored.map((x) => x.clientId));
+    const next: OutboxItem[] = [...stored];
+    for (const x of localOnly) {
+      if (!storedIds.has(x.clientId)) next.push(x);
+    }
+    if (this.inFlightId && !next.some((x) => x.clientId === this.inFlightId)) {
+      this.inFlightId = null;
+    }
+    this.items = next;
+    this.persistedIds = new Set(storedIds);
+    return JSON.stringify(this.items) !== before;
+  }
+
   public ack(clientId: string): boolean {
     if (this.inFlightId === clientId) this.inFlightId = null;
     this.persistedIds.delete(clientId);

@@ -139,4 +139,19 @@ describe("WebOutbox", () => {
     expect(localTab.ackSeen("t4", [{ clientId: "cid-local" }])).toBe(true);
     expect(localTab.all()).toHaveLength(0);
   });
+
+  test("syncFromStorage adopts rows queued in another tab and drops rows acked in another tab", () => {
+    const store = memoryStorage();
+    const tab1 = new WebOutbox(store);
+    const tab2 = new WebOutbox(store);
+
+    tab1.push({ thread: "t1", text: "queued offline", clientId: "cid-1", at: 100 });
+    expect(tab2.syncFromStorage()).toBe(true);
+    expect(tab2.forThread("t1").map((x) => x.clientId)).toEqual(["cid-1"]);
+
+    tab1.ack("cid-1");
+    expect(tab2.syncFromStorage()).toBe(true);
+    expect(tab2.forThread("t1")).toEqual([]);
+    expect(tab2.syncFromStorage()).toBe(false);
+  });
 });
