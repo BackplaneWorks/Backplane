@@ -2938,3 +2938,43 @@ async fn review_view_mcp_png_and_browser_focus() {
     hub.detach(caller().client);
     ag.shutdown();
 }
+
+/// One question, several clients at once: answered once, and a lasting permission is there only when the answer that gives it came first.
+#[tokio::test(flavor = "multi_thread")]
+async fn several_answers_at_once_decide_once_and_leave_no_grant_after_a_deny() {
+    use crate::present::bot_tasks::{apply_approval, approval_grants_now, ApplyApprovalOutcome, ApprovalScopeKind};
+    let sd = dir("one-answer-bin");
+    perf_standin(&sd, 1);
+    let (hub, ag, _h, _w) = start("one-answer", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    for (ask, kind, tool, answer, posted) in [("plan-race", "plan", "ExitPlanMode", "implement", "Implement the proposed plan."), ("order-race", "input", "order_ask", "10 boards", "10 boards")] {
+        let from = len(&hub).await;
+        hub.commit(&json!({"$":"AskOpened","id":ask,"thread":T1,"kind":kind,"tool":tool,"detail":"1. ship","options":"","at":10})).await.unwrap();
+        let all: Vec<_> = (0..8).map(|_| { let hub = hub.clone(); tokio::spawn(async move { rpc(&hub, "ask.answer", json!({"id":ask,"answer":answer,"receipt":true})).await }) }).collect();
+        let mut first = 0;
+        for t in all { let r = t.await.unwrap(); assert_eq!(r["ok"], true, "{ask}: {r}"); first += (r["result"]["alreadyClosed"] != true) as usize; }
+        assert_eq!(first, 1, "{ask}: one of them closed it");
+        let ev = log_from(&hub, from).await;
+        assert_eq!(ev.iter().filter(|e| is(e, "AskClosed") && e["id"] == ask).count(), 1, "{ask}");
+        assert_eq!(ev.iter().filter(|e| is(e, "MessagePosted") && e["role"] == "user" && e["text"] == posted).count(), 1, "{ask}: said once");
+    }
+    for i in 0..8 {
+        let aid = format!("appr-race-{i}");
+        hub.commit(&json!({"$":"AskOpened","id":aid,"thread":T1,"kind":"approval","tool":"Bash","detail":"make","options":"","at":12 + i})).await.unwrap();
+        let now = 1_700_000_000_000;
+        let (until, deny) = (apply_approval(&hub, &aid, ApprovalScopeKind::UntilTime, Some(10_000_000_000_000), false, "Alex", now), apply_approval(&hub, &aid, ApprovalScopeKind::Once, None, true, "Sam", now));
+        let (until, deny) = if i % 2 == 0 { tokio::join!(until, deny) } else { let (d, u) = tokio::join!(deny, until); (u, d) };
+        let won = |o: &ApplyApprovalOutcome| matches!(o, ApplyApprovalOutcome::Decided { .. });
+        let (until, deny) = (until.unwrap(), deny.unwrap());
+        assert_ne!(won(&until), won(&deny), "{aid}: one decided, the other is told it is too late: {until:?} {deny:?}");
+        let kept = approval_grants_now(&hub, now).await.iter().any(|g| g.id == format!("pgr-{aid}"));
+        assert_eq!(kept, won(&until), "{aid}: a permission stays only if it was given");
+    }
+    // the log takes nothing: the person hears so, and neither a permission nor an answer is there
+    hub.commit(&json!({"$":"AskOpened","id":"appr-full","thread":T1,"kind":"approval","tool":"Bash","detail":"make","options":"","at":30})).await.unwrap();
+    hub.fail_writes.store(true, std::sync::atomic::Ordering::Relaxed);
+    let r = apply_approval(&hub, "appr-full", ApprovalScopeKind::ThisProject, None, false, "Alex", 1_700_000_000_000).await;
+    hub.fail_writes.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(r.is_err(), "{r:?}");
+    assert!(!approval_grants_now(&hub, 1_700_000_000_000).await.iter().any(|g| g.id == "pgr-appr-full"));
+    ag.shutdown();
+}
