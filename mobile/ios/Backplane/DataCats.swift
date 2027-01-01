@@ -26,6 +26,13 @@ final class CatStore {
     @ObservationIgnored private var asking: Set<String> = []
 
     func rig(look: Int, color: String, mood: String = "idle") -> [CatPart]? { rigs[CatPick.key(look: look, color: color, mood: mood)] }
+    #if DEBUG
+    func seedFixture(_ items: [(look: Int, color: String, mood: String, parts: [CatPart])]) {
+        for item in items where !item.parts.isEmpty {
+            rigs[CatPick.key(look: item.look, color: item.color, mood: item.mood)] = item.parts
+        }
+    }
+    #endif
     /// A bot's rig, read once.
     func want(look: Int, color: String, mood: String = "idle") async {
         let k = CatPick.key(look: look, color: color, mood: mood)
