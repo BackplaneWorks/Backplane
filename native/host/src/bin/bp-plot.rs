@@ -26,6 +26,11 @@ mod altium_hook {
 mod blood {
     pub fn model_env(_cli: &str) -> Vec<(String, String)> { vec![] }
 }
+/// The hub's `deeplayers` module as `solidread` asks for it. It asks a package what it can do, which this command does not read: it runs the
+/// kicad-cli it is given on any board.
+mod deeplayers {
+    pub fn args_refused(_cli: &str, _args: &[&str]) -> Option<String> { None }
+}
 use std::io::Write;
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();

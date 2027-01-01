@@ -346,9 +346,8 @@ mod tests {
     }
     #[cfg(unix)]
     #[test] fn a_limited_backplane_ecad_is_not_run_on_a_board_with_more_copper_layers() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = std::env::temp_dir().join(format!("bp-deepshim-{}", std::process::id())); let shims = d.join("shims"); std::fs::create_dir_all(d.join("bin")).unwrap();
-        let cli = d.join("bin/blood-kicad-cli"); std::fs::write(&cli, "#!/bin/sh\necho ran \"$@\"\n").unwrap(); std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let d = tmp("deep"); let shims = d.join("shims"); std::fs::create_dir_all(d.join("bin")).unwrap();
+        let cli = d.join("bin/blood-kicad-cli"); crate::plat::tmp::exe(&cli, "#!/bin/sh\necho ran \"$@\"\n");
         let (deep, flat) = (d.join("a (1).kicad_pcb"), d.join("b.kicad_pcb"));
         std::fs::write(&deep, "(kicad_pcb (layers\n(0 \"F.Cu\" signal)\n(64 \"In31.Cu\" power)\n").unwrap(); std::fs::write(&flat, "(kicad_pcb (layers\n(62 \"In30.Cu\" signal)\n) (gr_text \"In31.Cu\")").unwrap();
         let run = |a: &[&str]| { let o = std::process::Command::new(shims.join("kicad-cli")).args(a).output().unwrap(); (o.status.code(), String::from_utf8_lossy(&o.stdout).trim().to_string(), String::from_utf8_lossy(&o.stderr).trim().to_string()) };
@@ -365,6 +364,5 @@ mod tests {
         // one that knows them all runs on every board
         std::fs::write(d.join("manifest.json"), format!(r#"{{"capabilities":["{}"]}}"#, crate::files::kicad::deeplayers::CAP)).unwrap(); write_shims(&shims, &cli).unwrap();
         assert_eq!(run(&["pcb", "drc", deep]), (Some(0), format!("ran pcb drc {deep}"), String::new()));
-        let _ = std::fs::remove_dir_all(&d);
     }
 }
