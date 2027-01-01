@@ -386,6 +386,40 @@ async fn resolve_and_fetch_a_link_on_the_owning_machine() {
     }
 }
 
+/// A file the other machine's bot links in its own chat (files/botlink.rs): its hub holds the bot's folder and the message, and decides.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bots_own_file_opens_from_another_machine() {
+    let t = two("far-bot", 0).await;
+    let dir = crate::bots::relocate::root(&t.b.hub.cfg.home).join("b1/trip");
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["people.md", "draft.md", "token.txt", "plan.docx"] { std::fs::write(dir.join(f), format!("the {f}")).unwrap(); }
+    let at = |f: &str| dir.join(f).to_string_lossy().into_owned();
+    for e in [json!({"$":"ThreadCreated","id":"tb","project":"","title":"Scout","env":"local","branch":"","worktree":dir.parent().unwrap(),"provider":"claude","model":"","at":3}),
+        json!({"$":"BotSet","id":"b1","name":"Scout","thread":"tb","at":3}),
+        json!({"$":"MessagePosted","thread":"tb","msg":"m1","role":"assistant","text":format!("[people]({}), {} and {}", at("people.md"), at("token.txt"), at("plan.docx")),"at":crate::hub::now_ms()/1000})] { t.b.hub.commit(&e).await.unwrap(); }
+    let _bots = crate::bots::start_recording(t.b.hub.clone()).await;
+    let thread = format!("{}~tb", t.link);
+    let get = async |who: Who, route: &str, p: &str| {
+        let (req, mut out) = (Req::new("GET", &format!("{route}?thread={thread}&path={p}"), vec![]), Vec::new());
+        if route == "/file" { serve_file(&t.a.hub, &mut out, who, &req).await.unwrap() } else { serve_files_get(&t.a.hub, &mut out, who, &req).await.unwrap() }
+        String::from_utf8_lossy(&out).into_owned()
+    };
+    for f in ["people.md", "plan.docx"] {
+        let v = crate::data::link::resolve(&t.a.hub, &json!({"thread":thread,"url":at(f)})).await.unwrap();
+        assert_eq!(v, json!({"kind":"file","thread":thread,"project":"","path":format!("trip/{f}"),"line":0}), "{f}");
+        for who in [Who::Native, Who::Browser] {
+            for (route, p) in [("/file", at(f)), ("/files/get", format!("trip/{f}"))] { let r = get(who, route, &p).await; assert!(r.starts_with("HTTP/1.1 200") && r.ends_with(&format!("the {f}")), "{who:?} {route} {p}: {r}"); }
+        }
+    }
+    for f in ["draft.md", "token.txt"] {
+        assert_eq!(crate::data::link::resolve(&t.a.hub, &json!({"thread":thread,"url":at(f)})).await.unwrap()["kind"], "none", "{f}");
+        // (a refusal of the other machine's hub is a 502 here)
+        for who in [Who::Native, Who::Browser] {
+            for (route, p) in [("/file", at(f)), ("/files/get", format!("trip/{f}"))] { let r = get(who, route, &p).await; assert!(r.starts_with("HTTP/1.1 502") && !r.contains(&format!("the {f}")), "{who:?} {route} {p}: {r}"); }
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_remote_render_is_pending_then_served_only_in_the_named_thread() {
     use crate::files::{imgroutes::snapshot_state, mimg::peer_paths};

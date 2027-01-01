@@ -219,8 +219,10 @@ enum ResolveTarget {
     },
 }
 
-pub(crate) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
-    let mut result = resolve_target(hub, p).await?;
+pub(crate) async fn resolve(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> { resolve_for(hub, p, false).await }
+/// `browser`: the web app asks, which reads a file only by its thread (`/files/get`).
+pub(crate) async fn resolve_for(hub: &Arc<Hub>, p: &Value, browser: bool) -> Result<Value, Value> {
+    let mut result = resolve_target(hub, p, browser).await?;
     if result["kind"] == "file" {
         if let Some(end) = range_end(s(p, "url").trim(), result["line"].as_u64().unwrap_or(0)) {
             result["endLine"] = json!(end);
@@ -236,7 +238,7 @@ fn range_end(url: &str, start: u64) -> Option<u64> {
     b.parse::<u64>().ok().filter(|end| *end >= start)
 }
 
-async fn resolve_target(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
+async fn resolve_target(hub: &Arc<Hub>, p: &Value, browser: bool) -> Result<Value, Value> {
     let url = s(p, "url").trim();
     let th = s(p, "thread");
     if url.len() > 4096 || th.len() > 1024 || s(p, "basePath").len() > 4096 { return none("That link is empty.") }
@@ -270,15 +272,15 @@ async fn resolve_target(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
         let result = &reply["result"];
         let rel = s(result, "path");
         let project = s(result, "project");
-        if reply["ok"] != true || result["kind"] != "file" || result["thread"] != thread || !safe_id(project)
+        if reply["ok"] != true || result["kind"] != "file" || result["thread"] != thread || !(project.is_empty() || safe_id(project))
             || rel.is_empty() || !crate::files::fm::files_safe(rel) || rel.chars().any(char::is_control)
             || rel.split('/').any(|v| v.is_empty() || v == ".") {
             return none("That file is not in this project.")
         }
-        return Ok(json!({"kind":"file", "thread":thread, "project":crate::net::far::id(link, project),
+        return Ok(json!({"kind":"file", "thread":thread, "project":crate::net::far::opt(link, project),
             "path":rel, "line":result["line"].as_u64().unwrap_or(0)}))
     }
-    resolve_local(hub, p).await
+    resolve_local(hub, p, browser).await
 }
 
 /// Signed peer requests terminate here. Only return files readable by the
@@ -290,12 +292,13 @@ pub(crate) async fn peer_file(hub: &Arc<Hub>, p: &Value) -> Option<Value> {
         || crate::files::share::share_route_parts(url).is_some()
         || crate::present::linkopen::destination(url).is_some_and(|r| r.kind != "file") { return None }
     let q = json!({"thread":th,"url":url,"basePath":s(p, "basePath")});
-    let v = resolve_local(hub, &q).await.ok()?;
+    let v = resolve_local(hub, &q, true).await.ok()?;
     if v["kind"] != "file" || v["thread"] != th { return None }
     Some(json!({"kind":"file","thread":th,"project":v["project"],"path":v["path"],"line":v["line"]}))
 }
 
-async fn resolve_local(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
+/// `by_thread`: whoever asks reads a file by its thread only, so a bot's video or office file is named so too, never as a bare download.
+async fn resolve_local(hub: &Arc<Hub>, p: &Value, by_thread: bool) -> Result<Value, Value> {
     let url = s(p, "url").trim(); let th = s(p, "thread"); let target_proj = s(p, "project").trim(); let base_path = s(p, "basePath").trim();
     if url.is_empty() || url.len() > 4096 { return none("That link is empty.") }
 
@@ -572,6 +575,14 @@ async fn resolve_local(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
         }
         (roots, projects, target, cands)
     };
+    // a file the bot of this chat links from its own folder, which is in no project (files/botlink.rs)
+    if let ResolveTarget::Absolute(path) = &target {
+        if let Some((o, rel)) = crate::files::botlink::open(hub, th, path).await {
+            let (abs, name) = (o.real.to_string_lossy(), rel.rsplit('/').next().unwrap_or("file"));
+            return Ok(if by_thread || crate::files::botlink::viewed(name) { json!({"kind":"file", "thread":th, "project":"", "path":rel, "absPath":abs, "line":line}) }
+                else { json!({"kind":"download", "path":abs, "name":name, "size":o.md.len()}) })
+        }
+    }
     let res = tokio::task::spawn_blocking(move || -> Result<Value, &'static str> {
         let (real, md) = match target {
             ResolveTarget::Absolute(abs_path) => {

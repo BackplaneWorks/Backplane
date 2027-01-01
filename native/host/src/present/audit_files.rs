@@ -10,6 +10,7 @@ pub mod share {
     impl NonblockingLinkableGuard { pub fn enter() -> Self { Self } }
     pub fn take_cold_miss() -> bool { false }
     pub fn linkable(_: &str) -> Vec<serde_json::Value> { vec![] }
+    pub fn bot_doc(_: &std::path::Path) -> bool { false }
     pub fn linkable_version() -> u64 { 0 }
     pub fn warm_linkable_page_rows(_: &[serde_json::Value]) {}
     pub fn warm_linkable_page_rows_async(_: &[serde_json::Value], _: impl FnOnce() + Send + 'static) {}

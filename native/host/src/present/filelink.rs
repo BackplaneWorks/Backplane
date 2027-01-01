@@ -3,7 +3,8 @@
 //! project's, else the project's newest), and the viewer tab that draws the file loads it: a board on Board, a schematic on Schematic, a
 //! KiCad project on its board (else its schematic), a STEP, STP or GLB on Mech, a picture, PDF or note on Files; Gerbers on the project's Board.
 //! A design file in no project (or a project with no thread yet) is drawn in the thread on show, scoped to that file (`allow`: the watch
-//! takes that one file). Any other file outside every project goes to the system as before (`Os`). Pure but for `allow`.
+//! takes that one file). A document of the bot whose chat is on show, from its own folder, opens on Files there. Any other file outside every
+//! project goes to the system as before (`Os`). Pure but for `allow`.
 use crate::state::State;
 use serde_json::{json, Value};
 use std::sync::Mutex;
@@ -128,6 +129,8 @@ pub fn plan(st: &State, sel: &str, href: &str, home: &str, exists: &dyn Fn(&str)
             }
         }
     }
+    // a document of the bot whose chat is on show, from its own folder (files/botlink.rs): in its viewer, which reads through the hub
+    if let Some(rel) = bot_rel(st, sel, &path).filter(|_| !preview.is_empty()) { return Plan::Open { thread: sel.to_string(), open: vec![], action: "fm-open", value: rel } }
     // in no project, or one with no thread yet: a design file is drawn in the thread on show, scoped to itself
     let owned = owner(st, &path).is_some();
     let scoped = match kind { "board" => "board", "schematic" => "schematic", "model" => "mech", "project" => {
@@ -139,6 +142,14 @@ pub fn plan(st: &State, sel: &str, href: &str, home: &str, exists: &dyn Fn(&str)
         _ => "" };
     if scoped.is_empty() { return Plan::Os(path) }
     scoped_plan(st, sel, scoped, path, owned)
+}
+/// `path` from the folder of the bot whose own chat `sel` is, when it names a document or media file a bot may hand out (`share::bot_doc`).
+fn bot_rel(st: &State, sel: &str, path: &str) -> Option<String> {
+    if !st.bot_threads_has(sel) { return None }
+    let folder = st.threads.get(sel).filter(|t| !t.deleted && !t.worktree.is_empty()).map(|t| fwd(&t.worktree).trim_end_matches('/').to_string())?;
+    if !under(path, &folder) { return None }
+    let rel = path[folder.len() + 1..].to_string();
+    crate::files::share::bot_doc(std::path::Path::new(&rel)).then_some(rel)
 }
 fn scoped_plan(st: &State, sel: &str, kind: &'static str, path: String, owned: bool) -> Plan {
     if root_of(st, sel).is_empty() {
