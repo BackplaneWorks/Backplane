@@ -404,7 +404,8 @@ fn card(frame: Stateful<Div>, cx: &mut Context<Backplane>, reg: &Reg, light: boo
     if let Some(skip) = &ask.skip {
         let v = skip.value.clone();
         head = head.child(crate::ui::dismiss_x(light, format!("ask-{i}-skip"), format!("ask:{i}:skip"), &skip.label)
-            .map(|d| stop(d, light, false))
+            // last, though drawn first: the first answer looks chosen, and Tab, Enter must not throw the question away
+            .map(|d| stop(d, light, false).tab_index(1))
             .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(answer(&v)); cx.notify(); })));
     }
     col = col.child(head);
@@ -1146,6 +1147,13 @@ mod tests {
             assert_eq!(answers(), ["q|red"]);
             press(cx, "tab");
             assert!(message(cx), "Tab must also leave the last card");
+            // the dismiss x is drawn first and comes last
+            show(cx, json!([{"id":"x","kind":"input","head":"Which?","skip":{"label":"Dismiss","value":"x|"},
+                "buttons":[{"label":"Red","value":"x|red","primary":true},{"label":"Blue","value":"x|blue"}]}]));
+            press(cx, "tab"); press(cx, "enter"); assert_eq!(answers(), ["x|red"]);
+            press(cx, "tab"); press(cx, "enter"); assert_eq!(answers(), ["x|blue"]);
+            press(cx, "tab"); press(cx, "enter"); assert_eq!(answers(), ["x|"]);
+            press(cx, "tab"); assert!(message(cx), "after the dismiss x, the message");
             show(cx, json!([request("same")]));
             press(cx, "tab");
             press(cx, "tab");
