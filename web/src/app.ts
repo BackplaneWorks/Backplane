@@ -68,6 +68,7 @@ import { SidebarSaver } from "./sidebar-save";
 import {
   buildProjectRailParams,
   frameAffectsRail,
+  stepAffectsRail,
   projectRailNeedsEnsure,
   RailView,
   railLayoutEntry,
@@ -4406,6 +4407,7 @@ function mountApp(): void {
           if (p.thread === selectedThreadId) {
             chat.upsertEntry(entry, parseIds(p.paras));
             wordsBack([entry]);
+            if (!homeProjectId && !selectedSwarmId && stepAffectsRail(entry, railItems)) scheduleRailRefresh();
             // a message of the person's (from here or another client) joins or leaves the queue
             if (entry.kind === "user") refreshQueueOnPush(selectedThreadId);
           }

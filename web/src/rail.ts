@@ -87,6 +87,25 @@ export function railOwnerActive(
   );
 }
 
+const DESIGN_PAGES: Record<string, string> = { kicad_pcb: "board", kicad_sch: "schematic" };
+
+/**
+ * Whether a design step (`EntryItem` of kind "step": its text is the step's record, `f` its files as "A\tpath") can change which pages there are: it has a
+ * board or a schematic and the list shows no such page yet, or one was removed. Every other step leaves the list as it is, so a busy turn asks once per page.
+ */
+export function stepAffectsRail(entry: { kind: string; text: string }, items: ReadonlyArray<RailEntry>): boolean {
+  if (entry.kind !== "step") return false;
+  let files: unknown;
+  try { files = (JSON.parse(entry.text) as { f?: unknown }).f; } catch { return false; }
+  if (!Array.isArray(files)) return false;
+  return files.some((line) => {
+    const [how, path = ""] = String(line).split("\t");
+    const page = DESIGN_PAGES[path.slice(path.lastIndexOf(".") + 1)];
+    if (!page) return false;
+    return how === "D" || !items.some((it) => it.id === page && it.state !== "disabled" && !it.fold);
+  });
+}
+
 /** True when a hub `info` payload updates any live rail signal (Diff, Review/Checks, Browser, Terminal). */
 export function infoAffectsRail(info: Record<string, unknown> | null | undefined): boolean {
   if (!info || typeof info !== "object") return false;
