@@ -43,6 +43,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     private let plain, stencilWrite, stencilCover, depthRead, depthWrite, depthStencilWrite, depthStencilCover: MTLDepthStencilState
     private var capBuf, triBuf, meshBuf, colorBuf, edgeBuf, slabBuf, colorSlab: MTLBuffer?
     private var layers: [LayerDraw] = []
+    private var lastMeshDraw: MTLCommandBuffer?
     private var meshCount = 0
     private var edgeCount = 0
     private(set) var meshBodies: [MeshBody] = []
@@ -239,6 +240,12 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     }
 
     func load(mesh m: PlotMesh?) {
+        // Draws share one queue. If the last reader is still in flight, let Metal
+        // retain its buffers and allocate fresh ones without waiting on the UI thread.
+        if let lastMeshDraw, lastMeshDraw.status != .completed {
+            meshBuf = nil; colorBuf = nil; edgeBuf = nil
+        }
+        lastMeshDraw = nil
         guard let m, !m.colors.isEmpty else {
             meshBuf = nil; colorBuf = nil; edgeBuf = nil; meshCount = 0; edgeCount = 0; meshBodies = []
             return
@@ -457,6 +464,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
             }
         }
         encode(cb, drawable.texture, w, h, Float(view.contentScaleFactor))
+        if three && meshCount > 0 { lastMeshDraw = cb }
         cb.present(drawable)
         cb.commit()
     }
