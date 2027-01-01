@@ -2189,9 +2189,18 @@ async fn send_gui_raw(route: &GuiRoute, ty: &str, msg: Value, client: &str, time
         Err(_) => json!({"ok":false,"error":format!("KiCad did not answer in {} s", timeout_ms as f64 / 1000.0),"why":"timeout"}),
     }
 }
+/// `libguard::place_refused` for the open editor. The route of a Backplane-eCAD does not carry what its server can do, so the server is asked
+/// before such a command is refused; no answer refuses it.
+pub(super) async fn place_refused(route: &GuiRoute, ty: &str, msg: &Value) -> Option<String> {
+    super::libguard::place_refused(route.mode == "blood", &route.caps, ty, msg)?;
+    let got = send_gui_raw(route, "kiapi.backplane.GetCapabilities", json!({}), "", 10_000).await;
+    let caps: Vec<String> = got["message"]["capabilities"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(String::from)).collect();
+    super::libguard::place_refused(true, &caps, ty, msg)
+}
 async fn gui_call_in(route: &GuiRoute, ty: &str, msg: Value, client: &str, patient: Option<Duration>) -> Value {
     // (a caller that knows the file has asked already, ipc.rs; here the message alone says whether it is the board)
     if let Some(why) = super::deeplayers::ipc_refused(route.mode == "blood", &route.caps, &route.pro, "", ty, &msg) { return json!({"ok": false, "error": why}) }
+    if let Some(why) = place_refused(route, ty, &msg).await { return json!({"ok": false, "error": why}) }
     // every request but the checks' own is counted, so an in-editor check never starts while another client waits (kicad/checkrun.rs)
     // a named client's (an agent, the person's edit from a panel or a phone) also holds checks a moment after it ends; the hub's own
     // unnamed reads (the live BOM's poll, every second) only while in flight
@@ -6796,6 +6805,27 @@ mod geom_guard_tests {
         assert_eq!(sanitize_host_geometry_params(&json!({"y": 50, "width": 1200, "height": 800, "visible": true, "raise": true})), (0, 0, 0, 0, false, false, true));
         assert_eq!(sanitize_host_geometry_params(&json!({"x": 100, "y": 50, "width": 1200, "height": 800, "visible": "yes", "raise": true})), (0, 0, 0, 0, false, false, true));
         assert_eq!(sanitize_host_geometry_params(&json!({"x": 100, "y": 50, "width": 1200, "height": 800, "visible": true, "raise": "yes"})), (0, 0, 0, 0, false, false, true));
+    }
+
+    /// The open Backplane-eCAD is asked what it can do before a part is refused; another KiCad is asked nothing.
+    #[tokio::test]
+    async fn the_open_editor_places_parts_once_its_server_says_it_can() {
+        let sent = |mode: &'static str, answer: Value| async move {
+            let asked = std::sync::Arc::new(Mutex::new(vec![])); let log = asked.clone();
+            let mut route = mock_gui_route_for_test("/p/a.kicad_pro", move |ty, _, reply| {
+                let caps = ty.ends_with("GetCapabilities"); log.lock().unwrap().push(ty);
+                let _ = reply.send(if caps { answer.clone() } else { json!({"ok": true, "message": {}}) });
+            });
+            route.mode = mode.into();
+            let o = gui_call(&route, "kiapi.board.commands.PlaceFootprintFromLibrary", json!({})).await;
+            let names: Vec<String> = asked.lock().unwrap().iter().map(|t| t.rsplit('.').next().unwrap().to_string()).collect();
+            (o["ok"] == true, names.join(" "))
+        };
+        let lists = |c: &str| json!({"ok": true, "message": {"capabilities": ["library-authoring", c]}});
+        assert_eq!(sent("blood", lists("footprint-place-from-library")).await, (true, "GetCapabilities PlaceFootprintFromLibrary".into()));
+        assert_eq!(sent("blood", lists("other")).await, (false, "GetCapabilities".into()));
+        assert_eq!(sent("blood", json!({"ok": false, "error": "busy"})).await, (false, "GetCapabilities".into()));
+        assert_eq!(sent("fork", json!(null)).await, (true, "PlaceFootprintFromLibrary".into()));
     }
 
     #[test]

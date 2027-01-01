@@ -23,6 +23,24 @@ const FOOTPRINT: &str = "library-save-board-footprint";
 const DRAWINGS: &str = "library-save-board-drawings";
 const UPDATE: &str = "footprint-update-from-library";
 
+const PLACE: &str = "footprint-place-from-library";
+
+/// Why a command that puts library footprints on a board is not sent to a Backplane-eCAD (`ours`) with `caps`; None when it can be. Up to
+/// 10.99.0-bp.18.7 it writes a part's place after its pads, and KiCad then turns the pads once more when it reads the board. At 0 degrees
+/// nothing shows, but the order stays in the file: the part's pads are wrong as soon as it is turned, also after a save. Barcodes,
+/// dimensions and images of new parts are put in the wrong place too. Its own exports look right. Asked where every command is sent
+/// (ipc.rs, embed.rs), so another KiCad is asked nothing more.
+pub fn place_refused(ours: bool, caps: &[String], ty: &str, msg: &Value) -> Option<String> {
+    if !ours || caps.iter().any(|c| c == PLACE) { return None }
+    let dry = match ty.rsplit('.').next().unwrap_or(ty) {
+        "PlaceFootprintFromLibrary" => false,
+        "ImportNetlist" => msg["dry_run"] == true,
+        "UpdateBoardFromSchematic" => msg["settings"]["dry_run"] == true,
+        _ => return None,
+    };
+    (!dry).then(|| "This version of Backplane-eCAD cannot put footprints from a library on a board safely: once such a part is turned, its pads are turned wrong when KiCad opens the board. Nothing was changed. Use regular KiCad to place parts or to update the board from the schematic; parts already on the board can be edited here.".into())
+}
+
 /// Err(why) for a command that is not to be sent. `ask` sends a command to the KiCad this one would go to and gives its message. Only
 /// library writes ask anything. Backplane-eCAD gives the version of the KiCad it follows, not its own, so it is asked what it can
 /// do. Any other KiCad goes on.
@@ -370,6 +388,25 @@ mod tests {
             for able in [server(OURS, &[UPDATE]), server("10.99.0-bp.17.5", &[])] { assert_eq!(goes(ty, msg.clone(), &able).await, (Ok(()), 1)); }
         }
         assert_eq!(goes(ty, json!({"dry_run": true}), &server(OURS, &[])).await, (Ok(()), 0));
+    }
+
+    #[test]
+    fn parts_are_not_put_on_a_board_until_the_server_does_it_right() {
+        let (place, import, update) = ("kiapi.board.commands.PlaceFootprintFromLibrary", "kiapi.board.commands.ImportNetlist", "kiapi.common.commands.UpdateBoardFromSchematic");
+        let old = [String::from("library-authoring")];
+        // (at 0 degrees too, and without update_footprints; only a true dry run goes on)
+        for (ty, msg) in [(place, json!({})), (place, json!({"orientation": {"value_degrees": 0.0}, "dry_run": true})), ("PlaceFootprintFromLibrary", json!({"orientation": {"value_degrees": 90.0}})),
+            (import, json!({"netlist_path": "/p/n.net"})), (import, json!({"update_footprints": true, "dry_run": false})), (import, json!({"dry_run": 1})), (import, json!({"settings": {"dry_run": true}})),
+            (update, json!({})), (update, json!({"dry_run": true})), (update, json!({"settings": {"update_footprints": false}}))] {
+            let why = place_refused(true, &old, ty, &msg).unwrap();
+            // (kicad_edit takes "not found" for a library that is still loading, and asks again)
+            assert!(why.contains("Nothing was changed") && !why.contains("not found"), "{why}");
+            assert_eq!(place_refused(true, &[PLACE.into()], ty, &msg), None, "{ty}");
+            assert_eq!(place_refused(false, &old, ty, &msg), None, "{ty}");
+        }
+        for (ty, msg) in [(import, json!({"dry_run": true})), (update, json!({"settings": {"dry_run": true}})), ("kiapi.schematic.commands.PlaceSymbolFromLibrary", json!({})), ("kiapi.common.commands.UpdateItems", json!({}))] {
+            assert_eq!(place_refused(true, &old, ty, &msg), None, "{ty}");
+        }
     }
 
     /// A server as 18.7, that finds `items` for the footprint.
