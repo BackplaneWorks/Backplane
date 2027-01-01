@@ -62,10 +62,6 @@ jobs:
               - '.github/workflows/e2e-sizes.yml'
             ios:
               - 'mobile/ios/**'
-              - 'mobile/shared/**'
-              - 'schema/**'
-              - 'i18n/**'
-              - 'scripts/i18n-ios.py'
               - 'native/host/**'
               - 'test/e2e/layout/**'
               - 'test/e2e/ios/**'
