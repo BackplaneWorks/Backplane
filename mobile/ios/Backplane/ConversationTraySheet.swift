@@ -65,7 +65,7 @@ struct ConversationTraySheet: View {
                 }
             }
             .kitList()
-            .navigationTitle(Tr.k("ios.thread"))
+            .navigationTitle(Tr.k("conversation.tray.open"))
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: DSubRoute.self) { DataSubView(client: client, route: $0) }
             .toolbar {
@@ -364,7 +364,7 @@ struct ConversationTraySheet: View {
             trayActionRow(
                 title: Tr.k("native.thread.model"),
                 symbol: "sparkles",
-                trailing: streamed(threadObj?.model ?? ""),
+                trailing: streamed(ModelWords.short(model: threadObj?.model ?? "")),
                 id: "conversation.tray.model"
             ) {
                 dismiss()
