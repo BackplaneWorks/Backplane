@@ -441,16 +441,8 @@ struct DataThreadsView: View {
     }
     /// The redesigned homes' search field, with its way out always beside it.
     private var searchRow: some View {
-        HStack(spacing: Kit.Space.small) {
-            HStack(spacing: Kit.Space.small) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Kit.secondary).accessibilityHidden(true)
-                TextField(Tr.t("Search projects and threads"), text: $query).foregroundStyle(Kit.ink).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .submitLabel(.search).focused($searchFocus).frame(minHeight: Kit.touch).accessibilityIdentifier("data.search")
-            }
-            .font(Kit.TypeRole.row).padding(.horizontal, Kit.Space.medium).background(Kit.card, in: Capsule())
-            KitIconButton(symbol: "xmark", label: Tr.t("Cancel"), tint: Kit.secondary) { query = ""; searching = false; searchFocus = false }.accessibilityIdentifier("data.search.cancel")
-        }
-        .padding(.leading, Kit.Space.gutter).padding(.trailing, Kit.Space.small).padding(.vertical, Kit.Space.small).background(Kit.ground)
+        HomeSearchBar(text: $query, onCancel: { query = ""; searching = false; searchFocus = false })
+            .padding(.horizontal, Kit.Space.gutter).padding(.vertical, Kit.Space.small).background(Kit.ground)
     }
     private var benchParts: BenchParts {
         BenchParts(
