@@ -203,7 +203,7 @@ export interface OnboardTour {
   /** Inline KiCad path picker opened by "Use a KiCad I already have", shown directly under Tools. */
   kicad_locate?: OnboardRow | null;
   agents?: OnboardAgent[];
-  /** Rows behind "More options". Step 1: usage, data folder, Git, the 0.14 import, Enterprise. Step 3: where the assistant lives, Pair a phone. */
+  /** Rows behind "More options". Step 1: usage, data folder, the 0.14 import, Enterprise. Step 3: where the assistant lives, Pair a phone. */
   extras?: OnboardRow[];
   project?: OnboardProject | null;
   bots?: OnboardBotCard[];
