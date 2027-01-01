@@ -71,7 +71,7 @@ fn fold_tail(store: &crate::store::Store, core: &mut Core, from: usize, len: usi
     let mut at = from;
     while at < len {
         let to = (at + 2000).min(len);
-        match store.range(at, to) { Ok(ls) => for (i, l) in ls.iter().enumerate() { store.fold(at + i, l, |l| { core.st.seq = (at + i) as u64; core.fold_line(l); }); }, Err(e) => eprintln!("state policies: reading log lines {at}..{to} failed: {e}") }
+        match store.range(at, to) { Ok(ls) => for (i, l) in ls.iter().enumerate() { store.fold(at + i, l, |l| core.fold_line(at + i, l)); }, Err(e) => eprintln!("state policies: reading log lines {at}..{to} failed: {e}") }
         at = to;
     }
 }
@@ -120,7 +120,7 @@ pub fn preload(store: &crate::store::Store) {
         };
         if end.saturating_sub(from) <= 20_000 { return (from > 0).then_some((core.st, from)); }
         if let Err(e) = s.replay(from, end, |at, lines| {
-            for (i, line) in lines.iter().enumerate() { s.fold(at + i, line, |l| { core.st.seq = (at + i) as u64; core.fold_line(l) }); }
+            for (i, line) in lines.iter().enumerate() { s.fold(at + i, line, |l| core.fold_line(at + i, l)); }
         }) {
             eprintln!("state policies: preload failed: {e}");
             return None;
