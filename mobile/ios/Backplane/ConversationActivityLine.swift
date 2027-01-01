@@ -68,17 +68,15 @@ struct ConversationActivityLine: View {
 
     var body: some View {
         HStack(spacing: Kit.Space.small) {
-            Button { open(activity.lead) } label: { lead }
-                .buttonStyle(.plain)
-                .accessibilityLabel(streamed(activity.lead == .queue || activity.lead == .work || activity.lead == .asks ? spoken(activity.lead) + ": " + words : words))
-                .accessibilityHint(Tr.k("conversation.line.hint"))
-                .accessibilityIdentifier("conversation.line")
-            if let act {
-                Button(action: act.run) {
-                    Text(act.label).font(Kit.TypeRole.meta.weight(.semibold)).foregroundStyle(Kit.accent).lineLimit(1).fixedSize()
-                        .padding(.horizontal, Kit.Space.small).frame(minWidth: Kit.touch).dTapArea(height: ComposerShape.line)
+            if activity.lead == .asks, act != nil {
+                // what is allowed is read whole first: cut, the answer is on its card, where the press goes
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Kit.Space.small) { leadButton(whole: true); actButton }
+                    leadButton(whole: false)
                 }
-                .buttonStyle(.plain).accessibilityIdentifier(act.id)
+            } else {
+                leadButton(whole: false)
+                actButton
             }
             ForEach(activity.rest, id: \.self) { kind in
                 Button { open(kind) } label: { mark(kind) }
@@ -93,13 +91,32 @@ struct ConversationActivityLine: View {
         .accessibilityElement(children: .contain)
     }
 
-    private var lead: some View {
+    private func leadButton(whole: Bool) -> some View {
+        Button { open(activity.lead) } label: { lead(whole: whole) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(streamed(activity.lead == .queue || activity.lead == .work || activity.lead == .asks ? spoken(activity.lead) + ": " + words : words))
+            .accessibilityHint(activity.lead == .asks ? "" : Tr.k("conversation.line.hint"))
+            .accessibilityIdentifier("conversation.line")
+    }
+
+    @ViewBuilder private var actButton: some View {
+        if let act {
+            Button(action: act.run) {
+                Text(verbatim: act.label).font(Kit.TypeRole.meta.weight(.semibold)).foregroundStyle(Kit.accent).lineLimit(1).fixedSize()
+                    .padding(.horizontal, Kit.Space.small).frame(minWidth: Kit.touch).dTapArea(height: ComposerShape.line)
+            }
+            .buttonStyle(.plain).accessibilityIdentifier(act.id)
+        }
+    }
+
+    private func lead(whole: Bool) -> some View {
         HStack(spacing: 6) {
             Image(systemName: symbol(activity.lead)).imageScale(.small).foregroundStyle(tint(activity.lead))
             if count(activity.lead) > 1, activity.lead != .refused {
                 Text(verbatim: "\(count(activity.lead))").monospacedDigit().foregroundStyle(tint(activity.lead))
             }
             Text(verbatim: streamed(words)).foregroundStyle(activity.lead == .plan ? planTint : Kit.ink).lineLimit(1).truncationMode(.tail)
+                .fixedSize(horizontal: whole, vertical: false)
             Spacer(minLength: 0)
         }
         .font(Kit.TypeRole.meta.weight(.medium))

@@ -3319,6 +3319,13 @@ struct DataThreadView: View {
 
     /// One press for what is one press away: the first waiting message goes into the turn.
     private func lineAct(_ lead: ConversationActivity.Kind) -> (label: String, id: String, run: () -> Void)? {
+        if lead == .asks {
+            // a request of one line; the line shows the answer only where it shows all of the request
+            guard client.conn == .online, let ask = list.last(where: { $0.ask?.isOpen == true })?.ask, ask.kind == "approval",
+                  ask.question.trimmingCharacters(in: .whitespacesAndNewlines) == Outbox.firstLine(ask.question),
+                  let yes = ask.options.first(where: { $0.id == "accept" }) else { return nil }
+            return (Tr.t(yes.label), "conversation.line.allow", { Haptics.success(); Task { await client.answer(id, ask: ask.id, option: yes.id) } })
+        }
         guard lead == .queue, let steer = client.queueRows(id).lazy.compactMap({ $0.buttons.first { $0.action == "q-steer" } }).first else { return nil }
         return (Tr.t(steer.label), "queue.q-steer", { Haptics.impact(.light); Task { await client.queueAct(id, steer) } })
     }

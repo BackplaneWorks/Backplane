@@ -631,6 +631,7 @@ struct DataSwarmPost: View {
     var hubHasCopy = false   // feature copy: the post's `copy` is the hub's whole list
     var allowRelativePaths = false
     var project = ""
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var selecting = false   // Select text, pressed on this post
     // long-press: Copy and Select text; none while its words are being selected
     @ViewBuilder private var menu: some View {
@@ -644,6 +645,7 @@ struct DataSwarmPost: View {
         let mine = Swarm.isUserBubble(post)
         Group {
             if mine {
+                let bubbleShape = RoundedRectangle(cornerRadius: Kit.Corner.card, style: .continuous)
                 HStack {
                     Spacer(minLength: 36)
                     VStack(alignment: .trailing, spacing: 4) {
@@ -651,9 +653,12 @@ struct DataSwarmPost: View {
                             DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, fillWidth: false, project: project, links: post.links, selecting: $selecting)
                             if !post.files.isEmpty { files }
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.card, style: .continuous))
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 9)
+                        .background(Kit.card, in: bubbleShape)
+                        .clipShape(bubbleShape)
+                        .overlay { if contrast == .increased { bubbleShape.strokeBorder(Kit.secondary, lineWidth: 1) } }
+                        .contentShape(.contextMenuPreview, bubbleShape)
                         .contextMenu { menu }
                         SwarmMetadata(alignment: .trailing) {
                             ForEach(Swarm.labels(post), id: \.self) { t in tagPill(t) }

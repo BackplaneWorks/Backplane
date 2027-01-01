@@ -5,6 +5,7 @@ struct DataRoomView: View {
     let client: DataClient
     let room: DRoom
     @Environment(\.scenePhase) private var phase
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var posts: [DPost] = []
     @State private var selecting: String?   // Select text, pressed on this post
     @State private var deleting: DPost?     // Delete post (feature `delete`), pressed: its confirm is up
@@ -100,6 +101,7 @@ struct DataRoomView: View {
     @ViewBuilder
     private func postRow(_ p: DPost) -> some View {
         if Swarm.isRoomPostMine(p.from) {
+            let bubbleShape = RoundedRectangle(cornerRadius: Kit.Corner.card, style: .continuous)
             HStack {
                 Spacer(minLength: 36)
                 VStack(alignment: .trailing, spacing: Kit.Space.tight) {
@@ -113,9 +115,12 @@ struct DataRoomView: View {
                         links: p.links,
                         selecting: selects(p.id)
                     )
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-                    .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.card, style: .continuous))
+                    .padding(.horizontal, 13)
+                    .padding(.vertical, 9)
+                    .background(Kit.card, in: bubbleShape)
+                    .clipShape(bubbleShape)
+                    .overlay { if contrast == .increased { bubbleShape.strokeBorder(Kit.secondary, lineWidth: 1) } }
+                    .contentShape(.contextMenuPreview, bubbleShape)
                     if p.at > 0 {
                         Text(dAgo(Swarm.ms(p.at)))
                             .font(Kit.TypeRole.meta)
