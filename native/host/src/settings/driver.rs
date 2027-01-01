@@ -647,6 +647,10 @@ async fn apply(hub: &Arc<Hub>, w: &World, step: Next) -> Result<bool, String> {
         Next::Stay => Ok(true),
         Next::Wait { events, .. } => { let _ = hub.commit_many(&events).await; Ok(false) }
         Next::Account { id, epoch, say } => {
+            // The CLI login is only selected on a return. End the failover and restore its session.
+            if id.is_empty() {
+                return ask(hub, "accounts.choose", json!({"thread":th,"profile":id,"epoch":epoch,"by":"return","say":say})).await.map(|_| true)
+            }
             let (cur_id, cur_epoch) = w.binding();
             let pref = fb::preference_save(&w.get(&fb::preference_key(th)), &w.provider, &w.model, &w.get(&format!("effort.{th}")), &accounts::binding_show(&cur_id, cur_epoch), &accounts::binding_show(&id, epoch));
             let _ = hub.commit_many(&[set(&fb::preference_key(th), &pref, w.now)]).await;
@@ -754,7 +758,7 @@ async fn go_on(ag: &Arc<Agents>, th: &str, msg: &str, retry: bool, early: bool, 
         if bound != id || !accounts::matches_epoch(&p, &json!(epoch)) { return }
     }
     w.now = now_s; w.settings.remove(&tried_key(th)); // a window reset: every account may be asked again
-    let mut step = next(&w);
+    let mut step = resume_next(&w, &wait);
     let target_provider = match &step {
         Next::Stay | Next::Account { .. } => Some(w.provider.as_str()),
         Next::Chain { to, .. } => Some(to.provider.as_str()),
@@ -1716,12 +1720,27 @@ pub async fn run_resumes<F, Fut>(copy: bool, hub: &Arc<Hub>, now_s: u64, deliver
         deliver(th.clone(), crate::agents::lines::hub_id("resume", now_s, seq), retry, resume_events(&k, &th, now_s, seq, retry)).await;
     }
 }
+/// A waiting thread may have left the CLI login for a named account. The inventory never lists
+/// that original login. Reconsider it only for the same failover, even if its hold was already cleared.
+fn resume_next(w: &World, rec: &Value) -> Next {
+    let step = next(w);
+    if !matches!(step, Next::Wait { .. }) || rec["retry"] == true || !rec["signin"].is_null() || !w.managed() { return step }
+    let (id, epoch) = w.binding();
+    if id.is_empty() || rec["target"] != format!("{}/{}", w.provider, w.model) { return step }
+    let Ok(pref) = serde_json::from_str::<Value>(&w.get(&fb::preference_key(&w.thread))) else { return step };
+    if pref["provider"] != w.provider || pref["model"] != w.model || pref["binding"] != accounts::binding_show("", 0)
+        || pref["activeProvider"] != w.provider || pref["activeBinding"] != accounts::binding_show(&id, epoch) { return step }
+    let default = fb::default_profile(&w.provider, &w.get(&format!("allowance.{}", w.provider)));
+    if fb::login_held(&|k| w.get(k), &w.inventory(), &w.provider, "", 0, &w.model, w.now)
+        || fb::usage_score(&default, w.now, &w.model) == Some(0) { return step }
+    Next::Account { id: String::new(), epoch: 0, say: format!("Back on {}", w.name("")) }
+}
 /// Whether the thread can run now although the reset it waits for has not come: an account of its provider, its own login or a target of the order is free by what is known
 /// now. `next` alone does not say it: its Stay is also what a provider without accounts gets with the order off, and what an account that is signed out gets.
 fn free_now(w: &World, rec: &Value) -> bool {
     let get = |k: &str| w.get(k);
     let (id, epoch) = w.binding();
-    match next(w) {
+    match resume_next(w, rec) {
         Next::Wait { .. } => false,
         Next::Chain { .. } => true,
         // the account whose sign-in the thread waits for: `signed_in` goes on with it, at its new number
