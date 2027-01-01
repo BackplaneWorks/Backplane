@@ -156,7 +156,43 @@ bpt_rm_safe() { new bptrm; local out="$d/outside" t l err mb d2 ro; mkdir -p "$o
   chmod +x "$mb/rm"; d2="$d/bsd-case"; mkdir -p "$d2"; echo hi > "$d2/f"
   PATH="$mb:$PATH" bpt_rm "$d2" && [ ! -e "$d2" ] || fail "bsd mock rm failed"
   case "$(cat "$d/rm-args")" in *"-rf -x -- $d2"*) ;; *) fail "bsd -x not chosen: $(cat "$d/rm-args")";; esac; }
-all="first_come newcomer no_block boat_only box_turns bad_job unfair gone main_low main_high main_waits main_idle main_over no_box main_fits old_head bpt_rm_safe"; run=(${*:-$all}); jobs=(); bad=0
+# the merge gate's hub step (scripts/land-gate.sh, scripts/cargo-q) with a stand-in cargo, on one slot. gate_start: a PR that touches native/host, its gate in
+# the background ($gp, $d/gate.log); each cargo call goes to $d/order with the weight the job has in the slot then: for the check
+# and the suite once a program like a test's has run under them for a while (scripts/lib-buildmem.sh bq_tests_run looks every 2 s). FAILS: the phase that fails.
+gate_start() { local r=$d/repo c; mkdir -p "$r/native/host/src" "$d/bin" "$d/target"; ln -s "$S" "$r/scripts"
+  cat > "$d/bin/cargo" <<'C'
+#!/bin/bash
+case " $* " in *" check "*" --bins "*) p=check;; *" --no-run "*) p=harness;; *" test "*) p=tests;; *) p="? $*";; esac
+echo "$*" >> "$BUILD_LOCK_DIR/calls"; weight() { cut -d' ' -f1 "$BUILD_LOCK_DIR/job.0" 2> /dev/null; }; w=$(weight)
+[ "$p" = harness ] || [ -n "${FAILS:-}" ] || { "$BUILD_LOCK_DIR/deps/backplane_hub-0123456789abcdef" -c 'read -rt 60 <> "$1"' sh "$BUILD_LOCK_DIR/fifo" & i=0
+  while [ "$w" = "$(weight)" ] && [ $i -lt $([ "$p" = check ] && echo 60 || echo 600) ]; do sleep 0.05; i=$((i + 1)); done; w=$(weight); kill $!; }
+echo "$p $w" >> "$BUILD_LOCK_DIR/order"
+i=0; while [ "$p" = harness ] && [ ! -e "$BUILD_LOCK_DIR/go" ] && [ $i -lt 1200 ]; do sleep 0.05; i=$((i + 1)); done
+[ "$p" != "${FAILS:-}" ] || { echo "error[E0425]: stand-in error of $p" >&2; exit 101; }
+[ "$p" != tests ] || echo "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+C
+  chmod +x "$d/bin/cargo"; mkdir "$d/deps"; mkfifo "$d/fifo"; cp "$(readlink -f "$(command -v bash)")" "$d/deps/backplane_hub-0123456789abcdef"
+  ( cd "$r"; export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+    git init -q; git config core.hooksPath /dev/null; git config commit.gpgsign false
+    for c in a b; do echo "fn $c() {}" > "native/host/src/$c.rs"; git add -A; git commit -qm "$c"; done ) > /dev/null 2>&1 || fail "no repository for the gate"
+  ( cd "$r"; exec env -u BQ_HELD -u BP_BOAT_IDX -u BP_TEST_REPORT_COMPILER -u LAND_GATE_CARGO -u LAND_GATE_ENGINE -u LAND_GATE_WAIT_MAX PATH="$d/bin:$PATH" BUILD_LOCK_DIR="$d" \
+    BUILD_SLOTS=1 LAND_GATE_LOCAL=1 BP_NO_BOAT=1 NO_SCCACHE=1 BQ_FIT_MB=24342 BQ_SLICE_DIR="$d/none" CARGO_TARGET_DIR="$d/target" BPT_BASE="$d/bpt" BPT_KEEP=0 BP_TMP="$d" \
+    LAND_GATE_BASE=HEAD~1 LAND_GATE_WINCHECK=true "$@" bash scripts/land-gate.sh ) > "$d/gate.log" 2>&1 & gp=$!; pids+=($gp); }
+gate_once() { new gateonce; hold slot.0 120; local h=${pids[${#pids[@]} - 1]} gp rc=0 o i   # the gate's hub step stands in the line once: a job that came meanwhile goes after all of it
+  gate_start; for ((i = 0; i < 1200; i++)); do [ -z "$(ls "$d" | grep '^line')" ] || break; sleep 0.05; done; [ "$i" -lt 1200 ] || fail "the gate never queued"; unhold "$h" slot.0
+  [ "$(order 1)" = "harness $BQ_MB_HUB_TEST," ] || fail "the harness is not first: $(order 1)"
+  q other 0.1 BUILD_SLOTS=1; await_wait other; : > "$d/go"
+  o=$(order 4); wait "$gp" || rc=$?
+  [ "$o" = "harness $BQ_MB_HUB_TEST,check $BQ_MB_HUB_TEST,tests $BQ_MB_TESTS,other local," ] || fail "the gate's step is not one job, or its weight is not a hub test's until the tests run: $o"
+  [ "$rc" = 0 ] && tail -n 1 "$d/gate.log" | grep -qE '^gate: passed in [0-9]+m[0-9]+s: host: unit tests [0-9]+s, host: Windows check [0-9]+s$' || fail "the gate: exit $rc"
+  [ "$(grep -c 'queued behind' "$d/gate.log")" = 1 ] || fail "it queued more than once"
+  sed 's/ -j [0-9]*//' "$d/calls" | sed -n 2p | grep -qx 'check --locked --offline --bins' || fail "the check is not what it was: $(cat "$d/calls")"
+  sed 's/ -j [0-9]*//' "$d/calls" | sed -n 3p | grep -qE '^test --locked --offline --( --skip |$)' || fail "the suite is not what it was: $(cat "$d/calls")"; }
+gate_red() { new "gatered$1"; local gp rc=0; : > "$d/go"; gate_start FAILS=$1; wait "$gp" || rc=$?   # either command's failure is the gate's, with its output
+  [ "$rc" = 1 ] && grep -q "stand-in error of $1" "$d/gate.log" && tail -n 1 "$d/gate.log" | grep -q '^gate: FAILED after .*host: unit tests FAILED' || fail "$1 fails, the gate: exit $rc"; }
+gate_red_check() { gate_red check; [ "$(tr '\n' ' ' < "$d/order" | tr -d '0-9')" = "harness  check  " ] || fail "after a failed check: $(cat "$d/order")"; }
+gate_red_tests() { gate_red tests; grep -q '^check' "$d/order" || fail "the programs were not checked: $(cat "$d/order")"; }
+all="first_come newcomer no_block boat_only box_turns bad_job unfair gone main_low main_high main_waits main_idle main_over no_box main_fits old_head bpt_rm_safe gate_once gate_red_check gate_red_tests"; run=(${*:-$all}); jobs=(); bad=0
 for c in "${run[@]}"; do ( trap 'for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || :; done' EXIT; pids=(); $c ) & jobs+=($!); done
 for i in "${!run[@]}"; do if wait "${jobs[$i]}"; then echo "build_queue: ${run[$i]} ok"; else echo "build_queue: ${run[$i]} FAILED"; bad=1; fi; done
 [ "$bad" = 0 ] && echo "build_queue_test: all passed"; exit "$bad"
