@@ -883,59 +883,74 @@ fn actions(cx: &mut Context<Backplane>, l: &Look, k: &str, part: bool) -> Div {
     d
 }
 
+/// Width-driven density for `shell-view-bar` (`w` in unscaled px): `(compact_buttons, compact_tool)`.
+/// Below 480 px Zones and Flip view drop to icon-only; below 370 px the active tool badge does too, so every control stays inside `PAGE`'s 320 px minimum.
+fn view_bar_compact(w: f32) -> (bool, bool) { (w < 480., w < 370.) }
+/// How many canvas hotkey hints `stage_status` shows at unscaled stage width `w` so coordinates, selection and checks never clip off the right edge.
+fn status_key_count(w: f32) -> usize { if w >= 760. { 6 } else if w >= 540. { 3 } else { 0 } }
+
 /// The page in the middle: the canvas with its own bar and shelf.
 pub fn stage(app: &mut Backplane, page: AnyElement, cx: &mut Context<Backplane>) -> AnyElement {
     let l = Look::of(app.light()); let k = kind(app, cx); let st = app.screens.shell.state();
-    let mut col = div().size_full().flex().flex_col().bg(l.c("panel"));
+    let page_w = app.screens.shell.plan.body(PAGE).map_or(1000., |r| r.w) / crate::scale::s();
+    let (compact_btns, compact_tool) = view_bar_compact(page_w);
+    let mut col = div().size_full().flex().flex_col().overflow_hidden().bg(l.c("panel"));
     let shelf = shelf_of(&k);
     if app.screens.shell.kicad {
         let tool = st["tool"].as_str().unwrap_or("").to_string();
         let now = tool_now(shelf, &tool);
-        let mut bar = crate::ui::over_window(div().id("shell-view-bar").occlude(), cx).flex_none().map(theme::heads).h(l.h(32.)).px(px(8.)).flex().items_center().gap(px(6.)).bg(l.c("panel")).border_b_1().border_color(l.c("rule")).child(crate::art::probe("shell:view-bar"));
-        if let Some(t) = now { bar = bar.child(div().flex_none().h(l.h(26.)).px(px(8.)).flex().items_center().gap(px(6.)).text_color(l.c("text")).child(l.ic(t.0, 14., "accent")).child(trs(t.1))); }
+        let mut bar = crate::ui::over_window(div().id("shell-view-bar").occlude(), cx).flex_none().w_full().overflow_hidden().map(theme::heads).h(l.h(32.)).px(px(8.)).flex().items_center().gap(px(if compact_btns { 4. } else { 6. })).bg(l.c("panel")).border_b_1().border_color(l.c("rule")).child(crate::art::probe("shell:view-bar"));
+        if let Some(t) = now {
+            let badge = div().id("shell-active-tool").h(l.h(26.)).px(px(if compact_tool { 6. } else { 8. })).flex().items_center().gap(px(6.)).text_color(l.c("text")).child(l.ic(t.0, 14., "accent"));
+            bar = bar.child(if compact_tool {
+                badge.flex_none().tooltip(crate::keys::tip(t.1, t.2, l.light))
+            } else {
+                badge.flex_shrink().min_w_0().child(one_line(trs(t.1)))
+            });
+        }
         if k == "PCB" {
             let a = st["active"].as_str().unwrap_or("").to_string();
             let name = st["layers"].as_array().into_iter().flatten().find(|x| x[0] == a.as_str()).and_then(|x| x[1].as_str()).unwrap_or("").to_string();
-            if !a.is_empty() { bar = bar.child(l.key(with_rect(div().id("shell-active"), || "shell:active-layer".into()), false).flex_none().h(l.h(26.)).px(px(8.)).flex().items_center().gap(px(6.)).cursor_pointer()
-                .tooltip(crate::keys::tip("The layer drawn on: press for the layers", "", l.light)).child(div().size(px(11.)).rounded(l.r(2.)).bg(swatch(&st, &a))).child(name).on_click(cx.listener(|this, _, _, cx| show(this, "layers", cx)))); }
+            if !a.is_empty() { bar = bar.child(l.key(with_rect(div().id("shell-active"), || "shell:active-layer".into()), false).flex_shrink().min_w_0().h(l.h(26.)).px(px(8.)).flex().items_center().gap(px(6.)).cursor_pointer()
+                .tooltip(crate::keys::tip("The layer drawn on: press for the layers", "", l.light)).child(div().flex_none().size(px(11.)).rounded(l.r(2.)).bg(swatch(&st, &a))).child(one_line(name)).on_click(cx.listener(|this, _, _, cx| show(this, "layers", cx)))); }
         }
         if matches!(k.as_str(), "PCB" | "SCH") { // i18n-ok: an id or a number
             bar = bar.child(glyph(cx, &l, "grid", "grid", "Grid", "", "k:common.Control.toggleGrid")) // i18n-ok: drawn through trs
                 .child(glyph(cx, &l, "fit", "maximize", "Fit to window", "Home", "k:common.Control.zoomFitScreen")); // i18n-ok: drawn through trs
-            if k == "PCB" { bar = bar.child(button(cx, &l, "zones", Some("zone"), "Zones", "Draw the copper zones filled or as outlines", "", false, "pcb:pcbnew.Control.zoneDisplayToggle")); } // i18n-ok: drawn through trs
+            if k == "PCB" { bar = bar.child(button(cx, &l, "zones", Some("zone"), if compact_btns { "" } else { "Zones" }, "Draw the copper zones filled or as outlines", "", false, "pcb:pcbnew.Control.zoneDisplayToggle")); } // i18n-ok: drawn through trs
         }
         if k == "PCB_3D" { for (id, label, a) in [("top", "Top", "viewTop"), ("bottom", "Bottom", "viewBottom"), ("front", "Front", "viewFront"), ("right", "Right", "viewRight")] { bar = bar.child(button(cx, &l, &format!("3d-{id}"), None, label, "", "", false, &format!("3d:3DViewer.Control.{a}"))); } } // i18n-ok: drawn through trs (button)
-        bar = bar.child(div().flex_1());
-        if k == "PCB" { bar = bar.child(button(cx, &l, "flip-view", Some("flip"), "Flip view", "See the board from the back", "", false, "pcb:pcbnew.Control.flipBoard")); } // i18n-ok: drawn through trs
+        bar = bar.child(div().flex_1().min_w_0());
+        if k == "PCB" { bar = bar.child(button(cx, &l, "flip-view", Some("flip"), if compact_btns { "" } else { "Flip view" }, "See the board from the back", "", false, "pcb:pcbnew.Control.flipBoard")); } // i18n-ok: drawn through trs
         // what the person has to answer (files changed on disk, an agent waiting for a save) stands in the bar's place: the canvas does not move
-        if let Some(e) = pane(app).and_then(|p| crate::viewers::kicad_pane::urgent(l.light, &p, cx)) { bar = div().id("shell-ask-bar").flex_none().h(l.h(32.)).w_full().flex().items_center().bg(l.c("panel")).border_b_1().border_color(l.c("rule")).child(crate::art::probe("shell:urgent")).child(e); }
+        if let Some(e) = pane(app).and_then(|p| crate::viewers::kicad_pane::urgent(l.light, &p, cx)) { bar = div().id("shell-ask-bar").flex_none().h(l.h(32.)).w_full().overflow_hidden().flex().items_center().bg(l.c("panel")).border_b_1().border_color(l.c("rule")).child(crate::art::probe("shell:urgent")).child(e); }
         col = col.child(bar);
     }
-    let mut area = div().flex_1().min_h_0().flex();
+    let mut area = div().flex_1().min_h_0().w_full().overflow_hidden().flex();
     // beside the canvas, never over it: KiCad's canvas is a window of its own (on macOS anything over it hides it)
     if shelf_shown(app.screens.shell.kicad, &k) {
         let tool = st["tool"].as_str().unwrap_or("").to_string();
-        let mut s = crate::ui::over_window(with_rect(div().id("shell-shelf").occlude(), || "shell:shelf".into()), cx).flex_none().h_full().w(tpx(38.)).px(px(3.)).py(px(5.)).flex().flex_col().gap(px(2.)).overflow_hidden().bg(l.shelf()).border_r_1().border_color(l.c("rule"));
+        let mut s = crate::ui::over_window(with_rect(div().id("shell-shelf").occlude(), || "shell:shelf".into()), cx).flex_none().h_full().w(tpx(38.)).px(px(3.)).py(px(5.)).flex().flex_col().gap(px(2.)).overflow_y_scroll().bg(l.shelf()).border_r_1().border_color(l.c("rule"));
         for (n, t) in shelf.iter().enumerate() {
-            if t.0.is_empty() { s = s.child(div().h(px(1.)).my(px(3.)).mx(px(4.)).bg(l.c("line"))); continue }
+            if t.0.is_empty() { s = s.child(div().flex_none().h(px(1.)).my(px(3.)).mx(px(4.)).bg(l.c("line"))); continue }
             let on = tool_on(t, &tool); let act = t.3; let name = t.1;
-            s = s.child(with_rect(div().id(("shell-tool", n)), move || format!("shell:tool:{name}")).h(l.h(30.)).w_full().flex().items_center().justify_center().cursor_pointer().map(|d| if on { l.key(d, true) } else { kit::quiet(l.light, d) })
+            s = s.child(with_rect(div().id(("shell-tool", n)), move || format!("shell:tool:{name}")).flex_none().h(l.h(30.)).w_full().flex().items_center().justify_center().cursor_pointer().map(|d| if on { l.key(d, true) } else { kit::quiet(l.light, d) })
                 .tooltip(crate::keys::tip(t.1, t.2, l.light)).child(l.ic(t.0, 17., l.icon(if on { kit::Key::On } else { kit::Key::Quiet }, if on { "text" } else { "dim" }))).on_click(cx.listener(move |this, _, w, cx| press(this, act, w, cx))));
         }
         area = area.child(s);
     }
     col = col.child(area.child(div().flex_1().min_w_0().h_full().relative().overflow_hidden().child(page)));
     if app.screens.shell.kicad || matches!(k.as_str(), "PCB" | "SCH") || !app.screens.shell.error.is_empty() { // i18n-ok: wire frame kind
-        col = col.child(stage_status(app, &l, &k, &st, cx));
+        col = col.child(stage_status(app, &l, &k, &st, page_w, cx));
     }
     col.into_any_element()
 }
 
 /// Along the bottom of the Board / Schematic stage: canvas hotkeys, KiCad jobs/errors, cursor coordinates, selection, and checks.
-fn stage_status(app: &mut Backplane, l: &Look, k: &str, st: &Value, cx: &mut Context<Backplane>) -> AnyElement {
+fn stage_status(app: &mut Backplane, l: &Look, k: &str, st: &Value, page_w: f32, cx: &mut Context<Backplane>) -> AnyElement {
     let mut row = crate::ui::over_window(div().id("shell-status").occlude(), cx).flex_none().h(l.h(25.)).w_full().px(px(10.)).flex().items_center().gap(px(12.)).overflow_hidden().text_size(tpx(12.)).bg(l.c("panel")).border_t_1().border_color(l.c("rule")).text_color(l.c("dim")).child(crate::art::probe("shell:status"));
     let keys: &[(&str, &str)] = match k { "PCB" => &[("M", "Move"), ("R", "Rotate"), ("X", "Route"), ("F", "Flip"), ("V", "Via"), ("E", "Properties")], "SCH" => &[("M", "Move"), ("R", "Rotate"), ("W", "Wire"), ("A", "Symbol"), ("L", "Label"), ("E", "Properties")], _ => &[] }; // i18n-ok: drawn through trs
-    for (key, what) in keys { row = row.child(div().flex_none().flex().items_center().gap(px(5.)).child(div().px(px(5.)).py(px(1.)).bg(l.c("raise")).rounded(l.r(3.)).text_color(l.c("text")).font_weight(FontWeight::BOLD).child(*key)).child(trs(what))); }
+    for (key, what) in &keys[..keys.len().min(status_key_count(page_w))] { row = row.child(div().flex_none().flex().items_center().gap(px(5.)).child(div().px(px(5.)).py(px(1.)).bg(l.c("raise")).rounded(l.r(3.)).text_color(l.c("text")).font_weight(FontWeight::BOLD).child(*key)).child(trs(what))); }
     if !app.screens.shell.error.is_empty() { row = row.child(with_rect(div().id("shell-error"), || "shell:error".into()).min_w_0().h(l.h(19.)).px(px(7.)).flex().items_center().gap(px(6.)).rounded(l.r(2.)).bg(l.c("bad").opacity(0.16)).border_1().border_color(l.c("bad").opacity(0.5)).cursor_pointer().text_color(l.c("bad"))
         .child(one_line(app.screens.shell.error.clone())).child(l.ic("x", 11., "bad")).on_click(cx.listener(|this, _, _, cx| { this.screens.shell.error.clear(); cx.notify(); }))); }
     if let Some(p) = pane(app).filter(|_| app.screens.shell.kicad) {
@@ -943,7 +958,7 @@ fn stage_status(app: &mut Backplane, l: &Look, k: &str, st: &Value, cx: &mut Con
         if let Some(t) = job { row = row.child(one_line(trs(&t)).text_color(l.c("accent"))); }
         for e in crate::viewers::kicad_pane::passing(l.light, &p, cx) { row = row.child(div().flex_shrink().min_w_0().max_w(tpx(420.)).h(l.h(24.)).overflow_hidden().child(e)); }
     }
-    row = row.child(div().flex_1());
+    row = row.child(div().flex_1().min_w_0());
     let at = &app.screens.shell.status_coords;
     if app.screens.shell.kicad && !at.is_empty() { row = row.child(with_rect(div().id("shell-coords"), || "shell:coords".into()).flex_none().whitespace_nowrap().font_family(crate::art::MONO).child(at.clone())).child(div().flex_none().w(px(1.)).h(l.h(12.)).bg(l.c("line"))); }
     let n = st["selected"].as_u64().unwrap_or(0); if n > 0 { row = row.child(div().flex_none().child(tf("gpui.shell.selected", &[("n", n.into())]))); }
@@ -1254,7 +1269,7 @@ fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)],
         let h = match was.floats.iter().find(|f| f.group.tabs.contains(&whole)) { Some(f) => Held::Move { on: whole.clone(), start, at: start, from: f.at, to: None, was: was.clone() }, None => Held::Tabs { ids, on: whole.clone(), start, at: start, live: false, to: None, again: false } };
         *this.screens.shell.held.borrow_mut() = Some(h);
     });
-    let apart = l.strip_h().1; let mut row = div().id(SharedString::from(format!("shell-strip-{}", g.on))).flex_none().relative().flex().when(!g.upright, |d| d.gap(px(apart))).when(g.upright, |d| d.flex_col().w_full().h_full().bg(l.tools())).when(!g.upright, |d| d.h(px(g.strip.h.min(rule().strip))).w_full().items_center().bg(l.strip())).on_mouse_down(MouseButton::Left, grab);
+    let apart = l.strip_h().1; let mut row = div().id(SharedString::from(format!("shell-strip-{}", g.on))).flex_none().relative().overflow_hidden().flex().when(!g.upright, |d| d.gap(px(apart))).when(g.upright, |d| d.flex_col().w_full().h_full().bg(l.tools())).when(!g.upright, |d| d.h(px(g.strip.h.min(rule().strip))).w_full().items_center().bg(l.strip())).on_mouse_down(MouseButton::Left, grab);
     for id in &g.tabs {
         let on = *id == g.on && !g.folded; let faint = gone == Some(id.as_str());
         if id == PAGE && !g.upright {
@@ -1416,5 +1431,13 @@ mod tests {
             assert!(plan.body(PAGE).is_none(), "{name}: no empty page panel"); // i18n-ok: test
             assert!(plan.groups.iter().all(|g| !(g.upright && g.rect.x > 0. && g.rect.x < th.x)), "{name}: no stray vertical strip between Projects and Agent"); // i18n-ok: test
         }
+    }
+    #[test] fn narrow_stage_compacts_view_bar_and_status_hints() {
+        assert_eq!(view_bar_compact(600.), (false, false));
+        assert_eq!(view_bar_compact(420.), (true, false));
+        assert_eq!(view_bar_compact(320.), (true, true));
+        assert_eq!(status_key_count(800.), 6);
+        assert_eq!(status_key_count(600.), 3);
+        assert_eq!(status_key_count(320.), 0);
     }
 }

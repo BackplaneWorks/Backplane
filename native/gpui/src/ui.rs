@@ -1644,7 +1644,7 @@ impl Render for Backplane {
         let (shell_thread, shell_side) = (docks.thread, docks.projects);
         // a narrow thread: the model has a line of its own under the message
         let shell_tight = shell_thread.map(|r| r.w).filter(|w| *w < 620. * crate::scale::s());
-        let shell_page = if shell_page_up { docks.page.map(|r| { let page = self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx); sh::put(div(), r).flex().flex_col().when(crate::art::rects_on(), |d| d.child(crate::art::probe_rect("tile:main".into()))).child(page) }) } else { None };
+        let shell_page = if shell_page_up { docks.page.map(|r| { let page = self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx); sh::put(div(), r).overflow_hidden().flex().flex_col().when(crate::art::rects_on(), |d| d.child(crate::art::probe_rect("tile:main".into()))).child(page) }) } else { None };
         // macOS: the window's buttons stand in the topmost row (main.rs main_window_options). Our bar is that row and keeps room for them, except
         // under a strip about the hub or a build, or with no bar (an editor at full size): they have a row of their own then
         let hub_strip = { let s = std::mem::take(&mut self.screens.hubbar); let e = crate::screens::hubbar::strip(cx, &s, light); self.screens.hubbar = s; e };
