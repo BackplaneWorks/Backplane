@@ -476,6 +476,7 @@ struct HomeInboxDetail: View {
     let door: HomeDoor
     let newThread: () -> Void
     @State private var center = SurfaceCenter.shared
+    @State private var shown = 12
     var body: some View {
         let feed = HomeFeed(client: client)
         ScrollView {
@@ -492,10 +493,13 @@ struct HomeInboxDetail: View {
                     }
                 }
                 if !feed.recent.isEmpty {
-                    VStack(alignment: .leading, spacing: 0) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
                         InboxHead(title: Tr.t("Recent"), count: feed.recent.count)
-                        ForEach(feed.recent.prefix(12)) { t in
+                        ForEach(feed.recent.prefix(shown)) { t in
                             InboxLine(title: t.title, word: "", tone: "", place: client.projects.first { $0.id == t.project }?.title ?? "", time: dAgo(t.updatedAt), unread: feed.unreadIDs.contains(t.id), chosen: false) { door.thread(t.id) }
+                        }
+                        if feed.recent.count > shown {
+                            Button(Tr.gpui_mgmt_checks_more(n: feed.recent.count - shown)) { shown = feed.recent.count }.buttonStyle(.kitPlain).accessibilityIdentifier("home.detail.more")
                         }
                     }
                 }
@@ -511,12 +515,19 @@ struct HomeInboxDetail: View {
         Home.needsBadge(feed.needs.count + feed.waitingBots.count, prompt: client.secondPrompt?.card != nil, conflicts: client.memoryCards.count)
     }
     @ViewBuilder private func requests(_ feed: HomeFeed) -> some View {
-        // a swarm's request has its own buttons in the list beside this page
-        let rows = feed.needs.filter { $0.need == nil }
-        if !rows.isEmpty {
+        if !feed.needs.isEmpty {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: Kit.Space.medium, alignment: .top)], alignment: .leading, spacing: 0) {
-                ForEach(rows) { r in NeedCard(r: r, ask: center.overview.asks.first { $0.hub == client.usingKey && $0.ask.thread == r.id }) { open(r) } }
+                ForEach(feed.needs) { r in
+                    if let room = r.swarmRoom, let n = r.need {
+                        DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { open(r) }, openThread: door.thread).inboxCard()
+                    } else {
+                        NeedCard(r: r, ask: center.overview.asks.first { $0.hub == client.usingKey && $0.ask.thread == r.id }) { open(r) }
+                    }
+                }
             }
+        }
+        ForEach(feed.waitingBots) { b in
+            InboxLine(title: b.name, word: Tr.t("Needs you"), tone: "bad", place: "", time: "", chosen: false) { door.thread(b.thread) }
         }
     }
     private func open(_ r: DSecRow) {
