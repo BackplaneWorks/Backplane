@@ -7660,3 +7660,15 @@ routine.zone.unknown = タイムゾーン「{zone}」が見つかりません。
 settings.update.unchecked = まだ更新を確認していません。
 
 settings.restore.skipped = 無効な設定または未対応の設定があったため、{count} 件をスキップしました。
+
+web.bots.more = 他{n}件
+
+gpui.bots.mode = ブラウザ、シェル、調査、CADの作業
+
+gpui.bots.mode.own = ボットのスレッドで
+
+gpui.bots.mode.chat = このチャットで
+
+bots.mode.do.own = 長い作業は専用スレッドで行う
+
+bots.mode.do.chat = 長い作業はこのチャットで行う

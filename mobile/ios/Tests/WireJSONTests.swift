@@ -278,5 +278,12 @@ let levels = WireJSON.decode(frame(#"{"chip":"claude / opus / auto","sections":[
 check(levels?.approval == "Full access", "the approval level the hub says", levels?.approval ?? "")
 check(WireJSON.decode(frame(#"{"chip":"x","sections":[]}"#), as: DPicker.self)?.approval == "", "a hub that lists none", "")
 
+// A bot's own threads (docs/BOT-THREADS.md): its rows, the few that show, and what its folded line counts. A hub without them sends no `work`.
+let owner = WireJSON.decode(frame(#"{"id":"b1","name":"Bub","thread":"t1","work":{"rows":[{"id":"w1","title":"One"},{"id":"w2","title":"Two"},{"id":"w3","title":"Three"}],"few":2,"more":1,"key":"bot:b1","folded":true,"running":1,"needs":0,"failed":1}}"#), as: DBot.self)
+check(owner?.work?.rows.map(\.title) == ["One", "Two", "Three"] && owner?.work?.folded == true, "a bot's own rows decode", "")
+check(owner?.work?.shown(all: false).map(\.id) == ["w1", "w2"] && owner?.work?.shown(all: true).count == 3, "few rows show until more is pressed", "")
+check(owner?.work?.running == 1 && owner?.work?.needs == 0 && owner?.work?.failed == 1, "what a folded bot says", "")
+check(WireJSON.decode(frame(#"{"id":"b2","name":"Ada","thread":"t2"}"#), as: DBot.self).map { $0.work == nil } == true, "a bot with no threads of its own", "")
+
 print("wire-json: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

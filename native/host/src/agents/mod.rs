@@ -137,6 +137,7 @@ pub struct Agents { /** how many turns have begun in a thread since this hub sta
     /** locks.rs: background lock ticks done; with lock_tick_manual set (tests that drive locks_tick themselves) the timer loop only counts */ pub lock_ticks: AtomicU64, pub lock_tick_manual: std::sync::atomic::AtomicBool,
     /** threads whose project was restored since their last turn: a prediction that comes now is about what was there before (present/suggest.rs) */ pub restored: StdMutex<std::collections::HashSet<String>>,
     /** snapguard.rs: each running turn's snapshot and review mode */ pub turn_guards: StdMutex<HashMap<String, snapguard::TurnGuard>>,
+    /** calls to the person's own MCP servers a coordinator's chat made in its turn: thread -> (turn start, calls) (bots/own.rs LOOKUPS) */ lookups: StdMutex<HashMap<String, (u64, usize)>>,
     /** idle persistent-process reap timeouts in ms (0 disables): normal threads (default 15m) vs ephemeral mailcoord-/run* threads (default 60s) (#2258) */
     idle_normal_ms: AtomicU64, idle_ephemeral_ms: AtomicU64,
     /// how long another thread's message waits for a running tool call (toolwait.rs)
@@ -226,6 +227,7 @@ impl Agents {
             mailroom: Default::default(), recall: Default::default(), accounts: std::sync::OnceLock::new(), cut: StdMutex::new(vec![]), mail: Default::default(), restored: Default::default(), driver_asks: StdMutex::new(HashMap::new()), order_asks: StdMutex::new(HashMap::new()), stopped_by: StdMutex::new(HashMap::new()), tool_sets: StdMutex::new(vec![]), works: StdMutex::new(HashMap::new()), copy_point: StdMutex::new((vec![], vec![])), work_lock: tokio::sync::Mutex::new(()), launch_link_mu: tokio::sync::Mutex::new(()), mcp: std::sync::OnceLock::new(), gens: StdMutex::new(HashMap::new()), parked: StdMutex::new(HashMap::new()), turn_guards: StdMutex::new(HashMap::new()),
             idle_normal_ms: AtomicU64::new(env_secs_ms("BACKPLANE_IDLE_PROC_SECS", DEFAULT_IDLE_PROC_SECS)),
             idle_ephemeral_ms: AtomicU64::new(env_secs_ms("BACKPLANE_EPHEMERAL_IDLE_SECS", DEFAULT_EPHEMERAL_IDLE_SECS)),
+            lookups: Default::default(),
             draining: Arc::new(()),
             tool_wait_ms: AtomicU64::new(toolwait::THREAD_MAX_MS),
             pace_ms: AtomicU64::new(lines::PACE_MS), slow_us: AtomicU64::new(lines::SLOW_WRITE_US), hung_start_ms: AtomicU64::new(hungstart::limit().as_millis() as u64), halt_wait: Default::default() });
@@ -432,8 +434,10 @@ impl Agents {
         let mail = crate::state::is_mail_run_id(th);
         let bot_prompt = match self.mailroom() { Some(m) => m.prompt_tiered(th, tier).await, None => String::new() };
         let (machines, tasks) = if fresh { Default::default() } else { self.dynamic_context(th).await };
-        let (base_part, include_hardware) = self.prompt_base_tiered(th, cwd, tier, !bot_prompt.is_empty(), turn_text, machines).await;
+        let (base_part, include_hardware) = self.prompt_base_tiered(th, cwd, tier, !bot_prompt.is_empty() || crate::bots::own::owned(&project), turn_text, machines).await;
         let mut base = format!("{base_part}{bot_prompt}");
+        // a bot's own thread is told whose it is, where it works and who reads its answer (bots/own.rs)
+        if let Some((_, name)) = self.world().await.place_bot(th) { base.push_str(&crate::bots::own::worker_brief(if name.is_empty() { "a bot" } else { &name }, cwd)); }
         if discovery::compact(provider) { base.push_str(discovery::GUIDE); }
         if !tasks.is_empty() { base.push_str("\n"); base.push_str(&tasks); }
         let include_cad_skills = include_hardware || buy;
@@ -1194,13 +1198,17 @@ impl RpcHandler for Rpc {
         })
     }
 }
-/// Claude's own tools that the company's policy takes away now (none without a policy).
-fn policy_denies(pol: &crate::enterprise::policy::PolicyState) -> Vec<String> {
-    let d = providers::Denied::by(pol);
+/// Claude's own tools that are taken away now: by the company's policy, or because the thread is a coordinator's chat (`Agents::denied`).
+fn claude_denies(d: providers::Denied) -> Vec<String> {
     let tools: [(bool, &[&str]); 4] = [(d.shell, &["Bash"]), (d.write, &["Write", "Edit", "MultiEdit", "NotebookEdit"]), (d.search, &["WebSearch"]), (d.fetch, &["WebFetch"])];
     tools.into_iter().filter(|(no, _)| *no).flat_map(|(_, names)| names.iter().map(|n| n.to_string())).collect()
 }
 impl Agents {
+    /// What `th`'s agent program starts without: what the company's policy takes away, and what a coordinator's chat leaves to its threads (bots/own.rs).
+    async fn denied(&self, th: &str, pol: &crate::enterprise::policy::PolicyState) -> providers::Denied {
+        let d = providers::Denied::by(pol);
+        if self.world().await.coordinates(th) { d.and(crate::bots::own::NATIVE) } else { d }
+    }
     /// `turn.start` for a thread of this hub: the person's message (counted by the star nudge, mentions told), or the hub's own.
     async fn turn_start(self: &Arc<Self>, who: &Caller, th: &str, p: &Value) -> Result<(), String> {
         {
@@ -2598,7 +2606,7 @@ impl Actor {
         // infinite context (agents/recall.rs): a new turn runs in a fresh session with the view ahead of its text; a steer keeps the running turn's session
         let fresh = !self.person && !self.steering && self.ag.recall_on(&th);
 
-        let denied = providers::Denied::by(&ent_pol);
+        let denied = self.ag.denied(&th, &ent_pol).await;
         // Persistent warm-process key (e.g. standalone `agy` CLI): reuse live process when model, effort, runtime, interaction, cwd, speed, account binding, MCP, and CLI are unchanged.
         let standalone_agy = t.provider == "antigravity" && !providers::agy::pinned(&self.ag.host.home.to_string_lossy());
         let reuse_key = if standalone_agy {
@@ -2683,6 +2691,7 @@ impl Actor {
         self.ag.pick_at_start(&th, cwd, &session, (&t.provider, &model), "", self.person || !acct_env.is_empty()).await;
         // Resumed standalone `agy` CLI turns do not send `a.prompt` (`agy_cli::input` only prepends instructions when session is empty).
         let skip_prompt = standalone_agy && !session.is_empty();
+        let coordinates = self.ag.world().await.coordinates(&th);
         let (prompt, mcp_launch) = tokio::join!(
             async {
                 if skip_prompt {
@@ -2692,7 +2701,7 @@ impl Actor {
                     self.ag.prompt_context_with(&th, cwd, &t.provider, &model, self.person || !acct_env.is_empty(), Some(&orig_text), fresh).await.text()
                 }
             },
-            crate::mcpx::svc::launch(&th, &t.provider, &url, cwd),
+            crate::mcpx::svc::launch(&th, &t.provider, &url, cwd, coordinates),
         );
         let ctx_ms = t_ctx.elapsed().as_secs_f64() * 1000.0;
         let (body, imgs) = if text.contains('$') {
@@ -3048,7 +3057,7 @@ impl Actor {
         let key_tail = format!("|mcp:{}|skills:{}{}|cli:{}", crate::mcpx::svc::fingerprint(&th, "claude", &cwd).await, crate::skillx::svc::fingerprint(&th, "claude").await, format!("{}{}", if self.ag.in_review(&th).await { "|review" } else { "" }, sandbox::key_for(&self.ag, &th).await), // a review runs with deny rules for design files (snapguard.rs): a change of mode starts Claude again
             if self.person { self.person_prog("claude").map(|p| proc::path_stamp(&p)).unwrap_or_default() } else { self.ag.cli.cli_stamp("claude") }); // a CLI updated while the hub runs starts again at its next turn
         // tools the policy takes away (or gives back) start Claude again at its next turn, on the same session; no policy: the key is as it was
-        let denied = policy_denies(&ent_pol);
+        let denied = claude_denies(self.ag.denied(&th, &ent_pol).await);
         let key_tail = if denied.is_empty() { key_tail } else { format!("{key_tail}|policy:{}", denied.join(",")) };
         // turned off: a process that was started asking for the next prompt starts again without it
         let key_tail = if crate::present::suggest::on(&self.ag.hub.setting(crate::present::suggest::ON).await.unwrap_or_default()) { key_tail } else { key_tail + "|nosuggest" };
@@ -3352,9 +3361,10 @@ impl Actor {
         let url = self.ag.mcp.get().map(|m| m.url(&th, &gen)).unwrap_or_default();
         let isolated_ctx = self.person || !acct_env.is_empty();
         self.ag.pick_at_start(&th, cwd, &session, ("claude", &model), &routed_id, isolated_ctx).await;
+        let coordinates = self.ag.world().await.coordinates(&th);
         let (prompt, mcp, suggest) = tokio::join!(
             async { self.ag.prompt_context_with(&th, cwd, &t.provider, &model, isolated_ctx, turn_text, fresh).await.text() },
-            crate::mcpx::svc::launch(&th, "claude", &url, cwd),
+            crate::mcpx::svc::launch(&th, "claude", &url, cwd, coordinates),
             suggests(&self.ag, &self.th, self.by_person && !self.person && acct_args.is_empty(), &prog),
         );
         if self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return Err("agents shut down".into()) }
@@ -3384,7 +3394,7 @@ impl Actor {
         let speed = speed::effective(&eff_info, "claude", &model, &want);
         let key = format!("{key_head}|speed:{speed}{key_tail}");
         let mut disallowed = mcp.disallowed.clone(); if self.ag.in_review(&th).await { disallowed.extend(snapguard::CLAUDE_DENY.iter().map(|x| x.to_string())) } // a review's design files are read-only to Claude's own tools too
-        disallowed.extend(policy_denies(&ent_pol));
+        disallowed.extend(claude_denies(self.ag.denied(&th, &ent_pol).await));
         let mut args = rules::claude_args(&rules::ArgsIn { model: &model, session: &session, runtime: &t.runtime, interaction: &t.interaction, prompt: &prompt, dirs: &dirs, effort: &effort, think, plugins: &plugins, mcp_url: &url, mcp_json: &mcp.claude, disallowed: &disallowed, speed, suggest });
         let args_ask = args.iter().any(|a| a == "--permission-prompt-tool");
         // the MCP config holds the thread's key, and the system prompt can be ~30 KB: on every platform both go in

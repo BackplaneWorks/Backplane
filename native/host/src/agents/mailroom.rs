@@ -82,6 +82,8 @@ pub trait Mailroom: Send + Sync {
     }
     /// the thread a launch from `thread` is made as (a back office launches as its owner)
     fn launcher<'a>(&'a self, thread: &'a str) -> Fut<'a, String>;
+    /// The bot `thread` works for (its chat, a run, the back office): (id, name); None for a thread of no bot.
+    fn bot_of<'a>(&'a self, _thread: &'a str) -> Fut<'a, Option<(String, String)>> { Box::pin(async { None }) }
     /// Run.queue.hold: the person or an agent stopped `thread`
     fn stopping<'a>(&'a self, thread: &'a str) -> Fut<'a, ()>;
     /// Bots.prompt: the bot part of a thread's system prompt ("" for a thread that works for no bot)

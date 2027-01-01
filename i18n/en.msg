@@ -7637,3 +7637,15 @@ routine.zone.unknown = Unknown time zone “{zone}”. Choose a different time z
 settings.update.unchecked = No update check yet.
 
 settings.restore.skipped = Some settings were invalid or unsupported. Entries skipped: {count}.
+
+web.bots.more = {n} more
+
+gpui.bots.mode = Browser, shell, research and CAD work
+
+gpui.bots.mode.own = In threads under the bot
+
+gpui.bots.mode.chat = In this chat
+
+bots.mode.do.own = Do long work in its own threads
+
+bots.mode.do.chat = Do long work in this chat

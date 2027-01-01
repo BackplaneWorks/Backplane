@@ -7440,6 +7440,12 @@ viewer.live.watch	Watch	見る	Ver
 routine.zone.unknown	Unknown time zone “{zone}”. Choose a different time zone.	タイムゾーン「{zone}」が見つかりません。別のタイムゾーンを選んでください。	No se reconoce la zona horaria «{zone}». Elige otra zona horaria.
 settings.update.unchecked	No update check yet.	まだ更新を確認していません。	Aún no se han buscado actualizaciones.
 settings.restore.skipped	Some settings were invalid or unsupported. Entries skipped: {count}.	無効な設定または未対応の設定があったため、{count} 件をスキップしました。	Algunos ajustes no eran válidos o compatibles. Se omitieron {count} entradas.
+web.bots.more	{n} more	他{n}件	{n} más
+gpui.bots.mode	Browser, shell, research and CAD work	ブラウザ、シェル、調査、CADの作業	Navegador, terminal, investigación y CAD
+gpui.bots.mode.own	In threads under the bot	ボットのスレッドで	En hilos del bot
+gpui.bots.mode.chat	In this chat	このチャットで	En este chat
+bots.mode.do.own	Do long work in its own threads	長い作業は専用スレッドで行う	Hacer el trabajo largo en sus propios hilos
+bots.mode.do.chat	Do long work in this chat	長い作業はこのチャットで行う	Hacer el trabajo largo en este chat
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11791,4 +11797,7 @@ settings.restore.skipped	Some settings were invalid or unsupported. Entries skip
 
     /// settings.restore.skipped = Some settings were invalid or unsupported. Entries skipped: {count}.
     static func settings_restore_skipped(count: String) -> String { f("settings.restore.skipped", ["count": count]) }
+
+    /// web.bots.more = {n} more
+    static func web_bots_more(n: String) -> String { f("web.bots.more", ["n": n]) }
 }

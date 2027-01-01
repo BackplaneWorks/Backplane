@@ -173,7 +173,7 @@ pub struct World { /** a thread's queued hand-overs (`handoff:*`), (msg, text): 
     #[serde(skip)] active_all_cache: ActivePageCache,
     seen: usize }
 
-const KEYS: &[&str] = &["words.", "sandbox.", "halt.", "limits.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "account.default.", "account.fallback.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "prompt.pick.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "restart.retry.", "provider.resume.", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "ask.last.", "work.last.", "plan.once.", "plan.ask.once."];
+const KEYS: &[&str] = &["words.", "sandbox.", "halt.", "limits.", "task.budget.", "quota.stop.", "accounts.inventory", "account.thread.", "account.default.", "account.fallback.", "memory.agent.max", "far.launched.", "text.provider", "text.model", "lock.warning.", "locks.lease.minutes", "carry.wait.", "summary.", "rule.", "watch.", "thread.parent.", "bg.", "wait.", "work.timeout.seconds", "allowance.", "effort.", "speed.", "turn.tier.", "prompt.pick.", "buy.", "kicad.ipc", "order.enabled", "agent.lang", "tz.machine", "agent.thinking", "restart.continue", "restart.retry.", "provider.resume.", "tok.epoch", "tok.recount", "tok.basis.", "turn.speed.", "turn.models.", "limit.claude.", "ride.", "agy.", "session.", "launch.n.", "uber.bot", "bot.mode.", "kicad.main.", "kicad.offer.", "review.ro.", "restore.ask.", "order.pick.", "ask.sel.", "ask.last.", "work.last.", "plan.once.", "plan.ask.once."];
 fn tracked(k: &str) -> bool { KEYS.iter().any(|p| k == *p || (p.ends_with('.') && k.starts_with(p))) || k.starts_with("usage.") || k.starts_with("tok.key.") || k.starts_with("harness.") }
 
 /// `thread.used.<th>`: a turn began in a thread that rested since its project was removed (`T.off`), with no new message of the person's: a button started it (`Actor::commit`).
@@ -513,6 +513,16 @@ impl World {
     pub fn seen(&self) -> usize { self.seen }
     /// The bot a thread belongs to ("" for a thread that is no bot's).
     pub fn bot(&self, th: &str) -> &str { self.bot_of.get(th).map(String::as_str).unwrap_or("") }
+    /// Whether `th` is the chat of a bot that coordinates (bots/own.rs): its own conversation, never a run or a thread it launched.
+    pub fn coordinates(&self, th: &str) -> bool {
+        let bot = self.bot(th); if bot.is_empty() || !self.bots.get(bot).is_some_and(|b| b.1 == th) { return false }
+        crate::state::botplace::coordinates(&self.setting(&crate::state::botplace::mode_key(bot)), *self.setting("uber.bot") == *bot)
+    }
+    /// The bot a thread is owned by, when its place is a bot and no project: (id, name).
+    pub fn place_bot(&self, th: &str) -> Option<(String, String)> {
+        let id = crate::state::botplace::owner(&self.threads.get(th)?.project)?;
+        let name = self.bots.get(&id).map(|b| b.0.clone()).unwrap_or_default(); Some((id, name))
+    }
     /// Whether a delegated child has had, or will have, its task: a message, one waiting in its queue, or words still owed (agents/first.rs)
     pub fn tasks_owed(&self, child: &str) -> bool {
         self.threads.get(child).is_some_and(|t| !t.last_user.is_empty() || !t.newest.is_empty()) || self.queue_waiting(child) || self.st.entries_with_prefix(&super::first::key(child, "")).iter().any(|(_, v)| !v.is_empty())
@@ -580,6 +590,7 @@ impl World {
             "LockChanged" => "LockChanged",
             "BotSet" => "BotSet",
             "BotDeleted" => "BotDeleted",
+            "UberSet" => "UberSet",
             "RoomSet" => "RoomSet",
             "RoomDeleted" => "RoomDeleted",
             "TurnQueued" => "TurnQueued",
@@ -688,6 +699,8 @@ impl World {
             "ProjectRemoved" => { let id = s("id"); if let Some(p) = self.projects.get_mut(id) { p.1 = true } let bots = &self.bot_of; for (th, t) in self.threads.iter_mut() { if t.project == id && !bots.contains_key(th) { t.off = true } } }
             "BotSet" => { let id = s("id").to_string(); let th = s("thread"); let nm = s("name"); if !th.is_empty() { self.bot_of.insert(th.to_string(), id.clone()); } let old = self.bots.get(&id).cloned(); let (name, thread, _) = old.unwrap_or_default(); self.bots.insert(id, (if nm.is_empty() { name } else { nm.to_string() }, if th.is_empty() { thread } else { th.to_string() }, false)); }
             "BotDeleted" => { let e = self.bots.entry(s("id").to_string()).or_default(); e.2 = true; }
+            // which bot is the uberbot: it coordinates (`coordinates`), and its threads are carried on first (`Agents::priority`)
+            "UberSet" => { self.st.insert("uber.bot".to_string(), s("bot").to_string()); }
             "RoomSet" => { let id = s("id").to_string(); let nm = s("name"); let gone = self.rooms.get(&id).map_or(true, |r| r.1); let e = self.rooms.entry(id.clone()).or_default(); if !nm.is_empty() { e.0 = nm.to_string() } e.1 = false;
                 match v.get("ephemeral").and_then(Value::as_bool) { Some(true) => { self.eph_rooms.insert(id); } Some(false) => { self.eph_rooms.remove(&id); } None => if gone { self.eph_rooms.remove(&id); } } }
             "RoomDeleted" => { let e = self.rooms.entry(s("id").to_string()).or_default(); e.1 = true; }

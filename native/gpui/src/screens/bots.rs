@@ -512,6 +512,7 @@ fn settings_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
         .child(div().flex().gap_2().child(div().id("bot-save").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Save"))
             .on_click(cx.listener(move |this, _, _, cx| save_persona(this, &id, cx)))))
         .children(crate::approval_cards_view::refusal_line(light, &format!("persona:{}", string(bot, "id"))))
+        .children(bot["mode"].is_string().then(|| mode_row(cx, light, bot["mode"] == "coordinator")))
         .children(bot["recall"].is_object().then(|| recall_row(cx, light, &bot["recall"]))) // only with the flag on (Settings > Agents)
         .child(row(&trs("Created"), string(bot, "created")))
         .children(delete_button(cx, light, bot))
@@ -565,6 +566,15 @@ fn delete_button(cx: &mut Context<Backplane>, light: bool, bot: &Value) -> Optio
             /* i18n-ok: a ctl id */ .child(btn("bot-delete-no", "ui:Delete bot cancel", crate::i18n::t("common.cancel"), false).on_click(cx.listener(press("no", ask.value.clone(), ask.action.clone())))))
         .into_any_element())
 }
+/// Settings' long work (the hub's bots/own.rs): in threads of the bot's own, so its chat stays free, or in its chat.
+fn mode_row(cx: &mut Context<Backplane>, light: bool, own: bool) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    div().flex().flex_col().gap_1().child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(t("gpui.bots.mode")))
+        .child(div().flex().gap_2().items_center()
+            .child(btn(cx, light, "bot-mode-own".into(), t("gpui.bots.mode.own"), own, mode_cmd, "coordinator".to_string()))
+            .child(btn(cx, light, "bot-mode-chat".into(), t("gpui.bots.mode.chat"), !own, mode_cmd, "worker".to_string()))).into_any_element()
+}
+fn mode_cmd(v: &str) -> Command { act("bot-mode", v) }
 /// Settings' infinite context (the hub's bots/recall): the switch, and how far the memory tree is written.
 fn recall_row(cx: &mut Context<Backplane>, light: bool, r: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);

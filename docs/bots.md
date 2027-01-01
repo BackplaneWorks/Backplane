@@ -44,14 +44,18 @@ Configuring a stopped thread keeps its saved queue and recovery work held,
 including after quota reset, worktree readiness or restart. A new request
 or explicit resume releases that hold; configuration alone never does.
 
-New work gets a visible thread. A bot starts it with `thread_launch` and
-its `project`, and `delegate_task` from a bot needs a `project` too (law
-`bot_delegate_needs_project`): the child runs in that project's folder,
-its first message names the bot, and unlike a thread's delegated child it
-is not hidden under its parent (`Kids.set` in client skips children
-of bot threads, law `kids_bot_child_shown`), so the person sees it in that
-project's sidebar. Its result still comes back to the bot as a message,
-and the delegation depth limit applies as before.
+New work gets a visible thread, started with `thread_launch` or
+`delegate_task`. With a `project` it runs in that project's folder and
+shows in that project's sidebar. Without one it is the bot's own thread
+([BOT-THREADS.md](BOT-THREADS.md)): it runs in the bot's folder and shows
+under the bot. Either way its first message names the bot, and unlike a
+thread's delegated child it is not hidden under its parent (`Kids.set` in
+client skips children of bot threads, law `kids_bot_child_shown`). Its
+result comes back to the bot as a message, and the delegation depth limit
+applies as before.
+
+The uberbot is a coordinator: what takes long is not run in its own chat
+but handed to a thread. Settings, Bots, "Long work" changes that for any bot.
 
 `project_create(path, name?)` adds a project for the person, but only
 once they say yes: every call opens an approval card ("New project ...,
