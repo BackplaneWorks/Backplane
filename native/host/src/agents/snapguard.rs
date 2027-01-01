@@ -513,7 +513,7 @@ impl Agents {
         let root = match reach::design_root(&cwd).await { Ok(r) => r, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
         let top = match sn::top_of(&root).await { Ok(t) => t, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
         let Some(top) = top else { self.guard_say(th, "warn", "Nothing to restore: this project is not a git repository yet (its next turn makes it one).".into()).await; return Ok(()) };
-        if self.strayed(th, &root, &top).await { self.guard_say(th, "warn", format!("Not restored: {root} has lost its own .git, and git takes it for a part of {top}. No file was changed.")).await; return Ok(()) }
+        if let Some(why) = crate::files::strayed(&self.hub, th, &root, &top).await { self.guard_say(th, "warn", format!("Not restored: {why}")).await; return Ok(()) }
         // after a restore that was cut, `/restore` alone only repairs: the last turn's work is not taken away with it
         if turn == 0 && !self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") {
             let mut cut = vec![];
@@ -539,20 +539,12 @@ impl Agents {
     async fn tops_of(&self, th: &str) -> Result<Vec<String>, String> {
         let cwd = self.world().await.cwd(th); let mut all = vec![reach::design_root(&cwd).await?]; all.extend(crate::files::root_of(&self.hub, th).await.map(|r| r.to_string_lossy().into_owned()));
         let mut tops = vec![]; for d in all { match sn::top_of(&d).await? {
-            Some(t) if self.strayed(th, &d, &t).await => return Err(not_seen(&d, STRAYED)),
+            Some(t) if crate::files::strayed(&self.hub, th, &d, &t).await.is_some() => return Err(not_seen(&d, STRAYED)),
             Some(t) => if !tops.contains(&t) { tops.push(t) },
             // a folder that is gone has nothing to put back; one that is there and that git cannot open may have
             None => match std::fs::symlink_metadata(&d) { Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {} _ => return Err(not_seen(&d, "git cannot open it")) },
         } }
         Ok(tops)
-    }
-    /// Whether `d` is the thread's own worktree and `top`, where git found a repository for it, is another folder's: with its `.git` gone git goes on
-    /// upwards, to the main checkout most of the time. A project that is a folder of its repository has its worktrees' same folder.
-    async fn strayed(&self, th: &str, d: &str, top: &str) -> bool {
-        let (wt, root) = { let w = self.world().await; let Some(t) = w.threads.get(th) else { return false }; if t.project.is_empty() || t.project == crate::sidebar::CHATS { return false } (t.worktree.clone(), w.roots.get(&t.project).cloned().unwrap_or_default()) };
-        if wt.is_empty() || root.is_empty() || !same_folder(d, std::path::Path::new(&wt)) || same_folder(d, std::path::Path::new(&root)) { return false }
-        let under = match sn::top_of(&root).await { Ok(Some(t)) => match (std::fs::canonicalize(&root), std::fs::canonicalize(&t)) { (Ok(r), Ok(t)) => r.strip_prefix(&t).map(|p| p.to_path_buf()).unwrap_or_default(), _ => Default::default() }, _ => Default::default() };
-        let top = std::path::Path::new(top); !same_folder(d, top) && !same_folder(d, &top.join(under))
     }
     /// `/restore revert-<n>` (0: the last): the project as it was before that revert, in the folder the revert changed (files/mod.rs `git.revert`): a
     /// hardware thread's own worktree, not the main checkout its snapshots are of. When the thread has another folder now, or that one is gone,
@@ -579,6 +571,8 @@ impl Agents {
             let now = now.map_or("this thread's folder is not there any more".to_string(), |w| format!("this thread now works in {}", name(&w)));
             warn(format!("Not restored: revert {n} was in {}, and {now}. No file was changed. What it kept is in git as {r}: `git ls-tree -r --name-only {r}^` lists the files, `git cat-file blob {r}^:<file>` gives one.", name(&was))).await; return Ok(())
         }
+        // (a revert of main, and the thread's worktree is taken for a part of it)
+        if let Some(why) = crate::files::strayed(&self.hub, th, &root.to_string_lossy(), &top).await { warn(format!("Not restored: {why}")).await; return Ok(()) }
         let done = self.restore_to(th, &top, Back::Undo(n)).await?;
         if !done.left.is_empty() { self.guard_say(th, "info", format!("As they were before that revert, the big ones are kept in git: `git cat-file blob {r}^:<file>`.")).await }
         Ok(())
@@ -608,7 +602,7 @@ impl Agents {
             let cut = reach::blocking(move || sn::cut_restores(&[kc::design_root(&dir), dir].into())).await;
             for (th, n, top) in cut {
                 // its thread, when `/restore` there reaches this folder; else one that works in it (a worktree made for a fork of that thread)
-                let reaches = match me.tops_of(&th).await { Ok(tops) => reach::blocking(move || tops.iter().any(|t| same_folder(t, &top))).await, Err(_) => false };
+                let reaches = match me.tops_of(&th).await { Ok(tops) => reach::blocking(move || tops.iter().any(|t| crate::files::same_folder(t, &top))).await, Err(_) => false };
                 let told = if reaches { Some(th) } else { there.iter().next().cloned() };
                 let Some(th) = told else { continue };
                 me.guard_say(&th, "warn", format!("Backplane was stopped in the middle of a restore: {n} file{} half way. /restore puts {} back as before it.", if n == 1 { " is" } else { "s are" }, if n == 1 { "it" } else { "them" })).await
@@ -637,8 +631,6 @@ impl Agents {
 const STRAYED: &str = "its own .git is gone, and git takes it for a part of another folder";
 /// `/restore` alone stops there: another folder's last turn is not what the person asks for then.
 fn not_seen(at: &str, why: &str) -> String { format!("Not restored: whether a restore was cut in the middle in {at} cannot be seen now ({why}). No file was changed. Send /restore again in a moment, or /restore <turn> for the project before that turn.") }
-/// Whether two paths name one folder, links and letter case aside.
-fn same_folder(a: &str, b: &std::path::Path) -> bool { match (std::fs::canonicalize(a), b.canonicalize()) { (Ok(a), Ok(b)) => a == b, _ => false } }
 
 // A snapshot comparison sees all writers, including KiCad local history restores.
 /// Keep the loss warning and recovery option without attributing the write to a turn.

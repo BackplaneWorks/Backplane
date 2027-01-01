@@ -324,6 +324,40 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     ag.shutdown();
 }
 
+/// A thread's worktree lost its `.git`, and git takes it for a part of the main checkout: Revert, Discard, Commit and `/restore` changed main. They are
+/// refused, with the folder named. A project that is a folder of its repository, and its worktree's same folder, are no such thing.
+#[tokio::test(flavor = "multi_thread")] async fn a_worktree_without_its_git_never_changes_the_main_checkout() {
+    let bin = dir("sg-lost-bin"); script(&bin, "claude", DOER); let (th, sub, home) = ("t1700007000-0", "t1700007001-1", "t1700007002-2");
+    let (hub, ag, _home, work) = start("sg-lost", |w| {
+        for (f, t) in [("a.txt", "one\n"), ("part/p.txt", "one\n"), (".gitignore", ".backplane/\n")] { std::fs::create_dir_all(w.join(f).parent().unwrap()).unwrap(); std::fs::write(w.join(f), t).unwrap(); } git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["config", "user.name", "Sam"]); git_out(w, &["config", "user.email", "person@example.com"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+        let mut more = format!("{}\n", json!({"$":"ProjectCreated","id":"p2","title":"part","root":w.join("part"),"at":1700000000}));
+        for (n, id, p, at) in [("w0", th, "p1", ""), ("w1", sub, "p2", "/part")] { let wt = w.join(format!(".backplane/worktrees/{n}")); git_out(w, &["worktree", "add", "-q", "-b", n, &wt.to_string_lossy()]);
+            more += &format!("{}\n", json!({"$":"ThreadCreated","id":id,"project":p,"title":"W","env":"worktree","branch":n,"worktree":format!("{}{at}", wt.to_string_lossy()),"provider":"claude","model":"","at":1700007000})); }
+        more += &format!("{}\n", json!({"$":"ThreadCreated","id":home,"project":"p2","title":"H","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700007000}));
+        base_log(w, 1, &more) }, |_| Cli::standin(&bin)).await; crate::files::register_for_test(&hub);
+    let (w0, w1) = (work.join(".backplane/worktrees/w0"), work.join(".backplane/worktrees/w1")); let read = |d: &std::path::Path, f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+    // while all is well there is something to go back to, in the worktree and in main
+    for d in [w0.as_path(), &*work] { crate::files::git::checkpoint_capture(&d.to_string_lossy(), th, 0).await.unwrap(); } ag.take_snapshot(th, &w0.to_string_lossy()).await.unwrap();
+    std::fs::write(work.join("a.txt"), "main's own\n").unwrap(); let head = git_out(&work, &["rev-parse", "HEAD"]); let refs = git_out(&work, &["for-each-ref"]);
+    std::fs::rename(w0.join(".git"), w0.join(".git-away")).unwrap();
+    for (m, p) in [("git.revert", json!({"thread":th,"turn":0})), ("git.hunk", json!({"thread":th,"scope":"unstaged","action":"discard","file":"a.txt","hunk":""})), ("git.hunk", json!({"thread":th,"scope":"unstaged","action":"stage","file":"a.txt","hunk":""})),
+        ("git.act", json!({"thread":th,"action":"commit","message":"m"}))] {
+        let r = rpc(&hub, m, p).await; assert_eq!(r["ok"], false, "{m}: {r}"); let t = r["result"]["text"].as_str().unwrap_or(""); assert!(t.contains("has lost its own .git") && t.contains(&*w0.to_string_lossy()) && t.contains("No file was changed"), "{m}: {r}"); }
+    let n = sn::snaps(&work.to_string_lossy(), th).await.last().unwrap().0;
+    for t in ["/restore".to_string(), format!("/restore {n}"), "/restore revert".into()] { let from = len(&hub).await; assert_eq!(rpc(&hub, "turn.start", json!({"thread":th,"text":t})).await["ok"], true);
+        assert!(log_from(&hub, from).await.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("Not restored") || s.starts_with("Nothing to restore"))), "{t}"); }
+    assert_eq!((read(&work, "a.txt"), git_out(&work, &["rev-parse", "HEAD"]), git_out(&work, &["for-each-ref"]), git_out(&work, &["diff", "--cached", "--name-only"])), ("main's own\n".into(), head, refs, String::new()));
+    // it has its `.git` again
+    std::fs::rename(w0.join(".git-away"), w0.join(".git")).unwrap(); std::fs::write(w0.join("a.txt"), "w0's own\n").unwrap();
+    let r = rpc(&hub, "git.hunk", json!({"thread":th,"scope":"unstaged","action":"discard","file":"a.txt","hunk":""})).await; assert_eq!(r["ok"], true, "{r}"); assert_eq!((read(&w0, "a.txt"), read(&work, "a.txt")), ("one\n".into(), "main's own\n".into()));
+    // a folder of its repository, and the same folder of a worktree: each works where it is
+    for (id, d) in [(sub, w1.as_path()), (home, &*work)] {
+        std::fs::write(d.join("part/p.txt"), format!("{id}\n")).unwrap(); let r = rpc(&hub, "git.hunk", json!({"thread":id,"scope":"unstaged","action":"discard","file":"part/p.txt","hunk":""})).await; assert_eq!(r["ok"], true, "{r}"); assert_eq!(read(d, "part/p.txt"), "one\n");
+        std::fs::write(d.join("part/p.txt"), format!("{id}\n")).unwrap(); let r = rpc(&hub, "git.act", json!({"thread":id,"action":"commit","message":"part"})).await; assert_eq!(r["ok"], true, "{r}"); assert_eq!(git_out(d, &["show", "HEAD:part/p.txt"]).trim(), id);
+    }
+    ag.shutdown();
+}
+
 /// Large deletions through KiCad's IPC succeed without refusal or approval asks (including on non-person / bot / restarted turns),
 /// while git snapshots capture the pre-edit and pre-delete states so rollback is always one commit away.
 #[tokio::test(flavor = "multi_thread")] async fn large_deletions_succeed_without_refusal_and_snapshot_before_delete() {

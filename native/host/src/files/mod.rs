@@ -56,7 +56,7 @@ pub mod altium;
 
 use crate::{api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler}, auth::Req, hub::Hub};
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::Arc};
+use std::{path::{Path, PathBuf}, sync::Arc};
 
 /// The file and git requests alone, on a test's hub (wire/beside_tests.rs).
 #[cfg(test)] pub fn register_for_test(hub: &Hub) { hub.register_rpc(Arc::new(Files)); hub.register_rpc(Arc::new(GitRpc)); hub.register_rpc(Arc::new(misc::Misc)); }
@@ -86,6 +86,32 @@ pub async fn root_of(hub: &Arc<Hub>, id: &str) -> Option<PathBuf> {
         |i| m.threads.get(i).map(|t| threadpath::T { project: &t.project, worktree: &t.worktree, deleted: t.deleted }),
         |i| m.projects.get(i).map(|p| threadpath::P { root: &p.root, removed: p.removed })).map(PathBuf::from)
 }
+/// Whether `d` is the thread's own worktree and `top`, where git found a repository for it, is another folder's: with its `.git` gone git goes on upwards, to the
+/// main checkout most of the time, and would write there. Then what to say. It goes by the worktree the hub has for the thread: a project may well be a
+/// folder of its repository, and its worktrees are then the same folder of theirs.
+pub async fn strayed(hub: &Arc<Hub>, th: &str, d: &str, top: &str) -> Option<String> {
+    let (wt, root) = { let m = hub.model().await; let t = m.threads.get(th)?; if t.project.is_empty() || t.project == crate::sidebar::CHATS { return None } (t.worktree.clone(), m.projects.get(&t.project).map(|p| p.root.clone()).unwrap_or_default()) };
+    if wt.is_empty() || root.is_empty() || !same_folder(d, Path::new(&wt)) || same_folder(d, Path::new(&root)) { return None }
+    let under = match snapshot::top_of(&root).await { Ok(Some(t)) => match (std::fs::canonicalize(&root), std::fs::canonicalize(&t)) { (Ok(r), Ok(t)) => r.strip_prefix(&t).map(|p| p.to_path_buf()).unwrap_or_default(), _ => Default::default() }, _ => Default::default() };
+    if same_folder(d, Path::new(top)) || same_folder(d, &Path::new(top).join(under)) { return None }
+    Some(lost(d, top, &root))
+}
+/// The command is one to copy: it works from any folder, whatever the project's is called.
+fn lost(d: &str, top: &str, root: &str) -> String {
+    let root = if cfg!(windows) { format!("\"{root}\"") } else { kicad::checkrun::shell_quote(root) };
+    format!("this thread's worktree {d} has lost its own .git, and git takes it for a part of {top}. No file was changed. To mend it: `git -C {root} worktree repair`")
+}
+#[cfg(all(test, unix))] #[test] fn the_command_that_mends_a_worktree_works_as_it_is_printed() {
+    let d = crate::plat::tmp::dir("lost-names"); let git = |at: &Path, a: &[&str]| { let o = std::process::Command::new("git").arg("-C").arg(at).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap(); assert!(o.status.success(), "{a:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8(o.stdout).unwrap() };
+    for name in ["plain", "with a space", "größe 板", "it's $HOME"] {
+        let root = d.join(name); std::fs::create_dir(&root).unwrap(); git(&root, &["init", "-q", "-b", "main"]); git(&root, &["commit", "-q", "--allow-empty", "-m", "i"]); let w = root.join("w t"); git(&root, &["worktree", "add", "-q", "--detach", "w t"]);
+        std::fs::remove_file(w.join(".git")).unwrap(); let said = lost(&w.to_string_lossy(), &root.to_string_lossy(), &root.to_string_lossy()); let run = said.split('`').nth(1).unwrap();
+        let o = std::process::Command::new("sh").args(["-c", run]).current_dir("/").output().unwrap(); assert!(o.status.success(), "{run}: {}", String::from_utf8_lossy(&o.stderr));
+        assert_eq!(std::fs::canonicalize(git(&w, &["rev-parse", "--show-toplevel"]).trim_end()).unwrap(), std::fs::canonicalize(&w).unwrap(), "{run}");
+    }
+}
+/// Whether two paths name one folder, links and letter case aside.
+pub fn same_folder(a: &str, b: &Path) -> bool { match (std::fs::canonicalize(a), b.canonicalize()) { (Ok(a), Ok(b)) => a == b, _ => false } }
 /// The folder the Files tab shows and acts on: the thread's folder, or for a hardware project's thread the main checkout its design is
 /// shown from (kicad/canonical.rs `design_root`, as the viewer's Files page lists it). The thread's code worktree holds none of the design
 /// files, so a folder opened in place, a rename or a download read there missed what the tab lists (`mech/` showed no rows).
@@ -263,6 +289,12 @@ impl RpcHandler for GitRpc {
             if matches!(method, "git.act" | "git.revert" | "git.hunk") {
                 if let Err(why) = history_guard::check(hub, &thread, None).await {
                     note(hub, &thread, "error", &why).await;
+                    return vec![reply(false, json!({"text":why,"thread":thread}))];
+                }
+                // every one of these writes where git finds the repository
+                let top = match snapshot::top_of(&cwd).await { Ok(t) => t, Err(s) => return vec![s.reply(id, &thread)] };
+                if let Some(why) = match &top { Some(t) => strayed(hub, &thread, &cwd, t).await, None => None } {
+                    note(hub, &thread, "error", &format!("Not done: {why}")).await;
                     return vec![reply(false, json!({"text":why,"thread":thread}))];
                 }
             }
