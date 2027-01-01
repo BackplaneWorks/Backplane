@@ -211,4 +211,14 @@ class PlotUploadTest {
         assertEquals("1|/proj|empty.kicad_sch", loadedFam)
         assertFalse(waitingForFirstDraw(three = false, frame = emptyFrame, drawnFam = loadedFam))
     }
+
+    @Test fun aDrawingThatIsNotThereCoversTheOneBefore() {
+        fun frame(none: String, bad: Boolean = false) = PlotFrame("1|/proj|a.kicad_sch", FloatArray(0), FloatArray(0), 0f, emptyList(), emptySet(), none, 1L, badReference = bad)
+        assertTrue(coversLastDrawing(three = false, frame = frame("The file is no longer in the folder: a.kicad_sch")))
+        assertFalse(coversLastDrawing(three = false, frame = frame("")))
+        assertFalse(coversLastDrawing(three = false, frame = null))
+        // Retry keeps the last good drawing under it; a 3D model has its own note
+        assertFalse(coversLastDrawing(three = false, frame = frame("bad", bad = true)))
+        assertFalse(coversLastDrawing(three = true, frame = frame("gone")))
+    }
 }

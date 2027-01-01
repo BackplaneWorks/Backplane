@@ -2680,20 +2680,18 @@ fn rpc_reply_preserves_wire_bytes_and_moves_payload() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rpc_reply_matches_on_immediate_and_deferred_paths() {
     let (_hub, port) = up("rpc-reply").await;
-    // Populate the process-global folder_gone cache before the first call so a cold-process
-    // run (e.g. cargo-nextest) does not see uncached `gone=false` on the immediate call and
-    // cached `gone=true` on the deferred call once the background probe finishes.
-    let _ = crate::data::folder_gone_cached("/tmp/alpha", false);
-    let _ = crate::data::folder_gone_cached("/tmp/beta", false);
+    // Whether a folder is `gone` is looked up in the background, for a short time, in a cache all tests share (one clears it): on a busy machine it can
+    // turn up between the two calls. It has tests of its own (folder_gone); here the rows are compared without it.
+    let no_gone = |mut v: Value| { for p in v["result"]["projects"].as_array_mut().expect("projects") { p.as_object_mut().unwrap().remove("gone"); } v };
     // projects.list ignores thread, but a far id routes the request through late_tx.
     let params = json!({"thread":"peer~t"});
     assert!(waits_far(&json!({"m":"projects.list","p":params})));
     let mut ws = open(port, "&enc=json").await;
     assert_eq!(next(&mut ws).await["t"], "hello");
-    let mut expected = ask(&mut ws, 1, "projects.list", json!({})).await;
+    let mut expected = no_gone(ask(&mut ws, 1, "projects.list", json!({})).await);
     assert_eq!(expected["ok"], true);
     expected["id"] = json!(2);
-    assert_eq!(ask(&mut ws, 2, "projects.list", params.clone()).await, expected);
+    assert_eq!(no_gone(ask(&mut ws, 2, "projects.list", params.clone()).await), expected);
 }
 
 /// The first list after a start reads every thread's preview (`previews.rs`): together, not a page of rows per thread, and once for clients that ask at
@@ -4468,6 +4466,32 @@ async fn the_lists_read_again_and_again_come_as_what_changed_in_them() {
     answer.send(()).unwrap(); assert_eq!(first.await.unwrap(), Ok(json!({"n": 1})));
     assert_eq!(both.await.unwrap(), (Ok(json!({})), Ok(json!({})), Ok(json!({"n": 4})))); assert_eq!(*sent.lock().unwrap(), [1, 9, 4]);
     drop(other); sizes.next("p3~t1"); assert_eq!(sizes.0.len(), 1, "a terminal without a waiting size is forgotten");
+}
+
+/// Issue #3948: why a drawing is not there came with text keys, which the phone apps do not take for a plot: they waited for it forever.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sheet_that_is_not_there_is_told_as_a_plot_the_phones_read() {
+    use crate::files::kicad::watch::{KicadRpc, Plots};
+    let root = crate::plat::tmp::dir("viewer-gone");
+    let project = json!({"$":"ProjectCreated","id":"plots","title":"plots","root":root.to_path_buf(),"at":1700000020});
+    let thread = json!({"$":"ThreadCreated","id":"view","project":"plots","title":"View","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1700000021});
+    let (hub, port) = up_with("viewer-gone", &format!("{project}\n{thread}\n")).await;
+    hub.register_rpc(Arc::new(KicadRpc(Plots::new(&hub.cfg.home))));
+    let mut ws = open(port, "&enc=json").await;
+    say(&mut ws, 1, "viewer.watch", json!({"thread":"view","kind":"schematic","path":"gone.kicad_sch"})).await;
+    let frame = tokio::time::timeout(Duration::from_secs(10), async { loop {
+        if let Message::Binary(b) = ws.next().await.unwrap().unwrap() { return b }
+    } }).await.expect("the hub says why there is no drawing");
+    assert!(ext::wants_raw(&frame), "the head both apps' isPlot looks for: {:02x?}", &frame[..8]);
+    let v = crate::cbor::decode(&frame).unwrap();
+    assert!(s(&v, "key").starts_with("1|") && s(&v, "key").ends_with("gone.kicad_sch"), "{v}");
+    assert_eq!(v["none"], "The file is no longer in the folder: gone.kicad_sch");
+    assert_eq!(v["retryable"], 0, "a number: iOS's decoder (Plot.swift) stops at a boolean");
+    let big = json!({"t":"plot","key":"2|r|","none":"too big","retryable":true,"big":true});
+    assert_eq!(ext::plot_none(&big, false), b"\xa5\x01dplotckeyd2|r|dnonegtoo bigiretryable\x01cbig\x01");
+    assert_eq!(crate::cbor::decode(&ext::plot_none(&big, true)).unwrap(), big, "a browser reads the flags as they are");
+    // a linked machine gone offline is no picture: it keeps its text keys, which the apps pass over and the web client reads
+    assert!(!ext::wants_raw(&ext::plot_none(&json!({"t":"plot","offline":true,"link":"l","machine":"m"}), false)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

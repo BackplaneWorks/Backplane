@@ -276,4 +276,12 @@ class SheetPickerTest {
             PlotStore.pages("split", "proj", "/proj/boost1.kicad_sch", ""),
         )
     }
+
+    @Test
+    fun aRowsIdOpensItsFileWhenTheRowIsGone() {
+        val id = DataClient.Sheet(1, false, "Amp", "/p/a|b/amp.kicad_sch", 3).id
+        assertEquals("/p/a|b/amp.kicad_sch", sheetFileOf(id))
+        assertEquals("/p/amp.kicad_sch", sheetFileOf("/p/amp.kicad_sch"))
+        assertEquals("sub/amp|2.kicad_sch", sheetFileOf("sub/amp|2.kicad_sch"))
+    }
 }

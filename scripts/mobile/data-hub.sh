@@ -5,6 +5,8 @@ set -eu
 BUN=$(command -v bun)   # before PATH is cut down below
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); MAIN=${MAIN:-$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")}
 H=${H:-$ROOT/build/mobile/hub}; PORT=${PORT:-3841}; HOST=${HOST:-127.0.0.1}; HUBBIN=${HUBBIN:-$ROOT/build/mobile/target/fast/backplane-hub}
+# start empties $H/home and $H/proj, unquoted below: never with a blank or a pattern in the path
+case "$H" in *[!A-Za-z0-9/._~+-]*|"") echo "data-hub: H may hold letters, digits and / . _ ~ + - only: $H" >&2; exit 2 ;; esac
 case "${1:-}" in
 start)
   rm -rf $H/home $H/proj; mkdir -p $H/home $H/proj $H/bin
