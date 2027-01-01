@@ -94,7 +94,7 @@ All Linux runners run in `bpci.slice` (`setup-linux.sh` writes it; `systemd-anal
 It is a system slice, beside `bpbuild.slice` and not inside it, because the runners are system services of another account; `bpbuild.slice` belongs
 to the person's session. On a 32-core, 59 GB machine the defaults are 4 runners, 24 cores and 23 GiB together. On the Mac every heavy step waits
 on the Mac's own build lock (`/tmp/bp-mac-heavy.lockf`, the one `scripts/mac-build.sh` holds), so a CI job and a lane's build never run at once, and
-the agent runs as a launchd Background process at nice 10. On Windows the runner and everything it starts run at below-normal priority.
+the runner has nice 10 and low-priority IO (launchd's Background type would keep every build on the efficiency cores). On Windows the runner and everything it starts run at below-normal priority.
 
 ## What makes it fast
 

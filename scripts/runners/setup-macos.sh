@@ -21,7 +21,7 @@
 #            NIGHTLY_MAC_RUNNER name the label. The account that has the signing identity (docs/ios-build.md). It takes no pull request, whoever
 #            wrote it, and no ci.yml job.
 # Both: hooks in <root>/hooks (runner-guard.sh with its roles file; job-completed.sh deletes the checkout after every job), the runner and sccache
-# fetched by pinned sha256, low priority (launchd: Background, nice 10, low-priority IO), and every heavy step waits on the Mac's own build lock
+# fetched by pinned sha256, low priority (launchd: nice 10, low-priority IO; not ProcessType Background, which keeps a build on the efficiency cores alone), and every heavy step waits on the Mac's own build lock
 # (/tmp/bp-mac-heavy.lockf), as scripts/mac-build.sh does, so a job and a lane's build never run at once.
 # Registration needs a token only a repo admin can make; nothing is registered without --token-file (removed once used, never printed):
 #   gh api -X POST repos/BackplaneWorks/Backplane/actions/runners/registration-token -q .token | ssh MAC 'umask 077; cat > ~/.bp-reg'
@@ -142,7 +142,7 @@ cat > "$stage/$agent.plist" <<EOF
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>15</integer>
-  <key>ProcessType</key><string>Background</string>
+  <key>ProcessType</key><string>Standard</string>
   <key>LowPriorityIO</key><true/>
   <key>Nice</key><integer>10</integer>
   <key>StandardOutPath</key><string>$root/runner.log</string>
