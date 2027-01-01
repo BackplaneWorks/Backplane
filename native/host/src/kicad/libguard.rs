@@ -7,6 +7,9 @@
 //! It also deletes or replaces a footprint by asking the disk for the name, and a Mac or Windows disk answers for any name it takes for the
 //! same one: deleting `r` removes `R`, and so does an accent written the other way. So a footprint is deleted or replaced only under a name
 //! the library lists exactly. (Between the list and the write another program can still change the folder.)
+//!
+//! 10.99.0-bp.18.7 saves a board footprint, but leaves its dimensions, barcodes and images where they are on the board: in the library they
+//! are far from the part. A footprint that has one is refused, and so is one that cannot be read, until the server lists that it moves them.
 use serde_json::{json, Value};
 use std::future::Future;
 use unicode_normalization::UnicodeNormalization;
@@ -14,6 +17,7 @@ use unicode_normalization::UnicodeNormalization;
 const DEFINITION: &str = "library-save-definition";
 const SYMBOLS: &str = "library-copy-symbols";
 const FOOTPRINT: &str = "library-save-board-footprint";
+const DRAWINGS: &str = "library-save-board-drawings";
 
 /// Err(why) for a command that is not to be sent. `ask` sends a command to the KiCad this one would go to and gives its message. Only
 /// library writes ask anything. Backplane-eCAD gives the version of the KiCad it follows, not its own, so it is asked what it can
@@ -44,7 +48,7 @@ where
     };
     let r = ask("kiapi.backplane.GetCapabilities", json!({})).await?;
     let ours = r["fork_version"].as_str().is_some_and(|v| v.ends_with("+blood"));
-    let able = r["capabilities"].as_array().is_some_and(|a| a.iter().any(|x| x == cap));
+    let can = |cap: &str| r["capabilities"].as_array().is_some_and(|a| a.iter().any(|x| x == cap));
     if !ours {
         return Ok(());
     }
@@ -53,9 +57,12 @@ where
         let Some(names) = names else { return Err("Nothing was deleted. names is a list of footprint names.".into()) };
         return listed(&ask, msg["library"].as_str().unwrap_or(""), &names).await.map_err(|why| format!("Nothing was deleted. {why}"));
     }
-    if able {
+    if can(cap) {
+        if short != "SaveFootprintToLibrary" {
+            return Ok(());
+        }
         // (KiCad trims both, and takes the name from the board when none is given)
-        if short == "SaveFootprintToLibrary" && msg["overwrite"] == true {
+        if msg["overwrite"] == true {
             let why = match msg["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
                 // (KiCad takes one written like a path for that folder, whatever library the table has under the same name)
                 Some(_) if foldery(msg["library"].as_str().unwrap_or("")) => Err("A library named by its folder cannot be looked through first. Name it as the project's table does (lib_table lists them), without a path or .pretty.".into()),
@@ -65,7 +72,10 @@ where
                 },
                 None => Err("Give the name of the footprint to replace.".into()),
             };
-            return why.map_err(|why| format!("Nothing was written to the library. {why} To save a new footprint, leave overwrite off."));
+            why.map_err(|why| format!("Nothing was written to the library. {why} To save a new footprint, leave overwrite off."))?;
+        }
+        if !can(DRAWINGS) {
+            no_drawings(&ask, msg).await.map_err(|why| format!("Nothing was written to the library. {why} {instead}"))?;
         }
         return Ok(());
     }
@@ -99,6 +109,35 @@ where
         return Ok(());
     }
     Err("Documents of another project are open in KiCad too, so the library could be another one of the same name. Close them first.".into())
+}
+
+/// Err(why) when the board's footprint has a dimension, barcode or image, or does not say what it has. Only this footprint is read: another
+/// one on the board does not matter. (18.7 gives a dimension as an item, and answers with an error for a barcode or an image.)
+async fn no_drawings<F, R>(ask: &F, msg: &Value) -> Result<(), String>
+where
+    F: Fn(&'static str, Value) -> R,
+    R: Future<Output = Result<Value, String>>,
+{
+    const WHY: &str = "This Backplane-eCAD puts a footprint's dimensions, barcodes and images in the wrong place when it saves it from the board";
+    let r = ask("kiapi.common.commands.GetItemsById", json!({"header": {"document": msg["board"]}, "items": [msg["footprint_id"]]})).await
+        .map_err(|why| match [("(barcode ", "a barcode"), ("(image ", "an image")].iter().find(|w| why.contains(w.0)) {
+            Some((_, word)) => format!("{WHY}, and this one has {word}."),
+            None => format!("{WHY}, and whether this one has any could not be read: {why}."),
+        })?;
+    let [it] = r["items"].as_array().map(Vec::as_slice).unwrap_or_default() else { return Err("The footprint was not found on the board.".into()) };
+    let def = &it["definition"];
+    let kind = |x: &Value| x["@type"].as_str().and_then(|t| t.rsplit(['.', '/']).next()).map(String::from);
+    // (an empty list may be left out)
+    let kinds: Option<Vec<String>> = match &def["items"] { Value::Null => Some(vec![]), v => v.as_array().and_then(|a| a.iter().map(kind).collect()) };
+    let (Some(kinds), true, true) = (kinds, def.is_object(), kind(it).as_deref() == Some("FootprintInstance")) else {
+        return Err(format!("{WHY}, and whether this one has any could not be read."));
+    };
+    for (k, word) in [("Dimension", "a dimension"), ("Barcode", "a barcode"), ("ReferenceImage", "an image")] {
+        if kinds.iter().any(|x| x == k) {
+            return Err(format!("{WHY}, and this one has {word}."));
+        }
+    }
+    Ok(())
 }
 
 /// Err(why) unless the footprint library lists every one of `names` exactly as written.
@@ -152,6 +191,10 @@ mod tests {
                     assert_eq!(q, json!({"type": "LT_FOOTPRINT", "scope": "LTS_PROJECT"}));
                     return match &caps["table"] { Value::Bool(_) => Err("busy".into()), path => Ok(json!({"table": {"path": path}})) };
                 }
+                if ty == "kiapi.common.commands.GetItemsById" {
+                    assert_eq!(q, json!({"header": {"document": {"board_filename": "t.kicad_pcb"}}, "items": [{"value": "u1"}]}));
+                    return match &caps["found"] { Value::String(why) => Err(why.clone()), items => Ok(json!({"items": items})) };
+                }
                 assert_eq!((ty, &q["type"]), ("kiapi.common.commands.GetLibraryItems", &json!("LT_FOOTPRINT")));
                 match &caps["list"] { Value::String(why) => Err(why.clone()), items => Ok(json!({"items": items})) }
             }
@@ -181,7 +224,7 @@ mod tests {
                 let why = goes(&ty, msg.clone(), &old).await.0.unwrap_err();
                 assert!(why.contains("Nothing was written"), "{why}");
             }
-            for able in [server(OURS, &[cap]), server("10.99.0-bp.17.5", &[])] {
+            for able in [server(OURS, &[cap, DRAWINGS]), server("10.99.0-bp.17.5", &[])] {
                 assert_eq!(goes(&ty, msg.clone(), &able).await, (Ok(()), 1), "{ty} {msg}");
             }
         }
@@ -211,7 +254,7 @@ mod tests {
     fn at(folders: &[&str]) -> Value { folders.iter().map(|f| json!({"project": {"name": "t", "path": f}})).collect() }
     /// A server that saves footprints whole and whose library L has `names`.
     fn holds(names: &[&str]) -> Value {
-        let mut s = server(OURS, &[FOOTPRINT]);
+        let mut s = server(OURS, &[FOOTPRINT, DRAWINGS]);
         s["list"] = names.iter().map(|n| json!({"library_nickname": "L", "entry_name": n})).collect();
         s["open"] = at(&["/p"]);
         s["table"] = json!("/p/fp-lib-table");
@@ -308,5 +351,46 @@ mod tests {
         }
         assert_eq!(goes(ty, json!({"type": 2, "library": "L", "names": ["r"]}), &server("10.99.0-bp.17.5", &[])).await, (Ok(()), 1));
         assert!(goes(ty, json!({"type": 2, "library": "L", "names": "R"}), &holds(&["R"])).await.0.is_err());
+    }
+
+    /// A server as 18.7, that finds `items` for the footprint.
+    fn finds(items: Value) -> Value {
+        let mut s = server(OURS, &[FOOTPRINT]);
+        s["found"] = items;
+        s
+    }
+    fn footprint(kinds: &[&str]) -> Value {
+        let items: Vec<Value> = kinds.iter().map(|k| json!({"@type": format!("type.googleapis.com/kiapi.board.types.{k}")})).collect();
+        json!([{"@type": "type.googleapis.com/kiapi.board.types.FootprintInstance", "definition": {"items": items}}])
+    }
+    async fn from_board(s: &Value) -> (Result<(), String>, usize) {
+        goes("kiapi.backplane.SaveFootprintToLibrary", json!({"board": {"board_filename": "t.kicad_pcb"}, "footprint_id": {"value": "u1"}, "library": "L", "name": "N"}), s).await
+    }
+
+    #[tokio::test]
+    async fn a_board_footprint_with_misplaced_drawings_is_refused_until_the_server_moves_them() {
+        for (kind, word) in [("Dimension", "a dimension"), ("Barcode", "a barcode"), ("ReferenceImage", "an image")] {
+            let mut s = finds(footprint(&["Pad", kind, "BoardText"]));
+            let why = from_board(&s).await.0.unwrap_err();
+            assert!(why.starts_with("Nothing was written") && why.contains("wrong place") && why.contains(word), "{why}");
+            s["capabilities"].as_array_mut().unwrap().push(json!(DRAWINGS));
+            assert_eq!(from_board(&s).await, (Ok(()), 1), "{kind}");
+        }
+        for kinds in [&["Pad", "BoardGraphicShape", "BoardText", "BoardTextBox", "Table", "Zone", "Field", "ReferencePoint", "Footprint3DModel"][..], &[]] {
+            assert_eq!(from_board(&finds(footprint(kinds))).await, (Ok(()), 2));
+        }
+        assert_eq!(from_board(&finds(json!([{"@type": "x/kiapi.board.types.FootprintInstance", "definition": {}}]))).await.0, Ok(()));
+    }
+
+    #[tokio::test]
+    async fn a_board_footprint_that_cannot_be_read_is_refused() {
+        let why = from_board(&finds(json!("footprint u1 has (image ...), which this server cannot represent yet"))).await.0.unwrap_err();
+        assert!(why.contains("this one has an image") && why.contains("wrong place"), "{why}");
+        let why = from_board(&finds(json!("none of the requested IDs were found"))).await.0.unwrap_err();
+        assert!(why.contains("none of the requested IDs"), "{why}");
+        for odd in [json!([]), json!(null), json!([{}]), json!([{"@type": "x/kiapi.board.types.Track", "definition": {}}]), json!([{"@type": "x/kiapi.board.types.FootprintInstance"}]),
+            json!([{"@type": "x/kiapi.board.types.FootprintInstance", "definition": {"items": [{}]}}]), json!([{"@type": "x/kiapi.board.types.FootprintInstance", "definition": {"items": "?"}}])] {
+            assert!(from_board(&finds(odd.clone())).await.0.is_err(), "{odd}");
+        }
     }
 }
