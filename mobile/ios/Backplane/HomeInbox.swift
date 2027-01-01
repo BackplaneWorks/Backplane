@@ -49,6 +49,8 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     @State private var center = SurfaceCenter.shared
     @State private var allNeeds = false
     @State private var allRunning = false
+    /// The thread whose Stop was pressed: asked first, its work in progress is lost.
+    @State private var ending: DSecRow?
     @Environment(\.dynamicTypeSize) private var size
 
     private var current: HomeScope { HomeScope(rawValue: scope) ?? .now }
@@ -75,6 +77,10 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         .environment(\.defaultMinListRowHeight, 1)
         .background(Kit.ground)
         .refreshable { await client.refresh() }
+        .confirmationDialog(Tr.surface_car_stop_ask(title: streamed(ending?.title ?? "")), isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }), titleVisibility: .visible, presenting: ending) { r in
+            Button(Tr.t("Stop"), role: .destructive) { Task { await center.stop(client.usingKey, thread: r.id) } }.accessibilityIdentifier("home.stop.confirm")
+            Button(Tr.k("surface.stop.keep"), role: .cancel) {}
+        }
         .accessibilityIdentifier("data.home.panes")
         .safeAreaInset(edge: .bottom, spacing: 0) { if !barAtSide { bar } }
     }
@@ -182,7 +188,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
 
     private func line(_ r: DSecRow) -> some View {
         InboxLine(r: r, chosen: !selected.isEmpty && (r.nav == selected || r.swarmRoom == selected), press: act) { open(r) }
-            .inboxRow().threadPress(r, client, door).accessibilityIdentifier("data.section.thread." + r.id)
+            .inboxRow().threadPress(r, client, door, stop: r.pill?.tone == "run" && r.swarmRoom == nil && !r.off ? { ending = r } : nil).accessibilityIdentifier("data.section.thread." + r.id)
     }
     private func open(_ r: DSecRow) {
         if r.off { return }
@@ -479,10 +485,11 @@ private extension View {
         background(Kit.card, in: RoundedRectangle(cornerRadius: Kit.Corner.card, style: .continuous)).padding(.bottom, 10)
     }
     /// A thread row's swipes and its long press, with its project first: the name is no small target inside the row any more.
-    func threadPress(_ r: DSecRow, _ client: DataClient, _ door: HomeDoor) -> some View {
+    func threadPress(_ r: DSecRow, _ client: DataClient, _ door: HomeDoor, stop: (() -> Void)? = nil) -> some View {
         rowSwipes(r, client).contextMenu {
             if !r.projectKey.isEmpty { Button(streamed(r.project), systemImage: "folder") { door.project(r.projectKey, r.project) } }
             DSectionThreadMenu(r: r, client: client)
+            if let stop { Button(Tr.t("Stop"), systemImage: "stop.circle", role: .destructive, action: stop).accessibilityIdentifier("home.stop." + r.id) }
         }
     }
 }
