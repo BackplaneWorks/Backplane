@@ -118,7 +118,7 @@ if sh "$R/setup-macos.sh" --apply --role signing --stage "$tmp/mac-x" >/dev/null
 
 # --- Windows
 if [ -n "$pwsh" ]; then
-  for f in "$R/setup-windows.ps1" "$R/job-completed.ps1" "$ROOT/scripts/runner-guard.ps1"; do
+  for f in "$R/setup-windows.ps1" "$R/job-completed.ps1" "$R/run-in-session.ps1" "$ROOT/scripts/runner-guard.ps1"; do
     # shellcheck disable=SC2016  # PowerShell's variables, not sh's
     BP_PARSE="$f" "$pwsh" -NoLogo -NoProfile -NonInteractive -Command '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:BP_PARSE, [ref]$null, [ref]$e); if ($e.Count) { $e | ForEach-Object { [Console]::Error.WriteLine($_.ToString()) }; exit 1 }' || fail "$f does not parse"
   done
@@ -128,6 +128,10 @@ if [ -n "$pwsh" ]; then
   cmp -s "$tmp/win/hooks/runner-guard.ps1" "$ROOT/scripts/runner-guard.ps1" || fail "the staged guard is not scripts/runner-guard.ps1"
   has "$tmp/win/env" 'ACTIONS_RUNNER_HOOK_JOB_STARTED=C:\bp-ci\hooks\runner-guard.ps1'
   has "$tmp/win/env" 'ACTIONS_RUNNER_HOOK_JOB_COMPLETED=C:\bp-ci\hooks\job-completed.ps1'
+  "$pwsh" -NoLogo -NoProfile -NonInteractive -File "$R/setup-windows.ps1" -Stage "$tmp/wing" -Name win01-ci -Desktop > "$out" 2>&1 || { cat "$out"; fail "setup-windows.ps1 -Desktop dry run"; }
+  has "$out" "by the task 'Backplane CI runner win01-ci' in place of the service"; if grep -q "start the service" "$out"; then fail "-Desktop still starts a service"; fi
+  [ -s "$tmp/wing/hooks/run-in-session.ps1" ] || fail "setup-windows.ps1 -Desktop did not stage run-in-session.ps1"
+  [ ! -e "$tmp/win/hooks/run-in-session.ps1" ] || fail "setup-windows.ps1 staged run-in-session.ps1 without -Desktop"
   if [ "$(uname -s)" = Linux ] && "$pwsh" -NoLogo -NoProfile -NonInteractive -File "$R/setup-windows.ps1" -Apply -Stage "$tmp/winx" >/dev/null 2>&1; then fail "setup-windows.ps1 -Apply ran off Windows"; fi
   win=" and Windows"
 else win=" (no pwsh here: Windows not run)"; fi

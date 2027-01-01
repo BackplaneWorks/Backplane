@@ -232,7 +232,8 @@ Each dry run prints every command and stages every file it would install (`--sta
 4. **macOS signing**: in the account that has the signing identity:
    `sh scripts/runners/setup-macos.sh --apply --role signing --token-file ~/.bp-reg`.
 5. **Windows host**: in an elevated PowerShell, from a copy of `scripts\`:
-   `.\runners\setup-windows.ps1` (the plan), then `.\runners\setup-windows.ps1 -Apply -TokenFile C:\bp-reg.txt`.
+   `.\runners\setup-windows.ps1` (the plan), then `.\runners\setup-windows.ps1 -Apply -TokenFile C:\bp-reg.txt`. Add `-Desktop` where
+   jobs open windows (ours does): Windows signs the account in at boot and the runner works in that session, since a service cannot draw a window.
 6. **Check**: `scripts/runner-check.sh` lists the runners, their labels and state, and warns about a variable whose runner is off
    or a runner that carries both a CI and a signing label.
 7. **Turn it on**: `gh variable set CI_RUNNERS -b "linux macos windows" -R BackplaneWorks/Backplane`, start `ci.yml` by hand from main and read the run. A
