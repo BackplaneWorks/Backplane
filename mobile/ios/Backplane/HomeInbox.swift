@@ -19,13 +19,11 @@ struct HomeDoor {
 }
 
 private enum InboxLook {
-    static let page = BackplaneDesign.color(0xf1f0ec, 0x0d0f12)
-    static let card = BackplaneDesign.color(0xffffff, 0x171b21)
-    static let gutter: CGFloat = 16
-    static let radius: CGFloat = 16
     /// Requests shown whole; the rest are rows until asked for.
     static let whole = 2
     static let running = 5
+    /// The bar under the thumb: larger than the least press, it is used blind.
+    static let bar: CGFloat = 50
 }
 
 // MARK: the screen
@@ -73,7 +71,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .environment(\.defaultMinListRowHeight, 1)
-        .background(InboxLook.page)
+        .background(Kit.ground)
         .refreshable { await client.refresh() }
         .accessibilityIdentifier("home.inbox")
         .safeAreaInset(edge: .bottom, spacing: 0) { if !barAtSide { bar } }
@@ -84,7 +82,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
             ForEach(scopes) { s in Text(title(s)).tag(s.rawValue) }
         }
         .pickerStyle(.segmented)
-        .onChange(of: scope) { Haptics.impact(.light) }
+        .kitHaptic(.pick, trigger: scope)
         .accessibilityIdentifier("home.scope")
     }
     private func title(_ s: HomeScope) -> String {
@@ -136,7 +134,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
         }
         ForEach(elsewhere(feed)) { a in
             VStack(alignment: .leading, spacing: 10) { AskText(a: a, lines: 3); AskButtons(a: a) }
-                .padding(InboxLook.gutter).frame(maxWidth: .infinity, alignment: .leading).inboxCard().inboxRow()
+                .padding(Kit.Space.gutter).frame(maxWidth: .infinity, alignment: .leading).inboxCard().inboxRow()
         }
     }
 
@@ -182,8 +180,8 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
         else if !r.nav.isEmpty { door.thread(r.nav) }
     }
     private func more(_ n: Int, id: String, _ show: @escaping () -> Void) -> some View {
-        Button { withAnimation(.snappy(duration: 0.25)) { show() } } label: {
-            Text(Tr.gpui_mgmt_checks_more(n: n)).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.accentText)
+        Button { withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Kit.Motion.move) { show() } } label: {
+            Text(Tr.gpui_mgmt_checks_more(n: n)).font(Kit.TypeRole.detail.weight(.medium)).foregroundStyle(Kit.accent)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain).inboxRow().accessibilityIdentifier(id)
@@ -197,10 +195,10 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
                 Button { door.thread(b.thread) } label: {
                     Group {
                         if client.has("cats") { DBouncingBotCat(client: client, look: b.look, color: b.color, size: 34, bouncing: bubAsks) }
-                        else { Text(verbatim: "@").dmono(18, bold: true).foregroundStyle(BackplaneDesign.accent) }
+                        else { Text(verbatim: "@").dmono(18, bold: true).foregroundStyle(Kit.accent) }
                     }
-                    .frame(width: 50, height: 50).background(InboxLook.card, in: Circle())
-                    .overlay(alignment: .topTrailing) { if bubAsks { Circle().fill(BackplaneDesign.bad).frame(width: 10, height: 10).offset(x: -3, y: 3) } }
+                    .frame(width: InboxLook.bar, height: InboxLook.bar).kitFloating(in: Circle())
+                    .overlay(alignment: .topTrailing) { if bubAsks { Circle().fill(Kit.bad).frame(width: 10, height: 10).offset(x: -3, y: 3) } }
                 }
                 .accessibilityLabel(streamed(b.name)).accessibilityValue(bubAsks ? Tr.t("Needs you") : "").accessibilityIdentifier("data.home.bub")
             }
@@ -208,24 +206,23 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
                 Button(action: door.search) {
                     HStack(spacing: 8) {
                         Image(systemName: "magnifyingglass").font(.system(size: 16, weight: .medium))
-                        Text(Tr.t("Search")).dui(16).lineLimit(1)
+                        Text(Tr.t("Search")).font(Kit.TypeRole.row).lineLimit(1)
                         Spacer(minLength: 0)
                     }
-                    .foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 16)
-                    .frame(maxWidth: .infinity, minHeight: 50).background(InboxLook.card, in: Capsule()).contentShape(Capsule())
+                    .foregroundStyle(Kit.secondary).padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, minHeight: InboxLook.bar).contentShape(Capsule()).kitFloating(in: Capsule())
                 }
                 .accessibilityLabel(Tr.t("Search")).accessibilityIdentifier("data.home.search")
             } else { Spacer(minLength: 0) }
             Menu { newMenu() } label: {
-                Image(systemName: "plus").font(.system(size: 20, weight: .semibold)).foregroundStyle(BackplaneDesign.onAccent)
-                    .frame(width: 50, height: 50).background(BackplaneDesign.accent, in: Circle()).contentShape(Circle())
+                Image(systemName: "plus").font(.system(size: 20, weight: .semibold)).foregroundStyle(Kit.onAccent)
+                    .frame(width: InboxLook.bar, height: InboxLook.bar).background(Kit.accentFill, in: Circle()).contentShape(Circle())
             }
             .accessibilityLabel(Tr.t("New")).accessibilityIdentifier("data.new")
         }
         .buttonStyle(.plain).dChromeCap()
-        .shadow(color: .black.opacity(0.10), radius: 10, y: 3)
-        .padding(.horizontal, InboxLook.gutter).padding(.vertical, 8)
-        .background { LinearGradient(colors: [InboxLook.page.opacity(0), InboxLook.page], startPoint: .top, endPoint: .center).ignoresSafeArea(edges: .bottom) }
+        .padding(.horizontal, Kit.Space.gutter).padding(.vertical, 8)
+        .background { LinearGradient(colors: [Kit.ground.opacity(0), Kit.ground], startPoint: .top, endPoint: .center).ignoresSafeArea(edges: .bottom) }
     }
 }
 
@@ -239,9 +236,9 @@ private struct InboxTitle: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(needs > 0 ? Tr.surface_needs_count(n: needs) : Tr.t("All clear"))
-                .dui(small ? 22 : 30, weight: .bold).foregroundStyle(BackplaneDesign.text).contentTransition(.numericText())
-            Text(running > 0 ? Tr.ios_sections_running(n: running) : Tr.t("Nothing is running."))
-                .dui(15).foregroundStyle(BackplaneDesign.dim)
+                .font(small ? Kit.TypeRole.title : Kit.TypeRole.screen).foregroundStyle(Kit.ink).contentTransition(.numericText())
+            Text(running > 0 ? Tr.ios_sections_running(n: running) : Tr.k("surface.threads.none"))
+                .font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
         .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader).accessibilityIdentifier("home.title")
@@ -260,12 +257,12 @@ private struct InboxHead: View {
     var body: some View {
         HStack(spacing: 8) {
             if let open {
-                Button(action: toggle) { HStack(spacing: 8) { words; Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.dim) }.frame(minHeight: 44).contentShape(Rectangle()) }
+                Button(action: toggle) { HStack(spacing: 8) { words; Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Kit.secondary) }.frame(minHeight: 44).contentShape(Rectangle()) }
                     .buttonStyle(.plain)
             } else { words.frame(minHeight: 44) }
             Spacer(minLength: 4)
             if let act, !act.label.isEmpty {
-                Button(streamed(Tr.t(act.label))) { press(act) }.dui(15, weight: .medium).foregroundStyle(BackplaneDesign.accentText)
+                Button(streamed(Tr.t(act.label))) { press(act) }.font(Kit.TypeRole.detail.weight(.medium)).foregroundStyle(Kit.accent)
                     .buttonStyle(.plain).frame(minWidth: 44, minHeight: 44)
             }
         }
@@ -273,8 +270,8 @@ private struct InboxHead: View {
     }
     private var words: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(title).dui(20, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-            Text(verbatim: "\(count)").dui(17).foregroundStyle(BackplaneDesign.dim)
+            Text(title).font(Kit.TypeRole.title).foregroundStyle(Kit.ink).lineLimit(1)
+            Text(verbatim: "\(count)").font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
         }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
 }
@@ -291,17 +288,17 @@ private struct NeedCard: View {
             Button(action: open) {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
-                        if let p = r.pill { Label(Tr.t(p.label), systemImage: p.symbol).labelStyle(.titleAndIcon).dui(13, weight: .semibold).foregroundStyle(dGlyphColor(p.tone)).fixedSize() }
-                        Text(place).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                        if let p = r.pill { Label(Tr.t(p.label), systemImage: p.symbol).labelStyle(.titleAndIcon).font(Kit.TypeRole.meta.weight(.semibold)).foregroundStyle(KitStatus(tone: p.tone).color).fixedSize() }
+                        Text(place).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(1)
                         Spacer(minLength: 4)
-                        Text(r.ago).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize()
+                        Text(r.ago).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(1).fixedSize()
                     }.dChromeCap()
-                    Text(r.title).dui(17, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(3)
+                    Text(r.title).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).lineLimit(3)
                     if !words.isEmpty {
                         if ask?.ask.approval == true {
-                            Text(words).dmono(13).foregroundStyle(BackplaneDesign.secondaryText).lineLimit(4)
-                                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(InboxLook.page, in: RoundedRectangle(cornerRadius: 10))
-                        } else { Text(words).dui(15).foregroundStyle(BackplaneDesign.secondaryText).lineLimit(4) }
+                            Text(words).dmono(13).foregroundStyle(Kit.secondary).lineLimit(4)
+                                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(Kit.ground, in: RoundedRectangle(cornerRadius: Kit.Corner.inner))
+                        } else { Text(words).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).lineLimit(4) }
                     }
                 }
                 .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
@@ -309,7 +306,7 @@ private struct NeedCard: View {
             .buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
             if let ask { AskButtons(a: ask) }
         }
-        .padding(InboxLook.gutter).inboxCard().opacity(r.off ? 0.55 : 1)
+        .padding(Kit.Space.gutter).inboxCard().opacity(r.off ? 0.55 : 1)
         .accessibilityElement(children: .contain).accessibilityIdentifier("home.need." + r.id)
     }
 }
@@ -341,13 +338,13 @@ private struct InboxLine: View {
                     mark.frame(width: 20, height: 22)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(title).dui(16, weight: unread || tone == "bad" ? .semibold : .regular).foregroundStyle(BackplaneDesign.text).lineLimit(size.isAccessibilitySize ? 4 : 2)
-                            if pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(BackplaneDesign.dim).accessibilityLabel(Tr.t("Pinned")) }
+                            Text(title).font(unread || tone == "bad" ? Kit.TypeRole.rowStrong : Kit.TypeRole.row).foregroundStyle(Kit.ink).lineLimit(size.isAccessibilitySize ? 4 : 2)
+                            if pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(Kit.secondary).accessibilityLabel(Tr.t("Pinned")) }
                         }
-                        if !under.isEmpty { Text(under).dui(13).foregroundStyle(tone == "bad" ? BackplaneDesign.bad : BackplaneDesign.dim).lineLimit(size.isAccessibilitySize ? 3 : 1) }
+                        if !under.isEmpty { Text(under).font(Kit.TypeRole.meta).foregroundStyle(tone == "bad" ? Kit.bad : Kit.secondary).lineLimit(size.isAccessibilitySize ? 3 : 1) }
                     }
                     Spacer(minLength: 4)
-                    if !size.isAccessibilitySize { Text(time).dui(13).monospacedDigit().foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize().dChromeCap() }
+                    if !size.isAccessibilitySize { Text(time).font(Kit.TypeRole.meta).monospacedDigit().foregroundStyle(Kit.secondary).lineLimit(1).fixedSize().dChromeCap() }
                 }
                 .multilineTextAlignment(.leading).padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
             }
@@ -355,25 +352,24 @@ private struct InboxLine: View {
             if !refs.isEmpty || !actions.isEmpty {
                 FlowRow(spacing: 8) {
                     ForEach(refs.prefix(3)) { ref in
-                        if let u = URL(string: ref.url), !ref.url.isEmpty { Button(ref.label) { openURL(u) }.buttonStyle(DButton(compact: true)) }
-                        else if !ref.label.isEmpty { Text(ref.label).dui(13).foregroundStyle(BackplaneDesign.dim) }
+                        if let u = URL(string: ref.url), !ref.url.isEmpty { Button(ref.label) { openURL(u) }.buttonStyle(.kitPlain) }
+                        else if !ref.label.isEmpty { Text(ref.label).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary) }
                     }
-                    ForEach(Array(actions.enumerated()), id: \.element.id) { i, a in Button(streamed(Tr.t(a.label))) { press(a) }.buttonStyle(DButton(primary: i == 0)) }
+                    ForEach(Array(actions.enumerated()), id: \.element.id) { i, a in Button(streamed(Tr.t(a.label))) { press(a) }.buttonStyle(.kitTinted) }
                 }.padding(.leading, 32).padding(.bottom, 8)
             }
         }
         .opacity(faded ? 0.55 : 1)
-        .padding(.horizontal, 10).padding(.horizontal, -10)
-        .background { if chosen { RoundedRectangle(cornerRadius: 10).fill(BackplaneDesign.accent.opacity(0.14)).padding(.horizontal, -8) } }
+        .background { if chosen { RoundedRectangle(cornerRadius: Kit.Corner.inner).fill(Kit.well).padding(.horizontal, -8) } }
         .accessibilityAddTraits(chosen ? .isSelected : [])
     }
     /// The state as a word, so colour never says it alone; then what it does and where.
     private var under: String { [word, detail, place, size.isAccessibilitySize ? time : ""].filter { !$0.isEmpty }.joined(separator: " · ") }
     @ViewBuilder private var mark: some View {
         if tone == "run" { RunningMark() }
-        else if !symbol.isEmpty { Image(systemName: symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(dGlyphColor(tone)) }
-        else if unread { Circle().fill(BackplaneDesign.accent).frame(width: 9, height: 9) }
-        else { Circle().strokeBorder(BackplaneDesign.line, lineWidth: 1.5).frame(width: 9, height: 9) }
+        else if !symbol.isEmpty { Image(systemName: symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(KitStatus(tone: tone).color) }
+        else if unread { Circle().fill(Kit.accent).frame(width: 9, height: 9) }
+        else { Circle().strokeBorder(Kit.hairline, lineWidth: 1.5).frame(width: 9, height: 9) }
     }
 }
 extension InboxLine {
@@ -397,8 +393,8 @@ private struct RunningMark: View {
     @State private var out = false
     var body: some View {
         ZStack {
-            Circle().stroke(BackplaneDesign.accent, lineWidth: 1.5).frame(width: 9, height: 9).scaleEffect(out ? 2 : 1).opacity(out ? 0 : 0.7)
-            Circle().fill(BackplaneDesign.accent).frame(width: 9, height: 9)
+            Circle().stroke(Kit.accent, lineWidth: 1.5).frame(width: 9, height: 9).scaleEffect(out ? 2 : 1).opacity(out ? 0 : 0.7)
+            Circle().fill(Kit.accent).frame(width: 9, height: 9)
         }
         .onAppear { if !still { withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) { out = true } } }
         .accessibilityLabel(Tr.t("Working"))
@@ -422,28 +418,28 @@ struct HomeInboxDetail: View {
                         if let room = r.swarmRoom { door.swarm(room, r.title) } else if !r.off, !r.nav.isEmpty { door.thread(r.nav) }
                     }
                 }
-            }.padding(InboxLook.gutter)
+            }.padding(Kit.Space.gutter)
             if !feed.recent.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
                     InboxHead(title: Tr.t("Recent"), count: feed.recent.count)
                     ForEach(feed.recent.prefix(12)) { t in
                         InboxLine(title: t.title, word: "", tone: "", place: client.projects.first { $0.id == t.project }?.title ?? "", time: dAgo(t.updatedAt), unread: feed.unreadIDs.contains(t.id), chosen: false) { door.thread(t.id) }
                     }
-                }.padding(.horizontal, InboxLook.gutter)
+                }.padding(.horizontal, Kit.Space.gutter)
             }
         }
-        .background(InboxLook.page).accessibilityIdentifier("home.inbox.detail")
+        .background(Kit.ground).accessibilityIdentifier("home.inbox.detail")
     }
 }
 
 // MARK: row dressing
 
 private extension View {
-    func inboxRow(side: CGFloat = InboxLook.gutter, top: CGFloat = 0, bottom: CGFloat = 0) -> some View {
-        listRowInsets(EdgeInsets(top: top, leading: side, bottom: bottom, trailing: side)).listRowSeparator(.hidden).listRowBackground(InboxLook.page)
+    func inboxRow(side: CGFloat = Kit.Space.gutter, top: CGFloat = 0, bottom: CGFloat = 0) -> some View {
+        listRowInsets(EdgeInsets(top: top, leading: side, bottom: bottom, trailing: side)).listRowSeparator(.hidden).listRowBackground(Kit.ground)
     }
     func inboxCard() -> some View {
-        background(InboxLook.card, in: RoundedRectangle(cornerRadius: InboxLook.radius, style: .continuous)).padding(.bottom, 10)
+        background(Kit.card, in: RoundedRectangle(cornerRadius: Kit.Corner.card, style: .continuous)).padding(.bottom, 10)
     }
     /// A thread row's swipes and its long press, with its project first: the name is no small target inside the row any more.
     func threadPress(_ r: DSecRow, _ client: DataClient, _ door: HomeDoor) -> some View {

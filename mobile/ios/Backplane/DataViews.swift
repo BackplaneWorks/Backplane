@@ -412,6 +412,30 @@ struct DataThreadsView: View {
     @State private var execFocusEnabled = false
     @State private var execFocusPending = 0
     private var sectioned: Bool { client.has("sections") && !client.sections.isEmpty }
+    /// Which redesigned home is drawn instead of the stacked panes ("" for today's). DEBUG only until one is chosen: BACKPLANE_HOME=inbox.
+    #if DEBUG
+    static let design = ProcessInfo.processInfo.environment["BACKPLANE_HOME"] ?? ""
+    #else
+    static let design = ""
+    #endif
+    private var inbox: Bool { Self.design == "inbox" && sectioned }
+    @AppStorage("home.scope") private var homeScope = HomeScope.now.rawValue
+    private var homeDoor: HomeDoor {
+        HomeDoor(thread: { path.append($0) }, swarm: { path.append(DSwarmRoute(id: $0, name: $1)) }, project: { path.append(DProjectRoute(key: $0, title: $1)) },
+                 search: { searching = true; searchFocus = true }, focus: { path.append(DPage(name: "focus")) })
+    }
+    private var inboxHome: some View {
+        HomeInbox(client: client, scope: $homeScope, bub: bub, bubAsks: bub.map(botNeeds) ?? false, selected: role == .sidebar ? selected : "", beside: role == .sidebar,
+                  barAtSide: barAtSide, focusOn: execFocusEnabled, door: homeDoor) {
+            if client.alertsAsk && client.conn == .online { DataAlertsBanner(client: client).dataRow(Kit.ground) } else { DataStarBanner(client: client).dataRow(Kit.ground) }
+            awayRow
+        } projects: { projectsPaneRows } crew: { crewPaneRows } newMenu: { newMenu }
+            .safeAreaInset(edge: .bottom, spacing: 0) { reconnectingPill }
+            .modifier(HomeTasks(client: client, focusOn: $execFocusEnabled, focusPending: $execFocusPending) { route in
+                homeScope = HomeScope.projects.rawValue
+                if let route { path.append(route) }
+            })
+    }
     private var showBanner: Bool {
         if !client.hasCachedSidebar && !client.failure.isEmpty { return true }
         guard client.restartLine != .none else { return false }
@@ -484,7 +508,11 @@ struct DataThreadsView: View {
     }
 
     @ViewBuilder private var homeContent: some View {
-        if role == .detail {
+        if role == .detail && inbox {
+            HomeInboxDetail(client: client, door: homeDoor)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(Kit.ground, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+        } else if role == .detail {
             DuoWelcome(client: client, bub: bub, openBub: { if let b = bub { path.append(b.thread) } }, newThread: { newThread = client.projects.first { $0.id != Home.chats }?.id ?? Home.chats })
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
@@ -513,7 +541,7 @@ struct DataThreadsView: View {
             DataNoProviderBanner(client: client)
             if showBanner && !client.hasCachedSidebar { DataConnectionBanner(client: client) }
             // the sidebar's main actions, each a labelled button of its own; Search puts its field in their place while it is used
-            if !searching { if role == .sidebar { sidebarActions } else if !dense && !barAtSide { actionBar } } // (dense: in the head's own row)
+            if !searching && !inbox { if role == .sidebar { sidebarActions } else if !dense && !barAtSide { actionBar } } // (dense: in the head's own row)
             if searching || (!sectioned && client.has("search") && (client.conn == .online || !client.projects.isEmpty)) {
                 HStack(spacing: 8) {
                     if client.has("search") {
@@ -526,14 +554,14 @@ struct DataThreadsView: View {
                     }
                 }.padding(.horizontal, 10).padding(.vertical, 8)
             }
-            DLine()
+            if !inbox { DLine() }
             if !client.locks.isEmpty && !sectioned { DataLocksStrip(client: client, path: $path) } // (the sections leave the hub's locks out: backend work)
             if client.has("search"), !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 DataSearchResults(client: client, query: query, open: { path.append($0) }, openAt: { path.append($0) })
             } else if !client.hasCachedSidebar && client.conn != .offline {
                 DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…"))
-            } else if sectioned { tabs } else { list }
-            if !searching { NeedsBar() }
+            } else if inbox { inboxHome } else if sectioned { tabs } else { list }
+            if !searching && !inbox { NeedsBar() }
             if role == .sidebar { DuoSidebarFoot(selected: selected) { path.append(DPage(name: "settings")) } }
         }
         .background(BackplaneDesign.background)
@@ -679,13 +707,14 @@ struct DataThreadsView: View {
                 sidebarConnStatus.frame(minHeight: 44)
                 // (beside an open page Bub's row and the Crew section are always on show)
                 if role == .sidebar { DuoSidebarToggle() } else {
-                    if dense && !barAtSide { headActions }
+                    if inbox { if !barAtSide { KitIconButton(symbol: "gearshape", label: Tr.t("Settings"), tint: Kit.secondary) { path.append(DPage(name: "settings")) }.accessibilityIdentifier("data.settings") } }
+                    else if dense && !barAtSide { headActions }
                     if sectioned, !dense || barAtSide || (deck?.layout.size.width ?? 0) >= DuoDensity.headWithCrew { crewPill }
                 }
             }.fixedSize()
         }
-        .buttonStyle(.plain).padding(.leading, dense ? 12 : 16).padding(.trailing, dense ? 10 : 16).frame(minHeight: dense ? 44 : 54)
-        .background(BackplaneDesign.panel.ignoresSafeArea(edges: [.top, .horizontal]))
+        .buttonStyle(.plain).padding(.leading, dense ? 12 : 16).padding(.trailing, dense ? 10 : 16).frame(minHeight: dense ? 44 : inbox ? 48 : 54)
+        .background((inbox ? Kit.ground : BackplaneDesign.panel).ignoresSafeArea(edges: [.top, .horizontal]))
     }
 
     private var homeNavigation: AnyView {
@@ -844,6 +873,7 @@ struct DataThreadsView: View {
         Task { await client.rowAct("pane-fold", id) }
     }
     private func jumpToPane(_ id: String) {
+        if inbox { homeScope = id; return }
         if !isPaneOpen(id) { togglePane(id) }
         scrollToPane = id
     }
@@ -1420,6 +1450,30 @@ struct DataThreadsView: View {
             .accessibilityIdentifier("data.thread.row." + t.id)
     }
     struct Wrapped: Identifiable { var id: String }
+}
+
+/// What home does by itself whichever way it is drawn: whether Executive Focus is on, and a link to a project.
+struct HomeTasks: ViewModifier {
+    let client: DataClient
+    @Binding var focusOn: Bool
+    @Binding var focusPending: Int
+    /// Show the projects, and open this one's page unless the link has done so already.
+    let project: (DProjectRoute?) -> Void
+    func body(content: Content) -> some View {
+        content
+            .task(id: client.conn) {
+                guard client.conn == .online, let raw: FocusJSONValue = try? await client.call("focus.get", [:]) else { return }
+                let reply = raw.dict, obj = (reply["result"] as? [String: Any]) ?? reply
+                focusOn = obj["enabled"] as? Bool ?? false
+                focusPending = obj["pendingCount"] as? Int ?? 0
+            }
+            .onChange(of: client.focusProject, initial: true) { _, id in
+                guard !id.isEmpty else { return }
+                client.focusProject = ""
+                let paged = client.focusProjectPaged; client.focusProjectPaged = false
+                project(paged ? nil : client.projectRoute(id))
+            }
+    }
 }
 
 // Who holds each lock, on the home list; a tap opens the holder's thread.
