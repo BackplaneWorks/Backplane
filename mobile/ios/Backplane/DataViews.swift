@@ -3286,22 +3286,22 @@ struct DataThreadView: View {
     }
 
     private func traySheet(_ part: ConversationActivity.Kind) -> some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Kit.Space.medium) {
-                    let queued = client.queueRows(id)
-                    if !queued.isEmpty || client.queueError[id] != nil { DataQueueStrip(client: client, thread: id, rows: queued) }
-                    if let w = client.work[id], !w.rows.isEmpty { DataWorkPanel(client: client, thread: id, work: w) }
-                    if let pm = DPlanMode.effective(for: thread), pm.isActive { planChoices(pm).padding(.horizontal, Kit.Space.gutter) }
-                    Button { tray = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { usageOpen = true } } label: {
-                        Label(Tr.t("Usage & Models"), systemImage: "chart.bar")
-                    }.buttonStyle(.kitPlain).padding(.horizontal, Kit.Space.gutter)
-                }.padding(.vertical, Kit.Space.medium)
-            }
-            .background(Kit.ground)
-            .navigationDestination(for: DSubRoute.self) { DataSubView(client: client, route: $0) }
+        let initial: ConversationTraySection = switch part {
+        case .asks, .refused, .queue: .queue
+        case .work: .work
+        case .plan: .plan
+        case .context: .context
         }
-        .presentationDetents([.medium, .large])
+        return ConversationTraySheet(
+            client: client,
+            thread: id,
+            queued: client.queueRows(id),
+            initialSection: initial,
+            onSwitchModel: { tray = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { modelSheet = true } },
+            onOpenUsage: { tray = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { usageOpen = true } },
+            onOpenContext: { tray = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { contextOpen = true } },
+            onCompact: { tray = nil; client.send(id, "/compact") }
+        )
     }
 
     private func planChoices(_ pm: DPlanMode) -> some View {
@@ -4257,37 +4257,7 @@ struct DReplySwipe: ViewModifier {
     }
 }
 
-/// The threads a turn started, each a link to it.
-struct DataLaunchedPills: View {
-    let client: DataClient
-    let thread: String
-    let items: [DLaunchedThread]
-    var body: some View {
-        let pills = DLaunchedThread.dedupe(items)
-        if !pills.isEmpty {
-            FlowRow(spacing: 6) {
-                ForEach(pills) { item in
-                    Button {
-                        let raw = item.openUrl
-                        if let u = URL(string: raw) ?? raw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed).flatMap(URL.init(string:)) {
-                            client.openLink(u, thread: thread)
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.triangle.branch").font(.system(size: 9, weight: .semibold)).foregroundStyle(BackplaneDesign.accent)
-                            Text(item.displayLabel).dmono(11).lineLimit(1).truncationMode(.tail)
-                            Image(systemName: "arrow.up.right").font(.system(size: 8, weight: .semibold)).opacity(0.7)
-                        }
-                        .foregroundStyle(BackplaneDesign.text)
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .overlay(Capsule().strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                        .contentShape(Capsule())
-                    }.buttonStyle(.plain).accessibilityIdentifier("data.entry.launched")
-                }
-            }.padding(.top, 2)
-        }
-    }
-}
+// DataLaunchedPills moved to ConversationLaunchedPills.swift
 
 // MARK: Improvements
 
