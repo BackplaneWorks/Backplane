@@ -30,12 +30,8 @@ import {
   type PickerSnapshot,
 } from "./model-picker-model";
 import type { PlanModeInfo } from "./sidebar";
-import {
-  renderUsagePopover,
-  type UsageActId,
-  type UsageCombo,
-  type UsagePayload,
-} from "./usage-popover";
+import { chunk, chunkFailed } from "./lazy-chunk";
+import type { renderUsagePopover, UsageActId, UsageCombo, UsagePayload } from "./usage-popover";
 import { makeProviderMarkSvg, providerBadge } from "./provider-mark";
 
 /** Local time until the hub-selected allowance window resets, rounded up to the minute. */
@@ -753,6 +749,13 @@ export class ComposerView {
     }
   }
 
+  /** The panel's own code (usage-popover.ts), a chunk: fetched once the page is idle, or by the first press. */
+  private loadUsage = chunk<{ renderUsagePopover: typeof renderUsagePopover }>("usage-popover.js");
+
+  public prefetchUsage(): void {
+    void this.loadUsage().catch(() => {});
+  }
+
   private async toggleUsagePopover(): Promise<void> {
     if (this.usagePopoverOpen) {
       this.closeUsagePopover();
@@ -764,6 +767,10 @@ export class ComposerView {
     this.usagePopoverEl.classList.remove("bp-hidden");
     this.releaseUsageTrap?.();
     this.releaseUsageTrap = trapDialog(this.usagePopoverEl, { modal: false, label: t("usage.title", "Usage"), onEscape: () => this.closeUsagePopover() });
+    await this.fillUsagePopover();
+  }
+
+  private async fillUsagePopover(): Promise<void> {
     this.usagePopoverEl.replaceChildren();
     const loading = document.createElement("div");
     loading.className = "bp-usage-sect bp-usage-empty";
@@ -771,14 +778,18 @@ export class ComposerView {
     this.usagePopoverEl.appendChild(loading);
 
     const seq = ++this.usageReqSeq;
-    let res: { usage?: UsagePayload | null; combo?: UsageCombo | null } | null = null;
-    try {
-      res = (await this.cb.onFetchUsage?.()) ?? null;
-    } catch {
-      res = null;
-    }
+    let wrong: unknown;
+    const [res, mod] = await Promise.all([
+      Promise.resolve(this.cb.onFetchUsage?.()).catch(() => null) as Promise<{ usage?: UsagePayload | null; combo?: UsageCombo | null } | null | undefined>,
+      this.loadUsage().catch((e: unknown) => { wrong = e; return null; }),
+    ]);
     if (seq !== this.usageReqSeq || !this.usagePopoverOpen) return;
-    renderUsagePopover(this.usagePopoverEl, res?.usage ?? null, res?.combo ?? null, {
+    if (!mod) {
+      // the hub answered and still the code did not come: only a fresh page has it
+      chunkFailed(this.usagePopoverEl, Boolean(res) || wrong instanceof SyntaxError, () => { void this.fillUsagePopover(); });
+      return;
+    }
+    mod.renderUsagePopover(this.usagePopoverEl, res?.usage ?? null, res?.combo ?? null, {
       onClose: () => this.closeUsagePopover(),
       onAction: (act) => {
         if (act === "model") {

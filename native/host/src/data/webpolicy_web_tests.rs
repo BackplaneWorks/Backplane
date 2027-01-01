@@ -28,11 +28,13 @@ const PATHS: &[(&str, &str, &str)] = &[
     ("/assets/mesh-worker.js", "GET", "/assets/mesh-worker.js"),
     ("/assets/mgmt.js", "GET", "/assets/mgmt.js"),
     ("/assets/notify.mp3", "GET", "/assets/notify.mp3"),
+    ("/assets/onboard.js", "GET", "/assets/onboard.js"),
     ("/assets/settings.js", "GET", "/assets/settings.js"),
     ("/assets/swarm.js", "GET", "/assets/swarm.js"),
     ("/assets/terminal.js", "GET", "/assets/terminal.js"),
     ("/assets/tool-", "GET", "/assets/tool-kicad.svg"),
     ("/assets/usage-chart.js", "GET", "/assets/usage-chart.js"),
+    ("/assets/usage-popover.js", "GET", "/assets/usage-popover.js"),
     ("/assets/viewer-pane.js", "GET", "/assets/viewer-pane.js"),
     ("/assets/viewer-pane.css", "GET", "/assets/viewer-pane.css"),
     ("/assets/xterm.css", "GET", "/assets/xterm.css"),
@@ -188,7 +190,9 @@ async fn the_browser_listener_serves_the_paths_the_web_client_names() {
     let text = sources();
     // `assetUrl("terminal.js")` names a file beside the running script: /assets/~<hash>/terminal.js, which is served as /assets/terminal.js is
     let beside = text.split("assetUrl(\"").skip(1).filter_map(|r| r.split_once('"')).map(|(name, _)| format!("/assets/{name}"));
-    let named: BTreeSet<String> = quoted(&text, |s| s.strip_prefix('/').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_lowercase()))).into_iter().filter(|p| !words.contains(p.as_str())).chain(beside).collect();
+    // and so does `chunk<What>("onboard.js")` (lazy-chunk.ts), which asks for the file when it is first needed
+    let lazy = text.split("chunk<").skip(1).filter_map(|r| r.lines().next()?.split_once(">(\"")?.1.split_once('"')).map(|(name, _)| format!("/assets/{name}"));
+    let named: BTreeSet<String> = quoted(&text, |s| s.strip_prefix('/').is_some_and(|r| r.starts_with(|c: char| c.is_ascii_lowercase()))).into_iter().filter(|p| !words.contains(p.as_str())).chain(beside).chain(lazy).collect();
     assert_eq!(named, PATHS.iter().map(|(p, ..)| p.to_string()).collect::<BTreeSet<_>>(), "the paths in web/src (left) and PATHS (right)");
 
     let dir = crate::plat::tmp::dir("web-paths");

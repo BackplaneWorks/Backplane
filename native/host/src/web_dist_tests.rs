@@ -221,12 +221,14 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
     let mgmt = manifest["outputs"]["assets/mgmt.js"]["gzipBytes"].as_u64().expect("the lazy mgmt chunk");
     let swarm = manifest["outputs"]["assets/swarm.js"]["gzipBytes"].as_u64().expect("the lazy swarm chunk");
     let addproject = manifest["outputs"]["assets/addproject.js"]["gzipBytes"].as_u64().expect("the lazy addproject chunk");
+    let onboard = manifest["outputs"]["assets/onboard.js"]["gzipBytes"].as_u64().expect("the lazy setup chunk");
+    let usage = manifest["outputs"]["assets/usage-popover.js"]["gzipBytes"].as_u64().expect("the lazy usage panel chunk");
     let i18n_es = manifest["outputs"]["assets/i18n-es.js"]["gzipBytes"].as_u64().expect("the es catalog");
     let i18n_ja = manifest["outputs"]["assets/i18n-ja.js"]["gzipBytes"].as_u64().expect("the ja catalog");
     assert!(
-        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - viewer_css - settings - mgmt - swarm - addproject - i18n_es - i18n_ja <= 365 * 1024,
-        "web bundle exceeds the 365 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts}, lounge {lounge}, viewer {viewer}, viewer_css {viewer_css}, settings {settings}, mgmt {mgmt}, swarm {swarm}, addproject {addproject}, i18n_es {i18n_es}, i18n_ja {i18n_ja})",
-        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - viewer_css - settings - mgmt - swarm - addproject - i18n_es - i18n_ja
+        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - viewer_css - settings - mgmt - swarm - addproject - onboard - usage - i18n_es - i18n_ja <= 365 * 1024,
+        "web bundle exceeds the 365 KB gz budget: {} bytes (editor {editor}, kicad-editor {kicad_editor}, solid3d {solid3d}, wasm {wasm}, charts {charts}, lounge {lounge}, viewer {viewer}, viewer_css {viewer_css}, settings {settings}, mgmt {mgmt}, swarm {swarm}, addproject {addproject}, onboard {onboard}, usage {usage}, i18n_es {i18n_es}, i18n_ja {i18n_ja})",
+        gz - editor - kicad_editor - solid3d - wasm - charts - lounge - viewer - viewer_css - settings - mgmt - swarm - addproject - onboard - usage - i18n_es - i18n_ja
     );
     assert!(viewer <= 84 * 1024, "the lazy viewer pane chunk exceeds its 84 KB gz budget: {viewer} bytes");
     assert!(viewer_css <= 14 * 1024, "the lazy viewer pane css exceeds its 14 KB gz budget: {viewer_css} bytes");
@@ -234,6 +236,8 @@ fn web_dist_is_fresh_and_meets_csp_and_size_budget() {
     assert!(mgmt <= 38 * 1024, "the lazy mgmt chunk exceeds its 38 KB gz budget: {mgmt} bytes");
     assert!(swarm <= 12 * 1024, "the lazy swarm chunk exceeds its 12 KB gz budget: {swarm} bytes");
     assert!(addproject <= 8 * 1024, "the lazy addproject chunk exceeds its 8 KB gz budget: {addproject} bytes");
+    assert!(onboard <= 14 * 1024, "the lazy setup chunk exceeds its 14 KB gz budget: {onboard} bytes");
+    assert!(usage <= 6 * 1024, "the lazy usage panel chunk exceeds its 6 KB gz budget: {usage} bytes");
     assert!(i18n_es <= 24 * 1024, "the es catalog exceeds its 24 KB gz budget: {i18n_es} bytes");
     assert!(i18n_ja <= 24 * 1024, "the ja catalog exceeds its 24 KB gz budget: {i18n_ja} bytes");
     assert!(lounge <= 15 * 1024, "the lazy cat lounge chunk exceeds its 15 KB gz budget: {lounge} bytes");

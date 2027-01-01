@@ -56,7 +56,7 @@ mod tests {
     }
     #[test]
     fn terminal_lazy_assets_require_paired_session() {
-        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js", "/assets/cat-lounge.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js", "/assets/swarm.js", "/assets/addproject.js", "/assets/i18n-es.js", "/assets/i18n-ja.js"] {
+        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js", "/assets/cat-lounge.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js", "/assets/swarm.js", "/assets/addproject.js", "/assets/onboard.js", "/assets/usage-popover.js", "/assets/i18n-es.js", "/assets/i18n-ja.js"] {
             assert!(static_asset(path, false).is_none(), "{path} must require pairing");
             assert!(static_asset(path, true).is_some(), "{path} must be served when paired");
         }
@@ -149,7 +149,7 @@ mod tests {
         const BROWSER: &str = "Accept-Encoding: gzip, deflate, br, zstd\r\n";
 
         let (mut first, mut again) = (0, 0);
-        for path in ["/", "/assets/style.css", "/assets/app.js", "/assets/favicon.svg", "/assets/terminal.js", "/assets/editor.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js", "/assets/swarm.js", "/assets/addproject.js", "/assets/i18n-es.js", "/assets/i18n-ja.js", "/assets/mesh-worker.js", "/assets/xterm.css", "/assets/pair.js", "/assets/notify.mp3"] {
+        for path in ["/", "/assets/style.css", "/assets/app.js", "/assets/favicon.svg", "/assets/terminal.js", "/assets/editor.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/settings.js", "/assets/mgmt.js", "/assets/swarm.js", "/assets/addproject.js", "/assets/onboard.js", "/assets/usage-popover.js", "/assets/i18n-es.js", "/assets/i18n-ja.js", "/assets/mesh-worker.js", "/assets/xterm.css", "/assets/pair.js", "/assets/notify.mp3"] {
             let plain = static_asset(path, true).unwrap().plain;
             let (head, body) = get("GET", path, format!("{cookie}{BROWSER}")).await;
             assert!(head.starts_with("HTTP/1.1 200 "), "{path}: {head}");
@@ -1781,6 +1781,10 @@ fn static_asset_built(path: &str, paired: bool, immutable: bool) -> Option<Asset
         "/assets/swarm.js" if paired => asset!("application/javascript", "assets/swarm.js"),
         // Add project dialog (Open folder / Clone from git), prefetched on idle or loaded on first press
         "/assets/addproject.js" if paired => asset!("application/javascript", "assets/addproject.js"),
+        // Setup's pages, loaded when the hub has a setup to show or to continue
+        "/assets/onboard.js" if paired => asset!("application/javascript", "assets/onboard.js"),
+        // The message box's usage panel, prefetched on idle or loaded on first press
+        "/assets/usage-popover.js" if paired => asset!("application/javascript", "assets/usage-popover.js"),
         // Non-English catalogs injected into index.html in parallel with app.js
         "/assets/i18n-es.js" if paired => asset!("application/javascript", "assets/i18n-es.js"),
         "/assets/i18n-ja.js" if paired => asset!("application/javascript", "assets/i18n-ja.js"),
