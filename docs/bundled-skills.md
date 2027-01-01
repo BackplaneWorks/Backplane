@@ -32,6 +32,9 @@ kept in `deploy/skills/<name>/` and compiled into the hub (`native/host/src/agen
 - **Every provider's prompt** has a `<backplane_skills>` block naming each bundled skill and its SKILL.md,
   so Codex, Grok and the rest read it before the work it covers. `$name` names the file to
   them as for any other skill.
+- **Who may name one:** the person, in what they type (a thread, a bot, a room) and in a routine's prompt. A prompt an agent
+  gives a thread it launches names only the skill it begins with. `$name` anywhere else in a turn's text is data and loads
+  nothing: memory, live state, mail, a webhook's body, another agent's message. In a mail run nothing loads one.
 - **The `$` popup** lists them under Backplane (`skills.rs` scans `<home>/bundled/skills`).
 - **Adding one:** put it in `deploy/skills/<name>/`, list every file in `bundled.rs` `FILES`, test it (the hub's tests
   should run its own tests, as `agents::bundled` runs sendcutsend's).

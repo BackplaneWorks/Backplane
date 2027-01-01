@@ -2867,6 +2867,7 @@ mod work_over;
 #[cfg(unix)] mod mode_now; mod first;
 mod given_over;
 #[cfg(unix)] mod picked;
+#[cfg(unix)] mod skill_words;
 mod tool_wait;
 mod wake_gap;
 mod parts;

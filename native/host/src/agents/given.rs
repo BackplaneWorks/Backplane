@@ -35,16 +35,18 @@ pub struct One {
     pub n: u64,
     /// a turn ended well without it (a slash command took its place): it is no leftover of a hub that does not know this list
     pub kept: bool,
+    /// an agent wrote it for a thread it launched, though it stands there as the person's first message: only a skill it begins with is meant (skills.rs `Said`)
+    pub lead: bool,
 }
 #[derive(Clone, Debug, Default)]
 struct Now { one: One, /** part of the turn that runs: in its input already */ turn: bool, /** that input went to a process */ sent: bool, /** as this Claude command */ uuid: String, /** it was that process's first input */ first: bool, /** when the agent was first heard after it */ heard: Option<Instant>, /** the hub's own words a cut turn goes on with: said anew each time, so never in the log */ words: bool }
 
 pub fn read(v: &str) -> Vec<One> {
     let s = |x: &Value, k: &str| x[k].as_str().unwrap_or("").to_string();
-    serde_json::from_str::<Value>(v).ok().and_then(|j| j.as_array().map(|a| a.iter().map(|x| One { id: s(x, "id"), by: s(x, "by"), text: s(x, "text"), posted: x["text"].is_null(), n: x["n"].as_u64().unwrap_or(0), kept: x["k"] == 1 }).collect())).unwrap_or_default()
+    serde_json::from_str::<Value>(v).ok().and_then(|j| j.as_array().map(|a| a.iter().map(|x| One { id: s(x, "id"), by: s(x, "by"), text: s(x, "text"), posted: x["text"].is_null(), n: x["n"].as_u64().unwrap_or(0), kept: x["k"] == 1, lead: x["l"] == 1 }).collect())).unwrap_or_default()
 }
 fn show<'a>(xs: impl Iterator<Item = &'a One>) -> String {
-    let a: Vec<Value> = xs.map(|o| { let mut v = json!({"id":o.id}); if o.n > 0 { v["n"] = json!(o.n) } if o.kept { v["k"] = json!(1) } if !o.posted { v["by"] = json!(o.by); v["text"] = json!(o.text) } v }).collect();
+    let a: Vec<Value> = xs.map(|o| { let mut v = json!({"id":o.id}); if o.n > 0 { v["n"] = json!(o.n) } if o.kept { v["k"] = json!(1) } if o.lead { v["l"] = json!(1) } if !o.posted { v["by"] = json!(o.by); v["text"] = json!(o.text) } v }).collect();
     if a.is_empty() { String::new() } else { Value::Array(a).to_string() }
 }
 /// The listed messages with their words, read from the thread; `over`: the thread's last turn ended well. A hub that does not know this list may have run turns since:
@@ -78,6 +80,9 @@ pub fn by(role: &str, origin: Option<&(String, String, String)>) -> String {
     }
 }
 
+/// Whether the words of `by` may name a skill: the person's (typed in a thread, to a bot or in a room) and a routine's prompt.
+fn names(by: &str) -> bool { by.starts_with(PERSON) || by == "person" || by.starts_with("routine:") }
+
 #[derive(Clone, Default)]
 pub struct Given { xs: Vec<Now>, /** the value in the log */ saved: String, loaded: bool }
 impl Given {
@@ -100,6 +105,10 @@ impl Given {
         if left.is_empty() { return input }
         let (block, mut paths) = block(th, &left); let (body, own) = super::inputs::split_attachments(&input); paths.extend(own);
         format!("{block}\n\n{body}{}", paths.iter().map(|p| format!("\n[attachment: {p}]")).collect::<String>())
+    }
+    /// The words of the input about to go out that may name a skill (asked after `with`, before `sent`).
+    pub fn typed(&self) -> Vec<super::skills::Said> {
+        self.xs.iter().filter(|x| x.turn && !x.sent && !x.words && names(&x.one.by) && x.one.text.contains('$')).map(|x| super::skills::Said { text: super::inputs::split_attachments(&x.one.text).0.to_string(), lead: x.one.lead }).collect()
     }
     /// That input went to the process, as the command `uuid` ("" for a provider that names none).
     pub fn sent(&mut self, uuid: &str, first: bool) { for x in self.xs.iter_mut().filter(|x| x.turn && x.heard.is_none() && (!x.sent || first)) { x.uuid = uuid.into(); x.first = first; x.sent = true } }
@@ -194,6 +203,14 @@ mod tests {
         assert!(t.contains(&big("p")) && t.contains(&big("r")) && !t.contains(&big("q")) && t.contains("9000 characters, not repeated here; thread_read with threadId t9") && t.contains("no longer near the end"), "{}", t.len());
         assert!(t.find("ppp") < t.find("qqq") && t.find("qqq") < t.find("rrr") && t.ends_with("go on\n[attachment: /a/p.png]\n[attachment: /a/own.png]") && t.contains("the person, with 1 attachment:"));
         let long = "x".repeat(MAX + 5); let mut g = Given::default(); g.load("", vec![one("1", PERSON, &long)]); assert!(g.with("t", "go".into()).contains(&long), "the newest is always whole");
+    }
+    /// Whose words may name a skill, in the input about to go out alone; a launch prompt stays one over a restart.
+    #[test] fn the_persons_words_and_a_routines_may_name_a_skill_and_nobody_elses() {
+        let mut g = new(); for (id, by) in [("1", PERSON), ("2", "the person, in a room"), ("3", "routine:daily"), ("4", "thread t2"), ("5", "bot:b1, in a room"), ("6", "hook:h"), ("7", "Backplane")] { g.add(one(id, by, &format!("$x {id}")), false) }
+        g.add(one("8", PERSON, "no skill"), false); g.add(One { lead: true, ..one("9", PERSON, "$x 9") }, false);
+        let says = |g: &Given| g.typed().into_iter().map(|s| (s.text, s.lead)).collect::<Vec<_>>(); let all = [("$x 1", false), ("$x 2", false), ("$x 3", false), ("$x 9", true)].map(|(t, l)| (t.to_string(), l));
+        assert_eq!(says(&g), all); let mut g = cut(&mut g); assert!(read(&g.saved).iter().all(|o| o.lead == (o.id == "9"))); assert!(says(&g).is_empty(), "not in this input yet"); g.with("t", "go on".into()); assert_eq!(says(&g), all);
+        g.sent("u", true); assert!(says(&g).is_empty());
     }
     #[test] fn a_note_that_stands_in_no_thread_keeps_its_words_in_the_log() {
         let o = One { id: "w1".into(), by: "Backplane".into(), text: "lock granted".into(), n: 2, ..Default::default() }; let v = show([&o].into_iter()); assert_eq!(read(&v), [o]);

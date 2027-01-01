@@ -76,7 +76,7 @@ async fn same_twice(name: &str, before: &[(&str, &str)], after: &[(&str, &str)])
     hub.commit(&json!({"$":"SessionSet","id":T1,"session":"s-old","at":1700000009})).await.unwrap(); assert!(!short(&ag.prompt_for(T1, &cwd).await));
     ag.shutdown();
 }
-/// A mail run starts without CAD text, CAD schemas and Backplane's plugins; a skill the message names is read from its file, and every tool stays listed.
+/// A mail run starts without CAD text, CAD schemas and Backplane's plugins, and every tool stays listed.
 #[tokio::test(flavor = "multi_thread")] async fn a_mail_run_starts_without_the_cad_texts() {
     let sd = dir("pick-mail-bin"); script(&sd, "claude", &KEEPS.replacen("last=\"\";", "printf '%s\\n' \"$@\" > \"$0.a$n\"; last=\"\";", 1).replacen("*'\"type\":\"user\"'*)", "*'\"type\":\"user\"'*) printf '%s\\n' \"$l\" > \"$0.l$n\";", 1));
     let run = "run1700-1";

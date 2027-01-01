@@ -446,7 +446,7 @@ impl Agents {
                 context::ClaudeFiles::configured(version, &settings)
             } else { context::ClaudeFiles::default() };
             let mut p = context::Prompt::build_scoped_tiered(base, &env, &cwd, &provider, &model, &project, &bot_id, isolated, claude, tier, include_cad_skills);
-            if mail { p.index.clear() } // a mail run gets no list of skills: one the person names is still read (`$name`)
+            if mail { p.index.clear() } // a mail run gets no list of skills, and nothing it reads loads one (`skill_words`)
             p
         }).await.unwrap_or_default()
     }
@@ -1268,6 +1268,13 @@ pub(crate) fn folder_gone(cwd: &str, root: &str) -> Option<String> {
     if crate::copy::on() || root.is_empty() || !r.is_absolute() || !std::path::Path::new(cwd).starts_with(r) || r.is_dir() { return None }
     Some(format!("{FOLDER_GONE}{root}. Put it back, or remove the project and add it where it is now."))
 }
+/// A turn's text with the skills its `said` words name made real (skills.rs); `who`: the provider, the model, the project and the bot.
+fn skill_text(host: &host::HostInfo, cwd: &str, text: &str, said: &[skills::Said], who: [&str; 4], isolated: bool) -> String {
+    let codex = who[0] == "codex"; if !text.contains('$') || said.is_empty() && !codex { return text.to_string() }
+    let env = skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()); let all = skills::index(&env, cwd);
+    let names = if codex { skills::codex_names(&all, &env) } else { vec![] };
+    skills::prepare_said(text, said, &skills::for_thread(&all, who[0], who[1], who[2], who[3]), &names, who[0], isolated)
+}
 /// How a start that failed reads: the folder that is gone says only that.
 fn start_failed(cli: &str, e: &str) -> (String, &'static str) { if e.starts_with(FOLDER_GONE) { (e.to_string(), "git") } else { (format!("could not start {cli}: {e}"), "spawn") } }
 /// A thread that waits for its worktree before it starts: made with a branch, or an improvement thread. One whose job found no repository (`skipped`) runs in the project folder.
@@ -1443,7 +1450,7 @@ struct Actor {
     /// Codex-shaped threads: one process per turn; the thread's provider, model and runtime; a ride waiting when the turn ended
     codex: bool, prov: String, model: String, runtime: String, next_ride: bool, driver: Option<Box<dyn providers::Driver>>, asked: HashMap<String, Value>,
     /// Claude: the session id the process was started with (`--resume`, "" for a new one; cleared once it says init), the message that started it (msg, text, what the agent gets), and a count of starts
-    auto: bool, arrive: arrive::Arrive, resumed: String, spawn_in: Option<(String, String, String)>, spawn_n: u64,
+    auto: bool, arrive: arrive::Arrive, resumed: String, spawn_in: Option<(String, String, String)>, /** an input with a `$` in it and its words that may name a skill: the same input made again has them still (`skill_words`) */ typed: (String, Vec<skills::Said>), spawn_n: u64,
     /// The tries a start that could not get an account has had (`account_retry`); 0 once a process starts
     acct_tries: u32,
     /// tool calls of the running turn that have not ended, by the provider's own events, and the automatic messages that wait for them (toolwait.rs)
@@ -1711,7 +1718,7 @@ async fn suggests(ag: &Agents, th: &str, by_person: bool, prog: &std::path::Path
 }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { mode_asked: vec![], into: false, stop_owed: vec![], output_owed: Default::default(), drain: None, tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { typed: Default::default(), mode_asked: vec![], into: false, stop_owed: vec![], output_owed: Default::default(), drain: None, tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -1894,7 +1901,16 @@ impl Actor {
         Some(codex::ride_block(&ride))
     }
     /// What goes into the input about to be made, noted before that input is written: called ahead of the commit that puts it in the thread, and saved in it (given.rs).
-    async fn give(&mut self, id: &str, by: &str, text: &str, posted: bool) { self.given_load().await; self.given.add(given::One { id: id.into(), by: by.into(), text: text.into(), posted, ..Default::default() }, text.starts_with(world::CARRY_TEXT)) }
+    async fn give(&mut self, id: &str, by: &str, text: &str, posted: bool) { self.give_led(id, by, text, posted, false).await }
+    async fn give_led(&mut self, id: &str, by: &str, text: &str, posted: bool, lead: bool) { self.typed = Default::default(); self.given_load().await; self.given.add(given::One { id: id.into(), by: by.into(), text: text.into(), posted, lead, ..Default::default() }, text.starts_with(world::CARRY_TEXT)) }
+    /// The words of `input` that may name a skill; none in a mail run, whose every word is mail or quotes some. An input made again (a lost session, a busy
+    /// writer) holds the one before whole, which was sent already: its words count still.
+    fn skill_words(&mut self, input: &str) -> Vec<skills::Said> {
+        if !input.contains('$') || crate::state::is_mail_run_id(&self.th) { self.typed = Default::default(); return vec![] }
+        let mut xs = self.given.typed();
+        if !self.typed.1.is_empty() && input.contains(&self.typed.0) { for x in &self.typed.1 { if !xs.contains(x) { xs.push(x.clone()) } } }
+        self.typed = (input.to_string(), xs.clone()); xs
+    }
     async fn give_ride(&mut self, ride: &str) { for (id, text) in codex::ride_read(ride) { let posted = self.ag.hub.has_recent_message(&self.th, &id).await; self.give(&id, "Backplane", &text, posted).await } }
     async fn given_load(&mut self) {
         if self.given.loaded() { return }
@@ -2141,6 +2157,8 @@ impl Actor {
             let has_resume = !w.setting(&format!("provider.resume.{}", self.th)).is_empty();
             (t, w.cwd(&self.th), w.cx(&self.th), w.setting(&format!("ride.{}", self.th)).to_string(), root, has_retry, has_resume)
         };
+        // the words a thread was launched with: an agent's, though they stand there as the person's first message
+        let lead = !person && origin.is_none() && serde_json::from_str::<first::Words>(&self.ag.world().await.setting(&first::key(&self.th, &msg))).is_ok_and(|w| w.opening && !w.person);
         // Only a thread that waits for its worktree needs to know of the folder here, and asks it first: looked at for every message on a hub worker, a drive that
         // is gone kept the message out of the thread until it was back, and eight such threads stopped the hub. (The start below says what is wrong with the folder.)
         // Such a thread is refused while the folder does not answer: were the drive back by the start below, it would run in the project folder.
@@ -2211,7 +2229,7 @@ impl Actor {
             let now = now_s(); let mut ev = self.cut_in(&msg, now).await;
             ev.push(json!({"$":"MessagePosted","thread":self.th,"msg":msg,"role":role,"text":text,"at":now}));
             if let Some((from, kind, r)) = &origin { ev.push(json!({"$":"MessageFrom","thread":self.th,"msg":msg,"from":from,"kind":kind,"ref":r,"at":now})) }
-            ev.extend(extra); self.give(&msg, &given::by(&role, origin.as_ref()), &text, true).await;
+            ev.extend(extra); self.give_led(&msg, &given::by(&role, origin.as_ref()), &text, true, lead).await;
             if !self.commit(ev).await { return self.not_stored(was).await } // the running turn goes on as if nobody had written
             self.dials_now().await; self.recent.push_back(msg.clone()); if self.recent.len() > RECENT { self.recent.pop_front(); }
             if self.late { if !self.auto { self.back.push((text.clone(), true)) } self.stopped_start("", self.auto.then_some((msg, text))).await; return Ok(()) } // the Stop behind it ends the running turn: it does not start again first
@@ -2261,7 +2279,7 @@ impl Actor {
             ev.push(set(format!("fallback.input.{th}"), text.clone(), now));         // Fallback.attempt
         }
         ev.extend(self.new_request(now).await);
-        self.give(&msg, &by, &text, true).await;
+        self.give_led(&msg, &by, &text, true, lead).await;
         // said once, as the rows go with it: a turn cut again before its agent read it says it again (the words around it are said anew each time)
         if text.starts_with(world::CARRY_TEXT) { if let Some(t) = bg::lost_in(&text) { self.give(&format!("{msg}:bg"), "Backplane", t, false).await } }
         let mut taken = vec![]; let handed = self.handed(&mut taken, now).await; // what a switch or a fork owes the agent goes with this message
@@ -2447,6 +2465,7 @@ impl Actor {
         if crate::copy::turn_gated(self.pressed) || self.ag.stopped.load(Relaxed) || !self.ag.hub.cfg.home.exists() { return } // Copy.turns: only a person's turn starts an agent on a copy
         self.next_ride = false;
         self.given_load().await; let text = &self.given.with(&th, text.to_string())[..]; // what a cut turn left unread goes ahead
+        let said = self.skill_words(text);
         self.codex = t.provider != "claude"; self.prov = t.provider.clone();
         self.cx.running = true; self.ag.stats.turns.fetch_add(1, Relaxed);
         let (root, effort, think, session_w, project2, bot2, want_speed) = {
@@ -2505,11 +2524,9 @@ impl Actor {
         if can_reuse {
             let orig_text = text.to_string();
             let (body, imgs) = if text.contains('$') {
-                let (host, cwd2, text2, prov2, model2, p2, b2) = (self.ag.host.clone(), cwd.to_string(), text.to_string(), t.provider.clone(), model.clone(), project2.clone(), bot2.clone());
+                let (host, cwd2, text2, prov2, model2, p2, b2, said) = (self.ag.host.clone(), cwd.to_string(), text.to_string(), t.provider.clone(), model.clone(), project2.clone(), bot2.clone(), said.clone());
                 tokio::task::spawn_blocking(move || {
-                    let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2);
-                    let body = skills::prepare(&text2, &skills::for_thread(&ss, &prov2, &model2, &p2, &b2), &prov2, false);
-                    inputs::driver_input(body)
+                    inputs::driver_input(skill_text(&host, &cwd2, &text2, &said, [&prov2, &model2, &p2, &b2], false))
                 }).await.unwrap_or_default()
             } else {
                 inputs::driver_input(text.to_string())
@@ -2578,7 +2595,7 @@ impl Actor {
         let ctx_ms = t_ctx.elapsed().as_secs_f64() * 1000.0;
         let (body, imgs) = if text.contains('$') {
             let (host, cwd2, text2, prov2, model2) = (self.ag.host.clone(), cwd.to_string(), text.to_string(), t.provider.clone(), model.clone());
-            tokio::task::spawn_blocking(move || { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); let body = skills::prepare(&text2, &skills::for_thread(&ss, &prov2, &model2, &project2, &bot2), &prov2, false); inputs::driver_input(body) }).await.unwrap_or_default()
+            tokio::task::spawn_blocking(move || inputs::driver_input(skill_text(&host, &cwd2, &text2, &said, [&prov2, &model2, &project2, &bot2], false))).await.unwrap_or_default()
         } else {
             inputs::driver_input(text)
         };
@@ -2957,6 +2974,7 @@ impl Actor {
             began = true;
         }
         self.given_load().await; agent_text = self.given.with(&th, agent_text); // what a cut turn left unread goes ahead
+        let said = self.skill_words(&agent_text);
         if began { self.spawn_in = Some((msg.to_string(), text.to_string(), agent_text.to_string())); }
         // Preserve the running process's actual launched tier (including when reusing a busy process while a turn is in flight).
         let running_tier = self.live_proc.as_ref().map_or(tier, |p| p.speed);
@@ -2970,8 +2988,8 @@ impl Actor {
         let bound = { let raw = self.ag.hub.setting(&crate::settings::accounts::binding_key(&th, "claude")).await.unwrap_or_default(); !serde_json::from_str::<Value>(&raw).ok().map_or(String::new(), |b| b["id"].as_str().unwrap_or("").to_string()).is_empty() };
         let isolated = self.person || bound; // an account profile or the person mode runs Claude without the person's own skills and plugins
         let line = { let (text2, cwd2, host, uuid2) = (agent_text.clone(), cwd.clone(), self.ag.host.clone(), uuid.clone()); // Media.claude: images read, `$skill` mentions made real
-            let (project2, bot2) = { let w = self.ag.world().await; (t.project.clone(), w.bot(&th).to_string()) }; let mail = crate::state::is_mail_run_id(&th);
-            tokio::task::spawn_blocking(move || { let body = if text2.contains('$') { let ss = skills::index(&skills::env_from(&host.user_home, &host.home, host.kistack.as_deref()), &cwd2); let mut ss = skills::for_thread(&ss, "claude", &model, &project2, &bot2); if mail { skills::unlisted(&mut ss) } skills::prepare(&text2, &ss, "claude", isolated) } else { text2.clone() }; inputs::claude_line_blocks(&body, &uuid2, pri) }).await.unwrap_or_default() };
+            let (project2, bot2) = { let w = self.ag.world().await; (t.project.clone(), w.bot(&th).to_string()) };
+            tokio::task::spawn_blocking(move || { let body = skill_text(&host, &cwd2, &text2, &said, ["claude", &model, &project2, &bot2], isolated); inputs::claude_line_blocks(&body, &uuid2, pri) }).await.unwrap_or_default() };
         let sent = self.live_proc.as_ref().map(|p| p.input.try_send(line));
         if matches!(sent, Some(Ok(()))) {
             self.cmds = self.cmds.sent(&uuid); self.given.sent(&uuid, !busy);
