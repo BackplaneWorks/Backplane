@@ -1,0 +1,28 @@
+{
+  "name": "Wire",
+  "kit": "wire",
+  "light": false,
+  "depth": 0.12,
+  "corners": 0,
+  "gap": 1,
+  "density": 1,
+  "edge": 0,
+  "tabs": "raised",
+  "board": "studio",
+  "font": "Roboto",
+  "heads": "JetBrains Mono",
+  "colors": {
+    "bg": "#062022",
+    "panel": "#082729",
+    "raise": "#0f3638",
+    "line": "#2c5f5e",
+    "rule": "#1a4547",
+    "rail-rule": "#1a4547",
+    "text": "#e6f3ee",
+    "dim": "#9dbfb8",
+    "faint": "#82a9a2",
+    "accent": "#ff7a1a",
+    "on-accent": "#1e0c00",
+    "view": "#051c1e"
+  }
+}

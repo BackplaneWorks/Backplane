@@ -1,0 +1,32 @@
+{
+  "name": "Ink",
+  "base": "light",
+  "kit": "ink",
+  "light": true,
+  "depth": 1,
+  "corners": 0,
+  "gap": 6,
+  "density": 1,
+  "edge": 0,
+  "tabs": "raised",
+  "board": "studio",
+  "font": "Roboto",
+  "heads": "DINish",
+  "colors": {
+    "bg": "#d6ccb6",
+    "panel": "#f2ecdf",
+    "raise": "#e4dbc8",
+    "line": "#b8ad97",
+    "rule": "#cbc1ac",
+    "rail-rule": "#a2977f",
+    "text": "#14110d",
+    "dim": "#4a4439",
+    "faint": "#5f5849",
+    "accent": "#d05300",
+    "on-accent": "#0d0a07",
+    "ok": "#1b6a3c",
+    "warn": "#8a4b00",
+    "bad": "#b51f18",
+    "view": "#fcf8ee"
+  }
+}

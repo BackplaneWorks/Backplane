@@ -5337,6 +5337,231 @@ gpui.usage.cost.unpriced	{cost} + unpriced	{cost} + コスト不明分	{cost} + 
 gpui.usage.project.tip	Tokens and estimated cost of every thread of this project	このプロジェクトの全スレッドのトークンと推定費用	Tokens y coste estimado de todos los hilos de este proyecto
 gpui.usage.project.note	An estimate at each model's API rates, for every thread of the project.	各モデルのAPI料金での見積もりです（プロジェクトの全スレッド）。	Una estimación según las tarifas API de cada modelo, para todos los hilos del proyecto.
 gpui.usage.model.unrecorded	Model not recorded	モデルの記録なし	Modelo no registrado
+gpui.shell.selected	{n} selected	{n}個選択中	{n} seleccionados
+gpui.shell.w.neon	Neon	ネオン	Neón
+gpui.theme.saved	Saved as {file}	{file} として保存しました	Guardado como {file}
+gpui.shell.w.themes	Themes	テーマ一覧	Temas
+gpui.shell.w.shape	Shape	形	Forma
+gpui.shell.w.contrast	Contrast	コントラスト	Contraste
+gpui.shell.w.brightness	Brightness	明るさ	Brillo
+gpui.shell.w.depth	Depth	立体感	Relieve
+gpui.shell.w.corners	Corners	角の丸み	Esquinas
+gpui.shell.w.spacing	Spacing	間隔	Separación
+gpui.shell.w.row.height	Row height	行の高さ	Altura de fila
+gpui.shell.w.lit.edges	Lit edges	縁の光	Bordes iluminados
+gpui.shell.w.raised	Raised	浮き出し	En relieve
+gpui.shell.w.underlined	Underlined	下線	Subrayadas
+gpui.shell.w.text.font	Text font	本文の書体	Fuente del texto
+gpui.shell.w.headings	Headings	見出し	Títulos
+gpui.shell.w.as.the.text	As the text	本文と同じ	Como el texto
+gpui.shell.w.mono	Mono	等幅	Mono
+gpui.shell.w.board.colours	Board colours	基板の配色	Colores de la placa
+gpui.shell.w.vivid	Vivid	鮮やか	Vivos
+gpui.shell.w.colours	Colours	色	Colores
+gpui.shell.w.accent	Accent	アクセント	Acento
+gpui.shell.w.panels	Panels	パネル	Paneles
+gpui.shell.w.lines	Lines	線	Líneas
+gpui.shell.w.dividers	Dividers	区切り線	Divisores
+gpui.shell.w.quiet.text	Quiet text	控えめな文字	Texto secundario
+gpui.shell.w.faint.text	Faint text	薄い文字	Texto tenue
+gpui.shell.w.text.on.accent	Text on accent	アクセント上の文字	Texto sobre acento
+gpui.shell.w.good	Good	良好	Correcto
+gpui.shell.w.error	Error	エラー	Error
+gpui.shell.w.hue	Hue	色相	Tono
+gpui.shell.w.saturation	Saturation	彩度	Saturación
+gpui.shell.w.lightness	Lightness	明度	Luminosidad
+gpui.shell.w.undo.changes	Undo changes	変更を戻す	Deshacer cambios
+gpui.shell.w.save.as.new	Save as new	新規保存	Guardar como nuevo
+gpui.shell.w.theme.files	Theme files	テーマファイル	Archivos de temas
+gpui.shell.w.my.theme	My theme	マイテーマ	Mi tema
+gpui.shell.w.workbench	Workbench	ワークベンチ	Banco de trabajo
+gpui.shell.w.orange	Orange	オレンジ	Naranja
+gpui.shell.w.amber	Amber	アンバー	Ámbar
+gpui.shell.w.pink	Pink	ピンク	Rosa
+gpui.shell.w.cyan	Cyan	シアン	Cian
+gpui.shell.w.layout.agent.like.classic	Layout: Agent, like Classic	レイアウト: エージェント中心（クラシック風）	Disposición: agente, como en Clásica
+gpui.shell.w.panels.at.the.left	Panels at the left	左側のパネル	Paneles de la izquierda
+gpui.shell.w.panels.at.the.right	Panels at the right	右側のパネル	Paneles de la derecha
+gpui.shell.w.board.only	Board only	基板のみ	Solo la placa
+gpui.shell.w.layout.workbench	Layout: Workbench	レイアウト：ワークベンチ	Disposición: banco de trabajo
+gpui.shell.w.layout.agent.first	Layout: Agent first	レイアウト：エージェント中心	Disposición: agente en primer plano
+gpui.shell.w.layout.checks.beside.the.board	Layout: Checks beside the board	レイアウト：基板の横にチェック	Disposición: comprobaciones junto a la placa
+gpui.shell.w.layout.board.only	Layout: Board only	レイアウト：基板のみ	Disposición: solo la placa
+gpui.shell.w.close.it.is.in.the.window.menu	Close (it is in the Window menu)	閉じる（ウィンドウメニューから開けます）	Cerrar (sigue en el menú Ventana)
+gpui.shell.w.unfold	Unfold	広げる	Desplegar
+gpui.shell.w.fold.to.its.tabs	Fold to its tabs	タブだけにたたむ	Plegar a sus pestañas
+gpui.shell.w.back.among.the.other.panels	Back among the other panels	ほかのパネルの間に戻す	Volver con los demás paneles
+gpui.shell.w.fill.the.window	Fill the window	ウィンドウいっぱいに表示	Llenar la ventana
+gpui.shell.w.kicad.has.this.design.open.in.another	KiCad has this design open in another window. Edit takes it over.	KiCadは別のウィンドウでこの設計を開いています。「編集」でこちらに移せます。	KiCad tiene este diseño abierto en otra ventana. Editar lo trae aquí.
+gpui.shell.w.save.all	Save all	すべて保存	Guardar todo
+gpui.shell.w.board.setup.open	Board setup…	基板の設定…	Configuración de la placa…
+gpui.shell.w.schematic.setup.open	Schematic setup…	回路図の設定…	Configuración del esquema…
+gpui.shell.w.page.and.title.open	Page and title…	用紙とタイトル…	Página y título…
+gpui.shell.w.import.netlist.open	Import netlist…	ネットリストを読み込む…	Importar lista de redes…
+gpui.shell.w.export.step.open	Export STEP…	STEPを書き出す…	Exportar STEP…
+gpui.shell.w.fabrication.outputs.open	Fabrication outputs…	製造データ…	Archivos de fabricación…
+gpui.shell.w.plot.open	Plot…	プロット…	Trazar…
+gpui.shell.w.print.open	Print…	印刷…	Imprimir…
+gpui.shell.w.find.open	Find…	検索…	Buscar…
+gpui.shell.w.find.and.replace.open	Find and replace…	検索と置換…	Buscar y reemplazar…
+gpui.shell.w.tracks.and.vias.open	Tracks and vias…	配線とビア…	Pistas y vías…
+gpui.shell.w.text.and.graphics.open	Text and graphics…	文字と図形…	Texto y gráficos…
+gpui.shell.w.symbol.fields.open	Symbol fields…	シンボルのフィールド…	Campos de símbolos…
+gpui.shell.w.fit.to.window	Fit to window	画面に合わせる	Ajustar a la ventana
+gpui.shell.w.fit.the.board	Fit the board	基板に合わせる	Ajustar la placa
+gpui.shell.w.fit.the.selection	Fit the selection	選択範囲に合わせる	Ajustar la selección
+gpui.shell.w.grid	Grid	グリッド	Rejilla
+gpui.shell.w.millimetres.or.inches	Millimetres or inches	ミリとインチの切り替え	Milímetros o pulgadas
+gpui.shell.w.flip.the.board.view	Flip the board view	基板の表示を裏返す	Voltear la vista de la placa
+gpui.shell.w.ratsnest	Ratsnest	ラッツネスト	Líneas de conexión
+gpui.shell.w.zone.fills	Zone fills	ゾーンの塗りつぶし	Relleno de zonas
+gpui.shell.w.tracks.as.outlines	Tracks as outlines	配線を輪郭で表示	Pistas como contornos
+gpui.shell.w.vias.as.outlines	Vias as outlines	ビアを輪郭で表示	Vías como contornos
+gpui.shell.w.hidden.pins	Hidden pins	非表示のピン	Pines ocultos
+gpui.shell.w.left.panel	Left panel	左のパネル	Panel izquierdo
+gpui.shell.w.right.panel	Right panel	右のパネル	Panel derecho
+gpui.shell.w.canvas.only	Canvas only	キャンバスのみ	Solo el lienzo
+gpui.shell.w.footprint.open	Footprint…	フットプリント…	Huella…
+gpui.shell.w.via	Via	ビア	Vía
+gpui.shell.w.zone	Zone	ゾーン	Zona
+gpui.shell.w.keep.out.area	Keep-out area	禁止エリア	Área prohibida
+gpui.shell.w.line	Line	線	Línea
+gpui.shell.w.arc	Arc	円弧	Arco
+gpui.shell.w.rectangle	Rectangle	長方形	Rectángulo
+gpui.shell.w.circle	Circle	円	Círculo
+gpui.shell.w.text	Text	文字	Texto
+gpui.shell.w.dimension	Dimension	寸法	Cota
+gpui.shell.w.origin.for.drill.and.place.files	Origin for drill and place files	ドリルと実装データの原点	Origen para taladrado y colocación
+gpui.shell.w.symbol.open	Symbol…	シンボル…	Símbolo…
+gpui.shell.w.power.symbol.open	Power symbol…	電源シンボル…	Símbolo de alimentación…
+gpui.shell.w.bus	Bus	バス	Bus
+gpui.shell.w.junction	Junction	接続点	Unión
+gpui.shell.w.no.connection	No connection	未接続	Sin conexión
+gpui.shell.w.global.label	Global label	グローバルラベル	Etiqueta global
+gpui.shell.w.hierarchical.label	Hierarchical label	階層ラベル	Etiqueta jerárquica
+gpui.shell.w.track	Track	配線	Pista
+gpui.shell.w.differential.pair	Differential pair	差動ペア	Par diferencial
+gpui.shell.w.tune.length	Tune length	配線長の調整	Ajustar longitud
+gpui.shell.w.tune.pair.length	Tune pair length	ペアの配線長の調整	Ajustar longitud del par
+gpui.shell.w.tune.pair.skew	Tune pair skew	ペアのスキュー調整	Ajustar desfase del par
+gpui.shell.w.route.the.selection	Route the selection	選択部分を配線	Trazar la selección
+gpui.shell.w.unroute.the.selection	Unroute the selection	選択部分の配線を削除	Quitar pistas de la selección
+gpui.shell.w.select.the.whole.track	Select the whole track	配線全体を選択	Seleccionar toda la pista
+gpui.shell.w.refill.all.zones	Refill all zones	すべてのゾーンを塗り直す	Rellenar todas las zonas
+gpui.shell.w.unfill.all.zones	Unfill all zones	すべてのゾーンの塗りを消す	Vaciar todas las zonas
+gpui.shell.w.clean.up.tracks.and.vias.open	Clean up tracks and vias…	配線とビアの整理…	Limpiar pistas y vías…
+gpui.shell.w.router.settings.open	Router settings…	配線の設定…	Ajustes del enrutador…
+gpui.shell.w.run.the.checks	Run the checks	チェックを実行	Ejecutar las comprobaciones
+gpui.shell.w.next.marker	Next marker	次のマーカー	Marcador siguiente
+gpui.shell.w.previous.marker	Previous marker	前のマーカー	Marcador anterior
+gpui.shell.w.design.rules.check.window.open	Design rules check window…	デザインルールチェック画面…	Ventana de reglas de diseño…
+gpui.shell.w.electrical.rules.check.window.open	Electrical rules check window…	電気ルールチェック画面…	Ventana de reglas eléctricas…
+gpui.shell.w.clearance.between.two.items	Clearance between two items	2つの要素の間隔	Separación entre dos elementos
+gpui.shell.w.board.statistics.open	Board statistics…	基板の統計…	Estadísticas de la placa…
+gpui.shell.w.measure	Measure	計測	Medir
+gpui.shell.w.net.inspector	Net inspector	ネットの一覧	Inspector de redes
+gpui.shell.w.datasheet.of.the.selection	Datasheet of the selection	選択部品のデータシート	Hoja de datos de la selección
+gpui.shell.w.ask.about.the.selection	Ask about the selection	選択部分について聞く	Preguntar por la selección
+gpui.shell.w.the.thread	The thread	スレッド	El hilo
+gpui.shell.w.projects.and.threads	Projects and threads	プロジェクトとスレッド	Proyectos e hilos
+gpui.shell.w.jump.or.run.a.command.open	Jump or run a command…	移動またはコマンド実行…	Ir a o ejecutar un comando…
+gpui.shell.w.update.the.board.from.the.schematic.open	Update the board from the schematic…	回路図から基板を更新…	Actualizar la placa desde el esquema…
+gpui.shell.w.update.the.schematic.from.the.board.open	Update the schematic from the board…	基板から回路図を更新…	Actualizar el esquema desde la placa…
+gpui.shell.w.annotate.open	Annotate…	番号付け…	Numerar…
+gpui.shell.w.assign.footprints.open	Assign footprints…	フットプリントの割り当て…	Asignar huellas…
+gpui.shell.w.symbol.editor	Symbol editor	シンボルエディター	Editor de símbolos
+gpui.shell.w.footprint.editor	Footprint editor	フットプリントエディター	Editor de huellas
+gpui.shell.w.symbol.libraries.open	Symbol libraries…	シンボルライブラリ…	Bibliotecas de símbolos…
+gpui.shell.w.footprint.libraries.open	Footprint libraries…	フットプリントライブラリ…	Bibliotecas de huellas…
+gpui.shell.w.kicad.preferences.open	KiCad preferences…	KiCadの環境設定…	Preferencias de KiCad…
+gpui.shell.w.backplane.settings.open	Backplane settings…	Backplaneの設定…	Ajustes de Backplane…
+gpui.shell.w.kicad.in.its.own.window	KiCad in its own window	KiCadを別ウィンドウで表示	KiCad en su propia ventana
+gpui.shell.w.classic.interface	Classic interface	クラシック表示	Interfaz clásica
+gpui.shell.w.from.the.top	From the top	上から	Desde arriba
+gpui.shell.w.from.the.bottom	From the bottom	下から	Desde abajo
+gpui.shell.w.from.the.front	From the front	前から	Desde el frente
+gpui.shell.w.from.the.back	From the back	後ろから	Desde atrás
+gpui.shell.w.from.the.left	From the left	左から	Desde la izquierda
+gpui.shell.w.from.the.right	From the right	右から	Desde la derecha
+gpui.shell.w.orthographic	Orthographic	平行投影	Ortográfica
+gpui.shell.w.raytracing	Raytracing	レイトレーシング	Trazado de rayos
+gpui.shell.w.place	Place	配置	Colocar
+gpui.shell.w.route	Route	配線	Trazar
+gpui.shell.w.tools	Tools	ツール	Herramientas
+gpui.shell.w.help	Help	ヘルプ	Ayuda
+gpui.shell.w.kicad.hotkeys.open	KiCad hotkeys…	KiCadのショートカット…	Atajos de KiCad…
+gpui.shell.w.backplane.shortcuts	Backplane shortcuts	Backplaneのショートカット	Atajos de Backplane
+gpui.shell.w.route.a.track	Route a track	配線を引く	Trazar una pista
+gpui.shell.w.route.a.differential.pair	Route a differential pair	差動ペアを引く	Trazar un par diferencial
+gpui.shell.w.symbol	Symbol	シンボル	Símbolo
+gpui.shell.w.power.symbol	Power symbol	電源シンボル	Símbolo de alimentación
+gpui.shell.w.chips	Chips	IC	Chips
+gpui.shell.w.connectors	Connectors	コネクタ	Conectores
+gpui.shell.w.capacitors	Capacitors	コンデンサ	Condensadores
+gpui.shell.w.resistors	Resistors	抵抗	Resistencias
+gpui.shell.w.inductors	Inductors	インダクタ	Inductores
+gpui.shell.w.diodes	Diodes	ダイオード	Diodos
+gpui.shell.w.transistors	Transistors	トランジスタ	Transistores
+gpui.shell.w.crystals	Crystals	水晶振動子	Cristales
+gpui.shell.w.switches	Switches	スイッチ	Interruptores
+gpui.shell.w.test.points	Test points	テストポイント	Puntos de prueba
+gpui.shell.w.mechanical	Mechanical	機構部品	Mecánica
+gpui.shell.w.copper	Copper	銅箔	Cobre
+gpui.shell.w.technical	Technical	技術レイヤー	Técnicas
+gpui.shell.w.not.saved	Not saved	未保存	Sin guardar
+gpui.shell.w.update.from.schematic	Update from schematic	回路図から更新	Actualizar desde el esquema
+gpui.shell.w.bring.the.schematics.changes.onto.the.board	Bring the schematic's changes onto the board	回路図の変更を基板に反映	Llevar los cambios del esquema a la placa
+gpui.shell.w.refill.zones	Refill zones	ゾーンを塗り直す	Rellenar zonas
+gpui.shell.w.annotate	Annotate	番号付け	Numerar
+gpui.shell.w.number.the.parts.that.have.no.number	Number the parts that have no number yet	番号のない部品に番号を付ける	Numerar las piezas que aún no tienen número
+gpui.shell.w.fields	Fields	フィールド	Campos
+gpui.shell.w.every.symbols.fields.in.one.table	Every symbol's fields in one table	全シンボルのフィールドを表で表示	Los campos de todos los símbolos en una tabla
+gpui.shell.w.run.the.designs.rule.checks	Run the design's rule checks	設計のルールチェックを実行	Ejecutar las comprobaciones del diseño
+gpui.shell.w.kicad.is.working.open	KiCad is working…	KiCadが処理中…	KiCad está trabajando…
+gpui.shell.w.what.a.board.house.needs.and.what	What a board house needs, and what is missing	製造に必要なものと不足しているもの	Lo que necesita el fabricante y lo que falta
+gpui.shell.w.outline	Outline	アウトライン	Esquema del diseño
+gpui.shell.w.hide.this.panel	Hide this panel	このパネルを隠す	Ocultar este panel
+gpui.shell.w.reading.the.board.open	Reading the board…	基板を読み込み中…	Leyendo la placa…
+gpui.shell.w.show.or.hide.this.layer.alt.only	Show or hide this layer (Alt: only this one)	このレイヤーの表示を切り替え（Alt：これだけ表示）	Mostrar u ocultar esta capa (Alt: solo esta)
+gpui.shell.w.inactive.layers	Inactive layers	非アクティブなレイヤー	Capas inactivas
+gpui.shell.w.find.a.part.or.net	Find a part or net	部品やネットを検索	Buscar una pieza o red
+gpui.shell.w.nets	Nets	ネット	Redes
+gpui.shell.w.inspector	Inspector	インスペクター	Inspector
+gpui.shell.w.side	Side	面	Cara
+gpui.shell.w.zones	Zones	ゾーン	Zonas
+gpui.shell.w.click.a.part.track.or.zone.to	Click a part, track or zone to see it here.	部品・配線・ゾーンをクリックするとここに表示します。	Haz clic en una pieza, pista o zona para verla aquí.
+gpui.shell.w.selected	Selected	選択中	Seleccionado
+gpui.shell.w.pad	Pad	パッド	Pad
+gpui.shell.w.position	Position	位置	Posición
+gpui.shell.w.rotation	Rotation	回転	Rotación
+gpui.shell.w.length	Length	長さ	Longitud
+gpui.shell.w.size	Size	サイズ	Tamaño
+gpui.shell.w.drill	Drill	ドリル	Taladro
+gpui.shell.w.clearance	Clearance	クリアランス	Separación
+gpui.shell.w.value	Value	値	Valor
+gpui.shell.w.footprint	Footprint	フットプリント	Huella
+gpui.shell.w.fitted	Fitted	実装	Montada
+gpui.shell.w.yes	Yes	はい	Sí
+gpui.shell.w.pins.and.nets	Pins and nets	ピンとネット	Pines y redes
+gpui.shell.w.ask.the.agent.about.the.selection	Ask the agent about the selection	選択部分についてエージェントに聞く	Preguntar al agente por la selección
+gpui.shell.w.tracks	Tracks	配線	Pistas
+gpui.shell.w.other.items	Other items	その他の要素	Otros elementos
+gpui.shell.w.rotate	Rotate	回転	Girar
+gpui.shell.w.flip.to.the.other.side	Flip to the other side	反対の面へ移す	Pasar a la otra cara
+gpui.shell.w.lock.or.unlock	Lock or unlock	ロックの切り替え	Bloquear o desbloquear
+gpui.shell.w.properties.open	Properties…	プロパティ…	Propiedades…
+gpui.shell.w.kicads.own.window.for.it	KiCad's own window for it	KiCadの設定画面を開く	La ventana propia de KiCad
+gpui.shell.w.show.the.left.panel	Show the left panel	左のパネルを表示	Mostrar el panel izquierdo
+gpui.shell.w.the.layer.drawn.on.press.for.the	The layer drawn on: press for the layers	作業レイヤー：押すとレイヤー一覧	Capa activa: pulsa para ver las capas
+gpui.shell.w.draw.the.copper.zones.filled.or.as	Draw the copper zones filled or as outlines	銅箔ゾーンの塗りと輪郭を切り替え	Mostrar las zonas de cobre rellenas o como contornos
+gpui.shell.w.flip.view	Flip view	表示を裏返す	Voltear vista
+gpui.shell.w.see.the.board.from.the.back	See the board from the back	基板を裏から見る	Ver la placa por detrás
+gpui.shell.w.show.the.right.panel	Show the right panel	右のパネルを表示	Mostrar el panel derecho
+gpui.shell.w.flip	Flip	裏返す	Voltear
+gpui.shell.w.properties	Properties	プロパティ	Propiedades
+gpui.shell.w.editor.interface	Editor interface	エディター画面	Interfaz del editor
+gpui.shell.w.classic	Classic	クラシック	Clásica
+gpui.shell.w.studio.puts.kicads.canvas.inside.backplanes.own	Studio puts KiCad's canvas inside Backplane's own menus, tools and panels. Classic keeps KiCad's own window parts.	Studioは、KiCadのキャンバスをBackplaneのメニュー・ツール・パネルの中に表示します。クラシックはKiCadの画面部品をそのまま使います。	Studio coloca el lienzo de KiCad dentro de los menús, herramientas y paneles de Backplane. Clásica conserva las partes de la ventana de KiCad.
 gpui.mgmt.bom.summary	{parts, plural, one {# part} other {# parts}} in {lines, plural, one {# line} other {# lines}}	部品{parts}点・{lines}行	{parts, plural, one {# pieza} other {# piezas}} en {lines, plural, one {# línea} other {# líneas}}
 gpui.mgmt.bom.more	{n, plural, one {# more line not shown} other {# more lines not shown}}	ほか{n}行は表示していません	{n, plural, one {# línea más no mostrada} other {# líneas más no mostradas}}
 gpui.mgmt.dock.right	Dock at the right	右に置く	Acoplar a la derecha
@@ -7420,6 +7645,13 @@ viewer.live.watch	Watch	見る	Ver
 routine.zone.unknown	Unknown time zone “{zone}”. Choose a different time zone.	タイムゾーン「{zone}」が見つかりません。別のタイムゾーンを選んでください。	No se reconoce la zona horaria «{zone}». Elige otra zona horaria.
 settings.update.unchecked	No update check yet.	まだ更新を確認していません。	Aún no se han buscado actualizaciones.
 settings.restore.skipped	Some settings were invalid or unsupported. Entries skipped: {count}.	無効な設定または未対応の設定があったため、{count} 件をスキップしました。	Algunos ajustes no eran válidos o compatibles. Se omitieron {count} entradas.
+gpui.splash.splash.screen	Splash screen	スプラッシュ画面	Pantalla de inicio
+gpui.splash.when.backplane.starts.in.studio	When Backplane starts in Studio	Studio で Backplane を起動したとき	Al iniciar Backplane en Studio
+gpui.splash.recent.projects	Recent projects	最近のプロジェクト	Proyectos recientes
+gpui.splash.what.s.new	What's new	新着情報	Novedades
+gpui.splash.documentation	Documentation	ドキュメント	Documentación
+gpui.splash.more	More…	その他…	Más…
+gpui.splash.getting.started	Getting started	はじめに	Primeros pasos
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -10904,6 +11136,12 @@ settings.restore.skipped	Some settings were invalid or unsupported. Entries skip
 
     /// gpui.usage.cost.unpriced = {cost} + unpriced
     static func gpui_usage_cost_unpriced(cost: String) -> String { f("gpui.usage.cost.unpriced", ["cost": cost]) }
+
+    /// gpui.shell.selected = {n} selected
+    static func gpui_shell_selected(n: String) -> String { f("gpui.shell.selected", ["n": n]) }
+
+    /// gpui.theme.saved = Saved as {file}
+    static func gpui_theme_saved(file: String) -> String { f("gpui.theme.saved", ["file": file]) }
 
     /// gpui.mgmt.bom.summary = {parts, plural, one {# part} other {# parts}} in {lines, plural, one {# line} other {# lines}}
     static func gpui_mgmt_bom_summary(parts: Int, lines: Int) -> String { f("gpui.mgmt.bom.summary", ["parts": String(parts), "lines": String(lines)]) }

@@ -892,6 +892,7 @@ impl Backplane {
         self.post_box_follows(cx);
         super::onboard::sync(self, cx);
         super::accounts::poll(self, cx); super::google::poll(self, cx); // (Accounts or setup is back on screen)
+        super::splash::sync(self, cx);
         super::projects::sync(self, cx);
         super::bots::reveal_follows(&self.data);
         super::plotview::report_state(self);

@@ -518,11 +518,11 @@ fn pill(light: bool, id: String, label: String, tone: Tone) -> Stateful<Div> {
     let d = div().id(SharedString::from(id)).h(crate::scale::tpx(20.)).px_2().flex().flex_none().items_center().whitespace_nowrap()
         .text_size(crate::scale::tpx(11.5)).cursor_pointer().border_1().child(label).when_some(probe, |d, p| d.relative().child(p));
     match tone {
-        Tone::Plain => d.border_color(c("line")).text_color(c("dim")).hover(move |s| s.bg(c("raise")).text_color(c("text"))),
-        Tone::On => d.bg(viewer::active_tint_bg(light)).border_color(viewer::active_tint_border(light)).text_color(c("accent")).font_weight(FontWeight::MEDIUM),
-        Tone::Accent => d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::MEDIUM),
-        Tone::Bad => { let mut soft = c("bad"); soft.a = 0.14; d.border_color(c("bad")).text_color(c("bad")).hover(move |s| s.bg(soft)) }
-        Tone::Quiet => { let mut soft = c("bad"); soft.a = 0.14; d.border_color(c("line")).text_color(c("dim")).hover(move |s| s.bg(soft).border_color(c("bad")).text_color(c("bad"))) }
+        Tone::Plain => super::kit::plain(light, d).text_color(c("dim")),
+        Tone::On => super::kit::on(light, d),
+        Tone::Accent => super::kit::call(light, d),
+        Tone::Bad => super::kit::danger(light, d),
+        Tone::Quiet => super::kit::quiet(light, d),
     }
 }
 /// A button that sends an action to the hub (and lets go of the picked lines: the page that comes back has other rows).

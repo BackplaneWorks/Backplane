@@ -451,14 +451,13 @@ fn respond(this: &mut Backplane, attempt: &str, cx: &mut Context<Backplane>) {
 
 /// A button as wide as its label; a label wider than the row wraps and the button grows with it.
 pub(super) fn button(cx: &mut Context<Backplane>, light: bool, id: String, label: &str, primary: bool, danger: bool, on: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let d = div().id(SharedString::from(id)).min_h(crate::scale::tpx(28.)).max_w_full().px_3().py(crate::scale::tpx(2.)).flex().items_center().justify_center().text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
     let d = if primary {
-        d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD)
+        super::kit::call(light, d)
     } else if danger {
-        d.bg(c("raise")).border_color(c("line")).text_color(c("bad")).hover(|s| s.bg(c("line")).border_color(c("bad")))
+        super::kit::danger(light, d)
     } else {
-        d.bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line")).border_color(c("rule")))
+        super::kit::plain(light, d)
     };
     d.child(div().min_w_0().text_center().child(crate::i18n::trs(label))).on_click(cx.listener(move |this, _, _, cx| { on(this, cx); cx.notify(); })).into_any_element()
 }
@@ -669,7 +668,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, st: &Accounts, avail: f32,
             .child(button(cx, light, "acct-add-gateway".into(), &trs("Add Claude gateway"), false, false, |this, cx| toggle_gateway(this, cx, "claude")))
             .child(button(cx, light, "acct-add-codex-gateway".into(), &trs("Add Codex gateway"), false, false, |this, cx| toggle_gateway(this, cx, "codex")));
         out.push(div().flex().flex_col().gap_3().p_4().mb_3().bg(c("panel")).border_1().border_color(c("line"))
-            .child(div().w_full().max_w(px(380.)).h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("bg")).border_1().border_color(c("line")).child(input.clone()))
+            .child(div().w_full().max_w(px(380.)).h(crate::scale::tpx(32.)).px_3().flex().items_center().map(|d| super::kit::well(light, d)).child(input.clone()))
             .child(btns).into_any_element());
     }
     // the gateway form: its address (OpenRouter when left empty) and its API key, named by the add box above

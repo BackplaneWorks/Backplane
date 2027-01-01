@@ -192,14 +192,13 @@ pub fn press(this: &mut Backplane, b: &settings::Btn, cx: &mut Context<Backplane
 }
 
 fn action_btn(cx: &mut Context<Backplane>, light: bool, id: impl Into<SharedString>, label: String, action: String, value: String, primary: bool, full_width: bool) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let d = div().id(id.into()).min_h(crate::scale::tpx(36.)).px_4().flex().items_center().justify_center()
         .text_size(crate::scale::tpx(13.)).cursor_pointer().text_center();
     let d = if full_width { d.w_full() } else { d.min_w_0() };
     let d = if primary {
-        d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9))
+        super::kit::call(light, d)
     } else {
-        d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).font_weight(FontWeight::MEDIUM).hover(|s| s.bg(c("line")))
+        super::kit::plain(light, d)
     };
     d.child(crate::ui::flex_label().child(label)).on_click(cx.listener(move |this, _, _, cx| {
         settings::flush_fields(this);
@@ -220,10 +219,9 @@ fn action_btn(cx: &mut Context<Backplane>, light: bool, id: impl Into<SharedStri
 /// A footer button; none when the hub sends no label for it.
 fn foot(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: String, action: String, primary: bool) -> Option<AnyElement> {
     if label.trim().is_empty() { return None }
-    let c = |n: &str| theme::color(light, n);
     let d = crate::ui::with_rect(div().id(id), || id.to_string()).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
-    let d = if primary { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)) }
-        else { d.bg(c("raise")).border_1().border_color(c("line")).hover(|s| s.bg(c("line"))) };
+    let d = if primary { super::kit::call(light, d) }
+        else { super::kit::plain(light, d) };
     d.child(label).on_click(cx.listener(move |this, _, _, cx| {
         settings::flush_fields(this);
         this.error.clear();
@@ -532,9 +530,8 @@ pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool
             let p_str = (*prompt).to_string();
             chips = chips.child(
                 crate::ui::flex_label().id(SharedString::from(format!("empty-starter-{i}")))
-                    .px_3().py(px(6.)).bg(c("panel")).border_1().border_color(c("line"))
-                    .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
-                    .hover(|s| s.bg(c("raise")).border_color(c("accent")).text_color(c("text")))
+                    .px_3().py(px(6.))
+                    .text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("dim"))
                     .child(trs(prompt))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.input.update(cx, |inp, cx| inp.set(p_str.clone(), cx));
@@ -566,8 +563,8 @@ pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool
     };
     let mk_btn = |id: &'static str, label: String, primary: bool| {
         let d = div().id(id).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
-        if primary { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)).child(label) }
-        else { d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line"))).child(label) }
+        if primary { super::kit::call(light, d).child(label) }
+        else { super::kit::plain(light, d).child(label) }
     };
     let acts = div().flex().flex_wrap().gap_2().pt_1()
         .child(mk_btn("empty-add-project", trs("New project"), !has_projects).on_click(cx.listener(|this, _, _, cx| {

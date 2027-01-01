@@ -221,7 +221,7 @@ pub fn retry_btn(cx: &mut Context<Backplane>, light: bool, id: String, enabled: 
     if !enabled {
         return base.text_color(c("faint")).bg(c("panel")).into_any_element();
     }
-    base.text_color(c("text")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel")))
+    base.cursor_pointer().map(|d| super::kit::plain(light, d))
         .on_click(cx.listener(move |this, _, _, cx| { on_retry(this, cx); cx.notify(); })).into_any_element()
 }
 

@@ -38,8 +38,8 @@ impl Backplane {
         let light = self.light(); let c = |n: &str| theme::color(light, n);
         let thread = &self.data["thread"];
         let v = shown(&self.screens.panels, thread).cloned().unwrap_or(Value::Null);
-        let back = crate::ui::with_rect(div().id("sub-back"), || "ui:Back".into()).flex_shrink_0().flex().items_center().gap_1().px_2().py_1().border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")))
-            .text_size(crate::scale::tpx(12.)).text_color(c("text")).child(art::icon("chevron-left", 13., c("dim"))).child({ let t = string(thread, "title"); if t.is_empty() { crate::i18n::trs("Back to the thread") } else { crate::i18n::tf("gpui.subview.back", &[("title", t.into())]) } })
+        let back = crate::ui::with_rect(div().id("sub-back"), || "ui:Back".into()).flex_shrink_0().flex().items_center().gap_1().px_2().py_1().cursor_pointer()
+            .text_size(crate::scale::tpx(12.)).map(|d| super::kit::plain(light, d)).child(art::icon("chevron-left", 13., c("dim"))).child({ let t = string(thread, "title"); if t.is_empty() { crate::i18n::trs("Back to the thread") } else { crate::i18n::tf("gpui.subview.back", &[("title", t.into())]) } })
             .on_click(cx.listener(|this, _, _, cx| this.sub_back(cx)));
         let state = string(&v, "state"); let live = v["live"] == true;
         let took = string(&v, "took");

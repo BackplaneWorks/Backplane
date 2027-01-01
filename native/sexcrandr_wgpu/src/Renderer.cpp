@@ -79,6 +79,8 @@ struct alignas(16) PathTraceUboData {
     float matTint[4];
     float floorInfo[4];
     StudioPanel panels[4];
+    float clipMin[4];
+    float clipMax[4];
 };
 
 struct alignas(16) PostUboData {
@@ -114,6 +116,24 @@ float DeferredRenderer::topPlaneY(bool flipBack) const {
     const float liftY = -lowestY + floorClearance;
     return liftY + (flipBack ? (midYM - mManifest.boardYBot_mm * 0.001f)
                              : (mManifest.boardYTop_mm * 0.001f - midYM));
+}
+
+void DeferredRenderer::setCutaway(RenderSettings& rs, const std::array<bool, 3>& cut, Vec3 lo, Vec3 hi) const {
+    // A little more than the board across, and never less than the parts that hang over it.
+    const Vec3 centre = Vec3{mManifest.boardCenterX_mm, 0.0f, mManifest.boardCenterZ_mm} * 0.001f;
+    const Vec3 half = Vec3{mManifest.boardSizeX_mm, 0.0f, mManifest.boardSizeZ_mm} * 0.00055f;
+    Vec3 a = mScene.assemblyMin, b = mScene.assemblyMax;
+    for (int i : {0, 2}) {
+        a[i] = std::min(a[i], centre[i] - half[i]);
+        b[i] = std::max(b[i], centre[i] + half[i]);
+    }
+    const Mat4 model = assemblyMatrix(rs.flipBack);
+    const Vec3 p = model.transformPoint(a + (b - a) * lo), q = model.transformPoint(a + (b - a) * hi);
+    constexpr float kPad = 1e-5f; // keep faces on an uncut side, and min below max
+    for (int i = 0; i < 3; ++i) {
+        rs.clipMin[i] = cut[i] ? std::min(p[i], q[i]) - kPad : 0.0f;
+        rs.clipMax[i] = cut[i] ? std::max(p[i], q[i]) + kPad : 0.0f;
+    }
 }
 
 bool DeferredRenderer::init(const WgpuContext& ctx, const std::filesystem::path& assetsDir,
@@ -1139,6 +1159,8 @@ void DeferredRenderer::renderSample(const WgpuContext& ctx, const CameraState& c
             ptu.floorInfo[0] = 0.0038f; ptu.floorInfo[1] = 0.0044f; ptu.floorInfo[2] = 0.0056f;
         }
         ptu.floorInfo[3] = rs.showMat ? 1.0f : 0.0f;
+        std::copy_n(fu.clipMin, 4, ptu.clipMin);
+        std::copy_n(fu.clipMax, 4, ptu.clipMax);
         wgpuQueueWriteBuffer(ctx.queue, mPtUbo, 0, &ptu, sizeof(ptu));
     }
 

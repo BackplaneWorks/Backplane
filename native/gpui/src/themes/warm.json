@@ -1,0 +1,19 @@
+{
+  "name": "Warm",
+  "base": "dark",
+  "light": false,
+  "colors": {
+    "bg": "#201e1c",
+    "panel": "#2a2825",
+    "raise": "#36302a",
+    "line": "#4a433a",
+    "rule": "#615549",
+    "rail-rule": "#786856",
+    "text": "#fff7e6",
+    "dim": "#ccbdac",
+    "faint": "#ae9e8d",
+    "accent": "#fabc69",
+    "on-accent": "#302110",
+    "view": "#181615"
+  }
+}

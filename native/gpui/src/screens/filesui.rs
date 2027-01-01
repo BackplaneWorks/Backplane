@@ -349,8 +349,7 @@ fn editor_action(cx: &mut Context<Backplane>, light: bool, path: String, line: u
     let mut label = trs("Open in Editor");
     if how == "editor" && !compact { label.push_str(&format!("  :{line}:{col}")); }
     div().id(SharedString::from(format!("editor:{path}:{line}:{col}"))).flex_none().px_2().cursor_pointer()
-        .when(!compact, |s| s.border_1().border_color(theme::color(light,"line")).bg(theme::color(light,"raise")))
-        .text_color(theme::color(light,"accent")).hover(|s|s.text_color(theme::color(light,"text")))
+        .map(|d| if compact { d.text_color(theme::color(light,"accent")).hover(|s|s.text_color(theme::color(light,"text"))) } else { super::kit::plain(light, d) })
         .tooltip(crate::keys::tip_raw(&label,"",light)).child(if compact {"↗".to_string()} else {format!("{label} ↗")}) // i18n-ok: localized label with launch icon
         .on_click(cx.listener(move |app,_,_,cx| {
             cx.stop_propagation();
@@ -1052,8 +1051,7 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, par
         div().flex().flex_col().items_start().p_3().gap_2().text_color(c("bad"))
             .child(tf("gpui.preview.failed",&[("file",file.into())]))
             .when(!why.is_empty(),|d|d.child(trs(why)))
-            .child(viewer::tall(div().id("preview-retry")).px_3().cursor_pointer()
-                .text_color(c("text")).bg(c("raise")).hover(|s|s.bg(c("panel"))).child(trs("Retry"))
+            .child(viewer::tall(div().id("preview-retry")).px_3().cursor_pointer().map(|d| super::kit::plain(light, d)).child(trs("Retry"))
                 .on_click(cx.listener(move |app,_,_,cx| {
                     let viewer = &app.data["thread"]["viewer"];
                     if viewer["file"]["url"].as_str().unwrap_or("") != wanted ||

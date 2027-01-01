@@ -1,0 +1,3 @@
+DINish 4.007 (Regular, Medium, SemiBold, Bold), unmodified
+Source: https://github.com/playbeing/dinish (the fonts' own version string: Version 4.007; git-efeeee31-release)
+Licence: SIL Open Font License 1.1 (OFL.txt), (c) 2021-2024 The DINish Project Authors

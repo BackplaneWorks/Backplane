@@ -2556,7 +2556,7 @@ impl PolicyState {
                 self.check_capability(Capability::AiLlmUse)
             }
             "review.comment" | "review.tick" => self.check_capability(Capability::BoardsComment),
-            "kicad.blood.edit" | "kicad.blood.takeover" | "kicad.checks.run" | "kicad.checks.fix" | "kicad.export10" | "plan.approve"
+            "kicad.shell" | "kicad.blood.edit" | "kicad.blood.takeover" | "kicad.checks.run" | "kicad.checks.fix" | "kicad.export10" | "plan.approve"
             | "plan.enable" | "plan.update" | "plan.seed" | "plan.stop" | "plan.resume" | "plan.verify"
             | "fab.intent" | "kicad.optimize" | "viewer.optimize" => self.check_capability(Capability::BoardsWrite),
             "thread.order" => self.check_capability(Capability::OrdersRead),

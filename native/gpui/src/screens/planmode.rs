@@ -137,10 +137,7 @@ pub fn chip(cx: &mut Context<Backplane>, light: bool, thread: &Value, key_hint: 
     };
     let label_color = if on { tone } else { "dim" };
     /* i18n-ok: ctl id */ let el = with_rect(crate::screens::bar::fit(div().id("plan-chip")), || "ui:Plan mode".to_string())
-        .flex_shrink_0().cursor_pointer().px_2().py_1().border_1()
-        .border_color(c(if on { tone } else { "line" }))
-        .bg(c(if on { "raise" } else { "panel" }))
-        .hover(|s| s.bg(c("raise")))
+        .flex_shrink_0().cursor_pointer().px_2().py_1().map(|d| super::kit::choice(light, d, on))
         .text_size(crate::scale::tpx(12.)).flex().items_center().gap(px(5.))
         .text_color(c(label_color))
         .tooltip(crate::keys::tip("Plan before acting (1 turn, always, or off)", key_hint, light))
@@ -151,12 +148,7 @@ pub fn chip(cx: &mut Context<Backplane>, light: bool, thread: &Value, key_hint: 
 }
 
 fn scope_btn(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: String, on: bool, th: String, method: &'static str, once_val: bool) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
-    div().id(id).px(px(6.)).py(px(1.)).cursor_pointer().text_size(crate::scale::tpx(11.)).border_1()
-        .border_color(c(if on { "input" } else { "line" }))
-        .bg(c(if on { "raise" } else { "panel" }))
-        .text_color(c(if on { "input" } else { "dim" }))
-        .hover(|s| s.bg(c("raise")).text_color(c("text")))
+    div().id(id).px(px(6.)).py(px(1.)).cursor_pointer().text_size(crate::scale::tpx(11.)).map(|d| super::kit::choice(light, d, on))
         .child(label)
         .on_click(cx.listener(move |this, _, _, cx| {
             let tid = if th.is_empty() { this.selected.clone() } else { th.clone() };
@@ -194,8 +186,7 @@ pub fn bar(cx: &mut Context<Backplane>, light: bool, thread: &Value) -> Option<A
         row = row
             .child(scope_btn(cx, light, "pm-once", trs("1 turn"), m.once, th.clone(), "thread.planonce", true))
             .child(scope_btn(cx, light, "pm-always", trs("Always"), !m.once, th, "thread.modes", false))
-            .child(div().id("pm-off").px(px(6.)).py(px(1.)).cursor_pointer().text_size(crate::scale::tpx(11.)).border_1()
-                .border_color(c("line")).text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text")))
+            .child(div().id("pm-off").px(px(6.)).py(px(1.)).cursor_pointer().text_size(crate::scale::tpx(11.)).map(|d| super::kit::plain(light, d)).text_color(c("dim"))
                 .child(trs("Off"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let tid = if th_off.is_empty() { this.selected.clone() } else { th_off.clone() };

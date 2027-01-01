@@ -191,7 +191,7 @@ pub fn view(w: &Win, cx: &mut Context<Win>, light: bool, window: &mut Window) ->
         .child(div().id("kcomment-names").h(px(16.)).text_size(crate::scale::tpx(12.)).text_color(c(tone)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(line))
         .child(div().flex().gap_2().items_start().child(thumb)
             .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-                .child(div().min_h(crate::scale::tpx(52.)).px_2().py_1().bg(c("bg")).border_1().border_color(c("line")).child(k.input.clone()))
+                .child(div().min_h(crate::scale::tpx(52.)).px_2().py_1().map(|d| super::kit::well(light, d)).child(k.input.clone()))
                 .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("Enter posts to the thread · Esc cancels")))));
     Some(card.into_any_element())
 }

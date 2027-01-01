@@ -115,9 +115,8 @@ pub fn enter_custom(this: &mut Backplane, row: &Value, name: &str, cx: &mut Cont
 fn text_of(this: &Backplane, name: &str, cx: &App) -> String { this.screens.fields.get(name).map(|s| s.input.read(cx).content.to_string()).unwrap_or_default() }
 
 fn chip(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: bool, f: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let d = div().id(SharedString::from(id)).px(px(10.)).py(px(4.)).text_size(crate::scale::tpx(12.)).cursor_pointer().whitespace_nowrap();
-    let d = if on { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).hover(|s| s.bg(c("line"))) };
+    let d = super::kit::choice(light, d, on);
     d.child(label).on_click(cx.listener(move |this, _, _, cx| f(this, cx))).into_any_element()
 }
 

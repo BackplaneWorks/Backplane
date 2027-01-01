@@ -1,0 +1,22 @@
+{
+  "name": "Graphite",
+  "base": "cockpit",
+  "light": false,
+  "depth": 0.7,
+  "corners": 4,
+  "gap": 3,
+  "colors": {
+    "bg": "#151618",
+    "panel": "#2b2d31",
+    "raise": "#383b40",
+    "line": "#4a4e55",
+    "rule": "#1c1d20",
+    "rail-rule": "#33363b",
+    "text": "#eff1f3",
+    "dim": "#bcc1c8",
+    "faint": "#9ba1aa",
+    "accent": "#4fa3ff",
+    "on-accent": "#04121f",
+    "view": "#1b1c1f"
+  }
+}

@@ -153,10 +153,10 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, v: &Video, images: &Images
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| seek(this, f, cx))));
         }
         let controls = div().flex().items_center().gap_3().px_3().py_2().border_t_1().border_color(c("line")).bg(c("panel"))
-            .child(viewer::tall(div().id("vid-play")).flex_none().px_2().gap_1().flex().items_center().border_1().rounded(px(4.)).border_color(c("accent")).bg(c("accent")).text_color(c("on-accent")).cursor_pointer()
-                .text_size(crate::scale::tpx(12.)).child(crate::art::icon(if playing { "pause" } else { "play" }, 13., c("on-accent"))).child(if playing { trs("Pause") } else { trs("Play") })
+            .child(viewer::tall(div().id("vid-play")).flex_none().px_2().gap_1().flex().items_center().cursor_pointer()
+                .text_size(crate::scale::tpx(12.)).map(|d| crate::screens::kit::call(light, d)).child(crate::art::icon(if playing { "pause" } else { "play" }, 13., c("on-accent"))).child(if playing { trs("Pause") } else { trs("Play") })
                 .on_click(cx.listener(move |this, _, _, cx| play(this, !playing, cx))))
-            .child(viewer::tall(div().id("vid-restart")).flex_none().px_2().flex().items_center().border_1().rounded(px(4.)).border_color(c("line")).bg(c("raise")).cursor_pointer()
+            .child(viewer::tall(div().id("vid-restart")).flex_none().px_2().flex().items_center().cursor_pointer().map(|d| crate::screens::kit::plain(light, d))
                 .child(crate::art::icon("skip-back", 13., c("text"))).tooltip(crate::keys::tip(&trs("Restart"), "", light))
                 .on_click(cx.listener(|this, _, _, cx| { seek(this, 0., cx); play(this, true, cx) })))
             .child(scrub)

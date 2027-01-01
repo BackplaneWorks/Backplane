@@ -2276,9 +2276,8 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
     let mut rid = session["rid"].as_u64().unwrap_or(1);
     let mut cmds = vec![];
     let patch = match action {
-        // opening Settings shuts the viewer beside the thread (0.14's Settings.viewer.shut): Settings takes the room
-        "flag" if value == "settings" => { let opening = !is_open(session); let mut p = json!({"open": {"settings": opening}});
-            if opening { let (shut, c) = super::viewer::shut(hub, session); crate::session::patch::merge(&mut p, &shut); cmds.extend(c); if let Some(r) = p["rid"].as_u64() { rid = r; } } p }
+        // Settings is a floating modal overlay over the window: leave any open viewer in place behind it
+        "flag" if value == "settings" => { let opening = !is_open(session); json!({"open": {"settings": opening}}) }
         "settings-page" => {
             let value = canon(value);
             let p = if PAGES.iter().any(|(id, _)| *id == value) { value } else { "" };
@@ -2290,8 +2289,7 @@ pub fn act(hub: &str, session: &Value, action: &str, value: &str) -> Option<Out>
             // a page asked for while Settings is shut (the KiCad pane's Install Backplane KiCad): Settings opens on it in this one action. A
             // flag sent just before it carries the same session, so this one's answer would overwrite its opening and leave Settings shut
             if !p.is_empty() && !is_open(session) {
-                let (shut, c) = super::viewer::shut(hub, session); crate::session::patch::merge(&mut patch, &json!({"open": {"settings": true}})); crate::session::patch::merge(&mut patch, &shut); cmds.extend(c);
-                if let Some(r) = patch["rid"].as_u64() { rid = r; }
+                crate::session::patch::merge(&mut patch, &json!({"open": {"settings": true}}));
             }
             patch
         }

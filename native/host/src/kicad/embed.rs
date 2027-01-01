@@ -1931,7 +1931,12 @@ fn spawn_sync_fork_theme(me: mpsc::UnboundedSender<Msg>, pro: String, sock: Stri
     tokio::spawn(async move {
         super::ae_theme::ensure_themes_installed(&version);
         let gated = has_task_gate(&sock);
-        let o = raw_gated_for(&me, &sock, &desc, "kiapi.backplane.embed.SetTheme", payload, 5000, "", None, gated, Duration::from_secs(30), false).await;
+        // the colours are the interface's while it is on: switched meanwhile, KiCad is told the ones that hold now
+        let (mut said, mut o) = (super::shellui::themed(&pro, payload.clone()), Value::Null);
+        for _ in 0..3 {
+            o = raw_gated_for(&me, &sock, &desc, "kiapi.backplane.embed.SetTheme", said.clone(), 5000, "", None, gated, Duration::from_secs(30), false).await;
+            let now = super::shellui::themed(&pro, payload.clone()); if now == said { break } said = now;
+        }
         if o["ok"] == true {
             launched_themes().lock().unwrap().insert(key, mode.to_string());
         } else if o["superseded"] != true {
@@ -1965,6 +1970,39 @@ pub fn has_frame(pro: &str, kind: &str) -> bool { let k = norm_pro_key(pro); ope
 /// Whether each project's ready KiCad is in a client's pane (attached to a container, not parked), kept at every publish (put_route).
 fn attached_panes() -> &'static Mutex<HashMap<String, bool>> { static P: OnceLock<Mutex<HashMap<String, bool>>> = OnceLock::new(); P.get_or_init(Default::default) }
 fn attach_clients() -> &'static Mutex<HashMap<String, u64>> { static C: OnceLock<Mutex<HashMap<String, u64>>> = OnceLock::new(); C.get_or_init(Default::default) }
+/// A client's own key, as `pane_key` says the holder's.
+pub fn client_pane(client: u64) -> String { super::watch::pane_key(client) }
+/// Projects whose KiCad a window wants without its own chrome (`editor.kicad.attach {no_chrome}`), and that window (client_pane): its latest
+/// attach says. Read when KiCad is started and again when it answers, so an attach that joins a start counts too.
+fn bare() -> &'static Mutex<HashMap<String, String>> { static B: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new(); B.get_or_init(Default::default) }
+pub fn bare_for(pro: &str) -> Option<String> { let k = norm_pro_key(pro); bare().lock().unwrap().get(&k).cloned() }
+/// `who` wants KiCad's own chrome again (kicad.shell `off`): in one project, or in all of its own.
+pub fn bare_over(who: &str, pro: Option<&str>) { let k = pro.map(norm_pro_key); bare().lock().unwrap().retain(|p, w| w != who || k.as_ref().is_some_and(|k| k != p)); }
+/// KiCad's own menus, toolbars and status bar switched off before its window is shown (kicad/shellui.rs gives them back). Best effort: a KiCad
+/// that cannot, or does not answer, is shown as it is. `seq`: the show it is for (it waits on KiCad's task as that show does).
+async fn hush(hub: &Arc<Hub>, me: &mpsc::UnboundedSender<Msg>, pro: &str, sock: &str, desc: &str, who: &str, seq: Option<u64>) {
+    const TY: &str = "kiapi.backplane.embed.SetChrome";
+    if !desc.is_empty() && !proto::load(desc).has_own(TY) { eprintln!("kicad embed: {pro}: this KiCad has no SetChrome: shown with its own menus"); return }
+    super::shellui::note_dark(hub, pro, sock, who.to_string());
+    let off = json!({"menubar": false, "top_toolbar": false, "side_toolbars": false, "status_bar": false});
+    let mut o = Value::Null;
+    for _ in 0..8 {
+        o = if seq.is_some() { raw_gated(me, sock, desc, TY, off.clone(), 3000, "", seq).await } else { raw_once(me, sock, desc, TY, off.clone(), 3000, "").await };
+        if o["status"] != "AS_NOT_READY" { break }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    if o["ok"] == true { super::shellui::noted(hub, pro, sock, true); }
+    else if o["superseded"] != true {
+        eprintln!("kicad embed: {pro}: SetChrome before the show: {} {}", o["status"].as_str().unwrap_or(""), o["error"].as_str().unwrap_or("failed"));
+        if o["status"] == "AS_UNHANDLED" { super::shellui::noted(hub, pro, sock, false); }
+    }
+    // the window left the interface while KiCad was asked
+    if bare_for(pro).as_deref() != Some(who) { super::shellui::let_go(pro, who); }
+}
+/// Backplane's theme for a project, as the client has it now.
+pub fn say_theme(pro: &str, mode: &str) { themes().lock().unwrap().insert(norm_pro_key(pro), mode.to_string()); }
+/// The project's theme sent to its running KiCad again (kicad/shellui.rs: the interface's canvas colours came or went).
+pub fn resync_theme(g: &GuiRoute) { spawn_sync_fork_theme(g.tx.clone(), g.pro.clone(), g.sock.clone(), g.desc.clone(), g.version.clone(), true); }
 /// The window whose pane the project's ready KiCad is in now (attached to its container, not parked), for Follow agent (kicad/follow.rs),
 /// by its key (watch::pane_key): the pane's `cid` while that client is connected (on whichever connection: a reconnect keeps it), else the
 /// attaching connection (a client with no cid). None when it is in no pane. No round trip.
@@ -2144,7 +2182,7 @@ pub async fn agent_open(gui: &GuiRoute, path: &str, wait: Duration, file_ok: boo
 }
 /// The same, as `client` (an agent's actor, `agent:<thread>`): the fork's co-editing attributes, groups and undoes its changes by it.
 /// The hub's commands that never change KiCad's selection: they do not make a later selection the hub's.
-const NEVER_SELECTS: &[&str] = &["SetAgentActivity", "SetHostMarkers", "RunChecks", "HideFrame", "AttachToParent", "Shutdown", "SaveDocument", "SetVisibleLayers", "SetActiveLayer"];
+const NEVER_SELECTS: &[&str] = &["SetAgentActivity", "SetChrome", "SetHostMarkers", "RunChecks", "HideFrame", "AttachToParent", "Shutdown", "SaveDocument", "SetVisibleLayers", "SetActiveLayer"];
 pub async fn gui_call_as(route: &GuiRoute, ty: &str, msg: Value, client: &str) -> Value { gui_call_in(route, ty, msg, client, None).await }
 /// How long a read waits on KiCad's task gate (a check or a refill running: bp.13 answers only re-entrant-safe reads meanwhile, AS_BUSY
 /// "a task is running: <what> (token <t>, ...)" for the rest, GetPlan with its derived data among them) before it is answered in words.
@@ -2178,6 +2216,7 @@ async fn send_gui_raw(route: &GuiRoute, ty: &str, msg: Value, client: &str, time
     match tokio::time::timeout_at(deadline + Duration::from_millis(1_000), r).await {
         Ok(Ok(v)) => v,
         Ok(Err(_)) => json!({"ok":false,"error":"no reply","why":"no reply","fallback":true}),
+        // (whether it was sent is not known: the actor drops a request nobody waits for any more, and one already sent goes on)
         Err(_) => json!({"ok":false,"error":format!("KiCad did not answer in {} s", timeout_ms as f64 / 1000.0),"why":"timeout"}),
     }
 }
@@ -2202,6 +2241,13 @@ pub async fn gui_call_timeout(route: &GuiRoute, ty: &str, msg: Value, client: &s
     send_gui_raw(route, ty, msg, client, timeout_ms).await
 }
 
+/// The route's KiCad as put_route keeps it: ready, and in the pane of the connection `holder` (None: in no pane).
+#[cfg(test)]
+pub(crate) fn pane_for_test(route: &GuiRoute, holder: Option<u64>) {
+    let k = norm_pro_key(&route.pro);
+    if let Some(c) = holder { attach_clients().lock().unwrap().insert(k.clone(), c); }
+    attached_panes().lock().unwrap().insert(k.clone(), holder.is_some()); routes().lock().unwrap().insert(k, route.clone());
+}
 #[cfg(test)]
 pub(crate) fn mock_gui_route_for_test(
     pro: &str,
@@ -2506,7 +2552,7 @@ enum Msg {
     FrameOpen { pro: String, gen: u64, kind: String, open: bool },
     Attach {
         client: u64, pro: String, root: String, files: Files, frame: String,
-        container: u64, toplevel: u64, display: String, wait: bool, env: Env,
+        container: u64, toplevel: u64, display: String, wait: bool, env: Env, /** the window draws the menus itself (hush) */ no_chrome: bool,
         reply: oneshot::Sender<Result<Value, String>>,
     },
     /// a start held for the project's previous KiCad (`HELD_REASON`, generation `gen`): `old` is gone, or still there at HELD_WAIT
@@ -2913,13 +2959,26 @@ impl Actor {
                 // the client's kept container again (its last View kept KiCad's frames in it): nothing to re-parent, and a realized frame is the
                 // client's to map; the attach only says the session is in use again
                 let lost = std::mem::take(&mut existing.lost_parent);
+                // the window that attaches draws the menus itself: a KiCad not known to have its own off gets them off before it is shown; one
+                // that has (parked, or another window's) only has a new window to answer for it
+                let mut quiet = bare_for(&pro).filter(|w| snap.mode == "fork" && *w == client_pane(client));
+                if let Some(w) = quiet.take_if(|_| super::shellui::is_dark(&pro, &snap.sock)) { super::shellui::note_dark(&self.hub, &pro, &snap.sock, w); }
                 if container > 0 && container == prev_cont && !lost && local_switch(&snap, snap.info_json()["local_map"] == true, true) {
                     let out = snap.info_json();
+                    if let Some(w) = quiet {
+                        let (hub, me, ack) = (self.hub.clone(), self.me.clone(), self.publish_ack(&snap));
+                        tokio::spawn(async move {
+                            hush(&hub, &me, &snap.pro, &snap.sock, &snap.desc, &w, None).await;
+                            if let Some(rx) = ack { let _ = rx.await; }
+                            let _ = reply.send(Ok(out));
+                        });
+                        return;
+                    }
                     self.publish_and_reply(&snap, Some(client), reply, Ok(out));
                     return;
                 }
                 if snap.mode == "fork" {
-                    let me = self.me.clone(); let cid = client;
+                    let me = self.me.clone(); let cid = client; let hub = self.hub.clone();
                     let seq = next_show(&snap.sock);
                     // Register an early reply just like `show`: if AttachToParent or ShowFrame/HideFrame waits on a running
                     // KiCad task (e.g. DRC), the client gets an immediate reply so it receives `task_wait` info updates
@@ -2927,6 +2986,7 @@ impl Actor {
                     early_replies().lock().unwrap().insert((snap.sock.clone(), seq), reply);
                     tokio::spawn(async move {
                         let take = || early_replies().lock().unwrap().remove(&(snap.sock.clone(), seq));
+                        if let Some(w) = &quiet { hush(&hub, &me, &snap.pro, &snap.sock, &snap.desc, w, Some(seq)).await; }
                         let attach_holder = if container > 0 {
                             let at = raw_gated(&me, &snap.sock, &snap.desc, "kiapi.backplane.embed.AttachToParent",
                                 json!({"window": container, "toplevel": snap.toplevel, "scale": 1.0}), 15000, "", Some(seq)).await;
@@ -3126,6 +3186,7 @@ impl Actor {
         }
 
         let home = self.hub.cfg.home.clone();
+        let hub = self.hub.clone();
         let me = self.me.clone();
         let active = sess.active.clone();
         let spawn_container = sess.container;
@@ -3164,7 +3225,7 @@ impl Actor {
             } else {
                 tokio::task::spawn_blocking(move || { super::geomguard::fence_deferred(&mut launch); launch }).await.ok()
             };
-            spawn_gui_session(me, home, pro, root_s, gen, mode_s, argv_vec, sock_dir, req_sock, eff_display, desc, active, spawn_container, sweep_locks, caps, launch).await;
+            spawn_gui_session(hub, me, home, pro, root_s, gen, mode_s, argv_vec, sock_dir, req_sock, eff_display, desc, active, spawn_container, sweep_locks, caps, launch).await;
         });
     }
 
@@ -3476,8 +3537,10 @@ impl Actor {
 
     fn handle(&mut self, m: Msg) {
         match m {
-            Msg::Attach { client, pro, root, files, frame, container, toplevel, display, wait, env, reply } => {
+            Msg::Attach { client, pro, root, files, frame, container, toplevel, display, wait, env, no_chrome, reply } => {
                 self.note_user(client);
+                // the window's latest word; an attach to no pane (an agent's, a warm-up) says nothing of it
+                { let k = norm_pro_key(&pro); let mut b = bare().lock().unwrap(); if no_chrome { b.insert(k, client_pane(client)); } else if container > 0 { b.remove(&k); } }
                 self.attach(client, pro, root, files, frame, container, toplevel, display, wait, env, reply);
             }
             Msg::Show { client, pro, frame, doc, item, remount, focus, by, reply } => {
@@ -3722,7 +3785,7 @@ impl Actor {
                     Some(dl) => {
                         let rem = dl.saturating_duration_since(tokio::time::Instant::now()).as_millis() as u64;
                         if rem == 0 {
-                            let _ = reply.send(json!({"ok":false,"error":format!("KiCad did not answer in {} s", timeout as f64 / 1000.0),"why":"timeout"}));
+                            let _ = reply.send(json!({"ok":false,"error":format!("KiCad did not answer in {} s", timeout as f64 / 1000.0),"why":"timeout","unsent":true}));
                             return;
                         }
                         timeout.min(rem).max(1)
@@ -3802,7 +3865,10 @@ impl Actor {
                     let me = self.me.clone();
                     let s2 = snap.clone();
                     let seq = next_show(&s2.sock);
+                    let hub = self.hub.clone();
                     tokio::spawn(async move {
+                        // a pane that joined after the start's own hush (a warm-up's KiCad)
+                        if let Some(w) = bare_for(&s2.pro).filter(|_| s2.container > 0 && !super::shellui::is_dark(&s2.pro, &s2.sock)) { hush(&hub, &me, &s2.pro, &s2.sock, &s2.desc, &w, Some(seq)).await; }
                         let attach_holder = if s2.container != spawn_container {
                             let at = raw_gated(&me, &s2.sock, &s2.desc, "kiapi.backplane.embed.AttachToParent",
                                 json!({"window": s2.container, "toplevel": if s2.container > 0 { s2.toplevel } else { 0 }, "scale": 1.0}), 15000, "", Some(seq)).await;
@@ -4666,7 +4732,7 @@ fn embed_sock_exists(sock: &str) -> bool {
 }
 
 async fn spawn_gui_session(
-    me: mpsc::UnboundedSender<Msg>, home: PathBuf, pro: String, root: String, gen: u64, mode: String,
+    hub: Arc<Hub>, me: mpsc::UnboundedSender<Msg>, home: PathBuf, pro: String, root: String, gen: u64, mode: String,
     argv: Vec<String>, sock_dir: PathBuf, req_sock: String, display: String, desc: String, active: String, spawn_container: u64, sweep_locks: bool,
     caps: Vec<String>, launch: Option<super::geomguard::LaunchPermit>,
 ) {
@@ -4735,6 +4801,8 @@ async fn spawn_gui_session(
             if !v.is_empty() { c.env(k, v); }
         }
     }
+    // macOS: the window host inside KiCad (native/kicadhost) keeps the editor windows unseen from their first frame
+    if mode == "fork" && bare_for(&pro).is_some() { c.env("BACKPLANE_KICAD_HOSTED", "1"); }
     // Own session + PDEATHSIG (Linux) / Job Object (Windows) / reaper (macOS) so stock KiCad never outlives a stopped or killed hub.
     crate::plat::proc::agent_group(&mut c);
     c };
@@ -4968,6 +5036,10 @@ async fn spawn_gui_session(
             (0, format!("{sock}.events"), vec![])
         };
         if events_sock.is_empty() { events_sock = format!("{sock}.events"); }
+        // no window of it is on show yet: its own menus and toolbars are off before the first is
+        let quiet = if gf0["ok"] == true { bare_for(&pro) } else { None };
+        let hushed: Vec<u64> = frames.iter().map(|f| f.xid).collect();
+        if let Some(w) = &quiet { hush(&hub, &me, &pro, &sock, &desc, w, None).await; }
         let fsw = first_show_wait(&caps, std::env::var("BACKPLANE_KICAD_DECOR_SLEEP").ok().as_deref());
         #[cfg(target_os = "linux")]
         if needs_decor_reshow(fsw) {
@@ -4999,6 +5071,12 @@ async fn spawn_gui_session(
             if h2 > 0 { holder = h2; }
             if !ev2.is_empty() { events_sock = ev2; }
             frames = f2;
+        }
+        // an editor the show itself made has its own chrome: off too, and the window's time to say `on` counts from here (a large board loads
+        // for longer than the lease)
+        if let Some(w) = quiet.filter(|w| bare_for(&pro).as_ref() == Some(w)) {
+            if frames.iter().any(|f| f.xid > 0 && !hushed.contains(&f.xid)) { hush(&hub, &me, &pro, &sock, &desc, &w, None).await; }
+            else if super::shellui::is_dark(&pro, &sock) { super::shellui::note_dark(&hub, &pro, &sock, w); }
         }
         // the chords KiCad hands to Backplane, with Ctrl+; for a comment (comment.rs): beside the ready, not before it
         { let (me, sock, desc, caps) = (me.clone(), sock.clone(), desc.clone(), caps.clone()); tokio::spawn(async move {
@@ -5093,6 +5171,7 @@ fn spawn_fork_events_loop(me: mpsc::UnboundedSender<Msg>, pro: String, gen: u64,
                     let ty_n = ev["type"].as_i64().unwrap_or(0);
                     if std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some() { eprintln!("kicad embed event: {ev}"); }
                     super::checkrun::on_event(&pro, ev);
+                    super::shellui::on_event(&pro, ev);
                     if super::edchecks::on_event(ev) { continue }
                     if let Some(n) = notice_of(ev) {
                         if me.send(Msg::Notice { pro: pro.clone(), gen, notice: n }).is_err() { return }
@@ -5364,6 +5443,14 @@ impl RpcHandler for EmbedRpc {
                     }
                 }
             }
+            // the Studio interface opens KiCad where the person only went to the page: never out of another window's pane, nor what they closed
+            if method == "editor.kicad.attach" && p["shell"] == true && p["auto"] == true {
+                let pic = runtime_picture_of(&resolved.pro); let want = canon_frame(p["frame"].as_str().unwrap_or("PCB"));
+                let elsewhere = pane_key(&resolved.pro).is_some_and(|k| k != client_pane(who.client));
+                if elsewhere || pic["session"] == "closedByPerson" || pic["closedFrames"].as_array().is_some_and(|c| c.iter().any(|k| k == want)) {
+                    return ok_reply(id, json!({"stale": true, "held": elsewhere, "generation": pic["generation"], "session": pic["session"]}));
+                }
+            }
             // An automatic attach is not activity by the person.
             if matches!(method, "editor.kicad.show" | "editor.kicad.attach" | "editor.kicad.prewarm") && p["auto"] != true {
                 super::checkrun::person_touched(&resolved.pro);
@@ -5450,6 +5537,7 @@ impl RpcHandler for EmbedRpc {
                 let Some(payload) = set_theme_payload(mode, has_color_theme) else {
                     return err_reply(id, "mode is light or dark")
                 };
+                let payload = super::shellui::themed(&resolved.pro, payload);
                 let o = gui_call(&gui, "kiapi.backplane.embed.SetTheme", payload).await;
                 return if o["ok"].as_bool().unwrap_or(false) {
                     mark_theme_applied(&resolved.pro, gui.pid, mode);
@@ -5521,6 +5609,7 @@ impl RpcHandler for EmbedRpc {
                     let toplevel = p.get("toplevel").map(u64_of).unwrap_or(0);
                     let display = p["display"].as_str().unwrap_or("").to_string();
                     let wait = p["wait"].as_bool().unwrap_or(true);
+                    let no_chrome = p["no_chrome"].as_bool().unwrap_or(false);
                     let env = ipc::runtime(hub).await;
                     if note_runtime(&env) { refresh_support(&hub.cfg.home, &env); hub.bump_views(); }
                     // a frameless attach of a project: never its missing board (#1326); a named frame exactly as asked
@@ -5528,7 +5617,7 @@ impl RpcHandler for EmbedRpc {
                     let frame = attach_frame(raw_project, req_frame, on_disk(&resolved.files.pcb), on_disk(&resolved.files.sch)).to_string();
                     actor_tx.send(Msg::Attach {
                         client, pro: resolved.pro, root: resolved.root, files: resolved.files,
-                        frame, container, toplevel, display, wait, env, reply: tx,
+                        frame, container, toplevel, display, wait, env, no_chrome, reply: tx,
                     })
                 }
                 "editor.kicad.show" => {
@@ -6041,7 +6130,7 @@ mod tests {
         { let s = &a.sessions["/p/a.kicad_pro"]; assert!(!s.close_pending && !s.closing && s.is_live()); assert_eq!(s.close_asked_as, "idle", "KiCad may still act on it"); }
         // a pane attaches to it meanwhile (the person's Edit), then KiCad acts on the queued Close and ends with code 0
         let (tx, _rx) = oneshot::channel();
-        a.handle(Msg::Attach { client: 0, pro: "/p/a.kicad_pro".into(), root: "/p".into(), files: Files::default(), frame: "PCB".into(), container: 9001, toplevel: 8001, display: String::new(), wait: false, env: Env::default(), reply: tx });
+        a.handle(Msg::Attach { client: 0, pro: "/p/a.kicad_pro".into(), root: "/p".into(), files: Files::default(), frame: "PCB".into(), container: 9001, toplevel: 8001, display: String::new(), wait: false, env: Env::default(), no_chrome: false, reply: tx });
         assert!(a.sessions["/p/a.kicad_pro"].close_overtaken, "the attach overtook the queued Close");
         a.handle(Msg::ChildExited { pro: "/p/a.kicad_pro".into(), gen: 3, pid, code: 0, how: String::new(), tail: String::new(), reply: None });
         let s = &a.sessions["/p/a.kicad_pro"];
@@ -6049,6 +6138,58 @@ mod tests {
         assert_eq!(runtime_session(&s.state, &s.reason, &s.stop_reason), "idleStopped");
         assert!(s.reopen && s.info_json()["reopen"] == json!(true), "the pane on show opens KiCad again");
         child.stop();
+    }
+    /// Answers the KiCad requests on `rx` until `until` says so of a message; the names of the requests, in order (SetChrome with its menu bar).
+    async fn answer(rx: &mut mpsc::UnboundedReceiver<Msg>, windows: &[u64], until: impl Fn(&Msg) -> bool) -> Vec<String> {
+        let mut seen = vec![]; let mut shows = 0;
+        loop {
+            let m = tokio::time::timeout(Duration::from_secs(30), rx.recv()).await.expect("KiCad's start ended").unwrap();
+            if until(&m) { return seen }
+            if let Msg::StartFailed { why, .. } = &m { panic!("{why}") }
+            let Msg::Raw { ty, msg, reply, .. } = m else { continue };
+            let short = ty.rsplit('.').next().unwrap_or("").to_string();
+            seen.push(if short == "SetChrome" { format!("SetChrome {}", msg["menubar"]) } else { short.clone() });
+            // each show opens one more of `windows`
+            if short == "ShowFrame" { shows = (shows + 1).min(windows.len() - 1); }
+            let frames: Vec<Value> = windows[..=shows].iter().map(|w| json!({"kind": "FK_PCB", "window": w, "shown": shows > 0})).collect();
+            let _ = reply.send(json!({"ok": true, "message": match short.as_str() {
+                "GetVersion" => json!({"version": {"full_version": "10.99.0"}}), "GetFrames" => json!({"frames": frames, "holder": 5}), "ShowFrame" => json!({"frame": {"kind": "FK_PCB", "window": windows[shows]}}), "SetChrome" => msg, _ => json!({}) }}));
+        }
+    }
+    #[cfg(unix)]
+    #[tokio::test] async fn a_start_with_no_chrome_is_hidden_at_birth_and_bare_before_its_first_show() {
+        for (name, want, windows) in [("bare", true, [7u64, 7]), ("made", true, [7, 8]), ("plain", false, [7, 7])] {
+            let (a, h) = test_actor().await; let pro = h.join(format!("{name}.kicad_pro")).to_string_lossy().to_string();
+            let (bin, said, end) = (h.join("kicad"), h.join("env"), h.join("end"));
+            crate::plat::tmp::exe(&bin, format!("#!/bin/sh\nprintf '%s' \"[$BACKPLANE_KICAD_HOSTED]\" > '{}'\necho 'KiCad API server listening at ipc:///none/api.sock'\ni=0; while [ ! -e '{}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done\n", said.display(), end.display()));
+            if want { bare().lock().unwrap().insert(norm_pro_key(&pro), "w1".into()); }
+            let (me, mut rx) = mpsc::unbounded_channel(); let s = h.join("s");
+            tokio::spawn(spawn_gui_session(a.hub.clone(), me, h.to_path_buf(), pro.clone(), h.to_string_lossy().into(), 1, "fork".into(), vec![bin.to_string_lossy().into()], s.clone(), s.join("api.sock").to_string_lossy().into(), String::new(), String::new(), "PCB".into(), 9, false, vec![], None));
+            let seen = answer(&mut rx, &windows, |m| matches!(m, Msg::Ready { .. })).await;
+            assert_eq!(std::fs::read_to_string(&said).unwrap(), if want { "[1]" } else { "[]" }, "{name}");
+            let chrome: Vec<usize> = seen.iter().enumerate().filter(|(_, s)| *s == "SetChrome false").map(|(i, _)| i).collect(); let show = seen.iter().position(|s| s == "ShowFrame").unwrap();
+            assert_eq!(chrome.len(), match name { "bare" => 1, "made" => 2, _ => 0 }, "{name}: {seen:?}"); assert!(chrome.first().is_none_or(|c| *c < show), "{name}: {seen:?}");
+            let mark = h.join("kicad-shell").join(ks::digest(&pro)); assert_eq!((mark.exists(), super::super::shellui::is_dark(&pro, "/none/api.sock")), (want, want), "{name}: a hub that starts again knows");
+            std::fs::write(&end, "").unwrap(); bare_over("w1", Some(&pro)); super::super::shellui::let_go(&pro, "w1");
+        }
+    }
+    #[tokio::test] async fn an_attach_to_a_running_kicad_with_no_chrome_is_bare_before_it_is_shown() {
+        let (mut a, h) = test_actor().await; let pro = h.join("a.kicad_pro").to_string_lossy().to_string(); let sock = h.join("api.sock").to_string_lossy().to_string();
+        let (me, mut rx) = mpsc::unbounded_channel(); a.me = me;
+        a.sessions.insert(pro.clone(), Session::new(&pro, &h.to_string_lossy(), "fork", "PCB", 1, 0).ready(&sock, "", 0));
+        let mut container = 9000;
+        for (client, no_chrome, chrome) in [(71, true, 1), (71, true, 0), (72, true, 0), (71, false, 0)] {
+            container += 1; let (tx, _r) = oneshot::channel();
+            a.handle(Msg::Attach { client, pro: pro.clone(), root: h.to_string_lossy().into(), files: Files::default(), frame: "PCB".into(), container, toplevel: 8001, display: String::new(), wait: false, env: Env::default(), no_chrome, reply: tx });
+            let seen = answer(&mut rx, &[7, 7], |m| matches!(m, Msg::FramesUpdated { .. })).await;
+            assert_eq!(seen.iter().filter(|s| *s == "SetChrome false").count(), chrome, "{client} {no_chrome}: {seen:?}"); assert!(seen.contains(&"ShowFrame".to_string()));
+            if chrome == 1 { assert_eq!(seen[0], "SetChrome false", "{seen:?}"); }
+            assert_eq!(bare_for(&pro), no_chrome.then(|| client_pane(client)), "the latest window's word");
+        }
+        // `off` ends it: for the project, or for all the window has, and no other's
+        for w in ["x1", "x2"] { bare().lock().unwrap().insert(norm_pro_key(&format!("{pro}{w}")), w.into()); bare().lock().unwrap().insert(norm_pro_key(&format!("{pro}{w}b")), w.into()); }
+        bare_over("x1", Some(&format!("{pro}x1"))); assert!(bare_for(&format!("{pro}x1")).is_none() && bare_for(&format!("{pro}x1b")).is_some());
+        bare_over("x1", None); assert!(bare_for(&format!("{pro}x1b")).is_none() && bare_for(&format!("{pro}x2")).is_some()); bare_over("x2", None);
     }
     #[tokio::test] async fn close_unanswered_after_child_exited_still_answers_closed() {
         // KiCad can exit before its Close reply arrives, causing ChildExited to mark the session stopped and close its socket;
@@ -6085,7 +6226,7 @@ mod tests {
         // and use a non-version placeholder so `start_mode` skips `describe_cli` without `wheel_zoom_once`/`geomguard` touching user KiCad config.
         let env = Env { cli: bin.join("kicad-cli").to_string_lossy().into(), caps: vec!["embed".into()], version: "test".into(), ..Env::default() };
         let (tx, _rx) = oneshot::channel();
-        a.handle(Msg::Attach { client: 0, pro: "/p/a.kicad_pro".into(), root: "/p".into(), files: Files::default(), frame: "PCB".into(), container: 9001, toplevel: 8001, display: String::new(), wait: false, env, reply: tx });
+        a.handle(Msg::Attach { client: 0, pro: "/p/a.kicad_pro".into(), root: "/p".into(), files: Files::default(), frame: "PCB".into(), container: 9001, toplevel: 8001, display: String::new(), wait: false, env, no_chrome: false, reply: tx });
         let s = &a.sessions["/p/a.kicad_pro"];
         assert_eq!((s.state.as_str(), s.mode.as_str()), ("starting", "fork"), "a fresh KiCad starts in fork mode: {} {}", s.state, s.reason);
         assert!(s.gen != 3 && s.reason != HELD_REASON, "a new generation (the test actor counts from 1), not held");

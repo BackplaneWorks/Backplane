@@ -114,7 +114,6 @@ pub fn top_button(
     let c = |n: &str| theme::color(light, n);
     let open_now = this.screens.focus.open;
     let pending = pending_count(&this.screens.focus);
-    let border = if open_now { c("accent") } else { c("line") };
     let fg = if open_now { c("accent") } else { c("dim") };
     /* i18n-ok: ui: id for scripted e2e */
     Some(
@@ -125,9 +124,7 @@ pub fn top_button(
             .flex()
             .items_center()
             .gap_2()
-            .border_1()
-            .border_color(border)
-            .when(open_now, |d| d.bg(c("raise")))
+            .map(|d| super::kit::open(light, d, open_now))
             .text_size(tpx(12.))
             .text_color(fg)
             .child(ic(light, "star", 14., if open_now { "accent" } else { "dim" }))
@@ -136,10 +133,7 @@ pub fn top_button(
                 d.child(
                     div()
                         .px_1()
-                        .bg(c("accent"))
-                        .text_color(c("on-accent"))
-                        .text_size(tpx(10.))
-                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(tpx(10.)).map(|d| super::kit::call(light, d))
                         .child(pending.to_string()),
                 )
             })
@@ -401,12 +395,7 @@ pub fn view(
                         .cursor_pointer()
                         .px_2()
                         .py_1()
-                        .bg(c("raise"))
-                        .border_1()
-                        .border_color(c("line"))
-                        .hover(|s| s.border_color(c("accent")))
-                        .text_size(tpx(11.))
-                        .text_color(c("text"))
+                        .text_size(tpx(11.)).map(|d| super::kit::plain(light, d))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.screens.focus.brief_tab = BriefTab::Morning;
                             let _ = this.tx.try_send(Command::Rpc(
@@ -424,12 +413,7 @@ pub fn view(
                         .cursor_pointer()
                         .px_2()
                         .py_1()
-                        .bg(c("raise"))
-                        .border_1()
-                        .border_color(c("line"))
-                        .hover(|s| s.border_color(c("accent")))
-                        .text_size(tpx(11.))
-                        .text_color(c("text"))
+                        .text_size(tpx(11.)).map(|d| super::kit::plain(light, d))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.screens.focus.brief_tab = BriefTab::Eod;
                             let _ = this.tx.try_send(Command::Rpc(
@@ -447,11 +431,7 @@ pub fn view(
                         .cursor_pointer()
                         .px_2()
                         .py_1()
-                        .border_1()
-                        .border_color(c("line"))
-                        .hover(|s| s.bg(c("raise")))
-                        .text_size(tpx(11.))
-                        .text_color(c("dim"))
+                        .text_size(tpx(11.)).map(|d| super::kit::plain(light, d)).text_color(c("dim"))
                         .on_click(cx.listener(|this, _, _, cx| refresh(this, cx)))
                         .child(trs("Refresh")),
                 )
@@ -461,11 +441,7 @@ pub fn view(
                         .cursor_pointer()
                         .px_2()
                         .py_1()
-                        .border_1()
-                        .border_color(c("line"))
-                        .hover(|s| s.bg(c("raise")))
-                        .text_size(tpx(11.))
-                        .text_color(c("dim"))
+                        .text_size(tpx(11.)).map(|d| super::kit::plain(light, d)).text_color(c("dim"))
                         .on_click(cx.listener(|this, _, _, cx| close(this, cx)))
                         .child(trs("Close")),
                 ),
@@ -499,12 +475,8 @@ pub fn view(
                                 .cursor_pointer()
                                 .px_2()
                                 .py(px(3.))
-                                .border_1()
-                                .border_color(if tab_morning_on { c("accent") } else { c("line") })
-                                .bg(if tab_morning_on { c("raise") } else { c("bg") })
+                                .map(|d| super::kit::choice(light, d, tab_morning_on))
                                 .text_size(tpx(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if tab_morning_on { c("accent") } else { c("dim") })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.screens.focus.brief_tab = BriefTab::Morning;
                                     cx.notify();
@@ -517,12 +489,8 @@ pub fn view(
                                 .cursor_pointer()
                                 .px_2()
                                 .py(px(3.))
-                                .border_1()
-                                .border_color(if !tab_morning_on { c("accent") } else { c("line") })
-                                .bg(if !tab_morning_on { c("raise") } else { c("bg") })
+                                .map(|d| super::kit::choice(light, d, !tab_morning_on))
                                 .text_size(tpx(11.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if !tab_morning_on { c("accent") } else { c("dim") })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.screens.focus.brief_tab = BriefTab::Eod;
                                     cx.notify();
@@ -722,10 +690,7 @@ pub fn view(
                                             .flex_shrink_0()
                                             .px_2()
                                             .py_1()
-                                            .bg(c("accent"))
-                                            .text_color(c("on-accent"))
-                                            .text_size(tpx(11.))
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(tpx(11.)).map(|d| super::kit::call(light, d))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let _ = this.tx.try_send(Command::Rpc(
                                                     "focus.overnight.launch".into(),
@@ -924,12 +889,8 @@ pub fn view(
                             .cursor_pointer()
                             .px_2()
                             .py_1()
-                            .bg(if primary { c("accent") } else { c("raise") })
-                            .border_1()
-                            .border_color(if primary { c("accent") } else { c("line") })
+                            .map(|d| super::kit::button(light, d, primary))
                             .text_size(tpx(11.))
-                            .font_weight(if primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                            .text_color(if primary { c("on-accent") } else { c("text") })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let _ = this.tx.try_send(Command::Rpc(
                                     "focus.decision.act".into(),
@@ -1102,13 +1063,8 @@ pub fn view(
                             .cursor_pointer()
                             .px_2()
                             .py(px(3.))
-                            .bg(if is_primary { c("accent") } else { c("panel") })
-                            .border_1()
-                            .border_color(if is_primary { c("accent") } else { c("line") })
-                            .hover(|s| s.border_color(c("accent")))
+                            .map(|d| super::kit::button(light, d, is_primary))
                             .text_size(tpx(11.))
-                            .font_weight(if is_primary { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
-                            .text_color(if is_primary { c("bg") } else { c("dim") })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let _ = this.tx.try_send(Command::Rpc(
                                     "focus.radar.act".into(),

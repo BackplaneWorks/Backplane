@@ -403,8 +403,7 @@ impl Win {
 }
 
 fn button(cx: &mut Context<Win>, light: bool, id: SharedString, label: String, primary: bool, f: impl Fn(&mut Win, &mut Context<Win>) + 'static) -> Stateful<Div> {
-    let c = |n: &str| theme::color(light, n);
-    div().id(id).px_2().py_1().cursor_pointer().border_1().border_color(c(if primary { "accent" } else { "line" })).bg(c(if primary { "accent" } else { "panel" })).text_color(c(if primary { "on-accent" } else { "text" }))
+    div().id(id).px_2().py_1().cursor_pointer().map(|d| super::kit::button(light, d, primary))
         .text_size(crate::scale::tpx(12.)).whitespace_nowrap().child(crate::i18n::trs(&label)).on_click(cx.listener(move |this, _, _, cx| f(this, cx)))
 }
 /// What shows above the composer for this thread: a strip while on, a note when something is wrong, the fixes as chips that undo, the word to clarify.
@@ -429,7 +428,7 @@ pub fn view(cx: &mut Context<Win>, light: bool, v: &Value, level: u32, fix: Opti
     }
     if !ask.is_null() {
         let mut row = div().flex().flex_wrap().items_center().gap_1().child(div().text_color(c("dim")).child(crate::i18n::trs(s(ask, "text"))));
-        if let (true, Some(i)) = (ask["fixing"] == true, fix) { row = row.child(div().w(crate::scale::tpx(220.)).px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(i.clone())); }
+        if let (true, Some(i)) = (ask["fixing"] == true, fix) { row = row.child(div().w(crate::scale::tpx(220.)).px_2().py_1().map(|d| super::kit::well(light, d)).child(i.clone())); }
         for (n, b) in ask["buttons"].as_array().cloned().unwrap_or_default().iter().enumerate() {
             let (a, val, input) = (s(b, "action").to_string(), s(b, "value").to_string(), fix.cloned());
             row = row.child(button(cx, light, format!("voice-ask-{n}").into(), s(b, "label").to_string(), b["primary"] == true, move |w, cx| { let typed = if a == "voice-fixed" { input.as_ref().map(|i| i.read(cx).content.to_string()) } else { None }; w.voice_act(&a, typed.as_deref().unwrap_or(&val), cx) }));
@@ -464,7 +463,7 @@ pub fn always_pill(cx: &mut Context<Win>, light: bool, v: &Voice) -> Option<AnyE
     let (what, dot, stops) = pill(v.always, &v.always_paused, v.always_wanted)?;
     let c = |n: &str| theme::color(light, n);
     /* i18n-ok: drawn through trs */ let act = if stops { "Stop" } else { "Listen" };
-    Some(div().id("always-pill").flex().items_center().gap_1().px_2().py_1().border_1().border_color(c(if stops { "bad" } else { "line" })).cursor_pointer().text_size(crate::scale::tpx(12.)).flex_shrink_0()
+    Some(div().id("always-pill").flex().items_center().gap_1().px_2().py_1().cursor_pointer().map(|d| super::kit::plain(light, d)).text_size(crate::scale::tpx(12.)).flex_shrink_0()
         .child(div().size(px(8.)).bg(c(dot))).child(div().text_color(c("dim")).child(crate::i18n::trs(what))).child(div().text_color(c("faint")).child("·"))
         .child(div().text_color(c(if stops { "bad" } else { "accent" })).child(crate::i18n::trs(act)))
         .on_click(cx.listener(|w, _, _, cx| w.voice_always_toggle(cx))).into_any_element())
@@ -493,7 +492,7 @@ pub fn bubble_mark(cx: &mut Context<Win>, light: bool, v: &Voice, id: &str, voic
     } else { String::new() };
     let mut row = div().flex().items_center().gap_1();
     if voice.is_object() { row = row.child(div().id(SharedString::from(format!("vm-{id}"))).tooltip(crate::keys::tip(&tip, "", light)).child(crate::ui::ic(light, "mic", 12., "faint"))) }
-    if undo { row = row.child(div().id(SharedString::from(format!("vu-{id}"))).px_1().border_1().border_color(c("line")).cursor_pointer().text_color(c("accent")).child(crate::i18n::trs("Undo")).on_click(cx.listener(|w, _, _, cx| w.voice_unsend(cx)))) }
+    if undo { row = row.child(div().id(SharedString::from(format!("vu-{id}"))).px_1().cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("accent")).child(crate::i18n::trs("Undo")).on_click(cx.listener(|w, _, _, cx| w.voice_unsend(cx)))) }
     Some(row.into_any_element())
 }
 /// The send button flashes for a voice send.

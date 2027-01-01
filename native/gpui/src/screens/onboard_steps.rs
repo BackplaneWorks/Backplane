@@ -75,8 +75,7 @@ fn button(cx: &mut Context<Backplane>, light: bool, id: String, b: &Value) -> An
     let (label, action, value) = (string(b, "label"), string(b, "action"), string(b, "value"));
     let d = div().id(SharedString::from(id)).flex_shrink_0().h(crate::scale::tpx(28.)).px_3().flex().items_center().gap(px(6.))
         .text_size(crate::scale::tpx(12.)).whitespace_nowrap();
-    let d = if b["on"] == true { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)) }
-        else { d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line"))) };
+    let d = super::kit::button(light, d, b["on"] == true);
     let art = if action == "open-url" { Some("external-link") } else if action.contains("install") || label == "Install" { Some("download") } else { None };
     let d = d.children(art.map(|n| crate::art::icon(n, 13., c(if b["on"] == true { "on-accent" } else { "dim" }))));
     go(d.child(trs(&label)), cx, action, value).into_any_element()

@@ -323,11 +323,7 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi, av
             .gap_1()
             .cursor_pointer()
             .text_size(crate::scale::tpx(12.))
-            .bg(c(if on { "raise" } else { "panel" }))
-            .border_1()
-            .border_color(c(if on { "accent" } else { "line" }))
-            .text_color(c(if on { "accent" } else { "dim" }))
-            .hover(|s| s.text_color(c("text")).border_color(c("accent")))
+            .map(|d| crate::screens::kit::choice(light, d, on))
             .child(trs(title))
     };
     let mut tabs = div().flex().flex_wrap().items_center().gap_1();
@@ -639,11 +635,8 @@ pub(super) fn view(cx: &mut Context<Backplane>, light: bool, ui: &SettingsUi, av
             let id = id.clone();
             reset = reset
                 .text_center()
-                .border_1()
-                .border_color(c("line"))
                 .py_1()
-                .hover(|s| s.border_color(c("accent")))
-                .cursor_pointer()
+                .cursor_pointer().map(|d| crate::screens::kit::plain(light, d))
                 .child(trs("Reset"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     save(this, json!({"id":id}));
