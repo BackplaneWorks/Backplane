@@ -1,8 +1,8 @@
 import SwiftUI
 import UIKit
 
-// The data app's composer text field: a UITextView that handles IME, grows to six lines, sends on Return from a hardware keyboard and takes pasted pictures.
-// A UITextView: lays out only what is visible, handles marked text (IME) and grows to six lines, then scrolls.
+// The data app's composer text field: a UITextView that handles IME, grows to the current line limit, sends on Return from a hardware keyboard and takes pasted pictures.
+// A UITextView: lays out only what is visible, handles marked text (IME) and grows to the current line limit, then scrolls.
 final class ComposerUITextView: UITextView {
     var dismissHints: (() -> Bool)?
     var commandKeyPress: ((Int) -> Bool)?
@@ -25,13 +25,13 @@ final class ComposerUITextView: UITextView {
     /// The floating caret was let go: the caret's place is looked at once more.
     var onSettle: (() -> Void)?
     /// Desired `isScrollEnabled` synced outside SwiftUI's `sizeThatFits` measurement pass.
-    var wantsScrollEnabled = false
+    var measuredWidth: CGFloat = 0
+    var refreshScrolling: (() -> Void)?
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if bounds.width > 1, isScrollEnabled != wantsScrollEnabled {
-            isScrollEnabled = wantsScrollEnabled
-        }
+        // A fold can change wrapping after updateUIView measured the old width.
+        if bounds.width > 1, bounds.width != measuredWidth { refreshScrolling?() }
     }
 
     init() {
@@ -139,6 +139,8 @@ struct UIKitField: UIViewRepresentable {
     var commandKeyPress: ((Int) -> Bool)? = nil
     var onTab: (() -> Bool)? = nil // Tab with no list over the box: whether it did something (the predicted prompt)
 
+    var mode: ComposerSizing.Mode = .regular
+
     func makeUIView(context: Context) -> UITextView {
         let v = ComposerUITextView()
         v.commandKeyPress = commandKeyPress; v.onTab = onTab
@@ -159,6 +161,7 @@ struct UIKitField: UIViewRepresentable {
         v.accessibilityIdentifier = "thread.composer"
         v.plain = [.font: v.font ?? UIFont.preferredFont(forTextStyle: .body), .foregroundColor: (v.typingAttributes[.foregroundColor] as? UIColor) ?? v.textColor ?? UIColor.label]
         let c = context.coordinator
+        v.refreshScrolling = { [weak v, weak c] in if let v { c?.parent.syncScrollEnabled(v) } }
         v.onTraits = { [weak v, weak c] size in if let v { c?.traits(v, size: size) } }
         v.onSettle = { [weak v, weak c] in if let v { c?.moved(v, step: false) } }
         let label = UILabel()
@@ -224,17 +227,20 @@ struct UIKitField: UIViewRepresentable {
     /// Computes `isScrollEnabled` outside `sizeThatFits` so SwiftUI's layout pass stays pure and never triggers
     /// `invalidateIntrinsicContentSize()` mid-measurement.
     private func syncScrollEnabled(_ v: UITextView) {
-        let width = ComposerSizing.resolveWidth(proposed: nil, currentBoundsWidth: v.bounds.width)
-        let line = v.font?.lineHeight ?? 20
-        let insetV = v.textContainerInset.top + v.textContainerInset.bottom
-        let fit = (Self.fast && text.utf8.count > ComposerSizing.fastByteThreshold)
-            ? 0
-            : v.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let res = ComposerSizing.measure(width: width, fitHeight: fit, lineHeight: line, insetVertical: insetV, utf8Count: text.utf8.count, fast: Self.fast)
-        (v as? ComposerUITextView)?.wantsScrollEnabled = res.scrollEnabled
-        if v.bounds.width > 1, v.isScrollEnabled != res.scrollEnabled {
-            v.isScrollEnabled = res.scrollEnabled
-        }
+        guard v.bounds.width > 1 else { return }
+        (v as? ComposerUITextView)?.measuredWidth = v.bounds.width
+        let scroll = measurement(v, width: v.bounds.width).scrollEnabled
+        if v.isScrollEnabled != scroll { v.isScrollEnabled = scroll }
+    }
+
+    private func measurement(_ v: UITextView, width: CGFloat, height: CGFloat? = nil) -> ComposerSizing.Result {
+        let count = text.utf8.count
+        // A full-screen editor fills the proposal. Long drafts lay out only visible lines.
+        let skip = mode == .expanded || (Self.fast && count > ComposerSizing.fastByteThreshold)
+        let fit = skip ? 0 : v.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        return ComposerSizing.measure(width: width, fitHeight: fit, lineHeight: v.font?.lineHeight ?? 20,
+                                      insetVertical: v.textContainerInset.top + v.textContainerInset.bottom,
+                                      utf8Count: count, fast: Self.fast, mode: mode, proposedHeight: height)
     }
 
     // BACKPLANE_UIKIT_FAST=0 (debug) restores the full measurement, for the A/B in results/ios/keys
@@ -248,18 +254,11 @@ struct UIKitField: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView v: UITextView, context: Context) -> CGSize? {
         let width = ComposerSizing.resolveWidth(proposed: proposal.width, currentBoundsWidth: v.bounds.width)
-        let line = v.font?.lineHeight ?? 20
-        let insetV = v.textContainerInset.top + v.textContainerInset.bottom
         #if DEBUG
         let t0 = CACurrentMediaTime()
         defer { if Stall.on { NSLog("Backplane field sizeThatFits %.1f ms bytes=%d fast=%@", (CACurrentMediaTime() - t0) * 1000, text.utf8.count, String(Self.fast)) } }
         #endif
-        // Laying out the whole text to find its height costs time in proportion to its length at every edit. Beyond about
-        // 600 bytes the field is simply five whole lines tall and scrolls, and only the visible lines are laid out.
-        let fit = (Self.fast && text.utf8.count > ComposerSizing.fastByteThreshold)
-            ? 0
-            : v.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        let res = ComposerSizing.measure(width: width, fitHeight: fit, lineHeight: line, insetVertical: insetV, utf8Count: text.utf8.count, fast: Self.fast)
+        let res = measurement(v, width: width, height: proposal.height)
         return CGSize(width: res.width, height: res.height)
     }
 

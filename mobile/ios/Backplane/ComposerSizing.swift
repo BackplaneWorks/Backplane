@@ -1,10 +1,10 @@
-import CoreGraphics
+import Foundation
 
 /// Pure sizing math for `UIKitField` (`UITextView` composer), kept free of UIKit so unit tests can verify width sanitization,
 /// clamping, and scroll-enable decisions without mutating view state during SwiftUI's `sizeThatFits` pass.
 enum ComposerSizing {
     static let defaultWidth: CGFloat = 280
-    static let maxLines: Int = 5
+    enum Mode { case regular, compact, expanded }
     static let fastByteThreshold: Int = 600
 
     struct Result: Equatable {
@@ -30,12 +30,19 @@ enum ComposerSizing {
         insetVertical: CGFloat,
         utf8Count: Int,
         fast: Bool,
-        maxLines: Int = maxLines
+        mode: Mode = .regular, proposedHeight: CGFloat? = nil
     ) -> Result {
         let safeLine = lineHeight.isFinite && lineHeight > 0 ? lineHeight : 20
         let safeInset = insetVertical.isFinite && insetVertical >= 0 ? insetVertical : 0
         let minH = ceil(safeLine + safeInset)
+        // A compact draft leaves the transcript in view even at accessibility sizes.
+        // Always show one complete line, however large the reader's font.
+        let maxLines = mode == .compact ? (safeLine > 30 ? 1 : 2) : 5
         let maxH = ceil(safeLine * CGFloat(maxLines) + safeInset)
+        if mode == .expanded {
+            let available = proposedHeight.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? maxH
+            return Result(width: width, height: max(minH, available), scrollEnabled: true)
+        }
         if fast, utf8Count > fastByteThreshold {
             return Result(width: width, height: maxH, scrollEnabled: true)
         }
