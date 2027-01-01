@@ -74,7 +74,7 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   box.className = "bp-studio bp-studio-live";
   const bar = document.createElement("div");
   bar.className = "bp-solid-bar";
-  const words = labels();
+  const words = labels(() => layout());
   const button = (label: () => string, icon?: KicadIconName, bare = false) => {
     const el = document.createElement("button");
     el.type = "button";

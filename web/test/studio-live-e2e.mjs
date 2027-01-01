@@ -418,6 +418,14 @@ try {
           await sexy.click();
           await settled();
           await studio.getByRole('button', { name: '上', exact: true }).waitFor({ timeout: 5000 });
+          // Changed while the picture is open: its buttons follow, and it is not rendered again.
+          await canvas.evaluate((c) => { c.dataset.same = '1'; });
+          await tid('settings-btn').click();
+          await tid('settings-locale-en').click();
+          await page.keyboard.press('Escape');
+          await studio.getByRole('button', { name: 'Top', exact: true }).waitFor({ timeout: 5000 });
+          assert.equal(await regular.textContent(), 'Regular 3D');
+          assert.equal(await canvas.getAttribute('data-same'), '1');
           await regular.click();
           await page.evaluate(() => localStorage.removeItem('bp.locale'));
           step('the language of the app');
