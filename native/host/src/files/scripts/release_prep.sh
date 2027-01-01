@@ -24,6 +24,11 @@ t=$(mktemp -d "${TMPDIR:-/tmp}/bp-release.XXXXXX")
 stage=$(mktemp -d "$final.pending.XXXXXX")
 git archive --format=tar "$c" -o "$t/source.tar"
 mkdir "$t/src"
+# Git Bash tar can copy a link as a regular file. Read its type before extraction.
+if command -v cygpath >/dev/null 2>&1; then
+  tar -tvf - < "$t/source.tar" > "$t/entries"
+  if grep -q '^l' "$t/entries"; then echo 'snapshot contains symlinks; release inputs must be committed regular files'; exit 1; fi
+fi
 tar -xf - -C "$t/src" < "$t/source.tar"
 links=$(find "$t/src" -type l -print)
 [ -z "$links" ] || { echo 'snapshot contains symlinks; release inputs must be committed regular files'; exit 1; }
