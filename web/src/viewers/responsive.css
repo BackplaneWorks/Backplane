@@ -1449,6 +1449,8 @@ html.light .bp-v-overlay {
 .bp-studio > div:last-child { touch-action: none; cursor: grab; display: grid; place-items: center; }
 .bp-studio img, .bp-studio canvas { position: absolute; width: 100%; height: 100%; object-fit: contain; }
 .bp-studio span:not(:empty) { position: relative; padding: 8px; background: var(--panel); }
+/* over a picture it lies along the bottom, as on the desktop: in the middle it covers the board */
+.bp-studio > div:last-child > :is(img, canvas):not([hidden]) ~ span { place-self: end start; }
 .bp-studio a { text-decoration: none; }
 .bp-studio-live > div:last-child:active { cursor: grabbing; }
 .bp-studio-live > div:last-child:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
@@ -1460,8 +1462,10 @@ html.light .bp-v-overlay {
 .bp-board3d-choice { position: relative; z-index: 6; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 5px 10px; background: var(--panel); border-bottom: 1px solid var(--rule); }
 .bp-board3d-choice span { flex: 1; min-width: 0; padding: 0 6px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bp-board3d-choice[hidden], .bp-board3d-choice button[hidden] { display: none; }
-.bp-board3d-over { position: absolute; inset: 0; z-index: 1; background: var(--bg); visibility: hidden; }
+.bp-board3d-over { position: absolute; inset: 0; z-index: 5; background: var(--bg); visibility: hidden; }
 .bp-board3d-over.is-shown { visibility: visible; }
+/* a phone's modes and marks (.bp-hand-bar, .bp-hand-over) belong to the regular view: with it they are out of sight and reach */
+.bp-board3d > div:has(> .bp-board3d-over.is-shown) > :not(.bp-board3d-over) { visibility: hidden; }
 .bp-studio a[hidden], .bp-studio button[hidden] { display: none; }
 @media (min-aspect-ratio: 2/1) { .bp-pcb-split { flex-direction: row; } }
 .bp-studio .bp-mp-files { margin-left: auto; gap: 4px; max-width: 100%; flex-wrap: wrap; }

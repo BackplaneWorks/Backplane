@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 1035529,
+  "totalAssetGzipBytes": 1035579,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1459,7 +1459,7 @@
     "web/src/viewers/panes.ts": "1ebbdf95041a7f85fb541ca3d12b6322bdfe2fe9d82de428e324e2fbb554e657",
     "web/src/viewers/plot2d.ts": "67f2807c3d3e3b8ab7acfef57093b6d68e0dbf8c835e223f358b406de65b2df0",
     "web/src/viewers/redline.ts": "80b5df2d569ee3ecb26c389636bbe553f90c9750d755723db0bc34341e631062",
-    "web/src/viewers/responsive.css": "7f4b4e58fe3d5769da62611eeb0d8d0f4fe85970c5f26a0e285934a498e2624a",
+    "web/src/viewers/responsive.css": "939723d47396924236137d111c99f970e53a424281ba142e4332abb6dbbd474f",
     "web/src/viewers/review-focus.ts": "c616743f5d63c835908458489e62ed9e614cee8afb2f6c66bb75aa1419837e2a",
     "web/src/viewers/rich-views.ts": "12c25f3cc0ca8510ee8c300cb44f9a9f576a5de6710d5beac524cbf2c52063d1",
     "web/src/viewers/sexcrandr.ts": "9555c28ce3395b8461d492aa708658e07a3c2bda2fefecd747981aa45642deb4",
@@ -1610,9 +1610,9 @@
       "sha256": "de4d46a6f3769bb2326b45d7b6fb6ee58a152b738912b1e6a3c5fac48cb52b04"
     },
     "assets/style.css": {
-      "bytes": 261317,
-      "gzipBytes": 44210,
-      "sha256": "ddf54714da8722ae6f499d5b92dce9d6c28fde1f6a94f577704d99aa2e0ecc92"
+      "bytes": 261491,
+      "gzipBytes": 44260,
+      "sha256": "97768a1c15f0d1a227764fd14793e1524977d7d388b50153f522926cc3a52fe1"
     },
     "assets/swarm.js": {
       "bytes": 28020,
