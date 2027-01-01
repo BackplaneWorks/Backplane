@@ -193,7 +193,9 @@ fn listed(d: &Path, r: &str) -> Vec<(String, String)> { serde_json::from_str(mes
         let at = |p: &str| fs::read_to_string(d.join(p)).unwrap_or_else(|_| "<gone>".into());
         assert_eq!((at(&env).as_str(), at("a.txt").as_str(), at("place/secret").as_str(), at("logs").as_str()), (if n == 0 { now } else { "old\n" }, "one\n", "s3\n", "one file\n"), "{revert} {n}");
         // and the text is in no object the hub made, now or by the next snapshot, though the old .gitignore is back
-        assert!(!d.join(".gitignore").exists()); snapshot(&top, "t", &snap_ref("t", 9), "m", true).await.unwrap(); git::checkpoint_capture(&top, "t", 9).await.unwrap();
+        assert!(!d.join(".gitignore").exists());
+        assert_eq!(git(&d, &["check-ignore", "place/secret"]), "place/secret");
+        snapshot(&top, "t", &snap_ref("t", 9), "m", true).await.unwrap(); git::checkpoint_capture(&top, "t", 9).await.unwrap();
         let id = git(&d, &["hash-object", "place/secret"]); assert!(!Command::new("git").arg("-C").arg(&*d).args(["cat-file", "-e", &id]).output().unwrap().status.success(), "an ignored file's text was stored"); // (a password)
     } }
 }

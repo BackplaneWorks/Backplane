@@ -242,7 +242,7 @@ const DEAF: &str = "#!/bin/sh\nsleep 600\n";
 }
 #[tokio::test(flavor = "multi_thread")] async fn shutdown_leaves_no_process_behind() {
     // the stand-in writes each pid whole and renames it in: a pid file that exists is complete
-    let sd = dir("s-bin"); script(&sd, "claude", "#!/bin/sh\nsleep 600 &\necho $! > \"$0.kid.tmp\" && mv \"$0.kid.tmp\" \"$0.kid\"\necho $$ > \"$0.pid.tmp\" && mv \"$0.pid.tmp\" \"$0.pid\"\nwait\n");
+    let sd = dir("s-bin"); script(&sd, "claude", "#!/bin/sh\nsleep 600 &\n{ if [ -r /proc/$!/winpid ]; then cat /proc/$!/winpid; else echo $!; fi; } > \"$0.kid.tmp\" && mv \"$0.kid.tmp\" \"$0.kid\"\n{ if [ -r /proc/$$/winpid ]; then cat /proc/$$/winpid; else echo $$; fi; } > \"$0.pid.tmp\" && mv \"$0.pid.tmp\" \"$0.pid\"\nwait\n");
     let (hub, ag, _h, _w) = start("s", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
     rpc(&hub, "turn.start", json!({"thread":T1,"text":"go"})).await;
     // polled until both pids parse, bounded (a fixed wait loses to a loaded machine)
@@ -1081,7 +1081,7 @@ async fn codex_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Te
     let Ok(d) = std::env::var("BP_SIGKILL_DIR") else { return };
     let d = PathBuf::from(d); proc::set_owner(&d.to_string_lossy());
     // each pid written whole and renamed in: a pid file that exists is complete
-    let sh = d.join("agent"); script(&d, "agent", "#!/bin/sh\nsleep 300 &\nd=$(dirname \"$0\")\necho $! > \"$d/grandchild.tmp\" && mv \"$d/grandchild.tmp\" \"$d/grandchild\"\necho $$ > \"$d/child.tmp\" && mv \"$d/child.tmp\" \"$d/child\"\nsleep 300\n");
+    let sh = d.join("agent"); script(&d, "agent", "#!/bin/sh\nsleep 300 &\nd=$(dirname \"$0\")\n{ if [ -r /proc/$!/winpid ]; then cat /proc/$!/winpid; else echo $!; fi; } > \"$d/grandchild.tmp\" && mv \"$d/grandchild.tmp\" \"$d/grandchild\"\n{ if [ -r /proc/$$/winpid ]; then cat /proc/$$/winpid; else echo $$; fi; } > \"$d/child.tmp\" && mv \"$d/child.tmp\" \"$d/child\"\nsleep 300\n");
     let p = proc::spawn(&sh, &[], &d, None, &[]).unwrap(); let _keep = p;
     std::fs::write(d.join("ready"), "1").unwrap(); tokio::time::sleep(Duration::from_secs(600)).await;
 }
