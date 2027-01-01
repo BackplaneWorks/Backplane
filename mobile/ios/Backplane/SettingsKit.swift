@@ -152,10 +152,10 @@ struct SettingsChoice<V: Hashable>: View {
             ForEach(options, id: \.value) { o in
                 let on = o.value == value
                 Button { pick(o.value) } label: {
-                    Text(o.label).font(Kit.TypeRole.detail.weight(on ? .semibold : .regular))
-                        .foregroundStyle(on ? Kit.onAccent : Kit.ink).lineLimit(1).fixedSize()
+                    Text(o.label).font(Kit.TypeRole.detail.weight(on ? .semibold : .medium))
+                        .foregroundStyle(on ? Kit.ink : Kit.secondary).lineLimit(1).fixedSize()
                         .padding(.horizontal, Kit.Space.small).frame(maxWidth: .infinity, minHeight: Kit.touch)
-                        .background { if on { Capsule().fill(Kit.accentFill).padding(3).matchedGeometryEffect(id: "on", in: space) } }
+                        .background { if on { Capsule().fill(Kit.card).padding(3).matchedGeometryEffect(id: "on", in: space) } }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
