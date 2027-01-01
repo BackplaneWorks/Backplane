@@ -272,24 +272,8 @@ pub async fn ensure_repo(root: &str, user_home: Option<&Path>, off_branch: bool)
 
 /// Resolve the absolute git dir for repository `top` without spawning git when `.git` is a normal directory or worktree pointer file.
 async fn git_dir_fast(top: &str) -> Result<String, String> {
-    let dot_git = Path::new(top).join(".git");
-    if dot_git.is_dir() {
-        return Ok(dot_git.to_string_lossy().into_owned());
-    }
-    if dot_git.is_file() {
-        if let Ok(raw) = std::fs::read_to_string(&dot_git) {
-            if let Some(rest) = raw.lines().next().and_then(|l| l.strip_prefix("gitdir:")) {
-                let p = rest.trim();
-                if !p.is_empty() {
-                    let resolved = if Path::new(p).is_absolute() { std::path::PathBuf::from(p) } else { Path::new(top).join(p) };
-                    if resolved.is_dir() {
-                        return Ok(resolved.to_string_lossy().into_owned());
-                    }
-                }
-            }
-        }
-    }
-    ok(g_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse")
+    if let Some(d) = super::swap::git_of(Path::new(top)).ok().filter(|d| d.is_dir()).and_then(|d| d.into_os_string().into_string().ok()) { return Ok(d) }
+    git::own_git_dir(top).await
 }
 
 /// Where `last_object` looked.
@@ -1093,11 +1077,11 @@ pub async fn restore(top: &str, thread: &str, to_ref: &str, what: &str, off_bran
     let back = put_cut_back(top).await.map_err(|e| format!("{e}. No file was changed."))?;
     let (before, (removed, left, ignored, _)) = {
         // both locks before the look at the files, or another restore's work would be missing in it, and stay beside this one's
-        let _l = repo_lock(top).await; let one = alone(&git::own_git_dir(top).await?).await?;
+        let _l = repo_lock(top).await; let gd = git::own_git_dir(top).await?; let one = alone(top, &gd).await?;
         let before = snapshot_locked(top, thread, &format!("{to_ref}-before-restore"), &format!("Backplane: snapshot before restoring {what}"), off_branch).await
             .map_err(|e| format!("the current state could not be snapshotted first ({e}). No file was changed."))?;
         let safe = read_repo_cfg(top).await.safe_env;
-        let held: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String>> + Send + '_>> = Box::pin(restore_held(top, thread, &before, &to, to_ref, &safe, &one));
+        let held: std::pin::Pin<Box<dyn std::future::Future<Output = Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String>> + Send + '_>> = Box::pin(restore_held(top, &gd, thread, &before, &to, to_ref, &safe, &one));
         let done = git::with_safe_env(top, safe.clone(), held).await?; (before, done)
     };
     let after = snapshot(top, thread, &format!("{to_ref}-restored"), &format!("Backplane: restore {what}"), off_branch).await;
@@ -1120,24 +1104,38 @@ pub fn cut_restores(folders: &std::collections::HashSet<String>) -> Vec<(String,
     let at: std::collections::HashSet<_> = folders.iter().filter_map(|f| super::swap::git_folder(Path::new(f))).collect();
     at.into_iter().filter_map(|(g, top)| { let side = g.join("backplane-undo"); if side.join("told").exists() { return None } let (th, n) = super::swap::cut(&top, &side)?; std::fs::File::create_new(side.join("told")).ok()?; Some((th, n, top)) }).collect()
 }
-/// Whether `/restore` has such a one to put back.
-pub fn is_cut(top: &str) -> bool { super::swap::git_folder(Path::new(top)).is_some_and(|(g, _)| super::swap::cut(Path::new(top), &g.join("backplane-undo")).is_some()) }
-/// The files of `restore`, its repository locked: how many it removed, and the big ones it left.
-async fn restore_held(top: &str, thread: &str, before: &Snap, to: &str, to_ref: &str, safe: &[(String, String)], alone: &super::swap::Held) -> Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String> {
-    let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse").map_err(|e| format!("{e}. No file was changed."))?;
+/// Whether `/restore` has such a one to put back. An error when that cannot be known, also when another hub is at work there: `/restore` alone would
+/// else go on to another folder's last turn. (Asked some times: the other may only be looking, as this does.)
+pub async fn is_cut(top: &str) -> Result<bool, String> {
+    let side = git_dir_of(top).await?.join("backplane-undo"); let mut n = 0;
+    loop { match super::swap::cut_or_why(Path::new(top), &side) {
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && n < 10 => { n += 1; tokio::time::sleep(std::time::Duration::from_millis(20)).await }
+        r => return r.map(|c| c.is_some()).map_err(|e| e.to_string()) } }
+}
+/// The files of `restore`, its repository locked and the restores of the project whose git folder is `gd` (`alone`): how many it removed, and the big ones it left.
+async fn restore_held(top: &str, gd: &str, thread: &str, before: &Snap, to: &str, to_ref: &str, safe: &[(String, String)], alone: &super::swap::Held) -> Result<(usize, Vec<String>, Vec<String>, Option<Kept>), String> {
     let own = git::free_index(format!("{gd}/backplane-restore-{}.index", git::b64url(thread))).await; // a killed hub's lock would fail the read-tree
-    let r = put_back(PutBack { top, gd: &gd, thread, idx: &own.idx, alone, now: &before.reference, to, safe, skipped: &before.skipped, big: BIG, changed_only: false, keep: false, exact: revert_number(to_ref).is_some(), held_by: &format!("Snapshot {} has them, and they", before.commit) }).await;
+    let r = put_back(PutBack { top, gd, thread, idx: &own.idx, alone, now: &before.reference, to, safe, skipped: &before.skipped, big: BIG, changed_only: false, keep: false, exact: revert_number(to_ref).is_some(), held_by: &format!("Snapshot {} has them, and they", before.commit) }).await;
     let _ = std::fs::remove_file(&own.idx);
     r
 }
 /// The restores of this project for this hub alone (swap.rs `alone`), asked for some times: another may only be looking whether one was cut.
-pub(super) async fn alone(gd: &str) -> Result<super::swap::Held, String> {
-    let side = Path::new(gd).join("backplane-undo"); let whole = |e: String| format!("{e}. No file was changed.");
-    let mut one = super::swap::alone(&side);
-    for _ in 0..10 { if !one.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) { break } tokio::time::sleep(std::time::Duration::from_millis(20)).await; one = super::swap::alone(&side); }
-    let one = one.map_err(|e| whole(e.to_string()))?;
+/// Refused when `gd` is not `top`'s own: the lock, the old files and the steps would be in another worktree's.
+pub(super) async fn alone(top: &str, gd: &str) -> Result<super::swap::Held, String> {
+    super::swap::is_git_folder(Path::new(top), Path::new(gd)).map_err(|e| format!("{e}. No file was changed."))?;
+    let side = Path::new(gd).join("backplane-undo"); let one = hold(Path::new(gd)).await?; let whole = |e: String| format!("{e}. No file was changed.");
     if side.join("o.steps").is_file() && !side.join("o.done").exists() { return Err(whole("another restore of this project was cut in the middle just now. Do this again".into())) }
     Ok(one)
+}
+/// The lock of `alone`, whatever is in that folder.
+pub(super) async fn hold(gd: &Path) -> Result<super::swap::Held, String> {
+    let side = gd.join("backplane-undo"); let mut one = super::swap::alone(&side);
+    for _ in 0..10 { if !one.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) { break } tokio::time::sleep(std::time::Duration::from_millis(20)).await; one = super::swap::alone(&side); }
+    one.map_err(|e| format!("{e}. No file was changed."))
+}
+/// The git folder of `top` as the disk has its name, which need not be text.
+pub(super) async fn git_dir_of(top: &str) -> Result<std::path::PathBuf, String> {
+    match super::swap::git_of(Path::new(top)) { Ok(g) => Ok(g), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(git::own_git_dir(top).await?.into()), Err(e) => Err(e.to_string()) }
 }
 /// The work tree `top` from the tree `now` to the tree `to`, whole or not at all (`restore`, git.rs `checkpoint_revert`; the repository locked).
 pub(super) struct PutBack<'a> {
@@ -1360,7 +1358,7 @@ where F: FnOnce(String, Vec<String>) -> Fut, Fut: std::future::Future<Output = S
     let mut tip = read().await; if tip.is_empty() && super::mend::one(top, reference).await { tip = read().await } // broken by a crash
     let on_tip = !tip.is_empty() && (head.is_empty() || git::run_ro(top, &["merge-base", "--is-ancestor", &head, &tip]).await.code == 0);
     let base = if on_tip { tip.clone() } else { head.clone() };
-    let gd = ok(git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await, "rev-parse")?;
+    let gd = git::own_git_dir(top).await?;
     let own = git::free_index(format!("{gd}/backplane-design.index")).await; let idx = own.idx.clone(); // a killed hub's lock would fail the read-tree
     let _ = std::fs::remove_file(&idx);
     let seeded = if base.is_empty() { g(top, Some(&idx), &["read-tree", "--empty"]).await } else { g(top, Some(&idx), &["read-tree", &base]).await };

@@ -115,7 +115,8 @@ before this line existed is refused in the same way when such a file changed.
 Each step is written down in `<git dir>/backplane-undo` before it is done. When Backplane is killed on the way, the next start says so once in
 the thread and does nothing else. That holds for the main checkout and for a thread's own worktree; when the restore's
 thread does not work in that folder, a thread that does is told. `/restore` alone then only puts the files back as they were before the cut restore; `/restore <turn>` and the
-Restore button do that first and go on. When one of those files was changed since, nothing is touched: the message names it
+Restore button do that first and go on. When it cannot be seen whether there is a cut one (another Backplane is at
+work there, its record cannot be read, or git cannot open the thread's worktree), `/restore` alone restores nothing and says so. When one of those files was changed since, nothing is touched: the message names it
 and the folder with the old files, and the next try goes on without them. After a power cut the last steps may be missing from that record.
 
 "Revert to turn" puts a turn's checkpoint back by the same steps and the same rule; the checkpoint's own message has the line. After a cut

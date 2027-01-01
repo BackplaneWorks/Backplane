@@ -236,12 +236,17 @@ pub fn git_folder(at: &Path) -> Option<(PathBuf, PathBuf)> {
     at.ancestors().find(|d| !fs::symlink_metadata(d.join(".git")).is_err_and(|e| matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))).and_then(|d| Some((git_of(d).ok()?, d.into())))
 }
 /// The git folder that `d`'s own `.git` is or names. Read as git reads it: only the line's end is taken off, a name may end in a space of another kind.
-fn git_of(d: &Path) -> io::Result<PathBuf> {
+pub(super) fn git_of(d: &Path) -> io::Result<PathBuf> {
     let g = d.join(".git"); if fs::metadata(&g)?.is_dir() { return Ok(g) }
     let t = fs::read(&g)?; let mut t = t.strip_prefix(b"gitdir: ").ok_or_else(|| io::Error::other(".git is not a file of git's"))?;
     while let [a @ .., b'\n' | b'\r'] = t { t = a }
     #[cfg(unix)] { use std::os::unix::ffi::OsStrExt; Ok(d.join(std::ffi::OsStr::from_bytes(t))) }
     #[cfg(not(unix))] { Ok(d.join(std::str::from_utf8(t).map_err(io::Error::other)?)) }
+}
+/// Whether `gd`, a text git or a memory of it gave, is the git folder of `top`: a name that is no text has lost what tells it from another's.
+pub fn is_git_folder(top: &Path, gd: &Path) -> io::Result<()> {
+    let own = match git_of(top) { Ok(g) => g.canonicalize()?, Err(e) if e.kind() == io::ErrorKind::NotFound && !gd.to_string_lossy().contains('\u{fffd}') => return Ok(()) /* (its settings name `top`: no `.git` there) */, Err(e) => return Err(e) };
+    if own == gd.canonicalize()? { Ok(()) } else { Err(io::Error::other(format!("the name of this project's folder in git cannot be used here: {}", own.display()))) }
 }
 /// Which of a repository's folders `top` is: the name git has for a worktree, whatever its path is now; "" for the main one. An error when that cannot
 /// be read, never another's name. Two names never give one text: what is no plain character of a text, and `%`, is written as `%` and its bytes.
@@ -255,25 +260,25 @@ pub fn worktree_name(top: &Path) -> io::Result<String> {
     Ok(name.utf8_chunks().map(|c| c.valid().chars().map(|x| if x == '%' || x.is_whitespace() || x.is_control() { hex(x.to_string().as_bytes()) } else { x.to_string() }).collect::<String>() + &hex(c.invalid())).collect())
 }
 /// The steps a killed hub did in `top` and did not take back, and the files that are no longer as it left them. A step was done when its file
-/// is no longer where it came from.
-fn left_over(top: &Path, side: &Path) -> io::Result<(Vec<Step>, Vec<PathBuf>)> {
+/// is no longer where it came from. A record that cannot be read is an error when old files were saved, or when `all` are asked for.
+fn left_over(top: &Path, side: &Path, all: bool) -> io::Result<(Vec<Step>, Vec<PathBuf>)> {
     let originals = match fs::read_dir(side.join("o")) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((vec![], vec![])),
+        Err(e) if !all && e.kind() == io::ErrorKind::NotFound => return Ok((vec![], vec![])),
         Err(e) => return Err(e),
     };
     let mut originals = originals.peekable();
     let saved = originals.peek().is_some();
     let text = match fs::read(side.join("o.steps")) {
         Ok(text) => text,
-        Err(_) if !saved => return Ok((vec![], vec![])),
+        Err(_) if !saved && !all => return Ok((vec![], vec![])),
         Err(e) => return Err(e),
     };
     // the last line may be cut short: its step was not begun
     let parsed = text.split_inclusive(|b| *b == b'\n').filter(|l| l.ends_with(b"\n")).map(serde_json::from_slice::<Line>).collect::<Result<Vec<_>, _>>();
     let lines: Vec<(What, PathBuf, usize, Option<Is>)> = match parsed {
         Ok(lines) => lines,
-        Err(_) if !saved => return Ok((vec![], vec![])),
+        Err(_) if !saved && !all => return Ok((vec![], vec![])),
         Err(e) => return Err(e.into()),
     }.into_iter()
         .map(|l| (l.what, match l.at { Name::Text(s) => s.into(), Name::Other(s) => s.into() }, l.k, l.is)).collect();
@@ -314,18 +319,25 @@ fn left_over(top: &Path, side: &Path) -> io::Result<(Vec<Step>, Vec<PathBuf>)> {
 }
 fn files_in(done: &[Step]) -> std::collections::HashSet<PathBuf> { done.iter().filter_map(|s| match s { Step::Aside(p, _) | Step::In(p, _) => Some(p.clone()), Step::Folder(_) => None }).collect() }
 fn files_of(done: &[Step]) -> usize { files_in(done).len() }
-/// A restore in `top` a killed hub did not end: its thread, and how many files are half way. None while a hub is at work there.
-pub fn cut(top: &Path, side: &Path) -> Option<(String, usize)> {
-    if !side.join("o.steps").is_file() { return None } let _one = alone(side).ok()?; let _l = lock(&side.join("lock")).ok()?;
+/// A restore in `top` a killed hub did not end: its thread, and how many files are half way. None while a hub is at work there,
+/// and when that cannot be known: for the hub's start, which only says it.
+pub fn cut(top: &Path, side: &Path) -> Option<(String, usize)> { cut_or_why(top, side).ok().flatten() }
+/// `cut`, and an error for what it does not know (WouldBlock: a hub is at work there): for who goes on to do something else when there is none.
+pub fn cut_or_why(top: &Path, side: &Path) -> io::Result<Option<(String, usize)>> {
+    let steps = side.join("o.steps"); let none = || match fs::metadata(&steps) { Ok(_) => Ok(false), Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true), Err(e) => Err(e) };
+    if none()? { return fs::metadata(side.parent().unwrap_or(side)).map(|_| None) }
+    let _one = alone(side)?; if none()? { return Ok(None) } let _l = lock(&side.join("lock"))?;
     // a file changed since then may have its step in `done` as well, and counts once; steps that cannot be read count as one
-    let n = left_over(top, side).map_or(1, |(done, changed)| { let mut all = files_in(&done); all.extend(changed.iter().map(|p| top.join(p))); all.len() });
-    (n > 0).then(|| (fs::read_to_string(side.join("who")).unwrap_or_default(), n))
+    // one without any old file may still have put new ones there (`put_back` only clears such a folder away)
+    let all = left_over(top, side, true); if all.is_err() && !fs::read_dir(side.join("o")).is_ok_and(|mut d| d.next().is_some()) { return all.map(|_| None).map_err(|e| io::Error::new(e.kind(), format!("the record of its steps cannot be read: {e}"))) }
+    let n = all.map_or(1, |(done, changed)| { let mut all = files_in(&done); all.extend(changed.iter().map(|p| top.join(p))); all.len() });
+    Ok((n > 0).then(|| (fs::read_to_string(side.join("who")).unwrap_or_default(), n)))
 }
 /// The files of such a restore put back as they were before it: how many. When one was changed since, nothing is touched: the old files go to a
 /// folder of their own, under their names, and Err says so; the next call then finds nothing to put back.
 pub fn put_back(top: &Path, side: &Path) -> Result<usize, String> {
     if !side.is_dir() { return Ok(0) } let _one = alone(side).map_err(|e| e.to_string())?; if !side.is_dir() { return Ok(0) } let lock = lock(&side.join("lock")).map_err(|e| e.to_string())?; if !side.join("o.steps").is_file() { return Ok(0) }
-    let (done, changed) = match left_over(top, side) {
+    let (done, changed) = match left_over(top, side, false) {
         Ok(pair) => pair,
         Err(e) => {
             drop(lock);
@@ -429,6 +441,7 @@ mod tests {
         for empty in [false, true] {
             put(&side, &[("o.steps", "broken\n")]);
             if empty { fs::create_dir(side.join("o")).unwrap() }
+            assert_eq!(cut(&d, &side), None); assert!(cut_or_why(&d, &side).is_err(), "who asks before something else is told: {empty}");
             assert_eq!(put_back(&d, &side), Ok(0));
             assert!(!side.exists());
         }
@@ -507,6 +520,14 @@ mod tests {
         for t in [&b""[..], b"code", b"gitdir:x", b"gitdir: /nowhere/at/all\n"] { fs::write(w.join(".git"), t).unwrap(); assert!(worktree_name(&w).is_err(), "{t:?}"); assert!(git_folder(&w).is_none_or(|g| g.1 == w), "{t:?}"); }
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let mark = |m| fs::set_permissions(&w, fs::Permissions::from_mode(m)).unwrap(); mark(0o400); let (shut, got, name) = (fs::read(w.join(".git")).is_err(), git_folder(&w), worktree_name(&w)); mark(0o755); if shut { assert!(got.is_none() && name.is_err(), "a folder that may not be looked into: {got:?}") } }
         #[cfg(target_os = "linux")] { use std::os::unix::ffi::OsStrExt; let g = d.join("main/.git/worktrees").join(std::ffi::OsStr::from_bytes(b"w\xff")); fs::create_dir_all(&g).unwrap(); fs::write(g.join("commondir"), "../..\n").unwrap(); fs::write(w.join(".git"), [b"gitdir: ", g.as_os_str().as_bytes(), b"\r\n"].concat()).unwrap(); assert_eq!(worktree_name(&w).unwrap(), "w%FF"); }
+    }
+    /// A name in git that is no text, and beside it the one it is shown as.
+    #[cfg(target_os = "linux")] #[test] fn a_git_folder_whose_name_is_no_text_is_never_taken_for_its_neighbour() {
+        use std::os::unix::ffi::OsStrExt; let d = crate::plat::tmp::dir("swap-raw"); let (top, all) = (d.join("w"), d.join("worktrees")); fs::create_dir(&top).unwrap();
+        let (raw, shown) = (all.join(std::ffi::OsStr::from_bytes(b"code\xff")), all.join("code\u{fffd}")); fs::create_dir_all(&raw).unwrap();
+        let of = |g: &Path| fs::write(top.join(".git"), [b"gitdir: ", g.as_os_str().as_bytes(), b"\n"].concat()).unwrap(); let asked = |g: &Path| is_git_folder(&top, Path::new(&*g.to_string_lossy())).is_ok();
+        of(&raw); assert!(!asked(&raw), "no neighbour"); fs::create_dir(&shown).unwrap(); assert!(!asked(&raw)); assert_eq!(git_folder(&top).unwrap().0, raw);
+        of(&shown); assert!(asked(&shown)); fs::remove_file(top.join(".git")).unwrap(); assert!(!asked(&shown)); assert!(is_git_folder(&top, &d).is_ok());
     }
     #[test] fn edited_after_interruption_keeps_the_original_under_its_name() {
         let d = crate::plat::tmp::dir("swap-name");

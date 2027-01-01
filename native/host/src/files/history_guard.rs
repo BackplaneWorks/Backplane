@@ -70,10 +70,7 @@ pub async fn check(hub: &Arc<Hub>, th: &str, confirm: Option<&str>) -> Result<()
     if !worktree.is_empty() && matches!(reach::ask_for(&worktree, reach::SOON).await, Ok(true)) {
         let dir = worktree.clone();
         let broken = reach::apart(&worktree, move || async move {
-            let wt = std::path::Path::new(&dir);
-            let Ok(link) = std::fs::read_to_string(wt.join(".git")) else { return false };
-            link.trim_end().strip_prefix("gitdir: ").is_some_and(|d|
-                std::fs::metadata(wt.join(d)).is_err_and(|e| e.kind()==std::io::ErrorKind::NotFound))
+            super::swap::git_of(std::path::Path::new(&dir)).is_ok_and(|d| std::fs::metadata(d).is_err_and(|e| e.kind()==std::io::ErrorKind::NotFound))
         }).await;
         // A pruned entry may be irreparable. Warn once and leave the folder usable.
         if let Ok(broken) = broken {
