@@ -1845,6 +1845,7 @@ pub fn close(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let hub = this.data["settings"].is_object(); let left = current(this);
     let ui = &mut this.screens.settings_ui; ui.left = left; ui.refused = None; ui.open_local = false; ui.keys = false; ui.accounts = false; ui.hubs = false; ui.permissions = false; ui.pending = None; ui.lit = None; ui.in_flight.clear(); super::dropdown::close(&mut ui.select); end_recording(ui);
     this.screens.acct.menu = false;
+    this.want_focus = true; // (also when the hub never answered: then no picture tells that it is shut)
     if hub { let _ = this.tx.try_send(Command::Action("flag".into(), "settings".into())); }
     cx.notify();
 }

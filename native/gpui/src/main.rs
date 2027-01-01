@@ -679,7 +679,7 @@ impl Backplane {
         // shut: the page it was on is kept, and the gear opens it again (`settings::reopen`; the first time, Appearance)
         if !opening{let left=screens::settings::current(self);self.screens.settings_ui.left=left;}
         let ui=&mut self.screens.settings_ui; ui.refused=None;
-        if !opening{ui.open_local=false;ui.keys=false;ui.hubs=false;ui.accounts=false;} else {let (page,keys,hubs,accounts)=screens::settings::reopen(&ui.left);ui.open_local=true;ui.keys=keys;ui.hubs=hubs;ui.accounts=accounts;ui.page=page;self.screens.focus_settings=true;if accounts{screens::accounts::open_page(self,cx);}}
+        if !opening{self.want_focus=true;ui.open_local=false;ui.keys=false;ui.hubs=false;ui.accounts=false;} else {let (page,keys,hubs,accounts)=screens::settings::reopen(&ui.left);ui.open_local=true;ui.keys=keys;ui.hubs=hubs;ui.accounts=accounts;ui.page=page;self.screens.focus_settings=true;if accounts{screens::accounts::open_page(self,cx);}}
         if opening{self.solidcraft_lend(cx);}
         let _=self.tx.try_send(Command::Action("flag".into(),"settings".into()));cx.notify();
     }
