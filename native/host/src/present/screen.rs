@@ -2159,6 +2159,7 @@ impl Recent {
     }
     fn draw(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
         prof!("present.recent");
+        prof_phase!(let phase); prof_phase!(phase, "present.recent.setup");
         let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, usage: None };
         if params["target"]["kind"]=="bot" && params["nativeSidebar"]==json!(1) && !params["botPage"].is_object() && !text(&params["target"],"id").contains('~') { return Some(plain(json!({"stale":true}))) } // an unknown bot: STALE_VIEW
         if params["target"]["kind"]=="room" && params["nativeSidebar"]==json!(1) && !params["roomPage"].is_object() { return Some(plain(json!({"stale":true}))) } // an unknown room: STALE_VIEW
@@ -2243,7 +2244,9 @@ impl Recent {
         // on a concurrent `Mirrors::fold` write lock never extends `lock.hold.state.read` (and never stalls
         // `commit.transforms` on `state.write`). Also prepare `reg`, `here`, `reg_fp`, `marks`, and
         // `FAR_ORIGINS` outside `state.read`.
+        prof_phase!(phase, "present.recent.mirrors");
         let lock_res = m.shown(|far| {
+            prof_phase!(phase, "present.recent.marks");
             let reg = crate::net::registry::cached_arc();
             let here = m.here();
             let reg_fp = crate::net::registry::remote_fingerprint(&here);
@@ -2253,6 +2256,7 @@ impl Recent {
             SECTION_HUB.with(|h| *h.borrow_mut() = Arc::downgrade(&_hub));
             let marks: HashMap<String, Value> = far.iter().map(|(n, _)| n).chain([&here]).map(|n| (n.clone(), m.mark(n))).collect();
             policies.with_state(|st| {
+                prof_phase!(phase, "present.recent.scan");
                 let roots_key = (st.state_id.0, st.join_rev, st.projects.len());
                 let need_missing_scan = roots_due || hw_due
                     || self.cache.lock().ok().map_or(true, |c| c.warmed_roots_key != Some(roots_key));
@@ -2289,6 +2293,7 @@ impl Recent {
                     });
                 let warm_plan = (missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root);
                 let world_key = WorldKey::of(st, far, m, reg_fp);
+                prof_phase!(phase);
                 let (j_arc, cached_merged_arc, pre_merged_opt) = shared_join_and_merged(st, far, m, &reg);
                 let cached_merged_arc = Some(cached_merged_arc);
                 let env = ViewEnv {
@@ -2303,12 +2308,14 @@ impl Recent {
                     ..env
                 };
                 let res = recent_unified_with_merged_env_presented_inner(st, far, &Unified { far: &j_arc.far, marks: &marks, here: &here, rows: &j_arc.rows }, pre_merged_opt.as_deref(), params, env);
+                prof_phase!(phase, "present.recent.release");
                 drop(pre_merged_opt);
                 (res, warm_plan, (j_arc, cached_merged_arc, reg))
             })
         });
         match lock_res {
             Some((presented_opt, (missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root), (j_arc, cached_merged_arc, reg))) => {
+                prof_phase!(phase, "present.recent.warm");
                 if let Some(root) = missing_viewer_root {
                     super::viewer::warm_root_scan_async_then(root, bump_on_warm.clone());
                 }
@@ -2331,9 +2338,11 @@ impl Recent {
                         super::sections::warm_hardware_cache_async_then(all_roots, bump_on_warm.clone());
                     }
                 }
+                prof_phase!(phase, "present.recent.drop");
                 drop_arc_off_thread(Some(j_arc));
                 drop_arc_off_thread(cached_merged_arc);
                 drop_arc_off_thread(Some(reg));
+                prof_phase!(phase);
                 match presented_opt {
                     Some((mut pr, pack_plan)) => {
                         if let Some(plan) = pack_plan {

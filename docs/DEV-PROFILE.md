@@ -40,7 +40,7 @@ profiler, and build.ts refuses a production bundle that still holds its marker.
 | --- | --- |
 | hub RPCs | `rpc.<method>` for every request (`view.update`, `mentions.list`, `thread.*`, `kicad.*`...), a trace root with its nested children |
 | hub locks | `lock.wait.<l>` and `lock.hold.<l>` for `model.read`/`model.write`, `state.read`/`state.write` (the policies, pebble's index included), `agents.world`, `bots.world`, `store.idx.read`/`store.idx.write`/`store.write` |
-| hub presenter | `present.view` (carried into the blocking pool under its RPC), `present.recent`, `present.unified`, `present.sidebar.{prepare,plan,rows}`, `present.timeline`, `present.settings`, `present.settings.focus`, `present.sections(.page)`, `present.fleet(.now)`, `present.rail`, `present.viewer.*`, `present.swarm`, `present.keys`, `present.panels`, `view.window_for`, `view.assemble`, `sigil.rows`, `slash.rows`, `pebble.rebuild` |
+| hub presenter | `present.view` (carried into the blocking pool under its RPC), `present.recent` (its parts: `.setup`, `.mirrors`, `.marks`, `.scan`, `.join`, then after `present.unified` `.release`, `.warm`, `.drop`), `present.unified`, `present.sidebar.{prepare,plan,rows}`, `present.timeline`, `present.settings`, `present.settings.focus`, `present.sections(.page)`, `present.fleet(.now)`, `present.rail`, `present.viewer.*`, `present.swarm`, `present.keys`, `present.panels`, `view.window_for`, `view.assemble`, `sigil.rows`, `slash.rows`, `pebble.rebuild` |
 | board router | `kicad.route.net` (one net of a `route`, all its connections), `kicad.route.window` (one try in one window: drawing the grid, then `kicad.route.search`, the search and what follows it) |
 | hub commits and disk | `commit.wait` (a caller's), `commit.batch`, `commit.transforms`, `io.append`, `commit.model_apply`, `commit.observers`, `commit.presenter_fold`, `store.get`/`get_many`/`range`/`append`/`save_index`; `commit.queue` gauge, `commit.events` |
 | window frames | `frame` (trace root) = `frame.build` + `frame.layout` + `frame.prepaint` + `frame.paint` + `frame.present` (end to end, nothing unattributed); `frame.cpu` (without the present/vsync wait); `panel.<region>.{prepaint,paint}`; `frame.jank16`/`frame.jank50` counters |
@@ -67,6 +67,9 @@ entries, bots), `spans` [{name, site "file:line", module, n, sum_ns, max_ns, b: 
 `slow` [{name, dur_ns, at_ms, note, nodes: [name, parent, start_ns, dur_ns, count], overflow}],
 `long_holds` [{name, at_ms, dur_ns, moved, by}]: the up to 16 longest holds of a `prof_lock!` guard of 50 ms or more, longest first. `by` is our
 part of the stack where the guard was let go, the holder first; `moved` says it was let go on another thread, so the holder waited in between.
+On a thread in a trace (every RPC), `by` is instead the spans open there, innermost first, and the trace's name: taking a stack reads the unwind
+tables, on a loaded machine from disk (100 ms and more), which would be the request's time. Any other thread's stack is taken after the lock is
+let go, and that time is the span `prof.hold_stack`.
 (Windows profiles have no holder names because releases ship without `.pdb` symbol files.)
 
 ## For the optimizer bot

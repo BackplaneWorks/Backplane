@@ -20,6 +20,7 @@ pub mod identity_context;
 pub mod viewer;
 pub mod offdisk;
 #[cfg(test)] mod silent_window_tests;
+#[cfg(all(test, feature = "dev-profile"))] mod recent_tail_bench;
 pub mod settings;
 pub mod onboard;
 pub mod onboard_alwayson;

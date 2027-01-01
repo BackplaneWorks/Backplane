@@ -3,6 +3,7 @@
 //! feature the crate is not even compiled in, so a hook costs no instruction, allocation or symbol.
 //!
 //! - `prof!("present.sidebar")`: a span until the end of the enclosing block (named, with this file:line as its site).
+//! - `prof_phase!(p, "present.recent.scan")`: a span up to the next phase of `p`, across closures.
 //! - `prof_lock!("state", expr)`: the guard `expr` returns, with its wait (`lock.wait.state`) and hold (`lock.hold.state`) measured.
 //! - `prof_trace!(name, future)`: the future as a trace root (`rpc.view.update`): its spans form a tree, kept whole when slow.
 //! - `prof_carry!(closure)`: the closure, carrying the caller's trace into the thread that runs it.
@@ -14,6 +15,16 @@ macro_rules! prof {
     ($name:literal) => {
         #[cfg(feature = "dev-profile")]
         let _bp_prof_span = { static S: bp_prof::Site = bp_prof::Site::new($name, file!(), line!(), module_path!()); bp_prof::Span::enter(&S) };
+    };
+}
+/// `prof_phase!(let p)` once, then `prof_phase!(p, "present.recent.scan")`: a span from here to the next phase, to `prof_phase!(p)` or to the end of
+/// the block `p` is in. For a stretch that starts in one closure and ends outside it.
+macro_rules! prof_phase {
+    (let $p:ident) => { #[cfg(feature = "dev-profile")] let mut $p: Option<bp_prof::Span> = None; };
+    ($p:ident) => { #[cfg(feature = "dev-profile")] drop($p.take()); };
+    ($p:ident, $name:literal) => {
+        #[cfg(feature = "dev-profile")]
+        { drop($p.take()); static S: bp_prof::Site = bp_prof::Site::new($name, file!(), line!(), module_path!()); $p = Some(bp_prof::Span::enter(&S)); }
     };
 }
 macro_rules! prof_lock {

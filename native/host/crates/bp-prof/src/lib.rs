@@ -125,6 +125,7 @@ impl Trace {
         self.nodes.push(Node { name, parent, start_ns: at.saturating_sub(self.t0), dur_ns: 0, n: 1, open: true });
         let i = (self.nodes.len() - 1) as u32; self.stack.push(i); Some(i)
     }
+    fn open_names(&self) -> Vec<&'static str> { self.stack.iter().rev().filter_map(|i| self.nodes.get(*i as usize)).map(|n| n.name).chain([self.name]).collect() }
     fn close(&mut self, id: u32, dur: u64) {
         let i = id & !(1 << 31);
         if let Some(p) = self.stack.iter().rposition(|x| *x == i) { self.stack.remove(p); }
@@ -303,32 +304,42 @@ impl LockTimer {
         let now = Instant::now(); let ns = now.duration_since(self.t0).as_nanos() as u64; record(self.wait, ns);
         // a wait long enough to matter is part of the trace's story; an uncontended one would only flood it
         if ns >= 100_000 { if let Some(t) = current() { t.lock().unwrap().add_done(self.wait, self.t0, ns) } }
-        Held { timer: HoldTimer { hold: self.hold, t: now, thread: std::thread::current().id() }, g }
+        Held { timer: HoldTimer { hold: self.hold, t: now, thread: std::thread::current().id() }, g: Some(g) }
     }
 }
+#[derive(Clone, Copy)]
 struct HoldTimer { hold: &'static str, t: Instant, thread: std::thread::ThreadId }
-impl Drop for HoldTimer { fn drop(&mut self) { let ns = self.t.elapsed().as_nanos() as u64; record(self.hold, ns); if ns >= LONG_HOLD_NS { long_hold(self.hold, ns, self.thread) } } }
 
 /// A lock held at least this long is also kept with who let it go ([`LongHold`]).
 pub const LONG_HOLD_NS: u64 = 50_000_000;
 /// The longest holds kept between two snapshots.
 const HOLD_CAP: usize = 16;
-/// One long hold. The stack is that of the release: the holder's own function, for a guard that lives to the end of its scope.
+/// One long hold, and where it was let go: the holder's own, for a guard that lives to the end of its scope.
 /// `moved`: let go on another thread than it was taken on, so its holder waited for something in between.
-struct LongHold { name: &'static str, at_ms: u64, ns: u64, moved: bool, stack: std::backtrace::Backtrace }
+struct LongHold { name: &'static str, at_ms: u64, ns: u64, moved: bool, by: By }
+/// The spans open in the thread's trace, innermost first and the trace's own name last; the stack of a thread that is in none.
+enum By { Spans(Vec<&'static str>), Stack(std::backtrace::Backtrace) }
+impl By { fn names(&self) -> Vec<String> { match self { By::Spans(v) => v.iter().take(6).map(|s| s.to_string()).collect(), By::Stack(b) => own_frames(&b.to_string()) } } }
 fn long_holds() -> &'static Mutex<Vec<LongHold>> { static H: Mutex<Vec<LongHold>> = Mutex::new(Vec::new()); &H }
-/// (the lock is still held here: only the addresses are taken, `take_long_holds` finds their names)
+/// Called with the lock let go. A thread in a trace names its holder by the spans open there, which costs nothing: taking its stack reads the
+/// program's unwind tables, which a loaded machine has to fetch from disk (some 20 reads, 100 ms and more), and the request would wait for that.
+/// Any other thread's stack is taken (only the addresses: `take_long_holds` finds their names), and that time is a span, `prof.hold_stack`.
 #[cold]
 fn long_hold(name: &'static str, ns: u64, thread: std::thread::ThreadId) {
-    let stack = std::backtrace::Backtrace::force_capture();
-    let x = LongHold { name, at_ms: now_ms(), ns, moved: std::thread::current().id() != thread, stack };
+    let at_ms = now_ms();
+    { let h = long_holds().lock().unwrap(); if h.len() >= HOLD_CAP && h.iter().all(|l| l.ns >= ns) { return } } // (it would not be kept)
+    let by = match current() {
+        Some(t) => By::Spans(t.lock().unwrap().open_names()),
+        None => { let _s = Span::named("prof.hold_stack"); By::Stack(std::backtrace::Backtrace::force_capture()) }
+    };
+    let x = LongHold { name, at_ms, ns, moved: std::thread::current().id() != thread, by };
     let mut h = long_holds().lock().unwrap();
     if h.len() < HOLD_CAP { h.push(x) } else if let Some(least) = h.iter_mut().min_by_key(|l| l.ns).filter(|l| l.ns < ns) { *least = x }
 }
 /// The long holds since the last call, longest first. Looking the names up is slow: on the snapshot thread, with no lock held.
 pub(crate) fn take_long_holds() -> Vec<serde_json::Value> {
     let mut h = std::mem::take(&mut *long_holds().lock().unwrap()); h.sort_by(|a, b| b.ns.cmp(&a.ns));
-    h.iter().map(|x| serde_json::json!({"name": x.name, "at_ms": x.at_ms, "dur_ns": x.ns, "moved": x.moved, "by": own_frames(&x.stack.to_string())})).collect()
+    h.iter().map(|x| serde_json::json!({"name": x.name, "at_ms": x.at_ms, "dur_ns": x.ns, "moved": x.moved, "by": x.by.names()})).collect()
 }
 /// The first functions of ours in a printed stack, innermost first. (A build with line tables prints a plain function without its path: `long_hold`; on a Mac also the guard's own `drop`; on MSVC `bp_prof::impl$N::drop`.)
 fn own_frames(stack: &str) -> Vec<String> {
@@ -339,15 +350,23 @@ fn own_frames(stack: &str) -> Vec<String> {
         .skip_while(|f| *f == "drop").take(6).map(str::to_string).collect()
 }
 /// A lock guard that records how long it was held when dropped. Derefs to the guard it wraps.
-pub struct Held<G> { timer: HoldTimer, g: G }
+/// The guard goes first, then the time is written down: nothing of the profiler's runs while the lock is held.
+pub struct Held<G> { timer: HoldTimer, g: Option<G> }
+impl<G> Drop for Held<G> {
+    fn drop(&mut self) {
+        let Some(g) = self.g.take() else { return }; // (`map` moved it on, with the timer)
+        let HoldTimer { hold, t, thread } = self.timer; let ns = t.elapsed().as_nanos() as u64;
+        drop(g); record(hold, ns); if ns >= LONG_HOLD_NS { long_hold(hold, ns, thread) }
+    }
+}
 impl<G> Held<G> {
-    pub fn inner(&mut self) -> &mut G { &mut self.g }
+    pub fn inner(&mut self) -> &mut G { self.g.as_mut().expect("held until dropped") }
     /// Transform the wrapped guard (e.g. downgrading a write guard to a read guard) while keeping the same hold timer.
     #[inline]
-    pub fn map<H>(self, f: impl FnOnce(G) -> H) -> Held<H> { Held { timer: self.timer, g: f(self.g) } }
+    pub fn map<H>(mut self, f: impl FnOnce(G) -> H) -> Held<H> { Held { timer: self.timer, g: self.g.take().map(f) } }
 }
-impl<G: std::ops::Deref> std::ops::Deref for Held<G> { type Target = G::Target; fn deref(&self) -> &G::Target { &self.g } }
-impl<G: std::ops::DerefMut> std::ops::DerefMut for Held<G> { fn deref_mut(&mut self) -> &mut G::Target { &mut self.g } }
+impl<G: std::ops::Deref> std::ops::Deref for Held<G> { type Target = G::Target; fn deref(&self) -> &G::Target { self.g.as_ref().expect("held until dropped") } }
+impl<G: std::ops::DerefMut> std::ops::DerefMut for Held<G> { fn deref_mut(&mut self) -> &mut G::Target { self.g.as_mut().expect("held until dropped") } }
 
 /// Resident memory of this process (bytes), where the platform says it cheaply.
 pub fn rss_bytes() -> Option<u64> {
@@ -370,6 +389,32 @@ mod tests {
         while f.as_mut().poll(&mut cx).is_pending() {}
         let r = slow_ring().lock().unwrap(); let s = r.iter().find(|s| s.name == "testroot.async").unwrap();
         let names: Vec<_> = s.nodes.iter().map(|n| (n.name, n.parent)).collect(); assert_eq!(names, vec![("test.child1", -1), ("test.blocking", 0)]);
+    }
+    /// The lock is free before the profiler writes the hold down, so its own work (for a long hold, the stack) never keeps the next one waiting;
+    /// a hold handed on by `map` is one hold, written when the last guard goes.
+    #[test] fn a_hold_is_written_down_after_the_lock_is_let_go() {
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        set_slow_ms("testroot", 0.0);
+        static M: Mutex<u32> = Mutex::new(0);
+        /// Dropped as the lock's guard is: says how many holds were written by then.
+        struct G(#[allow(dead_code)] std::sync::MutexGuard<'static, u32>, Arc<Mutex<Vec<(u64, usize)>>>);
+        fn written() -> (u64, usize) { let mut n = 0; with_local(|l| n = l.hists.get("lock.hold.test.order").map_or(0, |h| h.n)); (n, long_holds().lock().unwrap().iter().filter(|h| h.name == "lock.hold.test.order").count()) }
+        impl Drop for G { fn drop(&mut self) { let w = written(); self.1.lock().unwrap().push(w) } }
+        let seen: Arc<Mutex<Vec<(u64, usize)>>> = Default::default();
+        {
+            let _t = begin_trace("testroot.hold"); let _a = Span::named("test.outer"); { let _done = Span::named("test.done"); } let _b = Span::named("test.inner");
+            let held = LockTimer::start("lock.wait.test.order", "lock.hold.test.order").acquired(M.lock().unwrap());
+            let held = held.map(|g| G(g, seen.clone()));
+            std::thread::sleep(std::time::Duration::from_millis(55));
+            drop(held);
+        }
+        assert_eq!(*seen.lock().unwrap(), vec![(0, 0)], "nothing was written while the lock was held");
+        assert_eq!(written(), (1, 1)); assert!(M.try_lock().is_ok());
+        let r = slow_ring().lock().unwrap(); let s = r.iter().find(|s| s.name == "testroot.hold").unwrap();
+        assert!(!s.nodes.iter().any(|n| n.name == "prof.hold_stack"), "no stack is taken on a request's thread: {:?}", s.nodes);
+        let held = take_long_holds(); // (taken away, too: a snapshot's test counts the windows that hold one)
+        let by = &held.iter().find(|h| h["name"] == "lock.hold.test.order").unwrap()["by"];
+        assert_eq!(by, &serde_json::json!(["test.inner", "test.outer", "testroot.hold"]), "the open spans name the holder");
     }
     #[test] fn own_frames_skips_profiler_and_std_frames() {
         let msvc = "\
