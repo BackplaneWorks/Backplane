@@ -58,9 +58,10 @@ impl Rig {
     async fn rest(&self, th: &str, state: &str, n: usize) { let end = Instant::now() + Duration::from_secs(PATIENCE); loop { if self.turns().len() >= n && self.turn_of(th).await == state { tokio::time::sleep(Duration::from_millis(150)).await; if self.turn_of(th).await == state { return } } assert!(Instant::now() < end, "turn {}, {} of {n} turns; {:?}\n{:#?}", self.turn_of(th).await, self.turns().len(), self.lines(th), self.turns()); tokio::time::sleep(Duration::from_millis(40)).await } }
     /// Until a line of the thread's activity satisfies `f`. The turn's state and its lines are committed by different actors (the failed turn's own end, the driver's decision, a tool call),
     /// so a turn at rest does not yet mean the line about it is in: every positive claim about a line waits for it, by condition, up to PATIENCE.
+    /// And until the model has it: a line is in the log a moment before the hub's writer applies it, and what was committed with it (a setting) is read from the model.
     async fn said(&self, th: &str, f: impl Fn(&str) -> bool) {
         let end = Instant::now() + Duration::from_secs(PATIENCE);
-        loop { let ls = self.lines(th); if ls.iter().any(|l| f(l)) { return } assert!(Instant::now() < end, "no such line: {ls:#?}"); tokio::time::sleep(Duration::from_millis(40)).await }
+        loop { let ls = self.lines(th); if ls.iter().any(|l| f(l)) { self.hub.ping_writer().await.unwrap(); return } assert!(Instant::now() < end, "no such line: {ls:#?}"); tokio::time::sleep(Duration::from_millis(40)).await }
     }
     /// Until the setting is empty (a record the hub ends when what it was about is over).
     async fn cleared(&self, key: &str) {
