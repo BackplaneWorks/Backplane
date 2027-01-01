@@ -343,8 +343,19 @@ while :; do
     *) die "PR #$num ios check on $sha ended with ${ios:-no result}; nothing merged";;
   esac
   # the merged tree is the rebased head pushed above: --match-head-commit; main moved in the instant between (GitHub refuses): rebase again, in the lock
-  if ! ghi pr merge "$num" -R "$repo" --rebase ${admin_flag:+"$admin_flag"} --match-head-commit "$sha"; then
+  mrc=0; why=$(ghi pr merge "$num" -R "$repo" --rebase ${admin_flag:+"$admin_flag"} --match-head-commit "$sha" 2>&1) || mrc=$?
+  [ -z "$why" ] || printf '%s\n' "$why" >&2
+  if [ "$mrc" != 0 ]; then
     [ "$n" -lt "$tries" ] || die "GitHub refused the merge of PR #$num after $n tries (see above); left open"
+    # `ios` is green on this head (read above) and GitHub says it is missing: somebody edited the pull request's title or text, which started a newer run of
+    # ci.yml on the same head, with no `ios` in it. It asks that run, however often it is tried (#4024). The same commit under a new id gets a run of its
+    # own, and that one keeps the green `ios` (scripts/ios-keep.py), waited for in the lock as after any rebase.
+    case "$why" in *'status check "ios" is expected'*)
+      for _ in 1 2 3; do   # the id holds the time, in seconds
+        git commit -q --amend --no-edit --no-verify || break; [ "$(git rev-parse HEAD)" = "$sha" ] || break; sleep 1
+      done
+      [ "$(git rev-parse HEAD)" != "$sha" ] && [ "$(git rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$sha^{tree}")" ] || die "could not give $br's last commit a new id; PR #$num is left open"
+      say "GitHub does not see the green ios of PR #$num (its title or text was edited since): the same commit again under a new id ($((n + 1))/$tries)"; LAND_GATED=$sha; continue;; esac
     say "GitHub refused the merge of PR #$num (main moved?): rebasing again, in the lock ($((n + 1))/$tries)"; continue
   fi
   for _ in $(seq 90); do

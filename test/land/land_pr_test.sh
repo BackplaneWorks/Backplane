@@ -180,6 +180,11 @@ LAND_TEST="[ -f $T/p4done ] || { touch $T/p4done; (cd $T/l-p4 && LAND_TEST=true 
 nl p6 docs/p6.md; touch "$FAKE/refuse-once"; : > "$T/g33"
 LAND_TEST="echo g >> $T/g33" lland p6 > "$T/o33"; rc=$?
 [ $rc = 0 ] && grep -q "GitHub refused the merge of PR #[0-9]* (main moved?): rebasing again, in the lock" "$T/o33" && [ "$(wc -l < "$T/g33")" = 1 ] && git --git-dir="$ORIGIN" cat-file -e main:docs/p6.md; ok $? "GitHub refused once: rebased and merged in the lock, one gate (rc $rc)"
+# 33b. the pull request was edited after ios went green, so GitHub misses it on that head (#4024): the same commit under a new id, one gate
+nl p6b docs/p6b.md; : > "$FAKE/edited"; : > "$T/g33b"; was=$(git -C "$T/l-p6b" rev-parse HEAD)
+LAND_TEST="echo g >> $T/g33b" lland p6b > "$T/o33b"; rc=$?; now=$(git --git-dir="$ORIGIN" rev-parse main)
+[ $rc = 0 ] && grep -q "does not see the green ios of PR #[0-9]*" "$T/o33b" && [ "$(wc -l < "$T/g33b")" = 1 ] && [ "$now" != "$was" ] && git --git-dir="$ORIGIN" cat-file -e main:docs/p6b.md; ok $? "GitHub misses ios after an edit: a new id, merged, one gate (rc $rc)"
+rm -f "$FAKE/edited"
 # 34. the old way, wrapped in bp-lock.sh land: no deadlock, it lands, and says the wrapper is not needed
 nl p7 docs/p7.md
 (cd "$T/l-p7" && LAND_TEST=true sh scripts/bp-lock.sh land -- sh scripts/land.sh) > "$T/o34" 2>&1; rc=$?

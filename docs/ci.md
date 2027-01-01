@@ -44,7 +44,8 @@ GitHub's image for the seconds it takes them to fail. Nothing of it is tested un
 **`ios` is the check the ruleset on main requires.** GitHub counts a skipped check as passed, so `ios` is never skipped for a pull request into main. When the
 change does not touch the app it says so on the light runner and passes; when it does, our Mac builds and tests it; when `plan` failed it fails. A closed
 pull request, one into another branch, and an edited title report under `ios-other`, so they leave no `ios` result on a commit main could take.
-`scripts/land.sh` reads that one result, from GitHub Actions, for the exact commit it merges.
+`scripts/land.sh` reads that one result, from GitHub Actions, for the exact commit it merges. GitHub itself looks at the newest run on
+that commit, so after an edited title it finds no `ios` there and refuses the merge; `land.sh` then pushes the same commit under a new id, whose run keeps the result.
 
 ## A fork's pull request never runs on our machines
 
