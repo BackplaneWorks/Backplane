@@ -85,7 +85,7 @@ if [ "$apply" = 1 ]; then
   if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then die "--apply runs on an Apple silicon Mac (this is $(uname -s) $(uname -m)); without it, this is a dry run anywhere"; fi
 fi
 if [ "$apply" = 1 ] && [ "$daemon" = 1 ] && [ "$uid" != 0 ]; then die "--daemon --apply runs as root (sudo)"; fi
-if [ "$apply" = 1 ] && [ "$cmd" != status ] && pgrep -f "$root/runner/bin/Runner.Worker" >/dev/null; then
+if [ "$apply" = 1 ] && [ "$cmd" != status ] && ps -axo command= | grep -q "^$root/runner/bin/Runner[.]Worker"; then
   die "a job is running on this runner: starting it again would end the job. Run this when it is done"
 fi
 if [ "$role" = ci ] && [ "$daemon" = 0 ]; then

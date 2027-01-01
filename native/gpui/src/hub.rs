@@ -1247,11 +1247,12 @@ impl View {
     }
     /// A window on a stand-in hub that looks far away, with nothing unanswered.
     async fn far_window(name: &str) -> (TempToken, tokio::net::TcpListener, String, mpsc::Sender<Command>, Ws) {
-        let tok = TempToken::new(name); let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // i18n-ok: test
-        // (127.1 is this computer by a name the window takes for another machine's: beside its own hub it opens none)
-        let mut cfg = test_config(); cfg.hub = format!("ws://127.1:{}", listener.local_addr().unwrap().port()); cfg.token_file = tok.0.clone(); // i18n-ok: test
+        // (this computer by a name the window takes for another machine's: beside its own hub it opens none. Windows does not resolve 127.1; a Mac has no 127.0.0.2)
+        let (own, far) = if cfg!(windows) { ("127.0.0.2:0", "127.0.0.2") } else { ("127.0.0.1:0", "127.1") };
+        let tok = TempToken::new(name); let listener = tokio::net::TcpListener::bind(own).await.unwrap(); // i18n-ok: test
+        let mut cfg = test_config(); cfg.hub = format!("ws://{far}:{}", listener.local_addr().unwrap().port()); cfg.token_file = tok.0.clone(); // i18n-ok: test
         let srv_hub = cfg.hub.replacen("ws", "http", 1); let (tx, rx) = connect(cfg); tokio::spawn(async move { while rx.recv().await.is_ok() {} });
-        let (tcp, _) = listener.accept().await.unwrap(); let mut old = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let (tcp, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept()).await.expect("the window does not connect").unwrap(); let mut old = tokio_tungstenite::accept_async(tcp).await.unwrap();
         old.send(hello()).await.unwrap(); settle(&mut old, &srv_hub).await;
         (tok, listener, srv_hub, tx, old)
     }
