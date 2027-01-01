@@ -26,11 +26,20 @@ runs:
       run: |
         set -euo pipefail
         if [ -z "${BP_CI_CACHE:-}" ]; then echo "::notice::this runner sets no BP_CI_CACHE: building cold (scripts/runners/setup-* sets it)"; exit 0; fi
-        if command -v sccache >/dev/null 2>&1; then
+        # not on Windows: sccache expands cargo's @argfile and starts rustc with the whole line, which for gpui is past Windows' 32K limit (release.yml says
+        # the same)
+        if [ "$RUNNER_OS" != Windows ] && command -v sccache >/dev/null 2>&1; then
           { echo "RUSTC_WRAPPER=sccache"; echo "SCCACHE_DIR=$BP_CI_CACHE/sccache"; } >> "$GITHUB_ENV"
         fi
-        # Windows keeps target/ in the checkout: a junction there is followed by `git clean`, and sccache alone carries most of the build
-        [ "$RUNNER_OS" != Windows ] || exit 0
+        # Windows: target/ is moved into the checkout here and back out by the cleanup hook (job-completed.ps1), a rename on one volume: a junction
+        # there would be followed by `git clean`
+        if [ "$RUNNER_OS" = Windows ]; then
+          for w in $WORKSPACES; do
+            keep="$(cygpath -u "$BP_CI_CACHE")/target/$RUNNER_NAME/$w"
+            if [ -d "$keep" ] && [ ! -e "$w/target" ]; then mv "$keep" "$w/target" || echo "::notice::could not take over the last build of $w: building cold"; fi
+          done
+          exit 0
+        fi
         for w in $WORKSPACES; do
           keep="$BP_CI_CACHE/target/$RUNNER_NAME/$w"
           mkdir -p "$keep"; rm -rf "$w/target"; ln -s "$keep" "$w/target"
