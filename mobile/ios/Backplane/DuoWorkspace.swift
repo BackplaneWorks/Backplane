@@ -205,8 +205,19 @@ private struct DuoPane: View {
             DViewerPage(client: client, route: route, session: deck.session(route.id)).id(route)
                 .environment(\.duoClose) { deck.closePane() }
         }
-        .clipped()
+        .clipShape(DuoPaneEdge(stacked: deck.layout.stacked))
         .accessibilityElement(children: .contain).accessibilityIdentifier("duo.pane")
+    }
+}
+
+/// The pane is cut off where another part begins, and nowhere else: the system stands the pane's own bar past its frame, in the column with the clock, and a
+/// plain `clipped()` cut that off, its Close with it.
+private struct DuoPaneEdge: Shape {
+    /// The thread is under the pane, not at its left.
+    let stacked: Bool
+    func path(in r: CGRect) -> Path {
+        let far: CGFloat = 400
+        return Path(CGRect(x: r.minX, y: r.minY - far, width: r.width + far, height: r.height + (stacked ? far : 2 * far)))
     }
 }
 
