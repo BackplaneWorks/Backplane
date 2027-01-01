@@ -16,6 +16,21 @@ runs:
     - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       with:
         toolchain: stable
+    # The machines are shared, and two builds at once have taken a disk from 50 GB free to 5: a build waits for room (the runner's own floor, set by its
+    # setup) and, when none comes, fails with the reason instead of filling the disk for everybody
+    - name: room on the disk
+      shell: bash
+      run: |
+        set -euo pipefail
+        [ -n "${BP_CI_CACHE:-}" ] || exit 0
+        want=${BP_CI_MIN_FREE_GB:-20}; at=$BP_CI_CACHE; [ "$RUNNER_OS" != Windows ] || at=$(cygpath -u "$at")
+        free() { df -Pk "$at" | awk 'NR == 2 { print int($4 / 1048576) }'; }
+        for i in $(seq 1 30); do
+          have=$(free); [ "$have" -lt "$want" ] || { echo "$have GB free (this runner asks for $want)"; exit 0; }
+          [ "$i" -gt 1 ] || echo "::warning::$have GB free, this runner asks for $want: waiting up to 15 minutes for room"
+          sleep 30
+        done
+        echo "::error::this machine has $(free) GB free and its runner asks for $want: make room on it, then run this job again"; exit 1
     # Our machines: BP_CI_CACHE (the runner's .env) is a directory that outlives the job. sccache shares compiled dependencies between the runners of
     # one machine; each crate's target/ is a link into a directory of this runner's own, so the next job starts warm and two runners never wait on
     # one cargo lock. The checkout is deleted after every job (scripts/runners/job-completed.sh): only these two caches carry over.
