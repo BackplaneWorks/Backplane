@@ -952,11 +952,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64"},{"target":"linux-arm64"}]' || '[{"target":"linux-x64"},{"target":"linux-arm64"},{"target":"darwin-arm64"},{"target":"windows-x64"}]') }}
+        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64"},{"target":"linux-arm64"}]' || '[{"target":"linux-x64"},{"target":"linux-arm64"},{"target":"darwin-arm64"}]') }}
     name: smoke ${{ matrix.target }}
-    # The smoke test draws the desktop client, so it runs where there is a display session: a Mac somebody is signed in on, a Windows machine, and Xvfb
-    # on Linux. Ours only, as build above.
-    runs-on: ${{ (matrix.target == 'linux-x64' && (vars.RELEASE_LINUX_SMOKE_RUNNER || 'bp-linux-ops')) || (matrix.target == 'linux-arm64' && (vars.RELEASE_LINUX_ARM_RUNNER || 'bp-linux-arm64')) || (matrix.target == 'darwin-arm64' && (vars.RELEASE_MAC_SMOKE_RUNNER || 'bp-mac-smoke')) || (vars.RELEASE_WIN_SMOKE_RUNNER || 'bp-win-smoke') }}
+    # The smoke test draws the desktop client, so it runs where there is a display session: a Mac somebody is signed in on, and Xvfb on Linux.
+    # Ours only, as build above. Windows is smoke-windows, below.
+    runs-on: ${{ (matrix.target == 'linux-x64' && (vars.RELEASE_LINUX_SMOKE_RUNNER || 'bp-linux-ops')) || (matrix.target == 'linux-arm64' && (vars.RELEASE_LINUX_ARM_RUNNER || 'bp-linux-arm64')) || (vars.RELEASE_MAC_SMOKE_RUNNER || 'bp-mac-smoke') }}
     permissions:
       contents: read
       actions: read
@@ -964,9 +964,6 @@ jobs:
       run:
         shell: bash
     steps:
-      # a self-hosted Windows runner (bp-win): Git's find and sort ahead of System32's, as in build
-      - if: runner.os == 'Windows'
-        run: echo 'C:\Program Files\Git\usr\bin' >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           clean: false
@@ -989,7 +986,7 @@ jobs:
           set -o pipefail; mkdir -p logs
           RC_DIR=$RUNNER_TEMP RC_KEEP=1 RC_LOGS=$PWD/logs bash test/update/rc-smoke.sh rel | tee smoke.txt
       - name: update and rollback
-        # the older dry run installed (Windows: its zip's --install), this one taken from a loopback feed, the broken one rolled back from
+        # the older dry run installed, this one taken from a loopback feed, the broken one rolled back from
         if: always() && hashFiles('first/manifest.json') != '' && hashFiles('broken/manifest.json') != ''
         run: |
           set -o pipefail
@@ -1015,3 +1012,25 @@ jobs:
             from014.txt
             logs/
           retention-days: 7
+
+  # Windows: the same smoke where there is a screen. The Windows release runner is a service, and a service can open no window, so windows-rc.yml runs it from
+  # main on the CI fleet, and this job waits for its verdict (scripts/release-windows-smoke.sh).
+  smoke-windows:
+    needs: publish
+    if: (github.event_name == 'workflow_dispatch' || inputs.nightly) && always() && needs.publish.result == 'success' && inputs.platforms != 'linux' && inputs.platforms != 'linux-x64'
+    name: smoke windows-x64
+    runs-on: ${{ vars.RELEASE_LINUX_RUNNER || 'bp-linux-release' }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          FIRST: ${{ github.event.inputs.first_run }}
+          BROKEN: ${{ github.event.inputs.broken_run }}
+        run: bash scripts/release-windows-smoke.sh "$TAG" "$FIRST" "$BROKEN"

@@ -106,7 +106,8 @@ jobs:
     secrets: inherit
     permissions:
       contents: write
-      actions: read
+      # release.yml's smoke-windows starts windows-rc.yml and waits for it
+      actions: write
       # release.yml's build job requests id-token: write for Azure Trusted Signing
       id-token: write
   prune:
