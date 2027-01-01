@@ -2722,6 +2722,7 @@ gpui.picker.speed.normal.only = {model} solo funciona a velocidad Normal
 gpui.picker.favorites = Favoritos
 gpui.picker.favorite.add = Añadir a favoritos
 gpui.picker.favorite.remove = Quitar de favoritos
+model.favorites.none = Aún no hay favoritos: marca modelos en el selector
 gpui.speed.normal = Normal
 gpui.speed.fast = Rápido
 gpui.speed.ultrafast = Ultrarrápido

@@ -561,6 +561,8 @@ async function buildInto(outDir: string): Promise<void> {
   if (existsSync(editorEntry)) entrypoints.push(editorEntry);
   // the usage charts of Settings, Accounts: loaded when that page first opens
   entrypoints.push(join(SRC_DIR, "usage-chart.ts"));
+  // the favorites a long press on the composer's model shows: fetched once the page is idle
+  entrypoints.push(join(SRC_DIR, "favorite-models-menu.ts"));
 
   // Pairing runs before the app loads and uses only literal t() calls in pair.ts.
   // KiCad Web Editor, Solid3D, and Terminal load lazily; build them with only their own i18n subset.

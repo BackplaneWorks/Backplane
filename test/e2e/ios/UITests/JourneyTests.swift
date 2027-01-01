@@ -628,6 +628,51 @@ final class Journeys: XCTestCase {
         d.shot("reset")
     }
 
+    /// The composer's model held: one touch brings the favorites up, slides onto one and lets go (FavoriteModelsMenu.swift), in both of the iPhone Duo's
+    /// sizes, without and with the keyboard. data-hub.sh's hub with FAVORITES=1 (opencode is not installed there).
+    /// FAVORITES=1 JOURNEYS=favorites scripts/mobile/ios-duo-journey.sh duo wide (the Duo simulator is a folded one; wide stands in for the open one).
+    func test_favorites() {
+        d = Driver("favorites"); defer { d.finish() }
+        let chip = d.el("data.thread.model"), menu = d.el("data.favorites")
+        func row(_ key: String) -> XCUIElement { d.el("data.fav." + key) }
+        func middle(_ e: XCUIElement) -> XCUICoordinate { e.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)) }
+        func slide(to p: XCUICoordinate) { middle(chip).press(forDuration: 0.7, thenDragTo: p, withVelocity: .slow, thenHoldForDuration: 1.5) }
+        func at(_ p: CGPoint) -> XCUICoordinate { d.app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: p.x, dy: p.y)) }
+        for frame in [d.env["DUO_WIDE"] == "1" ? "626x890" : "own"] {
+            duo("", frame == "own" ? ["BACKPLANE_DUO": "", "BACKPLANE_SELECT": "t1"] : ["BACKPLANE_DUO_FRAME": frame, "BACKPLANE_DUO": "", "BACKPLANE_SELECT": "t1"])
+            guard d.step("\(frame): the thread is open", timeout: 60, act: {}, expect: { chip.exists && chip.isHittable }) else { return }
+            for keys in [false, true] {
+                let name = frame + (keys ? "-keyboard" : "")
+                if keys { d.step("\(name): the keyboard is up", act: { d.tap(d.el("thread.composer")) }, expect: { d.app.keyboards.firstMatch.exists }); Thread.sleep(forTimeInterval: 1) }
+                guard chip.exists else { d.note("\(name): no chip while typing (the model is in the + menu)"); continue }
+                // held and let go where it is: it stays, clear of the chip and whole on the screen; its rows say where to slide
+                guard d.step("\(name): held, it stays open", act: { middle(chip).press(forDuration: 0.8) }, expect: { menu.exists && row("claude/sonnet").exists }) else { return }
+                Thread.sleep(forTimeInterval: 0.4)
+                d.shot(name + "-open")
+                let opus = row("claude/opus").frame, sonnet = row("claude/sonnet").frame, off = row("opencode/glm-5").frame, c = chip.frame
+                d.step("\(name): beside the chip, 44 pt rows, the unavailable one off", act: {}, expect: {
+                    opus.height >= 44 && !opus.intersects(c) && (sonnet.maxY <= opus.minY + 1) && off.minY > 0 && !row("opencode/glm-5").isEnabled && row("claude/sonnet").isEnabled })
+                d.step("\(name): a touch beside it puts it away", act: { at(CGPoint(x: sonnet.maxX + 40, y: off.minY - 30)).tap() }, expect: { !menu.exists })
+                d.step("\(name): the keyboard is as it was", act: {}, expect: { d.app.keyboards.firstMatch.exists == keys })
+                // one touch each from here
+                func on(_ key: String) -> Bool { middle(chip).press(forDuration: 0.8); let yes = row(key).waitForExistence(timeout: 3) && row(key).isSelected; at(CGPoint(x: sonnet.maxX + 40, y: off.minY - 30)).tap(); return yes }
+                d.step("\(name): slide onto sonnet and let go", act: { slide(to: at(CGPoint(x: sonnet.midX, y: sonnet.midY))) }, expect: { !menu.exists })
+                d.step("\(name): the thread is on sonnet", timeout: 20, act: {}, expect: { on("claude/sonnet") })
+                d.step("\(name): let go outside", act: { slide(to: at(CGPoint(x: sonnet.maxX + 40, y: off.minY - 30))) }, expect: { !menu.exists })
+                d.step("\(name): let go on the unavailable one", act: { slide(to: at(CGPoint(x: off.midX, y: off.midY))) }, expect: { !menu.exists })
+                d.step("\(name): still on sonnet", timeout: 20, act: {}, expect: { on("claude/sonnet") })
+                d.step("\(name): left open, a tap picks opus", act: { middle(chip).press(forDuration: 0.8); d.tap(row("claude/opus")) }, expect: { !menu.exists })
+                d.step("\(name): the thread is on opus", timeout: 20, act: {}, expect: { on("claude/opus") })
+                d.step("\(name): the keyboard is still as it was", act: {}, expect: { d.app.keyboards.firstMatch.exists == keys })
+            }
+            let star = d.el("data.star.claude/haiku")
+            d.step("\(frame): a quick drag from it is no press of it", act: { middle(chip).press(forDuration: 0.02, thenDragTo: middle(chip).withOffset(CGVector(dx: 0, dy: -160)), withVelocity: .fast, thenHoldForDuration: 0.6) },
+                   expect: { !menu.exists && !star.exists })
+            d.step("\(frame): a tap opens the full picker", act: { d.tap(chip) }, expect: { !menu.exists && star.exists })
+            d.shot(frame + "-picker")
+        }
+    }
+
     func test_duo_box() {
         d = Driver("duo-box"); defer { d.finish() }
         let wide = d.env["DUO_WIDE"] == "1"

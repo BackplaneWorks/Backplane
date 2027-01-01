@@ -553,6 +553,7 @@ object DataClient {
                 scope.launch { synchronise(g) }
                 scope.launch { Clones.reconcile() }   // a clone followed across the reconnect: its pushes meanwhile were missed
                 heardOffer(o.optString("hubOffer"))
+                heardFavorites(o.optJSONArray("favoriteModels"))
                 noProvider = DNoProvider.of(o.opt("noProvider"))
                 heardStreamer(o.opt("streamer") as? Boolean)
                 if (o.has("notifySound")) notifySoundEnabled = o.optBoolean("notifySound", true)
@@ -1515,6 +1516,7 @@ object DataClient {
                 val tid = o.optString("thread"); val eid = o.optString("entry"); val add = o.optString("append")
                 if (entries[tid] != null) queueTextDelta(tid, eid, add)
             }
+            "favorites" -> heardFavorites(o.optJSONArray("favorites"))
             "notifySound" -> {
                 if (o.has("notifySound")) notifySoundEnabled = o.optBoolean("notifySound", true)
                 if (o.has("notifySoundVolume")) notifySoundVolume = o.optInt("notifySoundVolume", 100).coerceIn(0, 100)
@@ -2229,6 +2231,22 @@ object DataClient {
         return parsePicker(call("thread.picker", p).getJSONObject("picker"))
     }
     suspend fun pick(tid: String, action: String, value: String) { call("thread.pick", JSONObject().put("thread", tid).put("action", action).put("value", value)).optJSONObject("thread")?.let { upsert(parseThread(it)) } }
+    /** A model and its agent in one request: the same agent takes the model for its next turn, another one is a switch between turns (the hub refuses it
+     *  while a turn runs, and its words are the error). Effort and account stay the hub's to settle, as with the full picker's presses. */
+    suspend fun switchModel(tid: String, provider: String, model: String) { call("thread.model", JSONObject().put("thread", tid).put("provider", provider).put("model", model)).optJSONObject("thread")?.let { upsert(parseThread(it)) } }
+    // the starred models as last listed, by whose models a thread runs on: this hub's, or the linked machine's it lives on (`<link>~<id>`)
+    private val favorites = HashMap<String, List<DFavorite>>()
+    private fun modelsPlace(tid: String) = usingKey + "|" + if ('~' in tid) tid.substringBefore('~') else ""
+    /** The favorites for a thread as last listed, the model it is on now marked; null before the hub has listed any. */
+    fun favoriteRows(tid: String): List<FavoriteRow>? {
+        val t = threads.firstOrNull { it.id == tid }
+        return favorites[modelsPlace(tid)]?.let { FavoriteRow.list(it, t?.provider ?: "", t?.model ?: "") }
+    }
+    suspend fun loadFavorites(tid: String) { val place = modelsPlace(tid); favorites[place] = picker(tid).favorites ?: emptyList() }
+    /** Starred or not, on every machine and client (`models.favorites`). */
+    suspend fun star(provider: String, model: String, on: Boolean) { call("models.favorite", JSONObject().put("provider", provider).put("model", model).put("on", on)) }
+    /** The stars changed, here or on another client: a list with others is asked for again at the next hold. */
+    private fun heardFavorites(a: org.json.JSONArray?) { if (a == null) return; val keys = (0 until a.length()).map { a.optString(it) }; favorites.values.removeAll { l -> l.map { it.key } != keys } }
     suspend fun setPlanMode(tid: String, target: PlanModeTarget) {
         val cur = threads.firstOrNull { it.id == tid }?.planMode
         when (target) {

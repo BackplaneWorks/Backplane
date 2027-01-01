@@ -32,6 +32,7 @@ import {
 import type { PlanModeInfo } from "./sidebar";
 import { chunk, chunkFailed } from "./lazy-chunk";
 import type { renderUsagePopover, UsageActId, UsageCombo, UsagePayload } from "./usage-popover";
+import { LazyFavoriteMenu } from "./favorite-models-lazy";
 import { makeProviderMarkSvg, providerBadge } from "./provider-mark";
 
 /** Local time until the hub-selected allowance window resets, rounded up to the minute. */
@@ -194,6 +195,7 @@ export class ComposerView {
   private memoryFill: HTMLElement;
   private memoryText: HTMLElement;
   private modelBtn: HTMLButtonElement;
+  private favoriteMenu: LazyFavoriteMenu;
   private providerMarkEl: HTMLElement;
   private modelTextEl: HTMLElement;
   private modelChip = "default";
@@ -327,6 +329,22 @@ export class ComposerView {
     modelChevron.textContent = "▾";
     modelWrap.append(this.providerMarkEl, this.modelTextEl, modelChevron);
     modelWrap.addEventListener("click", () => { void this.toggleModelPicker(); });
+    // held instead of tapped: the favorites, under the same finger
+    this.favoriteMenu = new LazyFavoriteMenu(modelWrap, {
+      listed: () => this.modelPickerSnap,
+      load: () => this.reloadModelPicker(true),
+      opening: () => { this.closeModelPicker(); this.closePopup(); },
+      pick: (provider, model) => { void this.cb.onSelectModel?.(provider, model); },
+      full: () => { if (!this.modelPickerOpen) void this.toggleModelPicker(); },
+      failed: (why) => this.showError(why || t("gpui.no.models", "No models")),
+      mark: (provider) => this.renderProviderGlyph(provider),
+      star: () => makeStarIcon(false),
+      trs,
+      words: {
+        get title() { return t("gpui.picker.favorites", "Favorites"); },
+        get none() { return t("model.favorites.none", "No favorites yet: star models in the picker"); },
+      },
+    });
 
     this.modelPickerEl = document.createElement("div");
     this.modelPickerEl.className = "bp-model-picker bp-hidden";
@@ -1000,6 +1018,7 @@ export class ComposerView {
   public setPickerContext(contextKey: string): void {
     if (contextKey === this.modelPickerContext) return;
     this.modelPickerContext = contextKey;
+    this.favoriteMenu.close();
     this.invalidateModelPicker();
   }
 
@@ -1062,7 +1081,8 @@ export class ComposerView {
     this.modelPickerEl.style.maxHeight = `min(440px, 68vh, ${Math.max(150, Math.floor(from) - 48)}px)`;
   }
 
-  private async reloadModelPicker(): Promise<void> {
+  /** `tell`: a list that could not be had is an error for the caller too; without it the one before is kept in silence. */
+  private async reloadModelPicker(tell = false): Promise<void> {
     if (!this.cb.onLoadModelPicker) {
       this.modelPickerLoading = false;
       this.renderModelPicker(true);
@@ -1076,8 +1096,9 @@ export class ComposerView {
       if (gen !== this.modelPickerGen || ctx !== this.modelPickerContext) return;
       const parsed = parsePickerResponse(raw, this.cb.getFavoriteModels?.() ?? []);
       this.modelPickerSnap = this.cb.reconcilePickerSnapshot ? this.cb.reconcilePickerSnapshot(parsed) : parsed;
-    } catch {
+    } catch (err) {
       // keep prior snapshot if reload failed
+      if (tell) throw err;
     } finally {
       if (gen === this.modelPickerGen) {
         this.modelPickerLoading = false;

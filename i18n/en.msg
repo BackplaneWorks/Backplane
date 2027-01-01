@@ -2721,6 +2721,7 @@ gpui.picker.speed.normal.only = {model} runs at Normal speed only
 gpui.picker.favorites = Favorites
 gpui.picker.favorite.add = Add to favorites
 gpui.picker.favorite.remove = Remove from favorites
+model.favorites.none = No favorites yet: star models in the picker
 gpui.speed.normal = Normal
 gpui.speed.fast = Fast
 gpui.speed.ultrafast = UltraFast

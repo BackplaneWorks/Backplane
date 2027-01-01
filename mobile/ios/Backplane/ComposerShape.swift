@@ -13,7 +13,8 @@ struct ComposerShape: Equatable {
     /// The model's name and use on a chip; its maker's mark alone; or a line of the + menu.
     enum Model { case chip, mark, menu }
 
-    static let markWidth: CGFloat = 420, chipWidth: CGFloat = 560
+    /// The mark's: a folded Duo, whose 466 pt screen leaves 382 beside its camera, has the model in reach (a tap the picker, held the favorites).
+    static let markWidth: CGFloat = 376, chipWidth: CGFloat = 560
     /// A button's or an empty field's height. The press area is 44 (`dTapSquare`): the row's padding and the gaps are its other 4 pt.
     static let item: CGFloat = 40, gap: CGFloat = 4, pad: CGFloat = 2
 

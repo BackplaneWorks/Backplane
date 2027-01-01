@@ -25,6 +25,7 @@ const PATHS: &[(&str, &str, &str)] = &[
     ("/assets/editor.js", "GET", "/assets/editor.js"),
     ("/assets/favicon-light.svg", "GET", "/assets/favicon-light.svg"),
     ("/assets/favicon.svg", "GET", "/assets/favicon.svg"),
+    ("/assets/favorite-models-menu.js", "GET", "/assets/favorite-models-menu.js"),
     ("/assets/mesh-worker.js", "GET", "/assets/mesh-worker.js"),
     ("/assets/mgmt.js", "GET", "/assets/mgmt.js"),
     ("/assets/notify.mp3", "GET", "/assets/notify.mp3"),

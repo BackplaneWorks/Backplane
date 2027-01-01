@@ -94,6 +94,7 @@ final class DataClient {
     private(set) var hasAttemptedConnect = false
     // the hub's restarts (feature `restarting`, HubRestart): what the connection strip shows, kept current by one timer
     private(set) var restartLine: HubRestart.Line = .usual
+    @ObservationIgnored private var favorites: [String: [DFavorite]] = [:]   // the starred models as last listed, by whose models they are (modelsPlace)
     @ObservationIgnored private var restarting: HubRestart.Note?   // the last hub.restarting since the last hello
     @ObservationIgnored private var hubBack: HubRestart.Note?      // hello.hubBack, as this connection joined
     @ObservationIgnored private var backShown = ""                  // the hubBack `at` already shown: once each
@@ -948,6 +949,7 @@ final class DataClient {
             if !onHome { downSince = nil }
             Task { await self.synchronise(g) }
             heardOffer(o["hubOffer"] as? String ?? "")
+            heardFavorites(o["favoriteModels"])
             noProvider = DNoProvider.of(o["noProvider"])
             if let s = o["notifySound"] as? Bool { notifySoundEnabled = s }
             if let v = o["notifySoundVolume"] as? Int { notifySoundVolume = max(0, min(100, v)) }
@@ -1843,6 +1845,8 @@ final class DataClient {
             }
         case "swarm":
             if let r = o["room"] as? String { swarmMoved[r, default: 0] += 1; swarmsMoved() }
+        case "favorites":
+            heardFavorites(o["favorites"])
         case "notifySound":
             if let s = o["notifySound"] as? Bool { notifySoundEnabled = s }
             if let v = o["notifySoundVolume"] as? Int { notifySoundVolume = max(0, min(100, v)) }
@@ -2651,6 +2655,34 @@ final class DataClient {
     func pick(_ id: String, action: String, value: String) async throws {
         let r: DThreadOpt = try await call("thread.pick", ["thread": id, "action": action, "value": value])
         if let t = r.thread { upsert(t) }
+    }
+    /// A model and its agent in one request: the same agent takes the model for its next turn, another one is a switch between turns (the hub refuses it
+    /// while a turn runs, and its words are the error). Effort and account stay the hub's to settle, as with the full picker's presses.
+    func switchModel(_ id: String, provider: String, model: String) async throws {
+        let r: DThreadOpt = try await call("thread.model", ["thread": id, "provider": provider, "model": model])
+        if let t = r.thread { upsert(t) }
+    }
+    // MARK: favorite models
+    /// Whose models a thread runs on: this hub's, or the linked machine's it lives on (`<link>~<id>`).
+    private func modelsPlace(_ id: String) -> String { usingKey + "|" + (id.contains("~") ? String(id.prefix { $0 != "~" }) : "") }
+    /// The favorites for a thread as last listed, the model it is on now marked; nil before the hub has listed any.
+    func favoriteRows(_ id: String) -> [FavoriteRow]? {
+        guard let f = favorites[modelsPlace(id)] else { return nil }
+        let t = threads.first { $0.id == id }
+        return FavoriteRow.list(f, provider: t?.provider ?? "", model: t?.model ?? "")
+    }
+    func loadFavorites(_ id: String) async throws {
+        let place = modelsPlace(id)
+        favorites[place] = try await picker(thread: id).favorites ?? []
+    }
+    /// Starred or not, on every machine and client (`models.favorites`).
+    func star(provider: String, model: String, on: Bool) async throws {
+        let _: DEmpty = try await call("models.favorite", ["provider": provider, "model": model, "on": on])
+    }
+    /// The stars changed, here or on another client: a list with others is asked for again at the next hold.
+    private func heardFavorites(_ keys: Any?) {
+        guard let keys = keys as? [String] else { return }
+        favorites = favorites.filter { $0.value.map(\.key) == keys }
     }
     func setPlanMode(_ id: String, target: DPlanMode.Target) async throws {
         let cur = threads.first(where: { $0.id == id })?.planMode

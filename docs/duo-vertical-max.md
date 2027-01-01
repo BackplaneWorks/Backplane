@@ -73,7 +73,7 @@ For a board twice as wide as it is high, fitted to the pane: 574 × 287 pt stack
 | The keyboard is up, a short screen, or 560 pt of width | +, the model, the field, the mic or Send in one row | 45 |
 | A tall phone at rest | the field, and under it +, the model by name, the mic and Send | 93 |
 
-- The model is a chip with its name from 560 pt, its maker's mark from 420, and a line of the + menu below that.
+- The model is a chip with its name from 560 pt, its maker's mark from 376 (the folded Duo has 382 beside its camera), and a line of the + menu below that. A tap opens the picker; held, it shows the favorite models, and the same finger slides onto one (docs/PHONE-DATA.md, Favorites).
 - The context colours the composer's top line at rest, which takes no height. While typing or on a short screen it is not drawn.
 - Buttons are drawn 40 pt high and pressed at 44: the row's padding and the gaps are the rest.
 - **On its side** the system keeps a navigation bar's buttons in the strip with the clock, at no height. A thread that reaches that strip uses the system's bar;

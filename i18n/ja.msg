@@ -2744,6 +2744,7 @@ gpui.picker.speed.normal.only = {model}は標準の速度でのみ動きます
 gpui.picker.favorites = お気に入り
 gpui.picker.favorite.add = お気に入りに追加
 gpui.picker.favorite.remove = お気に入りから外す
+model.favorites.none = お気に入りはまだありません。モデル一覧で星を付けてください
 gpui.speed.normal = 標準
 gpui.speed.fast = 高速
 gpui.speed.ultrafast = 超高速

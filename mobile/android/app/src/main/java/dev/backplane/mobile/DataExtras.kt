@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
@@ -22,6 +23,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -283,6 +285,7 @@ fun PickerSheet(thread: String?, choice: DNewThreadChoice, choose: (DNewThreadCh
                     else { val n = choice.set(s.action, c.value); choose(n); load(n) }
                 }
             }
+            val activeProvider = picker?.sections?.firstOrNull { it.action == "provider" }?.choices?.firstOrNull { it.on }?.value ?: ""
             picker?.sections?.forEach { s ->
                 val visibleChoices = if (s.action == "model") ModelFilter.filterChoices(s.choices, query) else s.choices
                 DMono(Tr.t(s.title).uppercase(), dfaint, 11, Modifier.padding(start = 14.dp, top = 14.dp, bottom = 4.dp))
@@ -293,14 +296,20 @@ fun PickerSheet(thread: String?, choice: DNewThreadChoice, choose: (DNewThreadCh
                 }
                 visibleChoices.forEach { c ->
                     val displayLabel = if (s.action == "effort") effortChoiceLabel(c, hasExplicitAuto) else Tr.t(c.label)
+                    // a model's star: the hub's own favorites, the ones the desktop shows and a hold on the composer's model lists
+                    val pv = if (s.action == "model" && c.value.isNotEmpty()) activeProvider else ""
+                    val starred = picker?.favorites?.takeIf { pv.isNotEmpty() }?.any { it.provider == pv && it.model == c.value }
                     Row(Modifier.fillMaxWidth().background(if (c.on) dcs.surfaceContainerHigh else Color.Transparent).clickable(enabled = c.ok) { press(s, c) }.heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 6.dp).testTag("pick.${s.action}.${c.value}"), verticalAlignment = Alignment.CenterVertically) {
                         DMono(if (c.on) "✓" else "", dcs.primary, 13, Modifier.width(24.dp))
                         if (s.action == "provider") { ProviderMark(c.value, 16.dp); Spacer(Modifier.width(8.dp)) }
-                        Column {
+                        Column(Modifier.weight(1f)) {
                             Text(streamed(displayLabel), color = if (c.ok) dcs.onSurface else dfaint, fontFamily = BpMono, fontSize = 13.sp)
                             if (!c.ok && c.why.isNotEmpty()) DMono(Tr.t(c.why), dfaint, 11)
                             if (c.ok && c.note.isNotEmpty()) DMono(Tr.t(c.note), dfaint, 11)
                             if (c.cost.isNotEmpty()) DMono(Tr.t(c.cost), dfaint, 11)
+                        }
+                        if (starred != null) IconButton({ scope.launch { try { DataClient.star(pv, c.value, !starred); load(choice) } catch (e: Exception) { err = e.message ?: "" } } }, Modifier.size(44.dp).testTag("star.$pv/${c.value}")) {
+                            Icon(if (starred) Icons.Default.Star else Icons.Default.StarBorder, if (starred) Msg.gpui_picker_favorite_remove else Msg.gpui_picker_favorite_add, tint = if (starred) dcs.primary else dfaint, modifier = Modifier.size(18.dp))
                         }
                     }
                 }

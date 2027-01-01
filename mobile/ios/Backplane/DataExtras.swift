@@ -153,6 +153,15 @@ struct DataPickerSheet: View {
             await load()
         }
     }
+    /// The agent whose models are listed, and the star beside one of them: the hub's own favorites, the ones the desktop shows and a hold on the composer's model lists.
+    private var provider: String { picker?.sections.first { $0.action == "provider" }?.choices.first { $0.on }?.value ?? "" }
+    private func star(_ c: DChoice) -> DStar? {
+        guard let stars = picker?.favorites, !provider.isEmpty, !c.value.isEmpty else { return nil }
+        let p = provider, on = stars.contains { $0.provider == p && $0.model == c.value }
+        return DStar(on: on, id: p + "/" + c.value) {
+            Task { do { try await client.star(provider: p, model: c.value, on: !on) } catch { self.error = error.localizedDescription; return }; await load() }
+        }
+    }
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
@@ -203,6 +212,7 @@ struct DataPickerSheet: View {
                                 return baseLabel
                             }()
                             let modelId = s.action == "model" ? (split.count > 1 ? split[1] : (c.value != baseLabel ? c.value : "")) : ""
+                            HStack(spacing: 0) {
                             Button { press(s, c) } label: {
                                 HStack(spacing: 10) {
                                     if s.action == "provider" { ProviderMark(provider: c.value, size: 18) }
@@ -218,6 +228,8 @@ struct DataPickerSheet: View {
                                 }.padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 48).contentShape(Rectangle())
                             }
                             .buttonStyle(.plain).disabled(!c.ok).accessibilityAddTraits(c.on ? .isSelected : []).accessibilityIdentifier("data.pick." + s.action + "." + c.value)
+                            if s.action == "model" { star(c) }
+                            }
                         }
                     }
                 }.padding(.bottom, 16)
@@ -226,6 +238,20 @@ struct DataPickerSheet: View {
         .background(BackplaneDesign.panel)
         .presentationDetents([.large]).presentationDragIndicator(.visible).dataSheet()
         .task { await load() }
+    }
+}
+
+/// A model row's star: one of the favorites, or not.
+private struct DStar: View {
+    let on: Bool
+    let id: String
+    let press: () -> Void
+    var body: some View {
+        Button(action: press) {
+            Image(systemName: on ? "star.fill" : "star").font(.system(size: 15)).foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.faint)
+                .frame(width: 48, height: 48).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(Tr.k(on ? "gpui.picker.favorite.remove" : "gpui.picker.favorite.add")).accessibilityIdentifier("data.star." + id)
     }
 }
 

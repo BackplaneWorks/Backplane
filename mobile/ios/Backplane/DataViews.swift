@@ -3292,27 +3292,25 @@ struct DataThreadView: View {
     @ViewBuilder private var modelIcon: some View {
         if client.has("picker") || thread?.chip.isEmpty == false {
             let pv = (thread?.provider).flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
-            Button { modelSheet = true } label: {
-                Group { if pv.isEmpty { Image(systemName: "sparkles").font(.system(size: 15)).foregroundStyle(BackplaneDesign.dim) } else { ProviderMark(provider: pv, size: 18) } }
-                    .frame(width: ComposerShape.item, height: ComposerShape.item).dbox(fill: BackplaneDesign.panel).dTapSquare(ComposerShape.item)
-            }
-            .buttonStyle(.plain).accessibilityLabel(streamed(Tr.ios_model_label(model: DThread.modelChip(chip)))).accessibilityIdentifier("data.thread.model")
+            modelChip(AnyView(Group { if pv.isEmpty { Image(systemName: "sparkles").font(.system(size: 15)).foregroundStyle(BackplaneDesign.dim) } else { ProviderMark(provider: pv, size: 18) } }
+                .frame(width: ComposerShape.item, height: ComposerShape.item).dbox(fill: BackplaneDesign.panel)
+                .accessibilityElement(children: .ignore).accessibilityLabel(streamed(Tr.ios_model_label(model: DThread.modelChip(chip))))), square: true)
         }
     }
     @ViewBuilder private var modelButton: some View {
         if client.has("picker") || thread?.chip.isEmpty == false {
             let pv = (thread?.provider).flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
             let modelLabel = DThread.modelChip(chip)
-            Button { modelSheet = true } label: {
-                HStack(spacing: 6) {
-                    if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
-                    ComposerModelLabel(label: modelLabel, resetAt: thread?.chipResetAt ?? 0, short: shape.row)
-                }
-                .padding(.horizontal, 10).frame(minHeight: ComposerShape.item).dbox(fill: BackplaneDesign.panel)
-                .dTapArea(height: ComposerShape.item)
+            modelChip(AnyView(HStack(spacing: 6) {
+                if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
+                ComposerModelLabel(label: modelLabel, resetAt: thread?.chipResetAt ?? 0, short: shape.row)
             }
-                .buttonStyle(.plain).accessibilityIdentifier("data.thread.model")
+            .padding(.horizontal, 10).frame(minHeight: ComposerShape.item).dbox(fill: BackplaneDesign.panel)))
         }
+    }
+    /// A tap opens the full picker; held, the favorites come up under the same finger (FavoriteModelsMenu.swift).
+    private func modelChip(_ drawn: AnyView, square: Bool = false) -> FavoriteModelsChip {
+        FavoriteModelsChip(client: client, thread: id, drawn: drawn, square: square, full: { modelSheet = true }, said: { notice = $0 })
     }
     private var draftBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty && !photos.busy && !hasSelection }
     /// The mic and Send (Stop while a turn runs and there is nothing to send), as icons; a command's or the plan's Send has its word.
