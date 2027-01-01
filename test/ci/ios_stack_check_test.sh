@@ -27,7 +27,7 @@ case $c in
     if [ "$2" = --console-pty ]; then
       echo $$ > "$S/pid-$3"
       if [ -n "${SIMCTL_CHILD_BACKPLANE_LINK:-}" ]; then
-        echo "Backplane open cached=true"
+        [ "${MISSING:-}" = cached ] || echo "Backplane open cached=true"
         [ "${MISSING:-}" = rich ] || echo "BP stack rich thread"
         ready=paired
       else
@@ -44,9 +44,21 @@ case $c in
       rm -f "$S/background-$2"
       echo "$3: ${REPLACEMENT:-$(cat "$S/pid-$2")}"
     fi ;;
-  spawn) echo "$(cat "$S/pid-$2") 0 UIKitApplication:dev.backplane.gpui[fixture]" ;;
+  spawn)
+    pid=$(cat "$S/pid-$2")
+    if [ "$3" = log ]; then
+      case "$*" in *"processIdentifier == $pid") echo "app log for fixture"; echo "Backplane open cached=true";; *) exit 1;; esac
+    else
+      echo "$pid 0 UIKitApplication:dev.backplane.gpui[fixture]"
+    fi ;;
 esac
 exit 0
+X
+cat > "$T/bin/sample" <<'X'
+#!/bin/sh
+[ "$1" = "$(cat "$S"/pid-*)" ] && [ "$4" = -file ] || exit 1
+[ "${MISSING:-}" != heartbeat ] || exit 1
+printf 'private header\nCall graph:\n  main-thread fixture /Users/example/private-source\nBinary Images:\nprivate images\n' > "$5"
 X
 cat > "$T/bin/vmmap" <<'X'
 #!/bin/sh
@@ -62,6 +74,13 @@ check() {
   why=
   [ "$got" = "$want" ] || why="ended with $got, not $want"
   grep -q -- "$text" "$S/out" || why="$why; no '$text'"
+  if [ "$name" = missing-cached ]; then
+    grep -q 'main-thread fixture' "$S/out" && grep -q 'app log for fixture' "$S/out" || why="$why; missing timeout diagnostics"
+    ! grep -q 'private' "$S/out" || why="$why; private sample details"
+  fi
+  if [ "$name" = hung-app ]; then
+    grep -q 'App sample unavailable' "$S/out" || why="$why; missing sample failure"
+  fi
   [ "$made" = "$creates" ] || why="$why; $made simulators made, not $creates"
   [ "$gone" -ge "$made" ] || [ "${vars[0]}" = HANG=create:Phone:1 ] || why="$why; $gone of $made simulators deleted"
   while read -r p; do ! kill -0 "$p" 2>/dev/null || why="$why; a hung call still runs"; done < "$S/hung"
@@ -78,6 +97,7 @@ check delete-hangs-twice 1 "hung twice" 2 HANG=shutdown:Phone:9 -- Phone &
 check too-deep-is-not-tried-again 1 "over 640" 1 USED=900 -- Phone &
 check too-deep-then-a-hang 1 "over 640" 1 USED=900 HANG=terminate:Phone:1 -- Phone &
 check missing-rich-thread 1 "timed out waiting for BP stack rich thread" 1 MISSING=rich -- Phone &
+check missing-cached 1 "timed out waiting for Backplane open cached=true" 1 MISSING=cached -- Phone &
 check hung-app 1 "timed out waiting for BP stack ready fresh" 1 MISSING=heartbeat -- Phone &
 check lost-warm-process 1 "lost the warm process" 1 REPLACEMENT=0 -- Phone &
 check does-not-install 1 "does not install" 1 BROKEN=install -- Phone &
