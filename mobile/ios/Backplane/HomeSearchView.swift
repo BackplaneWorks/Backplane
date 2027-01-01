@@ -316,38 +316,54 @@ struct HomeSearchResultsView: View {
 }
 
 /// Reusable pill search field built on DesignKit for thumb-reachable bottom bars or top search chrome.
+/// Auto-focuses on appear (`autoFocus`) and always offers Cancel when `onCancel` is provided so an empty search can be dismissed.
 struct HomeSearchBar: View {
     @Binding var text: String
+    var autoFocus: Bool = true
     var onCancel: (() -> Void)? = nil
     @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: Kit.Space.small) {
-            Image(systemName: "magnifyingglass")
-                .font(.body.weight(.medium))
-                .foregroundStyle(Kit.secondary)
-                .accessibilityHidden(true)
+            HStack(spacing: Kit.Space.small) {
+                Image(systemName: "magnifyingglass")
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Kit.secondary)
+                    .accessibilityHidden(true)
 
-            TextField(Tr.k("ios.search.field"), text: $text)
-                .font(Kit.TypeRole.row)
-                .foregroundStyle(Kit.ink)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .focused($focused)
-                .frame(minHeight: Kit.touch)
-                .accessibilityIdentifier("data.search")
+                TextField(Tr.k("ios.search.field"), text: $text)
+                    .font(Kit.TypeRole.row)
+                    .foregroundStyle(Kit.ink)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .focused($focused)
+                    .frame(minHeight: Kit.touch)
+                    .accessibilityIdentifier("data.search")
 
-            if !text.isEmpty {
-                KitIconButton(symbol: "xmark.circle.fill", label: Tr.t("Clear"), tint: Kit.secondary) {
-                    text = ""
-                    onCancel?()
+                if !text.isEmpty {
+                    KitIconButton(symbol: "xmark.circle.fill", label: Tr.t("Clear"), tint: Kit.secondary) {
+                        text = ""
+                    }
+                    .accessibilityIdentifier(onCancel == nil ? "data.search.cancel" : "data.search.clear")
                 }
+            }
+            .padding(.leading, Kit.Space.medium)
+            .padding(.trailing, text.isEmpty ? Kit.Space.medium : Kit.Space.tight)
+            .background(Kit.well, in: Capsule(style: .continuous))
+
+            if let onCancel {
+                Button(Tr.t("Cancel")) {
+                    text = ""
+                    focused = false
+                    onCancel()
+                }
+                .buttonStyle(.kitPlain)
                 .accessibilityIdentifier("data.search.cancel")
             }
         }
-        .padding(.leading, Kit.Space.medium)
-        .padding(.trailing, text.isEmpty ? Kit.Space.medium : Kit.Space.tight)
-        .background(Kit.well, in: Capsule(style: .continuous))
+        .onAppear {
+            if autoFocus { focused = true }
+        }
     }
 }
