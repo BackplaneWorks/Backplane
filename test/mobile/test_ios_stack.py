@@ -17,6 +17,11 @@ class StackPolicy(unittest.TestCase):
         self.assertFalse(list(policy["scan"](source % ("/*" + modifiers + "*/"))))
         self.assertFalse(list(policy["scan"](source.replace("some View", "AnyView") % modifiers)))
 
+    def test_chain_inside_navigation(self):
+        screen = "struct Inbox: View { var body: some View { NavigationStack { Text(title)%s } } }"
+        self.assertFalse(list(policy["scan"](screen % (".padding()" * 16))))
+        self.assertTrue(list(policy["scan"](screen % (".padding()" * 17))))
+
     def test_conditional_chain_in_extension(self):
         modifiers = ".padding()\n" * 10
         for header in ["struct InboxScreen: View", "extension DataThreadView"]:
