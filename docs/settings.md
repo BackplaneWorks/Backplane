@@ -78,7 +78,7 @@ Settings → General → Resume after a memory stop (`halt.resume`, off by defau
 
 Settings → Labs offers **Install** for experimental Backplane-eCAD. Confirm to download it alongside regular Backplane KiCad, the default. When both are installed, **Go back to** the regular version and **Use Backplane-eCAD** switch between them without downloading again. The `kicad.engine` options are `auto` (use Backplane-eCAD when installed), `blood` and `legacy` (regular KiCad).
 
-Backplane-eCAD 18.4 packages target Linux x86_64, Apple Silicon and Windows x86_64 and include ngspice. The install prompt says where results can still differ from KiCad's.
+Backplane-eCAD 18.5 packages target Linux x86_64, Apple Silicon and Windows x86_64 and include ngspice. The install prompt says where results can still differ from KiCad's.
 
 ## Suggest the next prompt
 
