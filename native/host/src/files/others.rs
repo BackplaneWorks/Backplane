@@ -143,3 +143,14 @@ pub async fn design(hub: &Arc<Hub>, th: &str, cwd: &str, why: &str, mut body: St
     }
     body
 }
+
+pub async fn context(hub: &Arc<Hub>, th: &str, mut tasks: String) -> String {
+    let Some(dir) = super::root_of(hub,th).await else { return tasks };
+    let other = active(hub,th,&dir.to_string_lossy()).await;
+    if !other.is_empty() {
+        if !tasks.is_empty() { tasks.push_str("\n\n") }
+        let verb = if other.len()==1 { "is" } else { "are" };
+        tasks.push_str(&format!("{} {verb} working here, do not overwrite files you have not read again just before writing.", names(&other)));
+    }
+    tasks
+}
