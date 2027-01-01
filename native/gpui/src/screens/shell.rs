@@ -443,15 +443,16 @@ fn tab(l: &Look, id: String, icon: &'static str, label: String, on: bool, first:
         .when(on && !l.st().underline, |d| {
             let (r, low) = (px(t.tab_round), t.tab_foot > 0.5);
             let top_in = if t.tab_round > 0. || low { px(1.) } else { px(0.) };
-            let line = div().absolute().left(px(1. + t.tab_inset)).right(px(1. + t.tab_inset)).h(px(t.tab_line)).bg(l.c("accent"));
+            let left_in = if first { px(0.) } else { px(1.) };
+            let line = div().absolute().left(left_in + px(t.tab_inset)).right(px(1. + t.tab_inset)).h(px(t.tab_line)).bg(l.c("accent"));
             let glow = (t.tab_glow > 0.).then(|| {
                 let a = l.c("accent");
                 let alpha = (t.tab_glow * if l.light { 0.65 } else { 1. }).clamp(0., 1.);
                 let wash = linear_gradient(if low { 0. } else { 180. }, linear_color_stop(a.opacity(alpha), 0.), linear_color_stop(a.opacity(0.), 0.85));
-                div().absolute().top(top_in).left(px(1.)).right(px(1.)).bottom_0().rounded_t(r).bg(wash)
+                div().absolute().top(top_in).left(left_in).right(px(1.)).bottom_0().rounded_t(r).bg(wash)
             });
             d.child(div().absolute().inset_0().rounded_t(r).bg(l.seam())
-                .child(div().absolute().top(top_in).left(px(1.)).right(px(1.)).bottom_0().rounded_t(r).bg(l.grad(l.lit("panel", t.tab_top), l.lit(theme::ground(), t.tab_low))))
+                .child(div().absolute().top(top_in).left(left_in).right(px(1.)).bottom_0().rounded_t(r).bg(l.grad(l.lit("panel", t.tab_top), l.lit(theme::ground(), t.tab_low))))
                 .children(glow)
                 .when(t.tab_line > 0., |d| d.child(if low { line.bottom_0() } else { line.top_0() })))
         })

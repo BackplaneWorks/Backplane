@@ -118,13 +118,13 @@ fn on(accent: u32) -> u32 { let dark = back(Hsla { l: 0.05, ..hsl(accent) }); if
 /// Curated accent palette shared by Settings, the Theme panel, and the Studio app icon.
 pub const ACCENTS: [(&str, &str, u32); 8] = [
     ("orange", "Orange", 0xff6a00), // i18n-ok: drawn through trs
-    ("amber", "Amber", 0xf59e0b),   // i18n-ok: drawn through trs
-    ("red", "Red", 0xf04444),       // i18n-ok: drawn through trs
-    ("pink", "Pink", 0xec4899),     // i18n-ok: drawn through trs
-    ("purple", "Purple", 0x8b5cf6), // i18n-ok: drawn through trs
-    ("blue", "Blue", 0x3b82f6),     // i18n-ok: drawn through trs
-    ("cyan", "Cyan", 0x06b6d4),     // i18n-ok: drawn through trs
-    ("green", "Green", 0x22c55e),   // i18n-ok: drawn through trs
+    ("amber", "Amber", 0xffc000),   // i18n-ok: drawn through trs
+    ("red", "Red", 0xff2a3c),       // i18n-ok: drawn through trs
+    ("pink", "Pink", 0xff2494),     // i18n-ok: drawn through trs
+    ("purple", "Purple", 0x963cff), // i18n-ok: drawn through trs
+    ("blue", "Blue", 0x148aff),     // i18n-ok: drawn through trs
+    ("cyan", "Cyan", 0x00e0ff),     // i18n-ok: drawn through trs
+    ("green", "Green", 0x00e866),   // i18n-ok: drawn through trs
 ];
 
 /// Resolves an accent choice (preset id like `"blue"` or `"#rrggbb"`) to its RGB value; `""` / `"orange"` returns `None` (theme default).

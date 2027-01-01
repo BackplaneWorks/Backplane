@@ -113,20 +113,20 @@ fn mix_rgb(a: u32, b: u32, t: f32) -> u32 {
 fn studio_rendered(accent_rgb: u32) -> Option<Rendered> {
     Some(match accent_rgb {
         0xff6a00 => Rendered::StudioOrange,
-        0xf59e0b => Rendered::StudioAmber,
-        0xf04444 => Rendered::StudioRed,
-        0xec4899 => Rendered::StudioPink,
-        0x8b5cf6 => Rendered::StudioPurple,
-        0x3b82f6 => Rendered::StudioBlue,
-        0x06b6d4 => Rendered::StudioCyan,
-        0x22c55e => Rendered::StudioGreen,
+        0xffc000 => Rendered::StudioAmber,
+        0xff2a3c => Rendered::StudioRed,
+        0xff2494 => Rendered::StudioPink,
+        0x963cff => Rendered::StudioPurple,
+        0x148aff => Rendered::StudioBlue,
+        0x00e0ff => Rendered::StudioCyan,
+        0x00e866 => Rendered::StudioGreen,
         _ => return None,
     })
 }
 
 /// Pure resolver from `(icon_id, editor_shell, accent_rgb)` to concrete icon colors + Apple Icon Composer render.
 /// - `auto`: uses `studio` when Studio mode (`editor_shell`) is active, `classic` otherwise.
-/// - `studio`: bright accent mark on a matte dark squircle subtly tinted by the active accent (orange by default).
+/// - `studio`: bright accent mark on a vibrant color-matched squircle driven by the active accent (orange by default).
 pub fn resolve(icon_id: &str, editor_shell: bool, accent_rgb: u32) -> IconSpec {
     let id = match icon_id {
         "" | "auto" => if editor_shell { "studio" } else { "classic" },
@@ -135,13 +135,13 @@ pub fn resolve(icon_id: &str, editor_shell: bool, accent_rgb: u32) -> IconSpec {
     match id {
         "studio" => IconSpec {
             rendered: studio_rendered(accent_rgb),
-            top: mix_rgb(0x141518, accent_rgb, 0.14),
-            bot: mix_rgb(0x07080a, accent_rgb, 0.06),
-            lip: mix_rgb(0x040507, accent_rgb, 0.04),
+            top: mix_rgb(0x101116, accent_rgb, 0.56),
+            bot: mix_rgb(0x06070a, accent_rgb, 0.24),
+            lip: mix_rgb(0x040507, accent_rgb, 0.14),
             rim: accent_rgb,
-            rim_alpha: 0.28,
-            glow: Some((accent_rgb, 0.24)),
-            mark: mix_rgb(accent_rgb, 0xffffff, 0.06),
+            rim_alpha: 0.42,
+            glow: Some((accent_rgb, 0.34)),
+            mark: mix_rgb(accent_rgb, 0xffffff, 0.22),
         },
         "blueprint" => IconSpec {
             rendered: Some(Rendered::Blueprint),
@@ -559,7 +559,7 @@ mod tests {
         let r_top = (orange_studio.top >> 16) & 0xff;
         let b_top = orange_studio.top & 0xff;
         assert!(r_top > b_top + 15, "orange Studio icon background should carry a warm orange tint: {:06x}", orange_studio.top);
-        let blue_studio = resolve("studio", true, 0x3b82f6);
+        let blue_studio = resolve("studio", true, 0x148aff);
         assert_eq!(blue_studio.rendered, Some(Rendered::StudioBlue));
         assert!((blue_studio.top & 0xff) > ((blue_studio.top >> 16) & 0xff), "blue Studio icon background should carry a cool blue tint");
         // Custom arbitrary accent falls back to dynamic vector rendering.

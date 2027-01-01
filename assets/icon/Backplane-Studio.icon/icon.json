@@ -1,8 +1,8 @@
 {
   "fill": {
     "linear-gradient": [
-      "srgb:0.20784,0.12941,0.08235,1.00000",
-      "srgb:0.08627,0.05490,0.03529,1.00000"
+      "srgb:0.61961,0.20784,0.00000,1.00000",
+      "srgb:0.23922,0.06667,0.00000,1.00000"
     ]
   },
   "groups": [
@@ -13,7 +13,7 @@
           "name": "frame",
           "image-name": "frame.svg",
           "glass": true,
-          "opacity": 0.88,
+          "opacity": 0.94,
           "position": {
             "scale": 1.04,
             "translation-in-points": [
@@ -26,12 +26,12 @@
       "lighting": "individual",
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.52
+        "opacity": 0.48
       },
       "specular": true,
       "translucency": {
         "enabled": true,
-        "value": 0.22
+        "value": 0.08
       }
     },
     {
@@ -40,34 +40,6 @@
         {
           "name": "card-back",
           "image-name": "card-back.svg",
-          "glass": true,
-          "opacity": 0.93,
-          "position": {
-            "scale": 1.04,
-            "translation-in-points": [
-              0,
-              0
-            ]
-          }
-        }
-      ],
-      "lighting": "individual",
-      "shadow": {
-        "kind": "neutral",
-        "opacity": 0.52
-      },
-      "specular": true,
-      "translucency": {
-        "enabled": true,
-        "value": 0.22
-      }
-    },
-    {
-      "name": "card-mid",
-      "layers": [
-        {
-          "name": "card-mid",
-          "image-name": "card-mid.svg",
           "glass": true,
           "opacity": 0.97,
           "position": {
@@ -82,12 +54,40 @@
       "lighting": "individual",
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.52
+        "opacity": 0.48
       },
       "specular": true,
       "translucency": {
         "enabled": true,
-        "value": 0.22
+        "value": 0.08
+      }
+    },
+    {
+      "name": "card-mid",
+      "layers": [
+        {
+          "name": "card-mid",
+          "image-name": "card-mid.svg",
+          "glass": true,
+          "opacity": 0.99,
+          "position": {
+            "scale": 1.04,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.48
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.08
       }
     },
     {
@@ -110,12 +110,12 @@
       "lighting": "individual",
       "shadow": {
         "kind": "neutral",
-        "opacity": 0.52
+        "opacity": 0.48
       },
       "specular": true,
       "translucency": {
         "enabled": true,
-        "value": 0.22
+        "value": 0.08
       }
     }
   ],
