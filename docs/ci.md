@@ -121,9 +121,10 @@ What changed, and what it removes:
 - **Caches that are never uploaded or downloaded.** On our machines `.github/actions/rust-env` sets `RUSTC_WRAPPER=sccache` with a directory on the
   machine's disk, shared by its runners, and links each crate's `target/` to a directory of that runner's own. The next job starts from a warm
   `target/` (cargo rebuilds what changed), there is no tarball to restore or save, no 10 GB budget and no eviction: the 41-minute cold macOS build
-  cannot happen. The iOS job's DerivedData stays on the Mac the same way (`BP_CI_CACHE/ios-dd`).
+  cannot happen. The iOS job keeps its SDK and module caches under `BP_CI_CACHE/ios-dd` on the Mac and removes the build products,
+  test results, logs and index after each job, including failures.
 - **Untouched stacks do not run.** `scripts/ci-plan.py` maps a pull request's changed paths to seven stacks (host, gpui, browser, guard, android,
-  windows, ios); a docs-only pull request runs `plan`, `author` and `check`. It reads the change from git (`git diff HEAD^1 HEAD` on the merge
+  windows, ios); a docs-only pull request runs `plan`, `author`, the lightweight `ios` plan validation and `check`. It reads the change from git (`git diff HEAD^1 HEAD` on the merge
   commit, two commits fetched), so it costs no API quota and no third-party action decides anything. When the change cannot be listed, everything
   runs. Try a change by hand: `git diff --name-only origin/main... | scripts/ci-plan.py --event pull_request --paths -`.
 - **Fast pull-request gate, full main gate.** A pull request runs its stacks; a push to main runs all of them, the backstop for whatever a path rule
@@ -168,6 +169,21 @@ Read from `pingdotgg/t3code` at commit `6592bfc5e8fc3ef9e168e0a714ed82449e1a68db
 Not taken: Blacksmith's hosted runners and sticky disks (we have the hardware), Vite+/pnpm/Turbo caches (there is no JavaScript workspace in this
 tree), and `pull_request_target` helpers (not used here at all, and the workflow check keeps it that way).
 
+## Required iOS check
+
+The GitHub Actions `ios` job runs on every main push and on PRs touching the app,
+wire format, catalogs, fixtures or gate inputs. `scripts/land.sh` checks that
+result on the pushed SHA even when overriding a review requirement. A pending
+check releases the land lock. Only an explicit success counts.
+A rebase requires a result on the new head. Each wait allows three hours
+including queue time, with LAND_TRIES waits at most (default three).
+
+The automatic uploader can start before CI finishes. Every entry point goes
+through `mobile/ios/build.sh archive`, which runs the same
+`scripts/mobile/ios-ship-gate.sh` as CI before signing. The archive job stages
+its own copy so another upload or simulator build cannot replace the tested
+sources. See [the iOS build guide](ios-build.md) for the device matrix.
+
 ## TestFlight
 
 `testflight.yml` uploads the iOS app with nobody touching it:
@@ -177,7 +193,7 @@ tree), and `pull_request_target` helpers (not used here at all, and the workflow
   burst of merges becomes one upload of the last tip.
 - **Where**: the Mac's signing runner (`backplane-signing`). The workflow is off until the repo variable `TESTFLIGHT_RUNNER` names that label:
   `gh variable set TESTFLIGHT_RUNNER -b backplane-signing -R BackplaneWorks/Backplane`. The runner is a launchd agent, so it stays on.
-- **Tests first**: `scripts/mobile/ios-unit-tests.sh` (the three catalog checks and the app's unit tests, what `ci.yml`'s ios job runs) before
+- **Tests first**: `scripts/mobile/ios-unit-tests.sh` (SwiftUI policy, catalog checks and unit tests) before
   anything is archived. A tag or a run by hand on a tree that fails them stops there and spends no build number.
 - **What it runs**: `scripts/ios-archive.sh upload` with `IOS_ARCHIVE_LOCAL=1` (this machine is the Mac; nothing goes over ssh). It waits on the
   Mac's build lock, archives, signs, and exports with `destination=upload` (`mobile/ios/build.sh archive`).

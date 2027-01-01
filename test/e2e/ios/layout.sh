@@ -4,7 +4,7 @@
 #   layout.sh [--sims "iPhone 16,iPad (10th generation)"] [--orient portrait,landscape] [--text L,XXXL,AX3]      (on the Mac, under the mac-heavy lock; never on a phone)
 # env: HUB_HOST HUB_PORT HUB_TOKEN_FILE (a fixture hub, serve-fixture.mjs on a remote Linux host), OUT (default ./layout-out), APP (the built Backplane.app), E2E_DD.
 # Writes $OUT/<sim>/<orient>-<text>/layout-<screen>.{json,png}, $OUT/findings.json (ios_check's), $OUT/report.md; exit 1 when a finding is new (ios-known.json).
-# NOT RUN on this branch: written on a Linux desktop; the Mac mini's jobs wait for its owner (see docs/e2e/SIZES.md).
+# A failed XCUITest or a missing chat or keyboard capture also fails the size check.
 set -u
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 HERE=$(cd "$(dirname "$0")" && pwd); LAYOUT=$HERE/../layout
@@ -37,7 +37,15 @@ for sim in $SIMS; do
     TEST_RUNNER_LAYOUT_ORIENT=$o TEST_RUNNER_LAYOUT_TEXT=$(cat_of $t) \
     xcodebuild test-without-building -resultBundlePath "$d/layout.xcresult" -project "$HERE/E2E.xcodeproj" -scheme BackplaneE2E -sdk iphonesimulator \
       -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO -only-testing:"BackplaneE2E/LayoutAudit/testLayout" > "$d/xcodebuild.log" 2>&1
-    echo "$sim $o $t: xcodebuild exit $?"
+    result=$?
+    echo "$sim $o $t: xcodebuild exit $result"
+    [ "$result" = 0 ] || missed=1
+    for screen in home thread composer-keyboard; do
+      if [ ! -s "$d/layout-$screen.json" ] || [ ! -s "$d/layout-$screen.png" ]; then
+        echo "$sim $o $t: missing $screen capture" >&2
+        missed=1
+      fi
+    done
   done; done
   xcrun simctl shutdown "$udid" 2>/dev/null
   IFS=,

@@ -49,6 +49,12 @@ printf 'native/guard/src/appkeep.rs\n' > "$tmp/appkeep"
 t host=false gpui=false browser=false guard=false android=false windows=false ios=false -- --event pull_request "${T[@]}" --paths "$tmp/docs"
 t host=true windows=true gpui=false ios=false android=false guard=false browser=false -- --event pull_request "${T[@]}" --paths "$tmp/host"
 t ios=true host=false gpui=false android=false -- --event pull_request "${T[@]}" --paths "$tmp/ios"
+for input in mobile/ios/Shared/HubWire.swift mobile/ios/Backplane.xcodeproj/project.pbxproj mobile/shared/schema.json schema/data.json \
+  native/host/src/data/positional.rs native/host/src/wire_dict.rs native/host/src/present/badge.rs native/host/src/wire/mod.rs \
+  scripts/mobile/ios-ship-gate.sh scripts/check-ios-stack.py scripts/ios-archive.sh scripts/ios-testflight-auto.sh \
+  test/ci/ios_stack_check_test.sh .github/workflows/testflight.yml scripts/i18n-ios.py test/e2e/ios/stack/open-thread.json test/fixtures/skill_pills.json; do
+  printf '%s\n' "$input" > "$tmp/input"; t ios=true "${M/on_macos/on_ios}" -- --event pull_request "${T[@]}" --paths "$tmp/input"
+done
 t ios=true android=true gpui=true host=false -- --event pull_request "${T[@]}" --paths "$tmp/i18n"
 t gpui=true guard=true host=false -- --event pull_request "${T[@]}" --paths "$tmp/appkeep"
 t host=true gpui=true browser=true guard=true android=true windows=true ios=true -- --event pull_request "${T[@]}" --paths "$tmp/wf"
