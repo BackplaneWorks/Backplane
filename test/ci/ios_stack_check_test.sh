@@ -82,4 +82,34 @@ check hung-app 1 "timed out waiting for BP stack ready fresh" 1 MISSING=heartbea
 check lost-warm-process 1 "lost the warm process" 1 REPLACEMENT=0 -- Phone &
 check does-not-install 1 "does not install" 1 BROKEN=install -- Phone &
 wait
-[ ! -e "$T/bad" ]
+[ ! -e "$T/bad" ] || exit 1
+
+# XCTest can lose the whole Simulator while setting up automation. Preserve the
+# failing exit code even when the result bundle is absent or reports a pass.
+cat > "$T/bin/xcodebuild" <<'X'
+#!/bin/sh
+echo test >> "$S/builds"
+exit "$BUILD_RC"
+X
+cat > "$T/bin/xcrun" <<'X'
+#!/bin/sh
+case "$1 $2" in
+  'simctl create') echo device ;;
+  'simctl delete') echo deleted >> "$S/cleanup" ;;
+  'xcresulttool get') echo "summary requested" >&2; echo "$SUMMARY"; exit "$SUMMARY_RC" ;;
+esac
+X
+chmod +x "$T/bin/xcodebuild" "$T/bin/xcrun"
+ui_failure() {
+  export S="$T/$1"; mkdir "$S"
+  env PATH="$T/bin:$PATH" BUILD_RC="$2" SUMMARY_RC="$3" SUMMARY="$4" sh scripts/mobile/ios-ui-check.sh "$S" > "$S/out" 2>&1
+  got=$?
+  if [ "$got" != "$5" ] || ! grep -q 'summary requested' "$S/out" ||
+     [ "$(cat "$S/builds")" != test ] || [ "$(cat "$S/cleanup")" != deleted ]; then
+    echo "FAIL $1: exit $got"; cat "$S/out"; exit 1
+  fi
+  echo "ok   $1"
+}
+ui_failure runner-exit 65 0 '{"passedTests":3,"skippedTests":0,"failedTests":0}' 65
+ui_failure no-result 65 1 '' 65
+ui_failure skipped-ui 0 0 '{"passedTests":2,"skippedTests":1,"failedTests":0}' 1
