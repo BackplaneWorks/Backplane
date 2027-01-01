@@ -1,6 +1,6 @@
 # Store checkpoints and bounded views
 
-`events.jsonl` is authoritative. The hub takes its exclusive home lock before
+`events.jsonl` is authoritative. (How a commit to it is made durable: [COMMIT-JOURNAL.md](COMMIT-JOURNAL.md).) The hub takes its exclusive home lock before
 opening or replacing `store.db`. Startup validates the schema, codec, numbered
 facts, byte offset, ordinal and log identity. A compatible store catches up from
 its applied byte offset in complete-line batches; an incompatible cache is

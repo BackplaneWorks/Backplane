@@ -107,6 +107,8 @@ pub fn on_exit() {
     crate::files::kicad::embed::shutdown_all();
     crate::solidcraft::embed::shutdown_all();
     crate::agents::proc::shutdown_all();
+    // Last, so what the shutdown itself wrote is in it.
+    if let Some(hub) = HUB.get().and_then(Weak::upgrade) { if let Err(e) = hub.store.settle() { eprintln!("backplane-hub: the log's journal stays for the next start: {e}"); } }
 }
 
 /// Whether `/proc/<pid>/cmdline` bytes belong to `fresh-watch.sh`.
