@@ -341,7 +341,14 @@ fn cut_here(top: &str) -> Option<(String, usize)> { super::super::swap::cut(Path
     let other = fs::OpenOptions::new().write(true).open(side.join("lock")).unwrap(); other.try_lock().unwrap(); assert_eq!(cut_here(&top), None);
     let e = restore(&top, "t", &snap_ref("t", 1), "t", true).await.unwrap_err(); assert!(e.contains("another Backplane is restoring"), "{e}"); assert_eq!(disk(&d), now); other.unlock().unwrap(); assert!(put_cut_back(&top).await.unwrap() > 0);
     // said once, whatever folder of the project the thread is in
-    assert!(killed(&top, "the_restore_that_is_killed", 18)); let f = [top.clone(), format!("{top}/new"), "/nowhere".into()].into_iter().collect(); assert_eq!(cut_restores(&f).len(), 1); assert!(cut_restores(&f).is_empty() && is_cut(&top));
+    assert!(killed(&top, "the_restore_that_is_killed", 18)); let f = [top.clone(), format!("{top}/new"), "/nowhere".into()].into_iter().collect(); assert_eq!(cut_restores(&f).len(), 1); assert!(cut_restores(&f).is_empty() && cut_here(&top).is_some());
+}
+/// Two worktrees whose names in git differ in a no-break space at the end only: each has its own git folder, however it is asked for.
+#[cfg(unix)] #[tokio::test] async fn a_worktrees_git_folder_is_never_another_ones() {
+    let d = crate::plat::tmp::dir("undo-nbsp"); let top = every_kind(&d).await;
+    let (odd, plain, code) = (format!("{top}/wt/code\u{a0}"), format!("{top}/wt/plain"), format!("{top}/wt/code"));
+    git(&d, &["worktree", "add", "-q", "--detach", &odd]); git(&d, &["worktree", "move", &odd, &plain]); git(&d, &["worktree", "add", "-q", "--detach", &code]);
+    for (w, name) in [(&plain, "code\u{a0}"), (&code, "code")] { for g in [git_dir_fast(w).await.unwrap(), git::own_git_dir(w).await.unwrap()] { assert!(g.ends_with(&format!("/worktrees/{name}")), "{w}: {g:?}") } }
 }
 
 /// A disk of 8 MB that is really full, with less or more room left (Linux, where a user may mount one for itself; elsewhere the failing steps stand for it).

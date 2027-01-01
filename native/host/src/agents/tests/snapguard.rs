@@ -194,7 +194,8 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     #[cfg(unix)] { let (odd, plain, code) = (at(&work, "code\u{a0}"), at(&work, "ordinary"), at(&work, "code")); let p = |d: &std::path::Path| d.to_string_lossy().into_owned(); let third = "t1700006002-8"; hub.commit(&json!({"$":"ThreadCreated","id":third,"project":"p1","title":"W","env":"worktree","branch":"o","worktree":p(&plain),"provider":"claude","model":"","at":1700006002})).await.unwrap();
         git_out(&work, &["worktree", "add", "-q", "-b", "odd", &p(&odd)]); git_out(&work, &["worktree", "move", &p(&odd), &p(&plain)]); revert(third, &plain).await; set(third, "").await; refused(&restore(third, "-1").await, third, 1, "was in the worktree code%C2%A0, and this thread now works in the project's main folder"); still("the name alone");
         git_out(&work, &["worktree", "add", "-q", "-b", "code", &p(&code)]); set(third, &p(&code)).await; refused(&restore(third, "-1").await, third, 1, "was in the worktree code%C2%A0, and this thread now works in the worktree code."); assert_eq!(read(&code, "a.txt"), "one\n");
-        set(third, &p(&plain)).await; let said = restore(third, "-1").await; assert!(said.contains("Restored the project to before revert 1"), "{said}"); assert_eq!(read(&plain, "a.txt"), format!("own of {third}\n")); }
+        set(third, &p(&plain)).await; let theirs = work.join(".git/worktrees/code/backplane-undo/o/0"); std::fs::create_dir_all(theirs.parent().unwrap()).unwrap(); std::fs::write(&theirs, "code's own").unwrap();
+        let said = restore(third, "-1").await; assert!(said.contains("Restored the project to before revert 1"), "{said}"); assert_eq!(std::fs::read_to_string(&theirs).ok().as_deref(), Some("code's own"), "the restore worked in the other worktree's folder"); assert_eq!(read(&plain, "a.txt"), format!("own of {third}\n")); }
     // removed for good
     std::fs::write(moved.join("a.txt"), "one\n").unwrap(); revert(th, &moved).await; git_out(&work, &["worktree", "remove", "--force", &moved.to_string_lossy()]); assert!(!moved.exists());
     refused(&restore(th, "").await, th, 2, "this thread's folder is not there any more"); still("removed"); assert!(!moved.exists());
@@ -304,6 +305,19 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     assert_eq!(cut(&until(&hub, 0, 20, |ev| cut(ev).len() > 1).await), [th, fork]); ag.say_cut_restores().await; assert_eq!(cut(&log_from(&hub, 0).await), [th, fork], "once");
     // the main checkout has a snapshot of this thread and work of its own: `/restore` alone is for the cut one, and leaves it
     ag.take_snapshot(th, &work.to_string_lossy()).await.unwrap(); std::fs::write(work.join("a.txt"), "main's own\n").unwrap();
+    // whether the worktree has one cannot be seen: another hub is at it, or its lock may not be written. Nothing is restored, and not main instead
+    let lock = work.join(".git/worktrees/w0/backplane-undo-lock"); let side = work.join(".git/worktrees/w0/backplane-undo/o/0");
+    let asks = async |why: &str| { let from = len(&hub).await; assert_eq!(rpc(&hub, "turn.start", json!({"thread":th,"text":"/restore"})).await["ok"], true); let ev = log_from(&hub, from).await;
+        assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "main's own\n", "{why}"); assert!(side.exists(), "{why}"); assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("Not restored: whether a restore was cut") && s.contains("No file was changed"))), "{why}: {ev:?}"); };
+    { let f = std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&lock).unwrap(); f.try_lock().unwrap(); asks("held").await; f.unlock().unwrap(); }
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let mode = |m| std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(m)).unwrap(); mode(0o444); if std::fs::OpenOptions::new().write(true).open(&lock).is_err() { asks("read-only").await } mode(0o644); }
+    // nor when the worktree's own `.git` cannot be read, or leads nowhere: git then knows no project there
+    let dot = work.join(".backplane/worktrees/w0/.git"); let leads = std::fs::read(&dot).unwrap();
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let mode = |m| std::fs::set_permissions(&dot, std::fs::Permissions::from_mode(m)).unwrap(); mode(0); if std::fs::read(&dot).is_err() { asks("its .git is shut").await } mode(0o644); }
+    std::fs::write(&dot, "gitdir: /nowhere/at/all\n").unwrap(); asks("its .git leads nowhere").await; std::fs::write(&dot, &leads).unwrap();
+    // or when it is gone: git then takes the worktree for a part of the main checkout
+    let away = work.join(".backplane/worktrees/w0/.git-away"); std::fs::rename(&dot, &away).unwrap(); assert_eq!(sn::top_of(dot.parent().unwrap().to_str().unwrap()).await.unwrap().map(|t| std::fs::canonicalize(t).unwrap()), Some(std::fs::canonicalize(&work).unwrap()));
+    asks("its .git is gone").await; std::fs::rename(&away, &dot).unwrap();
     for (i, id) in [(0, th), (1, fork)] { let from = len(&hub).await; assert_eq!(rpc(&hub, "turn.start", json!({"thread":id,"text":"/restore"})).await["ok"], true);
         let ev = log_from(&hub, from).await; assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("Put back 1 file of the restore") && s.contains("this thread's worktree"))), "{ev:?}");
         assert_eq!(std::fs::read_to_string(work.join(format!(".backplane/worktrees/w{i}/a.txt"))).unwrap(), format!("own of {id}\n")); assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "main's own\n"); }

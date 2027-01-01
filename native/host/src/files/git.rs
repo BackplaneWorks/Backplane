@@ -679,7 +679,8 @@ async fn seed_known(cwd: &str, gd: &str, idx: &str, clock: idxmemo::Clock) -> Op
 /// This checkout's own git dir (`dirs_of`, no git once known), else `git rev-parse --absolute-git-dir`.
 pub(crate) async fn own_git_dir(cwd: &str) -> Result<String, String> {
     if let Some(d) = dirs_of(cwd).await? { return Ok(d.git_dir) }
-    seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, false)
+    // (only the line's end: a worktree's name in git may end in a space of another kind, and without it is another worktree's)
+    seq(run(cwd, &["rev-parse", "--absolute-git-dir"]).await, true).map(|d| d.trim_end_matches(['\n', '\r']).to_string())
 }
 /// `src` (a real index) copied to `idx` with its own modification time: git takes an entry whose file changed in the second the index was
 /// written for racily clean only by comparing with the index file's time, and a copy dated now hid such an edit (a file rewritten at
@@ -933,7 +934,7 @@ async fn revert_to(cwd: &str, thread: &str, n: u64, number: &std::sync::Mutex<Op
         let (top, gd) = (dirs.top.as_str(), dirs.git_dir.as_str());
         let to = seq(run(top, &["rev-parse", "--verify", &format!("{}^{{commit}}", checkpoint_ref(thread, n))]).await, false)?;
         // before the look at the files, or another restore's work would be missing in it, and stay beside this one's
-        let one = super::snapshot::alone(gd).await.map_err(|e| format!("error: {e}"))?;
+        let one = super::snapshot::alone(top, gd).await.map_err(|e| format!("error: {e}"))?;
         super::syncsafe::keep_out_of_git(gd);
         let own = own_index(gd, thread).await; let idx = &own.idx;
         seed_in(top, gd, idx).await?;

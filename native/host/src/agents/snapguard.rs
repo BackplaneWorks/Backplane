@@ -510,14 +510,19 @@ impl Agents {
     pub async fn restore_command(self: &Arc<Self>, th: &str, turn: u64) -> Result<(), String> {
         crate::files::history_guard::check(&self.hub, th, None).await?;
         let cwd = self.world().await.cwd(th);
-        let top = match reach::design_root(&cwd).await { Ok(r) => sn::top_of(&r).await, Err(s) => Err(s) };
-        let top = match top { Ok(t) => t, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
+        let root = match reach::design_root(&cwd).await { Ok(r) => r, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
+        let top = match sn::top_of(&root).await { Ok(t) => t, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
         let Some(top) = top else { self.guard_say(th, "warn", "Nothing to restore: this project is not a git repository yet (its next turn makes it one).".into()).await; return Ok(()) };
+        if self.strayed(th, &root, &top).await { self.guard_say(th, "warn", format!("Not restored: {root} has lost its own .git, and git takes it for a part of {top}. No file was changed.")).await; return Ok(()) }
         // after a restore that was cut, `/restore` alone only repairs: the last turn's work is not taken away with it
         if turn == 0 && !self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") {
             let mut cut = vec![];
             let tops = match self.tops_of(th).await { Ok(t) => t, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
-            for t in tops { let d = t.clone(); match reach::apart(&t, move || async move { sn::is_cut(&d) }).await { Ok(true) => cut.push(t), Ok(false) => {} Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } } }
+            for t in tops { let d = t.clone(); match reach::apart(&t, move || async move { sn::is_cut(&d).await }).await {
+                Ok(Ok(true)) => cut.push(t), Ok(Ok(false)) => {}
+                // not known: another folder's last turn is not what the person asks for then
+                Ok(Err(e)) => { self.guard_say(th, "warn", not_seen(&t, &e)).await; return Ok(()) }
+                Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } } }
             for t in &cut {
                 match sn::put_cut_back(t).await {
                     Ok(n) => self.guard_say(th, "info", format!("Put back {n} file{} of the restore that was cut in the middle: {} is as it was before it.", if n == 1 { "" } else { "s" }, if *t == top { "the project" } else { "this thread's worktree" })).await,
@@ -531,10 +536,23 @@ impl Agents {
         self.restore_turn(th, &top, turn).await.map(|_| ())
     }
     /// The checkouts a restore or a revert of this thread changes: the one its design is in, and its own folder (a hardware thread's worktree).
-    async fn tops_of(&self, th: &str) -> Result<Vec<String>, reach::Silent> {
+    async fn tops_of(&self, th: &str) -> Result<Vec<String>, String> {
         let cwd = self.world().await.cwd(th); let mut all = vec![reach::design_root(&cwd).await?]; all.extend(crate::files::root_of(&self.hub, th).await.map(|r| r.to_string_lossy().into_owned()));
-        let mut tops = vec![]; for d in all { if let Some(t) = sn::top_of(&d).await? { if !tops.contains(&t) { tops.push(t) } } }
+        let mut tops = vec![]; for d in all { match sn::top_of(&d).await? {
+            Some(t) if self.strayed(th, &d, &t).await => return Err(not_seen(&d, STRAYED)),
+            Some(t) => if !tops.contains(&t) { tops.push(t) },
+            // a folder that is gone has nothing to put back; one that is there and that git cannot open may have
+            None => match std::fs::symlink_metadata(&d) { Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {} _ => return Err(not_seen(&d, "git cannot open it")) },
+        } }
         Ok(tops)
+    }
+    /// Whether `d` is the thread's own worktree and `top`, where git found a repository for it, is another folder's: with its `.git` gone git goes on
+    /// upwards, to the main checkout most of the time. A project that is a folder of its repository has its worktrees' same folder.
+    async fn strayed(&self, th: &str, d: &str, top: &str) -> bool {
+        let (wt, root) = { let w = self.world().await; let Some(t) = w.threads.get(th) else { return false }; if t.project.is_empty() || t.project == crate::sidebar::CHATS { return false } (t.worktree.clone(), w.roots.get(&t.project).cloned().unwrap_or_default()) };
+        if wt.is_empty() || root.is_empty() || !same_folder(d, std::path::Path::new(&wt)) || same_folder(d, std::path::Path::new(&root)) { return false }
+        let under = match sn::top_of(&root).await { Ok(Some(t)) => match (std::fs::canonicalize(&root), std::fs::canonicalize(&t)) { (Ok(r), Ok(t)) => r.strip_prefix(&t).map(|p| p.to_path_buf()).unwrap_or_default(), _ => Default::default() }, _ => Default::default() };
+        let top = std::path::Path::new(top); !same_folder(d, top) && !same_folder(d, &top.join(under))
     }
     /// `/restore revert-<n>` (0: the last): the project as it was before that revert, in the folder the revert changed (files/mod.rs `git.revert`): a
     /// hardware thread's own worktree, not the main checkout its snapshots are of. When the thread has another folder now, or that one is gone,
@@ -616,6 +634,9 @@ impl Agents {
     }
 }
 
+const STRAYED: &str = "its own .git is gone, and git takes it for a part of another folder";
+/// `/restore` alone stops there: another folder's last turn is not what the person asks for then.
+fn not_seen(at: &str, why: &str) -> String { format!("Not restored: whether a restore was cut in the middle in {at} cannot be seen now ({why}). No file was changed. Send /restore again in a moment, or /restore <turn> for the project before that turn.") }
 /// Whether two paths name one folder, links and letter case aside.
 fn same_folder(a: &str, b: &std::path::Path) -> bool { match (std::fs::canonicalize(a), b.canonicalize()) { (Ok(a), Ok(b)) => a == b, _ => false } }
 
@@ -633,7 +654,7 @@ pub async fn design_losses(top: &str, reference: &str) -> Vec<String> {
     use crate::files::git;
     let r = git::run_ro(top, &["ls-tree", "-r", "-z", "--name-only", reference]).await;
     let docs: Vec<String> = r.raw().split('\0').filter(|p| kc::is_document(p) && kc::is_design(p)).map(str::to_string).collect();
-    let gd = git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await.answer().to_string();
+    let gd = git::own_git_dir(top).await.unwrap_or_default();
     let mut out = vec![];
     for d in docs {
         let Some(old) = git::show(&gd, &format!("{reference}:{d}")).await else { continue };
