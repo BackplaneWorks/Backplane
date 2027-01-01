@@ -2162,14 +2162,14 @@ mod tests {
         let body = format!(
             "#!/bin/sh\n\
              echo x >> \"{cf}\"\n\
-             exec sleep 5\n",
+             exec sleep 30\n",
             cf = count_file.display()
         );
         crate::plat::tmp::exe(&script_path, body);
 
         let res = probe_git_cmd(
             &script_path.to_string_lossy(),
-            std::time::Duration::from_millis(500),
+            std::time::Duration::from_secs(3), // a busy Mac takes more than half a second to start a program it has not seen before
             true,
             true,
         ).await;
