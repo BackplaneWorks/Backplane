@@ -1536,6 +1536,7 @@ fn killed(s: &std::process::ExitStatus) -> bool {
 }
 
 async fn run_kicad_cli(cli: &str, args: &[String], config: Option<&Path>) -> Result<(), String> {
+    if let Some(why) = super::deeplayers::args_refused(cli, args) { return Err(why) }
     let before = crate::memscope::own_kills();
     let out = run_local_with_dirs(Path::new(cli), args, false, None, config).await?;
     if !out.status.success() {

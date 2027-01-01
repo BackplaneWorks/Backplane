@@ -164,6 +164,7 @@ pub fn check_with(cli: &str, limit: Duration, home: &Path, root: &Path, order: &
     let said = check(root, order, m, &mut |args, file| {
         if let Some(e) = &late { return Err(e.clone()) }
         if cli.is_empty() { return Err("there is no kicad-cli to export with".into()) }
+        if let Some(why) = crate::files::kicad::deeplayers::args_refused(cli, &[file]) { return Err(why) }
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
         let out = tmp.join("out.csv"); let _ = std::fs::remove_file(&out);
         let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, cli); c.args(args).arg("-o").arg(&out).arg(file);
