@@ -42,11 +42,11 @@ struct DCopyButton: View {
         Button(action: copy) {
             HStack(spacing: 4) {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(copied ? BackplaneDesign.ok : BackplaneDesign.dim)
-                if word || label != nil { Text(copied ? Tr.t("Copied") : (label ?? Tr.t("Copy"))).dui(word ? 14 : 11, weight: .medium).foregroundStyle(copied ? BackplaneDesign.ok : BackplaneDesign.accent) }
+                    .foregroundStyle(copied ? Kit.good : Kit.secondary)
+                if word || label != nil { Text(copied ? Tr.t("Copied") : (label ?? Tr.t("Copy"))).dui(word ? 14 : 11, weight: .medium).foregroundStyle(copied ? Kit.good : Kit.accent) }
             }
             .padding(.horizontal, 6).frame(minWidth: word ? 44 : 32, minHeight: word ? 44 : 32).contentShape(Rectangle())
-            .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(focused ? BackplaneDesign.accent : Color.clear, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(focused ? Kit.accent : Color.clear, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .focusable(true).focused($focused)
@@ -68,11 +68,11 @@ struct DRunButton: View {
         if let run {
             Button { run(cmd) } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: "terminal").font(.system(size: 12, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
-                    if word { Text(Tr.t("Run in terminal")).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.accent) }
+                    Image(systemName: "terminal").font(.system(size: 12, weight: .medium)).foregroundStyle(Kit.secondary)
+                    if word { Text(Tr.t("Run in terminal")).dui(14, weight: .medium).foregroundStyle(Kit.accent) }
                 }
                 .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(focused ? BackplaneDesign.accent : Color.clear, lineWidth: 1))
+                .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(focused ? Kit.accent : Color.clear, lineWidth: 1))
             }
             .buttonStyle(.plain)
             .focusable(true).focused($focused)

@@ -57,8 +57,8 @@ private func inl(_ s: [Character], _ f: Fmt, _ size: CGFloat, _ out: inout Attri
         a[DRunStyleKey.self] = run
         if code { a.backgroundColor = BackplaneDesign.raised }
         if let u = f.link {
-            if f.showLink, !dRefKind(u.absoluteString).isEmpty { a.foregroundColor = BackplaneDesign.accent; a.backgroundColor = BackplaneDesign.accent.opacity(0.14) } // a thread, project, room or bot is a pill
-            else if f.showLink { a.foregroundColor = BackplaneDesign.accent; a.underlineStyle = .single }
+            if f.showLink, !dRefKind(u.absoluteString).isEmpty { a.foregroundColor = Kit.accent; a.backgroundColor = Kit.well } // a thread, project, room or bot is a pill
+            else if f.showLink { a.foregroundColor = Kit.accent; a.underlineStyle = .single }
             else { a.foregroundColor = textColor }
         }
         out.append(a)
@@ -383,7 +383,7 @@ private struct DMdCode: View {
     let lang: String, text: String, baseSize: CGFloat
     var cmd = false
     private var language: some View {
-        Text(lang).dmono(12).foregroundStyle(BackplaneDesign.dim)
+        Text(lang).dmono(12).foregroundStyle(Kit.secondary)
     }
     @ViewBuilder private var actions: some View {
         if cmd { DRunButton(cmd: text, word: true) }
@@ -406,8 +406,7 @@ private struct DMdCode: View {
             }
             .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card))
+        .kitCard(padding: 0)
     }
 }
 
@@ -422,7 +421,7 @@ private struct DMdTable: View {
             // Group by row so wrapped cells share a baseline and VoiceOver reads across.
             Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
                 row(head, columns: cols, header: true)
-                    .background(BackplaneDesign.panel)
+                    .background(Kit.card)
                 ForEach(rows.indices, id: \.self) { i in
                     Divider().gridCellUnsizedAxes(.horizontal)
                     row(rows[i], columns: cols, header: false)
@@ -465,12 +464,19 @@ private struct DMdImage: View {
         VStack(spacing: 0) {
             if (nearby || full), let i = img ?? DMdPics.cache.object(forKey: url as NSString) {
                 // tap for the full size; a long press saves it to Photos or shares it
-                DPictureView(image: i.image, animated: i.animated, contentMode: .fit)
-                    .frame(maxWidth: i.image.size.width, maxHeight: 360).dbox(radius: 8).onTapGesture { full = true }.dImageMenu(i.image)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                        if height > 0 { reservedHeight = height }
-                    }
-                    .fullScreenCover(isPresented: $full) { DImageFull(image: i.image, animated: i.animated) { full = false } }.accessibilityIdentifier("md.image")
+                Button { full = true } label: {
+                    DPictureView(image: i.image, animated: i.animated, contentMode: .fit)
+                        .frame(maxWidth: i.image.size.width, maxHeight: 360).dbox(radius: 8)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(alt.isEmpty ? Tr.k("native.image.plain") : streamed(alt))
+                .accessibilityIdentifier("md.image")
+                .dImageMenu(i.image)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if height > 0 { reservedHeight = height }
+                }
+                .fullScreenCover(isPresented: $full) { DImageFull(image: i.image, animated: i.animated) { full = false } }
             }
             else if failed { Text(alt.isEmpty ? url : alt).dmono(12).foregroundStyle(BackplaneDesign.dim) }
             else { Rectangle().fill(BackplaneDesign.panel).frame(height: reservedHeight) }
