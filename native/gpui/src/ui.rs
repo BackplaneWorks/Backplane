@@ -446,7 +446,7 @@ fn reply_chip(cx: &mut Context<Backplane>, light: bool, replying: &Value) -> Opt
     let (target, line) = (string(replying, "id"), string(replying, "text"));
     Some(div().flex().items_center().gap_2().px_2().py_1().mb_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.))
         .child(div().id("reply-chip").flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("dim")).cursor_pointer().child(tf("gpui.b.replying.to", &[("line", line.into())]))
-            .on_click(cx.listener(move |this, _, _, cx| { this.timeline_goto(&target); cx.notify(); })))
+            .on_click(cx.listener(move |this, _, _, cx| { this.reply_goto(&target); cx.notify(); })))
         .child(div().id("reply-drop").px_1().cursor_pointer().text_color(c("dim")).hover(|s| s.text_color(c("bad"))).child("\u{00d7}")
             .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("reply-drop".into(), String::new())); cx.notify(); }))).into_any_element())
 }
@@ -461,8 +461,22 @@ pub(crate) fn bubble_frame(wide: bool) -> Div {
     frame.px_3().py_2().border_1()
 }
 
-/// "In reply to: <first line>" over a person's reply: one line, cut at the bubble's edge.
+/// "In reply to: <first line>" over a reply: one line, cut at the bubble's edge.
 pub(crate) fn bubble_quote() -> Div { div().mb_1().max_w_full().overflow_hidden().whitespace_nowrap().text_ellipsis() }
+/// What a message answers, the first and then the others: `replyTo`, and `replyAlso` on a bot's message that answers several (docs/PHONE-DATA.md).
+pub(crate) fn answered(e: &Value) -> Vec<(String, String)> {
+    std::iter::once(&e["replyTo"]).chain(e["replyAlso"].as_array().into_iter().flatten()).filter(|r| r.is_object())
+        .map(|r| (string(r, "id"), string(r, "quote"))).filter(|(id, _)| !id.is_empty()).collect()
+}
+/// The lines over a message that say what it answers: a person's reply, and the bot's message that closes a loop (docs/CLOSED-LOOPS.md). A click goes there.
+pub(crate) fn reply_quotes(cx: &mut Context<Backplane>, light: bool, id: &str, e: &Value) -> Vec<Stateful<Div>> {
+    let c = |n: &str| theme::color(light, n);
+    answered(e).into_iter().enumerate().map(|(i, (target, quote))| {
+        let row = if i == 0 { format!("rt-{id}") } else { format!("rt-{id}-{i}") };
+        bubble_quote().id(SharedString::from(row)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
+            .child(tf("gpui.b.in.reply.to", &[("quote", quote.into())])).on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.reply_goto(&target); cx.notify(); }))
+    }).collect()
+}
 
 pub(crate) fn bubble_footer() -> Div { div().min_w_0().flex().flex_wrap().justify_end().items_center() }
 fn message_actions() -> Div { action_row().max_w_full().whitespace_nowrap().gap_2() }
@@ -865,11 +879,7 @@ impl Backplane {
                 };
                 let stamp_row = bubble_footer().id(SharedString::from(format!("bubble-foot-{}", string(e, "id")))).gap_3().text_size(crate::scale::tpx(11.)).text_color(c("faint")).children(restore).children(spoken).child(tools).child(status_el);
                 let body = div().w_full().min_w_0().when(unread || is_queued, |d| d.opacity(0.75)).child(body);
-                let reply_to = e["replyTo"].is_object().then(|| {
-                    let (target, quote) = (string(&e["replyTo"], "id"), string(&e["replyTo"], "quote"));
-                    bubble_quote().id(SharedString::from(format!("rt-{id}"))).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.text_color(c("text")))
-                        .child(tf("gpui.b.in.reply.to", &[("quote", quote.into())])).on_click(cx.listener(move |this, _, _, cx| { this.timeline_goto(&target); cx.notify(); }))
-                });
+                let reply_to = reply_quotes(cx, light, &id, e);
                 let border_col = if is_failed { c("bad") } else { c("line") };
                 let row = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().group(group);
                 // A text that may wrap sits in block layout like a reply's (a shrink-to-fit flex bubble measured it at one width and painted it at another);
@@ -926,7 +936,7 @@ impl Backplane {
                 crate::screens::mailpush::card(cx, light, &mut rich, e, &id, &stamp, tools)
             }
             "assistant" => {
-                let mut col = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().flex().flex_col().gap_2();
+                let mut col = div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().flex().flex_col().gap_2().children(reply_quotes(cx, light, &id, e));
                 match self.screens.parsed.row(&id, text, e) {
                     Some(parsed) => { for el in crate::screens::timeline::chat_blocks(cx, &reg, light, &parsed, &id, &self.screens.images, self.screens.attacher.target.as_ref()) { col = col.child(el); } }
                     _ => { col = col.child(crate::screens::timeline::user_text_scoped(&reg, light, text, &[], allow_rel)); }

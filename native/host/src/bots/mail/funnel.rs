@@ -97,6 +97,12 @@ impl Mailroom for Room {
     fn bot_of<'a>(&'a self, thread: &'a str) -> Fut<'a, Option<(String, String)>> {
         Box::pin(async move { let b = self.0.upgrade()?; let w = b.world_read().await; w.run_bot(thread).map(|x| (x.id.clone(), x.name.clone())) })
     }
+    fn loop_open<'a>(&'a self, caller: &'a str, child: &'a str, title: &'a str, held: bool) -> Fut<'a, Vec<Value>> {
+        Box::pin(async move { match self.0.upgrade() { Some(b) => b.loop_open(caller, child, title, held).await, None => vec![] } })
+    }
+    fn loop_drop<'a>(&'a self, child: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.loop_drop(child).await } }) }
+    fn loop_started<'a>(&'a self, launch: &'a str, thread: &'a str, title: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.loop_started(launch, thread, title).await } }) }
+    fn loop_touched<'a>(&'a self, caller: &'a str, tool: &'a str, thread: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.loop_touched(caller, tool, thread).await } }) }
     fn stopping<'a>(&'a self, thread: &'a str) -> Fut<'a, ()> {
         Box::pin(async move { if let Some(b) = self.0.upgrade() { let outs = b.decide(&[], |c| c.queue_hold(thread)).await; b.perform(outs).await } })
     }
@@ -105,7 +111,8 @@ impl Mailroom for Room {
     fn turn_block<'a>(&'a self, thread: &'a str, text: &'a str) -> Fut<'a, String> {
         Box::pin(async move {
             let Some(b) = self.0.upgrade() else { return String::new() };
-            b.turn_context(thread, text, now_s()).await
+            let owed = b.loops_block(thread).await; let context = b.turn_context(thread, text, now_s()).await;
+            [context, owed].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join("\n\n")
         })
     }
     fn mentions<'a>(&'a self, thread: &'a str, bots: Vec<String>, text: &'a str) -> Fut<'a, ()> { Box::pin(async move { if let Some(b) = self.0.upgrade() { b.mentions(thread, bots, text).await } }) }

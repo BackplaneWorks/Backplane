@@ -500,7 +500,7 @@ fn n(e: &Value, k: &str) -> Option<u64> { Some(fam::json::gnat(e, k, 0)) }
 
 /// Setting.blank_gone: an empty value removes these keys
 fn blank_gone(k: &str) -> bool {
-    ["told.", "rule.", "board.", "thread.moving.", "launch.input.", "fallback.input.", "voice.e.", "voice.l.", "turn.live.", "suggest."].iter().any(|p| k.starts_with(p))
+    ["told.", "rule.", "board.", "thread.moving.", "launch.input.", "fallback.input.", "voice.e.", "voice.l.", "turn.live.", "suggest.", "loop.open."].iter().any(|p| k.starts_with(p))
 }
 
 /// Whether a thread id (local or mirrored `<link>~<id>`) has the id shape of an internal mailroom run (`run<digit>...`, `run-...`) or private coordination lane (`mailcoord-...`).
@@ -611,6 +611,8 @@ pub(crate) fn setting_affects_sidebar(k: &str) -> bool {
     const NON_SIDEBAR_PREFIXES: &[&str] = &[
         "turn.live.",
         "suggest.",
+        "loop.open.",
+        "reply.msg.",
         "turn.last.",
         "turn.speed.",
         "turn.tier.",

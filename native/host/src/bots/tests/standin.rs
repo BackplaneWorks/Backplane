@@ -23,9 +23,12 @@ say() { printf '{"type":"assistant","message":{"id":"m%s-%s","role":"assistant",
 while IFS= read -r line; do
   case "$line" in *'"type":"user"'*)
     n=$((n + 1)); printf 'TURN %s\n' "$line" >> @LOG@
-    own=$(printf %s "$line" | sed 's/<chat>.*<\/chat>//') # the turn's own words: not its memory view (bots/recall)
+    own=$(printf %s "$line" | sed 's/<chat>.*<\/chat>//; s/<open_loops>.*<\/open_loops>//') # the turn's own words: not its memory view (bots/recall), nor what it owes (mail/loops)
     printf '{"type":"system","subtype":"init","session_id":"%s","cwd":"/tmp","tools":["Bash"],"model":"fake","permissionMode":"default"}\n' "$sid"
     case "$own" in
+      *'close the loop]'*zqmute*) say "" ;;
+      *'close the loop]'*) t=$(printf %s "$own" | sed -nE 's/.*- thread: ([^ \\]+).*/\1/p'); tool close_loop "{\"thread\":\"$t\",\"outcome\":\"done\",\"text\":\"It is settled.\"}"; say "told them" ;;
+      *zqquiet*) tool thread_launch '{"title":"Quiet work","prompt":"child work please","report":false}'; say "quietly" ;;
       *zqrundelegate*) tool delegate_task '{"prompt":"child work please"}'; say "delegated" ;;
       *'<charter>'*) tool memory_save '{"key":"run-note","kind":"note","text":"the run saw the morning routine"}'; say "planned the day" ;;
       *zqwait*) while [ ! -f "@HOLD@" ]; do sleep 0.05; done; say "answered the person" ;;
@@ -404,4 +407,44 @@ fn ended(l: &[Value], th: &str) -> bool { l.iter().rev().find(|e| e["$"] == "Tur
     left_alone(child["worktree"].as_str().unwrap());
     assert!(l.iter().any(|e| e["$"] == "RunSet" && e["thread"] == task["parent"]), "a run started it: {task}");
     ag.shutdown(); let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Closed loops (docs/CLOSED-LOOPS.md) the whole way: the launch opens one, the thread's own threads and a quiet launch do not, the back office closes it with its
+/// tool, a back office that says nothing leaves it to the hub, and a restart repeats nothing.
+#[tokio::test(flavor = "multi_thread")] async fn the_person_is_told_once_how_each_thread_they_asked_for_ended() {
+    use crate::{bots::mail::{loops::{parse, REST}, LOOP_OPEN as PREFIX}, present::replyref};
+    let (root, out, hub, ag, bots, bub, chat) = with_bub("bot-loop-e2e").await;
+    tokio::time::sleep(Duration::from_millis(1100)).await; // the chat's id and a launched thread's are each a second and a count: of one second they can be the same
+    let open = |l: &[Value]| -> Vec<(String, String)> { let mut m = std::collections::BTreeMap::new(); for e in l.iter().filter(|e| e["$"] == "SettingSet") { if let Some(t) = e["key"].as_str().unwrap().strip_prefix(PREFIX) { m.insert(t.to_string(), e["value"].as_str().unwrap().to_string()); } } m.into_iter().filter_map(|(t, v)| Some((t, parse(&v)?.origin))).collect() };
+    let told = |l: &[Value]| -> Vec<(String, Vec<String>)> { l.iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str()).filter_map(|e| { let k = replyref::key(&chat, e["msg"].as_str().unwrap()); let v = l.iter().rev().find(|s| s["$"] == "SettingSet" && s["key"] == k.as_str())?; Some((e["text"].as_str().unwrap().to_string(), replyref::parse(v["value"].as_str().unwrap()).into_iter().map(|r| r.id).collect())) }).collect() };
+    let named = |l: &[Value], title: &str| l.iter().find(|e| e["$"] == "ThreadCreated" && e["title"] == title).map(|e| e["id"].as_str().unwrap().to_string());
+    // one message: a thread, which starts one of its own
+    assert_eq!(rpc(&hub, "bots.say", json!({"bot":bub,"text":"zqlead the trip","msg":"m1"})).await["ok"], true);
+    wait_for(&hub, "both workers", |l| named(l, "Three stays in Lisbon").is_some() && ended(l, &chat)).await; let lead = named(&log(&hub), "Plan the trip").unwrap();
+    assert_eq!(open(&log(&hub)), [(lead.clone(), "m1".to_string())], "the thread started for the person, and not its child");
+    assert!(log(&hub).iter().position(|e| e["$"] == "SettingSet" && e["key"] == format!("{PREFIX}{lead}")).unwrap() < log(&hub).iter().position(|e| e["$"] == "TurnChanged" && e["thread"] == lead.as_str()).unwrap(), "from before its first turn");
+    // another message, whose launch is not to be reported
+    assert_eq!(rpc(&hub, "bots.say", json!({"bot":bub,"text":"zqquiet please","msg":"m2"})).await["ok"], true);
+    wait_for(&hub, "the quiet launch", |l| named(l, "Quiet work").is_some() && said(l, &chat, "quietly") && ended(l, &chat)).await; assert_eq!(open(&log(&hub)).len(), 1);
+    // and a delegated task, whose back office will say nothing
+    assert_eq!(rpc(&hub, "bots.say", json!({"bot":bub,"text":"zqdelegate zqmute it","msg":"m3"})).await["ok"], true);
+    wait_for(&hub, "the delegated task", |l| said(l, &chat, "delegated") && ended(l, &chat)).await; let l = log(&hub); let task = l.iter().find(|e| e["$"] == "TaskDelegated").unwrap()["child"].as_str().unwrap().to_string();
+    assert!(open(&l).contains(&(task.clone(), "m3".into())) && open(&l).len() == 2, "{:?}", open(&l)); assert!(told(&l).is_empty(), "nothing has ended");
+    std::fs::write(out.with_file_name("gate"), "go").unwrap();
+    wait_for(&hub, "the ends", |l| said(l, &lead, "heard the report") && ended(l, &lead) && ended(l, &task)).await; bots.idle().await;
+    // the back office is asked about each, and its turns end before the clock goes on: one that says nothing for STALL is given up on
+    let lanes = |l: &[Value]| -> Vec<String> { l.iter().filter(|e| e["$"] == "RunSet" && e["mail"].as_str().is_some_and(|m| m.starts_with("loop:"))).map(|e| e["thread"].as_str().unwrap().to_string()).collect::<std::collections::BTreeSet<_>>().into_iter().collect() };
+    bots.loops_tick_at(now_s() + REST + 1).await; bots.idle().await;
+    wait_for(&hub, "the back office", |l| { let x = lanes(l); x.len() == 2 && x.iter().all(|t| ended(l, t)) }).await; bots.idle().await;
+    for i in 0..40 { bots.loops_tick_at(now_s() + REST + 1 + i * 400).await; bots.idle().await; if told(&log(&hub)).len() == 2 { break } tokio::time::sleep(Duration::from_millis(500)).await }
+    let l = log(&hub); let t = told(&l); assert_eq!(t.len(), 2, "{t:?} {}", tool_answer(&out, "close_loop"));
+    assert!(t.contains(&("It is settled.".to_string(), vec!["m1".to_string()])), "{t:?}"); let plain = t.iter().find(|x| x.1 == ["m3"]).unwrap(); assert!(plain.0.contains("child done"), "the hub's own words: {plain:?}");
+    assert!(open(&l).is_empty()); assert!(!std::fs::read_to_string(&out).unwrap().contains("Quiet work\\n  link"), "nobody is asked about the quiet one");
+    // the next start, and time
+    let cut = l.iter().map(|e| format!("{e}\n")).collect::<String>(); ag.shutdown(); drop((hub, ag, bots));
+    std::fs::create_dir_all(root.join("next")).unwrap(); std::fs::write(root.join("next/events.jsonl"), cut).unwrap();
+    let (hub, ag, bots) = start_at(&root, "next").await;
+    // (a start follows nothing that was there before it: the line gives `idle` its end)
+    hub.commit(&json!({"$":"SettingSet","key":"test.started","value":"2","at":now_s()})).await.unwrap(); for d in [60, 4000, 90000] { bots.loops_tick_at(now_s() + d).await; bots.done_tick_at(now_s() + d).await; bots.idle().await }
+    assert_eq!(told(&log(&hub)).len(), 2); ag.shutdown(); let _ = std::fs::remove_dir_all(&root);
 }

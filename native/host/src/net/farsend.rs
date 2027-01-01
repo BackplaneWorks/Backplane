@@ -96,6 +96,13 @@ fn refused_launch(before: &Held, after: &Held) -> Option<(String, Value)> {
         "text":text,"providerUnavailable":after.fail_code == "provider_unavailable"})))
 }
 
+fn started_launch(h: &Held, body: &str) -> Option<(String, Value)> {
+    if h.m != "mcp.call" || h.p["tool"] != "thread_launch" { return None }
+    let r: Value = serde_json::from_str(body).ok()?; let r = &r["body"];
+    let thread = r["threadId"].as_str().filter(|t| !t.is_empty())?;
+    Some((h.link.clone(), json!({"launch":h.msg,"thread":thread,"title":r["title"]})))
+}
+
 /// The messages to post now: per thread, its oldest one that is not refused, when its time has come and it is not on its way already.
 pub fn due(items: &[Held], now: u64, busy: &[String]) -> Vec<Held> {
     let mut seen: Vec<&str> = vec![];
@@ -313,6 +320,12 @@ impl Outbox {
         if let Some((link, args)) = refused {
             if let Some(mcp) = HUB.get().and_then(|m| m.lock().ok()?.upgrade()).and_then(|h| h.far_mcp()) {
                 tokio::spawn(async move { let _ = mcp.serve(&link, "", "launch_report", &args).await; });
+            }
+        }
+        // a launch that waited here has its thread now: a loop that was opened on the launch goes on with it (bots/mail/loops.rs)
+        if let Some((link, args)) = delivered.as_ref().and_then(|h| started_launch(h, body)) {
+            if let Some(mcp) = HUB.get().and_then(|m| m.lock().ok()?.upgrade()).and_then(|h| h.far_mcp()) {
+                tokio::spawn(async move { let _ = mcp.serve(&link, "", "launch_started", &args).await; });
             }
         }
         if let Some(h) = delivered {

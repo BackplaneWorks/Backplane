@@ -73,7 +73,7 @@ data class DEntry(
     val handoff: DHandoff? = null, // a `/give` received (kind "handoff"): its card
     val push: DPush? = null, // mailroom push notification card (data/1 `push`)
     val launched: List<DLaunchedThread> = emptyList(), // threads kicked off by `thread_launch` in this turn (data/1 `launched`)
-    val replyTo: DReplyTo? = null, // the person's reply to a message (data/1 `replyTo`): the chip over the bubble
+    val replyTo: DReplyTo? = null, // what a message answers (data/1 `replyTo`), a person's reply or a bot's: the chip over it
     val voice: DVoiceMark? = null, // spoken (data/1 `voice`): the mic on the bubble, the engine and its confidence
     val copy: List<CopyPiece>? = null, // what of a reply or a notice is to copy (feature `copy`, data/1 `copy`); null: the hub said nothing
     val restore: DRestore? = null, // the person's message: the snapshot before the turn it started (data/1 `restore`): Restore to before this
@@ -85,7 +85,11 @@ data class DEntry(
     val refs: List<DPillRef> = emptyList(), // the person's message: its reference words as the hub resolved them (data/1 `refs`): each a pill in the word's place
     val links: List<DNamedLink> = emptyList(), // what the hub calls the Backplane references of the text (data/1 `links`): shown in the id's place (RefLinks.kt)
     val imageEntry: String = "", // what `message.image` is asked with for a message of a linked machine; "": its id
-)
+    val replyAlso: List<DReplyTo> = emptyList(), // the others a bot's message answers (data/1 `replyAlso`), a chip each
+) {
+    /** What the message answers, the first and then the others. */
+    val answers: List<DReplyTo> get() = listOfNotNull(replyTo) + replyAlso
+}
 /** A thread kicked off by `thread_launch` during a turn (data/1 `launched`), shown as a compact clickable pill. */
 data class DLaunchedThread(
     val threadId: String,
@@ -397,6 +401,7 @@ fun parseEntry(o: JSONObject) = DEntry(
     push = o.optJSONObject("push")?.let(::parsePush),
     launched = parseLaunchedThreads(o.optJSONArray("launched")),
     replyTo = o.optJSONObject("replyTo")?.takeIf { it.str("id").isNotEmpty() }?.let { DReplyTo(it.str("id"), it.str("quote")) },
+    replyAlso = o.optJSONArray("replyAlso")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.filter { it.str("id").isNotEmpty() }.map { DReplyTo(it.str("id"), it.str("quote")) } } ?: emptyList(),
     voice = o.optJSONObject("voice")?.let(::parseVoiceMark),
     copy = parseCopy(o.optJSONArray("copy")),
     attached = o.optJSONArray("attached").list { DAttachedFile(it.str("name"), it.str("path")) },

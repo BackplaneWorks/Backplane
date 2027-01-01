@@ -816,6 +816,7 @@ fn unprompted_probe() {
 }
 
 mod triage;
+mod loops;
 mod push;
 mod standin;
 mod ownrepo;

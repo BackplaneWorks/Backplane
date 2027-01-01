@@ -64,7 +64,7 @@ pub(crate) async fn bot_said(hub: &Hub, th: &str) -> Vec<(String, Vec<String>)> 
         }
         out.push(told(format!("history, {limit} to a page"), seen));
     }
-    let mut seen = vec![]; for (id, _) in &said { seen.extend(launched_push(hub, th, id, "").await.and_then(|e| pick(&e))) }
+    let mut seen = vec![]; for (id, _) in &said { seen.extend(entry_again(hub, th, id, "").await.and_then(|e| pick(&e))) }
     out.push(told("one entry again".into(), seen));
     // the desktop's page, cut before every line of the log
     let top = hub.model().await.next_ord as u64; let mut seen = vec![];

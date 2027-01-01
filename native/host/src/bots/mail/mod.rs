@@ -10,6 +10,7 @@ pub mod charter;
 pub mod brief;
 pub mod done;
 pub mod gate;
+pub mod loops;
 pub mod escalate;
 pub mod funnel;
 pub mod prompt;
@@ -21,6 +22,9 @@ pub mod store;
 
 
 use serde_json::{json, Value};
+
+/// The setting an open loop is kept under (loops.rs). It is here because the bots' fold reads it, and this file is one of its inputs (fold_inputs.rs).
+pub const LOOP_OPEN: &str = "loop.open.";
 
 /// ML.Origin: who a mail is from, what kind of source, and its reference
 #[derive(Clone, Debug, PartialEq, Default)]

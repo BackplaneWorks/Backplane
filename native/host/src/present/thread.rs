@@ -408,7 +408,7 @@ impl Blocks {
     pub fn len(&self) -> usize { self.0.len() }
 }
 
-pub(super) const CARRY: &str = "Backplane restarted while you were working. Continue where you left off.";
+pub(crate) const CARRY: &str = "Backplane restarted while you were working. Continue where you left off.";
 fn api_err(x: &str) -> bool { x.starts_with("API Error") }
 fn white(s: &str) -> bool { s.chars().all(|c| matches!(c, ' ' | '\n' | '\r' | '\t')) }
 /// A message only the agent reads: the hub's note to a buy thread's agent about the quote it posted (or could not), which the person sees as the
@@ -2780,6 +2780,8 @@ pub(super) fn thread_with_projects(
                 if matches!(kind, "user" | "assistant") {
                     let id = e["id"].as_str().unwrap_or("").to_string();
                     if !id.is_empty() && !id.starts_with("@live:") && !id.starts_with("@working:") {
+                        // the person's message a bot's answer closes the loop for
+                        if kind == "assistant" { super::replyref::attach(e, &record_setting(super::replyref::key(thread, &id))) }
                         let raw = record_setting(super::launched::key(thread, &id));
                         if !raw.is_empty() {
                             let text = e["text"].as_str().unwrap_or("");
@@ -2915,6 +2917,8 @@ pub(super) fn thread_with_projects(
                 let v = record_setting(super::mailpush::ack_key(id));
                 !v.is_empty() && v != "0"
             };
+            // (before cards fold: two that answer different messages stay two)
+            for e in entries.iter_mut().filter(|e| e["push"].is_object()) { let k = super::replyref::key(thread, e["id"].as_str().unwrap_or("")); super::replyref::attach(e, &record_setting(k)) }
             super::mailpush::fold_bursts(&mut entries, ack_all_at, &is_id_acked, super::mailpush::BURST_FOLD_SECS);
             let push_summary = super::mailpush::apply_acks_and_summary(&mut entries, ack_all_at, &is_id_acked);
             post_process(&mut entries);
@@ -4260,6 +4264,33 @@ mod tests {
         let e3 = de3.unwrap().materialize();
         let say3 = e3.as_array().unwrap().iter().find(|e| e["id"] == "say1").unwrap();
         assert_eq!(say3["launched"][0]["label"], "%Radio · Renamed Title");
+    }
+
+    /// What a bot's message answers reaches the desktop's rows from the lean state, on an ordinary answer and on a card, also when it is written after the message.
+    #[test]
+    fn what_a_bot_answers_is_on_its_row() {
+        clear_timeline_cache_for_test();
+        let mut st = State::new();
+        st.lean = true;
+        assert!(st.apply(&json!({"$":"ThreadCreated","id":"t-loop","project":"","title":"Bot","provider":"claude","model":"opus","at":1})));
+        assert!(st.apply(&json!({"$":"TurnChanged","thread":"t-loop","state":"completed","at":10})));
+        let rows = vec![
+            json!(["3", "3", "tell:c1", "t-loop", "", "msg", "assistant", json!({"v":2,"items":[{"kind":"completed","badge":"DONE","tone":"accent","text":"It fits.","at":13,"ref":"thread:w"}]}).to_string(), "**It fits.**", "13"]),
+            json!(["2", "2", "say1", "t-loop", "", "msg", "assistant", "", "Use the first one.", "12"]),
+            json!(["1", "1", "u1", "t-loop", "", "msg", "user", "", "Which one?", "10"]),
+        ];
+        let (session, info) = (json!({"info": {}, "drafts": {}}), json!({}));
+        let p = json!({"page": {"thread": "t-loop", "rows": rows, "pageSize": 32}, "now": 20_000u64});
+        let row = |st: &State, id: &str| {
+            let (_, _, de, _) = thread_object_checked_with_session_and_info_defer(st, "h", "t-loop", &p, &session, &info, "", false, true).unwrap();
+            de.unwrap().materialize().as_array().unwrap().iter().find(|e| e["id"] == id).unwrap().clone()
+        };
+        for id in ["say1", "tell:c1"] {
+            assert!(row(&st, id).get("replyTo").is_none(), "{id}");
+            st.apply(&json!({"$":"SettingSet","key":format!("reply.msg.t-loop/{id}"),"value":r#"[{"id":"u1","quote":"Which one?"}]"#,"at":14}));
+            assert_eq!(row(&st, id)["replyTo"], json!({"id":"u1","quote":"Which one?"}), "{id}");
+        }
+        assert!(row(&st, "tell:c1")["push"].is_object(), "the card stays a card");
     }
 
     #[test]

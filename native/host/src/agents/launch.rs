@@ -137,8 +137,10 @@ impl Agents {
         ev.push(super::first::Words::opening(&prompt).ev(&th, &mid, now)); // its words are owed from here on (agents/first.rs)
         if !given.is_empty() { ev.push(super::first::done(super::first::LAUNCH, given, now)) } // a swarm's member: started
         if let Some(k) = once { ev.push(json!({"$":"SettingSet","key":k,"value":th,"at":now})) }
+        // started for a message of the person's: they are owed its end (a swarm's member answers to its swarm)
+        if report && given.is_empty() && !far_by { if let Some(m) = self.mailroom() { ev.extend(m.loop_open(caller_thread, &th, &title, false).await) } }
         self.commit_events(ev).await;
-        if let Err(e) = self.deliver_as("user", &th, &mid, &prompt, None, vec![]).await { return fail(&format!("could not start the thread: {e}")) }
+        if let Err(e) = self.deliver_as("user", &th, &mid, &prompt, None, vec![]).await { if let Some(m) = self.mailroom() { m.loop_drop(&th).await } return fail(&format!("could not start the thread: {e}")) }
         self.record_launched_link(caller_thread, &th, &title, &proj, &proj_name, "", now).await;
         let note = if report && !by.is_empty() { "Its reports will come to you as messages when its turn ends or it asks the person something. End your turn instead of polling." } else { "" };
         let mut v = json!({"threadId":th,"parent":parent,"title":title,"project":proj,"projectName":proj_name,"provider":provider,"account":chosen.map(|c| c.label),"state":"started","note":note});
@@ -148,6 +150,11 @@ impl Agents {
         // a bot's own thread has no project to name: it says whose it is, and its link
         if let Some(b) = own_bot { v["project"] = json!(""); v["projectName"] = json!(""); v["bot"] = json!(b); v["link"] = json!(format!("backplane://thread/{th}")) }
         (true, v)
+    }
+    /// A thread tool was used on `about`: when the person is owed that thread's end, the mailroom hears that the bot was shown it, or sent the thread on.
+    pub(super) async fn loop_touched(&self, caller: &str, tool: &str, about: &str, ok: bool, body: &Value) {
+        if !ok || about.is_empty() || tool == "thread_wait" && body["done"] != true { return }
+        if let Some(m) = self.mailroom() { m.loop_touched(caller, tool, about).await }
     }
     /// The bot `thread` works for: its chat, a run of its mail or routines, its back office (id, name).
     pub(super) async fn bot_for(&self, thread: &str) -> Option<(String, String)> {

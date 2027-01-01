@@ -153,6 +153,7 @@ class SnapshotCache(private val rootDir: File) {
                     }))
                 }
                 o.replyTo?.let { put("replyTo", JSONObject().put("id", it.id).put("quote", it.quote)) }
+                if (o.replyAlso.isNotEmpty()) put("replyAlso", JSONArray(o.replyAlso.map { JSONObject().put("id", it.id).put("quote", it.quote) }))
                 o.voice?.let { v ->
                     put("voice", JSONObject().put("stt", v.stt).put("edited", v.edited)
                         .apply { v.conf?.let { put("conf", it) } }

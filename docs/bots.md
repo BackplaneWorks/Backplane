@@ -95,6 +95,11 @@ A report that reaches a bot while it works on the person's message joins that
 turn, and the answer shows in the chat as ever. Only a turn the report itself
 began is private: there the bot reaches the person with `notify_person`.
 
+A thread the uberbot launches because of a message of the person's is a
+closed loop: it ends in exactly one message in that conversation that says
+how it ended, as a reply to what the person wrote. The hub enforces it
+([CLOSED-LOOPS.md](CLOSED-LOOPS.md)).
+
 ## Conversation depth
 
 A message a bot sends carries a hop count: a human, a routine, a webhook or

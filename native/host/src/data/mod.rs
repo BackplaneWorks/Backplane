@@ -1239,6 +1239,7 @@ fn far_entries(hub: &Hub, f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value,
     let mut noise = crate::present::thread::Noise::default();
     let models_cat = std::cell::OnceCell::new();
     let mut out: Vec<Value> = rows.iter().filter(|r| noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text)).filter_map(|r| row_entry_hid_with(r, bot, &backend, &models_cat)).collect();
+    enrich_replies_far(hub, th, &mut out);
     enrich_launched_far(hub, th, &mut out);
     let more = page.below > 0 || page.rows.iter().map(|r| r.ord).collect::<HashSet<_>>().len() > ids.len();
     // (the oldest the page read, shown or not: what this thread sent into another takes a place on it too)
@@ -1531,6 +1532,7 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     if before == 0 {
         out.extend(open_asks_for(hub, th).await);
     }
+    enrich_replies(hub, th, &mut out).await;
     enrich_launched(hub, th, &mut out).await;
     push_projects(hub, &mut out);
     let mut resp = entries_response(thread, out, next);
@@ -1598,6 +1600,28 @@ async fn restore_push(hub: &Hub, th: &str, act: &str) -> Option<Value> {
     en["restore"] = points[&r.id].clone();
     enrich_launched(hub, th, std::slice::from_mut(&mut en)).await;
     Some(en)
+}
+
+/// The person's message each of these replies answers (`replyTo`, present/replyref.rs), from `reply.msg.<th>/*`.
+async fn enrich_replies(hub: &Hub, th: &str, entries: &mut [Value]) {
+    use crate::present::replyref::{attach, key};
+    let keys: Vec<(usize, String)> = entries.iter().enumerate().filter(|(_, e)| e["kind"] == "assistant")
+        .filter_map(|(i, e)| e["id"].as_str().filter(|id| !id.is_empty()).map(|id| (i, key(th, id)))).collect();
+    if keys.is_empty() { return }
+    let exact: Vec<&str> = keys.iter().map(|(_, k)| k.as_str()).collect();
+    let map = hub.settings_batch(&[], &exact).await;
+    for (i, k) in &keys { if let Some(raw) = map.get(k) { attach(&mut entries[*i], raw) } }
+}
+/// The same on the entries of a mirrored thread, from its mirror's state.
+fn enrich_replies_far(hub: &Hub, th: &str, entries: &mut [Value]) {
+    if !entries.iter().any(|e| e["kind"] == "assistant") { return }
+    hub.mirrors().shown(|far| {
+        let Some((_, st)) = machines::holder(far, th) else { return };
+        for en in entries.iter_mut().filter(|e| e["kind"] == "assistant") {
+            let k = crate::present::replyref::key(th, en["id"].as_str().unwrap_or(""));
+            if let Some(raw) = st.settings.get(&k) { crate::present::replyref::attach(en, raw) }
+        }
+    });
 }
 
 /// Attach `launched` thread pills onto user/assistant entries of a local thread from `launched.msg.<th_id>/*`.
@@ -1677,9 +1701,9 @@ async fn live_launched_names(hub: &Hub, tids: &HashSet<String>) -> HashMap<Strin
     }).collect()
 }
 
-/// Live entry update when `launched.msg.<th_id>/<msg_id>` is written: re-send the full target entry
+/// Live entry update when `launched.msg.<th_id>/<msg_id>` or `reply.msg.<th_id>/<msg_id>` is written: re-send the full target entry
 /// with its updated `launched` pills so connected Web/iOS/Android clients update it in place.
-async fn launched_push(hub: &Hub, th: &str, msg_id: &str, raw_val: &str) -> Option<Value> {
+async fn entry_again(hub: &Hub, th: &str, msg_id: &str, raw_val: &str) -> Option<Value> {
     let bot = bot_chat(th);
     let mut rows = {
         let (u_seqs, a_seqs) = {
@@ -1721,6 +1745,7 @@ async fn launched_push(hub: &Hub, th: &str, msg_id: &str, raw_val: &str) -> Opti
             en["restore"] = p.clone();
         }
     }
+    enrich_replies(hub, th, std::slice::from_mut(&mut en)).await;
     let recs = crate::present::launched::parse_records(raw_val);
     let tids = recs.into_iter().map(|r| r.thread_id).collect();
     let live = live_launched_names(hub, &tids).await;
@@ -3270,6 +3295,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                     with_images(&mut en, s(&e, "text"), &th); with_files(&mut en, s(&e, "text"), &th); with_copy(&mut en);
                     let push_raw = e.get("push").filter(|v| v.is_object()).map(|v| format!("push{v}")).unwrap_or_default();
                     if let Some(p) = crate::present::mailpush::card(id, &push_raw, s(&e, "text"), e["at"].as_u64().unwrap_or(0)) { en["push"] = p }
+                    enrich_replies(hub, &th, std::slice::from_mut(&mut en)).await;
                 }
                 if kind == "user" { with_refs(&mut en); with_skill_refs(&mut en, &th); if let Some(x) = recalled(hub, &th, id) { if let Some(c) = x.get("clientId") { en["clientId"] = c.clone() } } }
                 crate::present::reflabel::with_links(&mut en, &th, &mut Default::default());
@@ -3306,12 +3332,22 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             "SettingSet" if s(&e, "key").starts_with(crate::present::launched::PREFIX) => {
                 if let Some((lth, lmsg)) = crate::present::launched::parse_key(s(&e, "key")) {
                     if subs.watches(lth) {
-                        if let Some(mut en) = launched_push(hub, lth, lmsg, s(&e, "value")).await {
+                        if let Some(mut en) = entry_again(hub, lth, lmsg, s(&e, "value")).await {
                             push_projects(hub, std::slice::from_mut(&mut en));
                             for sub in subs.threads(lth) {
                                 out.push(d(sub, "entry", json!({"thread": lth, "entry": en})));
                             }
                         }
+                    }
+                }
+            }
+            // a bot's message turned out to answer one of the person's (bots/mail/loops.rs): the entry again, with its reference. None yet: it is logged next, and has it then
+            "SettingSet" if s(&e, "key").starts_with(crate::present::replyref::PREFIX) => {
+                if let Some((lth, lmsg)) = crate::present::replyref::parse_key(s(&e, "key")).filter(|(t, _)| subs.watches(t)) {
+                    let launched = hub.setting(&crate::present::launched::key(lth, lmsg)).await.unwrap_or_default();
+                    if let Some(mut en) = entry_again(hub, lth, lmsg, &launched).await {
+                        push_projects(hub, std::slice::from_mut(&mut en));
+                        for sub in subs.threads(lth) { out.push(d(sub, "entry", json!({"thread": lth, "entry": en}))) }
                     }
                 }
             }
@@ -3654,6 +3690,7 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
                 backend_of(&th, &page.rows, far_older(&f, &th, &page.rows))
             });
             if let Some(mut en) = row_entry_hid(r, bot, hidden) {
+                enrich_replies_far(hub, &th, std::slice::from_mut(&mut en));
                 enrich_launched_far(hub, &th, std::slice::from_mut(&mut en));
                 push_projects(hub, std::slice::from_mut(&mut en));
                 for sub in &targets { out.push(d(*sub, "entry", json!({"thread":th,"entry":en}))) }

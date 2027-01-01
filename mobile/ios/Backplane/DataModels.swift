@@ -148,7 +148,9 @@ struct DEntry: Codable, Equatable, Identifiable {
     var launched: [DLaunchedThread] = []   // threads kicked off by `thread_launch` in this turn (data/1 `launched`)
     var attachments: [DAttachment] = []
     var images: [String] = []   // the images a reply names (feature replyImages): drawn where they are named, read with message.image
-    var replyTo: DReplyTo?   // the person's reply to a message (data/1 `replyTo`): the chip over the bubble
+    var replyTo: DReplyTo?   // what a message answers (data/1 `replyTo`), a person's reply or a bot's: the chip over it
+    var replyAlso: [DReplyTo] = []   // the others a bot's message answers (data/1 `replyAlso`), a chip each
+    var answers: [DReplyTo] { ((replyTo.map { [$0] } ?? []) + replyAlso).filter { !$0.id.isEmpty } }
     var voice: DVoiceMark?   // spoken (data/1 `voice`): the mic on the bubble, the engine and its confidence
     var restore: DRestore?   // the person's message: the snapshot before the turn it started (data/1 `restore`): Restore to before this
     var copy: [DCopyPiece]?   // what to copy in it, as the hub lists it (`copy: [{text, cmd}]`, md/copy.rs); nil: the phone's own rules (Copyable)
@@ -164,7 +166,7 @@ struct DEntry: Codable, Equatable, Identifiable {
     var localImages: [Data] = []   // the pictures of a message this phone is sending (JPEG), shown before the hub has them
     var attached: [DAttachedFile] = []   // the files (not pictures) a person's message carries (data/1 `attached`): chips in the bubble
     var replyParam: [String: String]?   // the `replyTo {id, text}` a message this phone is sending carries (feature `reply`), for Retry
-    enum CodingKeys: String, CodingKey { case id, kind, text, at, label, tone, card, folds, clientId, replaces, live, agentOnly, tool, ask, term, handoff, push, launched, attachments, images, replyTo, voice, copy, restore, h, queued, files, attached, refs, links, imageEntry }
+    enum CodingKeys: String, CodingKey { case id, kind, text, at, label, tone, card, folds, clientId, replaces, live, agentOnly, tool, ask, term, handoff, push, launched, attachments, images, replyTo, replyAlso, voice, copy, restore, h, queued, files, attached, refs, links, imageEntry }
     init(id: String, kind: String, text: String, at: Int, clientId: String? = nil, live: Bool = false) {
         self.id = id; self.kind = kind; self.text = text; self.at = at; self.clientId = clientId; self.live = live
     }
@@ -185,6 +187,7 @@ struct DEntry: Codable, Equatable, Identifiable {
         attached = (try? c.decode([DAttachedFile].self, forKey: .attached)) ?? []
         images = (try? c.decode([String].self, forKey: .images)) ?? []
         replyTo = try? c.decode(DReplyTo.self, forKey: .replyTo)
+        replyAlso = (try? c.decode([DReplyTo].self, forKey: .replyAlso)) ?? []
         copy = try? c.decode([DCopyPiece].self, forKey: .copy)
         voice = try? c.decode(DVoiceMark.self, forKey: .voice)
         restore = try? c.decode(DRestore.self, forKey: .restore)

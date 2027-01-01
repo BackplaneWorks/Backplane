@@ -10,7 +10,7 @@ type Res = (bool, Value);
 fn fail(m: &str) -> Res { (false, json!({"error":m})) }
 
 const MAIL: [&str; 7] = ["mail", "mail_list", "mail_read", "mail_search", "mail_tag", "mail_snooze", "mail_done"];
-pub(crate) const OWN: [&str; 13] = ["mail", "mail_list", "mail_read", "mail_search", "mail_tag", "mail_snooze", "mail_done", "decide", "escalate", "charter_set", "mail_dispose", "mail_context", "tell_person"];
+pub(crate) const OWN: [&str; 14] = ["mail", "mail_list", "mail_read", "mail_search", "mail_tag", "mail_snooze", "mail_done", "decide", "escalate", "charter_set", "mail_dispose", "mail_context", "tell_person", "close_loop"];
 
 fn def(name: &str, about: &str, props: Value, req: &[&str]) -> Value { json!({"name":name,"description":about,"inputSchema":{"type":"object","properties":props,"required":req}}) }
 fn p(ty: &str, about: &str) -> Value { json!({"type":ty,"description":about}) }
@@ -29,6 +29,7 @@ pub fn tool(name: &str) -> Value {
         "charter_set" => def(name, "Front of house only: replace your mailroom charter.", json!({"text":p("string","The full charter."),"reason":p("string","Why it changed.")}), &["text", "reason"]),
         "mail_dispose" => def(name, "Live Mailroom run only: durably handle ONE exact current notice. Takes exactly {input, mode, reason}, and text with reply; no other key (there is no status, action or disposition). mode done/defer acknowledges a routine status or known hold without completing work or granting permission. reply files FYI to that input's existing local sender, without starting an agent. An input you escalated is already settled: do not dispose of it too. Pending/unknown replies are never automatically resent. Substantive decisions/escalations and external/product actions retain their existing review.", json!({"input":p("string","Exact current actionable input ID from the run brief or incoming mail heading."),"mode":p("string","done, defer, or reply. This does not mark the conversation or objective complete."),"reason":p("string","Why this notice needs no new action, is already handled, or remains deferred. Required, up to 2000 characters."),"text":p("string","For reply only: internal FYI text, up to 4000 characters. Target and conversation are fixed by the current input.")}), &["input", "mode", "reason"]),
         "mail_context" => def(name, "Read your coordinator's full stored conversation history, including older context beyond the brief. Owner identity is fixed by this live run; no target argument is accepted. With query, search text; before pages older rows by seq; use next from the result. Read-only; never acknowledges mail or answers approvals.", json!({"query":p("string","Text to find, or empty for recent history."),"before":p("integer","Read rows before this seq; zero means newest.")}), &[]),
+        "close_loop" => def(name, "From your back office: tell the person how a thread you started for them ended. They get it once, in your conversation, as the reply to the message that asked for it. Refused while the thread is at work.", json!({"thread":p("string","The thread's id."),"outcome":p("string","done, failed, stopped, or blocked (only the person can move it on)."),"text":p("string","What the person reads: the result first, in one to four short lines, with links to what landed and plainly what was not done."),"said":p("string","Instead of text: the id of your own message in the conversation that already told them.")}), &["thread", "outcome"]),
         "tell_person" => def(name, "The ONLY explicit publication from a private coordinator turn into its original user conversation, and only for what is material: kind landed (merged to main), release (a build or release the person can try now), completed (a finished non-PR deliverable such as a local firmware build, CAD/PDF render, hardware BOM, or local analysis/task, or a finished user-requested thread with no PR/commit/release ref — never intermediate progress turns of recurring software leads), or needs_you (a decision, approval or blocker only the person can resolve). Every tell needs ref, which the hub verifies before anything is told: the pull request merged to main in the last two days (owner/repo#N) or a commit on main (commit:owner/repo@sha) for landed, the published release (release:owner/repo@tag) for release, the finished thread (thread:<id>, local or <link>~<id>) for completed, the ask open in the hub (ask:<id>) for needs_you; the text must name PR/commit/release refs. Without a verified ref nothing is told. The hub also refuses no-change status (nothing landed, nothing for you, nothing to try, unchanged, still waiting or testing, in review, queued, next in line, rebased, corrections), so end silently instead. Write like a crisp push notification: punchy 1-line headline + at most 2 short detail lines. Material tells are collected and go out together as one paced message (the reply's sends_at says when); needs_you goes at once. All ordinary final/commentary text stays private; empty output is successful. Once per owner/event key, with provenance and a told ledger receipt. Never grants approval or completes source work. Target is authenticated owner, never caller supplied.", json!({"text":p("string","Your crisp push-notification message (line 1: punchy headline; lines 2-3: concise details, checks and Next action, with actionable source links). Any file references must be full absolute paths under their project folder, never bare relative paths."),"key":p("string","Stable exact event/version key; repeated calls do not post twice."),"kind":p("string","landed, release, completed or needs_you."),"ref":p("string","What it is about, verified by the hub: owner/repo#N (merged pull request), commit:owner/repo@sha, release:owner/repo@tag, thread:<completed thread id>, or ask:<open ask id>.")}), &["text", "key", "kind", "ref"]),
         _ => Value::Null,
     }
@@ -104,7 +105,7 @@ pub fn lists(w: &World) -> HashMap<String, Vec<&'static str>> {
         if on { v.extend(MAIL); v.extend(["decide", "escalate", "charter_set"]); if run { v.extend(["mail_dispose", "mail_context"]) } }
         else if mail_uber(w, &t) { v.extend(["mail_list", "mail_read"]); if w.run_is(&t) && !private { v.extend(["decide", "escalate"]) } if run { v.extend(["mail_dispose", "mail_context"]) } }
         else if run { v.extend(["mail_dispose", "mail_context"]) }
-        if private { v.extend(["mail_context", "tell_person"]) }
+        if private { v.extend(["mail_context", "tell_person", "close_loop"]) }
         m.insert(t, v);
     }
     m
@@ -246,6 +247,7 @@ impl Bots {
                 let (r, outs) = self.decide_tool(&report, &extra, |c| {
                     let allowed = c.w.private_is(thread) && c.th(thread).turn == "running" && private_args(a);
                     if !allowed { return ((false, json!({"ok":false,"scope":"Explicit publication to this private coordinator's original conversation only; no approval or source work changed"})), Step::none()) }
+                    if let Some(why) = c.loop_tells(thread, gs(a, "kind"), &proof) { return ((false, json!({"ok":false,"told":false,"error":why})), Step::none()) }
                     match c.tell_gate(thread, gs(a, "text").trim(), gs(a, "key").trim(), gs(a, "kind"), &proof) {
                         Err(why) => ((false, json!({"ok":false,"told":false,"error":why})), Step::none()),
                         Ok((st, at)) => { due = at; let sent = at != 0 && at <= c.now;
@@ -255,6 +257,7 @@ impl Bots {
                 if r.0 && due > 0 { self.done_tick().await; self.arm_done_timer().await }
                 r
             }
+            "close_loop" => self.close_loop_tool(thread, a).await,
             "decide" | "escalate" | "charter_set" => {
                 let snap = { let w = self.world_read().await; ThreadScopeSnap::from_world(&w, thread, "") };
                 let (mail_on, uber, _, run_is) = snap.resolve(thread);

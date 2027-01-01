@@ -82,7 +82,7 @@ const LIGHT: &[&str] = &[
     "bot_whoami", "bot_list", "bot_send", "bot_create", "room_list", "room_create", "room_keep", "room_post", "room_read", "room_join", "room_leave",
     "memory_save", "memory_recall", "memory_forget", "memory_list", "memory_search", "memory_zoom",
     "space_set", "space_get", "space_page", "routine_list", "routine_set", "routine_delete",
-    "project_list", "project_create", "project_state_set", "plane_read", "notify_person", "remind_person", "tell_person", "person_timezone", "voice_dictionary_add",
+    "project_list", "project_create", "project_state_set", "plane_read", "notify_person", "remind_person", "tell_person", "close_loop", "person_timezone", "voice_dictionary_add",
     "told_check", "told_mark", "task_board_list", "task_board_add", "task_board_update", "task_board_remove", "task_board_import",
     "mail", "mail_list", "mail_read", "mail_search", "mail_tag", "mail_snooze", "mail_done", "mail_dispose", "mail_context", "decide", "escalate", "charter_set",
     "gmail_search", "gmail_read", "gmail_send", "gmail_draft", "calendar_events", "calendar_create", "calendar_update", "calendar_delete", "google_accounts",

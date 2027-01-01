@@ -123,6 +123,8 @@ check(said?.pills["&x"]?.shown == "X" && said?.pills["&x"]?.opens == false && sa
 check(WireJSON.decode(frame(#"{"e":{"id":"m2","kind":"user","text":"plain","at":1}}"#)["e"], as: DEntry.self)?.pills.isEmpty == true, "no refs: no pills", "")
 check(WireJSON.decode(frame(#"{"e":{"id":"m3","kind":"user","text":"x","at":1,"refs":"no"}}"#)["e"], as: DEntry.self)?.refs.isEmpty == true, "refs that are no list: none", "")
 // a code review sent from the Diff page is a note the hub marks as a card (data/1 `card`); a hub that sends none leaves it ""
+let answer = WireJSON.decode(frame(#"{"e":{"id":"a1","kind":"assistant","text":"Ready","at":1,"replyTo":{"id":"m1","quote":"find me a stay"},"replyAlso":[{"id":"m2","quote":"and a flight"},{"id":""}]}}"#)["e"], as: DEntry.self)
+check(answer?.answers == [DReplyTo(id: "m1", quote: "find me a stay"), DReplyTo(id: "m2", quote: "and a flight")], "what a bot's message answers", "\(String(describing: answer?.answers))")
 check(WireJSON.decode(frame(#"{"e":{"id":"n1","kind":"note","label":"Code review · 1 comment on 1 file","text":"1. `a.rs:4`","at":1,"card":"review"}}"#)["e"], as: DEntry.self)?.card == "review", "a note's card", "")
 check(WireJSON.decode(frame(#"{"e":{"id":"n2","kind":"note","label":"x","text":"y","at":1}}"#)["e"], as: DEntry.self)?.card == "" && WireJSON.decode(frame(#"{"e":{"id":"n3","kind":"note","text":"y","at":1,"card":7}}"#)["e"], as: DEntry.self)?.card == "", "no card, or one that is no word: none", "")
 // the other kinds: `{word, kind, id, label, desc}`; a thread, a project, a bot and a room with an id open from their card, a model and a machine never

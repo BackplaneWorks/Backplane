@@ -33,6 +33,12 @@ class LaunchedThreadTest {
         assertEquals("backplane://thread/L1~t2", entry.launched[1].openUrl())
     }
 
+    @Test fun a_bots_message_says_what_it_answers() {
+        val e = parseEntry(JSONObject("""{"id":"a1","kind":"assistant","text":"Ready","at":1,"replyTo":{"id":"m1","quote":"find me a stay"},"replyAlso":[{"id":"m2","quote":"and a flight"},{"id":""}]}"""))
+        assertEquals(listOf(DReplyTo("m1", "find me a stay"), DReplyTo("m2", "and a flight")), e.answers)
+        assertEquals(emptyList<DReplyTo>(), parseEntry(JSONObject("""{"id":"a2","kind":"assistant","text":"Hi","at":1}""")).answers)
+    }
+
     @Test fun fallback_labels_handle_missing_project_or_title() {
         assertEquals("Only title", DLaunchedThread(threadId = "t9", title = "Only title").displayLabel())
         assertEquals("%Core · t9", DLaunchedThread(threadId = "t9", projectName = "Core").displayLabel())

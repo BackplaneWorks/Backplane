@@ -483,6 +483,8 @@ fn launch_report_status_of(body: &Body) -> Option<(String, String, &'static str)
     let from = body.mail.from.strip_prefix("thread:").filter(|f| crate::net::far::is(f) && crate::net::far::local(f) == th);
     Some((from.map_or(th, str::to_string), title, state))
 }
+/// Whether a launch report says that a turn of its thread ended (and not that it asks the person something)
+pub(super) fn launch_ended(body: &Body) -> Option<()> { launch_report_status_of(body).map(|_| ()) }
 /// Thread id of any launch report `done_admit` handles (completed finishes, plus failed/interrupted/question
 /// turns that tripped the 20-turn suspension cap).
 pub(super) fn launch_report_thread_of(body: &Body) -> Option<String> {
@@ -1148,6 +1150,7 @@ impl Bots {
     pub async fn done_tick(self: &Arc<Self>) { self.done_tick_at(now_s()).await }
     pub async fn done_tick_at(self: &Arc<Self>, now: u64) {
         if crate::copy::on() { return }
+        self.loops_tick_at(now).await;
         // Cheap pre-check outside `bots.world` using an O(1) `DiskMap` Arc clone so idle minutes
         // skip `decide_at()` / `facts_from()` / `model.read()` completely, with zero DiskMap preads under `bots.world`.
         let (live_bot_threads, settings) = {

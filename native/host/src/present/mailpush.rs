@@ -69,6 +69,8 @@ pub fn fold_bursts(
                 if prev.get("push").and_then(Value::as_object).is_none() {
                     return false;
                 }
+                // each answers a message of its own: one card would lose a reference
+                if prev["replyTo"] != entry["replyTo"] { return false }
                 let (_, prev_max) = push_at_bounds(prev);
                 let (cur_min, cur_max) = push_at_bounds(&entry);
                 let prev_acked = is_acked(prev_max, ack_all_at, id_all_acked(prev["id"].as_str().unwrap_or(""), &is_id_acked));
@@ -186,6 +188,8 @@ pub fn kind_meta(kind: &str) -> (&'static str, &'static str, &'static str) {
         "release" | "released" => ("release", "RELEASE", "accent"),
         "completed" | "done" => ("completed", "DONE", "accent"),
         "failed" | "error" => ("failed", "FAILED", "bad"),
+        "stopped" => ("stopped", "STOPPED", "warn"),
+        "blocked" => ("needs_you", "NEEDS YOU", "warn"),
         "delivery" => ("delivery", "DELIVERY", "warn"),
         _ => ("notice", "UPDATE", "dim"),
     }

@@ -146,6 +146,13 @@ impl Agents {
                 recorded = true;
             }
         }
+        // started for a message of the person's: they are owed its end, from before it is asked for, so neither a restart here nor a machine that is away loses it
+        let launch = if tool == "thread_launch" && args.get("report").and_then(Value::as_bool) != Some(false) { far::id(&link, args["_launch"].as_str().unwrap_or("")) } else { String::new() };
+        let room = self.mailroom().filter(|_| !launch.is_empty());
+        if let Some(m) = &room {
+            let title = if sv(&args, "title").is_empty() { super::rules::title_of(sv(&args, "prompt")) } else { sv(&args, "title").to_string() };
+            let ev = m.loop_open(thread, &launch, &title, true).await; if !ev.is_empty() { self.commit_events(ev).await }
+        }
         let call_res = self.hub.far_call(&link, thread, tool, &args).await;
         if recorded {
             if let Ok(mut store) = crate::bots::action::ActionStore::load_snapshot(&action_path) {
@@ -192,6 +199,7 @@ impl Agents {
         Some(match call_res {
             Ok((ok, body)) => {
                 let out = prefixed(&link, body);
+                if let Some(m) = &room { let id = sv(&out, "threadId"); if ok && !id.is_empty() { m.loop_started(&launch, id, sv(&out, "title")).await } else { m.loop_drop(&launch).await } }
                 if ok && name == "thread_launch" {
                     let remote_tid = sv(&out, "threadId").to_string();
                     if !remote_tid.is_empty() {
@@ -244,10 +252,10 @@ impl Agents {
             // a launch on a machine that is away (the desktop asleep): held the same way, started there when it is back; its reports come to the launcher as any launch's do
             Err(e) if name == "thread_launch" && e == "that machine is away" && crate::net::farsend::global().is_some() => {
                 let out = crate::net::farsend::global().unwrap(); let id = args["_launch"].as_str().unwrap_or("").to_string();
-                if let Err(why) = out.hold_m(thread, &link, "mcp.call", &id, json!({"tool": "thread_launch", "from": thread, "args": args}), crate::net::farsend::now_ms()) { return Some(fail(why)) }
+                if let Err(why) = out.hold_m(thread, &link, "mcp.call", &id, json!({"tool": "thread_launch", "from": thread, "args": args}), crate::net::farsend::now_ms()) { if let Some(m) = &room { m.loop_drop(&launch).await } return Some(fail(why)) }
                 (true, json!({"state": "queued", "machine": sv(a, "machine"), "note": format!("{e}: the launch waits here and starts there when that machine is back. Its reports come to you as messages then; end your turn rather than wait.")}))
             }
-            Err(e) => fail(&e),
+            Err(e) => { if let Some(m) = &room { m.loop_drop(&launch).await } fail(&e) }
         })
     }
     /// A tool that works on a local file (KiCad, the viewer) asked by a thread of no project (the uberbot, a bot) for a path this machine does not have:
@@ -365,6 +373,8 @@ impl Agents {
                 "models": crate::settings::models::info(),
             })),
             "launch_report" => self.far_report(link, from, a).await,
+            // (from our own outbox, net/farsend.rs: a launch that waited for its machine started there)
+            "launch_started" => { if let Some(m) = self.mailroom() { m.loop_started(&far::id(link, sv(a, "launch")), &far::id(link, sv(a, "thread")), sv(a, "title")).await } (true, json!({})) }
             "lock_acquire" | "lock_release" => {
                 let mut args = a.clone();
                 if !args["holder"].as_str().is_some_and(|h| h.starts_with("pid:")) {

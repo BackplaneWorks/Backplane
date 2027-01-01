@@ -660,6 +660,8 @@ impl Bots {
             })
             .into_iter().collect();
         let extra: Vec<String> = body.mail.from.strip_prefix("thread:").map(str::to_string).into_iter().collect();
+        let mut report = report;
+        if let Some(t) = extra.first() { if !report.contains(t) && self.world_read().await.loops.contains_key(t) { report.push(t.clone()) } }
         let mut preload_keys: Vec<String> = Vec::with_capacity(24);
         preload_keys.push(format!("owner.mail.id.{}", body.mail.id));
         preload_keys.push(super::done::item_key(&body.mail.id));
@@ -764,6 +766,7 @@ impl Bots {
                     preload_keys.push(super::done::handed_key(thread));
                     preload_keys.push(super::escalate::note_key(thread));
                     preload_keys.push(super::escalate::said_key(thread));
+                    if thread.starts_with("mailcoord-") { preload_keys.push(format!("mail.private.input.{thread}")) }
                     if let Some(r) = run {
                         preload_keys.push(format!("run.bound.{}", r.thread));
                         preload_keys.push(format!("run.escalated.{}", r.thread));
@@ -802,6 +805,7 @@ impl Bots {
         }).await;
         self.perform(outs).await;
         if !over.is_empty() { self.close_run_questions(Some(&over)).await }
+        self.loops_tick().await;
         self.arm_done_timer().await;
         // Room.answer: the person asked in a room and the bot answered only in its own chat, where they do not look: its reply is posted in the room as the bot's own room_post
         let answers = if answers.is_empty() || self.hub.setting("room.answer").await.map_or(false, |v| v == "off") { vec![] } else { answers }; // the setting `room.answer` = off leaves replies where the bot wrote them
