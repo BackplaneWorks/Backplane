@@ -158,27 +158,16 @@ fn board_of(pro: &str, path: &str, ty: &str, msg: &Value) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plat::tmp::{self, TempDir};
     use serde_json::json;
 
     fn board(n: usize) -> String {
         let inner: String = (1..n - 1).map(|i| format!("\t\t({} \"In{i}.Cu\" signal \"Plane (\\\"{i}\\\")\")\n", 2 * i + 2)).collect();
         format!("(kicad_pcb\n\t(version 20241229)\n\t(general (thickness 1.6))\n\t(title_block (title \"a (layers (0 \\\"x.Cu\\\"\"))\n\t(layers\n\t\t(0 \"F.Cu\" signal)\n{inner}\t\t(2 \"B.Cu\" power)\n\t\t(25 \"Edge.Cuts\" user \"My.Cu\")\n\t)\n\t(footprint \"L:R\" (layer \"F.Cu\") (pad \"1\" thru_hole circle (layers \"*.Cu\" \"*.Mask\")))\n)\n")
     }
-    /// A folder of this test's own, gone with it.
-    struct Dir(PathBuf);
-    impl Dir {
-        fn new() -> Dir {
-            static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-            let d = std::env::temp_dir().join(format!("bp-deep-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-            std::fs::create_dir_all(&d).unwrap();
-            Dir(d)
-        }
-        fn path(&self) -> &Path { &self.0 }
-    }
-    impl Drop for Dir { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); } }
     /// A package folder with the program `name`, and a 32-, 34- and 48-layer board beside it.
-    fn package(name: &str, caps: &[&str]) -> (Dir, String) {
-        let d = Dir::new();
+    fn package(name: &str, caps: &[&str]) -> (TempDir, String) {
+        let d = tmp::dir("deep");
         std::fs::create_dir_all(d.path().join("bin")).unwrap();
         std::fs::write(d.path().join("manifest.json"), json!({"version": "10.99.0-bp.18.7", "capabilities": caps}).to_string()).unwrap();
         for n in [32, 34, 48] { std::fs::write(d.path().join(format!("b{n}.kicad_pcb")), board(n)).unwrap() }
@@ -200,7 +189,7 @@ mod tests {
 
     #[test]
     fn a_list_behind_a_long_header_is_found() {
-        let d = Dir::new(); let p = d.path().join("b.kicad_pcb");
+        let d = tmp::dir("deep"); let p = d.path().join("b.kicad_pcb");
         std::fs::write(&p, board(34).replace("(title \"", &format!("(comment 1 \"{}\") (title \"", "x".repeat(300 << 10)))).unwrap();
         assert_eq!(copper_layers(&p), Some(34));
         assert_eq!(copper_layers(&d.path().join("none.kicad_pcb")), None);
@@ -208,7 +197,7 @@ mod tests {
 
     #[test]
     fn our_program_is_not_run_on_a_board_deeper_than_it_knows() {
-        let at = |d: &Dir, n: usize| d.path().join(format!("b{n}.kicad_pcb")).to_string_lossy().into_owned();
+        let at = |d: &TempDir, n: usize| d.path().join(format!("b{n}.kicad_pcb")).to_string_lossy().into_owned();
         for name in ["blood-kicad-cli", "blood-kicad-cli.exe"] {
             let (d, cli) = package(name, &["gerber"]);
             for cmd in [&["pcb", "drc", "--refill-zones"][..], &["pcb", "export", "step", "-o", "x.step"], &["pcb", "render"]] {
@@ -281,7 +270,7 @@ mod tests {
     /// The project p.kicad_pro whose board is main.kicad_pcb.
     #[test]
     fn a_projects_board_may_have_another_name() {
-        let d = Dir::new();
+        let d = tmp::dir("deep");
         std::fs::write(d.path().join("p.kicad_pro"), "{}").unwrap();
         let pro = d.path().join("p.kicad_pro").to_string_lossy().into_owned();
         let begin = || ipc_refused(true, &[], &pro, &pro, "kiapi.common.commands.BeginCommit", &json!({}));
