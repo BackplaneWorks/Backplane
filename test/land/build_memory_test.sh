@@ -7,8 +7,9 @@ set -eu
 S=$(cd "${BQ_SCRIPTS:-$(dirname "$0")/../../scripts}" && pwd); . "$S/lib-buildslot.sh"
 [ -r /proc/locks ] || { echo "build_memory_test: only on Linux"; exit 0; }
 root=$(mktemp -d "$BP_TMP/mem.XXXXXX"); pids=(); trap 'rm -rf "$root"' EXIT
-unset BQ_FAIR BQ_MAIN BQ_OFFLOAD BQ_OFFLOAD_AFTER BQ_WAIT_MAX BP_NO_BOAT BP_ON_BOAT BQ_JOB_MB BQ_JOB_NAME BQ_JOB_FILE BQ_JOB_ID BQ_FILE_MB
-export BQ_NO_SCOPE=1 GPUI_DEV_DIR=$root/dev BUILD_SLOTS=2 BQ_FIT_MB=24342 BQ_SLICE_DIR=$root/noslice
+unset BQ_FAIR BQ_MAIN BQ_OFFLOAD BQ_OFFLOAD_AFTER BQ_WAIT_MAX BP_NO_BOAT BP_ON_BOAT BQ_JOB_MB BQ_JOB_NAME BQ_JOB_FILE BQ_JOB_ID BQ_FILE_MB BQ_AVAIL_WAIT
+export BQ_NO_SCOPE=1 GPUI_DEV_DIR=$root/dev BUILD_SLOTS=2 BQ_FIT_MB=24342 BQ_SLICE_DIR=$root/noslice BQ_MEMINFO=$root/meminfo
+avail() { printf 'MemTotal: 62316544 kB\nMemAvailable: %s kB\n' $(($2 * 1024)) > "$1.new"; mv "$1.new" "$1"; }; avail "$BQ_MEMINFO" 60000   # FILE MB: what the machine has left
 cat > "$root/q" <<'Q'
 #!/bin/bash
 . "$1/lib-buildslot.sh"
@@ -78,17 +79,37 @@ tests_run() { local p; mkdir -p "$d/deps"; mkdir -p "$d/out"; for p in deps/back
   q a 13000 @a; await +a; ( exec sh -c '"$2" -c "sleep 2; :"; "$1" -c "sleep 15; :"; :' sh "$d/deps/backplane_hub-0123456789abcdef" "$d/out/build_script_build-0123456789abcdef" ) & p=$!; pids+=($p)
   read -r _ id _ < "$d/job.0"; q b 13000 0.1; await_log b 'waiting for '; [ "$(got)" = "+a " ] || fail "b too early: $(got)"
   BQ_JOB_FILE=$d/job.0 BQ_JOB_ID=$id bq_tests_run "$p"; await -b; is "+a +b -b"; [ "$(cut -d' ' -f1 "$d/job.0")" = "$BQ_MB_TESTS" ] || fail "weight: $(cat "$d/job.0")"; : > "$d/a"; }
+# a release build of the hub's tests is as heavy as it is: neither a hub test nor a hub check starts beside it, as they do not fit
+release() { local mb w=/r/.backplane/worktrees/w/native/host; bq_weight $w /x/cargo-q test --release --bin backplane-hub; mb=${REPLY%% *}
+  q a "$mb" @a; await +a; q b $BQ_MB_HUB_TEST 0.1; await_log b 'does not fit beside job a'; q c $BQ_MB_HUB_CHECK 0.1; await_log c 'waiting for '; sleep 2
+  [ "$(got)" = "+a " ] || fail "beside a release build of the hub's tests (weighed $mb): $(got)"; : > "$d/a"; await -b; await -c; }
+# the machine has too little left: a heavy job waits, says why, and starts once there is enough; nobody goes before it meanwhile
+short() { local m=$d/meminfo; avail "$m" 20000; q a 22100 0.1 BQ_MEMINFO="$m"; await_log a 'this machine is short of memory: job a needs 23.7 GB available, and 19.6 GB is'
+  q c 3000 0.1 BQ_MEMINFO="$m"; await_log c 'waiting for '; sleep 2; [ -z "$(got)" ] || fail "started with too little: $(got)"; avail "$m" 24200; await -a; await -c; case "$(got)" in "+a "*) ;; *) fail "not a first: $(got)";; esac
+  ! grep -q 'all the same' "$d/a.log" || fail "a did not wait for the memory"; }
+# but not for good: with nothing in a slot it starts after BQ_AVAIL_WAIT, and says so once
+short_alone() { local m=$d/meminfo s=$SECONDS; avail "$m" 5000; q a 22100 0.1 BQ_MEMINFO="$m" BQ_AVAIL_WAIT=4; await -a; [ $((SECONDS - s)) -ge 4 ] || fail "it did not wait"
+  [ "$(grep -c 'short of memory: .*: starting all the same after 4 s' "$d/a.log")" = 1 ] || fail "to be said once"; }
+# beside another job the wait has no end of its own (that job ends), and what it has yet to take is counted: its weight less what the slice holds
+short_beside() { local m=$d/meminfo s=$d/slice; mkdir "$s"; avail "$m" 18000; echo "anon $((1000 * 1048576))" > "$s/memory.stat"; set -- BQ_MEMINFO="$m" BQ_SLICE_DIR="$s" BQ_AVAIL_WAIT=1
+  q a 6000 @a "$@"; await +a; q b 13300 0.1 "$@"; await_log b 'job b needs 19.9 GB available beside job a (5.9 GB), and 17.6 GB is'; sleep 3; [ "$(got)" = "+a " ] || fail "b took what a has yet to take: $(got)"
+  echo "anon $((5000 * 1048576))" > "$s/memory.stat"; await -b; is "+a +b -b"; : > "$d/a"; }
+# the main builder and a light job do not look: they start at once
+short_others() { local m=$d/meminfo; avail "$m" 3000; q main 15300 @main BQ_MAIN=1 BQ_MEMINFO="$m"; await +main; q c 3000 0.1 BQ_MEMINFO="$m"; await -c; : > "$d/main"; ! grep -q 'short of memory' "$d"/*.log || fail "they looked"; }
 weights() { local w=/r/.backplane/worktrees/w
   is_() { local want=$1; shift; bq_weight "$@"; [ "${REPLY%% *}" = "$want" ] || fail "$*: $REPLY, not $want"; }
   is_ "$BQ_MB_HUB_TEST" $w/native/host /x/cargo-q test --locked; is_ "$BQ_MB_HUB" $w/native/host /x/cargo-q build --profile fast --bin backplane-hub; is_ "$BQ_MB_HUB_TEST" $w/native/host cargo-q test --bin backplane-hub -- check
   is_ "$BQ_MB_HUB_CHECK_ALL" $w/native/host /x/cargo-q check --all-targets; is_ "$BQ_MB_HUB_CHECK" $w/native/host /x/cargo-q check --locked; is_ "$BQ_MB_HUB_CHECK" $w/native/host /x/cargo-q clippy; is_ "$BQ_MB_WINDOW" $w/native/gpui flock -n -o s systemd-run -- sh -c 'exec "$@"' sh d /x/cargo-q test
   is_ "$BQ_MB_WINDOW_CHECK" $w/native/gpui /x/cargo-q check --target x86_64-pc-windows-gnu; is_ "$BQ_MB_OTHER" $w/native/host /x/cargo-q test -p bp-md; is_ "$BQ_MB_HUB_TEST" $w /x/cargo-q test --manifest-path native/host/Cargo.toml
   is_ "$BQ_MB_OTHER" $w/native/guard /x/cargo-q test; is_ "$BQ_MB_VIEWER" /k/gpui-app /x/cargo-q test; is_ "$BQ_MB_VIEWER_CHECK" /k/gpui-app /x/cargo-q check; is_ "$BQ_MB_FULL" $w /x/dev-build.sh --gate; is_ "$BQ_MB_FULL" $w sleep 3
+  local a; for a in "test --release" "test -r --bin backplane-hub x" "test --profile release" "test --profile=release --features dev-profile --no-run" "build --release" "run --release" "bench" "bench --profile bench"; do is_ "${BQ_MB_HUB_RELEASE:-22100}" $w/native/host /x/cargo-q $a; done
+  for a in "test --profile fast" "test --profile=dev" "test x -- --release" "bench --profile fast"; do is_ "$BQ_MB_HUB_TEST" $w/native/host /x/cargo-q $a; done; is_ "$BQ_MB_HUB_CHECK" $w/native/host /x/cargo-q check --release; is_ "$BQ_MB_OTHER" $w/native/host /x/cargo-q test --release -p bp-md
   # on the desktop this is for (MemoryHigh 24,342 MB): beside a hub test or a full build a check, a viewer test or a window build may run, never a second hub compile
   local big small bw_fit=24342 bw_n=1 bw_used; for big in $BQ_MB_HUB_TEST $BQ_MB_HUB $BQ_MB_FULL; do bw_used=$big
     for small in $BQ_MB_HUB_CHECK $BQ_MB_VIEWER $BQ_MB_WINDOW; do bq_fits "$small" || fail "$small does not fit beside $big"; done
-    for small in $BQ_MB_HUB_TEST $BQ_MB_HUB $BQ_MB_HUB_CHECK_ALL $BQ_MB_FULL; do ! bq_fits "$small" || fail "$small fits beside $big"; done; done; }
-all="heavy together at_once alone small_first first_on_time beside_first long_wait one_passer outside main_first main_kept older unknown stuck tests_run weights"; run=(${*:-$all}); jobs=(); bad=0
+    for small in $BQ_MB_HUB_TEST $BQ_MB_HUB $BQ_MB_HUB_CHECK_ALL $BQ_MB_FULL; do ! bq_fits "$small" || fail "$small fits beside $big"; done; done
+  bw_used=$BQ_MB_HUB_RELEASE; for small in $BQ_MB_TESTS $BQ_MB_WINDOW $BQ_MB_HUB_CHECK $BQ_MB_HUB_TEST; do ! bq_fits "$small" || fail "$small fits beside a release hub build"; done; }
+all="heavy together at_once alone small_first first_on_time beside_first long_wait one_passer outside main_first main_kept older unknown stuck tests_run release short short_alone short_beside short_others weights"; run=(${*:-$all}); jobs=(); bad=0
 for c in "${run[@]}"; do ( trap 'for p in ${pids[@]+"${pids[@]}"}; do kill -CONT -- "$p" 2> /dev/null || :; kill -- "$p" 2> /dev/null || :; done' EXIT; pids=(); new "$c"; "$c" ) & jobs+=($!); done
 for i in "${!run[@]}"; do if wait "${jobs[$i]}"; then echo "build_memory: ${run[$i]} ok"; else echo "build_memory: ${run[$i]} FAILED"; bad=1; fi; done
 [ "$bad" = 0 ] && echo "build_memory_test: all passed"; exit "$bad"

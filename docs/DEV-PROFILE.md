@@ -11,6 +11,8 @@ BACKPLANE_DEV_PROFILE=1 scripts/main-build.sh         # the auto-builder, same
 cd native/host && cargo build --features dev-profile  # by hand (the window: cd native/gpui && cargo build --features cef,dev-profile)
 ```
 
+For a before/after comparison use `--profile fast` on both sides (`../../scripts/cargo-q test --profile fast --features dev-profile --bin backplane-hub`), not `--release`: a release build of the hub takes over 21 GB and runs alone (`scripts/lib-buildmem.sh`). Fast is opt-level 1 for our own code, so compare only fast with fast; take `--release` when the absolute time is the question.
+
 The build is tagged with its commit (`BACKPLANE_COMMIT`) and whether the tree had uncommitted changes (`BACKPLANE_DEV_DIRTY`).
 At start the hub says `dev-profile: ON (...)` on stderr.
 
