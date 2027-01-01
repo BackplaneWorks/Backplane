@@ -41,21 +41,31 @@ def scan(source):
                 continue
             start = view.end() + member.end()
             value = source[start:ends.get(start-1, start)]
-            # Collapse arguments and children, leaving only this stage's outer chain.
+            # Check each builder closure before collapsing it. Otherwise wrapping
+            # a deep chain in a single Group or NavigationStack hides it.
+            def longest_chain(text):
+                return max((chain[0].count('.') for chain in CHAIN.finditer(text)), default=0)
+
+            longest = 0
+
+            def collapse(pair):
+                nonlocal longest
+                if pair[0].startswith('{'):
+                    longest = max(longest, longest_chain(pair[0]))
+                return '@'
+
             depth = 0
             while True:
-                reduced = PAIR.sub('@', value)
+                reduced = PAIR.sub(collapse, value)
                 if reduced == value:
                     break
                 depth += 1
                 value = reduced
             if depth > 20:
                 yield f'{name}.{member[1]} nests {depth} levels. Extract a child view.'
-            # Each @ below stands for one argument list or trailing closure.
-            for chain in CHAIN.finditer(value):
-                count = chain[0].count('.')
-                if count > 16:
-                    yield f'{name}.{member[1]} has {count} modifiers. Split it into smaller views or AnyView stages.'
+            count = max(longest, longest_chain(value))
+            if count > 16:
+                yield f'{name}.{member[1]} has {count} modifiers. Split it into smaller views or AnyView stages.'
 
 
 def main():
