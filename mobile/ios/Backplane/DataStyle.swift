@@ -74,7 +74,7 @@ private struct DBar: ViewModifier {
     @Environment(DuoDeck.self) private var deck: DuoDeck?
     func body(content: Content) -> some View {
         content.navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(back && (barEdge == nil || close != nil || BarLeading.first(deck)))
-            .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+            .barGround()
             .toolbar {
                 if DataClient.shared.streamer {
                     ToolbarItem(placement: .topBarTrailing) {

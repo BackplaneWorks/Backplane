@@ -35,6 +35,44 @@ extension ToolbarItemPlacement {
     }
 }
 
+/// The ground of a page's bar. Lying at the top it is the system's bar in the panel colour. Standing at the side it is one surface: the title row, the
+/// corner with the camera and the clock, and the column of buttons, with one line along the page. Before, the title row's fill ended at the column and the
+/// system's own bar background lay across it: blocks of different shades around the camera.
+struct BarGround: ViewModifier {
+    /// The system shows a title over the page; else the page draws its own head (`barHead`), or has none.
+    var title = true
+    @Environment(\.barEdge) private var barEdge
+    func body(content: Content) -> some View {
+        if let barEdge {
+            content.toolbarBackground(.hidden, for: .navigationBar)
+                .overlayPreferenceValue(BarHeadKey.self) { head in
+                    GeometryReader { g in
+                        let i = g.safeAreaInsets, left = barEdge == .leading, side = left ? i.leading : i.trailing
+                        let wide = g.size.width + side, x = left ? -side : 0
+                        let from = head.map { g[$0].maxY } ?? (title ? 0 : -i.top)
+                        if side > 0 {
+                            BackplaneDesign.panel.frame(width: side, height: g.size.height + i.top + i.bottom).offset(x: left ? -side : g.size.width, y: -i.top)
+                            if title || head != nil { BackplaneDesign.panel.frame(width: wide, height: i.top).offset(x: x, y: -i.top) }
+                            if title && head == nil { BackplaneDesign.line.frame(width: g.size.width, height: 1) }
+                            BackplaneDesign.line.frame(width: 1, height: max(0, g.size.height + i.bottom - from)).offset(x: left ? -1 : g.size.width, y: from)
+                        }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+        } else {
+            content.toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+        }
+    }
+}
+private struct BarHeadKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+extension View {
+    func barGround(title: Bool = true) -> some View { modifier(BarGround(title: title)) }
+    /// The page's own head: the bar's ground goes on from it at the side.
+    func barHead() -> some View { anchorPreference(key: BarHeadKey.self, value: .bounds) { $0 } }
+}
+
 /// A pane's Close, where the system looks for it: never in the overflow menu. (A page's Back is the system's own there: one of ours in this place was
 /// left out of the bar as soon as a prominent button came, measured on iOS 27.2.)
 struct BarClose: ToolbarContent {

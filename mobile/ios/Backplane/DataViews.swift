@@ -488,7 +488,7 @@ struct DataThreadsView: View {
         if role == .detail {
             DuoWelcome(client: client, bub: bub, openBub: { if let b = bub { path.append(b.thread) } }, newThread: { newThread = client.projects.first { $0.id != Home.chats }?.id ?? Home.chats })
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+                .barGround()
         } else if role == .rail {
             DuoRail(client: client, bub: sectioned ? bub : nil, bubAsks: bub.map(botNeeds) ?? false, focusTitle: sectioned ? focusTabTitle : "", focusBadge: focusBadge, selected: selected,
                     expand: { deck?.openSidebar(nil) }, openBub: { if let b = bub { path.append(b.thread) } },
@@ -540,7 +540,7 @@ struct DataThreadsView: View {
         .background(BackplaneDesign.background)
         .onAppear { client.markFirstPaint("sidebar") }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+        .barGround(title: false)
         .toolbar(barAtSide ? .visible : .hidden, for: .navigationBar) // (homeHead is the bar where the system's would take a row)
         .toolbar { if barAtSide { sideItems } })
     }
@@ -686,7 +686,7 @@ struct DataThreadsView: View {
             }.fixedSize()
         }
         .buttonStyle(.plain).padding(.leading, dense ? 12 : 16).padding(.trailing, dense ? 10 : 16).frame(minHeight: dense ? 44 : 54)
-        .background(BackplaneDesign.panel.ignoresSafeArea(edges: [.top, .horizontal]))
+        .background(BackplaneDesign.panel.ignoresSafeArea(edges: [.top, .horizontal])).barHead()
     }
 
     private var homeNavigation: AnyView {
@@ -2819,7 +2819,7 @@ struct DataThreadView: View {
             if ownBar { DuoBar(back: { dismiss() }) { threadTitle } tools: { threadTools } }
             else if ownTitle {
                 HStack(spacing: 8) { threadTitle.frame(maxWidth: .infinity, alignment: .leading); DataSandboxBadge(client: client, thread: id, state: thread?.state ?? ""); if client.streamer { StreamerBadge(compact: true) } }
-                    .padding(.horizontal, 12).frame(minHeight: 44).background(BackplaneDesign.panel.ignoresSafeArea(edges: .top)).overlay(alignment: .bottom) { DLine() }
+                    .padding(.horizontal, 12).frame(minHeight: 44).background(BackplaneDesign.panel.ignoresSafeArea(edges: [.top, .horizontal])).overlay(alignment: .bottom) { DLine() }.barHead()
             }
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
@@ -3067,7 +3067,7 @@ struct DataThreadView: View {
         AnyView(threadWithUpdates
         .background(BackplaneDesign.background)
         .navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(!barAtSide || BarLeading.first(deck))
-        .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+        .barGround(title: false)
         .toolbar(dense && !barAtSide ? .hidden : .visible, for: .navigationBar) // (dense: DuoBar at the head of threadContent)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
             guard let frame = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }

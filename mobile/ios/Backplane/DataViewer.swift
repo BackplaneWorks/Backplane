@@ -214,7 +214,7 @@ private struct ViewerBar: ViewModifier {
     func body(content: Content) -> some View {
         if barEdge != nil {
             content.navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(close != nil)
-                .toolbar { if let close { BarClose(act: close) } }
+                .toolbar { if let close { BarClose(act: close) } }.barGround(title: false)
         } else {
             content.dataBar(title).toolbar(hidden ? .hidden : .visible, for: .navigationBar)
         }
@@ -548,7 +548,7 @@ struct DataViewerView: View {
                 }
             }
             .background(BackplaneDesign.panel)
-            .dChromeCap()
+            .dChromeCap().barHead()
             if !railState.disabledWhy.isEmpty {
                 Text(Tr.t(railState.disabledWhy)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
