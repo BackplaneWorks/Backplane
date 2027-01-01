@@ -1548,10 +1548,10 @@ struct DataMechTab: View {
                                     Text(p.split(separator: "/").last.map(String.init) ?? p)
                                         .dmono(14)
                                         .foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.text)
-                                        .padding(.horizontal, 12).frame(minHeight: 36)
+                                        .padding(.horizontal, 12).frame(minHeight: 44)
                                         .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
                                         .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
-                                }.buttonStyle(.plain)
+                                }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("data.mech.part." + p)
                             } }.padding(.vertical, 8).padding(.leading, 12)
                         }
                         if let active, cadExt.contains(ext(active)) {
@@ -1561,7 +1561,7 @@ struct DataMechTab: View {
                                 Text(Tr.k("solidcraft.web.open"))
                                     .dui(13, weight: .semibold)
                                     .foregroundStyle(BackplaneDesign.accent)
-                                    .padding(.horizontal, 12).frame(minHeight: 36)
+                                    .padding(.horizontal, 12).frame(minHeight: 44)
                                     .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
                                     .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(BackplaneDesign.accent, lineWidth: 1))
                             }
@@ -1647,42 +1647,41 @@ struct DataMechSolid: View {
 private enum CADHudPopover: Equatable { case shading, bodies }
 
 /// Pure label/accessibility helpers for the CAD HUD (matched 1:1 with Android).
+/// The desktop's words for the same controls.
 private enum CADHudCopy {
-    static let fitShort = "Fit"
-    static let fitLabel = "Fit to view"
-    static let fitHint = "Reset camera to fit the entire model"
-    static let perspShort = "Persp"
-    static let orthoShort = "Ortho"
-    static let bodiesShort = "Bodies"
-    static let showAll = "Show All"
-    static let hideHudLabel = "Hide viewer controls"
-    static let showHudLabel = "Show viewer controls"
-    static let hideHudHint = "Collapse controls for unobstructed 3D inspection"
-    static let showHudHint = "Expand 3D viewer controls"
-
-    static func projectionLabel(_ ortho: Bool) -> String {
-        ortho ? "Projection: Orthographic" : "Projection: Perspective"
+    static var fit: String { Tr.k("viewer.fit") }
+    static var bodiesShort: String { Tr.k("viewer.c.bodies") }
+    static var showAll: String { Tr.k("ring.show.all") }
+    static var hideHudLabel: String { Tr.k("viewer.c.hud.hide.desc") }
+    static var showHudLabel: String { Tr.k("viewer.c.hud.show.desc") }
+    static func projection(_ ortho: Bool) -> String { Tr.k(ortho ? "viewer.c.proj.ortho" : "viewer.c.proj.persp") }
+    static func projectionLabel(_ ortho: Bool) -> String { Tr.viewer_c_proj_hint(mode: projection(ortho)) }
+    static func shading(_ mode: CADShadingMode) -> String {
+        switch mode {
+        case .shaded: Tr.k("viewer.c.shade.shaded")
+        case .edges: Tr.k("viewer.c.shade.edges")
+        case .xray: Tr.k("viewer.c.shade.xray")
+        case .wire: Tr.k("viewer.c.shade.wire")
+        }
     }
-    static func projectionHint(_ ortho: Bool) -> String {
-        ortho ? "Switch to Perspective projection" : "Switch to Orthographic projection"
+    static func view(_ preset: CameraPreset) -> String {
+        switch preset {
+        case .iso: Tr.k("viewer.c.view.iso")
+        case .top: Tr.k("viewer.c.view.top")
+        case .bottom: Tr.k("viewer.c.view.bottom")
+        case .front: Tr.k("viewer.c.view.front")
+        case .back: Tr.k("viewer.c.view.back")
+        case .right: Tr.k("viewer.c.view.right")
+        case .left: Tr.k("viewer.c.view.left")
+        }
     }
-    static func shadingLabel(_ mode: CADShadingMode) -> String {
-        "Display mode: \(mode.label)"
-    }
-    static func shadingHint() -> String { "Choose 3D shading mode" }
-    static func presetLabel(_ preset: CameraPreset) -> String { "\(preset.fullName) view" }
+    static func viewShort(_ preset: CameraPreset) -> String { preset == .bottom ? Tr.k("viewer.c.view.btm") : view(preset) }
     static func presetHint(_ preset: CameraPreset, active: Bool) -> String {
-        if active, let opp = preset.opposite { return "Tap again to flip to \(opp.fullName) view" }
-        return "Switch to \(preset.fullName) view"
-    }
-    static func bodyRowLabel(_ body: MeshBody, visible: Bool) -> String {
-        "\(body.name), \(visible ? "visible" : "hidden")"
-    }
-    static func bodyRowHint(_ visible: Bool) -> String {
-        visible ? "Tap to hide this body" : "Tap to show this body"
+        if active, let opp = preset.opposite { return Tr.viewer_c_view_flip_hint(current: view(preset), next: view(opp)) }
+        return Tr.viewer_c_view_select_hint(view: view(preset))
     }
     static func bodiesButtonLabel(visible: Int, total: Int) -> String {
-        "Bodies, \(visible) of \(total) visible"
+        Tr.viewer_c_bodies_count(n: visible == total ? "\(total)" : "\(visible)/\(total)")
     }
 }
 
@@ -1738,7 +1737,7 @@ private struct CADTriadView: View {
             .accessibilityHidden(true)
 
             if let preset = activePreset {
-                Text(preset.fullName)
+                Text(CADHudCopy.view(preset))
                     .dmono(10, bold: true)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: true)
@@ -1794,7 +1793,6 @@ private struct CADViewerHUD: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("cad.hud.collapse")
                         .accessibilityLabel(streamed(CADHudCopy.showHudLabel))
-                        .accessibilityHint(CADHudCopy.showHudHint)
                     }
                     Spacer()
                 }
@@ -1873,7 +1871,7 @@ private struct CADViewerHUD: View {
                 controller.setOrtho(ortho)
                 Haptics.impact()
             } label: {
-                Text(ortho ? CADHudCopy.orthoShort : CADHudCopy.perspShort)
+                Text(CADHudCopy.projection(ortho))
                     .dmono(12, bold: ortho)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: true)
@@ -1886,7 +1884,6 @@ private struct CADViewerHUD: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("cad.hud.projection")
             .accessibilityLabel(streamed(CADHudCopy.projectionLabel(ortho)))
-            .accessibilityHint(CADHudCopy.projectionHint(ortho))
 
             Divider().frame(height: 20).overlay(BackplaneDesign.line)
 
@@ -1896,7 +1893,7 @@ private struct CADViewerHUD: View {
                 HStack(spacing: 4) {
                     Image(systemName: shadingIcon(shading))
                         .font(.system(size: 13, weight: .medium))
-                    Text(shading.label)
+                    Text(CADHudCopy.shading(shading))
                         .dmono(12, bold: shading != .shaded)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: true)
@@ -1909,8 +1906,7 @@ private struct CADViewerHUD: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("cad.hud.shading")
-            .accessibilityLabel(streamed(CADHudCopy.shadingLabel(shading)))
-            .accessibilityHint(CADHudCopy.shadingHint())
+            .accessibilityLabel(streamed(CADHudCopy.shading(shading)))
 
             if bodies.count > 1 {
                 Divider().frame(height: 20).overlay(BackplaneDesign.line)
@@ -1953,7 +1949,6 @@ private struct CADViewerHUD: View {
             .buttonStyle(.plain)
             .accessibilityIdentifier("cad.hud.collapse")
             .accessibilityLabel(streamed(CADHudCopy.hideHudLabel))
-            .accessibilityHint(CADHudCopy.hideHudHint)
         }
         .padding(.horizontal, 4)
         .fixedSize(horizontal: true, vertical: true)
@@ -1974,7 +1969,7 @@ private struct CADViewerHUD: View {
                         Image(systemName: shadingIcon(mode))
                             .font(.system(size: 13, weight: .medium))
                             .frame(width: 18)
-                        Text(mode.label)
+                        Text(CADHudCopy.shading(mode))
                             .dui(14, weight: selected ? .semibold : .regular)
                         Spacer(minLength: 12)
                         if selected {
@@ -2056,8 +2051,8 @@ private struct CADViewerHUD: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("cad.hud.body.\(body.id)")
-                        .accessibilityLabel(streamed(CADHudCopy.bodyRowLabel(body, visible: visible)))
-                        .accessibilityHint(CADHudCopy.bodyRowHint(visible))
+                        .accessibilityLabel(streamed(body.name))
+                        .accessibilityAddTraits(visible ? .isSelected : [])
                     }
                 }
                 .padding(.horizontal, 4)
@@ -2099,7 +2094,7 @@ private struct CADViewerHUD: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 12, weight: .semibold))
-                    Text(CADHudCopy.fitShort)
+                    Text(CADHudCopy.fit)
                         .dmono(12, bold: true)
                 }
                 .foregroundStyle(BackplaneDesign.text)
@@ -2109,8 +2104,7 @@ private struct CADViewerHUD: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("cad.hud.fit")
-            .accessibilityLabel(streamed(CADHudCopy.fitLabel))
-            .accessibilityHint(CADHudCopy.fitHint)
+            .accessibilityLabel(streamed(CADHudCopy.fit))
         }
         .padding(.horizontal, 4)
         .fixedSize(horizontal: true, vertical: true)
@@ -2123,7 +2117,7 @@ private struct CADViewerHUD: View {
         let active = activePreset == preset
         return Button(action: action) {
             HStack(spacing: 3) {
-                Text(preset.shortLabel)
+                Text(CADHudCopy.viewShort(preset))
                     .dmono(12, bold: active)
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: true)
@@ -2140,7 +2134,7 @@ private struct CADViewerHUD: View {
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
-        .accessibilityLabel(streamed(CADHudCopy.presetLabel(preset)))
+        .accessibilityLabel(streamed(CADHudCopy.view(preset)))
         .accessibilityHint(CADHudCopy.presetHint(preset, active: active))
         .accessibilityAddTraits(active ? [.isSelected] : [])
     }
