@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 1034617,
+  "totalAssetGzipBytes": 1034650,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1448,7 +1448,7 @@
     "web/src/viewers/kicad-editor.ts": "01f36af3a7d2ff4b9455fe7d978f62de09e31cd4a6a0fa7029bbbcc826c57bda",
     "web/src/viewers/kicad-icons.ts": "472a313cdf92f1fadb718bdca7ef1206d9cedac2f4f3d7aca1c07ea9ce64ea58",
     "web/src/viewers/kicad-path.ts": "ee7e125561c078dd6d0255ff88c0b0d71f3236a679910db5791dcfb6b8bd043c",
-    "web/src/viewers/labels.ts": "002a47a1bebff71c9a1a1d7ccf4fe5c81611843f1c8d453564cdd7dacce7de54",
+    "web/src/viewers/labels.ts": "a7caf424d4c991cf45159b68347c914b4da2a183561d1be771d2bff809771291",
     "web/src/viewers/mark-hand.ts": "b0523ab5ee4258cb7a714bb48ef5eac17d05bdebcad9931e5102afcb59f02ed6",
     "web/src/viewers/mech-picker.ts": "a37d31f1e2772ab8fb85c96edb2576e4f26c6ce8f39c60bc1084ced381f18232",
     "web/src/viewers/media-player.css": "f1746335ba4ae66cc2a4e9d9ffad659ebb189e25382e8e82a5fa176437799b35",
@@ -1460,11 +1460,11 @@
     "web/src/viewers/responsive.css": "13ce9aec5d9dc0fc9432f9f9e87048f2a6d193c9bf810b57c4f03a59a6702fda",
     "web/src/viewers/review-focus.ts": "c616743f5d63c835908458489e62ed9e614cee8afb2f6c66bb75aa1419837e2a",
     "web/src/viewers/rich-views.ts": "12c25f3cc0ca8510ee8c300cb44f9a9f576a5de6710d5beac524cbf2c52063d1",
-    "web/src/viewers/sexcrandr.ts": "f153e9fb40bca7032faf4d0c28d95248705b20528285b7bea5ab509c46f4163d",
+    "web/src/viewers/sexcrandr.ts": "1aa3905614d5c214d8ee6c2af0a2742d15cbb27f83fbc5b9aa426cd4593ee3e1",
     "web/src/viewers/sheets-model.ts": "b8d9cf131520d9068a66ab59c32d978565674c5844652bcf9bbb3312c468c812",
     "web/src/viewers/solid3d.ts": "e043a6eb96a18008f03362f1d85092e90d380acce13d375c0469a1c1adfb180b",
     "web/src/viewers/solidcraft-web.ts": "bbbaedc3b68576bb5f62ea846392985ce4fe3a23320e0dcbc7558fbe7a8f0ce7",
-    "web/src/viewers/studio-live.ts": "44e47b57b6a023fa646a968a2ae835ea7a9eddab1a05669d53e48bb7afb93fec",
+    "web/src/viewers/studio-live.ts": "b0e453a02eef5b35b7fa172370c575c572e5f658f73df1612139caa6e5e6f4fc",
     "web/src/viewers/system-pane.ts": "3b693345edfe8bc1e6deda2aa464414ce22037bf0922041b06822522faf8d8b4",
     "web/src/viewers/terminal-caret.ts": "f3fde3aa9a760c35663e25dc2662c46d1c3ad54fdc9f449dae18aa5851edc785",
     "web/src/viewers/terminal-keys.ts": "75c87af07614661b3c315cd325109a5d1f0ca7e35cc3755707174076af723878",
@@ -1563,9 +1563,9 @@
       "sha256": "73fe18efe67b6be123fa12cbce67f0a69ed20b41932bd9e5961cdd498abf76da"
     },
     "assets/kicad-editor.js": {
-      "bytes": 93193,
-      "gzipBytes": 30946,
-      "sha256": "5b43df2ce41b26c0d7abcb259bf098c11e78e698c4e938a86fd17e03ce685ba5"
+      "bytes": 93307,
+      "gzipBytes": 30979,
+      "sha256": "d2954f14dd607ae9f0ae6d14796c4c5e88862101776080346b9321e756bd5a54"
     },
     "assets/mark-hand.js": {
       "bytes": 28003,

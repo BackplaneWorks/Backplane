@@ -122,7 +122,7 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
   box.className = "bp-studio";
   const bar = document.createElement("div");
   bar.className = "bp-solid-bar";
-  const words = labels();
+  const words = labels(layout);
   function button(label: () => string) {
     const el = document.createElement("button");
     el.className = "bp-v-btn";
@@ -173,6 +173,7 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
   words.set(() => { save.textContent = t("common.save", "Save") + " PNG"; });
   let rendered: Blob | undefined;
   const copy = mediaCopyButton("bp-v-btn", () => rendered ?? "", "render.png", true);
+  words.set(() => { copy.textContent = t("common.copy", "Copy"); });
   save.hidden = copy.hidden = true;
   const viewport = document.createElement("div");
   const image = document.createElement("img");
