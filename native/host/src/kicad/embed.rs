@@ -1170,6 +1170,17 @@ pub fn is_session_live(pro: &str) -> bool {
         .and_then(|e| e.session.as_ref())
         .is_some_and(|s| matches!(s.session, "live" | "starting"))
 }
+pub(crate) fn any_unsaved() -> bool {
+    // An edit notification can arrive before the next frame snapshot.
+    let live = {
+        let r = rt().lock().unwrap();
+        if r.unsaved.values().any(|docs| !docs.is_empty()) { return true }
+        r.unsaved.keys().cloned().collect::<Vec<_>>()
+    };
+    let edits = unsaved().lock().unwrap();
+    live.iter().any(|k| edits.get(k).is_some_and(|u| u.modified))
+}
+
 /// Documents with unsaved in-memory edits in a live embedded KiCad session (plus agent-unsaved docs).
 pub fn unsaved_docs_for(pro: &str) -> Vec<String> {
     let k = norm_pro_key(pro);
@@ -6708,6 +6719,15 @@ mod unsaved_tests {
         assert_eq!(clean.touched().refuse_save("c"), ""); assert_eq!(p.seen(false), Unsaved::default());
         // a co-editing KiCad's attributed edit of the person's counts on its own
         assert!(!a.person_edited().refuse_save("d").is_empty() && clean.person_edited().modified);
+    }
+    #[test] fn update_sees_an_edit_before_the_next_frame_snapshot() {
+        let pro = "/p/update-edit.kicad_pro";
+        let key = super::norm_pro_key(pro);
+        super::rt().lock().unwrap().unsaved.insert(key.clone(), vec![]);
+        super::note_person_edited(pro);
+        assert!(super::any_unsaved());
+        super::clear_unsaved(pro);
+        super::rt().lock().unwrap().unsaved.remove(&key);
     }
     #[test] fn stale_frame_snapshot_after_person_edit_preserves_unsaved_and_refuses_file_edit() {
         let pro = "/p/race-guard.kicad_pro";
