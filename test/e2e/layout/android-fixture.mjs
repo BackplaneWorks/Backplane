@@ -3,7 +3,7 @@
 // Prints one JSON line {url, token, tokenFile, threads, project} when ready; stops on SIGTERM. Run from the repo root.
 import {startFixtureHub} from '../lib/hubfx.mjs';import {writeFileSync} from 'node:fs';
 const arg=(k,d)=>{const i=process.argv.indexOf('--'+k);return i>=0?process.argv[i+1]:d};
-const fx=await startFixtureHub({bin:arg('hub-bin'),root:arg('root'),port:Number(arg('port',3871)),seedTurns:false,threads:0,extraEnv:{TZ:'Etc/UTC'}});
+const fx=await startFixtureHub({bin:arg('hub-bin'),root:arg('root'),port:Number(arg('port',3871)),seedTurns:false,threads:0,extraEnv:{TZ:'Etc/UTC',BACKPLANE_NAME:'Fixture Hub'}});
 // On a fresh home the first minute tick would retire the two-bot fixture room as a legacy exchange.
 // Seed after provider setup, checking replies: an early fire-and-forget turn can leave an empty thread.
 try {
