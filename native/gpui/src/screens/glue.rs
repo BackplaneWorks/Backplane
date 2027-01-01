@@ -115,7 +115,7 @@ impl Backplane {
         };
         let a = &mut self.screens.attacher;
         let Some(line) = a.take_lost(&on) else { return false };
-        self.error = if !a.said.is_empty() && self.error == a.said { format!("{} \u{b7} {line}", self.error) } else { line };
+        self.error = if !a.said.is_empty() && self.error == a.said { format!("{} \u{b7} {line}", self.error) } else { line }; // i18n-ok: a join
         a.said = self.error.clone();
         self.ui_epoch += 1;
         true

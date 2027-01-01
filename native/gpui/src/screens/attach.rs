@@ -87,11 +87,14 @@ pub type Current = Arc<Mutex<String>>;
 
 /// Files that did not get to the hub, each as a line for the person, under its thread: said once that thread is on show (glue.rs `say_lost`).
 pub type Lost = Arc<Mutex<Vec<(String, String)>>>;
+/// The hub's own sentences (host files/attach.rs): in English, as it answers them, until the catalog has them.
+const IMAGES_HERE: &str = "Images go to threads on this machine only."; // i18n-ok: drawn through trs by `elsewhere`
+const FILES_HERE: &str = "Files go to threads on this machine only."; // i18n-ok: drawn through trs by `elsewhere`
 /// Why `thread` takes no files: it is on a linked machine, and they stay on this one. (A room's pictures are carried there.)
 pub fn elsewhere(thread: &str, pictures: bool) -> Option<String> {
     let thread = raw_id(thread);
     (thread.contains('~') && !thread.starts_with("room:"))
-        .then(|| crate::i18n::trs(if pictures { "Images go to threads on this machine only." } else { "Files go to threads on this machine only." }))
+        .then(|| crate::i18n::trs(if pictures { IMAGES_HERE } else { FILES_HERE }))
 }
 /// The hub's reason, in the person's language where it has a name.
 fn why(answer: &Value) -> String {
@@ -143,8 +146,8 @@ impl Uploads {
         let Self { tx, t, thread, cap, current, .. } = self;
         let Up { id, name, body, held } = up;
         let size = match size_of(&body) {
-            None => return self.lose(&id, &name, &crate::i18n::trs("this file could not be read")),
-            Some(0) => return self.lose(&id, &name, &crate::i18n::trs("this file is empty")),
+            None => return self.lose(&id, &name, &crate::i18n::trs("This file could not be read.")),
+            Some(0) => return self.lose(&id, &name, &crate::i18n::trs("empty")),
             Some(n) if n > *cap => return self.lose(&id, &name, &crate::i18n::tf("upload.cap", &[("mb", (cap >> 20).into())])),
             Some(n) => n,
         };
@@ -191,7 +194,7 @@ impl Uploads {
     fn lose(&self, id: &str, name: &str, why: &str) {
         self.previews.detach(id);
         self.going.lock().unwrap().retain(|g| g.id != id);
-        self.lose_line(format!("{name}: {why}"));
+        self.lose_line(format!("{name}: {why}")); // i18n-ok: a join
     }
     fn lose_line(&self, line: String) {
         self.lost.lock().unwrap().push((self.thread.clone(), line));
@@ -364,7 +367,7 @@ impl Attacher {
                         Some(out.into_inner())
                     };
                     let (bytes, ext) = if matches!(ext, "bmp" | "tiff") {
-                        let Some(png) = png() else { return up.lose_line(crate::i18n::trs("Could not read this picture. Try pasting a PNG.")) };
+                        let Some(png) = png() else { return up.lose_line(crate::i18n::trs("That picture could not be read.")) };
                         (png, "png")
                     } else { (bytes,ext) };
                     static SERIAL: AtomicU64 = AtomicU64::new(0);
@@ -656,7 +659,7 @@ mod tests {
         let lost = up.lost.clone(); let failed = up.failed.clone();
         up.run(["empty.txt", "gone.pdf", "parts", "big.step"].map(|n| (n.to_string(), Body::File(at(n)))).into(), up.images.making());
         let lines: Vec<String> = lost.lock().unwrap().iter().map(|(t, l)| { assert_eq!(t, "t1"); l.clone() }).collect();
-        assert_eq!(lines, ["empty.txt: this file is empty", "gone.pdf: this file could not be read", "parts: this file could not be read", "big.step: attachments are limited to 0 MB"]); // i18n-ok: test
+        assert_eq!(lines, ["empty.txt: empty", "gone.pdf: This file could not be read.", "parts: This file could not be read.", "big.step: attachments are limited to 0 MB"]); // i18n-ok: test
         assert!(failed.load(Relaxed));
         for _ in 0..4 { assert!(ended(&mut rx)); } assert!(rx.try_recv().is_err(), "none was announced"); // i18n-ok: test
         let mut a = Attacher::new(None); a.lost = lost;
@@ -742,7 +745,7 @@ mod tests {
         up.going.lock().unwrap().push(Going { id: "up:x".into(), name: "a.png".into(), path: None });
         assert_eq!(batch.going().len(), 1, "on its way while the uploads run");
         up.upload(Up { id: "up:x".into(), name: "a.png".into(), body: bytes(b""), held: None });
-        assert_eq!(*up.lost.lock().unwrap(), [("t1".to_string(), "a.png: this file is empty".to_string())]); // i18n-ok: test
+        assert_eq!(*up.lost.lock().unwrap(), [("t1".to_string(), "a.png: empty".to_string())]); // i18n-ok: test
         drop(up); assert!(ended(&mut rx) && rx.try_recv().is_err(), "nothing was announced or sent"); // i18n-ok: test
         assert!(!batch.active() && batch.going().is_empty());
     }
