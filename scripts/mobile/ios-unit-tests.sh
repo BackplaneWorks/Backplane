@@ -108,6 +108,7 @@ run thread-find ThreadFindTests.swift "" ThreadFind.swift
 run viewer-rail ViewerRailTests.swift "" ViewerRail.swift
 run viewer-system ViewerSystemTests.swift "" ViewerSystem.swift ViewerRail.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run link-grammar LinkGrammarTests.swift "" DataLinkGrammar.swift
+run conversation-markdown ConversationMarkdownTests.swift "" ConversationMarkdown.swift DataLinkGrammar.swift
 run reply-images ReplyImagesTests.swift "" ReplyImages.swift
 run ref-links RefLinksTests.swift "" RefLinks.swift DataLinkGrammar.swift
 run file-fetch FileFetchTests.swift "" FileFetch.swift DataLinkGrammar.swift
@@ -120,6 +121,8 @@ run picture-tries PictureTriesTests.swift "" PictureTries.swift
 run room-refresh RoomRefreshTests.swift "" RoomRefresh.swift
 run room-posting RoomPostingTests.swift "" RoomPosting.swift
 run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.swift
+run chatrows ChatRowsTests.swift "" ChatRowModel.swift
+run chat-decision ChatDecisionModelTests.swift "" ChatDecisionModel.swift
 run thread-scroll-logic ThreadScrollLogicTests.swift "$ROOT/mobile/ios/Backplane/DataViews.swift" ThreadScrollLogic.swift
 run duo-layout DuoLayoutTests.swift "" DuoLayout.swift DuoSplit.swift
 run composer-shape ComposerShapeTests.swift "" ComposerShape.swift

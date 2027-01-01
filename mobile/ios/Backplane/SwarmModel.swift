@@ -240,6 +240,47 @@ enum Swarm {
         let live = !ended(state); return (live && count < maxMembers, live && count > 1)
     }
 
+    /// Count of members that have not been removed.
+    static func activeMemberCount(_ members: [DSwarmMember]) -> Int {
+        members.filter { $0.state != "removed" }.count
+    }
+    /// Count of members currently working.
+    static func workingMemberCount(_ members: [DSwarmMember]) -> Int {
+        members.filter { $0.state == "working" }.count
+    }
+    /// Hide the horizontal member pill strip while the software keyboard is up so the board keeps >= 60% chat height on narrow screens.
+    static func showMemberStrip(keyboardUp: Bool, memberCount: Int) -> Bool {
+        !keyboardUp && memberCount > 0
+    }
+    /// Show the cross-machine sync strip inline when keyboard is down or whenever sync is degraded/warning.
+    static func showSyncInline(_ sync: DSwarmSync?, keyboardUp: Bool) -> Bool {
+        guard let sync else { return false }
+        if sync.state != "live" || sync.tone == "warn" { return true }
+        return !keyboardUp
+    }
+    /// Cap composer growth tighter while the keyboard is up so a long draft scrolls internally instead of letterboxing the feed.
+    static func composerLineLimit(keyboardUp: Bool) -> ClosedRange<Int> {
+        keyboardUp ? 1...4 : 1...6
+    }
+    /// Semantic tone for a swarm post tag pill (no wireframe borders).
+    enum TagTone: Equatable { case claim, done, idea, critique, question, plain }
+    static func tagTone(_ tag: String) -> TagTone {
+        switch tag {
+        case "claim": .claim
+        case "done": .done
+        case "idea": .idea
+        case "critique": .critique
+        case "question": .question
+        default: .plain
+        }
+    }
+    /// Whether the swarm header needs attention (paused or cross-machine sync degraded).
+    static func needsAttention(state: String, sync: DSwarmSync?) -> Bool {
+        if state == "paused" { return true }
+        if let sync, sync.state != "live" || sync.tone == "warn" { return true }
+        return false
+    }
+
     /// The providers a member may run on: those with a model the hub can run now, in name order (`models.list` is a map).
     static func providers(_ models: [String: [DModelRow]]) -> [String] { models.filter { $0.value.contains { $0.ok } }.keys.sorted() }
     /// Normalize short hyphenated version numbers (`5-6`, `4-5-1`) to dotted form (`5.6`, `4.5.1`) without touching dates (`-20251001`, `2025-08-07`).
