@@ -93,7 +93,6 @@ export type Plain =
   | "models.favorite"
   | "notify.page.act"
   | "onboard.act"
-  | "onboard.check"
   | "onboard.view"
   | "outbox.remove"
   | "plan.approve"

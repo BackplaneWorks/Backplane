@@ -11,7 +11,6 @@ const REFUSED: &[(&str, &str)] = &[
     ("dev.profile.web", "developer builds of the client only (docs/DEV-PROFILE.md)"),
     ("notify.page.act", "Settings, Notifications: the sound and its volume; the page says why under the rows"),
     ("onboard.act", "the first-run setup, which a browser never gets"),
-    ("onboard.check", "as onboard.act"),
     ("onboard.view", "asked at every page open, the refusal dropped"),
 ];
 

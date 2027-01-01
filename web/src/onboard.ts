@@ -1226,8 +1226,13 @@ export class OnboardOverlay {
     window.addEventListener("keydown", this.keyHandler);
     // back in this tab while setup shows its agents: one installed or signed in somewhere else (a terminal, another tab) is found now
     window.addEventListener("focus", () => {
-      if (recheckOnReturn(this.tour)) void this.rpc("onboard.check", {}).catch(() => {});
+      this.recheck();
     });
+  }
+
+  /** The hub looks at the agents and tools again. The same press as Check again, but its answer is dropped: what is being typed stays, and the next poll draws what was found. */
+  public recheck(): void {
+    if (recheckOnReturn(this.tour)) void this.rpc("onboard.act", { web: true, action: "ob-check", value: "", drafts: {} }).catch(() => {});
   }
 
   public isOpen(): boolean {

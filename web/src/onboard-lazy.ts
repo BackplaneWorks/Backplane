@@ -33,6 +33,10 @@ export class LazyOnboardOverlay {
     return this.cover !== null || Boolean(this.overlay?.isOpen());
   }
 
+  public recheck(): void {
+    this.overlay?.recheck();
+  }
+
   public async refresh(): Promise<void> {
     if (this.overlay) return this.overlay.refresh();
     const mine = ++this.asked;
