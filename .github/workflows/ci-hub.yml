@@ -12,6 +12,10 @@ on:
         description: The JSON list of our runner's labels
         type: string
         required: true
+      tests:
+        description: A nextest filter (scripts/ci-scope.py); empty runs every test
+        type: string
+        default: ""
 permissions:
   contents: read
 env:
@@ -37,16 +41,20 @@ jobs:
       - name: build and test
         working-directory: native/host
         shell: bash
+        env:
+          TESTS: ${{ inputs.tests }}
         run: |
           set -euo pipefail
-          more=()
+          more=(); what=(--workspace); [ -z "$TESTS" ] || { more=(-E "$TESTS"); echo "the tests this change needs: $TESTS"; }
+          # crates the hub is not built with: nothing else is built (nextest would build the workspace and then choose)
+          if [ -n "$TESTS" ] && [[ "$TESTS" != *"test("* ]]; then what=(); while read -r p; do what+=(-p "$p"); done < <(grep -o 'package([^)]*)' <<< "$TESTS" | sed 's/package(\(.*\))/\1/'); fi
           if [ "$RUNNER_OS" = Windows ]; then
             # Windows: bp-sh beside the test binaries (the hub runs every sh through it: src/bin/bp-sh.rs), and the tests that do not run there yet
             cargo build --locked --bin bp-sh
-            more=(--retries 1 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)")
+            more=(--retries 1 -E "(${TESTS:-all()}) and ($(sh ../../scripts/ci-hub-windows-filter.sh))")
           fi
           # ${more[@]+...}: macOS's bash 3.2 calls an empty array unset
-          ${BP_HEAVY:-} cargo nextest run --locked --workspace --no-fail-fast ${more[@]+"${more[@]}"}
+          ../../scripts/ci-nextest.sh --locked "${what[@]}" ${more[@]+"${more[@]}"}
       - name: the tests left the source tree as it was
         working-directory: native/host
         shell: bash
