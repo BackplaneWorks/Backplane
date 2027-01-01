@@ -267,7 +267,7 @@ pub(super) async fn run(
     let all = catalog(hub, p);
     let m = model(&all, a.tokens[1].value).map_err(err)?;
     if !far::link(&p.id).is_empty() && !(pics.is_empty() && files.is_empty()) {
-        return Err(err("Images go to threads on this machine only."));
+        return Err(err(crate::files::attach::IMAGES_HERE));
     }
     // Refuse what can be refused before there is a thread.
     super::attachments_ok(hub, source, pics)?;

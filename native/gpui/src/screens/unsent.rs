@@ -760,7 +760,7 @@ mod silent_tests {
                 a.receive(picture(&["/a.png"], Value::Null), cx);
                 // The PDF has finished uploading but the view has not listed it yet.
                 let pdf = || crate::screens::image_tokens::Batch {
-                    thread: "t1".into(), at: 0, draft: String::new(), going: Default::default(),
+                    thread: "t1".into(), at: 0, draft: String::new(), going: Default::default(), lost: Default::default(),
                     paths: std::sync::Arc::new(std::sync::Mutex::new(vec!["/file.pdf".into()])),
                 };
                 a.screens.attacher.batches.push(pdf());

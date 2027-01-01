@@ -169,7 +169,7 @@ impl Win {
     /// A voice command (the hub's `command` frame): "send" or "cancel". The whole draft is taken from the box now (dictation goes on into the empty
     /// box), the send button flashes, and the strip says so with Undo; when the window ends a send goes through the outbox (turn.start, mode steer: it
     /// steers a running turn as the button does, and waits for the hub when it is away), a cancel is dropped.
-    fn voice_command(&mut self, thread: &str, f: &Value, cx: &mut Context<Self>) {
+    pub(super) fn voice_command(&mut self, thread: &str, f: &Value, cx: &mut Context<Self>) {
         let cmd = s(f, "cmd").to_string(); if !matches!(cmd.as_str(), "send" | "cancel") { return }
         let v = &mut self.screens.voice; let c = v.cuts.entry(thread.to_string()).or_insert(0); *c = (*c).max(f["cut"].as_u64().unwrap_or(0));
         v.marks.insert(thread.to_string(), 0); v.held.remove(thread);
@@ -202,6 +202,7 @@ impl Win {
                     self.screens.voice.flash = Some(std::time::Instant::now());
                     let thread_owned = thread.to_string();
                     let raw = crate::screens::attach::raw_id(thread).to_string();
+                    let lost: Vec<_> = self.screens.attacher.batches.iter().filter(|b| b.thread == raw).map(|b| b.lost.clone()).collect();
                     cx.spawn(async move |w, cx| {
                         for _ in 0..300 {
                             cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
@@ -210,7 +211,15 @@ impl Win {
                             }).unwrap_or(true);
                             if done { break }
                         }
-                        let _ = w.update(cx, |w, cx| w.voice_send_composed(&thread_owned, text, cx));
+                        let _ = w.update(cx, |w, cx| {
+                            let lost = lost.iter().any(|l| l.load(std::sync::atomic::Ordering::Relaxed));
+                            let going = w.screens.attacher.batches.iter().any(|b| b.thread == raw && b.active());
+                            if !lost && (!going || w.selected != thread_owned) { return w.voice_send_composed(&thread_owned, text, cx) }
+                            // not without its file: the words are back in the box, and the line says what became of it
+                            w.voice_back(&thread_owned, &text, cx);
+                            if !w.say_lost() && !lost { w.error = crate::i18n::trs("The file is still on its way. Send again when it is there."); }
+                            cx.notify();
+                        });
                     }).detach();
                 }
             }
@@ -224,16 +233,22 @@ impl Win {
     }
     /// Send a dictated message with what waits above the box: the files and the message it answers.
     fn voice_send_composed(&mut self, thread: &str, text: String, cx: &mut Context<Self>) {
-        let back = |now: String| if now.trim().is_empty() { text.clone() } else { format!("{text}\n") };
         // the person went to another thread while its file was on the way: the words wait there, in its box
-        if thread != self.selected { if !text.trim().is_empty() { let ins = back(self.voice_text(thread)); self.voice_put(thread, 0..0, &ins, ins.len(), cx); } return }
+        if thread != self.selected { return self.voice_back(thread, &text, cx) }
         let has_att = self.data["thread"]["attaching"].as_array().map_or(false, |a| !a.is_empty());
         if text.trim().is_empty() && !has_att { return }
-        if !self.post_message(&text, cx) { let ins = back(self.input.read(cx).content.to_string()); self.voice_put(thread, 0..0, &ins, ins.len(), cx); return }
+        if !self.post_message(&text, cx) { return self.voice_back(thread, &text, cx) }
         self.send_unsent(); self.sync_unsent_bubbles(); self.timeline_to_end();
         self.error.clear();
         self.note.clear();
         cx.notify();
+    }
+    /// Words that do not go yet, back in front of what the thread's box holds by now.
+    fn voice_back(&mut self, thread: &str, text: &str, cx: &mut Context<Self>) {
+        if text.trim().is_empty() { return }
+        let now = if thread == self.selected { self.input.read(cx).content.to_string() } else { self.voice_text(thread) };
+        let ins = if now.trim().is_empty() { text.to_string() } else { format!("{text}\n") };
+        self.voice_put(thread, 0..0, &ins, ins.len(), cx);
     }
     /// A dictated message goes now: through the outbox (turn.start, mode steer: it steers a running turn), with what the hub tells the agent of it,
     /// shown at once in the open thread.
