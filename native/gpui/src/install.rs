@@ -103,8 +103,23 @@ pub fn install(src: &Path, prefix: &Path, tag: &str) -> std::io::Result<PathBuf>
     let guard = prefix.join("backplane.exe");
     let fresh = prefix.join(format!(".backplane-{}.exe", std::process::id()));
     std::fs::copy(dest.join("backplane.exe"), &fresh)?;
-    if guard.exists() { let old = prefix.join("backplane.exe.old"); let _ = std::fs::remove_file(&old); std::fs::rename(&guard, &old)?; }
-    std::fs::rename(&fresh, &guard)?;
+    // A previous install may still be running from backplane.exe.old. Use the
+    // same disposable names as guard refresh, which collects them later.
+    let old = prefix.join(format!(".backplane-{}.exe.old", std::process::id()));
+    let replacing = guard.exists();
+    if replacing {
+        let _ = std::fs::remove_file(&old);
+        if let Err(e) = std::fs::rename(&guard, &old) {
+            let _ = std::fs::remove_file(&fresh);
+            return Err(e);
+        }
+    }
+    if let Err(e) = std::fs::rename(&fresh, &guard) {
+        if replacing { let _ = std::fs::rename(&old, &guard); }
+        let _ = std::fs::remove_file(&fresh);
+        return Err(e);
+    }
+    if replacing { let _ = std::fs::remove_file(&old); }
     /* i18n-ok: file and env names */ let current = prefix.join("CURRENT");
     if !current.is_file() { let t = prefix.join(".CURRENT.tmp"); std::fs::write(&t, format!("{tag}\n"))?; std::fs::rename(&t, &current)?; }
     // where no guard runs (the app uses a hub on another machine), nothing would move CURRENT: the app's next launch tries a newer build put
@@ -389,6 +404,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(pre.join("builds/v0.15.0/licenses/rust/hub.txt")).unwrap(), "notices", "the notices come with the build (Settings > About names them)");
         assert_eq!(std::fs::read_to_string(pre.join("backplane.exe")).unwrap(), "backplane.exe");
         assert_eq!(std::fs::read_to_string(pre.join("CURRENT")).unwrap(), "v0.15.0\n");
+        // An earlier guard still occupies the fixed backup name.
+        std::fs::create_dir(pre.join("backplane.exe.old")).unwrap();
         // a second release: its build is added, the guard replaced, CURRENT left to the guard to move
         std::fs::write(src.join("backplane.exe"), "guard 2").unwrap();
         install(&src, &pre, "v0.15.1").unwrap();
