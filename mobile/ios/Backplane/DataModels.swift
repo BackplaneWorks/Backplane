@@ -674,6 +674,8 @@ struct DPickerSection: Decodable, Identifiable {
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); title = c.str(.title); action = c.str(.action); choices = (try? c.decode([DChoice].self, forKey: .choices)) ?? []; dial = c.bool(.dial) }
 }
 struct DPicker: Decodable { var chip: String; var sections: [DPickerSection]
+    /// The approval level in force, in the hub's words ("Full access"); "" when the hub lists none.
+    var approval: String { sections.first { $0.action == "runtime" }?.choices.first { $0.on }?.label ?? "" }
     var favorites: [DFavorite]? // the starred models (`models.favorites`, the same on every machine and client); nil from a hub that keeps none
     enum CodingKeys: String, CodingKey { case chip, sections, favorites }
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); chip = c.str(.chip); sections = (try? c.decode([DPickerSection].self, forKey: .sections)) ?? []; favorites = try? c.decode([DFavorite].self, forKey: .favorites) } }
@@ -767,6 +769,8 @@ struct DReviewReply: Decodable { var review: DReviewBar? }
 struct DNewThreadChoice: Equatable {
     var provider: String?; var model: String?; var effort: String?; var runtime: String?; var speed: String?
     var params: [String: Any] { var p: [String: Any] = [:]; if let provider { p["provider"] = provider }; if let model { p["model"] = model }; if let effort { p["effort"] = effort }; if let runtime { p["runtime"] = runtime }; if let speed { p["speed"] = speed }; return p }
+    /// What `thread.create` is told: what was picked, and nothing for the rest, which is then the hub's default as on the desktop. An empty model is a pick too: the picker's "default".
+    var sent: [String: Any] { params.filter { $0.key == "model" || ($0.value as? String)?.isEmpty == false } }
     init() {}
     init(kept p: [String: String]) { provider = p["provider"]; model = p["model"]; effort = p["effort"]; runtime = p["runtime"]; speed = p["speed"] }
     mutating func set(_ action: String, _ value: String) {

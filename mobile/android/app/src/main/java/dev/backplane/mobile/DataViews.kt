@@ -3157,6 +3157,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     val wait = DataClient.waiting(box)
     var choice by remember { mutableStateOf(wait?.choice ?: DNewThreadChoice()) }
     var chip by remember { mutableStateOf("") }
+    var approval by remember { mutableStateOf("") } // the approval level it starts with, the hub's word
     var picking by remember { mutableStateOf(false) }
     // a thread can start with pictures, as a reply carries them: the same Attach and Draw as a thread's composer, sent with the first message
     val pending = remember { mutableStateListOf<ByteArray>().apply { addAll(DataClient.waitPictures(box)) } }
@@ -3181,7 +3182,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
         SidebarText.machineLine(owner.runsOn, local = '~' !in (owner.newOn.firstOrNull()?.value ?: owner.id))
     } else chosen?.takeIf { owner!!.newOn.size > 1 || owner.mark != null }?.line ?: ""   // "New thread on desktop", "Wait for desktop"
     if (pickRun && owner != null) ActionSheet(title, owner.newOn, { it.label }, { it.displayLabel }, { pickRun = false }) { target = it.value }
-    LaunchedEffect(choice) { if (DataClient.has("picker")) runCatching { DataClient.picker(null, choice) }.onSuccess { chip = it.chip } }
+    LaunchedEffect(choice) { if (DataClient.has("picker")) runCatching { DataClient.picker(null, choice) }.onSuccess { chip = it.chip; approval = it.approval } }
     if (picking) PickerSheet(null, choice, { choice = it }) { picking = false }
     val chrome = CompactChrome.of(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp, WindowInsets.isImeVisible)
     val ctx = androidx.compose.ui.platform.LocalContext.current
@@ -3257,6 +3258,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
                     PhotoToolsButtons(photoTools)
                     startOrEdit(Modifier)
                 }
+                if (approval.isNotEmpty()) DMono(Msg.native_thread_permissions_current(Tr.t(approval)), dfaint, 11, Modifier.testTag("new.approval").clickable { picking = true })
             }
         }
     }

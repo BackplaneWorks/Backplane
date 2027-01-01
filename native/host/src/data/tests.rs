@@ -419,6 +419,69 @@ fn restarted(hub: &Hub) { forget_sent(hub); posted::forget(hub) }
 /// 200 newer rows that name the ids too, in two threads.
 async fn newer(hub: &Arc<Hub>, n: usize) { for i in 0..200 { hub.commit(&json!({"$":"MessagePosted","thread":if i % 4 == 0 { "t1" } else { "t2" },"msg":format!("row{n}-{i}"),"role":"assistant","text":"far-1 far-2","at":1700000400 + i})).await.unwrap(); } }
 
+/// What the log says a thread was made with: [[provider, model, env], the approval levels set ([runtime, interaction]), its effort and speed].
+fn made_with(hub: &Hub, th: &str) -> Value {
+    let (mut made, mut modes, mut set) = (Value::Null, vec![], vec![]);
+    for l in hub.store.all() { let v: Value = serde_json::from_str(&l).unwrap(); match s(&v, "$") {
+        "ThreadCreated" if v["id"] == th => made = json!([v["provider"], v["model"], v["env"]]),
+        "ModesSet" if v["id"] == th => modes.push(json!([v["runtime"], v["interaction"]])),
+        "SettingSet" if s(&v, "key") == format!("effort.{th}") || s(&v, "key") == format!("speed.{th}") => set.push(v["value"].clone()), _ => {} } }
+    json!([made, modes, set])
+}
+/// What a phone does not name is what the desktop's new thread has: the same hub, the same settings, `thread.create` asked both ways and read back from the log.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_phones_new_thread_starts_as_the_desktops_does() {
+    let (h, port) = up("phone-defaults").await; let hub = h.hub.clone(); crate::commands::start(hub.clone());
+    // the person's own settings
+    for (k, v) in [("agent.provider", "codex"), ("agent.model", "gpt-6")] { hub.commit(&json!({"$":"SettingSet","key":k,"value":v,"at":1})).await.unwrap(); }
+    let of = |th: &str| made_with(&hub, th);
+    let (mut desk, _) = h.connect(true); let (mut ws, mut n) = (open(port, "&enc=json").await, 0); next(&mut ws).await;
+    for project in ["p1", "p2", "chats"] {
+        let d = rpc(&hub, &mut desk, "thread.create", json!({"project":project,"title":"New thread"})).await.unwrap(); let want = of(s(&d, "thread"));
+        assert_eq!((&want[1], &want[2]), (&json!([]), &json!([])), "the desktop sets no level of its own: full access, state/mod.rs `runtime`");
+        // an app that names nothing, and every app before it: `permission` is no choice
+        for p in [json!({}), json!({"permission":"ask"}), json!({"permission":"auto"}), json!({"permission":"ask","runtime":"","effort":"","speed":""})] {
+            let mut q = p.clone(); q["project"] = json!(project); n += 1; q["clientId"] = json!(format!("D-{n}"));
+            let r = ask(&mut ws, n, "thread.create", q).await; assert_eq!(r["ok"], true, "{r}");
+            let th = s(&r["result"]["thread"], "id").to_string(); assert_eq!(of(&th), want, "{project} {p}");
+        }
+    }
+    // what was picked by hand stands, whatever the old `permission` says, and a try again that names nothing raises nothing
+    for (i, runtime) in ["approval-required", "auto-accept-edits", "auto", "full-access"].into_iter().enumerate() { for permission in ["ask", "auto"] {
+        n += 1; let id = format!("E-{i}-{permission}");
+        let r = ask(&mut ws, n, "thread.create", json!({"project":"p1","permission":permission,"runtime":runtime,"provider":"claude","model":"","effort":"high","clientId":id})).await; assert_eq!(r["ok"], true, "{r}");
+        let th = s(&r["result"]["thread"], "id").to_string(); let want = json!([["claude", "", "worktree"], [[runtime, "default"]], ["high"]]); assert_eq!(of(&th), want);
+        n += 1; ask(&mut ws, n, "thread.create", json!({"project":"p1","permission":permission,"clientId":id})).await; assert_eq!(of(&th), want, "asked again");
+    } }
+    // the picker's "default" model is a pick, not the model in Settings
+    n += 1; let r = ask(&mut ws, n, "thread.create", json!({"project":"p1","model":""})).await; assert_eq!(r["result"]["thread"]["model"], "", "{r}");
+    // a level the hub does not know is refused before there is a thread: it would have been full access
+    let made = hub.store.len(); n += 1; let r = ask(&mut ws, n, "thread.create", json!({"project":"p1","runtime":"read-only"})).await; assert_eq!(r["ok"], false, "{r}"); assert_eq!(hub.store.len(), made);
+    // the New thread screen's picker says the same before Start
+    for (p, on) in [(json!({}), "full-access"), (json!({"provider":"codex"}), "full-access"), (json!({"runtime":"approval-required"}), "approval-required"), (json!({"runtime":"auto"}), "auto")] {
+        n += 1; let r = ask(&mut ws, n, "thread.picker", p.clone()).await; let sec = r["result"]["picker"]["sections"].as_array().unwrap().iter().find(|x| x["action"] == "runtime").unwrap().clone();
+        assert_eq!(sec["choices"].as_array().unwrap().iter().filter(|c| c["on"] == true).map(|c| s(c, "value")).collect::<Vec<_>>(), [on], "{p}");
+    }
+}
+
+/// Someone whose organization gives them no shell here gains nothing from the default: approvals stay on, and the picker says so. Signed out, nothing is made.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_restricted_persons_new_thread_from_a_phone_still_asks() {
+    use crate::enterprise::{policy, write_secrets};
+    let (h, port) = up("phone-restricted").await; let hub = h.hub.clone(); crate::commands::start(hub.clone());
+    let home = hub.cfg.home.clone(); write_secrets(&home, &serde_json::from_value(json!({"url":"https://example.com","token":"t"})).unwrap()).unwrap();
+    let seat = |tier| { let me = policy::MePolicyHints { role: "engineer".into(), seat_tier: Some(tier), ..Default::default() }; policy::set_active(&home, policy::resolve_policy(Some(&me), None, 100)); };
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    let on = |r: &Value| r["result"]["picker"]["sections"].as_array().unwrap().iter().find(|x| x["action"] == "runtime").unwrap()["choices"].as_array().unwrap().iter().find(|c| c["on"] == true).unwrap()["value"].clone();
+    for (i, (tier, level, shown)) in [(policy::SeatTier::BotOnly, json!([["approval-required", "default"]]), "approval-required"), (policy::SeatTier::EnterpriseFull, json!([]), "full-access")].into_iter().enumerate() {
+        seat(tier); let n = i as u64 * 10;
+        for (k, p) in [json!({"project":"p1"}), json!({"project":"p1","permission":"ask"}), json!({"project":"p1","permission":"auto"})].into_iter().enumerate() {
+            let r = ask(&mut ws, n + k as u64 + 1, "thread.create", p).await; assert_eq!(made_with(&hub, s(&r["result"]["thread"], "id"))[1], level, "{r}");
+        }
+        let r = ask(&mut ws, n + 5, "thread.picker", json!({})).await; assert_eq!(on(&r), shown);
+    }
+    policy::set_revoked(&home, "HTTP 401"); let n = hub.store.len();
+    let r = ask(&mut ws, 99, "thread.create", json!({"project":"p1"})).await; assert_eq!(r["ok"], false, "{r}"); assert_eq!(hub.store.len(), n);
+}
+
 /// The first part of a phone send records an open range. If that write is cut,
 /// the completed post's exact position must still survive a restart.
 #[cfg(unix)]
@@ -1795,7 +1858,7 @@ async fn a_new_thread_whose_settings_fail_is_named_in_the_refusal() {
     let mut ws=open(port,"&enc=json").await; next(&mut ws).await;
     for (i,m) in ["thread.modes","thread.effort","thread.speed","turn.start"].into_iter().enumerate() {
         *peer.0.lock().unwrap()=(m,vec![]);
-        let r=ask(&mut ws,i as u64+1,"thread.create",json!({"project":"peer~p3","text":"first words","effort":"high","speed":"fast"})).await;
+        let r=ask(&mut ws,i as u64+1,"thread.create",json!({"project":"peer~p3","text":"first words","runtime":"auto","effort":"high","speed":"fast"})).await;
         assert_eq!((&r["ok"],&r["error"],&r["thread"]),(&json!(false),&json!("peer refused"),&json!("peer~made")),"{m}: {r}");
         assert_eq!(peer.0.lock().unwrap().1.iter().filter(|x|*x=="turn.start").count(),usize::from(m=="turn.start"),"{m}");
     }
@@ -1850,9 +1913,8 @@ async fn positional_remote_catalog_and_desktop_launch() {
     let r=ask(&mut ws,9,"composer.run",json!({"thread":"t1","text":"/spawn Lab~Sensor astra look","attachments":[{"name":"p.png","mime":"image/png","data":"eA=="}]})).await;
     assert_eq!(r["error"],"Images go to threads on this machine only.","{r}");
     let calls=remote.0.lock().unwrap();
-    assert_eq!(calls.len(),5,"nothing is made on the peer for a request it cannot take");
-    assert_eq!(calls[3],("thread.modes".into(),json!({"thread":"peer~made","runtime":"approval-required"})));
-    assert_eq!(calls[4].0,"turn.start");
+    assert_eq!(calls.len(),4,"nothing is made on the peer for a request it cannot take");
+    assert_eq!((calls[2].0.as_str(),calls[3].0.as_str()),("thread.create","turn.start"),"a phone's /spawn sets no approval level, as the desktop's does not");
     assert_eq!(calls[0],("thread.create".into(),json!({"project":"peer~p3","provider":"codex","model":"gpt-6.3-astra","preflightSend":true})));
     assert_eq!((calls[1].0.as_str(),s(&calls[1].1,"thread"),s(&calls[1].1,"text")),("turn.start","peer~made","check this"));
 }

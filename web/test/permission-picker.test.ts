@@ -284,8 +284,8 @@ describe("Web composer permission mode picker", () => {
       const params = await controller.newThreadParams(projectId);
       createCalls.push(params);
       const id = `t-new-${++seq}`;
-      // Hub data/mod.rs defaults to "approval-required" when runtime is omitted
-      threadRuntimes.set(id, params.runtime === "full-access" ? "" : (params.runtime ?? "approval-required"));
+      // Omitted: the hub's default, full access ("" on the wire), as on the desktop (data/mod.rs `new_thread_runtime`)
+      threadRuntimes.set(id, params.runtime === "full-access" ? "" : (params.runtime ?? ""));
       activeThread = id;
       composer.setPickerContext(id);
       return id;
@@ -296,7 +296,7 @@ describe("Web composer permission mode picker", () => {
       onRunCommand: () => {},
       onInterrupt: () => {},
       onQueryMentions: async () => [],
-      onLoadModelPicker: async () => pickerPayload(threadRuntimes.get(activeThread) ?? "approval-required"),
+      onLoadModelPicker: async () => pickerPayload(threadRuntimes.get(activeThread) ?? ""),
       reconcilePickerSnapshot: (snap) => controller.reconcilePickerSnapshot(activeThread, snap),
       onSelectPermission: async (runtime) => {
         const tid = activeThread;
@@ -322,15 +322,15 @@ describe("Web composer permission mode picker", () => {
     try {
       composer.setState(true, false);
 
-      // 1. First new thread: nothing remembered -> omits runtime (hub defaults to approval-required)
+      // 1. First new thread: nothing remembered -> omits runtime (the hub's default: full access)
       const firstId = await createThread("proj-1");
       expect(createCalls[0]).toEqual({ project: "proj-1" });
-      expect(threadRuntimes.get(firstId)).toBe("approval-required");
+      expect(threadRuntimes.get(firstId)).toBe("");
 
       // User opens picker BEFORE first message and switches to Auto while RPC is held in flight
       composer.openModelPicker();
       await flushMicrotasks();
-      expect((host.querySelector('[data-testid="model-perm-approval-required"]') as any).classList.contains("active")).toBe(true);
+      expect((host.querySelector('[data-testid="model-perm-full-access"]') as any).classList.contains("active")).toBe(true);
       holdNextPick = () => {};
       clickEl(host.querySelector('[data-testid="model-perm-auto"]'));
       await flushMicrotasks();
@@ -352,7 +352,7 @@ describe("Web composer permission mode picker", () => {
       controller.clearRemembered();
       const thirdId = await createThread("proj-1");
       expect(createCalls[2]).toEqual({ project: "proj-1" });
-      expect(threadRuntimes.get(thirdId)).toBe("approval-required");
+      expect(threadRuntimes.get(thirdId)).toBe("");
     } finally {
       composer.destroy();
     }

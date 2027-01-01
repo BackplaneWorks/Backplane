@@ -2450,8 +2450,8 @@ final class DataClient {
     /// `images`: the pictures of the first message (New thread's Attach and Draw), sent with it as a reply's are (`attachments`).
     func createThread(project: String, text: String, choice: DNewThreadChoice = DNewThreadChoice(), images: [Data] = [], box: String = "") async throws -> DThread {
         let (id, samePics) = box.isEmpty ? (UUID().uuidString, true) : BoxDraft.start(box, pics: images.map(\.count), get: { drafts[$0] }, put: { putDraft($0, $1) }, fresh: { UUID().uuidString })
-        var p: [String: Any] = ["project": project, "clientId": id, "permission": "ask"]
-        for (k, v) in choice.params where (v as? String)?.isEmpty == false { p[k] = v }
+        var p: [String: Any] = ["project": project, "clientId": id]
+        for (k, v) in choice.sent { p[k] = v }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty { p["text"] = t }
         if !images.isEmpty { p["attachments"] = Self.attachmentsParam(images) }
         if !box.isEmpty { starting.insert(box) }; defer { starting.remove(box) }

@@ -1614,6 +1614,7 @@ struct DataNewThreadSheet: View {
     @State private var busy = false
     @State private var choice = DNewThreadChoice()
     @State private var chip = ""
+    @State private var approval = "" // the approval level it starts with, the hub's word
     @State private var picking = false
     // a thread can start with pictures or videos, as a reply carries them: Attach (a photo/video, or one taken now) and Draw, sent with the first message
     @State private var pending: [Data] = []
@@ -1711,6 +1712,10 @@ struct DataNewThreadSheet: View {
                 .disabled(!client.canSendImages || pending.count >= 4).accessibilityLabel(Tr.t("Draw")).accessibilityIdentifier("data.thread.new.draw")
                 startButton
             }
+            if !approval.isEmpty {
+                Button { picking = true } label: { Text(Tr.native_thread_permissions_current(mode: Tr.t(approval))).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
+                    .buttonStyle(.plain).accessibilityIdentifier("data.thread.new.approval")
+            }
             Spacer(minLength: 0)
         }
         .padding(14).background(BackplaneDesign.panel)
@@ -1736,7 +1741,7 @@ struct DataNewThreadSheet: View {
                 if !raw.isEmpty { add(raw) }
             }
         }
-        .task(id: choice) { if client.has("picker") { chip = (try? await client.picker(thread: nil, choice))?.chip ?? chip } }
+        .task(id: choice) { if client.has("picker"), let p = try? await client.picker(thread: nil, choice) { chip = p.chip; approval = p.approval } }
         .onChange(of: client.conn) { _, c in error = BoxDraft.still(error, online: c == .online) }
     }
     private var waitLine: some View {

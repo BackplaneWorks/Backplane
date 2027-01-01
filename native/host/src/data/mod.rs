@@ -2614,6 +2614,14 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
     Ok(arc_v)
 }
 
+/// The approval level of a new thread whose request from a phone or a browser names none. "": none is set, so it keeps what the hub's own `thread.create`
+/// leaves every thread, the desktop's too (no ModesSet: full access). Approvals stay on for someone whose organization does not let them run a shell or
+/// change files on this hub.
+fn new_thread_runtime(hub: &Hub) -> &'static str {
+    use crate::enterprise::policy::{state_for, Capability::*};
+    let org = state_for(&hub.cfg.home);
+    if [ToolsShellExec, ToolsFilesWrite, ToolsFilesDelete].into_iter().any(|c| org.check_capability(c).is_err()) { "approval-required" } else { "" }
+}
 async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Result<Value, Value> {
     match m {
         "projects.list" => {
@@ -2812,11 +2820,14 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
                     return Err(no_provider_err(why));
                 }
             }
+            // before there is a thread: a word `thread.modes` does not know would be full access
+            if !matches!(s(p, "runtime"), "" | "approval-required" | "auto-accept-edits" | "auto" | "full-access") { return Err(err("runtime: approval-required, auto-accept-edits, auto or full-access")) }
             // like the desktop's +: the env follows the thread.env setting (auto: a worktree in a git project) unless the phone names one
             let mut q = json!({"project":project});
             if has_text && far_proj { q["preflightSend"] = json!(true); }
             if !s(p, "env").is_empty() { if !matches!(s(p, "env"), "auto" | "worktree" | "local") { return Err(err("env: auto, worktree or local")) } q["env"] = p["env"].clone() }
-            for k in ["title", "provider", "model"] { if !s(p, k).is_empty() { q[k] = p[k].clone() } }
+            for k in ["title", "provider"] { if !s(p, k).is_empty() { q[k] = p[k].clone() } }
+            if p["model"].is_string() { q["model"] = p["model"].clone() } // "" is the picker's own "default", not the model set in Settings
             if project == crate::sidebar::CHATS && s(p, "title").is_empty() { q["title"] = json!("New chat"); }
             // the same clientId again (the answer was lost and Start pressed once more) is the thread already made, whatever else changed; its first
             // message has that id too. One at a time, as a message's is.
@@ -2831,7 +2842,9 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             let r = rpc(hub, c, "thread.create", q).await?;
             let id = r["thread"].as_str().unwrap_or("").to_string(); if id.is_empty() { return Err(err("no thread was made")) }
             let far = machines::is_far(&id);
-            let runtime = if !s(p, "runtime").is_empty() { s(p, "runtime") } else if s(p, "permission") == "auto" { "full-access" } else { "approval-required" };
+            // the approval level: the one named (`runtime`), else `new_thread_runtime`. `permission` chooses nothing: every phone app before Jan 2027 sent
+            // "ask", whatever its person wanted
+            let runtime = if s(p, "runtime").is_empty() { new_thread_runtime(hub) } else { s(p, "runtime") };
             // known: the answer says the text its first message has (`text`), so the phone can keep words changed since. Of a thread on another machine
             // that is not known here: nothing is sent and `text` is empty, so the words stay with the person.
             let again = r["again"] == true;
@@ -2845,7 +2858,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
                 e["thread"] = json!(id); e
             };
             if !began {
-                rpc(hub, c, "thread.modes", json!({"thread":id,"runtime":runtime})).await.map_err(made)?;
+                if !runtime.is_empty() { rpc(hub, c, "thread.modes", json!({"thread":id,"runtime":runtime})).await.map_err(made)?; }
                 if !s(p, "effort").is_empty() { rpc(hub, c, "thread.effort", json!({"thread":id,"effort":s(p, "effort")})).await.map_err(made)?; }
                 if !s(p, "speed").is_empty() { rpc(hub, c, "thread.speed", json!({"thread":id,"speed":s(p, "speed")})).await.map_err(made)?; }
             }
