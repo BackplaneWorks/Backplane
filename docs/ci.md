@@ -34,7 +34,7 @@ the run, with the reason, when one of these does not hold:
    out while none of its machines can work: runs then fail in seconds and name it, instead of waiting a day in a queue. With the optional secret
    `CI_RUNNER_STATUS_TOKEN` (a fine-grained token, Administration: read) the log also warns about a system whose runners are all off.
 
-`plan`, `author` and `check` take seconds and have a small runner of their own (`backplane-light`), so they never wait behind a build. `browser-e2e.yml`,
+`plan`, `author` and `check` are short and have small runners of their own (`backplane-light`, two), so they never wait behind a build. `browser-e2e.yml`,
 `e2e-sizes.yml`, `studio-live-e2e.yml` and `windows-install.yml` name the fleet's labels themselves, and every job of theirs carries the same trust
 condition in its `if`. `e2e-macos.yml`, `windows-debug.yml` and `windows-rc.yml` start by hand from main.
 
@@ -56,12 +56,12 @@ The repository is public, and a fork's pull request runs the fork's copy of the 
    (workflow, ref, event) per role, read from `runner-guard.roles` beside it. Role `ci` takes the test workflows by name. A `pull_request` job runs only when the event payload
    that GitHub itself wrote (`GITHUB_EVENT_PATH`) says the head repository is `BackplaneWorks/Backplane`, is not a fork, and the author is a `User`.
    No payload, unreadable JSON, a deleted head repository: refused. `pull_request_target`, `workflow_run` and comment events: refused for every role.
-   `test/runner-guard.sh` runs 159 cases against both guards, so the sh and the PowerShell one cannot drift.
+   `test/runner-guard.sh` runs 177 cases against both guards, so the sh and the PowerShell one cannot drift.
 2. **The plan job** hands our labels only to trusted runs (`test/ci/ci_plan_test.sh`), so a stranger's run ends in seconds with the reason.
 3. **The workflow check** (`test/ci/check_workflows_test.sh`, in `ci.yml`'s `author` job on every pull request): `ci.yml` and `ci-hub.yml` take labels in exact
    `runs-on` forms and only from the plan job's outputs; the workflows that name the fleet carry the trust condition, word for word, on every job; none of
-   them names a GitHub image; `testflight.yml` has no trigger a stranger can cause and is limited to this repository; `pull_request_target` is not used
-   anywhere. `test/ci/check_workflows_mutation_test.sh` breaks each of these in a copy and checks that the check fails (45 cases).
+   them names a GitHub image; the release workflows name the release tier's runners alone, and have no trigger a stranger can cause; `testflight.yml` is limited to this repository; `pull_request_target` is not used
+   anywhere. `test/ci/check_workflows_mutation_test.sh` breaks each of these in a copy and checks that the check fails (56 cases).
 4. **Repository settings** (Settings, Actions, General; not code): "Require approval for all external contributors" before a fork's workflows
    run at all. Worth having; not relied on.
 
@@ -133,11 +133,12 @@ What changed, and what it removes:
   commit, two commits fetched), so it costs no API quota and no third-party action decides anything. When the change cannot be listed, everything
   runs. Try a change by hand: `git diff --name-only origin/main... | scripts/ci-plan.py --event pull_request --paths -`.
 - **Fast pull-request gate, full main gate.** A pull request runs its stacks; a push to main runs all of them, the backstop for whatever a path rule
-  missed. The nightly (`nightly.yml`) and the size matrix (`e2e-sizes.yml`, scheduled) stay the full passes.
+  missed. The nightly (`nightly.yml`), the size matrix (`e2e-sizes.yml`) and the Browser tab on every desktop
+  (`browser-e2e.yml`) are the full passes: on main, every night or by hand (`gh workflow run NAME.yml`), never for a pull request or a push. No merge needs them.
 - **One result.** `check` needs every job and is green only when each passed or was skipped because `plan` said so. A ruleset can require that one
   name, and jobs can be split or resharded without touching repository settings.
 - **A superseded run stops, and main pushes collapse.** `cancel-in-progress` for pull requests only (a new push cancels the old run; closing a pull request cancels its run);
-  never mid-flight on main, never for the nightly, a release or TestFlight. The push-triggered CI/E2E workflows (`ci.yml`, `browser-e2e.yml`, `windows-install.yml`, `studio-live-e2e.yml`) group by `github.ref` (never `github.sha`), so GitHub keeps at most one active and one pending run on main and cancels superseded queued intermediate pushes automatically.
+  never mid-flight on main, never for the nightly, a release or TestFlight. The push-triggered CI/E2E workflows (`ci.yml`, `windows-install.yml`, `studio-live-e2e.yml`) group by `github.ref` (never `github.sha`), so GitHub keeps at most one active and one pending run on main and cancels superseded queued intermediate pushes automatically.
 - **No single starved job can wedge main forever.** GitHub's job `timeout-minutes` only starts after a runner picks up the job, so a single queued job (its machine is off or busy) can otherwise hold `ci-refs/heads/main` for 24 hours while cancelling every newer pending push. `ci-watchdog.yml` prevents that. It runs every 20 minutes on `ubuntu-latest` (`schedule` / `workflow_dispatch` only, scoped to `BackplaneWorks/Backplane` on `refs/heads/main`, never touching `release.yml`, `nightly.yml` or `testflight.yml`) to query each watched `main` workflow directly, issue graceful `cancel` for any `main` run with a job queued past budget (90 min while a pending `main` run waits, 180 min idle) or active past its wall-clock cap (150 min blocking, 240 min idle), record accepted graceful cancellations per `(run_id, run_attempt)` in a 1-day `ci-watchdog-state` artifact so `force-cancel` only runs on a later tick after >= 15 minutes and live revalidation of the same attempt/eligibility, and reap orphaned `pull_request` runs whose PR is positively confirmed closed.
 - **No work twice.** The three copies of the hub build-and-shard jobs are one reusable workflow (`ci-hub.yml`); the toolchain, cache, nextest and
   Windows-linker steps that were repeated in seven jobs are one composite action. `ci.yml` went from 547 lines to 366, and with both new files the

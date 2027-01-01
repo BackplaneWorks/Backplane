@@ -64,14 +64,14 @@ A nightly run of the same list on our machines, reporting failures to the owning
 
 - [ ] **KiCad (bp.N) only: the last candidate's cache promote has finished before the tag is pushed.** Tag and release/** runs restore the cache on the fork's `main`, which the "Backplane KiCad cache promote" workflow fills from successful eligible candidate and release-line runs. Confirm each platform's promote succeeded and its cache entry exists. Windows compiler caching remains opt-in through `BACKPLANE_WIN_CCACHE`; with it unset, Windows does not produce a compiler-cache artifact.
 - [ ] Main is frozen. The release owner's tag script tags the branch head.
-- [ ] Self-hosted runners only if they're proven green on a nightly for this commit. Otherwise delete `RELEASE_*_RUNNER` before tagging (docs/release-runners.md).
+- [ ] `scripts/release-dispatch.sh check`: every release runner is online (docs/release-runners.md), and a nightly or a dry run of this commit was green on them.
 - [ ] Watch the tag run. Publish fills the draft. Check the 14 assets and the signed `manifest.json`.
 - [ ] iOS goes to TestFlight from the tag on the Mac mini, after the darwin build releases `mac-heavy`.
 
 ## After the tag
 
 - [ ] Smoke one update from the previous release on a machine other than the mini.
-- [ ] Lift the freeze. Re-enable `nightly.yml` if it was disabled. Unset `RELEASE_*` variables. Restore bp-win's shutdown and end its hold (`scripts/winvm/winvm-hold.sh bp-win off`).
+- [ ] Lift the freeze. Re-enable `nightly.yml` if it was disabled. Delete any `RELEASE_*_RUNNER` variable that was set for this release. Restore bp-win's shutdown and end its hold (`scripts/winvm/winvm-hold.sh bp-win off`).
 - [ ] Clean up: delete the e2e run folders, drop worktrees that have landed, prune idle `target/` dirs.
 - [ ] Within 24 h, record in docs/release-retro-X.Y.0.md the run ids, job times, candidates and cache hits.
 

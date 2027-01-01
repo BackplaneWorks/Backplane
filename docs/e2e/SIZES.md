@@ -55,7 +55,7 @@ It does not see what only a running client has: the pages' own data (a board's d
 
 - Here: `scripts/e2e-sizes.sh [--quick] [--sizes ..] [--text ..] [--only ..] [--jobs N] [OUT]` (headless sway + grim here; Xvfb + i3 + lavapipe where there is no sway, as in CI). `scripts/e2e-linux.sh` runs it as its `sizes` driver (`E2E_SHORT=1` is the quick set; `NO_SIZES=1` skips it).
 - Windows, macOS: `python3 test/e2e/layout/matrix.py --platform windows|mac --client .. --hub .. --assets .. --out ..` inside the desktop session.
-- CI: `.github/workflows/e2e-sizes.yml`.
+- CI: `.github/workflows/e2e-sizes.yml`, on main every night and by hand, not for pull requests.
 - Output: `OUT/<size>-t<pct>/{shots/*.png,findings.json,audit.jsonl,client.log}`, `OUT/report.md`, `OUT/contact-<size>.png` (one sheet per size).
 
 ## The seeded bug

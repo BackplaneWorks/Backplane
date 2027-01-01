@@ -65,7 +65,7 @@ mut testflight.yml 's.replace("github.repository == \x27BackplaneWorks/Backplane
 mut ci.yml 's.replace("  pull_request:", "  pull_request_target:", 1)'
 mut ci-hub.yml 's.replace("  workflow_call:", "  pull_request:\n  workflow_call:", 1)'
 # a run for main cancelled by the next push, or a push workflow grouping by github.sha (unbounded main queue pileup)
-mut browser-e2e.yml 's.replace("cancel-in-progress: ${{ github.event_name == \x27pull_request\x27 }}", "cancel-in-progress: true")'
+mut studio-live-e2e.yml 's.replace("cancel-in-progress: ${{ github.event_name == \x27pull_request\x27 }}", "cancel-in-progress: true")'
 mut ci.yml 's.replace("group: ci-${{ github.event.pull_request.number || github.ref }}", "group: ci-${{ github.event.pull_request.number || github.sha }}")'
 # the hub's tests: an upload from the job that runs in place
 mut ci-hub.yml 's.replace("      - name: build and test\n", "      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n      - name: build and test\n")'
@@ -84,5 +84,17 @@ mut ci-watchdog.yml 's.replace("*/20 * * * *", "0 0 1 * *")'
 mut ci-watchdog.yml 's.replace("if: github.repository == \x27BackplaneWorks/Backplane\x27 && github.ref == \x27refs/heads/main\x27", "if: github.repository == \x27BackplaneWorks/Backplane\x27 || always()")'
 mut ci-watchdog.yml 's.replace(" && github.ref == \x27refs/heads/main\x27", "")'
 mut ci-watchdog.yml 's.replace("  contents: read", "  contents: write")'
-mut ci-watchdog.yml 's.replace("    runs-on: ubuntu-latest\n", "    permissions: write-all\n    runs-on: ubuntu-latest\n", 1)'
+mut ci-watchdog.yml 's.replace("    runs-on: bp-linux-ops\n", "    permissions: write-all\n    runs-on: bp-linux-ops\n", 1)'
+mut ci-watchdog.yml 's.replace("runs-on: bp-linux-ops", "runs-on: ubuntu-latest")'
+mut ci-watchdog.yml 's.replace("runs-on: bp-linux-ops", "runs-on: [self-hosted, linux, x64, backplane-light]")'
+# the release tier: a job back on GitHub's machines, on a CI runner, with no label of ours to end on, or started by a stranger's event
+mut release.yml 's.replace("runs-on: bp-linux-ops", "runs-on: ubuntu-latest", 1)'
+mut release.yml 's.replace("|| \x27bp-android-release\x27 }}", "|| \x27ubuntu-latest\x27 }}", 1)'
+mut release.yml 's.replace("(vars.RELEASE_WIN_RUNNER || \x27bp-win-release\x27) }}", "vars.RELEASE_WIN_RUNNER }}", 1)'
+mut release.yml 's.replace("runs-on: bp-linux-ops", "runs-on: [self-hosted, linux, x64, backplane]", 1)'
+mut release.yml 's.replace("  workflow_dispatch:", "  pull_request:\n  workflow_dispatch:", 1)'
+mut nightly.yml 's.replace("runs-on: bp-linux-ops", "runs-on: ubuntu-latest", 1)'
+mut kicad-pins.yml 's.replace("runs-on: bp-linux-ops", "runs-on: backplane-light", 1)'
+mut e2e-linux.yml 's.replace("\x27bp-linux-arm64\x27", "\x27ubuntu-22.04-arm\x27", 1)'
+mut e2e-macos.yml 's.replace("runs-on: ", "runs-on: macos-latest #", 1)'
 echo "check_workflows_mutation_test: ok ($n broken copies, each caught)"

@@ -10,7 +10,7 @@ on:
         description: "release dry run whose archive-<target> is installed"
         default: "42509812215"
       target:
-        description: "linux-arm64 (ubuntu-22.04-arm) or linux-x64 (ubuntu-22.04)"
+        description: "linux-arm64 or linux-x64, each on our release runner of that architecture"
         default: "linux-arm64"
       release:
         description: "install the PUBLISHED v0.15.0 release's archive instead of a dry run's artifact (archive_run is ignored)"
@@ -33,7 +33,8 @@ permissions:
 jobs:
   linux:
     name: e2e ${{ inputs.target }}
-    runs-on: ${{ inputs.target == 'linux-arm64' && 'ubuntu-22.04-arm' || 'ubuntu-22.04' }}
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main'
+    runs-on: ${{ inputs.target == 'linux-arm64' && 'bp-linux-arm64' || 'bp-linux-ops' }}
     timeout-minutes: 90
     defaults:
       run:
