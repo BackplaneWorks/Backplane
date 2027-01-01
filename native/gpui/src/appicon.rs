@@ -296,7 +296,21 @@ pub fn mini_logo(spec: IconSpec, size: f32, name: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-/// Applies the resolved app icon to the host OS (macOS Dock + Cmd+Tab via `NSApplication.setApplicationIconImage:`).
+/// Walks ancestors of `cf_process_path` (macOS launcher wrappers) or `exe` to find the enclosing `.app` bundle directory.
+pub(crate) fn bundle_path_from(cf_process_path: Option<&str>, exe: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let find_app = |p: &std::path::Path| {
+        p.ancestors()
+            .find(|a| a.extension().and_then(|e| e.to_str()) == Some("app"))
+            .map(std::path::Path::to_path_buf)
+    };
+    cf_process_path
+        .filter(|s| !s.is_empty())
+        .and_then(|s| find_app(std::path::Path::new(s)))
+        .or_else(|| exe.and_then(find_app))
+}
+
+/// Applies the resolved app icon to the host OS (macOS Dock + Cmd+Tab via `NSApplication.setApplicationIconImage:`,
+/// plus `NSWorkspace.setIcon:forFile:options:` on the `.app` bundle so the Dock keeps your chosen icon after quitting).
 pub fn apply(local: &crate::local::Local) {
     let spec = resolve_for(local);
     apply_spec(spec);
@@ -499,6 +513,32 @@ mod mac {
             if !app.is_null() {
                 set_icon(app, sel(c"setApplicationIconImage:"), ns_img);
             }
+            // Persist the chosen icon onto the `.app` bundle so macOS Dock, Finder, and Spotlight keep it after quit.
+            if !cfg!(test) {
+                let ws = shared(cls(c"NSWorkspace"), sel(c"sharedWorkspace")); // i18n-ok: ObjC class
+                if !ws.is_null() {
+                    let from_utf8: unsafe extern "C" fn(Id, Id, *const std::ffi::c_char) -> Id = std::mem::transmute(objc_msgSend as *const ());
+                    let set_file_icon: unsafe extern "C" fn(Id, Id, Id, Id, usize) -> bool = std::mem::transmute(objc_msgSend as *const ());
+                    let bundle = super::bundle_path_from(
+                        std::env::var("CFProcessPath").ok().as_deref(),
+                        std::env::current_exe().ok().as_deref(),
+                    );
+                    let ns_path = if let Some(p) = bundle.and_then(|p| std::ffi::CString::new(p.to_string_lossy().as_bytes()).ok()) {
+                        from_utf8(cls(c"NSString"), sel(c"stringWithUTF8String:"), p.as_ptr()) // i18n-ok: ObjC class
+                    } else {
+                        let main_bundle = shared(cls(c"NSBundle"), sel(c"mainBundle")); // i18n-ok: ObjC class
+                        if main_bundle.is_null() { std::ptr::null_mut() } else {
+                            let bp = shared(main_bundle, sel(c"bundlePath"));
+                            let has_suffix: unsafe extern "C" fn(Id, Id, Id) -> bool = std::mem::transmute(objc_msgSend as *const ());
+                            let suffix = from_utf8(cls(c"NSString"), sel(c"stringWithUTF8String:"), c".app".as_ptr()); // i18n-ok: ObjC class
+                            if !bp.is_null() && !suffix.is_null() && has_suffix(bp, sel(c"hasSuffix:"), suffix) { bp } else { std::ptr::null_mut() }
+                        }
+                    };
+                    if !ns_path.is_null() {
+                        set_file_icon(ws, sel(c"setIcon:forFile:options:"), ns_img, ns_path, 0);
+                    }
+                }
+            }
             release(ns_img, sel(c"release"));
         }
     }
@@ -547,5 +587,22 @@ mod tests {
                 assert_ne!(specs[i], specs[j], "presets {i} and {j} must differ");
             }
         }
+    }
+
+    #[test]
+    fn bundle_path_finds_enclosing_app_bundle() {
+        use std::path::{Path, PathBuf};
+        assert_eq!(
+            bundle_path_from(
+                Some("/Users/user/Applications/Backplane Studio.app/Contents/MacOS/Backplane Studio"),
+                Some(Path::new("/Users/user/.local/share/backplane-studio/build/backplane-gpui")),
+            ),
+            Some(PathBuf::from("/Users/user/Applications/Backplane Studio.app"))
+        );
+        assert_eq!(
+            bundle_path_from(None, Some(Path::new("/Applications/Backplane.app/Contents/MacOS/backplane-gpui"))),
+            Some(PathBuf::from("/Applications/Backplane.app"))
+        );
+        assert_eq!(bundle_path_from(None, Some(Path::new("/usr/local/bin/backplane-gpui"))), None);
     }
 }
