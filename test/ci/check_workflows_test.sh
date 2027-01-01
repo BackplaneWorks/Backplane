@@ -228,6 +228,17 @@ if yaml is not None:
     for step in (ios.get("steps") or [])[1:]:
         if not any(str(step.get("if", "")).startswith(x + "needs.plan.outputs.ios == 'true'") for x in ("", "always() && ")):
             errors.append(f"ci.yml: job ios: step {step.get('name') or step.get('uses')} must run exactly when the change touches the app")
+    # 9b. a green result kept over a rebase: only scripts/ios-keep.py says so, only for a pull request, and the job names the commit it is from
+    plan = (ci.get("jobs") or {}).get("plan") or {}
+    keep = [x for x in plan.get("steps") or [] if x.get("id") == "keep" or "ios-keep.py" in str(x.get("run", ""))]
+    outs = plan.get("outputs") or {}
+    if (len(keep) != 1 or keep[0].get("if") != "github.event_name == 'pull_request' && steps.p.outputs.ios == 'true'"
+            or keep[0].get("run") != 'python3 scripts/ios-keep.py --branch "$BRANCH" | tee -a "$GITHUB_OUTPUT"'
+            or plan.get("permissions") != {"contents": "read", "actions": "read", "checks": "read"}
+            or outs.get("ios") != "${{ steps.keep.outputs.ios || steps.p.outputs.ios }}" or outs.get("ios_from") != "${{ steps.keep.outputs.ios_from }}"):
+        errors.append("ci.yml: a kept iOS result must come from scripts/ios-keep.py alone, in job plan, for a pull request that touches the app")
+    if (first.get("env") or {}).get("FROM") != "${{ needs.plan.outputs.ios_from }}" or 'kept) [ -n "$FROM" ] || {' not in str(first.get("run", "")):
+        errors.append("ci.yml: job ios must refuse a kept result without the commit it is from")
     gate = "\n".join(str(x.get("run", "")) for x in ((ci.get("jobs") or {}).get("check") or {}).get("steps") or [])
     if re.search(r"\bios:", gate):
         errors.append("ci.yml: job check must not accept a skipped ios")

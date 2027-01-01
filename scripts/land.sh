@@ -7,6 +7,7 @@
 #      exact tree passed it already (<git-dir>/land-tested). Desktop platform, e2e, screenshot and KiCad embed suites stay in the
 #      release-candidate pass (docs/release-playbook.md).
 #   The GitHub ios result must pass, including an explicit plan result for unrelated changes. A pending check releases the lock for the wait.
+#   Nobody waits for the rest of ci.yml: run this as soon as the local gate can be green. The whole run follows on main (docs/ci.md).
 #   4-5, INSIDE the land lock, which land.sh takes itself (scripts/bp-lock.sh land) once the gate is green and holds for seconds: git fetch origin
 #      main; git rebase origin/main, with no gate again (the PR's own changes passed it, and main is main); a conflict releases the lock and stops with
 #      a line (resolve, then land again: the gate runs again outside the lock). Then the branch goes to origin (--force-with-lease), its pull request is
@@ -240,8 +241,16 @@ while :; do
   case "$ios" in
     success) ;;
     pending)
-      [ "$phase" = merge ] || die "ios pending; rerun land.sh outside the land lock"
-      printf '%s\n' "$sha" > "$LAND_COPY.ios"; exit 75;;
+      # A rebase that changes nothing for the app keeps its green result: ci.yml says so within a minute (scripts/ios-keep.py). Wait for that with the
+      # lock held, or the next merge makes this one rebase again, and the next. Longer than that means it is being tested: the lock goes, as before.
+      if [ "$phase" = merge ] && [ -n "${LAND_GATED:-}" ] && [ "$LAND_GATED" != "$sha" ] && [ "$(ios_result "$LAND_GATED")" = success ]; then
+        say "ios was green on $(git rev-parse --short "$LAND_GATED"): waiting up to ${LAND_KEEP_S:-150}s, in the lock, for it to be kept"
+        keep_until=$(( $(date +%s) + ${LAND_KEEP_S:-150} ))
+        while [ "$ios" = pending ] && [ "$(date +%s)" -lt "$keep_until" ]; do sleep "${LAND_POLL_S:-5}"; ios=$(ios_result "$sha") || ios=pending; done
+      fi
+      case "$ios" in success|pending) ;; *) die "PR #$num ios check on $sha ended with ${ios:-no result}; nothing merged";; esac
+      [ "$ios" = success ] || [ "$phase" = merge ] || die "ios pending; rerun land.sh outside the land lock"
+      [ "$ios" = success ] || { printf '%s\n' "$sha" > "$LAND_COPY.ios"; exit 75; };;
     *) die "PR #$num ios check on $sha ended with ${ios:-no result}; nothing merged";;
   esac
   # the merged tree is the rebased head pushed above: --match-head-commit; main moved in the instant between (GitHub refuses): rebase again, in the lock

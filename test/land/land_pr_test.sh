@@ -235,6 +235,15 @@ FAKE_ADMIN=true FAKE_IOS=churn LAND_TRIES=2 LAND_TEST=true lland p15 > "$T/ios-c
 touch "$FAKE/ios-pending"
 FAKE_ADMIN=true LAND_TEST=true lland p15 > "$T/o40b"; rc=$?
 [ $rc = 0 ] && grep -q "outside the land lock" "$T/o40b" && grep -q "review override available after iOS checks" "$T/o40b" && grep -q "admin=1" "$FAKE/mergeargs" && git --git-dir="$ORIGIN" cat-file -e main:docs/p15.md; ok $? "admin BLOCKED (REVIEW_REQUIRED) + MERGEABLE: merges with --admin (rc $rc)"
+# 40c. main moves while ios runs: the rebased head's own result, kept by CI (scripts/ios-keep.py), is waited for in the same lock. One wait is allowed here, so a second would fail
+keepland() { rm -f "$FAKE"/ios-first "$FAKE"/ios-moved "$FAKE"/ios.*; (export FAKE_ADMIN=true FAKE_IOS=rebased LAND_TRIES=1 LAND_TEST=true; lland "$1"); }
+nl k1 docs/k1.md; FAKE_IOS_NEXT=success keepland k1 > "$T/o40c"; rc=$?
+[ $rc = 0 ] && grep -q "in the lock, for it to be kept" "$T/o40c" && git --git-dir="$ORIGIN" cat-file -e main:docs/k1.md; ok $? "a green ios and a main that moved: the kept result is waited for in the lock, then merged (rc $rc)"
+# the old head's success merges nothing: the new head's own result decides, failed, cancelled or still open
+for end in failure cancelled; do nl "k-$end" "docs/k-$end.md"; FAKE_IOS_NEXT=$end keepland "k-$end" > "$T/o40d"; rc=$?
+  [ $rc = 1 ] && grep -q "ended with $end" "$T/o40d" && ! git --git-dir="$ORIGIN" cat-file -e "main:docs/k-$end.md" 2>/dev/null; ok $? "a rebased head whose ios ended with $end is not merged on the old head's success (rc $rc)"; done
+nl k2 docs/k2.md; LAND_KEEP_S=0 FAKE_IOS_NEXT=pending keepland k2 > "$T/o40e"; rc=$?
+[ $rc = 1 ] && grep -q "after 1 iOS waits" "$T/o40e" && ! git --git-dir="$ORIGIN" cat-file -e main:docs/k2.md 2>/dev/null; ok $? "a rebased head whose ios is still open after the wait is not merged, and the lock is released (rc $rc)"
 echo NONE > "$FAKE/review"; nl p16 docs/p16.md; : > "$FAKE/mergeargs"
 FAKE_ADMIN=true LAND_TEST=true lland p16 > "$T/o41"; rc=$?
 [ $rc = 0 ] && grep -q "admin=1" "$FAKE/mergeargs" && git --git-dir="$ORIGIN" cat-file -e main:docs/p16.md; ok $? "admin BLOCKED (NONE) + MERGEABLE: merges with --admin (rc $rc)"

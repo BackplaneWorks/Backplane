@@ -30,6 +30,7 @@ jobs:
     if: github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base)
     runs-on: ${{ github.repository == 'BackplaneWorks/Backplane' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'User')) && fromJSON('["self-hosted","linux","x64","backplane-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
+    permissions: { contents: read, actions: read, checks: read }   # actions, checks: this branch's earlier `ios` results (scripts/ios-keep.py)
     outputs:
       host: ${{ steps.p.outputs.host }}
       gpui: ${{ steps.p.outputs.gpui }}
@@ -37,12 +38,13 @@ jobs:
       guard: ${{ steps.p.outputs.guard }}
       android: ${{ steps.p.outputs.android }}
       windows: ${{ steps.p.outputs.windows }}
-      ios: ${{ steps.p.outputs.ios }}
+      ios: ${{ steps.keep.outputs.ios || steps.p.outputs.ios }}
+      ios_from: ${{ steps.keep.outputs.ios_from }}
       on_light: ${{ steps.p.outputs.on_light }}
       on_linux: ${{ steps.p.outputs.on_linux }}
       on_macos: ${{ steps.p.outputs.on_macos }}
       on_windows: ${{ steps.p.outputs.on_windows }}
-      on_ios: ${{ steps.p.outputs.on_ios }}
+      on_ios: ${{ steps.keep.outputs.on_ios || steps.p.outputs.on_ios }}
     steps:
       # only the planner, and one commit back: a pull request's merge commit has the base as its first parent, so the diff is the change
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,6 +53,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/ci-plan.py
+            scripts/ios-keep.py
           sparse-checkout-cone-mode: false
       - id: p
         env:
@@ -73,6 +76,15 @@ jobs:
           fi
           python3 scripts/ci-plan.py "${args[@]}" | tee -a "$GITHUB_OUTPUT"
           exit "${PIPESTATUS[0]}"
+      # a rebase that leaves the change and everything about the app as they were keeps its green ios; no answer means it runs again
+      - id: keep
+        if: github.event_name == 'pull_request' && steps.p.outputs.ios == 'true'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref }}
+        run: python3 scripts/ios-keep.py --branch "$BRANCH" | tee -a "$GITHUB_OUTPUT"
 
   # No paths filter: every pull request and push.
   author:
@@ -94,7 +106,7 @@ jobs:
         # The mutation suite checks the real workflows and both runner guards first.
         run: bash test/ci/check_workflows_mutation_test.sh
       - name: The CI plan, the runner setup scripts, the TestFlight upload, the nightly's tag ruleset check
-        run: bash test/ci/ci_plan_test.sh && bash test/ci/runner_setup_test.sh && bash test/ci/ios_stack_check_test.sh && bash test/ci/testflight_test.sh && bash test/ci/check_tag_ruleset_test.sh
+        run: bash test/ci/ci_plan_test.sh && python3 test/ci/ios_keep_test.py && bash test/ci/runner_setup_test.sh && bash test/ci/ios_stack_check_test.sh && bash test/ci/testflight_test.sh && bash test/ci/check_tag_ruleset_test.sh
       - name: actionlint and shellcheck on the CI, TestFlight and nightly workflows
         run: sh scripts/lint-workflows.sh
       - name: Release telemetry gates
@@ -316,11 +328,14 @@ jobs:
           RESULT: ${{ needs.plan.result }}
           IOS: ${{ needs.plan.outputs.ios }}
           ON: ${{ needs.plan.outputs.on_ios }}
+          FROM: ${{ needs.plan.outputs.ios_from }}
         run: |
           if ! { [ "$RESULT" = success ] && [ -n "$ON" ]; }; then echo "::error::no iOS result: plan ended with $RESULT"; exit 1; fi
           case "$IOS" in
             true) ;;
             false) echo "this change does not touch the iOS app" ;;
+            kept) [ -n "$FROM" ] || { echo "::error::a kept iOS result without the commit it is from"; exit 1; }
+                  echo "the same change was green on $FROM, and main has gained nothing that touches the app or its checks" ;;
             *) echo "::error::plan gave no answer for iOS: '$IOS'"; exit 1 ;;
           esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

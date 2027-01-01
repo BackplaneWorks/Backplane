@@ -36,6 +36,11 @@ mut ci.yml 're.sub(r"(  plan:\n    if: [^\n]*\n)    runs-on: [^\n]*", r"\1    ru
 mut ci-hub.yml 's.replace("runs-on: ${{ fromJSON(inputs.runner) }}", "runs-on: ${{ inputs.os }}")'
 mut browser-e2e.yml 're.sub(r"runs-on: [^\n]*", "runs-on: ${{ matrix.os }}-latest", s)'
 mut e2e-sizes.yml 's.replace("runs-on: [self-hosted, linux, x64, backplane]", "runs-on: ubuntu-22.04", 1)'
+# an iOS result said to be kept by anything but the script that proves it, for a push, or without its commit
+mut ci.yml 's.replace("steps.keep.outputs.ios || steps.p.outputs.ios ", "\x27kept\x27 ", 1)'
+mut ci.yml 's.replace("run: python3 scripts/ios-keep.py --branch \"$BRANCH\" |", "run: echo ios=kept |", 1)'
+mut ci.yml 's.replace("if: github.event_name == \x27pull_request\x27 && steps.p.outputs.ios == \x27true\x27", "if: steps.p.outputs.ios == \x27true\x27", 1)'
+mut ci.yml 's.replace("kept) [ -n \"$FROM\" ] || {", "kept) true || {", 1)'
 # the trust condition: gone, for one job of several, weakened by an || or by dropping the author test; a by-hand workflow open to any branch
 for f in browser-e2e studio-live-e2e windows-install; do mut "$f.yml" 're.sub(r"    if: github\.repository == [^\n]*", "    if: github.event.action != \x27closed\x27", s)'; done
 mut e2e-sizes.yml 're.sub(r"(    needs: ios-build\n)    if: [^\n]*\n", r"\1", s)'
