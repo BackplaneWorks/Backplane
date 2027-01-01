@@ -35,7 +35,7 @@ private struct FoldCollapse: View {
             HStack(spacing: 8) {
                 Image(systemName: "chevron.up").font(.system(size: 11)).frame(width: 12)
                 Text(Tr.k("gpui.c.term.collapse")).dui(13)
-            }.foregroundStyle(BackplaneDesign.dim).padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
+            }.foregroundStyle(Kit.secondary).padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityIdentifier("data.collapse." + target)
     }
 }
@@ -57,10 +57,10 @@ struct DataFoldRow: View {
         HStack(spacing: 8) {
             ZStack {
                 if fold.live { DWorkingSquare(still: reduceMotion).frame(width: WorkingSquare.side, height: WorkingSquare.side) }
-                else { Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(BackplaneDesign.faint) }
+                else { Image(systemName: symbol).font(.system(size: 12)).foregroundStyle(Kit.tertiary) }
             }.frame(width: 18)
-            Text(Tr.t(fold.label)).dui(13).foregroundStyle(fold.live ? BackplaneDesign.text : BackplaneDesign.dim).lineLimit(1)
-            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(BackplaneDesign.faint)
+            Text(Tr.t(fold.label)).dui(13).foregroundStyle(fold.live ? Kit.ink : Kit.secondary).lineLimit(1)
+            Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Kit.tertiary)
                 .rotationEffect(.degrees(open ? 90 : 0))
             Spacer(minLength: 0)
         }
@@ -92,7 +92,7 @@ struct DataFoldRow: View {
             }
         }
         .padding(.leading, 17).padding(.top, 4)
-        .overlay(alignment: .leading) { Capsule().fill(BackplaneDesign.line).frame(width: 2).padding(.leading, 8) }
+        .overlay(alignment: .leading) { Capsule().fill(Kit.hairline).frame(width: 2).padding(.leading, 8) }
     }
 }
 
@@ -100,7 +100,7 @@ struct DataFoldRow: View {
 struct ChatStamp: View {
     let at: Int
     var body: some View {
-        Text(dStamp(at)).dui(11, weight: .medium).monospacedDigit().foregroundStyle(BackplaneDesign.faint)
+        Text(dStamp(at)).dui(11, weight: .medium).monospacedDigit().foregroundStyle(Kit.tertiary)
             .frame(maxWidth: .infinity).padding(.top, 6).dChromeCap().accessibilityIdentifier("data.stamp")
     }
 }
@@ -115,7 +115,7 @@ struct DThreadTail: View {
         VStack(alignment: .leading, spacing: 8) { // (as between the messages)
             ForEach(paras) { DParaRow(client: client, thread: thread, para: $0) }
             if !paras.isEmpty { EmptyView() }
-            else if empty && client.loadedThreads.contains(thread) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(BackplaneDesign.dim).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
+            else if empty && client.loadedThreads.contains(thread) { Text(Tr.t("Start a conversation.")).dui(15).foregroundStyle(Kit.secondary).padding(.top, 40).frame(maxWidth: .infinity, alignment: .leading) }
             else if empty { DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…")).padding(.top, 40) }
             if working { DWorkingRow() }
             // Include the six-point inset in the scroll target so a later
@@ -155,10 +155,10 @@ struct DataThoughtRow: View {
         VStack(alignment: .leading, spacing: 4) {
             Button { open.toggle() } label: {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: "brain").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint).frame(width: 16)
-                    if open { Text(Tr.t(entry.label.isEmpty ? "thinking" : entry.label)).dui(13, weight: .medium).foregroundStyle(BackplaneDesign.dim) }
-                    else { Text(DataFold.thoughtLine(entry.text)).dui(13).italic().foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(BackplaneDesign.faint).rotationEffect(.degrees(open ? 90 : 0))
+                    Image(systemName: "brain").font(.system(size: 11)).foregroundStyle(Kit.tertiary).frame(width: 16)
+                    if open { Text(Tr.t(entry.label.isEmpty ? "thinking" : entry.label)).dui(13, weight: .medium).foregroundStyle(Kit.secondary) }
+                    else { Text(DataFold.thoughtLine(entry.text)).dui(13).italic().foregroundStyle(Kit.secondary).lineLimit(1) }
+                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Kit.tertiary).rotationEffect(.degrees(open ? 90 : 0))
                     Spacer(minLength: 0)
                 }.dTapArea(height: 28)
             }
@@ -181,7 +181,7 @@ struct DataToolRow: View {
     @Environment(\.dataSubThread) private var subThread
     private var name: String { entry.kind == "step" ? "" : entry.tool?.name ?? "tool" }
     private var symbol: String { entry.kind == "step" ? "square.and.pencil" : ChatRowModel.symbol(tool: name) }
-    private var icon: some View { Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint).frame(width: 16).accessibilityHidden(true) }
+    private var icon: some View { Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(Kit.tertiary).frame(width: 16).accessibilityHidden(true) }
     private var what: String { entry.kind == "step" ? Tr.t(entry.label.isEmpty ? "Design change" : entry.label) : (entry.tool?.summary ?? "").isEmpty ? "" : entry.text }
     var body: some View {
         // an Agent call opens its subagent's own view (feature subview)
@@ -189,18 +189,18 @@ struct DataToolRow: View {
             NavigationLink(value: DSubRoute(thread: subThread, key: sub)) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     icon
-                    Text(name).dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.text)
-                    Text(what).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(2)
+                    Text(name).dui(12, weight: .semibold).foregroundStyle(Kit.ink)
+                    Text(what).dmono(12).foregroundStyle(Kit.secondary).lineLimit(2)
                     Spacer(minLength: 0)
-                    Text(Tr.k("ios.handoff.open")).dmono(12).foregroundStyle(BackplaneDesign.accent); Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.accent)
+                    Text(Tr.k("ios.handoff.open")).dmono(12).foregroundStyle(Kit.accent); Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Kit.accent)
                 }.dTapArea(height: 28)
             }.buttonStyle(.plain).accessibilityIdentifier("data.tool.sub.\(sub)")
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     icon
-                    if !name.isEmpty { Text(name).dui(12, weight: .semibold).foregroundStyle(BackplaneDesign.text) }
-                    Text(what).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(whole ? nil : 3).textSelection(.enabled)
+                    if !name.isEmpty { Text(name).dui(12, weight: .semibold).foregroundStyle(Kit.ink) }
+                    Text(what).dmono(12).foregroundStyle(Kit.secondary).lineLimit(whole ? nil : 3).textSelection(.enabled)
                     if !subThread.isEmpty, ["read","edit","write","read_file","write_file"].contains(name.lowercased()), !what.isEmpty, !what.contains("\n") {
                         EditorMenu(client: DataClient.shared, thread: subThread, path: what, link: true)
                     }
@@ -265,7 +265,7 @@ struct DataEntryRow: View {
             HStack(alignment: .bottom) { Spacer(minLength: 44)
                 VStack(alignment: .trailing, spacing: 3) {
                     if let r = entry.replyTo {
-                        Button { goTo(r.id) } label: { Text(Tr.gpui_b_in_reply_to(quote: r.quote)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
+                        Button { goTo(r.id) } label: { Text(Tr.gpui_b_in_reply_to(quote: r.quote)).dmono(11).foregroundStyle(Kit.secondary).lineLimit(1).truncationMode(.tail) }
                             .buttonStyle(.plain).accessibilityIdentifier("data.entry.replyto")
                     }
                     VStack(alignment: .leading, spacing: 6) {
@@ -279,17 +279,17 @@ struct DataEntryRow: View {
                                 DFileActions(file: f, thread: thread)
                             }
                         }
-                        if selecting { DSelectText(text: DSelectable.plain(streamed(entry.text), size: said, color: BackplaneDesign.text), on: $selecting, fill: false) }
+                        if selecting { DSelectText(text: DSelectable.plain(streamed(entry.text), size: said, color: Kit.ink), on: $selecting, fill: false) }
                         else if !entry.text.isEmpty {
                             // its reference words as pills in the words' place (feature skillrefs); a message without one is drawn as before
                             let refs = client.has("skillrefs") ? entry.pills : [:]
-                            if refs.isEmpty || streamed(entry.text) != entry.text { DLinkText(text: entry.text, thread: thread, links: entry.links).foregroundStyle(BackplaneDesign.text).lineSpacing(3) }
+                            if refs.isEmpty || streamed(entry.text) != entry.text { DLinkText(text: entry.text, thread: thread, links: entry.links).foregroundStyle(Kit.ink).lineSpacing(3) }
                             else { DSkillText(text: entry.text, refs: refs, links: entry.links, thread: thread, open: { client.openRef($0) }) }
                         }
                     }.padding(.horizontal, 13).padding(.vertical, dense ? 7 : 9)
-                    .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: ChatType.bubble, style: .continuous))
+                    .background(Kit.card, in: RoundedRectangle(cornerRadius: ChatType.bubble, style: .continuous))
                     .clipShape(RoundedRectangle(cornerRadius: ChatType.bubble, style: .continuous))
-                    .overlay { if contrast == .increased { RoundedRectangle(cornerRadius: ChatType.bubble, style: .continuous).strokeBorder(BackplaneDesign.dim, lineWidth: 1) } }
+                    .overlay { if contrast == .increased { RoundedRectangle(cornerRadius: ChatType.bubble, style: .continuous).strokeBorder(Kit.secondary, lineWidth: 1) } }
                     .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: ChatType.bubble, style: .continuous))
                     // long-press: Reply, Copy, and Restore to before this when the hub has the snapshot before the turn this message started
                     .contextMenu { if !selecting { menu(); if let r = entry.restore { Button(Tr.t("Restore to before this"), systemImage: "clock.arrow.circlepath") { restoring = r }.accessibilityIdentifier("data.entry.restore") } } }
@@ -303,18 +303,18 @@ struct DataEntryRow: View {
                     if hasFoot { HStack(spacing: 6) {
                         // spoken: the mic, and how sure the engine was (edited when typed in); just sent by voice: Undo, for a moment
                         if let v = entry.voice {
-                            Image(systemName: "mic").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
+                            Image(systemName: "mic").font(.system(size: 10)).foregroundStyle(Kit.tertiary)
                                 .accessibilityLabel(streamed(Tr.voice_mark_tip(stt: v.stt, conf: String(Int((v.conf ?? 0) * 100))) + (v.edited ? " · " + Tr.t("edited") : ""))).accessibilityIdentifier("data.entry.voice")
-                            if let c = v.conf { Text("\(Int(c * 100))%" + (v.edited ? " · " + Tr.t("edited") : "")).dmono(10).foregroundStyle(BackplaneDesign.faint) }
+                            if let c = v.conf { Text("\(Int(c * 100))%" + (v.edited ? " · " + Tr.t("edited") : "")).dmono(10).foregroundStyle(Kit.tertiary) }
                         }
                         if undoable {
-                            Button(Tr.t("Undo")) { client.voice.unsend() }.dmono(11).foregroundStyle(BackplaneDesign.accent).accessibilityIdentifier("data.entry.undo")
+                            Button(Tr.t("Undo")) { client.voice.unsend() }.dmono(11).foregroundStyle(Kit.accent).accessibilityIdentifier("data.entry.undo")
                         }
-                        if entry.sending { Text(Tr.t("Sending…")).dui(12).foregroundStyle(BackplaneDesign.faint) }
+                        if entry.sending { Text(Tr.t("Sending…")).dui(12).foregroundStyle(Kit.tertiary) }
                         else if entry.failed {
-                            Button(Tr.t("Not sent · Retry")) { client.retry(thread, entry) }.dui(12, weight: .medium).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("data.entry.retry")
+                            Button(Tr.t("Not sent · Retry")) { client.retry(thread, entry) }.dui(12, weight: .medium).foregroundStyle(Kit.bad).accessibilityIdentifier("data.entry.retry")
                             // apart: one of the two cannot be undone
-                            Button(Tr.t("Remove")) { client.removeNotSent(thread, entry) }.dui(12, weight: .medium).foregroundStyle(BackplaneDesign.dim).padding(.leading, 10).accessibilityIdentifier("data.entry.remove")
+                            Button(Tr.t("Remove")) { client.removeNotSent(thread, entry) }.dui(12, weight: .medium).foregroundStyle(Kit.secondary).padding(.leading, 10).accessibilityIdentifier("data.entry.remove")
                         }
                     }.dChromeCap() }
                 }
@@ -360,29 +360,29 @@ struct DataEntryRow: View {
                 let code = entry.text.components(separatedBy: CharacterSet.decimalDigits.inverted).last(where: { !$0.isEmpty }) ?? ""
                 let exitTag = code.isEmpty ? "" : "\(Tr.t("exit")) \(code)"
                 HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle").font(.system(size: 13)).foregroundStyle(BackplaneDesign.warn)
-                    Text(Tr.t("Agent stopped unexpectedly")).dui(13).foregroundStyle(BackplaneDesign.dim)
-                    if !exitTag.isEmpty { Text(exitTag).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                    Image(systemName: "exclamationmark.triangle").font(.system(size: 13)).foregroundStyle(Kit.warn)
+                    Text(Tr.t("Agent stopped unexpectedly")).dui(13).foregroundStyle(Kit.secondary)
+                    if !exitTag.isEmpty { Text(exitTag).dmono(11).foregroundStyle(Kit.tertiary) }
                     Spacer(minLength: 0)
                 }.padding(.vertical, 4)
             } else {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: entry.tone == "error" ? "exclamationmark.triangle" : "info.circle")
                     .font(.system(size: 13))
-                    .foregroundStyle(entry.tone == "error" ? BackplaneDesign.bad : BackplaneDesign.faint)
+                    .foregroundStyle(entry.tone == "error" ? Kit.bad : Kit.tertiary)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
-                    if !entry.label.isEmpty { Text(Tr.t(entry.label)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                    if !entry.label.isEmpty { Text(Tr.t(entry.label)).dmono(11).foregroundStyle(Kit.tertiary) }
                     if entry.text.contains("`") || !(entry.copy ?? []).isEmpty {
                         DataMarkdown(text: Tr.t(entry.text), thread: thread, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")),
-                                     textColor: entry.tone == "error" ? BackplaneDesign.bad : BackplaneDesign.dim,
+                                     textColor: entry.tone == "error" ? Kit.bad : Kit.secondary,
                                      toneKey: entry.tone == "error" ? "bad" : "dim", baseSize: 13, mono: false, allowRelativePaths: dThreadAllowsRelativePaths(client, thread))
                     } else {
                         DLinkText(text: Tr.t(entry.text), size: 13, thread: thread)
                     }
                 }
                 Spacer(minLength: 0)
-            }.foregroundStyle(entry.tone == "error" ? BackplaneDesign.bad : BackplaneDesign.dim).padding(.vertical, 4)
+            }.foregroundStyle(entry.tone == "error" ? Kit.bad : Kit.secondary).padding(.vertical, 4)
             // wrap up to 3 lines instead of truncating with "…"; a tap opens longer notes whole
             .lineLimit(noteLong && !noteOpen ? 3 : nil)
             .contentShape(Rectangle())
