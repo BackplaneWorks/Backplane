@@ -117,3 +117,17 @@ async fn r170_design_names_a_finished_sibling_but_keeps_one_owner() {
     assert!(shown.contains("Fixture 1") && shown.matches("Backplane-Thread:").count()==1,"{shown}");
     ag.shutdown();
 }
+
+#[tokio::test]
+async fn r170_current_writers_on_the_turn_only() {
+    let bin = dir("context-bin");
+    let (hub, ag, _home, _work) = start("context", |w| base_log(w,2,""), |_| Cli::standin(&bin)).await;
+    ag.take_snapshot(T1,&_work.to_string_lossy()).await.unwrap();
+    let alone = ag.recall_turn(T1,"hello").await;
+    running(&hub).await;
+    let together = ag.recall_turn(T1,"hello").await;
+    assert!(together.contains("Fixture 1") && together.contains("do not overwrite"), "{together}");
+    hub.commit(&json!({"$":"TurnChanged","thread":OTHER,"state":"completed","at":now_s()})).await.unwrap();
+    assert_eq!(ag.recall_turn(T1,"hello").await,alone);
+    ag.shutdown();
+}
