@@ -54,6 +54,8 @@ pub struct Projects {
     /// Pushes on their way: (the request's tag, the project). Not among `Home`'s reads, whose oldest are let go: a push of a drive that does not
     /// answer waits for 15 s while pages open
     pushes: Vec<(u64, String)>,
+    moves: Vec<(u64, String, String)>,
+    move_error: Option<(String, String)>,
     /// The refused push the window's `error` tells of: (the project, the words). Gone as soon as the line says something else (`Backplane::receive`)
     pub push_refused: Option<(String, String)>,
     /// What the person picked on each project's runs-on line here (`run-on`): project id -> the target project id (`<link>~<id>` for a linked
@@ -128,11 +130,47 @@ fn pushed(this: &mut Backplane, pid: String, reply: &Value) {
     }
     let shown = this.screens.projects.home.pid.clone(); if !shown.is_empty() { ask_home(this, &shown); }
 }
-/// An answer to one of the page's reads, or to its Push (false: not the page's).
+/// The previous connection can no longer answer. Allow an explicit retry, never replay a move.
+pub fn reconnected(p: &mut Projects) {
+    p.moves.clear();
+    p.move_error = None;
+}
+
+/// An answer to one of the page's reads, Push or folder move.
 pub fn answered(this: &mut Backplane, tag: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
     if tag >= super::palette::TAG { return super::palette::answered(this, tag, reply, cx) } // the palette's searches
     if tag < TAG { return false }
     if let Some(i) = this.screens.projects.pushes.iter().position(|p| p.0 == tag) { let (_, pid) = this.screens.projects.pushes.remove(i); pushed(this, pid, reply); cx.notify(); return true }
+    // The read queue evicts old pages. Keep moves separately so a slow repair still reports its warning.
+    if let Some(i) = this.screens.projects.moves.iter().position(|a| a.0 == tag) {
+        let (_, pid, choice) = this.screens.projects.moves.remove(i);
+        // A reply must not close another picker or put its warning under a different path.
+        let same = folders(&this.data).is_some_and(|f| {
+            this.screens.projects.folder.as_ref().is_none_or(|i| i.read(cx).content.as_ref() == f.text)
+                && f.items.iter().any(|i| i.action == "proj-relocate" && i.value == choice)
+        });
+        if reply["ok"] != true {
+            let why = super::settings::reply_error(reply);
+            if same { this.screens.projects.move_error = Some((choice, why)); }
+            else { this.error = why; }
+        } else {
+            if same { let _ = this.tx.try_send(close_cmd()); }
+            this.error = string(&reply["result"], "warning");
+            this.screens.projects.home.asks.retain(|(_, _, owner)| owner != &pid);
+            if this.project_page.as_deref() == Some(pid.as_str()) { ask_home(this, &pid); }
+            let t = &this.data["thread"];
+            if t["project"]["id"] == pid && !this.selected.contains('~') {
+                if t["diff"].is_object() {
+                    let scope = t["diff"]["scope"].as_str().unwrap_or("thread");
+                    let _ = this.tx.try_send(Command::Action("diff-scope".into(), scope.into()));
+                } else if t["viewer"]["open"] == "files" {
+                    let _ = this.tx.try_send(Command::Action("fm-cd".into(), this.screens.files.dir.clone()));
+                }
+            }
+        }
+        cx.notify();
+        return true
+    }
     let h = &mut this.screens.projects.home;
     let Some(i) = h.asks.iter().position(|a| a.0 == tag) else { return true };
     let (_, m, pid) = h.asks.remove(i);
@@ -277,6 +315,34 @@ pub fn nomatch(light: bool, data: &Value) -> Option<AnyElement> {
 }
 pub fn search_cmd(text: &str) -> Command { Command::Action("proj-find-q".into(), text.to_string()) }
 pub fn go_cmd() -> Command { Command::Action("proj-go".into(), String::new()) }
+pub(super) fn movable(pid: &str) -> bool {
+    !matches!(pid, "" | "scratch" | "chats") && !pid.contains(['~', '|'])
+}
+
+pub fn locate(this: &Backplane, light: bool, cx: &mut Context<Backplane>) -> Option<AnyElement> {
+    let thread = &this.data["thread"];
+    let pid = if let Some(pid) = this.project_page.as_deref() {
+        let page = &this.data["projectPage"]["project"];
+        let h = &this.screens.projects.home;
+        let gone = page["id"].as_str().and_then(|id| id.rsplit('|').next()) == Some(pid) && page["gone"].as_str().is_some_and(|s| !s.is_empty());
+        if !gone && !(h.pid == pid && h.snap["error"].is_string()) { return None }
+        pid
+    } else {
+        let files = &thread["viewer"]["files"];
+        if this.selected.contains('~') || !(thread["project"]["gone"] == true
+            || files["error"].as_str().is_some_and(|s| !s.is_empty())
+            || thread["diff"]["summary"] == "Project folder is unavailable." /* i18n-ok: hub error discriminator */) { return None }
+        thread["project"]["id"].as_str()?
+    };
+    if !movable(pid) { return None }
+    let id = pid.to_owned();
+    Some(div().id("locate-project").px_4().py_1().cursor_pointer().text_color(theme::color(light, "accent"))
+        .child(crate::i18n::trs("Change folder")).on_click(cx.listener(move |this, _, _, cx| {
+            let _ = this.tx.try_send(Command::Action("picker-move".into(), id.clone()));
+            cx.notify();
+        })).into_any_element())
+}
+
 pub fn open_cmd() -> Command { Command::Action("picker-open".into(), String::new()) }
 pub fn type_cmd(text: &str) -> Command { Command::Action("picker-type".into(), text.to_string()) }
 /// Enter in the path field: the Add or Create row of the hub's rows, when they were made from the text the field holds (else none: a row for an
@@ -471,6 +537,19 @@ fn cd(this: &mut Backplane, path: String, cx: &mut Context<Backplane>) {
 fn key(this: &mut Backplane, k: Option<Key>, cx: &mut Context<Backplane>) {
     this.screens.projects.early = None;
     match k { Some(Key::Cd(p)) => cd(this, p, cx), Some(Key::Open(pid)) => { let _ = this.tx.try_send(close_cmd()); this.open_project(pid, cx); }
+        Some(Key::Run(a, v)) if a == "proj-relocate" => {
+            let Ok(params) = serde_json::from_str::<Value>(&v) else { return };
+            let pid = string(&params, "project");
+            if !movable(&pid) || this.screens.projects.moves.iter().any(|m| m.1 == pid) { return }
+            this.screens.projects.move_error = None;
+            let h = &mut this.screens.projects.home;
+            h.seq += 1;
+            let tag = TAG + h.seq;
+            if this.tx.try_send(Command::Ask("project.move".into(), params, tag)).is_ok() {
+                this.screens.projects.moves.push((tag, pid, v));
+            } else { this.screens.projects.move_error = Some((v, crate::hub::disconnected_text().to_string())); }
+            cx.notify();
+        }
         Some(Key::Run(a, v)) if a == "proj-clone-open" => open_clone(this, &v, cx),
         Some(Key::Run(a, v)) => { if a == "proj-clone-go" || a.starts_with("proj-mode") || a == "proj-clone" || a == "proj-clone-back" { this.screens.projects.folder_ix = None; } if a == "proj-add" || a == "proj-new" { this.arm_new(cx); } let _ = this.tx.try_send(Command::Action(a, v)); cx.notify(); } None => {} }
 }
@@ -612,6 +691,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         }
     }
     if !this.data["folders"].is_object() {
+        this.screens.projects.move_error = None;
         this.screens.projects.folder_open = false; this.screens.projects.sent_f.clear(); this.screens.projects.folder_ix = None; this.screens.projects.early = None;
     } else {
         if let Some(v) = auto_open_job(&this.data["folders"]["job"], &mut this.screens.projects.clone_opened) { open_clone(this, &v, cx); return; }
@@ -623,6 +703,7 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
                 let text = input.read(cx).content.to_string(); let p = &mut this.screens.projects;
                 // `prev`: what the field held before this change, typed here or put by the hub (a notify with the same text is no change)
                 let prev = std::mem::replace(&mut p.prev_f, text.clone()); if prev == text { return; }
+                p.move_error = None;
                 p.early = None;
                 if p.echo_f.as_deref() == Some(text.as_str()) { p.echo_f = None; return; }
                 if p.sent_f.last() == Some(&text) { return; }
@@ -694,7 +775,10 @@ pub fn search_box(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: 
 /// or "git". Rows the hub made for an older text are narrowed or drawn faint until it answers (`fresh`); the footer names only the keys that do something now.
 pub fn view(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: &Value) -> Option<AnyElement> {
     prof!("ui.projects.page");
-    let f = folders(data)?;
+    let mut f = folders(data)?;
+    if let Some((choice, why)) = &p.move_error {
+        if f.items.iter().any(|i| i.action == "proj-relocate" && i.value == *choice) { f.error.clone_from(why); }
+    }
     let c = |n: &str| theme::color(light, n);
     let typed = p.folder.as_ref().map(|i| i.read(cx).content.to_string()).unwrap_or_else(|| f.text.clone());
     let now = fresh(&f.text, &typed);
@@ -755,7 +839,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, p: &Projects, data: &Value
     let keys: Vec<_> = hints(&f, &typed, p.folder_ix).into_iter().map(|(k, w)| div().flex().gap_1().child(div().text_color(c("dim")).child(k)).child(crate::i18n::trs(w))).collect();
     Some(div().id("folders-q").absolute().inset_0().occlude().bg(c("bg")).flex().flex_col().items_center().px_6().pt(px(56.)).pb_4()
         .child(div().flex().flex_col().w_full().max_w(px(680.)).flex_1().min_h_0().gap_2()
-            .child(div().flex().flex_none().items_center().justify_between().pb_1().child(div().text_size(crate::scale::tpx(15.)).font_weight(FontWeight::SEMIBOLD).child(crate::i18n::trs("New project"))).child(cancel))
+            .child(div().flex().flex_none().items_center().justify_between().pb_1().child(div().text_size(crate::scale::tpx(15.)).font_weight(FontWeight::SEMIBOLD).child(if f.mode == "move" { crate::i18n::trs("Change folder") } else { crate::i18n::trs("New project") })).child(cancel))
             .when(!f.tabs.is_empty(), |d| d.child(tabs_row(cx, light, &f.tabs)))
             .children(f.repo.clone().map(|r| repo_row(cx, light, &r)))
             .when(!f.job.is_object(), |d| d.children(p.folder.clone().map(|i| div().flex().flex_none().items_center().gap_2().w_full().h(crate::scale::tpx(36.)).px(px(10.)).border_1().border_color(c(if f.error.is_empty() { "line" } else { "bad" })).bg(c("view")).text_size(crate::scale::tpx(14.))
@@ -1551,3 +1635,25 @@ mod no_thread_tests {
         assert!(no_thread_send("", false, "/projects are fun").is_some());
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(r153_repeat_move, |a, cx, rx| {
+    use serde_json::json;
+    let params = json!({"project":"p1","path":"/new"});
+    a.data = json!({"folders":{"mode":"move","text":"/new","items":[{"kind":"add","action":"proj-relocate","value":params.to_string()}]}});
+    let why = "Choose this folder again within five minutes to confirm the move.";
+    for ok in [false, true] {
+        let k = enter(&a.data, "/new", None);
+        key(a, k, cx);
+        let Command::Ask(m, p, tag) = rx.try_recv().unwrap() else { panic!() };
+        assert_eq!(m, "project.move");
+        assert_eq!(p, params);
+        assert!(rx.try_recv().is_err(), "closed before the answer");
+        answered(a, tag, &json!({"ok":ok,"error":why}), cx);
+        if !ok {
+            assert!(rx.try_recv().is_err());
+            assert_eq!(a.screens.projects.move_error.as_ref().unwrap().1, why);
+        }
+    }
+    assert!(matches!(rx.try_recv(), Ok(Command::Action(m, _)) if m == "proj-close"));
+});

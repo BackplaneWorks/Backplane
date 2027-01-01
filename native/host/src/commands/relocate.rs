@@ -4,6 +4,8 @@ use crate::{files::{git, history_guard}, hub::Hub};
 use serde_json::{json, Value};
 use std::{path::Path, sync::Arc};
 
+const BUSY: &str = "Wait for the running turn in this project to finish before moving its folder.";
+
 pub(super) async fn target(hub: &Arc<Hub>, p: &Value) -> Result<Value,String> {
     let project = p["project"].as_str().unwrap_or("");
     let path = p["path"].as_str().unwrap_or("").trim();
@@ -12,6 +14,10 @@ pub(super) async fn target(hub: &Arc<Hub>, p: &Value) -> Result<Value,String> {
     let dir = super::fs::resolve(path).await.map_err(|e| e["error"].as_str().unwrap_or("Project folder is unavailable.").to_string())?;
     let old = {
         let m = hub.model().await;
+        // A turn keeps its original working directory through its final checkpoint.
+        if m.active_turns.iter().any(|id| m.threads.get(id).is_some_and(|t| t.project == project && t.turn == "running")) {
+            return Err(BUSY.into())
+        }
         m.projects.get(project).filter(|pr| !pr.removed).ok_or("Choose an existing project.")?.root.clone()
     };
     if !crate::files::reach::ask(&dir).await.map_err(|e| e.to_string())? { return Err("Project folder is unavailable.".into()) }
@@ -22,6 +28,10 @@ pub(super) async fn target(hub: &Arc<Hub>, p: &Value) -> Result<Value,String> {
 pub(super) fn validate(f: &super::fold::Fold, p: &Value) -> Result<(),String> {
     let project = p["project"].as_str().unwrap();
     let dir = Path::new(p["path"].as_str().unwrap());
+    // The folder and Git history checks above can take time. Check again under the fold lock.
+    if f.threads.values().any(|t| !t.deleted && t.project == project && t.turn == "running") {
+        return Err(BUSY.into())
+    }
     let old = p["previous"].as_str().unwrap();
     if !f.projects.get(project).is_some_and(|pr| !pr.removed && pr.root == old) {
         return Err("The project changed. Choose its folder again.".into())

@@ -1286,7 +1286,7 @@ pub(crate) fn folder_gone(cwd: &str, root: &str) -> Option<String> {
     #[cfg(test)] crate::files::reach::tests::held_in(root);
     let r = std::path::Path::new(root);
     if crate::copy::on() || root.is_empty() || !r.is_absolute() || !std::path::Path::new(cwd).starts_with(r) || r.is_dir() { return None }
-    Some(format!("{FOLDER_GONE}{root}. Put it back, or remove the project and add it where it is now."))
+    Some(format!("{FOLDER_GONE}{root}. Put it back or choose its new location on the computer."))
 }
 /// A turn's text with the skills its `said` words name made real (skills.rs); `who`: the provider, the model, the project and the bot.
 fn skill_text(host: &host::HostInfo, cwd: &str, text: &str, said: &[skills::Said], who: [&str; 4], isolated: bool) -> String {
@@ -3962,7 +3962,7 @@ mod remake_tests {
         let root = d.join("moved-away"); let r = root.to_str().unwrap();
         for cwd in [r.to_string(), format!("{r}/.backplane/worktrees/backplane-ab12cd34")] {
             let e = super::remake_folder(&cwd, r).await.unwrap_err();
-            assert_eq!(e, format!("The project folder is gone: {r}. Put it back, or remove the project and add it where it is now."));
+            assert_eq!(e, format!("The project folder is gone: {r}. Put it back or choose its new location on the computer."));
             assert!(!root.exists(), "nothing made the folder again");
         }
         assert_eq!(super::start_failed("claude", &super::folder_gone(r, r).unwrap()).1, "git");

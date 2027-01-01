@@ -2253,6 +2253,9 @@ export class SidebarView {
   /** Context menu for a project row's hub-supplied `menu` (Waiting on ›, Resume, Check back in ›, Make quiet, etc.). */
   private openProjectMenu(proj: SectionProjectRow, x: number, y: number): void {
     const items = (proj.menu ?? []).filter((m) => m.label && (m.action === "project-wait" || m.action === "project-archive" || m.id === "wait" || m.id === "wait-more" || m.id === "resume" || m.id === "quiet"));
+    const local = proj.menu?.find(m => m.action === "proj-remove")?.value;
+    if (local && local !== "scratch" && local !== "chats" && !local.includes("~"))
+      items.push({id: "locate", label: t("web.clone.change.folder", "Change folder"), action: "picker-move", value: local});
     if (items.length === 0) return;
     this.closeCrewMenu();
     const pop = document.createElement("div");

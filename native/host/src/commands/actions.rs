@@ -269,10 +269,11 @@ pub fn act(req: &Req) -> Option<ActOut> {
         // Add project: the folder picker (present/picker.rs draws it from `@proj.open`, `@proj.text`). Typing and going into a folder set the text;
         // Add and Create send the request that makes the project (and its first thread, which the reply selects: Made.want).
         // a clone still running when the dialog was closed: it opens on that clone again
-        "picker-open" => {
+        "picker-open" | "picker-move" => {
             let running = crate::commands::clone::job(draft(r.session, "@proj.job")).map_or(false, |j| j.state == crate::commands::clone::State::Running);
+            a.set("@proj.move", if r.action == "picker-move" { v } else { "" });
             a.set("@proj.open", "1"); a.set("@menu", "");
-            if !running { a.set("@proj.text", &picker_start(r.session)); a.set("@proj.err", ""); a.set("@proj.clone", ""); a.set("@proj.mode", ""); a.set("@proj.job", ""); a.set("@proj.signin", ""); a.set("@proj.first", ""); }
+            if !running || r.action == "picker-move" { a.set("@proj.text", &picker_start(r.session)); a.set("@proj.err", ""); a.set("@proj.clone", ""); a.set("@proj.mode", ""); if !running { a.set("@proj.job", ""); } a.set("@proj.signin", ""); a.set("@proj.first", ""); }
         }
         // /project on a folder that holds something (its reply's `exists`): the dialog opens on that folder, its Add row adding it as it is, the reason above it
         "proj-exists" if !v.is_empty() => { a.set("@proj.open", "1"); a.set("@proj.text", v.trim_end_matches('/')); a.set("@proj.err", &crate::commands::fs::not_empty(v)); a.set("@proj.clone", ""); a.set("@menu", "") }
@@ -280,6 +281,7 @@ pub fn act(req: &Req) -> Option<ActOut> {
         "proj-cd" => { let t = if v.ends_with('/') { v.to_string() } else { format!("{v}/") }; a.set("@proj.text", &t); a.set("@proj.err", "") }
         // closed while a clone runs: the clone goes on (Add project opens on it again); `@proj.job` is kept for that
         "proj-close" => {
+            a.set("@proj.move", "");
             let running = crate::commands::clone::job(draft(r.session, "@proj.job")).map_or(false, |j| j.state == crate::commands::clone::State::Running);
             a.set("@proj.open", ""); a.set("@proj.text", ""); a.set("@proj.err", ""); a.set("@proj.clone", ""); a.set("@proj.mode", ""); a.set("@proj.signin", ""); a.set("@proj.first", ""); a.set("@proj.nothread", "");
             if !running { a.set("@proj.job", ""); }

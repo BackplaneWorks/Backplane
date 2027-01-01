@@ -671,3 +671,17 @@ async fn r152_move_without_history_requires_the_same_choice_again() {
     assert_eq!(reply["ok"],true,"{reply}");
     assert!(h.setting("git.history.p1").await.unwrap_or_default().is_empty());
 }
+
+#[tokio::test]
+async fn r153_running_turn_keeps_its_folder() {
+    let h = hub("moving-running").await;
+    let dir = crate::plat::tmp::dir("other-root");
+    let p = json!({"project":"p1","path":dir.path()});
+    h.commit(&json!({"$":"TurnChanged","thread":"t2","state":"running","at":6})).await.unwrap();
+    let (events, reply) = ask(&h, "project.move", p.clone()).await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].as_str().unwrap().contains("turn"));
+    assert!(events.is_empty());
+    h.commit(&json!({"$":"TurnChanged","thread":"t2","state":"completed","at":7})).await.unwrap();
+    assert_eq!(ask(&h, "project.move", p).await.1["ok"], true);
+}
