@@ -199,7 +199,7 @@ def main():
     ap.add_argument("--port", type=int, default=3914)
     ap.add_argument("--display", type=int, default=94)
     ap.add_argument("--code-mode", action="store_true", help="Exercise desktop TypeScript input and live MCP edits only (requires xclip)")
-    ap.add_argument("--legacy-sc", action="append", help="Check clean close on a copy of each older .sc instead of the built-in format 95 and 108 fixtures")
+    ap.add_argument("--legacy-sc", action="append", help="Check clean close on a copy of each older .sc instead of the built-in format 95, 108 and 109 fixtures")
     args = ap.parse_args()
 
     CLIENT = os.path.abspath(args.client_bin)
@@ -371,12 +371,12 @@ os.execv(sys.executable, [sys.executable, {P("bin", "standin_rows.py")!r}] + a)
         # Default close is also used when the hub reaps a parked pane. Wait for
         # the actual design to be active and the process to exit before comparing.
         if not args.code_mode:
-            for index, source in enumerate(args.legacy_sc or [95, 108]):
+            for index, source in enumerate(args.legacy_sc or [95, 108, 109]):
                 legacy = P(f"proj/mech/legacy-{index}.sc")
                 if isinstance(source, str):
                     shutil.copyfile(source, legacy)
                 else:
-                    # Boxes saved by 0.67 and 0.78, without the optional caches and thumbnail.
+                    # Boxes saved by 0.67, 0.78 and 0.79, without the optional caches and thumbnail.
                     document = os.path.join(REPO, "test", "fixtures", "solidcraft", f"box-{source}.json")
                     with zipfile.ZipFile(legacy, "w") as archive:
                         archive.write(document, "document.json")

@@ -3110,10 +3110,10 @@ mod tests {
     }
     #[test] fn solidcrafts_flatpak_is_shown_with_its_version_or_why_it_is_not_used() {
         let status = |rt: Value| solidcraft_rows(&State::new(), &json!({}), &json!({"solidcraft.runtime": rt.to_string()})).iter().map(|r| format!("{} | {}", s(r, "label"), s(r, "note"))).collect::<Vec<_>>().join("\n");
-        let offer = json!({"available": true, "window": true, "version": "0.79.0", "size": 1, "from": "x", "folder": "/f"});
+        let offer = json!({"available": true, "window": true, "version": "0.80.0", "size": 1, "from": "x", "folder": "/f"});
         let bin = "/var/lib/flatpak/app/io.tangencylabs.solidcraft/current/active/files/bin";
-        let ok = status(json!({"gui": format!("{bin}/solidcraft"), "cli": format!("{bin}/solidcraft-cli"), "version": "0.79.0", "source": "flatpak", "offer": offer, "flatpak": {"id": "io.tangencylabs.solidcraft", "installation": "system", "version": "0.79.0", "problem": ""}}));
-        assert!(ok.contains("version 0.79.0 · Flatpak io.tangencylabs.solidcraft (installed system-wide)") && !ok.contains("Install SolidCraft"), "{ok}");
+        let ok = status(json!({"gui": format!("{bin}/solidcraft"), "cli": format!("{bin}/solidcraft-cli"), "version": "0.80.0", "source": "flatpak", "offer": offer, "flatpak": {"id": "io.tangencylabs.solidcraft", "installation": "system", "version": "0.80.0", "problem": ""}}));
+        assert!(ok.contains("version 0.80.0 · Flatpak io.tangencylabs.solidcraft (installed system-wide)") && !ok.contains("Install SolidCraft"), "{ok}");
         let old = status(json!({"gui": "", "cli": "", "version": "", "source": "", "offer": offer, "flatpak": {"id": "io.tangencylabs.solidcraft", "installation": "user", "version": "0.49.1", "problem": "SolidCraft's Flatpak is too old"}}));
         assert!(old.contains("SolidCraft's Flatpak is too old.") && old.contains("Install SolidCraft") && !old.contains("Not found"), "{old}");
     }

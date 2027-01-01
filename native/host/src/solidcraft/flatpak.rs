@@ -236,10 +236,10 @@ mod tests {
         std::fs::write(d.join("etc/installations.d/extra.conf"), format!("[Installation \"extra\"]\nPath={}\nDisplayName=Extra\n", d.join("extra").display())).unwrap();
         stand_in(&d.join("extra"), IDS[0], "0.78.0", SH, SH);
         assert_eq!(ids(&find(&two(&d), Some(&fp))), ["extra io.tangencylabs.solidcraft 0.78.0"]);
-        stand_in(&d.join("system"), IDS[0], "0.79.0", SH, SH);
+        stand_in(&d.join("system"), IDS[0], "0.80.0", SH, SH);
         stand_in(&user, IDS[1], "0.51.0", SH, SH);
         let all = find(&two(&d), Some(&fp));
-        assert_eq!(ids(&all), ["system io.tangencylabs.solidcraft 0.79.0", "extra io.tangencylabs.solidcraft 0.78.0", "user ai.storyteller.solidcraft 0.51.0"], "today's ID first");
+        assert_eq!(ids(&all), ["system io.tangencylabs.solidcraft 0.80.0", "extra io.tangencylabs.solidcraft 0.78.0", "user ai.storyteller.solidcraft 0.51.0"], "today's ID first");
         assert_eq!(all.iter().map(|a| a.place.option.as_str()).collect::<Vec<_>>(), ["--system", "--installation=extra", "--user"]);
         // what Settings takes: the app ID, the exported command, the app's folder
         for (set, place) in [(PathBuf::from(IDS[0]), "system"), (d.join("extra/exports/bin").join(IDS[0]), "extra"), (d.join("system/app").join(IDS[0]), "system"), (IDS[1].into(), "user")] {
@@ -256,7 +256,7 @@ mod tests {
         let d = crate::plat::tmp::dir("sc-flatpak-old"); let fp = d.join("flatpak"); let user = d.join("home/.local/share/flatpak");
         stand_in(&user, IDS[1], "0.49.1", SH, SH);
         let old = find(&two(&d), Some(&fp)); assert!(old[0].problem.contains("0.49.1) is too old: Backplane needs 0.50.0"), "{}", old[0].problem);
-        stand_in(&d.join("system"), IDS[0], "0.79.0", SH, "");
+        stand_in(&d.join("system"), IDS[0], "0.80.0", SH, "");
         let v = find(&two(&d), Some(&fp)); assert!(v[0].problem.contains("no command-line program"), "{}", v[0].problem);
         stand_in(&d.join("system"), IDS[1], "0.60.0", SH, SH);
         let v = find(&two(&d), Some(&fp)); assert_eq!((v[0].version.as_str(), v[0].problem.as_str()), ("0.60.0", ""), "a usable one goes first");
@@ -266,7 +266,7 @@ mod tests {
     #[test]
     fn the_exact_command() {
         let d = crate::plat::tmp::dir("sc-flatpak-run"); let user = d.join("home/.local/share/flatpak");
-        stand_in(&user, IDS[0], "0.79.0", SH, SH);
+        stand_in(&user, IDS[0], "0.80.0", SH, SH);
         let a = find(&two(&d), Some(Path::new("/usr/bin/flatpak"))).remove(0); remember(&a);
         let env: Vec<(&'static str, OsString)> = vec![("SOLIDCRAFT_SETTINGS_DIR", "/h/settings".into()), ("XDG_DATA_HOME", "/h/data".into()), ("SOLIDCRAFT_NO_TELEMETRY", "1".into())];
         let said = |l: &Launch| l.args.iter().map(|x| x.to_string_lossy().into_owned()).collect::<Vec<_>>();
@@ -305,7 +305,7 @@ mod tests {
         use crate::agents::solidcad::client::{Client, Mode, Spawn};
         let d = crate::plat::tmp::dir("sc-flatpak-kill"); let fp = d.join("flatpak"); stand_in_program(&fp);
         let pid = d.join("pid");
-        stand_in(&d.join("user"), IDS[0], "0.79.0", SH, &format!("#!/bin/sh\necho $$ > '{}'\nread l; printf '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"instructions\":\"hi\"}}}}\\n'\nexec sleep 60\n", pid.display()));
+        stand_in(&d.join("user"), IDS[0], "0.80.0", SH, &format!("#!/bin/sh\necho $$ > '{}'\nread l; printf '{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"instructions\":\"hi\"}}}}\\n'\nexec sleep 60\n", pid.display()));
         let a = find(&[Place { dir: d.join("user"), option: "--user".into(), name: "user".into() }], Some(&fp)).remove(0); remember(&a);
         let c = Client::start(&Spawn { program: a.cli(), mode: Mode::Headless, allow: vec![d.to_path_buf()], env: vec![] }, std::time::Duration::from_secs(20)).await.unwrap();
         assert_eq!(c.instructions, "hi");

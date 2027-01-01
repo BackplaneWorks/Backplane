@@ -717,8 +717,8 @@ impl Session {
             return fail(json!({"error":"Use design to target a project file instead of document."}));
         }
         // Earlier batch steps can change the BOM, so the output list cannot be known up front.
-        if tool == "batch" && args["commands"].as_array().is_some_and(|steps| steps.iter().any(|s|
-            (s["command"] == "file.export_parts" || s["id"] == "file.export_parts") && s["params"]["dry_run"] != true)) {
+        if tool == "batch" && h::batch_tools(args).any(|(name, a)|
+            h::command(name, a) == "file.export_parts" && a["params"]["dry_run"] != true) {
             return fail(json!({"error":"Send file.export_parts separately after the batch so Backplane can check each STEP path."}));
         }
         let preview = tool == "run_script" && args["dry_run"] == true;
