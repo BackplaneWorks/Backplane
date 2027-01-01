@@ -2794,6 +2794,8 @@ final class DataClient {
             entries[tid] = HomePreviewFixtures.sampleEntries(for: tid, nowMs: ds.nowMs)
             loadedThreads.insert(tid)
         }
+        cats.seedFixture(HomePreviewCatRigs.rigs())
+        SurfaceCenter.shared.applyPreviewFixture(ds)
     }
     #endif
 
