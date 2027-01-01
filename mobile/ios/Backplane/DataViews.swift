@@ -439,6 +439,19 @@ struct DataThreadsView: View {
                 if let route { path.append(route) }
             })
     }
+    /// The redesigned homes' search field, with its way out always beside it.
+    private var searchRow: some View {
+        HStack(spacing: Kit.Space.small) {
+            HStack(spacing: Kit.Space.small) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Kit.secondary).accessibilityHidden(true)
+                TextField(Tr.t("Search projects and threads"), text: $query).foregroundStyle(Kit.ink).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .submitLabel(.search).focused($searchFocus).frame(minHeight: Kit.touch).accessibilityIdentifier("data.search")
+            }
+            .font(Kit.TypeRole.row).padding(.horizontal, Kit.Space.medium).background(Kit.card, in: Capsule())
+            KitIconButton(symbol: "xmark", label: Tr.t("Cancel"), tint: Kit.secondary) { query = ""; searching = false; searchFocus = false }.accessibilityIdentifier("data.search.cancel")
+        }
+        .padding(.leading, Kit.Space.gutter).padding(.trailing, Kit.Space.small).padding(.vertical, Kit.Space.small).background(Kit.ground)
+    }
     private var benchParts: BenchParts {
         BenchParts(
             top: AnyView(Group {
@@ -572,7 +585,8 @@ struct DataThreadsView: View {
             if showBanner && !client.hasCachedSidebar { DataConnectionBanner(client: client) }
             // the sidebar's main actions, each a labelled button of its own; Search puts its field in their place while it is used
             if !searching && !redesigned { if role == .sidebar { sidebarActions } else if !dense && !barAtSide { actionBar } } // (dense: in the head's own row)
-            if searching || (!sectioned && client.has("search") && (client.conn == .online || !client.projects.isEmpty)) {
+            if redesigned { if searching { searchRow } }
+            else if searching || (!sectioned && client.has("search") && (client.conn == .online || !client.projects.isEmpty)) {
                 HStack(spacing: 8) {
                     if client.has("search") {
                         TextField(Tr.t("Search projects and threads"), text: $query).dui(15).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -587,7 +601,8 @@ struct DataThreadsView: View {
             if !redesigned { DLine() }
             if !client.locks.isEmpty && !sectioned { DataLocksStrip(client: client, path: $path) } // (the sections leave the hub's locks out: backend work)
             if client.has("search"), !query.trimmingCharacters(in: .whitespaces).isEmpty {
-                DataSearchResults(client: client, query: query, open: { path.append($0) }, openAt: { path.append($0) })
+                if redesigned { HomeSearchResultsView(client: client, query: query, openThread: { path.append($0) }, openProject: { path.append($0) }, openAt: { path.append($0) }) }
+                else { DataSearchResults(client: client, query: query, open: { path.append($0) }, openAt: { path.append($0) }) }
             } else if !client.hasCachedSidebar && client.conn != .offline {
                 DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…"))
             } else if inbox { inboxHome } else if bench { benchHome } else if sectioned { tabs } else { list }
@@ -760,7 +775,7 @@ struct DataThreadsView: View {
         .navigationDestination(for: DRoom.self) { DataRoomView(client: client, room: $0).duoPage($0.id).id($0.id) }
         .navigationDestination(for: DSwarmRoute.self) { DataSwarmView(client: client, route: $0, onOpenProject: { path.append($0) }).duoPage($0.id) }
         .navigationDestination(for: DViewerRoute.self) { DViewerPage(client: client, route: $0).duoPage("@viewer") }
-        .navigationDestination(for: DPage.self) { p in Group { if p.name == "settings" { DataSettingsView(client: client) } else if p.name == "surfaces" { SurfaceSettingsPage(client: client) } else if p.name == "widgets" { WidgetStudio(client: client) } else if p.name == "focus" { DataFocusView(client: client) } else if let dest = DSettingsDestination.parse(p.name) { DataSettingsPageView(client: client, section: dest.section, highlightRow: dest.highlightRow) } else if p.name == "hub" { DataHubView(client: client) } else if p.name == "accounts" { DataAccountsView(client: client) } else if p.name == "mcp" { DataMcpView(client: client) } else { DataImprovementsView(client: client) } }.duoPage("@" + p.name) }
+        .navigationDestination(for: DPage.self) { p in Group { if p.name == "settings" { DataSettingsView(client: client) } else if p.name == "surfaces" { SurfaceSettingsPage(client: client) } else if p.name == "widgets" { WidgetStudio(client: client) } else if p.name == "focus" { if redesigned { HomeFocusView(client: client) } else { DataFocusView(client: client) } } else if let dest = DSettingsDestination.parse(p.name) { DataSettingsPageView(client: client, section: dest.section, highlightRow: dest.highlightRow) } else if p.name == "hub" { DataHubView(client: client) } else if p.name == "accounts" { DataAccountsView(client: client) } else if p.name == "mcp" { DataMcpView(client: client) } else { DataImprovementsView(client: client) } }.duoPage("@" + p.name) }
         .navigationDestination(for: DAccountRoute.self) { DataAccountView(client: client, route: $0) }
         .navigationDestination(for: DTermsRoute.self) { DataTermsView(client: client, project: $0.project) }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting))
@@ -805,7 +820,7 @@ struct DataThreadsView: View {
         }
         .sheet(item: $badgeProject) { DataBadgeSheet(client: client, project: $0) }
         .sheet(item: Binding(get: { newThread.map { Wrapped(id: $0) } }, set: { newThread = $0?.id })) { w in
-            DataNewThreadSheet(client: client, project: w.id) { path.append($0) }
+            if redesigned { HomeNewThreadSheet(client: client, project: w.id) { path.append($0) } } else { DataNewThreadSheet(client: client, project: w.id) { path.append($0) } }
         }
     }
 
