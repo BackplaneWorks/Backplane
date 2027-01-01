@@ -433,41 +433,15 @@ struct DataViewerView: View {
             .accessibilityAddTraits(splitToggle.active ? [.isSelected] : [])
         }
     }
-    var body: some View {
-        let hasRail = client.has("rail")
-        let hasProjectRail = client.has("rail.project")
-        let hasGerbers = client.has("gerbers")
-        let online = client.conn == .online
-        let liveThread = client.threads.first { $0.id == thread.id }
-        let scope = preference
-        let designStep = client.entries[thread.id]?.last(where: { $0.kind == "step" })?.id ?? ""
-        let filesKey = [client.usingKey, thread.project, thread.id, String(online), liveThread?.state ?? "", designStep, filesListingSig]
-        // Keep shell creation behind a deliberate tap. Never auto-select it on open or on a rail refresh.
-        let terminal = paneClose != nil && client.has("termChat") && liveThread != nil
-        let strip = railState.strip(hasRail: hasRail, gerbersSupported: hasGerbers) + (terminal ? [
-            DViewerRailTab(id: "terminal", tab: "Terminal", label: Tr.k("palette.terminal"), group: "tools", disabled: false, on: tab == "Terminal", why: "")
-        ] : [])
-        let splitToggle = railState.splitToggle(hasRail: hasRail, currentTab: tab)
-        let gerbersToggle = railState.gerbersToggle(hasRail: hasRail, gerbersSupported: hasGerbers, currentTab: tab)
-        let railKey = [
-            thread.id,
-            online ? "1" : "0",
-            hasRail ? "1" : "0",
-            hasProjectRail ? "1" : "0",
-            hasGerbers ? "1" : "0",
-            liveThread?.state ?? "",
-            String(liveThread?.state == "working" ? 0 : (liveThread?.updatedAt ?? 0)),
-            files?.root ?? "",
-            files?.pcb ?? "",
-            files?.sch ?? "",
-            String(files?.boards.count ?? 0),
-            client.plots.frame?.key ?? "",
-            client.plots.frame?.none ?? "",
-            client.plots.mesh?.none ?? "",
-            filesListingSig,
-            String(railRefreshTick),
-        ].joined(separator: "|")
-        VStack(spacing: 0) {
+    @ViewBuilder private var whyRow: some View {
+            if !railState.disabledWhy.isEmpty {
+                Text(Tr.t(railState.disabledWhy)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(BackplaneDesign.background).accessibilityIdentifier("data.vtab.why")
+            }
+    }
+    /// Today's rows over a page.
+    @ViewBuilder private func oldHead(strip: [DViewerRailTab], gerbersToggle: DViewerGerbersToggle, splitToggle: DViewerSplitToggle, scope: BoardPreference, board: DBoardRow?, schPath: String) -> some View {
             // the strip scrolls on a phone: the tab on show is brought into view (on open, on a change), and a fade at the end says there is more
             HStack(spacing: 0) {
                 if oneBar, paneClose == nil, barEdge == nil {
@@ -549,11 +523,7 @@ struct DataViewerView: View {
             }
             .background(BackplaneDesign.panel)
             .dChromeCap()
-            if !railState.disabledWhy.isEmpty {
-                Text(Tr.t(railState.disabledWhy)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(BackplaneDesign.background).accessibilityIdentifier("data.vtab.why")
-            }
+            whyRow
             DLine()
             if let backends = files?.edaBackends, backends.count > 1, ["Board", "Schematic", "3D", "Split"].contains(tab) {
                 HStack(spacing: 8) {
@@ -598,10 +568,7 @@ struct DataViewerView: View {
                 .dChromeCap()
                 DLine()
             }
-            let board = files?.board(boardPick)
-            let pcbPath = target?.tab == "Board" ? target!.path : (board?.pcb ?? "")
             if !oneBar, let path = renderPath { renderHeader(path, inBar: false) }
-            let schPath = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (board?.sch ?? "") : sheetPick)
             let pickerLayout = verticalSize == .compact || oneBar ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             if verticalSize != .compact || mgmtOpen.isEmpty {
                 pickerLayout {
@@ -624,6 +591,134 @@ struct DataViewerView: View {
                     }
                 }
             }
+    }
+    private func newHead(_ nav: ViewerNav) -> some View {
+        ViewerHead(nav: nav, look: ViewerLook.current, back: paneClose == nil && barEdge == nil ? { dismiss() } : nil,
+                   close: barEdge == nil ? paneClose : nil, streamer: client.streamer) {
+            if let path = renderPath { renderHeader(path, inBar: true) }
+        }
+    }
+    private func openPage(_ item: DViewerRailTab) {
+        let out = railState.tap(item, currentTab: tab)
+        railState = out.state
+        guard out.tabChanged else { return }
+        mgmtOpen = ""
+        if ViewerRail.isSplitDesignTab(out.tab) { lastDesignTab = out.tab }
+        target = nil
+        tab = out.tab
+        if out.stopWatch { client.stopWatching(thread.id) }
+    }
+    private func toggled(_ out: ViewerRailTapOutcome) {
+        railState = out.state
+        if out.tabChanged { target = nil; tab = out.tab }
+    }
+    private func setBackend(_ b: String, scope: BoardPreference) {
+        guard files?.cad != b else { return }
+        Task {
+            if let updated = await client.setViewerEda(thread.id, backend: b) {
+                guard scope == preference else { return }
+                linkedBoard = ""; sheetPick = ""; target = nil
+                accept(updated, scope: scope)
+                railRefreshTick += 1
+            }
+        }
+    }
+    private func pickBoard(_ v: String, scope: BoardPreference) {
+        guard scope == loadedScope, scope == preference, let files, files.boards.contains(where: { $0.value == v }) else { return }
+        scope.pick(v, available: files.boards.map(\.value))
+        linkedBoard = ""; boardPick = v; target = nil; sheetPick = ""; instance = ""; standaloneRoot = ""
+    }
+    private func makeNav(strip: [DViewerRailTab], gerbers: DViewerGerbersToggle, split: DViewerSplitToggle, scope: BoardPreference) -> ViewerNav {
+        let design = ViewerLook.design.contains(tab)
+        let board = design ? files?.board(boardPick) : nil
+        let all = tab == "Schematic" || tab == "Split" ? sheets : []
+        let shown = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (board?.sch ?? "") : sheetPick)
+        let sheet = all.count > 1 ? DSheet.active(all, path: shown, instanceId: instance, root: files?.root ?? "") ?? all.first : nil
+        let entries = railState.entries, now = tab
+        return ViewerNav(
+            pages: strip, tab: tab, lit: { ViewerRail.isTabLit($0, currentTab: now, entries: entries) }, openPage: openPage,
+            gerbers: gerbers, split: split,
+            toggleGerbers: { toggled(railState.toggleGerbers(currentTab: tab)) },
+            toggleSplit: { toggled(railState.toggleSplit(currentTab: tab, lastDesignTab: lastDesignTab)) },
+            backends: design ? files?.edaBackends ?? [] : [], backend: files?.cad ?? "", setBackend: { setBackend($0, scope: scope) },
+            boards: design ? files?.boards ?? [] : [], board: board, pickBoard: { pickBoard($0, scope: scope) },
+            sheets: all, sheet: sheet, parent: sheet.flatMap { DSheet.parent(all, of: $0) }, openSheet: openSheet, browse: { choosing = $0 })
+    }
+    /// BOM, Checks and Plan; with the dock, the pages' button stands beside them.
+    private func lowerEdge(_ nav: ViewerNav, project: String) -> some View {
+        HStack(alignment: .bottom, spacing: 0) {
+            if ViewerLook.current == .dock, mgmtOpen.isEmpty { ViewerPlacesButton(nav: nav).layoutPriority(1) }
+            if client.has("mgmt") {
+                DataMgmtStrip(client: client, project: project, home: files?.root ?? "", thread: thread.id, open: $mgmtOpen, locate: locate)
+            } else if ViewerLook.current == .dock { Spacer(minLength: 0) }
+        }
+        .background(ViewerLook.current == .dock ? Kit.ground : .clear)
+    }
+    /// What floats at the drawing's upper corner: Back and Render over the dock's bare pages, the board and sheet with the strip.
+    @ViewBuilder private func corner(_ nav: ViewerNav) -> some View {
+        if ViewerLook.current == .dock, ViewerLook.bare.contains(tab), mgmtOpen.isEmpty {
+            HStack(spacing: Kit.Space.small) {
+                if barEdge == nil {
+                    if let paneClose {
+                        KitIconButton(symbol: "xmark", label: Tr.k("duo.viewer.close"), action: paneClose).accessibilityIdentifier("duo.pane.close").kitFloating(in: Circle())
+                    } else { ViewerBack { dismiss() }.kitFloating(in: Circle()) }
+                }
+                if let path = renderPath, files?.sexcrandr == true { renderHeader(path, inBar: true).kitFloating(in: Capsule()) }
+                if client.streamer { StreamerBadge(compact: true) }
+            }
+            .padding(Kit.Space.small).dChromeCap()
+        } else if ViewerLook.current == .strip, ["Board", "Schematic"].contains(tab), mgmtOpen.isEmpty, nav.hasPlace {
+            ViewerPlaceMenu(nav: nav).kitFloating(in: Capsule()).padding(Kit.Space.small).dChromeCap()
+        }
+    }
+    var body: some View {
+        let hasRail = client.has("rail")
+        let hasProjectRail = client.has("rail.project")
+        let hasGerbers = client.has("gerbers")
+        let online = client.conn == .online
+        let liveThread = client.threads.first { $0.id == thread.id }
+        let scope = preference
+        let designStep = client.entries[thread.id]?.last(where: { $0.kind == "step" })?.id ?? ""
+        let filesKey = [client.usingKey, thread.project, thread.id, String(online), liveThread?.state ?? "", designStep, filesListingSig]
+        // Keep shell creation behind a deliberate tap. Never auto-select it on open or on a rail refresh.
+        let terminal = paneClose != nil && client.has("termChat") && liveThread != nil
+        let strip = railState.strip(hasRail: hasRail, gerbersSupported: hasGerbers) + (terminal ? [
+            DViewerRailTab(id: "terminal", tab: "Terminal", label: Tr.k("palette.terminal"), group: "tools", disabled: false, on: tab == "Terminal", why: "")
+        ] : [])
+        let splitToggle = railState.splitToggle(hasRail: hasRail, currentTab: tab)
+        let gerbersToggle = railState.gerbersToggle(hasRail: hasRail, gerbersSupported: hasGerbers, currentTab: tab)
+        let railKey = [
+            thread.id,
+            online ? "1" : "0",
+            hasRail ? "1" : "0",
+            hasProjectRail ? "1" : "0",
+            hasGerbers ? "1" : "0",
+            liveThread?.state ?? "",
+            String(liveThread?.state == "working" ? 0 : (liveThread?.updatedAt ?? 0)),
+            files?.root ?? "",
+            files?.pcb ?? "",
+            files?.sch ?? "",
+            String(files?.boards.count ?? 0),
+            client.plots.frame?.key ?? "",
+            client.plots.frame?.none ?? "",
+            client.plots.mesh?.none ?? "",
+            filesListingSig,
+            String(railRefreshTick),
+        ].joined(separator: "|")
+        let look = ViewerLook.current
+        let bare = look == .dock && ViewerLook.bare.contains(tab) && mgmtOpen.isEmpty
+        let nav = makeNav(strip: strip, gerbers: gerbersToggle, split: splitToggle, scope: scope)
+        VStack(spacing: 0) {
+            let board = files?.board(boardPick)
+            let pcbPath = target?.tab == "Board" ? target!.path : (board?.pcb ?? "")
+            let schPath = target?.tab == "Schematic" ? target!.path : (sheetPick.isEmpty ? (board?.sch ?? "") : sheetPick)
+            if look == .today {
+                oldHead(strip: strip, gerbersToggle: gerbersToggle, splitToggle: splitToggle, scope: scope, board: board, schPath: schPath)
+            } else if !bare {
+                newHead(nav)
+            }
+            if look != .today { whyRow }
+            if look == .strip, ["3D", "Split"].contains(tab), nav.hasPlace { ViewerPlaceMenu(nav: nav).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Kit.Space.small).background(Kit.ground) }
             let shownTarget = target?.tab == tab ? target?.path : nil
             let panelsOf = PlanFloorplannerLogic.resolveMgmtProject(
                 targetPath: shownTarget,
@@ -638,24 +733,20 @@ struct DataViewerView: View {
                         DataPlotTab(client: client, thread: thread, kind: "board", path: pcbPath, has: files == nil || !(files?.pcb ?? "").isEmpty || board != nil || target != nil, none: "No board in this project yet", file: pcbPath.isEmpty ? files?.pcb ?? "" : pcbPath, root: files?.root ?? "", go: goLive, focus: $focus, drafts: $drafts)
                             .id("board|" + pcbPath)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .padding(.bottom, client.has("mgmt") ? 44 : 0).allowsHitTesting(mgmtOpen.isEmpty).accessibilityHidden(!mgmtOpen.isEmpty)
-                        if client.has("mgmt") {
-                            DataMgmtStrip(client: client, project: panelsOf, home: files?.root ?? "", thread: thread.id, open: $mgmtOpen, locate: locate)
-                        }
+                            .padding(.bottom, client.has("mgmt") || look == .dock ? 44 : 0).allowsHitTesting(mgmtOpen.isEmpty).accessibilityHidden(!mgmtOpen.isEmpty)
+                        lowerEdge(nav, project: panelsOf)
                     }
                 case "Schematic":
                     ZStack(alignment: .bottom) {
                         DataPlotTab(client: client, thread: thread, kind: "schematic", path: schPath, has: files == nil || !(files?.sch ?? "").isEmpty || board != nil || target != nil, none: "No schematic in this project yet", tree: standaloneRoot.isEmpty ? (board?.sch ?? "") : standaloneRoot, openSheet: openSheet, sheets: sheets, sheetInstance: instance, awaitingSheet: pendingSheet, file: schPath.isEmpty ? files?.sch ?? "" : schPath, root: files?.root ?? "", go: goLive, focus: $focus, drafts: $drafts)
                             .id("sch|" + schPath)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .padding(.bottom, client.has("mgmt") ? 44 : 0).allowsHitTesting(mgmtOpen.isEmpty).accessibilityHidden(!mgmtOpen.isEmpty)
-                        if client.has("mgmt") {
-                            DataMgmtStrip(client: client, project: panelsOf, home: files?.root ?? "", thread: thread.id, open: $mgmtOpen, locate: locate)
-                        }
+                            .padding(.bottom, client.has("mgmt") || look == .dock ? 44 : 0).allowsHitTesting(mgmtOpen.isEmpty).accessibilityHidden(!mgmtOpen.isEmpty)
+                        lowerEdge(nav, project: panelsOf)
                     }
                 // unknown files (no hub yet) still open the 3D view: it shows the model it showed last
                 case "3D": DataPlotTab(client: client, thread: thread, kind: "3d", path: board?.pcb ?? "", has: files == nil || !(files?.pcb ?? "").isEmpty || board != nil, none: "No board in this project yet", go: goLive, focus: $focus, drafts: $drafts)
-                case "Gerbers": DataPlotTab(client: client, thread: thread, kind: "gerbers", path: "", has: true, none: "No Gerber files in this project yet", focus: $focus, drafts: $drafts)
+                case "Gerbers": VStack(spacing: 0) { DataPlotTab(client: client, thread: thread, kind: "gerbers", path: "", has: true, none: "No Gerber files in this project yet", focus: $focus, drafts: $drafts); if look == .dock { lowerEdge(nav, project: "") } }
                 case "Split": DataSplitTab(client: client, thread: thread, files: files, board: board, sheetPick: sheetPick, sheetInstance: instance, standaloneRoot: standaloneRoot, sheets: sheets, openSheet: openSheet)
                 case "Terminal": DuoTerminal(client: client, thread: thread).id(thread.id)
                 case "Diff": DataDiffTab(client: client, thread: thread)
@@ -675,6 +766,7 @@ struct DataViewerView: View {
                 default: DataBrowserTab(client: client, thread: thread)
                 }
             }
+            .overlay(alignment: .topLeading) { corner(nav) }
         }
         .modifier(DShortPane(short: $short, vertical: verticalSize))
         .onAppear {
@@ -685,7 +777,7 @@ struct DataViewerView: View {
         }
         .background(BackplaneDesign.background)
         // (beside its thread the title is already there)
-        .modifier(ViewerBar(title: paneClose != nil ? Tr.t("Viewer") : thread.title.isEmpty ? Tr.t("New thread") : thread.title, hidden: oneBar))
+        .modifier(ViewerBar(title: paneClose != nil ? Tr.t("Viewer") : thread.title.isEmpty ? Tr.t("New thread") : thread.title, hidden: oneBar || look != .today))
         .onChange(of: hasRail) { _, now in
             railState = railState.onFeatureChanged(hasRail: now)
         }
@@ -1133,7 +1225,7 @@ struct DataPlotTab: View {
             else if three && (mesh?.mesh == nil || mesh?.decoding == true) { DLoading(text: Tr.t("Loading 3D model…")) }
             else if frame == nil && !three { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
             if !three, !present.isEmpty {
-                if barEdge == nil { controls() }
+                if barEdge == nil { if ViewerLook.current == .today { controls() } else { ViewerToolRail(actions: actions).frame(maxWidth: .infinity, alignment: .trailing) } }
                 menus(bits: bits, present: present)
             }
             if kind == "schematic", let focus, focus.name == "ref", hits.isEmpty, !info.isEmpty,
@@ -1160,7 +1252,7 @@ struct DataPlotTab: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if !drawing && !menu && refs == nil { DesignCorner(live: live, watch: watch, top: three ? 84 : barEdge == nil ? 62 : 8, go: go) }
+            if !drawing && !menu && refs == nil { DesignCorner(live: live, watch: watch, top: cornerTop, go: go) }
         }
         .overlay(alignment: .bottom) { if boxes && !drawing && draft?.writing == nil { SelectionPrompt(client: client, thread: thread.id) } }
         .modifier(ViewerModes(client: client, thread: thread.id, modes: has && (frame != nil || mesh != nil) ? ViewerMode.main(selects: markable, marks: !markKey.isEmpty) : [],
@@ -1296,6 +1388,15 @@ struct DataPlotTab: View {
         out.append(ViewerAction(id: comparing.isEmpty ? "data.viewer.compare" : "data.viewer.compare.close", title: Tr.t(comparing.isEmpty ? "Compare" : "Close compare"), icon: "rectangle.on.rectangle", on: refs != nil || !comparing.isEmpty, act: compare))
         return out
     }
+    /// Under what stands at the upper corner already.
+    private var cornerTop: CGFloat {
+        if three { return 84 }
+        switch ViewerLook.current {
+        case .today: return barEdge == nil ? 62 : 8
+        case .title: return 8
+        case .strip, .dock: return 62
+        }
+    }
     private func controls() -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
@@ -1320,9 +1421,10 @@ struct DataPlotTab: View {
         }.fixedSize(horizontal: false, vertical: true).padding(8).dChromeCap()
     }
     @ViewBuilder private func menus(bits: UInt32, present: Set<Int>) -> some View {
-        let top: CGFloat = barEdge == nil ? 58 : 8
-        if menu, let layers { DataLayerMenu(layers: layers, present: present) { a, v in act(a, v, bits) }.padding(.top, top).padding(.horizontal, 8) }
-        if let rows = refs { DataRefMenu(rows: rows) { c in refs = nil; open(c) }.padding(.top, top).padding(.horizontal, 8) }
+        let beside = ViewerLook.current != .today && barEdge == nil
+        let top: CGFloat = beside || barEdge != nil ? 8 : 58
+        if menu, let layers { DataLayerMenu(layers: layers, present: present) { a, v in act(a, v, bits) }.padding(.top, top).padding(.leading, 8).padding(.trailing, beside ? 64 : 8).frame(maxWidth: .infinity, alignment: beside ? .trailing : .leading) }
+        if let rows = refs { DataRefMenu(rows: rows) { c in refs = nil; open(c) }.padding(.top, top).padding(.leading, 8).padding(.trailing, beside ? 64 : 8).frame(maxWidth: .infinity, alignment: beside ? .trailing : .leading) }
     }
     private func chip(_ label: String, id: String, on: Bool, _ tap: @escaping () -> Void) -> some View {
         Button(action: tap) { Text(label).dui(13, weight: .medium).foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.text).padding(.horizontal, 12).frame(minHeight: 36).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1)).contentShape(Rectangle()) }
@@ -1855,8 +1957,7 @@ private struct CADViewerHUD: View {
         }
         .padding(.horizontal, 4)
         .fixedSize(horizontal: true, vertical: true)
-        .background(BackplaneDesign.panel.opacity(0.92), in: RoundedRectangle(cornerRadius: DRadius.card))
-        .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1))
+        .modifier(ViewerFloat())
     }
 
     private var shadingPopover: some View {
@@ -1891,8 +1992,7 @@ private struct CADViewerHUD: View {
             }
         }
         .padding(4)
-        .background(BackplaneDesign.panel.opacity(0.96), in: RoundedRectangle(cornerRadius: DRadius.card))
-        .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1))
+        .modifier(ViewerFloat(list: true))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cad.hud.shading.menu")
     }
@@ -1966,8 +2066,7 @@ private struct CADViewerHUD: View {
             .frame(maxHeight: isLandscape ? 160 : 240)
         }
         .fixedSize(horizontal: true, vertical: false)
-        .background(BackplaneDesign.panel.opacity(0.96), in: RoundedRectangle(cornerRadius: DRadius.card))
-        .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1))
+        .modifier(ViewerFloat(list: true))
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cad.hud.bodies.menu")
     }
@@ -2015,8 +2114,7 @@ private struct CADViewerHUD: View {
         }
         .padding(.horizontal, 4)
         .fixedSize(horizontal: true, vertical: true)
-        .background(BackplaneDesign.panel.opacity(0.92), in: RoundedRectangle(cornerRadius: DRadius.card))
-        .overlay(RoundedRectangle(cornerRadius: DRadius.card).stroke(BackplaneDesign.line, lineWidth: 1))
+        .modifier(ViewerFloat())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("cad.hud.presets")
     }
