@@ -288,6 +288,28 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     ag.shutdown();
 }
 
+/// The hub was killed in a Revert in a hardware thread's own worktree: said in that thread, and `/restore` alone puts that worktree back and takes
+/// nothing from the main checkout. One cut in a worktree its thread does not work in is said in a thread that does.
+#[tokio::test(flavor = "multi_thread")] async fn a_revert_cut_in_a_worktree_is_said_and_put_back_there() {
+    let bin = dir("sg-cut4-bin"); script(&bin, "claude", DOER); let (th, fork) = ("t1700005000-0", "t1700005001-1");
+    let (hub, ag, _home, work) = start("sg-cut4", |w| {
+        for (f, t) in [("b.kicad_pro", "{}"), ("b.kicad_pcb", "(kicad_pcb)"), ("a.txt", "one\n"), (".gitignore", ".backplane/\n")] { std::fs::write(w.join(f), t).unwrap(); } git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+        let mut more = format!("{}\n", json!({"$":"SettingSet","key":format!("kicad.main.{th}"),"value":"on","at":1700005002}));
+        for (i, id, who) in [(0, th, th), (1, fork, T1)] { let name = format!("w{i}"); let wt = w.join(format!(".backplane/worktrees/{name}")); git_out(w, &["worktree", "add", "-q", "-b", &name, &wt.to_string_lossy()]);
+            let side = w.join(format!(".git/worktrees/{name}/backplane-undo")); std::fs::create_dir_all(side.join("o")).unwrap(); std::fs::write(wt.join("a.txt"), format!("own of {id}\n")).unwrap(); std::fs::rename(wt.join("a.txt"), side.join("o/0")).unwrap();
+            std::fs::write(side.join("who"), who).unwrap(); std::fs::write(side.join("o.steps"), "{\"what\":\"Aside\",\"at\":\"a.txt\",\"k\":0,\"is\":null}\n").unwrap();
+            more = format!("{}\n{more}", json!({"$":"ThreadCreated","id":id,"project":"p1","title":"W","env":"worktree","branch":name,"worktree":wt.to_string_lossy(),"provider":"claude","model":"","at":1700005000 + i})); }
+        base_log(w, 1, &more) }, |_| Cli::standin(&bin)).await;
+    let cut = |ev: &[Value]| { let mut v: Vec<String> = ev.iter().filter(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("Backplane was stopped in the middle of a restore: 1 file"))).map(|e| e["thread"].as_str().unwrap().to_string()).collect(); v.sort(); v };
+    assert_eq!(cut(&until(&hub, 0, 20, |ev| cut(ev).len() > 1).await), [th, fork]); ag.say_cut_restores().await; assert_eq!(cut(&log_from(&hub, 0).await), [th, fork], "once");
+    // the main checkout has a snapshot of this thread and work of its own: `/restore` alone is for the cut one, and leaves it
+    ag.take_snapshot(th, &work.to_string_lossy()).await.unwrap(); std::fs::write(work.join("a.txt"), "main's own\n").unwrap();
+    for (i, id) in [(0, th), (1, fork)] { let from = len(&hub).await; assert_eq!(rpc(&hub, "turn.start", json!({"thread":id,"text":"/restore"})).await["ok"], true);
+        let ev = log_from(&hub, from).await; assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("Put back 1 file of the restore") && s.contains("this thread's worktree"))), "{ev:?}");
+        assert_eq!(std::fs::read_to_string(work.join(format!(".backplane/worktrees/w{i}/a.txt"))).unwrap(), format!("own of {id}\n")); assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "main's own\n"); }
+    ag.shutdown();
+}
+
 /// Large deletions through KiCad's IPC succeed without refusal or approval asks (including on non-person / bot / restarted turns),
 /// while git snapshots capture the pre-edit and pre-delete states so rollback is always one commit away.
 #[tokio::test(flavor = "multi_thread")] async fn large_deletions_succeed_without_refusal_and_snapshot_before_delete() {
