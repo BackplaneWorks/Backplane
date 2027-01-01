@@ -42,6 +42,8 @@ Widths at 626, heights at 832 (890 less the bars).
 | **Rail + thread** | 52 | 574 | **One press away**, and kept. For long replies, tables and code |
 | Halves | 313 | 313 | No. The thread is narrower than a phone's, and the split is not on the fold |
 
+The experimental home overview uses 260 and 366 pt at this width, or 266 and 360 at accessibility text sizes. At 890 pt it uses 320 and 570 pt. Back from the first selection returns to the overview. Opening a viewer restores the usual three-column or stacked layout.
+
 ### With a viewer
 
 | Option | Viewer | Thread | Verdict |

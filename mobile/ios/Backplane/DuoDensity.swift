@@ -35,7 +35,7 @@ struct DuoBar<Title: View, Tools: View>: View {
     @ViewBuilder let tools: () -> Tools
     @Environment(DuoDeck.self) private var deck: DuoDeck?
     private var sideButton: Bool { deck?.wide == true && deck?.sidebarShown == false && deck?.railShown != true }
-    private var backButton: Bool { deck?.wide != true || (deck?.depth ?? 0) > 1 }
+    private var backButton: Bool { deck?.showsBack != false }
     var body: some View {
         HStack(spacing: 0) {
             if sideButton { DuoSidebarToggle().frame(width: 44) }
