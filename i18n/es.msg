@@ -7557,3 +7557,10 @@ gpui.splash.what.s.new = Novedades
 gpui.splash.documentation = Documentación
 gpui.splash.more = Más…
 gpui.splash.getting.started = Primeros pasos
+# ---- customizable app icon (GPUI) ----
+gpui.appicon.app.icon = Icono de la app
+gpui.appicon.note = Icono del Dock y la barra superior. Automático usa el icono de Studio con tu acento en el modo Studio.
+gpui.appicon.blueprint = Plano
+gpui.appicon.solder = Soldadura
+gpui.appicon.silver = Plata
+gpui.appicon.monochrome = Monocromo

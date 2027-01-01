@@ -43,6 +43,7 @@ mod script;
 mod swatch;
 mod streamer;
 mod pane_tool;
+mod appicon;
 mod ui;
 mod bot_tasks_view;
 mod approval_cards_view;
@@ -105,7 +106,7 @@ impl Backplane {
         cx.spawn(async move |weak,cx|{cx.background_executor().timer(Duration::from_secs(10)).await;let _=weak.update(cx,|this,_|{if !this.usable {this.m("not_usable",serde_json::json!({"after_s":10,"status":this.status,"error":this.error,"projects":this.data["projects"].as_array().map_or(0,|p|p.len())}));}});}).detach();
         let input=cx.new(screens::composer::Composer::new);input.focus_handle(cx).focus(window);
         let local=local::Local::load();
-        theme::rescan();local.dress();
+        theme::rescan();local.dress();local.apply_icon();
         // a theme file of the person's own shows as it is saved
         cx.spawn(async move |weak,cx|{loop{cx.background_executor().timer(Duration::from_millis(1500)).await;if !cx.background_executor().spawn(async{theme::rescan()}).await{continue}if weak.update(cx,|this,cx|{this.local.dress();cx.refresh_windows();}).is_err(){break}}}).detach();
         // a device left in streamer mode masks from its first frame (the hub's identifiers follow once it answers)
@@ -538,7 +539,8 @@ impl Backplane {
         }
         if name=="hub-check"{let _=self.tx.try_send(hub::Command::Rpc("update.check".into(),screens::settings::Secret(serde_json::json!({})),"hubchk"));return;}
         if !self.local.set(name,value){return;}
-        if matches!(name,"theme"|"font"|"editor-shell"|"tweak"|"theme-reset"){self.local.dress();cx.refresh_windows();}
+        if matches!(name,"theme"|"accent"|"font"|"editor-shell"|"tweak"|"theme-reset"){self.local.dress();cx.refresh_windows();}
+        if matches!(name,"app-icon"|"accent"|"theme"|"editor-shell"|"tweak"|"theme-reset"){self.local.apply_icon();}
         if name=="sidebar-open"{self.sidebar_open=self.local.sidebar_open;}
         if name=="notifications"{screens::desk::set_enabled(self.local.notifications);}
         if name=="lang"{crate::i18n::set_choice(&self.local.lang);cx.defer(keys::install_menus);}

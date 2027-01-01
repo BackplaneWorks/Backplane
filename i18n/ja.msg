@@ -7580,3 +7580,10 @@ gpui.splash.what.s.new = 新着情報
 gpui.splash.documentation = ドキュメント
 gpui.splash.more = その他…
 gpui.splash.getting.started = はじめに
+# ---- customizable app icon (GPUI) ----
+gpui.appicon.app.icon = アプリアイコン
+gpui.appicon.note = Dockとタイトルバーのアイコン。自動ではStudioモード時にアクセント色のStudioアイコンを使います。
+gpui.appicon.blueprint = ブループリント
+gpui.appicon.solder = ソルダー
+gpui.appicon.silver = シルバー
+gpui.appicon.monochrome = モノクロ

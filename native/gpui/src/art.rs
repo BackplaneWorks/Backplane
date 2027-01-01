@@ -118,6 +118,10 @@ impl Logo {
             size: attr(svg, "<svg", "width").and_then(|w| w.parse().ok()).unwrap_or(256.0) }
     }
 }
+pub(crate) fn logo_segs() -> &'static [Seg] {
+    static SEGS: std::sync::OnceLock<Vec<Seg>> = std::sync::OnceLock::new();
+    SEGS.get_or_init(|| parse_d(attr(include_str!("../../../assets/web/favicon.svg"), "<path", "d").unwrap_or("")))
+}
 pub fn logo(light: bool, size: f32, name: &'static str) -> impl IntoElement {
     static DARK: std::sync::OnceLock<Logo> = std::sync::OnceLock::new();
     static LIGHT: std::sync::OnceLock<Logo> = std::sync::OnceLock::new();

@@ -1,0 +1,128 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.20784,0.12941,0.08235,1.00000",
+      "srgb:0.08627,0.05490,0.03529,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "name": "frame",
+      "layers": [
+        {
+          "name": "frame",
+          "image-name": "frame.svg",
+          "glass": true,
+          "opacity": 0.88,
+          "position": {
+            "scale": 1.04,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.52
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.22
+      }
+    },
+    {
+      "name": "card-back",
+      "layers": [
+        {
+          "name": "card-back",
+          "image-name": "card-back.svg",
+          "glass": true,
+          "opacity": 0.93,
+          "position": {
+            "scale": 1.04,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.52
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.22
+      }
+    },
+    {
+      "name": "card-mid",
+      "layers": [
+        {
+          "name": "card-mid",
+          "image-name": "card-mid.svg",
+          "glass": true,
+          "opacity": 0.97,
+          "position": {
+            "scale": 1.04,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.52
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.22
+      }
+    },
+    {
+      "name": "card-front",
+      "layers": [
+        {
+          "name": "card-front",
+          "image-name": "card-front.svg",
+          "glass": true,
+          "opacity": 1.0,
+          "position": {
+            "scale": 1.04,
+            "translation-in-points": [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "lighting": "individual",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.52
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.22
+      }
+    }
+  ],
+  "supported-platforms": {
+    "circles": [
+      "watchOS"
+    ],
+    "squares": "shared"
+  }
+}

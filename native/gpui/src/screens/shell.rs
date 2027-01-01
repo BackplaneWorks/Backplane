@@ -498,7 +498,7 @@ pub fn top(app: &mut Backplane, inset: f32, connected: bool, waiting: bool, top_
         .when(inset > 0., |d| d.child(drags(div().id("shell-lights")).flex_none().h_full().w(px(inset))))
         .child(div().id("shell-mark").flex_none().h_full().px(px(10.)).flex().items_center().cursor_pointer()
             .tooltip(crate::keys::tip_raw(&conn_tip, "", l.light))
-            .child(div().relative().size(px(17.)).child(crate::art::logo(l.light, 17., "shell-logo"))
+            .child(div().relative().size(px(20.)).child(crate::appicon::mini_logo(crate::appicon::resolve_for(&app.local), 20., "shell-logo"))
                 .child(div().absolute().right(px(-2.)).bottom(px(-1.)).size(px(6.)).rounded_full().bg(l.c(dot_tok))))
             .on_click(cx.listener(|this, _, w, cx| press(this, "ui:splash", w, cx))));
     let titles = app.screens.shell.titles.clone();
