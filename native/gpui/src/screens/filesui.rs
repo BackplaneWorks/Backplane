@@ -1067,8 +1067,7 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, par
     if let Some(rel) = viewer["file"]["rel"].as_str().filter(|s|!s.is_empty()) {
         let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
         bar = bar.child(super::media_copy::actions(cx, light, media, format!("preview-{rel}"), rel.to_owned(), name.to_owned(), true));
-        bar = bar.child(super::copyable::button(light,format!("preview-path-{rel}"),rel.to_owned(),
-            super::copyable::Opts{word:false,always:true},cx).tooltip(crate::keys::tip(&t("gpui.preview.copypath"),"",light)));
+        bar = bar.child(super::copyable::hinted_button(light,format!("preview-path-{rel}"),rel.to_owned(),t("gpui.preview.copypath"),cx));
     }
     let raster = match open {
         "image" if !url.is_empty() => Some((url.as_str(), images.get(target, &url))),
