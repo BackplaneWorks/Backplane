@@ -128,12 +128,12 @@ What changed, and what it removes:
   `target/` (cargo rebuilds what changed), there is no tarball to restore or save, no 10 GB budget and no eviction: the 41-minute cold macOS build
   cannot happen. The iOS job keeps its SDK and module caches under `BP_CI_CACHE/ios-dd` on the Mac and removes the build products,
   test results, logs and index after each job, including failures.
-- **Untouched stacks do not run.** `scripts/ci-plan.py` maps a pull request's changed paths to seven stacks (host, gpui, browser, guard, android,
-  windows, ios); a docs-only pull request runs `plan`, `author`, the lightweight `ios` plan validation and `check`. It reads the change from git (`git diff HEAD^1 HEAD` on the merge
+- **Untouched stacks do not run.** `scripts/ci-plan.py` maps a pull request's changed paths to eight stacks (host, gpui, browser, guard, voice, android,
+  windows, ios), and reads the change itself ([below](#only-what-the-change-needs)); a docs-only pull request runs `plan`, `author`, the lightweight `ios` plan validation and `check`. It reads the change from git (`git diff HEAD^1 HEAD` on the merge
   commit, two commits fetched), so it costs no API quota and no third-party action decides anything. When the change cannot be listed, everything
-  runs. Try a change by hand: `git diff --name-only origin/main... | scripts/ci-plan.py --event pull_request --paths -`.
-- **Fast pull-request gate, full main gate.** A pull request runs its stacks; a push to main runs all of them, the backstop for whatever a path rule
-  missed. The nightly (`nightly.yml`), the size matrix (`e2e-sizes.yml`) and the Browser tab on every desktop
+  runs. Try a change by hand: `scripts/ci-scope.py origin/main HEAD`.
+- **Fast pull-request gate, full main gate.** A pull request runs what it reaches; a push to main runs every stack on every system, after the merge and
+  never in its way: the backstop for whatever a rule missed. Pushes that wait collapse to the newest one. A red main is fixed or reverted at once. The nightly (`nightly.yml`), the size matrix (`e2e-sizes.yml`) and the Browser tab on every desktop
   (`browser-e2e.yml`) are the full passes: on main, every night or by hand (`gh workflow run NAME.yml`), never for a pull request or a push. No merge needs them.
 - **One result.** `check` needs every job and is green only when each passed or was skipped because `plan` said so. A ruleset can require that one
   name, and jobs can be split or resharded without touching repository settings.
@@ -145,11 +145,35 @@ What changed, and what it removes:
   three are about what the one was. Every job has a timeout.
 - **The hub's tests run in place.** One job a system (`ci-hub.yml`): one checkout, `cargo nextest run` on the warm `target/`, no archive packed, uploaded to
   GitHub and downloaded again by shards on the same disk. nextest spreads the tests over the cores itself (`test/ci/check_workflows_test.sh`, rule 7).
+- **A starved machine is not a broken test.** A virtual machine can get half the processor it shows, and tests that wait for something for a limited time
+  then fail. `scripts/ci-nextest.sh` runs the failed tests (at most 25) once more, alone, but only when the host withheld 20% or more of the processor time
+  during that run; what fails again fails the job, and what passes is named as a warning. On a machine that had its processor a failure is a failure.
 - **Nothing fetched that is there.** `rust-env` installs cargo-nextest only when it is not on `PATH`; our runners keep it from their first job.
 - **Nothing installed in a job.** System libraries, mold, Chrome, the JDK and the Android SDK are the Linux image's (`scripts/ci-linux/Dockerfile.ci`), and
   Xcode, CMake and Ninja the Mac's. A job has no root and installs nothing outside its checkout.
 - **Our runners side by side.** `up-ci.sh --count` and `setup-linux.sh` (one runner per 8 cores) register several, so the hub's tests, the window tests
   and the browser job can run at once.
+
+## Only what the change needs
+
+`scripts/ci-scope.py` reads the change, for `scripts/ci-plan.py` (CI) and `scripts/land-gate.sh` (the merge gate) alike. Each rule narrows only when it is
+sure; a file that cannot be read or judged counts as changed in every way, and a change of `ci.yml`, its actions or the planner runs everything.
+
+| the change | what runs before the merge |
+| --- | --- |
+| prose (`docs/**.md`), or only comments, blank lines and indentation in Rust | nothing is built for it |
+| product code of the hub | every hub test, on Linux |
+| test files of the hub alone | the tests of their modules, and of the modules that use their helpers, on Linux |
+| a small crate of `native/host/crates` the hub links | every hub test; the window's too when it links it |
+| one that neither links (today `bp-prof`, a feature nobody builds by default) | that crate's tests and those of the crates built with it |
+| a file outside a crate that its build or tests read (`scripts/hub-outside-files.py`) | that crate |
+| code that is Windows' or macOS' own | the same tests on that system too, before the merge |
+| everything else that Windows would compile | `compile`: a cross-compile check on Linux, no Windows machine (the same job checks the hub's programs, and runs the guard's audit of changed Rust sources) |
+
+The hub has no finer rule for product code because there is none to be had: 48 of its 61 modules depend on one another in one cycle, so a change of one
+reaches nearly all. "Windows' own" is: a path that says so, a manifest, lock file or build script, or changed lines that name the system or stand under a
+`cfg`, an `if cfg!` or its `else` that does. Code for Linux alone (`#[cfg(target_os = "linux")]`) is nobody else's. Over the last 150 commits before this
+(2027-01-01), 15 of 97 changes of the hub needed Windows and 4 of 25 of the window; before, all of them did.
 
 ## What was taken from T3 Code
 
@@ -290,9 +314,11 @@ token for the containers): it copies the hooks, which the runner reads at the st
 ```sh
 bash test/ci/check_workflows_test.sh            # YAML, the routing forms, the signing workflow's triggers; then the runner guards
 bash test/ci/check_workflows_mutation_test.sh   # broken copies of .github, each must fail the check
+python3 test/ci/ci_scope_test.py                # what a change is narrowed to, and that whatever cannot be judged is tested in full
+python3 test/ci/ci_nextest_test.py              # the second chance for tests on a starved machine, and when there is none
 python3 test/ci/ci_watchdog_test.py             # queue-starvation and closed-PR watchdog rules in ci-watchdog.yml
 python3 test/update/mac_dmg_test.py             # macOS DMG smoke test guard-exit wait and cleanup retry logic
-sh test/runner-guard.sh                         # 159 cases against runner-guard.sh, and runner-guard.ps1 when pwsh is installed
+sh test/runner-guard.sh                         # 177 cases against runner-guard.sh, and runner-guard.ps1 when pwsh is installed
 bash test/ci/ci_plan_test.sh                    # stacks and routing, forks and bots included
 python3 test/ci/ios_keep_test.py                # when a green ios outlives a rebase, and when it must not
 bash test/ci/runner_setup_test.sh               # the three setup scripts' dry runs, the job-completed hook

@@ -40,7 +40,7 @@ email=231940135+i2cjak@users.noreply.github.com
 export GIT_AUTHOR_NAME=i2cjak GIT_AUTHOR_EMAIL=$email GIT_COMMITTER_NAME=i2cjak GIT_COMMITTER_EMAIL=$email
 git init -q --bare -b main "$ORIGIN"
 W=$T/main; git clone -q "$ORIGIN" "$W" 2>/dev/null; g checkout -q -b main 2>/dev/null
-mkdir -p "$W/scripts"; cp "$ROOT/scripts/land.sh" "$ROOT/scripts/land-windows.sh" "$ROOT/scripts/bp-lock.sh" "$ROOT/scripts/hub-outside-files.py" "$ROOT/scripts/land-gate.sh" "$ROOT/scripts/engine-check.sh" "$ROOT/scripts/i18n-gate.sh" "$W/scripts/"; printf '#!/bin/sh\nexit 0\n' > "$W/scripts/check-author.sh"; chmod +x "$W/scripts/"*.sh
+mkdir -p "$W/scripts"; cp "$ROOT/scripts/land.sh" "$ROOT/scripts/land-windows.sh" "$ROOT/scripts/bp-lock.sh" "$ROOT/scripts/hub-outside-files.py" "$ROOT/scripts/ci-scope.py" "$ROOT/scripts/land-gate.sh" "$ROOT/scripts/engine-check.sh" "$ROOT/scripts/i18n-gate.sh" "$W/scripts/"; printf '#!/bin/sh\nexit 0\n' > "$W/scripts/check-author.sh"; chmod +x "$W/scripts/"*.sh
 echo base > "$W/f"; g add -A; g commit -qm base; g push -q origin main
 LANE=$T/lane; g worktree add -q -b lane "$LANE" 2>/dev/null; W=$LANE
 echo one > "$LANE/doc"; g add -A; g commit -qm "docs: one"
@@ -160,6 +160,21 @@ echo 'a.c = C' >> "$LANE/i18n/en.msg"; g commit -qam "i18n: a.c, no catalog"
 gland > "$T/o24"; rc=$?; [ $rc != 0 ] && grep -q "i18n: FAILED: mobile/android/app/src/main/java/dev/backplane/mobile/Msg.kt is stale ([0-9]* lines differ): run python3 scripts/i18n-android.py and commit it" "$T/o24"; ok $? "a .msg change without its catalog fails the gate, naming the generator (rc $rc)"
 (cd "$LANE" && python3 scripts/i18n-android.py); g commit -qam "i18n: catalog"
 gland > "$T/o24b"; rc=$?; [ $rc = 0 ] && grep -q "i18n: the catalogs are what i18n/\*.msg makes" "$T/o24b"; ok $? "the catalog made again: the gate passes and it lands (rc $rc)"
+# 25-28. less than a crate's whole suite (scripts/ci-scope.py --gate): what the gate runs, and that it says so
+cp "$ROOT/scripts/ci-scope.py" "$LANE/scripts/"   # (the lane began before it)
+mkdir -p "$LANE/native/host/crates/aside/src" "$LANE/native/host/src/files"; printf '[package]\nname = "aside"\n' > "$LANE/native/host/crates/aside/Cargo.toml"
+printf '[dependencies]\naside = { path = "crates/aside", optional = true }\n' > "$LANE/native/host/Cargo.toml"; printf '[dependencies]\naside = { path = "../host/crates/aside", optional = true }\n' > "$LANE/native/gpui/Cargo.toml"
+echo 'fn a() {}' > "$LANE/native/host/crates/aside/src/lib.rs"; echo 'fn a() {}' > "$LANE/native/host/src/files/tests.rs"; g add -A; g commit -qm "manifests"; gland > /dev/null
+echo 'fn a() {} // why' > "$LANE/native/host/src/a.rs"; echo more >> "$LANE/docs/x.md"; g add -A; g commit -qm "host: a comment, and prose"
+gland > "$T/o25"; rc=$?; [ $rc = 0 ] && [ ! -s "$T/cargolog" ] && grep -q "only comments or prose changed, nothing is built for: docs/x.md native/host/src/a.rs" "$T/o25" && grep -q "nothing to compile" "$T/o25"; ok $? "a comment in the hub, and prose: nothing compiled, and the gate says why (rc $rc)"
+echo 'fn b() {}' > "$LANE/native/host/crates/aside/src/lib.rs"; g commit -qam "aside: b"
+gland > "$T/o26"; rc=$?; [ $rc = 0 ] && [ "$(sort "$T/cargolog" | tr '\n' '|')" = "host test --locked --offline -p aside -p bp-plat|wincheck host|" ] && grep -q "host: only what this change reaches: -p aside -p bp-plat" "$T/o26"; ok $? "a crate neither the hub nor the window links: its tests, and no window build (rc $rc)"
+echo 'fn b() {}' > "$LANE/native/host/src/files/tests.rs"; g commit -qam "host: a test file"
+gland > "$T/o27"; rc=$?; [ $rc = 0 ] && grep -q -x "host test --locked --offline -- plat::tests:: files::" "$T/cargolog" && grep -q "gate: passed" "$T/o27"; ok $? "a test file alone: the tests of its module (rc $rc)"
+# the reader of the change fails: the whole suite, said so
+echo 'fn c() {}' > "$LANE/native/host/src/files/tests.rs"; printf 'raise SystemExit(1)\n' > "$LANE/scripts/ci-scope.py"; g commit -qam "host: a test file, and a broken ci-scope.py"
+gland > "$T/o28"; rc=$?; [ $rc = 0 ] && grep -q "^host test --locked --offline --check-bins --" "$T/cargolog" && grep -q "could not be read more closely" "$T/o28"; ok $? "the change cannot be read: every test (rc $rc)"
+cp "$ROOT/scripts/ci-scope.py" "$LANE/scripts/"; g commit -qam "ci-scope.py back"; gland > /dev/null
 # 30. the gate outside the land lock, the merge inside it (held for seconds), lanes gating side by side
 echo CLEAN > "$FAKE/mergestate"; echo APPROVED > "$FAKE/review"; export FAKE_LOCKFILE=$T/locks/bp-land.lock; : > "$FAKE/mergelock"
 nl() { git -C "$T/main" fetch -q origin main; git -C "$T/main" worktree add -q -b "$1" "$T/l-$1" origin/main 2>/dev/null; echo "x $1" > "$T/l-$1/$2"; git -C "$T/l-$1" add -A; git -C "$T/l-$1" commit -qm "$1: $2"; }

@@ -7,8 +7,14 @@ ci.yml's `plan` job runs this and every other job reads its outputs; run it by h
 
 Output: key=value lines (the form $GITHUB_OUTPUT takes).
 
-Stacks (true/false): host gpui browser guard android windows ios. A pull request runs the stacks its changed paths name (STACKS below). A push to
+Stacks (true/false): host gpui browser guard voice android windows ios. A pull request runs the stacks its changed paths name (STACKS below). A push to
 main, a run by hand, and a change that cannot be listed (--paths absent) run every stack: main is the backstop for whatever a path rule missed.
+
+The change itself (scripts/ci-scope.py, --base and --head, in a whole checkout): for a pull request, the hub, the window, the guard and the voice helper are also
+tested when a file outside their directory that they are built from or read changed; a Rust file where only comments changed, and prose, count as not changed; the hub, the window and the guard are tested on Linux, and on macOS and Windows only when code of that system changed; and the hub's tests are
+narrowed when that is safe. compile (a space-separated list, or empty): what a pull request compiles besides, without running it: the crates Windows would not
+test (`host gpui guard`, scripts/windows-check.sh) the hub's programs without their tests (`bins`), and the guard's own tests when only its audit of their sources needs them (`audit`). host_SYSTEM (true/false), window_on and guard_on (the job's matrix), hub_tests and hub_tests_elsewhere (a nextest filter; empty:
+every test). Without --base, or for a file that cannot be judged: every system and every test. main always runs everything.
 
 Runners (on_linux, on_macos, on_windows, on_light, on_ios): the JSON list of labels of our own machine for that work. on_light is the small Linux runner
 that takes only jobs of seconds, so a plan never waits behind a build; on_ios is the Mac when the change touches the app, and on_light when `ios` only has
@@ -22,19 +28,22 @@ to say that it does not. There is no other answer: nothing here sends a job to G
 """
 import argparse
 import fnmatch
+import importlib.util
 import json
+from pathlib import Path
 import sys
 
 REPO = "BackplaneWorks/Backplane"
 
 # A path here changes what every job does.
-EVERYTHING = [".github/workflows/ci.yml", ".github/workflows/ci-hub.yml", ".github/actions/**", "scripts/ci-plan.py", "scripts/ios-keep.py"]
+EVERYTHING = [".github/workflows/ci.yml", ".github/workflows/ci-hub.yml", ".github/actions/**", "scripts/ci-plan.py", "scripts/ci-scope.py", "scripts/ios-keep.py"]
 
 STACKS = {
     "host": ["native/host/**", "skills/**", "assets/**"],
     "gpui": ["native/gpui/**", "native/guard/src/appkeep.rs", "assets/**", "i18n/**"],
     "browser": ["native/gpui/**", "test/cef/**", "scripts/check-linux-archive.sh", "test/ci/check_linux_archive_test.sh"],
     "guard": ["native/guard/**", "native/host/src/update/**", "native/host/vendor/ed25519-compact/**"],
+    "voice": ["native/voice/**", "native/logline.rs"],
     "android": ["mobile/android/**", "test/mobile/**", "i18n/**", "scripts/i18n-android.py", "scripts/check-android-i18n.py", "scripts/i18n-check.py"],
     "windows": ["native/host/**", "native/gpui/**", "skills/**", "assets/**", "test/windows/**"],
     "ios": ["mobile/ios/**", "mobile/shared/**", "schema/**", "i18n/**", "scripts/i18n-*.py",
@@ -67,6 +76,43 @@ def stacks(event, paths):
     if event != "pull_request" or paths is None or any(matches(p, e) for p in paths for e in EVERYTHING):
         return {name: True for name in STACKS}
     return {name: any(matches(p, pat) for p in paths for pat in pats) for name, pats in STACKS.items()}
+
+
+def scope(event, paths, base, head):
+    """What scripts/ci-scope.py says about a pull request's change, or None: everything."""
+    if event != "pull_request" or paths is None or not base or any(matches(p, e) for p in paths for e in EVERYTHING):
+        return None
+    spec = importlib.util.spec_from_file_location("ci_scope", Path(__file__).with_name("ci-scope.py"))
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+        return mod.Change(base, head, paths)
+    except Exception as e:  # noqa: BLE001  the planner never fails for it: more is tested
+        print("::warning::ci-plan: the change could not be read (%s): every system and every test" % e, file=sys.stderr)
+        return None
+
+
+def systems(change):
+    """{stack: the systems it is tested on}, for the stacks that run on more than one."""
+    under = {"host": ["native/host/"], "gpui": ["native/gpui/"], "guard": ["native/guard/", "native/host/src/update/", "native/host/vendor/ed25519-compact/"]}
+    if change is None:
+        return {name: SYSTEMS for name in under}
+    return {name: tuple(s for s in SYSTEMS if s == "linux" or s in change.systems(dirs)) for name, dirs in under.items()}
+
+
+def compiled(todo, on, change):
+    """What a pull request only compiles: Windows' build of each crate Windows does not test, and the hub's programs, which no test builds."""
+    if change is None:
+        return []
+    out = [name for name in ("host", "gpui", "guard") if todo[name] and "windows" not in on[name]]
+    if "host" in out and change.small():
+        out.remove("host")   # the hub is not built with what changed
+    if todo["host"] and not change.hub(True):
+        out.append("bins")
+    # the guard's audit of temporary paths walks the sources of both: half a minute, and no machine of its own for it
+    if not todo["guard"] and any(p.endswith(".rs") and p.startswith(("native/host/src/", "native/gpui/src/")) for p in change.counted):
+        out.append("audit")
+    return out
 
 
 def trusted(event, payload, ref):
@@ -119,6 +165,8 @@ def main():
     ap.add_argument("--ref", default="", help="the ref the run is for (GITHUB_REF)")
     ap.add_argument("--event-path", help="GitHub's event payload (GITHUB_EVENT_PATH)")
     ap.add_argument("--paths", help="a file of changed paths, one a line ('-': stdin); absent: not known, every stack runs")
+    ap.add_argument("--base", help="the commit the change is against, and --head the change: read by scripts/ci-scope.py")
+    ap.add_argument("--head", default="HEAD")
     ap.add_argument("--runners", default="", help='the systems our machines take, e.g. "linux macos windows" (CI_RUNNERS)')
     ap.add_argument("--online", help="GitHub's runner list as JSON (GET repos/OWNER/REPO/actions/runners); absent or unreadable: not checked")
     a = ap.parse_args()
@@ -146,9 +194,25 @@ def main():
             listing = None
 
     routes = route(a.event, payload, a.ref, a.runners)
-    todo = stacks(a.event, paths)
-    for name, on in todo.items():
-        print("%s=%s" % (name, "true" if on else "false"))
+    change = scope(a.event, paths, a.base, a.head)
+    todo = stacks(a.event, paths if change is None else change.counted)
+    if change is not None:
+        for name, crate in (("host", "native/host"), ("gpui", "native/gpui"), ("guard", "native/guard"), ("voice", "native/voice")):
+            todo[name] = todo[name] or bool(change.reads(crate))
+    on = systems(change)
+    if change is not None and "windows" not in on["host"] + on["gpui"]:
+        # the smoke test is the hub and the window on Windows: for its own files, and for code that is Windows'
+        todo["windows"] = any(matches(p, "test/windows/**") for p in paths)
+    for name, yes in todo.items():
+        print("%s=%s" % (name, "true" if yes else "false"))
+    for system in ("macos", "windows"):
+        print("host_%s=%s" % (system, "true" if todo["host"] and system in on["host"] else "false"))
+    for job, stack in (("window_on", "gpui"), ("guard_on", "guard")):
+        rows = [{"os": s, "runner": json.dumps(routes[s], separators=(",", ":"))} for s in on[stack]]
+        print("%s=%s" % (job, json.dumps({"include": rows}, separators=(",", ":"))))
+    print("compile=%s" % " ".join(compiled(todo, on, change)))
+    print("hub_tests=%s" % ("" if change is None else change.hub(True)))
+    print("hub_tests_elsewhere=%s" % ("" if change is None else change.hub(False)))
     if not todo["ios"]:
         routes["ios"] = routes["light"]
     for system, labels in routes.items():

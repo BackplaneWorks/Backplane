@@ -51,6 +51,7 @@ mut ci.yml 's.replace("github.event.pull_request.head.repo.full_name == github.r
 mut windows-debug.yml 's.replace(" && github.ref == \x27refs/heads/main\x27", "")'
 # a job the check job does not wait for
 mut ci.yml 's.replace("needs: [plan, author, guard, ", "needs: [plan, guard, ")'
+mut ci.yml 's.replace("author, guard, voice, compile, ", "author, guard, voice, ")'
 # `ios`: skipped for an untouched app, never failing without a plan, named ios on a closed pull request, a step without its condition, a skip that check takes
 mut ci.yml 're.sub(r"    if: \$\{\{ !cancelled\(\)[^\n]*", "    if: needs.plan.outputs.ios == \x27true\x27", s)'
 mut ci.yml 's.replace("[ \"$RESULT\" = success ] && ", "true && ")'
