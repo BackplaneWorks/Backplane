@@ -915,7 +915,8 @@ pub async fn diff(cwd: &str, thread: &str, a: &str, b: &str) -> String {
         if r.code == 1 { String::new() } else { checkpoint_diff_worktree(cwd, thread, an).await }
     } else { checkpoint_diff(cwd, thread, an, b.parse().unwrap_or(0)).await }
 }
-/// Git.checkpoint.revert: the work tree exactly as checkpoint n had it; HEAD, the branch and the real index do not move. "" when done.
+/// Git.checkpoint.revert: the work tree exactly as checkpoint n had it; HEAD, the branch and the real index do not move. When done: "", or what it
+/// kept first because it was in no commit (snapshot.rs `keep`) and what it left.
 /// Whole or not at all, by the same steps as `/restore` (snapshot.rs `put_back`), but only what differs is written. A file the checkout leaves out
 /// (skip-worktree) that differs is written or removed too, unless it was changed on disk: that is in no checkpoint, so nothing is done then.
 pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
@@ -950,8 +951,8 @@ pub async fn checkpoint_revert(cwd: &str, thread: &str, n: u64) -> String {
                 if !leave.is_empty() { seq(run_idx_in(top, idx, &["update-index", "--force-remove", "-z", "--stdin"], &nul_list(&leave)).await, false)?; now = seq(run_idx(top, idx, &["write-tree"]).await, false)?; }
             }
         }
-        let (_, _, left) = super::snapshot::put_back(super::snapshot::PutBack { top, gd, thread, idx, now: &now, to: &to, safe: &safe, skipped: &[], big: u64::MAX, changed_only: true, held_by: "They" }).await.map_err(|e| format!("error: {e}"))?;
-        Ok(super::snapshot::unsaved_note(&left))
+        let (_, _, left, kept) = super::snapshot::put_back(super::snapshot::PutBack { top, gd, thread, idx, now: &now, to: &to, safe: &safe, skipped: &[], big: u64::MAX, changed_only: true, keep: true, exact: false, held_by: "They" }).await.map_err(|e| format!("error: {e}"))?;
+        Ok([kept.map_or(String::new(), |k| k.note()), super::snapshot::unsaved_note(&left)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "))
     });
     flat(with_safe_env(&dirs.top, safe.clone(), go).await)
 }
@@ -1506,7 +1507,7 @@ mod tests {
         // held: its owner may still be at work, so it stays, and the snapshot and the revert are made beside it
         std::fs::write(&lock, "half").unwrap(); std::fs::write(format!("{d}/a.txt"), "two!\n").unwrap(); std::fs::write(format!("{d}/new"), "n").unwrap();
         assert_eq!(snapshot(d, "th").await.unwrap(), plain("p1").await);
-        assert_eq!(checkpoint_revert(d, "th", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "one\n"); assert!(!Path::new(&format!("{d}/new")).exists());
+        assert_eq!(crate::files::snapshot::plain(checkpoint_revert(d, "th", 0).await), ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "one\n"); assert!(!Path::new(&format!("{d}/new")).exists());
         assert_eq!(std::fs::read_to_string(&lock).unwrap(), "half", "left to its owner"); assert_eq!(ours().len(), 2, "nothing stays beside it: {:?}", ours());
         // old: it goes, with what killed hubs left beside it; another thread's and a name that is not ours stay
         let old = || std::fs::OpenOptions::new().write(true).open(&lock).unwrap().set_modified(std::time::SystemTime::now() - LOCK_LEFT - std::time::Duration::from_secs(5)).unwrap();
@@ -1514,7 +1515,7 @@ mod tests {
         for f in [format!("{idx}.77-1"), format!("{idx}.77-1.lock"), other.clone(), odd.clone()] { std::fs::write(f, "x").unwrap() } old();
         std::fs::write(format!("{d}/a.txt"), "three\n").unwrap(); assert_eq!(snapshot(d, "th").await.unwrap(), plain("p2").await);
         for f in [&other, &odd] { std::fs::remove_file(f).expect("not ours to remove") } assert_eq!(ours(), vec![format!("backplane-{}.index", b64url("th"))]);
-        std::fs::write(&lock, "half").unwrap(); old(); assert_eq!(checkpoint_revert(d, "th", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "one\n"); assert!(!Path::new(&lock).exists());
+        std::fs::write(&lock, "half").unwrap(); old(); assert_eq!(crate::files::snapshot::plain(checkpoint_revert(d, "th", 0).await), ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "one\n"); assert!(!Path::new(&lock).exists());
         // many at once of one thread: each gets its tree, none fails on another's lock
         let want = plain("p3").await; for r in futures_util::future::join_all((0..8).map(|_| snapshot(d, "th"))).await { assert_eq!(r.unwrap(), want) }
     }
@@ -1527,7 +1528,7 @@ mod tests {
         std::fs::remove_file(format!("{d}/z")).unwrap(); std::fs::write(format!("{d}/s/z"), "edited\n").unwrap(); let sub = format!("{d}/s");
         let at = checkpoint_capture(&sub, "th", 0).await.unwrap(); let has = |f: &'static str| { let at = at.trim().to_string(); async move { g(d, &["show", &format!("{at}:{f}")]).await.out } };
         assert_eq!((has("s/z").await.as_str(), has("z").await.as_str()), ("edited\n", "one\n"));
-        std::fs::write(format!("{d}/s/z"), "later\n").unwrap(); assert_eq!(checkpoint_revert(&sub, "th", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/s/z")).unwrap(), "edited\n"); assert!(!Path::new(&format!("{d}/z")).exists());
+        std::fs::write(format!("{d}/s/z"), "later\n").unwrap(); assert_eq!(crate::files::snapshot::plain(checkpoint_revert(&sub, "th", 0).await), ""); assert_eq!(std::fs::read_to_string(format!("{d}/s/z")).unwrap(), "edited\n"); assert!(!Path::new(&format!("{d}/z")).exists());
     }
     #[tokio::test] async fn the_private_index_is_seeded_from_the_real_one_without_touching_it() {
         let d = tmp("seed"); g(&d, &["init", "-q"]).await; g(&d, &["config", "core.autocrlf", "false"]).await;
@@ -1566,7 +1567,7 @@ mod tests {
         let d01 = diff(&d, "th", "0", "1").await; assert!(d01.contains("+two"), "{d01}"); assert_eq!(diff(&d, "th", "1", "-1").await, "");
         assert!(status(&d).await.contains("## ")); // the real index was never touched: new.txt is untracked, a.txt unstaged
         assert!(status(&d).await.contains("?? new.txt") && status(&d).await.contains(" M a.txt"));
-        assert_eq!(checkpoint_revert(&d, "th", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "one\n"); assert!(!Path::new(&format!("{d}/new.txt")).exists());
+        assert_eq!(crate::files::snapshot::plain(checkpoint_revert(&d, "th", 0).await), ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "one\n"); assert!(!Path::new(&format!("{d}/new.txt")).exists());
         assert!(status(&d).await.lines().count() == 1, "HEAD and index unmoved: {}", status(&d).await);
         // a missing checkpoint is an empty diff; outside a repository git's error
         assert_eq!(diff(&d, "other", "0", "-1").await, "");
@@ -1686,7 +1687,7 @@ mod tests {
         let d01 = diff(&w, "th2", "0", "1").await; assert!(!d01.contains("deleted file") && !d01.contains("a.kicad_pcb"), "{d01}");
         assert!(g(&w, &["ls-files", "-t"]).await.out.contains("S a.kicad_pcb"), "the real index keeps its bit");
         // Revert thread in the worktree: the code goes back, the design file is not written into the worktree (it lives in the main checkout)
-        assert_eq!(checkpoint_revert(&w, "th", 0).await, "");
+        assert_eq!(crate::files::snapshot::plain(checkpoint_revert(&w, "th", 0).await), "");
         assert_eq!(std::fs::read_to_string(format!("{w}/code.py")).unwrap(), "one\n");
         assert!(!Path::new(&format!("{w}/a.kicad_pcb")).exists(), "no design file appears in the code worktree");
     }
@@ -2205,7 +2206,7 @@ mod tests {
         let t = snapshot(&wt, "t2").await.unwrap(); assert!(!run_git(&r, &["ls-tree", "-r", "--name-only", &t]).contains(".x.kicad_mod"), "in a worktree");
         // going back to a checkpoint leaves the files of the write alone
         checkpoint_capture(&d, "t1", 0).await.unwrap(); std::fs::write(format!("{d}/a.txt"), "three").unwrap();
-        assert_eq!(checkpoint_revert(&d, "t1", 0).await, ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "two two"); assert_eq!(std::fs::read_to_string(format!("{d}/lib.pretty/.x.kicad_mod.bp-tmp-12-3")).unwrap(), "half");
+        assert_eq!(crate::files::snapshot::plain(checkpoint_revert(&d, "t1", 0).await), ""); assert_eq!(std::fs::read_to_string(format!("{d}/a.txt")).unwrap(), "two two"); assert_eq!(std::fs::read_to_string(format!("{d}/lib.pretty/.x.kicad_mod.bp-tmp-12-3")).unwrap(), "half");
     }
     #[tokio::test] async fn a_temp_file_of_a_write_under_way_is_in_no_commit_of_the_person() {
         use super::super::syncsafe::tests::{a_write_under_way, git as run_git, holds_no_temps, EVERYWHERE};

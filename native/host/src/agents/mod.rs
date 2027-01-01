@@ -1190,7 +1190,10 @@ impl Agents {
                     let retry = p.get("retry").and_then(Value::as_bool).unwrap_or(false);
                     let attached: Vec<Value> = p.get("attachments").filter(|a| a.as_array().map_or(false, |x| !x.is_empty())).map(|a| vec![json!({"$":"MessageAttached","thread":th,"msg":msg,"attachments":a,"at":now_s()})]).unwrap_or_default();
                     // `/restore [turn]` from the person: the hub puts the project back to before that turn itself, no agent turn (snapguard.rs)
-                    if who.client > 0 && !retry { if let Some(n) = snapguard::restore_command(text) { return crate::files::others::PERSON.scope(who.client > 0, self.restore_command(th, n)).await } }
+                    if who.client > 0 && !retry {
+                        if let Some(n) = snapguard::restore_command(text) { return crate::files::others::PERSON.scope(who.client > 0, self.restore_command(th, n)).await }
+                        if let Some(n) = snapguard::revert_command(text) { return crate::files::others::PERSON.scope(who.client > 0, self.restore_revert(th, n)).await }
+                    }
                     if who.client > 0 && who.gen != "home" && !retry && (!text.trim().is_empty() || !attached.is_empty()) {
                         if let Some(why) = crate::settings::provider_notice::send_guard(&self.hub).await {
                             return Err(why.to_string());

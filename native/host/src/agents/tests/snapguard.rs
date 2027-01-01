@@ -128,6 +128,79 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     ag.shutdown();
 }
 
+/// Revert, then `/restore revert-1` as its note says: what the person did after the turn is back.
+#[tokio::test(flavor = "multi_thread")] async fn what_a_revert_took_away_comes_back_by_the_command_it_names() {
+    use super::super::snapguard::revert_command as c; for (t, n) in [("/restore revert", Some(0)), (" /restore revert-12 ", Some(12)), ("/restore revert 3", Some(3)), ("/restore revert-0", None), ("/restore 3", None), ("/restore reverted", None), ("/restore revert-x", None)] { assert_eq!(c(t), n, "{t}") }
+    let bin = dir("sg3r-bin"); script(&bin, "claude", DOER);
+    let (hub, ag, _home, work) = start("sg-revert", |w| { std::fs::write(w.join("a.txt"), "one\n").unwrap(); git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]); base_log(w, 1, "") }, |_| Cli::standin(&bin)).await; crate::files::register_for_test(&hub);
+    // (the hub takes checkpoint 0 beside the turn's start, and the stand-in writes at once: here it is taken before)
+    crate::files::git::checkpoint_capture(&work.to_string_lossy(), T1, 0).await.unwrap();
+    turn(&hub, "please edit the notes").await; assert!(work.join("new.txt").exists()); std::fs::write(work.join("own.txt"), "mine\n").unwrap(); std::fs::write(work.join("a.txt"), "mine, after the turn\n").unwrap();
+    let says = |ev: &[Value], t: &str| ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.contains(t)));
+    let from = len(&hub).await; assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"/restore revert"})).await["ok"], true); assert!(says(&log_from(&hub, from).await, "no revert of this thread has kept anything"));
+    let from = len(&hub).await; let r = rpc(&hub, "git.revert", json!({"thread":T1,"turn":0})).await; assert_eq!(r["ok"], true, "{r}"); let ev = log_from(&hub, from).await; assert!(says(&ev, "reverted to turn 0: What it changed that no commit has just as it was is kept, 3 files: a.txt, new.txt, own.txt.") && says(&ev, "send /restore revert-1."), "{ev:?}");
+    assert!(!work.join("own.txt").exists()); assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "one\n");
+    let from = len(&hub).await; assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"/restore revert-2"})).await["ok"], true); assert!(says(&log_from(&hub, from).await, "this thread has no revert-2"));
+    let from = len(&hub).await; assert_eq!(rpc(&hub, "turn.start", json!({"thread":T1,"text":"/restore revert-1"})).await["ok"], true); let ev = log_from(&hub, from).await; assert!(says(&ev, "Restored the project to before revert 1") && !ev.iter().any(|e| turn_is(e, "running")), "{ev:?}");
+    for (p, t) in [("own.txt", "mine\n"), ("a.txt", "mine, after the turn\n")] { assert_eq!(std::fs::read_to_string(work.join(p)).unwrap(), t) } assert!(work.join("new.txt").exists());
+    ag.shutdown();
+}
+
+/// A hardware thread's Revert changes its own worktree, and `/restore revert-1` puts back that one: the main checkout, where its design is, stays as
+/// it is, whether the thread works there (`kicad.main`) or not.
+#[tokio::test(flavor = "multi_thread")] async fn a_revert_in_a_hardware_threads_worktree_comes_back_there_and_not_in_main() {
+    for on in ["on", ""] {
+        let bin = dir("sg3w-bin"); script(&bin, "claude", DOER); let th = "t1700006000-6";
+        let (hub, ag, _home, work) = start(&format!("sg-revert-wt{on}"), |w| {
+            for (f, t) in [("b.kicad_pro", "{}"), ("b.kicad_pcb", "(kicad_pcb)"), ("a.txt", "one\n"), (".gitignore", ".backplane/\n")] { std::fs::write(w.join(f), t).unwrap(); } git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+            let wt = w.join(".backplane/worktrees/w"); git_out(w, &["worktree", "add", "-q", "-b", "w", &wt.to_string_lossy()]); assert_eq!(crate::files::kicad::canonical::design_root(&wt.to_string_lossy()), w.to_string_lossy());
+            base_log(w, 1, &format!("{}\n{}\n", json!({"$":"ThreadCreated","id":th,"project":"p1","title":"W","env":"worktree","branch":"w","worktree":wt.to_string_lossy(),"provider":"claude","model":"","at":1700006000}), json!({"$":"SettingSet","key":format!("kicad.main.{th}"),"value":on,"at":1700006001}))) }, |_| Cli::standin(&bin)).await; crate::files::register_for_test(&hub);
+        let wt = work.join(".backplane/worktrees/w"); let read = |d: &std::path::Path, f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+        crate::files::git::checkpoint_capture(&wt.to_string_lossy(), th, 0).await.unwrap(); std::fs::write(wt.join("a.txt"), "the worktree's own\n").unwrap(); std::fs::write(wt.join("own.txt"), "new\n").unwrap(); std::fs::write(work.join("a.txt"), "main's own\n").unwrap();
+        let r = rpc(&hub, "git.revert", json!({"thread":th,"turn":0})).await; assert_eq!(r["ok"], true, "{r}"); assert_eq!((read(&wt, "a.txt"), wt.join("own.txt").exists(), read(&work, "a.txt")), ("one\n".into(), false, "main's own\n".into()));
+        let from = len(&hub).await; assert_eq!(rpc(&hub, "turn.start", json!({"thread":th,"text":"/restore revert-1"})).await["ok"], true); let ev = log_from(&hub, from).await; assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.contains("Restored the project to before revert 1"))), "{ev:?}");
+        assert_eq!((read(&wt, "a.txt"), read(&wt, "own.txt"), read(&work, "a.txt"), work.join("own.txt").exists()), ("the worktree's own\n".into(), "new\n".into(), "main's own\n".into(), false), "{on:?}");
+        ag.shutdown();
+    }
+}
+
+/// The thread's worktree was moved, removed or changed for another one since the Revert, or it had none then: nothing is written in the folder it has
+/// now, and the thread is told where the state is. A worktree that was only moved is still the one the Revert changed.
+#[tokio::test(flavor = "multi_thread")] async fn what_a_revert_kept_is_never_written_into_another_folder() {
+    let bin = dir("sg3x-bin"); script(&bin, "claude", DOER); let th = "t1700006000-6"; let other = "t1700006001-7"; let at = |w: &std::path::Path, n: &str| w.join(format!(".backplane/worktrees/{n}"));
+    let (hub, ag, _home, work) = start("sg-revert-moved", |w| {
+        for (f, t) in [("b.kicad_pro", "{}"), ("b.kicad_pcb", "(kicad_pcb)"), ("a.txt", "one\n"), (".gitignore", ".backplane/\n")] { std::fs::write(w.join(f), t).unwrap(); } git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
+        for n in ["w", "w2"] { git_out(w, &["worktree", "add", "-q", "-b", n, &at(w, n).to_string_lossy()]); } let made = |id: &str, wt: &str| json!({"$":"ThreadCreated","id":id,"project":"p1","title":"W","env":"worktree","branch":"w","worktree":wt,"provider":"claude","model":"","at":1700006000});
+        base_log(w, 1, &format!("{}\n{}\n", made(th, &at(w, "w").to_string_lossy()), made(other, ""))) }, |_| Cli::standin(&bin)).await; crate::files::register_for_test(&hub);
+    let (w, w2, moved) = (at(&work, "w"), at(&work, "w2"), at(&work, "moved")); let read = |d: &std::path::Path, f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+    let set = async |id: &str, d: &str| { hub.commit(&json!({"$":"WorktreeSet","id":id,"branch":"b","worktree":d,"at":now_s()})).await.unwrap(); };
+    let revert = async |id: &str, d: &std::path::Path| { let p = d.to_string_lossy().into_owned(); crate::files::git::checkpoint_capture(&p, id, 0).await.unwrap(); std::fs::write(d.join("a.txt"), format!("own of {id}\n")).unwrap(); let r = rpc(&hub, "git.revert", json!({"thread":id,"turn":0})).await; assert_eq!(r["ok"], true, "{r}"); assert_eq!(read(d, "a.txt"), "one\n"); };
+    let restore = async |id: &str, n: &str| { let from = len(&hub).await; assert_eq!(rpc(&hub, "turn.start", json!({"thread":id,"text":format!("/restore revert{n}")})).await["ok"], true); log_from(&hub, from).await.iter().filter(|e| is(e, "ActivityLogged")).filter_map(|e| e["summary"].as_str()).collect::<Vec<_>>().join("\n") };
+    let refused = |said: &str, id: &str, n: u64, why: &str| { let r = sn::revert_ref(id, n); assert!(said.contains("Not restored") && said.contains(why) && said.contains(&format!("`git cat-file blob {r}^:<file>`")), "{why}: {said}"); assert_eq!(git_out(&work, &["cat-file", "blob", &format!("{r}^:a.txt")]).trim(), format!("own of {id}"), "{why}"); };
+    // a thread that had no worktree at the Revert and has one now
+    revert(other, &work).await; set(other, &w2.to_string_lossy()).await; refused(&restore(other, "-1").await, other, 1, "was in the project's main folder, and this thread now works in the worktree w2");
+    assert_eq!((read(&work, "a.txt"), read(&w2, "a.txt")), ("one\n".into(), "one\n".into())); std::fs::write(work.join("a.txt"), "main's own\n").unwrap();
+    // one that has another worktree now, or none
+    revert(th, &w).await; let still = |why: &str| assert_eq!((read(&work, "a.txt"), read(&w2, "a.txt")), ("main's own\n".into(), "one\n".into()), "{why}");
+    set(th, &w2.to_string_lossy()).await; refused(&restore(th, "-1").await, th, 1, "was in the worktree w, and this thread now works in the worktree w2"); still("another");
+    set(th, "").await; refused(&restore(th, "").await, th, 1, "was in the worktree w, and this thread now works in the project's main folder"); still("none");
+    // moved, and the thread has the old path: nothing there, then an ordinary folder there, which git takes for a part of the main checkout
+    set(th, &w.to_string_lossy()).await; git_out(&work, &["worktree", "move", &w.to_string_lossy(), &moved.to_string_lossy()]); assert!(!w.exists() && moved.exists());
+    refused(&restore(th, "-1").await, th, 1, "this thread's folder is not there any more"); still("moved"); assert_eq!(read(&moved, "a.txt"), "one\n");
+    std::fs::create_dir(&w).unwrap(); refused(&restore(th, "-1").await, th, 1, "this thread now works in the project's main folder"); still("a folder in its place"); std::fs::remove_dir(&w).unwrap();
+    // the thread has the new path: it is the same worktree
+    set(th, &moved.to_string_lossy()).await; let said = restore(th, "-1").await; assert!(said.contains("Restored the project to before revert 1"), "{said}"); assert_eq!(read(&moved, "a.txt"), format!("own of {th}\n")); still("the new path");
+    // two worktrees whose names in git differ in a no-break space at the end only (Windows has no such folder names)
+    #[cfg(unix)] { let (odd, plain, code) = (at(&work, "code\u{a0}"), at(&work, "ordinary"), at(&work, "code")); let p = |d: &std::path::Path| d.to_string_lossy().into_owned(); let third = "t1700006002-8"; hub.commit(&json!({"$":"ThreadCreated","id":third,"project":"p1","title":"W","env":"worktree","branch":"o","worktree":p(&plain),"provider":"claude","model":"","at":1700006002})).await.unwrap();
+        git_out(&work, &["worktree", "add", "-q", "-b", "odd", &p(&odd)]); git_out(&work, &["worktree", "move", &p(&odd), &p(&plain)]); revert(third, &plain).await; set(third, "").await; refused(&restore(third, "-1").await, third, 1, "was in the worktree code%C2%A0, and this thread now works in the project's main folder"); still("the name alone");
+        git_out(&work, &["worktree", "add", "-q", "-b", "code", &p(&code)]); set(third, &p(&code)).await; refused(&restore(third, "-1").await, third, 1, "was in the worktree code%C2%A0, and this thread now works in the worktree code."); assert_eq!(read(&code, "a.txt"), "one\n");
+        set(third, &p(&plain)).await; let said = restore(third, "-1").await; assert!(said.contains("Restored the project to before revert 1"), "{said}"); assert_eq!(read(&plain, "a.txt"), format!("own of {third}\n")); }
+    // removed for good
+    std::fs::write(moved.join("a.txt"), "one\n").unwrap(); revert(th, &moved).await; git_out(&work, &["worktree", "remove", "--force", &moved.to_string_lossy()]); assert!(!moved.exists());
+    refused(&restore(th, "").await, th, 2, "this thread's folder is not there any more"); still("removed"); assert!(!moved.exists());
+    ag.shutdown();
+}
+
 /// Restore to before this (`thread.restore`, from the window or a phone) touches only its own thread's snapshots, and not while the turn runs.
 #[tokio::test(flavor = "multi_thread")] async fn restore_to_before_this_refuses_another_threads_snapshot_and_a_running_turn() {
     // DOER, and on `hold` a half-written file and a wait for `go`
