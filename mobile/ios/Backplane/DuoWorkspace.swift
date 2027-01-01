@@ -13,7 +13,7 @@ import SwiftUI
     fileprivate(set) var landscape = false
     var showsBack: Bool { layout.showsBack(depth: depth) }
     #if DEBUG
-    private static let homeOverview = ["inbox", "overview"].contains(ProcessInfo.processInfo.environment["BACKPLANE_HOME"] ?? "")
+    private static let homeOverview = ["inbox", "bench"].contains(ProcessInfo.processInfo.environment["BACKPLANE_HOME"] ?? "")
     #endif
     /// The open page: a thread's or a room's id, or a page's name with "@" before it (`@focus`, `@settings`); "" on the welcome page.
     private(set) var selected = ""
