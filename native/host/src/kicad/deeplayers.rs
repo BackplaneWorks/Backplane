@@ -12,7 +12,7 @@ const MOST: usize = 32;
 
 /// What is said instead of a result.
 fn why(n: usize) -> String {
-    format!("This board has {n} copper layers. KiCad supports at most {MOST}, and Backplane-eCAD would leave the deeper ones out of checks, zone fills and exports without saying so. Nothing was run or changed. Regular KiCad opens such a board, but its checks are not reliable there either.")
+    format!("This board has {n} copper layers. KiCad supports at most {MOST}, and Backplane-eCAD would leave the deeper ones out of checks, zone fills and exports without saying so. This step was not run. Regular KiCad opens such a board, but its checks are not reliable there either.")
 }
 
 /// The copper layers a board file's text lists in its `(layers ...)`; None when the list is not (whole) in `b`.
@@ -120,7 +120,7 @@ pub fn ipc_refused(ours: bool, caps: &[String], pro: &str, path: &str, ty: &str,
     let asked = match (short, &msg["copper_layer_count"]) {
         ("SetBoardEnabledLayers", Value::Null) => 0,
         // ("34" and the like would be sent as the number)
-        ("SetBoardEnabledLayers", n) => match n.as_u64() { Some(n) => n as usize, None => return Some("copper_layer_count is a whole number. Nothing was changed.".into()) },
+        ("SetBoardEnabledLayers", n) => match n.as_u64() { Some(n) => n as usize, None => return Some("copper_layer_count is a whole number. The layers were not changed.".into()) },
         ("UpdateBoardStackup", _) => msg["stackup"]["layers"].as_array().map_or(0, |a| a.iter().filter(|l| l["layer"].as_str().is_some_and(|n| n.ends_with("_Cu"))).count()),
         _ => 0,
     };
