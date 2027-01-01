@@ -26,6 +26,10 @@ where
     let short = ty.rsplit('.').next().unwrap_or(ty);
     // (one without a type is refused by KiCad itself)
     let delete = short == "DeleteLibraryItems" && !msg["type"].is_null() && msg["type"] != "LT_SYMBOL" && msg["type"] != 1;
+    // (anything else that is not empty, also "false", would be sent as a yes)
+    if matches!(short, "SaveFootprintToLibrary" | "ImportLibraryItems") && !msg["overwrite"].is_null() && !msg["overwrite"].is_boolean() {
+        return Err("Nothing was written to the library. overwrite is true or false.".into());
+    }
     let (cap, what, instead) = match short {
         "DeleteLibraryItems" if delete => ("", "", ""),
         "SaveLibraryItems" => (DEFINITION, "a part from its definition", "For a footprint, use lib_import with source_text (KiCad's own library text). For a symbol, register a library that has it with lib_table."),
@@ -53,7 +57,12 @@ where
         // (KiCad trims both, and takes the name from the board when none is given)
         if short == "SaveFootprintToLibrary" && msg["overwrite"] == true {
             let why = match msg["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) {
-                Some(name) => listed(&ask, msg["library"].as_str().unwrap_or("").trim(), &[name]).await,
+                // (KiCad takes one written like a path for that folder, whatever library the table has under the same name)
+                Some(_) if foldery(msg["library"].as_str().unwrap_or("")) => Err("A library named by its folder cannot be looked through first. Name it as the project's table does (lib_table lists them), without a path or .pretty.".into()),
+                Some(name) => match one_folder(&ask).await {
+                    Ok(()) => listed(&ask, msg["library"].as_str().unwrap_or("").trim(), &[name]).await,
+                    no => no,
+                },
                 None => Err("Give the name of the footprint to replace.".into()),
             };
             return why.map_err(|why| format!("Nothing was written to the library. {why} To save a new footprint, leave overwrite off."));
@@ -61,6 +70,39 @@ where
         return Ok(());
     }
     Err(format!("This Backplane-eCAD does not save {what} yet. Nothing was written to the library. {instead}"))
+}
+
+/// Whether SaveFootprintToLibrary takes `library` for a folder and not for a name in the table.
+fn foldery(library: &str) -> bool {
+    let l = library.trim().to_lowercase();
+    l.ends_with(".pretty") || l.contains(['/', '\\', '$', '%'])
+}
+
+/// Err(why) unless everything that is open belongs to one folder. KiCad lists the library of the first open document's project and replaces in
+/// that of the board: with two projects open, the same library name can be two libraries.
+async fn one_folder<F, R>(ask: &F) -> Result<(), String>
+where
+    F: Fn(&'static str, Value) -> R,
+    R: Future<Output = Result<Value, String>>,
+{
+    let mut folder: Option<String> = None;
+    for kind in ["DOCTYPE_PCB", "DOCTYPE_SCHEMATIC"] {
+        let r = match ask("kiapi.common.commands.GetOpenDocuments", json!({"type": kind})).await {
+            Ok(r) => r,
+            // (nothing of this kind is open; the board to copy from has to be)
+            Err(why) if kind == "DOCTYPE_SCHEMATIC" && why.contains("no handler available") => continue,
+            Err(why) => return Err(format!("Which project the library belongs to could not be read: {why}")),
+        };
+        for d in r["documents"].as_array().map(Vec::as_slice).unwrap_or_default() {
+            let Some(at) = d["project"]["path"].as_str().map(|p| p.trim_end_matches(['/', '\\'])).filter(|p| !p.is_empty()) else {
+                return Err("Which project the library belongs to could not be read.".into());
+            };
+            if folder.get_or_insert_with(|| at.into()) != at {
+                return Err("Documents of more than one folder are open in KiCad, so the library could be another one of the same name. Close the others first.".into());
+            }
+        }
+    }
+    if folder.is_some() { Ok(()) } else { Err("Which project the library belongs to could not be read: no board is open.".into()) }
 }
 
 /// Err(why) unless the footprint library lists every one of `names` exactly as written.
@@ -106,6 +148,9 @@ mod tests {
             *asked.lock().unwrap() += 1;
             async move {
                 if ty == "kiapi.backplane.GetCapabilities" { return Ok(caps.clone()) }
+                if ty == "kiapi.common.commands.GetOpenDocuments" {
+                    return match &caps["open"][q["type"].as_str().unwrap()] { Value::String(why) => Err(why.clone()), docs => Ok(json!({"documents": docs})) };
+                }
                 assert_eq!((ty, &q["type"]), ("kiapi.common.commands.GetLibraryItems", &json!("LT_FOOTPRINT")));
                 match &caps["list"] { Value::String(why) => Err(why.clone()), items => Ok(json!({"items": items})) }
             }
@@ -162,10 +207,12 @@ mod tests {
         assert_eq!(r, Err("no handler available for request".to_string()));
     }
 
+    fn at(folders: &[&str]) -> Value { folders.iter().map(|f| json!({"project": {"name": "t", "path": f}})).collect() }
     /// A server that saves footprints whole and whose library L has `names`.
     fn holds(names: &[&str]) -> Value {
         let mut s = server(OURS, &[FOOTPRINT]);
         s["list"] = names.iter().map(|n| json!({"library_nickname": "L", "entry_name": n})).collect();
+        s["open"] = json!({"DOCTYPE_PCB": at(&["/p"]), "DOCTYPE_SCHEMATIC": "no handler available for request"});
         s
     }
     async fn delete(names: &[&str], s: &Value) -> Result<(), String> {
@@ -203,6 +250,49 @@ mod tests {
         for s in [holds(&[]), fails, cut, other] {
             assert!(delete(&["R"], &s).await.is_err() && save("R", true, &s).await.is_err(), "{s}");
             assert_eq!(save("R", false, &s).await, Ok(()));
+        }
+    }
+
+    /// 1, "false" and the like would be sent as true.
+    #[tokio::test]
+    async fn an_overwrite_that_is_no_yes_or_no_is_refused() {
+        for s in [holds(&["R"]), server(OURS, &[]), server(OURS, &[FOOTPRINT, SYMBOLS])] {
+            for odd in [json!(1), json!(0), json!("false"), json!("true"), json!(""), json!([]), json!({})] {
+                for (ty, name) in [("SaveFootprintToLibrary", "name"), ("ImportLibraryItems", "names")] {
+                    let (r, asked) = goes(&format!("kiapi.backplane.{ty}"), json!({"type": "LT_FOOTPRINT", "library": "L", name: "r", "overwrite": odd}), &s).await;
+                    assert!(r.unwrap_err().contains("true or false") && asked == 0, "{ty} {odd}");
+                }
+            }
+            assert_eq!(goes("kiapi.backplane.ImportLibraryItems", json!({"type": "LT_FOOTPRINT", "overwrite": null}), &s).await.0, Ok(()));
+        }
+    }
+
+    /// The list is the first open document's, the write goes to the board's.
+    #[tokio::test]
+    async fn with_two_folders_open_nothing_is_replaced() {
+        const P: &str = "DOCTYPE_PCB"; const S: &str = "DOCTYPE_SCHEMATIC";
+        for (pcb, sch, ok) in [
+            (at(&["/p"]), at(&["/p"]), true), (at(&["/p", "/p/"]), at(&[]), true),
+            (at(&["/p", "/p/sub"]), at(&[]), false), (at(&["/p"]), at(&["/q"]), false), (at(&["", "/p"]), at(&[]), false), (at(&["/p"]), json!([{}]), false),
+            (at(&[]), at(&[]), false), (json!("no handler available"), at(&["/p"]), false), (at(&["/p"]), json!("busy"), false),
+        ] {
+            let mut s = holds(&["R"]);
+            s["open"] = json!({P: pcb, S: sch});
+            assert_eq!(save("R", true, &s).await.is_ok(), ok, "{}", s["open"]);
+            assert_eq!(save("R", false, &s).await, Ok(()));
+        }
+    }
+
+    /// The folder Local.pretty may not be what the table calls Local.pretty.
+    #[tokio::test]
+    async fn a_library_named_by_its_folder_is_not_replaced_in() {
+        for l in ["Local.pretty", " Local.PRETTY ", "/p/L.pretty", "sub/L", r"C:\L", "${KIPRJMOD}/L", "$(X)"] {
+            let mut s = holds(&["R"]);
+            s["list"][0]["library_nickname"] = json!(l.trim());
+            let ask = |overwrite: bool| json!({"library": l, "name": "R", "overwrite": overwrite});
+            let (r, asked) = goes("kiapi.backplane.SaveFootprintToLibrary", ask(true), &s).await;
+            assert!(r.unwrap_err().contains("as the project's table does") && asked == 1, "{l}");
+            assert_eq!(goes("kiapi.backplane.SaveFootprintToLibrary", ask(false), &s).await.0, Ok(()), "{l}");
         }
     }
 
