@@ -31,5 +31,10 @@ check(ChatRowModel.symbol(tools: ["Bash", "Bash"], steps: 0, live: false) == "te
 check(ChatRowModel.symbol(tools: ["Bash", "Read"], steps: 0, live: false) == "square.stack.3d.up", "several kinds")
 check(ChatRowModel.symbol(tools: ["Bash", "Read"], steps: 0, live: true) == "doc.text", "the work of the moment")
 
+check(ChatRowModel.sentence("NEEDS YOU") == "Needs you", "capitals as a sentence")
+check(ChatRowModel.sentence("3 UPDATES") == "3 updates", "after a number no capital")
+check(ChatRowModel.sentence("PR") == "PR" && ChatRowModel.sentence("Update") == "Update", "a name and plain words stay")
+check(ChatRowModel.sentence("\u{66F4}\u{65B0} 3 \u{4EF6}") == "\u{66F4}\u{65B0} 3 \u{4EF6}", "Japanese has no capitals")
+
 if failed > 0 { print("\(failed) failed"); exit(1) }
 print("ChatRowsTests passed")

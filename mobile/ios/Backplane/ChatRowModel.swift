@@ -53,4 +53,13 @@ enum ChatRowModel {
         if kinds.isEmpty { return steps > 0 ? "square.and.pencil" : "brain" }
         return kinds.count == 1 && steps == 0 ? kinds.first! : "square.stack.3d.up"
     }
+
+    /// The hub's words in capitals ("NEEDS YOU", "3 UPDATES") as a sentence has them. Words that are not all capitals, and a short one
+    /// that is a name ("PR"), stay as they are.
+    static func sentence(_ words: String) -> String {
+        guard words == words.uppercased(), words.count > 3 else { return words }
+        let low = words.lowercased()
+        guard let i = low.firstIndex(where: \.isLetter), i == low.startIndex else { return low }
+        return low.prefix(1).uppercased() + low.dropFirst()
+    }
 }
