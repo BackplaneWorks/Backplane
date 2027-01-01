@@ -12,6 +12,7 @@ import {connectKeys,isAltGr,matchesKey,refreshKeys,shortcut,shortcutKey} from ".
 // sidebar (This computer, ACTIVE/BOTS/ROOMS, bottom-left Connected status),
 // bottom-anchored chat timeline, tall composer + toolbar row, hub-driven right rail
 // with PR #1367 `has` reconciliation + `railGen` staleness guard, and Settings › Devices modal.
+import { AlertCoordinator, alertClaimKey } from "./alert-coord";
 import { HeldReply } from "./held-reply";
 import { HiddenDefer } from "./hidden-defer";
 import type { AccountsPanel } from "./accounts";
@@ -541,8 +542,18 @@ function mountApp(): void {
   const hub = new HubClient();
   hub.words = (english) => english === NOT_FOR_BROWSER ? refusedLine() : folderSilent(english) ?? english;
   let sections: SidebarSection[] | null = null;
-  const notifySound = new NotifySoundPlayer();
+  const alertCoord = new AlertCoordinator();
+  const notifySound = new NotifySoundPlayer(alertCoord);
   notifySound.installUnlockListeners();
+  /** One notification of the browser's, from one of its tabs. The sound is settled apart (NotifySoundPlayer): another tab may be the one that can play. */
+  function popUp(f: Record<string, unknown>): void {
+    alertCoord.run(alertClaimKey(f), () => { webNotifier.onNotify(f); });
+  }
+  function clearPopUp(f: Record<string, unknown>): void {
+    if (f.all === true) alertCoord.cancelAll();
+    for (const k of [f.key, ...(Array.isArray(f.keys) ? f.keys : [])]) if (typeof k === "string") alertCoord.cancel(k);
+    webNotifier.onClearFrame(f);
+  }
   async function navigateNotifyTarget(target: WebNotifyTarget): Promise<void> {
     if (!target.account && !target.settings) {
       settings.close();
@@ -4370,11 +4381,11 @@ function mountApp(): void {
     }
     if (frame.t === "notify") {
       notifySound.onNotifyFrame(frame);
-      webNotifier.onNotify(frame as Record<string, unknown>);
+      popUp(frame as Record<string, unknown>);
       return;
     }
     if (frame.t === "notify.clear") {
-      webNotifier.onClearFrame(frame as Record<string, unknown>);
+      clearPopUp(frame as Record<string, unknown>);
       return;
     }
     if (frame.t === "link.open") { // an agent opened a link for the person (the hub's files/openlink.rs)
@@ -4437,12 +4448,12 @@ function mountApp(): void {
     }
     if (p.k === "notify") {
       notifySound.onNotifyFrame(p);
-      webNotifier.onNotify(p as unknown as Record<string, unknown>);
+      popUp(p as unknown as Record<string, unknown>);
       scheduleSectionsRefresh();
       return;
     }
     if (p.k === "clear" || p.k === "notify.clear") {
-      webNotifier.onClearFrame(p as unknown as Record<string, unknown>);
+      clearPopUp(p as unknown as Record<string, unknown>);
       scheduleSectionsRefresh(); // the Unread head and its count follow the notifications too
       return;
     }

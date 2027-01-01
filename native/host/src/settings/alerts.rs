@@ -75,8 +75,8 @@ pub fn phone_body(kind: &str, text: &str, last: &str) -> String {
     let line: String = last.trim().lines().next().unwrap_or("").trim().chars().take(180).collect();
     if line.is_empty() { "Finished".into() } else { line }
 }
-/// Desk.lead: the desk used last.
-pub fn lead(desks: &[(u64, Look)]) -> Option<u64> { desks.iter().fold(None::<(u64, u64)>, |best, (c, l)| match best { Some((_, at)) if l.at <= at => best, _ => Some((*c, l.at)) }).map(|(c, _)| c) }
+/// Desk.lead: the desk used last (ignoring mobile clients so a phone never steals desktop notifications).
+pub fn lead(desks: &[(u64, Look)]) -> Option<u64> { desks.iter().filter(|(_, l)| l.is_desk()).fold(None::<(u64, u64)>, |best, (c, l)| match best { Some((_, at)) if l.at <= at => best, _ => Some((*c, l.at)) }).map(|(c, _)| c) }
 /// Alert.holds: kinds a watching desk holds.
 pub fn holds(kind: &str) -> bool { matches!(kind, "ask" | "done" | "fail" | "merged") }
 /// Full parse of `kind\tkey\tsettled\tstamp\ttext`, preserving `stamp` so distinct turns on the same thread get distinct deterministic IDs while replays share the same ID.
@@ -450,5 +450,12 @@ mod tests {
             assert_eq!(hub.setting("autosettle.read.t1").await.unwrap_or_default() == format!("a{i}-4"), read, "{what}");
             assert_eq!(marks(), before + read as usize, "{what}: one line for the turn at most");
         }
+    }
+
+    #[test] fn lead_ignores_mobile_clients_so_a_phone_cannot_steal_desktop_notices() {
+        let desk = Look { thread: "t1".into(), focused: true, at: 100, active_at: 100, kind: "desktop".into() };
+        let phone = Look { thread: "t2".into(), focused: true, at: 200, active_at: 200, kind: "mobile".into() };
+        assert_eq!(lead(&[(1, desk.clone()), (2, phone.clone())]), Some(1));
+        assert_eq!(lead(&[(2, phone)]), None);
     }
 }
