@@ -42,6 +42,7 @@ use std::{io::Write, path::PathBuf, sync::{Arc, Mutex}};
 pub mod screen;
 pub mod merged;
 pub mod sections;
+pub mod botwork;
 pub mod home;
 pub mod fleet;
 pub mod bot_tasks;

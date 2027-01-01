@@ -2624,7 +2624,7 @@ pub fn viewer_json_with_defer(st: &State, template: &Value, session: &Value, def
                 t.kind.as_str()
             }
         }).collect();
-        let no_project = st.threads.get(sel).is_some_and(|t| t.project == crate::sidebar::CHATS);
+        let no_project = st.threads.get(sel).is_some_and(|t| t.project == crate::sidebar::CHATS || crate::state::botplace::owned(&t.project));
         let mech_has_parts = cached_mech.as_ref().map_or_else(
             || v["mech"]["parts"].as_array().is_some_and(|p| !p.is_empty()),
             |m| m.has_parts,

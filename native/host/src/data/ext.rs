@@ -768,6 +768,9 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let mut q = json!({"bot":bot,"text":text}); if safe_id(s(p, "clientId")) && !s(p, "clientId").is_empty() { q["msg"] = p["clientId"].clone() }
             rpc(hub, c, "bots.say", q).await.map(|_| json!({}))
         }
+        // who does a bot's long work (a `bots.list` row with `mode`): "coordinator" hands it to threads of its own, "worker" does it in its chat
+        "bot.mode" => { let bot = s(p, "bot"); if bot.is_empty() || bot.contains('~') { return Some(Err(err("bot (one of this hub)"))) }
+            rpc(hub, c, "bots.edit", json!({"bot":bot,"mode":s(p, "mode")})).await.map(|_| json!({})) }
         // Delete bot (a `bots.list` row with `delete`: a bot of this hub that is not the uberbot); the app asks first. Its chat stops (`bots.delete`)
         "bot.delete" => { let bot = s(p, "bot"); if bot.is_empty() || bot.contains('~') { return Some(Err(err("bot (one of this hub)"))) }
             rpc(hub, c, "bots.delete", json!({"bot":bot})).await.map(|_| json!({})) }

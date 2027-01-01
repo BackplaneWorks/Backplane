@@ -1,7 +1,7 @@
 //! What a bot's agent is told: who it is, how it works, the uberbot's part, a triage run's and a back office's role, and the memory a turn starts
 //! with. The words are generated from source (prompt_text.rs).
 use super::{escalate::PRIVATE_BRIEF, prompt_text as T, route::{pref_block, ref_uri, triage_audit_from_settings, triage_context_from, Ctx}};
-use crate::bots::{clock::Zones, rpc::Bots, sched_text::zone_source, world::{Bot, Mem, World}};
+use crate::bots::{clock::Zones, own, rpc::Bots, sched_text::zone_source, world::{Bot, Mem, World}};
 use std::sync::Arc;
 
 /// Bots.prompt.k
@@ -45,7 +45,8 @@ impl<'a> Ctx<'a> {
             let run = if tier.is_frontier() { &T::RUN_FRONTIER } else { &T::RUN };
             return format!("{}{}{}{}\n", run[0], ref_uri("thread", &self.w.triage_thread()), run[1], super::route::EVIDENCE_TOOLS);
         }
-        who(&bot)
+        let coordinates = bot.as_ref().is_some_and(|b| b.thread == thread && own::coordinates(&self.w.setting(&own::mode_key(&b.id), ""), self.w.uber_is(&b.id)));
+        format!("{}{}", who(&bot), if coordinates { own::COORDINATOR } else { "" })
     }
 }
 impl Bots {
@@ -72,7 +73,9 @@ impl Bots {
             let run = if tier.is_frontier() { &T::RUN_FRONTIER } else { &T::RUN };
             return format!("{}{}{}{}\n", run[0], ref_uri("thread", &triage_thread), run[1], super::route::EVIDENCE_TOOLS);
         }
-        who()
+        // the chat of a bot that coordinates is told which tools it is without, and the one launch that has them (bots/own.rs)
+        let coordinates = bot.as_ref().is_some_and(|b| b.thread == thread && own::coordinates(settings.get(&own::mode_key(&b.id)).as_deref().unwrap_or(""), is_uber));
+        format!("{}{}", who(), if coordinates { own::COORDINATOR } else { "" })
     }
 
     pub(crate) async fn turn_context(&self, thread: &str, text: &str, now: u64) -> String {

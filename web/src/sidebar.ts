@@ -128,6 +128,8 @@ export interface ThreadItem {
   preview?: string;
   waiting?: number;
   parent?: string;
+  /** The bot whose own thread it is ("" for a project's or a chat). */
+  bot?: string;
   swarm?: string;
   memory?: import("./composer").MemoryProgress | null;
   planMode?: PlanModeInfo | null;
@@ -135,6 +137,20 @@ export interface ThreadItem {
   suggest?: string;
   /** The machine it is on when that is another one: the hub's mark. */
   mark?: MachineMark | null;
+}
+
+/** A bot's own threads, as the hub lists them under it (the hub's present/botwork.rs): rows like any thread's, no cats. */
+export interface BotWork {
+  rows: SectionThreadRow[];
+  /** how many of the rows show before "n more" */
+  few: number;
+  more: number;
+  /** the fold's key (`project-fold`), kept by the hub */
+  key: string;
+  folded: boolean;
+  running: number;
+  needs: number;
+  failed?: number;
 }
 
 export interface BotItem {
@@ -152,6 +168,9 @@ export interface BotItem {
   ask?: string;
   /** The machine a bot lives on when it is not this one (the hub's mark: its short name for a chip, its full name, whether it answers). */
   mark?: MachineMark | null;
+  work?: BotWork | null;
+  /** who does its long work: "coordinator" hands it to threads of its own (this hub's bots) */
+  mode?: string;
 }
 
 export interface RoomItem {
@@ -251,6 +270,8 @@ export interface SectionThreadRow {
   waitOver?: boolean;
   /** A chat that belongs to no project (hub `chat` field): it can move to a project. */
   chat?: boolean;
+  /** a bot's own thread, listed under it */
+  owned?: boolean;
   /** Thread id for 1-click settle when eligible (hub `settle` field). */
   settle?: string;
   /** Snooze duration choices when eligible (hub `snooze` field; send `row-snooze` with `value`). */
@@ -554,6 +575,16 @@ export function botMoodWord(mood?: string, note?: string): { word: string; tone:
   if (mood === "work" || mood === "talk") return { word: t("sidebar.crew.working", "working"), tone: "run" };
   if (mood === "idle") return { word: t("bots.mood.idle", "ready"), tone: "dim" };
   return { word: t("bots.mood.sleep", "resting"), tone: "dim" };
+}
+
+/** A bot row's words. With its threads folded away it counts what they do, as a folded project does; the bot's own ask or turn comes first. */
+export function botRowWord(bot: Pick<BotItem, "note" | "work">, mood?: string): { word: string; tone: "bad" | "run" | "dim" } {
+  const own = botMoodWord(mood, bot.note);
+  if (own.tone !== "dim" || !bot.work?.folded) return own;
+  if (bot.work.needs > 0) return { word: t("sidebar.needs", "Needs you"), tone: "bad" };
+  if (bot.work.failed) return { word: t("notify.failed", "Failed"), tone: "bad" };
+  if (bot.work.running > 0) return { word: `${bot.work.running} ${t("sidebar.running.lower", "running")}`, tone: "run" };
+  return own;
 }
 
 /** Worded summary for the non-uber bots on the 1-row foot Crew dock (no cryptic unnamed icons). */
@@ -1481,6 +1512,17 @@ export class SidebarView {
   }
 
   /** The chevron beside a project's name: it folds and unfolds the project's threads. */
+  /** The quiet "n more" under a list cut short. */
+  private moreButton(text: string, testid: string, press: () => void): HTMLButtonElement {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "bp-recent-more";
+    more.textContent = text;
+    more.setAttribute("data-testid", testid);
+    more.addEventListener("click", press);
+    return more;
+  }
+
   private makeFoldChevron(folded: boolean, projectId: string): HTMLButtonElement {
     const chev = document.createElement("button");
     chev.type = "button";
@@ -1745,9 +1787,10 @@ export class SidebarView {
   /** Full Crew tab body: Uberbot (Bub), Bots list with real 20px cats + status words + `+ New bot`, Rooms list + `+ New room`. */
   private renderCrewTab(frag: DocumentFragment, q: string): void {
     const uber = this.bots.find((b) => b.uber);
-    const otherBots = this.bots.filter((b) => !b.uber && (!q || b.name.toLowerCase().includes(q) || (b.note ?? "").toLowerCase().includes(q)));
+    const hit = (b: BotItem) => !q || [b.name, b.note ?? "", ...(b.work?.rows ?? []).map((r) => r.title)].some((w) => w.toLowerCase().includes(q));
+    const otherBots = this.bots.filter((b) => !b.uber && hit(b));
     const rooms = (this.sections === null ? this.rooms : crewRooms(this.rooms)).filter((r) => !q || r.name.toLowerCase().includes(q));
-    const showUber = Boolean(uber && (!q || uber.name.toLowerCase().includes(q) || (uber.note ?? "").toLowerCase().includes(q)));
+    const showUber = Boolean(uber && hit(uber));
 
     if (showUber && uber) {
       const sec = document.createElement("section");
@@ -1769,7 +1812,7 @@ export class SidebarView {
       const name = document.createElement("span");
       name.className = "bp-crew-row-name";
       name.textContent = uber.name;
-      const mood = botMoodWord(effMood, uber.note);
+      const mood = botRowWord(uber, effMood);
       const st = document.createElement("span");
       st.className = `bp-crew-row-status bp-mood-tone-${mood.tone}`;
       st.textContent = mood.word;
@@ -1788,7 +1831,7 @@ export class SidebarView {
         row.appendChild(chip);
       }
       row.addEventListener("click", () => this.cb.onSelectBot(uber));
-      sec.appendChild(row);
+      this.appendBotRow(sec, uber, row, q);
       frag.appendChild(sec);
     }
 
@@ -1837,7 +1880,7 @@ export class SidebarView {
         name.className = "bp-crew-row-name";
         name.textContent = bot.name;
 
-        const mood = botMoodWord(effMood, bot.note);
+        const mood = botRowWord(bot, effMood);
         const st = document.createElement("span");
         st.className = `bp-crew-row-status bp-mood-tone-${mood.tone}`;
         st.textContent = mood.word;
@@ -1858,7 +1901,7 @@ export class SidebarView {
             );
           });
         }
-        sec.appendChild(row);
+        this.appendBotRow(sec, bot, row, q);
       }
       frag.appendChild(sec);
     }
@@ -1890,6 +1933,41 @@ export class SidebarView {
       for (const room of rooms) sec.appendChild(this.renderRoomRow(room));
       frag.appendChild(sec);
     }
+  }
+
+  /** The bots whose threads are all listed (past "n more"). */
+  private readonly workAll = new Set<string>();
+
+  /** A bot's row, and its own threads under it as a project's are: the chevron in the gutter folds them (the hub keeps the fold), a few rows,
+   *  then "n more". A bot with none is its row alone. */
+  private appendBotRow(sec: HTMLElement, bot: BotItem, row: HTMLElement, q: string): void {
+    const work = bot.work;
+    if (!work) { sec.appendChild(row); return; }
+    const folded = work.folded && !q;
+    const head = document.createElement("div");
+    head.className = "bp-bot-head";
+    const chev = this.makeFoldChevron(folded, bot.id);
+    chev.classList.add("bp-bot-chev");
+    const flip = () => { work.folded = !work.folded; this.render(); };
+    chev.addEventListener("click", () => { flip(); void this.cb.onToggleProjectFold?.(work.key).catch(flip); });
+    head.append(row, chev);
+    sec.appendChild(head);
+    if (folded) return;
+    // a search that names the bot lists all its threads, any other those it names
+    const has = (w: string) => w.toLowerCase().includes(q);
+    const all = q !== "" || this.workAll.has(bot.id);
+    const rows = has(bot.name) ? work.rows : work.rows.filter((r) => has(r.title));
+    // the open thread shows wherever it is among them
+    const shown = all ? rows : rows.filter((r, i) => i < work.few || rawThreadId(r.id) === rawThreadId(this.selectedThreadId));
+    for (const r of shown) sec.appendChild(this.renderSectionThreadRow(r, true));
+    const left = all ? work.more : work.more - Math.max(0, shown.length - work.few);
+    if (q || left <= 0) return;
+    const more = this.moreButton(all ? t("todos.fewer", "Show fewer") : t("web.bots.more", "{n} more", { n: left }), `bot-more-${bot.id}`, () => {
+      if (!this.workAll.delete(bot.id)) this.workAll.add(bot.id);
+      this.render();
+    });
+    more.classList.add("bp-bot-more");
+    sec.appendChild(more);
   }
 
   /** A room's row: in the Crew list, or (`under`) in its project's tree, one step in as its threads are. */
@@ -2750,7 +2828,10 @@ export class SidebarView {
       title.textContent = row.title || "Untitled thread";
       el.appendChild(title);
 
-      if (pill && pill.tone !== "dim") {
+      // a bot's finished thread: its green dot is enough, the title takes the word's and the age's place
+      const atRest = row.owned && pill?.tone === "ok";
+      if (atRest) dot.title = pill!.label;
+      if (pill && pill.tone !== "dim" && !atRest) {
         const st = document.createElement("span");
         st.className = `bp-nested-status bp-status-tone-${pill.tone}`;
         st.textContent = pill.label;
@@ -2761,7 +2842,7 @@ export class SidebarView {
       if (on) el.appendChild(on);
       if (acts) el.appendChild(acts);
 
-      if (row.ago) {
+      if (row.ago && !atRest) {
         const age = document.createElement("span");
         age.className = "bp-thread-age";
         age.textContent = row.ago;
@@ -3070,13 +3151,7 @@ export class SidebarView {
           }
           const moreCount = typeof sec.more === "number" ? sec.more : Math.max(0, (sec.count ?? rows.length) - visible.length);
           if (compactFolded && moreCount > 0 && sec.toggle) {
-            const more = document.createElement("button");
-            more.type = "button";
-            more.className = "bp-recent-more";
-            more.textContent = `${moreCount} more`;
-            more.setAttribute("data-testid", "recent-unread-more");
-            more.addEventListener("click", () => this.cb.onToggleSection?.(sec.toggle!));
-            secWrap.appendChild(more);
+            secWrap.appendChild(this.moreButton(`${moreCount} more`, "recent-unread-more", () => this.cb.onToggleSection?.(sec.toggle!)));
           }
         }
         frag.appendChild(secWrap);

@@ -94,6 +94,9 @@ impl Mailroom for Room {
     fn launcher<'a>(&'a self, thread: &'a str) -> Fut<'a, String> {
         Box::pin(async move { let Some(b) = self.0.upgrade() else { return thread.to_string() }; let w = b.world_read().await; if w.private_is(thread) { w.triage_thread() } else { thread.to_string() } })
     }
+    fn bot_of<'a>(&'a self, thread: &'a str) -> Fut<'a, Option<(String, String)>> {
+        Box::pin(async move { let b = self.0.upgrade()?; let w = b.world_read().await; w.run_bot(thread).map(|x| (x.id.clone(), x.name.clone())) })
+    }
     fn stopping<'a>(&'a self, thread: &'a str) -> Fut<'a, ()> {
         Box::pin(async move { if let Some(b) = self.0.upgrade() { let outs = b.decide(&[], |c| c.queue_hold(thread)).await; b.perform(outs).await } })
     }

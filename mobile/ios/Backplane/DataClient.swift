@@ -2875,6 +2875,8 @@ final class DataClient {
             // the chat is re-pointed once its row is in: until then it would draw a thread with no name (Nov 11: "Thread" for two seconds)
             if threads.contains(where: { $0.id == to }) { pushThread = to } else { let g = gen; Task { try? await self.loadThreads(g); self.pushThread = to } } } }
     }
+    /// Who does its long work (`bot.mode`), and the list is read again.
+    func botMode(_ bot: String, own: Bool) async { _ = try? await call("bot.mode", ["bot": bot, "mode": own ? "coordinator" : "worker"]) as DEmpty; await loadBots() }
     /// Delete bot (`bot.delete`; the row asked first): the hub stops its chat, and the list is read again.
     func botDelete(_ bot: String) async { _ = try? await call("bot.delete", ["bot": bot]) as DEmpty; await loadBots() }
     /// Delete room (`room.delete`; the row asked first), and the list is read again.

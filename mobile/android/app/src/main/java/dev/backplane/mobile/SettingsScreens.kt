@@ -215,7 +215,7 @@ private fun currentCapabilities(): SettingsCapabilities = SettingsCapabilities(
     mcpsettings = DataMcp.available,
     approvalcards = DataClient.has("approvalcards"),
     cats = DataClient.has("cats"),
-    hasDeletableBots = DataClient.bots.any { it.delete },
+    hasDeletableBots = DataClient.bots.any { it.delete || it.mode.isNotEmpty() },
     voice = DataVoice.available,
     ring = DataRing.available,
     machines = DataMachines.available,
@@ -680,7 +680,7 @@ internal fun SettingsSubScreen(
                             }
                         }
                     }
-                    if (DataClient.bots.any { it.delete }) {
+                    if (DataClient.bots.any { it.delete || it.mode.isNotEmpty() }) {
                         SettingsCard(Msg.bots_settings_head, modifier = anchorMod("bots")) {
                             SettingsBlockRow(highlighted = isLit("bots")) {
                                 BotsSettings()

@@ -171,7 +171,7 @@ impl Agents {
     ) -> Result<bool, String> {
         if crate::copy::on() || cwd.is_empty() { return Ok(true) }
         // a bot's own thread or a project-free Quick Chat works in its own folder, never blocked for git, never snapshotted
-        { let w = self.world().await; if w.bot_of.contains_key(th) || w.threads.get(th).is_some_and(|t| t.project == crate::sidebar::CHATS) { return Ok(true) } }
+        { let w = self.world().await; if w.bot_of.contains_key(th) || w.threads.get(th).is_some_and(|t| t.project == crate::sidebar::CHATS || crate::bots::own::owned(&t.project)) { return Ok(true) } }
         let git = tokio::select! {
             biased;
             _ = ends.stopped_since(stop_gen) => return Ok(false),

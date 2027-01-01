@@ -314,6 +314,8 @@ function mountApp(): void {
   projCrumb.disabled = true;
   let projCrumbTargetId = "";
   projCrumb.addEventListener("click", () => {
+    const bot = botCrumb(threads.find((x) => x.id === selectedThreadId));
+    if (bot && !projCrumbTargetId) { void openThread(bot.thread); return; }
     if (projCrumbTargetId) openProjectHome(projCrumbTargetId);
   });
   // another machine's thread: "ci-fleet · on cloud-hub", as the desktop's bar says it
@@ -392,14 +394,14 @@ function mountApp(): void {
 
   const pinBtn = document.createElement("button");
   pinBtn.type = "button";
-  pinBtn.className = "bp-btn-ghost bp-top-act";
+  pinBtn.className = "bp-btn-ghost bp-top-act bp-hide-phone";
   const pinLbl = document.createElement("span");
   pinLbl.textContent = t("menu.pin", "Pin");
   pinBtn.append(makeMiniIcon(["M12 17v5", "M9 3h6l1 7 3 3H5l3-3 1-7z"]), pinLbl);
 
   const settleBtn = document.createElement("button");
   settleBtn.type = "button";
-  settleBtn.className = "bp-btn-ghost bp-top-act";
+  settleBtn.className = "bp-btn-ghost bp-top-act bp-hide-phone";
   const settleLbl = document.createElement("span");
   settleLbl.textContent = t("menu.settle", "Settle");
   settleBtn.append(makeMiniIcon(["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z", "M9 12l2 2 4-4"]), settleLbl);
@@ -2374,6 +2376,15 @@ function mountApp(): void {
         },
       },
     ];
+    const me = bots.find((b) => b.thread === th.id && b.mode);
+    if (me) {
+      const mode = me.mode === "worker" ? "coordinator" : "worker";
+      items.unshift({
+        label: mode === "worker" ? t("bots.mode.do.chat", "Do long work in this chat") : t("bots.mode.do.own", "Do long work in its own threads"),
+        testId: "bot-mode",
+        run: () => { void hub.rpc("bot.mode", { bot: me.id, mode }).then(() => { me.mode = mode; }).catch(sayFailed(th.id)); },
+      });
+    }
     if (hub.hasFeature("threadContext")) items.unshift({ label: t("thread.context.title", "Context & Prompt"), run: () => threadContext.open(th.id) });
     const frag = document.createDocumentFragment();
     for (const it of items) {
@@ -2613,6 +2624,11 @@ function mountApp(): void {
   sidebarEl.addEventListener("pointerdown", (e) => { dimPress = onDim(e); });
   sidebarEl.addEventListener("click", (e) => { if (dimPress && onDim(e)) sidebarEl.classList.remove("bp-sidebar-open"); });
 
+  /** The bot whose own thread `th` is, when the bots are known. */
+  function botCrumb(th: ThreadItem | null | undefined): BotItem | undefined {
+    return th?.bot ? bots.find((b) => b.id === th.bot) : undefined;
+  }
+
   function updateHeader(): void {
     // a project's home or swarm board is on show: the bar names it and offers nothing of a thread
     const sw = !homeProjectId && selectedSwarmId ? swarmView.currentRoom() : null;
@@ -2633,10 +2649,16 @@ function mountApp(): void {
       projects,
       hasProjectHome: hub.hasFeature("projecthome"),
     });
-    projCrumb.textContent = chat ? t("chats.title", "Chats") : (proj?.title ?? "");
-    projCrumb.classList.toggle("bp-hidden", !proj && !chat);
-    projCrumb.classList.toggle("is-clickable", Boolean(projCrumbTargetId));
-    projCrumb.disabled = !projCrumbTargetId;
+    // a bot's own thread: the bot, by name, where a project would be; a press opens it
+    const owner = homeProjectId || selectedSwarmId ? undefined : botCrumb(th);
+    projCrumb.textContent = owner ? owner.name : chat ? t("chats.title", "Chats") : (proj?.title ?? "");
+    projCrumb.classList.toggle("bp-hidden", !proj && !chat && !owner);
+    projCrumb.classList.toggle("is-clickable", Boolean(projCrumbTargetId || owner));
+    // on a phone's width a project's name gives way; the bot a thread belongs to stays
+    for (const e of [projCrumb, sep2]) e.classList.toggle("bp-hide-phone", !owner);
+    // and a bot's chat keeps its menu, which has the bot's long-work mode
+    topActs.classList.toggle("bp-hide-phone", !bots.some((b) => b.mode && b.thread === th?.id));
+    projCrumb.disabled = !projCrumbTargetId && !owner;
     if (projCrumbTargetId) {
       const tip = t("web.home.open", "Open project home");
       projCrumb.title = tip;
@@ -2648,7 +2670,7 @@ function mountApp(): void {
     placeCrumb.textContent = th?.mark?.label ? `· ${th.mark.label}` : "";
     placeCrumb.title = th?.mark?.name ?? "";
     placeCrumb.classList.toggle("bp-hidden", !th?.mark?.label);
-    sep1.classList.toggle("bp-hidden", !proj && !chat);
+    sep1.classList.toggle("bp-hidden", !proj && !chat && !owner);
     sep2.classList.toggle("bp-hidden", !th && !selectedSwarmId);
     threadCrumb.textContent = selectedSwarmId
       ? (sw?.name || selectedSwarmId)

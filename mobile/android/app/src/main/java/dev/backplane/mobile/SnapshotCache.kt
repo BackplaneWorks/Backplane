@@ -233,6 +233,7 @@ class SnapshotCache(private val rootDir: File) {
             .put("mark", markJson(t.mark))
             .put("swarm", t.swarm)
             .put("forkOf", t.forkOf)
+            .put("bot", t.bot)
             .put("ctxPct", t.ctxPct)
             .put("suggest", t.suggest)
             .apply {

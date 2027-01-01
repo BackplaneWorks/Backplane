@@ -1097,6 +1097,26 @@ impl Agents {
         page.and_then(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.role == "assistant" && r.thread == target).max_by_key(|r| r.seq)).map(|r| r.text).unwrap_or_default()
     }
 
+    /// Why a coordinator's chat does not run `tool` here, with the launch that does (bots/own.rs); None lets the call go on.
+    pub async fn coordinator_refusal(&self, thread: &str, tool: &str) -> Option<Value> {
+        let kind = crate::bots::own::heavy(tool)?;
+        if !self.world().await.coordinates(thread) { return None }
+        Some(crate::bots::own::refusal(tool, kind, &self.last_asked(thread).await))
+    }
+    /// A call to one of the person's own MCP servers from a coordinator's chat: a few look-ups a turn, then a thread does it.
+    pub async fn coordinator_lookup(&self, thread: &str, tool: &str) -> Option<String> {
+        let turn = { let w = self.world().await; if !w.coordinates(thread) { return None } w.threads.get(thread).map_or(0, |t| t.running_at) };
+        let n = { let mut m = self.lookups.lock().unwrap(); let e = m.entry(thread.to_string()).or_insert((turn, 0)); if e.0 != turn { *e = (turn, 0) } e.1 += 1; e.1 };
+        if n <= crate::bots::own::LOOKUPS { return None }
+        let r = crate::bots::own::refusal(tool, "research past a quick look", &self.last_asked(thread).await);
+        Some(format!("{} Call: {}", r["error"].as_str().unwrap_or(""), r["next"]))
+    }
+    /// The person's newest message in `thread`.
+    async fn last_asked(&self, thread: &str) -> String {
+        let page = self.hub.page(thread, 0, 64).await.ok();
+        page.and_then(|p| p.rows.into_iter().filter(|r| r.kind == "msg" && r.role == "user" && r.thread == thread).max_by_key(|r| r.seq)).map(|r| r.text).unwrap_or_default()
+    }
+
     /// Rules.refusal for a tool call by this thread: the rules that apply, the person's newest message in the thread. "" lets it through.
     pub async fn rule_refusal(self: &Arc<Self>, thread: &str, tool: &str) -> String {
         if tool.is_empty() { return String::new() }

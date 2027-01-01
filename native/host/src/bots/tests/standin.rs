@@ -6,11 +6,13 @@ use std::{path::Path, time::{Duration, Instant}};
 
 /// `@LOG@`: a file; each turn's input and each tool answer go there. A message with `zqsave` saves a memory, a run's brief (`<charter>`) saves another from the run's own thread.
 const AGENT: &str = r#"#!/bin/sh
-cfg=""
+cfg=""; args=$(printf '%s ' "$@" | tr '\n' ' '); prompt=""
 while [ $# -gt 0 ]; do
   if [ "$1" = --mcp-config ]; then cfg="$2"; fi
+  if [ "$1" = --append-system-prompt-file ]; then prompt=$(tr '\n' ' ' < "$2"); fi
   shift
 done
+printf 'ARGS %s PROMPT %s\n' "$args" "$prompt" >> @LOG@
 # the MCP URL, read from the config (a file the hub wrote, F-009) when a tool is first called, as late as a slow agent reads it: a file gone by then is a test failure, never a guess
 mcp_url() { c="$cfg"; [ -f "$c" ] && c=$(cat "$c"); printf %s "$c" | sed -nE 's/.*"backplane":\{"type":"http","url":"([^"]*)".*/\1/p'; }
 sid="fake-$$"; n=0; url=""
@@ -24,11 +26,17 @@ while IFS= read -r line; do
     own=$(printf %s "$line" | sed 's/<chat>.*<\/chat>//') # the turn's own words: not its memory view (bots/recall)
     printf '{"type":"system","subtype":"init","session_id":"%s","cwd":"/tmp","tools":["Bash"],"model":"fake","permissionMode":"default"}\n' "$sid"
     case "$own" in
+      *zqrundelegate*) tool delegate_task '{"prompt":"child work please"}'; say "delegated" ;;
       *'<charter>'*) tool memory_save '{"key":"run-note","kind":"note","text":"the run saw the morning routine"}'; say "planned the day" ;;
       *zqwait*) while [ ! -f "@HOLD@" ]; do sleep 0.05; done; say "answered the person" ;;
       *'You were restarted'*) say "" ;;
       *zqlate*) while [ ! -f "@HOLD@" ]; do sleep 0.05; done; tool memory_save '{"key":"late","kind":"fact","text":"saved after another hub started"}'; say "saved late" ;;
       *zqhold*) tool thread_launch '{"project":"p1","prompt":"child work please"}'; while [ ! -f "@HOLD@" ]; do sleep 0.05; done; say "launched it" ;;
+      *zqlead*) tool thread_launch '{"title":"Plan the trip","prompt":"zqnest please"}'; say "on its way" ;;
+      *zqnest*) tool thread_launch '{"title":"Three stays in Lisbon","prompt":"child work please"}'; say "handed on" ;;
+      *zqown*) tool thread_launch '{"title":"Three stays in Lisbon","prompt":"child work please"}'; say "on its way" ;;
+      *zqheavy*) tool work_run '{"command":"sleep 600"}'; tool memory_recall '{"query":"anything"}'; say "handed over" ;;
+      *zqdelegate*) tool delegate_task '{"prompt":"child work please"}'; say "delegated" ;;
       *zqlaunch*) tool thread_launch '{"project":"p1","prompt":"child work please"}'; say "launched it" ;;
       *'Launched thread'*) say "heard the report" ;;
       *'child work please'*) while [ ! -f "@GATE@" ]; do sleep 0.05; done; say "child done" ;;
@@ -222,4 +230,171 @@ fn write_agent(d: &Path, out: &Path) { let p = d.join("claude"); crate::plat::tm
     let mut l = cut.clone(); l.push(json!({"$":"BotDeleted","id":ada,"at":past + 30})); l.push(json!({"$":"ThreadDeleted","id":th,"at":past + 30}));
     let hub = hub_at("d", text(&l)).await; let ag = Agents::start_with(hub.clone(), Cli::standin(&bin)).await.unwrap(); let _bots = crate::bots::start(hub.clone(), ag.clone()).await;
     wait_for(&hub, "the words are given up", |l| !owed(l)).await; tokio::time::sleep(Duration::from_secs(1)).await; assert_eq!(posts(&log(&hub)), 0); ag.shutdown();
+}
+
+/// A person's hub with the uberbot Bub and a stand-in `claude`: what the tests of a bot's own threads start with (docs/BOT-THREADS.md).
+async fn with_bub(name: &str) -> (crate::plat::tmp::TempDir, std::path::PathBuf, Arc<Hub>, Arc<Agents>, Arc<Bots>, String, String) {
+    let root = crate::plat::tmp::dir(name);
+    let (home, bin) = (root.join("home"), root.join("bin")); std::fs::create_dir_all(&home).unwrap(); std::fs::create_dir_all(&bin).unwrap();
+    let out = root.join("agent.log"); write_agent(&bin, &out);
+    std::fs::write(home.join("events.jsonl"), "{\"$\":\"SettingSet\",\"key\":\"machine.id\",\"value\":\"m1\",\"at\":1}\n").unwrap();
+    let (hub, ag, bots) = start_at(&root, "home").await;
+    let r = rpc(&hub, "bots.create", json!({"name":"bub","uber":true})).await; let bub = r["bot"].as_str().unwrap_or_else(|| panic!("{r}")).to_string();
+    wait_for(&hub, "the promotion", |l| l.iter().any(|e| e["$"] == "UberSet") && l.iter().any(|e| e["$"] == "WorktreeSet")).await;
+    let chat = log(&hub).iter().find(|e| e["$"] == "BotSet" && e["id"] == bub.as_str()).unwrap()["thread"].as_str().unwrap().to_string();
+    (root, out, hub, ag, bots, bub, chat)
+}
+async fn start_at(root: &Path, home: &str) -> (Arc<Hub>, Arc<Agents>, Arc<Bots>) {
+    let hub = Hub::start(Cfg { home: root.join(home), version: "0.1.0-dev".into(), commit: "c".into(), listen: "x".into(), os: "linux".into(), arch: "x64".into() }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+    let ag = Agents::start_with(hub.clone(), Cli::standin(&root.join("bin"))).await.unwrap();
+    crate::commands::start_with(hub.clone(), Some(Arc::new(ag.clone()) as Arc<dyn crate::commands::seam::Seam>)); // archive and delete, as the lists call them
+    let bots = crate::bots::start(hub.clone(), ag.clone()).await;
+    (hub, ag, bots)
+}
+/// The hub's own state, folded as main.rs has it: what `bots.list` lists a bot's threads from.
+async fn state_of(hub: &Arc<Hub>) -> Arc<crate::statehost::Policies> {
+    let pol = crate::statehost::start_unshared(hub.clone()); let end = Instant::now() + Duration::from_secs(60);
+    while !pol.booted() { assert!(Instant::now() < end, "the state never folded"); tokio::time::sleep(Duration::from_millis(10)).await }
+    pol
+}
+/// The `work` of `bot`'s row in `bots.list`, once `f` holds of it (the state folds an event a moment after the log has it).
+async fn work_of(hub: &Arc<Hub>, bot: &str, f: impl Fn(&Value) -> bool) -> Value {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        let d = crate::bots::api::directory(hub).await;
+        let w = d["bots"].as_array().unwrap().iter().find(|b| b["id"] == bot).unwrap()["work"].clone();
+        if f(&w) { return w } assert!(Instant::now() < end, "{w}"); tokio::time::sleep(Duration::from_millis(20)).await
+    }
+}
+fn child_of(l: &[Value], bot: &str) -> Option<Value> { l.iter().find(|e| e["$"] == "ThreadCreated" && e["project"] == format!("bot:{bot}")).cloned() }
+fn ended(l: &[Value], th: &str) -> bool { l.iter().rev().find(|e| e["$"] == "TurnChanged" && e["thread"] == th).is_some_and(|e| e["state"] == "completed") }
+
+/// The whole of a bot's own thread: launched with no project, in a folder of the bot's, with a worker's tools, its end told to its bot, the same after a restart, gone with its delete.
+#[tokio::test(flavor = "multi_thread")] async fn a_bots_thread_needs_no_project_and_is_the_bots_through_a_restart() {
+    let (root, out, hub, ag, _bots, bub, chat) = with_bub("bot-own-e2e").await;
+    assert_eq!(rpc(&hub, "bots.say", json!({"bot":bub,"text":"zqown find me a stay","msg":"m1"})).await["ok"], true);
+    wait_for(&hub, "Bub's answer", |l| said(l, &chat, "on its way") && ended(l, &chat)).await;
+    let answer = launch_answer(&out); assert!(answer.contains("\"isError\":false") && answer.contains("backplane://thread/"), "{answer}");
+    let made = child_of(&log(&hub), &bub).unwrap_or_else(|| panic!("no thread of Bub's own: {answer}")); let child = made["id"].as_str().unwrap().to_string();
+    let folder = made["worktree"].as_str().unwrap().to_string();
+    assert!(Path::new(&folder).ends_with(Path::new(&bub).join("threads").join(&child)) && Path::new(&folder).is_dir(), "{folder}");
+    assert_eq!(made["title"], "Three stays in Lisbon");
+    // the person's chat was free while it worked: Bub's turn is over, the child's is not
+    assert!(!ended(&log(&hub), &child), "the chat did not wait for it");
+    // its worker has every tool, and is told whose it is; Bub's own process started without the long ones
+    // (the launch answers before the worker's process is up)
+    let mut agent = String::new();
+    for _ in 0..600 { agent = std::fs::read_to_string(&out).unwrap(); if agent.lines().any(|l| l.starts_with("ARGS ") && l.contains("You work for")) { break } tokio::time::sleep(std::time::Duration::from_millis(50)).await }
+    let args: Vec<&str> = agent.lines().filter(|l| l.starts_with("ARGS ")).collect();
+    let (boss, worker) = (args.iter().find(|a| a.contains("You coordinate")).unwrap_or_else(|| panic!("{args:?}")), args.iter().find(|a| a.contains("You work for")).unwrap_or_else(|| panic!("{args:?}")));
+    let denied = |a: &str| a.split("--disallowedTools").nth(1).unwrap_or("").split(" --").next().unwrap_or("").to_string();
+    for t in ["Bash", "Write", "Edit", "WebSearch", "WebFetch"] { assert!(denied(boss).contains(t), "the coordinator has no {t}: {}", denied(boss)); assert!(!denied(worker).contains(t), "the worker has {t}: {}", denied(worker)) }
+    // both lists show it: the desktop's rows and the phones' and web's are made by the same code
+    let pol = state_of(&hub).await; let first = |w: &Value| w["rows"][0]["id"] == child.as_str();
+    work_of(&hub, &bub, |w| first(w) && w["running"] == 1).await;
+    // a restart in the middle: the same thread, the same owner, and it carries on
+    // (from the log as the first hub left it, in a home of its own: that hub is still in this process, and two on one log would each write theirs)
+    let cut = log(&hub).iter().map(|e| format!("{e}\n")).collect::<String>(); ag.shutdown(); drop((hub, ag, _bots, pol));
+    std::fs::create_dir_all(root.join("next")).unwrap(); std::fs::write(root.join("next/events.jsonl"), cut).unwrap(); std::fs::write(out.with_file_name("gate"), "go").unwrap();
+    let (hub, ag, _bots) = start_at(&root, "next").await;
+    assert!(log(&hub).iter().any(|e| e["$"] == "TurnChanged" && e["thread"] == child.as_str() && e["state"] == "interrupted"), "the cut turn is marked");
+    let _pol = state_of(&hub).await; work_of(&hub, &bub, first).await;
+    assert_eq!(rpc(&hub, "turn.start", json!({"thread":child,"text":"child work please","msg":"m9"})).await["ok"], true, "the person answers in it");
+    wait_for(&hub, "the worker's end", |l| said(l, &child, "child done") && ended(l, &child)).await;
+    // its end is Bub's news
+    wait_for(&hub, "the report to Bub", |l| l.iter().any(|e| e["$"].as_str().is_some_and(|k| k.starts_with("Mail")) && e.to_string().contains(&child)) || l.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == chat.as_str() && e["text"].as_str().is_some_and(|t| t.contains(&child)))).await;
+    // archived it leaves the list, deleted it is gone
+    assert_eq!(rpc(&hub, "thread.archive", json!({"thread":child,"archived":true})).await["ok"], true);
+    work_of(&hub, &bub, Value::is_null).await;
+    // brought back it is listed again, not left settled
+    assert_eq!(rpc(&hub, "thread.unarchive", json!({"thread":child})).await["ok"], true);
+    work_of(&hub, &bub, first).await;
+    assert_eq!(rpc(&hub, "thread.delete", json!({"thread":child})).await["ok"], true);
+    assert!(log(&hub).iter().any(|e| e["$"] == "ThreadDeleted" && e["id"] == child.as_str()));
+    ag.shutdown(); let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The harness, not the prompt: a coordinator's long call is refused with the one launch that does it, its quick calls go through, and a worker bot does the work itself.
+#[tokio::test(flavor = "multi_thread")] async fn a_coordinators_long_call_is_answered_with_the_launch_and_a_worker_bots_is_run() {
+    let (root, out, hub, ag, _bots, bub, chat) = with_bub("bot-heavy-e2e").await;
+    assert_eq!(rpc(&hub, "bots.say", json!({"bot":bub,"text":"zqheavy please","msg":"m1"})).await["ok"], true);
+    wait_for(&hub, "Bub's answer", |l| said(l, &chat, "handed over")).await;
+    let long = tool_answer(&out, "work_run"); assert!(long.contains("coordinator_delegates") && long.contains("thread_launch") && long.contains("zqheavy please"), "the refusal carries the launch with the person's words: {long}");
+    let quick = tool_answer(&out, "memory_recall"); assert!(quick.contains("\"isError\":false"), "{quick}");
+    assert!(ag.mcp.get().unwrap().list_tools(&ag, &chat).await.iter().all(|t| crate::bots::own::heavy(t["name"].as_str().unwrap()).is_none()), "what it does not run is not offered");
+    // a permission prompt is no way round it: the tool it asks for is what counts
+    for t in ["Bash", "WebFetch", "mcp__backplane__work_run", "mcp__pcbparts__jlc_search"] { assert!(ag.coordinator_refusal(&chat, t).await.is_some(), "{t}") }
+    let shown = |hub: Arc<Hub>, bub: String| async move { let row = crate::bots::api::directory(&hub).await["bots"].as_array().unwrap().iter().find(|b| b["id"] == bub.as_str()).unwrap()["mode"].clone();
+        (row, crate::bots::bot_page_from(&hub, &bub, "settings", 1000, 0).await.unwrap()["mode"].clone()) };
+    assert_eq!(shown(hub.clone(), bub.clone()).await, (json!("coordinator"), json!("coordinator")));
+    // the person makes it a worker: the same call runs
+    assert_eq!(rpc(&hub, "bots.edit", json!({"bot":bub,"mode":"worker"})).await["ok"], true);
+    assert!(!ag.world().await.coordinates(&chat)); assert!(ag.coordinator_refusal(&chat, "work_run").await.is_none());
+    // every place that says how it works says so, its next prompt too, and after a restart
+    assert_eq!(shown(hub.clone(), bub.clone()).await, (json!("worker"), json!("worker")));
+    assert_eq!(rpc(&hub, "bots.say", json!({"bot":bub,"text":"plain words","msg":"m1b"})).await["ok"], true);
+    wait_for(&hub, "the worker's answer", |l| said(l, &chat, "hello") && ended(l, &chat)).await;
+    let starts = std::fs::read_to_string(&out).unwrap(); let last = starts.lines().filter(|l| l.starts_with("ARGS ")).last().unwrap();
+    assert!(!last.contains("You coordinate") && !last.contains("--disallowedTools Agent,Task,Bash"), "it was started again as a worker: {last}");
+    let kept = log(&hub).iter().map(|e| format!("{e}\n")).collect::<String>(); std::fs::create_dir_all(root.join("next")).unwrap(); std::fs::write(root.join("next/events.jsonl"), kept).unwrap();
+    { let (hub2, ag2, _b2) = start_at(&root, "next").await; assert_eq!(shown(hub2.clone(), bub.clone()).await, (json!("worker"), json!("worker"))); assert!(!ag2.world().await.coordinates(&chat)); ag2.shutdown(); }
+    assert_eq!(rpc(&hub, "bots.edit", json!({"bot":bub,"mode":"sometimes"})).await["ok"], false);
+    // any other bot is a worker until the person says otherwise
+    let ada = rpc(&hub, "bots.create", json!({"name":"ada"})).await["bot"].as_str().unwrap().to_string();
+    wait_for(&hub, "Ada's chat", |l| l.iter().any(|e| e["$"] == "BotSet" && e["id"] == ada.as_str() && e["thread"].as_str().is_some_and(|t| !t.is_empty()))).await;
+    let hers = log(&hub).iter().rev().find(|e| e["$"] == "BotSet" && e["id"] == ada.as_str()).unwrap()["thread"].as_str().unwrap().to_string();
+    assert!(!ag.world().await.coordinates(&hers));
+    // and her delegate_task needs no project either: the child is hers, and goes with her
+    assert_eq!(rpc(&hub, "bots.say", json!({"bot":ada,"text":"zqdelegate it","msg":"m2"})).await["ok"], true);
+    wait_for(&hub, "Ada's own thread", |l| child_of(l, &ada).is_some()).await;
+    let child = child_of(&log(&hub), &ada).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(rpc(&hub, "bots.delete", json!({"bot":ada})).await["ok"], true);
+    wait_for(&hub, "her thread's end", |l| l.iter().any(|e| e["$"] == "ThreadDeleted" && e["id"] == child.as_str())).await;
+    ag.shutdown(); let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The person's own MCP servers answer a coordinator's chat three times a turn: the fourth call gets the launch, a new turn starts at none, a worker has no limit.
+#[tokio::test(flavor = "multi_thread")] async fn a_coordinators_look_ups_are_counted_by_the_turn() {
+    let (root, out, hub, ag, _bots, bub, chat) = with_bub("bot-lookups-e2e").await; let hold = out.with_file_name("hold");
+    for (i, text) in ["zqwait for one", "zqwait for two"].into_iter().enumerate() {
+        let _ = std::fs::remove_file(&hold); tokio::time::sleep(Duration::from_millis(1100)).await; // a turn is known by the second it began
+        assert_eq!(rpc(&hub, "bots.say", json!({"bot":bub,"text":text,"msg":format!("m{i}")})).await["ok"], true);
+        wait_for(&hub, "the turn", |l| l.iter().filter(|e| e["$"] == "TurnChanged" && e["thread"] == chat.as_str() && e["state"] == "running").count() > i && !ended(l, &chat)).await;
+        for n in 0..crate::bots::own::LOOKUPS { assert_eq!(ag.coordinator_lookup(&chat, "search").await, None, "turn {i}, look-up {n}") }
+        for _ in 0..2 { let no = ag.coordinator_lookup(&chat, "search").await.expect("past the limit"); assert!(no.contains("thread_launch") && no.contains(text), "the launch carries the person's words: {no}") }
+        std::fs::write(&hold, "go").unwrap(); wait_for(&hub, "the turn's end", |l| ended(l, &chat)).await;
+    }
+    assert_eq!(rpc(&hub, "bots.edit", json!({"bot":bub,"mode":"worker"})).await["ok"], true);
+    for _ in 0..9 { assert_eq!(ag.coordinator_lookup(&chat, "search").await, None) }
+    ag.shutdown(); let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A bot's worker that starts a worker: both are the bot's, the report goes to the one that started it, and that one may read it.
+#[tokio::test(flavor = "multi_thread")] async fn a_bots_worker_hears_from_the_worker_it_launched() {
+    let (root, out, hub, ag, _bots, bub, chat) = with_bub("bot-nest-e2e").await;
+    assert_eq!(rpc(&hub, "bots.say", json!({"bot":bub,"text":"zqlead the trip","msg":"m1"})).await["ok"], true);
+    let named = |l: &[Value], title: &str| l.iter().find(|e| e["$"] == "ThreadCreated" && e["title"] == title).cloned();
+    wait_for(&hub, "both workers", |l| named(l, "Three stays in Lisbon").is_some() && named(l, "Plan the trip").is_some_and(|t| ended(l, t["id"].as_str().unwrap()))).await;
+    let l = log(&hub); let (lead, kid) = (named(&l, "Plan the trip").unwrap(), named(&l, "Three stays in Lisbon").unwrap());
+    let (lead_id, kid_id) = (lead["id"].as_str().unwrap().to_string(), kid["id"].as_str().unwrap().to_string());
+    for t in [&lead, &kid] { assert_eq!(t["project"], format!("bot:{bub}"), "{t}") }
+    let by = |th: &str| l.iter().find(|e| e["$"] == "ThreadLaunched" && e["id"] == th).unwrap()["by"].as_str().unwrap().to_string();
+    assert_eq!((by(&lead_id), by(&kid_id)), (chat.clone(), lead_id.clone()));
+    assert!(ag.same_project(&lead_id, &kid_id).await, "it may read and answer the thread it started");
+    std::fs::write(out.with_file_name("gate"), "go").unwrap();
+    wait_for(&hub, "the report to the worker", |l| l.iter().any(|e| e["$"] == "MessagePosted" && e["thread"] == lead_id.as_str() && e["role"] == "user" && e["text"].as_str().is_some_and(|t| t.contains(&kid_id) && t.contains("child done")))).await;
+    wait_for(&hub, "its answer", |l| said(l, &lead_id, "heard the report")).await;
+    ag.shutdown(); let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A routine's run is the bot's as its chat is: what it delegates without a project is the bot's own thread, not one nobody lists.
+#[tokio::test(flavor = "multi_thread")] async fn what_a_bots_run_delegates_is_the_bots() {
+    let (root, _out, hub, ag, bots, bub, _chat) = with_bub("bot-run-delegates-e2e").await;
+    assert_eq!(rpc(&hub, "bots.routine", json!({"bot":bub,"routine":"ro1","name":"morning","schedule":"@hourly","prompt":"zqrundelegate it"})).await["ok"], true);
+    assert_eq!(bots.tick_at(now_s() + 7200).await, 1, "the routine fired");
+    wait_for(&hub, "the run's child", |l| l.iter().any(|e| e["$"] == "TaskDelegated")).await;
+    let l = log(&hub); let task = l.iter().find(|e| e["$"] == "TaskDelegated").unwrap(); let child = child_of(&l, &bub).unwrap_or_else(|| panic!("{task}"));
+    assert!(child["id"] == task["child"] && Path::new(child["worktree"].as_str().unwrap()).ends_with(Path::new(&bub).join("threads").join(child["id"].as_str().unwrap())), "{child}");
+    assert!(l.iter().any(|e| e["$"] == "RunSet" && e["thread"] == task["parent"]), "a run started it: {task}");
+    ag.shutdown(); let _ = std::fs::remove_dir_all(&root);
 }

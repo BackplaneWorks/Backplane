@@ -12,6 +12,10 @@
     "threadId": {
      "type": "string",
      "description": "The thread to report on (default: this one)."
+    },
+    "model": {
+     "type": "string",
+     "description": "Optional model id to evaluate model-scoped allowance windows and holds for (prevents leaking the calling thread model across providers)."
     }
    },
    "required": []
@@ -141,11 +145,15 @@
     },
     "project": {
      "type": "string",
-     "description": "Bots only, and required for them: the project's name or id (project_list); the child is a thread of its own there that the person can follow."
+     "description": "Bots only: the project's name or id (project_list); left out, the child is the bot's own thread."
     },
     "account": {
      "type": "string",
      "description": "The account to run on: its id, email or label (account_list shows them), or default for the CLI's own login. Claude and Codex only; it decides the provider when none is given."
+    },
+    "read_only": {
+     "type": "boolean",
+     "description": "Pin the child thread in Backplane's design-file review mode (refuses design-file writes through Backplane tools and applies Claude deny rules across turns until the person clicks Allow edits; inherited by delegated sub-tasks; not an OS-level shell sandbox on other runtimes; default: false)."
     }
    },
    "required": [
@@ -273,7 +281,7 @@
  },
  {
   "name": "thread_launch",
-  "description": "Launch a continuing subthread (optional provider/model/effort/speed, remote `machine`). Reports arrive automatically on turn end or ask (end turn instead of polling; `report: false` disables). Use `subthread: false` only when explicitly requested. Bots must pass `project`; call `model_list` for loose model names.",
+  "description": "Launch a continuing subthread (optional provider/model/effort/speed, remote `machine`). Reports arrive automatically on turn end or ask (end turn instead of polling; `report: false` disables). Use `subthread: false` only when explicitly requested. A bot leaves `project` out for work of no project (travel, shopping, research, errands): the thread is then its own, listed under it, with the browser, web, shell and files. Call `model_list` for loose model names.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -311,7 +319,7 @@
     },
     "project": {
      "type": "string",
-     "description": "The project's name, id or key (default: this thread's; bots must give one); on another machine its <link>~<id> from machine_list. A key, remote or name of a project on another machine starts it there."
+     "description": "The project's name, id or key (default: this thread's; a bot's launch without one is the bot's own thread); on another machine its <link>~<id> from machine_list. A key, remote or name of a project on another machine starts it there."
     },
     "machine": {
      "type": "string",
@@ -320,6 +328,10 @@
     "account": {
      "type": "string",
      "description": "The account to run on: its id, email or label (account_list shows them), or default for the CLI's own login. Claude and Codex only; it decides the provider when none is given."
+    },
+    "read_only": {
+     "type": "boolean",
+     "description": "Pin the thread in Backplane's design-file review mode (refuses design-file writes through Backplane tools and applies Claude deny rules across turns until the person clicks Allow edits; local launches only; not an OS-level shell sandbox on other runtimes; default: false)."
     }
    },
    "required": [
@@ -425,7 +437,7 @@
  },
  {
   "name": "viewer_show",
-  "description": "Show a file in the user's Backplane viewer panel (displays to the user and returns UI state, NOT image pixels — use `viewer_render` or pass `render: true` for PNG pixels). Follows `.kicad_pcb` (Board/3d), `.kicad_sch` (Schematic), and `.step`/`.stp`/`.glb` (Mech) live.",
+  "description": "Show a file in the user's Backplane viewer panel (displays to the user and returns UI state, NOT image pixels — use `viewer_render` or pass `render: true` for PNG pixels). Follows `.kicad_pcb` (Board/3d), `.kicad_sch` (Schematic), and `.step`/`.stp`/`.glb` (Mech) live. Set `asked: true` only when the person asked to see it: else a model they are looking at stays, and the answer says `opened: false`.",
   "inputSchema": {
    "type": "object",
    "properties": {
@@ -440,6 +452,10 @@
     "render": {
      "type": "boolean",
      "description": "Also render PNGs for the agent to inspect (equivalent to calling viewer_render after showing; default false)."
+    },
+    "asked": {
+     "type": "boolean",
+     "description": "The person asked to see this now. Never set it for work you finished on your own."
     }
    },
    "required": [
@@ -449,10 +465,14 @@
  },
  {
   "name": "viewer_render",
-  "description": "Render a KiCad board, schematic, 3D board, or STEP/GLB/STL model to PNGs for your own visual inspection (supports sheet, layers, 3D views, and zoomed component/region focus).",
+  "description": "Render a KiCad board, schematic, 3D board, or STEP/GLB/STL model to PNGs for your own visual inspection (sheet, layers, 3D views, crops). Use review_view for highlighted nets, footprints and callouts. Set review_view.sync_editor to show the focus in the live editor.",
   "inputSchema": {
    "type": "object",
    "properties": {
+    "review_view": {
+     "type": "object",
+     "description": "Highlight nets and footprints on PCB or schematic PNGs. Accepts nets, footprints and layers (string arrays), title, dim_others, show_ratsnest, show_pad_nets, show_courtyards, show_drc, show_legend, focus (auto, board or a bounding box) and callouts [{label,ref}, {label,net} or {label,x,y}] in mm. Set sync_editor=true to focus the live editor."
+    },
     "path": {
      "type": "string",
      "description": "Absolute path to .kicad_sch, .kicad_pcb, .step/.stp, .glb, or .stl."

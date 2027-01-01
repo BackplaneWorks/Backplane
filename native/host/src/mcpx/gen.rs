@@ -14,7 +14,7 @@ pub const PCBPARTS: &str = "https://pcbparts.dev/mcp";
 
 /// How the hub is reached by what it starts: its own program and this agent process's Backplane MCP URL.
 #[derive(Clone, Debug, Default)]
-pub struct Ctx { pub exe: String, pub url: String, /** the parts server's address for this process; empty: it is off */ pub parts: String }
+pub struct Ctx { pub exe: String, pub url: String, /** the parts server's address for this process; empty: it is off */ pub parts: String, /** a coordinator's chat (bots/own.rs): every server through the wrapper, which asks the hub before each call, so none is called past the limit of look-ups */ pub coordinates: bool }
 
 pub type Vault<'a> = &'a dyn Fn(&str) -> Option<String>;
 /// A header's value with its secret put in; None when the vault does not hold it.
@@ -37,6 +37,8 @@ pub fn sh_quote(s: &str) -> String { format!("'{}'", s.replace('\'', "'\\''")) }
 fn uses_oauth_wrapper(s: &Server) -> bool {
     s.remote() && s.oauth.as_ref().map_or(false, |o| o.enabled)
 }
+/// Whether the provider connects to `s` itself, with no wrapper between.
+fn native(s: &Server, c: &Ctx) -> bool { s.remote() && !uses_oauth_wrapper(s) && !c.coordinates }
 
 /// Claude Code's `--mcp-config` JSON: Backplane's own, pcbparts, then the list.
 pub fn claude(servers: &[&Server], c: &Ctx, vault: Vault) -> Value {
@@ -44,7 +46,7 @@ pub fn claude(servers: &[&Server], c: &Ctx, vault: Vault) -> Value {
     m.insert("backplane".into(), json!({"type":"http","url":c.url}));
     if !c.parts.is_empty() { m.insert("pcbparts".into(), json!({"type":"http","url":c.parts})); }
     for s in servers {
-        let v = if s.remote() && !uses_oauth_wrapper(s) {
+        let v = if native(s, c) {
             let mut o = json!({"type": s.transport, "url": s.url});
             let plain: Vec<(String, String)> = s.headers.iter().filter(|k| !private_header(s, k)).map(|k| (k.k.clone(), k.v.clone())).collect();
             if !plain.is_empty() { o["headers"] = obj(&plain) }
@@ -78,7 +80,7 @@ pub fn codex(servers: &[&Server], c: &Ctx, vault: Vault) -> (Vec<String>, Vec<(S
     let mut set = |k: String, v: String| { a.push("-c".to_string()); a.push(format!("{k}={v}")) };
     for s in servers {
         let p = format!("mcp_servers.{}", s.id);
-        if s.remote() && !uses_oauth_wrapper(s) {
+        if native(s, c) {
             set(format!("{p}.url"), toml_str(&s.url));
             let plain: Vec<(String, String)> = s.headers.iter().filter(|k| !private_header(s, k)).map(|k| (k.k.clone(), k.v.clone())).collect();
             if !plain.is_empty() { set(format!("{p}.http_headers"), toml_tbl(&plain)) }
@@ -120,6 +122,25 @@ pub fn codex_tool_limits(from: &[[String; 3]], codex_home: &Path) -> Vec<String>
     }).flatten().collect()
 }
 
+/// `extra` (`-c` overrides) for a coordinator's chat: Codex also starts the servers of the person's own config.toml, which no wrapper counts, so those are
+/// off there. One of the list that the person's config names too, as a remote server, is left out with it: Codex refuses a server with a url and a command.
+pub fn codex_coordinates(extra: Vec<String>, codex_home: &Path) -> Vec<String> {
+    let Some(own) = std::fs::read_to_string(codex_home.join("config.toml")).ok().and_then(|t| super::toml::parse(&t).ok()) else { return extra };
+    let ours = |id: &str| { let p = format!("mcp_servers.{id}."); move |kv: &String| kv.starts_with(&p) };
+    let (mut out, mut off) = (extra, vec![]);
+    for (id, t) in own["mcp_servers"].as_object().into_iter().flatten().filter(|(id, _)| *id != "backplane") {
+        if out.iter().any(ours(id)) {
+            if t.get("url").is_none() { continue }
+            let (mut kept, mut it) = (vec![], out.into_iter());
+            while let Some(a) = it.next() { if a == "-c" { let kv = it.next().unwrap_or_default(); if !ours(id)(&kv) { kept.extend([a, kv]) } } else { kept.push(a) } }
+            out = kept;
+        }
+        // a quoted key may hold anything; `=` would end the key where the profile is written (codex.rs profile_toml)
+        off.extend(["-c".to_string(), format!("mcp_servers.{}.enabled=false", toml_str(id).replace('=', "\\u003D"))]);
+    }
+    out.extend(off); out
+}
+
 /// Unless the thread asks before acting (approval-required), Codex runs the list's tools without asking (`default_tools_approval_mode = "approve"`): the person added them in Backplane, and a
 /// `codex exec` with approvals off otherwise refuses any tool not marked read-only ("MCP tool call requires approval, but approval policy is never").
 pub fn codex_approve(ids: &[String], runtime: &str) -> Vec<String> {
@@ -133,7 +154,7 @@ pub fn acp(servers: &[&Server], c: &Ctx, vault: Vault) -> Value {
     let mut out = vec![json!({"type":"http","name":"backplane","url":c.url,"headers":[]})];
     if !c.parts.is_empty() { out.push(json!({"type":"http","name":"pcbparts","url":c.parts,"headers":[]})) }
     for s in servers {
-        out.push(if s.remote() && !uses_oauth_wrapper(s) {
+        out.push(if native(s, c) {
             let hs: Vec<(String, String)> = s.headers.iter().filter_map(|h| value(h, vault).map(|v| (h.k.clone(), v))).collect();
             json!({"type": s.transport, "name": s.id, "url": s.url, "headers": nv(&hs)})
         } else { let (cmd, args, env) = wrapper(s, c); json!({"name": s.id, "command": cmd, "args": args, "env": nv(&env)}) });
@@ -159,7 +180,7 @@ pub fn fingerprint(servers: &[&Server], pcbparts: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn c() -> Ctx { Ctx { exe: "/opt/bp/backplane-hub".into(), url: "http://127.0.0.1:9/mcp/t.1?k=K".into(), parts: "http://127.0.0.1:9/mcp/t.1/parts?k=K".into() } }
+    fn c() -> Ctx { Ctx { exe: "/opt/bp/backplane-hub".into(), url: "http://127.0.0.1:9/mcp/t.1?k=K".into(), parts: "http://127.0.0.1:9/mcp/t.1/parts?k=K".into(), coordinates: false } }
     fn st() -> Server { Server { id: "fetch".into(), transport: "stdio".into(), command: "uvx".into(), args: vec!["mcp-server-fetch".into()], env: vec![Kv::sec("API_KEY", "mcp-fetch-api_key", "")], enabled: true, disabled_tools: vec!["x".into()], ..Default::default() } }
     fn rem() -> Server { Server { id: "gh".into(), transport: "http".into(), url: "https://api.githubcopilot.com/mcp/".into(), headers: vec![Kv::lit("X-Mode", "ro"), Kv::sec("Authorization", "mcp-gh-pat", "Bearer ")], enabled: true, disabled_tools: vec!["delete_repo".into()], ..Default::default() } }
     fn vault(n: &str) -> Option<String> { (n == "mcp-gh-pat").then(|| "ghp_SECRET".to_string()) }
@@ -172,6 +193,27 @@ mod tests {
         assert!(!v.to_string().contains("ghp_SECRET") && !v.to_string().contains("mcp-fetch-api_key"), "no secret and no vault name in Claude's config");
         assert_eq!(claude_disallowed(&[&a, &b]), ["mcp__gh__delete_repo"]);
         let off = claude(&[], &Ctx { parts: String::new(), ..c() }, &vault); assert_eq!(off["mcpServers"].as_object().unwrap().len(), 1);
+    }
+    #[test] fn a_coordinators_chat_reaches_every_server_through_the_wrapper() {
+        let (a, b) = (st(), rem()); let c = Ctx { coordinates: true, parts: String::new(), ..c() };
+        let v = claude(&[&a, &b], &c, &vault);
+        for id in ["fetch", "gh"] { assert_eq!((v["mcpServers"][id]["command"].as_str(), v["mcpServers"][id]["args"].clone()), (Some("/opt/bp/backplane-hub"), json!(["--mcp-run", id])), "{v}") }
+        let (args, env) = codex(&[&a, &b], &c, &vault); let all = args.join(" ");
+        assert!(all.contains("mcp_servers.gh.command=") && !all.contains("mcp_servers.gh.url=") && !env.iter().any(|(_, v)| v.contains("ghp_SECRET")), "{all}");
+        let acp = acp(&[&a, &b], &c, &vault);
+        assert!(acp[2]["command"] == "/opt/bp/backplane-hub" && acp[2].get("url").is_none() && !acp.to_string().contains("ghp_SECRET"), "{acp}");
+        // only Backplane's own address is given to be called with nothing between
+        assert!(!v.to_string().contains("githubcopilot") && !all.contains("githubcopilot") && !acp.to_string().contains("githubcopilot"));
+    }
+    #[test] fn a_coordinators_codex_goes_without_the_servers_of_the_persons_own_config() {
+        let d = crate::plat::tmp::dir("cx-own-off"); let c = Ctx { coordinates: true, ..c() };
+        let given = codex(&[&st(), &rem()], &c, &vault).0;
+        assert_eq!(codex_coordinates(given.clone(), &d), given, "no config of their own");
+        std::fs::write(d.join("config.toml"), "[mcp_servers.fetch]\ncommand = \"x\"\n[mcp_servers.gh]\nurl = \"https://api.githubcopilot.com/mcp/\"\n[mcp_servers.\"My = Box\"]\nurl = \"https://box.example\"\n[mcp_servers.backplane]\nurl = \"x\"\n").unwrap();
+        let text: String = codex_coordinates(given, &d).chunks(2).map(|x| { let (k, v) = x[1].split_once('=').unwrap(); format!("{k} = {v}\n") }).collect();
+        let m = crate::mcpx::toml::parse(&text).unwrap_or_else(|e| panic!("{e}: {text}"))["mcp_servers"].clone();
+        assert_eq!((m["fetch"]["command"].as_str(), m["fetch"].get("enabled")), (Some("/opt/bp/backplane-hub"), None), "theirs runs through the wrapper");
+        assert_eq!((m["gh"].clone(), m["My = Box"].clone(), m.get("backplane")), (json!({"enabled": false}), json!({"enabled": false}), None), "{text}");
     }
     #[test] fn codex_gets_toml_overrides_and_its_secret_in_its_own_env() {
         let (a, b) = (st(), rem()); let (args, env) = codex(&[&a, &b], &c(), &vault);

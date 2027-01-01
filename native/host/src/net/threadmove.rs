@@ -1175,6 +1175,7 @@ async fn move_local_thread(
 
     let is_chat = project.is_empty()
         || project == crate::sidebar::CHATS
+        || crate::bots::own::owned(&project) // (its bot is not there: it goes on as a chat)
         || project == crate::sidebar::SCRATCH;
     let (project_title, project_root) = {
         let m = hub.model().await;

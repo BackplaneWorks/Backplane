@@ -18,6 +18,7 @@ export type Plain =
   | "attachment.get"
   | "bot.create"
   | "bot.delete"
+  | "bot.mode"
   | "bot.memory.conflicts"
   | "bot.tasks.act"
   | "bot.tasks.get"

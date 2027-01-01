@@ -160,7 +160,10 @@ fn plan_inner(f: &Fold, at: u64, id: &Value, method: &str, p: &Value, cx: &Ctx) 
             if !f.threads.get(&th).map_or(false, |t| t.pinned) && !f.nav(&th).pinned.is_empty() { ev.push(json!({"$":"ThreadOrdered","id":th,"section":"pinned","key":"","at":at})) }
             done(ev, id) }
         "thread.unpin" => done(vec![json!({"$":"ThreadPinned","id":th,"pinned":false,"at":at})], id),
-        "thread.unarchive" => done(vec![json!({"$":"ThreadArchived","id":th,"archived":false,"at":at})], id),
+        // (Archive settles: what brings the thread back undoes that too)
+        "thread.unarchive" => { let mut ev = vec![json!({"$":"ThreadArchived","id":th,"archived":false,"at":at})];
+            if f.threads.get(&th).is_some_and(|t| t.forced == 1 || t.settled_at > t.unsettled_at) { ev.push(json!({"$":"ThreadUnsettled","id":th,"at":at})) }
+            done(ev, id) }
         // a rename: the title trimmed; a blank one changes nothing (Rename.changes)
         "thread.rename" => { let t = s(p, "title", ""); let t = t.trim(); done(if t.is_empty() || th.is_empty() { vec![] } else { vec![json!({"$":"ThreadRenamed","id":th,"title":t,"at":at}), json!({"$":"SettingSet","key":format!("title.person.{th}"),"value":"1","at":at})] }, id) } // the person's own title: no titler replaces it
         "thread.delete" => {
@@ -543,12 +546,13 @@ fn cancel_buy(f: &Fold, at: u64, id: &Value, th: &str, p: &Value, cb: &CancelBuy
 fn fork(f: &Fold, at: u64, id: &Value, src: &str, cx: &Ctx) -> Option<Plan> {
     let Some(t) = f.threads.get(src) else { return Some(Plan { events: vec![], reply: err(id, "no such thread"), stop: None, wt: None, scratch: None, chat: None, act: None }) };
     let n = f.n(); let th = hub_id("t", at, n);
-    let scratch = t.project == "scratch"; let chat = t.project == crate::sidebar::CHATS; let root = f.projects.get(&t.project).map(|x| x.root.clone()).unwrap_or_default();
-    let env = if scratch || chat || t.worktree.is_empty() { "local" } else { "worktree" };
+    let scratch = t.project == "scratch"; let chat = t.project == crate::sidebar::CHATS; let owned = crate::bots::own::owned(&t.project) && !t.worktree.is_empty(); let root = f.projects.get(&t.project).map(|x| x.root.clone()).unwrap_or_default();
+    let env = if scratch || chat || owned || t.worktree.is_empty() { "local" } else { "worktree" };
     let why = format!("This thread is a fork of \"{}\" ({src}). You continue its work from where it stands; its conversation so far, oldest first:", t.title);
     let model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
     let wt_dir = if scratch { format!("{root}/{th}") }
         else if chat { if f.chats_root.is_empty() { format!("chats/{th}") } else { format!("{}/{th}", f.chats_root) } }
+        else if owned { std::path::Path::new(&t.worktree).with_file_name(&th).to_string_lossy().into_owned() } // a folder of its own beside it (bots/own.rs)
         else { String::new() };
     let mut ev = vec![
         json!({"$":"ThreadCreated","id":th,"project":t.project,"title":format!("Fork: {}", t.title),"env":env,"branch":"","worktree":wt_dir,"provider":t.provider,"model":model,"at":at})];
@@ -564,7 +568,7 @@ fn fork(f: &Fold, at: u64, id: &Value, src: &str, cx: &Ctx) -> Option<Plan> {
     if !scratch && !chat && t.worktree.is_empty() {
         ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("g", at, n),"tone":"info","kind":"git","summary":format!("working in the project folder with \"{}\" (no worktree of its own): its edits change the same files", t.title),"at":at}));
     }
-    let wt = (!scratch && !chat && !t.worktree.is_empty()).then(|| (th.clone(), root, "fork".to_string(), src.to_string(), Default::default()));
+    let wt = (!scratch && !chat && !owned && !t.worktree.is_empty()).then(|| (th.clone(), root, "fork".to_string(), src.to_string(), Default::default()));
     Some(Plan { events: ev, reply: made(id, &th), stop: None, wt, scratch: scratch.then(|| th.clone()), chat: chat.then(|| th.clone()), act: None })
 }
 

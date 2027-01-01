@@ -7637,3 +7637,15 @@ routine.zone.unknown = No se reconoce la zona horaria «{zone}». Elige otra zon
 settings.update.unchecked = Aún no se han buscado actualizaciones.
 
 settings.restore.skipped = Algunos ajustes no eran válidos o compatibles. Se omitieron {count} entradas.
+
+web.bots.more = {n} más
+
+gpui.bots.mode = Navegador, terminal, investigación y CAD
+
+gpui.bots.mode.own = En hilos del bot
+
+gpui.bots.mode.chat = En este chat
+
+bots.mode.do.own = Hacer el trabajo largo en sus propios hilos
+
+bots.mode.do.chat = Hacer el trabajo largo en este chat

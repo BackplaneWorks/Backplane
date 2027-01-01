@@ -523,9 +523,12 @@ impl Mcp {
     /// The initial provider payload. Discovery and authorization use the complete
     /// thread-specific catalog, including tools omitted from this projection.
     pub async fn list_tools(&self, ag: &Arc<Agents>, thread: &str) -> Vec<Value> {
-        let (tools, compact, kicad) = self.catalog(ag, thread, LISTED).await;
+        let (mut tools, compact, kicad) = self.catalog(ag, thread, LISTED).await;
+        // a coordinator's chat is not offered what it does not run (bots/own.rs); a call that comes all the same gets the launch instead (gate.rs)
+        let coordinates = ag.world().await.coordinates(thread);
+        if coordinates { tools.retain(|t| crate::bots::own::heavy(sv(t, "name")).is_none()); always_load(&mut tools, "thread_launch"); }
         if !compact { return tools }
-        let parts = match crate::mcpx::svc::get() { Some(m) => m.pcbparts().await, None => true };
+        let parts = match crate::mcpx::svc::get() { Some(m) => m.pcbparts().await, None => true } && !coordinates;
         super::discovery::initial(tools, kicad, parts)
     }
 
@@ -548,7 +551,7 @@ impl Mcp {
             let model = crate::settings::models::sanitize_model_now(&prov, &raw_model);
             let kept = w.setting(&super::pick::key(thread)).to_string();
             let tier = super::tier::ModelTier::classify(&prov, super::pick::Pick::read(&kept).runs(&prov, &model), &w.setting(super::tier::SETTING_TIER), &w.setting(super::tier::SETTING_FRONTIER_MODELS));
-            let is_bot = !w.bot(thread).is_empty();
+            let is_bot = !w.bot(thread).is_empty() || w.place_bot(thread).is_some();
             (cwd, tier, is_bot, th_hw, th_title, super::discovery::compact(&prov), prov == "claude", kept, t.is_some_and(|t| !t.session.is_empty()))
         };
         // the folder is never looked at here: this runs before every tool, and most of them need nothing of it
@@ -618,7 +621,10 @@ impl Mcp {
                 let sid = sv(&p, "id");
                 let r = match m { "backplane/mcp_spec" => x.spec(thread, sid).await, "backplane/mcp_headers" => x.headers(thread, sid, sv(&p, "url")).await,
                     "backplane/mcp_auth_refresh" => x.auth_for_call(thread, &p, !gen.is_empty()).await,
-                    "backplane/mcp_may" => Ok(x.may(thread, sid, sv(&p, "tool")).await),
+                    "backplane/mcp_may" => match x.may(thread, sid, sv(&p, "tool")).await {
+                        v if v["no"].is_string() => Ok(v),
+                        v => Ok(ag.coordinator_lookup(thread, sv(&p, "tool")).await.map_or(v, |no| json!({"no": no}))),
+                    },
                     "backplane/mcp_used" => { x.used(sid, sv(&p, "tool"), p["ok"] != false, sv(&p, "error")); Ok(json!({})) }
                     "backplane/mcp_failed" => { x.failed(sid, sv(&p, "error"), sv(&p, "stderr")); Ok(json!({})) }
                     _ => Err("unknown method".to_string()) };
