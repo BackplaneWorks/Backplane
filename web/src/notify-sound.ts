@@ -2,6 +2,8 @@
 // Coalesces bursts with a 3-second cooldown, never chimes on initial hydration/reconnect,
 // and handles browser autoplay restrictions gracefully.
 
+import type { AlertCoordinator } from "./alert-coord";
+
 export interface NeedsSectionLike {
   id?: string;
   rows?: Array<{ id?: string }>;
@@ -32,6 +34,9 @@ export class NeedsSoundTracker {
   private lastPlayedMs = -Infinity;
   private enabled = true;
   private readonly cooldownMs: number;
+  /** The questions of the last list, and those of them that were news: thread or room, without the hub's name. */
+  public listed: string[] = [];
+  public news: string[] = [];
 
   constructor(cooldownMs = NOTIFY_SOUND_COOLDOWN_MS) {
     this.cooldownMs = cooldownMs;
@@ -62,6 +67,7 @@ export class NeedsSoundTracker {
   public observeSections(sections: NeedsSectionLike[] | null | undefined, nowMs = Date.now()): boolean {
     if (!Array.isArray(sections)) return false;
     const { told } = this;
+    const bare = (id: string): string => id.slice(id.lastIndexOf("|") + 1); // a row is named hub|thread
     this.told = new Set();
     const next = new Set<string>();
     for (const s of sections) {
@@ -70,30 +76,27 @@ export class NeedsSoundTracker {
         if (typeof r.id === "string" && r.id.length > 0) next.add(r.id);
       }
     }
+    this.listed = [...next].map(bare);
+    this.news = [];
     if (!this.hydrated || this.rebasePending) {
       this.hydrated = true;
       this.rebasePending = false;
       this.seen = next;
       return false;
     }
-    let added = false;
-    for (const id of next) {
-      if (!this.seen.has(id) && !told.has(id.slice(id.lastIndexOf("|") + 1))) { // a row is named hub|thread
-        added = true;
-        break;
-      }
-    }
+    this.news = [...next].filter((id) => !this.seen.has(id)).map(bare).filter((id) => !told.has(id));
     this.seen = next;
-    if (!added) return false;
+    if (!this.news.length) return false;
     return this.takeSlot(nowMs);
   }
 
   /** Observe an incoming notify frame. Returns true iff sound is enabled and cooldown allows. */
   public observeNotifyFrame(frame: { sound?: unknown; kind?: unknown; ask?: unknown; thread?: unknown; room?: unknown }, nowMs = Date.now()): boolean {
     if (frame.sound === false) return false;
-    if (frame.ask || frame.kind === "ask" || frame.kind === "needs_you") {
-      for (const id of [frame.thread, frame.room]) if (typeof id === "string" && id) this.told.add(id);
-    }
+    this.news = frame.ask || frame.kind === "ask" || frame.kind === "needs_you"
+      ? [frame.thread, frame.room].filter((id): id is string => typeof id === "string" && id !== "")
+      : [];
+    for (const id of this.news) this.told.add(id);
     return this.takeSlot(nowMs);
   }
 
@@ -116,7 +119,7 @@ export function playsPlainly(): boolean {
  * which WebKit wants opened in a gesture; so does any browser that refuses the element.
  * An awake context renders silence some 290 times a second, in a hidden tab too, so it sleeps whenever nothing plays. */
 export class NotifySoundPlayer {
-  private readonly tracker = new NeedsSoundTracker();
+  private readonly tracker: NeedsSoundTracker;
   private ctx: AudioContext | null = null;
   private buffer: AudioBuffer | null = null;
   private loading: Promise<AudioBuffer | null> | null = null;
@@ -131,6 +134,11 @@ export class NotifySoundPlayer {
   private spare: HTMLAudioElement | null = null;
   private restTimer: ReturnType<typeof setTimeout> | null = null;
   private volumePct = 100;
+
+  /** `coord` lets one tab ring for all (alert-coord.ts) and keeps the cooldown for them; without it this tab rings by itself. */
+  constructor(private readonly coord?: Pick<AlertCoordinator, "sound" | "listed">) {
+    this.tracker = new NeedsSoundTracker(coord ? 0 : NOTIFY_SOUND_COOLDOWN_MS);
+  }
 
   public setEnabled(on: boolean): void {
     this.tracker.setEnabled(on);
@@ -158,16 +166,21 @@ export class NotifySoundPlayer {
   }
 
   public onSections(sections: NeedsSectionLike[] | null | undefined): void {
-    if (this.tracker.observeSections(sections)) {
-      void this.playNow();
-    }
+    const news = this.tracker.observeSections(sections);
+    this.coord?.listed(this.tracker.listed);
+    if (news) this.ring(true);
   }
 
   public onNotifyFrame(frame: { sound?: unknown; soundVolume?: unknown; [k: string]: unknown }): void {
     if (typeof frame.soundVolume === "number") this.setVolume(frame.soundVolume);
-    if (this.tracker.observeNotifyFrame(frame)) {
-      void this.playNow();
-    }
+    if (this.tracker.observeNotifyFrame(frame)) this.ring(false);
+  }
+
+  private ring(fromList: boolean): void {
+    if (this.volumePct <= 0) return; // silent: leave it to a tab that is not
+    const play = (): void => { void this.playNow(); };
+    if (this.coord) this.coord.sound({ ids: this.tracker.news, fromList, able: this.unlocked }, play);
+    else play();
   }
 
   /** Preview sound immediately (Settings -> Test sound), bypassing mute and cooldown. */
