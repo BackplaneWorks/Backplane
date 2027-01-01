@@ -102,11 +102,11 @@ fn lost(d: &str, top: &str, root: &str) -> String {
     format!("this thread's worktree {d} has lost its own .git, and git takes it for a part of {top}. No file was changed. To mend it: `git -C {root} worktree repair`")
 }
 #[cfg(all(test, unix))] #[test] fn the_command_that_mends_a_worktree_works_as_it_is_printed() {
-    let d = crate::plat::tmp::dir("lost-names"); let git = |at: &Path, a: &[&str]| { let o = std::process::Command::new("git").arg("-C").arg(at).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap(); assert!(o.status.success(), "{a:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8(o.stdout).unwrap() };
+    let d = crate::plat::tmp::dir("lost-names"); let git = |at: &Path, a: &[&str]| { let o = crate::proc::std_cmd(crate::proc::Kind::Local, "git").arg("-C").arg(at).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap(); assert!(o.status.success(), "{a:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8(o.stdout).unwrap() };
     for name in ["plain", "with a space", "größe 板", "it's $HOME"] {
         let root = d.join(name); std::fs::create_dir(&root).unwrap(); git(&root, &["init", "-q", "-b", "main"]); git(&root, &["commit", "-q", "--allow-empty", "-m", "i"]); let w = root.join("w t"); git(&root, &["worktree", "add", "-q", "--detach", "w t"]);
         std::fs::remove_file(w.join(".git")).unwrap(); let said = lost(&w.to_string_lossy(), &root.to_string_lossy(), &root.to_string_lossy()); let run = said.split('`').nth(1).unwrap();
-        let o = std::process::Command::new("sh").args(["-c", run]).current_dir("/").output().unwrap(); assert!(o.status.success(), "{run}: {}", String::from_utf8_lossy(&o.stderr));
+        let o = crate::proc::std_cmd(crate::proc::Kind::Local, "sh").args(["-c", run]).current_dir("/").output().unwrap(); assert!(o.status.success(), "{run}: {}", String::from_utf8_lossy(&o.stderr));
         assert_eq!(std::fs::canonicalize(git(&w, &["rev-parse", "--show-toplevel"]).trim_end()).unwrap(), std::fs::canonicalize(&w).unwrap(), "{run}");
     }
 }
