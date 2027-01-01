@@ -1,25 +1,16 @@
 import SwiftUI
 
-/// Redesigned Executive Focus (Chief of Staff) screen built on DesignKit:
-/// - No grey outlined boxes-in-boxes: Kit.ground + .kitCard() + Kit.well for staged previews.
-/// - All touch targets >= 44 pt (fixes the 30 pt DButton(compact: true) buttons in DataFocusView).
-/// - What needs action (Decisions) sits immediately under the Brief; secondary actions stay discoverable
-///   with clean hierarchy and full accessibility identifiers.
+/// Redesigned Executive Focus & Chief-of-Staff screen built on DesignKit.
+/// Driven 100% by the hub's `focus.*` RPCs. Replaces 30 pt boxed buttons with 44 pt KitButton
+/// actions, native overflow menus, and clean Kit.card surfaces on Kit.ground.
 struct HomeFocusView: View {
     let client: DataClient
 
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var loading = true
     @State private var errorMessage: String?
-    @State private var enabled = false
-    @State private var soloCalendar = false
-    @State private var rhythm = "adaptive"
+    @State private var snapshot = HomeFocusSnapshot()
     @State private var briefTab = "morning"
-    @State private var pillars: [[String: Any]] = []
-    @State private var decisions: [[String: Any]] = []
-    @State private var radar: [[String: Any]] = []
-    @State private var morningBrief: [String: Any]?
-    @State private var eodSweep: [String: Any]?
     @State private var actionTick = 0
     @State private var errorTick = 0
 
@@ -27,87 +18,73 @@ struct HomeFocusView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: Kit.Space.large) {
-                    if let err = errorMessage, !err.isEmpty {
-                        errorBanner(err)
+                    errorBanner
+                    guardrailStrip
+                    briefSection.id("brief")
+                    if !snapshot.decisions.isEmpty {
+                        decisionsSection.id("decisions")
+                        pillarsSection.id("pillars")
+                    } else {
+                        pillarsSection.id("pillars")
+                        decisionsSection.id("decisions")
                     }
-
-                    guardrailLine
-
-                    briefCard
-                        .id("brief")
-
-                    decisionsSection
-                        .id("decisions")
-
-                    pillarsSection
-                        .id("pillars")
-
-                    radarSection
-                        .id("radar")
+                    radarSection.id("radar")
                 }
                 .padding(.horizontal, Kit.Space.gutter)
                 .padding(.vertical, Kit.Space.medium)
             }
-            .background(Kit.ground)
+            .background(Kit.ground.ignoresSafeArea())
+            .refreshable { await reload() }
             .navigationTitle(Tr.t("Executive Focus"))
             .navigationBarTitleDisplayMode(.large)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    KitIconButton(symbol: "arrow.clockwise", label: Tr.t("Refresh"), tint: Kit.ink) {
+                    KitIconButton(symbol: "arrow.clockwise", label: Tr.t("Refresh"), tint: Kit.secondary) {
                         Task { await reload() }
                     }
                     .accessibilityIdentifier("focus.refresh")
                 }
             }
+            .task { await initialLoad(proxy: proxy) }
             .kitHaptic(.sent, trigger: actionTick)
             .kitHaptic(.failed, trigger: errorTick)
-            .task {
-                #if DEBUG
-                let mode = ProcessInfo.processInfo.environment["BACKPLANE_FOCUS_SCROLL"] ?? ""
-                if mode == "eod" { briefTab = "eod" }
-                #endif
-                await reload()
-                #if DEBUG
-                let scrollTarget = ProcessInfo.processInfo.environment["BACKPLANE_FOCUS_SCROLL"] ?? ""
-                if scrollTarget == "decisions" || scrollTarget == "radar" {
-                    try? await Task.sleep(for: .milliseconds(350))
-                    proxy.scrollTo(scrollTarget, anchor: .top)
-                }
-                #endif
+        }
+    }
+
+    @ViewBuilder private var errorBanner: some View {
+        if let err = errorMessage, !err.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
+                Image(systemName: KitStatus.failed.symbol)
+                    .foregroundStyle(Kit.bad)
+                Text(verbatim: err)
+                    .font(Kit.TypeRole.detail)
+                    .foregroundStyle(Kit.bad)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .kitCard(padding: Kit.Space.medium)
+            .accessibilityIdentifier("focus.error")
         }
     }
 
-    private func errorBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: Kit.Space.small) {
-            Image(systemName: KitStatus.failed.symbol)
-                .foregroundStyle(Kit.bad)
-                .accessibilityHidden(true)
-            Text(verbatim: message)
-                .font(Kit.TypeRole.detail)
-                .foregroundStyle(Kit.bad)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .kitCard(padding: Kit.Space.medium, corner: Kit.Corner.inner)
-        .accessibilityIdentifier("focus.error")
-    }
-
-    private var guardrailLine: some View {
+    private var guardrailStrip: some View {
         VStack(alignment: .leading, spacing: Kit.Space.tight) {
             Text(Tr.t("Chief of Staff"))
                 .font(Kit.TypeRole.meta.weight(.semibold))
                 .foregroundStyle(Kit.accent)
-            Text(Tr.t(soloCalendar
+            Text(Tr.t(snapshot.soloCalendar
                       ? "Guardrails: emails & external invites staged · solo blocks on"
                       : "Guardrails: emails & external invites staged"))
                 .font(Kit.TypeRole.detail)
                 .foregroundStyle(Kit.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("focus.guardrails")
     }
 
-    private var briefCard: some View {
+    // MARK: Brief & EOD Sweep
+
+    private var briefSection: some View {
         VStack(alignment: .leading, spacing: Kit.Space.medium) {
             Picker("", selection: $briefTab) {
                 Text(Tr.t("Morning Brief")).tag("morning")
@@ -117,62 +94,48 @@ struct HomeFocusView: View {
             .accessibilityIdentifier("focus.brief.picker")
 
             if briefTab == "morning" {
-                morningBriefSection
+                morningBriefBody
             } else {
-                eodSweepSection
+                eodSweepBody
             }
         }
         .kitCard()
     }
 
-    @ViewBuilder
-    private var morningBriefSection: some View {
-        if let mb = morningBrief {
-            let summary = mb["summary"] as? String ?? ""
-            let movers = mb["topMovers"] as? [[String: Any]] ?? []
-            if !summary.isEmpty {
-                Text(verbatim: summary)
+    @ViewBuilder private var morningBriefBody: some View {
+        if let mb = snapshot.morningBrief {
+            if !mb.summary.isEmpty {
+                Text(verbatim: mb.summary)
                     .font(Kit.TypeRole.row)
                     .foregroundStyle(Kit.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            ForEach(Array(movers.enumerated()), id: \.offset) { idx, m in
-                let kindStr = m["kind"] as? String ?? ""
-                let detailStr = m["detail"] as? String ?? ""
-                let titleStr = m["title"] as? String ?? ""
-                let pillarStr = m["pillarTitle"] as? String ?? ""
+            ForEach(mb.topMovers) { mover in
                 VStack(alignment: .leading, spacing: Kit.Space.tight) {
-                    if typeSize.isAccessibilitySize {
-                        Text(verbatim: String(format: "%02d · %@", idx + 1, kindStr))
+                    HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
+                        Text(verbatim: String(format: "%02d", mover.index))
                             .font(Kit.TypeRole.meta.weight(.semibold))
                             .monospacedDigit()
                             .foregroundStyle(Kit.accent)
-                        if !detailStr.isEmpty {
-                            Text(verbatim: detailStr)
-                                .font(Kit.TypeRole.meta)
+                        if !mover.kind.isEmpty {
+                            Text(verbatim: mover.kind)
+                                .font(Kit.TypeRole.meta.weight(.medium))
                                 .foregroundStyle(Kit.secondary)
                         }
-                    } else {
-                        HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
-                            Text(verbatim: String(format: "%02d · %@", idx + 1, kindStr))
-                                .font(Kit.TypeRole.meta.weight(.semibold))
+                        Spacer(minLength: Kit.Space.small)
+                        if !mover.detail.isEmpty {
+                            Text(verbatim: mover.detail)
+                                .font(Kit.TypeRole.meta)
                                 .monospacedDigit()
-                                .foregroundStyle(Kit.accent)
-                            Spacer(minLength: Kit.Space.small)
-                            if !detailStr.isEmpty {
-                                Text(verbatim: detailStr)
-                                    .font(Kit.TypeRole.meta)
-                                    .foregroundStyle(Kit.secondary)
-                                    .lineLimit(1)
-                            }
+                                .foregroundStyle(Kit.tertiary)
                         }
                     }
-                    Text(verbatim: titleStr)
+                    Text(verbatim: mover.title)
                         .font(Kit.TypeRole.rowStrong)
                         .foregroundStyle(Kit.ink)
                         .fixedSize(horizontal: false, vertical: true)
-                    if !pillarStr.isEmpty {
-                        Text(verbatim: pillarStr)
+                    if !mover.pillarTitle.isEmpty {
+                        Text(verbatim: mover.pillarTitle)
                             .font(Kit.TypeRole.meta)
                             .foregroundStyle(Kit.secondary)
                     }
@@ -185,80 +148,69 @@ struct HomeFocusView: View {
             Text(Tr.t("No Morning Brief yet today. Tap Morning Brief to synthesize one."))
                 .font(Kit.TypeRole.detail)
                 .foregroundStyle(Kit.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    @ViewBuilder
-    private var eodSweepSection: some View {
-        if let eod = eodSweep {
-            let briefId = eod["id"] as? String ?? ""
-            let summary = eod["summary"] as? String ?? ""
-            let shipped = eod["shipped"] as? [[String: Any]] ?? []
-            let proposals = eod["overnightProposals"] as? [[String: Any]] ?? []
-            if !summary.isEmpty {
-                Text(verbatim: summary)
+    @ViewBuilder private var eodSweepBody: some View {
+        if let eod = snapshot.eodSweep {
+            if !eod.summary.isEmpty {
+                Text(verbatim: eod.summary)
                     .font(Kit.TypeRole.row)
                     .foregroundStyle(Kit.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if !shipped.isEmpty {
-                VStack(alignment: .leading, spacing: Kit.Space.small) {
-                    ForEach(Array(shipped.enumerated()), id: \.offset) { _, s in
-                        let proj = s["project"] as? String ?? ""
-                        let ttl = s["title"] as? String ?? ""
-                        let line = proj.isEmpty ? ttl : "\(proj) · \(ttl)"
+            if !eod.shipped.isEmpty {
+                VStack(alignment: .leading, spacing: Kit.Space.small - Kit.Space.hair) {
+                    ForEach(eod.shipped) { item in
                         HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
                             Image(systemName: KitStatus.done.symbol)
-                                .font(Kit.TypeRole.meta)
+                                .imageScale(.small)
                                 .foregroundStyle(Kit.good)
-                                .accessibilityHidden(true)
-                            Text(verbatim: line)
+                            Text(verbatim: item.displayLabel)
                                 .font(Kit.TypeRole.detail.weight(.medium))
                                 .foregroundStyle(Kit.ink)
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        .padding(Kit.Space.small + Kit.Space.hair)
+                        .padding(.horizontal, Kit.Space.medium)
+                        .padding(.vertical, Kit.Space.small)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
                     }
                 }
             }
-            ForEach(Array(proposals.enumerated()), id: \.offset) { _, pr in
-                overnightCard(briefId: briefId, pr: pr)
+            ForEach(eod.overnightProposals) { proposal in
+                overnightRow(briefId: eod.id, proposal: proposal)
             }
         } else {
             Text(Tr.t("No End-of-Day Sweep yet today. Tap EOD Sweep to summarize shipped work."))
                 .font(Kit.TypeRole.detail)
                 .foregroundStyle(Kit.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func overnightCard(briefId: String, pr: [String: Any]) -> some View {
-        let pid = pr["id"] as? String ?? ""
-        let launched = pr["launchedThreadId"] as? String ?? ""
-        let titleStr = pr["title"] as? String ?? ""
-        let promptStr = pr["prompt"] as? String ?? ""
-        return VStack(alignment: .leading, spacing: Kit.Space.medium) {
-            VStack(alignment: .leading, spacing: Kit.Space.tight) {
-                Text(verbatim: titleStr)
-                    .font(Kit.TypeRole.rowStrong)
-                    .foregroundStyle(Kit.ink)
+    private func overnightRow(briefId: String, proposal: HomeFocusOvernightProposal) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
+            Text(verbatim: proposal.title)
+                .font(Kit.TypeRole.rowStrong)
+                .foregroundStyle(Kit.ink)
+                .fixedSize(horizontal: false, vertical: true)
+            if !proposal.prompt.isEmpty {
+                Text(verbatim: proposal.prompt)
+                    .font(Kit.TypeRole.detail)
+                    .foregroundStyle(Kit.secondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
                     .fixedSize(horizontal: false, vertical: true)
-                if !promptStr.isEmpty {
-                    Text(verbatim: promptStr)
-                        .font(Kit.TypeRole.detail)
-                        .foregroundStyle(Kit.secondary)
-                        .lineLimit(typeSize.isAccessibilitySize ? nil : 3)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
-            if !launched.isEmpty {
+            if proposal.isLaunched {
                 KitStatusLabel(status: .done, word: Tr.t("Running overnight"))
             } else {
                 Button(Tr.t("Run overnight")) {
-                    Task { await runAction("focus.overnight.launch", ["briefId": briefId, "proposalId": pid]) }
+                    Task { await callAndApply("focus.overnight.launch", ["briefId": briefId, "proposalId": proposal.id], recordAction: true) }
                 }
-                .buttonStyle(KitButton(kind: .filled, wide: true))
-                .accessibilityIdentifier("focus.overnight." + pid + ".launch")
+                .buttonStyle(.kitFilled)
+                .accessibilityIdentifier("focus.overnight.\(proposal.id)")
             }
         }
         .padding(Kit.Space.medium)
@@ -266,81 +218,66 @@ struct HomeFocusView: View {
         .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
     }
 
+    // MARK: Decisions Waiting on You
+
     private var decisionsSection: some View {
         VStack(alignment: .leading, spacing: Kit.Space.medium) {
-            KitSectionHeader(title: Tr.t("DECISIONS WAITING ON YOU").capitalized, count: decisions.count)
-
-            if decisions.isEmpty {
+            KitSectionHeader(title: HomeFocusSnapshot.sectionHeading(Tr.t("DECISIONS WAITING ON YOU")), count: snapshot.decisions.count)
+            if snapshot.decisions.isEmpty {
                 Text(Tr.t("Clear queue. No decisions waiting on your sign-off."))
                     .font(Kit.TypeRole.detail)
                     .foregroundStyle(Kit.secondary)
                     .kitCard()
             } else {
-                ForEach(Array(decisions.enumerated()), id: \.offset) { _, d in
+                ForEach(snapshot.decisions) { d in
                     decisionCard(d)
                 }
             }
         }
     }
 
-    private func decisionCard(_ d: [String: Any]) -> some View {
-        let did = d["id"] as? String ?? ""
-        let urgency = d["urgency"] as? String ?? "normal"
-        let kindStr = d["kindLabel"] as? String ?? ""
-        let dueStr = d["dueLabel"] as? String ?? ""
-        let titleStr = d["title"] as? String ?? ""
-        let contextStr = d["context"] as? String ?? ""
-        let guardrail = d["guardrailNote"] as? String ?? ""
-        let parts = stagedPreviewParts(d["stagedAction"] as? [String: Any])
-        let urgent = urgency == "overdue" || urgency == "urgent"
-
-        return VStack(alignment: .leading, spacing: Kit.Space.medium) {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: Kit.Space.tight) {
-                    if !kindStr.isEmpty {
-                        Text(verbatim: kindStr)
-                            .font(Kit.TypeRole.meta.weight(.semibold))
-                            .foregroundStyle(Kit.accent)
-                    }
-                    if !dueStr.isEmpty {
-                        KitStatusLabel(status: urgent ? .needs : .waiting, word: dueStr)
-                    }
-                }
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
-                    if !kindStr.isEmpty {
-                        Text(verbatim: kindStr)
-                            .font(Kit.TypeRole.meta.weight(.semibold))
-                            .foregroundStyle(Kit.accent)
-                    }
-                    Spacer(minLength: Kit.Space.small)
-                    if !dueStr.isEmpty {
-                        KitStatusLabel(status: urgent ? .needs : .waiting, word: dueStr)
-                    }
-                }
-            }
-
-            Text(verbatim: titleStr)
-                .font(Kit.TypeRole.title)
-                .foregroundStyle(Kit.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if !contextStr.isEmpty {
-                mdText(contextStr)
-                    .font(Kit.TypeRole.detail)
-                    .foregroundStyle(Kit.secondary)
-                    .tint(Kit.accent)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            if !parts.head.isEmpty {
-                VStack(alignment: .leading, spacing: Kit.Space.tight) {
-                    mdText(parts.head)
+    private func decisionCard(_ d: HomeFocusDecision) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
+                if !d.kindLabel.isEmpty {
+                    Text(verbatim: d.kindLabel)
                         .font(Kit.TypeRole.meta.weight(.semibold))
-                        .foregroundStyle(Kit.ink)
+                        .foregroundStyle(Kit.accent)
+                }
+                Spacer(minLength: Kit.Space.small)
+                if !d.dueLabel.isEmpty {
+                    KitStatusLabel(status: d.isUrgent ? .needs : .waiting, word: d.dueLabel)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: Kit.Space.tight) {
+                Text(verbatim: d.title)
+                    .font(Kit.TypeRole.title)
+                    .foregroundStyle(Kit.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !d.context.isEmpty {
+                    mdText(d.context)
+                        .font(Kit.TypeRole.detail)
+                        .foregroundStyle(Kit.secondary)
                         .tint(Kit.accent)
-                    if !parts.prose.isEmpty {
-                        Text(verbatim: parts.prose)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+
+            if let staged = d.staged {
+                VStack(alignment: .leading, spacing: Kit.Space.tight) {
+                    HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small - Kit.Space.hair) {
+                        Image(systemName: staged.symbol)
+                            .imageScale(.small)
+                            .foregroundStyle(Kit.secondary)
+                        mdText(staged.head)
+                            .font(Kit.TypeRole.meta.weight(.medium))
+                            .foregroundStyle(Kit.ink)
+                            .tint(Kit.accent)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !staged.prose.isEmpty {
+                        Text(verbatim: staged.prose)
                             .font(Kit.TypeRole.detail)
                             .foregroundStyle(Kit.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -351,187 +288,191 @@ struct HomeFocusView: View {
                 .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
             }
 
-            if !guardrail.isEmpty {
-                Text(verbatim: guardrail)
+            if !d.guardrailNote.isEmpty {
+                Text(verbatim: d.guardrailNote)
                     .font(Kit.TypeRole.meta)
                     .foregroundStyle(Kit.tertiary)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            McpFlow(spacing: Kit.Space.small, align: .leading) {
-                Button(Tr.t("Approve")) {
-                    Task { await runAction("focus.decision.act", ["id": did, "action": "approve"]) }
-                }
-                .buttonStyle(.kitFilled)
-                .accessibilityIdentifier("focus.decision." + did + ".approve")
-
-                Button(Tr.t("Delegate")) {
-                    Task { await runAction("focus.decision.act", ["id": did, "action": "delegate"]) }
-                }
-                .buttonStyle(.kitTinted)
-                .accessibilityIdentifier("focus.decision." + did + ".delegate")
-
-                Button(Tr.t("Snooze")) {
-                    Task { await runAction("focus.decision.act", ["id": did, "action": "snooze"]) }
-                }
-                .buttonStyle(.kitTinted)
-                .accessibilityIdentifier("focus.decision." + did + ".snooze")
-
-                Button(Tr.t("Drop")) {
-                    Task { await runAction("focus.decision.act", ["id": did, "action": "drop"]) }
-                }
-                .buttonStyle(KitButton(kind: .tinted, destructive: true))
-                .accessibilityIdentifier("focus.decision." + did + ".drop")
-            }
+            decisionActions(d)
         }
         .kitCard()
+        .accessibilityIdentifier("focus.decision.\(d.id)")
     }
+
+    @ViewBuilder private func decisionActions(_ d: HomeFocusDecision) -> some View {
+        let approveBtn = Button(Tr.t("Approve")) {
+            Task { await callAndApply("focus.decision.act", ["id": d.id, "action": "approve"], recordAction: true) }
+        }
+        .buttonStyle(KitButton(kind: .filled, wide: typeSize.isAccessibilitySize))
+        .accessibilityIdentifier("focus.decision.approve.\(d.id)")
+
+        let delegateBtn = Button(Tr.t("Delegate")) {
+            Task { await callAndApply("focus.decision.act", ["id": d.id, "action": "delegate"], recordAction: true) }
+        }
+        .buttonStyle(KitButton(kind: .tinted, wide: typeSize.isAccessibilitySize))
+        .accessibilityIdentifier("focus.decision.delegate.\(d.id)")
+
+        let moreMenu = Menu {
+            Button(Tr.t("Snooze"), systemImage: "clock") {
+                Task { await callAndApply("focus.decision.act", ["id": d.id, "action": "snooze"], recordAction: true) }
+            }
+            Button(Tr.t("Drop"), systemImage: "trash", role: .destructive) {
+                Task { await callAndApply("focus.decision.act", ["id": d.id, "action": "drop"], recordAction: true) }
+            }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+                .font(.title3)
+                .foregroundStyle(Kit.secondary)
+                .frame(minWidth: Kit.touch, minHeight: Kit.touch)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel(Tr.t("More"))
+        .accessibilityIdentifier("focus.decision.more.\(d.id)")
+
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: Kit.Space.small) {
+                approveBtn
+                HStack(spacing: Kit.Space.small) {
+                    delegateBtn
+                    moreMenu
+                }
+            }
+        } else {
+            HStack(spacing: Kit.Space.small) {
+                approveBtn
+                delegateBtn
+                Spacer(minLength: 0)
+                moreMenu
+            }
+        }
+    }
+
+    // MARK: Focus Pillars
 
     private var pillarsSection: some View {
         VStack(alignment: .leading, spacing: Kit.Space.medium) {
-            KitSectionHeader(title: Tr.t("NORTH STAR · FOCUS PILLARS").capitalized, count: pillars.count)
-
-            if pillars.isEmpty {
+            KitSectionHeader(title: HomeFocusSnapshot.sectionHeading(Tr.t("NORTH STAR · FOCUS PILLARS")), count: snapshot.pillars.count)
+            if snapshot.pillars.isEmpty {
                 Text(Tr.t("Ask your Uberbot to set your 3–5 Focus Pillars."))
                     .font(Kit.TypeRole.detail)
                     .foregroundStyle(Kit.secondary)
                     .kitCard()
             } else {
-                VStack(spacing: 0) {
-                    ForEach(Array(pillars.enumerated()), id: \.offset) { idx, p in
-                        let openD = p["openDecisions"] as? Int ?? 0
-                        VStack(alignment: .leading, spacing: Kit.Space.tight) {
-                            HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
-                                Text(verbatim: String(format: "%02d", idx + 1))
-                                    .font(Kit.TypeRole.meta.weight(.semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(Kit.accent)
-                                Spacer(minLength: Kit.Space.small)
-                                if openD > 0 {
-                                    KitStatusLabel(status: .waiting, word: "\(openD) \(Tr.t("Waiting"))")
-                                }
-                            }
-                            Text(verbatim: p["title"] as? String ?? "")
-                                .font(Kit.TypeRole.rowStrong)
-                                .foregroundStyle(Kit.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                            let detailStr = p["detail"] as? String ?? ""
-                            if !detailStr.isEmpty {
-                                Text(verbatim: detailStr)
-                                    .font(Kit.TypeRole.detail)
-                                    .foregroundStyle(Kit.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(snapshot.pillars) { p in
+                    VStack(alignment: .leading, spacing: Kit.Space.tight) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(verbatim: String(format: "%02d", p.index))
+                                .font(Kit.TypeRole.meta.weight(.semibold))
+                                .monospacedDigit()
+                                .foregroundStyle(Kit.accent)
+                            Spacer()
+                            if p.openDecisions > 0 {
+                                KitStatusLabel(status: .waiting, word: "\(p.openDecisions) \(Tr.t("Waiting").lowercased())")
                             }
                         }
-                        .padding(.vertical, Kit.Space.medium)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        if idx + 1 < pillars.count {
-                            Rectangle().fill(Kit.hairline).frame(height: 0.5)
+                        Text(verbatim: p.title)
+                            .font(Kit.TypeRole.rowStrong)
+                            .foregroundStyle(Kit.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !p.detail.isEmpty {
+                            Text(verbatim: p.detail)
+                                .font(Kit.TypeRole.detail)
+                                .foregroundStyle(Kit.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    .kitCard(padding: Kit.Space.medium + Kit.Space.hair)
+                    .accessibilityIdentifier("focus.pillar.\(p.id)")
                 }
-                .kitCard(padding: Kit.Space.gutter)
             }
         }
     }
 
+    // MARK: Drifting & Pending Radar
+
     private var radarSection: some View {
         VStack(alignment: .leading, spacing: Kit.Space.medium) {
-            KitSectionHeader(title: Tr.t("DRIFTING & PENDING RADAR").capitalized, count: radar.count)
-
-            if radar.isEmpty {
+            KitSectionHeader(title: HomeFocusSnapshot.sectionHeading(Tr.t("DRIFTING & PENDING RADAR")), count: snapshot.radar.count)
+            if snapshot.radar.isEmpty {
                 Text(Tr.t("Nothing drifting. Commitments and active projects are on track."))
                     .font(Kit.TypeRole.detail)
                     .foregroundStyle(Kit.secondary)
                     .kitCard()
             } else {
-                ForEach(Array(radar.enumerated()), id: \.offset) { _, r in
-                    radarCard(r)
+                ForEach(snapshot.radar) { item in
+                    radarCard(item)
                 }
             }
         }
     }
 
-    private func radarCard(_ r: [String: Any]) -> some View {
-        let rid = r["id"] as? String ?? ""
-        let src = r["source"] as? String ?? "commitment"
-        let titleStr = r["title"] as? String ?? ""
-        let reasonStr = r["reason"] as? String ?? ""
-        let contextStr = r["context"] as? String ?? ""
-        let isIdle = reasonStr.hasPrefix("Idle")
-
-        return VStack(alignment: .leading, spacing: Kit.Space.medium) {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: Kit.Space.tight) {
-                    Text(verbatim: titleStr)
-                        .font(Kit.TypeRole.rowStrong)
-                        .foregroundStyle(Kit.ink)
-                    if !reasonStr.isEmpty {
-                        KitStatusLabel(status: .waiting, word: reasonStr)
-                    }
-                }
-            } else {
-                HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
-                    Text(verbatim: titleStr)
-                        .font(Kit.TypeRole.rowStrong)
-                        .foregroundStyle(Kit.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    if !reasonStr.isEmpty {
-                        KitStatusLabel(status: .waiting, word: reasonStr)
-                    }
+    private func radarCard(_ item: HomeFocusRadarItem) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
+            HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
+                Text(verbatim: item.title)
+                    .font(Kit.TypeRole.rowStrong)
+                    .foregroundStyle(Kit.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !item.reason.isEmpty {
+                    Text(verbatim: item.reason)
+                        .font(Kit.TypeRole.meta.weight(.medium))
+                        .foregroundStyle(Kit.warn)
+                        .lineLimit(1)
                 }
             }
-
-            if !contextStr.isEmpty {
-                mdText(contextStr)
+            if !item.context.isEmpty {
+                mdText(item.context)
                     .font(Kit.TypeRole.detail)
                     .foregroundStyle(Kit.secondary)
                     .tint(Kit.accent)
                     .fixedSize(horizontal: false, vertical: true)
             }
-
-            McpFlow(spacing: Kit.Space.small, align: .leading) {
-                if isIdle {
-                    Button(Tr.t("Delegate")) {
-                        Task { await runAction("focus.radar.act", ["id": rid, "source": src, "action": "delegate"]) }
-                    }
-                    .buttonStyle(.kitFilled)
-                    .accessibilityIdentifier("focus.radar." + rid + ".delegate")
-
-                    Button(Tr.t("Resume")) {
-                        Task { await runAction("focus.radar.act", ["id": rid, "source": src, "action": "resume"]) }
-                    }
-                    .buttonStyle(.kitTinted)
-                    .accessibilityIdentifier("focus.radar." + rid + ".resume")
-                } else {
-                    Button(Tr.t("Resume")) {
-                        Task { await runAction("focus.radar.act", ["id": rid, "source": src, "action": "resume"]) }
-                    }
-                    .buttonStyle(.kitFilled)
-                    .accessibilityIdentifier("focus.radar." + rid + ".resume")
-
-                    Button(Tr.t("Delegate")) {
-                        Task { await runAction("focus.radar.act", ["id": rid, "source": src, "action": "delegate"]) }
-                    }
-                    .buttonStyle(.kitTinted)
-                    .accessibilityIdentifier("focus.radar." + rid + ".delegate")
-                }
-
-                Button(Tr.t("Park")) {
-                    Task { await runAction("focus.radar.act", ["id": rid, "source": src, "action": "park"]) }
-                }
-                .buttonStyle(.kitTinted)
-                .accessibilityIdentifier("focus.radar." + rid + ".park")
-
-                Button(Tr.t("Archive")) {
-                    Task { await runAction("focus.radar.act", ["id": rid, "source": src, "action": "archive"]) }
-                }
-                .buttonStyle(.kitTinted)
-                .accessibilityIdentifier("focus.radar." + rid + ".archive")
-            }
+            radarActions(item)
         }
-        .kitCard()
+        .kitCard(padding: Kit.Space.medium + Kit.Space.hair)
+        .accessibilityIdentifier("focus.radar.\(item.id)")
     }
+
+    private func radarActions(_ item: HomeFocusRadarItem) -> some View {
+        let primaryLabel = item.isIdle ? Tr.t("Delegate") : Tr.t("Resume")
+        let secondaryLabel = item.isIdle ? Tr.t("Resume") : Tr.t("Delegate")
+        return HStack(spacing: Kit.Space.small) {
+            Button(primaryLabel) {
+                Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": item.primaryAction], recordAction: true) }
+            }
+            .buttonStyle(.kitTinted)
+            .accessibilityIdentifier("focus.radar.primary.\(item.id)")
+
+            Button(secondaryLabel) {
+                Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": item.secondaryAction], recordAction: true) }
+            }
+            .buttonStyle(.kitPlain)
+            .accessibilityIdentifier("focus.radar.secondary.\(item.id)")
+
+            Spacer(minLength: 0)
+
+            Menu {
+                Button(Tr.t("Park"), systemImage: "pause.circle") {
+                    Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": "park"], recordAction: true) }
+                }
+                Button(Tr.t("Archive"), systemImage: "archivebox") {
+                    Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": "archive"], recordAction: true) }
+                }
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(Kit.secondary)
+                    .frame(minWidth: Kit.touch, minHeight: Kit.touch)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel(Tr.t("More"))
+            .accessibilityIdentifier("focus.radar.more.\(item.id)")
+        }
+    }
+
+    // MARK: helpers & RPC
 
     private func mdText(_ raw: String) -> Text {
         if let attr = try? AttributedString(markdown: raw, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
@@ -540,66 +481,36 @@ struct HomeFocusView: View {
         return Text(verbatim: raw)
     }
 
-    private func stagedPreviewParts(_ staged: [String: Any]?) -> (head: String, prose: String) {
-        guard let staged else { return ("", "") }
-        let ty = staged["type"] as? String ?? ""
-        switch ty {
-        case "email_draft", "email_send":
-            let toArr = (staged["to"] as? [String])?.joined(separator: ", ") ?? ""
-            let to = toArr.isEmpty ? (staged["to"] as? String ?? "") : toArr
-            let subj = staged["subject"] as? String ?? ""
-            let body = (staged["body"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let head = (!to.isEmpty && !subj.isEmpty) ? "Draft to \(to) · \(subj)" : (subj.isEmpty ? "" : "Email draft · \(subj)")
-            return (head, String(body.prefix(180)))
-        case "calendar_invite", "calendar_create":
-            let sum = staged["summary"] as? String ?? ""
-            let when = (staged["when"] as? String) ?? (staged["start"] as? String ?? "")
-            let att = (staged["attendees"] as? [String]) ?? []
-            if sum.isEmpty { return ("", "") }
-            let head = when.isEmpty ? "Invite: \(sum) (\(att.count))" : "Invite: \(sum) · \(when)"
-            let guests = att.isEmpty ? "" : "Guests: \(att.joined(separator: ", "))"
-            return (head, guests)
-        case "fab_release":
-            let oid = staged["order_id"] as? String ?? ""
-            let note = (staged["summary"] as? String) ?? (staged["note"] as? String ?? "")
-            return ([oid.isEmpty ? "" : "Release \(oid)", note].filter { !$0.isEmpty }.joined(separator: " · "), "")
-        case "approve_pr":
-            return ((staged["note"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? (staged["url"] as? String ?? ""), "")
-        default:
-            return ("", "")
+    private func initialLoad(proxy: ScrollViewProxy) async {
+        #if DEBUG
+        let mode = ProcessInfo.processInfo.environment["BACKPLANE_FOCUS_SCROLL"] ?? ""
+        if mode == "eod" { briefTab = "eod" }
+        #endif
+        await reload()
+        #if DEBUG
+        let scrollTarget = ProcessInfo.processInfo.environment["BACKPLANE_FOCUS_SCROLL"] ?? ""
+        if scrollTarget == "decisions" || scrollTarget == "radar" {
+            try? await Task.sleep(for: .milliseconds(350))
+            proxy.scrollTo(scrollTarget, anchor: .top)
         }
+        #endif
     }
 
     private func reload() async {
-        await callAndApply("focus.get", [:])
+        await callAndApply("focus.get", [:], recordAction: false)
     }
 
-    private func runAction(_ method: String, _ params: [String: Any]) async {
-        let ok = await callAndApply(method, params)
-        if ok { actionTick += 1 } else { errorTick += 1 }
-    }
-
-    @discardableResult
-    private func callAndApply(_ method: String, _ params: [String: Any]) async -> Bool {
+    private func callAndApply(_ method: String, _ params: [String: Any], recordAction: Bool) async {
         loading = true
         defer { loading = false }
         do {
             let raw: FocusJSONValue = try await client.call(method, params)
-            let reply = raw.dict
-            let obj = (reply["result"] as? [String: Any]) ?? reply
-            enabled = obj["enabled"] as? Bool ?? false
-            soloCalendar = obj["soloCalendar"] as? Bool ?? false
-            rhythm = obj["rhythm"] as? String ?? "adaptive"
-            pillars = obj["pillars"] as? [[String: Any]] ?? []
-            decisions = obj["decisions"] as? [[String: Any]] ?? []
-            radar = obj["radar"] as? [[String: Any]] ?? []
-            morningBrief = obj["morningBrief"] as? [String: Any]
-            eodSweep = obj["eodSweep"] as? [String: Any]
+            snapshot = HomeFocusSnapshot.parse(reply: raw.dict)
             errorMessage = nil
-            return true
+            if recordAction { actionTick += 1 }
         } catch {
             errorMessage = error.localizedDescription
-            return false
+            errorTick += 1
         }
     }
 }
