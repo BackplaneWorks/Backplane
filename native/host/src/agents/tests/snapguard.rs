@@ -709,12 +709,15 @@ fn looked_at(name: &str) -> usize { sn::LOOKED.lock().unwrap_or_else(|e| e.into_
     hub.commit(&json!({"$":"SettingSet","key":"snap.timeout.ms","value":limit,"at":1700000002})).await.unwrap();
     let top = sn::top_of(&work.to_string_lossy()).await.unwrap().unwrap();
     let lock = sn::repo_lock(&top).await; let objects = work.join(".git/objects");
-    // as `git add` does: an object every 50 ms, for four limits (Windows: two)
+    // as `git add` does: an object every 50 ms. For four limits (Windows: two) the snapshot cannot begin; then it can, and the objects go on until the turn has ended (on a busy computer
+    // the snapshot's own git needs longer than one limit before it writes its first)
+    let (ended, mut lock) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), Some(lock)); let done = ended.clone();
     let git = tokio::spawn(async move {
-        for i in 0..objects_made { std::fs::create_dir_all(objects.join(format!("{:02x}", i % 7))).unwrap(); std::fs::write(objects.join(format!("{:02x}/made{i}", i % 7)), "x").unwrap(); tokio::time::sleep(Duration::from_millis(50)).await }
+        let mut i = 0;
+        while !done.load(std::sync::atomic::Ordering::Relaxed) { std::fs::create_dir_all(objects.join(format!("{:02x}", i % 7))).unwrap(); std::fs::write(objects.join(format!("{:02x}/made{i}", i % 7)), "x").unwrap(); tokio::time::sleep(Duration::from_millis(50)).await; i += 1; if i == objects_made { lock = None } }
         drop(lock);
     });
-    let ev = turn(&hub, "please edit the notes").await; git.await.unwrap();
+    let ev = turn(&hub, "please edit the notes").await; ended.store(true, std::sync::atomic::Ordering::Relaxed); git.await.unwrap();
     assert!(ev.iter().any(|e| turn_is(e, "completed")), "{ev:?}"); assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "agent\n");
     assert!(ev.iter().any(|e| is(e, "ActivityLogged") && e["summary"].as_str().is_some_and(|s| s.starts_with("Still taking the snapshot after"))), "the person hears that it goes on: {ev:?}");
     let name = work.to_string_lossy().into_owned(); assert!(looked_at(&name) > 0, "the count the quick one's test relies on");

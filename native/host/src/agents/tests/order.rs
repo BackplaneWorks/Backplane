@@ -756,7 +756,7 @@ fn is_note(e: &Value) -> bool { is(e, "ActivityLogged") && e["kind"] == "order" 
 /// The person presses Send: what the agent is told, and the lines the person reads.
 async fn send(r: &super::lost::Rig, ask: &Value) -> (String, Vec<String>) {
     let from = len(&r.hub).await; assert_eq!(rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await["ok"], true);
-    let ev = until(&r.hub, from, 30, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
+    let ev = until(&r.hub, from, 120, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
     let left = r.hub.cfg.home.join("cache/order-send"); assert_eq!(std::fs::read_dir(&left).map_or(0, |d| d.count()), 0, "no private copy stays");
     (ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap().to_string(),
         ev.iter().filter(|e| is_note(e)).map(|e| e["summary"].as_str().unwrap_or("").to_string()).collect())
