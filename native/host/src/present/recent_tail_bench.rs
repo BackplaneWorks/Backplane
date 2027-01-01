@@ -1,0 +1,150 @@
+//! Where `Recent::draw` spends time around `present.unified`, at live scale, and what a lock held for 50 ms or more costs when it is let go.
+//! `scripts/cargo-q test --profile fast --offline --features dev-profile --bin backplane-hub recent_tail_bench -- --ignored --nocapture --test-threads=1`
+//! The gaps are read from the trace itself (child start and end times), so a build with other spans inside them is measured the same way.
+use super::{screen::Recent, NotPorted, Routed};
+use crate::{hub::{Cfg, Conn, Hub}, session::CONTROL_ID_FLOOR};
+use serde_json::{json, Value};
+use std::{io::Write, sync::{atomic::{AtomicU64, Ordering::SeqCst}, Arc}, time::{Duration, Instant}};
+
+const PROJECTS: usize = 117;
+const THREADS: usize = 16_400;
+const SETTINGS: usize = 130_000;
+const ROOMS: usize = 416;
+const FAR_THREADS: usize = 2_000;
+const AT: u64 = 1_700_000_000;
+
+fn thread(id: &str, project: &str, n: usize) -> Value {
+    json!({"$":"ThreadCreated","id":id,"project":project,"title":format!("Board revision {n}"),"env":"local","provider":"claude","model":"","branch":"","worktree":"","at":AT + n as u64})
+}
+fn fixture(home: &std::path::Path) {
+    let mut log = std::io::BufWriter::new(std::fs::File::create(home.join("events.jsonl")).unwrap());
+    let mut put = |v: Value| writeln!(log, "{v}").unwrap();
+    for p in 0..PROJECTS { put(json!({"$":"ProjectCreated","id":format!("p{p}"),"title":format!("Project {p}"),"root":format!("/nonexistent/p{p}"),"at":AT})) }
+    for t in 0..THREADS {
+        let id = format!("t{t}"); put(thread(&id, &format!("p{}", if t % 3 == 0 { 0 } else { t % PROJECTS }), t));
+        if t >= 3_000 { put(json!({"$":"ThreadSettled","id":id,"manual":true,"at":AT + 20_000 + t as u64})) }
+    }
+    for t in 0..8 { for i in 0..400 { put(json!({"$":"MessagePosted","thread":format!("t{t}"),"msg":format!("m{t}-{i}"),"role":if i % 4 == 0 { "user" } else { "assistant" },"text":format!("Net **P{i}** on layer `L{}`\n\n{}", i % 4, "Check traces and clearance. ".repeat(12)),"at":AT + 40_000 + i})) } }
+    for r in 0..ROOMS { put(json!({"$":"RoomSet","id":format!("r{r}"),"name":format!("Swarm {r}"),"members":format!("thread:t{}\nthread:t{}", r * 2, r * 2 + 1),"kind":"swarm","project":format!("p{}", r % PROJECTS),"state":if r < 12 { "" } else { "ended" },"at":AT + r as u64})) }
+    for s in 0..SETTINGS { put(json!({"$":"SettingSet","key":format!("{}.t{s}", ["thread.tree", "turn.last", "suggest", "todos"][s % 4]),"value":format!("{s}"),"at":AT})) }
+    log.flush().unwrap();
+}
+struct Window { hub: Arc<Hub>, c: Conn, sel: String, view: String, rev: u64 }
+impl Window {
+    fn new(hub: &Arc<Hub>, sel: &str) -> Window { Window { hub: hub.clone(), c: hub.connect(true).0, sel: sel.into(), view: String::new(), rev: 0 } }
+    async fn draw(&mut self) -> Value {
+        static ID: AtomicU64 = AtomicU64::new(1);
+        self.rev += 1;
+        let p = json!({"version":1,"hub":"bench","generation":self.c.gen,"epoch":self.hub.epoch,"requestRevision":self.rev,"viewId":self.view,"target":{"kind":"thread","id":self.sel},
+            "nativeSidebar":1,"client":{"kind":"desktop"},"session":{"sel":self.sel,"drafts":{"@ob.closed":"1"},"open":{}}});
+        let hub = self.hub.clone(); let m = if self.rev == 1 { "view.open" } else { "view.update" };
+        let out = bp_prof::traced("bench.view", hub.view_request(&mut self.c, json!(CONTROL_ID_FLOOR + ID.fetch_add(1, SeqCst)), m, &json!({"p":p}))).await;
+        let mut a = out.into_iter().find(|a| a["t"] == "reply").expect("an answer"); assert_eq!(a["ok"], true, "{}", a["error"]);
+        if let Some(v) = a["result"]["viewId"].as_str() { self.view = v.into(); }
+        a["result"]["shown"].take()
+    }
+}
+/// Ms of each `present.recent` in the finished traces: whole, outside the join, `present.unified` and the pack (drawn again included), before the join or `present.unified`, after `present.unified` up to the pack or the end.
+#[derive(Default)]
+struct Gaps { whole: Vec<f64>, outside: Vec<f64>, before: Vec<f64>, after: Vec<f64> }
+impl Gaps {
+    fn take(&mut self) {
+        let Some(snap) = bp_prof::flush_now() else { return };
+        for s in snap["slow"].as_array().unwrap().iter().filter(|s| s["name"] == "bench.view") {
+            let n: Vec<(String, i64, f64, f64, u64)> = s["nodes"].as_array().unwrap().iter().map(|n| (n[0].as_str().unwrap().into(), n[1].as_i64().unwrap(), n[2].as_f64().unwrap() / 1e6, n[3].as_f64().unwrap() / 1e6, n[4].as_u64().unwrap())).collect();
+            for (i, r) in n.iter().enumerate().filter(|(_, r)| r.0 == "present.recent") {
+                self.whole.push(r.3);
+                self.outside.push(r.3 - n.iter().filter(|c| c.1 == i as i64 && ["present.recent.join", "present.unified", "present.unified.pack"].contains(&c.0.as_str())).map(|c| c.3).sum::<f64>());
+                if r.4 != 1 { continue }
+                let kid = |name: &str| { let v: Vec<_> = n.iter().filter(|c| c.1 == i as i64 && c.0 == name).collect(); (v.len() == 1 && v[0].4 == 1).then(|| (v[0].2, v[0].2 + v[0].3)) };
+                let Some(un) = kid("present.unified") else { continue };
+                self.before.push(kid("present.recent.join").map_or(un.0, |j| j.0) - r.2);
+                self.after.push(kid("present.unified.pack").map_or(r.2 + r.3, |p| p.0) - un.1);
+            }
+        }
+    }
+    fn say(mut self, case: &str) { say(case, "present.recent", &mut self.whole); say(case, "outside its parts", &mut self.outside); say(case, "before unified", &mut self.before); say(case, "after unified", &mut self.after); }
+}
+fn say(case: &str, what: &str, v: &mut [f64]) {
+    v.sort_by(f64::total_cmp); if v.is_empty() { println!("BENCH {case:<22} {what:<22} n=0"); return }
+    let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+    println!("BENCH {case:<22} {what:<22} n={:<4} p50={:.3} p95={:.3} max={:.3} ms", v.len(), at(0.5), at(0.95), at(1.0));
+}
+/// Asks the kernel to drop this program's own read-only file pages (the unwind tables are there), as memory pressure does to a hub.
+#[cfg(target_os = "linux")]
+fn evict_tables() {
+    let exe = std::env::current_exe().unwrap(); let exe = exe.to_string_lossy();
+    for l in std::fs::read_to_string("/proc/self/maps").unwrap().lines().filter(|l| l.ends_with(&*exe) && l.contains(" r--p ")) {
+        let (a, b) = l.split(' ').next().unwrap().split_once('-').unwrap(); let (a, b) = (usize::from_str_radix(a, 16).unwrap(), usize::from_str_radix(b, 16).unwrap());
+        unsafe { libc::madvise(a as *mut _, b - a, 21 /* MADV_PAGEOUT */); }
+    }
+}
+#[cfg(not(target_os = "linux"))]
+fn evict_tables() {}
+/// This thread's page faults that waited for the disk.
+#[cfg(target_os = "linux")]
+fn disk_faults() -> i64 { let mut u: libc::rusage = unsafe { std::mem::zeroed() }; unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut u); } u.ru_majflt as i64 }
+#[cfg(not(target_os = "linux"))]
+fn disk_faults() -> i64 { 0 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+#[ignore = "a benchmark at live scale: run alone, in an optimized build (the command is at the top of this file)"]
+async fn recent_tail_bench() {
+    let home = crate::plat::tmp::canonical("recent-tail"); fixture(&home);
+    bp_prof::set_slow_ms("bench", 0.0);
+    bp_prof::start(bp_prof::Config { app: "bench", home: home.to_path_buf(), commit: "bench".into(), dirty: false, interval: Duration::from_secs(86_400), scale: None });
+    let screen = Recent::new();
+    let cfg = Cfg { home: home.to_path_buf(), version: "1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+    let hub = Hub::start(cfg, Arc::new(Routed::new(Arc::new(NotPorted), vec![Box::new(screen.clone())], &home, false))).await.unwrap(); screen.bind(&hub);
+    hub.mirrors().set_names(Arc::new(|| vec![("peer".into(), "peer".into())]));
+    let far: Vec<Value> = (0..20).map(|p| json!({"$":"ProjectCreated","id":format!("peer~q{p}"),"title":format!("Far {p}"),"root":format!("/work/{p}"),"at":AT}))
+        .chain((0..FAR_THREADS).map(|t| thread(&format!("peer~f{t}"), &format!("peer~q{}", t % 20), t))).collect();
+    hub.mirrors().replace("peer", &far);
+    let pol = crate::statehost::start_unshared(hub.clone());
+    tokio::time::timeout(Duration::from_secs(300), async { while !pol.booted() { tokio::time::sleep(Duration::from_millis(10)).await } }).await.unwrap();
+    println!("BENCH scale {:?} (projects, threads, rooms, settings in the log {SETTINGS})", pol.with_state(|s| (s.projects.len(), s.threads.len(), s.rooms_nav.len())));
+    let _ = bp_prof::flush_now();
+
+    let mut shown = Vec::new();
+    let mut w = Window::new(&hub, "t0");
+    let mut g = Gaps::default(); shown.push(w.draw().await); g.take(); g.say("cold");
+    for _ in 0..5 { w.draw().await; tokio::time::sleep(Duration::from_millis(50)).await } let _ = bp_prof::flush_now();
+    let mut g = Gaps::default(); for _ in 0..200 { w.draw().await; g.take(); } g.say("unchanged");
+    let mut g = Gaps::default();
+    for i in 0..200 {
+        hub.commit(&thread(&format!("n{i}"), &format!("p{}", i % PROJECTS), THREADS + i)).await.unwrap();
+        if i % 10 == 0 { hub.mirrors().fold("peer", &[thread(&format!("peer~n{i}"), "peer~q1", i)]); }
+        w.draw().await; g.take();
+    }
+    g.say("changed world");
+    shown.push(Window::new(&hub, "t1").draw().await); let _ = bp_prof::flush_now();
+    let mut g = Gaps::default();
+    for i in 0..50 {
+        hub.commit(&thread(&format!("c{i}"), &format!("p{}", i % PROJECTS), THREADS + 500 + i)).await.unwrap();
+        let all: Vec<_> = (0..6).map(|k| { let mut w = Window::new(&hub, &format!("t{k}")); tokio::spawn(async move { for _ in 0..3 { w.draw().await; } }) }).collect();
+        for t in all { t.await.unwrap(); } g.take();
+    }
+    g.say("6 windows at once");
+    shown.push(Window::new(&hub, "t2").draw().await);
+    if std::env::var_os("RECENT_TAIL_QUIET").is_none() { for v in &shown { println!("SHOWN {v}") } } // (two builds' pictures, compared line by line)
+
+    // a picture's lock held long enough to be kept with its holder: what its own thread, and a commit waiting for the lock, lose after the work is done
+    let policy = crate::statehost::policy_for(&hub).unwrap();
+    for (case, evict, busy, traced, rounds) in [("hold, resident", false, false, true, 60u64), ("hold, paged out", true, false, true, 60), ("hold, paged, busy disk", true, true, true, 60), ("untraced, paged out", true, false, false, 60)] {
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(!busy));
+        let load: Vec<_> = (0..if busy { 16 } else { 0 }).map(|k| { let (stop, f) = (stop.clone(), home.join(format!("load{k}"))); std::thread::spawn(move || {
+            let b = vec![k as u8; 4 << 20]; while !stop.load(SeqCst) { let mut f = std::fs::File::create(&f).unwrap(); for _ in 0..8 { f.write_all(&b).unwrap(); f.sync_data().unwrap(); } } }) }).collect();
+        let (mut own, mut other, mut faults) = (Vec::new(), Vec::new(), Vec::new());
+        for i in 0..rounds {
+            let (p, q) = (policy.clone(), policy.clone()); let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let writer = std::thread::spawn(move || { rx.recv().unwrap(); std::thread::sleep(Duration::from_millis(5));
+                q.before_commit(50_000_000 + i, vec![json!({"$":"SettingSet","key":"mouse.test","value":i.to_string(),"at":AT})]); Instant::now() });
+            let (done, back, read) = tokio::task::spawn_blocking(move || { let _t = traced.then(|| bp_prof::begin_trace("bench.hold")); let done = p.with_state(|_| { tx.send(()).unwrap(); std::thread::sleep(Duration::from_millis(52)); if evict { evict_tables() } (Instant::now(), disk_faults()) }).unwrap(); (done.0, Instant::now(), disk_faults() - done.1) }).await.unwrap();
+            faults.push(read); own.push((back - done).as_secs_f64() * 1e3); other.push((writer.join().unwrap() - done).as_secs_f64() * 1e3);
+            if i % 16 == 15 { let _ = bp_prof::flush_now(); }
+        }
+        stop.store(true, SeqCst); for l in load { l.join().unwrap() }
+        say(case, "the drawing thread", &mut own); say(case, "a commit's lock wait", &mut other);
+        faults.sort(); println!("BENCH {case:<22} faults that read the disk: p50={} max={}", faults[faults.len() / 2], faults[faults.len() - 1]);
+    }
+}
