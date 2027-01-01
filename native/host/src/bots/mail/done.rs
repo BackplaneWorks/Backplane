@@ -5,7 +5,7 @@
 //! Workers' own subthreads (escalate.rs `worker_owned`), empty turns, threads still monitoring/asking/rate-limited, bare tallies and no-change
 //! recurring-lead chatter are suppressed deterministically.
 //! Progress (a thread's message mid-turn) and asks keep their own paths. No message text or address is logged here.
-use super::{escalate::private_told_key, route::{jshow, ref_uri, take_chars, Ctx, Step}, Body};
+use super::{brief, escalate::private_told_key, route::{jshow, ref_uri, take_chars, Ctx, Step}, Body};
 use crate::bots::rpc::{now_s, Bots};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -88,7 +88,7 @@ pub struct InstantCard {
     pub kind: &'static str,
     /// Structured ref key: `"pr:owner/repo#N"`, `"commit:owner/repo@sha"`, `"release:owner/repo@tag"`, or `"thread:<id>"`
     pub ref_key: String,
-    /// Crisp 1-3 line markdown push card text (headline, concise details, optional `Next:` line, plus any trailing report-cap warning)
+    /// The card's Markdown: a headline, the report's first whole blocks (brief.rs), where the rest is, a `Next:` line, and any report-cap warning
     pub text: String,
     /// Whether launch reports were suspended at the loop cap on this turn.
     pub report_stopped: bool,
@@ -150,7 +150,7 @@ fn extract_explicit_next(reply: &str) -> Option<(usize, String)> {
         let Some(rest) = s[n..].trim_start_matches(['*', '_']).strip_prefix(':') else { continue };
         let rest = rest.trim_start_matches(['*', '_']).trim();
         if !rest.is_empty() {
-            return Some((idx, take_chars(rest, 240)));
+            return Some((idx, brief::sentences(rest, 300).0));
         }
     }
     None
@@ -185,8 +185,9 @@ pub(super) fn extract_github_refs(reply: &str) -> (Option<String>, Option<String
     (rel, pr, commit)
 }
 
-fn substantive_lines(reply: &str, skip_line: Option<usize>) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
+/// The first lines of a reply that say something, without their marks, and which lines they are
+fn substantive_lines(reply: &str, skip_line: Option<usize>) -> Vec<(usize, String)> {
+    let mut out: Vec<(usize, String)> = vec![];
     let mut fence = false;
     for (idx, raw) in reply.lines().enumerate() {
         let trimmed = raw.trim();
@@ -196,7 +197,7 @@ fn substantive_lines(reply: &str, skip_line: Option<usize>) -> Vec<String> {
         let clean = clean.trim();
         if clean.is_empty() { continue }
         if out.is_empty() && is_filler_line(clean) { continue }
-        out.push(clean.to_string());
+        out.push((idx, clean.to_string()));
         if out.len() >= 4 { break }
     }
     out
@@ -286,7 +287,7 @@ fn synthesize_inner(
         if thread_status == "limit" && !report_stopped { return None }
         let head = if title.is_empty() { format!("Thread `{thread}` failed") } else { format!("**{title}** failed") };
         let detail = if !error.trim().is_empty() { error.trim() } else { reply.trim() };
-        let body = first_lines(detail, 2, 260);
+        let body = brief::told(thread, detail, brief::SHORT);
         let mut text = if body.is_empty() { head } else { format!("{head}\n{body}") };
         if let Some(warn) = loop_warn {
             text.push_str("\n\n");
@@ -298,7 +299,7 @@ fn synthesize_inner(
     if state == "interrupted" {
         let warn = loop_warn?;
         let head = if title.is_empty() { format!("Thread `{thread}` was interrupted") } else { format!("**{title}** was interrupted") };
-        let body = first_lines(reply.trim(), 2, 260);
+        let body = brief::told(thread, reply, brief::SHORT);
         let text = if body.is_empty() { format!("{head}\n\n{warn}") } else { format!("{head}\n{body}\n\n{warn}") };
         return Some(InstantCard { kind: "needs_you", ref_key: format!("thread:{thread}"), text, report_stopped: true });
     }
@@ -344,7 +345,8 @@ fn synthesize_inner(
     } else {
         crate::present::home::next(reply)
     };
-    let lines = substantive_lines(reply, next_idx);
+    let found = substantive_lines(reply, next_idx);
+    let lines: Vec<String> = found.iter().map(|(_, l)| l.clone()).collect();
     let low = reply.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
     let low_lead = lines.iter().take(2).cloned().collect::<Vec<_>>().join(" ").to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
     let (rel_ref, pr_ref, commit_ref) = extract_github_refs(reply);
@@ -369,20 +371,21 @@ fn synthesize_inner(
     }
 
     let next_norm = next.trim().to_ascii_lowercase();
-    let mut body_parts: Vec<String> = lines.iter().skip(1).take(2)
-        .filter(|l| next_norm.is_empty() || l.trim().to_ascii_lowercase() != next_norm)
-        .cloned()
-        .collect();
-    let mut body = body_parts.drain(..).collect::<Vec<_>>().join("\n");
-    if body.chars().count() > 260 {
-        body = format!("{}…", take_chars(&body, 259));
-    }
+    // what follows the headline, whole blocks of it: a line that leads to a list is not told without it
+    let after = found.first().map_or(0, |(i, _)| i + 1);
+    let rest: Vec<&str> = reply.lines().enumerate().skip(after)
+        .filter(|(i, l)| Some(*i) != next_idx && (next_norm.is_empty() || strip_md_prefix(l).trim().to_ascii_lowercase() != next_norm))
+        .map(|(_, l)| l).collect();
+    let b = brief::brief(&rest, brief::BODY);
+    if brief::ends_in_colon(&headline) && b.text.is_empty() { headline.push_str(" see the report."); }
+    let mut body = b.text;
+    let cut = b.cut || headline.ends_with(" see the report.");
 
     let checks = crate::present::home::checks(reply);
     let combined = format!("{headline}\n{body}");
     if !checks.is_empty() && !card_mentions_checks(&combined) {
         let tag = if checks == "passed" { "Checks passed." } else { "Checks failed." };
-        if body.is_empty() { body = tag.into(); } else { body.push('\n'); body.push_str(tag); }
+        if body.is_empty() { body = tag.into(); } else { body.push_str("\n\n"); body.push_str(tag); } // (a line of its own, not the last bullet's)
     }
 
     let mut text = headline.clone();
@@ -390,8 +393,9 @@ fn synthesize_inner(
         text.push('\n');
         text.push_str(&body);
     }
+    if cut { text.push_str("\n\n"); text.push_str(&brief::more(thread, &b.left)); }
     if !next.is_empty() && headline.trim().to_ascii_lowercase() != next_norm {
-        text.push_str("\nNext: ");
+        text.push_str(if text.contains('\n') { "\n\nNext: " } else { "\nNext: " });
         text.push_str(next.trim());
     }
     if let Some(warn) = loop_warn {
@@ -442,7 +446,7 @@ pub fn facts(reply: &str) -> String {
 pub fn fallback_text(title: &str, reply: &str, thread: &str) -> String {
     let title = if title.trim().is_empty() { thread } else { title.trim() };
     let link = ref_uri("thread", thread);
-    let preview = first_lines(reply, 4, 420);
+    let preview = brief::told(thread, reply, brief::SHORT);
     let facts = facts(reply);
     let mut out = format!("Finished: {title} ({link})");
     if !preview.is_empty() { out.push('\n'); out.push_str(&preview); }

@@ -941,6 +941,26 @@ async fn facts_from_extra_and_turn_context_batch_and_cache_recent_messages() {
     assert!(!f4.recent.iter().any(|s| s == "coord msg 3 fresh"), "deleted msg must not stay cached: {:?}", f4.recent);
 }
 
+#[test] fn a_completion_card_is_never_cut_at_the_line_before_a_list() {
+    use crate::{bots::mail::{brief, done}, present::mailpush};
+    let lead = "The viewer modes are on the test channel: **build 7**. The code is on main in [PR #12](https://github.com/o/r/pull/12).";
+    let report = |pad: usize| format!("{lead}\n\n## What you get\nEvery viewer now has buttons, and the active one is highlighted:\n- **Move:** the finger moves the view.\n- **Select:** tap a part.\n- **Box:** tap to place a mark.\n\n{}\n\n## Before you try it\n- **Hub:** it needs an update to draw text boxes.\n\n## Testing\nNo real phone was used.", "Two fingers pan and zoom. ".repeat(pad));
+    let card = |r: &str| done::synthesize("t9", "Viewer modes", "completed", r, "", "done").unwrap();
+    // it fits: the person gets all of it
+    let c = card(&report(2)); assert!(c.text.starts_with(lead), "{}", c.text);
+    for w in ["highlighted:\n\n- **Move:** the finger moves the view.\n- **Select:** tap a part.\n- **Box:** tap to place a mark.", "**Before you try it**\n\n- **Hub:** it needs an update", "No real phone was used."] { assert!(c.text.contains(w), "{w}\n{}", c.text) }
+    assert!(!c.text.contains("full report"), "{}", c.text);
+    // it does not: whole blocks, and the rest by name with a link
+    let c = card(&report(60)); assert!(c.text.contains("- **Box:** tap to place a mark.") && c.text.ends_with("Also in the [full report](backplane://thread/t9): Before you try it, Testing."), "{}", c.text);
+    let push = mailpush::from_batch(&[json!({"kind":c.kind,"ref":c.ref_key,"text":c.text,"at":100})], |_| String::new(), 100);
+    let shown = mailpush::card("tell:1", &format!("push{push}"), &c.text, 100).unwrap(); let body = shown["items"][0]["bodyMd"].as_str().unwrap_or("");
+    assert!(body.contains("- **Box:** tap to place a mark.") && body.contains("Before you try it"), "what the apps draw: {shown}");
+    // a report that opens on such a line, a failure and the plain fallback
+    let c = card("Two things changed in the viewer today:\n- the modes\n- the bar"); assert!(c.text.ends_with("- the modes\n- the bar"), "{}", c.text);
+    let c = card("Here is how every viewer looks now:\n\n/data/one.png"); assert!(c.text.contains("see the report.") && c.text.contains("(backplane://thread/t9)"), "{}", c.text);
+    for t in [done::synthesize("t9", "V", "failed", "", "The build stopped:\n- no space left\n- nothing was written", "").unwrap().text, done::fallback_text("V", "The build is out:\n- a\n- b\n- c\n- d\n- e", "t9")] { assert!(!t.lines().last().unwrap().ends_with(':') && (t.contains("- nothing was written") || t.contains("- e")), "{t}") }
+    assert!(brief::BODY > brief::SHORT);
+}
 #[tokio::test]
 async fn mailroom_completion_card_preserves_20_turn_launch_report_stop_warning() {
     use crate::agents::launch;
