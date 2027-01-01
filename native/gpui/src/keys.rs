@@ -11,7 +11,7 @@ actions!(keys, [NewProject, NewThread, NewChat, OpenDiff, OpenFiles, StopTurn, M
     PickUp, PickDown, PickLeft, PickRight, PickTab, PickBackTab, PickEnter, MenuUp, MenuDown, MenuHome, MenuEnd, MenuEnter,
     Project1, Project2, Project3, Project4, Project5, Project6, Project7, Project8, Project9,
     Thread1, Thread2, Thread3, Thread4, Thread5, Thread6, Thread7, Thread8, Thread9,
-    StudioOpen, StudioPng, RailBoard, RailSchematic, Rail3d, RailGerbers, RailSimulation, RailSplit, RailMech, RailFiles, RailDiff, RailReview, RailBrowser, ToggleTerminal, DismissTerminal, ShowKeys, RenameThread, TextBigger, TextSmaller, TextReset, FoldProject, UnfoldProject, MgmtBom, MgmtChecks, MgmtLife, MgmtFab, MgmtPlan, TogglePlanMode, CommentKicad, Quit, CloseWindow, HideApp, HideOthers, ShowAll, ToggleViewerWindow, TimelinePageUp, TimelinePageDown, TimelineHome, TimelineEnd]);
+    StudioOpen, StudioPng, RailBoard, RailSchematic, Rail3d, RailGerbers, RailSimulation, RailSplit, RailMech, RailFiles, RailDiff, RailReview, RailBrowser, ToggleTerminal, DismissTerminal, ShowKeys, OpenSettings, RenameThread, TextBigger, TextSmaller, TextReset, FoldProject, UnfoldProject, MgmtBom, MgmtChecks, MgmtLife, MgmtFab, MgmtPlan, TogglePlanMode, CommentKicad, Quit, CloseWindow, HideApp, HideOthers, ShowAll, ToggleViewerWindow, TimelinePageUp, TimelinePageDown, TimelineHome, TimelineEnd]);
 
 // Shared exclusions keep the rail, timeline and viewer shortcuts in sync when a field is added.
 macro_rules! outside_fields {
@@ -236,9 +236,18 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
     v.extend(pad_bindings(&v, &k("close")));
     let term = term_bindings(&v, &k("term"));
     v.extend(term);
-    // Keep the privacy switch available while a shell or drawing pad owns focus.
-    // Register it after both sets of NoAction bindings so rebindings work too.
+    // Keep the privacy switch and Settings shortcut available from every keyboard owner
+    // (including fields, the files editor, the shell and the drawing pad).
+    // Register them after both sets of NoAction bindings so rebindings work too.
     v.push(KeyBinding::new(&k("streamer"), StreamerToggle, None));
+    v.push(KeyBinding::new(&k("settings"), OpenSettings, None));
+    // When Settings uses its default (`secondary-,`), bind the alternate modifier too so both Cmd+, and Ctrl+, open Settings on every platform.
+    if k("settings") == "secondary-," {
+        let alt_comma = if mac() { "ctrl-," } else { "super-," };
+        if let Some(an) = norm(alt_comma) && !TABLE.iter().any(|x| x.id != "settings" && keys_now(l, x).contains(&an)) {
+            v.push(KeyBinding::new(alt_comma, OpenSettings, None));
+        }
+    }
     v.extend(window_bindings(mac()));
     // last: a copy button's keys win over the window's Ctrl+C at the same depth, and nothing above is derived from them (pad_bindings, term_bindings)
     v.extend(crate::screens::copyable::bindings());
@@ -279,7 +288,8 @@ pub(crate) fn creation_items(local: &Local, has_target: bool) -> Vec<crate::scre
 pub fn install_menus(cx: &mut App) {
     if !mac() { return }
     cx.set_menus(vec![
-        Menu { name: "Backplane".into(), items: vec![MenuItem::action(tr("Hide Backplane").into_owned(), HideApp), MenuItem::action(tr("Hide Others").into_owned(), HideOthers), MenuItem::action(tr("Show All").into_owned(), ShowAll),
+        Menu { name: "Backplane".into(), items: vec![MenuItem::action(tr("Settings").into_owned(), OpenSettings), MenuItem::separator(),
+            MenuItem::action(tr("Hide Backplane").into_owned(), HideApp), MenuItem::action(tr("Hide Others").into_owned(), HideOthers), MenuItem::action(tr("Show All").into_owned(), ShowAll),
             MenuItem::separator(), MenuItem::action(tr("Quit Backplane").into_owned(), Quit)] },
         file_menu(),
         Menu { name: tr("Window").into_owned().into(), items: vec![MenuItem::action(tr("Close Window").into_owned(), CloseWindow)] },
@@ -653,6 +663,10 @@ pub fn attach(el: Div, picker: bool, menu: bool, cx: &mut Context<Backplane>) ->
     let el = on!(el, UnfoldProject, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.key_fold(false, cx));
     let el = on!(el, CommentKicad, |this: &mut Backplane, w: &mut Window, cx: &mut Context<Backplane>| this.kcomment_key(w, cx));
     let el = on!(el, ShowKeys, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.keysheet_toggle(cx));
+    let el = on!(el, OpenSettings, |this: &mut Backplane, _, cx: &mut Context<Backplane>| {
+        if this.screens.palette.open { this.palette_close(cx); }
+        this.open_settings(cx);
+    });
     // the Settings slider's own steps (Local::set "text": a stop up or down, kept in its range; "text-reset": 100%), saved on this device
     let el = on!(el, TextBigger, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.local_press("text", "+", cx));
     let el = on!(el, TextSmaller, |this: &mut Backplane, _, cx: &mut Context<Backplane>| this.local_press("text", "-", cx));
@@ -833,6 +847,14 @@ mod tests {
         for (id, key) in [("close-window", "secondary-w"), ("hide", "secondary-h")] { assert_eq!(find(id).map(|x| (x.key, x.kind)), Some((key, Fixed))); }
         assert_eq!(hint(&Local::default(), "hide"), if mac() { "⌘H" } else { "Ctrl+H" });
         for k in ["gpui.hide.backplane =", "gpui.hide.others =", "gpui.show.all =", "gpui.close.window =", "gpui.window ="] { assert_eq!(crate::i18n::JA_MSG.lines().filter(|l| l.starts_with(k)).count(), 1, "{k} in the catalog"); }
+    }
+    #[test] fn cmd_or_ctrl_comma_opens_settings_everywhere() {
+        for ctx in [&[][..], &["Composer"][..], &["TextInput"][..], &["FilesDoc", "CodeInput"][..], &["Viewer"][..], &["Terminal"][..], &["DrawPad"][..], &["DrawPad", "PadLength"][..]] {
+            assert_eq!(d("ctrl-,", ctx), "keys::OpenSettings", "secondary-, in {ctx:?}");
+            assert_eq!(does_as_typed(&Local::default(), "ctrl-,", ctx), "keys::OpenSettings", "ctrl-, in {ctx:?}");
+            assert_eq!(does_as_typed(&Local::default(), if mac() { "cmd-," } else { "super-," }, ctx), "keys::OpenSettings", "cmd/super-, in {ctx:?}");
+        }
+        assert_eq!(hint(&Local::default(), "settings"), if mac() { "⌘," } else { "Ctrl+," });
     }
     #[test] fn focused_blood_canvas_owns_editor_shortcuts() {
         for key in ["escape", "ctrl-k", "home", "pageup", "pagedown", "b", "g", "m", "ctrl-s", "ctrl-z", "ctrl-d", "f2", "f8"] {

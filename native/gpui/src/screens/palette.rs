@@ -20,7 +20,7 @@ pub fn shortcut(it: &Item, current: &str, l: &crate::local::Local) -> String {
         Do::Rail(id, key) => return crate::ui::rail_hint(l, id, key),
         Do::Action(a, _) if a=="studio-open" || a=="studio-png" => a.as_str(),
         Do::Action(a, v) => crate::keys::id_for(a, v, current),
-        Do::AddProject => "new-project", Do::Sidebar => "sidebar", Do::Models => "models", Do::Prev => "prev", Do::Next => "next", Do::Back => "back", Do::Forward => "forward", Do::Uber => "uber", Do::FindAll => "search", Do::Viewer(a) if a == "dock" || a == "popout" => "viewer-window", _ => "",
+        Do::Settings => "settings", Do::AddProject => "new-project", Do::Sidebar => "sidebar", Do::Models => "models", Do::Prev => "prev", Do::Next => "next", Do::Back => "back", Do::Forward => "forward", Do::Uber => "uber", Do::FindAll => "search", Do::Viewer(a) if a == "dock" || a == "popout" => "viewer-window", _ => "",
     };
     if id.is_empty() { String::new() } else { crate::keys::hint(l, id) }
 }

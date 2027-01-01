@@ -64,6 +64,7 @@ pub const TABLE: &[Entry] = &[
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("mgmt-fab", "Fab panel beside the design: open or close", "Viewer", "alt-shift-f", Rebind),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("mgmt-plan", "Plan panel beside the design: open or close", "Viewer", "alt-shift-p", Rebind),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("help", "Keyboard shortcuts: this list. ? outside a text box, F1 anywhere", "Window", "? or F1", Fixed),
+    /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("settings", "Settings", "Window", "secondary-,", Rebind),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("quit", "Quit Backplane, on a Mac: the hub keeps running", "Window", "secondary-q", Fixed),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("close-window", "Close the window, on a Mac: the hub keeps running", "Window", "secondary-w", Fixed),
     /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ e("hide", "Hide Backplane, on a Mac: KiCad's editor hides with it and comes back with it", "Window", "secondary-h", Fixed),

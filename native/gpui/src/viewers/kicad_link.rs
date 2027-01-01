@@ -340,7 +340,7 @@ fn monitor() {
         send!(m, c"retain" => Id);
     });
 }
-/// Keys that stay the app's and the system's: Cmd with Q, H, M, W, comma, Tab, ` and the space bar (by key code).
+/// Keys that stay the app's and the system's: Cmd with Q, H, M, W, comma, Tab, ` and the space bar, plus Ctrl+comma for Settings (by key code).
 pub fn ours(code: u16, cmd: bool) -> bool { cmd && matches!(code, 12 | 4 | 46 | 13 | 43 | 48 | 50 | 49) }
 
 fn pack(e: Id) -> Option<String> {
@@ -361,8 +361,11 @@ extern "C" fn event(_: *const Block, e: Id) -> Id {
     if win.is_null() || send!(win, c"windowNumber" => isize) as u64 != n.top { return e }
     if matches!(kind, 10..=12) {
         if !has_keys() { return e }
-        let cmd = send!(e, c"modifierFlags" => usize) & (1 << 20) != 0;
-        if ours(send!(e, c"keyCode" => u16), cmd) { return e }
+        let mods = send!(e, c"modifierFlags" => usize);
+        let cmd = mods & (1 << 20) != 0;
+        let ctrl = mods & (1 << 18) != 0;
+        let code = send!(e, c"keyCode" => u16);
+        if ours(code, cmd) || (ctrl && code == 43) { return e }
         if let Some(d) = pack(e) { tell(&format!("key {} {d}", n.show)); } // i18n-ok: the wire
         return if kind == 12 { e } else { std::ptr::null_mut() };
     }

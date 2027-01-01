@@ -2267,7 +2267,7 @@ impl Render for Backplane {
                     .child(with_rect(div().id("improvements-btn"), || "ui:Improvements".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| crate::screens::improvements::toggle(this, cx))).px_2().flex().items_center().gap_2().map(|d| crate::screens::kit::plain(light, d)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).flex_none().child(ic(light, "message-square", 15., "dim"))
                         // a window with no room for the word: the icon, its word in the tip
                         .map(|d| if compact { d.py(px(3.)).tooltip(crate::keys::tip("Improvements", "", light)) } else { d.child(trs("Improvements")) }))
-                    .child(with_rect(div().id("gear"), || "ui:Settings".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.open_settings(cx); })).child(ic(light, "settings", 15., "dim")))))
+                    .child(with_rect(div().id("gear"), || "ui:Settings".to_string()).cursor_pointer().tooltip(crate::keys::tip("Settings", &crate::keys::hint(&self.local, "settings"), light)).on_click(cx.listener(|this, _, _, cx| { this.open_settings(cx); })).child(ic(light, "settings", 15., "dim")))))
             .children(if (kscreen && !shell) || sc_full { None } else { crate::screens::strip::view(light, &self.data) })
             .children(shell_top)
             .child(div().flex_1().min_h_0().flex().when(shell, |d| d.relative().overflow_hidden().bg(crate::screens::kit::gutter(light)))
