@@ -419,6 +419,9 @@ struct DataThreadsView: View {
     static let design = ""
     #endif
     private var inbox: Bool { Self.design == "inbox" && sectioned }
+    private var bench: Bool { Self.design == "bench" && sectioned }
+    /// Either redesigned home: no row of boxed buttons, and the kit's ground behind the head.
+    private var redesigned: Bool { inbox || bench }
     @AppStorage("home.scope") private var homeScope = HomeScope.now.rawValue
     private var homeDoor: HomeDoor {
         HomeDoor(thread: { path.append($0) }, swarm: { path.append(DSwarmRoute(id: $0, name: $1)) }, project: { path.append(DProjectRoute(key: $0, title: $1)) },
@@ -433,6 +436,29 @@ struct DataThreadsView: View {
             .safeAreaInset(edge: .bottom, spacing: 0) { reconnectingPill }
             .modifier(HomeTasks(client: client, focusOn: $execFocusEnabled, focusPending: $execFocusPending) { route in
                 homeScope = HomeScope.projects.rawValue
+                if let route { path.append(route) }
+            })
+    }
+    private var benchParts: BenchParts {
+        BenchParts(
+            top: AnyView(Group {
+                if client.alertsAsk && client.conn == .online { DataAlertsBanner(client: client).kitListRow() } else { DataStarBanner(client: client).kitListRow() }
+                awayRow
+                noProjects
+            }),
+            history: AnyView(Section { historyRows }), newMenu: AnyView(newMenu),
+            projectMenu: { AnyView(projectMenuItems($0)) },
+            newThread: { newThread = client.projects.first { $0.id != Home.chats }?.id ?? Home.chats },
+            newProject: { addingProject = true },
+            renameGroup: { groupTitle = $0.title; renamingGroup = $0.group },
+            newBot: { newThread = Home.chats }, deleteBot: { botDelete = $0 }, deleteRoom: { roomDelete = $0 }, openRoom: { path.append($0) })
+    }
+    private var benchHome: some View {
+        HomeBench(client: client, bub: bub, selected: role == .sidebar ? selected : "", beside: role == .sidebar && (deck?.depth ?? 0) == 0, barAtSide: barAtSide,
+                  focusOn: execFocusEnabled, jump: $scrollToPane, door: homeDoor, parts: benchParts)
+            .safeAreaInset(edge: .bottom, spacing: 0) { reconnectingPill }
+            .modifier(HomeTasks(client: client, focusOn: $execFocusEnabled, focusPending: $execFocusPending) { route in
+                scrollToPane = "projects"
                 if let route { path.append(route) }
             })
     }
@@ -512,6 +538,10 @@ struct DataThreadsView: View {
             HomeInboxDetail(client: client, door: homeDoor)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(Kit.ground, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+        } else if role == .detail && bench {
+            HomeBenchDetail(client: client, door: homeDoor)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(Kit.ground, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         } else if role == .detail {
             DuoWelcome(client: client, bub: bub, openBub: { if let b = bub { path.append(b.thread) } }, newThread: { newThread = client.projects.first { $0.id != Home.chats }?.id ?? Home.chats })
                 .navigationBarTitleDisplayMode(.inline)
@@ -541,7 +571,7 @@ struct DataThreadsView: View {
             DataNoProviderBanner(client: client)
             if showBanner && !client.hasCachedSidebar { DataConnectionBanner(client: client) }
             // the sidebar's main actions, each a labelled button of its own; Search puts its field in their place while it is used
-            if !searching && !inbox { if role == .sidebar { sidebarActions } else if !dense && !barAtSide { actionBar } } // (dense: in the head's own row)
+            if !searching && !redesigned { if role == .sidebar { sidebarActions } else if !dense && !barAtSide { actionBar } } // (dense: in the head's own row)
             if searching || (!sectioned && client.has("search") && (client.conn == .online || !client.projects.isEmpty)) {
                 HStack(spacing: 8) {
                     if client.has("search") {
@@ -554,14 +584,14 @@ struct DataThreadsView: View {
                     }
                 }.padding(.horizontal, 10).padding(.vertical, 8)
             }
-            if !inbox { DLine() }
+            if !redesigned { DLine() }
             if !client.locks.isEmpty && !sectioned { DataLocksStrip(client: client, path: $path) } // (the sections leave the hub's locks out: backend work)
             if client.has("search"), !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 DataSearchResults(client: client, query: query, open: { path.append($0) }, openAt: { path.append($0) })
             } else if !client.hasCachedSidebar && client.conn != .offline {
                 DLoading(text: Tr.t(client.conn == .online ? "Loading…" : "Connecting to the hub…"))
-            } else if inbox { inboxHome } else if sectioned { tabs } else { list }
-            if !searching && !inbox { NeedsBar() }
+            } else if inbox { inboxHome } else if bench { benchHome } else if sectioned { tabs } else { list }
+            if !searching && !redesigned { NeedsBar() }
             if role == .sidebar { DuoSidebarFoot(selected: selected) { path.append(DPage(name: "settings")) } }
         }
         .background(BackplaneDesign.background)
@@ -707,14 +737,14 @@ struct DataThreadsView: View {
                 sidebarConnStatus.frame(minHeight: 44)
                 // (beside an open page Bub's row and the Crew section are always on show)
                 if role == .sidebar { DuoSidebarToggle() } else {
-                    if inbox { if !barAtSide { KitIconButton(symbol: "gearshape", label: Tr.t("Settings"), tint: Kit.secondary) { path.append(DPage(name: "settings")) }.accessibilityIdentifier("data.settings") } }
+                    if redesigned { if !barAtSide { KitIconButton(symbol: "gearshape", label: Tr.t("Settings"), tint: Kit.secondary) { path.append(DPage(name: "settings")) }.accessibilityIdentifier("data.settings") } }
                     else if dense && !barAtSide { headActions }
-                    if sectioned, !dense || barAtSide || (deck?.layout.size.width ?? 0) >= DuoDensity.headWithCrew { crewPill }
+                    if sectioned, !bench, !dense || barAtSide || (deck?.layout.size.width ?? 0) >= DuoDensity.headWithCrew { crewPill }
                 }
             }.fixedSize()
         }
-        .buttonStyle(.plain).padding(.leading, dense ? 12 : 16).padding(.trailing, dense ? 10 : 16).frame(minHeight: dense ? 44 : inbox ? 48 : 54)
-        .background((inbox ? Kit.ground : BackplaneDesign.panel).ignoresSafeArea(edges: [.top, .horizontal]))
+        .buttonStyle(.plain).padding(.leading, dense ? 12 : 16).padding(.trailing, dense ? 10 : 16).frame(minHeight: dense ? 44 : redesigned ? 48 : 54)
+        .background((redesigned ? Kit.ground : BackplaneDesign.panel).ignoresSafeArea(edges: [.top, .horizontal]))
     }
 
     private var homeNavigation: AnyView {
@@ -874,6 +904,7 @@ struct DataThreadsView: View {
     }
     private func jumpToPane(_ id: String) {
         if inbox { homeScope = id; return }
+        if bench { scrollToPane = id; return }
         if !isPaneOpen(id) { togglePane(id) }
         scrollToPane = id
     }
@@ -1174,12 +1205,16 @@ struct DataThreadsView: View {
                     Button { Task { await client.rowAct(r.settleAction.isEmpty ? "project-archive" : r.settleAction, r.settle) } } label: { Label(Tr.t("Make quiet"), systemImage: "checkmark") }.tint(BackplaneDesign.ok)
                 }
             }
-            .contextMenu { if !r.menu.isEmpty { sectionMenu(r) } else {
-                Button(streamed(Tr.t(r.pinned ? "Unpin project" : "Pin project")), systemImage: "pin") { Task { await client.rowAct("project-pin", r.key) } }
-                if let p = client.projects.first(where: { $0.id == r.id }) { Button(Tr.t("Badge"), systemImage: "paintpalette") { badgeProject = p } }
-                if client.has("swarm") { Button(streamed(Tr.ios_swarm_new_in(project: r.title)), systemImage: "circle.hexagongrid") { newSwarm = r.id } }
-                ForEach(client.groupsTo, id: \.value) { g in Button(streamed(Tr.gpui_sections_move_to(group: g.label))) { Task { await client.rowAct("group-move", r.key + "\u{1f}" + g.value) } } }
-            } }
+            .contextMenu { projectMenuItems(r) }
+    }
+    /// The hub's menu for a project; an older hub sends none.
+    @ViewBuilder private func projectMenuItems(_ r: DSecRow) -> some View {
+        if !r.menu.isEmpty { sectionMenu(r) } else {
+            Button(streamed(Tr.t(r.pinned ? "Unpin project" : "Pin project")), systemImage: "pin") { Task { await client.rowAct("project-pin", r.key) } }
+            if let p = client.projects.first(where: { $0.id == r.id }) { Button(Tr.t("Badge"), systemImage: "paintpalette") { badgeProject = p } }
+            if client.has("swarm") { Button(streamed(Tr.ios_swarm_new_in(project: r.title)), systemImage: "circle.hexagongrid") { newSwarm = r.id } }
+            ForEach(client.groupsTo, id: \.value) { g in Button(streamed(Tr.gpui_sections_move_to(group: g.label))) { Task { await client.rowAct("group-move", r.key + "\u{1f}" + g.value) } } }
+        }
     }
 
     // MARK: rows both the tabs and an older hub's one list draw
