@@ -107,6 +107,9 @@ try {
   const first = { start: true, seed: "about:blank", preferLive: true, homeUrl: start };
   const fresh = await pane("empty", "about:blank", first);
   check("a genuinely empty owner gets the configured start page", [fresh.r.result?.attached, fresh.page.url()], [true, start]);
+  // the tab opened blank, and the person had gone to a page in it before the helper was there
+  const typed = await pane("typed", `${base}/typed`, first);
+  check("an address entered before the helper came is not replaced by the start page", [typed.r.result?.attached, typed.page.url(), await url("typed")], [true, `${base}/typed`, `${base}/typed`]);
   await ask("headless", "open", { url: `${base}/cart` });
   await ask("headless", "tabs", { new: `${base}/signin` });
   const before = tabs.get("headless").tabs.map((t: any) => [t.id, t.active]);

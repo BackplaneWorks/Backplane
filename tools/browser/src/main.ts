@@ -1192,7 +1192,10 @@ function handedOver(a: Json, o: Owner, p: Page): string {
   const at = o.active && !o.active.isClosed() ? o.active : null;
   if (at && externalPages.has(at)) return "";
   if (a.start !== true && a.again !== true) return "";
-  const left = o.going?.url ?? (at && !blankPage(at.url()) ? at.url() : a.again !== true && typeof a.homeUrl === "string" ? a.homeUrl : "");
+  const live = o.going?.url ?? (at && !blankPage(at.url()) ? at.url() : "");
+  // a tab that opened blank and shows a page by now: the person went there while this helper was on its way, and the start page stays away
+  if (!live && a.start === true && blankPage(String(a.seed ?? "")) && !notLoaded(p)) return "";
+  const left = live || (a.again !== true && typeof a.homeUrl === "string" ? a.homeUrl : "");
   if (at && left && !blankPage(at.url()) && notLoaded(p)) return left;
   return (left === a.seed && a.again !== true) || left === p.url() ? "" : left;
 }
