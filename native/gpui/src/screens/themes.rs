@@ -94,7 +94,7 @@ pub fn panel(app: &mut Backplane, l: &Look, cx: &mut Context<Backplane>) -> AnyE
         let on = app.local.app_icon == id;
         let spec = crate::appicon::resolve(id, app.local.editor_shell, now);
         let tag = format!("theme:icon:{id}");
-        icons = icons.child(with_rect(div().id(SharedString::from(tag.clone())), move || tag).w(tpx(76.)).flex_none().rounded(l.r(3.)).overflow_hidden().border_1().border_color(l.c(if on { "accent" } else { "line" })).cursor_pointer().hover(|s| s.border_color(l.c("accent")))
+        icons = icons.child(with_rect(div().id(SharedString::from(tag.clone())), move || tag).w(tpx(82.)).flex_none().rounded(l.r(3.)).overflow_hidden().border_1().border_color(l.c(if on { "accent" } else { "line" })).cursor_pointer().hover(|s| s.border_color(l.c("accent")))
             .child(div().h(tpx(38.)).bg(l.c("bg")).flex().items_center().justify_center().child(crate::appicon::preview(spec, 28.)))
             .child(div().h(tpx(20.)).px(px(4.)).flex().items_center().justify_center().bg(l.c("raise")).text_size(tpx(11.)).text_color(l.c(if on { "text" } else { "dim" })).child(one_line(trs(name))))
             .on_click(cx.listener(move |this, _, _, cx| this.local_press("app-icon", id, cx))));

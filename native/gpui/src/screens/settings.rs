@@ -377,15 +377,17 @@ pub fn row_fit(avail: f32, chips: &[f32], field: f32, qr: f32) -> RowFit {
 /// "Copied", so it neither grows under the pointer nor ends past the edge the other buttons share.
 pub fn btn_w(b: &Btn) -> f32 {
     match b.action.as_str() {
-        "local:theme" | "local:app-icon" => return THEME_TILE * crate::scale::s(),
+        "local:theme" => return THEME_TILE * crate::scale::s(),
+        "local:app-icon" => return ICON_TILE * crate::scale::s(),
         "local:viewer-bg-color" | "local:accent" => return SWATCH,
         _ => {}
     }
     if b.action != "copy" { return chip_w(&trs(&b.label)) }
     super::copyable::CHIP_ICON + chip_w(&trs(&b.label)).max(chip_w(&trs("Copied")))
 }
-/// A theme's tile, and a colour's square.
+/// A theme's tile, an app-icon tile, and a colour's square.
 const THEME_TILE: f32 = 68.;
+const ICON_TILE: f32 = 76.;
 const SWATCH: f32 = 26.;
 /// The least a text box keeps beside its row's buttons; narrower, the buttons go under it.
 pub const FIELD_MIN: f32 = 140.;
@@ -687,7 +689,7 @@ pub fn found(lines: &[NavLine]) -> Vec<(String, String, Found)> {
     out
 }
 /// Plain words the search also finds this device's rows by, keyed by label (the hub's rows have theirs in `also`).
-/* i18n-ok: search words, never drawn */ const DEVICE_ALSO: &[(&str, &str)] = &[("Language", "locale japanese spanish english translate"), ("Text size", "font size scale zoom bigger smaller text"), ("Font", "typeface mono sans font family"), ("3D renderer", "gpu igpu dgpu vulkan dedicated integrated cpu graphics 3d viewer"), ("Sidebar width", "narrower wider layout panel"), ("Opens on", "start launch startup"), ("Desktop notifications", "alerts popup toast sound"), ("Streamer mode", "hide private recording obs stream redact"), ("Theme", "dark mode light mode colours colors appearance workbench matte"), ("Accent", "accent colour color orange blue green cyan purple red pink amber"), ("App icon", "dock icon badge logo ghostty studio classic blueprint solder silver monochrome")];
+/* i18n-ok: search words, never drawn */ const DEVICE_ALSO: &[(&str, &str)] = &[("Language", "locale japanese spanish english translate"), ("Text size", "font size scale zoom bigger smaller text"), ("Font", "typeface mono sans font family"), ("3D renderer", "gpu igpu dgpu vulkan dedicated integrated cpu graphics 3d viewer"), ("Sidebar width", "narrower wider layout panel"), ("Opens on", "start launch startup"), ("Desktop notifications", "alerts popup toast sound"), ("Streamer mode", "hide private recording obs stream redact"), ("Theme", "dark mode light mode colours colors appearance workbench matte"), ("Accent", "accent colour color orange blue green cyan purple red pink amber"), ("App icon", "dock icon badge logo ghostty studio classic blueprint enig gold black green silver monochrome")];
 /// What the search looks through of this device's rows (`device_rows`), by the page that holds them (`device_section`).
 pub fn device_finds(rows: &[Row]) -> HashMap<String, Vec<Find>> {
     let also = |l: &str| DEVICE_ALSO.iter().find(|(k, _)| *k == l).map_or("", |(_, a)| *a).to_string();

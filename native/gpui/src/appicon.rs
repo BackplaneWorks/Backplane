@@ -11,14 +11,15 @@ use gpui::{
 use std::sync::{Arc, OnceLock};
 
 /// Every selectable app icon style: `(id, label)` (labels go through `trs`).
-pub const ICONS: [(&str, &str); 7] = [
-    ("auto", "Auto"),           // i18n-ok: drawn through trs
-    ("studio", "Studio"),       // i18n-ok: drawn through trs
-    ("classic", "Classic"),     // i18n-ok: drawn through trs
-    ("blueprint", "Blueprint"), // i18n-ok: drawn through trs
-    ("solder", "Solder"),       // i18n-ok: drawn through trs
-    ("silver", "Silver"),       // i18n-ok: drawn through trs
-    ("mono", "Monochrome"),     // i18n-ok: drawn through trs
+pub const ICONS: [(&str, &str); 8] = [
+    ("auto", "Auto"),             // i18n-ok: drawn through trs
+    ("studio", "Studio"),         // i18n-ok: drawn through trs
+    ("classic", "Classic"),       // i18n-ok: drawn through trs
+    ("blueprint", "Blueprint"),   // i18n-ok: drawn through trs
+    ("enig-green", "ENIG/Green"), // i18n-ok: drawn through trs
+    ("enig-black", "ENIG/Black"), // i18n-ok: drawn through trs
+    ("silver", "Silver"),         // i18n-ok: drawn through trs
+    ("mono", "Monochrome"),       // i18n-ok: drawn through trs
 ];
 
 pub fn known(id: &str) -> bool { ICONS.iter().any(|(k, _)| *k == id) }
@@ -36,13 +37,14 @@ pub enum Rendered {
     StudioGreen,
     Classic,
     Blueprint,
-    Solder,
+    EnigGreen,
+    EnigBlack,
     Silver,
     Mono,
 }
 
 impl Rendered {
-    const ALL: [Rendered; 13] = [
+    const ALL: [Rendered; 14] = [
         Rendered::StudioOrange,
         Rendered::StudioAmber,
         Rendered::StudioRed,
@@ -53,7 +55,8 @@ impl Rendered {
         Rendered::StudioGreen,
         Rendered::Classic,
         Rendered::Blueprint,
-        Rendered::Solder,
+        Rendered::EnigGreen,
+        Rendered::EnigBlack,
         Rendered::Silver,
         Rendered::Mono,
     ];
@@ -70,7 +73,8 @@ impl Rendered {
             Rendered::StudioGreen => include_bytes!("../../../assets/icon/variants/studio-green.png"),
             Rendered::Classic => include_bytes!("../../../assets/icon/variants/classic.png"),
             Rendered::Blueprint => include_bytes!("../../../assets/icon/variants/blueprint.png"),
-            Rendered::Solder => include_bytes!("../../../assets/icon/variants/solder.png"),
+            Rendered::EnigGreen => include_bytes!("../../../assets/icon/variants/solder.png"),
+            Rendered::EnigBlack => include_bytes!("../../../assets/icon/variants/enig-black.png"),
             Rendered::Silver => include_bytes!("../../../assets/icon/variants/silver.png"),
             Rendered::Mono => include_bytes!("../../../assets/icon/variants/mono.png"),
         }
@@ -149,14 +153,24 @@ pub fn resolve(icon_id: &str, editor_shell: bool, accent_rgb: u32) -> IconSpec {
             glow: Some((0x38bdf8, 0.18)),
             mark: 0xeaf6ff,
         },
-        "solder" => IconSpec {
-            rendered: Some(Rendered::Solder),
+        "enig-green" | "solder" => IconSpec {
+            rendered: Some(Rendered::EnigGreen),
             top: 0x13472c,
             bot: 0x072013,
             lip: 0x04120b,
             rim: 0xf5ca58,
             rim_alpha: 0.24,
             glow: Some((0x22c55e, 0.14)),
+            mark: 0xf5ca58,
+        },
+        "enig-black" => IconSpec {
+            rendered: Some(Rendered::EnigBlack),
+            top: 0x191a1d,
+            bot: 0x070709,
+            lip: 0x040405,
+            rim: 0xf5ca58,
+            rim_alpha: 0.24,
+            glow: Some((0xf5ca58, 0.14)),
             mark: 0xf5ca58,
         },
         "silver" => IconSpec {
@@ -524,7 +538,7 @@ mod tests {
         for r in Rendered::ALL {
             assert!(r.bytes().starts_with(b"\x89PNG\r\n\x1a\n"));
         }
-        let specs: Vec<IconSpec> = ["studio", "classic", "blueprint", "solder", "silver", "mono"]
+        let specs: Vec<IconSpec> = ["studio", "classic", "blueprint", "enig-green", "enig-black", "silver", "mono"]
             .into_iter()
             .map(|id| resolve(id, true, 0xff6a00))
             .collect();

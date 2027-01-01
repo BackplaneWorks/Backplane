@@ -97,6 +97,7 @@ impl Local {
         }
         if !crate::theme::known(&l.theme) { l.theme = "hub".into() }
         if !crate::theme::known_accent(&l.accent) { l.accent.clear() }
+        if l.app_icon == "solder" { l.app_icon = "enig-green".into() }
         if !crate::appicon::known(&l.app_icon) { l.app_icon = "auto".into() }
         if !VIEWER_BGS.iter().any(|(k, _)| *k == l.viewer_bg) { l.viewer_bg = "auto".into() }
         l.viewer_bg_rgb &= 0xff_ffff;
@@ -247,10 +248,10 @@ mod tests {
         // Retired theme variants migrate cleanly to Workbench (cockpit) or Light, and accent + app-icon round-trip.
         std::fs::write(&p, br#"{"theme":"matte","accent":"blue","app_icon":"solder"}"#).unwrap();
         let m = Local::read(&p);
-        assert_eq!((m.theme.as_str(), m.accent.as_str(), m.app_icon.as_str()), ("cockpit", "blue", "solder"));
+        assert_eq!((m.theme.as_str(), m.accent.as_str(), m.app_icon.as_str()), ("cockpit", "blue", "enig-green"));
         let mut a = m;
         assert!(a.set("accent", "orange") && a.accent.is_empty());
-        assert!(a.set("app-icon", "blueprint") && a.app_icon == "blueprint");
+        assert!(a.set("app-icon", "enig-black") && a.app_icon == "enig-black");
         assert!(!a.set("app-icon", "unknown"));
     }
 }
