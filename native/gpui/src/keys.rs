@@ -23,6 +23,8 @@ macro_rules! file_shortcut_scope {
 /// GPUI resolves actions before FilesDoc's key-down handler. Leave the focused
 /// editor and its Find/Replace fields their document commands, even after rebinding.
 /* i18n-ok: key contexts */ pub const APP_SHORTCUT: Option<&str> = Some(file_shortcut_scope!());
+/// The search box of Files (`APP_SHORTCUT` leaves out every field of that page): Commands opens from it, nothing else of the app's does.
+/* i18n-ok: key contexts */ const FILES_SEARCH: &str = "FilesSearch > AskInput";
 /// Where no text field, file list or viewer has the keyboard: a bare key may act.
 /* i18n-ok: key contexts, and the table's words are drawn by Settings through trs */ pub const FREE: &str = outside_fields!("!AccountMenu && !Composer && !Viewer && !BrowserBar && !FilesPage && !PdfPreview");
 /// Where a rail letter acts: as `FREE`, and from a board or schematic plot too. A plot takes no typing, and a click on it is where the keyboard
@@ -202,6 +204,8 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
         /* i18n-ok: key contexts */ KeyBinding::new("secondary-a", crate::SelectAllKey, Some(&format!("{NOT_FIELD}{NOT_WEB} && !Composer"))),
         KeyBinding::new(&k("sidebar"), crate::ToggleSidebarKey, APP_SHORTCUT), KeyBinding::new(&k("search"), crate::FocusSearchKey, APP_SHORTCUT),
         KeyBinding::new(&k("palette"), crate::OpenPaletteKey, APP_SHORTCUT), KeyBinding::new("secondary-shift-p", crate::OpenPaletteKey, APP_SHORTCUT),
+        // and in the search box of Files, where Commands' own Find file puts the keyboard: it edits no file
+        KeyBinding::new(&k("palette"), crate::OpenPaletteKey, Some(FILES_SEARCH)), KeyBinding::new("secondary-shift-p", crate::OpenPaletteKey, Some(FILES_SEARCH)),
         KeyBinding::new(&k("new-project"), NewProject, APP_SHORTCUT), KeyBinding::new(&k("new"), NewThread, APP_SHORTCUT), KeyBinding::new(&k("new-chat"), NewChat, APP_SHORTCUT), KeyBinding::new(&k("diff"), OpenDiff, APP_SHORTCUT), KeyBinding::new(&k("files"), OpenFiles, APP_SHORTCUT),
         KeyBinding::new(&k("stop"), StopTurn, APP_SHORTCUT), KeyBinding::new(&k("models"), ModelPicker, APP_SHORTCUT), KeyBinding::new(&k("account"), AccountMenu, APP_SHORTCUT),
         KeyBinding::new(&k("prev"), PrevThread, APP_SHORTCUT), KeyBinding::new(&k("next"), NextThread, APP_SHORTCUT),
@@ -756,6 +760,16 @@ mod tests {
         assert_eq!(d("shift-tab", &["Composer"]), "keys::TogglePlanMode");
         assert_eq!(d("shift-tab", &["Picker", "Composer"]), "keys::PickBackTab");
         assert_eq!(d("alt-shift-p", &[]), "keys::MgmtPlan");
+    }
+    #[test] fn commands_opens_from_the_search_of_files_and_from_no_other_field_there() {
+        let search = &["Viewer", "FilesPage", "FilesSearch", "AskInput"][..];
+        for key in ["ctrl-k", "ctrl-shift-p"] {
+            assert_eq!(d(key, search), "backplane::OpenPaletteKey", "{key}");
+            for other in [&["Viewer", "FilesPage", "AskInput"][..], &["FilesDoc", "AskInput"][..], &["FilesDoc", "FindInput"][..], &["FilesDoc", "CodeInput"][..]] { assert_eq!(d(key, other), "", "{key} in {other:?}"); }
+        }
+        for key in ["ctrl-b", "ctrl-j", "ctrl-1", "alt-1", "ctrl-s", "w", "/"] { assert_eq!(d(key, search), "", "{key}"); }
+        for (key, action) in [("ctrl-z", "Undo"), ("ctrl-a", "SelectAll"), ("down", "Down"), ("tab", "Tab")] { assert_eq!(d(key, search), format!("composer::{action}"), "{key}"); }
+        assert_eq!(d("escape", search), "backplane::ClosePopup");
     }
     #[test] fn file_editor_keeps_typing_and_document_commands() {
         assert_eq!(d("w", &[]), "keys::RailBrowser");

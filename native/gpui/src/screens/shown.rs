@@ -259,6 +259,7 @@ mod over_tests {
             window.update(cx, |a, _, cx| a.screens.files.filter.clone().unwrap().update(cx, |_, cx| cx.notify())).unwrap(); draw(cx); // (its caret stops)
             assert_eq!(window.update(cx, |a, _, _| a.screens.files.sel).unwrap(), Some(0), "the first row is picked, and stays so");
             key(cx, "enter"); assert_eq!(opened(), ["main.c"]); assert!(message(cx), "not left on a list that has gone");
+            hunt(cx, "main"); key(cx, "ctrl-k"); assert!(window.update(cx, |a, _, _| a.screens.palette.open).unwrap(), "Commands from the search"); key(cx, "escape"); assert!(message(cx));
             hunt(cx, ""); key(cx, "enter"); assert!(opened().is_empty() && filter(cx), "nothing typed, nothing opened");
             hunt(cx, "main"); key(cx, "enter"); assert_eq!(opened(), ["main.c"]); assert!(message(cx), "the list has gone: the message box has the keys"); assert_eq!(text(cx), half);
             show(cx, json!({}));
