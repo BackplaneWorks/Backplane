@@ -2215,7 +2215,7 @@ function mountApp(): void {
           view: (profile) => hub.rpc("account.view", { profile }),
           act: async (params) => {
             const res = await hub.rpc("account.act", params);
-            if (onboard.isOpen()) void hub.rpc("onboard.check", {}).catch(() => {});
+            onboard.recheck();
             return res;
           },
           hubName: () => hostDisplayName,
