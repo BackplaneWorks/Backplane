@@ -11,7 +11,7 @@ printf '%s\n' "$t" >> "$D/prompts.log"; echo '{"type":"thread.started","thread_i
 say() { printf '{"type":"item.completed","item":{"id":"%s","type":"agent_message","text":"%s"}}\n' "$1" "$2"; }
 trap 'exit 143' TERM
 case "$t" in
-  *zq-report*) n=$(wc -l < "$D/prompts.log"); say "r$n" "after the report"; [ -e "$D/long" ] && for i in $(seq 120); do echo "{\"type\":\"item.completed\",\"item\":{\"id\":\"c$n-$i\",\"type\":\"command_execution\",\"command\":\"step $i\"}}"; done; say "s$n" "answer $n";;
+  *zq-report*) n=$(wc -l < "$D/prompts.log" | tr -d ' '); say "r$n" "after the report"; [ -e "$D/long" ] && for i in $(seq 120); do echo "{\"type\":\"item.completed\",\"item\":{\"id\":\"c$n-$i\",\"type\":\"command_execution\",\"command\":\"step $i\"}}"; done; say "s$n" "answer $n";;
   *zq-question*) say "q$$" "checking"
     case "$t" in *tool*) echo '{"type":"item.started","item":{"id":"i2","type":"command_execution","command":"build"}}';; esac
     : > "$D/at-work"; while [ ! -e "$D/go" ]; do sleep 0.05; done
