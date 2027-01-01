@@ -62,7 +62,7 @@ for config in ("Debug", "Release"):
             "-derivedDataPath", dd, "CODE_SIGNING_ALLOWED=NO", "COMPILER_INDEX_STORE_ENABLE=NO",
             "SWIFT_ACTIVE_COMPILATION_CONDITIONS=" + conditions, "build")
     app = dd / "Build/Products" / (config + "-iphonesimulator") / "Backplane.app"
-    # Keep one Simulator resident at a time on small hosted runners. Each has its own deadline.
+    # Keep just one Simulator resident at a time. Each has its own deadline.
     for device in devices:
         print(f"Launch checks: {config} {device}", flush=True)
         bounded(600, "sh", scripts / "ios-stack-check.sh", app, device, LIMIT_KB="640", SECS="6")

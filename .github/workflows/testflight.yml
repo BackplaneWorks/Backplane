@@ -32,7 +32,8 @@ jobs:
   upload:
     if: github.repository == 'BackplaneWorks/Backplane' && vars.TESTFLIGHT_RUNNER != ''
     runs-on: [self-hosted, macos, arm64, "${{ vars.TESTFLIGHT_RUNNER }}"]
-    timeout-minutes: 120
+    # Allow the full Simulator gate plus the device archive, upload and Apple processing.
+    timeout-minutes: 240
     steps:
       # all of history without the files (the version comes from the release tags), then the files of this commit only
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

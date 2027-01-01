@@ -15,7 +15,7 @@ SEED=$(cd "$(dirname "$0")/../.." && pwd)/test/e2e/ios/stack/open-thread.json; I
 [ "$LIMIT_KB" -gt 0 ] && [ "$LIMIT_KB" -le 640 ] && [ "$SECS" -ge 6 ] || exit 2
 export SIMCTL_CHILD_BP_STACK_CHECK=1
 unset SIMCTL_CHILD_BACKPLANE_LINK
-# A second boot can starve the first on a hosted runner. Keep progress visible.
+# Boot one Simulator at a time to limit memory use.
 if [ "$#" -gt 1 ]; then
   for type in "$@"; do sh "$0" "$APP" "$type" || exit 1; done
   exit 0
@@ -92,6 +92,8 @@ PY
     else echo "ok   $type, $what: $used of 1024 KB of the main stack used"; fi
   done
   unset SIMCTL_CHILD_BACKPLANE_LINK
-  xcrun simctl shutdown "$U" >/dev/null 2>&1; xcrun simctl delete "$U" >/dev/null 2>&1; U=
+  xcrun simctl shutdown "$U" >/dev/null 2>&1
+  xcrun simctl delete "$U" || fail "$type: cannot delete simulator"
+  U=
 done
 exit 0
