@@ -1028,6 +1028,9 @@ pub(super) struct PutBack<'a> {
     /** only what differs between the two is written, not every file; and the empty folder of a submodule `to` lacks goes */ pub changed_only: bool,
     /** who has a file that could not be put back: "<this> are in <folder>" */ pub held_by: &'a str,
 }
+/// A repo-relative path as git writes it, with `/`: on Windows the disk's walk gives `\`, which git's own lists do not have and `info/exclude` takes for
+/// part of the name (the file was so not ignored, and the next snapshot took its text in).
+fn git_name(p: &Path) -> String { let s = p.to_string_lossy(); if cfg!(windows) { s.replace('\\', "/") } else { s.into_owned() } }
 /// Takes out of `files`, the ones about to be put into `top`, each that would take away a text nobody else has: the state now (`now`) lacks a file git
 /// ignores, so what stands there is neither in the snapshot taken first nor, when git has no object with that text, anywhere. It is not put into one
 /// either: a file is often ignored for a password in it. Answers what was left alone, as the disk names it.
@@ -1037,7 +1040,7 @@ async fn unsaved_in_the_way(top: &str, new: &Path, files: &mut Vec<std::path::Pa
         let exact: std::collections::HashSet<&str> = names.iter().map(String::as_str).collect(); let folded: std::cell::OnceCell<std::collections::HashMap<String, &str>> = Default::default();
         let accents: std::cell::OnceCell<std::collections::HashSet<(u64, u64)>> = Default::default();
         // the state now may have it under another spelling (capitals, an accent), where the disk takes the two for one file
-        let known = |p: &Path| { let s = p.to_string_lossy(); exact.contains(&*s)
+        let known = |p: &Path| { let s = git_name(p); exact.contains(&*s)
             || folded.get_or_init(|| names.iter().map(|n| (n.to_lowercase(), n.as_str())).collect()).get(&s.to_lowercase()).is_some_and(|k| super::swap::one_file(&t, p, Path::new(k)))
             || !s.is_ascii() && super::swap::file_id(&t.join(p)).is_some_and(|id| accents.get_or_init(|| names.iter().filter(|n| !n.is_ascii()).filter_map(|n| super::swap::file_id(&t.join(n))).collect()).contains(&id)) };
         list.into_iter().filter(|f| !super::swap::same(&new.join(f), &t.join(f))).filter_map(|f| { let w = super::swap::unknown_in_the_way(&t, &f, &known); (!w.is_empty()).then_some((f, w)) }).collect::<Vec<_>>()
@@ -1053,7 +1056,7 @@ async fn unsaved_in_the_way(top: &str, new: &Path, files: &mut Vec<std::path::Pa
         if ids.lines().count() == ask.len() && there.lines().count() == ask.len() { for (p, t) in ask.iter().zip(there.lines()) { if t == "blob" { had.insert(std::path::PathBuf::from(p)); } } }
     }
     let mut left = std::collections::BTreeSet::new(); let mut stay = std::collections::HashSet::new();
-    for (f, way) in ways { let lost: Vec<_> = way.into_iter().filter(|p| !had.contains(p)).collect(); if !lost.is_empty() { stay.insert(f); left.extend(lost.iter().map(|p| p.to_string_lossy().into_owned())); } }
+    for (f, way) in ways { let lost: Vec<_> = way.into_iter().filter(|p| !had.contains(p)).collect(); if !lost.is_empty() { stay.insert(f); left.extend(lost.iter().map(|p| git_name(p))); } }
     files.retain(|f| !stay.contains(f)); Ok(left.into_iter().collect())
 }
 /// `files` (repo-relative) ignored from here on in this clone alone, whatever its .gitignore files say: each by its name in the repository's own

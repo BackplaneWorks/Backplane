@@ -189,7 +189,7 @@ fn listed(d: &Path, r: &str) -> Vec<(String, String)> { serde_json::from_str(mes
         put(&d, "a.txt", "two\n"); put(&d, "elsewhere.txt", "kept elsewhere\n"); git(&d, &["add", "elsewhere.txt"]);
         let left = if n == 0 { format!("{folder}/.env, logs, place/secret") } else { "logs, place/secret".into() };
         let want = format!("Left as they are, because git ignores them now and their text is saved nowhere: {left}. They stay ignored (.git/info/exclude).");
-        if revert { assert_eq!(git::checkpoint_revert(&top, "t", 0).await, want) } else { let r = restore(&top, "t", &snap_ref("t", 1), "t", true).await.unwrap(); let note = if cfg!(windows) { r.left_note().replace('\\', "/") } else { r.left_note() }; assert_eq!((note, r.unsaved.as_str()), (format!(" {want}"), "")) }
+        if revert { assert_eq!(git::checkpoint_revert(&top, "t", 0).await, want) } else { let r = restore(&top, "t", &snap_ref("t", 1), "t", true).await.unwrap(); assert_eq!((r.left_note(), r.unsaved.as_str()), (format!(" {want}"), "")) }
         let at = |p: &str| fs::read_to_string(d.join(p)).unwrap_or_else(|_| "<gone>".into());
         assert_eq!((at(&env).as_str(), at("a.txt").as_str(), at("place/secret").as_str(), at("logs").as_str()), (if n == 0 { now } else { "old\n" }, "one\n", "s3\n", "one file\n"), "{revert} {n}");
         // and the text is in no object the hub made, now or by the next snapshot, though the old .gitignore is back
