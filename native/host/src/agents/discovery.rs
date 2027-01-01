@@ -26,7 +26,7 @@ pub fn initial(mut tools: Vec<Value>, kicad: bool, parts: bool) -> Vec<Value> {
     let core = if parts { "withParts" } else { "core" };
     tools.retain(|t| {
         SPEC[core].as_array().unwrap().contains(&t["name"])
-            || matches!(name(t), "tool_search" | "tool_call" | "code_run" | "kicad_code")
+            || matches!(name(t), "tool_search" | "tool_call" | "code_run" | "kicad_code") || super::neutron::owns(name(t))
     });
     super::harness_guide::shorten(&mut tools, kicad);
     if parts {

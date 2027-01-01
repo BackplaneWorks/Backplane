@@ -5,7 +5,7 @@
 mod availability;
 pub(crate) mod discovery;
 pub mod account_tools; pub mod budget; pub mod quota; pub mod halt; pub mod halt_view; pub mod halt_wait; pub mod review_mode; pub mod kicadsel; pub mod mcp_stdio; pub mod bundled; pub mod kistack; pub mod speed; pub mod mailroom; pub mod recall; pub mod devturns; pub mod bg; pub mod lockrec; pub mod locks; pub mod refs; pub mod person; pub mod work; pub mod textgen; pub mod iconpick; pub mod groupname; pub mod launch; pub mod far; pub mod review; pub mod tasks; pub mod codex; pub mod prices; pub mod providers; pub mod cmds; pub mod arrive; pub mod given; mod toolwait; pub mod design; pub mod snapguard; pub mod hist; pub mod host; pub mod inputs; pub mod skills; pub mod lines; pub mod mcp; pub mod proc; pub mod sandbox; pub mod prompt; pub mod prompt_text; pub mod rules; pub mod settle; pub mod tools; pub mod unanswered; pub mod wake; pub mod world;
-pub mod ask; pub mod context; pub mod harness_guide; pub mod solidcad; pub mod blender; pub mod sexcrandr; pub mod tier;
+pub mod ask; pub mod context; pub mod harness_guide; pub mod solidcad; pub mod blender; pub mod neutron; pub mod sexcrandr; pub mod tier;
 #[cfg(test)] mod tests;
 #[cfg(test)] mod laws;
 
@@ -417,6 +417,7 @@ impl Agents {
         let (root, home, mut host) = (cwd.to_string(), self.host.home.clone(), self.host.clone());
         // the KiCad the hub has selected, resolved for this turn: the prompt names it, and the turn runs with its env and shims (kicadsel.rs)
         if let Some(k) = self.refresh_kicad_env().await { host.kicad = k; }
+        let neutron_on = neutron::enabled(self).await;
         tokio::task::spawn_blocking(move || {
             // KiCad's files are the main checkout's, even when this thread's folder is a worktree:
             // the agent is handed main's real paths, where its code goes, and each document's lock
@@ -435,6 +436,7 @@ impl Agents {
             let text = prompt::build(&prompt::PromptEnv { fc: crate::files::kicad::stepglb::told_freecad(&host.home, &host.fc), render: host.render.clone(), kicad: host.kicad.clone(), kicad_ipc: ipc, models: host.models_text(), may_delegate: true, orders_on: orders, routing_plan: plan,
                 // Keep `<kistack_skills>` in the base prompt on standard tier, and on frontier CAD/greenfield/hardware-intent turns.
                 root: main, pro: f.pro, pcb: f.pcb, sch: f.sch, all: cad.kicad.join("\n"), altium_projects: cad.altium, altium_installed, design, keys, machines, buy, lang, kistack, solidcraft: match crate::solidcraft::runtime::current() { None => "", Some(r) if r.cli.is_some() => "ok", Some(_) => "missing" }, tier, has_mech, is_bot, greenfield, hardware_intent });
+            let text = if neutron_on && include_hardware && ipc { format!("{text}\n\n{}", neutron::PROMPT) } else { text };
             (text, include_hardware)
         }).await.unwrap_or_default()
     }
@@ -2280,6 +2282,7 @@ impl Actor {
         if !acct_args.is_empty() { acct_args.extend(args); args = acct_args } env.extend(acct_env); env.extend(self.ag.kicad_env.lock().unwrap().clone());
         // the KiCad actor its own scripts (KiStack's layout tools) name themselves by, so their edits are this thread's in the open editor
         env.push(("BACKPLANE_KICAD_ACTOR".into(), crate::files::kicad::coedit::client_name(&crate::files::kicad::coedit::Who::Agent(&th))));
+        if !self.person { env.extend(neutron::shell_env(&self.ag, &th, &gen, cwd).await) }
         let keep = driver.take_files();
         // the OS sandbox this thread's project asks for (agents/sandbox): Strict on a machine that cannot keep it starts nothing and says what is missing
         let boxed = match sandbox::for_thread(&self.ag, &th, cwd, &prog, &env, person_home.as_deref()).await { Ok(b) => b, Err(e) => { self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(e, "spawn", &format!("spawn-{now}")).await; return } };
@@ -2894,7 +2897,8 @@ impl Actor {
         self.ag.set_gen(&th, &gen);
         let kicad_env = self.ag.kicad_env.lock().unwrap().clone();
         let host_mcp_timeout = std::env::var(rules::MCP_TOOL_TIMEOUT_VAR).ok();
-        let env = rules::claude_env(self.person, &acct_env, &kicad_env, host_mcp_timeout.as_deref());
+        let mut env = rules::claude_env(self.person, &acct_env, &kicad_env, host_mcp_timeout.as_deref());
+        if !self.person { env.extend(neutron::shell_env(&self.ag, &th, &gen, cwd).await) }
         let person_home = if self.person { Some(self.person_child()?.home) } else { None };
         let boxed = sandbox::for_thread(&self.ag, &th, cwd, &prog, &env, person_home.as_deref()).await?; // Strict on a machine that cannot keep it: no Claude, and why
         let p = if self.person { proc::spawn_boxed(boxed.as_ref(), Some(&self.person_child()?), &prog, &args, std::path::Path::new(cwd), None, &env, keep) } else { proc::spawn_boxed(boxed.as_ref(), None, &prog, &args, std::path::Path::new(cwd), self.ag.cli.dir(), &env, keep) }.map_err(|e| e.to_string())?;

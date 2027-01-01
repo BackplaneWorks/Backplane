@@ -510,6 +510,9 @@ struct DataSettingsPageView: View {
     @State private var codeSupported = false
     @State private var codeSaving = false
     @State private var codeNote = "Loading…"
+    @State private var neutron: Bool? = nil
+    @State private var neutronSaving = false
+    @State private var neutronError: String? = nil
     @State private var bloodOffer: BloodOffer? = nil
     @State private var bloodBusy = false
     @State private var bloodError = ""
@@ -1060,6 +1063,7 @@ struct DataSettingsPageView: View {
     private struct LabsReply: Decodable {
         var kicadCode: Bool?
         var kicadCodeSupported: Bool?
+        var neutron: Bool?
         var blood: BloodOffer?
     }
 
@@ -1071,6 +1075,8 @@ struct DataSettingsPageView: View {
             codeSupported = reply.kicadCodeSupported == true
             codeMode = reply.kicadCode == true
             codeNote = codeSupported ? Self.codeDetail : Tr.k("mobile.kicad.code.linux")
+            neutron = reply.neutron
+            neutronError = nil
             let s = reconcileBloodOffer(previous: bloodOffer, incoming: reply.blood, pending: activePending, elapsedMs: elapsedMs)
             bloodOffer = s.shown
             if s.settled && activePending != .none {
@@ -1165,6 +1171,28 @@ struct DataSettingsPageView: View {
                         })).labelsHidden().disabled(!codeSupported || codeSaving)
                     }
                 }.id("kicad-code")
+            }
+            if let neutron {
+                DSettingsCard {
+                    DSettingsBlockRow(title: Tr.k("mobile.neutron.title"), subtitle: neutronError ?? Tr.k("mobile.neutron.detail"), highlighted: isLit("neutron")) {
+                        HStack {
+                            Text(Tr.k("settings.channel.beta")).dui(12, weight: .medium).padding(.horizontal, 8).padding(.vertical, 3)
+                                .foregroundStyle(BackplaneDesign.accent).background(BackplaneDesign.raised, in: Capsule())
+                            Spacer()
+                            Toggle(Tr.k("mobile.neutron.title"), isOn: Binding(get: { neutron }, set: { next in
+                                neutronSaving = true
+                                Task {
+                                    defer { neutronSaving = false }
+                                    do {
+                                        let _: DEmpty = try await client.call("limits.set", ["key": "labs.neutron", "value": next ? "on" : "off"])
+                                        self.neutron = next
+                                        neutronError = nil
+                                    } catch { neutronError = error.localizedDescription }
+                                }
+                            })).labelsHidden().disabled(neutronSaving)
+                        }
+                    }.id("neutron")
+                }
             }
         }
         .task(id: client.conn) {

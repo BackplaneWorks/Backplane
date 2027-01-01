@@ -330,6 +330,7 @@ enum SettingsCatalog {
         }
         if cap.editors {
             list.append(SettingsSearchEntry(.labs, "kicad-code", "KiCad Code Mode", subtitle: "Sandboxed scripts for KiCad", keywords: ["labs", "beta", "experimental"]))
+            list.append(SettingsSearchEntry(.labs, "neutron", "Neutron", subtitle: "Python scripts and recipes for KiCad", keywords: ["labs", "beta", "experimental"]))
             list.append(SettingsSearchEntry(.labs, "kicad-blood", "KiCad Blood (Experimental)", subtitle: "Experimental native KiCad runtime", keywords: ["labs", "experimental", "kicad blood", "blood", "kicad"]))
         }
         // About

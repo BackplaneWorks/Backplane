@@ -163,6 +163,7 @@ export interface SkillPageReply {
 
 export type HubLimitKey =
   | "labs.kicad_code"
+  | "labs.neutron"
   | "eda.backend"
   | "kicad.engine"
   | "person.tz"
@@ -180,6 +181,8 @@ export interface HubLimitsSnapshot {
   blood?: BloodOffer | null;
   kicadCodeSupported?: boolean;
   kicadCode?: boolean;
+  /** Missing: the hub is older than Neutron. */
+  neutron?: boolean;
   tscircuitCli?: string;
 }
 
@@ -511,6 +514,7 @@ export class SettingsModal {
   private limitsLoaded = false;
   private limitsLoading = false;
   private limitsError = "";
+  private neutronError = "";
   private limitsGen = 0;
   private hubLimits: HubLimitsSnapshot = {};
 
@@ -1144,6 +1148,19 @@ export class SettingsModal {
         const badge = mkEl("span", "bp-settings-beta", "Beta");
         row.querySelector(".bp-settings-row-title")!.append(badge);
         frag.append(row);
+        if (this.hubLimits.neutron !== undefined) {
+          const neutron = this.makeSwitchRow("Neutron", this.neutronError
+            || "Let agents edit KiCad files with Python scripts and reusable recipes. Scripts run in the thread's sandbox, if it has one. Needs Python 3.11 or newer, and gets its Python packages from PyPI at first use. Start a new thread to use it.",
+            this.hubLimits.neutron, "neutron", "neutron", async next => {
+              toggle.disabled = true;
+              await this.saveHubLimit("labs.neutron", next ? "on" : "off");
+              this.renderPane();
+            });
+          const toggle = neutron.querySelector("button")!;
+          toggle.disabled = !this.cb.onSetLimit;
+          neutron.querySelector(".bp-settings-row-title")!.append(mkEl("span", "bp-settings-beta", "Beta"));
+          frag.append(neutron);
+        }
         break;
       }
       case "editors": {
@@ -1924,6 +1941,7 @@ export class SettingsModal {
         if (state.delay) this.bloodTimer = setTimeout(() => void this.loadLimits(), state.delay);
       }
       this.limitsError = "";
+      this.neutronError = "";
       this.limitsLoaded = true;
     } catch (e) {
       if (gen !== this.limitsGen) return;
@@ -1948,6 +1966,7 @@ export class SettingsModal {
         this.hubLimits = { ...this.hubLimits, ...updated };
       } else {
         if (key === "labs.kicad_code") this.hubLimits.kicadCode = value === "on";
+        else if (key === "labs.neutron") this.hubLimits.neutron = value === "on";
         else if (key === "eda.backend") this.hubLimits.edaBackend = value;
         else if (key === "person.tz") this.hubLimits.timeZone = value === "auto" ? "" : value;
         else if (key === "task.budget.default_usd") this.hubLimits.budgetDefault = value;
@@ -1959,6 +1978,7 @@ export class SettingsModal {
     } catch (e) {
       const msg = e instanceof Error && e.message ? e.message : "Could not save setting.";
       if (key === "labs.kicad_code") this.limitsError = msg;
+      else if (key === "labs.neutron") this.neutronError = msg;
       else if (key === "task.budget.default_usd") this.budgetError = msg;
       else if (key === "quota.stop.five_hour_pct") this.q5hError = msg;
       else if (key === "quota.stop.weekly_pct") this.qwkError = msg;

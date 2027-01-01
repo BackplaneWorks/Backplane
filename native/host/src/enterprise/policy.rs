@@ -2030,7 +2030,12 @@ impl PolicyState {
                 self.check_capability(Capability::ToolsMcpUse)?;
                 self.check_capability(Capability::BoardsWrite)
             }
-            "code_run" | "mcp_list" | "mcp_test" => self.check_capability(Capability::ToolsMcpUse),
+            "neutron_exec" => {
+                self.check_capability(Capability::ToolsMcpUse)?;
+                self.check_capability(Capability::BoardsWrite)?;
+                self.check_capability(Capability::ToolsShellExec)
+            }
+            "code_run" | "neutron_plan" | "mcp_list" | "mcp_test" => self.check_capability(Capability::ToolsMcpUse),
             "mcp_add" | "mcp_update" | "mcp_remove" | "mcp_import" => {
                 let transport = args["transport"].as_str().unwrap_or("");
                 let url = args["url"].as_str().unwrap_or("");

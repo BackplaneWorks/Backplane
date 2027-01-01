@@ -7565,3 +7565,5 @@ gpui.appicon.enig.green = ENIG/Green
 gpui.appicon.enig.black = ENIG/Black
 gpui.appicon.silver = Silver
 gpui.appicon.monochrome = Monochrome
+mobile.neutron.title = Neutron
+mobile.neutron.detail = Let agents edit KiCad files with Python scripts and reusable recipes. Scripts run in the thread's sandbox, if it has one. Needs Python 3.11 or newer. Start a new thread to use it.

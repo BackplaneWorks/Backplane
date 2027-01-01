@@ -857,6 +857,9 @@ internal fun SettingsSubScreen(
                 SettingsSectionId.LABS -> {
                     var supported by remember { mutableStateOf(false) }
                     var enabled by remember { mutableStateOf(false) }
+                    var neutron by remember { mutableStateOf<Boolean?>(null) }
+                    var neutronSaving by remember { mutableStateOf(false) }
+                    var neutronError by remember { mutableStateOf("") }
                     var saving by remember { mutableStateOf(false) }
                     var note by remember { mutableStateOf("Loading…") }
                     var blood by remember { mutableStateOf<BloodOffer?>(null) }
@@ -872,6 +875,7 @@ internal fun SettingsSubScreen(
                         runCatching { DataClient.labsConfig() }.onSuccess { cfg ->
                             supported = cfg.kicadCodeSupported
                             enabled = cfg.kicadCode
+                            neutron = cfg.neutron
                             note = if (cfg.kicadCodeSupported) detail else Msg.mobile_kicad_code_linux
                             val s = reconcileBloodOffer(blood, cfg.blood, pending, elapsedMs)
                             blood = s.shown
@@ -1005,6 +1009,26 @@ internal fun SettingsSubScreen(
                                         saving = false
                                     }
                                 })
+                            }
+                        }
+                    }
+                    neutron?.let { on ->
+                        SettingsCard(modifier = anchorMod("neutron")) {
+                            SettingsBlockRow(Msg.mobile_neutron_title, neutronError.ifEmpty { Msg.mobile_neutron_detail }, highlighted = isLit("neutron")) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Badge { Text(Msg.settings_channel_beta) }
+                                    Spacer(Modifier.weight(1f))
+                                    Switch(checked = on, enabled = !neutronSaving, onCheckedChange = { next ->
+                                        neutronSaving = true
+                                        scope.launch {
+                                            runCatching { DataClient.setLab("labs.neutron", next) }.onSuccess {
+                                                neutron = next
+                                                neutronError = ""
+                                            }.onFailure { neutronError = it.message ?: Msg.mobile_kicad_code_save }
+                                            neutronSaving = false
+                                        }
+                                    })
+                                }
                             }
                         }
                     }

@@ -7565,3 +7565,5 @@ gpui.appicon.enig.green = ENIG/Verde
 gpui.appicon.enig.black = ENIG/Negro
 gpui.appicon.silver = Plata
 gpui.appicon.monochrome = Monocromo
+mobile.neutron.title = Neutron
+mobile.neutron.detail = Permite que los agentes editen archivos de KiCad con scripts de Python y recetas reutilizables. Los scripts se ejecutan en el entorno aislado del hilo, si lo tiene. Necesita Python 3.11 o posterior. Inicia un hilo nuevo para usarlo.

@@ -7588,3 +7588,5 @@ gpui.appicon.enig.green = ENIG/グリーン
 gpui.appicon.enig.black = ENIG/ブラック
 gpui.appicon.silver = シルバー
 gpui.appicon.monochrome = モノクロ
+mobile.neutron.title = Neutron
+mobile.neutron.detail = エージェントが Python スクリプトと再利用できるレシピで KiCad ファイルを編集できるようにします。スクリプトは、スレッドにサンドボックスがあればその中で実行されます。Python 3.11 以降が必要です。利用するには新しいスレッドを開始してください。

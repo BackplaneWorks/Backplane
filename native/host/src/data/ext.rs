@@ -555,6 +555,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 "blood": blood,
                 "kicadCodeSupported": crate::agents::mcp::pilot::SUPPORTED,
                 "kicadCode": setting_of(crate::agents::mcp::kicad_code::SETTING) == "on" && crate::agents::mcp::pilot::SUPPORTED,
+                "neutron": setting_of(crate::agents::neutron::SETTING) == "on",
                 "kicadEngine": setting_of("kicad.engine"), "edaBackend": setting_of("eda.backend"), "tscircuitCli": cli,
                 "budgetDefault": budget_default,
                 "quotaFiveHour": quota_five_hour,
@@ -1677,7 +1678,7 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
         return Ok(("zone.set", json!({"zone": z}), stored));
     }
     let clean = match key {
-        crate::agents::mcp::kicad_code::SETTING if matches!(val, "on" | "off") => val.to_owned(),
+        crate::agents::mcp::kicad_code::SETTING | crate::agents::neutron::SETTING if matches!(val, "on" | "off") => val.to_owned(),
         "kicad.engine" if matches!(val, "auto" | "blood" | "legacy") => val.to_owned(),
         "eda.backend" if matches!(val, "auto" | "kicad" | "tscircuit") => val.to_owned(),
         k if k == crate::agents::budget::DEFAULT_KEY => crate::agents::budget::validate_input(val)?,
@@ -1698,6 +1699,11 @@ mod pick_tests {
         assert!(!super::googles("account.act", &serde_json::json!({"profile":"p1","action":"remove"})));
     }
     use super::*;
+    #[test] fn the_neutron_switch_takes_on_and_off_only() {
+        let (m, q, _) = limits_set_request("labs.neutron", "on").unwrap();
+        assert_eq!((m, q), ("setting.set", json!({"key":"labs.neutron","value":"on"})));
+        assert!(limits_set_request("labs.neutron", "yes").is_err());
+    }
 
     #[test] fn browser_plan_path_is_confined_to_authorized_projects() {
         let base_guard = crate::plat::tmp::dir("ext-plan");

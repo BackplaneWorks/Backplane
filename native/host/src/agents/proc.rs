@@ -884,7 +884,7 @@ fn spawn_with(kind: crate::proc::Kind, person: Option<&PersonChild>, program: &P
     };
     if let Some(d) = extra_path { let mut v = vec![d.to_path_buf()]; v.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())); path = Some(v) }
     // the selected KiCad's shims (kicadsel.rs) come before everything, so a `kicad-cli` on the agent's PATH is always the one Backplane selected
-    if let (Some(v), Some((_, d))) = (path.as_mut(), env.iter().find(|(k, _)| k == super::kicadsel::SHIMS_KEY)) { v.insert(0, PathBuf::from(d)) }
+    if let Some(v) = path.as_mut() { for (_, d) in env.iter().filter(|(k, _)| k == super::kicadsel::SHIMS_KEY) { v.insert(0, PathBuf::from(d)) } } // and Neutron's command (neutron/mod.rs)
     if let Some(j) = path.and_then(|v| std::env::join_paths(v).ok()) { c.env("PATH", j); }
     if person.is_none() { for k in crate::settings::accounts_io::STORE_ENV { c.env_remove(k); } } // the default login is ~/.claude, never a profile store the hub itself inherited; a named account puts its own back below
     for k in api_vars { c.env_remove(k); } // a test hub's Codex inherits no OpenAI key from the lane's shell (#1321); what `env` passes below is kept

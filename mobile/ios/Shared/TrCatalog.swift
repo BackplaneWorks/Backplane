@@ -7366,6 +7366,22 @@ accounts.google.add	Add Google account	Googleアカウントを追加	Añadir cu
 accounts.google.note	Bots use only the accounts allowed them here. Sending mail and changing the calendar always ask you first.	ボットが使うのは、ここで許可されたアカウントだけです。メールの送信とカレンダーの変更は、必ず先に確認を求めます。	Los bots solo usan las cuentas que se les permiten aquí. Antes de enviar correo o cambiar el calendario, siempre te piden permiso.
 project.folder.silent	This project's folder does not answer: {folder}. Is its drive connected?	このプロジェクトのフォルダーが応答しません: {folder}。ドライブは接続されていますか？	La carpeta de este proyecto no responde: {folder}. ¿Está conectada su unidad?
 project.folder.waiting	Waiting for the project's folder…	プロジェクトのフォルダーの応答を待っています…	Esperando la carpeta del proyecto…
+gpui.splash.splash.screen	Splash screen	スプラッシュ画面	Pantalla de inicio
+gpui.splash.when.backplane.starts.in.studio	When Backplane starts in Studio	Studio で Backplane を起動したとき	Al iniciar Backplane en Studio
+gpui.splash.recent.projects	Recent projects	最近のプロジェクト	Proyectos recientes
+gpui.splash.what.s.new	What's new	新着情報	Novedades
+gpui.splash.documentation	Documentation	ドキュメント	Documentación
+gpui.splash.more	More…	その他…	Más…
+gpui.splash.getting.started	Getting started	はじめに	Primeros pasos
+gpui.appicon.app.icon	App icon	アプリアイコン	Icono de la app
+gpui.appicon.note	Dock and title-bar icon. Auto uses the accented Studio icon in Studio mode.	Dockとタイトルバーのアイコン。自動ではStudioモード時にアクセント色のStudioアイコンを使います。	Icono del Dock y la barra superior. Automático usa el icono de Studio con tu acento en el modo Studio.
+gpui.appicon.blueprint	Blueprint	ブループリント	Plano
+gpui.appicon.enig.green	ENIG/Green	ENIG/グリーン	ENIG/Verde
+gpui.appicon.enig.black	ENIG/Black	ENIG/ブラック	ENIG/Negro
+gpui.appicon.silver	Silver	シルバー	Plata
+gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
+mobile.neutron.title	Neutron	Neutron	Neutron
+mobile.neutron.detail	Let agents edit KiCad files with Python scripts and reusable recipes. Scripts run in the thread's sandbox, if it has one. Needs Python 3.11 or newer. Start a new thread to use it.	エージェントが Python スクリプトと再利用できるレシピで KiCad ファイルを編集できるようにします。スクリプトは、スレッドにサンドボックスがあればその中で実行されます。Python 3.11 以降が必要です。利用するには新しいスレッドを開始してください。	Permite que los agentes editen archivos de KiCad con scripts de Python y recetas reutilizables. Los scripts se ejecutan en el entorno aislado del hilo, si lo tiene. Necesita Python 3.11 o posterior. Inicia un hilo nuevo para usarlo.
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

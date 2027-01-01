@@ -219,6 +219,7 @@ object SettingsCatalog {
         }
         if (cap.editors) {
             list += SettingsSearchEntry(SettingsSectionId.LABS, "kicad-code", "KiCad Code Mode", "Sandboxed scripts for KiCad", listOf("labs", "beta", "experimental"))
+            list += SettingsSearchEntry(SettingsSectionId.LABS, "neutron", "Neutron", "Python scripts and recipes for KiCad", listOf("labs", "beta", "experimental"))
             list += SettingsSearchEntry(SettingsSectionId.LABS, "kicad-blood", "KiCad Blood (Experimental)", "Experimental native KiCad runtime", listOf("labs", "experimental", "kicad blood", "blood", "kicad"))
         }
         // About

@@ -14,7 +14,7 @@ pub use registry::Registered;
 pub use ToolSet as Registered;
 pub(crate) mod kicad_code;
 pub(crate) mod pilot;
-use super::{lines::{hub_id, s as sv}, now_s, Agents};
+use super::{lines::{hub_id, s as sv}, neutron, now_s, Agents};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{sync::{Arc, Weak}, time::Duration};
@@ -84,6 +84,8 @@ pub fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
 }
 /// Auth.mcp.key: the key a thread's URL carries.
 pub fn mcp_key(secret: &str, seg: &str) -> String { hex::encode(hmac_sha256(secret.as_bytes(), format!("mcp\n{seg}").as_bytes())) }
+/// Never an MCP key: it answers one question (`Mcp::door`) and calls no tool.
+fn door_key(secret: &str, seg: &str) -> String { hex::encode(hmac_sha256(secret.as_bytes(), format!("neutron\n{seg}").as_bytes())) }
 /// The token of an `Authorization: Bearer <token>` header value.
 fn bearer_of(v: &str) -> Option<String> { let v = v.trim(); let (scheme, t) = v.split_once(' ')?; (scheme.eq_ignore_ascii_case("bearer") && !t.trim().is_empty()).then(|| t.trim().to_string()) }
 fn same(a: &str, b: &str) -> bool { a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0 }
@@ -340,6 +342,11 @@ impl Mcp {
     pub fn seg(thread: &str, gen: &str) -> String { if gen.is_empty() { thread.to_string() } else { format!("{thread}.{gen}") } }
     /// The thread's endpoint without its key, and the key (sent as `Authorization: Bearer`): what a command line may carry and what it may not (F-009).
     pub fn bare_url(&self, thread: &str, gen: &str) -> String { format!("http://127.0.0.1:{}/mcp/{}", self.port, Mcp::seg(thread, gen)) }
+    /// Where a script in the thread's shell asks whether it may write a KiCad file (agents/neutron), and a key that opens only that.
+    pub fn neutron_door(&self, thread: &str, gen: &str) -> (String, String) {
+        let seg = Mcp::seg(thread, gen);
+        (format!("http://127.0.0.1:{}/neutron/{seg}", self.port), door_key(&self.secret, &seg))
+    }
     pub fn key(&self, thread: &str, gen: &str) -> String { mcp_key(&self.secret, &Mcp::seg(thread, gen)) }
     /// Hub.mcp_url.g
     pub fn url(&self, thread: &str, gen: &str) -> String { let seg = Mcp::seg(thread, gen); format!("http://127.0.0.1:{}/mcp/{seg}?k={}", self.port, mcp_key(&self.secret, &seg)) }
@@ -434,11 +441,12 @@ impl Mcp {
             req_n += 1;
             trace(port, cid, &format!("head {method} {} clen={clen} chunked={chunked} close={close} got={}", target.split('?').next().unwrap_or(""), buf.len() - head_len));
             let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-            let seg = path.strip_prefix("/mcp/").unwrap_or("");
-            let (seg, parts) = match seg.strip_suffix("/parts") { Some(s) => (s, true), None => (seg, false) }; // the parts server, by the same key
+            let door = path.strip_prefix("/neutron/");
+            let seg = door.or_else(|| path.strip_prefix("/mcp/")).unwrap_or("");
+            let (seg, parts) = if door.is_some() { (seg, false) } else { match seg.strip_suffix("/parts") { Some(s) => (s, true), None => (seg, false) } }; // the parts server, by the same key
             // the key rides in `Authorization: Bearer` (Codex: its argv never carries it, F-009) or, for a client that can only hold a URL, in `?k=`
             let k = if bearer.is_empty() { query.split('&').find_map(|p| p.strip_prefix("k=")).unwrap_or("") } else { bearer.as_str() };
-            if seg.is_empty() || !same(k, &mcp_key(&self.secret, seg)) {
+            if seg.is_empty() || !same(k, &if door.is_some() { door_key(&self.secret, seg) } else { mcp_key(&self.secret, seg) }) {
                 trace(port, cid, &format!("401 seg={seg} keylen={}", k.len()));
                 let _ = tokio::time::timeout(Duration::from_secs(5), s.write_all(reply("401 Unauthorized", &error(&Value::Null, -32001, "unauthorized: this MCP URL's key is not the thread's").to_string(), true, "").as_bytes())).await;
                 finish_close(&mut s).await;
@@ -508,7 +516,7 @@ impl Mcp {
             let (thread, gen) = seg.split_once('.').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((seg.to_string(), String::new()));
             if tracing() { let o: Value = serde_json::from_str(&body).unwrap_or(Value::Null); trace(port, cid, &format!("dispatch {seg} {} {}", sv(&o, "method"), o.pointer("/params/name").and_then(Value::as_str).unwrap_or(""))); }
             let t0 = std::time::Instant::now();
-            let out = self.handle(&thread, &gen, &body, &mut s).await;
+            let out = if door.is_some() { Some(self.door(&thread, &gen, &body).await) } else { self.handle(&thread, &gen, &body, &mut s).await };
             let txt = match &out { Some(v) => reply("200 OK", &v.to_string(), close, ""), None => reply("202 Accepted", "", close, "") };
             if tracing() { trace(port, cid, &format!("answer after {}ms: {}", t0.elapsed().as_millis(), match &out { Some(v) => format!("200 {}b {}", v.to_string().len(), v.to_string().chars().take(160).collect::<String>()), None => "202 (none)".into() })); }
             if let Err(e) = s.write_all(txt.as_bytes()).await { trace(port, cid, &format!("WRITE FAILED {e}")); return Err(e.into()) }
@@ -588,9 +596,25 @@ impl Mcp {
             tools.push(kicad_code::definition());
             always_load(&mut tools, "kicad_code");
         }
+        if neutron::enabled(ag).await && tools.iter().any(|t| t["name"] == "kicad_edit") {
+            tools.extend(neutron::tools());
+            for n in [neutron::EXEC, neutron::PLAN] { always_load(&mut tools, n) }
+        }
         if compact { super::discovery::add(&mut tools); }
         if !compact { kicad_code::compact(&mut tools); }
         (tools, compact, kicad_active)
+    }
+
+    /// `{path}` from a Neutron script in the thread's shell: `{refused: null}` when it may write it, with every check of `neutron_exec`.
+    async fn door(&self, thread: &str, gen: &str, body: &str) -> Value {
+        let Some(ag) = self.ag.upgrade() else { return json!({"refused":"Backplane's agents are not running"}) };
+        let path = serde_json::from_str::<Value>(body).ok().and_then(|v| v["path"].as_str().map(str::to_string)).unwrap_or_default();
+        let (catalog, _, _) = self.catalog(&ag, thread, crate::files::reach::SOON).await;
+        let caller = gate::Caller { server: self, ag: &ag, thread, gen };
+        if let Err(d) = caller.authorize(neutron::EXEC, &mut json!({"code":""}), &catalog, None).await {
+            return json!({"refused": d.body.as_str().unwrap_or_else(|| sv(&d.body, "error"))});
+        }
+        json!({"refused": neutron::may_write_here(&ag, thread, &path).await})
     }
 
     /// Mcp.text: one JSON-RPC message from an agent of `thread`; None: a notification (no reply).
@@ -695,6 +719,7 @@ impl Mcp {
         let (ok, body) = match name {
             "kicad_code" => kicad_code::run(&caller, &a, sock).await,
             "code_run" => pilot::run(&caller, &a, sock).await,
+            n if neutron::owns(n) => match neutron::call(ag, thread, name, &a, disconnected(sock)).await { Some(r) => r, None => return None },
             n if gate::local_read(n) => caller.read(n, &a).await,
             "tool_search" => super::discovery::search(&discovery, &a),
             super::harness_guide::TOOL_NAME => super::harness_guide::call(ag, thread, &a).await,

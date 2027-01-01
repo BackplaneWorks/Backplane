@@ -2,7 +2,7 @@
 //! once (private coordinator, front office, room member, buy thread, etc.).
 use super::{kicad_code, pilot, tscircuit_def, ToolSet, IMPLEMENTED};
 use crate::{
-    agents::{blender, discovery, sexcrandr, solidcad, wake},
+    agents::{blender, discovery, neutron, sexcrandr, solidcad, wake},
     bots::{focus_tools, ledger, mail, recall, swarm, tools},
     fab, files, google, mcpx, plan, push::widgets, review, settings, skillx, term,
 };
@@ -82,6 +82,7 @@ pub(crate) fn builtin_names() -> BTreeSet<String> {
         pilot::definition(),
         kicad_code::definition(),
     ]);
+    defs.extend(neutron::tools());
     discovery::add(&mut defs); // also adds harness_guide
 
     // Include dispatch names even if hidden from tools/list (task_delete).
