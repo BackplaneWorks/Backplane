@@ -36,6 +36,12 @@ final class Driver {
         return "http://\(host):\(port)/#token=\(tok)"
     }
 
+    // A seeded thread can be in the Unread section or under its project.
+    var threadRows: XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH 'data.section.thread.' OR identifier BEGINSWITH 'data.thread.row.'"))
+    }
+
     func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
     func label(_ contains: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", contains)).firstMatch

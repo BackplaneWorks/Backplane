@@ -6,12 +6,10 @@ final class Journeys: XCTestCase {
     var d: Driver!
     override func setUp() { continueAfterFailure = false }
 
-    // the fixture's threads are titled "e2e thread N" (N from 0); a row is the button with identifier thread.row.<hub>|<id>
-    // (the thread.tree.* button next to it only unfolds subthreads)
+    // Unread rows include the relative time after the title.
     private func openThread(_ n: Int, timeout: TimeInterval = 15) -> Bool {
         let want = "e2e thread \(n)"
-        let row = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.'"))
-            .containing(NSPredicate(format: "label == %@", want)).firstMatch
+        let row = d.threadRows.matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", want, want + ",")).firstMatch
         return d.step("open \(want)", timeout: timeout, act: {
             // the list keeps its scroll position after a back: look above first, then page down
             if !row.exists { for _ in 0..<3 { d.app.swipeDown(velocity: .fast) } }
@@ -32,7 +30,7 @@ final class Journeys: XCTestCase {
         let addr = d.el("pair.address")
         guard d.step("pairing screen", act: {}, expect: { addr.exists }) else { return }
         d.step("type the pairing link", act: { d.tap(addr); d.type(addr, d.inviteLink ?? d.link) }, expect: { d.el("pair.connect").isEnabled })
-        d.step("connect", timeout: 30, act: { d.tap(d.el("pair.connect")) }, expect: { d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row.' OR identifier BEGINSWITH 'project.header.'")).firstMatch.exists || d.app.buttons["Skip"].exists })
+        d.step("connect", timeout: 30, act: { d.tap(d.el("pair.connect")) }, expect: { d.threadRows.firstMatch.exists || d.app.buttons["data.home.search"].exists || d.app.buttons["Skip"].exists })
         for _ in 0..<4 { d.skipTour() }
         d.shot("paired")
     }
@@ -41,7 +39,7 @@ final class Journeys: XCTestCase {
         d = Driver("projects-threads"); defer { d.finish() }
         d.launch()
         tab("Threads")
-        guard d.step("project list", act: {}, expect: { d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'project.header.'")).firstMatch.exists }) else { return }
+        guard d.step("project list", act: {}, expect: { d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.project.' AND NOT (identifier BEGINSWITH 'data.project.add')")).firstMatch.exists }) else { return }
         guard openThread(0) else { return }
         d.step("scroll 3 screens", act: { for _ in 0..<3 { d.app.swipeUp(velocity: .fast) } }, expect: { true })
         back()
