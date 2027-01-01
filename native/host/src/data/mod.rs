@@ -4372,7 +4372,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     },
                     Out::Value(v) => if ext::wants_value(&v, wants_sheets) {
                         // a plot's "none" is binary like the plots (one decoder in the app); a browser frame's announcement is JSON
-                        let frame = if v["t"] == "plot" { let mut b = Vec::new(); cbor_plain(&v, &mut b); Message::Binary(b.into()) } else { pack(&v, json_mode) };
+                        let frame = if v["t"] == "plot" { Message::Binary(ext::plot_none(&v, browser.is_some()).into()) } else { pack(&v, json_mode) };
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, frame).await? { return Ok(()) }
                     } } }
             _ = far_beat.tick() => { if !subs.lists().is_empty() {

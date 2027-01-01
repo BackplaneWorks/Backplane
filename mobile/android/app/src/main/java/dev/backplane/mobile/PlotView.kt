@@ -2569,3 +2569,7 @@ internal class GlRestoreState {
 /** True only while waiting for the first GL draw of a 2D file (`fam`); later edits to the same `fam` keep the previous drawing visible. */
 internal fun waitingForFirstDraw(three: Boolean, frame: PlotFrame?, drawnFam: String?): Boolean =
     !three && frame != null && frame.none.isEmpty() && drawnFam != frame.fam
+
+/** True when the hub said why a 2D file is not there: the surface still holds the drawing before it (the sheet above), which is covered. */
+internal fun coversLastDrawing(three: Boolean, frame: PlotFrame?): Boolean =
+    !three && frame != null && frame.none.isNotEmpty() && !frame.badReference

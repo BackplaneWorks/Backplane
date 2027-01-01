@@ -6,7 +6,7 @@
 //! `bots.list` → `{bots:[{id,name,thread,uber}], rooms:[{id,name,members}]}` · `bot.say {bot, text, clientId?}` → `{}` · `room.posts {room, limit?}` → `{posts}` · `room.post {room, text, clientId?}` → `{}`.
 //! Viewers (feature "viewers", "files", "browser"; the hub's own kicad.watch, files, mech and bots.browser requests, run for the thread's folder):
 //! `viewer.files {thread}` → `{root, pro, pcb, sch}` (the project's canonical KiCad files) · `viewer.watch {thread, kind: board|schematic|3d|3d-bare|3d-full|split|"" (stop), path?, tree?}` → `{root}`:
-//! the plot frames then arrive on this socket as binary CBOR (`{t:"plot", key, fam, cs, box, edge, thick}`, a 3D model `{key, box3, n, mesh}`: kicad/plot.rs), `{t:"plot", key, none}` as JSON ·
+//! the plot frames then arrive on this socket as binary CBOR (`{t:"plot", key, fam, cs, box, edge, thick}`, a 3D model `{key, box3, n, mesh}`: kicad/plot.rs), `{t:"plot", key, none}` the same way ·
 //! `viewer.layers {kind, present, off, focus, action?, value?}` → the menu and masks (present/viewer.rs `layer_reply`) · `viewer.refs {thread}` → `{refs:[{kind,label,commit}]}` · `viewer.compare {thread, kind, commit, bits?, path?}` → `{root}` ·
 //! `viewer.probe {key,name,value}` → `{matches}`, `viewer.info {key,at,idx}` → `{info}` · `files.entries {thread, path?}` → `{dir, entries:[{dir,size,name}]}` ·
 //! `mech.list {thread}` → the hub's listing · bytes of a file: GET /files/get?thread=&path=&token= · `browser {thread, op, ...}` → `{}` (bots.browser for the thread's page: takeover, handback, click {x,y 0..1000},
@@ -1520,8 +1520,30 @@ pub(crate) fn browser_requests(th: &str, p: &Value) -> Result<Vec<Value>, String
     input["op"] = json!(cmd);
     Ok(vec![json!({"bot":th,"op":"takeover"}), input])
 }
-/// Frames the hub pushes to this connection that a phone's viewer reads: a plot (binary CBOR, or JSON for "none") and a browser frame's announcement.
+/// Frames the hub pushes to this connection that a phone's viewer reads: a plot (binary CBOR, its "none" too: `plot_none`) and a browser frame's announcement.
 pub fn wants_raw(b: &[u8]) -> bool { b.len() > 7 && (0xA0..=0xB7).contains(&b[0]) && b[1] == 1 && b[2..7] == [0x64, b'p', b'l', b'o', b't'] }
+/// A JSON plot frame (why a view has nothing to draw) for this connection. The two codes the desktop has words for go as the catalog's English, which the
+/// clients translate. A phone app tells a plot by the head `wants_raw` names and threw one with text keys alone away, so a file that was not there loaded
+/// forever (issue #3948); iOS's decoder also stops at a boolean, so its flags go as 0 and 1. A browser reads the plain form.
+pub fn plot_none(v: &Value, browser: bool) -> Vec<u8> {
+    let (mut v, mut b) = (v.clone(), Vec::new());
+    let words = match v["none"].as_str().map(|w| (w, w.strip_prefix("@bp.file-missing:"))) {
+        Some((_, Some(name))) => Some(format!("The file is no longer in the folder: {name}")),
+        Some(("@bp.file-unread", _)) => Some("This version of the file cannot be read.".to_string()),
+        _ => None,
+    };
+    if let Some(w) = words { v["none"] = json!(w) }
+    let rest: Vec<_> = v.as_object().into_iter().flatten().filter(|(k, _)| *k != "t").collect();
+    // (a machine gone offline is told as a `plot` too, with no `none`: the apps would take that for an empty picture)
+    if browser || !v["none"].is_string() || rest.len() > 22 { super::cbor_plain(&v, &mut b); return b }
+    b.extend([0xA0 | (rest.len() as u8 + 1), 1]);
+    super::cbor_plain(&v["t"], &mut b);
+    for (k, x) in rest {
+        super::cbor_plain(&json!(k), &mut b);
+        super::cbor_plain(&x.as_bool().map_or_else(|| x.clone(), |y| json!(y as u8)), &mut b);
+    }
+    b
+}
 pub fn wants_value(v: &Value, sheets: bool) -> bool {
     if s(v, "t") == "sheets" { return sheets }
     matches!(s(v, "t"), "plot" | "shot" | "voice" | "star" | "migrating" | "hub.restarting" | "layout" | "link.open") || (s(v, "t") == "d" && matches!(s(v, "k"), "btw" | "kicad.review.focus" | "review"))

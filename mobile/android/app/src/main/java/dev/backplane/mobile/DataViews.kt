@@ -1957,7 +1957,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         scope.launch { try { DataClient.cancelOrder(id); order = null } catch (e: Exception) { notice = e.message ?: "" } finally { cancellingOrder = false } }
                     }
                 }) }
-                if (showCommandMenu) commandMenu?.let { CommandBar(it, selectedCommand, ::pickCommand) }
+                if (showCommandMenu) commandMenu?.let { CommandBar(it, selectedCommand) { i -> pickCommand(i) } }
                 if (showCommandMenu && commandMenu?.mentions != false) MentionPopup(field, id) { DataClient.setField(id, it, typed = false) }
                 DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
                 if (queue.isNotEmpty()) {
