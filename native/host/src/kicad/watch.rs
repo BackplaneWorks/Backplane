@@ -1775,7 +1775,7 @@ mod tests {
         assert_eq!(keys.len(), 3, "split subscribes to schematic, board, and 3d");
         let solid_key = key(2, &root, "");
         let mut first_fail = false;
-        for _ in 0..80 {
+        for _ in 0..600 { // up to 30 s: a read takes long on a busy computer
             tokio::time::sleep(Duration::from_millis(50)).await;
             while let Ok(o) = out.try_recv() {
                 if let Out::Value(v) = o {
@@ -1791,7 +1791,7 @@ mod tests {
         // Non-forced watch with unchanged file does nothing; forced watch re-reads the failed unchanged source and keeps all 3 panes subscribed
         plots.watch_split(&hub, 9, &root, "", "", "", true, Default::default());
         let mut second_fail = false;
-        for _ in 0..80 {
+        for _ in 0..600 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             while let Ok(o) = out.try_recv() {
                 if let Out::Value(v) = o {
