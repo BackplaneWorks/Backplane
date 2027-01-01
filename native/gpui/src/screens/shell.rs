@@ -5,7 +5,7 @@
 //!
 //! What KiCad has (its layers, tool, selection) comes from the hub (info `kicad.shell.<digest>`, host kicad/shellui.rs), and every control here
 //! runs one of KiCad's own actions by name, so undo, hotkeys and dialogs are KiCad's as ever. The canvas alone fills the pane: `nc::fit_switch`.
-use super::{ctxmenu::{Item, Menu}, docking::{self, Dock, Placed, Plan, Target, LOW, PAGE, R}, kit::{self, mix, one_line, Look}};
+use super::{ctxmenu::{Item, Menu}, docking::{self, Dock, Placed, Plan, Target, LOW, R}, kit::{self, mix, one_line, Look}};
 use crate::{hub::Command, i18n::{tf, trs}, scale::tpx, screens::{composer::Composer, settings::Secret}, theme, ui::with_rect, viewers::kicad_pane::KicadPane, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
@@ -24,8 +24,10 @@ pub struct Shell {
     pub dock: Option<Dock>, there: BTreeSet<String>, pub plan: std::rc::Rc<Plan>, area: std::rc::Rc<std::cell::Cell<(R, (f32, f32))>>,
     /// what the mouse has hold of, and where each tab was drawn
     held: std::rc::Rc<std::cell::RefCell<Option<Held>>>, tab_at: std::rc::Rc<std::cell::RefCell<HashMap<String, R>>>,
-    /// the hub's open design panel as last seen, and whether the terminal was open
-    seen_open: String, term_was: bool,
+    /// the hub's open design panel as last seen, whether the terminal was open, the hub's active viewer kind, and which `view:*` dock tab hosts `viewer_part`
+    seen_open: String, term_was: bool, seen_view: String, primary_view: Option<String>,
+    /// per-thread cached viewer snapshots so secondary side-by-side `view:*` tabs stay live beside the active view
+    cache_thread: String, cached_files: Value, cached_diff: Value, cached_review: Value,
     /// the hub's info keys to its picture of KiCad; the digest and project of the design on show
     infos: HashMap<String, Value>, pub digest: String, pub project: String, asked_at: Option<Instant>,
     /// the hub gives this design's interface now; before that, and while KiCad is on its way back, what it said last is shown
@@ -91,7 +93,7 @@ const ROUTE: &[Row] = &[("Track", "X", "pcb:pcbnew.InteractiveRouter.SingleTrack
 const INSPECT: &[Row] = &[("Run the checks", "", "ui:run-checks"), ("Next marker", "", "k:common.Checker.nextMarker"), ("Previous marker", "", "k:common.Checker.prevMarker"), ("-", "", ""), ("Design rules check window…", "", "pcb:pcbnew.DRCTool.runDRC"), ("Electrical rules check window…", "", "sch:eeschema.InspectionTool.runERC"), ("Clearance between two items", "", "pcb:pcbnew.InspectionTool.InspectClearance"), ("Board statistics…", "", "pcb:pcbnew.InspectionTool.ShowBoardStatistics"), ("Measure", "Ctrl+Shift+M", "pcb:common.Interactive.measureTool"), ("Net inspector", "", "pcb:pcbnew.Control.showNetInspector"), ("-", "", ""), ("Datasheet of the selection", "D", "k:common.Control.showDatasheet")]; // i18n-ok: drawn through trs
 const AGENT: &[Row] = &[("Ask about the selection", "", "ui:ask"), ("The thread", "", "ui:thread"), ("New thread", "", "ui:new-thread"), ("Projects and threads", "", "ui:projects"), ("-", "", ""), ("Jump or run a command…", "Ctrl+K", "ui:palette")]; // i18n-ok: drawn through trs
 const TOOLS: &[Row] = &[("Update the board from the schematic…", "F8", "pcb:common.Control.updatePcbFromSchematic"), ("Update the schematic from the board…", "", "sch:common.Control.updateSchematicFromPCB"), ("Annotate…", "", "sch:eeschema.EditorControl.annotate"), ("Assign footprints…", "", "sch:eeschema.EditorControl.assignFootprints"), ("-", "", ""), ("Symbol editor", "", "k:common.Control.showSymbolEditor"), ("Footprint editor", "", "k:common.Control.showFootprintEditor"), ("Symbol libraries…", "", "k:common.SuiteControl.showSymbolLibTable"), ("Footprint libraries…", "", "k:common.SuiteControl.showFootprintLibTable"), ("-", "", ""), ("KiCad preferences…", "", "k:common.SuiteControl.openPreferences"), ("Backplane settings…", "Ctrl+,", "ui:settings")]; // i18n-ok: drawn through trs
-const WINDOW: &[Row] = &[("Layers", "", "ui:dock:layers"), ("Outline", "", "ui:dock:outline"), ("Inspector", "", "ui:dock:inspector"), ("Render", "", "ui:dock:render"), ("Agent", "", "ui:dock:thread"), ("Projects", "", "ui:dock:projects"), ("-", "", ""), ("Checks", "", "ui:dock:checks"), ("BOM", "", "ui:dock:bom"), ("Plan", "", "ui:dock:plan"), ("Fab", "", "ui:dock:fab"), ("Lifecycle", "", "ui:dock:life"), ("Terminal", "", "ui:dock:terminal"), ("-", "", ""), ("Theme", "", "ui:dock:theme"), ("-", "", ""), ("Layout: Workbench", "", "ui:lay:workbench"), ("Layout: Agent first", "", "ui:lay:agent"), ("Layout: Agent, like Classic", "", "ui:lay:classic"), ("Layout: Checks beside the board", "", "ui:lay:review"), ("Layout: Board only", "", "ui:lay:board"), ("-", "", ""), ("KiCad in its own window", "", "ui:popout"), ("Backplane's viewer", "", "ui:viewer"), ("-", "", ""), ("Classic interface", "", "ui:classic")]; // i18n-ok: drawn through trs
+const WINDOW: &[Row] = &[("Board", "", "ui:dock:view:board"), ("Schematic", "", "ui:dock:view:schematic"), ("3D", "", "ui:dock:view:3d"), ("Files", "", "ui:dock:view:files"), ("Diff", "", "ui:dock:view:diff"), ("Review", "", "ui:dock:view:review"), ("Browser", "", "ui:dock:view:browser"), ("-", "", ""), ("Layers", "", "ui:dock:layers"), ("Outline", "", "ui:dock:outline"), ("Inspector", "", "ui:dock:inspector"), ("Render", "", "ui:dock:render"), ("Agent", "", "ui:dock:thread"), ("Projects", "", "ui:dock:projects"), ("-", "", ""), ("Checks", "", "ui:dock:checks"), ("BOM", "", "ui:dock:bom"), ("Plan", "", "ui:dock:plan"), ("Fab", "", "ui:dock:fab"), ("Lifecycle", "", "ui:dock:life"), ("Terminal", "", "ui:dock:terminal"), ("-", "", ""), ("Theme", "", "ui:dock:theme"), ("-", "", ""), ("Layout: Workbench", "", "ui:lay:workbench"), ("Layout: Agent first", "", "ui:lay:agent"), ("Layout: Agent, like Classic", "", "ui:lay:classic"), ("Layout: Checks beside the board", "", "ui:lay:review"), ("Layout: Board only", "", "ui:lay:board"), ("-", "", ""), ("KiCad in its own window", "", "ui:popout"), ("Backplane's viewer", "", "ui:viewer"), ("-", "", ""), ("Classic interface", "", "ui:classic")]; // i18n-ok: drawn through trs
 const VIEW3D: &[Row] = &[("From the top", "Z", "3d:3DViewer.Control.viewTop"), ("From the bottom", "Shift+Z", "3d:3DViewer.Control.viewBottom"), ("From the front", "Y", "3d:3DViewer.Control.viewFront"), ("From the back", "Shift+Y", "3d:3DViewer.Control.viewBack"), ("From the left", "Shift+X", "3d:3DViewer.Control.viewLeft"), ("From the right", "X", "3d:3DViewer.Control.viewRight"), ("-", "", ""), ("Home", "Home", "3d:3DViewer.Control.homeView"), ("Orthographic", "", "3d:3DViewer.Control.toggleOrtho"), ("Raytracing", "", "3d:3DViewer.Control.toggleRaytacing"), ("-", "", ""), ("Panels at the left", "", "ui:left"), ("Panels at the right", "", "ui:right"), ("Board only", "", "ui:canvas")]; // i18n-ok: drawn through trs
 
 /// The menus for the editor on show (`kind`: PCB, SCH, PCB_3D, or "" while the page is not KiCad's), each entry only where it can run.
@@ -173,7 +175,7 @@ pub fn press(app: &mut Backplane, act: &str, window: &mut Window, cx: &mut Conte
         }
         _ => match a {
             "left" => side(app, docking::Side::Left), "right" => side(app, docking::Side::Right),
-            "canvas" => { change(app, |d, _, _, _| d.fill(PAGE)); }
+            "canvas" => { let target = app.screens.shell.primary_view.clone().unwrap_or_else(|| docking::PAGES[0].into()); change(app, |d, _, _, _| d.fill(&target)); }
             "projects" | "thread" => show(app, a, cx),
             "ask" => ask(app, window, cx),
             "new-thread" => app.new_thread(cx),
@@ -912,7 +914,7 @@ fn status_key_count(w: f32) -> usize { if w >= 760. { 6 } else if w >= 540. { 3 
 /// The page in the middle: the canvas with its own bar and shelf.
 pub fn stage(app: &mut Backplane, page: AnyElement, cx: &mut Context<Backplane>) -> AnyElement {
     let l = Look::of(app.light()); let k = kind(app, cx); let st = app.screens.shell.state();
-    let page_w = app.screens.shell.plan.body(PAGE).map_or(1000., |r| r.w) / crate::scale::s();
+    let page_w = app.screens.shell.primary_view.as_deref().and_then(|id| app.screens.shell.plan.body(id)).map_or(1000., |r| r.w) / crate::scale::s();
     let (compact_btns, compact_tool) = view_bar_compact(page_w);
     let mut col = div().size_full().flex().flex_col().overflow_hidden().bg(l.c("panel"));
     let shelf = shelf_of(&k);
@@ -1022,9 +1024,27 @@ fn tell_open(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     let st = app.screens.mgmt.state(); if st["open"] == id || !(id.is_empty() || st["panels"].as_array().is_some_and(|p| p.iter().any(|p| p["id"] == id))) { return }
     let mut want = st.clone(); want["open"] = json!(id); app.screens.shell.seen_open = id.into(); super::mgmt::set(app, want, json!({"open": id}), cx);
 }
+fn current_view_kind(app: &Backplane, cx: &App) -> String {
+    let k = kind(app, cx);
+    match k.as_str() {
+        "PCB" => "board".into(),
+        "SCH" => "schematic".into(),
+        "PCB_3D" => "3d".into(),
+        _ => super::viewer::active_kind(&app.data["thread"]["viewer"], app.screens.rail_pending.as_deref()),
+    }
+}
+fn activate_view(app: &mut Backplane, view_kind: &str, cx: &mut Context<Backplane>) {
+    let cur = current_view_kind(app, cx);
+    app.screens.shell.seen_view = view_kind.to_string();
+    if cur == view_kind { return }
+    if view_kind == "diff" { app.rail_press("diff", "", cx); }
+    else { app.rail_press("view-kind", view_kind, cx); }
+}
 /// A panel brought to the front, opened or unfolded as it needs.
 pub fn show(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
-    change(app, |d, p, a, s| d.show(id, p, a, s)); if LOW.contains(&id) && id != "terminal" { tell_open(app, id, cx); } // i18n-ok: an id
+    change(app, |d, p, a, s| d.show(id, p, a, s));
+    if LOW.contains(&id) && id != "terminal" { tell_open(app, id, cx); } // i18n-ok: an id
+    if let Some(vk) = docking::page_kind(id) { activate_view(app, vk, cx); }
     cx.notify();
 }
 fn close(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
@@ -1033,7 +1053,8 @@ fn close(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
 }
 /// Every panel on one side of the page put away to its strip, or all of them brought back.
 fn side(app: &mut Backplane, at: docking::Side) {
-    let p = app.screens.shell.plan.clone(); let Some(page) = p.of(PAGE).map(|g| g.rect) else { return };
+    let p = app.screens.shell.plan.clone();
+    let Some(page) = app.screens.shell.primary_view.as_deref().and_then(|id| p.of(id)).or_else(|| p.first_page()).map(|g| g.rect) else { return };
     let ids: Vec<String> = p.groups.iter().filter(|g| g.float.is_none() && if at == docking::Side::Left { g.rect.x + g.rect.w <= page.x } else { g.rect.x >= page.x + page.w }).map(|g| g.on.clone()).collect();
     change(app, |d, p, _, _| { let to = ids.iter().any(|i| p.of(i).is_some_and(|g| !g.folded)); for i in &ids { d.fold(i, to); } });
 }
@@ -1081,7 +1102,7 @@ fn target(app: &Backplane, plan: &Plan, area: R, ids: &[String], p: (f32, f32), 
         let before = g.tabs.iter().filter(|t| !ids.contains(t)).find(|t| at.get(*t).is_some_and(|r| if g.upright { r.mid().1 > p.1 } else { r.mid().0 > p.0 })).cloned();
         return Some(Target::Tab { group: name, before })
     }
-    if ids.iter().any(|i| i == PAGE) { return None }
+    if app.screens.shell.dock.as_ref().is_some_and(|d| d.takes_last_docked_page(ids)) { return None }
     Some(Target::Float(p.0 - 60. * s, p.1 - 14. * s))
 }
 /// The mouse button came up.
@@ -1091,6 +1112,7 @@ fn dropped(app: &mut Backplane, cx: &mut Context<Backplane>) {
         Held::Tabs { ids, on, live: true, to: Some(to), .. } => { change(app, |d, p, a, s| d.drop_at(&ids, &on, &to, p, a, s)); }
         Held::Move { on, to: Some(to), .. } => { let ids = dock(app).group(&on).map(|g| g.tabs.clone()).unwrap_or_default(); change(app, |d, p, a, s| d.drop_at(&ids, &on, &to, p, a, s)); }
         Held::Tabs { on, again: true, .. } => { change(app, |d, _, _, _| d.fold(&on, true)); tell_open(app, "", cx); }
+        Held::Tabs { on, live: false, .. } if docking::is_page(&on) => { show(app, &on, cx); back_to_canvas(app, cx); }
         Held::Tabs { .. } => {} Held::Slide(_) => app.local.save(), _ => keep(app),
     }
     cx.notify();
@@ -1099,7 +1121,7 @@ fn dropped(app: &mut Backplane, cx: &mut Context<Backplane>) {
 /// The docks of one frame, in the order they are drawn: panels in their places, then (ui.rs) the page, the frames of loose panels ui.rs fills
 /// itself, the thread and the projects, the other loose ones, and what a drag shows over it all. The places are in the docks' own space.
 #[derive(Default)]
-pub struct Docks { pub low: Vec<AnyElement>, pub mid: Vec<AnyElement>, pub top: Vec<AnyElement>, pub over: Vec<AnyElement>, pub page: Option<R>, pub thread: Option<R>, pub projects: Option<R>, pub page_r: (f32, f32), pub thread_r: (f32, f32), pub projects_r: (f32, f32) }
+pub struct Docks { pub low: Vec<AnyElement>, pub mid: Vec<AnyElement>, pub top: Vec<AnyElement>, pub over: Vec<AnyElement>, pub page: Option<R>, pub page_loose: bool, pub thread: Option<R>, pub projects: Option<R>, pub page_r: (f32, f32), pub thread_r: (f32, f32), pub projects_r: (f32, f32) }
 /// Says where the thing it is in was drawn, to whatever drives the window.
 fn spy(name: impl FnOnce() -> String) -> Option<AnyElement> { crate::art::rects_on().then(|| crate::art::probe_rect(name())) }
 /// `d` at `r`.
@@ -1109,14 +1131,107 @@ pub fn put_corners(d: Div, r: R, (bl, br): (f32, f32)) -> Div {
     put(d, r).when(bl > 0., |d| d.rounded_bl(px(bl))).when(br > 0., |d| d.rounded_br(px(br)))
 }
 
+/// Secondary live body for an untethered `view:*` tab rendered side-by-side beside the primary hub-active viewer.
+fn secondary_view_body(app: &mut Backplane, l: &Look, vk: &str, window: &mut Window, cx: &mut Context<Backplane>) -> AnyElement {
+    let light = l.light;
+    let body: Option<AnyElement> = match vk {
+        "3d" => app.studio_view(Some("dock-view-3d"), window, cx)
+            .or_else(|| app.screens.active_solid().cloned().map(|s| s.into_any_element())),
+        "browser" => {
+            let tid = app.data["thread"]["id"].as_str().and_then(|s| s.rsplit('|').next());
+            app.screens.browser.as_ref()
+                .filter(|(owner, _)| tid == Some(owner.as_str()))
+                .map(|(_, page)| page.clone().into_any_element())
+        }
+        "files" if app.screens.shell.cached_files["rows"].is_array() => {
+            let data = app.screens.shell.cached_files.clone();
+            Some(super::filesui::files_body(cx, light, &data, &app.screens.files, None))
+        }
+        "diff" if app.screens.shell.cached_diff["files"].is_array() => {
+            let data = app.screens.shell.cached_diff.clone();
+            Some(super::viewer::diff_body(cx, &app.screens.reg, light, &data, None))
+        }
+        "review" if app.screens.shell.cached_review.is_object() => {
+            let data = app.screens.shell.cached_review.clone();
+            let reg = app.screens.reg.clone();
+            Some(super::viewer::review_body(cx, &reg, &mut app.screens.parsed, "dock-view-review", light, &data, None, None, None))
+        }
+        "board" | "schematic" => {
+            let want_prefix: &[&str] = if vk == "schematic" { &["1|"] } else { &["0|", "5|"] };
+            let frame = app.screens.plot.frames.iter()
+                .find(|(key, f)| want_prefix.iter().any(|p| key.starts_with(p)) && f.none.is_empty() && !f.chunks.is_empty())
+                .map(|(_, f)| f.clone());
+            frame.map(|f| {
+                let slot = if vk == "schematic" { 1 } else { 2 };
+                let reg = app.screens.reg.clone();
+                let viewer = app.data["thread"]["viewer"].clone();
+                let sheets = app.screens.plot.sheets.clone();
+                let refs = app.screens.plot.sheet_refs.clone();
+                let pv = &mut app.screens.plots[slot];
+                super::viewer::plot_pane_inner(cx, light, slot, vk, &viewer, Some(&f), pv, false, &sheets, &refs, None, false, None, None, None, Some(&reg))
+            })
+        }
+        _ => None,
+    };
+    let id_str = docking::page_id(vk);
+    let kind_owned = vk.to_string();
+    let content = body.unwrap_or_else(|| {
+        let (_, label) = named(app, &[], &id_str);
+        div().size_full().flex().flex_col().items_center().justify_center().gap(px(8.)).bg(l.c("panel")).text_color(l.c("dim"))
+            .child(div().text_size(tpx(12.)).child(label))
+            .child(l.key(div().id(SharedString::from(format!("shell-activate-{vk}"))).px(px(10.)).h(l.h(26.)).flex().items_center().gap(px(6.)).cursor_pointer(), false)
+                .child(trs("Open"))
+                .on_click(cx.listener(move |this, _, _, cx| { activate_view(this, &kind_owned, cx); cx.notify(); })))
+            .into_any_element()
+    });
+    let click_kind = vk.to_string();
+    div().size_full().relative().overflow_hidden().flex().flex_col()
+        .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
+            // Clicking into a secondary board/schematic/unloaded view hands primary focus to it;
+            // interactive 3D/Browser/Files/Diff/Review panes stay directly usable side-by-side.
+            if matches!(click_kind.as_str(), "board" | "schematic" | "mech" | "gerbers" | "simulation") {
+                activate_view(this, &click_kind, cx);
+                cx.notify();
+            }
+        }))
+        .child(content)
+        .into_any_element()
+}
+
 pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut Context<Backplane>) -> Docks {
     let l = Look::of(app.light()); let k = kind(app, cx); let area = area(app, window); let s = crate::scale::s();
     super::mgmt::watch(app); super::mgmt::plan_pending(app, cx);
+    // Keep per-thread snapshots of Files / Diff / Review so untethered side-by-side tabs stay live.
+    let tid = app.data["thread"]["id"].as_str().unwrap_or("").to_string();
+    if tid != app.screens.shell.cache_thread {
+        app.screens.shell.cache_thread = tid;
+        app.screens.shell.cached_files = Value::Null;
+        app.screens.shell.cached_diff = Value::Null;
+        app.screens.shell.cached_review = Value::Null;
+        app.screens.shell.seen_view.clear();
+    }
+    if app.data["thread"]["viewer"]["files"].is_object() { app.screens.shell.cached_files = app.data["thread"]["viewer"]["files"].clone(); }
+    if app.data["thread"]["diff"].is_object() { app.screens.shell.cached_diff = app.data["thread"]["diff"].clone(); }
+    if app.data["thread"]["viewer"]["review"].is_object() { app.screens.shell.cached_review = app.data["thread"]["viewer"]["review"].clone(); }
     // what there is now
     let ms = app.screens.mgmt.state(); let design: Vec<(String, String)> = ms["panels"].as_array().into_iter().flatten().map(|p| (crate::string(p, "id"), crate::string(p, "label"))).collect();
     let mut there: BTreeSet<String> = ["projects", "thread", "theme"].into_iter().map(str::to_string).collect(); // i18n-ok: ids
+    let hub_at = if has_page { current_view_kind(app, cx) } else { String::new() };
     if has_page {
-        there.insert(PAGE.into()); there.insert("terminal".into());
+        let viewer = app.data["thread"]["viewer"].clone();
+        let sim = crate::viewers::kicad_pane::rail_simulation(&viewer, true).is_some();
+        for r in crate::ui::rail_rows(&viewer, sim) {
+            if r.state == "disabled" || r.fold || r.group == "tools" || crate::ui::rail_row_hidden(r.group) || matches!(r.id, "terminal" | "split") { continue }
+            let vid = docking::page_id(r.id);
+            dock(app).meet(&vid);
+            there.insert(vid);
+        }
+        if !hub_at.is_empty() {
+            let vid = docking::page_id(&hub_at);
+            dock(app).meet(&vid);
+            there.insert(vid);
+        }
+        there.insert("terminal".into());
         if k == "PCB" { there.insert("layers".into()); there.insert("render".into()); }
         if matches!(k.as_str(), "PCB" | "SCH") { there.extend(["outline".to_string(), "inspector".to_string()]); } // i18n-ok: ids
     }
@@ -1126,6 +1241,14 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
         if has_page || dock(app).group(id).is_some_and(|g| !g.folded) { there.insert(id.clone()); }
     }
     app.screens.shell.there = there.clone();
+    // Sync hub viewer changes (hotkeys, palette, links, agent viewer_show) to the matching `view:*` dock tab.
+    if has_page && !hub_at.is_empty() && hub_at != app.screens.shell.seen_view {
+        app.screens.shell.seen_view = hub_at.clone();
+        let vid = docking::page_id(&hub_at);
+        if !dock(app).group(&vid).is_some_and(|g| g.on == vid && !g.folded) {
+            change(app, |d, p, a, s| d.show(&vid, p, a, s));
+        }
+    }
     // a design panel the hub was asked for elsewhere (a key, an agent's link) comes to the front, one shut there folds away
     let open = ms["open"].as_str().unwrap_or("").to_string();
     if ms.is_object() && open != app.screens.shell.seen_open {
@@ -1153,6 +1276,16 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
         app.screens.shell.term_was = false;
     }
     let plan = std::rc::Rc::new(plan); app.screens.shell.plan = plan.clone();
+    // Choose which visible `view:*` dock group hosts the live hub-bound `viewer_part`.
+    let primary_view: Option<String> = if has_page {
+        let hub_vid = (!hub_at.is_empty()).then(|| docking::page_id(&hub_at));
+        if let Some(vid) = hub_vid.filter(|id| plan.body(id).is_some()) {
+            Some(vid)
+        } else {
+            plan.groups.iter().find(|g| docking::is_page(&g.on) && !g.folded && g.body.h > 0.).map(|g| g.on.clone())
+        }
+    } else { None };
+    app.screens.shell.primary_view = primary_view.clone();
     let (o, _) = app.screens.shell.area.get(); let o = if app.screens.shell.area.get().1.0 > 0. { (o.x, o.y) } else { (area.x - gap(), area.y - gap()) };
     let here = |r: R| R { x: r.x - o.0, y: r.y - o.1, ..r };
     let outer_r = window_corner_radius(window); let inset = gap();
@@ -1160,18 +1293,23 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
         if plan.of(id).is_some_and(|g| g.float.is_some()) { (0., 0.) }
         else { plan.body(id).map_or((0., 0.), |b| dock_bottom_radii(b, area, outer_r, inset)) }
     };
+    let page_loose = primary_view.as_deref().is_some_and(|id| plan.of(id).is_some_and(|g| g.float.is_some()));
     let mut out = Docks {
-        page: plan.body(PAGE).map(here), thread: plan.body("thread").map(here), projects: plan.body("projects").map(here),
-        page_r: body_radii(PAGE), thread_r: body_radii("thread"), projects_r: body_radii("projects"),
+        page: primary_view.as_deref().and_then(|id| plan.body(id).map(here)), page_loose,
+        thread: plan.body("thread").map(here), projects: plan.body("projects").map(here),
+        page_r: primary_view.as_deref().map_or((0., 0.), body_radii), thread_r: body_radii("thread"), projects_r: body_radii("projects"),
         ..Default::default()
     };
 
     let gone = app.screens.shell.held.borrow().as_ref().and_then(|h| match h { Held::Tabs { live: true, on, .. } => Some(on.clone()), _ => None });
     for g in &plan.groups {
         let name = SharedString::from(format!("dock-{}", g.on)); let loose = g.float.is_some();
+        let is_primary_page = Some(&g.on) == primary_view.as_ref();
         let strip = strip(app, &l, g, &design, &name, gone.as_deref(), cx);
-        let body: Option<AnyElement> = if g.folded { None } else { match g.on.as_str() {
-            PAGE | "thread" | "projects" => None, // i18n-ok: ids
+        let body: Option<AnyElement> = if g.folded { None } else if is_primary_page { None } else if let Some(vk) = docking::page_kind(&g.on) {
+            Some(secondary_view_body(app, &l, vk, window, cx))
+        } else { match g.on.as_str() {
+            "thread" | "projects" => None, // i18n-ok: ids
             "theme" => Some(super::themes::panel(app, &l, cx)), "layers" => Some(layers(app, &l, cx)), "outline" => Some(outline(app, &l, cx)), "inspector" => Some(inspector(app, cx)),
             "render" => Some(app.studio_view(Some(crate::viewers::studio::DOCK), window, cx).unwrap_or_else(|| crate::viewers::studio::retry(cx))), // i18n-ok: an id
             "terminal" => { let t = crate::screens::badge::from_machine(&app.data["thread"]["mark"], &crate::string(&app.data["thread"], "title")); app.screens.term.open.then(|| super::term::docked_view(cx, window, l.light, &app.local, &t, &app.screens.term)) }
@@ -1201,7 +1339,7 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
                     if let Ok(path) = p.build() { w.paint_path(path, accent); }
                 }).size_full())
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); let was = dock(this).clone(); if let Some(f) = was.floats.iter().find(|f| f.group.tabs.contains(&on)) { let from = f.at; *this.screens.shell.held.borrow_mut() = Some(Held::Size { on: on.clone(), start: pt(e.position), from, was }); cx.notify(); } })).into_any_element();
-            let to = if matches!(g.on.as_str(), "thread" | "projects") { &mut out.mid } else { &mut out.top }; to.push(frame); to.push(f.into_any_element()); out.top.push(grip); // i18n-ok: ids
+            let to = if matches!(g.on.as_str(), "thread" | "projects") || is_primary_page { &mut out.mid } else { &mut out.top }; to.push(frame); to.push(f.into_any_element()); out.top.push(grip); // i18n-ok: ids
         } else {
             let (bl, br) = corners;
             let frame_corners = (if bl > 0. { bl + 1. } else { 0. }, if br > 0. { br + 1. } else { 0. });
@@ -1209,7 +1347,7 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
             if l.st().edge > 0. { out.low.push(put_corners(div().rounded(l.r(1.)), R::new(r.x - 1., r.y - 1., r.w + 2., r.h + 2.), frame_corners).bg(l.grad(mix(l.c("line"), l.c("accent"), l.st().edge), l.c("line"))).into_any_element()); }
             out.low.push(f.into_any_element());
             // the page, the thread and the projects are drawn over their panels: the frame once more over them
-            if matches!(g.on.as_str(), PAGE | "thread" | "projects") && !g.folded { let c = l.panel(); if !c.marks.is_empty() { out.top.push(put(div(), r).children(c.marks).into_any_element()); } } // i18n-ok: ids
+            if (is_primary_page || matches!(g.on.as_str(), "thread" | "projects")) && !g.folded { let c = l.panel(); if !c.marks.is_empty() { out.top.push(put(div(), r).children(c.marks).into_any_element()); } } // i18n-ok: ids
         }
     }
     // the edges between panels
@@ -1276,7 +1414,10 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
 /// A panel's mark and name.
 fn named(app: &Backplane, design: &[(String, String)], id: &str) -> (&'static str, String) {
     match id { // i18n-ok: ids
-        PAGE => ("circuit-board", shown_name(app)), "layers" => ("layers", trs("Layers")), "outline" => ("list-tree", trs("Outline")), "inspector" => ("sliders", trs("Inspector")), "render" => ("box", trs("Render")), "projects" => ("folder", trs("Projects")), "terminal" => ("terminal", trs("Terminal")), "theme" => ("contrast", trs("Theme")), // i18n-ok: ids
+        "view:board" => ("circuit-board", trs("Board")), "view:schematic" => ("cpu", trs("Schematic")), "view:3d" => ("box", trs("3D")), // i18n-ok: ids
+        "view:mech" => ("wrench", trs("Mech")), "view:gerbers" => ("layers", trs("Gerbers")), "view:simulation" => ("gauge", trs("Simulation")), // i18n-ok: ids
+        "view:files" => ("folder", trs("Files")), "view:diff" => ("diff", trs("Diff")), "view:review" => ("circle-check", trs("Review")), "view:browser" => ("globe", trs("Browser")), // i18n-ok: ids
+        "layers" => ("layers", trs("Layers")), "outline" => ("list-tree", trs("Outline")), "inspector" => ("sliders", trs("Inspector")), "render" => ("box", trs("Render")), "projects" => ("folder", trs("Projects")), "terminal" => ("terminal", trs("Terminal")), "theme" => ("contrast", trs("Theme")), // i18n-ok: ids
         "thread" => { // i18n-ok: an id
             if let Some(p) = app.project_page.as_deref().and_then(|p| super::projects::find(&app.data, p)) {
                 let t = crate::string(p, "title");
@@ -1290,14 +1431,18 @@ fn named(app: &Backplane, design: &[(String, String)], id: &str) -> (&'static st
     }
 }
 /// The name a tab is known by to whatever drives the window.
-fn tag_of(id: &str) -> String { match id { "layers" => "left:Layers".into(), "outline" => "left:Outline".into(), "projects" => "left:Projects".into(), "thread" => "right:thread".into(), "inspector" => "right:inspector".into(), _ => format!("panel:{id}") } } // i18n-ok: ids
+fn tag_of(id: &str) -> String {
+    if let Some(vk) = docking::page_kind(id) { return format!("page:{vk}") }
+    match id { "layers" => "left:Layers".into(), "outline" => "left:Outline".into(), "projects" => "left:Projects".into(), "thread" => "right:thread".into(), "inspector" => "right:inspector".into(), _ => format!("panel:{id}") } // i18n-ok: ids
+}
 /// Remembers where a tab is drawn, for a drop between two.
 fn spot(app: &Backplane, id: &str) -> AnyElement { let (at, id) = (app.screens.shell.tab_at.clone(), id.to_string()); canvas(move |b, _, _| { at.borrow_mut().insert(id, R::new(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))); }, |_, _, _, _| {}).absolute().inset_0().into_any_element() }
 
-/// A group's row of tabs. A press shows a tab, a drag takes it anywhere, a double press fills the window with it, the middle button closes it; the empty
-/// part of the row takes the whole group. The page's own tabs are the design's pages.
+/// A group's row of tabs. Every tab (including Board, Schematic, 3D, Files, Diff, Review, Browser) is independent:
+/// click selects it, drag moves/splits/floats it anywhere, double-click maximizes it, middle-click or × closes it.
 fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)], name: &SharedString, gone: Option<&str>, cx: &mut Context<Backplane>) -> AnyElement {
-    let whole = g.on.clone(); let filled = app.screens.shell.dock.as_ref().is_some_and(|d| d.max.is_some()); let page = g.tabs.iter().any(|t| t == PAGE);
+    let whole = g.on.clone(); let filled = app.screens.shell.dock.as_ref().is_some_and(|d| d.max.is_some());
+    let can_fold = g.float.is_none() && !filled && app.screens.shell.dock.as_ref().is_some_and(|d| d.folds(&g.on));
     let grab = cx.listener(move |this: &mut Backplane, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Backplane>| {
         if e.click_count == 2 { this.screens.shell.held.borrow_mut().take(); let id = whole.clone(); if dock(this).folds(&id) && this.screens.shell.plan.of(&id).is_some_and(|g| g.folded) { change(this, |d, _, _, _| d.fold(&id, false)); } else { change(this, |d, _, _, _| d.fill(&id)); } cx.notify(); return }
         if dock(this).max.is_some() { return }
@@ -1306,23 +1451,9 @@ fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)],
         *this.screens.shell.held.borrow_mut() = Some(h);
     });
     let apart = l.strip_h().1; let mut row = div().id(SharedString::from(format!("shell-strip-{}", g.on))).flex_none().relative().overflow_hidden().flex().when(!g.upright, |d| d.gap(px(apart))).when(g.upright, |d| d.flex_col().w_full().h_full().bg(l.tools())).when(!g.upright, |d| d.h(px(g.strip.h.min(rule().strip))).w_full().items_center().bg(l.strip())).on_mouse_down(MouseButton::Left, grab);
+    let mut tabs_row = (!g.upright).then(|| div().id(SharedString::from(format!("shell-tabs-{}", g.on))).h_full().flex_shrink().min_w_0().flex().gap(px(apart)).overflow_x_scroll());
     for id in &g.tabs {
         let on = *id == g.on && !g.folded; let faint = gone == Some(id.as_str());
-        if id == PAGE && !g.upright {
-            // the hub's own list of the design's pages, as the rail shows it in the Classic interface
-            let viewer = app.data["thread"]["viewer"].clone(); let k = kind(app, cx);
-            let at = match k.as_str() { "PCB" => "board".to_string(), "SCH" => "schematic".into(), "PCB_3D" => "3d".into(), _ => super::viewer::active_kind(&viewer, app.screens.rail_pending.as_deref()) };
-            let mut pages = div().id("shell-pages").h_full().relative().flex_shrink().min_w_0().flex().gap(px(apart)).overflow_x_scroll().child(spot(app, PAGE)).when(faint, |d| d.opacity(0.45));
-            let mut first = true;
-            for r in crate::ui::rail_rows(&viewer, false) {
-                if r.state == "disabled" || r.fold || r.group == "tools" || crate::ui::rail_row_hidden(r.group) || matches!(r.id, "terminal" | "split") { continue }
-                let here = r.id == at; let id = r.id.to_string();
-                pages = pages.child(tab(l, format!("page:{id}"), "", trs(r.label), on && here, std::mem::take(&mut first)).flex_none().on_mouse_down(MouseButton::Left, press_tab(PAGE.into(), cx))
-                    .on_click(cx.listener(move |this, _, _, cx| if !here { if id == "diff" { this.rail_press("diff", "", cx) } else { this.rail_press("view-kind", &id, cx) } })));
-            }
-            row = row.child(pages); if g.tabs.len() > 1 { row = row.child(div().flex_none().w(px(1.)).h(l.h(14.)).mx(px(4.)).bg(l.c("line"))); }
-            continue
-        }
         let (icon, label) = named(app, design, id); let tag = tag_of(id); let close_id = id.clone();
         if g.upright {
             row = row.child(with_rect(div().id(SharedString::from(format!("shell-{tag}"))), { let tag = tag.clone(); move || format!("shell:{tag}") }).relative().flex_none().w_full().h(px(g.strip.w + 4.)).flex().items_center().justify_center().cursor_pointer().hover(|s| s.bg(l.shade("panel", 0.1)))
@@ -1330,32 +1461,36 @@ fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)],
             continue
         }
         let badge = super::mgmt::badge(&app.screens.mgmt.data(id));
-        let closable = !matches!(id.as_str(), "thread" | "projects"); // i18n-ok: panel ids (fold with chevron or toggle in Window menu)
-        let mut t = tab(l, tag, icon, label, on, g.tabs.first() == Some(id)).child(spot(app, id)).when(faint, |d| d.opacity(0.45)).on_mouse_down(MouseButton::Left, press_tab(id.clone(), cx))
+        let last_page = docking::is_page(id) && app.screens.shell.dock.as_ref().is_some_and(|d| d.takes_last_docked_page(&[id.clone()]));
+        let closable = !matches!(id.as_str(), "thread" | "projects") && !last_page; // i18n-ok: panel ids (fold with chevron or toggle in Window menu)
+        let mut t = tab(l, tag, icon, label, on, g.tabs.first() == Some(id)).flex_none().child(spot(app, id)).when(faint, |d| d.opacity(0.45)).on_mouse_down(MouseButton::Left, press_tab(id.clone(), cx))
             .when(closable, |d| d.on_mouse_down(MouseButton::Middle, cx.listener({ let id = id.clone(); move |this, _, _, cx| { cx.stop_propagation(); close(this, &id, cx) } })))
             .children(badge.map(|(n, tone)| div().relative().flex_none().text_color(l.c(tone)).font_weight(FontWeight::BOLD).child(n)));
         if id == "thread" { t = t.on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, cx| { let items = this.title_menu(); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })); }
         if on && closable { t = t.pr(px(5.)).child(mini(l, format!("close:{id}"), "x", "Close (it is in the Window menu)", name).relative().size(l.h(16.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); close(this, &close_id, cx) }))); } // i18n-ok: drawn through trs
-        row = row.child(t);
+        if let Some(tr) = tabs_row.take() { tabs_row = Some(tr.child(t)); }
     }
     if g.upright { return row.child(div().flex_1()).into_any_element() }
+    if let Some(tr) = tabs_row { row = row.child(tr); }
     // empty strip space drags the whole group (the thread's own title lives in its header row below, never here where it looks like a second tab)
     row = row.child(div().flex_1().min_w(px(8.)).h_full());
     let (a, b) = (g.on.clone(), g.on.clone()); let stop = |_: &MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
-    if !page && g.float.is_none() && !filled { let to = !g.folded; row = row.child(mini(l, format!("fold:{}", g.on), if g.folded { "chevron-up" } else { "chevron-down" }, if g.folded { "Unfold" } else { "Fold to its tabs" }, name).on_mouse_down(MouseButton::Left, stop).on_click(cx.listener(move |this, _, _, cx| { change(this, |d, _, _, _| d.fold(&a, to)); if to { tell_open(this, "", cx); } cx.notify(); }))); } // i18n-ok: drawn through trs
-    if !g.folded { row = row.child(mini(l, format!("fill:{}", if page && g.on == PAGE { PAGE } else { &g.on }), if filled { "minimize" } else { "maximize" }, if filled { "Back among the other panels" } else { "Fill the window" }, name).when(filled, |d| d.visible()).on_mouse_down(MouseButton::Left, stop).on_click(cx.listener(move |this, _, _, cx| { change(this, |d, _, _, _| d.fill(&b)); cx.notify(); }))); } // i18n-ok: drawn through trs
+    if can_fold { let to = !g.folded; row = row.child(mini(l, format!("fold:{}", g.on), if g.folded { "chevron-up" } else { "chevron-down" }, if g.folded { "Unfold" } else { "Fold to its tabs" }, name).on_mouse_down(MouseButton::Left, stop).on_click(cx.listener(move |this, _, _, cx| { change(this, |d, _, _, _| d.fold(&a, to)); if to { tell_open(this, "", cx); } cx.notify(); }))); } // i18n-ok: drawn through trs
+    if !g.folded { row = row.child(mini(l, format!("fill:{}", g.on), if filled { "minimize" } else { "maximize" }, if filled { "Back among the other panels" } else { "Fill the window" }, name).when(filled, |d| d.visible()).on_mouse_down(MouseButton::Left, stop).on_click(cx.listener(move |this, _, _, cx| { change(this, |d, _, _, _| d.fill(&b)); cx.notify(); }))); } // i18n-ok: drawn through trs
     row.child(div().flex_none().w(px(4.))).into_any_element()
 }
 /// The mouse goes down on a tab: it is shown at once, and is the mouse's to take away.
+/// For `view:*` tabs, switching the hub's active viewer waits until mouse-up when not dragged so dragging another view out to split never flickers KiCad.
 fn press_tab(id: String, cx: &mut Context<Backplane>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
     cx.listener(move |this: &mut Backplane, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Backplane>| {
         cx.stop_propagation(); let shown = on_show(this, &id);
         if e.click_count == 2 { this.screens.shell.held.borrow_mut().take(); change(this, |d, _, _, _| d.fill(&id)); cx.notify(); return }
         // one along the bottom that is on show folds away when it is pressed again, as those tabs always have
-        let p = this.screens.shell.plan.clone(); let low = LOW.contains(&id.as_str()) && p.of(&id).is_some_and(|g| g.tabs.iter().all(|t| !matches!(t.as_str(), "thread" | "inspector" | "layers" | "outline" | "projects" | PAGE)));
+        let p = this.screens.shell.plan.clone(); let low = LOW.contains(&id.as_str()) && p.of(&id).is_some_and(|g| g.tabs.iter().all(|t| !docking::is_page(t) && !matches!(t.as_str(), "thread" | "inspector" | "layers" | "outline" | "projects")));
         let again = shown && low && dock(this).folds(&id) && dock(this).max.is_none();
-        if !again { show(this, &id, cx); if !matches!(id.as_str(), "thread" | "projects" | "terminal") { back_to_canvas(this, cx); } } // i18n-ok: ids
+        if !again && !docking::is_page(&id) { show(this, &id, cx); if !matches!(id.as_str(), "thread" | "projects" | "terminal") { back_to_canvas(this, cx); } } // i18n-ok: ids
         if dock(this).max.is_none() { let start = pt(e.position); *this.screens.shell.held.borrow_mut() = Some(Held::Tabs { ids: vec![id.clone()], on: id.clone(), start, at: start, live: false, to: None, again }); }
+        else if docking::is_page(&id) { show(this, &id, cx); back_to_canvas(this, cx); }
     })
 }
 
@@ -1480,7 +1615,7 @@ mod tests {
             }
             let th = plan.body("thread").unwrap_or_else(|| panic!("{name}: thread must be visible")); // i18n-ok: test
             assert!(th.w >= area.w * 0.6, "{name}: thread width {} too small", th.w); // i18n-ok: test
-            assert!(plan.body(PAGE).is_none(), "{name}: no empty page panel"); // i18n-ok: test
+            assert!(plan.first_page().is_none(), "{name}: no empty page panel"); // i18n-ok: test
             assert!(plan.groups.iter().all(|g| !(g.upright && g.rect.x > 0. && g.rect.x < th.x)), "{name}: no stray vertical strip between Projects and Agent"); // i18n-ok: test
         }
     }

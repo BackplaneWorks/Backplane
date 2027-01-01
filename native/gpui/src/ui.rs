@@ -1645,7 +1645,7 @@ impl Render for Backplane {
         let (shell_thread, shell_side) = (docks.thread, docks.projects);
         // a narrow thread: the model has a line of its own under the message
         let shell_tight = shell_thread.map(|r| r.w).filter(|w| *w < 620. * crate::scale::s());
-        let shell_page = if shell_page_up { docks.page.map(|r| { let page = self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx); sh::put_corners(div(), r, docks.page_r).overflow_hidden().flex().flex_col().when(crate::art::rects_on(), |d| d.child(crate::art::probe_rect("tile:main".into()))).child(page) }) } else { None };
+        let mut shell_page = if shell_page_up { docks.page.map(|r| { let page = self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx); sh::put_corners(div(), r, docks.page_r).overflow_hidden().flex().flex_col().when(crate::art::rects_on(), |d| d.child(crate::art::probe_rect("tile:main".into()))).child(page) }) } else { None };
         // macOS: the window's buttons stand in the topmost row (main.rs main_window_options). Our bar is that row and keeps room for them, except
         // under a strip about the hub or a build, or with no bar (an editor at full size): they have a row of their own then
         let hub_strip = { let s = std::mem::take(&mut self.screens.hubbar); let e = crate::screens::hubbar::strip(cx, &s, light); self.screens.hubbar = s; e };
@@ -2271,7 +2271,7 @@ impl Render for Backplane {
             .children(if (kscreen && !shell) || sc_full { None } else { crate::screens::strip::view(light, &self.data) })
             .children(shell_top)
             .child(div().flex_1().min_h_0().flex().when(shell, |d| d.relative().overflow_hidden().bg(crate::screens::kit::gutter(light)))
-                .children(docks.low).children(shell_page).children(docks.mid)
+                .children(docks.low).children((!docks.page_loose).then(|| shell_page.as_ref().map(|_| ())).and_then(|_| shell_page.take())).children(docks.mid).children(shell_page)
                 // sidebar
                 // folded: the 44 px strip, its unfold chevron where the fold chevron is (screens/siderow.rs)
                 .when(!side_shown && !kscreen && !sc_full, |d| d.child(div().id("side-strip").w(px(44.)).h_full().flex_shrink_0().overflow_hidden().bg(c("bg")).border_r_1().border_color(c("rule")).flex().flex_col().children(self.side_strip(cx, light))))
