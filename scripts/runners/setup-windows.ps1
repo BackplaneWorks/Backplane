@@ -165,6 +165,29 @@ Step "install the hooks and the runner's .env, and close them to $User (read and
   & icacls.exe "$runner\.env" /inheritance:r /grant:r 'Administrators:F' 'SYSTEM:F' "${User}:R" /Q | Out-Null
   & icacls.exe $runner /deny "${User}:(DC)" /Q | Out-Null
 }
+Step "let $User make symbolic links (setup-bun and the tests make them; an ordinary account may not)" {
+  # the right itself and nothing else, added by the system's own call (LsaAddAccountRights leaves everybody else's rights as they are). It counts from the
+  # account's next sign-in: the service is started again below
+  Add-Type -TypeDefinition @'
+using System; using System.ComponentModel; using System.Runtime.InteropServices; using System.Security.Principal;
+public static class BpLsa {
+  [StructLayout(LayoutKind.Sequential)] struct Attr { public int Length; public IntPtr Root, Name; public int Attributes; public IntPtr Sd, Qos; }
+  [StructLayout(LayoutKind.Sequential)] struct Str { public ushort Length, Max; public IntPtr Buffer; }
+  [DllImport("advapi32.dll")] static extern uint LsaOpenPolicy(IntPtr system, ref Attr attr, int access, out IntPtr policy);
+  [DllImport("advapi32.dll")] static extern uint LsaAddAccountRights(IntPtr policy, byte[] sid, Str[] rights, int count);
+  [DllImport("advapi32.dll")] static extern int LsaNtStatusToWinError(uint status);
+  [DllImport("advapi32.dll")] static extern uint LsaClose(IntPtr policy);
+  static void Check(uint status) { if (status != 0) throw new Win32Exception(LsaNtStatusToWinError(status)); }
+  public static void Add(string account, string right) {
+    var id = (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier)); var sid = new byte[id.BinaryLength]; id.GetBinaryForm(sid, 0);
+    var attr = new Attr(); attr.Length = Marshal.SizeOf(attr); IntPtr policy; Check(LsaOpenPolicy(IntPtr.Zero, ref attr, 0x810, out policy));
+    var s = new Str { Length = (ushort)(right.Length * 2), Max = (ushort)(right.Length * 2 + 2), Buffer = Marshal.StringToHGlobalUni(right) };
+    try { Check(LsaAddAccountRights(policy, sid, new[] { s }, 1)); } finally { Marshal.FreeHGlobal(s.Buffer); LsaClose(policy); }
+  }
+}
+'@
+  [BpLsa]::Add($User, 'SeCreateSymbolicLinkPrivilege')
+}
 Step 'below-normal priority for the runner and every process it starts' {
   foreach ($exe in 'Runner.Listener.exe', 'Runner.Worker.exe') {
     $k = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$exe\PerfOptions"
