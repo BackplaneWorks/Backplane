@@ -107,3 +107,21 @@ fn after_a_way_back_the_app_is_the_build_the_hub_runs() {
     r.ask("rollback", ""); r.proven("a"); assert_eq!(named("a"), "a", "rolled back by hand");
     r.ask("use", "b"); r.proven("b"); assert_eq!(named("b"), "b", "`hub use`");
 }
+
+#[test]
+fn a_proven_update_retries_current_without_restarting() {
+    let r = rig("retry-current", "ok");
+    let current = r.t.join("builds/CURRENT");
+    fs::create_dir(&current).unwrap();
+    r.ask("update", "b");
+    r.proven("b");
+    let pid = r.status()["hubPid"].clone();
+    let warnings = || fs::read_to_string(r.t.join("guard.log")).unwrap().matches("Will retry").count();
+    assert_eq!(warnings(), 1);
+    std::thread::sleep(Duration::from_millis(1500)); // leave it blocked through another probe
+    fs::remove_dir(&current).unwrap();
+    r.until("CURRENT names b", |_| fs::read_to_string(&current).is_ok_and(|s| s.trim() == "b"));
+    assert_eq!(warnings(), 1);
+    assert_eq!(r.status()["hubPid"], pid);
+    assert_eq!(r.found(), ["a found none+none", "b found a+a"]);
+}
