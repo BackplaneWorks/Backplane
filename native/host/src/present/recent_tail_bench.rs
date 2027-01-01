@@ -1,5 +1,6 @@
 //! Where `Recent::draw` spends time around `present.unified`, at live scale, and what a lock held for 50 ms or more costs when it is let go.
 //! `scripts/cargo-q test --profile fast --offline --features dev-profile --bin backplane-hub recent_tail_bench -- --ignored --nocapture --test-threads=1`
+//! `paged_draw_bench`, run the same way with `BACKPLANE_ALLOCATOR=jemalloc` (the hub's own heap), draws with part of this program's own memory paged out.
 //! The gaps are read from the trace itself (child start and end times), so a build with other spans inside them is measured the same way.
 use super::{screen::Recent, NotPorted, Routed};
 use crate::{hub::{Cfg, Conn, Hub}, session::CONTROL_ID_FLOOR};
@@ -81,6 +82,30 @@ fn evict_tables() {
 }
 #[cfg(not(target_os = "linux"))]
 fn evict_tables() {}
+/// Asks the kernel to drop part of this program's own memory: of its heap (`heap`, to swap) or of the program file, every piece of 64 KB for which
+/// `pick` says so, at most `cap` bytes. Returns the bytes that went. Nothing else on the computer is asked for anything.
+#[cfg(target_os = "linux")]
+fn page_out(heap: bool, cap: usize, pick: impl Fn(usize) -> bool) -> usize {
+    const PIECE: usize = 64 << 10;
+    let exe = std::env::current_exe().unwrap(); let exe = exe.to_string_lossy().into_owned(); let (mut asked, before) = (0, resident());
+    for l in std::fs::read_to_string("/proc/self/maps").unwrap().lines() {
+        let f: Vec<&str> = l.split_whitespace().collect(); let of = f.get(5).copied().unwrap_or("");
+        if if heap { f[1] != "rw-p" || !(of.is_empty() || of == "[heap]") } else { of != exe || f[1].contains('w') } { continue }
+        let (a, b) = f[0].split_once('-').unwrap(); let (a, b) = (usize::from_str_radix(a, 16).unwrap(), usize::from_str_radix(b, 16).unwrap());
+        for at in (a..b).step_by(PIECE).filter(|at| pick(at / PIECE)) {
+            if asked >= cap { break }
+            let n = PIECE.min(b - at); let mut in_core = [0u8; PIECE / 4096];
+            if heap { unsafe { libc::mincore(at as *mut _, n, in_core.as_mut_ptr()); } asked += in_core.iter().filter(|x| **x & 1 == 1).count() * 4096 }
+            unsafe { libc::madvise(at as *mut _, n, 21 /* MADV_PAGEOUT */); }
+        }
+    }
+    before.saturating_sub(resident())
+}
+#[cfg(target_os = "linux")]
+fn resident() -> usize { bp_prof::rss_bytes().unwrap_or(0) as usize }
+/// Swap the computer has left, in bytes.
+#[cfg(target_os = "linux")]
+fn swap_free() -> usize { std::fs::read_to_string("/proc/meminfo").unwrap().lines().find_map(|l| l.strip_prefix("SwapFree:")?.trim().strip_suffix(" kB")?.parse::<usize>().ok()).unwrap_or(0) << 10 }
 /// This thread's page faults that waited for the disk.
 #[cfg(target_os = "linux")]
 fn disk_faults() -> i64 { let mut u: libc::rusage = unsafe { std::mem::zeroed() }; unsafe { libc::getrusage(libc::RUSAGE_THREAD, &mut u); } u.ru_majflt as i64 }
@@ -146,5 +171,39 @@ async fn recent_tail_bench() {
         stop.store(true, SeqCst); for l in load { l.join().unwrap() }
         say(case, "the drawing thread", &mut own); say(case, "a commit's lock wait", &mut other);
         faults.sort(); println!("BENCH {case:<22} faults that read the disk: p50={} max={}", faults[faults.len() / 2], faults[faults.len() - 1]);
+    }
+}
+
+/// A draw of a changed world with memory paged out before it, as a computer short of memory leaves a hub that was quiet for a while: how long it
+/// takes, how long it keeps the state's lock, and what its threads' time went to. The heap's part needs free swap, and takes at most a third of it.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
+#[ignore = "a benchmark at live scale: run alone, in an optimized build (the command is at the top of this file)"]
+async fn paged_draw_bench() {
+    let home = crate::plat::tmp::canonical("paged-draw"); fixture(&home);
+    bp_prof::set_slow_ms("bench", 0.0);
+    bp_prof::start(bp_prof::Config { app: "bench", home: home.to_path_buf(), commit: "bench".into(), dirty: false, interval: Duration::from_secs(86_400), scale: None });
+    let screen = Recent::new();
+    let cfg = Cfg { home: home.to_path_buf(), version: "1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+    let hub = Hub::start(cfg, Arc::new(Routed::new(Arc::new(NotPorted), vec![Box::new(screen.clone())], &home, false))).await.unwrap(); screen.bind(&hub);
+    let pol = crate::statehost::start_unshared(hub.clone());
+    tokio::time::timeout(Duration::from_secs(300), async { while !pol.booted() { tokio::time::sleep(Duration::from_millis(10)).await } }).await.unwrap();
+    println!("BENCH allocator {}, resident {} MB, swap free {} MB", crate::alloc::name(), resident() >> 20, swap_free() >> 20);
+    let mut w = Window::new(&hub, "t0"); for _ in 0..10 { w.draw().await; } let _ = bp_prof::flush_now();
+    // of every ten pieces, how many go: none, a third or so of the heap, the program's file, both
+    for (case, heap, file) in [("resident", 0, 0), ("heap 3/10 out", 3, 0), ("program out", 0, 10), ("resident again", 0, 0)] {
+        let (mut whole, mut hold, mut cpu, mut runq, mut blocked, mut faults, mut out) = (vec![], vec![], vec![], vec![], vec![], vec![], 0);
+        for i in 0..60usize {
+            hub.commit(&thread(&format!("{}{i}", case.replace([' ', '/'], "")), &format!("p{}", i % PROJECTS), THREADS + i)).await.unwrap();
+            let pick = |of: usize| move |piece: usize| (piece.wrapping_mul(0x9E37_79B9).wrapping_add(i.wrapping_mul(7919)) >> 7) % 10 < of;
+            if heap > 0 { out += page_out(true, swap_free() / 3, pick(heap)); } if file > 0 { out += page_out(false, usize::MAX, pick(file)); }
+            let _ = bp_prof::flush_now(); w.draw().await;
+            let snap = bp_prof::flush_now().unwrap(); let t = snap["slow"].as_array().unwrap().iter().find(|s| s["name"] == "bench.view").unwrap();
+            let ms = |k: &str| t["cost"][k].as_f64().unwrap() / 1e6;
+            whole.push(t["dur_ns"].as_f64().unwrap() / 1e6); cpu.push(ms("cpu_ns")); runq.push(ms("runq_ns")); blocked.push(ms("blocked_ns")); faults.push(t["cost"]["majflt"].as_f64().unwrap());
+            hold.push(snap["spans"].as_array().unwrap().iter().filter(|s| s["name"] == "lock.hold.state.read").filter_map(|s| s["max_ns"].as_f64()).fold(0.0, f64::max) / 1e6);
+        }
+        println!("BENCH {case:<22} paged out before each draw: {:.1} MB", out as f64 / 60.0 / 1048576.0);
+        for (what, v) in [("the draw", &mut whole), ("state.read, longest", &mut hold), ("on the processor", &mut cpu), ("in the run queue", &mut runq), ("blocked", &mut blocked), ("disk faults (count)", &mut faults)] { say(case, what, v) }
     }
 }

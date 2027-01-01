@@ -80,8 +80,9 @@ pub fn trace_tree(t: &Value) -> Value {
     // the parts worth reading: those of 0.1 ms or more, at most eight, the rest summed
     let shown: Vec<&(String, f64)> = parts.iter().filter(|p| p.1 >= 0.1).take(8).collect(); let rest: f64 = parts.iter().map(|p| p.1).sum::<f64>() - shown.iter().map(|p| p.1).sum::<f64>();
     let line = format!("{} {:.1}ms = {}{}self {:.1}", t["name"].as_str().unwrap_or("?"), ms(total), shown.iter().map(|(n, v)| format!("{n} {v:.1} + ")).collect::<String>(), if rest >= 0.05 { format!("{} more {rest:.1} + ", parts.len() - shown.len()) } else { String::new() }, selfms);
+    let c = &t["cost"]; let cost = c.is_object().then(|| { let m = |k: &str| ms(c[k].as_u64().unwrap_or(0)); json!({"cpu_ms": m("cpu_ns"), "runq_ms": m("runq_ns"), "blocked_ms": m("blocked_ns"), "majflt": c["majflt"], "minflt": c["minflt"]}) });
     let wait: u64 = nodes.iter().filter(|n| n.1 == -1 && crate::is_wait(&n.0)).map(|n| n.3).sum();
-    json!({"name": t["name"], "app": t["app"], "commit": t["commit"], "at_ms": t["at_ms"], "total_ms": ms(total), "self_ms": selfms, "wait_ms": ms(wait), "work_ms": ms(total.saturating_sub(wait)), "note": t["note"], "breakdown": line, "children": top,
+    json!({"name": t["name"], "app": t["app"], "commit": t["commit"], "at_ms": t["at_ms"], "total_ms": ms(total), "self_ms": selfms, "wait_ms": ms(wait), "work_ms": ms(total.saturating_sub(wait)), "note": t["note"], "breakdown": line, "cost": cost, "children": top,
         "overflow": t["overflow"].as_array().into_iter().flatten().map(|o| json!({"name": o[0], "n": o[1], "total_ms": ms(o[2].as_u64().unwrap_or(0))})).collect::<Vec<_>>()})
 }
 
@@ -218,6 +219,7 @@ pub fn text_report(r: &Value) -> String {
     let tr = r["slow_traces"].as_array().cloned().unwrap_or_default();
     if !tr.is_empty() { let _ = writeln!(o, "\nSLOWEST TRACES");
         for t in &tr { let _ = writeln!(o, "  [{}] {}  (work {} ms, waiting {} ms){}", t["app"].as_str().unwrap_or(""), t["breakdown"].as_str().unwrap_or(""), f(&t["work_ms"]), f(&t["wait_ms"]), t["note"].as_str().filter(|n| !n.is_empty()).map_or(String::new(), |n| format!("   ({n})")));
+            let c = &t["cost"]; if c.is_object() { let _ = writeln!(o, "    its threads: on the processor {} ms, in the run queue {} ms, blocked {} ms; page faults that read the disk {}, others {}", f(&c["cpu_ms"]), f(&c["runq_ms"]), f(&c["blocked_ms"]), f(&c["majflt"]), f(&c["minflt"])); }
             fn walk(o: &mut String, c: &[Value], d: usize) { for x in c.iter().filter(|x| x["total_ms"].as_f64().unwrap_or(0.0) >= 0.05).take(10) { let _ = writeln!(o, "    {}{:<w$} {:>8} ms  self {:>7}{}", "  ".repeat(d), trunc(x["name"].as_str().unwrap_or(""), 30), f(&x["total_ms"]), f(&x["self_ms"]), if x["n"].as_u64().unwrap_or(1) > 1 { format!("  x{}", f(&x["n"])) } else { String::new() }, w = 30 - 2 * d.min(6)); if d < 5 { walk(o, x["children"].as_array().map_or(&[][..], |v| v), d + 1) } } }
             walk(&mut o, t["children"].as_array().map_or(&[][..], |v| v), 0); } }
     o

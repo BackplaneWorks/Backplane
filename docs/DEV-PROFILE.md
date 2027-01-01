@@ -64,7 +64,11 @@ read that folder. In memory: per-thread histograms of 498 buckets per span name,
 Snapshot (`schema_version` 1, `kind` `bp-prof.snapshot`): `app`, `commit`, `dirty`, `ts_ms`, `started_ms`, `window_ms`, `pid`, `platform`
 {os, arch, debug}, `rss_bytes`, `scale` (hub: threads, projects, settings, bots, rooms, log_lines, clients; window: projects, sidebar_threads,
 entries, bots), `spans` [{name, site "file:line", module, n, sum_ns, max_ns, b: sparse log-linear buckets}], `counters`, `gauges` {last, max},
-`slow` [{name, dur_ns, at_ms, note, nodes: [name, parent, start_ns, dur_ns, count], overflow}],
+`slow` [{name, dur_ns, at_ms, note, nodes: [name, parent, start_ns, dur_ns, count], overflow, cost}],
+  `cost` {on_ns, cpu_ns, runq_ns, blocked_ns, majflt, minflt} (Linux, else null): what the time went to on the threads that ran the trace, each
+  while it had it. `runq_ns` is time in line for a processor; `blocked_ns` is the rest of `on_ns`: a lock, a read, or a fault. Many `majflt` (page
+  faults that read the disk: memory in swap, or a part of the program that was dropped) with long blocked time is a computer short of memory. Work on two
+  threads at once counts on both.
 `long_holds` [{name, at_ms, dur_ns, moved, by}]: the up to 16 longest holds of a `prof_lock!` guard of 50 ms or more, longest first. `by` is our
 part of the stack where the guard was let go, the holder first; `moved` says it was let go on another thread, so the holder waited in between.
 On a thread in a trace (every RPC), `by` is instead the spans open there, innermost first, and the trace's name: taking a stack reads the unwind
