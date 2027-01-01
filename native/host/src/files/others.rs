@@ -98,14 +98,7 @@ pub fn after(hub: &Arc<Hub>, th: &str, cwd: &str, turn: u64, saved: Option<&str>
     let (hub, th, cwd, saved) = (hub.clone(), th.to_owned(), cwd.to_owned(), saved.map(str::to_owned));
     tokio::spawn(async move {
         let (since,what) = if let Some(commit) = saved {
-            let entries = hub.model().await.own_ents_snap(&th);
-            let store = hub.clone();
-            let point = reach::blocking(move || entries.read().iter().rev().find_map(|ent| {
-                let line = store.store.get(ent.seq as usize-1).ok()?;
-                if !line.contains("before turn ") { return None }
-                let e: serde_json::Value = serde_json::from_str(&line).ok()?;
-                (e["kind"]=="git" && crate::present::thread::snap_line(e["summary"].as_str()?)?.turn==turn).then_some(ent.seq)
-            })).await;
+            let point = snapshot_line(&hub,&th,Some(turn)).await;
             let Some(seq) = point else { return };
             (Since::Line(seq),format!("to before turn {turn}. To recover a file from immediately before this restore, run git restore --source={commit} --worktree -- <file> from the project root."))
         } else {
@@ -118,4 +111,35 @@ pub fn after(hub: &Arc<Hub>, th: &str, cwd: &str, turn: u64, saved: Option<&str>
             super::note(&hub,&w.id,"info",&format!("'{title}' put the project back {what}")).await;
         }
     });
+}
+
+async fn snapshot_line(hub: &Arc<Hub>, th: &str, turn: Option<u64>) -> Option<u32> {
+    let entries = hub.model().await.own_ents_snap(th);
+    let store = hub.clone();
+    reach::blocking(move || entries.read().iter().rev().find_map(|ent| {
+        let line = store.store.get(ent.seq as usize-1).ok()?;
+        if !line.contains("before turn ") { return None }
+        let e: serde_json::Value = serde_json::from_str(&line).ok()?;
+        let snap = crate::present::thread::snap_line(e["summary"].as_str()?)?;
+        (e["kind"]=="git" && turn.is_none_or(|n| snap.turn==n)).then_some(ent.seq)
+    })).await
+}
+
+pub async fn unfinished(hub: &Arc<Hub>, th: &str, cwd: &str, action: &str) -> String {
+    if !matches!(action, "commit" | "commit_push" | "commit_push_pr") { return String::new() }
+    let other = active(hub, th, cwd).await;
+    if other.is_empty() { return String::new() }
+    format!(" This commit may include unfinished changes from {}.", names(&other))
+}
+
+// Keep the single owner trailer for git log --format='%(trailers:key=Backplane-Thread,valueonly)'.
+pub async fn design(hub: &Arc<Hub>, th: &str, cwd: &str, why: &str, mut body: String) -> String {
+    let since = if why == "turn" { snapshot_line(hub, th, None).await } else { None };
+    let other = writers(hub, th, cwd, since.map_or(Since::Running, Since::Line)).await;
+    if !other.is_empty() {
+        if let Some(at) = body.rfind("\n\nBackplane-Thread:") {
+            body.insert_str(at, &format!("\n\nAlso working in this folder: {}.", names(&other)));
+        }
+    }
+    body
 }
