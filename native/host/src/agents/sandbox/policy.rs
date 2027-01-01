@@ -51,7 +51,7 @@ pub const CREDENTIALS: &[&str] = &[".ssh", ".gnupg", ".aws", ".azure", ".kube", 
     ".local/share/keyrings", "Library/Keychains", "AppData/Roaming/Microsoft/Credentials", "AppData/Local/Microsoft/Credentials", "AppData/Roaming/Microsoft/Protect", "AppData/Roaming/gcloud", "AppData/Roaming/GitHub CLI"];
 /// Windows' own trees, under any drive: as SYSTEM, for a path that starts with a drive letter.
 const WINDOWS_SYSTEM: &[&str] = &["windows", "program files", "program files (x86)", "programdata"];
-/// System trees no extra folder may name (or lie in): writable they are the machine, and readable they already are.
+/// System trees that cannot be added as extra folders. Each platform grants its own system reads.
 const SYSTEM: &[&str] = &["/bin", "/sbin", "/lib", "/lib32", "/lib64", "/usr", "/etc", "/boot", "/dev", "/proc", "/sys", "/var/lib", "/var/log", "/var/run", "/root", "/System", "/Library", "/private/etc", "/private/var/db",
     "/Applications", "/snap", "/nix"];
 
@@ -85,8 +85,8 @@ pub fn check_path(raw: &str, home: &Path) -> Result<PathBuf, String> {
     if within(&p, home) && within(home, &p) { return Err("Your whole home folder cannot be opened to agents. Name one folder in it.".into()) }
     if within(home, &p) { return Err(format!("{} holds your home folder. Name one folder in it.", p.display())) }
     for c in credentials(home) { if within(&p, &c) || within(&c, &p) { return Err(format!("{} holds logins and keys. It stays closed to agents.", short(&c, home))) } }
-    for s in SYSTEM { let s = Path::new(s); if p == s || p.starts_with(s) { return Err(format!("{} is part of the system. Agents can read it already and never write it.", s.display())) } }
-    if windows_abs { if let Some(top) = raw[3..].split(['\\', '/']).find(|x| !x.is_empty()) { if WINDOWS_SYSTEM.contains(&top.to_lowercase().as_str()) { return Err(format!("{}{top} is part of the system. Agents can read it already and never write it.", &raw[..3])) } } }
+    for s in SYSTEM { let s = Path::new(s); if p == s || p.starts_with(s) { return Err(format!("{} is part of the system and cannot be added as an extra folder.", s.display())) } }
+    if windows_abs { if let Some(top) = raw[3..].split(['\\', '/']).find(|x| !x.is_empty()) { if WINDOWS_SYSTEM.contains(&top.to_lowercase().as_str()) { return Err(format!("{}{top} is part of the system and cannot be added as an extra folder.", &raw[..3])) } } }
     Ok(p)
 }
 /// A path as a person reads it: `~/x` under their home.
