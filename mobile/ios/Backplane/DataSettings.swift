@@ -247,8 +247,7 @@ struct DataSettingsPageView: View {
                     Button(Tr.t("Reconnect")) { client.connect() }
                         .buttonStyle(.kitTinted)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .settingsRow()
             }
 
             SettingsLine()

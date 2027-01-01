@@ -756,7 +756,6 @@ struct DPageRows: View {
 /// One of those rows: its label, note (in its tone), what a press said, a code, its fields and its buttons. `compact`: smaller buttons, for a row
 /// drawn inside a card (Settings > MCP servers).
 struct DPageRowView: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showFullNote = false
     let row: DVoiceRow
     let idPrefix: String
@@ -782,11 +781,11 @@ struct DPageRowView: View {
         return (onB, offB, extras)
     }
 
-    /// Two or more presses of one kind with one of them on. Nothing that is still on its way, and no field the press would take along.
+    /// The values of one setting (`key=value`), one of them on. Other presses stay buttons: there `on` marks the one to take, not the one that is set.
     private var choice: [(label: String, action: String, value: String, on: Bool)]? {
         guard row.fields.isEmpty, row.machine == nil, row.buttons.count >= 2, row.buttons.filter({ $0.on }).count == 1,
-              let first = row.buttons.first, !DPageLocal.local(first.action),
-              row.buttons.allSatisfy({ $0.action == first.action && pendingLabel($0.action, $0.value) == nil }) else { return nil }
+              let first = row.buttons.first, first.action == "setting", let key = first.value.split(separator: "=").first,
+              row.buttons.allSatisfy({ $0.action == first.action && $0.value.hasPrefix(key + "=") && pendingLabel($0.action, $0.value) == nil }) else { return nil }
         return row.buttons
     }
 
