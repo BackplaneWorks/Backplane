@@ -145,17 +145,26 @@ struct DataMcpView: View {
             VStack(alignment: .leading, spacing: 0) {
                 if !model.error.isEmpty {
                     McpNotice(label: model.error, note: "", tone: "bad", buttons: [McpPress(label: Tr.t("Dismiss"), action: "", value: "")]) { _ in model.dismissError() }
-                        .padding(.bottom, 8).accessibilityIdentifier("mcp.error")
+                        .padding(.bottom, Kit.Space.medium)
+                        .accessibilityIdentifier("mcp.error")
                 }
                 ForEach(McpBlock.of(model.rows)) { b in McpBlockView(model: model, block: b) }
                 if !model.loaded && model.rows.isEmpty {
-                    Text(Tr.t(client.conn == .online ? "Loading…" : "Not connected")).dmono(12).foregroundStyle(BackplaneDesign.dim).padding(.top, 8)
+                    HStack(spacing: Kit.Space.small) {
+                        if client.conn == .online { ProgressView() }
+                        Text(Tr.t(client.conn == .online ? "Loading…" : "Not connected"))
+                            .font(Kit.TypeRole.detail)
+                            .foregroundStyle(Kit.secondary)
+                    }
+                    .padding(.top, Kit.Space.medium)
                 }
             }
-            .padding(.horizontal, 16).padding(.top, 14).padding(.bottom, 40)
+            .padding(.horizontal, Kit.Space.gutter)
+            .padding(.top, Kit.Space.medium)
+            .padding(.bottom, 40)
         }
         .scrollDismissesKeyboard(.interactively)
-        .background(BackplaneDesign.background)
+        .background(Kit.ground)
         .dataBar(title)
         .task(id: client.conn) {
             model.client = client
@@ -187,110 +196,165 @@ struct McpRowView: View {
     let model: McpModel
     let row: McpRow
     let inCard: Bool
-    private var dim: Color { BackplaneDesign.dim }
+
     var body: some View {
         let r = row
         switch r.kind {
-        case .head:
-            VStack(alignment: .leading, spacing: 12) {
-                if !r.note.isEmpty { Text(Tr.t(r.note)).dmono(12).foregroundStyle(dim).fixedSize(horizontal: false, vertical: true) }
-                if !r.buttons.isEmpty {
-                    if r.buttons.count <= 2 {
-                        HStack(spacing: 8) {
-                            ForEach(Array(r.buttons.enumerated()), id: \.offset) { i, b in
-                                McpChipButton(b: b, primary: i == r.primary, wide: true) { model.press(b, row: r) }
-                            }
-                        }
-                    } else {
-                        McpFlow(spacing: 8, align: .leading) {
-                            ForEach(Array(r.buttons.enumerated()), id: \.offset) { i, b in
-                                McpChipButton(b: b, primary: i == r.primary) { model.press(b, row: r) }
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.bottom, 4).frame(maxWidth: .infinity, alignment: .leading)
-        case .group:
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(Tr.t(r.label).uppercased()).dmono(10.5, bold: true).foregroundStyle(BackplaneDesign.faint).fixedSize()
-                if !r.note.isEmpty { Text(r.note).dmono(10.5).foregroundStyle(BackplaneDesign.faint).lineLimit(1).truncationMode(.middle) }
-            }
-            .padding(.top, inCard ? 12 : 22).padding(.bottom, 6)
-            .accessibilityAddTraits(.isHeader)
+        case .head: headView(r)
+        case .group: groupView(r)
         case .notice:
-            McpNotice(label: r.label, note: r.note, tone: r.tone, buttons: r.buttons) { b in model.press(b, row: r) }.padding(.vertical, 4)
-        case .code:
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(Array(r.text.split(separator: "\n", omittingEmptySubsequences: false).prefix(14).enumerated()), id: \.offset) { _, l in
-                    Text(String(l)).dmono(10.5).foregroundStyle(dim).lineLimit(1).truncationMode(.tail)
-                }
+            McpNotice(label: r.label, note: r.note, tone: r.tone, buttons: r.buttons) { b in model.press(b, row: r) }
+                .padding(.vertical, Kit.Space.tight)
+        case .code: codeView(r)
+        case .empty: emptyView(r)
+        case .panel: panelView(r)
+        case .paste: pasteView(r)
+        case .actions: actionsView(r)
+        case .tool: toolView(r)
+        case .card: McpCard(model: model, row: r, inner: [])
+        case .plain: McpPlainRow(model: model, row: r).padding(.vertical, Kit.Space.small)
+        }
+    }
+
+    private func headView(_ r: McpRow) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            if !r.note.isEmpty {
+                Text(Tr.t(r.note)).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            .padding(10).frame(maxWidth: .infinity, alignment: .leading)
-            .background(BackplaneDesign.view, in: RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))
-            .textSelection(.enabled).padding(.vertical, 4)
-        case .empty:
-            VStack(spacing: 10) {
-                Image(systemName: "powerplug").font(.system(size: 22)).foregroundStyle(BackplaneDesign.faint)
-                Text(Tr.t(r.label)).dmono(14, bold: true).foregroundStyle(BackplaneDesign.text).multilineTextAlignment(.center)
-                if !r.note.isEmpty { Text(Tr.t(r.note)).dmono(12).foregroundStyle(dim).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true) }
-                if !r.buttons.isEmpty {
-                    McpFlow(spacing: 6, align: .center) { ForEach(Array(r.buttons.enumerated()), id: \.offset) { i, b in McpChipButton(b: b, primary: i == 0) { model.press(b, row: r) } } }
-                        .padding(.top, 4)
-                }
-            }
-            .padding(.horizontal, 20).padding(.vertical, 26).frame(maxWidth: .infinity)
-            .overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
-            .padding(.vertical, 6)
-        case .panel:
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 10) {
-                    Text(Tr.t(r.label)).dmono(14, bold: true).foregroundStyle(BackplaneDesign.text).frame(maxWidth: .infinity, alignment: .leading)
-                    if r.buttons.count == 1, let b = r.buttons.first { McpChipButton(b: b, small: true) { model.press(b, row: r) } }
-                }
-                if !r.note.isEmpty { Text(Tr.t(r.note)).dmono(11).foregroundStyle(dim).fixedSize(horizontal: false, vertical: true) }
-                if r.buttons.count > 1 { McpSegments(buttons: r.buttons) { b in model.press(b, row: r) } }
-            }
-            .padding(.top, 14).padding(.bottom, 8)
-            .overlay(alignment: .top) { Rectangle().fill(BackplaneDesign.accent).frame(height: 1) }
-            .padding(.top, 14)
-        case .paste:
-            VStack(alignment: .leading, spacing: 8) {
-                if !r.note.isEmpty { Text(Tr.t(r.note)).dmono(11).foregroundStyle(dim).fixedSize(horizontal: false, vertical: true) }
-                ForEach(r.fields, id: \.name) { f in McpBox(model: model, field: f) }
-            }
-            .padding(.vertical, 8)
-        case .actions:
-            VStack(alignment: .leading, spacing: 8) {
-                if !r.note.isEmpty {
-                    Text(Tr.t(r.note)).dmono(11).foregroundStyle(r.buttons.contains { $0.action == "mcp-remove" && $0.on } ? BackplaneDesign.bad : dim)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                McpFlow(spacing: 6, align: .trailing) {
-                    ForEach(Array(r.buttons.enumerated()), id: \.offset) { _, b in
-                        McpChipButton(b: b, primary: b.on && b.action != "mcp-remove", danger: b.action == "mcp-remove" && b.on, small: inCard) { model.press(b, row: r) }
+            if !r.buttons.isEmpty {
+                if r.buttons.count <= 2 {
+                    HStack(spacing: Kit.Space.small) {
+                        ForEach(Array(r.buttons.enumerated()), id: \.offset) { i, b in
+                            McpChipButton(b: b, primary: i == r.primary, wide: true) { model.press(b, row: r) }
+                        }
+                    }
+                } else {
+                    McpFlow(spacing: Kit.Space.small, align: .leading) {
+                        ForEach(Array(r.buttons.enumerated()), id: \.offset) { i, b in
+                            McpChipButton(b: b, primary: i == r.primary) { model.press(b, row: r) }
+                        }
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .padding(.vertical, inCard ? 10 : 12)
-        case .tool:
-            let on = r.toggle?.on ?? true
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(r.label).dmono(12, bold: true).foregroundStyle(on ? BackplaneDesign.text : BackplaneDesign.faint).lineLimit(1).truncationMode(.middle)
-                    if !r.note.isEmpty { Text(r.note).dmono(10.5).foregroundStyle(on ? dim : BackplaneDesign.faint).lineLimit(2) }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                if let t = r.toggle { McpSwitch(toggle: t) { model.press(t.press, row: r) } }
-            }
-            .padding(.vertical, 8).padding(.leading, inCard ? 12 : 0)
-            .overlay(alignment: .bottom) { Rectangle().fill(BackplaneDesign.line).frame(height: 1).padding(.leading, inCard ? 12 : 0) }
-        case .card:
-            McpCard(model: model, row: r, inner: [])
-        case .plain:
-            McpPlainRow(model: model, row: r).padding(.vertical, 8)
         }
+        .padding(.bottom, Kit.Space.small)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func groupView(_ r: McpRow) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
+            Text(Tr.t(r.label)).font(Kit.TypeRole.section).foregroundStyle(Kit.ink).fixedSize()
+            if !r.note.isEmpty {
+                Text(verbatim: r.note).font(Kit.TypeRole.meta).foregroundStyle(Kit.tertiary).lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .padding(.top, inCard ? Kit.Space.medium : Kit.Space.large)
+        .padding(.bottom, Kit.Space.small)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func codeView(_ r: McpRow) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.hair) {
+            ForEach(Array(r.text.split(separator: "\n", omittingEmptySubsequences: false).prefix(14).enumerated()), id: \.offset) { _, l in
+                Text(verbatim: String(l)).dmono(11.5).foregroundStyle(Kit.secondary).lineLimit(1).truncationMode(.tail)
+            }
+        }
+        .padding(Kit.Space.medium)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
+        .textSelection(.enabled)
+        .padding(.vertical, Kit.Space.tight)
+    }
+
+    private func emptyView(_ r: McpRow) -> some View {
+        VStack(spacing: Kit.Space.medium) {
+            Image(systemName: "powerplug.fill")
+                .font(.title2)
+                .foregroundStyle(Kit.secondary)
+                .frame(width: 48, height: 48)
+                .background(Kit.well, in: Circle())
+                .accessibilityHidden(true)
+            Text(Tr.t(r.label)).font(Kit.TypeRole.title).foregroundStyle(Kit.ink).multilineTextAlignment(.center)
+            if !r.note.isEmpty {
+                Text(Tr.t(r.note)).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }
+            if !r.buttons.isEmpty {
+                McpFlow(spacing: Kit.Space.small, align: .center) {
+                    ForEach(Array(r.buttons.enumerated()), id: \.offset) { i, b in
+                        McpChipButton(b: b, primary: i == 0) { model.press(b, row: r) }
+                    }
+                }
+                .padding(.top, Kit.Space.tight)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .kitCard(padding: Kit.Space.large)
+        .padding(.vertical, Kit.Space.small)
+    }
+
+    private func panelView(_ r: McpRow) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            HStack(alignment: .center, spacing: Kit.Space.medium) {
+                Text(Tr.t(r.label)).font(Kit.TypeRole.title).foregroundStyle(Kit.ink).frame(maxWidth: .infinity, alignment: .leading)
+                if r.buttons.count == 1, let b = r.buttons.first {
+                    McpChipButton(b: b, small: true) { model.press(b, row: r) }
+                }
+            }
+            if !r.note.isEmpty {
+                Text(Tr.t(r.note)).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if r.buttons.count > 1 {
+                McpSegments(buttons: r.buttons) { b in model.press(b, row: r) }
+            }
+        }
+        .padding(.top, Kit.Space.gutter)
+        .padding(.bottom, Kit.Space.small)
+    }
+
+    private func pasteView(_ r: McpRow) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
+            if !r.note.isEmpty {
+                Text(Tr.t(r.note)).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(r.fields, id: \.name) { f in McpBox(model: model, field: f) }
+        }
+        .padding(.vertical, Kit.Space.small)
+    }
+
+    private func actionsView(_ r: McpRow) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
+            if !r.note.isEmpty {
+                Text(Tr.t(r.note))
+                    .font(Kit.TypeRole.meta)
+                    .foregroundStyle(r.buttons.contains { $0.action == "mcp-remove" && $0.on } ? Kit.bad : Kit.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            McpFlow(spacing: Kit.Space.small, align: .trailing) {
+                ForEach(Array(r.buttons.enumerated()), id: \.offset) { _, b in
+                    McpChipButton(b: b, primary: b.on && b.action != "mcp-remove", danger: b.action == "mcp-remove" && b.on, small: inCard) { model.press(b, row: r) }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+        .padding(.vertical, Kit.Space.medium)
+    }
+
+    private func toolView(_ r: McpRow) -> some View {
+        let on = r.toggle?.on ?? true
+        return HStack(alignment: .center, spacing: Kit.Space.medium) {
+            VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                Text(verbatim: r.label).dmono(13, bold: true).foregroundStyle(on ? Kit.ink : Kit.tertiary).lineLimit(1).truncationMode(.middle)
+                if !r.note.isEmpty {
+                    Text(verbatim: r.note).font(Kit.TypeRole.meta).foregroundStyle(on ? Kit.secondary : Kit.tertiary).lineLimit(2)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if let t = r.toggle { McpSwitch(toggle: t) { model.press(t.press, row: r) } }
+        }
+        .padding(.vertical, Kit.Space.small)
+        .frame(minHeight: Kit.touch)
+        .padding(.leading, inCard ? Kit.Space.medium : 0)
+        .overlay(alignment: .bottom) { Rectangle().fill(Kit.hairline).frame(height: 1).padding(.leading, inCard ? Kit.Space.medium : 0) }
     }
 }
 
@@ -317,88 +381,133 @@ struct McpCard: View {
     let model: McpModel
     let row: McpRow
     let inner: [McpRow]
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
         let r = row
-        let edge = r.open ? BackplaneDesign.accent : BackplaneDesign.line
+        let shape = RoundedRectangle(cornerRadius: Kit.Corner.card, style: .continuous)
         VStack(alignment: .leading, spacing: 0) {
             head
             if !r.fields.isEmpty || !r.cardButtons.isEmpty {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: Kit.Space.small) {
                     ForEach(r.fields, id: \.name) { f in McpBox(model: model, field: f) }
                     if !r.cardButtons.isEmpty {
-                        McpFlow(spacing: 6, align: .trailing) {
+                        McpFlow(spacing: Kit.Space.small, align: .trailing) {
                             ForEach(Array(r.cardButtons.enumerated()), id: \.offset) { _, b in McpChipButton(b: b, primary: b.on, small: true) { model.press(b, row: r) } }
                         }
                         .frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }
-                .padding(.horizontal, 12).padding(.bottom, 10)
+                .padding(.horizontal, Kit.Space.gutter)
+                .padding(.bottom, Kit.Space.medium)
             }
             if !inner.isEmpty {
-                Rectangle().fill(BackplaneDesign.line).frame(height: 1)
+                Rectangle().fill(Kit.hairline).frame(height: 1)
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(inner) { x in McpRowView(model: model, row: x, inCard: true) }
                 }
-                .padding(.horizontal, 12).padding(.top, 2)
+                .padding(.horizontal, Kit.Space.gutter)
+                .padding(.top, Kit.Space.tight)
             }
         }
-        .background(BackplaneDesign.panel)
-        .clipShape(RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(edge, lineWidth: 1))
-        .padding(.top, r.open ? 10 : 6).padding(.bottom, r.open ? 4 : 0)
+        .background(Kit.card, in: shape)
+        .overlay {
+            if r.open {
+                shape.strokeBorder(Kit.accent.opacity(0.65), lineWidth: 1.5)
+            } else if contrast == .increased {
+                shape.strokeBorder(Kit.hairline, lineWidth: 1)
+            }
+        }
+        .padding(.top, r.open ? Kit.Space.medium : Kit.Space.small)
+        .padding(.bottom, r.open ? Kit.Space.tight : 0)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("mcp.card." + (r.cardId.isEmpty ? r.shownTitle : r.cardId))
     }
-    private var tile: CGFloat { row.compact ? 28 : 36 }
+
+    private var tile: CGFloat { row.compact ? 30 : 38 }
+
     private var head: some View {
         let r = row
-        return HStack(alignment: .center, spacing: 12) {
+        return HStack(alignment: .center, spacing: Kit.Space.medium) {
             McpTile(text: r.iconText, bg: r.iconBg, size: tile)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: Kit.Space.tight) {
                 Text(Tr.t(r.shownTitle))
-                    .dui(r.compact ? 14 : 15, weight: .medium)
-                    .foregroundStyle(BackplaneDesign.text)
+                    .font(r.compact ? Kit.TypeRole.detail.weight(.semibold) : Kit.TypeRole.rowStrong)
+                    .foregroundStyle(Kit.ink)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 if !r.badge.isEmpty || !r.pillText.isEmpty {
-                    HStack(alignment: .center, spacing: 6) {
+                    HStack(alignment: .center, spacing: Kit.Space.small) {
                         if !r.badge.isEmpty {
-                            Text(Tr.t(r.badge)).dmono(9.5).foregroundStyle(BackplaneDesign.dim).lineLimit(1).fixedSize()
-                                .padding(.horizontal, 6).padding(.vertical, 1).overlay(Capsule().strokeBorder(BackplaneDesign.line, lineWidth: 1))
+                            Text(Tr.t(r.badge))
+                                .font(Kit.TypeRole.meta.weight(.medium))
+                                .foregroundStyle(Kit.secondary)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.horizontal, Kit.Space.small)
+                                .padding(.vertical, 2)
+                                .background(Kit.well, in: Capsule())
                         }
                         if !r.pillText.isEmpty { McpPill(text: r.pillText, tone: r.pillTone) }
                     }
                 }
-                if !r.sub.isEmpty { Text(r.sub).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
-                if !r.meta.isEmpty { Text(Tr.t(r.meta)).dmono(10.5).foregroundStyle(BackplaneDesign.faint).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
+                if !r.sub.isEmpty {
+                    Text(verbatim: r.sub).dmono(11.5).foregroundStyle(Kit.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                if !r.meta.isEmpty {
+                    Text(Tr.t(r.meta)).font(Kit.TypeRole.meta).foregroundStyle(Kit.tertiary).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let t = r.toggle { McpSwitch(toggle: t) { model.press(t.press, row: r) } }
+            if r.press != nil {
+                Image(systemName: r.open ? "chevron.up" : "chevron.down")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Kit.tertiary)
+                    .accessibilityHidden(true)
+            }
         }
-        .padding(.horizontal, 12).padding(.vertical, r.compact ? 8 : 11)
+        .padding(.horizontal, Kit.Space.gutter)
+        .padding(.vertical, r.compact ? Kit.Space.small : Kit.Space.medium)
+        .frame(minHeight: Kit.touch)
         .contentShape(Rectangle())
         .onTapGesture { if let p = r.press { model.press(p, row: r) } }
         .accessibilityAddTraits(r.press != nil ? .isButton : [])
     }
 }
 
-/// A server's square: its colour, white bold letters.
+/// A server's icon tile: continuous squircle, its colour, crisp white bold letters.
 struct McpTile: View {
     let text: String
     let bg: String
     let size: CGFloat
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        let c = McpRow.hex(bg).map { Color(red: Double(($0 >> 16) & 255) / 255, green: Double(($0 >> 8) & 255) / 255, blue: Double($0 & 255) / 255) } ?? BackplaneDesign.raised
+        let c = McpRow.hex(bg).map { Color(red: Double(($0 >> 16) & 255) / 255, green: Double(($0 >> 8) & 255) / 255, blue: Double($0 & 255) / 255) } ?? Kit.well
         let t = text.isEmpty ? "·" : text
-        Text(verbatim: streamed(t)).font(.mono(size: size * (t.count > 1 ? 0.36 : 0.46), weight: .bold)).foregroundStyle(.white)
-            .frame(width: size, height: size).background(c)
-            .overlay(Rectangle().strokeBorder(Color.white.opacity(scheme == .dark ? 0.10 : 0), lineWidth: 1))
+        let shape = RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+        Text(verbatim: streamed(t))
+            .font(.mono(size: size * (t.count > 1 ? 0.36 : 0.46), weight: .bold))
+            .foregroundStyle(.white)
+            .frame(width: size, height: size)
+            .background(c, in: shape)
+            .overlay(shape.strokeBorder(Color.white.opacity(scheme == .dark ? 0.12 : 0), lineWidth: 0.5))
             .accessibilityHidden(true)
     }
 }
 
 func mcpTone(_ t: String) -> Color {
-    switch t { case "ok": BackplaneDesign.ok; case "warn": BackplaneDesign.warn; case "bad": BackplaneDesign.bad; case "busy": BackplaneDesign.accent; default: BackplaneDesign.dim }
+    switch t { case "ok": Kit.good; case "warn": Kit.warn; case "bad": Kit.bad; case "busy": Kit.accent; default: Kit.secondary }
+}
+
+private func mcpStatusSymbol(_ tone: String) -> String? {
+    switch tone {
+    case "ok": return "checkmark.circle.fill"
+    case "warn": return "exclamationmark.triangle.fill"
+    case "bad": return "xmark.octagon.fill"
+    case "busy": return "circle.dotted.circle"
+    default: return nil
+    }
 }
 
 struct McpPill: View {
@@ -407,12 +516,21 @@ struct McpPill: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let c = mcpTone(tone)
-        Text(Tr.t(text)).dmono(10, bold: true).foregroundStyle(c).lineLimit(1).fixedSize()
-            .padding(.horizontal, 6).padding(.vertical, 2).background(c.opacity(scheme == .dark ? 0.16 : 0.12))
+        HStack(spacing: Kit.Space.tight) {
+            if let sym = mcpStatusSymbol(tone) {
+                Image(systemName: sym).imageScale(.small)
+            }
+            Text(Tr.t(text)).lineLimit(1).fixedSize()
+        }
+        .font(Kit.TypeRole.meta.weight(.semibold))
+        .foregroundStyle(c)
+        .padding(.horizontal, Kit.Space.small)
+        .padding(.vertical, 2)
+        .background(c.opacity(scheme == .dark ? 0.18 : 0.12), in: Capsule())
     }
 }
 
-/// A square switch (the desktop's), or a tick box for a pick.
+/// A native switch, or a rounded check box for a pick.
 struct McpSwitch: View {
     let toggle: McpToggle
     let action: () -> Void
@@ -421,27 +539,32 @@ struct McpSwitch: View {
         if toggle.check {
             Button(action: action) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: 5).fill(on ? BackplaneDesign.accent : BackplaneDesign.view)
-                    RoundedRectangle(cornerRadius: 5).strokeBorder(on ? BackplaneDesign.accent : BackplaneDesign.dim, lineWidth: 1)
-                    if on { Image(systemName: "checkmark").font(.system(size: 11, weight: .heavy)).foregroundStyle(BackplaneDesign.onAccent) }
+                    RoundedRectangle(cornerRadius: 6, style: .continuous).fill(on ? Kit.accentFill : Kit.well)
+                    if on {
+                        Image(systemName: "checkmark").font(.system(size: 12, weight: .heavy)).foregroundStyle(Kit.onAccent)
+                    } else {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Kit.tertiary, lineWidth: 1.5)
+                    }
                 }
-                .frame(width: 20, height: 20)
-                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                .frame(width: 22, height: 22)
+                .frame(minWidth: Kit.touch, minHeight: Kit.touch)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityValue(Tr.t(on ? "on" : "off"))
             .accessibilityAddTraits(.isToggle)
             .accessibilityIdentifier("mcp.toggle." + toggle.press.value)
+            .kitHaptic(.pick, trigger: on)
         } else {
             Toggle("", isOn: Binding(get: { on }, set: { _ in action() }))
                 .labelsHidden()
-                .tint(BackplaneDesign.accent)
+                .tint(Kit.accentFill)
                 .accessibilityIdentifier("mcp.toggle." + toggle.press.value)
         }
     }
 }
 
-/// A line with its tone's stripe on the left.
+/// A tinted notice card with a leading status stripe.
 struct McpNotice: View {
     let label: String
     let note: String
@@ -451,11 +574,15 @@ struct McpNotice: View {
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         let c = mcpTone(tone)
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Tr.t(label)).dmono(12).foregroundStyle(tone == "ok" || tone == "busy" ? BackplaneDesign.text : c).fixedSize(horizontal: false, vertical: true)
-                    if !note.isEmpty { Text(Tr.t(note)).dmono(10.5).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+        let shape = RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous)
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
+            HStack(alignment: .center, spacing: Kit.Space.medium) {
+                if let sym = mcpStatusSymbol(tone) {
+                    Image(systemName: sym).foregroundStyle(c).accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                    Text(Tr.t(label)).font(Kit.TypeRole.detail.weight(.medium)).foregroundStyle(tone == "ok" || tone == "busy" ? Kit.ink : c).fixedSize(horizontal: false, vertical: true)
+                    if !note.isEmpty { Text(Tr.t(note)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 if buttons.count == 1 && note.isEmpty, let b = buttons.first {
@@ -463,42 +590,63 @@ struct McpNotice: View {
                 }
             }
             if buttons.count > 1 || (buttons.count == 1 && !note.isEmpty) {
-                McpFlow(spacing: 6, align: .leading) {
+                McpFlow(spacing: Kit.Space.small, align: .leading) {
                     ForEach(Array(buttons.enumerated()), id: \.offset) { _, b in McpChipButton(b: b, small: true) { press(b) } }
                 }
             }
         }
-        .padding(.leading, 12).padding(.trailing, 10).padding(.vertical, 10)
-        .background(c.opacity(scheme == .dark ? 0.09 : 0.07))
-        .overlay(alignment: .leading) { Rectangle().fill(c).frame(width: 2) }
+        .padding(.horizontal, Kit.Space.medium)
+        .padding(.vertical, Kit.Space.medium)
+        .background(c.opacity(scheme == .dark ? 0.12 : 0.08), in: shape)
+        .overlay(alignment: .leading) { Capsule().fill(c).frame(width: 3).padding(.vertical, Kit.Space.small) }
     }
 }
 
-/// A form's modes, side by side as one control.
+/// A form's modes, side by side as a single segmented control (44 pt minimum height).
 struct McpSegments: View {
     let buttons: [McpPress]
     let press: (McpPress) -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    private var activeValue: String { buttons.first(where: \.on)?.value ?? "" }
+
     var body: some View {
-        HStack(spacing: -1) {
+        let trackShape = RoundedRectangle(cornerRadius: Kit.Corner.inner + 2, style: .continuous)
+        let pillShape = RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous)
+        HStack(spacing: Kit.Space.hair) {
             ForEach(Array(buttons.enumerated()), id: \.offset) { _, b in
                 Button { press(b) } label: {
-                    Text(Tr.t(b.label)).dmono(12, bold: true).lineLimit(1).minimumScaleFactor(0.8)
-                        .foregroundStyle(b.on ? BackplaneDesign.onAccent : BackplaneDesign.text)
-                        .padding(.horizontal, 6)
-                        .frame(maxWidth: .infinity, minHeight: 42)
-                        .background(b.on ? BackplaneDesign.accent : BackplaneDesign.raised)
-                        .overlay(Rectangle().strokeBorder(b.on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
+                    Text(Tr.t(b.label))
+                        .font(Kit.TypeRole.detail.weight(b.on ? .semibold : .regular))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                        .foregroundStyle(b.on ? Kit.ink : Kit.secondary)
+                        .padding(.horizontal, Kit.Space.small)
+                        .frame(maxWidth: .infinity, minHeight: Kit.touch - 6)
+                        .background {
+                            if b.on {
+                                pillShape.fill(Kit.card)
+                                    .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.08), radius: 2, y: 1)
+                            }
+                        }
+                        .frame(minHeight: Kit.touch)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).zIndex(b.on ? 1 : 0)
+                .buttonStyle(.plain)
                 .accessibilityAddTraits(b.on ? .isSelected : [])
                 .accessibilityIdentifier("mcp.mode." + b.value)
             }
         }
+        .padding(3)
+        .background(Kit.well, in: trackShape)
+        .overlay { if contrast == .increased { trackShape.strokeBorder(Kit.hairline, lineWidth: 1) } }
+        .kitAnimation(Kit.Motion.quick, value: activeValue)
+        .kitHaptic(.pick, trigger: activeValue)
     }
 }
 
-/// The page's buttons: the main one filled, a lit one outlined in the accent, the rest a line on the raised colour.
+/// The page's buttons: filled for primary/danger, quiet tinted pill for secondary, always meeting the 44 pt touch target.
 struct McpChipButton: View {
     let b: McpPress
     var primary = false
@@ -506,23 +654,25 @@ struct McpChipButton: View {
     var small = false
     var wide = false
     let action: () -> Void
+
     var body: some View {
         let lit = b.on && !primary && !danger
         Button(action: action) {
-            Text(Tr.t(b.label)).dui(small ? 12 : 13, weight: .semibold).lineLimit(1)
-                .foregroundStyle(primary || danger ? BackplaneDesign.onAccent : lit ? BackplaneDesign.accentText : BackplaneDesign.text)
-                .padding(.horizontal, small ? 12 : 14).frame(maxWidth: wide ? .infinity : nil, minHeight: small ? 36 : 44)
-                .background(danger ? BackplaneDesign.bad : primary ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
-                .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(danger ? BackplaneDesign.bad : primary || lit ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
-                .contentShape(Rectangle())
+            if lit {
+                Text(Tr.t(b.label))
+                    .lineLimit(1)
+                    .foregroundStyle(Kit.accent)
+                    .frame(maxWidth: wide ? .infinity : nil)
+            } else {
+                Text(Tr.t(b.label))
+                    .lineLimit(1)
+                    .frame(maxWidth: wide ? .infinity : nil)
+            }
         }
-        .buttonStyle(McpPressStyle())
+        .buttonStyle(KitButton(kind: primary || danger ? .filled : .tinted, destructive: danger, wide: wide))
         .accessibilityAddTraits(b.on ? .isSelected : [])
         .accessibilityIdentifier("mcp.btn." + b.action + (b.value.isEmpty ? "" : "." + b.value))
     }
-}
-private struct McpPressStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { configuration.label.opacity(configuration.isPressed ? 0.7 : 1) }
 }
 
 /// Chips that wrap, each line set to the leading edge, the middle or the trailing edge.
@@ -568,18 +718,27 @@ struct McpFlow: Layout {
 struct McpBox: View {
     let model: McpModel
     let field: McpField
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
         let f = field
         let t = Binding(get: { model.text(f) }, set: { model.type(f, $0) })
+        let shape = RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous)
         Group {
             if f.secret || f.vault {
-                SecureField(Tr.t(f.hint), text: t).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
-                    .padding(.horizontal, 10).frame(minHeight: 40)
+                SecureField(Tr.t(f.hint), text: t)
+                    .dmono(13)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, Kit.Space.medium)
+                    .frame(minHeight: Kit.touch)
             } else {
-                McpTextView(text: t, hint: f.hint, lines: f.lines).frame(height: f.lines > 1 ? CGFloat(f.lines) * 17 + 20 : 40)
+                McpTextView(text: t, hint: f.hint, lines: f.lines)
+                    .frame(height: f.lines > 1 ? CGFloat(f.lines) * 18 + 20 : Kit.touch)
             }
         }
-        .dbox()
+        .background(Kit.well, in: shape)
+        .overlay { if contrast == .increased { shape.strokeBorder(Kit.hairline, lineWidth: 1) } }
         .accessibilityIdentifier("mcp.field." + f.name)
     }
 }
@@ -595,8 +754,8 @@ struct McpTextView: UIViewRepresentable {
         v.font = Mono.uiFont(size: multi ? 12 : 13)
         v.adjustsFontForContentSizeCategory = true
         v.backgroundColor = .clear
-        v.textColor = UIColor(BackplaneDesign.text)
-        v.textContainerInset = multi ? UIEdgeInsets(top: 9, left: 7, bottom: 9, right: 7) : UIEdgeInsets(top: 11, left: 7, bottom: 9, right: 7)
+        v.textColor = UIColor(Kit.ink)
+        v.textContainerInset = multi ? UIEdgeInsets(top: 10, left: 8, bottom: 10, right: 8) : UIEdgeInsets(top: 12, left: 8, bottom: 10, right: 8)
         v.textContainer.maximumNumberOfLines = multi ? 0 : 1
         v.textContainer.lineBreakMode = multi ? .byCharWrapping : .byTruncatingTail
         v.isScrollEnabled = multi
@@ -607,12 +766,12 @@ struct McpTextView: UIViewRepresentable {
         v.delegate = context.coordinator
         v.text = text
         let label = UILabel()
-        label.text = hint; label.font = v.font; label.textColor = UIColor(BackplaneDesign.faint)
+        label.text = hint; label.font = v.font; label.textColor = UIColor(Kit.tertiary)
         label.numberOfLines = multi ? 0 : 1; label.lineBreakMode = .byTruncatingTail; label.tag = 77; label.isAccessibilityElement = false
         label.translatesAutoresizingMaskIntoConstraints = false
         v.addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 7 + v.textContainer.lineFragmentPadding),
+            label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 8 + v.textContainer.lineFragmentPadding),
             label.topAnchor.constraint(equalTo: v.topAnchor, constant: v.textContainerInset.top),
             label.trailingAnchor.constraint(lessThanOrEqualTo: v.frameLayoutGuide.trailingAnchor, constant: -8),
         ])
@@ -623,7 +782,7 @@ struct McpTextView: UIViewRepresentable {
     func updateUIView(_ v: UITextView, context: Context) {
         context.coordinator.parent = self
         if v.text != text, v.markedTextRange == nil { v.text = text }
-        v.textColor = UIColor(BackplaneDesign.text)
+        v.textColor = UIColor(Kit.ink)
         if let l = v.viewWithTag(77) as? UILabel { if l.text != hint { l.text = hint }; l.isHidden = !text.isEmpty }
     }
     final class Coordinator: NSObject, UITextViewDelegate {
