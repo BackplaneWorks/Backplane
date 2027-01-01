@@ -243,7 +243,7 @@ mod tests {
         assert!(n > LINES * 99 / 100, "the shapes make JSON: {n} of {LINES}");
         let mut out: Vec<(&str, u64, Value)> = vec![];
         out.push(("MODEL", stamps::MODEL, crate::model::Model::build(&s).unwrap().digest()));
-        let mut c = crate::state::fam::policy::Core::new(); for (i, l) in lines.iter().enumerate() { s.fold(i, l, |l| c.fold_line(l)) } out.push(("STATE", stamps::STATE, json(&c.st)));
+        let mut c = crate::state::fam::policy::Core::new(); for (i, l) in lines.iter().enumerate() { s.fold(i, l, |l| c.fold_line(i, l)) } out.push(("STATE", stamps::STATE, json(&c.st)));
         let mut w = crate::commands::fold::Fold::default(); w.sync(&s).unwrap(); out.push(("COMMANDS", stamps::COMMANDS, json(&w)));
         let mut w = crate::agents::world::World::default(); w.sync(&s).unwrap(); out.push(("AGENTS", stamps::AGENTS, json(&w)));
         let mut w = crate::bots::world::World::default(); w.sync(&s).unwrap(); out.push(("BOTS", stamps::BOTS, json(&w)));
