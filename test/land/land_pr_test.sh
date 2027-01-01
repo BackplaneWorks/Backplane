@@ -226,8 +226,15 @@ nl p15 docs/p15.md
 (cd "$T/l-p15" && FAKE_ADMIN=true LAND_TEST=true sh scripts/land.sh --dry-merge 2>&1) > "$T/o40a"; rc=$?
 [ $rc = 0 ] && grep -q "would run: gh pr merge [0-9]* --rebase --admin --match-head-commit" "$T/o40a" && ! git --git-dir="$ORIGIN" cat-file -e main:docs/p15.md 2>/dev/null; ok $? "admin BLOCKED dry-merge: says --admin, merges nothing (rc $rc)"
 : > "$FAKE/mergeargs"
+FAKE_ADMIN=true FAKE_IOS=failure LAND_TEST=true lland p15 > "$T/ios-red"; rc=$?
+[ $rc = 1 ] && grep -q "ios check .*ended with failure" "$T/ios-red" && ! git --git-dir="$ORIGIN" cat-file -e main:docs/p15.md 2>/dev/null; ok $? "ios failure blocks an admin merge"
+FAKE_ADMIN=true FAKE_IOS=skipped LAND_TEST=true lland p15 > "$T/ios-skipped"; rc=$?
+[ $rc = 1 ] && grep -q 'ended with skipped' "$T/ios-skipped"; ok $? "skipped ios cannot merge"
+FAKE_ADMIN=true FAKE_IOS=churn LAND_TRIES=2 LAND_TEST=true lland p15 > "$T/ios-churn"; rc=$?
+[ $rc = 1 ] && grep -q 'after 2 iOS waits' "$T/ios-churn"; ok $? "a moving main cannot restart iOS waits forever"
+touch "$FAKE/ios-pending"
 FAKE_ADMIN=true LAND_TEST=true lland p15 > "$T/o40b"; rc=$?
-[ $rc = 0 ] && grep -q "merging with --admin bypass" "$T/o40b" && grep -q "admin=1" "$FAKE/mergeargs" && git --git-dir="$ORIGIN" cat-file -e main:docs/p15.md; ok $? "admin BLOCKED (REVIEW_REQUIRED) + MERGEABLE: merges with --admin (rc $rc)"
+[ $rc = 0 ] && grep -q "outside the land lock" "$T/o40b" && grep -q "review override available after iOS checks" "$T/o40b" && grep -q "admin=1" "$FAKE/mergeargs" && git --git-dir="$ORIGIN" cat-file -e main:docs/p15.md; ok $? "admin BLOCKED (REVIEW_REQUIRED) + MERGEABLE: merges with --admin (rc $rc)"
 echo NONE > "$FAKE/review"; nl p16 docs/p16.md; : > "$FAKE/mergeargs"
 FAKE_ADMIN=true LAND_TEST=true lland p16 > "$T/o41"; rc=$?
 [ $rc = 0 ] && grep -q "admin=1" "$FAKE/mergeargs" && git --git-dir="$ORIGIN" cat-file -e main:docs/p16.md; ok $? "admin BLOCKED (NONE) + MERGEABLE: merges with --admin (rc $rc)"

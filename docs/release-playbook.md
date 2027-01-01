@@ -42,7 +42,7 @@ A merge runs only the fast gate (`scripts/land-gate.sh`: `cargo check --all-targ
 
 | Suite | How | Where |
 |---|---|---|
-| The hub's Windows tests | `scripts/land-windows.sh` from the candidate's checkout (`ci.yml`'s windows-latest set: `ci-hub-windows-filter.sh`, `--retries 1`; a failure not in `scripts/land-windows-known.txt` blocks) | bp-winbuild (bp-win only while `bp-win-ui` is free) |
+| The hub's Windows tests | `scripts/land-windows.sh` from the candidate's checkout (`ci.yml`'s Windows set: `ci-hub-windows-filter.sh`, `--retries 1`; a failure not in `scripts/land-windows-known.txt` blocks) | bp-winbuild (bp-win only while `bp-win-ui` is free) |
 | macOS builds and tests | `scripts/mac-build.sh`, `scripts/mac-hub-build.sh` | macOS builder, under `mac-heavy` |
 | Linux full gate, e2e suites included | `scripts/dev-build.sh --gate --no-cut` (all crates, e2e and smoke) | a Boat box |
 | The size matrix ([docs/e2e/SIZES.md](e2e/SIZES.md)): every screen at every monitor and tiled size in `sizes.json`, at 80, 100, 125 and 160 % text (every text size at 1280×720 and 1920×1080) | `scripts/e2e-sizes.sh OUT`, no `--quick`; then look at `OUT/contact-*.png` | a Boat box |

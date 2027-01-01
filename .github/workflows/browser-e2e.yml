@@ -1,4 +1,4 @@
-# The Browser tab end to end on each desktop OS (test/browser/browser_e2e.py): a hub on a temp home, the GPUI client on the runner's desktop, a local
+# The Browser tab end to end on each desktop OS, on our machines (docs/ci.md; test/browser/browser_e2e.py): a hub on a temp home, the GPUI client on the runner's desktop, a local
 # http page, a file:// page and an https page; typing, scrolling, a click that navigates, back, forward, a tab opened and closed, the view closed and
 # reopened, the client exiting 0 by itself, and no process of the run left after quit.
 #   frames: the hub's JPEG frames from backplane-browser (Chrome on the runner), the page a client without CEF shows.
@@ -45,41 +45,28 @@ permissions:
   contents: read
 jobs:
   e2e:
-    if: github.event.action != 'closed'
+    if: github.repository == 'BackplaneWorks/Backplane' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'User')) && github.event.action != 'closed'
     name: ${{ matrix.os }} ${{ matrix.mode }}
-    runs-on: ${{ matrix.os }}
+    runs-on: [self-hosted, "${{ matrix.os }}", "${{ matrix.os == 'macos' && 'arm64' || 'x64' }}", backplane]
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows, macos, linux]
         mode: [frames, cef]
     steps:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
         with:
           workspaces: |
             native/host
             native/gpui
-          # The non-CEF Windows build matches ci.yml's smoke job. Keep different
-          # features and Linux images separate (rust-cache adds OS and arch).
-          shared-key: ${{ matrix.os == 'windows-latest' && matrix.mode == 'frames' && 'windows-smoke' || format('browser-e2e-{0}', matrix.mode) }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}   # only main writes (branches read main's): the repo's 10 GB cache was evicting the release's (docs/release-retro-0.16.0.md)
+          nextest: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with: { bun-version: 1.4.4 }
-      - id: bun-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.bun/install/cache
-          key: bun-deps-${{ runner.os }}-${{ hashFiles('tools/browser/bun.lock') }}
-          restore-keys: |
-            bun-deps-${{ runner.os }}-
-      - uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
-        if: runner.os == 'Linux'
       - name: enable lld-link
         if: runner.os == 'Windows'
         shell: bash
@@ -102,18 +89,6 @@ jobs:
           else
             echo "Windows linker: lld-link not found; falling back to MSVC link.exe"
           fi
-      # the cef crate builds CEF's small C++ wrapper with CMake and Ninja (as release.yml); Linux installs ninja-build in desktop (Linux) below
-      - name: ninja
-        if: matrix.mode == 'cef' && runner.os != 'Linux'
-        shell: bash
-        run: |
-          command -v ninja >/dev/null && exit 0
-          case "${{ runner.os }}" in macOS) brew install ninja;; Windows) choco install ninja -y --no-progress;; esac
-      - name: desktop (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends imagemagick libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libasound2-dev libwayland-dev libvulkan-dev ninja-build xvfb i3 mesa-vulkan-drivers libvulkan1 libnss3 libatk-bridge2.0-0 libgbm1 libxkbcommon-x11-0 libasound2t64 libxkbcommon0 libxtst6 x11-utils > /dev/null
       - name: build
         shell: bash
         run: |
@@ -139,11 +114,6 @@ jobs:
             esac
           fi
           ls -la dist; du -sh dist
-      - if: github.ref == 'refs/heads/main' && steps.bun-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ steps.bun-cache.outputs.cache-primary-key }}
       - name: browser e2e
         shell: bash
         run: |

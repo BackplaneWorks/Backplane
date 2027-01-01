@@ -46,6 +46,30 @@ for bad in "--root /home/user/ci" "--root relative" "--root /tmp/ci" "--count 0"
 done
 : > "$tmp/empty"; if bash "$R/setup-linux.sh" --stage "$tmp/bad" --token-file "$tmp/empty" >/dev/null 2>&1; then fail "setup-linux.sh accepted an empty token file"; fi
 
+# --- Linux as containers: the plan for a made-up 16-core, 32 GB machine; nothing is built or started
+bash -n "$ROOT/scripts/ci-linux/up-ci.sh"; bash -n "$ROOT/scripts/ci-linux/entrypoint-ci.sh"
+up() { BP_CI_NCPU=16 BP_CI_MEM_KB=33554432 bash "$ROOT/scripts/ci-linux/up-ci.sh" --dry-run --state "$tmp/up" "$@"; }
+printf 'SECRET-REG-TOKEN\n' | up --prefix box > "$out" 2>&1 || { cat "$out"; fail "up-ci.sh dry run"; }
+has "$out" "dry run, nothing was started"; has "$out" "put the registration token in bp-ci-1"; hasnt "$out" "SECRET-REG-TOKEN"
+[ "$(grep -c 'docker run -d ' "$out")" = 3 ] || fail "two runners and the light one"
+grep 'docker run -d ' "$out" > "$tmp/up.runs"
+while read -r line; do
+  for w in "--cap-drop ALL" "--security-opt no-new-privileges" "--restart unless-stopped" "$tmp/up/hooks:/opt/bp/hooks:ro" "$tmp/up/hooks/env:/ci/runner/.env:ro"; do
+    case "$line" in *"$w"*) ;; *) fail "a CI container without $w: $line";; esac
+  done
+  case "$line" in *--privileged*|*docker.sock*|*"--network host"*|*"-v /:"*|*"-v /home:"*|*"-v $HOME:"*) fail "a CI container reaches the host: $line";; esac
+done < "$tmp/up.runs"
+has "$tmp/up.runs" "--name box-ci-2 --hostname box-ci-2"; has "$tmp/up.runs" "RUNNER_LABEL=backplane-light"
+has "$tmp/up.runs" "--cpus 6 --cpu-shares 512 --memory 6553m --memory-swap 6553m"   # 75 % of 16 cores and 40 % of 32 GB, by two
+[ "$(cat "$tmp/up/hooks/runner-guard.roles")" = ci ] || fail "the containers' role is ci"
+cmp -s "$tmp/up/hooks/runner-guard.sh" "$ROOT/scripts/runner-guard.sh" || fail "the containers' guard is not scripts/runner-guard.sh"
+has "$tmp/up/hooks/env" "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/bp/hooks/runner-guard.sh"; has "$tmp/up/hooks/env" "BP_CI_OWN_TMP=1"
+up --no-light < /dev/null > "$out" 2>&1; hasnt "$out" "backplane-light"; hasnt "$out" "registration token in"
+for bad in "--count 0" "--count 9" "--mem-pct 95" "--cpu-pct 5" "--prefix a;b" "--bogus"; do
+  # shellcheck disable=SC2086
+  if up $bad < /dev/null > /dev/null 2>&1; then fail "up-ci.sh accepted $bad"; fi
+done
+
 # --- macOS: both roles, in a made-up home
 mh="$tmp/machome"; mkdir -p "$mh"
 HOME="$mh" sh "$R/setup-macos.sh" --stage "$tmp/mac-ci" --role ci --name mini-ci > "$out" 2>&1 || { cat "$out"; fail "setup-macos.sh ci dry run"; }
@@ -64,6 +88,16 @@ d = plistlib.load(open(sys.argv[1], "rb"))
 assert d["ProgramArguments"][0].endswith("/runner/run.sh") and d["KeepAlive"] is True and d["ProcessType"] == "Background" and d["Nice"] == 10 and d["LowPriorityIO"] is True, d
 PY
 done
+# the daemon form: the same role from boot with nobody signed in, as an account of its own, never the signing role
+sh "$R/setup-macos.sh" --stage "$tmp/mac-d" --role ci --daemon --name mini-d > "$out" 2>&1 || { cat "$out"; fail "setup-macos.sh daemon dry run"; }
+has "$out" "dry run, nothing was changed"; [ "$(cat "$tmp/mac-d/hooks/runner-guard.roles")" = ci ] || fail "the daemon's role is ci"
+has "$tmp/mac-d/env" "ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/bp-ci/hooks/runner-guard.sh"
+python3 - "$tmp/mac-d/works.backplane.runner.ci.plist" <<'PY'
+import plistlib, sys
+d = plistlib.load(open(sys.argv[1], "rb"))
+assert d["UserName"] == d["GroupName"] == "bp-ci" and d["KeepAlive"] is True and d["RunAtLoad"] is True and d["Nice"] == 10, d
+PY
+if sh "$R/setup-macos.sh" --stage "$tmp/mac-x" --role signing --daemon >/dev/null 2>&1; then fail "setup-macos.sh put the signing role in the CI daemon"; fi
 # THE tier wall on a Mac: the ci role refuses an account that holds the signing identity
 mkdir -p "$mh/.bp-sign"
 if HOME="$mh" sh "$R/setup-macos.sh" --stage "$tmp/mac-bad" --role ci > "$out" 2>&1; then fail "setup-macos.sh put the ci role in an account with ~/.bp-sign"; fi

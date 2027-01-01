@@ -16,7 +16,7 @@ $ProgressPreference = 'SilentlyContinue'
 
 $pins = @{
   runner  = @{ v = '2.338.2'; sha = 'a1f17aa987fc8158bc7521d284912267a0d01b7c2c4684b33c86783b5e8221cc' }
-  rustup  = @{ sha = '38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db' }
+  rustup  = @{ sha = '0dc87b5146cae6cc2f7dd73ba0c44d5937cdbb50b3937d6a5bb3b9a8f303876b' }
   node    = @{ v = '22.23.5'; sha = '4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3' }
   sevenz  = @{ v = '25.01'; sha = 'e7eb0b7ed5efa4e087b7b17f191797f7af5b7f442d1290c66f3a21777005ef57' }
   sccache = @{ v = '0.19.0'; sha = '130e4f8eb672e76590e9993c2ab890c4763b88238577bb11d8062158c7698353' }
@@ -35,7 +35,7 @@ function Get-Pinned([string]$url, [string]$sha, [string]$out) {
 # Rust: rustup in $Root, stable with the MSVC target (release.yml's dtolnay/rust-toolchain then picks stable through it)
 $env:RUSTUP_HOME = "$Root\rustup"; $env:CARGO_HOME = "$Root\cargo"
 if (-not (Test-Path "$Root\cargo\bin\rustup.exe")) {
-  $ri = Get-Pinned 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe' $pins.rustup.sha "$dl\rustup-init.exe"
+  $ri = Get-Pinned 'https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-pc-windows-msvc/rustup-init.exe' $pins.rustup.sha "$dl\rustup-init.exe"
   & $ri -y --no-modify-path --profile minimal --default-toolchain stable --default-host x86_64-pc-windows-msvc
   if ($LASTEXITCODE) { throw "rustup-init failed ($LASTEXITCODE)" }
 }

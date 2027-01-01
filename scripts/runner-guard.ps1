@@ -5,7 +5,9 @@
 #   nightly     nightly.yml on main: schedule, by hand
 #   release     release.yml: a v* tag's push; main or a release/<name> branch by hand
 #   testflight  testflight.yml: main (push, by hand), a v* tag's push
-#   ci          ci.yml: main (push, by hand); a pull request whose head is in this repository and whose author is a person (GITHUB_EVENT_PATH)
+#   ci          ci.yml, browser-e2e.yml, studio-live-e2e.yml, windows-install.yml: main (push, by hand); e2e-sizes.yml: main (schedule, by hand); all
+#               five for a pull request whose head is in this repository and whose author is a person (GITHUB_EVENT_PATH). e2e-linux.yml,
+#               e2e-macos.yml, windows-debug.yml, windows-rc.yml: main, by hand
 $r = "$env:GITHUB_WORKFLOW_REF"; $e = "$env:GITHUB_EVENT_NAME"; $repo = 'BackplaneWorks/Backplane'; $w = "$repo/.github/workflows"
 $ord = [StringComparison]::Ordinal
 if (Test-Path (Join-Path $PSScriptRoot 'runner-guard.release-only')) { $roles = @('release') }
@@ -30,8 +32,15 @@ if ("$env:GITHUB_REPOSITORY" -ceq $repo -and $r -cnotmatch '[^A-Za-z0-9._/@-]') 
   if ((Has 'release') -and $e -ceq 'workflow_dispatch' -and ($r -ceq "$w/release.yml@refs/heads/main" -or (Under "$w/release.yml@refs/heads/release/"))) { $ok = $true }
   if ((Has 'testflight') -and ($e -ceq 'push' -or $e -ceq 'workflow_dispatch') -and $r -ceq "$w/testflight.yml@refs/heads/main") { $ok = $true }
   if ((Has 'testflight') -and $e -ceq 'push' -and (Under "$w/testflight.yml@refs/tags/v")) { $ok = $true }
-  if ((Has 'ci') -and ($e -ceq 'push' -or $e -ceq 'workflow_dispatch') -and $r -ceq "$w/ci.yml@refs/heads/main") { $ok = $true }
-  if ((Has 'ci') -and $e -ceq 'pull_request' -and $r -cmatch "^$([regex]::Escape($w))/ci\.yml@refs/pull/.+/merge$" -and (Test-SameRepoPr)) { $ok = $true }
+  $pushed = "$w/ci.yml", "$w/browser-e2e.yml", "$w/studio-live-e2e.yml", "$w/windows-install.yml"; $sizes = "$w/e2e-sizes.yml"
+  $byHand = "$w/e2e-linux.yml", "$w/e2e-macos.yml", "$w/windows-debug.yml", "$w/windows-rc.yml"
+  if ((Has 'ci') -and $r.EndsWith('@refs/heads/main', $ord)) {
+    $file = $r.Substring(0, $r.Length - '@refs/heads/main'.Length)
+    if ($pushed -ccontains $file -and ($e -ceq 'push' -or $e -ceq 'workflow_dispatch')) { $ok = $true }
+    if ($file -ceq $sizes -and ($e -ceq 'schedule' -or $e -ceq 'workflow_dispatch')) { $ok = $true }
+    if ($byHand -ccontains $file -and $e -ceq 'workflow_dispatch') { $ok = $true }
+  }
+  if ((Has 'ci') -and $e -ceq 'pull_request' -and $r -cmatch '^([^@]+)@refs/pull/.+/merge$' -and (($pushed + $sizes) -ccontains $Matches[1]) -and (Test-SameRepoPr)) { $ok = $true }
 }
 if (-not $ok) { [Console]::Error.WriteLine("this runner (roles: $($roles -join ' ')) refuses $e $r ($env:GITHUB_REPOSITORY): see scripts/runner-guard.ps1 for what each role takes"); exit 1 }
 exit 0

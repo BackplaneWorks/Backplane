@@ -21,13 +21,14 @@ cat_of() { case $1 in XS) echo UICTContentSizeCategoryXS;; L) echo UICTContentSi
 sim_of() { case $1 in XS) echo extra-small;; L) echo large;; XXXL) echo extra-extra-extra-large;; AX3) echo accessibility-extra-extra-large;; AX5) echo accessibility-extra-extra-extra-large;; *) echo "$1";; esac; }
 xcodebuild build-for-testing -quiet -project "$HERE/E2E.xcodeproj" -scheme BackplaneE2E -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
   -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO > "$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; echo "build-for-testing failed"; exit 1; }
-OLDIFS=$IFS; IFS=,
+OLDIFS=$IFS; IFS=,; missed=0
 for sim in $SIMS; do
   IFS=$OLDIFS
   udid=$(xcrun simctl list devices available | grep -F "    $sim (" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
-  [ -n "$udid" ] || { echo "no simulator named $sim"; continue; }
+  # a Mac that has the device type but no such simulator gets one; a size that cannot run is a failure, never a pass with nothing looked at
+  [ -n "$udid" ] || udid=$(xcrun simctl create "$sim" "$sim") || { echo "no simulator named $sim and none could be made"; missed=1; continue; }
   xcrun simctl boot "$udid" 2>/dev/null; xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1
-  xcrun simctl install "$udid" "$APP" || { echo "install on $sim failed"; continue; }
+  xcrun simctl install "$udid" "$APP" || { echo "install on $sim failed"; missed=1; continue; }
   tag=$(echo "$sim" | tr -c 'A-Za-z0-9\n' '-')
   for o in $(echo $ORIENT | tr , ' '); do for t in $(echo $TEXT | tr , ' '); do
     d=$OUT/$tag/$o-$t; mkdir -p "$d"
@@ -50,4 +51,5 @@ L = ['## Size matrix on iOS', '', '%d new, %d known' % (len(r['new']), len(r['kn
 L += ['- `%s` %s: %s (%s) [%s]' % (f['rule'], f['scenario'], f['text'][:70], f['detail'], f['file']) for f in r['new']]
 open(o + '/report.md', 'w').write('\n'.join(L) + '\n')
 PY
+[ "$missed" = 0 ] || rc=1
 exit $rc

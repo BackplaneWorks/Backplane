@@ -6,7 +6,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 FILES=".github/workflows/ci.yml .github/workflows/ci-hub.yml .github/workflows/testflight.yml .github/workflows/nightly.yml
-  .github/workflows/browser-e2e.yml"
+  .github/workflows/browser-e2e.yml .github/workflows/e2e-sizes.yml .github/workflows/studio-live-e2e.yml .github/workflows/windows-install.yml"
 V=1.7.7; SHA=023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757   # actionlint_${V}_linux_amd64.tar.gz
 al=$(command -v actionlint 2>/dev/null || true)
 if [ -z "$al" ]; then

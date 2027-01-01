@@ -1,24 +1,17 @@
 name: ci hub
-# One system's hub tests, called by ci.yml once per system; the caller says where (scripts/ci-plan.py: our machine or GitHub's).
-#   GitHub's machines (small, as many as asked for): the suite is built once into a nextest archive (`build`), then its shards run side by side
-#     from that archive (`test`), with no cross-system barrier.
-#   our machine (many cores, few runners): one job (`local`) builds and runs the whole suite in place. No archive is made, uploaded or
-#     downloaded, and there is one checkout instead of five or seven; nextest spreads the tests over the cores itself.
+# One system's hub tests, called by ci.yml once per system with our runner's labels (scripts/ci-plan.py): one job builds and runs the whole suite in
+# place. No archive is made, uploaded or downloaded; nextest spreads the tests over the cores itself.
 on:
   workflow_call:
     inputs:
       os:
-        description: GitHub's image for this system (the job names keep it; also where it runs unless `runner` says otherwise)
+        description: linux, macos or windows (for the job names and the cache key)
         type: string
         required: true
       runner:
-        description: The JSON list of our runner's labels, or empty for GitHub's image
+        description: The JSON list of our runner's labels
         type: string
-        default: ""
-      shards:
-        description: The shard numbers, a JSON list
-        type: string
-        default: "[1, 2, 3, 4]"
+        required: true
 permissions:
   contents: read
 env:
@@ -28,93 +21,9 @@ env:
   CARGO_PROFILE_DEV_DEBUG: 0
   RUST_BACKTRACE: short
 jobs:
-  build:
-    if: inputs.runner == ''
-    name: hub build ${{ inputs.os }}
-    runs-on: ${{ inputs.os }}
-    timeout-minutes: 60
-    steps:
-      - run: git config --global core.autocrlf false
-        if: runner.os == 'Windows'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/rust-env
-        with:
-          workspaces: native/host
-          cache-key: hub-${{ inputs.os }}
-      - name: build test archive
-        working-directory: native/host
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/hub-archive"
-          if [ "$RUNNER_OS" = Windows ]; then
-            # Windows: bp-sh goes beside the test binaries (the hub runs every sh through it: src/bin/bp-sh.rs)
-            cargo build --locked --bin bp-sh
-            cp target/debug/bp-sh.exe "$RUNNER_TEMP/hub-archive/bp-sh.exe"
-          fi
-          # Match dev-build.sh: avoid two concurrent rustc processes for src/main.rs
-          # (unit tests and the executable needed by integration tests) on small Macs.
-          # Cargo reuses the test binary below. The archive still covers the full workspace.
-          if [ "$RUNNER_OS" = macOS ]; then
-            cargo test --locked --workspace --no-run --bin backplane-hub
-          fi
-          cargo nextest archive --locked --workspace --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: hub-tests-${{ inputs.os }}
-          path: ${{ runner.temp }}/hub-archive
-          retention-days: 1
-          compression-level: 0   # the archive is zstd already: zipping it again only costs time
-  test:
-    needs: build
-    if: inputs.runner == ''
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ${{ fromJSON(inputs.shards) }}
-    name: hub ${{ inputs.os }} ${{ matrix.shard }}/${{ strategy.job-total }}
-    runs-on: ${{ inputs.os }}
-    timeout-minutes: 45
-    steps:
-      - run: git config --global core.autocrlf false
-        if: runner.os == 'Windows'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: hub-tests-${{ inputs.os }}
-          path: ${{ runner.temp }}/hub-archive
-      - uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
-        with:
-          tool: nextest
-      - name: tests
-        working-directory: native/host
-        shell: bash
-        env:
-          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
-        run: |
-          set -euo pipefail
-          more=()
-          if [ "$RUNNER_OS" = Windows ]; then
-            mkdir -p target/debug
-            cp "$RUNNER_TEMP/hub-archive/bp-sh.exe" target/debug/bp-sh.exe
-            more=(--retries 1 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)")
-          fi
-          # ${more[@]+...}: macOS's bash 3.2 calls an empty array unset
-          cargo-nextest nextest run --archive-file "$RUNNER_TEMP/hub-archive/hub-tests.tar.zst" --workspace-remap . --extract-to . --extract-overwrite --no-fail-fast --partition "hash:$SHARD" ${more[@]+"${more[@]}"}
-      - name: the tests left the source tree as it was
-        working-directory: native/host
-        shell: bash
-        run: |
-          left=$(git status --porcelain --untracked-files=all -- .)
-          [ -z "$left" ] || { echo "::error::a test wrote into the source tree"; echo "$left"; exit 1; }
   local:
-    if: inputs.runner != ''
-    name: hub ${{ inputs.os }} (our machine)
-    runs-on: ${{ fromJSON(inputs.runner || format('"{0}"', inputs.os)) }}
+    name: hub ${{ inputs.os }}
+    runs-on: ${{ fromJSON(inputs.runner) }}
     timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false
@@ -125,7 +34,6 @@ jobs:
       - uses: ./.github/actions/rust-env
         with:
           workspaces: native/host
-          cache-key: hub-${{ inputs.os }}
       - name: build and test
         working-directory: native/host
         shell: bash
@@ -133,7 +41,7 @@ jobs:
           set -euo pipefail
           more=()
           if [ "$RUNNER_OS" = Windows ]; then
-            # Windows: bp-sh beside the test binaries (the hub runs every sh through it: src/bin/bp-sh.rs), and the tests GitHub's shards skip
+            # Windows: bp-sh beside the test binaries (the hub runs every sh through it: src/bin/bp-sh.rs), and the tests that do not run there yet
             cargo build --locked --bin bp-sh
             more=(--retries 1 -E "$(sh ../../scripts/ci-hub-windows-filter.sh)")
           fi

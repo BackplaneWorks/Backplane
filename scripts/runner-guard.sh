@@ -9,9 +9,11 @@
 #   nightly     nightly.yml on main, from its schedule or by hand (it calls release.yml: GITHUB_WORKFLOW_REF stays nightly.yml's)
 #   release     release.yml on a v* tag, from the tag's push; on main or a release/<name> branch by hand (a dry run; dispatch needs write access)
 #   testflight  testflight.yml on main (a push, or by hand) or on a v* tag's push
-#   ci          ci.yml on main (a push, or by hand), and ci.yml for a pull request whose head branch is in BackplaneWorks/Backplane itself and whose
-#               author is not a bot. The event payload GitHub wrote (GITHUB_EVENT_PATH) says where the head is; a fork's pull request, one whose payload
-#               cannot be read, and Dependabot's (third-party code nobody here wrote) are refused. Never pull_request_target, workflow_run or a comment.
+#   ci          the test workflows, by name and nothing else. ci.yml, browser-e2e.yml, e2e-sizes.yml, studio-live-e2e.yml and windows-install.yml: on main
+#               (a push, or by hand; e2e-sizes.yml from its schedule too), and for a pull request whose head branch is in BackplaneWorks/Backplane
+#               itself and whose author is not a bot. The event payload GitHub wrote (GITHUB_EVENT_PATH) says where the head is; a fork's pull
+#               request, one whose payload cannot be read, and Dependabot's (third-party code nobody here wrote) are refused. e2e-linux.yml,
+#               e2e-macos.yml, windows-debug.yml and windows-rc.yml: by hand from main. Never pull_request_target, workflow_run or a comment.
 # A runner-guard.release-only file beside this script is the older way to say "release" alone (bp-winbuild).
 # ci never shares a runner with release, nightly or testflight (the setup scripts refuse the mix): a pull request's code must not reach a machine
 # account, a cache or a checkout that a signed build later reads.
@@ -48,8 +50,13 @@ case "$r" in *[!A-Za-z0-9._/@-]*) ;;   # a ref with anything else in it (a space
   "$w/release.yml@refs/tags/v"?*) has release && [ "$e" = push ] && ok=1;;
   "$w/testflight.yml@refs/heads/main") has testflight && case "$e" in push|workflow_dispatch) ok=1;; esac;;
   "$w/testflight.yml@refs/tags/v"?*) has testflight && [ "$e" = push ] && ok=1;;
-  "$w/ci.yml@refs/heads/main") has ci && case "$e" in push|workflow_dispatch) ok=1;; esac;;
-  "$w/ci.yml@refs/pull/"?*"/merge") has ci && [ "$e" = pull_request ] && same_repo_pr && ok=1;;
+  "$w/ci.yml@refs/heads/main"|"$w/browser-e2e.yml@refs/heads/main"|"$w/studio-live-e2e.yml@refs/heads/main"|"$w/windows-install.yml@refs/heads/main")
+    has ci && case "$e" in push|workflow_dispatch) ok=1;; esac;;
+  "$w/e2e-sizes.yml@refs/heads/main") has ci && case "$e" in schedule|workflow_dispatch) ok=1;; esac;;
+  "$w/e2e-linux.yml@refs/heads/main"|"$w/e2e-macos.yml@refs/heads/main"|"$w/windows-debug.yml@refs/heads/main"|"$w/windows-rc.yml@refs/heads/main")
+    has ci && [ "$e" = workflow_dispatch ] && ok=1;;
+  "$w/ci.yml@refs/pull/"?*"/merge"|"$w/browser-e2e.yml@refs/pull/"?*"/merge"|"$w/e2e-sizes.yml@refs/pull/"?*"/merge"|"$w/studio-live-e2e.yml@refs/pull/"?*"/merge"|"$w/windows-install.yml@refs/pull/"?*"/merge")
+    has ci && [ "$e" = pull_request ] && same_repo_pr && ok=1;;
 esac
 [ -z "$ok" ] || exit 0
 echo "this runner (roles: ${roles:-none}) refuses ${e:-?} ${r:-?}: see scripts/runner-guard.sh for what each role takes" >&2

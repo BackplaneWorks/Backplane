@@ -46,16 +46,21 @@ runners = json.loads(sys.argv[2]).get("runners", [])
 online = [{l["name"].lower() for l in r.get("labels", [])} for r in runners if r.get("status") == "online"]
 online_labels = set().union(*online) if online else set()
 # the CI fleet's labels, as scripts/ci-plan.py hands them out
-CI = {"linux": {"self-hosted", "linux", "x64", "backplane"}, "macos": {"self-hosted", "macos", "arm64", "backplane"},
+CI = {"linux (light)": {"self-hosted", "linux", "x64", "backplane-light"}, "linux": {"self-hosted", "linux", "x64", "backplane"}, "macos": {"self-hosted", "macos", "arm64", "backplane"},
       "windows": {"self-hosted", "windows", "x64", "backplane"}}
 warn = False
 values = {v["name"]: v["value"] for v in vars_list}
 shown = False
-for system in values.get("CI_RUNNERS", "").replace(",", " ").split():
+systems = [x.lower() for x in values.get("CI_RUNNERS", "").replace(",", " ").split()]
+missing = [x for x in ("linux", "macos", "windows") if x not in systems]
+if missing:
+    print(f"  CI_RUNNERS does not name {', '.join(missing)}: every CI run stops (scripts/ci-plan.py)")
+    warn = True
+for system in systems + (["linux (light)"] if "linux" in systems else []):
     shown = True
-    want = CI.get(system.lower())
+    want = CI.get(system)
     up = want is not None and any(want <= have for have in online)
-    state = "ONLINE" if up else ("UNKNOWN SYSTEM" if want is None else "OFFLINE (WARNING: ci.yml jobs will queue unless CI_RUNNER_STATUS_TOKEN is set)")
+    state = "ONLINE" if up else ("UNKNOWN SYSTEM" if want is None else "OFFLINE (WARNING: its CI jobs wait in the queue)")
     warn = warn or not up
     print(f"  {'CI_RUNNERS: ' + system:24s} [{state}]")
 for name, value in sorted(values.items()):
@@ -66,7 +71,7 @@ for name, value in sorted(values.items()):
     warn = warn or not up
     print(f"  {name:24s} = {value:24s} [{'ONLINE' if up else 'OFFLINE (WARNING: jobs will queue!)'}]")
 if not shown:
-    print("  (none set; every job routes to GitHub-hosted runners)")
+    print("  (none set)")
 # one runner, one tier: a CI runner (label backplane) that also carries a release or signing label would take both kinds of job
 for r in runners:
     have = {l["name"].lower() for l in r.get("labels", [])}
