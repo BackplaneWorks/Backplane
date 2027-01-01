@@ -233,6 +233,7 @@ pub fn project_items_on(pid_raw: &str, new_on: &Value) -> Vec<Item> { let mut v 
 pub fn project_items_of(pid_raw: &str, project: &Value) -> Vec<Item> {
     let mut v = project_items_on(pid_raw, &project["newOn"]);
     let at = v.len().saturating_sub(1);
+    if super::projects::movable(pid_raw) { v.insert(at, item(&crate::i18n::trs("Change folder"), "picker-move", pid_raw, false)); }
     for (i, l) in project["linkWith"].as_array().into_iter().flatten().enumerate() { v.insert(at + i, item(&string(l, "label"), "proj-link", &string(l, "value"), false)); }
     v
 }
@@ -255,7 +256,12 @@ pub fn section_items(menu: &Value) -> Vec<Item> {
         if id == "open" { return item(&label, LOCAL_FILE_OPEN, &value, false) }
         Item { note: string(i, "note"), ..item(&label, &action, &value, i["confirm"] == true) }
     }
-    menu.as_array().into_iter().flatten().map(one).filter(|i| !i.label.is_empty() && (!i.action.is_empty())).collect()
+    let mut items: Vec<_> = menu.as_array().into_iter().flatten().map(one).filter(|i| !i.label.is_empty() && (!i.action.is_empty())).collect();
+    if let Some(at) = items.iter().position(|i| i.action == "proj-remove" && super::projects::movable(&i.value)) {
+        let id = items[at].value.clone();
+        items.insert(at, item(&crate::i18n::trs("Change folder"), "picker-move", &id, false));
+    }
+    items
 }
 /// The second menu an item of `LOCAL_SUB` holds.
 pub fn sub_items(value: &str) -> Vec<Item> {
@@ -547,4 +553,12 @@ fn r154_double_click() {
     let i = menu.items.iter().position(|v| v.action == "proj-remove").unwrap();
     assert!(press(&mut menu, i, &Value::Null).send.is_none());
     assert!(press(&mut menu, i, &Value::Null).send.is_none());
+}
+
+#[core::prelude::v1::test] fn r153_move_menu_keeps_its_local_project() {
+    for id in ["p7", "peer~p7", "scratch", "chats", ""] {
+        let items = project_items_of(id, &Value::Null);
+        let moves: Vec<_> = items.iter().filter(|i| i.action == "picker-move").map(|i| i.value.as_str()).collect();
+        assert_eq!(moves, if id == "p7" { vec![id] } else { vec![] });
+    }
 }

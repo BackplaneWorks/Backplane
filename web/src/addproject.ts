@@ -62,6 +62,7 @@ interface DirsReply {
 }
 
 export interface AddProjectHost {
+  onMoved?: (project: string, warning: string) => void;
   hub: HubClient;
   /** The person added a folder: the app goes to it. */
   onProjectAdded: (project: { id: string; title?: string; [k: string]: unknown }) => void;
@@ -70,6 +71,7 @@ export interface AddProjectHost {
 }
 
 export interface OpenOptions {
+  project?: string;
   mode?: "folder" | "clone";
   repo?: string;
   text?: string;
@@ -196,7 +198,10 @@ class FolderBrowser {
   }
 
   private async run(): Promise<void> {
-    if (!this.path || this.busy) return;
+    if (this.busy) return;
+    const typed = this.pathInput.value.trim();
+    if (typed !== this.path) { if (typed) await this.go(typed); return; }
+    if (!this.path) return;
     this.busy = true;
     this.updateAct();
     this.setError("");
@@ -217,6 +222,7 @@ class FolderBrowser {
 }
 
 export class AddProjectDialog {
+  private moving = "";
   private backdrop: HTMLDialogElement | null = null;
   private bodyEl: HTMLElement | null = null;
   private tabsEl: HTMLElement | null = null;
@@ -266,11 +272,12 @@ export class AddProjectDialog {
   public isOpen(): boolean { return this.backdrop !== null; }
 
   public open(opts: OpenOptions = {}): void {
+    this.moving = opts.project ?? "";
     const canClone = this.host.hub.hasFeature("clone");
     // a clone still running, or done while the dialog was closed, is shown again (and asked again: pushes may have been missed)
     const keepJob = !opts.repo && Boolean(this.jobId) && (!this.job || this.job.state === "running" || this.job.state === "done");
     if (!this.backdrop) this.build();
-    if (!keepJob) {
+    if (!keepJob && !this.moving) {
       this.jobId = "";
       this.job = null;
       this.resetForm();
@@ -280,9 +287,9 @@ export class AddProjectDialog {
       this.repoValue = "";
       this.firstText = (opts.text ?? "").trim();
     }
-    this.mode = canClone && (opts.mode === "clone" || keepJob) ? "clone" : "folder";
+    this.mode = !this.moving && canClone && (opts.mode === "clone" || keepJob) ? "clone" : "folder";
     this.render();
-    if (keepJob) {
+    if (keepJob && !this.moving) {
       if (this.job) this.maybeGo(this.job);
       this.reconcile();
     } else if (this.mode === "clone" && this.repoText) this.askDest();
@@ -394,7 +401,7 @@ export class AddProjectDialog {
   private render(): void {
     if (!this.bodyEl || !this.tabsEl || !this.backdrop) return;
     const h2 = this.backdrop.querySelector(".bp-modal-head h2");
-    if (h2) h2.textContent = t("project.create", "New project");
+    if (h2) h2.textContent = this.moving ? t("web.clone.change.folder", "Change folder") : t("project.create", "New project");
     this.renderTabs();
     this.repoInput = null;
     this.suggestEl = null;
@@ -410,7 +417,7 @@ export class AddProjectDialog {
 
   private renderTabs(): void {
     if (!this.tabsEl) return;
-    if (!this.host.hub.hasFeature("clone")) {
+    if (this.moving || !this.host.hub.hasFeature("clone")) {
       this.tabsEl.classList.add("bp-hidden");
       return;
     }
@@ -434,13 +441,25 @@ export class AddProjectDialog {
 
   // ---- Open folder ----
 
+  private async moveFolder(project: string, path: string): Promise<string> {
+    const reply = await this.host.hub.rpc<{warning?: string}>("project.move", {project, path}, 30_000);
+    return reply?.warning ?? "";
+  }
+
   private renderFolder(): void {
+    const project = this.moving;
     const fb = new FolderBrowser(
       this.host.hub,
-      (dir) => t("web.clone.add.dir", "Add {dir}", { dir }),
+      (dir) => project ? t("project.locate.use", "Use this folder") : t("web.clone.add.dir", "Add {dir}", { dir }),
       async (path) => {
+        if (project) {
+          const warning = await this.moveFolder(project, path);
+          if (fb.root.isConnected) this.close();
+          this.host.onMoved?.(project, warning);
+          return;
+        }
         const r = await this.host.hub.rpc<{ project?: { id: string; title?: string } }>("project.add", { path }, 30_000);
-        this.close();
+        if (fb.root.isConnected) this.close();
         if (r.project) this.host.onProjectAdded(r.project);
       },
     );
@@ -860,7 +879,7 @@ export class AddProjectDialog {
 
   /** Done with nothing to read, while the dialog is on show: go to it. */
   private maybeGo(j: CloneJob): void {
-    if (this.isOpen() && j.id === this.jobId && goesAtOnce(j)) this.goTo(j);
+    if (!this.moving && this.isOpen() && j.id === this.jobId && goesAtOnce(j)) this.goTo(j);
   }
 
   // ---- the clone's progress ----

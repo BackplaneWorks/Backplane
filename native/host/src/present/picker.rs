@@ -174,14 +174,15 @@ fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]
     let home_n = if cfg!(windows) { home.replace('\\', "/") } else { home.to_string() };
     let home = home_n.as_str();
     // Clone from git (commands/clone/view.rs): the clone under way, else the repository step; the destination step is drawn below, from the folders
-    if !drafts["@proj.job"].as_str().unwrap_or("").is_empty() { return cv::job_step(drafts, home) }
+    let moving = drafts["@proj.move"].as_str().unwrap_or("");
+    if moving.is_empty() && !drafts["@proj.job"].as_str().unwrap_or("").is_empty() { return cv::job_step(drafts, home) }
     let clone_mode = drafts["@proj.mode"].as_str() == Some("clone");
     if clone_mode && drafts["@proj.clone"].as_str().unwrap_or("").is_empty() { return cv::repo_step(drafts, home) }
     let mut text = drafts["@proj.text"].as_str().unwrap_or("").to_string();
     // the destination step opened with no folder yet (/project <address>): where it goes by default
     if text.is_empty() { if let Some(r) = cl::parse(drafts["@proj.clone"].as_str().unwrap_or("")) { text = cl::tilde(&cl::default_dest(&cl::default_parent(home), &r, home).to_string_lossy(), home); } }
     // a Git repository's address typed instead of a folder: one row, Clone, which then asks where (the same steps as Clone it here)
-    if drafts["@proj.clone"].as_str().unwrap_or("").is_empty() {
+    if moving.is_empty() && drafts["@proj.clone"].as_str().unwrap_or("").is_empty() {
         if let Some(origin) = repo_typed(&text) {
             return json!({"mode": "folder", "tabs": cv::tabs(false), "text": text, "hint": "Clones the repository and adds it as a project", "error": "", "more": 0, "cut": false,
                 "items": [{"label": format!("Clone {origin}"), "action": "proj-clone", "value": origin, "kind": "add"}]});
@@ -227,8 +228,12 @@ fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]
         items.push(cv::dest_header(drafts).1);
     } else if Path::new(whole).is_dir() {
         if is_root(whole) { items.push(json!({"label": format!("{} is a project already", t(whole)), "action": "", "value": "", "kind": "note"})) }
+        else if !moving.is_empty() {
+            let value = json!({"project":moving, "path":whole}).to_string();
+            items.push(json!({"label":"Use this folder", "action":"proj-relocate", "value":value, "kind":"add"}));
+        }
         else { items.push(json!({"label": format!("Add {}", t(whole)), "action": "proj-add", "value": whole, "kind": "add"})) }
-    } else if name_ok(&part) && Path::new(&dir).is_dir() {
+    } else if moving.is_empty() && name_ok(&part) && Path::new(&dir).is_dir() {
         match crate::files::fm::check_win_name(&part) {
             Ok(()) => items.push(json!({"label": format!("Create {}", t(&format!("{dir}{part}"))), "action": "proj-new", "value": format!("{dir}{part}"), "kind": "add"})),
             Err(e) => win_err = Some(e),
@@ -245,7 +250,7 @@ fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]
         let v = format!("{dir}{n}/");
         let mut it = json!({"label": format!("{n}/"), "action": "proj-cd", "field": t(&v), "value": v, "kind": "dir"});
         if !tag.is_empty() { it["tag"] = json!(tag); }
-        if let Some(id) = id { it["project"] = json!(id); }
+        if let Some(id) = id.filter(|_| moving.is_empty()) { it["project"] = json!(id); }
         items.push(it);
     }
     // `@proj.err`: why the dialog was opened on this folder (/project found it not empty), until the field changes
@@ -254,6 +259,11 @@ fn folders_in(cache: &Shared, drafts: &Value, home: &str, roots: &[(&str, &str)]
     let hint = if clone.is_empty() { "Path of a folder, e.g. ~/projects/board, or a Git repository's address to clone it".to_string() } else { "Where to clone it: a folder, and the new folder's name".to_string() };
     // `more`: the folders that match past the rows sent (typing narrows them); `cut`: the folder holds more entries than are read, so there may be others
     let mut out = json!({"mode": if clone.is_empty() { "folder" } else { "clone" }, "tabs": cv::tabs(!clone.is_empty()), "text": text, "hint": hint, "error": error, "items": items, "more": more, "cut": cut});
+    if !moving.is_empty() {
+        out["tabs"] = json!([]);
+        out["mode"] = json!("move");
+        out["hint"] = json!("Change folder");
+    }
     if !clone.is_empty() { out["repo"] = cv::dest_header(drafts).0; out["signin"] = cv::signin(drafts); }
     out
 }
@@ -276,6 +286,22 @@ mod tests {
         let win = root_lookup(&[(r"C:\boards\X", "win")], true, whole_path);
         assert_eq!(win("C:/boards/X"), Some("win"));
     }
+    #[test] fn r153_move_selects_existing_folder_without_adding_or_cloning() {
+        let root = d("move");
+        let home = root.to_str().unwrap();
+        let mut drafts = open("~/alpha/");
+        drafts["@proj.move"] = json!("p7");
+        let f = folders(&drafts, home, &[]);
+        assert_eq!(f["tabs"], json!([]));
+        let add = &f["items"][0];
+        assert_eq!(add["action"], "proj-relocate");
+        let target: Value = serde_json::from_str(add["value"].as_str().unwrap()).unwrap();
+        assert_eq!(target["project"], "p7");
+        assert_eq!(std::path::Path::new(target["path"].as_str().unwrap()), root.join("alpha"));
+        drafts["@proj.text"] = json!("~/absent");
+        assert!(!folders(&drafts, home, &[])["items"].as_array().unwrap().iter().any(|i| i["kind"] == "add"));
+    }
+
     fn open(t: &str) -> Value { json!({"@proj.open": "1", "@proj.text": t}) }
     fn d(tag: &str) -> crate::plat::tmp::TempDir { let p = crate::plat::tmp::dir(&format!("picker-{tag}")); std::fs::create_dir_all(p.join("alpha/inner")).unwrap(); std::fs::create_dir_all(p.join("beta")).unwrap(); std::fs::create_dir_all(p.join(".hidden")).unwrap(); p }
     #[test] fn clone_it_here_confirms_the_folder_and_refuses_one_that_holds_something_else() {

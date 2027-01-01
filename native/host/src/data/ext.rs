@@ -653,8 +653,12 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 let root = { let m = hub.model().await; m.projects.get(pr).filter(|x| !x.removed).map(|x| x.root.clone()).unwrap_or_default() };
                 if root.is_empty() { return Some(Err(err("Choose an existing project."))) }
                 // the files only: the page draws no git rows, so no `git log` or `gh pr list` runs for it
-                // (a folder that cannot be read answers an empty page, as the desktop's does: the error is inside the snapshot)
+                // (an unreadable folder puts its error inside the snapshot)
                 crate::commands::home::read_plain(&root, &json!({"project":pr})).await };
+            // Phones read only the goal and board list. Preserve their empty page when the folder is gone.
+            if is_browser {
+                if let Some(why) = snap["error"].as_str().filter(|s| !s.is_empty()) { return Some(Err(err(why))) }
+            }
             let card = rpc(hub, c, "fab.look", json!({"project":pr})).await.map(|r| r["result"].clone()).unwrap_or(Value::Null);
             Ok(project_home(pr, &snap, &card)) }
         "thread.buy" if s(p, "thread").is_empty() && !s(p, "project").is_empty() => {

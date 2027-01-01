@@ -2760,6 +2760,12 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
         "dirs.list" => dirs(p),
         // Clone from git (commands/clone): the clone runs on this hub's machine; its progress comes as `{"t":"d","k":"clone"}`
         m if m.starts_with("clone.") => crate::commands::clone::call(hub, m, p).await.map_err(err),
+        "project.move" => {
+            let project = s(p, "project");
+            if matches!(project, "" | "scratch" | "chats") || project.contains('~') { return Err(err("Choose an existing project.")) }
+            let r = rpc(hub, c, "project.move", json!({"project":project, "path":s(p, "path")})).await?;
+            Ok(r.get("result").cloned().unwrap_or_else(|| json!({})))
+        }
         "project.add" => {
             let path = s(p, "path"); if path.is_empty() { return Err(err("path")) }
             let clean = crate::commands::fs::win_path(path);

@@ -107,6 +107,7 @@ export type Plain =
   | "presence.get"
   | "privacy.ids"
   | "project.add"
+  | "project.move"
   | "project.home"
   | "projects.list"
   | "prompt.second_machine.get"

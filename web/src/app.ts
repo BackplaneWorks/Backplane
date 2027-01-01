@@ -742,6 +742,7 @@ function mountApp(): void {
     onNewThread: (projectId) => { void createThread(projectId); },
     onOpenThread: (id) => { void openThread(id); },
     onOpenViewer: (kind) => { void openRailAction(kind, false); },
+    onMove: project => addProject.open({ project }),
     onRetry: (projectId) => { void openProjectHome(projectId); },
   });
 
@@ -970,7 +971,7 @@ function mountApp(): void {
       })
       .catch((e) => {
         if (gen !== homeGen || homeProjectId !== projectId) return;
-        projectHome.setError(e instanceof Error && e.message ? e.message : t("web.home.error", "Could not load this project."));
+        projectHome.setError(e instanceof Error && e.message ? (e.message === "Project folder is unavailable." ? t("android.hub.err.project.unavailable", e.message) : e.message) : t("web.home.error", "Could not load this project."));
       });
     return true;
   }
@@ -1089,6 +1090,7 @@ function mountApp(): void {
         .catch(() => {});
     },
     onSidebarAct: (action, value) => {
+      if (action === "picker-move") { addProject.open({ project: value }); return; }
       void hub.rpc("sidebar.act", { action, value })
         .then(() => refreshSections())
         .catch(() => {});
@@ -1897,6 +1899,14 @@ function mountApp(): void {
   window.addEventListener("bp-keybinds-changed", refreshCreate);
   const addProject = new LazyAddProjectDialog(root, {
     hub,
+    onMoved: (project, warning) => {
+      void refreshSections();
+      void focusView.refresh();
+      if (homeProjectId === project) {
+        openProjectHome(project, true);
+        projectHome.showWarning(warning);
+      } else if (warning) window.alert(warning);
+    },
     onProjectAdded: (project) => {
       // as a phone does after project.add (no starter thread from the hub): its first thread, opened
       void refreshSections();

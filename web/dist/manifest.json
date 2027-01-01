@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 1014657,
+  "totalAssetGzipBytes": 1015249,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -21,6 +21,7 @@
     "agy.install",
     "agy.signout",
     "android.hub.ask.decline",
+    "android.hub.err.project.unavailable",
     "android.hub.machines.approve",
     "android.hub.tools.can.run.builds.and.tools",
     "android.hub.tools.cannot.run.builds.and.tools",
@@ -805,6 +806,7 @@
     "project.create.group",
     "project.create.menu",
     "project.folder.silent",
+    "project.locate.use",
     "prompt.second.machine",
     "prompt.second.machine.allow",
     "prompt.second.machine.settings.hint",
@@ -1242,14 +1244,14 @@
     "web.voice.limit",
     "web.voice.tail"
   ],
-  "i18nSubsetSha256": "aba9e6e5bd307ec135aebc158a578502da05ce89c2ef94b99dcf0b34ca14f0b9",
+  "i18nSubsetSha256": "b832e697d3dc768be7d723a2009c837180d13c83f6c6a63ad4617d564a8d8b8f",
   "inputs": {
     "web/src/accounts-model.ts": "90e0cef39ec4d41aac6948623a1ebca0970348d1529e62d54fb10e9320d442b9",
     "web/src/accounts.ts": "f8907866fc7fd4186762b42aed4f332cee6f101eddc4caa4dca39f354416ab37",
     "web/src/addproject-lazy.ts": "6fed17b24277f32ee59a6275cd8e20df631917049a0145019ecfc80f538523a1",
-    "web/src/addproject.ts": "71368d03d5ede5d875887bf0b9a0e630c4edbbd0d695099c7eab79c90e19806b",
+    "web/src/addproject.ts": "fc2f4beaa2e052e470871af9788b968796ca2340956c0054ece6b9f433dcdc8b",
     "web/src/alert-coord.ts": "20b70674ef0eb22b8d50f2393d1772dd756ea35b747d331f82c66fa181116da4",
-    "web/src/app.ts": "ee2853a2ac4b21343db6768970bf477655328d0ecc518abc92e1105635d8ffff",
+    "web/src/app.ts": "cca40001ec878bf30a348b50cc429c1b2407d06d3c5cbc81c16b48c306a5311f",
     "web/src/approval-cards.ts": "eff47091db61f49a5643d3a52e06dcd9c9e7748db20eba5553712bbd7dac1dff",
     "web/src/ask-words.ts": "19abc6a9f2754137ee860e940e37f788112b6ad9fe1d901f429e0814970db8a1",
     "web/src/asset-url.ts": "63b71a39758993bd02bbf1c69114468eb3e698b412c9246ec15972e6a21c760c",
@@ -1315,7 +1317,7 @@
     "web/src/media-copy.ts": "c026c4e9ea6fdd3eaac3af295ac251c3ea8ba4c77b89e95681c58fe83f68aede",
     "web/src/memory-conflicts.ts": "b681134277f8db40e7546036c66cae155ec5c12bd121914793d815f1120ca360",
     "web/src/message-delete.ts": "ae70b4cbcf4238b7d6074ee5875e43ab4028e928b524d911fcbad53d398c7489",
-    "web/src/methods.ts": "e4dd5d58c7cd34b56000387bef8446e2d7a6dedca6947f87ea60b2c57b9b3db5",
+    "web/src/methods.ts": "ef020198139cd09a02b2c7bae1c21bac42a049e0a40556ebd9fd15684d2c8504",
     "web/src/mgmt-lazy.ts": "bd08c85b5b8e56cb2353920cf022e8a733fbb910f852a56b40b5c8d44dd7efe2",
     "web/src/mgmt-model.ts": "57ff7b24b66b2f2e6262f061307b7e769fea8f0cb6b827beb672f98b5aeb4502",
     "web/src/mgmt.ts": "0ec9c957ae824e51605d9e4727bda0b34429e81eb3c40925b6920d04f631c71b",
@@ -1340,7 +1342,7 @@
     "web/src/prefs-model.ts": "5ff8c0902d96aadb860b8793916034971788b74ab56f58b3f9a12d25e308fa36",
     "web/src/press-once.ts": "a282b6fbcf6d808f624cf3de788f2da95da4f0046c069216709b69bdc0e6c05f",
     "web/src/project-home-model.ts": "e189b72b4d26f9aea6b3dbe66e802166a6e9b859ee20948800ee8b2dc83c8567",
-    "web/src/project-home.ts": "aa679116c535dfe326b60b8869fb1f9e1d52e482eae053c4f754036864458046",
+    "web/src/project-home.ts": "57fd431b1944354aea1083d331df5a1928e06fba0e28dd7789a29772f9abbe45",
     "web/src/proposal-card.css": "cf0387f6a1b8e804c13bccec3f914cc21ea833a8376525e302d207cca161f138",
     "web/src/proposal-card.ts": "77faaad5cb53845f0133252b39022a2255ba3bc629485fdc502a8eb3663cce43",
     "web/src/provider-mark.ts": "4f83cf35cbc1911f079afe515b2079eda2143e4a77727a8f9a2e31a7c87aa7c6",
@@ -1367,7 +1369,7 @@
     "web/src/sidebar-design.ts": "31c6f45bd78df62df94b116678aa677ef889409c133c610c0794525960d0a17c",
     "web/src/sidebar-lifecycle.css": "511aeb208cfc44a8ef6b1e1983c2251a548caab4c229449cdb9c22c1d73ddd40",
     "web/src/sidebar-save.ts": "4f0e628b1e60f5bb8f745537916c7a1e56e0d074f206dc6f8d3872bab8608ba9",
-    "web/src/sidebar.ts": "b5f4cf2b653fd0548256ad908dc77c60d362058e5faf031b97fe042606f2180a",
+    "web/src/sidebar.ts": "16c19da1dae2f2d6cf76ed9639a9c5d847dd6cb2aed81c40ceaaa835f97b744f",
     "web/src/skill-pill-view.ts": "4c0be65cb10a71478a05872c7ef4ae3d672a4de918e03ec84c64d779cfee5115",
     "web/src/skill-pills.ts": "38aab40b3d7cf4a718d51e511851f8a53f3cd3dcc5f79fd36c1a7fbaf6383e5f",
     "web/src/small-picture.ts": "b97f4645ef913c09f5b36099009365adcd208c8c9ab3db4894f2d80f361b66b5",
@@ -1471,14 +1473,14 @@
   },
   "outputs": {
     "assets/addproject.js": {
-      "bytes": 22565,
-      "gzipBytes": 6628,
-      "sha256": "3d8a6a0a73e77920d6650f8b19de2b6cd74128317ed2280dd06a39b59532d928"
+      "bytes": 23111,
+      "gzipBytes": 6790,
+      "sha256": "8e7b462c3ad42bf0c99d6f2a9a0ba323b462b99b9fd367784073f9084c2c63a1"
     },
     "assets/app.js": {
-      "bytes": 736934,
-      "gzipBytes": 226046,
-      "sha256": "8c75de564795944dce7105c51d3d3cc368c7f3be3d9875e5e3e5f07bb3bc4abb"
+      "bytes": 738016,
+      "gzipBytes": 226410,
+      "sha256": "d1c3847a94ffdbfb82eea38c2a365adda615b8cb665c69f15bd323c10bce847f"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,
@@ -1506,14 +1508,14 @@
       "sha256": "5b0f22a3329f59809216aabe58d8dbbedbd46d29e4a2373a727529daa2441a2c"
     },
     "assets/i18n-es.js": {
-      "bytes": 65544,
-      "gzipBytes": 18992,
-      "sha256": "57c6b4eac845270e3e34c5235567d475011cab1ef8d47fd3e5f753d844358125"
+      "bytes": 65655,
+      "gzipBytes": 19028,
+      "sha256": "9d7d8a4adc38f9d9d1b22faa6fbf252c1aed09e64beecceadeec18beb90a9552"
     },
     "assets/i18n-ja.js": {
-      "bytes": 75985,
-      "gzipBytes": 19769,
-      "sha256": "f19302b34737ff4ace063859459800efeb14dfa0bfd64189882b596b1699319a"
+      "bytes": 76112,
+      "gzipBytes": 19799,
+      "sha256": "0b316035791b07b183769734601d5338998c4d1ce9b8c32b19c48a3cd324761f"
     },
     "assets/kicad-editor.js": {
       "bytes": 92261,

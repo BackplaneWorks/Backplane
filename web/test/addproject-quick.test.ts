@@ -35,3 +35,17 @@ test("quick clone never sends a pending prompt or overrides an edited destinatio
     expect(calls).toHaveLength(0);
   }
 });
+
+test("moving a folder preserves the project and returns the hub warning", async () => {
+  const calls: unknown[] = [];
+  const dialog = new AddProjectDialog({} as HTMLElement, {
+    hub: { async rpc(method: string, args: unknown) {
+      calls.push({method, args});
+      return {warning: "Repair thread A", unrepaired: ["t1"]};
+    } },
+  } as unknown as AddProjectHost) as unknown as {
+    moveFolder(project: string, path: string): Promise<string>;
+  };
+  expect(await dialog.moveFolder("p7", "/new place")).toBe("Repair thread A");
+  expect(calls).toEqual([{method:"project.move", args:{project:"p7", path:"/new place"}}]);
+});

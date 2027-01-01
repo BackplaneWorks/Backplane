@@ -2356,6 +2356,7 @@ impl Render for Backplane {
                     // (in the composer's column: their left edge is the box's)
                     .when(!self.error.is_empty() && (!(loading || quiet) || self.error != crate::hub::disconnected_text()), |d| d.child(error_notice(cx, light, &self.error, self.screens.elsewhere.as_ref().map(|e| e.0.as_str()))))
                     .when(!self.note.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::trs(&self.note)))))
+                    .children(crate::screens::projects::locate(self, light, cx))
                     .when(self.screens.folder_waits.on(&self.selected, self.project_page.as_deref().unwrap_or("")), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::t("project.folder.waiting")))))
                     .children(editor_notice.map(|notice| div().flex_none().flex().justify_center().px_3().py_1().child(notice)))
                     .child(composer_dock().child(art::probe("composer")).children(crate::perf::mark("composer")).border_color(c("rule")).child(composer_column()

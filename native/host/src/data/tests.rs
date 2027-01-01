@@ -4480,3 +4480,30 @@ async fn queue_events_push_to_subscribers_and_q_edit_returns_store_text() {
     assert_eq!(r["ok"], true, "{r}");
     assert_eq!(r["result"]["text"], "fresh store text", "q-edit must return store text, not stale caller rest: {r}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r153_browser_can_repeat_the_same_move_after_reading_the_history_warning() {
+    let (h, _) = up("move-repeat").await;
+    crate::commands::start(h.hub.clone());
+    let (mut c, _) = h.connect(true);
+    let dir = crate::plat::tmp::dir("other-folder");
+    let params = json!({"project":"p1","path":dir.path()});
+    h.commit(&crate::files::history_guard::setting("git.history.p1", &"1".repeat(40))).await.unwrap();
+    let why = call(&h, &mut c, "project.move", &params, true).await.unwrap_err();
+    assert!(why.as_str().unwrap().contains("Choose this folder again within five minutes"), "{why}");
+    assert_eq!(h.model().await.projects["p1"].root, "/tmp/alpha");
+    call(&h, &mut c, "project.move", &params, true).await.unwrap();
+    assert!(h.setting("git.history.p1").await.unwrap_or_default().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn r153_missing_project_still_has_empty_phone_fields() {
+    let (h, _) = up("gone-home").await;
+    let (mut c, _) = h.connect(true);
+    let p = json!({"project":"p1"});
+    h.commit(&json!({"$":"ProjectCreated","id":"p1","title":"alpha","root":h.cfg.home.join("missing"),"at":1})).await.unwrap();
+    assert!(call(&h, &mut c, "project.home", &p, true).await.is_err());
+    let page = call(&h, &mut c, "project.home", &p, false).await.unwrap();
+    assert_eq!(page["boards"], json!([]));
+    assert_eq!(page["intent"], "");
+}

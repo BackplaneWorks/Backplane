@@ -13,6 +13,19 @@ class El {
   listeners: Record<string, Array<(e?: unknown) => void>> = {};
   parent: El | null = null;
   focused = false;
+  disabled = false;
+  value = "";
+  classList = {
+    contains: (name: string) => this.className.split(" ").includes(name),
+    add: (name: string) => { this.className += " " + name; },
+    toggle: (name: string, on: boolean) => {
+      this.className = this.className.split(" ").filter(c => c !== name).join(" ") + (on ? " " + name : "");
+    },
+  };
+  appendChild(child: El): void { this.append(child); }
+  showModal(): void {}
+  close(): void {}
+  querySelector(): null { return null; }
   isConnected = true;
   constructor(readonly tag: string) {}
   setAttribute(k: string, v: string): void { this.attrs[k] = v; }
@@ -103,7 +116,8 @@ function makeHost(state = "connected") {
 }
 
 describe("LazyAddProjectDialog", () => {
-  test("a press while loading is not lost and does not open twice", async () => {
+  test.each([{ mode: "clone" as const, repo: "org/repo" }, { project: "p3" }])(
+    "a press while loading is not lost and does not open twice (%j)", async (target) => {
     const { LazyAddProjectDialog, resetAddProjectChunkCacheForTests } = await import("../src/addproject-lazy");
     resetAddProjectChunkCacheForTests();
     const root = new El("div");
@@ -131,7 +145,7 @@ describe("LazyAddProjectDialog", () => {
     });
 
     lazy.open({ mode: "folder" });
-    lazy.open({ mode: "clone", repo: "org/repo" });
+    lazy.open(target);
     expect(loadCalls).toBe(1);
     expect(lazy.isOpen()).toBe(true);
     expect(root.has("addproject-chunk-loading")).toBe(true);
@@ -140,7 +154,7 @@ describe("LazyAddProjectDialog", () => {
     await turn();
 
     expect(constructed).toBe(1);
-    expect(opened).toEqual([{ mode: "clone", repo: "org/repo" }]);
+    expect(opened).toEqual([target]);
     expect(root.has("addproject-chunk-loading")).toBe(false);
     expect(lazy.isOpen()).toBe(true);
   });
@@ -181,4 +195,36 @@ describe("LazyAddProjectDialog", () => {
     expect(opened).toEqual([{ mode: "folder" }]);
     expect(root.has("addproject-chunk-failed")).toBe(false);
   });
+});
+
+test("a refused move stays readable and the same button confirms the same folder", async () => {
+  const { AddProjectDialog } = await import("../src/addproject");
+  const root = new El("div");
+  const why = "/new has a different Git history. Choose this folder again within five minutes to confirm the move.";
+  const choices: unknown[] = [];
+  const dialog = new AddProjectDialog(root as unknown as HTMLElement, {
+    onProjectAdded: () => {}, onCloneDone: () => {},
+    hub: {
+      hasFeature: () => false,
+      async rpc(method: string, params: unknown) {
+        if (method === "dirs.list") return { path: "/new", dirs: [] };
+        expect(method).toBe("project.move");
+        choices.push(params);
+        if (choices.length === 1) throw new Error(why);
+        return {};
+      },
+    } as any,
+  });
+  dialog.open({project: "p1"});
+  await Bun.sleep(0);
+  const button = root.all().find(e => e.attrs["data-testid"] === "folder-act")!;
+  button.listeners.click[0]();
+  await Bun.sleep(0);
+  expect(dialog.isOpen()).toBe(true);
+  expect(root.all().find(e => e.textContent === why)!.className).not.toContain("bp-hidden");
+  expect(button.disabled).toBe(false);
+  button.listeners.click[0]();
+  await Bun.sleep(0);
+  expect(choices).toEqual(Array(2).fill({project:"p1", path:"/new"}));
+  expect(dialog.isOpen()).toBe(false);
 });

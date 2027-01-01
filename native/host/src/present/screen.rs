@@ -3459,6 +3459,13 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
         if p["client"]["kind"] == "desktop" && !thread.contains('~') && !thread.is_empty() {
             shown_thread["dragRoot"] = json!(super::viewer::root_of(tst, thread));
         }
+        if !thread.contains('~') {
+            let pid = text(&shown_thread["project"], "id");
+            if !matches!(pid, "" | "scratch" | "chats") && !crate::copy::on()
+                && st.projects.get(pid).is_some_and(|p| !p.removed && crate::data::folder_gone_cached(&p.root, true)) {
+                shown_thread["project"]["gone"] = json!(true);
+            }
+        }
         if let Some(m)=header_mark(far,tst,un) { shown_thread["mark"]=m; }
         // the switch in Settings is this machine's: a linked one's mirror has none
         if !super::suggest::on(setting(st,super::suggest::ON)) { if let Some(o)=shown_thread.as_object_mut() { o.remove("suggest"); } }
