@@ -20,7 +20,13 @@ run_ui() {
   echo "UI: $model $*"
   xcodebuild -project Backplane.xcodeproj -scheme StreamerUI -destination "platform=iOS Simulator,id=$device" \
     -derivedDataPath "$dd" -parallel-testing-enabled NO -resultBundlePath "$result" \
-    SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" COMPILER_INDEX_STORE_ENABLE=NO "$@" test
+    SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" COMPILER_INDEX_STORE_ENABLE=NO "$@" test || {
+    rc=$?
+    # A runner restart can leave just the failed test name on stdout.
+    # Show the result before cleanup, preserving xcodebuild's failure even if the bundle is incomplete.
+    xcrun xcresulttool get test-results summary --path "$result" >&2 || true
+    exit "$rc"
+  }
   # An empty selection or skipped keyboard test can still leave xcodebuild green.
   xcrun xcresulttool get test-results summary --path "$result" > "$work/summary"
   python3 - "$work/summary" "$#" <<'PY'
