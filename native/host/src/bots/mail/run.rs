@@ -778,6 +778,7 @@ impl Bots {
                 StepEnd::Ask { .. } | StepEnd::RoomReply { .. } => {}
             }
         }
+        let over: Vec<String> = steps.iter().filter_map(|s| match s { StepEnd::Turn { thread, state, .. } if state != "running" => Some(thread.clone()), _ => None }).collect();
         let ended: Vec<String> = steps.iter().filter_map(|s| match s { StepEnd::Turn { thread, state, .. } if (state == "completed" || state == "failed") && ephemeral(thread) => Some(thread.clone()), _ => None }).collect();
         let answers: Vec<(String, String, usize)> = steps.iter().filter_map(|s| match s { StepEnd::RoomReply { thread, room, line } => Some((thread.clone(), room.clone(), *line)), _ => None }).collect();
         let (_, outs) = self.decide_acc_at_extra_preload(&report, &[], &preload_keys, false, now_s(), None, |c| {
@@ -800,6 +801,7 @@ impl Bots {
             ((), st)
         }).await;
         self.perform(outs).await;
+        if !over.is_empty() { self.close_run_questions(Some(&over)).await }
         self.arm_done_timer().await;
         // Room.answer: the person asked in a room and the bot answered only in its own chat, where they do not look: its reply is posted in the room as the bot's own room_post
         let answers = if answers.is_empty() || self.hub.setting("room.answer").await.map_or(false, |v| v == "off") { vec![] } else { answers }; // the setting `room.answer` = off leaves replies where the bot wrote them
@@ -848,10 +850,36 @@ impl Bots {
         }
         panic!("the mailroom never settled: {} job(s) in flight, followed to line {} of {}", self.quiet.busy.load(SeqCst), self.quiet.after.load(SeqCst), self.hub.store.len())
     }
+    /// The questions of triage runs that are over are closed, unanswered: nobody waits for them (the run's input went to the private lane as the run asked, or
+    /// at its end) and the run is in no list the person sees. `only`: these threads; None: all, at a start. A private lane's question, a worker's, an approval and a
+    /// question of a turn that still runs stay as they are.
+    async fn close_run_questions(&self, only: Option<&[String]>) {
+        if crate::copy::on() { return }
+        let _tx = self.tx_lock().await; let now = now_s();
+        let (mut over, mut left): (Vec<(String, String)>, std::collections::HashMap<String, usize>) = (vec![], Default::default());
+        {
+            let w = self.world_read().await;
+            for (id, (th, kind, _)) in w.asks.iter().filter(|(_, a)| a.2 && only.map_or(true, |o| o.contains(&a.0))) {
+                if th.starts_with("mailcoord-") || w.mail.run_of(th).is_none() { continue }
+                if kind != "approval" && w.ask_text.get(id).is_some_and(|t| crate::agents::ask::is_question_tool(&t.0)) { over.push((id.clone(), th.clone())) } else { *left.entry(th.clone()).or_default() += 1 }
+            }
+        }
+        if over.is_empty() { return }
+        { let m = self.hub.model().await; over.retain(|(_, th)| m.threads.get(th).is_some_and(|t| t.turn != "running")) }
+        over.sort(); let mut evs: Vec<serde_json::Value> = vec![];
+        for (id, _) in &over {
+            evs.push(json!({"$":"AskClosed","id":id,"answer":"","at":now}));
+            let sel = crate::agents::ask::sel_key(id); if self.hub.setting(&sel).await.is_some_and(|v| !v.is_empty()) { evs.push(json!({"$":"SettingSet","key":sel,"value":"","at":now})) }
+        }
+        let mut ths: Vec<&String> = over.iter().map(|o| &o.1).collect(); ths.sort(); ths.dedup();
+        for th in ths { evs.push(json!({"$":"PendingChanged","thread":th,"count":left.get(th).copied().unwrap_or(0),"at":now})) }
+        if !evs.is_empty() { if let Err(e) = self.hub.commit_many(&evs).await { eprintln!("mail: the questions of finished runs could not be closed: {e:#}") } }
+    }
     /// Run.recover, at a start: `cut` are the threads the restart interrupted. A run among them is told as cut off; a bound run whose end no step answered (a crash between the turn's end and
     /// its answer: answering again changes nothing once answered) is answered now; with the carry on a queue with nothing live goes on (Run.queue.recover).
     pub async fn run_recover(self: &Arc<Self>, cut: &[String]) {
         if crate::copy::on() || crate::guard::safe() { return }
+        self.close_run_questions(None).await;
         // Snapshot only the O(1) `DiskMap` Arc and live bot table under `bots.world` (zero DiskMap preads,
         // zero cloning of historical dead runs under lock).
         let (settings, live_bot_threads) = {

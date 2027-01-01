@@ -217,7 +217,7 @@ impl<'a> Ctx<'a> {
             return Step { cs: vec![src.order(&format!("ask-{id}"), "needs_you", th, id, &crate::state::fam::turnend::ask_say(tool, detail), self.now)], outs: vec![] }
         }
         if let Some(r) = self.run_of(th).filter(|r| self.runs_on(&r.bot) && !self.private_is(&r.thread)) {
-            let text = format!("Private triage is waiting on its own tool permission or question; evidence gathering is incomplete. This is not a source worker approval or evidence that the person must act. Review privately and resolve coordination within existing authority; keep internal tool arguments out of user updates.\nRun: {}\nPending run ask: {id}. It remains pending; no authorization was granted.", ref_uri("thread", th));
+            let text = format!("Private triage is waiting on its own tool permission or question; evidence gathering is incomplete. This is not a source worker approval or evidence that the person must act. Review privately and resolve coordination within existing authority; keep internal tool arguments out of user updates.\nRun: {}\nPending run ask: {id}. It closes unanswered when that run's turn ends; no authorization was granted.", ref_uri("thread", th));
             return self.run_escalate(&r.bot, &r.conv, "bot", &text)
         }
         // Mail is a person's message or a report meant for the person, never the mailroom's own work: an ask raised in a private lane, in any

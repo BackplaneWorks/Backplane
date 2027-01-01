@@ -244,6 +244,47 @@ async fn open_escalation_lane(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str, name:
     assert!(log(&hub).iter().any(|e| e["$"] == "MailPosted" && e["id"] == "triage-ask:q-worker"));
 }
 
+/// A triage run's own question is nobody's to answer once its turn is over: it is closed unanswered, and no later brief quotes it. A source worker's stays open and quoted.
+#[tokio::test] async fn a_triage_runs_own_question_ends_with_its_turn_and_is_in_no_later_brief() {
+    let (hub, bots, rec, bub, _) = uber("run-ask").await;
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"Board","root":"/w","at":1}),
+        json!({"$":"ThreadCreated","id":"worker","project":"p1","title":"Worker","provider":"claude","model":"","at":1}),
+        json!({"$":"AskOpened","id":"q-worker","thread":"worker","kind":"input","tool":"ask_user","detail":"Which connector?","options":"","at":now_s(),"wake":true}),
+    ]).await.unwrap();
+    settle(&bots).await;
+    let run = runs(&hub)[0]["thread"].as_str().unwrap().to_string(); running(&hub, &run).await;
+    hub.commit_many(&[json!({"$":"AskOpened","id":"q-run","thread":run,"kind":"input","tool":"ask_user","detail":"The $tidy skill was invoked with no text","options":"","at":now_s(),"wake":true}), json!({"$":"PendingChanged","thread":run,"count":1,"at":now_s()})]).await.unwrap();
+    settle(&bots).await;
+    let closed = |id: &str| log(&hub).iter().filter(|e| e["$"] == "AskClosed" && e["id"] == id).cloned().collect::<Vec<_>>();
+    assert!(closed("q-run").is_empty(), "its turn still runs");
+    let (before, had) = (rec.got.lock().unwrap().len(), runs(&hub).iter().filter(|r| r["thread"].as_str().unwrap().starts_with("run")).count());
+    routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().filter(|e| e["$"] == "RunSet" && e["thread"].as_str().unwrap().starts_with("run")).count() > had).await; settle(&bots).await;
+    let briefs: Vec<String> = rec.got.lock().unwrap()[before..].iter().filter(|g| g.2.contains("<live_state>")).map(|g| g.2.clone()).collect();
+    assert!(!briefs.is_empty() && briefs.iter().all(|b| b.contains("worker needs you: ask_user Which connector?") && !b.contains("$tidy")), "{briefs:?}");
+    end(&hub, &run, "completed").await; settle(&bots).await;
+    let c = closed("q-run"); assert_eq!(c.len(), 1); assert_eq!(c[0]["answer"], "", "closed, not answered");
+    assert_eq!(log(&hub).iter().rev().find(|e| e["$"] == "PendingChanged" && e["thread"] == run.as_str()).unwrap()["count"], 0);
+    assert!(closed("q-worker").is_empty(), "a worker's question is the person's");
+}
+/// Questions that runs of an earlier hub left open are closed at the next start, and nobody else's: not a worker's, not a private lane's, not a run's whose turn goes on.
+#[tokio::test] async fn questions_of_runs_that_are_over_are_closed_at_the_next_start() {
+    let (hub, bots, _, bub, _) = uber("run-ask-old").await;
+    let lane = format!("mailcoord-{bub}-turn1");
+    let mut evs = vec![json!({"$":"ProjectCreated","id":"p1","title":"Board","root":"/w","at":1})];
+    for (th, st) in [("run1-1", "completed"), ("run1-2", "failed"), ("run1-3", "running"), (lane.as_str(), "completed"), ("worker", "completed")] {
+        evs.push(json!({"$":"ThreadCreated","id":th,"project":"","title":th,"provider":"claude","model":"","at":1}));
+        if th != "worker" { evs.push(json!({"$":"RunSet","thread":th,"bot":bub,"conv":format!("c-{th}"),"mail":"m1","at":1})) }
+        evs.push(json!({"$":"TurnChanged","thread":th,"state":st,"at":2}));
+    }
+    hub.commit_many(&evs).await.unwrap(); settle(&bots).await;
+    let asks: Vec<Value> = ["run1-1", "run1-2", "run1-3", lane.as_str(), "worker"].iter().map(|th| json!({"$":"AskOpened","id":format!("q-{th}"),"thread":th,"kind":"input","tool":"ask_user","detail":"what?","options":"","at":3,"wake":true})).collect();
+    hub.commit_many(&asks).await.unwrap(); settle(&bots).await;
+    bots.run_recover(&[]).await; settle(&bots).await;
+    let mut closed: Vec<String> = log(&hub).iter().filter(|e| e["$"] == "AskClosed").map(|e| { assert_eq!(e["answer"], ""); e["id"].as_str().unwrap().to_string() }).collect(); closed.sort();
+    assert_eq!(closed, ["q-run1-1", "q-run1-2"]);
+}
+
 #[tokio::test] async fn swarm_peer_turns_stay_private_but_the_room_synthesis_and_real_asks_get_through() {
     let (hub, bots, rec, _, chat) = uber("peer-quiet").await;
     hub.commit_many(&[

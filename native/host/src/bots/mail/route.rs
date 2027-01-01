@@ -598,9 +598,10 @@ impl<'a> Ctx<'a> {
         }
         board_from_settings(&self.w.settings, bot)
     }
-    /// Run.asks + Run.state: open asks, then the running and failed threads
+    /// Run.asks + Run.state: open asks, then the running and failed threads. An ask of the mailroom's own (a triage run, a private lane) is no source's:
+    /// quoted here, one run's failed question went into every later brief.
     fn live_state(&self) -> String {
-        let mut asks: Vec<_> = self.w.ask_text.iter().filter(|(id, _)| self.w.asks.get(*id).map_or(false, |a| a.2)).collect(); asks.sort_by(|a, b| a.0.cmp(b.0));
+        let mut asks: Vec<_> = self.w.ask_text.iter().filter(|(id, _)| self.w.asks.get(*id).map_or(false, |a| a.2 && !crate::state::is_mail_run_id(&a.0) && self.w.mail.run_of(&a.0).is_none())).collect(); asks.sort_by(|a, b| a.0.cmp(b.0));
         let mut s: String = asks.iter().map(|(id, (tool, detail))| format!("{} needs you: {} {}\n", self.w.asks[*id].0, tool, take_chars(detail, 160))).collect();
         if let Some(ts) = &self.f.running_or_failed {
             for (id, turn, title) in ts { s += &format!("{id} {turn}: {title}\n") }
