@@ -709,6 +709,22 @@ async fn assembled_order(r: &super::lost::Rig, d: &std::path::Path, ps: &[crate:
     assert!(f.lock().unwrap().hits.is_empty(), "nothing left this machine"); r.ag.shutdown();
 }
 
+/// The two-layer board `b` in the thread's folder and its order in mfg/1, whose Gerbers carry its name.
+fn board_order(d: &std::path::Path, change: impl Fn(&mut Value)) {
+    crate::settings::order_placed::tests::project(d, "b", &crate::settings::order_placed::tests::PLAIN); let o = d.join("mfg/1"); std::fs::create_dir_all(o.join("b/gerbers")).unwrap(); let _ = std::fs::remove_file(o.join("gerbers.zip"));
+    std::fs::write(o.join("b/gerbers/b-F_Cu.gtl"), "M02*\n").unwrap();
+    let mut p = json!({"name":"Main","kind":"pcb","qty":5,"assemble":0,"options":{"layers":2},"files":{"gerbers":"b/gerbers"}}); change(&mut p);
+    std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"DE","parts":[p],"files":{"b/gerbers/b-F_Cu.gtl":sha("M02*\n")}}).to_string()).unwrap();
+}
+#[tokio::test(flavor = "multi_thread")] async fn an_order_whose_numbers_cannot_be_right_asks_nobody() {
+    let (r, f, d) = buy_rig("or-numbers", 0).await; let from = len(&r.hub).await;
+    board_order(&d, |p| { p["assemble"] = json!(50); p["options"]["layers"] = json!(4) });
+    let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await;
+    assert!(!ok && t.contains("assemble is 50, but qty is 5") && t.contains("options.layers is 4, but the saved board has 2 copper layers") && t.contains("Nobody was asked and nothing was sent"), "{t}");
+    tokio::time::sleep(Duration::from_millis(150)).await; assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened"))); assert!(f.lock().unwrap().hits.is_empty());
+    r.ag.shutdown();
+}
+
 // ---- what the person approved is what leaves this computer ----
 
 const DRILL: &str = "M48\nT1C0.3\nX1Y1\nM30\n";
