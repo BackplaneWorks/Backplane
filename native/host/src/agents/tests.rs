@@ -2998,3 +2998,4 @@ async fn r152_foreign_first_snapshot_does_not_block_the_project() {
     assert_eq!(recorded(&log_from(&hub, 0).await), 1);
     ag.shutdown();
 }
+mod shared_checkout;

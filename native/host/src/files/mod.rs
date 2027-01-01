@@ -2,6 +2,7 @@
 //! Registers its handlers with the hub through api.rs; the one line in main.rs is `files::start`.
 pub mod dir;
 pub(crate) mod history_guard;
+pub(crate) mod others;
 pub mod explore;
 pub mod export10;
 pub mod attach;
@@ -308,6 +309,7 @@ impl RpcHandler for GitRpc {
                 }
                 _ => { // git.revert
                     let n: u64 = raw("turn", "0").parse().unwrap_or(0);
+                    if let Err(why) = others::before(hub, &thread, &cwd, n, true, _who.client > 0).await { return vec![reply(false, json!({"text":why,"thread":thread}))] }
                     let (c, t) = (cwd.clone(), thread.clone());
                     let r = reach::apart(&cwd, move || async move { git::checkpoint_revert(&c, &t, n).await }).await.unwrap_or_else(|s| format!("error: {s}"));
                     if git::failed(&r) {
@@ -315,6 +317,7 @@ impl RpcHandler for GitRpc {
                         let hint = if why == "fatal: Needed a single revision" { " The checkpoint could not be read. Choose another turn." } else { "" };
                         note(hub, &thread, "error", &format!("Could not revert to turn {n}.{hint} {why}")).await;
                     } else {
+                        others::after(hub, &thread, &cwd, n, None);
                         let detail = if r.is_empty() { String::new() } else { format!(": {}", r.trim()) };
                         note(hub, &thread, "info", &format!("reverted to turn {n}{detail}")).await;
                     }
