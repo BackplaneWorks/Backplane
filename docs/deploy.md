@@ -44,7 +44,7 @@ The feed is GitHub Releases (`run::FEED`); only the environment (`BACKPLANE_UPDA
 ## What triggers an update
 
 - The hourly check (`Hourly`, `svc::due`), on every managed hub.
-- `update.check` from any client: desktop Settings → About → Check now, either phone's Settings > Updates (`update.check` over data/1), or a linked machine over the link. It looks now, downloads what it finds and installs it once no turn runs; with automatic updates off it waits, staged, for the person's Restart & install (a phone has no such button: its Check now installs).
+- `update.check` from any client: desktop Settings → About → Check now, either phone's Settings > Updates (`update.check` over data/1), or a linked machine over the link. It looks now, downloads what it finds and installs it when the waits below are over; with automatic updates off it waits, staged, for the person's Restart & install (a phone has no such button: its Check now installs).
 - `app.update`: the same, as an explicit wish to install.
 
 Every client gets the same answer, `update.status` → `{current, version, channel, state, note, checked, line, key, args, canCheck, done, total, speed, progress, tone, buttons}`, where `line` is the sentence to show (`present::settings::update_look`; `key` and `args` say it in the catalogs), `progress` the download's share (0 to 1, null for no bar) and `buttons` what may be pressed (`{label, action, on}`: `update-check`, `update-cancel`, `update-now`, `update-later`). The clients draw it and decide nothing. Phones set the channel with `update.channel {channel}` (docs/PHONE-DATA.md).
@@ -53,7 +53,7 @@ Every client gets the same answer, `update.status` → `{current, version, chann
 
 **The new build folds first.** Between staging and the look at running turns, an automatic update lets the staged build fold the log for its own start, for 600 s at most; Update now does without. See docs/STARTUP.md, "Folding before the switch".
 
-**A running turn always holds an install.** When something newer is found while any thread's turn is `running`, the state is `waiting` ("installs when running turns finish") and the install goes ahead at the next pass with no turn running. Whoever asked, from wherever, nothing cuts a turn.
+**Automatic updates wait for work to finish.** A running turn or an open dialog holds an automatic install. For 72 hours after staging, it also waits for unsaved changes in embedded KiCad and SolidCraft, agent background tasks and, on Linux and macOS, terminal programs with their own foreground process group. Settings shows the reason. A watched job can continue across the update. The 72 hours start at the modification time of the staged build's `EXPECT` file. Restart & install can override the waits.
 
 ## Finding and staging (`update/run.rs`, `update/rel.rs`)
 
