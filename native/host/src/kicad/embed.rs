@@ -6810,6 +6810,9 @@ mod geom_guard_tests {
     /// The open Backplane-eCAD is asked what it can do before a part is refused; another KiCad is asked nothing.
     #[tokio::test]
     async fn the_open_editor_places_parts_once_its_server_says_it_can() {
+        use super::{gui_call, mock_gui_route_for_test};
+        use serde_json::Value;
+        use std::sync::Mutex;
         let sent = |mode: &'static str, answer: Value| async move {
             let asked = std::sync::Arc::new(Mutex::new(vec![])); let log = asked.clone();
             let mut route = mock_gui_route_for_test("/p/a.kicad_pro", move |ty, _, reply| {
