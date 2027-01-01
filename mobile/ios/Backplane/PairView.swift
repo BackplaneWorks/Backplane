@@ -3,15 +3,19 @@ import UIKit
 
 struct PairActionStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
+    @Environment(\.accessibilityReduceMotion) private var still
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .dui(16, weight: .semibold)
+            .font(.body.weight(.semibold))
+            .multilineTextAlignment(.center)
             .frame(maxWidth: .infinity, minHeight: 48)
-            .foregroundStyle(enabled ? BackplaneDesign.onAccent : BackplaneDesign.faint)
-            .background(enabled ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
-            .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(enabled ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
-            .opacity(configuration.isPressed ? 0.7 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: DRadius.control))
+            .padding(.horizontal, Kit.Space.gutter)
+            .foregroundStyle(enabled ? Kit.onAccent : Kit.tertiary)
+            .background(enabled ? Kit.accentFill : Kit.well, in: RoundedRectangle(cornerRadius: Kit.touch / 2, style: .continuous))
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            .scaleEffect(configuration.isPressed && !still ? 0.98 : 1)
+            .animation(still ? nil : Kit.Motion.quick, value: configuration.isPressed)
+            .contentShape(RoundedRectangle(cornerRadius: Kit.touch / 2, style: .continuous))
     }
 }
 

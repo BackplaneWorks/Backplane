@@ -62,6 +62,7 @@ struct OnboardingView: View {
 
     private let ep = EnterprisePush.shared
     @Environment(\.verticalSizeClass) private var vSize
+    @Environment(\.colorSchemeContrast) private var contrast
 
     @State private var state: OnboardingLogic.State
     @State private var link: String
@@ -69,6 +70,7 @@ struct OnboardingView: View {
     @State private var code = ""
     @State private var scanning = false
     @State private var invalidLink = false
+    @State private var stepTick = 0
 
     // Enterprise sign-in form fields
     @State private var serverURL = EnterpriseLogic.defaultServer
@@ -174,8 +176,9 @@ struct OnboardingView: View {
                 .scrollDismissesKeyboard(.interactively)
             }
         }
-        .background(BackplaneDesign.background.ignoresSafeArea())
+        .background(Kit.ground.ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
+        .kitHaptic(.pick, trigger: stepTick)
         .fullScreenCover(isPresented: $scanning) {
             ScanView { handleLocalConnect($0) }
         }
@@ -207,20 +210,21 @@ struct OnboardingView: View {
     // MARK: - Top Bar & Step Indicator (bars only, zero redundant text)
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: Kit.Space.medium) {
             if state.canGoBack {
                 Button {
                     cancelInFlightAuth()
+                    stepTick += 1
                     state = OnboardingLogic.reduce(state, .back)
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: Kit.Space.tight) {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 13, weight: .semibold))
+                            .font(.subheadline.weight(.semibold))
                         Text(Tr.t("Back"))
-                            .dui(14, weight: .medium)
+                            .font(Kit.TypeRole.detail.weight(.medium))
                     }
-                    .foregroundStyle(BackplaneDesign.dim)
-                    .frame(minWidth: 44, minHeight: 44, alignment: .leading)
+                    .foregroundStyle(Kit.accent)
+                    .frame(minWidth: Kit.touch, minHeight: Kit.touch, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -230,21 +234,22 @@ struct OnboardingView: View {
             Spacer()
 
             if let prog = state.stepProgress {
-                HStack(spacing: 5) {
+                HStack(spacing: 6) {
                     ForEach(1...prog.total, id: \.self) { idx in
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(idx <= prog.current ? BackplaneDesign.accent : BackplaneDesign.line)
-                            .frame(width: 24, height: 3.5)
+                        Capsule()
+                            .fill(idx <= prog.current ? Kit.accentFill : Kit.well)
+                            .frame(width: idx == prog.current ? 28 : 18, height: 4)
                     }
                 }
+                .kitAnimation(Kit.Motion.quick, value: prog.current)
                 .accessibilityLabel(streamed(Tr.mobile_onboard_step(n: "\(prog.current)", total: "\(prog.total)")))
                 .accessibilityIdentifier("onboard.progress")
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 10)
-        .padding(.bottom, 8)
-        .background(BackplaneDesign.background)
+        .padding(.horizontal, Kit.Space.gutter + 4)
+        .padding(.top, Kit.Space.small)
+        .padding(.bottom, Kit.Space.tight)
+        .background(Kit.ground)
     }
 
     // MARK: - Step 1: Welcome (vertically centered hero + thumb-reachable bottom CTAs)
@@ -255,53 +260,48 @@ struct OnboardingView: View {
             welcomeHero
             Spacer()
             welcomeActions
-                .padding(.bottom, 16)
+                .padding(.bottom, Kit.Space.gutter)
         }
         .frame(maxWidth: 520, alignment: .leading)
-        .padding(.horizontal, 24)
+        .padding(.horizontal, Kit.Space.large)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var welcomeLandscapeBody: some View {
-        VStack(alignment: .leading, spacing: 20) {
+        VStack(alignment: .leading, spacing: Kit.Space.large) {
             welcomeHero
             welcomeActions
         }
     }
 
     private var welcomeHero: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            BrandMark(size: 52)
+        VStack(alignment: .leading, spacing: Kit.Space.gutter) {
+            BrandMark(size: 56)
             Text(Tr.k("onboard.welcome.title"))
-                .dui(28, weight: .bold)
-                .foregroundStyle(BackplaneDesign.text)
+                .font(Kit.TypeRole.screen)
+                .foregroundStyle(Kit.ink)
                 .accessibilityIdentifier("onboard.welcome.title")
             Text(Tr.k("onboard.welcome.subhead"))
-                .dui(15)
-                .foregroundStyle(BackplaneDesign.dim)
+                .font(Kit.TypeRole.row)
+                .foregroundStyle(Kit.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("onboard.welcome.subhead")
         }
     }
 
     private var welcomeActions: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: Kit.Space.medium) {
             Button(Tr.k("onboard.welcome.cta")) {
+                stepTick += 1
                 state = OnboardingLogic.reduce(state, .start)
             }
             .buttonStyle(PairActionStyle())
             .accessibilityIdentifier("onboard.welcome.cta")
 
             if let onDemo, !adding {
-                Button(action: onDemo) {
-                    Text(Tr.k("native.demo.try"))
-                        .dui(15, weight: .semibold)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .foregroundStyle(BackplaneDesign.text)
-                        .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("pair.demo")
+                Button(Tr.k("native.demo.try"), action: onDemo)
+                    .buttonStyle(KitButton(kind: .tinted, wide: true))
+                    .accessibilityIdentifier("pair.demo")
             }
         }
     }
@@ -309,26 +309,26 @@ struct OnboardingView: View {
     // MARK: - Step 2: Choice (Equal-Weight Enterprise vs Local)
 
     private var choiceBody: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Kit.Space.gutter) {
+            VStack(alignment: .leading, spacing: Kit.Space.tight) {
                 Text(Tr.k("onboard.choice.title"))
-                    .dui(24, weight: .bold)
-                    .foregroundStyle(BackplaneDesign.text)
+                    .font(Kit.TypeRole.title)
+                    .foregroundStyle(Kit.ink)
                     .accessibilityIdentifier("onboard.choice.title")
                 Text(Tr.k("onboard.choice.subhead"))
-                    .dui(14)
-                    .foregroundStyle(BackplaneDesign.dim)
+                    .font(Kit.TypeRole.detail)
+                    .foregroundStyle(Kit.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("onboard.choice.subhead")
             }
 
             if isLandscape {
-                HStack(alignment: .top, spacing: 12) {
+                HStack(alignment: .top, spacing: Kit.Space.medium) {
                     enterpriseChoiceCard
                     localChoiceCard
                 }
             } else {
-                VStack(spacing: 12) {
+                VStack(spacing: Kit.Space.medium) {
                     enterpriseChoiceCard
                     localChoiceCard
                 }
@@ -338,12 +338,14 @@ struct OnboardingView: View {
 
     private var enterpriseChoiceCard: some View {
         choiceCard(
-            icon: "cloud",
+            icon: "cloud.fill",
+            tone: .accent,
             title: Tr.k("onboard.choice.enterprise.title"),
             desc: Tr.k("onboard.choice.enterprise.desc"),
             cta: Tr.k("onboard.choice.enterprise.cta"),
             id: "onboard.choice.enterprise"
         ) {
+            stepTick += 1
             state = OnboardingLogic.reduce(state, .chooseEnterprise)
         }
     }
@@ -351,46 +353,64 @@ struct OnboardingView: View {
     private var localChoiceCard: some View {
         choiceCard(
             icon: "laptopcomputer",
+            tone: .good,
             title: Tr.k("onboard.choice.local.title"),
             desc: Tr.k("onboard.choice.local.desc"),
             cta: Tr.k("onboard.choice.local.cta"),
             id: "onboard.choice.local"
         ) {
+            stepTick += 1
             state = OnboardingLogic.reduce(state, .chooseLocal)
         }
     }
 
-    private func choiceCard(icon: String, title: String, desc: String, cta: String, id: String, action: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(BackplaneDesign.accent)
-                    .frame(width: 34, height: 34)
-                    .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
-                Text(title)
-                    .dui(17, weight: .semibold)
-                    .foregroundStyle(BackplaneDesign.text)
-                    .lineLimit(2)
-            }
-            Text(desc)
-                .dui(14)
-                .foregroundStyle(BackplaneDesign.dim)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+    private func choiceCard(icon: String, tone: DStateTone, title: String, desc: String, cta: String, id: String, action: @escaping () -> Void) -> some View {
+        VStack(spacing: 0) {
             Button(action: action) {
-                Text(cta)
-                    .dui(15, weight: .semibold)
-                    .frame(maxWidth: .infinity, minHeight: 44)
-                    .foregroundStyle(BackplaneDesign.text)
-                    .dbox(BackplaneDesign.line, fill: BackplaneDesign.raised, radius: DRadius.control)
+                VStack(alignment: .leading, spacing: Kit.Space.medium) {
+                    HStack(spacing: Kit.Space.medium) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous)
+                                .fill(tone.badgeFill)
+                                .frame(width: 40, height: 40)
+                            Image(systemName: icon)
+                                .font(.body.weight(.semibold))
+                                .foregroundStyle(tone.foreground)
+                        }
+                        .accessibilityHidden(true)
+
+                        Text(title)
+                            .font(Kit.TypeRole.section)
+                            .foregroundStyle(Kit.ink)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                    }
+
+                    Text(desc)
+                        .font(Kit.TypeRole.detail)
+                        .foregroundStyle(Kit.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
+
+                    Spacer(minLength: 0)
+
+                    HStack(spacing: Kit.Space.tight) {
+                        Text(cta)
+                            .font(Kit.TypeRole.detail.weight(.semibold))
+                            .foregroundStyle(Kit.accent)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Kit.accent)
+                            .accessibilityHidden(true)
+                    }
+                    .padding(.top, Kit.Space.tight)
+                }
+                .kitCard()
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("\(id).cta")
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier(id)
     }
@@ -399,16 +419,16 @@ struct OnboardingView: View {
 
     private var enterpriseSignInBody: some View {
         let isWaiting = state.signInStatus == .waiting || ep.busy
-        return VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: Kit.Space.gutter) {
+            VStack(alignment: .leading, spacing: Kit.Space.tight) {
                 Text(Tr.k("onboard.enterprise.title"))
-                    .dui(24, weight: .bold)
-                    .foregroundStyle(BackplaneDesign.text)
+                    .font(Kit.TypeRole.title)
+                    .foregroundStyle(Kit.ink)
                     .accessibilityIdentifier("onboard.enterprise.title")
                 if !isWaiting {
                     Text(Tr.k("onboard.enterprise.subhead"))
-                        .dui(14)
-                        .foregroundStyle(BackplaneDesign.dim)
+                        .font(Kit.TypeRole.detail)
+                        .foregroundStyle(Kit.secondary)
                         .accessibilityIdentifier("onboard.enterprise.subhead")
                 }
             }
@@ -429,58 +449,43 @@ struct OnboardingView: View {
     }
 
     private var waitingCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            HStack(spacing: Kit.Space.medium) {
                 ProgressView()
                 Text(Tr.k("onboard.enterprise.waiting.title"))
-                    .dui(16, weight: .semibold)
-                    .foregroundStyle(BackplaneDesign.text)
+                    .font(Kit.TypeRole.rowStrong)
+                    .foregroundStyle(Kit.ink)
             }
             Text(Tr.k("onboard.enterprise.waiting.desc"))
-                .dui(14)
-                .foregroundStyle(BackplaneDesign.dim)
+                .font(Kit.TypeRole.detail)
+                .foregroundStyle(Kit.secondary)
                 .fixedSize(horizontal: false, vertical: true)
-            McpFlow(spacing: 10, align: .leading) {
+            McpFlow(spacing: Kit.Space.small, align: .leading) {
                 Button(Tr.k("onboard.enterprise.waiting.open")) {
                     startBrowserSignIn(provider: lastProvider)
                 }
-                .buttonStyle(DButton())
+                .buttonStyle(.kitTinted)
                 .accessibilityIdentifier("onboard.enterprise.open")
 
                 Button(Tr.k("onboard.enterprise.waiting.cancel")) {
                     cancelInFlightAuth()
                     state = OnboardingLogic.reduce(state, .enterpriseCancelWait)
                 }
-                .buttonStyle(DButton())
+                .buttonStyle(.kitPlain)
                 .accessibilityIdentifier("onboard.enterprise.cancel")
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
+        .kitCard()
         .accessibilityIdentifier("onboard.enterprise.waiting")
     }
 
     private func unifiedStatusBanner(title: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(BackplaneDesign.bad)
-                Text(title)
-                    .dui(14, weight: .semibold)
-                    .foregroundStyle(BackplaneDesign.bad)
-            }
-            if !detail.isEmpty {
-                Text(detail)
-                    .dui(13)
-                    .foregroundStyle(BackplaneDesign.dim)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .dbox(BackplaneDesign.bad.opacity(0.6), fill: BackplaneDesign.bad.opacity(0.08), radius: DRadius.control)
+        DCalloutBanner(
+            tone: .bad,
+            symbol: "exclamationmark.triangle.fill",
+            title: title,
+            detail: detail
+        )
         .accessibilityIdentifier("onboard.enterprise.error")
     }
 
@@ -508,110 +513,101 @@ struct OnboardingView: View {
     private var enterpriseForm: some View {
         let orgTrimmed = orgSlug.trimmingCharacters(in: .whitespacesAndNewlines)
         let urlTrimmed = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        return VStack(alignment: .leading, spacing: 12) {
-            TextField(Tr.k("enterprise.org.optional"), text: $orgSlug)
-                .dui(14)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .padding(.horizontal, 12)
-                .frame(height: 44)
-                .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
-                .accessibilityIdentifier("enterprise.org")
+        return VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            VStack(alignment: .leading, spacing: Kit.Space.medium) {
+                TextField(Tr.k("enterprise.org.optional"), text: $orgSlug)
+                    .font(Kit.TypeRole.row)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, Kit.Space.medium)
+                    .frame(minHeight: Kit.touch)
+                    .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
+                    .overlay {
+                        if contrast == .increased {
+                            RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous)
+                                .strokeBorder(Kit.hairline, lineWidth: 1)
+                        }
+                    }
+                    .accessibilityIdentifier("enterprise.org")
 
-            if orgTrimmed.isEmpty {
-                Button(Tr.k("onboard.enterprise.google")) {
-                    startBrowserSignIn(provider: .google)
-                }
-                .buttonStyle(PairActionStyle())
-                .disabled(urlTrimmed.isEmpty)
-                .accessibilityIdentifier("enterprise.signin.google")
+                if orgTrimmed.isEmpty {
+                    Button(Tr.k("onboard.enterprise.google")) {
+                        startBrowserSignIn(provider: .google)
+                    }
+                    .buttonStyle(PairActionStyle())
+                    .disabled(urlTrimmed.isEmpty)
+                    .accessibilityIdentifier("enterprise.signin.google")
 
-                Button {
-                    startBrowserSignIn(provider: .github)
-                } label: {
-                    Text(Tr.k("onboard.enterprise.github"))
-                        .dui(15, weight: .semibold)
-                        .frame(maxWidth: .infinity, minHeight: 46)
-                        .foregroundStyle(BackplaneDesign.text)
-                        .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
+                    Button(Tr.k("onboard.enterprise.github")) {
+                        startBrowserSignIn(provider: .github)
+                    }
+                    .buttonStyle(KitButton(kind: .tinted, wide: true))
+                    .disabled(urlTrimmed.isEmpty)
+                    .accessibilityIdentifier("enterprise.signin.github")
+                } else {
+                    Button(Tr.k("onboard.enterprise.browser")) {
+                        startBrowserSignIn(provider: .organization)
+                    }
+                    .buttonStyle(PairActionStyle())
+                    .disabled(urlTrimmed.isEmpty)
+                    .accessibilityIdentifier("enterprise.signin.sso")
                 }
-                .buttonStyle(.plain)
-                .disabled(urlTrimmed.isEmpty)
-                .accessibilityIdentifier("enterprise.signin.github")
-            } else {
-                Button(Tr.k("onboard.enterprise.browser")) {
-                    startBrowserSignIn(provider: .organization)
-                }
-                .buttonStyle(PairActionStyle())
-                .disabled(urlTrimmed.isEmpty)
-                .accessibilityIdentifier("enterprise.signin.sso")
             }
+            .kitCard()
 
-            McpFlow(spacing: 16, align: .leading) {
+            McpFlow(spacing: Kit.Space.gutter, align: .leading) {
                 Button(streamed(Tr.k(tokenShown ? "onboard.enterprise.token.hide" : "onboard.enterprise.token.toggle"))) {
                     tokenShown.toggle()
                 }
-                .dui(13, weight: .medium)
-                .foregroundStyle(BackplaneDesign.dim)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
+                .buttonStyle(.kitPlain)
                 .accessibilityIdentifier("enterprise.token.toggle")
 
                 Button(Tr.k("mobile.onboard.server.custom")) {
                     serverShown.toggle()
                 }
-                .dui(13, weight: .medium)
-                .foregroundStyle(BackplaneDesign.dim)
-                .frame(minHeight: 44)
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
+                .buttonStyle(.kitPlain)
                 .accessibilityIdentifier("enterprise.server.toggle")
             }
 
             if serverShown {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: Kit.Space.small) {
                     Text(Tr.k("onboard.enterprise.server.label"))
-                        .dui(12, weight: .medium)
-                        .foregroundStyle(BackplaneDesign.dim)
+                        .font(Kit.TypeRole.meta.weight(.medium))
+                        .foregroundStyle(Kit.secondary)
                     TextField(Tr.k("onboard.enterprise.server.label"), text: $serverURL, prompt: Text(verbatim: streamed(EnterpriseLogic.defaultServer)))
                         .dmono(13)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                        .padding(.horizontal, 12)
-                        .frame(height: 42)
-                        .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
+                        .padding(.horizontal, Kit.Space.medium)
+                        .frame(minHeight: Kit.touch)
+                        .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
                         .accessibilityIdentifier("enterprise.url")
                 }
+                .kitCard()
             }
 
             if tokenShown {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: Kit.Space.small) {
                     Text(Tr.k("onboard.enterprise.token.label"))
-                        .dui(12, weight: .medium)
-                        .foregroundStyle(BackplaneDesign.dim)
+                        .font(Kit.TypeRole.meta.weight(.medium))
+                        .foregroundStyle(Kit.secondary)
                     SecureField(Tr.k("enterprise.token.placeholder"), text: $token, prompt: Text(Tr.k("enterprise.token.placeholder")))
                         .dmono(13)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                        .padding(.horizontal, 12)
-                        .frame(height: 42)
-                        .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
+                        .padding(.horizontal, Kit.Space.medium)
+                        .frame(minHeight: Kit.touch)
+                        .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
                         .accessibilityIdentifier("enterprise.token")
-                    Button {
+                    Button(Tr.k("onboard.enterprise.token.cta")) {
                         startTokenSignIn()
-                    } label: {
-                        Text(Tr.k("onboard.enterprise.token.cta"))
-                            .dui(15, weight: .semibold)
-                            .frame(maxWidth: .infinity, minHeight: 44)
-                            .foregroundStyle(urlTrimmed.isEmpty || token.trimmingCharacters(in: .whitespaces).isEmpty ? BackplaneDesign.faint : BackplaneDesign.text)
-                            .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KitButton(kind: .tinted, wide: true))
                     .disabled(urlTrimmed.isEmpty || token.trimmingCharacters(in: .whitespaces).isEmpty)
                     .accessibilityIdentifier("enterprise.signin.token")
                 }
+                .kitCard()
             }
         }
     }
@@ -689,22 +685,21 @@ struct OnboardingView: View {
     // MARK: - Step 3B: Local Setup (QR / Link + Paste / Short Code)
 
     private var localSetupBody: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Kit.Space.gutter) {
+            VStack(alignment: .leading, spacing: Kit.Space.tight) {
                 Text(repair ? Tr.t("Re-pair this device") : Tr.k("mobile.onboard.local.title"))
-                    .dui(24, weight: .bold)
-                    .foregroundStyle(BackplaneDesign.text)
+                    .font(Kit.TypeRole.title)
+                    .foregroundStyle(Kit.ink)
                     .accessibilityIdentifier("onboard.local.title")
                 Text(Tr.k("mobile.onboard.local.subhead"))
-                    .dui(14)
-                    .foregroundStyle(BackplaneDesign.dim)
+                    .font(Kit.TypeRole.detail)
+                    .foregroundStyle(Kit.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if !status.isEmpty {
-                    Text(Tr.t(status))
-                        .dui(13)
-                        .foregroundStyle(PhaseColor.warn)
-                        .accessibilityIdentifier("pair.status")
-                }
+            }
+
+            if !status.isEmpty {
+                DCalloutBanner(tone: .warn, symbol: "exclamationmark.triangle.fill", title: Tr.t(status))
+                    .accessibilityIdentifier("pair.status")
             }
 
             Button { scanning = true } label: {
@@ -713,8 +708,8 @@ struct OnboardingView: View {
             .buttonStyle(PairActionStyle())
             .accessibilityIdentifier("pair.scan")
 
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: Kit.Space.medium) {
+                HStack(spacing: Kit.Space.small) {
                     TextField(Tr.t("Enter link or code"), text: $link, prompt: Text(verbatim: "http://host:3787/pair#invite=…"))
                         .dmono(14)
                         .focused($linkFocused)
@@ -731,23 +726,25 @@ struct OnboardingView: View {
                             invalidLink = false
                         }
                     }
-                    .dui(13, weight: .semibold)
-                    .foregroundStyle(BackplaneDesign.accent)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 38)
-                    .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
+                    .buttonStyle(.kitPlain)
                     .fixedSize()
                     .accessibilityIdentifier("pair.paste")
                 }
-                .padding(.leading, 12)
-                .padding(.trailing, 6)
-                .frame(minHeight: 46)
-                .dbox(invalidLink ? PhaseColor.bad : BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
+                .padding(.leading, Kit.Space.medium)
+                .padding(.trailing, Kit.Space.tight)
+                .frame(minHeight: Kit.touch)
+                .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
+                .overlay {
+                    if invalidLink || contrast == .increased {
+                        RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous)
+                            .strokeBorder(invalidLink ? Kit.bad : Kit.hairline, lineWidth: 1)
+                    }
+                }
 
                 if invalidLink {
                     Text(Tr.t("Enter a valid hub address or pairing link."))
-                        .dui(13)
-                        .foregroundStyle(PhaseColor.bad)
+                        .font(Kit.TypeRole.meta)
+                        .foregroundStyle(Kit.bad)
                         .accessibilityIdentifier("pair.address.error")
                 }
 
@@ -756,46 +753,46 @@ struct OnboardingView: View {
                         if canConnectLink { handleLocalConnect(link) }
                         else if let val = Pairing.codeLink(address: hubAddress, code: code) { handleLocalConnect(val) }
                     }
-                    .buttonStyle(PairActionStyle())
+                    .buttonStyle(KitButton(kind: .tinted, wide: true))
                     .accessibilityIdentifier("pair.connect")
                 }
             }
+            .kitCard()
 
             if !linkFocused {
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: Kit.Space.small) {
                     Button(Tr.t("Type a short code")) {
                         codeFocused = !codeFocused
                     }
-                    .dui(14, weight: .medium)
-                    .foregroundStyle(BackplaneDesign.dim)
-                    .frame(minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .buttonStyle(.plain)
+                    .buttonStyle(.kitPlain)
                     .accessibilityIdentifier("pair.shortcode.toggle")
 
                     if codeFocused {
-                        TextField(Tr.t("Hub address"), text: $hubAddress)
-                            .dmono(14)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .keyboardType(.URL)
-                            .submitLabel(.next)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 44)
-                            .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
-                        TextField(Tr.t("8-character code"), text: $code)
-                            .dmono(14)
-                            .textInputAutocapitalization(.characters)
-                            .autocorrectionDisabled()
-                            .privacySensitive()
-                            .submitLabel(.go)
-                            .onSubmit {
-                                if let val = Pairing.codeLink(address: hubAddress, code: code) { handleLocalConnect(val) }
-                                else { invalidLink = true }
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 44)
-                            .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
+                        VStack(alignment: .leading, spacing: Kit.Space.small) {
+                            TextField(Tr.t("Hub address"), text: $hubAddress)
+                                .dmono(14)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .keyboardType(.URL)
+                                .submitLabel(.next)
+                                .padding(.horizontal, Kit.Space.medium)
+                                .frame(minHeight: Kit.touch)
+                                .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
+                            TextField(Tr.t("8-character code"), text: $code)
+                                .dmono(14)
+                                .textInputAutocapitalization(.characters)
+                                .autocorrectionDisabled()
+                                .privacySensitive()
+                                .submitLabel(.go)
+                                .onSubmit {
+                                    if let val = Pairing.codeLink(address: hubAddress, code: code) { handleLocalConnect(val) }
+                                    else { invalidLink = true }
+                                }
+                                .padding(.horizontal, Kit.Space.medium)
+                                .frame(minHeight: Kit.touch)
+                                .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
+                        }
+                        .kitCard()
                     }
                 }
             }
@@ -856,45 +853,44 @@ struct OnboardingView: View {
             return ""
         }()
 
-        return VStack(alignment: .leading, spacing: isLandscape ? 12 : 16) {
+        return VStack(alignment: .leading, spacing: isLandscape ? Kit.Space.medium : Kit.Space.gutter) {
             Text(Tr.k("onboard.ready.title"))
-                .dui(24, weight: .bold)
-                .foregroundStyle(BackplaneDesign.text)
+                .font(Kit.TypeRole.title)
+                .foregroundStyle(Kit.ink)
                 .accessibilityIdentifier("onboard.ready.title")
 
             // Live 5-phase Cloud Hub onboarding stepper (Signing in -> Creating Cloud Hub -> Booting -> Pairing this device -> Ready)
             cloudProgressStepper(progress, error: stepperErr, isLandscape: isLandscape)
 
             // Single org-configured summary card (no duplicate org name in subhead)
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(alignment: .top, spacing: 8) {
+            VStack(alignment: .leading, spacing: Kit.Space.tight) {
+                HStack(alignment: .top, spacing: Kit.Space.small) {
                     Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(BackplaneDesign.ok)
+                        .foregroundStyle(Kit.good)
                         .padding(.top, 2)
+                        .accessibilityHidden(true)
                     Text(summaryText)
-                        .dui(14, weight: .medium)
-                        .foregroundStyle(BackplaneDesign.text)
+                        .font(Kit.TypeRole.detail.weight(.medium))
+                        .foregroundStyle(Kit.ink)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if !emailDisplay.isEmpty {
                     Text(OnboardingLogic.middleTruncate(emailDisplay, maxChars: 42))
                         .dmono(12)
-                        .foregroundStyle(BackplaneDesign.dim)
+                        .foregroundStyle(Kit.secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .accessibilityIdentifier("onboard.ready.email")
                 }
                 if let pricingKey {
                     Text(Tr.k(pricingKey))
-                        .dui(13)
-                        .foregroundStyle(BackplaneDesign.dim)
+                        .font(Kit.TypeRole.meta)
+                        .foregroundStyle(Kit.secondary)
                         .lineLimit(1)
                         .accessibilityIdentifier("onboard.ready.pricing")
                 }
             }
-            .padding(isLandscape ? 11 : 14)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
+            .kitCard(padding: isLandscape ? Kit.Space.medium : Kit.Space.gutter)
             .accessibilityIdentifier("onboard.ready.orgcard")
 
             // Single focal primary CTA driven by live Cloud Hub onboarding progress
@@ -951,43 +947,43 @@ struct OnboardingView: View {
                 }
             }
 
-            // Cloud Hubs (primary hub marked with accent border, no duplicate Connect button)
-            VStack(alignment: .leading, spacing: isLandscape ? 8 : 10) {
-                HStack {
-                    Text(Tr.k("mobile.enterprise.hubs").uppercased())
-                        .dmono(11, bold: true)
-                        .foregroundStyle(BackplaneDesign.faint)
-                    Spacer()
+            // Cloud Hubs (grouped inset card, plain sentence-case header, status symbol + word)
+            VStack(alignment: .leading, spacing: Kit.Space.small) {
+                KitSectionHeader(title: Tr.k("mobile.enterprise.hubs"), count: displayedHubs.isEmpty ? nil : displayedHubs.count) {
                     if previewHubs == nil {
                         Button(Tr.k("mobile.enterprise.refresh")) {
                             Task { await ep.refreshHubs() }
                         }
-                        .buttonStyle(DButton(compact: true))
+                        .buttonStyle(.kitPlain)
                         .accessibilityIdentifier("enterprise.hubs.refresh")
                     }
                 }
+                .padding(.horizontal, Kit.Space.tight)
 
                 if displayedHubs.isEmpty {
-                    Text(Tr.k("mobile.enterprise.hubs.none"))
-                        .dui(13)
-                        .foregroundStyle(BackplaneDesign.dim)
+                    DStateView(
+                        symbol: "cloud",
+                        title: Tr.k("mobile.enterprise.hubs.none"),
+                        compact: true
+                    )
+                    .kitCard(padding: 0)
                 } else {
-                    ForEach(displayedHubs) { hub in
-                        cloudHubCard(hub, isPrimaryTarget: hub.id == primaryHub?.id)
+                    DInsetGroup {
+                        ForEach(Array(displayedHubs.enumerated()), id: \.element.id) { idx, hub in
+                            if idx > 0 { DInsetDivider() }
+                            cloudHubCard(hub, isPrimaryTarget: hub.id == primaryHub?.id)
+                        }
                     }
                 }
             }
 
             // Reversible footer — both links use the exact same quiet secondary style
-            HStack(spacing: 16) {
+            HStack(spacing: Kit.Space.gutter) {
                 Button(Tr.k("mobile.onboard.switch.local")) {
+                    stepTick += 1
                     state = OnboardingLogic.reduce(state, .switchToLocal)
                 }
-                .dui(13, weight: .medium)
-                .foregroundStyle(BackplaneDesign.dim)
-                .frame(minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
+                .buttonStyle(.kitPlain)
                 .accessibilityIdentifier("onboard.switch.local")
 
                 Spacer()
@@ -1000,11 +996,7 @@ struct OnboardingView: View {
                         state = OnboardingLogic.reduce(state, .enterpriseSignedOut)
                     }
                 }
-                .dui(13, weight: .medium)
-                .foregroundStyle(BackplaneDesign.dim)
-                .frame(minHeight: 44, alignment: .trailing)
-                .contentShape(Rectangle())
-                .buttonStyle(.plain)
+                .buttonStyle(.kitPlain)
                 .accessibilityIdentifier("onboard.enterprise.signout")
             }
         }
@@ -1012,24 +1004,24 @@ struct OnboardingView: View {
 
     private func cloudHubCard(_ h: EnterpriseLogic.CloudHub, isPrimaryTarget: Bool) -> some View {
         let status = EnterpriseLogic.status(h)
-        return HStack(spacing: 10) {
-            VStack(alignment: .leading, spacing: 3) {
+        let kitStatus: KitStatus = switch status {
+        case .online: .done
+        case .starting, .stopping: .waiting
+        case .stopped: .idle
+        }
+        return HStack(spacing: Kit.Space.medium) {
+            VStack(alignment: .leading, spacing: Kit.Space.tight) {
                 Text(h.name)
                     .dmono(14, bold: true)
-                    .foregroundStyle(BackplaneDesign.text)
+                    .foregroundStyle(Kit.ink)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(status == .online ? BackplaneDesign.ok : BackplaneDesign.dim)
-                        .frame(width: 7, height: 7)
-                    Text(hubStatusText(status))
-                        .dmono(11)
-                        .foregroundStyle(status == .online ? BackplaneDesign.ok : BackplaneDesign.dim)
+                HStack(spacing: Kit.Space.small) {
+                    KitStatusLabel(status: kitStatus, word: hubStatusText(status))
                     if !h.region.isEmpty {
                         Text(h.region)
                             .dmono(11)
-                            .foregroundStyle(BackplaneDesign.faint)
+                            .foregroundStyle(Kit.tertiary)
                             .lineLimit(1)
                     }
                 }
@@ -1038,13 +1030,14 @@ struct OnboardingView: View {
             .layoutPriority(1)
             if isPrimaryTarget {
                 Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 16))
-                    .foregroundStyle(BackplaneDesign.accent)
+                    .font(.body)
+                    .foregroundStyle(Kit.accent)
+                    .accessibilityHidden(true)
             } else if EnterpriseLogic.canConnect(h) {
                 Button(Tr.k("mobile.enterprise.hub.connect")) {
                     client.connectCloud(h.id)
                 }
-                .buttonStyle(DButton())
+                .buttonStyle(.kitTinted)
                 .fixedSize()
                 .accessibilityIdentifier("enterprise.hub.connect.\(h.id)")
             } else if ep.waking.contains(h.id) || status == .starting {
@@ -1053,55 +1046,53 @@ struct OnboardingView: View {
                 Button(Tr.k("mobile.enterprise.hub.wake")) {
                     Task { await ep.wake(h.id) }
                 }
-                .buttonStyle(DButton())
+                .buttonStyle(.kitTinted)
                 .fixedSize()
                 .accessibilityIdentifier("enterprise.hub.wake.\(h.id)")
             }
         }
-        .padding(isLandscape ? 10 : 12)
-        .dbox(isPrimaryTarget ? BackplaneDesign.accent.opacity(0.6) : BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.control)
+        .padding(.horizontal, Kit.Space.gutter)
+        .padding(.vertical, isLandscape ? Kit.Space.small + 2 : Kit.Space.medium)
     }
 
     private func cloudProgressStepper(_ progress: EnterpriseLogic.CloudProgress, error: String, isLandscape: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
             ForEach(EnterpriseLogic.CloudPhase.allCases, id: \.self) { phase in
                 let done = progress.completed.contains(phase)
                 let active = progress.phase == phase && !done
                 let failed = active && progress.failed
-                HStack(spacing: 8) {
+                HStack(spacing: Kit.Space.small) {
                     if done {
                         Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(BackplaneDesign.ok)
+                            .font(.subheadline)
+                            .foregroundStyle(Kit.good)
                     } else if failed {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(BackplaneDesign.bad)
+                        Image(systemName: "xmark.octagon.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(Kit.bad)
                     } else if active {
-                        ProgressView().scaleEffect(0.7).frame(width: 13, height: 13)
+                        ProgressView().controlSize(.small).frame(width: 16, height: 16)
                     } else {
-                        Circle()
-                            .stroke(BackplaneDesign.line, lineWidth: 1.5)
-                            .frame(width: 11, height: 11)
-                            .padding(.horizontal, 1)
+                        Image(systemName: "circle")
+                            .font(.caption)
+                            .foregroundStyle(Kit.tertiary)
+                            .frame(width: 16, height: 16)
                     }
                     Text(cloudPhaseLabel(phase))
-                        .dui(13, weight: active ? .semibold : .regular)
-                        .foregroundStyle(failed ? BackplaneDesign.bad : (done || active ? BackplaneDesign.text : BackplaneDesign.faint))
+                        .font(active ? Kit.TypeRole.detail.weight(.semibold) : Kit.TypeRole.detail)
+                        .foregroundStyle(failed ? Kit.bad : (done || active ? Kit.ink : Kit.tertiary))
                 }
                 .accessibilityIdentifier("onboard.cloud.phase.\(phase.rawValue)")
             }
             if !error.isEmpty {
                 Text(error)
                     .dmono(11)
-                    .foregroundStyle(BackplaneDesign.bad)
-                    .padding(.top, 2)
+                    .foregroundStyle(Kit.bad)
+                    .padding(.top, Kit.Space.hair)
                     .accessibilityIdentifier("onboard.cloud.error")
             }
         }
-        .padding(isLandscape ? 10 : 12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .dbox(progress.failed ? BackplaneDesign.bad.opacity(0.6) : BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
+        .kitCard(padding: isLandscape ? Kit.Space.medium : Kit.Space.gutter)
         .accessibilityIdentifier("onboard.cloud.stepper")
     }
 
@@ -1125,27 +1116,23 @@ struct OnboardingView: View {
     }
 
     private var localReadyBody: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: Kit.Space.gutter) {
             Text(Tr.k("onboard.ready.title"))
-                .dui(24, weight: .bold)
-                .foregroundStyle(BackplaneDesign.text)
+                .font(Kit.TypeRole.title)
+                .foregroundStyle(Kit.ink)
                 .accessibilityIdentifier("onboard.ready.title")
 
             if !state.localHubName.isEmpty {
-                HStack(spacing: 10) {
-                    Circle().fill(BackplaneDesign.ok).frame(width: 8, height: 8)
+                HStack(spacing: Kit.Space.medium) {
                     Text(state.localHubName)
                         .dmono(14, bold: true)
-                        .foregroundStyle(BackplaneDesign.text)
+                        .foregroundStyle(Kit.ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer()
-                    Text(Tr.k("mobile.enterprise.hub.online"))
-                        .dmono(11)
-                        .foregroundStyle(BackplaneDesign.ok)
+                    KitStatusLabel(status: .done, word: Tr.k("mobile.enterprise.hub.online"))
                 }
-                .padding(14)
-                .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
+                .kitCard()
             }
 
             Button(Tr.k("onboard.ready.cta")) {
