@@ -158,7 +158,7 @@ async fn a_revert_tells_the_others_how_it_comes_back_and_the_way_back_asks_too()
     std::fs::write(work.join("notes"),"draft").unwrap();
     std::fs::write(work.join("send restore revert-9"),"a name").unwrap();
     let said = heard(revert().await).await;
-    assert!(said.ends_with("to the end of turn 0. Send /restore revert-1 in 'Fixture 0' to bring it back."),"{said}");
+    assert!(said.ends_with(&format!("to the end of turn 0. Send /restore revert-1 in 'Fixture 0' (backplane://thread/{T1}) to bring it back.")),"{said}");
     assert_eq!(notes(),"first");
     // the way back: asked first, with the command to send; nothing is changed by that
     let send = async || rpc(&hub,"turn.start",json!({"thread":T1,"text":"/restore revert"})).await;
@@ -170,5 +170,56 @@ async fn a_revert_tells_the_others_how_it_comes_back_and_the_way_back_asks_too()
     assert_eq!(notes(),"draft");
     let said = heard(from).await;
     assert!(said.contains("to before its revert 1.") && !said.contains("before turn"),"{said}");
+    ag.shutdown();
+}
+
+/// A title with line breaks is one line in the note, and the thread to send the command in is named by its link: two may have the same title.
+#[tokio::test(flavor="multi_thread",worker_threads=2)]
+async fn the_note_of_a_revert_names_its_thread_on_one_line_and_by_its_link() {
+    let bin = dir("sibling-title-bin");
+    script(&bin, "claude", RECORDS);
+    let (hub, ag, _home, work) = start("sibling-title", |w| base_log(w,2,""), |_| Cli::standin(&bin)).await;
+    crate::files::register_for_test(&hub);
+    let root = work.to_string_lossy();
+    std::fs::write(work.join("notes"), "first").unwrap();
+    ag.take_snapshot(T1, &root).await.unwrap();
+    crate::files::git::checkpoint_capture(&root,T1,0).await.unwrap();
+    std::fs::write(work.join("notes"),"draft").unwrap();
+    hub.commit(&json!({"$":"ThreadRenamed","id":T1,"title":"Sam's\r\nnotes\n","at":now_s()})).await.unwrap();
+    running(&hub).await;
+    let p = json!({"thread":T1,"turn":0}); let _ = rpc(&hub,"git.revert",p.clone()).await;
+    let from = len(&hub).await; let r = rpc(&hub,"git.revert",p).await; assert_eq!(r["ok"],true,"{r}");
+    let told = |ev: &[Value]| ev.iter().filter(|e| e["thread"]==OTHER).filter_map(|e| e["summary"].as_str()).find(|s| s.contains("put the project back")).map(str::to_string);
+    let said = told(&until(&hub,from,5,|ev| told(ev).is_some()).await).expect("the other thread is told");
+    assert_eq!(said, format!("'Sam's notes' put the project back to the end of turn 0. Send /restore revert-1 in 'Sam's notes' (backplane://thread/{T1}) to bring it back."));
+    ag.shutdown();
+}
+
+/// A hardware thread works in the main checkout as well as in its own worktree: it counts in both, and once.
+#[tokio::test]
+async fn a_thread_that_works_on_the_design_in_main_counts_there_and_in_its_worktree() {
+    use crate::files::others::{active,before,Back};
+    let bin = dir("design-writer-bin");
+    let (hub, ag, _home, work) = start("design-writer", |w| base_log(w,2,""), |_| Cli::standin(&bin)).await;
+    let root = work.to_string_lossy();
+    ag.take_snapshot(T1, &root).await.unwrap();
+    let wt = bin.join("own");
+    assert!(std::process::Command::new("git").current_dir(&work).args(["worktree","add","--detach"]).arg(&wt)
+        .arg(crate::files::snapshot::snap_ref(T1,1)).status().unwrap().success());
+    hub.commit(&json!({"$":"WorktreeSet","id":OTHER,"branch":"","worktree":wt.to_string_lossy(),"at":now_s()})).await.unwrap();
+    running(&hub).await;
+    let on = async |v: &str| { hub.commit(&json!({"$":"SettingSet","key":crate::agents::design::main_key(OTHER),"value":v,"at":now_s()})).await.unwrap(); };
+    let ids = async |dir: &str| active(&hub,T1,dir).await.into_iter().map(|w| w.id).collect::<Vec<_>>();
+    assert!(ids(&root).await.is_empty(), "it works in its worktree only");
+    on("on").await;
+    assert_eq!(ids(&root).await, [OTHER]);
+    assert_eq!(ids(&wt.to_string_lossy()).await, [OTHER]);
+    assert!(before(&hub,T1,&root,Back::Undo(1),true).await.unwrap_err().contains("Fixture 1"));
+    on("").await;
+    assert!(ids(&root).await.is_empty());
+    // no worktree of its own: the main checkout is its folder, and it is named once
+    on("on").await;
+    hub.commit(&json!({"$":"WorktreeSet","id":OTHER,"branch":"","worktree":"","at":now_s()})).await.unwrap();
+    assert_eq!(ids(&root).await, [OTHER]);
     ag.shutdown();
 }

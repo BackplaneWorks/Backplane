@@ -19,7 +19,7 @@ async fn top(dir: &str) -> Option<String> {
 enum Since { Running, Line(u32), Time(u64) }
 
 async fn writers(hub: &Arc<Hub>, th: &str, cwd: &str, since: Since) -> Vec<Writer> {
-    let mut dirs = HashMap::<String, Vec<(Writer,u32)>>::new();
+    let mut dirs = HashMap::<String, Vec<(Writer,u32,bool)>>::new();
     {
         let m = hub.model().await;
         let add = |id: &String| {
@@ -32,7 +32,10 @@ async fn writers(hub: &Arc<Hub>, th: &str, cwd: &str, since: Since) -> Vec<Write
             if !running && (t.turn_seq == 0 || matches!(since, Since::Line(n) if t.turn_seq <= n)) { return }
             let dir = if t.worktree.is_empty() { &p.root } else { &t.worktree };
             let title = if t.title.is_empty() { id } else { &t.title };
-            dirs.entry(dir.clone()).or_default().push((Writer{id:id.clone(),title:title.clone()},if running {0} else {t.turn_seq}));
+            let (w,seq) = (Writer{id:id.clone(),title:title.clone()},if running {0} else {t.turn_seq});
+            // A hardware thread works on its design in the main checkout, beside its own worktree.
+            if *dir != p.root { dirs.entry(p.root.clone()).or_default().push((w.clone(),seq,true)) }
+            dirs.entry(dir.clone()).or_default().push((w,seq,false));
         };
         if matches!(since, Since::Running) { m.active_turns.iter().for_each(add) }
         else { m.threads.keys().for_each(add) }
@@ -44,7 +47,7 @@ async fn writers(hub: &Arc<Hub>, th: &str, cwd: &str, since: Since) -> Vec<Write
     let until = tokio::time::Instant::now() + reach::SOON;
     for (dir, group) in dirs {
         let mut matches = dir == cwd || dir == root;
-        for (w,seq) in group {
+        for (w,seq,design) in group {
             if let Since::Time(at) = since {
                 if seq > 0 && !hub.store.get(seq as usize-1).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
                     .and_then(|e| e["at"].as_u64()).is_some_and(|t| t >= at) { continue }
@@ -53,10 +56,12 @@ async fn writers(hub: &Arc<Hub>, th: &str, cwd: &str, since: Since) -> Vec<Write
                 if tokio::time::timeout_at(until, top(&dir)).await.ok().flatten().as_ref() != Some(&root) { break }
                 matches = true;
             }
+            if design && hub.setting(&crate::agents::design::main_key(&w.id)).await.as_deref() != Some("on") { continue }
             found.push(w);
         }
     }
     found.sort();
+    found.dedup_by(|a,b| a.id==b.id);
     found
 }
 
@@ -64,8 +69,11 @@ pub async fn active(hub: &Arc<Hub>, th: &str, cwd: &str) -> Vec<Writer> {
     writers(hub,th,cwd,Since::Running).await
 }
 
+/// A title as one line in quotes: it may have been given line breaks.
+fn quoted(title: &str) -> String { format!("'{}'", title.split(|c: char| c.is_control()).filter(|p| !p.trim().is_empty()).collect::<Vec<_>>().join(" ").trim()) }
+
 pub fn names(writers: &[Writer]) -> String {
-    let mut shown = writers.iter().take(3).map(|w| format!("'{}'", w.title.replace(['\r','\n'], " "))).collect::<Vec<_>>().join(", ");
+    let mut shown = writers.iter().take(3).map(|w| quoted(&w.title)).collect::<Vec<_>>().join(", ");
     if writers.len() > 3 { shown.push_str(&format!(" and {} more", writers.len()-3)) }
     shown
 }
@@ -110,20 +118,20 @@ pub fn after(hub: &Arc<Hub>, th: &str, cwd: &str, back: Back, saved: Option<&str
     let (hub, th, cwd, saved) = (hub.clone(), th.to_owned(), cwd.to_owned(), saved.map(str::to_owned));
     tokio::spawn(async move {
         let recover = |commit: &str| format!("To recover a file from immediately before this restore, run git restore --source={commit} --worktree -- <file> from the project root.");
-        let title = hub.model().await.threads.get(&th).map(|t|t.title.clone()).unwrap_or_else(||th.clone());
+        let title = quoted(&hub.model().await.threads.get(&th).map(|t|t.title.clone()).filter(|t|!t.is_empty()).unwrap_or_else(||th.clone()));
         let (since,what) = match back { Back::Restore(turn) => {
             let point = snapshot_line(&hub,&th,Some(turn)).await;
             let Some(seq) = point else { return };
             (Since::Line(seq),format!("to before turn {turn}. {}",recover(saved.as_deref().unwrap_or_default())))
         } Back::Revert(turn) => {
             let Some(at) = made(&cwd,&git::checkpoint_ref(&th,turn)).await else { return };
-            (Since::Time(at),format!("to the end of turn {turn}.{}",kept.map_or(String::new(),|n| format!(" Send /restore revert-{n} in '{title}' to bring it back."))))
+            (Since::Time(at),format!("to the end of turn {turn}.{}",kept.map_or(String::new(),|n| format!(" Send /restore revert-{n} in {title} (backplane://thread/{th}) to bring it back."))))
         } Back::Undo(n) => {
             let Some(at) = made(&cwd,&super::snapshot::revert_ref(&th,n)).await else { return };
             (Since::Time(at),format!("to before its revert {n}. {}",recover(saved.as_deref().unwrap_or_default())))
         } };
         for w in writers(&hub,&th,&cwd,since).await {
-            super::note(&hub,&w.id,"info",&format!("'{title}' put the project back {what}")).await;
+            super::note(&hub,&w.id,"info",&format!("{title} put the project back {what}")).await;
         }
     });
 }
