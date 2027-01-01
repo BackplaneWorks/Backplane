@@ -395,8 +395,13 @@ impl RpcHandler for Commands {
                 let running = f.threads.get(&th).map_or(false, |t| t.turn == "running");
                 if let Some(s) = self.agents() {
                     drop(f); // an agent may take long to stop: only this thread's own requests wait for it (`mine`)
-                    if running { s.interrupt(&th).await }
-                    s.stop(&th).await;
+                    // `_turn`: the driver moves the thread for the turn it stopped (settings/driver.rs `apply`), and not once a message has begun another
+                    if let Some(turn) = p["_turn"].as_u64().filter(|_| who.client == 0) {
+                        if running || !s.stop_turn(&th, turn).await { return vec![json!({"t":"reply","id":id,"ok":false,"error":crate::agents::OVERTAKEN})] }
+                    } else {
+                        if running { s.interrupt(&th).await }
+                        s.stop(&th).await;
+                    }
                     // Stop also retires pending cards on an otherwise idle thread.
                     // Re-read them before planning deletion to avoid a second close.
                     f = self.fold.lock().await;

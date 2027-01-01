@@ -2497,6 +2497,17 @@ static HOME_MOVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     assert!(ev2.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "budget" && e["tone"] == "warn"), "budget warning logged");
     let paused = ag.world().await.setting(&budget::paused_key(T1)).to_string();
     assert!(!paused.is_empty(), "pause state recorded for non-destructive prompt");
+    // stopped by the same pause after a later turn: still paused as of that turn (a restart reads it so), and nothing is said again
+    let mut old: Value = serde_json::from_str(&paused).unwrap(); old["at"] = json!(1); let began = now_s();
+    hub.commit_many(&[set(budget::paused_key(T1), old.to_string(), 1), json!({"$":"TurnChanged","thread":T1,"state":"running","at":began}), json!({"$":"TurnChanged","thread":T1,"state":"interrupted","at":began})]).await.unwrap();
+    let from2b = len(&hub).await; ag.wake_ride(T1, "w-again", "auto wake, paused again").await.unwrap();
+    let ev2b = log_from(&hub, from2b).await; assert!(!ev2b.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "budget"), "{ev2b:?}");
+    let rec: Value = serde_json::from_str(&ag.world().await.setting(&budget::paused_key(T1))).unwrap(); assert!(rec["at"].as_u64().unwrap() >= began && rec["limit_nano"] == old["limit_nano"], "{rec}");
+    // what a worker of this thread ended with is not lost to the pause: it waits for the next turn (it counts as delivered, so nothing would send it again)
+    for (kind, text) in [("task", "a task's result"), ("launch", "a launched thread's report")] {
+        ag.inbound("system", T1, &format!("t:t9:{kind}-1"), text, ("t9".into(), kind.into(), String::new()), vec![]).await.unwrap();
+        assert!(ag.world().await.setting(&format!("ride.{T1}")).contains(text), "{kind}");
+    }
 
     // 3. Raise budget to $10 via thread.budget RPC: clears pause and lets autonomous turns run again.
     assert_eq!(rpc(&hub, "thread.budget", json!({"thread":T1,"action":"raise","value":"10"})).await["ok"], true);

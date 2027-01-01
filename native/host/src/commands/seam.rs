@@ -5,6 +5,8 @@ use std::sync::{Arc, Mutex};
 
 pub trait Seam: Send + Sync {
     fn stop<'a>(&'a self, th: &'a str) -> Fut<'a, ()>;
+    /// `stop`, only while the thread's latest turn is `_turn` (`Agents::begun`). Whether it still is.
+    fn stop_turn<'a>(&'a self, th: &'a str, _turn: u64) -> Fut<'a, bool> { Box::pin(async move { self.stop(th).await; true }) }
     fn interrupt<'a>(&'a self, th: &'a str) -> Fut<'a, ()>;
     /// (these three: an Err is why the agent did not get `text`; `agents::UNSURE`: it may have)
     fn start_queued<'a>(&'a self, th: &'a str, text: &'a str) -> Fut<'a, Result<(), String>>;
@@ -25,6 +27,7 @@ pub trait Seam: Send + Sync {
 }
 impl Seam for Arc<crate::agents::Agents> {
     fn stop<'a>(&'a self, th: &'a str) -> Fut<'a, ()> { Box::pin(async move { let _ = crate::agents::Agents::stop(self, th).await; }) }
+    fn stop_turn<'a>(&'a self, th: &'a str, turn: u64) -> Fut<'a, bool> { Box::pin(async move { crate::agents::Agents::stop_turn(self, th, turn).await }) }
     fn interrupt<'a>(&'a self, th: &'a str) -> Fut<'a, ()> { Box::pin(async move { let _ = crate::agents::Agents::interrupt(self, th).await; }) }
     fn start_queued<'a>(&'a self, th: &'a str, text: &'a str) -> Fut<'a, Result<(), String>> { Box::pin(async move { crate::agents::Agents::start_queued(self, th, text).await }) }
     fn steer<'a>(&'a self, th: &'a str, text: &'a str, with: Vec<serde_json::Value>) -> Fut<'a, Result<(), String>> { Box::pin(async move { crate::agents::Agents::steer(self, th, text, with).await }) }

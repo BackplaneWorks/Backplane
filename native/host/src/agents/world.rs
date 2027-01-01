@@ -97,6 +97,8 @@ pub struct T {
     #[serde(default)] pub why: String,
     /// when the running turn began (the turn that is running now): a restart carries on the oldest first. 0 from a checkpoint older than this field: they go by id
     #[serde(default)] pub running_at: u64,
+    /// its newest turn was stopped to go on (`failover`: another account, a reconnect, a wait for a reset), not ended
+    #[serde(default)] pub goes_on: bool,
     /// settled and not woken since: nothing the hub does by itself (a report, a wake, a restart) starts it again
     #[serde(default)] pub settled: bool,
     /// Only a manual settle (including Archive) orders the thread's commands and delegated tasks to stop.
@@ -717,7 +719,7 @@ impl World {
             "ThreadDeleted" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let was_resting = Self::is_resting_project(x); x.deleted = true; x.last_assistant = String::new(); self.failed_threads.remove(id); self.sync_thread_slug(id); self.sync_project_resting(id, was_resting); } },
             "ThreadSettled" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let was_resting = Self::is_resting_project(x); x.settled = true; x.manual_settle = v["manual"] == true; x.last_assistant = String::new(); self.sync_project_resting(id, was_resting); } },
             "ThreadUnsettled" | "ThreadWoke" => { let id = s("id"); if let Some(x) = self.threads.get_mut(id) { let was_resting = Self::is_resting_project(x); x.settled = false; x.manual_settle = false; x.archived = false; if x.turn == "failed" && !x.deleted { self.failed_threads.insert(id.to_string()); } self.sync_project_resting(id, was_resting); } },
-            "TurnChanged" => { let th = s("thread"); if let Some(x) = self.threads.get_mut(th) { let st = s("state"); if st == "running" && x.turn != "running" { x.manual_settle = false; x.running_at = v.get("at").and_then(Value::as_u64).unwrap_or(0); x.why.clear() } if st == "running" { self.running_threads.insert(th.to_string()); } else { self.running_threads.remove(th); } if st == "failed" && !x.archived && !x.deleted { self.failed_threads.insert(th.to_string()); } else { self.failed_threads.remove(th); } x.turn = st.to_string() } },
+            "TurnChanged" => { let th = s("thread"); if let Some(x) = self.threads.get_mut(th) { let st = s("state"); if st == "running" && x.turn != "running" { x.manual_settle = false; x.running_at = v.get("at").and_then(Value::as_u64).unwrap_or(0); x.why.clear() } if st == "running" { self.running_threads.insert(th.to_string()); } else { self.running_threads.remove(th); } if st == "failed" && !x.archived && !x.deleted { self.failed_threads.insert(th.to_string()); } else { self.failed_threads.remove(th); } x.goes_on = st == "interrupted" && v.get("failover").and_then(Value::as_bool).unwrap_or(false); x.turn = st.to_string() } },
             "MessagePosted" => { let th = s("thread"); if let Some(x) = self.threads.get_mut(th) {
                 let msg = s("msg");
                 let role = s("role");
