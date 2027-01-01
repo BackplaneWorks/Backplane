@@ -2427,6 +2427,10 @@ struct DataThreadView: View {
     @State private var existing: (dir: String, command: String)?
     @State private var renaming: DThread?
     @State private var deleting: DThread?
+    /// The sheet behind the line over the composer, and the part it opens at.
+    @State private var tray: ConversationActivity.Kind?
+    @State private var fullDraft = false
+    @State private var rowField = ComposerKeep()
     @State private var modelSheet = false
     @State private var noChoice = DNewThreadChoice()
     @State private var openRuns: Set<String> = []
@@ -2468,7 +2472,7 @@ struct DataThreadView: View {
     /// The software keyboard is up, whichever field has it.
     @State private var typing = false
     @Environment(\.barEdge) private var barEdge
-    private var shape: ComposerShape { ComposerShape(room: room, typing: typing, dense: dense) }
+    private var shape: ComposerShape { ComposerShape(room: room, typing: typing) }
     /// The system's bar stands at the side, where it costs no height: Back, the viewer and the thread's menu are in it, and only the title is on the page.
     private var barAtSide: Bool { barEdge != nil }
     /// The page draws its own head: none while typing on a screen held on its side, where the keyboard leaves about 300 pt to read in.
@@ -2785,11 +2789,10 @@ struct DataThreadView: View {
             }
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
-            liveBanner
-            if let thread, client.has("browser") {
+            if !typing { liveBanner }
+            if !typing, let thread, client.has("browser") {
                 BrowserEntry(client: client, thread: thread).id(thread.id + client.usingKey)
             }
-            if let w = client.work[id], !w.rows.isEmpty { DataWorkPanel(client: client, thread: id, work: w) }
             if client.has("tasks"), let bot = client.bots.first(where: { $0.thread == id }) {
                 DataBotTasks(client: client, bot: bot.id, threadState: thread?.state ?? "")
                     .id("\(client.usingKey):\(bot.id)")
@@ -2819,9 +2822,8 @@ struct DataThreadView: View {
             if box != nil || asked != nil {
                 DataSecretBox(client: client, thread: id, name0: box ?? asked?.name ?? "", asked: (box == nil || asked?.name == box) ? asked : nil) { box = nil }.id((box ?? "") + (asked?.name ?? ""))
             }
-            let queued = client.queueRows(id)
-            if !queued.isEmpty || client.queueError[id] != nil { DataQueueStrip(client: client, thread: id, rows: queued) }
             NeedsBar(thread: id)
+            activityLine
             composer
                 .fixedSize(horizontal: false, vertical: true)
                 .layoutPriority(1)
@@ -3187,135 +3189,138 @@ struct DataThreadView: View {
         }
     }
 
-    private func planModeBanner(_ pm: DPlanMode) -> some View {
-        let ptint = planModeTint(pm)
-        return VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Rectangle().fill(ptint).frame(width: 2, height: 16)
-                Text(planBannerText(pm))
-                    .dui(12, weight: .medium)
-                    .foregroundStyle(ptint)
-                    .lineLimit(3).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                if pm.phase == "armed" || pm.phase == "planning" {
-                    let isOnce = pm.scope == "once"
-                    Button {
-                        Task { try? await client.setPlanMode(id, target: isOnce ? .always : .once) }
-                    } label: {
-                        Text(Tr.k(isOnce ? "gpui.planmode.scope.always" : "gpui.planmode.scope.once"))
-                            .dui(12, weight: .semibold).lineLimit(1).fixedSize()
-                            .foregroundStyle(ptint)
-                            .padding(.horizontal, 10).frame(minHeight: 32)
-                            .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(ptint.opacity(0.6), lineWidth: 1))
-                            .dTapArea(height: 32)
-                    }.buttonStyle(.plain)
-                    Button {
-                        Task { try? await client.setPlanMode(id, target: .off) }
-                    } label: {
-                        Text(Tr.k("settings.lang.off"))
-                            .dui(12, weight: .medium).lineLimit(1).fixedSize()
-                            .foregroundStyle(BackplaneDesign.dim)
-                            .padding(.horizontal, 10).frame(minHeight: 32)
-                            .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                            .dTapArea(height: 32)
-                    }.buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .background(BackplaneDesign.panel)
-            DLine()
-        }.dChromeCap()
+    // MARK: the line over the composer
+
+    private var activityFacts: ConversationActivity.Facts {
+        var f = ConversationActivity.Facts()
+        // its card is in the conversation: here only while that is not what is on the screen
+        if typing || !atEnd, let ask = list.last(where: { $0.ask?.isOpen == true }) {
+            let first = Outbox.firstLine(ask.ask?.question ?? "")
+            f.asks = first.isEmpty ? Tr.t("Needs you") : first
+        }
+        let rows = client.queueRows(id)
+        f.queue = rows.map(\.preview)
+        f.refused = rows.filter { $0.tag == "Refused" || $0.delivery?.failed == true }.count
+        if f.refused == 0, client.queueError[id] != nil { f.refused = 1 }
+        if let w = client.work[id], w.live > 0 { f.work = w.rows.prefix(w.live).map(\.title) }
+        if let pm = DPlanMode.effective(for: thread), pm.isActive { f.plan = pm.phase }
+        f.context = thread?.ctxPct
+        return f
     }
 
-    // the desktop's composer: the box in accent, under it the model chip, attach and Send
+    private var activityLine: AnyView {
+        let facts = activityFacts
+        guard let activity = ConversationActivity(facts) else { return AnyView(EmptyView()) }
+        let pm = DPlanMode.effective(for: thread)
+        return AnyView(ConversationActivityLine(activity: activity, facts: facts, planWord: pm.map(planPhaseLabel) ?? "", planTint: planModeTint(pm), act: lineAct(activity.lead)) { kind in
+            if kind == .asks, let ask = list.last(where: { $0.ask?.isOpen == true }) { findGo = ask.id } else { tray = kind }
+        }
+        .padding(.horizontal, 8)
+        .background(Kit.ground))
+    }
+
+    /// One press for what is one press away: the first waiting message goes into the turn.
+    private func lineAct(_ lead: ConversationActivity.Kind) -> (label: String, id: String, run: () -> Void)? {
+        guard lead == .queue, let steer = client.queueRows(id).lazy.compactMap({ $0.buttons.first { $0.action == "q-steer" } }).first else { return nil }
+        return (Tr.t(steer.label), "queue.q-steer", { Haptics.impact(.light); Task { await client.queueAct(id, steer) } })
+    }
+
     private var composer: AnyView {
         let pm = DPlanMode.effective(for: thread)
         let planActive = pm?.isActive == true
-        let borderColor = planModeTint(pm)
         let planPrimary = pm.map { ["armed", "planning", "pending"].contains($0.phase) } ?? false
-        return AnyView(VStack(spacing: 0) {
-            DLine().overlay(alignment: .leading) {
-                // no meter has a row: the context fills the top line, the words are in the + menu and its Usage & Models
-                if shape.meter, let pct = thread?.ctxPct {
-                    Rectangle().fill(pct >= 85 ? BackplaneDesign.bad : pct >= 60 || thread?.memory?.state == "held" ? BackplaneDesign.warn : BackplaneDesign.accent).frame(height: 2)
-                        .scaleEffect(x: CGFloat(min(max(pct, 0), 100)) / 100, anchor: .leading).accessibilityHidden(true)
-                }
-            }
-            if let pm, pm.isActive, !typing { // (typing: the field's border and the + have its colour, the + menu its choices)
-                planModeBanner(pm)
-            }
-            VStack(alignment: .leading, spacing: shape.row ? ComposerShape.gap : 6) {
-                if photos.failed {
-                    Text(Tr.k("ios.image.loadfail")).dmono(12).foregroundStyle(BackplaneDesign.warn)
-                }
-                if photoPress != nil {
-                    ProgressView(Tr.k("image.loading")).controlSize(.small)
-                }
-                if !notice.isEmpty { Text(Tr.t(notice)).dmono(12).foregroundStyle(BackplaneDesign.warn).accessibilityIdentifier("data.images.notice") }
-                if let offer = existing, text == offer.command {
-                    Button(Tr.t("Add existing")) { Task { do { _ = try await client.addProject(path: offer.dir)
-                        if existing?.command == offer.command { existing = nil; notice = "" }
-                        if ConnectLifecycle.ownsDraft(offer.command, visible: text, saved: client.drafts[id]) { text = ""; client.setDraft(id, "") }
-                     } catch { notice = (error as? DError)?.message ?? "That could not be done." } } }
-                        .buttonStyle(DButton()).accessibilityIdentifier("data.project.existing")
-                }
-                SelectionChips(client: client, thread: id)
-                DataPendingPics(pending: pendingBinding)
-                if !pendingFiles.isEmpty || !uploading.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(pendingFiles, id: \.self) { f in
-                                if VideoMedia.isVideo(name: f.name) {
-                                    DataVideoChip(client: client, file: f) {
-                                        var next = pendingFiles; next.removeAll { $0 == f }; client.pendingFiles[id] = next.isEmpty ? nil : next
-                                    }
-                                } else {
-                                    DataFileChip(name: f.name) {
-                                        var next = pendingFiles; next.removeAll { $0 == f }; client.pendingFiles[id] = next.isEmpty ? nil : next
-                                    }
-                                }
-                            }
-                            if !uploading.isEmpty { Text(Tr.gpui_attach_uploading(name: uploading)).dmono(12).foregroundStyle(BackplaneDesign.faint) }
-                        }
-                    }.accessibilityIdentifier("data.pending.files")
-                }
-                if let r = client.replying[id] { replyStrip(r) }
-                if !(typing && dense) { suggestStrip() }
-                // one place in the tree in every shape: folding gives the field another size, never another keyboard or draft
-                let line = shape.row ? AnyLayout(HStackLayout(alignment: .bottom, spacing: ComposerShape.gap)) : AnyLayout(VStackLayout(alignment: .leading, spacing: ComposerShape.gap))
-                line {
-                if shape.row {
-                    plusMenu(pm, planActive: planActive, borderColor: borderColor)
-                    if shape.model == .chip { modelButton.dChromeCap().layoutPriority(1) } else if shape.model == .mark { modelIcon }
-                }
-                UIKitField(text: text, placeholder: Tr.t("Message"), editable: true,
-                           onChange: { text = $0; client.setDraft(id, $0) },
-                           onSend: { send() }, onPasteImages: { imgs in preparePhotos(imgs.count) { imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) } } },
-                           font: UIFont.preferredFont(forTextStyle: .body), caret: caret, refs: client.has("skillrefs") ? refKnown : [:], dismissHints: {
-                               if currentMenu == nil, !suggestion.isEmpty { client.suggestAway.put(id, thread?.suggest ?? ""); return true }
-                               guard !hintsDismissed, currentMenu != nil || mentionSelection.flatMap({ MentionToken.at(text, $0) }) != nil else { return false }
-                               hintsDismissed = true
-                               return true
-                           }, onSelection: { mentionSelection = $0 }, commandKeyPress: commandKeyPress, onTab: { takeSuggestion() })
-                    .frame(minWidth: shape.row && room == .wide ? 200 : 0, maxWidth: .infinity) // (asked for its least and most width it says the one it has: a row would never widen it)
-                    .padding(.horizontal, 8).padding(.vertical, 7)
-                    .frame(minHeight: ComposerShape.item, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .dbox(borderColor)
-                    .accessibilityLabel(Tr.t("Message"))
-                if shape.row { composerButtons(planPrimary: planPrimary) }
-                else { composerActions(pm, planActive: planActive, borderColor: borderColor, planPrimary: planPrimary) }
-                }
-                alwaysOnRow
-            }
-            .padding(.horizontal, shape.row ? 8 : 12).padding(.vertical, shape.row ? ComposerShape.pad : ComposerShape.gap)
-            .onChange(of: [thread?.suggest ?? "", turnRuns ? "1" : ""], initial: true) { _, now in client.suggestAway.heard(id, now[0], running: now[1] == "1") } // (here, not on the strip: that is not drawn while one is put away)
-        }
+        return AnyView(ConversationDock(
+            tint: planActive ? planModeTint(pm) : nil,
+            above: composerAbove,
+            plus: plusMenu(pm, planActive: planActive, borderColor: planModeTint(pm)),
+            model: shape.model == .chip ? AnyView(modelButton.dChromeCap().layoutPriority(1)) : shape.model == .mark ? AnyView(modelIcon) : nil,
+            field: draftField(typing || dense ? .compact : .regular),
+            buttons: composerButtons(planPrimary: planPrimary),
+            expand: draftIsLong ? { rowField.view = ComposerHandle.view; fullDraft = true } : nil
+        )
+        .padding(.horizontal, 8).padding(.bottom, typing ? 4 : 6).padding(.top, 2)
+        .onChange(of: [thread?.suggest ?? "", turnRuns ? "1" : ""], initial: true) { _, now in client.suggestAway.heard(id, now[0], running: now[1] == "1") } // (here, not on the strip: that is not drawn while one is put away)
         .onGeometryChange(for: ComposerShape.Room.self) { ComposerShape.room($0.size.width) } action: { room = $0 }
+        .fullScreenCover(isPresented: $fullDraft, onDismiss: { ComposerHandle.view = rowField.view }) { fullDraftPage }
         #if DEBUG && targetEnvironment(simulator)
         .accessibilityElement(children: .contain).accessibilityIdentifier("gate.composer")
         #endif
-        .chatSurface(BackplaneDesign.background))
+        .chatSurface(Kit.ground))
+    }
+
+    /// The draft no longer fits the row it is written in.
+    private var draftIsLong: Bool { text.utf16.count > (typing || dense ? 90 : 220) || text.filter { $0 == "\n" }.count >= (typing || dense ? 2 : 5) }
+
+    private var fullDraftPage: some View {
+        ConversationFullDraft(title: thread?.title.isEmpty == false ? thread!.title : Tr.t("Message"), canSend: !draftBlank && uploading.isEmpty && photoPress == nil,
+                              field: draftField(.expanded), send: { send() })
+    }
+
+    private var draftPlaceholder: String {
+        let name = ModelWords.short(chip: chip)
+        return name.isEmpty ? Tr.t("Message") : Tr.conversation_message_model(model: name)
+    }
+
+    private func draftField(_ mode: ComposerSizing.Mode) -> AnyView {
+        AnyView(UIKitField(text: text, placeholder: draftPlaceholder, editable: true,
+                   onChange: { text = $0; client.setDraft(id, $0) },
+                   onSend: { if mode == .expanded { fullDraft = false }; send() }, onPasteImages: { imgs in preparePhotos(imgs.count) { imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) } } },
+                   font: UIFont.preferredFont(forTextStyle: .body), caret: caret, refs: client.has("skillrefs") ? refKnown : [:], dismissHints: {
+                       if currentMenu == nil, !suggestion.isEmpty { client.suggestAway.put(id, thread?.suggest ?? ""); return true }
+                       guard !hintsDismissed, currentMenu != nil || mentionSelection.flatMap({ MentionToken.at(text, $0) }) != nil else { return false }
+                       hintsDismissed = true
+                       return true
+                   }, onSelection: { mentionSelection = $0 }, commandKeyPress: commandKeyPress, onTab: { takeSuggestion() }, mode: mode)
+            .accessibilityLabel(streamed(draftPlaceholder)))
+    }
+
+    /// What goes with the message, and what there is to say about it: in the field, over the words. nil when there is nothing.
+    private var composerAbove: AnyView? {
+        let offer = existing.flatMap { text == $0.command ? $0 : nil }
+        let files = !pendingFiles.isEmpty || !uploading.isEmpty
+        let suggests = !suggestion.isEmpty && !(typing && dense)
+        let listens = client.has("voice") && (client.voice.always || client.voice.alwaysWanted)
+        guard photos.failed || photoPress != nil || !notice.isEmpty || offer != nil || hasSelection || !pending.isEmpty || files || client.replying[id] != nil || suggests || listens
+        else { return nil }
+        return AnyView(VStack(alignment: .leading, spacing: 6) {
+            if photos.failed { Text(Tr.k("ios.image.loadfail")).font(Kit.TypeRole.meta).foregroundStyle(Kit.warn) }
+            if photoPress != nil { ProgressView(Tr.k("image.loading")).controlSize(.small) }
+            if !notice.isEmpty { Text(Tr.t(notice)).font(Kit.TypeRole.meta).foregroundStyle(Kit.warn).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("data.images.notice") }
+            if let offer { addExisting(offer) }
+            SelectionChips(client: client, thread: id)
+            DataPendingPics(pending: pendingBinding)
+            if files { pendingFileRow }
+            if let r = client.replying[id] { replyStrip(r) }
+            if suggests { suggestStrip() }
+            alwaysOnRow
+        })
+    }
+
+    private func addExisting(_ offer: (dir: String, command: String)) -> some View {
+        Button(Tr.t("Add existing")) { Task { do { _ = try await client.addProject(path: offer.dir)
+            if existing?.command == offer.command { existing = nil; notice = "" }
+            if ConnectLifecycle.ownsDraft(offer.command, visible: text, saved: client.drafts[id]) { text = ""; client.setDraft(id, "") }
+         } catch { notice = (error as? DError)?.message ?? "That could not be done." } } }
+            .buttonStyle(.kitTinted).accessibilityIdentifier("data.project.existing")
+    }
+
+    private var pendingFileRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(pendingFiles, id: \.self) { f in
+                    if VideoMedia.isVideo(name: f.name) {
+                        DataVideoChip(client: client, file: f) {
+                            var next = pendingFiles; next.removeAll { $0 == f }; client.pendingFiles[id] = next.isEmpty ? nil : next
+                        }
+                    } else {
+                        DataFileChip(name: f.name) {
+                            var next = pendingFiles; next.removeAll { $0 == f }; client.pendingFiles[id] = next.isEmpty ? nil : next
+                        }
+                    }
+                }
+                if !uploading.isEmpty { Text(Tr.gpui_attach_uploading(name: uploading)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary) }
+            }
+        }.accessibilityIdentifier("data.pending.files")
     }
     // Extracted from composer so SwiftUI Debug builds keep DataThreadView.composer's stack frame small (#2412)
     /// Always on: its state and the one tap that stops it, or starts it again. A line of its own: beside the model, the mic, + and Send it left the model's name no room.
@@ -3324,11 +3329,11 @@ struct DataThreadView: View {
             let (what, stops) = client.voice.always ? (client.voice.alwaysPaused.isEmpty && !client.voice.alwaysWaits ? "Listening" : "Paused", true) : ("Always on", false)
             Button { client.voice.alwaysToggle() } label: {
                 HStack(spacing: 8) {
-                    Rectangle().fill(stops ? (client.voice.alwaysPaused.isEmpty ? BackplaneDesign.bad : BackplaneDesign.dim) : BackplaneDesign.faint).frame(width: 8, height: 8)
-                    Text(Tr.t(what)).dui(13).foregroundStyle(BackplaneDesign.dim)
+                    Image(systemName: stops ? "waveform" : "waveform.slash").foregroundStyle(stops && client.voice.alwaysPaused.isEmpty ? Kit.bad : Kit.secondary)
+                    Text(Tr.t(what)).foregroundStyle(Kit.secondary)
                     Spacer(minLength: 8)
-                    Text(Tr.t(stops ? "Stop" : "Listen")).dui(13, weight: .semibold).foregroundStyle(stops ? BackplaneDesign.bad : BackplaneDesign.accent)
-                }.padding(.horizontal, 12).frame(minHeight: 44).dbox(fill: BackplaneDesign.panel).contentShape(Rectangle())
+                    Text(Tr.t(stops ? "Stop" : "Listen")).fontWeight(.semibold).foregroundStyle(stops ? Kit.bad : Kit.accent)
+                }.font(Kit.TypeRole.meta).dTapArea(height: 32)
             }.buttonStyle(.plain).accessibilityIdentifier("voice.always")
         }
     }
@@ -3336,20 +3341,20 @@ struct DataThreadView: View {
     @ViewBuilder private var modelIcon: some View {
         if client.has("picker") || thread?.chip.isEmpty == false {
             let pv = (thread?.provider).flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
-            modelChip(AnyView(Group { if pv.isEmpty { Image(systemName: "sparkles").font(.system(size: 15)).foregroundStyle(BackplaneDesign.dim) } else { ProviderMark(provider: pv, size: 18) } }
-                .frame(width: ComposerShape.item, height: ComposerShape.item).dbox(fill: BackplaneDesign.panel)
-                .accessibilityElement(children: .ignore).accessibilityLabel(streamed(Tr.ios_model_label(model: DThread.modelChip(chip))))), square: true)
+            modelChip(AnyView(ConversationModelMark(provider: pv, context: thread?.ctxPct, held: thread?.memory?.state == "held")
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(streamed(Tr.ios_model_label(model: DThread.modelChip(chip)) + (thread?.ctxPct.map { ", " + Tr.android_ctx_pct(pct: String($0)) } ?? "")))), square: true)
         }
     }
     @ViewBuilder private var modelButton: some View {
         if client.has("picker") || thread?.chip.isEmpty == false {
             let pv = (thread?.provider).flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
             let modelLabel = DThread.modelChip(chip)
-            modelChip(AnyView(HStack(spacing: 6) {
-                if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
-                ComposerModelLabel(label: modelLabel, resetAt: thread?.chipResetAt ?? 0, short: shape.row)
+            modelChip(AnyView(HStack(spacing: 2) {
+                ConversationModelMark(provider: pv, context: thread?.ctxPct, held: thread?.memory?.state == "held")
+                ComposerModelLabel(label: modelLabel, resetAt: thread?.chipResetAt ?? 0, short: true)
             }
-            .padding(.horizontal, 10).frame(minHeight: ComposerShape.item).dbox(fill: BackplaneDesign.panel)))
+            .padding(.trailing, 8).frame(minHeight: ComposerShape.item)))
         }
     }
     /// A tap opens the full picker; held, the favorites come up under the same finger (FavoriteModelsMenu.swift).
@@ -3365,11 +3370,10 @@ struct DataThreadView: View {
         let mic = voice && (!shape.swaps || blank || on || client.voice.holding == id)
         let send = !shape.swaps || !blank || running || !voice
         return AnyView(
-            HStack(spacing: ComposerShape.gap) {
+            HStack(spacing: 0) {
                 if mic {
                     // a tap starts or stops; held (0.4 s) it is hold-to-talk: letting go stops, and the message goes once its last words are in
-                    Image(systemName: on ? "mic.fill" : "mic").font(.system(size: 16)).foregroundStyle(on ? BackplaneDesign.bad : BackplaneDesign.dim)
-                        .frame(width: ComposerShape.item, height: ComposerShape.item).dbox(fill: BackplaneDesign.panel).dTapSquare(ComposerShape.item)
+                    ConversationRoundLabel(symbol: on ? "mic.fill" : "mic", tint: on ? Kit.bad : Kit.secondary).dTapSquare(ComposerShape.item)
                         .onTapGesture { micPress() }
                         .onLongPressGesture(minimumDuration: 0.4, perform: { if !on, micPress() { client.voice.holding = id } }, onPressingChanged: { pressing in
                             if pressing { client.voice.holding = nil } // one whose view went away was never let go
@@ -3377,14 +3381,18 @@ struct DataThreadView: View {
                         })
                         .accessibilityAddTraits(.isButton).accessibilityLabel(streamed(Tr.t(on ? "Stop dictation" : "Dictate"))).accessibilityIdentifier("data.mic")
                 }
-                if running && blank {
-                    Button { Task { await client.interrupt(id) } } label: { Image(systemName: "stop.fill").frame(width: 16) }
-                        .buttonStyle(DButton(danger: true, height: ComposerShape.item)).accessibilityLabel(Tr.t("Stop")).accessibilityIdentifier("thread.send")
-                } else if send {
+                if running && (blank || shape.swaps) {
+                    Button { Haptics.impact(.medium); Task { await client.interrupt(id) } } label: { ConversationRoundLabel(symbol: "stop.fill", look: .stop).dTapSquare(ComposerShape.item) }
+                        .buttonStyle(.plain).accessibilityLabel(Tr.t("Stop")).accessibilityIdentifier(blank ? "thread.send" : "thread.stop")
+                }
+                if !(running && blank), send {
                     let command = client.commandOf(text)
                     let word = command.map { Tr.t($0.label) } ?? (planPrimary ? Tr.k("gpui.mgmt.plan.tab") : Tr.t("Send"))
-                    Button { self.send() } label: { if command == nil, !planPrimary { Image(systemName: "arrow.up").frame(width: 16) } else { Text(streamed(word)) } }
-                        .buttonStyle(DButton(primary: true, height: ComposerShape.item)).disabled(blank || !uploading.isEmpty || photoPress != nil)
+                    Button { self.send() } label: {
+                        if command == nil, !planPrimary { ConversationRoundLabel(symbol: "arrow.up", look: .filled).dTapSquare(ComposerShape.item) }
+                        else { ConversationSendWord(word: streamed(word)).dTapArea(height: ComposerShape.item) }
+                    }
+                        .buttonStyle(.plain).disabled(blank || !uploading.isEmpty || photoPress != nil)
                         .accessibilityLabel(streamed(word)).accessibilityIdentifier("thread.send")
                 }
             }.fixedSize().dChromeCap()
@@ -3424,22 +3432,14 @@ struct DataThreadView: View {
                     }.accessibilityIdentifier("data.thread.ctx")
                 }
             } label: {
-                Image(systemName: "plus").font(.system(size: 16, weight: .medium)).foregroundStyle(planActive ? borderColor : BackplaneDesign.dim)
-                    .frame(width: ComposerShape.item, height: ComposerShape.item).dbox(planActive ? borderColor : BackplaneDesign.line, fill: BackplaneDesign.panel)
+                Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(planActive ? borderColor : Kit.secondary)
+                    .frame(width: ComposerShape.item, height: ComposerShape.item)
                     .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
             }
             .menuOrder(.fixed)
             .padding(-max(0, 44 - ComposerShape.item) / 2) // (outside: a Menu takes presses in its own bounds only, so a dTapSquare in its label ends at the drawn box)
             .accessibilityLabel(Tr.t("Attach pictures")).accessibilityIdentifier("data.attach")
         )
-    }
-    private func composerActions(_ pm: DPlanMode?, planActive: Bool, borderColor: Color, planPrimary: Bool) -> AnyView {
-        AnyView(HStack(spacing: ComposerShape.gap) {
-            plusMenu(pm, planActive: planActive, borderColor: borderColor)
-            modelButton
-            Spacer(minLength: 4)
-            composerButtons(planPrimary: planPrimary)
-        }.dChromeCap())
     }
     private var turnRuns: Bool { thread?.state == "working" }
     // (offline, the kept row may be about a turn another device has gone past)
@@ -3466,7 +3466,7 @@ struct DataThreadView: View {
                     }.buttonStyle(.plain).accessibilityHint(Tr.t("Use the suggestion")).accessibilityIdentifier("data.suggest")
                     Button { client.suggestAway.put(id, thread?.suggest ?? "") } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(BackplaneDesign.dim).frame(width: 40, height: 40) }
                         .buttonStyle(.plain).accessibilityLabel(Tr.t("Dismiss")).accessibilityIdentifier("data.suggest.drop")
-                }.fixedSize(horizontal: false, vertical: true).padding(.leading, 8).dbox()
+                }.fixedSize(horizontal: false, vertical: true)
             }
         })
     }
@@ -3486,7 +3486,7 @@ struct DataThreadView: View {
                 client.dropReply(id)
             } label: { Image(systemName: "xmark").font(.system(size: 11, weight: .bold)).foregroundStyle(BackplaneDesign.dim).frame(width: 44, height: 44).contentShape(Rectangle()) }
                 .buttonStyle(.plain).accessibilityLabel(Tr.t("Cancel reply")).accessibilityIdentifier("data.reply.drop")
-        }.fixedSize(horizontal: false, vertical: true).padding(.trailing, 2).dbox(fill: BackplaneDesign.panel)
+        }.fixedSize(horizontal: false, vertical: true)
     }
     @discardableResult private func micPress() -> Bool {
         let at = ComposerHandle.view.map { VoiceEdit.chars(text, utf16: $0.selectedRange.location) } ?? VoiceEdit.count(text)

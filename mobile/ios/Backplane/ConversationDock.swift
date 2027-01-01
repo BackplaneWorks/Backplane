@@ -72,7 +72,7 @@ struct ConversationModelMark: View {
                     .stroke(color, style: StrokeStyle(lineWidth: 2, lineCap: .round)).rotationEffect(.degrees(-90))
             }
         }
-        .frame(width: 36, height: ComposerShape.item)
+        .frame(width: ComposerShape.item, height: ComposerShape.item)
     }
 }
 
@@ -128,3 +128,6 @@ struct ConversationFullDraft: View {
         }
     }
 }
+
+/// The row's own text view, while the full-screen draft's is the one in use.
+final class ComposerKeep { weak var view: UITextView? }

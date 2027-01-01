@@ -7660,3 +7660,10 @@ routine.zone.unknown = タイムゾーン「{zone}」が見つかりません。
 settings.update.unchecked = まだ更新を確認していません。
 
 settings.restore.skipped = 無効な設定または未対応の設定があったため、{count} 件をスキップしました。
+
+# ---- conversation: the line over the composer (iOS) ----
+conversation.message.model = {model}にメッセージ
+conversation.line.queued = {n, plural, other {待機中 #件}}
+conversation.line.refused = {n, plural, other {#件のメッセージを送信できませんでした}}
+conversation.line.context = コンテキスト使用率 {pct}%
+conversation.line.hint = 待機中のメッセージ、バックグラウンド作業、計画、コンテキストを表示

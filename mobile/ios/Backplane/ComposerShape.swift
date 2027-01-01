@@ -17,7 +17,7 @@ struct ComposerShape: Equatable {
     /// A button's or an empty field's height. The press area is 44 (`dTapSquare`): the row's padding and the gaps are its other 4 pt.
     static let item: CGFloat = 40, gap: CGFloat = 4, pad: CGFloat = 2
     /// The line over it, when there is one.
-    static let line: CGFloat = 32
+    static let line: CGFloat = 36
 
     static func room(_ width: CGFloat) -> Room { width >= chipWidth ? .wide : width >= markWidth ? .medium : .narrow }
 

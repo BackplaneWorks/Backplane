@@ -7440,6 +7440,11 @@ viewer.live.watch	Watch	見る	Ver
 routine.zone.unknown	Unknown time zone “{zone}”. Choose a different time zone.	タイムゾーン「{zone}」が見つかりません。別のタイムゾーンを選んでください。	No se reconoce la zona horaria «{zone}». Elige otra zona horaria.
 settings.update.unchecked	No update check yet.	まだ更新を確認していません。	Aún no se han buscado actualizaciones.
 settings.restore.skipped	Some settings were invalid or unsupported. Entries skipped: {count}.	無効な設定または未対応の設定があったため、{count} 件をスキップしました。	Algunos ajustes no eran válidos o compatibles. Se omitieron {count} entradas.
+conversation.message.model	Message {model}	{model}にメッセージ	Mensaje para {model}
+conversation.line.queued	{n, plural, one {# queued} other {# queued}}	{n, plural, other {待機中 #件}}	{n, plural, one {# en cola} other {# en cola}}
+conversation.line.refused	{n, plural, one {# message was not sent} other {# messages were not sent}}	{n, plural, other {#件のメッセージを送信できませんでした}}	{n, plural, one {# mensaje sin enviar} other {# mensajes sin enviar}}
+conversation.line.context	Context {pct}% full	コンテキスト使用率 {pct}%	Contexto al {pct} %
+conversation.line.hint	Shows the queue, background work, plan and context	待機中のメッセージ、バックグラウンド作業、計画、コンテキストを表示	Muestra la cola, el trabajo en segundo plano, el plan y el contexto
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11791,4 +11796,16 @@ settings.restore.skipped	Some settings were invalid or unsupported. Entries skip
 
     /// settings.restore.skipped = Some settings were invalid or unsupported. Entries skipped: {count}.
     static func settings_restore_skipped(count: String) -> String { f("settings.restore.skipped", ["count": count]) }
+
+    /// conversation.message.model = Message {model}
+    static func conversation_message_model(model: String) -> String { f("conversation.message.model", ["model": model]) }
+
+    /// conversation.line.queued = {n, plural, one {# queued} other {# queued}}
+    static func conversation_line_queued(n: Int) -> String { f("conversation.line.queued", ["n": String(n)]) }
+
+    /// conversation.line.refused = {n, plural, one {# message was not sent} other {# messages were not sent}}
+    static func conversation_line_refused(n: Int) -> String { f("conversation.line.refused", ["n": String(n)]) }
+
+    /// conversation.line.context = Context {pct}% full
+    static func conversation_line_context(pct: String) -> String { f("conversation.line.context", ["pct": pct]) }
 }
