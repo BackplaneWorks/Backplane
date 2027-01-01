@@ -57,11 +57,31 @@ trap 'exit 130' INT TERM
 check_sim() {
   [ ! -s "$HUNG" ] || { sed "s/^/HUNG $type: /" "$HUNG"; exit 75; }
 }
+# Keep machine paths out of the public job log. Only this disposable app's
+# console, stack and recent messages are relevant, never the Mac's system log.
+excerpt() {
+  LC_ALL=C sed -E 's@/(Users|Volumes|private|opt|var|home)/[^[:space:]]+@<path>@g; s@^@  @' | cut -c1-300
+}
 fail() {
   check_sim
   echo "FAIL $*"
-  [ ! -f "$OUT" ] || tail -n 15 "$OUT" | cut -c1-200
+  if [ -s "$OUT" ]; then tail -n 15 "$OUT" | excerpt; else echo "No app console output"; fi
   exit 1
+}
+# Best effort only. Never use sim() here: a failure to diagnose an app hang
+# must not turn it into a retryable Simulator timeout.
+diagnose_timeout() {
+  echo "App sample for $type, $what (pid $P)"
+  if lim 15 sample "$P" 2 10 -file "$W/sample" >/dev/null 2>&1 && [ -s "$W/sample" ]; then
+    # Start with the main thread. Omit the process header and binary paths.
+    awk '/^Call graph:/ {show=1} /^(Total number|Sort by|Binary Images:)/ {exit} show' "$W/sample" | head -n 120 | excerpt
+  else
+    echo "App sample unavailable"
+  fi
+  echo "Recent Simulator log for pid $P"
+  lim 10 xcrun simctl spawn "$U" log show --last 3m --style compact --predicate "processIdentifier == $P" > "$W/messages" 2>/dev/null ||
+    echo "Simulator log unavailable or incomplete"
+  tail -n 30 "$W/messages" | excerpt
 }
 # A living process can be stuck. Require a new message from the main actor.
 await_line() {
@@ -71,6 +91,7 @@ await_line() {
     [ "$(grep -Fc "$1" "$OUT")" -gt "$2" ] && return
     sleep 0.5; i=$((i + 1))
   done
+  diagnose_timeout
   fail "$type, $what: timed out waiting for $1"
 }
 for type in "$@"; do
