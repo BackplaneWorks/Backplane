@@ -330,7 +330,7 @@ impl Hub {
     pub async fn start(cfg: Cfg, presenter: Arc<dyn Presenter>) -> Result<Arc<Hub>> {
         #[cfg(test)]
         crate::proc::enable_test_mode();
-        let store = Store::open(&cfg.home.join("events.jsonl"))?;
+        let store = Store::open_journaled(&cfg.home.join("events.jsonl"))?;
         let found = Found::of(&store); // before this start writes anything of its own
         crate::startup::mark("store indexed");
         crate::prefold::take(&store);
