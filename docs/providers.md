@@ -39,6 +39,17 @@ The default agent (Settings › Agents › Provider) when it is installed. Other
 "connected" that Settings › Accounts shows), else the first installed one. A thread no agent has answered yet that is on an agent that is not
 installed moves to that agent once the check finds it. A thread with a conversation keeps its agent: its picker says the agent is missing.
 
+## Changing the speed in a Codex conversation
+
+`codex exec resume` keeps the service tier a conversation was started with and has no way to change it (checked with 0.167.0 and 0.180.0; asked upstream in
+openai/codex#71970). `codex exec fork` has one. So when the speed chosen in Backplane is not the one Codex saved in the conversation, the next turn goes on in
+a fork: the thread and its whole history stay, the Codex session id under it is a new one, and its token totals count on. The fork has a prompt cache key of
+its own, so the first turn after a change may find less of the conversation in the cache. Turns at an unchanged speed resume as before
+(`native/host/src/agents/providers/codex_tier.rs`).
+
+Normal means Normal: a `service_tier` of fast or ultrafast in Codex's own config (its `/fast` writes one there) does not apply to a model whose speed Backplane
+offers. Another tier there, such as flex, does.
+
 ## What a company's policy takes from each agent
 
 A Backplane Enterprise policy can take away the shell, file writes, web search and web fetch. Backplane passes that to each agent by the agent's

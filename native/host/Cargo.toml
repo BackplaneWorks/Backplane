@@ -83,6 +83,7 @@ crc32fast = "1.5" # already in the tree through flate2: mech.list's POSIX cksum
 unicode-normalization = "0.1.26" # a typed name finds the file in the Mac's spelling too (files/find_score.rs; MIT/Apache-2.0)
 encoding_rs = "0.8" # Altium's 8-bit strings written on a Chinese Windows: GBK (code page 936)
 trash = "5" # the explorer's Delete to Trash (MIT): FreeDesktop trash, Finder, Recycle Bin — recoverable, never remove_dir_all
+memchr = "2" # the line scan of a Codex rollout, which can be a gigabyte (codex_tier.rs)
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -95,7 +96,6 @@ tikv-jemallocator = "0.6" # the hub's heap (src/alloc.rs)
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
-memchr = "2" # binary marker scan in devprof_gate_tests
 
 [build-dependencies]
 cc = "1"

@@ -1456,7 +1456,7 @@ impl UnsavedOutput {
 }
 
 struct Actor {
-    hist_ends: Arc<HistEnds>, /** the Stops there were when the command being handled began (`HistEnds::stop_gen`) */ stops_then: u64, /** a Stop ended the last start while it chose its login */ cut: bool, /** a Stop stands behind the message being handled */ late: bool, /** its effort and speed, as they were when it was taken in */ dials: Option<(String, String)>, /** the person's messages a Stop took back before an agent got them, and whether each was still in the queue: `interrupt` names them */ back: Vec<(String, bool)>,
+    hist_ends: Arc<HistEnds>, /** the Stops there were when the command being handled began (`HistEnds::stop_gen`) */ stops_then: u64, /** a Stop ended the last start while it chose its login */ cut: bool, /** a Stop stands behind the message being handled */ late: bool, /** its effort and speed, as they were when it was taken in */ dials: Option<(String, String)>, /** the effort and speed of the last start: a second one for the same message is made with them, whatever was chosen since */ ran: Option<(String, String)>, /** the person's messages a Stop took back before an agent got them, and whether each was still in the queue: `interrupt` names them */ back: Vec<(String, bool)>,
     /** the hand-overs the turn being started takes along: put back when a Stop ends its start */ owed: Vec<(String, String)>,
     /// The reply of the command being handled, until it is sent: sent early (the events are durable) when the turn has to wait for the earlier turn's end capture, so the caller is not held for it
     early: Option<oneshot::Sender<Result<(), String>>>,
@@ -1741,7 +1741,7 @@ async fn suggests(ag: &Agents, th: &str, by_person: bool, prog: &std::path::Path
 }
 
 impl Actor {
-    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { typed: Default::default(), mode_asked: vec![], into: false, stop_owed: vec![], output_owed: Default::default(), drain: None, tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
+    fn new(ag: Arc<Agents>, th: String) -> Actor { Actor { typed: Default::default(), mode_asked: vec![], into: false, stop_owed: vec![], output_owed: Default::default(), drain: None, tools: Default::default(), stops_then: 0, cut: false, late: false, dials: None, ran: None, back: vec![], owed: vec![], early: None, wt_job: None, hist_ends: ag.ends_of(&th), hist_tx: None, hist_started: false, person: false, pressed: false, guess: Default::default(), by_person: false, cx: Cx::new(&th), ag, th, live_proc: None, lines: None, exit: None, pending_stop: None, live: String::new(), live_gen: 0, ahead: String::new(), last_user: String::new(), recent: VecDeque::new(), pacing: None, rid: 0, cwd: String::new(), cmds: cmds::Cmds::new(), sent: VecDeque::new(), wait: String::new(), given: Default::default(), work_last: false, prog: bg::Prog::default(), heard: Instant::now(), codex: false, prov: String::new(), model: String::new(), runtime: String::new(), next_ride: false, driver: None, asked: HashMap::new(), auto: false, arrive: Default::default(), resumed: String::new(), spawn_in: None, spawn_n: 0, acct_tries: 0, writer_lock_tries: 0, handover: false, limit_seen: None, recall_fresh: false, start: None, relaunch: false, steering: false, interrupt_deadline: None, mcp_disconnected: false, recent_tools: VecDeque::new(), idle_since: None, thinking: ThinkingRun::default(), sched: lines::Sched::default(), task_stops: vec![] } }
 
     /// Whether this actor has zero active work (no running turn, no open/queued/wake commands, no running or
     /// unnotified background tasks, no in-process scheduled cron/wakeup, no pending driver/MCP asks, no Stop
@@ -2136,7 +2136,7 @@ impl Actor {
                 match t {
                     Some(t) if self.cx.running && self.live_proc.is_none() && !t.archived && !t.deleted => {
                         let prev = std::mem::replace(&mut self.steering, true);
-                        self.codex_run(&t, &cwd, &text).await;
+                        self.codex_rerun(&t, &cwd, &text).await;
                         self.steering = prev;
                     }
                     _ => self.writer_lock_tries = 0,
@@ -2498,6 +2498,11 @@ impl Actor {
         match (&self.dials, k) { (Some((e, _)), "effort") => e.clone(), (Some((_, s)), "speed") => s.clone(), _ => w.setting(&format!("{k}.{}", self.th)).to_string() }
     }
 
+    /// The same message started again (a hung start, a busy writer, a lost session): at the effort and speed it was sent with.
+    async fn codex_rerun(&mut self, t: &world::T, cwd: &str, text: &str) {
+        let was = std::mem::replace(&mut self.dials, self.ran.clone()); self.codex_run(t, cwd, text).await; self.dials = was;
+    }
+
     /// Codex.go: one process for this turn (`codex exec`, resumed on the session); persistent drivers (`agy` CLI) reuse a warm process across turns when their launch key is unchanged.
     async fn codex_run(&mut self, t: &world::T, cwd: &str, text: &str) {
         let t_start = Instant::now(); self.cut = false;
@@ -2520,6 +2525,7 @@ impl Actor {
                 self.dial(&w, "speed"),
             )
         };
+        self.ran = Some((effort.clone(), want_speed.clone()));
         if let Err(e) = remake_folder(cwd, &root).await { let (why, kind) = start_failed("codex", &e); self.ag.stats.spawn_failures.fetch_add(1, Relaxed); self.fail(why, kind, &format!("spawn-{now}")).await; return }
         let model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
         self.model = model.clone();
@@ -3780,7 +3786,7 @@ impl Actor {
         if second { self.spawn_in = None; return self.fail_k(say, "hung-start", &act, true, None).await }
         self.commit(vec![json!({"$":"ActivityLogged","thread":self.th,"act":act,"tone":"info","kind":"hung-start","summary":say,"at":now})]).await;
         let was = (std::mem::replace(&mut self.steering, steering), std::mem::replace(&mut self.relaunch, true));
-        self.codex_run(&t, &cwd, &text).await;
+        self.codex_rerun(&t, &cwd, &text).await;
         (self.steering, self.relaunch) = was;
     }
 
@@ -3916,7 +3922,7 @@ impl Actor {
             json!({"$":"ActivityLogged","thread":th,"act":hub_id("ls", now, self.ag.seq()),"tone":"info","kind":"session","summary":"The agent's earlier session is gone, so this message runs in a new session with the recent conversation handed over.","at":now})]).await;
         let mut t = t; t.session.clear();
         let agent_text = if ctx.is_empty() { agent_text } else { format!("{ctx}\n\n{agent_text}") };
-        if self.codex { self.codex_run(&t, &cwd, &agent_text).await } else { self.claude_send(&t, &cwd, &msg, &text, &agent_text, now).await }
+        if self.codex { self.codex_rerun(&t, &cwd, &agent_text).await } else { self.claude_send(&t, &cwd, &msg, &text, &agent_text, now).await }
         true
     }
 

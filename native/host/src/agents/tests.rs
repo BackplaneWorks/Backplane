@@ -2881,6 +2881,7 @@ mod parts;
 mod retry;
 mod compacting;
 mod hung_start;
+mod codex_speed;
 mod agy_held;
 mod not_stored;
 mod stopping;
