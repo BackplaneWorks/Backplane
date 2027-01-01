@@ -254,6 +254,11 @@ pub fn chip() -> &'static str { if style().depth < 0.1 { "panel" } else { "raise
 pub fn dial(k: &str) -> f32 { now().skin.dial(k) }
 pub fn word(k: &str) -> String { let t = now(); let s = &t.skin; match k { "tabs" => s.tabs.clone(), "kit" => s.kit.clone(), "board" => s.board.clone(), "font" => s.font.clone(), "heads" => s.heads.clone(), _ => None }.unwrap_or_default() }
 
+static LIGHT_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_light_now(light: bool) { LIGHT_NOW.store(light, std::sync::atomic::Ordering::Relaxed); }
+/// Live UI surface colour (`panel`) matching the current window's polarity (used by native host layers behind KiCad).
+pub fn surface_color() -> Rgba { color(LIGHT_NOW.load(std::sync::atomic::Ordering::Relaxed), "panel") }
+
 pub fn color(light: bool, name: &str) -> Rgba {
     let t = NOW.read().unwrap_or_else(|e| e.into_inner()); let v = if light { &t.light } else { &t.dark };
     gpui::rgb(v.iter().find(|(k, _)| *k == name).map_or(0xff00ff, |(_, v)| *v))

@@ -1531,6 +1531,7 @@ impl Backplane {
             panel = panel.child(bar);
         }
         let status = st.status.clone();
+        let loading = !st.missing && !status.is_empty();
         self.studio_tick(cx);
         Some(
             panel
@@ -1538,10 +1539,13 @@ impl Backplane {
                     div()
                         .flex_1()
                         .flex()
+                        .flex_col()
+                        .gap_3()
                         .items_center()
                         .justify_center()
                         .min_w_0()
                         .w_full()
+                        .when(loading, |d| d.child(crate::screens::kit::squinner(light, "studio-3d", 24.)))
                         .child(
                             div()
                                 .w_full()

@@ -691,7 +691,7 @@ pub fn tools(app: &mut Backplane, has_page: bool, cx: &mut Context<Backplane>) -
         if has_checks { row = row.child(sep(&l)).child(button(cx, &l, "run-checks", Some("play"), "Run checks", "Run the design's rule checks", "", false, "ui:run-checks")); } // i18n-ok: drawn through trs
     }
     row = row.child(div().flex_1());
-    if st["kicad_busy"] == true { row = row.child(div().text_color(l.c("dim")).child(trs("KiCad is working…"))); }
+    if st["kicad_busy"] == true { row = row.child(div().flex().items_center().gap(px(6.)).text_color(l.c("dim")).child(kit::squinner(l.light, "kicad-busy", 14.)).child(trs("KiCad is working…"))); }
     if !on_show(app, "thread") {
         row = row.child(button(cx, &l, "agent-open", Some("message-square"), "Agent", "The thread", "", false, "ui:thread")); // i18n-ok: drawn through trs
     }

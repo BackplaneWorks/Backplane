@@ -702,7 +702,7 @@ pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool
     if has_thread && attaching && !loading { return div().flex_1().into_any_element(); }
     if has_thread && loading {
         return div().flex_1().flex().justify_center().items_end()
-            .child(div().w_full().max_w(px(930.)).px_4().py_6().text_color(c("dim")).child(trs("Loading…")))
+            .child(div().w_full().max_w(px(930.)).px_4().py_6().flex().items_center().gap_2().text_color(c("dim")).child(super::kit::squinner(light, "onboard", 14.)).child(trs("Loading…")))
             .into_any_element();
     }
     if has_thread {

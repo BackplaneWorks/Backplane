@@ -54,7 +54,7 @@ impl Backplane {
         let mut top = div().w_full().max_w(px(930.)).px_4().pt_3().pb_2().flex().flex_col().gap_1().child(head);
         for l in [string(&v, "meta"), string(&v, "where")].into_iter().filter(|l| !l.is_empty()) { top = top.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(l)); }
         let mut col = div().w_full().flex().flex_col().gap_1();
-        if v.is_null() { col = col.child(div().py_2().text_color(c("dim")).child(crate::i18n::trs("Loading…"))); }
+        if v.is_null() { col = col.child(div().py_2().flex().items_center().gap_2().text_color(c("dim")).child(super::kit::squinner(light, "subview", 14.)).child(crate::i18n::trs("Loading…"))); }
         let more = v["more"].as_u64().unwrap_or(0);
         if more > 0 { col = col.child(div().py_1().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::tf("gpui.subview.more", &[("more", more.into())]))); }
         let es: Vec<Value> = v["entries"].as_array().cloned().unwrap_or_default();

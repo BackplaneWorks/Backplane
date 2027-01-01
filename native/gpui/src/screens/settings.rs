@@ -1662,8 +1662,8 @@ fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn
             .flex().items_center().gap(px(6.)).cursor_default().opacity(0.68).border_1();
         let d = face_of(light, d, b, chosen);
         let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
-        let dot = div().flex_none().size(px(6.)).bg(if b.on { c("on-accent") } else { c("accent") });
-        return d.child(dot).child(crate::ui::icon_label().child(trs(pending))).into_any_element();
+        let spin = super::kit::squinner_colored(&format!("set-pend-{i}-{j}"), 12., if b.on { c("on-accent").into() } else { c("accent").into() }, if b.on { c("on-accent").into() } else { c("dim").into() });
+        return d.child(spin).child(crate::ui::icon_label().child(trs(pending))).into_any_element();
     }
     if let Some(e) = swatch_el(cx, light, i, j, b) { return e }
     let b2 = b.clone();

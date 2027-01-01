@@ -3018,7 +3018,7 @@ impl Render for KicadPane {
         }
         if let Some(words) = self.trouble.clone() {
             let c = |n: &str| crate::theme::color(self.light, n);
-            return crate::ui::with_rect(div().id("kicad-pane"), || "kicad:pane".to_string()).size_full().relative().bg(rgb(0x001023)).px_6().flex().items_center().justify_center()
+            return crate::ui::with_rect(div().id("kicad-pane"), || "kicad:pane".to_string()).size_full().relative().bg(c("panel")).px_6().flex().items_center().justify_center()
                 .child(crate::ui::with_rect(div().id("kicad-trouble"), || "kicad:trouble".to_string()).max_w(px(460.)).text_center().text_color(c("faint")).child(words));
         }
         self.decide(window, cx);
@@ -3047,13 +3047,13 @@ impl Render for KicadPane {
         let pane = cx.entity().downgrade();
         let keys = self.keys;
         let (top, cleared) = (self.toplevel, self.cleared.clone());
+        let starting = say.is_some() && !failed && !again && !asked && !app && !full && !no_kicad(&self.seen_info()) && !no_windows(&self.seen_info());
         // its rect as `kicad:pane` (an e2e judges KiCad's frame against the pane as it is drawn now: a panel, Full size, Full screen change it)
-        crate::ui::with_rect(div().id("kicad-pane"), || "kicad:pane".to_string()).size_full().relative().when(!handoff, |d| d.bg(rgb(0x001023))).track_focus(&focus)
+        crate::ui::with_rect(div().id("kicad-pane"), || "kicad:pane".to_string()).size_full().relative().when(!handoff, |d| d.bg(c("panel"))).track_focus(&focus)
             // the keyboard's outline: always 2 px, coloured only while KiCad has the keyboard, so the editor's container keeps one size
             // (a border that came and went resized KiCad by 4 px at each hand-over: a relayout and repaint each time)
-            // in a warm hand-over the outline is the pane's navy where it would be clear (the picture under it otherwise showed in those 2 px,
-            // then turned navy at the hold's end: a change after KiCad had finished painting, GPU display bp.12.4)
-            .when(!self.fit, |d| d.border_2()).border_color(if keys { c("accent") } else if handoff { Rgba::from(rgb(0x001023)) } else { Rgba { a: 0., ..c("accent") } })
+            // in a warm hand-over the outline is the pane's surface where it would be clear
+            .when(!self.fit, |d| d.border_2()).border_color(if keys { c("accent") } else if handoff { c("panel") } else { Rgba { a: 0., ..c("accent") } })
             .child(canvas(
                 move |b, window, _| {
                     let hb = window.insert_hitbox(b, HitboxBehavior::Normal);
@@ -3085,7 +3085,9 @@ impl Render for KicadPane {
                     });
                 },
             ).size_full())
-            .when_some(say, |d, s| d.child(div().absolute().inset_0().px_6().flex().flex_col().gap_3().items_center().justify_center().text_color(c("faint")).child(div().max_w(px(460.)).text_center().child(s))
+            .when_some(say, |d, s| d.child(div().absolute().inset_0().px_6().flex().flex_col().gap_3().items_center().justify_center().text_color(c("dim"))
+                .when(starting, |d| d.child(crate::screens::kit::squinner(light, "kicad-pane", 24.)))
+                .child(div().max_w(px(460.)).text_center().child(s))
                 .when_some(notice, |d, n| d.child(crate::ui::with_rect(div().id("kicad-notice-start"), || "kicad:notice-start".to_string()).max_w(px(520.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(n)))
                 .when(again, |d| d.child(crate::ui::with_rect(div().id("kicad-open-again"), || "kicad:open-again".to_string()).px_3().py_1().rounded_md().cursor_pointer()
                     .bg(c("accent")).text_color(c("text")).child(crate::i18n::t("gpui.c.kicad.open.again"))

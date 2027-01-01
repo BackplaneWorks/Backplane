@@ -2049,8 +2049,8 @@ mod imp {
                     hInstance: null_mut(),
                     hIcon: null_mut(),
                     hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-                    // #001023 in Win32 COLORREF (`0x00BBGGRR`)
-                    hbrBackground: CreateSolidBrush(0x0023_1000),
+                    // Matte surface (#0d0e10) in Win32 COLORREF (`0x00BBGGRR`)
+                    hbrBackground: CreateSolidBrush(0x0010_0e0d),
                     lpszMenuName: null_mut(),
                     lpszClassName: n.as_mut_ptr(),
                     hIconSm: null_mut(),

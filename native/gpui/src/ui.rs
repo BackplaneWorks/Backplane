@@ -1479,6 +1479,7 @@ impl Backplane {
 impl Render for Backplane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::scale::set(self.local.text_pct); // every text size this frame draws at goes through it (scale.rs)
+        crate::theme::set_light_now(self.light());
         self.nav_see(); // Back and Forward hear what is on show (screens/navhist.rs)
         // the title says where the window is once the hub has said (F4); before that it keeps the start's
         // (not on Linux yet: its e2e scripts and dev-reload.sh find this window by the start's title; they move to WM_CLASS first)
@@ -2312,7 +2313,7 @@ impl Render for Backplane {
                         d.child(div().id("workspace-loading").flex_1().flex().flex_col().items_center().justify_center().gap_3()
                             .child(art::logo(light, 36., "loading-logo"))
                             .child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(18.)).child(startup_title))
-                            .when(waiting, |d| d.child(div().text_color(c("dim")).child(detail))))
+                            .when(waiting, |d| d.child(div().flex().items_center().gap_2().text_color(c("dim")).child(crate::screens::kit::squinner(light, "boot", 16.)).child(detail))))
                     })
                     .when(!has_home && !bot_room && !has_swarm && (!loading || has_thread), |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col().child(self.screens.parts.el(Backplane::timeline_part, StyleRefinement::default().flex_1().min_h_0(), cx))
                         // the viewer out in its own window: Focus viewer and Dock back over the thread's top right, taking no room from the top bar (screens/detach.rs)
