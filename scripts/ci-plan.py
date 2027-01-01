@@ -57,10 +57,10 @@ STACKS = {
 # Our machines, by the labels their runners register with (scripts/runners/setup-*). `backplane` is the CI fleet; a release or signing runner never has it.
 LABELS = {
     "light": ["self-hosted", "linux", "x64", "backplane-light"],
-    "linux": ["self-hosted", "linux", "x64", "backplane"],
+    "linux": ["self-hosted", "linux", "x64", "backplane-trial"],
     "macos": ["self-hosted", "macos", "arm64", "backplane"],
     "ios": ["self-hosted", "macos", "arm64", "backplane-ios"],   # a Mac that takes nothing else of ci.yml: a merge waits for this job, never behind a build
-    "windows": ["self-hosted", "windows", "x64", "backplane"],
+    "windows": ["self-hosted", "windows", "x64", "backplane-trial"],
 }
 # main's own runs ask for this label instead on these systems: a pull request cannot take a machine that was started for main, and ours have both
 MAIN = "backplane-main"
@@ -208,6 +208,8 @@ def main():
     if change is not None and "windows" not in on["host"] + on["gpui"]:
         # the smoke test is the hub and the window on Windows: for its own files, and for code that is Windows'
         todo["windows"] = any(matches(p, "test/windows/**") for p in paths)
+    todo = {k: k in ("host", "windows") for k in todo}   # TRIAL: the hub and the smoke test, on Windows
+    on = {k: ("windows",) for k in on}
     for name, yes in todo.items():
         print("%s=%s" % (name, "true" if yes else "false"))
     for system in ("macos", "windows"):
