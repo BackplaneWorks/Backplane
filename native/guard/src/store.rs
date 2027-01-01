@@ -87,7 +87,7 @@ impl Builds {
     /// One line more in BAD; `.fresh-bad` holds the newest alone, which is all an older watcher reads. The desktop app's own updates write it the same way (appkeep.rs).
     pub fn mark_bad(&self, id: &str, why: &str) { crate::appkeep::mark_bad(&self.0, id, why) }
     /// The one writer of CURRENT in a guarded install: a whole file, renamed over. (Where no guard runs, the desktop app is: appkeep.rs.)
-    pub fn publish(&self, id: &str) { let _ = crate::appkeep::publish(&self.0, id); }
+    pub fn publish(&self, id: &str) -> std::io::Result<()> { crate::appkeep::publish(&self.0, id) }
     /// Refresh `<prefix>/backplane` from `builds/<id>/backplane` under `state.lock`, keeping downgrades disallowed.
     pub fn refresh_guard(&self, id: &str) {
         crate::appkeep::refresh_guard(&self.0, id);
@@ -133,6 +133,15 @@ mod tests {
         assert_eq!(entries, vec!["4321"]);
         b.unpin(4321);
         assert!(!b.0.join(".pins/4321").exists());
+    }
+    #[test] fn current_can_be_published_after_an_obstruction_is_removed() {
+        let t = tmp("retry-current");
+        let b = Builds(t.to_path_buf());
+        fs::create_dir(t.join("CURRENT")).unwrap();
+        assert!(b.publish("v2").is_err());
+        fs::remove_dir(t.join("CURRENT")).unwrap();
+        b.publish("v2").unwrap();
+        assert_eq!(b.current(), "v2");
     }
     #[test] fn refresh_guard_updates_installed_guard_and_skips_uninstalled_or_symlinked_prefix() {
         let name = if cfg!(windows) { "backplane.exe" } else { "backplane" };
