@@ -75,6 +75,8 @@ fn words(v: &str, _: &Ctx) -> bool { line(v) }
 fn jev_model(v: &str, _: &Ctx) -> bool { model_text(v) }
 /// A program's place: found by the hub ("auto"), or a whole path. A path relative to nothing would run whatever a folder happens to hold.
 fn program(v: &str, _: &Ctx) -> bool { v == "auto" || (line(v) && (std::path::Path::new(v).is_absolute() || v.starts_with("~/"))) }
+/// SolidCraft's place may also be its Flatpak's app ID.
+fn solidcraft(v: &str, c: &Ctx) -> bool { program(v, c) || crate::solidcraft::flatpak::IDS.contains(&v) }
 fn folders(v: &str, _: &Ctx) -> bool { v == "none" || (!v.is_empty() && v.len() <= 8000 && sandbox::validate_setting(sandbox::RW, v, &std::path::PathBuf::from(crate::plat::dirs::home_or_empty())).is_ok()) }
 fn lan_ip(v: &str, _: &Ctx) -> bool { v == "off" || v.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| !ip.is_unspecified() && !ip.is_loopback()) }
 fn chord(v: &str, _: &Ctx) -> bool { v == "none" || v == "default" || (v.len() <= 60 && line(v) && !v.contains(char::is_whitespace)) }
@@ -193,7 +195,7 @@ pub const SPECS: &[Spec] = &[
     // Editors
     text("kicad.path", "KiCad path", E, "auto", PATH_HINT, program).kept(AUTO).does(RUNS).native(),
     text("freecad.path", "FreeCAD path", E, "auto", PATH_HINT, program).kept(AUTO).does(RUNS).native(),
-    text("solidcraft.path", "SolidCraft path", E, "auto", PATH_HINT, program).kept(AUTO).does(RUNS).native(),
+    text("solidcraft.path", "SolidCraft path", E, "auto", "auto, the program's whole path, or its Flatpak's app ID", solidcraft).kept(AUTO).does(RUNS).native(),
     text("tscircuit.path", "tscircuit CLI path", E, "auto", PATH_HINT, program).kept(AUTO).does(RUNS).native(),
     choice(BLENDER, "Blender", E, "auto", &[("auto", "Auto"), ("system", "System"), ("managed", "Managed")]).native().outside(),
     choice("eda.backend", "EDA backend", E, "auto", EDA),
@@ -458,10 +460,10 @@ mod tests {
     }
     #[test] fn values_are_typed() {
         for (k, v) in [("ui.theme", "light"), ("web.enabled", "true"), ("notify.sound.volume", "40"), ("settle.idle.minutes", "0"), ("browser.start", "example.com"), ("task.budget.default_usd", "2.50"), ("task.budget.default_usd", ""),
-            ("quota.stop.weekly_pct", "80%"), ("person.tz", "auto"), ("agent.model", "opus"), ("fallback.chain", "claude,codex/gpt-5"), ("mouse.2d", "kicad;wheel=pan"), ("kicad.path", "/opt/kicad/bin/kicad"), ("kicad.path", "auto"),
+            ("quota.stop.weekly_pct", "80%"), ("person.tz", "auto"), ("agent.model", "opus"), ("fallback.chain", "claude,codex/gpt-5"), ("mouse.2d", "kicad;wheel=pan"), ("kicad.path", "/opt/kicad/bin/kicad"), ("kicad.path", "auto"), ("solidcraft.path", "io.tangencylabs.solidcraft"), ("solidcraft.path", "/opt/sc"),
             ("lan.listen", "192.168.1.4"), ("lan.listen", "off"), ("web.forwarding", "on"), ("notify.quiet", "23:00-06:30"), ("voice.always.words", ""), ("sandbox.profile", "strict"), ("sandbox.rw", "none")] { assert!(ok(k, v), "{k} takes {v:?}") }
         for (k, v) in [("ui.theme", "blue"), ("web.enabled", "maybe"), ("notify.sound.volume", "101"), ("notify.sound.volume", "loud"), ("files.max.mb", "0"), ("files.max.mb", "4001"), ("browser.start", "javascript:alert(1)"), ("task.budget.default_usd", "-1"),
-            ("quota.stop.weekly_pct", "100"), ("agent.model", "gpt-5"), ("agent.model", "a b"), ("fallback.chain", ""), ("fallback.chain", "nobody"), ("mouse.2d", "sideways"), ("kicad.path", "bin/kicad"), ("kicad.path", "/a\n/b"),
+            ("quota.stop.weekly_pct", "100"), ("agent.model", "gpt-5"), ("agent.model", "a b"), ("fallback.chain", ""), ("fallback.chain", "nobody"), ("mouse.2d", "sideways"), ("kicad.path", "bin/kicad"), ("kicad.path", "/a\n/b"), ("kicad.path", "io.tangencylabs.solidcraft"), ("solidcraft.path", "org.example.app"),
             ("lan.listen", "0.0.0.0"), ("lan.listen", "127.0.0.1"), ("lan.listen", "example.com"), ("web.forwarding", "off"), ("notify.quiet", "25:00-06:00"), ("person.tz", "a b"), ("agent.provider", "nobody")] { assert!(!ok(k, v), "{k} refuses {v:?}") }
     }
 

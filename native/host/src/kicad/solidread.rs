@@ -41,7 +41,9 @@ pub fn is_other_cad(p: &str) -> bool {
 }
 /// Hook registered by the hub (`solidcraft::start`) so `solidread` uses the hub's managed runtime + child env
 /// without forcing `bp-plot` (standalone test/plot binary) to link `crate::solidcraft`.
-pub type SolidCraftHook = Box<dyn Fn() -> Option<(std::path::PathBuf, Vec<(&'static str, std::ffi::OsString)>)> + Send + Sync>;
+/// (the program, the arguments before its own, its variables) for a file to read and a folder to write in.
+pub type SolidCraftRun = (std::path::PathBuf, Vec<std::ffi::OsString>, Vec<(&'static str, std::ffi::OsString)>);
+pub type SolidCraftHook = Box<dyn Fn(&std::path::Path, &std::path::Path) -> Option<SolidCraftRun> + Send + Sync>;
 static SOLIDCRAFT_HOOK: std::sync::OnceLock<SolidCraftHook> = std::sync::OnceLock::new();
 #[allow(dead_code)] // bp-plot builds this module without crate::solidcraft
 pub fn set_solidcraft_hook(f: SolidCraftHook) { let _ = SOLIDCRAFT_HOOK.set(f); }
@@ -68,9 +70,9 @@ fn managed_parent(home: Option<&std::path::Path>) -> Option<std::path::PathBuf> 
 }
 
 /// Fallback `solidcraft-cli` lookup + isolated env for `bp-plot` (the hub supplies these via `set_solidcraft_hook`).
-fn solidcraft_cli_and_env(stage: &std::path::Path) -> Option<(std::path::PathBuf, Vec<(&'static str, std::ffi::OsString)>)> {
+fn solidcraft_run(file: &std::path::Path, stage: &std::path::Path) -> Option<SolidCraftRun> {
     if let Some(hook) = SOLIDCRAFT_HOOK.get() {
-        if let Some(res) = hook() { return Some(res) }
+        if let Some(res) = hook(file, stage) { return Some(res) }
     }
     let exe = if cfg!(windows) { "solidcraft-cli.exe" } else { "solidcraft-cli" };
     let env_cli = std::env::var_os("BACKPLANE_SOLIDCRAFT").filter(|v| !v.is_empty()).and_then(|v| {
@@ -95,7 +97,7 @@ fn solidcraft_cli_and_env(stage: &std::path::Path) -> Option<(std::path::PathBuf
         ("SOLIDCRAFT_CONTROL_DIR", data_base.join("control").into_os_string()),
         ("XDG_DATA_HOME", data_base.join("data").into_os_string()),
     ];
-    Some((cli, envs))
+    Some((cli, vec![], envs))
 }
 
 /// Convert `.sc`/`.solidcraft` and non-STEP CAD/mesh files straight to a cached GLB via bounded `solidcraft-cli run` for Mobile/Web 3D viewing.
@@ -132,13 +134,13 @@ fn cad_to_cached_glb(path: &str) -> Option<String> {
     let glb_path = in_dir(&dir, &format!("sc-{hash}.glb"));
     if stepglb::have(&glb_path) { return Some(glb_path) }
     let stage = stepglb::stage(&glb_path, "sc-").ok()?;
-    let Some((cli, sc_env)) = solidcraft_cli_and_env(&stage) else {
+    let Some((cli, before, sc_env)) = solidcraft_run(std::path::Path::new(path), &stage) else {
         let _ = std::fs::remove_dir_all(&stage);
         return None;
     };
     let tmp_glb = stage.join("model.glb");
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, &cli);
-    c.args(["run", "--in", path, "--out"]).arg(&tmp_glb)
+    c.args(before).args(["run", "--in", path, "--out"]).arg(&tmp_glb)
         .envs(sc_env)
         .env("SOLIDCRAFT_NO_TELEMETRY", "1")
         .env("SOLIDCRAFT_UPDATE_CHECK", "0")

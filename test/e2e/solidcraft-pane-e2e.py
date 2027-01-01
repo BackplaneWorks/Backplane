@@ -6,7 +6,9 @@ stand-in agents (BACKPLANE_AGENTS), and a separate GPUI desktop client inside a 
 window manager. Never touches ~/.backplane-gpui-fresh or live user data.
 
 Usage:
-  solidcraft-pane-e2e.py CLIENT_BIN HUB_BIN ASSETS_DIR OUT [--step PATH] [--port PORT] [--display N]
+  solidcraft-pane-e2e.py CLIENT_BIN HUB_BIN ASSETS_DIR OUT [--step PATH] [--port PORT] [--display N] [--flatpak]
+
+--flatpak: no SolidCraft but the Flatpak installed for this user (or system-wide), which the hub must find by itself.
 
 Outputs:
   OUT/video.mp4        30 fps x11grab capture of the isolated Xvfb display
@@ -75,6 +77,7 @@ def main():
     ap.add_argument("--step", default="")
     ap.add_argument("--port", type=int, default=3896)
     ap.add_argument("--display", type=int, default=89)
+    ap.add_argument("--flatpak", action="store_true")
     args = ap.parse_args()
 
     CLIENT = os.path.abspath(args.client_bin)
@@ -88,9 +91,12 @@ def main():
         sys.exit(f"display {DISP} is already in use")
 
     XV, XLIB = find_xvfb()
-    SC_DIR = find_solidcraft_bin_dir()
+    SC_DIR = "" if args.flatpak else find_solidcraft_bin_dir()
+    # (the test's own HOME and XDG_DATA_HOME would hide the user's installation from flatpak)
+    FLATPAK = {"FLATPAK_USER_DIR": os.environ.get("FLATPAK_USER_DIR") or os.path.expanduser("~/.local/share/flatpak")} if args.flatpak else {}
+    SC = args.flatpak or SC_DIR
 
-    if not SC_DIR:
+    if not SC:
         sys.exit("Set SOLIDCRAFT_BIN_DIR to a SolidCraft installation with both programs")
     if os.path.exists(OUT) and os.listdir(OUT):
         sys.exit(f"Use a fresh output directory: {OUT}")
@@ -119,8 +125,8 @@ def main():
     with open(P("proj/docs/notes.txt"), "w") as fh:
         fh.write("SolidCraft E2E test notes\n")
 
-    if SC_DIR:
-        cli = os.path.join(SC_DIR, "solidcraft-cli")
+    if SC:
+        cli = ["flatpak", "run", f"--filesystem={OUT}", "--command=solidcraft-cli", "io.tangencylabs.solidcraft"] if args.flatpak else [os.path.join(SC_DIR, "solidcraft-cli")]
         script_path = P("make_box.json")
         with open(script_path, "w") as fh:
             json.dump(
@@ -135,8 +141,8 @@ def main():
             )
         box_env = dict(os.environ, HOME=P("fakehome"), XDG_CONFIG_HOME=P("fakehome/.config"),
                        XDG_DATA_HOME=P("fakehome/.local/share"), SOLIDCRAFT_SETTINGS_DIR=P("fakehome/.config/solidcraft"),
-                       SOLIDCRAFT_NO_TELEMETRY="1", SOLIDCRAFT_UPDATE_CHECK="0")
-        box_res = subprocess.run([cli, "run", script_path, "--save", P("proj/mech/box.sc"), "--out", P("proj/mech/box.stl")], env=box_env, check=False, capture_output=True, text=True)
+                       SOLIDCRAFT_NO_TELEMETRY="1", SOLIDCRAFT_UPDATE_CHECK="0", **FLATPAK)
+        box_res = subprocess.run([*cli, "run", script_path, "--save", P("proj/mech/box.sc"), "--out", P("proj/mech/box.stl")], env=box_env, check=False, capture_output=True, text=True)
         if box_res.returncode != 0 or not os.path.isfile(P("proj/mech/box.sc")):
             sys.exit(f"failed to build box.sc fixture (rc={box_res.returncode}): {box_res.stderr or box_res.stdout}")
 
@@ -175,7 +181,7 @@ def main():
         {"name": "viewer_show", "arguments": {"kind": "mech", "path": "mech/case.step", "asked": True}},
     ]
     with open(P("mcp_calls.json"), "w") as fh:
-        json.dump(mcp_batch_1 if SC_DIR else mcp_batch_2, fh)
+        json.dump(mcp_batch_1 if SC else mcp_batch_2, fh)
 
     procs = []
     checks = []
@@ -209,7 +215,10 @@ def main():
         XDG_DATA_HOME=P("fakehome/.local/share"),
         SOLIDCRAFT_SETTINGS_DIR=P("fakehome/.config/solidcraft"),
         PATH=":".join(path_parts),
+        **FLATPAK,
     )
+    if args.flatpak:
+        env.pop("BACKPLANE_SOLIDCRAFT", None)
 
     def spawn(cmd, log_name, e=None, cwd=None):
         p = subprocess.Popen(cmd, env=e or env, cwd=cwd, stdout=open(P(log_name), "ab"), stderr=subprocess.STDOUT, start_new_session=True)
@@ -378,7 +387,7 @@ def main():
                 time.sleep(0.5)
             return open(P("fake.log"), errors="replace").read() if os.path.isfile(P("fake.log")) else ""
 
-        if SC_DIR:
+        if SC:
             time.sleep(2.0)
             shot_before = key_shot("key_mcp_before")
             wins_before = [w["wid"] for w in x11_solidcraft_windows() if w["viewable"]]

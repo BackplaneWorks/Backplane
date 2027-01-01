@@ -501,7 +501,7 @@ impl Session {
                 && Self::probe_inspect(c).await.is_none_or(|i| i["dirty"] != false)) { return Ok(()) }
         } }
         let had = inner.client.take();
-        let Some(program) = (seam.cli)() else { return Err("SolidCraft is not installed on this machine yet. Tell the person and offer this link on its own line: [Open Settings › Editors](backplane://settings/cad) (opening a CAD file in the viewer offers the same install). Nothing was done.".into()) };
+        let Some(program) = (seam.cli)() else { return Err(format!("{}. Tell the person and offer this link on its own line: [Open Settings › Editors](backplane://settings/cad) (opening a CAD file in the viewer offers the same install). Nothing was done.", crate::solidcraft::runtime::unusable().unwrap_or("SolidCraft is not installed on this machine yet".into()))) };
         let _ = std::fs::create_dir_all(&self.dir);
         let spawn = Spawn { program, mode: want.clone(), allow: vec![self.root.clone(), self.dir.clone()], env: self.env.clone() };
         let c = Client::start(&spawn, START).await?;
@@ -797,7 +797,11 @@ impl Session {
                 Err(why) => return fail(json!({"error":why})),
             }
         }
+        let sandboxed = inner.client.as_ref().is_some_and(|c| crate::solidcraft::flatpak::sandboxed(&c.program));
         for p in &touched {
+            if sandboxed && ![&self.root, &self.dir].iter().any(|d| crate::solidcraft::embed::path_under(p, &d.to_string_lossy())) {
+                return fail(json!({"error": format!("{}. Nothing was done.", crate::solidcraft::flatpak::unseen(p))}));
+            }
             if !std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file()) {
                 if let Err(why) = crate::files::fm::check_win_under(&self.root, p) {
                     return fail(json!({"error": why}));

@@ -1,6 +1,7 @@
 //! One `solidcraft-cli mcp` child and the JSON-RPC it speaks on stdio (one message per line). Replies are routed by id from a reader
 //! task, so a caller that goes away (its turn interrupted) or runs out of time never leaves a half-read line for the next one: the late
 //! reply is read and dropped. stderr is kept (its last lines) to say why a child died.
+use crate::solidcraft::flatpak;
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::PathBuf, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc, Mutex as StdMutex}, time::Duration};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, process::{Child, ChildStdin}, sync::oneshot};
@@ -39,6 +40,8 @@ type Waiting = Arc<StdMutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
 pub struct Client {
     child: StdMutex<Option<Child>>,
+    /// The process group to end with it: a Flatpak's program runs on when only `flatpak run` is killed.
+    group: Option<u32>,
     /// None: the child was asked to end (`close`)
     stdin: tokio::sync::Mutex<Option<ChildStdin>>,
     waiting: Waiting,
@@ -56,17 +59,19 @@ const MAX_LINE: usize = 64 << 20; // a screenshot's base64 rides in one line
 
 impl Client {
     /// Starts the child and does the MCP handshake. Err: why it could not be started or did not answer.
-    pub async fn start(s: &Spawn, init_budget: Duration) -> Result<Client, String> { Self::start_with(s, init_budget, |_| {}).await }
-    /// [`Client::start`], with a last word on the command (a render's child ends with the hub).
-    pub async fn start_with(s: &Spawn, init_budget: Duration, last: impl FnOnce(&mut tokio::process::Command)) -> Result<Client, String> {
-        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &s.program);
-        c.args(args(s)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
+    pub async fn start(s: &Spawn, init_budget: Duration) -> Result<Client, String> { Self::start_with(s, init_budget, false, |_| {}).await }
+    /// [`Client::start`], with a last word on the command. `ends`: the child ends with the hub (a render's).
+    pub async fn start_with(s: &Spawn, init_budget: Duration, ends: bool, last: impl FnOnce(&mut tokio::process::Command)) -> Result<Client, String> {
+        let run = flatpak::launch(&s.program, &flatpak::Start { env: &s.env, dirs: &s.allow, ends, ..Default::default() });
+        let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &run.program);
+        c.args(&run.args).args(args(s)).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
         // SolidCraft defaults to a small core list. Keep save, open, export and the rest discoverable too.
         c.env("SOLIDCRAFT_MCP_ALL_TOOLS", "1");
         // never a window on the person's screen from the hub's own environment: a headless session draws on a headless GPU device
         c.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").env_remove("SOLIDCRAFT_CONTROL_PORT");
-        for (k, v) in &s.env { c.env(k, v); }
+        for (k, v) in &run.env { c.env(k, v); }
         if let Mode::Bridged { token, .. } = &s.mode { c.env("SOLIDCRAFT_CONTROL_TOKEN", token); }
+        if run.sandboxed { crate::plat::proc::own_group_tokio(&mut c); }
         last(&mut c);
         // (a program written a moment ago, an install just unpacked, can be "text file busy" while another thread forks: tried again)
         let mut tries = 0;
@@ -75,6 +80,7 @@ impl Client {
             Err(e) if e.raw_os_error() == Some(26) && tries < 20 => { tries += 1; tokio::time::sleep(Duration::from_millis(25)).await }
             Err(e) => return Err(format!("{} could not be started: {e}", s.program.display())),
         } };
+        let group = child.id().filter(|_| run.sandboxed);
         let (stdin, stdout, stderr) = (child.stdin.take().ok_or("no stdin")?, child.stdout.take().ok_or("no stdout")?, child.stderr.take().ok_or("no stderr")?);
         let waiting: Waiting = Default::default(); let gone = Arc::new(AtomicBool::new(false)); let errs = Arc::new(StdMutex::new(String::new()));
         { let (w, g) = (waiting.clone(), gone.clone());
@@ -94,7 +100,7 @@ impl Client {
             let mut r = BufReader::new(stderr).lines();
             while let Ok(Some(l)) = r.next_line().await { let mut s = e.lock().unwrap(); s.push_str(&l); s.push('\n'); if s.len() > STDERR_KEEP { let cut = s.len() - STDERR_KEEP; let cut = (cut..s.len()).find(|i| s.is_char_boundary(*i)).unwrap_or(s.len()); s.drain(..cut); } }
           }); }
-        let mut cl = Client { program: s.program.clone(), child: StdMutex::new(Some(child)), stdin: tokio::sync::Mutex::new(Some(stdin)), waiting, next: AtomicU64::new(1), gone, stderr: errs, mode: s.mode.clone(), instructions: String::new() };
+        let mut cl = Client { program: s.program.clone(), child: StdMutex::new(Some(child)), group, stdin: tokio::sync::Mutex::new(Some(stdin)), waiting, next: AtomicU64::new(1), gone, stderr: errs, mode: s.mode.clone(), instructions: String::new() };
         let init = cl.request("initialize", json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"backplane","version":crate::build_version::VERSION}}), init_budget).await
             .map_err(|e| format!("the SolidCraft MCP server did not start: {}", say(&e)))?;
         cl.instructions = init.pointer("/instructions").and_then(Value::as_str).unwrap_or("").to_string();
@@ -141,12 +147,14 @@ impl Client {
         self.gone.store(true, Ordering::SeqCst);
         drop(self.stdin.lock().await.take());
         let child = self.child.lock().unwrap().take();
-        if let Some(mut c) = child { if tokio::time::timeout(limit, c.wait()).await.is_err() { crate::proc::kill_and_reap(c) } }
+        if let Some(mut c) = child { if tokio::time::timeout(limit, c.wait()).await.is_err() { self.end_group(); crate::proc::kill_and_reap(c) } }
     }
+    /// (Only while the child is not reaped: its pid, the group's number, is still its own.)
+    fn end_group(&self) { if let Some(g) = self.group { crate::plat::proc::kill_group(g, crate::plat::proc::KILL); } }
     /// Kills the child (a stalled kernel never ends by itself) and reaps it.
-    pub fn kill(&self) { if let Some(c) = self.child.lock().unwrap().take() { crate::proc::kill_and_reap(c) } self.gone.store(true, Ordering::SeqCst); self.waiting.lock().unwrap().clear(); }
+    pub fn kill(&self) { if let Some(c) = self.child.lock().unwrap().take() { self.end_group(); crate::proc::kill_and_reap(c) } self.gone.store(true, Ordering::SeqCst); self.waiting.lock().unwrap().clear(); }
 }
-impl Drop for Client { fn drop(&mut self) { if let Some(mut c) = self.child.lock().unwrap().take() { let _ = c.start_kill(); if tokio::runtime::Handle::try_current().is_ok() { crate::proc::kill_and_reap(c) } } } }
+impl Drop for Client { fn drop(&mut self) { if let Some(mut c) = self.child.lock().unwrap().take() { self.end_group(); let _ = c.start_kill(); if tokio::runtime::Handle::try_current().is_ok() { crate::proc::kill_and_reap(c) } } } }
 
 struct Forget<'a>(&'a Waiting, u64);
 impl Drop for Forget<'_> { fn drop(&mut self) { self.0.lock().unwrap().remove(&self.1); } }

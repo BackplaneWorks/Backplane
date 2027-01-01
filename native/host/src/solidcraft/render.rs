@@ -34,8 +34,10 @@ pub fn is_png(f: &Path) -> bool { let mut b = [0u8; 8]; std::fs::File::open(f).a
 pub async fn snapshot(cli: &Path, src: &Path, out: &Path, view: &str, w: u32, h: u32, limit: Duration) -> Result<(), String> {
     if !VIEWS.contains(&view) { return Err(format!("unknown view {view}")) }
     let part: PathBuf = out.with_extension(format!("part-{}.png", std::process::id()));
-    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, cli);
-    c.args(args(src, &part, view, w, h)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
+    let mut dirs = super::flatpak::around(src); dirs.extend(out.parent().map(Path::to_path_buf));
+    let run = super::flatpak::launch(cli, &super::flatpak::Start { dirs: &dirs, ends: true, ..Default::default() });
+    let mut c = crate::proc::tokio_cmd(crate::proc::Kind::Local, &run.program);
+    c.args(&run.args).args(args(src, &part, view, w, h)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
         .env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY").kill_on_drop(true);
     super::die_with_hub_tokio(&mut c);
     if let Some(d) = src.parent() { c.current_dir(d); }
@@ -58,7 +60,7 @@ enum One { Views(Vec<Option<String>>), Stalled }
 /// for byte (both draw the model fitted to the view). `limit` is for the file and all pictures together; `Stalled` when it ran out.
 async fn in_one(cli: &Path, env: &[(&'static str, OsString)], src: &Path, outs: &[(String, PathBuf)], w: u32, h: u32, limit: Duration) -> One {
     let spawn = Spawn { program: cli.to_path_buf(), mode: Mode::Headless, allow: src.parent().map(Path::to_path_buf).into_iter().collect(), env: env.to_vec() };
-    let c = match Client::start_with(&spawn, START, |c| { super::die_with_hub_tokio(c); if let Some(d) = src.parent() { c.current_dir(d); } }).await {
+    let c = match Client::start_with(&spawn, START, true, |c| { super::die_with_hub_tokio(c); if let Some(d) = src.parent() { c.current_dir(d); } }).await {
         Ok(c) => c,
         Err(why) => { eprintln!("viewer_render: {why}"); return One::Views(vec![None; outs.len()]) }
     };
