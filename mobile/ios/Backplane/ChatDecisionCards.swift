@@ -130,6 +130,7 @@ struct DataAskCard: View {
     let client: DataClient
     let thread: String
     let entry: DEntry
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var answer = ""
     @State private var selected: Set<String> = []
     @State private var revising = false
@@ -197,7 +198,7 @@ struct DataAskCard: View {
     /// What was asked and what was said, in a line.
     @ViewBuilder private var closed: some View {
         let said = projectedApproval?.outcome ?? closedAnswer
-        Button { withAnimation(Kit.Motion.quick) { reopened.toggle() } } label: {
+        Button { withAnimation(reduceMotion ? nil : Kit.Motion.quick) { reopened.toggle() } } label: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Image(systemName: dismissed ? "minus.circle" : "checkmark.circle").font(.system(size: 12)).foregroundStyle(Kit.tertiary).frame(width: 18)
                 VStack(alignment: .leading, spacing: 1) {
@@ -431,7 +432,7 @@ struct DataAskCard: View {
                 .frame(height: planCut ? Self.planPeek : nil, alignment: .top).clipped()
                 .mask { if planCut { LinearGradient(stops: [.init(color: .black, location: 0.8), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) } else { Rectangle() } }
             if planHeight > Self.planPeek + 40 {
-                Button(streamed(Tr.k(expanded ? "push.card.less" : "push.card.more"))) { withAnimation(Kit.Motion.quick) { expanded.toggle() } }
+                Button(streamed(Tr.k(expanded ? "push.card.less" : "push.card.more"))) { withAnimation(reduceMotion ? nil : Kit.Motion.quick) { expanded.toggle() } }
                     .buttonStyle(.plain).dui(14, weight: .semibold).foregroundStyle(Kit.accent).dTapArea(height: 28).accessibilityIdentifier("data.ask.expand")
             }
             if revising && ask.revise {
@@ -456,7 +457,7 @@ struct DataAskCard: View {
     @ViewBuilder private func planOtherButtons(_ ask: DAsk, _ others: [DOption]) -> some View {
         ForEach(others) { optionButton($0) }
         if ask.revise {
-            Button(Tr.k("gpui.ask.plan.revise")) { withAnimation(Kit.Motion.quick) { revising = true } }
+            Button(Tr.k("gpui.ask.plan.revise")) { withAnimation(reduceMotion ? nil : Kit.Motion.quick) { revising = true } }
                 .buttonStyle(KitButton(wide: true)).accessibilityIdentifier("data.ask.revise")
         }
     }

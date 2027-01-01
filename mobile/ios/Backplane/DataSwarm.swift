@@ -901,7 +901,9 @@ private struct DataSwarmModelSheet: View {
                             Image(systemName: "xmark.circle.fill").font(.subheadline).foregroundStyle(Kit.tertiary)
                                 .frame(width: Kit.touch, height: Kit.touch)
                                 .contentShape(Rectangle())
-                        }.buttonStyle(.plain)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Tr.k("common.clear"))
                     }
                 }
                 .padding(.horizontal, Kit.Space.medium)

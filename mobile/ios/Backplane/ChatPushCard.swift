@@ -49,6 +49,7 @@ struct DataPushCard: View {
     let thread: String
     let entry: DEntry
     let push: DPush
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
     @State private var openRows: Set<Int> = []
     @State private var openAcked = false
@@ -58,7 +59,7 @@ struct DataPushCard: View {
     private func toggleAck() {
         let next = !isAcked
         if next { openAcked = false }
-        withAnimation(Kit.Motion.quick) { client.pushAck(entry, next) }
+        withAnimation(reduceMotion ? nil : Kit.Motion.quick) { client.pushAck(entry, next) }
     }
     /// A button's link: an address outside Backplane (a pull request, a release) opens in the browser; a thread, a room or a file is the hub's to
     /// resolve (it knows only its own addresses, and said "That link does not open here." to a pull request).
@@ -75,7 +76,7 @@ struct DataPushCard: View {
     // MARK: read
 
     private func receipt(_ first: DPushItem) -> some View {
-        Button { withAnimation(Kit.Motion.quick) { openAcked = true } } label: {
+        Button { withAnimation(reduceMotion ? nil : Kit.Motion.quick) { openAcked = true } } label: {
             HStack(spacing: 8) {
                 Image(systemName: "tray").font(.system(size: 12)).foregroundStyle(Kit.tertiary).frame(width: 18)
                 Text(several ? updates : first.title).dui(13).foregroundStyle(Kit.secondary).lineLimit(1)
@@ -94,7 +95,7 @@ struct DataPushCard: View {
             if several { ForEach(Array(push.items.enumerated()), id: \.offset) { i, item in row(i, item) } }
             else if let item = push.items.first {
                 DPushInline(md: item.titleText, thread: thread, size: 15, bold: true)
-                detail(item, folds: true, open: expanded) { withAnimation(Kit.Motion.quick) { expanded.toggle() } }
+                detail(item, folds: true, open: expanded) { withAnimation(reduceMotion ? nil : Kit.Motion.quick) { expanded.toggle() } }
             }
         }
         .kitCard(padding: 14).padding(.vertical, 4)
@@ -108,7 +109,7 @@ struct DataPushCard: View {
             if !several, let item = push.items.first { origin(item) }
             Spacer(minLength: 0)
             if several {
-                Button(Tr.k(expanded ? "push.card.collapse" : "push.card.expand")) { withAnimation(Kit.Motion.quick) { expanded.toggle() } }
+                Button(Tr.k(expanded ? "push.card.collapse" : "push.card.expand")) { withAnimation(reduceMotion ? nil : Kit.Motion.quick) { expanded.toggle() } }
                     .buttonStyle(.plain).dui(13, weight: .medium).foregroundStyle(Kit.accent).lineLimit(1).dTapArea(height: 24).accessibilityIdentifier("push.expand")
             }
             ackButton
@@ -166,7 +167,7 @@ struct DataPushCard: View {
                 }
             }
             .frame(minHeight: Kit.touch).contentShape(Rectangle())
-            .onTapGesture { if folds { withAnimation(Kit.Motion.quick) { openRows.formSymmetricDifference([i]) } } }
+            .onTapGesture { if folds { withAnimation(reduceMotion ? nil : Kit.Motion.quick) { openRows.formSymmetricDifference([i]) } } }
             .accessibilityAddTraits(folds ? .isButton : [])
             if isOpen { detail(item, folds: false, open: true) {} }
         }.accessibilityElement(children: .contain).accessibilityIdentifier("push.row")
