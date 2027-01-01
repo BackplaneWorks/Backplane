@@ -509,7 +509,7 @@ struct DataThreadsView: View {
 
     @ViewBuilder private var homeContent: some View {
         if role == .detail && inbox {
-            HomeInboxDetail(client: client, door: homeDoor)
+            HomeInboxDetail(client: client, bub: bub, door: homeDoor, newThread: { newThread = client.projects.first { $0.id != Home.chats }?.id ?? Home.chats })
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbarBackground(Kit.ground, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         } else if role == .detail {
