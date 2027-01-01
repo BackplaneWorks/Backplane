@@ -119,6 +119,9 @@ Restore button do that first and go on. When it cannot be seen whether there is 
 work there, its record cannot be read, or git cannot open the thread's worktree), `/restore` alone restores nothing and says so. When one of those files was changed since, nothing is touched: the message names it
 and the folder with the old files, and the next try goes on without them. After a power cut the last steps may be missing from that record.
 
+When a thread's own worktree has lost its `.git`, git takes the folder for a part of the main checkout. Revert, Discard, Stage, Commit, Push and
+`/restore` are then refused and name the folder and the command that mends it, `git -C '<project>' worktree repair`.
+
 "Revert to turn" puts a turn's checkpoint back by the same steps and the same rule; the checkpoint's own message has the line. After a cut
 restore or revert it puts the files back first, too. It writes only what
 differs and has no limit of 50 MB. A file a sparse checkout leaves out is written or removed too when it differs, unless it was changed on disk:
