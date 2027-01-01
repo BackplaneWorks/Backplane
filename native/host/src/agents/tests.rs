@@ -1333,6 +1333,22 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
     assert_eq!(*done.lock().unwrap(), vec![r#"Step("/w", "t1")"#, r#"End("/w")"#, r#"Start("/w", "m2")"#], "captures finish in the order asked");
 }
 
+/// A turn of many quick calls: the next turn waits for its end capture, and that for no more than the step that runs and one for all the others that wait.
+#[tokio::test] async fn an_end_capture_waits_for_one_step_however_many_calls_ended() {
+    let (tx, rx) = mpsc::channel::<(Option<JobGuard>, HistJob)>(256); let done = Arc::new(StdMutex::new(Vec::<HistJob>::new())); let d2 = done.clone();
+    let (began, mut at_work) = mpsc::channel::<()>(64); let go = Arc::new(tokio::sync::Semaphore::new(0)); let g2 = go.clone();
+    let w = tokio::spawn(hist_worker(rx, Duration::from_secs(60), Duration::from_secs(60), move |j| { let (d, b, g) = (d2.clone(), began.clone(), g2.clone()); async move {
+        b.send(()).await.unwrap(); g.acquire().await.unwrap().forget(); d.lock().unwrap().push(j); } }));
+    let step = |c: &str, n: usize| HistJob::Step(c.into(), format!("c{n}"));
+    tx.send((None, HistJob::Start("/w".into(), "m1".into()))).await.unwrap(); at_work.recv().await.unwrap();       // the first capture is slow, and 120 calls end meanwhile
+    for n in 0..120 { tx.send((None, step("/w", n))).await.unwrap(); }
+    tx.send((None, step("/other", 0))).await.unwrap(); tx.send((None, HistJob::End("/w".into()))).await.unwrap(); tx.send((None, HistJob::Start("/w".into(), "m2".into()))).await.unwrap();
+    go.add_permits(1); at_work.recv().await.unwrap();                                                             // c0 runs: a call that ends from here on is not in it
+    for n in 200..203 { tx.send((None, step("/w", n))).await.unwrap(); }
+    drop(tx); go.add_permits(200); w.await.unwrap();
+    assert_eq!(*done.lock().unwrap(), vec![HistJob::Start("/w".into(), "m1".into()), step("/w", 0), step("/other", 0), HistJob::End("/w".into()), HistJob::Start("/w".into(), "m2".into()), step("/w", 200)]);
+}
+
 // ---- a hub on a copy of a log runs no git that writes and resumes no turn (BACKPLANE_COPY=1; the flag is read once per process, so the probe runs in a child) ----
 fn tree(d: &Path) -> Vec<(String, u64)> {
     fn walk(root: &Path, d: &Path, out: &mut Vec<(String, u64)>) { if let Ok(rd) = std::fs::read_dir(d) { for e in rd.flatten() { let p = e.path(); let m = e.metadata().unwrap(); out.push((p.strip_prefix(root).unwrap().to_string_lossy().into_owned(), if m.is_dir() { 0 } else { m.len() })); if m.is_dir() { walk(root, &p, out) } } } }
