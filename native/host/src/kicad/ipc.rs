@@ -1837,6 +1837,7 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
         let plain = check_gui(ty, path, &pro, &msg, &gui.caps);
         if !plain.is_empty() { return Err(plain) }
         if let Some(why) = super::deeplayers::ipc_refused(gui.mode == "blood", &gui.caps, &pro, path, ty, &msg) { return Err(why) }
+        if let Some(why) = super::embed::place_refused(&gui, ty, &msg).await { return Err(why) }
         if !super::known_root(hub, Path::new(&pro).parent().map(|p| p.to_str().unwrap_or("")).unwrap_or(""), "").await { return Err(format!("{path} is not in a project this hub knows")) }
         let setting = hub.setting("kicad.ipc").await.unwrap_or_else(|| "on".into());
         if setting == "off" { let why = "KiCad IPC is turned off in Settings"; log_fallback(hub, thread, why).await; return Err(ks::unavailable(why, &gui.cli)) }
@@ -1924,6 +1925,7 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
     let plain = check(ty, path, &pro, &msg, &env.caps);
     if !plain.is_empty() { return Err(plain) }
     if let Some(why) = super::deeplayers::ipc_refused(super::blood::is_cli(&env.cli), &env.caps, &pro, path, ty, &msg) { return Err(why) }
+    if let Some(why) = super::libguard::place_refused(super::blood::is_cli(&env.cli), &env.caps, ty, &msg) { return Err(why) }
     // the project must lie under a folder the hub knows (a deliberate difference from the JS hub, see the header)
     if !super::known_root(hub, Path::new(&pro).parent().map(|p| p.to_str().unwrap_or("")).unwrap_or(""), "").await { return Err(format!("{path} is not in a project this hub knows")) }
     let setting = hub.setting("kicad.ipc").await.unwrap_or_else(|| "on".into());
