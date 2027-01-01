@@ -174,36 +174,73 @@ async fn recent_tail_bench() {
     }
 }
 
-/// A draw of a changed world with memory paged out before it, as a computer short of memory leaves a hub that was quiet for a while: how long it
-/// takes, how long it keeps the state's lock, and what its threads' time went to. The heap's part needs free swap, and takes at most a third of it.
+/// A hub of its own on `home`, its world booted, and a window on it.
 #[cfg(target_os = "linux")]
-#[tokio::test(flavor = "multi_thread", worker_threads = 6)]
-#[ignore = "a benchmark at live scale: run alone, in an optimized build (the command is at the top of this file)"]
-async fn paged_draw_bench() {
-    let home = crate::plat::tmp::canonical("paged-draw"); fixture(&home);
-    bp_prof::set_slow_ms("bench", 0.0);
-    bp_prof::start(bp_prof::Config { app: "bench", home: home.to_path_buf(), commit: "bench".into(), dirty: false, interval: Duration::from_secs(86_400), scale: None });
+async fn open_hub(home: &std::path::Path) -> (Arc<Hub>, Window) {
     let screen = Recent::new();
     let cfg = Cfg { home: home.to_path_buf(), version: "1".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
-    let hub = Hub::start(cfg, Arc::new(Routed::new(Arc::new(NotPorted), vec![Box::new(screen.clone())], &home, false))).await.unwrap(); screen.bind(&hub);
+    let hub = Hub::start(cfg, Arc::new(Routed::new(Arc::new(NotPorted), vec![Box::new(screen.clone())], home, false))).await.unwrap(); screen.bind(&hub);
     let pol = crate::statehost::start_unshared(hub.clone());
     tokio::time::timeout(Duration::from_secs(300), async { while !pol.booted() { tokio::time::sleep(Duration::from_millis(10)).await } }).await.unwrap();
+    // (a journal is made by the thread behind the commits, after 64 of them)
+    for i in 0..100 { hub.commit(&json!({"$":"SettingSet","key":"mouse.test","value":i.to_string(),"at":AT})).await.unwrap(); }
+    let w = Window::new(&hub, "t0"); (hub, w)
+}
+/// A draw while commits run, with memory paged out before it, as a computer short of memory leaves a hub that was quiet for a while: how long it
+/// takes, how long it keeps the state's lock, and what its threads' time went to. Two hubs, one with the commit journal (docs/COMMIT-JOURNAL.md), take
+/// turns a block at a time: the journal's sync of the log comes up to a second after its commit, and has to fall in its own block. In a block every
+/// other draw may look for its pages (progpages.rs). Put TMPDIR and this program on the disk the swap file is on, as a hub's home and program are.
+/// `PAGED_CASES=program,heap` picks the cases.
+/// The heap case needs swap this process may use (`systemd-run --user --scope -p MemorySwapMax=1G`, where the shell's own slice has no swap left): with
+/// 0.0 MB paged out it measured nothing.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+#[ignore = "a benchmark at live scale: run alone, in an optimized build (the command is at the top of this file)"]
+async fn paged_draw_bench() {
+    use std::sync::atomic::AtomicBool;
+    const WHAT: [&str; 8] = ["the draw", "state.read, longest", "waited for a lock", "on the processor", "in the run queue", "blocked", "disk faults (count)", "slowest commit"];
+    let homes = [crate::plat::tmp::canonical("paged-draw"), crate::plat::tmp::canonical("paged-draw-journal")];
+    for h in &homes { fixture(h); } std::fs::write(homes[1].join("events.jsonl.journal.on"), "").unwrap();
+    bp_prof::set_slow_ms("bench", 0.0);
+    bp_prof::start(bp_prof::Config { app: "bench", home: homes[0].to_path_buf(), commit: "bench".into(), dirty: false, interval: Duration::from_secs(86_400), scale: None });
+    let mut hubs = [open_hub(&homes[0]).await, open_hub(&homes[1]).await];
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(homes.each_ref().map(|h| h.join("events.jsonl.journal").exists()), [false, true], "one hub has a journal (ext4 only), the other none");
     println!("BENCH allocator {}, resident {} MB, swap free {} MB", crate::alloc::name(), resident() >> 20, swap_free() >> 20);
-    let mut w = Window::new(&hub, "t0"); for _ in 0..10 { w.draw().await; } let _ = bp_prof::flush_now();
-    // of every ten pieces, how many go: none, a third or so of the heap, the program's file, both
-    for (case, heap, file) in [("resident", 0, 0), ("heap 3/10 out", 3, 0), ("program out", 0, 10), ("resident again", 0, 0)] {
-        let (mut whole, mut hold, mut cpu, mut runq, mut blocked, mut faults, mut out) = (vec![], vec![], vec![], vec![], vec![], vec![], 0);
-        for i in 0..60usize {
-            hub.commit(&thread(&format!("{}{i}", case.replace([' ', '/'], "")), &format!("p{}", i % PROJECTS), THREADS + i)).await.unwrap();
-            let pick = |of: usize| move |piece: usize| (piece.wrapping_mul(0x9E37_79B9).wrapping_add(i.wrapping_mul(7919)) >> 7) % 10 < of;
-            if heap > 0 { out += page_out(true, swap_free() / 3, pick(heap)); } if file > 0 { out += page_out(false, usize::MAX, pick(file)); }
-            let _ = bp_prof::flush_now(); w.draw().await;
-            let snap = bp_prof::flush_now().unwrap(); let t = snap["slow"].as_array().unwrap().iter().find(|s| s["name"] == "bench.view").unwrap();
-            let ms = |k: &str| t["cost"][k].as_f64().unwrap() / 1e6;
-            whole.push(t["dur_ns"].as_f64().unwrap() / 1e6); cpu.push(ms("cpu_ns")); runq.push(ms("runq_ns")); blocked.push(ms("blocked_ns")); faults.push(t["cost"]["majflt"].as_f64().unwrap());
-            hold.push(snap["spans"].as_array().unwrap().iter().filter(|s| s["name"] == "lock.hold.state.read").filter_map(|s| s["max_ns"].as_f64()).fold(0.0, f64::max) / 1e6);
+    for (_, w) in &mut hubs { for _ in 0..10 { crate::progpages::tests::look_next(); w.draw().await; } }
+    page_out(false, usize::MAX, |_| true); crate::progpages::tests::look_next(); hubs[0].1.draw().await;
+    println!("BENCH the program's part that draws need: {} MB", crate::progpages::tests::needed() >> 20);
+    let cases = std::env::var("PAGED_CASES").unwrap_or_else(|_| "resident,program,heap".into());
+    for case in cases.split(',') {
+        let (blocks, draws) = (16usize, if case == "heap" { 8usize } else { 16 });
+        let mut got: [[Vec<f64>; 8]; 4] = Default::default(); let mut out = [0usize; 4];
+        if case == "heap" { page_out(true, swap_free() / 3, |_| true); }
+        for b in 0..blocks {
+            let j = (b + b / 2) % 2; let (hub, w) = &mut hubs[j]; // (off on, on off, ...: neither is always first)
+            let stop = Arc::new(AtomicBool::new(false)); let slowest = Arc::new(AtomicU64::new(0));
+            let writer = { let (hub, stop, slowest) = (hub.clone(), stop.clone(), slowest.clone()); tokio::spawn(async move { let mut i = 0u64; while !stop.load(SeqCst) {
+                let t = Instant::now(); hub.commit(&json!({"$":"SettingSet","key":"mouse.test","value":i.to_string(),"at":AT})).await.unwrap(); i += 1;
+                slowest.fetch_max(t.elapsed().as_nanos() as u64, SeqCst); tokio::time::sleep(Duration::from_millis(20)).await } }) };
+            tokio::time::sleep(Duration::from_millis(1_200)).await;
+            for i in 0..draws {
+                let arm = j * 2 + i % 2;
+                hub.commit(&thread(&format!("{case}{b}-{i}"), &format!("p{}", i % PROJECTS), THREADS + b * draws + i)).await.unwrap();
+                // (of the heap only what came back since the last time is there to go: what the draws and the commits use)
+                match case { "heap" => out[arm] += page_out(true, 48 << 20, |_| true), "program" => out[arm] += page_out(false, usize::MAX, |_| true), _ => {} }
+                if i % 2 == 1 { crate::progpages::tests::look_next() } else { crate::progpages::tests::no_look() }
+                let _ = bp_prof::flush_now(); slowest.store(0, SeqCst); w.draw().await; let slow = slowest.load(SeqCst);
+                let snap = bp_prof::flush_now().unwrap(); let t = snap["slow"].as_array().unwrap().iter().find(|s| s["name"] == "bench.view").unwrap();
+                let ms = |k: &str| t["cost"][k].as_f64().unwrap() / 1e6;
+                let hold = snap["spans"].as_array().unwrap().iter().filter(|s| s["name"] == "lock.hold.state.read").filter_map(|s| s["max_ns"].as_f64()).fold(0.0, f64::max) / 1e6;
+                let locks = t["nodes"].as_array().unwrap().iter().filter(|n| n[0].as_str().unwrap().starts_with("lock.wait.")).map(|n| n[3].as_f64().unwrap()).sum::<f64>() / 1e6;
+                for (v, x) in got[arm].iter_mut().zip([t["dur_ns"].as_f64().unwrap() / 1e6, hold, locks, ms("cpu_ns"), ms("runq_ns"), ms("blocked_ns"), t["cost"]["majflt"].as_f64().unwrap(), slow as f64 / 1e6]) { v.push(x) }
+            }
+            stop.store(true, SeqCst); writer.await.unwrap(); tokio::time::sleep(Duration::from_millis(1_200)).await;
         }
-        println!("BENCH {case:<22} paged out before each draw: {:.1} MB", out as f64 / 60.0 / 1048576.0);
-        for (what, v) in [("the draw", &mut whole), ("state.read, longest", &mut hold), ("on the processor", &mut cpu), ("in the run queue", &mut runq), ("blocked", &mut blocked), ("disk faults (count)", &mut faults)] { say(case, what, v) }
+        for (arm, name) in ["log", "log+look", "journal", "journal+look"].iter().enumerate() {
+            let case = format!("{case}, {name}"); println!("BENCH {case:<22} paged out before each draw: {:.1} MB", out[arm] as f64 / got[arm][0].len() as f64 / 1048576.0);
+            for (what, v) in WHAT.iter().zip(&mut got[arm]) { say(&case, what, v) }
+        }
     }
+    println!("BENCH the program's part that draws need, at the end: {} MB", crate::progpages::tests::needed() >> 20);
 }

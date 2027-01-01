@@ -821,6 +821,8 @@ mod wire_private_tests {
     }
 }
 
+#[cfg(target_os = "linux")]
+mod progpages;
 // the memory benches count through a global allocator of their own
 #[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64", not(feature = "memory-bench")))]
 mod alloc;

@@ -1349,6 +1349,8 @@ impl Hub {
             _ => return vec![error(&id, "INVALID_REQUEST")],
         }
         if m != "view.open" && p.get("viewId").and_then(Value::as_str) != Some(c.view_id.as_str()) { return vec![error(&id, "STALE_VIEW")] }
+        // the code this draw runs, were it dropped from memory, is read back now and not a fault at a time under the state's lock
+        #[cfg(target_os = "linux")] let _pages = crate::progpages::draw();
         let view_id = if m == "view.open" { format!("{}:{}", c.gen, rid) } else { c.view_id.clone() };
         // the desktop client's cid (one per app process, kept across reconnects): which window holds a KiCad pane (kicad/embed.rs)
         if m == "view.open" { if let Some(cid) = p.get("cid").and_then(Value::as_str) { crate::files::kicad::embed::note_client_cid(c.client, cid); } }

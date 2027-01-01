@@ -2116,7 +2116,7 @@ fn settings_view_flags(params: &Value) -> (bool, bool) {
 }
 
 /// `f`, which may wait: a picture is drawn on one of the hub's few workers, and the others' tasks go on elsewhere meanwhile.
-fn may_wait<T>(f: impl FnOnce() -> T) -> T {
+pub(crate) fn may_wait<T>(f: impl FnOnce() -> T) -> T {
     match tokio::runtime::Handle::try_current() { Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(f), _ => f() }
 }
 impl Recent {
