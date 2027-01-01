@@ -231,6 +231,14 @@ if yaml is not None:
     gate = "\n".join(str(x.get("run", "")) for x in ((ci.get("jobs") or {}).get("check") or {}).get("steps") or [])
     if re.search(r"\bios:", gate):
         errors.append("ci.yml: job check must not accept a skipped ios")
+    gates = [step for step in ios.get("steps", []) if "scripts/mobile/ios-ship-gate.sh" in step.get("run", "")]
+    if (ios.get("continue-on-error") or len(gates) != 1 or gates[0].get("continue-on-error")
+            or gates[0].get("if") != "needs.plan.outputs.ios == 'true'" or "ios" not in ci["jobs"]["check"]["needs"]
+            or not gates[0]["run"].startswith("set -eu\n")
+            or gates[0]["run"].rstrip().splitlines()[-1] != 'lockf -k /tmp/bp-mac-heavy.lockf sh scripts/mobile/ios-ship-gate.sh "$dd"'
+            or 'trap \'rm -rf "$dd/Build" "$dd/Logs" "$dd/Index.noindex" "$dd/TestResults"\' EXIT' not in gates[0]["run"].splitlines()
+            or "edited" not in ci.get("on", ci.get(True))["pull_request"]["types"]):
+        errors.append("ci.yml: ios must block on the Simulator ship gate")
     # 10. Queue watchdog: schedule + workflow_dispatch only, minimal permissions, main-only repo guard, ubuntu-latest only
     wd = docs.get("ci-watchdog.yml")
     if wd is None:

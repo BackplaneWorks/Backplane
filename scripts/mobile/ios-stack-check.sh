@@ -4,6 +4,8 @@
 # (build 202612310920). Simulator builds are linked with the phone's size (OTHER_LDFLAGS in project.pbxproj); this also checks that they still are.
 #   scripts/mobile/ios-stack-check.sh <Backplane.app> [device type]...     on a Mac; no hub needed (test/e2e/ios/stack/open-thread.json)
 # A Debug or Release Simulator build: the pairing comes from BACKPLANE_LINK. It makes its own simulators and deletes them.
+# A simctl command that times out gets one fresh Simulator. Never retry an app failure.
+# SIM_LIMIT and BOOT_LIMIT bound individual Simulator calls (seconds).
 # env: LIMIT_KB (default 640), SECS it is watched once the thread is open (default 6), SHOTS (a folder for a picture of each)
 set -u
 [ "$(uname -s)" = Darwin ] || { echo "ios-stack-check.sh: must run on macOS" >&2; exit 2; }
@@ -15,13 +17,52 @@ SEED=$(cd "$(dirname "$0")/../.." && pwd)/test/e2e/ios/stack/open-thread.json; I
 [ "$LIMIT_KB" -gt 0 ] && [ "$LIMIT_KB" -le 640 ] && [ "$SECS" -ge 6 ] || exit 2
 export SIMCTL_CHILD_BP_STACK_CHECK=1
 unset SIMCTL_CHILD_BACKPLANE_LINK
-# Boot one Simulator at a time to limit memory use.
-if [ "$#" -gt 1 ]; then
-  for type in "$@"; do sh "$0" "$APP" "$type" || exit 1; done
+# One Simulator at a time. A console is a live stream, bounded by the launch,
+# heartbeat and whole-device deadlines, not by the limit on individual commands.
+if [ -z "${STACK_ONE:-}" ]; then
+  for type in "$@"; do
+    STACK_ONE=1 sh "$0" "$APP" "$type"; rc=$?
+    if [ "$rc" = 75 ]; then
+      echo "again: $type, alone and on a new simulator"
+      STACK_ONE=1 sh "$0" "$APP" "$type"; rc=$?
+      [ "$rc" != 75 ] || echo "FAIL $type: the simulator hung twice"
+    fi
+    [ "$rc" = 0 ] || exit 1
+  done
   exit 0
 fi
-U=; CON=; OUT=$(mktemp); trap '[ -n "$CON" ] && kill $CON 2>/dev/null; [ -n "$U" ] && xcrun simctl delete "$U" >/dev/null 2>&1; rm -f "$OUT"' EXIT; trap 'exit 130' INT TERM
-fail() { echo "FAIL $*"; tail -n 15 "$OUT" | cut -c1-200; exit 1; }
+SIM_LIMIT=${SIM_LIMIT:-180}; BOOT_LIMIT=${BOOT_LIMIT:-300}
+W=$(mktemp -d) || exit 2; HUNG=$W/hung
+# lim SECONDS COMMAND...: 124 when it had to be ended (macOS has no timeout command)
+lim() {
+  perl -e 'my $s = shift; my $p = fork; defined $p or exit 125; if (!$p) { exec @ARGV or exit 127 }
+    $SIG{ALRM} = sub { kill 9, $p; waitpid $p, 0; exit 124 }; $SIG{INT} = $SIG{TERM} = sub { kill 9, $p; waitpid $p, 0; exit 130 };
+    alarm $s; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
+}
+# simctl with its limit; a call that hangs is written to $HUNG (this also runs in subshells)
+sim() {
+  case $1 in bootstatus) t=$BOOT_LIMIT ;; *) t=$SIM_LIMIT ;; esac
+  lim "$t" xcrun simctl "$@"; r=$?
+  [ $r != 124 ] || echo "simctl $1 gave no answer in $t s" >> "$HUNG"
+  return $r
+}
+U=; CON=; OUT=$W/console
+cleanup() {
+  [ -z "$CON" ] || kill "$CON" 2>/dev/null
+  [ -z "$U" ] || sim delete "$U" >/dev/null 2>&1
+  rm -rf "$W"
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+check_sim() {
+  [ ! -s "$HUNG" ] || { sed "s/^/HUNG $type: /" "$HUNG"; exit 75; }
+}
+fail() {
+  check_sim
+  echo "FAIL $*"
+  [ ! -f "$OUT" ] || tail -n 15 "$OUT" | cut -c1-200
+  exit 1
+}
 # A living process can be stuck. Require a new message from the main actor.
 await_line() {
   i=0
@@ -34,15 +75,15 @@ await_line() {
 }
 for type in "$@"; do
   echo "Booting $type"
-  U=$(xcrun simctl create bp-stack-check "$type" 2>/dev/null) || fail "$type: no simulator"
-  xcrun simctl bootstatus "$U" -b >/dev/null || fail "$type: boot failed"
+  U=$(sim create bp-stack-check "$type" 2>/dev/null) || fail "$type: no simulator"
+  sim bootstatus "$U" -b >/dev/null || fail "$type: boot failed"
   echo "Installing on $type"
-  xcrun simctl install "$U" "$APP" || fail "$type: the app does not install"
+  sim install "$U" "$APP" || fail "$type: the app does not install"
   for what in fresh open warm; do
     echo "Launching $type, $what"
     if [ "$what" = open ]; then
-      xcrun simctl terminate "$U" $ID >/dev/null 2>&1
-      D=$(xcrun simctl get_app_container "$U" $ID data) && [ -d "$D" ] || fail "$type, $what: the app has no data folder"
+      sim terminate "$U" $ID >/dev/null 2>&1 || fail "$type: cannot terminate fresh app"
+      D=$(sim get_app_container "$U" $ID data) && [ -d "$D" ] || fail "$type, $what: the app has no data folder"
       python3 - "$SEED" "$D" <<'PY' || fail "$type, $what: the saved thread was not written"
 import json,os,shutil,sys
 seed=json.load(open(sys.argv[1])); hub=seed["shell"]["hub"]; base=sys.argv[2]+"/Library/Application Support/snapshots-v2"
@@ -52,17 +93,18 @@ PY
       export SIMCTL_CHILD_BACKPLANE_LINK="http://127.0.0.1:9/#token=stack-check"
     fi
     if [ "$what" = warm ]; then
-      xcrun simctl launch "$U" com.apple.Preferences >/dev/null || fail "$type: cannot background app"
+      sim launch "$U" com.apple.Preferences >/dev/null || fail "$type: cannot background app"
       await_line "BP stack background" 0 40
       prev=$(grep -Fc "$marker" "$OUT")
-      resumed=$(xcrun simctl launch "$U" "$ID") || fail "$type: cannot resume"
+      resumed=$(sim launch "$U" "$ID") || fail "$type: cannot resume"
       [ "${resumed##*: }" = "$P" ] || fail "$type: lost the warm process"
     else
       # its own output, not the system's log: on GitHub's Macs `log show` did not have the app's lines
       [ -z "$CON" ] || { kill $CON; wait $CON; } 2>/dev/null
-      rm -f "$OUT"; OUT=$(mktemp); xcrun simctl launch --console-pty "$U" $ID > "$OUT" 2>&1 < /dev/null & CON=$!
+      rm -f "$OUT"; xcrun simctl launch --console-pty "$U" $ID > "$OUT" 2>&1 < /dev/null & CON=$!
       P=; i=0; while [ -z "$P" ] && [ $i -lt 60 ] && kill -0 $CON 2>/dev/null; do
-        sleep 1; i=$((i + 1)); P=$(xcrun simctl spawn "$U" launchctl list 2>/dev/null | awk -v a="UIKitApplication:$ID[" 'index($3, a) == 1 && $1 != "-" { print $1; exit }')
+        sleep 1; i=$((i + 1)); P=$(sim spawn "$U" launchctl list 2>/dev/null | awk -v a="UIKitApplication:$ID[" 'index($3, a) == 1 && $1 != "-" { print $1; exit }')
+        check_sim
       done
       [ -n "$P" ] || fail "$type, $what: it did not launch, or died at once"
       prev=0
@@ -81,10 +123,10 @@ PY
     line=; i=0
     while [ -z "$line" ] && [ $i -lt 6 ]; do # (a busy Mac has no "corpse slot" for it at times)
       [ $i = 0 ] || sleep 5; i=$((i + 1))
-      line=$(vmmap "$P" 2>/dev/null | grep -E '^Stack  .*thread 0$' | tr -d '[]' | awk '$3 ~ /^[0-9]+K$/ && $4 ~ /^[0-9]+K$/ && $6 ~ /^([0-9]+K|0)$/ {print $3+0, $4 + $6}')
+      line=$(lim 60 vmmap "$P" 2>/dev/null | grep -E '^Stack  .*thread 0$' | tr -d '[]' | awk '$3 ~ /^[0-9]+K$/ && $4 ~ /^[0-9]+K$/ && $6 ~ /^([0-9]+K|0)$/ {print $3+0, $4 + $6}')
     done
     size=${line% *}; used=${line#* }
-    [ -n "${SHOTS:-}" ] && mkdir -p "$SHOTS" && { f="$SHOTS/$(echo "$type-$what" | tr ' ' '-').png"; xcrun simctl io "$U" screenshot "$f" || xcrun simctl io "$U" screenshot --display=primary "$f"; } >/dev/null 2>&1
+    [ -n "${SHOTS:-}" ] && mkdir -p "$SHOTS" && { f="$SHOTS/$(echo "$type-$what" | tr ' ' '-').png"; sim io "$U" screenshot "$f" || sim io "$U" screenshot --display=primary "$f"; } >/dev/null 2>&1
     await_line "$marker" "$(grep -Fc "$marker" "$OUT")" 8
     if [ -z "$line" ] || ! [ "$used" -gt 0 ]; then fail "$type, $what: vmmap shows no main stack"
     elif [ "$size" != 1024 ]; then fail "$type, $what: the main stack is ${size} KB, not a phone's 1024: is OTHER_LDFLAGS[sdk=iphonesimulator*] gone from project.pbxproj?"
@@ -92,8 +134,9 @@ PY
     else echo "ok   $type, $what: $used of 1024 KB of the main stack used"; fi
   done
   unset SIMCTL_CHILD_BACKPLANE_LINK
-  xcrun simctl shutdown "$U" >/dev/null 2>&1
-  xcrun simctl delete "$U" || fail "$type: cannot delete simulator"
+  sim shutdown "$U" >/dev/null 2>&1
+  sim delete "$U" || fail "$type: cannot delete simulator"
   U=
+  check_sim
 done
 exit 0
