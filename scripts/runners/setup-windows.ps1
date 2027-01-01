@@ -16,6 +16,9 @@
 #   * the guardrail: the runner and everything it starts run at below-normal priority (inherited by every child), and cargo uses -CpuPct of the
 #     cores (75), so the machine stays usable while a job runs.
 #   * sccache and rustup under -Root (pinned sha256), cache in -Root\cache.
+# -Desktop: the runner works in the account's own desktop session, for the jobs that open a window: a service has no desktop, and there a window
+#   cannot be drawn. Windows signs the account in by itself at boot (the password is kept where Windows keeps such secrets, which only
+#   administrators can read), and a scheduled task starts the runner then, in place of the service. Somebody else can still switch to their own account.
 # Needs, and checks for: Git for Windows (bash), Visual Studio Build Tools with the C++ workload and a Windows SDK (fxc.exe), Python 3.
 # Registration needs a token only a repo admin can make; nothing is registered without -TokenFile (removed once used, never printed):
 #   gh api -X POST repos/BackplaneWorks/Backplane/actions/runners/registration-token -q .token   (on a machine with gh; carry it over in a file)
@@ -28,6 +31,7 @@ param(
   [string]$Name = '',
   [int]$CpuPct = 75,
   [string]$TokenFile = '',
+  [switch]$Desktop,
   [string]$Stage = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -47,19 +51,29 @@ $onWindows = [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT
 if ($Apply -and -not $onWindows) { throw 'setup-windows: -Apply runs on Windows; without it, this is a dry run anywhere' }
 $runner = "$Root\runner"; $hooks = "$Root\hooks"; $tools = "$Root\tools"; $cache = "$Root\cache"   # plain strings: this also runs where there is no C:
 $svc = "actions.runner.BackplaneWorks-Backplane.$Name"
+$task = "Backplane CI runner $Name"
 $jobs = [Math]::Max(2, [int][Math]::Floor([Environment]::ProcessorCount * $CpuPct / 100))
 
 # say what would be done, or do it
 function Step([string]$what, [scriptblock]$do) { if ($Apply) { & $do } else { Write-Output "would: $what" } }
 
+if ($Apply -and (Get-CimInstance Win32_Process -Filter "Name='Runner.Worker.exe'" | Where-Object { "$($_.ExecutablePath)" -like "$runner\*" })) {
+  throw 'setup-windows: a job is running on this runner: starting it again would end the job. Run this when it is done'
+}
 if ($Status) {
-  if ($onWindows) { Get-Service -Name $svc -ErrorAction SilentlyContinue | Format-List Name, Status, StartType }
+  if ($onWindows) { Get-Service -Name $svc -ErrorAction SilentlyContinue | Format-List Name, Status, StartType; Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue | Format-List TaskName, State }
   if (Test-Path -LiteralPath "$runner\.runner") { Write-Output "registered: $runner" } else { Write-Output 'not registered' }
   if ($onWindows) { Get-PSDrive -Name $Root.Substring(0, 1) | Format-List Name, Free }
   exit 0
 }
 if ($Uninstall) {
-  Step "stop and delete the service $svc" { Stop-Service -Name $svc -ErrorAction SilentlyContinue; & sc.exe delete $svc | Out-Null }
+  Step "stop and delete the service $svc, or the task and the automatic sign-in of -Desktop" {
+    Stop-Service -Name $svc -ErrorAction SilentlyContinue; & sc.exe delete $svc | Out-Null
+    if (Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue) {
+      Stop-ScheduledTask -TaskName $task; Unregister-ScheduledTask -TaskName $task -Confirm:$false
+      Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon' -Name AutoAdminLogon -Value '0'
+    }
+  }
   if ($TokenFile) {
     Step "unregister the runner and remove $TokenFile" {
       Push-Location $runner; try { & .\config.cmd remove --token (Get-Content -Raw -LiteralPath $TokenFile).Trim() } finally { Pop-Location }
@@ -76,6 +90,8 @@ $stageHooks = [IO.Path]::Combine($Stage, 'hooks')
 New-Item -ItemType Directory -Force $stageHooks | Out-Null
 Copy-Item -Force ([IO.Path]::Combine((Split-Path -Parent $PSScriptRoot), 'runner-guard.ps1')) ([IO.Path]::Combine($stageHooks, 'runner-guard.ps1'))
 Copy-Item -Force ([IO.Path]::Combine($PSScriptRoot, 'job-completed.ps1')) ([IO.Path]::Combine($stageHooks, 'job-completed.ps1'))
+$hookFiles = @('runner-guard.ps1', 'job-completed.ps1', 'runner-guard.roles')
+if ($Desktop) { $hookFiles += 'run-in-session.ps1'; Copy-Item -Force ([IO.Path]::Combine($PSScriptRoot, 'run-in-session.ps1')) ([IO.Path]::Combine($stageHooks, 'run-in-session.ps1')) }
 Set-Content -LiteralPath ([IO.Path]::Combine($stageHooks, 'runner-guard.roles')) -Value 'ci' -Encoding ascii
 $envLines = @(
   "ACTIONS_RUNNER_HOOK_JOB_STARTED=$hooks\runner-guard.ps1"
@@ -114,9 +130,9 @@ Step "create $Root and its tools, cache and hooks directories" {
   New-Item -ItemType Directory -Force $Root, $runner, $hooks, $tools, "$tools\bin", "$tools\dl", $cache, "$cache\sccache", "$cache\cargo", "$cache\rustup" | Out-Null
 }
 $password = $null
-Step "create the standard local account $User when it is not there; its password is random, set only when the service is (re)installed, and kept nowhere" {
+Step "create the standard local account $User when it is not there; its password is random, set only when the service or the sign-in is (re)installed, and kept nowhere else" {
   $exists = [bool](Get-LocalUser -Name $User -ErrorAction SilentlyContinue)
-  if (-not $exists -or $TokenFile) {
+  if (-not $exists -or $TokenFile -or $Desktop) {
     # a new password only with a (re)registration, which hands it to the service: an installed service keeps working when this runs again without a token
     $bytes = New-Object byte[] 32; [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
     $script:password = 'Bp1!' + [Convert]::ToBase64String($bytes)
@@ -157,7 +173,7 @@ Step "install the hooks and the runner's .env, and close them to $User (read and
   # (the directory alone, and its files inherit from it: an (OI)(CI) grant on a file itself leaves that file with no access entry at all)
   & icacls.exe $hooks /inheritance:r /grant:r 'Administrators:(OI)(CI)F' 'SYSTEM:(OI)(CI)F' "${User}:(OI)(CI)RX" /Q | Out-Null
   & icacls.exe "$hooks\*" /reset /Q | Out-Null
-  foreach ($f in 'runner-guard.ps1', 'job-completed.ps1', 'runner-guard.roles') {
+  foreach ($f in $hookFiles) {
     $mine = @((Get-Acl "$hooks\$f").Access | Where-Object { "$($_.IdentityReference)" -like "*\$User" })
     if ($mine.Count -ne 1 -or "$($mine[0].FileSystemRights)" -ne 'ReadAndExecute, Synchronize') { throw "setup-windows: $hooks\$f must be readable, and no more, by ${User}: $($mine.FileSystemRights)" }
   }
@@ -178,6 +194,12 @@ public static class BpLsa {
   [DllImport("advapi32.dll")] static extern int LsaNtStatusToWinError(uint status);
   [DllImport("advapi32.dll")] static extern uint LsaClose(IntPtr policy);
   static void Check(uint status) { if (status != 0) throw new Win32Exception(LsaNtStatusToWinError(status)); }
+  [DllImport("advapi32.dll")] static extern uint LsaStorePrivateData(IntPtr policy, ref Str key, ref Str data);
+  static Str Text(string t) { return new Str { Length = (ushort)(t.Length * 2), Max = (ushort)(t.Length * 2 + 2), Buffer = Marshal.StringToHGlobalUni(t) }; }
+  public static void Keep(string key, string data) {
+    var attr = new Attr(); attr.Length = Marshal.SizeOf(attr); IntPtr policy; Check(LsaOpenPolicy(IntPtr.Zero, ref attr, 0x20, out policy)); var k = Text(key); var d = Text(data);
+    try { Check(LsaStorePrivateData(policy, ref k, ref d)); } finally { Marshal.FreeHGlobal(k.Buffer); Marshal.ZeroFreeGlobalAllocUnicode(d.Buffer); LsaClose(policy); }
+  }
   public static void Add(string account, string right) {
     var id = (SecurityIdentifier)new NTAccount(account).Translate(typeof(SecurityIdentifier)); var sid = new byte[id.BinaryLength]; id.GetBinaryForm(sid, 0);
     var attr = new Attr(); attr.Length = Marshal.SizeOf(attr); IntPtr policy; Check(LsaOpenPolicy(IntPtr.Zero, ref attr, 0x810, out policy));
@@ -196,21 +218,38 @@ Step 'below-normal priority for the runner and every process it starts' {
   }
 }
 if ($TokenFile) {
-  Step "register the runner $Name as a service running as $User, and remove $TokenFile" {
+  Step "register the runner $Name$(if (-not $Desktop) { " as a service running as $User" }), and remove $TokenFile" {
     Push-Location $runner
     try {
       # a runner registered before is unregistered first (config.cmd refuses to configure one twice)
       if (Test-Path -LiteralPath '.runner') { & .\config.cmd remove --token (Get-Content -Raw -LiteralPath $TokenFile).Trim() }
-      & .\config.cmd --unattended --url $repoUrl --token (Get-Content -Raw -LiteralPath $TokenFile).Trim() --name $Name --labels backplane --work _work --replace `
-        --runasservice --windowslogonaccount ".\$User" --windowslogonpassword $script:password
+      $as = if ($Desktop) { @() } else { @('--runasservice', '--windowslogonaccount', ".\$User", '--windowslogonpassword', $script:password) }
+      & .\config.cmd --unattended --url $repoUrl --token (Get-Content -Raw -LiteralPath $TokenFile).Trim() --name $Name --labels backplane --work _work --replace @as
       if ($LASTEXITCODE) { throw "config.cmd failed ($LASTEXITCODE)" }
     } finally { Pop-Location; Remove-Item -LiteralPath $TokenFile -Force }
   }
 }
+if ($Desktop) {
+  Step "sign $User in at boot, and start the runner in that session by the task '$task' in place of the service" {
+    if (Get-Service -Name $svc -ErrorAction SilentlyContinue) { Stop-Service -Name $svc -Force; & sc.exe delete $svc | Out-Null }
+    [BpLsa]::Keep('DefaultPassword', $script:password)
+    $w = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    Remove-ItemProperty $w -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue   # never in the registry, where every account can read it
+    Set-ItemProperty $w -Name AutoAdminLogon -Value '1'; Set-ItemProperty $w -Name DefaultUserName -Value $User; Set-ItemProperty $w -Name DefaultDomainName -Value $env:COMPUTERNAME
+    $o = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\OOBE'; New-Item -Path $o -Force | Out-Null   # no page of questions over the desktop at the first sign-in
+    Set-ItemProperty $o -Name DisablePrivacyExperience -Type DWord -Value 1
+    & powercfg.exe /change monitor-timeout-ac 0; & powercfg.exe /change standby-timeout-ac 0
+    $act = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$hooks\run-in-session.ps1`" -Root `"$Root`""
+    $set = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -Force -TaskName $task -Action $act -Settings $set -Trigger (New-ScheduledTaskTrigger -AtLogOn -User "$env:COMPUTERNAME\$User") `
+      -Principal (New-ScheduledTaskPrincipal -UserId "$env:COMPUTERNAME\$User" -LogonType Interactive -RunLevel Limited) | Out-Null
+    Write-Output "setup-windows: the runner starts when $User signs in, which Windows does at the next boot"
+  }
+}
 $password = $null
-Step "start the service $svc when the runner is registered" {
+if (-not $Desktop) { Step "start the service $svc when the runner is registered" {
   if (Test-Path -LiteralPath "$runner\.runner") { Restart-Service -Name $svc; Get-Service -Name $svc | Format-List Name, Status }
   else { Write-Output 'setup-windows: the runner is not registered (run again with -TokenFile): nothing was started' }
-}
+} }
 if ($Apply) { Write-Output 'setup-windows: done. Then name the system in the repo variable CI_RUNNERS (docs/ci.md)' }
 else { Write-Output 'setup-windows: dry run, nothing was changed. Run again with -Apply.' }
