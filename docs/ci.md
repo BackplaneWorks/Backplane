@@ -12,6 +12,7 @@ online. Release and nightly runners are in [release-runners.md](release-runners.
 | Linux | Linux CI host | `self-hosted, linux, x64, backplane` | `scripts/ci-linux/up-ci.sh` (containers, no sudo), or `scripts/runners/setup-linux.sh` (systemd units) | `ci` |
 | Linux, seconds only | Linux CI host | `self-hosted, linux, x64, backplane-light` | `scripts/ci-linux/up-ci.sh` | `ci` |
 | macOS | macOS host, dedicated CI account | `self-hosted, macos, arm64, backplane` | `scripts/runners/setup-macos.sh --role ci --daemon` | `ci` |
+| macOS, with a desktop | the same, where the CI account signs in by itself at boot | also `backplane-gui` | `--daemon --desktop` | `ci` |
 | Windows | Windows CI host | `self-hosted, windows, x64, backplane` | `scripts/runners/setup-windows.ps1` | `ci` |
 | macOS, signing | macOS host, signing account | `self-hosted, macos, arm64, backplane-signing` | `scripts/runners/setup-macos.sh --role signing` | `release nightly testflight` |
 

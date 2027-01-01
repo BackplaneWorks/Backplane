@@ -40,7 +40,8 @@ ROUTED = {
 IOS_ON = "${{ fromJSON(needs.plan.outputs.on_ios || '\"ubuntu-latest\"') }}"
 # the other test workflows name the CI fleet's labels outright, and every job of theirs carries the trust condition (by hand: main only)
 FLEET = [["self-hosted", "linux", "x64", "backplane"], ["self-hosted", "linux", "x64", "backplane-light"], ["self-hosted", "macos", "arm64", "backplane"],
-         ["self-hosted", "windows", "x64", "backplane"]] + [
+         ["self-hosted", "windows", "x64", "backplane"], ["self-hosted", "macos", "arm64", "backplane-gui"]] + [
+         ["self-hosted", "${{ matrix.os }}", "${{ matrix.os == 'macos' && 'arm64' || 'x64' }}", "${{ matrix.os == 'macos' && 'backplane-gui' || 'backplane' }}"]] + [
          ["self-hosted", "${{ %s.os }}" % v, "${{ %s.os == 'macos' && 'arm64' || 'x64' }}" % v, "backplane"] for v in ("matrix", "inputs")]
 BY_HAND = REPO + " && github.ref == 'refs/heads/main'"
 FLEET_FILES = {"browser-e2e.yml": TRUSTED, "e2e-sizes.yml": TRUSTED, "studio-live-e2e.yml": TRUSTED, "windows-install.yml": TRUSTED,

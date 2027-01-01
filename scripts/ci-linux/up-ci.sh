@@ -50,7 +50,7 @@ EOF
 chmod 644 "$state/hooks/env" "$state/hooks/runner-guard.roles"
 [ "$mem_mb" -ge 14000 ] || echo "up-ci: WARNING: ${mem_mb} MiB a runner: compiling the hub takes more than 9 GB; fewer runners or a higher --mem-pct" >&2
 echo "up-ci: $count runner(s) ${prefix}-ci-1..$count, each $cpus CPUs, ${mem_mb} MiB, cargo -j $jobs"
-run docker build -q -t "$image" -f "$here/Dockerfile.ci" "$here"
+run docker build -q --label works.backplane.runner=ci -t "$image" -f "$here/Dockerfile.ci" "$here"
 kvm=(); [ ! -e /dev/kvm ] || kvm=(--device /dev/kvm --group-add "$(stat -c %g /dev/kvm)")   # the Android emulator
 names=$(seq 1 "$count"); [ "$light" = 0 ] || names="$names light"
 for i in $names; do
@@ -69,4 +69,5 @@ for i in $names; do
     --cpus "$c" --cpu-shares 512 --memory "${m}m" --memory-swap "${m}m" --shm-size 1g --oom-score-adj 500 --log-opt max-size=20m --log-opt max-file=2 \
     "${kvm[@]}" -v "$vol:/ci" -v "bp-ci-cache:/ci/cache" -v "$state/hooks:/opt/bp/hooks:ro" -v "$state/hooks/env:/ci/runner/.env:ro" "$image"
 done
+run docker image prune -f --filter label=works.backplane.runner=ci   # the images this one replaced
 if [ "$dry" = 1 ]; then echo "up-ci: dry run, nothing was started"; else docker ps --filter "name=$prefix-ci-" --format '{{.Names}} {{.Status}}'; fi

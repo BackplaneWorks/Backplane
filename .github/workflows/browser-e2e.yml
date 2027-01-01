@@ -47,7 +47,7 @@ jobs:
   e2e:
     if: github.repository == 'BackplaneWorks/Backplane' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'User')) && github.event.action != 'closed'
     name: ${{ matrix.os }} ${{ matrix.mode }}
-    runs-on: [self-hosted, "${{ matrix.os }}", "${{ matrix.os == 'macos' && 'arm64' || 'x64' }}", backplane]
+    runs-on: [self-hosted, "${{ matrix.os }}", "${{ matrix.os == 'macos' && 'arm64' || 'x64' }}", "${{ matrix.os == 'macos' && 'backplane-gui' || 'backplane' }}"]   # the tests open a window: on a Mac that takes the runner with a desktop session
     timeout-minutes: 90
     strategy:
       fail-fast: false

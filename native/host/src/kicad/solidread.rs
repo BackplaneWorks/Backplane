@@ -436,7 +436,7 @@ mod tests {
         let d = work("mbasm"); std::fs::create_dir(d.join("a")).unwrap();
         std::fs::write(d.join("a/a.kicad_pcb"), "one").unwrap(); std::fs::write(d.join("b.kicad_pcb"), "one").unwrap();
         let p = assembly(&d, &["a/a.kicad_pcb", "b.kicad_pcb", "a\\\\a.kicad_pcb"]);
-        assert_eq!(assembly_boards(&p).len(), if cfg!(windows) { 3 } else { 2 }, "a board placed twice counts once");
+        assert_eq!(assembly_boards(&p).len(), 2, "a board placed twice counts once");
         let was = glb_of(2, &p);
         assert_eq!(was, glb_of(2, &p));
         std::fs::write(d.join("b.kicad_pcb"), "changed").unwrap();

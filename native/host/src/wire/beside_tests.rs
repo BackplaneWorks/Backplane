@@ -444,7 +444,7 @@ impl Served {
 #[tokio::test] async fn messages_and_a_stop_reach_the_queue_in_the_order_asked() {
     let mut t = t("message-order").await;
     t.ask(1, "review.checks", json!({"thread":"c","gate":true})).await; t.b.left = Duration::ZERO;
-    for (id, m) in [(2, "turn.start"), (3, "turn.start"), (4, "turn.interrupt"), (5, "turn.start")] { t.ask(id, m, json!({"thread":"a","first_ms":40,"line":true,"gate":true})).await }
+    for (id, m) in [(2, "turn.start"), (3, "turn.start"), (4, "turn.interrupt"), (5, "turn.start")] { t.ask(id, m, json!({"thread":"a","first_ms":400,"line":true,"gate":true})).await }
     t.ask(6, "turn.start", json!({"thread":"b"})).await; assert!(!t.f.log().contains("2line"), "{}", t.f.log());
     for i in 1..=5 { t.f.open(i) } let mut got = t.answers(6).await; got.sort(); assert_eq!(got, [1, 2, 3, 4, 5, 6]);
     for i in 2..5 { assert!(t.f.at(&format!("{i}line")) < t.f.at(&format!("{}+", i + 1)), "{}", t.f.log()) }
@@ -554,7 +554,7 @@ impl Served {
 #[tokio::test] async fn comments_messages_and_a_stop_keep_their_order() {
     let mut t = t("review-order").await;
     t.ask(1, "review.checks", json!({"thread":"c","gate":true})).await; t.b.left = Duration::ZERO;
-    for (id, m) in [(2, "review.code"), (3, "review.code"), (4, "turn.start"), (5, "review.code"), (6, "turn.interrupt")] { t.ask(id, m, json!({"thread":"a","first_ms":40})).await }
+    for (id, m) in [(2, "review.code"), (3, "review.code"), (4, "turn.start"), (5, "review.code"), (6, "turn.interrupt")] { t.ask(id, m, json!({"thread":"a","first_ms":400})).await }
     t.ask(7, "turn.start", json!({"thread":"b"})).await; assert!(!t.f.log().contains("2-"), "another thread's waits for nothing: {}", t.f.log());
     t.f.open(1); t.answers(7).await; for i in 2..6 { assert!(t.f.at(&format!("{i}-")) < t.f.at(&format!("{}+", i + 1)), "{}", t.f.log()) }
 }

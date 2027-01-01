@@ -698,18 +698,20 @@ fn looked_at(name: &str) -> usize { sn::LOOKED.lock().unwrap_or_else(|e| e.into_
 
 /// The first snapshot of many new files takes longer than the limit on a slow disk, and git writes all the while: the turn waits for it.
 #[tokio::test(flavor = "multi_thread")] async fn a_slow_pre_turn_snapshot_that_gets_on_is_waited_for() {
+    // the snapshot itself, once git lets go, has one limit to finish in: on Windows with every core busy that is more than 600 ms
+    let (limit, objects_made) = if cfg!(windows) { ("3000", 240) } else { ("600", 48) };
     let bin = dir("sg-turn-slow-bin"); script(&bin, "claude", DOER);
     let (hub, ag, _home, work) = start("sg-turn-slow", |w| {
         std::fs::write(w.join("a.txt"), "one\n").unwrap();
         git_out(w, &["init", "-q", "-b", "main"]); git_out(w, &["add", "."]); git_out(w, &["commit", "-qm", "mine"]);
         base_log(w, 1, "")
     }, |_| Cli::standin(&bin)).await;
-    hub.commit(&json!({"$":"SettingSet","key":"snap.timeout.ms","value":"600","at":1700000002})).await.unwrap();
+    hub.commit(&json!({"$":"SettingSet","key":"snap.timeout.ms","value":limit,"at":1700000002})).await.unwrap();
     let top = sn::top_of(&work.to_string_lossy()).await.unwrap().unwrap();
     let lock = sn::repo_lock(&top).await; let objects = work.join(".git/objects");
     // as `git add` does: an object every 50 ms, for four limits
     let git = tokio::spawn(async move {
-        for i in 0..48 { std::fs::create_dir_all(objects.join(format!("{:02x}", i % 7))).unwrap(); std::fs::write(objects.join(format!("{:02x}/made{i}", i % 7)), "x").unwrap(); tokio::time::sleep(Duration::from_millis(50)).await }
+        for i in 0..objects_made { std::fs::create_dir_all(objects.join(format!("{:02x}", i % 7))).unwrap(); std::fs::write(objects.join(format!("{:02x}/made{i}", i % 7)), "x").unwrap(); tokio::time::sleep(Duration::from_millis(50)).await }
         drop(lock);
     });
     let ev = turn(&hub, "please edit the notes").await; git.await.unwrap();

@@ -276,7 +276,7 @@ jobs:
       matrix:
         size: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.full)) && fromJSON('["quick"]') || fromJSON('["800x600","1024x640","1280x720","1366x768","1440x900","1920x1080","hidpi-2880x1920","tile-640x1080","tile-960x1080"]') }}
     name: sizes macos ${{ matrix.size }}
-    runs-on: [self-hosted, macos, arm64, backplane]
+    runs-on: [self-hosted, macos, arm64, backplane-gui]   # it draws: the Mac runner with a desktop session
     timeout-minutes: 60
     defaults:
       run:

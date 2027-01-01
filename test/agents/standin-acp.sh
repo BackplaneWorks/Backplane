@@ -31,7 +31,7 @@ while IFS= read -r line; do
         upd '{"sessionUpdate":"tool_call","toolCallId":"c1","name":"bash","title":"bash","kind":"execute","status":"pending","locations":[],"rawInput":{"cwd":"/tmp"}}'
         upd '{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"in_progress","kind":"execute","title":"ls -la","locations":[],"rawInput":{"command":"ls -la","cwd":"/tmp"}}'
         upd '{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","locations":[],"content":[],"rawOutput":{}}'
-        upd '{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"in_progress","kind":"read","title":"read","locations":[{"path":"'"$(pwd)"'/src/a.kicad_pcb"}],"rawInput":{"filePath":"'"$(pwd)"'/src/a.kicad_pcb"}}'
+        upd '{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"in_progress","kind":"read","title":"read","locations":[{"path":"'"$(pwd -W 2>/dev/null || pwd)"'/src/a.kicad_pcb"}],"rawInput":{"filePath":"'"$(pwd -W 2>/dev/null || pwd)"'/src/a.kicad_pcb"}}'
         upd '{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"failed","locations":[]}'
       else
         upd '{"sessionUpdate":"tool_call","toolCallId":"c1","title":"List files","kind":"execute","status":"pending"}'
