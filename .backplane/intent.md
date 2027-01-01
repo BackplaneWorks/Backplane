@@ -5,6 +5,8 @@ Reach full feature parity with today's Backplane on a Rust hub and native apps (
 
 Keep Claude defaults across refreshes and repeat sign-ins only when the account and organization match. Recover provable stale selections and refuse changed identities before failover.
 
+Keep Strict reads confined on macOS and make the Windows Git and Linux draft tests deterministic without retries or longer waits. Keep runner configuration unchanged.
+
 # Parts
 GPUI experiment — native/gpui/ — Rust desktop client; software, nothing to order.
 iOS experiment — mobile/ios/ — native SwiftUI iPhone/iPad app, separate experimental identity; nothing to order.
