@@ -6,7 +6,7 @@
 # What holds (and setup-linux.sh's systemd units hold the same way):
 #   * beside them two small runners, label backplane-light, for the short jobs (plan, author, check): they never wait behind a build, and a plan not behind
 #     another run's author job, which takes minutes. --no-light leaves them out.
-#   * role ci only: labels self-hosted, linux, x64, backplane (or backplane-light). The guard, its roles and the runner's .env are mounted read-only from the host.
+#   * role ci only: labels self-hosted, linux, x64, backplane, backplane-main (or backplane-light). The guard, its roles and the runner's .env are mounted read-only from the host.
 #   * the job's account has no sudo, no capability and no-new-privileges, sees no home of the host and no Docker socket, and writes only to /ci.
 #   * all runners together get --cpu-pct of the cores (75) and --mem-pct of the memory (40), at half the CPU weight of everything else. Each is one container.
 #   * --restart unless-stopped: they come back with the machine. Nothing is a cache GitHub holds: /ci/cache stays on this disk, sccache within --sccache-gb.
@@ -56,7 +56,7 @@ echo "one heavy job at a time" > "$state/heavy.lock"; : > "$state/hooks/heavy.lo
 kvm=(); [ ! -e /dev/kvm ] || kvm=(--device /dev/kvm --group-add "$(stat -c %g /dev/kvm)")   # the Android emulator
 names=$(seq 1 "$count"); [ "$light" = 0 ] || names="$names light light-2"
 for i in $names; do
-  n=$prefix-ci-$i; vol=bp-ci-$i; label=backplane; c=$cpus; m=$mem_mb
+  n=$prefix-ci-$i; vol=bp-ci-$i; label=backplane,backplane-main; c=$cpus; m=$mem_mb
   heavy=(-v "$state/heavy.lock:/opt/bp/hooks/heavy.lock:ro"); [ "$count" = 1 ] || heavy=()
   case "$i" in light*) label=backplane-light; c=2; m=3072; heavy=();; esac
   run docker volume create "$vol"; run docker volume create bp-ci-cache   # the cache is one for all: sccache, cargo, rustup, gradle; target/ is a runner's own

@@ -46,8 +46,8 @@ runners = json.loads(sys.argv[2]).get("runners", [])
 online = [{l["name"].lower() for l in r.get("labels", [])} for r in runners if r.get("status") == "online"]
 online_labels = set().union(*online) if online else set()
 # the CI fleet's labels, as scripts/ci-plan.py hands them out
-CI = {"linux (light)": {"self-hosted", "linux", "x64", "backplane-light"}, "linux": {"self-hosted", "linux", "x64", "backplane"}, "macos": {"self-hosted", "macos", "arm64", "backplane"}, "macos (ios)": {"self-hosted", "macos", "arm64", "backplane-ios"}, "macos (desktop)": {"self-hosted", "macos", "arm64", "backplane-gui"},
-      "windows": {"self-hosted", "windows", "x64", "backplane"}}
+CI = {"linux (light)": {"self-hosted", "linux", "x64", "backplane-light"}, "linux": {"self-hosted", "linux", "x64", "backplane"}, "linux (main)": {"self-hosted", "linux", "x64", "backplane-main"}, "macos": {"self-hosted", "macos", "arm64", "backplane"}, "macos (ios)": {"self-hosted", "macos", "arm64", "backplane-ios"}, "macos (desktop)": {"self-hosted", "macos", "arm64", "backplane-gui"},
+      "windows": {"self-hosted", "windows", "x64", "backplane"}, "windows (main)": {"self-hosted", "windows", "x64", "backplane-main"}}
 warn = False
 values = {v["name"]: v["value"] for v in vars_list}
 shown = False
@@ -56,7 +56,7 @@ missing = [x for x in ("linux", "macos", "windows") if x not in systems]
 if missing:
     print(f"  CI_RUNNERS does not name {', '.join(missing)}: every CI run stops (scripts/ci-plan.py)")
     warn = True
-for system in systems + (["linux (light)"] if "linux" in systems else []) + (["macos (desktop)"] if "macos" in systems else []):
+for system in systems + (["linux (light)", "linux (main)"] if "linux" in systems else []) + (["windows (main)"] if "windows" in systems else []) + (["macos (desktop)"] if "macos" in systems else []):
     shown = True
     want = CI.get(system)
     up = want is not None and any(want <= have for have in online)

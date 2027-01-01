@@ -19,7 +19,10 @@ if [ ! -x "$R/run.sh" ]; then
   echo "$SHA  /tmp/r.tgz" | sha256sum -c --quiet -; tar -xzf /tmp/r.tgz; rm /tmp/r.tgz
 fi
 ( flock 9; [ -x "$CARGO_HOME/bin/rustup" ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable ) 9> "$BP_CI_CACHE/.rustup-lock"
+[ "${1:-}" != install ] || exit 0   # scripts/ci-boat/warm.sh: the runner and Rust in place, nothing started
 cd "$R"
+# one job and no more (scripts/ci-boat/start.sh): a configuration GitHub made for this one runner, good for one job
+if [ -f /ci/.jit ]; then j=$(cat /ci/.jit); rm -f /ci/.jit; unset RUNNER_NAME RUNNER_LABEL; exec ./run.sh --jitconfig "$j"; fi
 if [ -f /ci/.reg ]; then
   t=$(cat /ci/.reg); rm -f /ci/.reg
   [ ! -f .runner ] || ./config.sh remove --token "$t" || true

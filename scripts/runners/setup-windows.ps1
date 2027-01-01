@@ -9,7 +9,7 @@
 # What it sets up:
 #   * a local account of its own (-User, bp-ci): a standard user, not an administrator, with a random password that is used once to install the
 #     service and kept nowhere. A job runs as it, so it cannot read the person's profile, tokens or keys.
-#   * the runner in -Root\runner (C:\bp-ci), labels self-hosted, windows, x64, backplane, role `ci` only (runner-guard.ps1): main and this
+#   * the runner in -Root\runner (C:\bp-ci), labels self-hosted, windows, x64, backplane, backplane-main, role `ci` only (runner-guard.ps1): main and this
 #     repository's own pull requests, never a fork's, never a release (that is scripts\winvm\release-runner-setup.ps1's runner).
 #   * hooks in -Root\hooks that the account can read and not change: runner-guard.ps1 with its roles file (job started), job-completed.ps1 (the
 #     checkout is deleted after every job). The runner's .env, which names them, is closed to the account the same way.
@@ -29,6 +29,7 @@ param(
   [string]$Root = 'C:\bp-ci',
   [string]$User = 'bp-ci',
   [string]$Name = '',
+  [ValidatePattern('^backplane[a-z0-9-]*$')][string]$Label = 'backplane',   # another one to try a machine before it joins the fleet
   [int]$CpuPct = 75,
   [string]$TokenFile = '',
   [switch]$Desktop,
@@ -104,7 +105,7 @@ $envLines = @(
   "SCCACHE_CACHE_SIZE=30G"
 )
 Set-Content -LiteralPath ([IO.Path]::Combine($Stage, 'env')) -Value $envLines -Encoding ascii
-Write-Output "setup-windows: runner $Name as $User in $Root, labels self-hosted,windows,x64,backplane, role ci, cargo -j $jobs of $([Environment]::ProcessorCount) cores"
+Write-Output "setup-windows: runner $Name as $User in $Root, labels self-hosted,windows,x64,$Label,$Label-main, role ci, cargo -j $jobs of $([Environment]::ProcessorCount) cores"
 Write-Output "setup-windows: files staged in $Stage"
 
 function Get-Pinned([string]$url, [string]$sha, [string]$out) {
@@ -224,7 +225,7 @@ if ($TokenFile) {
       # a runner registered before is unregistered first (config.cmd refuses to configure one twice)
       if (Test-Path -LiteralPath '.runner') { & .\config.cmd remove --token (Get-Content -Raw -LiteralPath $TokenFile).Trim() }
       $as = if ($Desktop) { @() } else { @('--runasservice', '--windowslogonaccount', ".\$User", '--windowslogonpassword', $script:password) }
-      & .\config.cmd --unattended --url $repoUrl --token (Get-Content -Raw -LiteralPath $TokenFile).Trim() --name $Name --labels backplane --work _work --replace @as
+      & .\config.cmd --unattended --url $repoUrl --token (Get-Content -Raw -LiteralPath $TokenFile).Trim() --name $Name --labels "$Label,$Label-main" --work _work --replace @as
       if ($LASTEXITCODE) { throw "config.cmd failed ($LASTEXITCODE)" }
     } finally { Pop-Location; Remove-Item -LiteralPath $TokenFile -Force }
   }
