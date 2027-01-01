@@ -1461,7 +1461,7 @@ html.light .bp-v-overlay {
 /* above the regular view's own message (.bp-v-overlay), which covers the whole page */
 .bp-board3d-choice { position: relative; z-index: 6; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 5px 10px; background: var(--panel); border-bottom: 1px solid var(--rule); }
 .bp-board3d-choice span { flex: 1; min-width: 0; padding: 0 6px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bp-board3d-choice[hidden], .bp-board3d-choice button[hidden] { display: none; }
+.bp-board3d-choice button[hidden] { display: none; }
 .bp-board3d-over { position: absolute; inset: 0; z-index: 5; background: var(--bg); visibility: hidden; }
 .bp-board3d-over.is-shown { visibility: visible; }
 /* a phone's modes and marks (.bp-hand-bar, .bp-hand-over) belong to the regular view: with it they are out of sight and reach */

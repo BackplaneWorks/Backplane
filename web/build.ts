@@ -447,7 +447,7 @@ async function buildInto(outDir: string): Promise<void> {
   const tsFiles = walkFiles(SRC_DIR).filter((f) => f.endsWith(".ts"));
   // the pairing page is built apart with its own texts (below): the app does not carry them too
   // and so is the render studio, which only the KiCad editor's chunk holds
-  const apart = new Set(["pair.ts", "cat-lounge.ts", "viewers/sexcrandr.ts", "viewers/studio-live.ts"].map((n) => join(SRC_DIR, n)));
+  const apart = new Set(["pair.ts", "cat-lounge.ts", "viewers/board3d.ts", "viewers/sexcrandr.ts", "viewers/studio-live.ts"].map((n) => join(SRC_DIR, n)));
   const i18nKeys = collectI18nKeys(tsFiles.filter((f) => !apart.has(f)));
   const { fingerprint: i18nSubsetSha256 } = buildI18nBundle(i18nKeys);
   // The viewer pane brings the words only it says (its browser, SolidCraft and mechanical views). Every other source must leave them alone.

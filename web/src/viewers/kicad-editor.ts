@@ -6,7 +6,7 @@
 import { bloodLayerIndexAndColor, decodeBloodFfiSceneFrame } from "./cbor";
 import { isImeEvent, shortcutKey } from "../dom";
 export { decodeBloodFfiSceneFrame };
-export { studio } from "./sexcrandr";
+export { board3d, chooseSexy } from "./board3d";
 import { t } from "../i18n";
 import type { HubClient } from "../ws";
 import { kicadIcon, type KicadIconName } from "./kicad-icons";
