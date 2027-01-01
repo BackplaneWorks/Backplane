@@ -841,8 +841,9 @@ fn looked_at(name: &str) -> usize { sn::LOOKED.lock().unwrap_or_else(|e| e.into_
 
 /// The first snapshot of many new files takes longer than the limit on a slow disk, and git writes all the while: the turn waits for it.
 #[tokio::test(flavor = "multi_thread")] async fn a_slow_pre_turn_snapshot_that_gets_on_is_waited_for() {
-    // the snapshot itself, once git lets go, has one limit to finish in: on Windows with every core busy that has taken more than 3 s
-    let (limit, objects_made) = if cfg!(windows) { ("8000", 320) } else { ("600", 48) };
+    // the snapshot itself, once git lets go, has one limit to finish in: on Windows with every core busy that has taken more than 3 s. And a computer that lets this test rest
+    // for a whole limit looks like a git that writes nothing (1 Jan, a busy build box, at 600 ms)
+    let (limit, objects_made) = if cfg!(windows) { ("8000", 320) } else { ("1500", 60) };
     let bin = dir("sg-turn-slow-bin"); script(&bin, "claude", DOER);
     let (hub, ag, _home, work) = start("sg-turn-slow", |w| {
         std::fs::write(w.join("a.txt"), "one\n").unwrap();
@@ -852,7 +853,7 @@ fn looked_at(name: &str) -> usize { sn::LOOKED.lock().unwrap_or_else(|e| e.into_
     hub.commit(&json!({"$":"SettingSet","key":"snap.timeout.ms","value":limit,"at":1700000002})).await.unwrap();
     let top = sn::top_of(&work.to_string_lossy()).await.unwrap().unwrap();
     let lock = sn::repo_lock(&top).await; let objects = work.join(".git/objects");
-    // as `git add` does: an object every 50 ms. For four limits (Windows: two) the snapshot cannot begin; then it can, and the objects go on until the turn has ended (on a busy computer
+    // as `git add` does: an object every 50 ms. For two limits the snapshot cannot begin; then it can, and the objects go on until the turn has ended (on a busy computer
     // the snapshot's own git needs longer than one limit before it writes its first)
     let (ended, mut lock) = (Arc::new(std::sync::atomic::AtomicBool::new(false)), Some(lock)); let done = ended.clone();
     let git = tokio::spawn(async move {
