@@ -46,8 +46,12 @@ FLEET = [["self-hosted", "linux", "x64", "backplane"], ["self-hosted", "linux", 
 BY_HAND = REPO + " && github.ref == 'refs/heads/main'"
 FLEET_FILES = {"browser-e2e.yml": TRUSTED, "e2e-sizes.yml": TRUSTED, "studio-live-e2e.yml": TRUSTED, "windows-install.yml": TRUSTED,
                "e2e-macos.yml": BY_HAND, "windows-debug.yml": BY_HAND, "windows-rc.yml": BY_HAND}
-# the workflows that name our signing runners outright, and so may never be started by anything a stranger can cause
+# the workflows that run on the release tier and hold its secrets, and the labels each may name: never started by anything a stranger can cause, never
+# on a CI runner, never on GitHub's
 OURS_ONLY = {"testflight.yml"}
+OPS = "bp-linux-ops"
+RELEASE_LABELS = {"bp-linux-release", "bp-linux-arm64", "bp-linux-ops", "bp-mac", "bp-mac-smoke", "bp-win-release", "bp-win-smoke", "bp-android-release"}
+RELEASE_FILES = {"release.yml", "nightly.yml", "kicad-pins.yml", "ci-watchdog.yml", "e2e-linux.yml"}
 UNTRUSTED_EVENTS = {"pull_request", "pull_request_target", "workflow_run", "issue_comment", "issues", "discussion", "discussion_comment", "fork", "watch"}
 
 def events(doc):
@@ -156,10 +160,17 @@ if yaml is not None:
                     errors.append(f"{name}: job {jname}: its `if` must begin with the trust condition: {want}")
                 if re.search(r"\|\|", re.sub(r"\([^()]*(?:\([^()]*\)[^()]*)*\)", "", cond)):
                     errors.append(f"{name}: job {jname}: an `||` outside parentheses undoes the trust condition: {cond}")
-            elif any(tok in flat for tok in ("self-hosted", "backplane", "TESTFLIGHT_")) and name not in OURS_ONLY:
-                errors.append(f"{name}: job {jname} names a self-hosted runner outright")
-            elif "fromJSON" in flat:
-                errors.append(f"{name}: job {jname}: only ci.yml and ci-hub.yml route with scripts/ci-plan.py")
+            elif name in RELEASE_FILES:
+                # a label is a quoted word of an expression, or the whole value; each `vars.` override stands before one of ours. Comparisons with a
+                # target's name are not labels.
+                expr = re.sub(r"(==|!=) '[^']*'", "", flat)
+                labels = set(re.findall(r"'([^']*)'", expr)) if "${{" in flat else {flat}
+                if not isinstance(ro, str) or not labels or labels - RELEASE_LABELS:
+                    errors.append(f"{name}: job {jname}: runs-on must name the release tier's runners alone, ours and never GitHub's: {flat}")
+                if "${{" in flat and not re.search(r"'bp-[a-z0-9-]+'\)? \}\}$", flat):
+                    errors.append(f"{name}: job {jname}: runs-on must end in one of our labels, so that it is never empty: {flat}")
+            elif name not in OURS_ONLY:
+                errors.append(f"{name}: job {jname}: a workflow outside the known ones: give it a place in this test (our machines, never GitHub's): {flat}")
     # 6. A run for main is never cancelled mid-flight by the next push, and push workflows group by ref (never per-commit/per-run keys) so queued pushes collapse
     for name, doc in docs.items():
         conc = doc.get("concurrency")
@@ -182,6 +193,10 @@ if yaml is not None:
     arch = [i for i, r in enumerate(runs) if "scripts/ios-archive.sh" in r]
     if not tests or not arch or tests[0] > arch[0]:
         errors.append("testflight.yml: scripts/mobile/ios-unit-tests.sh must run before scripts/ios-archive.sh")
+    for name in RELEASE_FILES:
+        bad = events(docs.get(name) or {"on": "missing"}) & (UNTRUSTED_EVENTS | {"missing"})
+        if bad:
+            errors.append(f"{name}: runs on the release tier and must not be started by {sorted(bad)}")
     for name in OURS_ONLY:
         doc = docs.get(name)
         if doc is None:
@@ -250,7 +265,7 @@ if yaml is not None:
             or 'trap \'rm -rf "$dd/Build" "$dd/Logs" "$dd/Index.noindex" "$dd/TestResults"\' EXIT' not in gates[0]["run"].splitlines()
             or "edited" not in ci.get("on", ci.get(True))["pull_request"]["types"]):
         errors.append("ci.yml: ios must block on the Simulator ship gate")
-    # 10. Queue watchdog: schedule + workflow_dispatch only, minimal permissions, main-only repo guard, ubuntu-latest only
+    # 10. Queue watchdog: schedule + workflow_dispatch only, minimal permissions, main-only repo guard, the release tier's small runner only
     wd = docs.get("ci-watchdog.yml")
     if wd is None:
         errors.append("ci-watchdog.yml: missing")
@@ -271,8 +286,8 @@ if yaml is not None:
                 errors.append(f"ci-watchdog.yml: job {jname} must not override top-level permissions")
             if str(job.get("if", "")).strip() != want_if:
                 errors.append(f"ci-watchdog.yml: job {jname} must set exact if: {want_if!r} (got {job.get('if')!r})")
-            if job.get("runs-on") != "ubuntu-latest":
-                errors.append(f"ci-watchdog.yml: job {jname} must run on ubuntu-latest (got {job.get('runs-on')!r})")
+            if job.get("runs-on") != OPS:
+                errors.append(f"ci-watchdog.yml: job {jname} must run on {OPS} (got {job.get('runs-on')!r})")
 
 if errors:
     for e in errors:

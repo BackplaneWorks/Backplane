@@ -85,7 +85,6 @@ run enterprise EnterpriseLogicTests.swift "$ROOT/test/mobile/enterprise_cases.js
 run thread-groups ThreadGroupsTests.swift "" ThreadGroups.swift
 run badge-symbols BadgeSymbolsTests.swift "$ROOT/native/host/src/present/badge.rs" BadgeSymbols.swift
 run voice-edit VoiceEditTests.swift "$ROOT/test/fixtures/voice-edits.json" VoiceEdit.swift
-run voice-upload VoiceUploadTests.swift "" VoiceUpload.swift
 run picture-uploads PictureUploadsTests.swift "" PictureUploads.swift
 run sent-photos SentPhotosTests.swift "" SentPhotos.swift
 run plot-parts PlotPartsTests.swift "" Plot.swift PlotParts.swift BytePatch.swift
@@ -134,6 +133,9 @@ run spoken-answer SpokenAnswerTests.swift "" SpokenAnswer.swift ../Shared/Glance
 run spoken-turn SpokenTurnTests.swift "" SpokenTurn.swift SpokenAnswer.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run snapshot-store SnapshotStoreTests.swift "" SnapshotStore.swift DataModels.swift HomeModel.swift WireJSON.swift FavoriteModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
 
+wait
+# alone, after the others: it runs on a clock ten times as fast as life, so a Mac busy compiling beside it is a line that stalls for seconds
+run voice-upload VoiceUploadTests.swift "" VoiceUpload.swift
 wait
 
 rc=0

@@ -35,7 +35,7 @@ for r in runners:
     print(f"  {r['name']:24s} status={r['status']:8s} busy={str(r['busy']):5s} labels=[{labels}]")
 PY
 
-echo "== 3. Runner routing variables (CI_RUNNERS, TESTFLIGHT_RUNNER, RELEASE_*_RUNNER / NIGHTLY_*_RUNNER) =="
+echo "== 3. Runner routing variables (CI_RUNNERS, TESTFLIGHT_RUNNER, RELEASE_*_RUNNER) =="
 if ! vars_json=$(gh variable list -R "$REPO" --json name,value 2>/dev/null); then
   vars_json='[]'
 fi
@@ -70,6 +70,11 @@ for name, value in sorted(values.items()):
     up = value.lower() in online_labels
     warn = warn or not up
     print(f"  {name:24s} = {value:24s} [{'ONLINE' if up else 'OFFLINE (WARNING: jobs will queue!)'}]")
+# the release tier: the labels release.yml and its neighbours name (docs/release-runners.md)
+for label in ("bp-linux-release", "bp-linux-arm64", "bp-linux-ops", "bp-mac", "bp-mac-smoke", "bp-win-release", "bp-win-smoke", "bp-android-release"):
+    up = label in online_labels
+    warn = warn or not up
+    print(f"  {label:24s} [{'ONLINE' if up else 'OFFLINE (WARNING: its release jobs wait in the queue)'}]")
 if not shown:
     print("  (none set)")
 # one runner, one tier: a CI runner (label backplane) that also carries a release or signing label would take both kinds of job

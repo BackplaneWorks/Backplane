@@ -55,23 +55,18 @@ jobs:
     permissions:
       contents: read
       actions: read
-      attestations: read
       id-token: write
     strategy:
       fail-fast: false
       matrix:
-        # the oldest runner images, so the archives run on older glibc (22.04: glibc 2.35).
+        # the Linux runners are ubuntu 22.04 containers, so the archives run on older glibc (2.35).
         # platforms=linux or linux-x64 skips darwin-arm64 and windows-x64 for fast Cloud Hub nightlies.
-        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
+        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64"},{"target":"linux-arm64"}]' || '[{"target":"linux-x64"},{"target":"linux-arm64"},{"target":"darwin-arm64"},{"target":"windows-x64"}]') }}
     name: build ${{ matrix.target }}
-    # A nightly may build on opt-in self-hosted runners named by repo variables (unset: GitHub-hosted): NIGHTLY_LINUX_RUNNER, NIGHTLY_MAC_RUNNER,
-    # NIGHTLY_WIN_RUNNER, NIGHTLY_ANDROID_RUNNER; a RELEASE_* variable below, when set, takes precedence.
-    # RELEASE_LINUX_RUNNER, RELEASE_MAC_RUNNER, and RELEASE_WIN_RUNNER route linux-x64, darwin-arm64, and windows-x64 to self-hosted release
-    # runners while set, tags included: repo secrets come with the job just as on GitHub-hosted runners. Unset, GitHub's images are used.
-    # Release-only Windows fallback runners (bp-winbuild-release) take no nightly, so nightlies skip RELEASE_WIN_RUNNER when set to that label.
-    # scripts/release-dispatch.sh starts each configured runner under its lock (via local out-of-repo config) and stops it after. Each runner
-    # refuses any job outside its roles (scripts/runner-guard.sh / scripts/runner-guard.ps1, docs/release-runners.md); set variables only during a run.
-    runs-on: ${{ (matrix.target == 'linux-x64' && vars.RELEASE_LINUX_RUNNER) || (matrix.target == 'darwin-arm64' && vars.RELEASE_MAC_RUNNER) || (matrix.target == 'windows-x64' && (!inputs.nightly || vars.RELEASE_WIN_RUNNER != 'bp-winbuild-release') && vars.RELEASE_WIN_RUNNER) || (inputs.nightly && matrix.target == 'linux-x64' && vars.NIGHTLY_LINUX_RUNNER) || (inputs.nightly && matrix.target == 'darwin-arm64' && vars.NIGHTLY_MAC_RUNNER) || (inputs.nightly && matrix.target == 'windows-x64' && vars.NIGHTLY_WIN_RUNNER) || matrix.os }}
+    # Our machines, for a tag, a nightly and a dry run alike; never GitHub's, and no job falls back to them (docs/release-runners.md). Each label is one
+    # always-on release runner, whose guard (scripts/runner-guard.sh, .ps1) refuses every job outside its roles, a pull request first. A RELEASE_*_RUNNER
+    # variable names another of our machines for a target, when the usual one is off.
+    runs-on: ${{ (matrix.target == 'linux-x64' && (vars.RELEASE_LINUX_RUNNER || 'bp-linux-release')) || (matrix.target == 'linux-arm64' && (vars.RELEASE_LINUX_ARM_RUNNER || 'bp-linux-arm64')) || (matrix.target == 'darwin-arm64' && (vars.RELEASE_MAC_RUNNER || 'bp-mac')) || (vars.RELEASE_WIN_RUNNER || 'bp-win-release') }}
     defaults:
       run:
         shell: bash
@@ -79,16 +74,15 @@ jobs:
       - run: git config --global core.autocrlf false
         if: runner.os == 'Windows'
       # a self-hosted Windows runner (bp-win, nightlies) puts System32 ahead of Git's tools: Windows' find.exe and sort.exe answered for find and sort
-      - if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+      - if: runner.os == 'Windows'
         run: echo 'C:\Program Files\Git\usr\bin' >> "$GITHUB_PATH"
       # a self-hosted runner keeps its checkout and each crate's target/ between runs (warm, incremental where LTO allows): checkout's git clean -ffdx
-      # would delete target/, so it cleans everything else itself below. GitHub's runners clean as before.
+      # would delete target/, so it cleans everything else itself below.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          clean: ${{ runner.environment == 'github-hosted' }}
+          clean: false
           persist-credentials: false
-      - name: clean all but target/ (self-hosted)
-        if: runner.environment != 'github-hosted'
+      - name: clean all but target/
         run: git clean -ffdx -e native/host/target -e native/gpui/target -e native/guard/target -e native/voice/target
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
@@ -104,63 +98,17 @@ jobs:
         continue-on-error: true
       - if: runner.os == 'Linux' && steps.mold1.outcome == 'failure' && steps.mold2.outcome == 'failure'
         run: echo "RUSTFLAGS=--cfg tokio_unstable" >> $GITHUB_ENV
-      # Hosted Linux runners (ubuntu-22.04 / ubuntu-22.04-arm) have 16 GB RAM and little or no swap, and ubuntu-22.04 starts with ~15 GB free on /.
-      # Free unused preinstalled toolchains and add swap headroom so release LTO builds never OOM-kill the runner or exhaust disk during packaging.
-      - name: disk and swap headroom (hosted Linux)
-        if: runner.os == 'Linux' && runner.environment == 'github-hosted'
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/.ghcup || true
-          swap_bytes=$( { swapon --show=SIZE --bytes --noheadings 2>/dev/null || true; } | awk '{s+=$1} END{printf "%.0f\n", s+0}')
-          if [ "$swap_bytes" -lt 8589934592 ]; then
-            dirs=("/")
-            if mountpoint -q /mnt 2>/dev/null; then dirs=("/mnt" "/"); fi
-            swap_dir=""; swap_gb=0
-            for d in "${dirs[@]}"; do
-              avail_kb=$(df -Pk "$d" | awk 'NR==2{print $4}')
-              if [ "${avail_kb:-0}" -ge 20971520 ]; then swap_dir="$d"; swap_gb=8; break; fi
-            done
-            if [ -z "$swap_dir" ]; then
-              for d in "${dirs[@]}"; do
-                avail_kb=$(df -Pk "$d" | awk 'NR==2{print $4}')
-                if [ "${avail_kb:-0}" -ge 12582912 ]; then swap_dir="$d"; swap_gb=4; break; fi
-              done
-            fi
-            if [ -n "$swap_dir" ] && [ "$swap_gb" -gt 0 ]; then
-              swapfile="${swap_dir%/}/bp-swapfile"
-              enable_swap() {
-                sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" >/dev/null && sudo swapon "$swapfile"
-              }
-              if (sudo fallocate -l "${swap_gb}G" "$swapfile" 2>/dev/null && enable_swap) \
-                 || (sudo rm -f "$swapfile" && sudo dd if=/dev/zero of="$swapfile" bs=1M count=$((swap_gb * 1024)) status=none && enable_swap); then
-                sudo sysctl -w vm.swappiness=10 >/dev/null 2>&1 || true
-              else
-                echo "::warning::could not enable ${swap_gb}G swapfile at $swapfile"
-                sudo rm -f "$swapfile"
-              fi
-            fi
-          fi
-          free -h; swapon --show || true; df -h / /mnt 2>/dev/null || df -h /
       - name: system libraries
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libasound2-dev libwayland-dev wayland-protocols libegl-dev libvulkan-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev libxss-dev
-      # GitHub's runners: the Actions cache. Self-hosted: target/ persists, and sccache (its cache in the runner's SCCACHE_DIR, set in its .env) compiles
+      # target/ persists, and sccache (its cache in the runner's SCCACHE_DIR, set in its .env) compiles
       # what a changed crate needs; gpui's fat-LTO link (codegen-units=1) is never cached and runs in full every time. Not on Windows: sccache 0.19 expands
       # cargo's @argfile and spawns rustc with the whole line, which for gpui (360 -L dependency= paths in cargo's per-crate build dirs) is past Windows'
       # 32K limit ("The filename or extension is too long"); there target/ alone keeps the build warm.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: runner.environment == 'github-hosted'
-        with:
-          workspaces: |
-            native/host
-            native/gpui
-            native/guard
-            native/voice
-          shared-key: release-${{ matrix.target }}
-          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}   # a tag reads main's and writes no copy of its own: 0.16.0's tag copies (1-1.5 GB a target) evicted main's (docs/release-retro-0.16.0.md)
-      - name: sccache (self-hosted)
-        if: runner.environment != 'github-hosted' && runner.os != 'Windows'
+      - name: sccache
+        if: runner.os != 'Windows'
         run: |
           [ -n "$SCCACHE_DIR" ] || { echo "::error::this self-hosted runner has no SCCACHE_DIR in its .env"; exit 1; }
           sccache --version && sccache --stop-server >/dev/null 2>&1 || true
@@ -229,20 +177,17 @@ jobs:
               cargo build --release
             fi
           )
-          # On low-core runners (3-4 vCPU), running 4 simultaneous release/LTO builds thrashes CPU & RAM.
-          # Stage the two small crates (guard, voice) first when cores <= 4, then build host + gpui; self-hosted / >4-core runners build all 4 at once.
+          # Four optimised builds at once need cores and some 20 GB of memory. With 4 cores or less the two small crates go first, then hub and client together; with
+          # under 16 GB (the arm64 VM) hub and client go one after the other, or the kernel ends a rustc.
           cores=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
-          if [ "$cores" -le 4 ]; then
+          mem_gb=$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo 2>/dev/null || true)
+          if [ "$cores" -le 4 ] || [ "${mem_gb:-64}" -lt 15 ]; then
             build_guard & g=$!
             (cd native/voice && cargo build --release --bin backplane-voice) & v=$!
             wait $g; rg=$?; wait $v; rv=$?; [ $((rg | rv)) -eq 0 ] || exit 1
-            # Avoid overlapping the hub's thin LTO (codegen-units=4) and the client's
-            # opt-level=3 fat LTO + kicad-blood-gpui + CEF on 3-4 core GitHub-hosted
-            # runners (7-16 GB RAM): overlapping them OOM-kills hosted Linux runners
-            # (exit 143 / lost communication) and thrashes swap/pagefile on macOS and Windows.
-            if [ "${{ runner.environment }}" = github-hosted ]; then
-              (cd native/host && cargo build --release --bin backplane-hub --bin bp-sh)
-              (cd native/gpui && CMAKE_BUILD_PARALLEL_LEVEL=2 cargo build --release --features cef)
+            if [ "${mem_gb:-64}" -lt 15 ]; then
+              (cd native/host && cargo build --release --bin backplane-hub --bin bp-sh) || exit 1
+              (cd native/gpui && CMAKE_BUILD_PARALLEL_LEVEL=4 cargo build --release --features cef) || exit 1
               exit 0
             fi
             (cd native/host && cargo build --release --bin backplane-hub --bin bp-sh) & a=$!
@@ -256,8 +201,8 @@ jobs:
             (cd native/voice && cargo build --release --bin backplane-voice) & v=$!   # dictation's helper: the hub runs it from beside itself (voice/session.rs)
             wait $a; ra=$?; wait $b; rb=$?; wait $g; rg=$?; wait $v; rv=$?; exit $((ra | rb | rg | rv))
           fi
-      - name: sccache stats (self-hosted)
-        if: always() && runner.environment != 'github-hosted' && runner.os != 'Windows'
+      - name: sccache stats
+        if: always() && runner.os != 'Windows'
         run: sccache --show-stats
       - name: no test trust in a release
         run: |
@@ -308,19 +253,11 @@ jobs:
         run: |
           for i in 1 2 3; do npm install -g bun@1.4.4 && break; sleep 30; done
           bun --version
-      # Only admit a helper from the isolated, attested main workflow.
-      # Packaging adds the notices and signs the executable in this release.
-      - id: mesher
-        if: runner.environment == 'github-hosted'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/restore-mesher.py restore "${{ matrix.target }}" dist/backplane-step2glb${{ runner.os == 'Windows' && '.exe' || '' }}
       # The STEP mesher (native/step2glb): OpenCascade, natively, linked statically from its pinned source (scripts/build-occt.sh, only the
       # toolkits it uses). That build takes minutes and is kept in the Actions cache by its version, script and platform.
       # restored here and saved at once after the mesher is built, not at the job's end: actions/cache saves only when the whole job passes, so a job failing
       # later (packaging) built OpenCascade again on every run (Windows: 61 minutes cold)
       - id: occt
-        if: steps.mesher.outputs.restored != 'true'
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/backplane/occt-7.9.2-static-*
@@ -338,17 +275,10 @@ jobs:
         run: |
           command -v cargo-about >/dev/null && [ "$(cargo-about --version)" = "cargo-about 0.9.3" ] || cargo install --locked --features cli cargo-about@0.9.3
           helper=dist/backplane-step2glb${{ runner.os == 'Windows' && '.exe' || '' }}
-          if [ "${{ steps.mesher.outputs.restored }}" = true ]; then
-            # Same executable smoke check as build-step2glb.sh. Never pass GH_TOKEN here.
-            rc=0; "$helper" >/dev/null 2>&1 || rc=$?
-            [ "$rc" = 2 ] || { echo "::error::restored STEP helper failed smoke check"; exit 1; }
-            scripts/rust-licenses.sh ${{ matrix.target }} build/licenses/rust
-            exit 0
-          fi
           (STATIC=1 scripts/build-step2glb.sh "$helper") & s=$!
           (scripts/rust-licenses.sh ${{ matrix.target }} build/licenses/rust) & r=$!
           wait $s; rs=$?; wait $r; rr=$?; exit $((rs | rr))
-      - if: steps.mesher.outputs.restored != 'true' && steps.occt.outputs.cache-hit != 'true'
+      - if: steps.occt.outputs.cache-hit != 'true'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/backplane/occt-7.9.2-static-*
@@ -730,7 +660,7 @@ jobs:
   android:
     if: ${{ !inputs.platforms || inputs.platforms == 'all' }}
     name: build android
-    runs-on: ${{ vars.RELEASE_ANDROID_RUNNER || (inputs.nightly && vars.NIGHTLY_ANDROID_RUNNER) || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RELEASE_ANDROID_RUNNER || 'bp-android-release' }}
     env:
       CERT_SHA256: ef21acdb7d2de02106c29caf35eb73e704a152960e8113c8149eca1c305e906e   # CN=Backplane, O=Backplane: what 0.14.1's APK was signed with
       KEYSTORE_B64: ${{ secrets.BACKPLANE_ANDROID_KEYSTORE_BASE64 }}
@@ -844,7 +774,7 @@ jobs:
     needs: [build, android]
     # a tag publishes only with every job green; a dry run (workflow_dispatch) or nightly still publishes when android failed or was skipped (platforms=linux/linux-x64)
     if: always() && needs.build.result == 'success' && (needs.android.result == 'success' || github.event_name == 'workflow_dispatch' || inputs.nightly)
-    runs-on: ubuntu-latest
+    runs-on: bp-linux-ops   # the release tier's small runner: its own checkout, so build's warm target/ is not swept away by this one
     permissions:
       contents: write
     steps:
@@ -888,9 +818,9 @@ jobs:
           KEY_ID: ${{ secrets.BACKPLANE_RELEASE_KEY_ID }}
         run: |
           if [ -z "$KEY" ]; then echo "signed=false" >> $GITHUB_OUTPUT; echo "::warning::no BACKPLANE_RELEASE_KEY: nothing is published"; exit 0; fi
-          umask 077; printf '%s\n' "$KEY" > k.pem
-          openssl pkeyutl -sign -inkey k.pem -rawin -in manifest.json -out manifest.json.sig
-          rm -f k.pem; printf '%s' "$KEY_ID" > manifest.json.keyid
+          k=$(mktemp "$RUNNER_TEMP/k.XXXXXX"); trap 'rm -f "$k"' EXIT; printf '%s\n' "$KEY" > "$k"   # 0600, and gone however this step ends
+          openssl pkeyutl -sign -inkey "$k" -rawin -in manifest.json -out manifest.json.sig
+          printf '%s' "$KEY_ID" > manifest.json.keyid
           echo "signed=true" >> $GITHUB_OUTPUT
       - name: the way from 0.14
         run: |
@@ -999,11 +929,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64","os":"ubuntu-22.04"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"}]' || '[{"target":"linux-x64","os":"ubuntu-22.04"},{"target":"linux-arm64","os":"ubuntu-22.04-arm"},{"target":"darwin-arm64","os":"macos-latest"},{"target":"windows-x64","os":"windows-latest"}]') }}
+        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64"},{"target":"linux-arm64"}]' || '[{"target":"linux-x64"},{"target":"linux-arm64"},{"target":"darwin-arm64"},{"target":"windows-x64"}]') }}
     name: smoke ${{ matrix.target }}
-    # The smoke test renders the desktop client, so it runs only on runners with a display session: RELEASE_LINUX_SMOKE_RUNNER,
-    # RELEASE_MAC_SMOKE_RUNNER, and RELEASE_WIN_SMOKE_RUNNER. When unset, GitHub-hosted images are used.
-    runs-on: ${{ (matrix.target == 'linux-x64' && vars.RELEASE_LINUX_SMOKE_RUNNER) || (matrix.target == 'darwin-arm64' && vars.RELEASE_MAC_SMOKE_RUNNER) || (matrix.target == 'windows-x64' && vars.RELEASE_WIN_SMOKE_RUNNER) || matrix.os }}
+    # The smoke test draws the desktop client, so it runs where there is a display session: a Mac somebody is signed in on, a Windows machine, and Xvfb
+    # on Linux. Ours only, as build above.
+    runs-on: ${{ (matrix.target == 'linux-x64' && (vars.RELEASE_LINUX_SMOKE_RUNNER || 'bp-linux-ops')) || (matrix.target == 'linux-arm64' && (vars.RELEASE_LINUX_ARM_RUNNER || 'bp-linux-arm64')) || (matrix.target == 'darwin-arm64' && (vars.RELEASE_MAC_SMOKE_RUNNER || 'bp-mac-smoke')) || (vars.RELEASE_WIN_SMOKE_RUNNER || 'bp-win-smoke') }}
     permissions:
       contents: read
       actions: read
@@ -1012,11 +942,14 @@ jobs:
         shell: bash
     steps:
       # a self-hosted Windows runner (bp-win): Git's find and sort ahead of System32's, as in build
-      - if: runner.os == 'Windows' && runner.environment == 'self-hosted'
+      - if: runner.os == 'Windows'
         run: echo 'C:\Program Files\Git\usr\bin' >> "$GITHUB_PATH"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          clean: false
           persist-credentials: false
+      - name: clean all but target/   # as in build: the same runner may hold its warm trees
+        run: git clean -ffdx -e native/host/target -e native/gpui/target -e native/guard/target -e native/voice/target
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { name: release-dry-run, path: rel }
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0

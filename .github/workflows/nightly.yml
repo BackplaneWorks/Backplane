@@ -30,7 +30,7 @@ permissions:
   contents: read
 jobs:
   plan:
-    runs-on: ubuntu-latest
+    runs-on: bp-linux-ops
     outputs:
       tag: ${{ steps.t.outputs.tag }}
       go: ${{ steps.t.outputs.go }}
@@ -107,12 +107,11 @@ jobs:
     permissions:
       contents: write
       actions: read
-      attestations: read
       # release.yml's build job requests id-token: write for Azure Trusted Signing
       id-token: write
   prune:
     needs: release
-    runs-on: ubuntu-latest
+    runs-on: bp-linux-ops
     timeout-minutes: 10
     permissions:
       contents: write

@@ -1,11 +1,11 @@
 name: ci-watchdog
 # Unsticks wedged main push-gated CI/E2E runs and reaps orphaned PR runs whose PR is confirmed closed.
 # GitHub's job `timeout-minutes` only starts after a runner picks up the job, so a single starved
-# `queued` job (for example on hosted macOS) can otherwise hold a `main` concurrency group for 24h
+# `queued` job (a machine that is off, or one long queue) can otherwise hold a `main` concurrency group for 24h
 # while cancelling every subsequent pending push. Workflows with `pull_request.paths` can also miss
-# `closed` events when a PR is rebased before merge, leaking zombie PR runs into the hosted pool.
-# Runs only on schedule/workflow_dispatch from main on GitHub-hosted ubuntu-latest (never forks,
-# never self-hosted, never touches release/nightly/testflight).
+# `closed` events when a PR is rebased before merge, leaking zombie PR runs into our machines' queues.
+# Runs only on schedule/workflow_dispatch from main, on the release tier's small runner (its token may cancel runs, so it never
+# shares a machine account with a pull request's code), and never touches release/nightly/testflight.
 on:
   schedule:
     - cron: "*/20 * * * *"
@@ -25,7 +25,7 @@ permissions:
 jobs:
   watchdog:
     if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: bp-linux-ops
     timeout-minutes: 10
     steps:
       - name: Reap wedged main runs and closed-PR runs

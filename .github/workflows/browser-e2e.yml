@@ -4,34 +4,14 @@
 #   frames: the hub's JPEG frames from backplane-browser (Chrome on the runner), the page a client without CEF shows.
 #   cef:    embedded Chromium (feature cef) with its runtime laid out as a release lays it out (scripts/cef-runtime-files.sh, scripts/cef-mac-helpers.sh); a fallback to frames fails it.
 #   cef-missing: the cef client with no runtime beside it: it must start, say why in the Browser tab and show the hub's frames.
+# On main, every night and by hand (`gh workflow run browser-e2e.yml`). Never for a pull request or a push: no merge needs it, and it held the machines the
+# required jobs wait for. ci.yml's `browser linux` job is the part every pull request that touches the browser runs.
 name: browser-e2e
 on:
   workflow_dispatch:
-  pull_request:
-    types: [opened, synchronize, reopened, closed]
-    paths:
-      - 'native/gpui/**'
-      - 'native/host/src/term/browser*/**'
-      - 'native/host/src/term/browser.rs'
-      - 'tools/browser/**'
-      - 'test/browser/**'
-      - 'scripts/cef-runtime-files.sh'
-      - 'scripts/strip-cef-linux.sh'
-      - 'scripts/cef-mac-helpers.sh'
-      - '.github/workflows/browser-e2e.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'native/gpui/**'
-      - 'native/host/src/term/browser*/**'
-      - 'native/host/src/term/browser.rs'
-      - 'tools/browser/**'
-      - 'test/browser/**'
-      - 'scripts/cef-runtime-files.sh'
-      - 'scripts/strip-cef-linux.sh'
-      - 'scripts/cef-mac-helpers.sh'
-      - '.github/workflows/browser-e2e.yml'
-# a new push to a pull request cancels its older run; on main, an in-progress run finishes while superseded queued pushes collapse to the latest tip
+  schedule:
+    - cron: '47 5 * * *'
+# a run that started finishes; of several waiting ones the newest is kept
 concurrency:
   group: browser-e2e-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}

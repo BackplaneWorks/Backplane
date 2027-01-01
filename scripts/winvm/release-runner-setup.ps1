@@ -2,7 +2,7 @@
 # as a Windows service (NETWORK SERVICE) with its work dir on the data disk. Run as an administrator on the VM; it is safe to run again:
 # whatever is already in place at its pinned version is kept. scripts/winvm/release-runner-push.sh copies it over and runs it.
 #   -TokenFile: a file holding a runner registration token (removed after); without it the runner is not (re)registered.
-# Everything is under -Root (D:\bp-rel): rustup, cargo, node, 7-Zip, sccache, the runner, its work dir and sccache's cache, so KiCad's
+# Everything is under -Root (D:\bp-rel): rustup, cargo, node, 7-Zip, NSIS, sccache, the runner, its work dir and sccache's cache, so KiCad's
 # build folders (D:\bpk) and the runner's never meet. Every download is checked against a pinned sha256.
 param(
   [string]$Root = 'D:\bp-rel',
@@ -20,6 +20,7 @@ $pins = @{
   node    = @{ v = '22.23.5'; sha = '4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3' }
   sevenz  = @{ v = '25.01'; sha = 'e7eb0b7ed5efa4e087b7b17f191797f7af5b7f442d1290c66f3a21777005ef57' }
   sccache = @{ v = '0.19.0'; sha = '130e4f8eb672e76590e9993c2ab890c4763b88238577bb11d8062158c7698353' }
+  nsis    = @{ v = '3.11'; sha = '38d49f8fe09b1c332b01d0940e57b7258f4447733643273a01c59959ad9d3b0a' }
 }
 $tools = "$Root\tools"; $dl = "$Root\dl"; $runner = "$Root\runner"
 New-Item -ItemType Directory -Force $Root, $tools, $dl, "$tools\bin", "$Root\sccache", "$Root\_work", "$Root\home" | Out-Null
@@ -56,6 +57,13 @@ if (-not (Test-Path "$sz\Files\7-Zip\7z.exe")) {
   if ($p.ExitCode) { throw "msiexec /a 7z.msi: $($p.ExitCode)" }
 }
 
+# NSIS 3 (scripts/windows-setup.sh makes Backplane-Setup.exe with it; GitHub's image gets it from Chocolatey)
+if (-not (Test-Path "$tools\nsis\makensis.exe")) {
+  $n = Get-Pinned "https://prdownloads.sourceforge.net/nsis/nsis-$($pins.nsis.v)-setup.exe?download" $pins.nsis.sha "$dl\nsis-setup.exe"
+  $p = Start-Process $n -Wait -PassThru -ArgumentList '/S', "/D=$tools\nsis"
+  if ($p.ExitCode -or -not (Test-Path "$tools\nsis\makensis.exe")) { throw "NSIS setup: $($p.ExitCode)" }
+}
+
 # sccache (RUSTC_WRAPPER on self-hosted runners; its cache in $Root\sccache)
 if (-not (Test-Path "$tools\bin\sccache.exe") -or -not ((& "$tools\bin\sccache.exe" --version) -match [regex]::Escape($pins.sccache.v))) {
   $t = Get-Pinned "https://github.com/mozilla/sccache/releases/download/v$($pins.sccache.v)/sccache-v$($pins.sccache.v)-x86_64-pc-windows-msvc.tar.gz" $pins.sccache.sha "$dl\sccache.tgz"
@@ -83,7 +91,7 @@ if (-not (Test-Path "$runner\config.cmd")) {
 Copy-Item -Force "$PSScriptRoot\runner-guard.ps1" "$runner\runner-guard.ps1"
 Set-Content -Encoding ascii "$runner\runner-guard.release-only" 'bp-winbuild takes release.yml only (tags, dry runs by hand), never a nightly'
 # The job's environment (the service's own environment is NETWORK SERVICE's). Git's bin first for bash, Git's usr\bin for find/sort is added by release.yml.
-$path = @("$Root\cargo\bin", "$tools\bin", $nodeDir, "$sz\Files\7-Zip", 'C:\Program Files\Git\bin', 'C:\Program Files\Git\cmd', (Split-Path $py),
+$path = @("$Root\cargo\bin", "$tools\bin", $nodeDir, "$sz\Files\7-Zip", "$tools\nsis", 'C:\Program Files\Git\bin', 'C:\Program Files\Git\cmd', (Split-Path $py),
   (Join-Path (Split-Path $py) 'Scripts'), 'C:\Windows\System32', 'C:\Windows', 'C:\Windows\System32\WindowsPowerShell\v1.0', 'C:\Program Files\PowerShell\7') -join ';'
 @(
   "PATH=$path",

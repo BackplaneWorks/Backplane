@@ -1,6 +1,6 @@
 # The size matrix (docs/e2e/SIZES.md): the GPUI client at several window sizes and text scales, layout audited and shot, on our Linux, Windows and macOS machines (docs/ci.md).
-# A full run takes one runner a system (max-parallel: 1), so a pull request's jobs still get their turn.
-# Per push: the quick set (800x600 and 1280x720 at 100%). By hand or nightly: the whole matrix, one job per size.
+# On main, every night and by hand (`gh workflow run e2e-sizes.yml`, -f full=false for the quick set: 800x600 and 1280x720 at 100%). Never for a pull request or a
+# push: no merge needs it, and it held the machines the required jobs wait for. A full run takes one runner a system (max-parallel: 1).
 name: e2e-sizes
 on:
   workflow_dispatch:
@@ -11,13 +11,6 @@ on:
         default: true
   schedule:
     - cron: "17 4 * * *"
-  pull_request:
-    types: [opened, synchronize, reopened, closed]
-    paths:
-      - "native/gpui/**"
-      - "test/e2e/layout/**"
-      - "scripts/e2e-sizes.sh"
-      - ".github/workflows/e2e-sizes.yml"
 env:
   # the same as ci.yml: cargo and sccache key on these
   CARGO_TERM_COLOR: always

@@ -96,19 +96,40 @@ for f in browser-e2e e2e-sizes studio-live-e2e windows-install; do
   t 1 "release nightly testflight" pull_request "$w/$f.yml@refs/pull/7/merge" same.json
   t 1 "release nightly testflight" workflow_dispatch "$w/$f.yml@refs/heads/main"
 done
-for f in browser-e2e studio-live-e2e windows-install; do t 0 ci push "$w/$f.yml@refs/heads/main"; t 1 ci schedule "$w/$f.yml@refs/heads/main"; done
-t 0 ci schedule "$w/e2e-sizes.yml@refs/heads/main"
-t 1 ci push "$w/e2e-sizes.yml@refs/heads/main"
+for f in studio-live-e2e windows-install; do t 0 ci push "$w/$f.yml@refs/heads/main"; t 1 ci schedule "$w/$f.yml@refs/heads/main"; done
+for f in browser-e2e e2e-sizes; do t 0 ci schedule "$w/$f.yml@refs/heads/main"; t 1 ci push "$w/$f.yml@refs/heads/main"; done
 t 1 ci schedule "$w/ci.yml@refs/heads/main"
 # by hand from main, and nothing else
-for f in e2e-linux e2e-macos windows-debug windows-rc; do
+for f in e2e-macos windows-debug windows-rc; do
   t 0 ci workflow_dispatch "$w/$f.yml@refs/heads/main"
   t 1 ci workflow_dispatch "$w/$f.yml@refs/heads/feature"
   t 1 ci push "$w/$f.yml@refs/heads/main"
   t 1 ci pull_request "$w/$f.yml@refs/pull/7/merge" same.json
 done
 t 1 ci workflow_dispatch "$w/kicad-pins.yml@refs/heads/main"
-t 1 ci push "$w/step-helper.yml@refs/heads/main"
+t 1 ci workflow_dispatch "$w/e2e-linux.yml@refs/heads/main"
+# e2e-linux installs a release archive: a release runner's, by hand from main
+t 0 release workflow_dispatch "$w/e2e-linux.yml@refs/heads/main"
+t 1 release workflow_dispatch "$w/e2e-linux.yml@refs/heads/feature"
+t 1 release push "$w/e2e-linux.yml@refs/heads/main"
+t 1 release pull_request "$w/e2e-linux.yml@refs/pull/7/merge" same.json
+# ops: the KiCad pins (they are signed with the release key) and the queue watchdog, from main alone
+t 0 ops workflow_dispatch "$w/kicad-pins.yml@refs/heads/main"
+t 0 ops workflow_dispatch "$w/ci-watchdog.yml@refs/heads/main"
+t 0 ops schedule "$w/ci-watchdog.yml@refs/heads/main"
+t 1 ops schedule "$w/kicad-pins.yml@refs/heads/main"
+t 1 ops push "$w/kicad-pins.yml@refs/heads/main"
+t 1 ops push "$w/ci-watchdog.yml@refs/heads/main"
+for f in kicad-pins ci-watchdog; do
+  t 1 ops workflow_dispatch "$w/$f.yml@refs/heads/feature"
+  t 1 ops pull_request "$w/$f.yml@refs/pull/7/merge" same.json
+  t 1 ops pull_request_target "$w/$f.yml@refs/heads/main" same.json
+  t 1 "release nightly testflight" workflow_dispatch "$w/$f.yml@refs/heads/main"
+done
+t 1 ops push "$w/ci.yml@refs/heads/main"
+t 1 ops pull_request "$w/ci.yml@refs/pull/7/merge" same.json
+t 1 ops workflow_dispatch "$w/release.yml@refs/heads/main"
+t 1 "release nightly ops" pull_request "$w/ci.yml@refs/pull/7/merge" same.json
 t 1 ci schedule "$w/ci-watchdog.yml@refs/heads/main"
 t 1 ci pull_request "$w/ci.yml.evil.yml@refs/pull/7/merge" same.json
 t 1 ci pull_request "x/$w/ci.yml@refs/pull/7/merge" same.json
