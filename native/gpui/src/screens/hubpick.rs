@@ -418,7 +418,7 @@ mod tests {
                     if a.draft_changed(words) { a.send_draft_at(words.into(), words.len(), cx); }
                     list(a, cx); assert_eq!(field(a, cx), words);
                 }
-                fn holds(a: &Backplane, file: &Path, words: &str) -> bool { a.screens.drafts.flush(); drafts::load(file).values().any(|d| d.contains(words)) }
+                fn holds(a: &Backplane, file: &Path, words: &str) -> bool { a.screens.drafts.flush_and_wait(); drafts::load(file).values().any(|d| d.contains(words)) }
                 // the picker, and what the worker says after it; the worker's own move to the home hub, and back
                 let pick = |a: &mut Backplane, to: &str, cx: Win| { act(a, Act::Use(to.into()), cx); a.receive(Event::Using(None), cx); };
                 let over = |a: &mut Backplane, cx: Win| a.receive(Event::Moved(Some(key.clone()), crate::pairing::ws_of(remote), away.clone(), true), cx);
@@ -453,12 +453,13 @@ mod tests {
 
                 // The window restarts by itself (an update moved to another build): the words are in the next window's box.
                 let words = "typed before the restart"; // i18n-ok: test
-                typed(a, words, cx); a.texts_put_away(cx);
+                typed(a, words, cx); a.texts_put_away(cx); a.screens.drafts.flush_and_wait();
                 if !drafts::load(&here).values().any(|d| d == words) { wrong.push("restart lost"); } // i18n-ok: test
                 // It could not restart: still in the box, once.
                 a.list_words_stay(cx);
                 if field(a, cx) != words || holds(a, &here, words) { wrong.push("no restart: twice"); } // i18n-ok: test
-                a.texts_put_away(cx); a.drafts = drafts::load(&here); a.input.update(cx, |i, cx| i.set(String::new(), cx));
+                a.texts_put_away(cx); a.screens.drafts.flush_and_wait();
+                a.drafts = drafts::load(&here); a.input.update(cx, |i, cx| i.set(String::new(), cx));
                 if !returned(a, words, &here, cx) { wrong.push("next window lost"); } // i18n-ok: test
                 a.input.update(cx, |i, cx| i.set(String::new(), cx));
 
