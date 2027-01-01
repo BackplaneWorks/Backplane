@@ -254,9 +254,9 @@ pub(super) fn flags_of(id: &str) -> (bool, bool, u64) { crate::statehost::polici
 fn setting_of(k: &str) -> String { crate::statehost::policies().and_then(|p| p.with_state(|st| st.settings.get(k).cloned())).flatten().unwrap_or_default() }
 /// Why `thread.create` refuses the Scratch project: its chats are kept (Conversation history) and open as they were, but no new one starts there.
 pub(crate) const SCRATCH_CLOSED: &str = "New chats start in a project. The chats with no project are kept as they are.";
-/// A thread's row preview, kept with the thread's tip (`Model::tip`): read from the log only when the thread has had an entry since (every list read a page of
-/// every thread's log before). One table per log, bounded.
-static PREVIEWS: std::sync::LazyLock<Mutex<HashMap<(std::path::PathBuf, String), ((usize, u32, usize, u32), String)>>> = std::sync::LazyLock::new(Default::default);
+/// A thread's row preview, kept with the thread's tip (`Model::tip`): read from the log only when the thread has had an entry since, and then only its new
+/// entries (`previews::read`). One table per log, bounded.
+static PREVIEWS: std::sync::LazyLock<Mutex<HashMap<(std::path::PathBuf, String), previews::Kept>>> = std::sync::LazyLock::new(Default::default);
 /// Lightweight snapshot of a local thread captured under a brief `model.read` guard.
 /// All `DiskModel` preads (`preview_snap`), store hydration, policy reads, and filesystem checks run after the guard is dropped.
 pub(super) struct ThreadSnap {
@@ -270,7 +270,7 @@ impl ThreadSnap {
         let t = m.threads.get(id).filter(|t| !t.deleted)?;
         let tip = m.tip(id);
         let key = (store_path.to_path_buf(), id.to_string());
-        let preview = PREVIEWS.lock().unwrap().get(&key).filter(|(t0, _)| *t0 == tip).map(|(_, p)| p.clone());
+        let preview = PREVIEWS.lock().unwrap().get(&key).and_then(|k| k.at(tip));
         let preview_snap = if preview.is_none() { Some(m.preview_snap(id)) } else { None };
         Some(Self { meta: t.clone(), tip, preview, preview_snap })
     }
@@ -279,7 +279,7 @@ impl ThreadSnap {
     pub(super) fn snapshot_previews<'a>(
         store_path: &std::path::Path,
         ids: impl IntoIterator<Item = &'a str>,
-    ) -> HashMap<String, ((usize, u32, usize, u32), String)> {
+    ) -> HashMap<String, previews::Kept> {
         let mut out = HashMap::new();
         let mut key = (store_path.to_path_buf(), String::new());
         let kept = PREVIEWS.lock().unwrap();
@@ -301,14 +301,14 @@ impl ThreadSnap {
     pub(super) fn capture_many_with_previews_into<'a>(
         m: &crate::model::Model,
         ids: impl IntoIterator<Item = &'a str>,
-        cached_previews: &HashMap<String, ((usize, u32, usize, u32), String)>,
+        cached_previews: &HashMap<String, previews::Kept>,
         out: &mut HashMap<String, Self>,
     ) {
         for id in ids {
             if out.contains_key(id) { continue }
             let Some(t) = m.threads.get(id).filter(|t| !t.deleted) else { continue };
             let tip = m.tip(id);
-            let preview = cached_previews.get(id).filter(|(t0, _)| *t0 == tip).map(|(_, p)| p.clone());
+            let preview = cached_previews.get(id).and_then(|k| k.at(tip));
             let preview_snap = if preview.is_none() { Some(m.preview_snap(id)) } else { None };
             out.insert(id.to_string(), Self { meta: t.clone(), tip, preview, preview_snap });
         }
@@ -318,7 +318,7 @@ impl ThreadSnap {
     pub(super) fn capture_many_with_previews<'a>(
         m: &crate::model::Model,
         ids: impl IntoIterator<Item = &'a str>,
-        cached_previews: &HashMap<String, ((usize, u32, usize, u32), String)>,
+        cached_previews: &HashMap<String, previews::Kept>,
     ) -> HashMap<String, Self> {
         let mut out = HashMap::new();
         Self::capture_many_with_previews_into(m, ids, cached_previews, &mut out);
