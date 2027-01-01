@@ -108,6 +108,7 @@ run thread-find ThreadFindTests.swift "" ThreadFind.swift
 run viewer-rail ViewerRailTests.swift "" ViewerRail.swift
 run viewer-system ViewerSystemTests.swift "" ViewerSystem.swift ViewerRail.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run link-grammar LinkGrammarTests.swift "" DataLinkGrammar.swift
+run conversation-markdown ConversationMarkdownTests.swift "" ConversationMarkdown.swift DataLinkGrammar.swift
 run reply-images ReplyImagesTests.swift "" ReplyImages.swift
 run ref-links RefLinksTests.swift "" RefLinks.swift DataLinkGrammar.swift
 run file-fetch FileFetchTests.swift "" FileFetch.swift DataLinkGrammar.swift

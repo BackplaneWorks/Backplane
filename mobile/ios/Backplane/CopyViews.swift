@@ -43,9 +43,9 @@ struct DCopyButton: View {
             HStack(spacing: 4) {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc").font(.system(size: 12, weight: .medium))
                     .foregroundStyle(copied ? BackplaneDesign.ok : BackplaneDesign.dim)
-                if word || label != nil { Text(copied ? Tr.t("Copied") : (label ?? Tr.t("Copy"))).dmono(11).foregroundStyle(copied ? BackplaneDesign.ok : BackplaneDesign.accent) }
+                if word || label != nil { Text(copied ? Tr.t("Copied") : (label ?? Tr.t("Copy"))).dui(word ? 14 : 11, weight: .medium).foregroundStyle(copied ? BackplaneDesign.ok : BackplaneDesign.accent) }
             }
-            .padding(.horizontal, 6).frame(minWidth: 32, minHeight: 32).contentShape(Rectangle())
+            .padding(.horizontal, 6).frame(minWidth: word ? 44 : 32, minHeight: word ? 44 : 32).contentShape(Rectangle())
             .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(focused ? BackplaneDesign.accent : Color.clear, lineWidth: 1))
         }
         .buttonStyle(.plain)
@@ -69,9 +69,9 @@ struct DRunButton: View {
             Button { run(cmd) } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "terminal").font(.system(size: 12, weight: .medium)).foregroundStyle(BackplaneDesign.dim)
-                    if word { Text(Tr.t("Run in terminal")).dmono(11).foregroundStyle(BackplaneDesign.accent) }
+                    if word { Text(Tr.t("Run in terminal")).dui(14, weight: .medium).foregroundStyle(BackplaneDesign.accent) }
                 }
-                .padding(.horizontal, 6).frame(minWidth: 32, minHeight: 32).contentShape(Rectangle())
+                .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(focused ? BackplaneDesign.accent : Color.clear, lineWidth: 1))
             }
             .buttonStyle(.plain)

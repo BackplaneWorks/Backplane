@@ -6,107 +6,6 @@ import UIKit
 // images, rules. The same grammar as the Android app's DataMarkdown.kt.
 // A reply that is still arriving is parsed again as it grows: whatever is not closed yet (a fence, a **, a table's separator) shows as it stands.
 // Parsed blocks and styled text are cached by their source text, so a message that did not change costs nothing to draw again.
-indirect enum DMdBlock: Equatable {
-    case p(String), h(Int, String)
-    /// task: -1 not a to-do, 0 open, 1 done
-    case li(depth: Int, marker: String, task: Int, text: String)
-    case code(lang: String, text: String), quote([DMdBlock])
-    /// aligns: 0 left, 1 centre, 2 right
-    case table(head: [String], aligns: [Int], rows: [[String]])
-    case image(alt: String, url: String)
-    case rule
-}
-
-private func rx(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
-private let reHead = rx("^(#{1,6})\\s+(.*?)(\\s+#+)?$")
-private let reRule = rx("^([-*_])(\\s*\\1){2,}$")
-private let reItem = rx("^(\\s*)([-*+]|\\d{1,9}[.)])\\s+(.*)$")
-private let reTask = rx("^\\[([ xX])\\]\\s+(.*)$")
-private let reSep = rx("^\\|?\\s*:?-+:?\\s*(\\|\\s*:?-+:?\\s*)*\\|?$")
-private let reImg = rx("^!\\[([^\\]]*)\\]\\(\\s*<?([^)\\s>]+)>?(\\s+\"[^\"]*\")?\\s*\\)$")
-
-private extension String {
-    func groups(_ r: NSRegularExpression) -> [String]? {
-        let ns = self as NSString
-        guard let m = r.firstMatch(in: self, range: NSRange(location: 0, length: ns.length)) else { return nil }
-        return (0..<m.numberOfRanges).map { m.range(at: $0).location == NSNotFound ? "" : ns.substring(with: m.range(at: $0)) }
-    }
-    func matches(_ r: NSRegularExpression) -> Bool { groups(r) != nil }
-    var trimmed: String { trimmingCharacters(in: .whitespaces) }
-}
-
-private func isFence(_ t: String) -> Bool { t.hasPrefix("```") || t.hasPrefix("~~~") }
-private func indentOf(_ l: String) -> Int { var n = 0; for c in l { if c == " " { n += 1 } else if c == "\t" { n += 4 } else { break } }; return n }
-private func startsBlock(_ l: String, _ next: String?) -> Bool {
-    let t = l.trimmed
-    if t.isEmpty || isFence(t) || t.matches(reHead) || t.matches(reRule) || l.matches(reItem) || t.hasPrefix(">") || t.matches(reImg) { return true }
-    if t.contains("|"), let n = next, n.trimmed.matches(reSep), n.contains("-") { return true }
-    return false
-}
-
-func dSplitCells(_ row: String) -> [String] {
-    var t = row.trimmed; if t.hasPrefix("|") { t.removeFirst() }; if t.hasSuffix("|") && !t.hasSuffix("\\|") { t.removeLast() }
-    var out: [String] = []; var b = ""; var tick = false; let cs = Array(t); var i = 0
-    while i < cs.count {
-        let c = cs[i]
-        if c == "\\", i + 1 < cs.count, cs[i + 1] == "|" { b.append("|"); i += 2; continue }
-        if c == "`" { tick.toggle() }
-        if c == "|" && !tick { out.append(b.trimmed); b = "" } else { b.append(c) }
-        i += 1
-    }
-    out.append(b.trimmed); return out
-}
-
-private func parseBlocks(_ lines: [String]) -> [DMdBlock] {
-    var out: [DMdBlock] = []; var i = 0
-    while i < lines.count {
-        let l = lines[i]; let t = l.trimmed
-        if t.isEmpty { i += 1; continue }
-        if isFence(t) {
-            let mark = String(t.prefix(3)); let lang = String(t.dropFirst(3)).trimmed.split(whereSeparator: { $0 == " " }).first.map(String.init) ?? ""
-            let ind = indentOf(l); var b: [String] = []; i += 1
-            while i < lines.count, !lines[i].trimmed.hasPrefix(mark) { var s = Substring(lines[i]); var k = 0; while k < ind, s.first == " " { s.removeFirst(); k += 1 }; b.append(String(s)); i += 1 }
-            i += 1; out.append(.code(lang: lang, text: b.joined(separator: "\n"))); continue
-        }
-        if let h = t.groups(reHead) { out.append(.h(h[1].count, h[2])); i += 1; continue }
-        if t.matches(reRule) { out.append(.rule); i += 1; continue }
-        if t.hasPrefix(">") {
-            var q: [String] = []
-            while i < lines.count, lines[i].trimmed.hasPrefix(">") { var s = lines[i].trimmed; s.removeFirst(); if s.hasPrefix(" ") { s.removeFirst() }; q.append(s); i += 1 }
-            out.append(.quote(parseBlocks(q))); continue
-        }
-        if let m = l.groups(reItem) {
-            var body = m[3]; var task = -1
-            if let k = body.groups(reTask) { task = k[1] == " " ? 0 : 1; body = k[2] }
-            let mk = m[2]; let depth = min(indentOf(l) / 2, 6); let base = indentOf(l); i += 1
-            var text = body
-            while i < lines.count, !lines[i].trimmed.isEmpty, indentOf(lines[i]) >= base + 2, !lines[i].matches(reItem), !isFence(lines[i].trimmed) { text += "\n" + lines[i].trimmed; i += 1 }
-            out.append(.li(depth: depth, marker: mk.first!.isNumber ? mk : "•", task: task, text: text)); continue
-        }
-        if t.contains("|"), i + 1 < lines.count, lines[i + 1].trimmed.matches(reSep), lines[i + 1].contains("-") {
-            let head = dSplitCells(t)
-            let aligns = dSplitCells(lines[i + 1]).map { c in c.hasPrefix(":") && c.hasSuffix(":") ? 1 : c.hasSuffix(":") ? 2 : 0 }
-            i += 2; var rows: [[String]] = []
-            while i < lines.count, !lines[i].trimmed.isEmpty, lines[i].contains("|") { rows.append(dSplitCells(lines[i])); i += 1 }
-            out.append(.table(head: head, aligns: aligns, rows: rows)); continue
-        }
-        if let m = t.groups(reImg) { out.append(.image(alt: m[1], url: dInlineImageRoute(m[2]) ?? m[2])); i += 1; continue }
-        var para = [l.trimmingCharacters(in: CharacterSet(charactersIn: " \t"))]; i += 1
-        while i < lines.count, !startsBlock(lines[i], i + 1 < lines.count ? lines[i + 1] : nil) { para.append(lines[i]); i += 1 }
-        let joined = para.joined(separator: "\n")
-        let parts = dSplitInlineHubImages(joined)
-        if parts.contains(where: \.isImage) {
-            for part in parts {
-                if part.isImage { out.append(.image(alt: part.alt, url: part.value)) }
-                else { out.append(.p(part.value)) }
-            }
-        } else {
-            out.append(.p(joined))
-        }
-    }
-    return out
-}
-
 private final class DMdCache {
     nonisolated(unsafe) static let blocks: NSCache<NSString, Box<[DMdBlock]>> = {
         let c = NSCache<NSString, Box<[DMdBlock]>>()
@@ -174,7 +73,7 @@ private func inl(_ s: [Character], _ f: Fmt, _ size: CGFloat, _ out: inout Attri
             var n = 0; while i + n < s.count, s[i + n] == "`" { n += 1 }
             let tick = [Character](repeating: "`", count: n)
             if let e = find(s, tick, from: i + n) {
-                flush(); var inner = String(s[(i + n)..<e]); if inner.hasPrefix(" "), inner.hasSuffix(" "), !inner.trimmed.isEmpty { inner = inner.trimmed }
+                flush(); var inner = String(s[(i + n)..<e]); if inner.hasPrefix(" "), inner.hasSuffix(" "), !inner.trimmingCharacters(in: .whitespaces).isEmpty { inner = inner.trimmingCharacters(in: .whitespaces) }
                 var g = f
                 if f.link == nil {
                     let innerChars = Array(inner)
@@ -205,7 +104,7 @@ private func inl(_ s: [Character], _ f: Fmt, _ size: CGFloat, _ out: inout Attri
                     let rawDest = String(s[(close + 2)..<end])
                     let label = Array(s[(st + 1)..<close])
                     flush(); var g = f; g.link = dLinkURL(rawDest, allowRelativePaths: f.allowRelativePaths); g.showLink = g.link != nil
-                    if c == "!" { let u = rawDest.trimmed; put(label.isEmpty ? u : String(label), g) } else { inl(label, g, size, &out, depth + 1, textColor) }
+                    if c == "!" { let u = rawDest.trimmingCharacters(in: .whitespaces); put(label.isEmpty ? u : String(label), g) } else { inl(label, g, size, &out, depth + 1, textColor) }
                     i = end + 1; continue
                 }
             }
@@ -390,7 +289,7 @@ private func dMdNames(_ b: DMdBlock, _ path: String) -> Bool {
     case .p(let s), .h(_, let s), .li(_, _, _, let s): return s.contains(path)
     case .image(_, let u): return u == path
     case .quote(let inner): return inner.contains { dMdNames($0, path) }
-    case .table(let head, _, let rows): return (head + rows.flatMap { $0 }).contains { $0.contains(path) }
+    case .table(let head, _, let rows): return head.contains { $0.contains(path) } || rows.contains { row in row.contains { $0.contains(path) } }
     default: return false
     }
 }
@@ -469,9 +368,9 @@ private struct DMdBlocks: View {
                 } else { Text(marker).dmono(baseSize).foregroundStyle(BackplaneDesign.dim).frame(minWidth: 16, alignment: .leading) }
                 Text(dMdInline(s, size: fontSize + up, textColor: textColor, toneKey: toneKey, ui: !mono, allowRelativePaths: allowRelativePaths)).foregroundStyle(task == 1 ? BackplaneDesign.dim : textColor).strikethrough(task == 1).lineSpacing(3).textSelection(.enabled)
             }.padding(.leading, CGFloat(depth) * 14).frame(maxWidth: fillWidth ? .infinity : nil, alignment: .leading)
-        case .code(let lang, let s): DMdCode(lang: lang, text: s, cmd: Copyable.blockCmd(s, lang: lang, hub: copy))
+        case .code(let lang, let s): DMdCode(lang: lang, text: s, baseSize: baseSize, cmd: Copyable.blockCmd(s, lang: lang, hub: copy))
         case .quote(let inner): HStack(alignment: .top, spacing: 10) { Rectangle().fill(BackplaneDesign.dim).frame(width: 2); DMdBlocks(blocks: inner, copy: copy, textColor: textColor, toneKey: toneKey, baseSize: baseSize, mono: mono, allowRelativePaths: allowRelativePaths) }.fixedSize(horizontal: false, vertical: true)
-        case .table(let head, let aligns, let rows): DMdTable(head: head, aligns: aligns, rows: rows, size: body13 - 1 + up, ui: !mono, allowRelativePaths: allowRelativePaths)
+        case .table(let head, let aligns, let rows): DMdTable(head: head, aligns: aligns, rows: rows, size: fontSize, ui: !mono, allowRelativePaths: allowRelativePaths)
         // a local path's image is the reply's own (drawn by the plan, through the hub); web addresses and hub /s/ & /blob/ routes load here
         case .image(let alt, let url): if pics != nil && !url.hasPrefix("http") && dInlineImageRoute(url) == nil { EmptyView() } else { DMdImage(alt: alt, url: url) }
         case .rule: DLine()
@@ -481,18 +380,34 @@ private struct DMdBlocks: View {
 
 /// A fenced block: always copyable, whole (the copy button with its word), and Run in terminal when it holds a command.
 private struct DMdCode: View {
-    let lang: String, text: String
+    let lang: String, text: String, baseSize: CGFloat
     var cmd = false
+    private var language: some View {
+        Text(lang).dmono(12).foregroundStyle(BackplaneDesign.dim)
+    }
+    @ViewBuilder private var actions: some View {
+        if cmd { DRunButton(cmd: text, word: true) }
+        DCopyButton(text: text, word: true)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 2) {
-                Text(lang).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                Spacer(minLength: 0)
-                if cmd { DRunButton(cmd: text, word: true) }
-                DCopyButton(text: text, word: true)
-            }.padding(.leading, 10).padding(.trailing, 4)
-            ScrollView(.horizontal, showsIndicators: false) { Text(text).dmono(12).lineSpacing(2).fixedSize().textSelection(.enabled).padding(.horizontal, 10).padding(.bottom, 10) }
-        }.frame(maxWidth: .infinity, alignment: .leading).dbox(fill: BackplaneDesign.panel, radius: DRadius.card)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 4) { language; Spacer(minLength: 0); actions }
+                VStack(alignment: .leading, spacing: 0) {
+                    if !lang.isEmpty { language.padding(.top, 8) }
+                    actions
+                }
+            }
+            .padding(.horizontal, 8)
+            ScrollView(.horizontal) {
+                Text(verbatim: text).dmono(baseSize).lineSpacing(2).fixedSize().textSelection(.enabled)
+                    .padding(.horizontal, 10).padding(.bottom, 10)
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BackplaneDesign.panel, in: RoundedRectangle(cornerRadius: DRadius.card))
     }
 }
 
@@ -500,29 +415,42 @@ private struct DMdTable: View {
     let head: [String], aligns: [Int], rows: [[String]], size: CGFloat
     var ui = false
     var allowRelativePaths = true
+
     var body: some View {
-        let cols = max(head.count, rows.map(\.count).max() ?? 0)
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(alignment: .top, spacing: 0) {
-                ForEach(0..<cols, id: \.self) { c in
-                    VStack(alignment: .leading, spacing: 0) {
-                        cell(c < head.count ? head[c] : "", c, bold: true).background(BackplaneDesign.panel)
-                        ForEach(Array(rows.enumerated()), id: \.offset) { _, r in cell(c < r.count ? r[c] : "", c, bold: false).overlay(alignment: .top) { Rectangle().fill(BackplaneDesign.line).frame(height: 0.5) } }
-                    }.fixedSize(horizontal: true, vertical: false)
+        let cols = rows.reduce(head.count) { max($0, $1.count) }
+        ScrollView(.horizontal) {
+            // Group by row so wrapped cells share a baseline and VoiceOver reads across.
+            Grid(alignment: .topLeading, horizontalSpacing: 0, verticalSpacing: 0) {
+                row(head, columns: cols, header: true)
+                    .background(BackplaneDesign.panel)
+                ForEach(rows.indices, id: \.self) { i in
+                    Divider().gridCellUnsizedAxes(.horizontal)
+                    row(rows[i], columns: cols, header: false)
                 }
-            }.clipShape(RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+            }
+            .padding(.bottom, 4)
         }
-        .overlay(alignment: .trailing) {
-            LinearGradient(colors: [BackplaneDesign.background.opacity(0), BackplaneDesign.background.opacity(0.9)], startPoint: .leading, endPoint: .trailing)
-                .frame(width: 24)
-                .allowsHitTesting(false)
-        }
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .accessibilityIdentifier("md.table")
     }
-    private func cell(_ s: String, _ c: Int, bold: Bool) -> some View {
-        let a = c < aligns.count ? aligns[c] : 0
-        return Text(dMdInline(s, size: size, bold: bold, ui: ui, allowRelativePaths: allowRelativePaths)).foregroundStyle(BackplaneDesign.text).lineLimit(1).fixedSize().textSelection(.enabled)
-            .padding(.horizontal, 10).padding(.vertical, 6).frame(minWidth: 0, maxWidth: .infinity, alignment: a == 1 ? .center : a == 2 ? .trailing : .leading)
+
+    private func row(_ values: [String], columns: Int, header: Bool) -> some View {
+        GridRow(alignment: .firstTextBaseline) {
+            ForEach(0..<columns, id: \.self) { c in
+                let value = c < values.count ? values[c] : ""
+                let a = c < aligns.count ? aligns[c] : 0
+                let line: TextAlignment = a == 1 ? .center : a == 2 ? .trailing : .leading
+                let alignment: Alignment = a == 1 ? .center : a == 2 ? .trailing : .leading
+                Text(dMdInline(value, size: size, bold: header, ui: ui, allowRelativePaths: allowRelativePaths))
+                    .foregroundStyle(BackplaneDesign.text)
+                    .textSelection(.enabled)
+                    .multilineTextAlignment(line)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 240, alignment: alignment)
+                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .accessibilityAddTraits(header ? .isHeader : [])
+            }
+        }
     }
 }
 
