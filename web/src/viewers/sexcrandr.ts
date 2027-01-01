@@ -1,6 +1,7 @@
 import { mediaCopyButton } from "../media-copy";
 import { t, trs } from "../i18n";
 import type { HubClient } from "../ws";
+import { labels } from "./labels";
 import { liveStudio } from "./studio-live";
 
 interface Reply {
@@ -121,15 +122,16 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
   box.className = "bp-studio";
   const bar = document.createElement("div");
   bar.className = "bp-solid-bar";
-  function button(label: string) {
+  const words = labels();
+  function button(label: () => string) {
     const el = document.createElement("button");
     el.className = "bp-v-btn";
-    el.textContent = label;
+    words.set(() => { el.textContent = label(); });
     return el;
   }
-  const home = button(t("viewer.fit", "Fit"));
+  const home = button(() => t("viewer.fit", "Fit"));
   home.onclick = fit;
-  const projection = button(t("viewer.c.proj.ortho", "Ortho"));
+  const projection = button(() => t("viewer.c.proj.ortho", "Ortho"));
   let ortho = false;
   projection.setAttribute("aria-pressed", "false");
   const project = (on: boolean) => {
@@ -138,8 +140,8 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
     projection.classList.toggle("is-on", on);
   };
   projection.onclick = () => { project(!ortho); run(); };
-  const more = button("…");
-  more.setAttribute("aria-label", t("common.more", "More"));
+  const more = button(() => "…");
+  words.set(() => more.setAttribute("aria-label", t("common.more", "More")));
   const menu = document.createElement("div");
   menu.className = "bp-studio-menu";
   menu.popover = "auto";
@@ -165,12 +167,10 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
   const resize = new ResizeObserver(layout);
   resize.observe(bar);
   more.addEventListener("click", layout);
-  const refresh = document.createElement("button");
-  refresh.className = "bp-v-btn";
-  refresh.textContent = trs("Refresh");
+  const refresh = button(() => trs("Refresh"));
   const save = document.createElement("a");
   save.className = "bp-v-btn";
-  save.textContent = t("common.save", "Save") + " PNG";
+  words.set(() => { save.textContent = t("common.save", "Save") + " PNG"; });
   let rendered: Blob | undefined;
   const copy = mediaCopyButton("bp-v-btn", () => rendered ?? "", "render.png", true);
   save.hidden = copy.hidden = true;
@@ -248,7 +248,7 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
       if (halted || caps.phase !== "ready") throw Error();
       if (!cameras.size) {
         for (const name of cameraOrder(caps.shots ?? ["hero"])) {
-          const label = name === "hero" ? t("viewer.c.view.iso", "Iso")
+          const label = () => name === "hero" ? t("viewer.c.view.iso", "Iso")
             : t("sexcrandr.shot." + name, t("viewer.c.view." + name, name));
           const el = button(label);
           el.disabled = true;
@@ -361,6 +361,6 @@ function stills(parent: HTMLElement, hub: HubClient, thread: string, pcb: string
     },
     fit,
     cancel() { halted = true; download.abort(); cancel(); return !!url; },
-    destroy() { dead = true; watchAbort?.abort(); watchAbort = null; rendered = undefined; resize.disconnect(); download.abort(); cancel(); if (url) URL.revokeObjectURL(url); box.remove(); },
+    destroy() { dead = true; words.stop(); watchAbort?.abort(); watchAbort = null; rendered = undefined; resize.disconnect(); download.abort(); cancel(); if (url) URL.revokeObjectURL(url); box.remove(); },
   };
 }

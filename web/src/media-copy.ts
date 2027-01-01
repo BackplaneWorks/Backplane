@@ -49,8 +49,8 @@ export function mediaCopyButton(cls: string, src: () => string | Blob | Promise<
   const button = document.createElement("button");
   button.type = "button";
   button.className = cls;
-  const label = image ? t("image.copy", "Copy image") : t("common.copy", "Copy");
   const reset = () => {
+    const label = image ? t("image.copy", "Copy image") : t("common.copy", "Copy");
     button.disabled = false;
     button.title = label;
     button.setAttribute("aria-label", label);

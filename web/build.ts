@@ -596,8 +596,8 @@ async function buildInto(outDir: string): Promise<void> {
       join(SRC_DIR, "viewers/sexcrandr.ts"),
       join(SRC_DIR, "viewers/studio-live.ts"),
     ].filter(existsSync);
-    // the studio asks for a phase's words by its name
-    const studioKeys = Object.keys(parseMsg(join(I18N_DIR, "en.msg"))).filter((k) => k.startsWith("sexcrandr."));
+    // the studio asks for a phase's words, a camera's and a toggle's by their names
+    const studioKeys = Object.keys(parseMsg(join(I18N_DIR, "en.msg"))).filter((k) => /^(sexcrandr\.|viewer\.c\.view\.|gpui\.order\.spec\.mask$)/.test(k));
     builds.push([[kicadEditorEntry], buildI18nBundle([...new Set([...literalI18nKeys(kicadEditorSources), ...studioKeys])].sort()).source,
       // (the language is the app's, which the person may have set apart from the browser's)
       [sharedPlugin("backplane-kicad-editor-shared", USAGE_SHARED)]]);
