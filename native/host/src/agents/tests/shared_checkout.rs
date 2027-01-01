@@ -88,3 +88,32 @@ async fn r170_only_the_same_checkout_and_the_same_people_can_confirm() {
     assert!(before(&hub,T1,&root,3,true,true).await.is_err());
     ag.shutdown();
 }
+
+#[tokio::test]
+async fn r170_commit_reports_unfinished_work() {
+    let bin = dir("commit-bin");
+    let (hub, ag, _home, work) = start("mention", |w| base_log(w,2,""), |_| Cli::standin(&bin)).await;
+    crate::files::register_for_test(&hub);
+    ag.take_snapshot(T1,&work.to_string_lossy()).await.unwrap();
+    running(&hub).await;
+    std::fs::write(work.join("notes"), "draft").unwrap();
+    let from = len(&hub).await;
+    let r = rpc(&hub,"git.act",json!({"thread":T1,"action":"commit","message":"notes"})).await;
+    assert_eq!(r["ok"],true,"{r}");
+    assert!(log_from(&hub,from).await.iter().any(|e| e["summary"].as_str().is_some_and(|s| s.contains("Fixture 1"))));
+    ag.shutdown();
+}
+
+#[tokio::test]
+async fn r170_design_names_a_finished_sibling_but_keeps_one_owner() {
+    let bin = dir("design-bin");
+    let (hub, ag, _home, work) = start("design-sibling", |w| base_log(w,2,""), |_| Cli::standin(&bin)).await;
+    let root = work.to_string_lossy();
+    ag.take_snapshot(T1,&root).await.unwrap();
+    running(&hub).await;
+    hub.commit(&json!({"$":"TurnChanged","thread":OTHER,"state":"completed","at":now_s()})).await.unwrap();
+    let body = crate::agents::design::design_body(T1,"Fixture 0","turn","");
+    let shown = crate::files::others::design(&hub,T1,&root,"turn",body).await;
+    assert!(shown.contains("Fixture 1") && shown.matches("Backplane-Thread:").count()==1,"{shown}");
+    ag.shutdown();
+}

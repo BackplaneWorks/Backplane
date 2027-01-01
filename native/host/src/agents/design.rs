@@ -837,7 +837,7 @@ impl Agents {
         // the documents of the project whose lock another thread holds
         let skip: Vec<String> = docs.into_iter().filter(|(_, l)| held.contains(l)).map(|(d, _)| d).collect();
         // #1188: the subject says what changed (kc::describe); the thread it came from is the body, never the subject
-        let body = design_body(th, &title, why, note);
+        let body = crate::files::others::design(&self.hub, th, &root, why, design_body(th, &title, why, note)).await;
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         let me = self.clone();
         let th_s = th.to_string();
