@@ -6,7 +6,7 @@
 set -eu
 S=$(cd "${BQ_SCRIPTS:-$(dirname "$0")/../../scripts}" && pwd); . "$S/lib-buildslot.sh"
 [ -r /proc/locks ] || { echo "build_memory_test: only on Linux"; exit 0; }
-root=$(mktemp -d "$BP_TMP/mem.XXXXXX"); pids=(); trap 'rm -rf "$root"' EXIT
+root=$(mktemp -d "$BP_TMP/mem.XXXXXX"); pids=(); trap 'for _ in 1 2 3 4 5; do rm -rf "$root" 2>/dev/null && break; sleep 0.2; done; [ ! -e "$root" ] || echo "left behind: $root" >&2' EXIT
 unset BQ_FAIR BQ_MAIN BQ_OFFLOAD BQ_OFFLOAD_AFTER BQ_WAIT_MAX BP_NO_BOAT BP_ON_BOAT BQ_JOB_MB BQ_JOB_NAME BQ_JOB_FILE BQ_JOB_ID BQ_FILE_MB BQ_AVAIL_WAIT
 export BQ_NO_SCOPE=1 GPUI_DEV_DIR=$root/dev BUILD_SLOTS=2 BQ_FIT_MB=24342 BQ_SLICE_DIR=$root/noslice BQ_MEMINFO=$root/meminfo
 avail() { printf 'MemTotal: 62316544 kB\nMemAvailable: %s kB\n' $(($2 * 1024)) > "$1.new"; mv "$1.new" "$1"; }; avail "$BQ_MEMINFO" 60000   # FILE MB: what the machine has left
