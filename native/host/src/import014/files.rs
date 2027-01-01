@@ -248,7 +248,7 @@ fn a_broken_account_list_is_reported_but_an_absent_one_is_optional() {
     let home = crate::plat::tmp::dir("new-account-list");
     let import = || copy(&old, &home, &[], &[], false, &[]);
     assert!(import().notes.is_empty());
-    let index = old.join("providers/accounts-v1/profiles.json");
+    let index = old.join("providers/accounts-v1").join("profiles.json"); // joined as the import does: on Windows that is a backslash
     std::fs::create_dir_all(index.parent().unwrap()).unwrap();
     for broken in [r#"{"profiles":["#, "{}"] {
         std::fs::write(&index, broken).unwrap();
