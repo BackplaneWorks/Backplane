@@ -322,16 +322,26 @@ struct HomeSearchBar: View {
     var autoFocus: Bool = true
     var onCancel: (() -> Void)? = nil
     @FocusState private var focused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
+    /// A Duo's sidebar beside a viewer is 184 to 200 pt wide.
+    @State private var narrow = false
+
+    /// One layout that changes, not two views: the field keeps its text, its cursor and the keyboard when the phone is folded or unfolded.
+    private var layout: AnyLayout {
+        narrow || typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .trailing, spacing: 0)) : AnyLayout(HStackLayout(spacing: Kit.Space.small))
+    }
 
     var body: some View {
-        HStack(spacing: Kit.Space.small) {
+        layout {
             HStack(spacing: Kit.Space.small) {
-                Image(systemName: "magnifyingglass")
-                    .font(.body.weight(.medium))
-                    .foregroundStyle(Kit.secondary)
-                    .accessibilityHidden(true)
+                if !narrow {
+                    Image(systemName: "magnifyingglass")
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Kit.secondary)
+                        .accessibilityHidden(true)
+                }
 
-                TextField(Tr.k("ios.search.field"), text: $text)
+                TextField(narrow ? Tr.t("Search") : Tr.k("ios.search.field"), text: $text)
                     .font(Kit.TypeRole.row)
                     .foregroundStyle(Kit.ink)
                     .textInputAutocapitalization(.never)
@@ -362,6 +372,8 @@ struct HomeSearchBar: View {
                 .accessibilityIdentifier("data.search.cancel")
             }
         }
+        .padding(.horizontal, narrow ? Kit.Space.small : Kit.Space.gutter)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 280 } action: { narrow = $0 }
         .onAppear {
             if autoFocus { focused = true }
         }

@@ -442,7 +442,7 @@ struct DataThreadsView: View {
     /// The redesigned homes' search field, with its way out always beside it.
     private var searchRow: some View {
         HomeSearchBar(text: $query, onCancel: { query = ""; searching = false; searchFocus = false })
-            .padding(.horizontal, Kit.Space.gutter).padding(.vertical, Kit.Space.small).background(Kit.ground)
+            .padding(.vertical, Kit.Space.small).background(Kit.ground)
     }
     private var benchParts: BenchParts {
         BenchParts(
