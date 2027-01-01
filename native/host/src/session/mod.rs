@@ -12,7 +12,7 @@ pub mod search;
 pub mod slash_args;
 pub mod msgdel;
 pub mod index;
-#[allow(dead_code)] pub mod composer;
+#[allow(dead_code)] pub mod composer; pub mod resend;
 #[allow(dead_code)] pub mod dispatch;
 #[allow(dead_code)] pub mod patch;
 #[allow(dead_code)] pub mod select;
