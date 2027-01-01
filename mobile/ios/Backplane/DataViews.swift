@@ -364,6 +364,17 @@ struct DataRoot: View {
 
 // MARK: threads
 
+/// What a chat's bar does in the list it was opened from.
+struct ThreadHome {
+    /// The uberbot's New: a thread, a project or a chat.
+    let newMenu: () -> AnyView
+    /// New thread in this project.
+    let newThread: (String) -> Void
+    /// The list at what waits for the person, and how many that are.
+    let focus: () -> Void
+    let waiting: Int
+}
+
 struct DataThreadsView: View {
     @Bindable var client: DataClient
     @Binding var path: NavigationPath
@@ -694,11 +705,18 @@ struct DataThreadsView: View {
         .toolbar { if role == .detail, deck?.sidebarShown != true, deck?.railShown != true { ToolbarItem(placement: .topBarLeading) { DuoSidebarToggle() }.dflat() } })
     }
 
+    private var threadHome: ThreadHome {
+        ThreadHome(newMenu: { AnyView(newMenu) },
+                   newThread: { id in if let p = client.projects.first(where: { $0.id == id }), p.newOn.count > 1 { pickNew = p } else { newThread = id } },
+                   focus: { if deck?.wide == true { deck?.openSidebar("focus") } else { path = NavigationPath(); jumpToPane("focus") } },
+                   waiting: sectioned ? focusBadge : 0)
+    }
+
     private var homeDestinations: AnyView {
         AnyView(homeNavigation
-        .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, onOpenProject: { path.append($0) }).duoPage($0, thread: true).id($0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
+        .navigationDestination(for: String.self) { DataThreadView(client: client, id: $0, home: threadHome, onOpenProject: { path.append($0) }).duoPage($0, thread: true).id($0).environment(\.dataSubThread, client.has("subview") ? $0 : "") }
         .navigationDestination(for: DSubRoute.self) { DataSubView(client: client, route: $0) }
-        .navigationDestination(for: DThreadAt.self) { DataThreadView(client: client, id: $0.id, at: $0.msg, onOpenProject: { path.append($0) }).duoPage($0.id, thread: true).id($0.id).environment(\.dataSubThread, client.has("subview") ? $0.id : "") }
+        .navigationDestination(for: DThreadAt.self) { DataThreadView(client: client, id: $0.id, at: $0.msg, home: threadHome, onOpenProject: { path.append($0) }).duoPage($0.id, thread: true).id($0.id).environment(\.dataSubThread, client.has("subview") ? $0.id : "") }
         .navigationDestination(for: DRoom.self) { DataRoomView(client: client, room: $0).duoPage($0.id).id($0.id) }
         .navigationDestination(for: DSwarmRoute.self) { DataSwarmView(client: client, route: $0, onOpenProject: { path.append($0) }).duoPage($0.id) }
         .navigationDestination(for: DViewerRoute.self) { DViewerPage(client: client, route: $0).duoPage("@viewer") }
@@ -2508,6 +2526,7 @@ struct DataThreadView: View {
     /// The viewer: beside the conversation where there is room for both, else over it.
     private func viewerPressed() { if let deck, deck.wide { deck.togglePane(id) } else { openViewer = true } }
     private let at: String?                // opened at this message (a search hit)
+    private let home: ThreadHome?
     private let onOpenProject: ((DProjectRoute) -> Void)?
     @State private var hintsDismissed = false
     @State private var mentionSelection: NSRange?
@@ -2545,8 +2564,8 @@ struct DataThreadView: View {
     @State private var pickRev = 0
     @Environment(\.dismiss) private var dismiss
 
-    init(client: DataClient, id: String, at: String? = nil, onOpenProject: ((DProjectRoute) -> Void)? = nil) {
-        self.client = client; self.id = id; self.at = at; self.onOpenProject = onOpenProject
+    init(client: DataClient, id: String, at: String? = nil, home: ThreadHome? = nil, onOpenProject: ((DProjectRoute) -> Void)? = nil) {
+        self.client = client; self.id = id; self.at = at; self.home = home; self.onOpenProject = onOpenProject
         _text = State(initialValue: client.drafts[id] ?? "")
         client.ensureThreadLoadedFromDisk(id)
         let saved = client.scrollAnchors[id]
@@ -3008,28 +3027,64 @@ struct DataThreadView: View {
         }
     }
 
+    private var hasFind: Bool { client.has("find") || client.has("search") }
+    private var findButton: some View {
+        Button { if client.has("find") { findOpen = true; findFocus = true } else { finding = true } } label: { Label(client.has("find") ? Tr.k("ios.find.bar") : Tr.t("Search in thread"), systemImage: "magnifyingglass") }
+            .accessibilityIdentifier("data.thread.find")
+    }
+    private var hasTerminal: Bool { client.has("termChat") && !ChatTerm.key(thread: id).isEmpty }
+    private func openTerminal() {
+        Task { do { _ = try await client.terms.openChat(ChatTerm.key(thread: id), title: thread?.title ?? "") } catch { client.say(client.conn == .online ? error.localizedDescription : "Not connected to the hub.") } }
+    }
+    private var ownProject: String? { client.projects.first { $0.id == thread?.project && $0.id != Home.chats }?.id }
+    private var barItems: [ThreadBar.Item] {
+        ThreadBar.items(ThreadBar.Page(
+            viewer: client.has("viewers") && !client.streamer, find: hasFind, terminal: hasTerminal, buy: buy != nil,
+            uber: home != nil && client.bots.contains { $0.uber && $0.thread == id }, project: home != nil && ownProject != nil,
+            listBeside: deck?.sidebarShown == true || deck?.railShown == true, running: running, draft: !draftBlank))
+    }
+    @ViewBuilder private func barButton(_ item: ThreadBar.Item) -> some View {
+        switch item {
+        case .viewer:
+            Toggle(isOn: Binding(get: { deck?.isOpen(id) == true }, set: { _ in viewerPressed() })) { Label(Tr.t("Viewer"), systemImage: deck?.wide == true ? "rectangle.split.2x1" : "square.grid.2x2") }
+                .tint(BackplaneDesign.accent).accessibilityIdentifier("data.thread.design")
+        case .find: findButton
+        case .new:
+            if let home {
+                if let p = ownProject {
+                    Button { home.newThread(p) } label: { Label(Tr.t("New thread"), systemImage: "plus") }.accessibilityIdentifier("data.thread.bar.new")
+                } else {
+                    Menu { home.newMenu() } label: { Label(Tr.t("New"), systemImage: "plus") }.accessibilityIdentifier("data.thread.bar.new")
+                }
+            }
+        case .focus:
+            if let home {
+                Button(action: home.focus) { Label(Tr.t("Focus"), systemImage: "scope") }.badge(home.waiting)
+                    .accessibilityValue(home.waiting > 0 ? String(home.waiting) : "").accessibilityIdentifier("data.thread.bar.focus")
+            }
+        case .terminal: Button(action: openTerminal) { Label(Tr.t("Terminal"), systemImage: "terminal") }.accessibilityIdentifier("data.chat.term")
+        case .buy: if let b = buy { Button { startBuy() } label: { Label(streamed(Tr.t(b.label)), systemImage: "cart") }.disabled(buying).accessibilityIdentifier("data.thread.buy") }
+        case .stop: Button { Task { await client.interrupt(id) } } label: { Label(Tr.t("Stop"), systemImage: "stop.fill") }.tint(BackplaneDesign.bad).accessibilityIdentifier("data.thread.stop.bar")
+        }
+    }
+
     private var threadMenu: some View {
         Menu { threadMenuItems } label: { Image(systemName: "ellipsis").foregroundStyle(BackplaneDesign.dim).frame(width: 40, height: 44).contentShape(Rectangle()) }
             .accessibilityLabel(Tr.t("Thread actions")).accessibilityIdentifier("data.thread.more")
     }
     @ViewBuilder private var threadMenuItems: some View {
-            if client.has("viewers") {
+            let bar = barAtSide ? barItems : []   // (what does not fit in the bar the system moves here itself)
+            if client.has("viewers"), !bar.contains(.viewer) {
                 Button(Tr.t("Viewer"), systemImage: "square.grid.2x2") { viewerPressed() }.accessibilityIdentifier("data.thread.viewer")
             }
-            if client.has("termChat") {
-                let chatKey = ChatTerm.key(thread: id)
-                if !chatKey.isEmpty {
-                    Button(Tr.t("Terminal"), systemImage: "terminal") {
-                        Task { do { _ = try await client.terms.openChat(chatKey, title: thread?.title ?? "") } catch { client.say(client.conn == .online ? error.localizedDescription : "Not connected to the hub.") } }
-                    }.accessibilityIdentifier("data.chat.term")
-                }
+            if hasTerminal, !bar.contains(.terminal) {
+                Button(Tr.t("Terminal"), systemImage: "terminal", action: openTerminal).accessibilityIdentifier("data.chat.term")
             }
             // with a draft in the box the composer's button is Send
-            if running { Button(Tr.t("Stop"), systemImage: "stop.fill") { Task { await client.interrupt(id) } }.accessibilityIdentifier("data.thread.stop") }
-            if let b = buy { Button(streamed(Tr.t(b.label)), systemImage: "cart") { startBuy() } }
+            if running, !bar.contains(.stop) { Button(Tr.t("Stop"), systemImage: "stop.fill") { Task { await client.interrupt(id) } }.accessibilityIdentifier("data.thread.stop") }
+            if let b = buy, !bar.contains(.buy) { Button(streamed(Tr.t(b.label)), systemImage: "cart") { startBuy() } }
             // the find bar when the hub has `find`; else the older sheet of hits
-            if client.has("find") { Button(Tr.k("ios.find.bar"), systemImage: "magnifyingglass") { findOpen = true; findFocus = true } }
-            else if client.has("search") { Button(Tr.t("Search in thread"), systemImage: "magnifyingglass") { finding = true } }
+            if hasFind, !bar.contains(.find) { findButton }
             Button(Tr.t("Usage & Models"), systemImage: "chart.bar") { usageOpen = true }.accessibilityIdentifier("data.thread.usage.menu")
             if client.has("threadContext") { Button(Tr.t("Context & Prompt"), systemImage: "doc.text.magnifyingglass") { contextOpen = true } }
             if let t = thread, client.has("actions") {
@@ -3090,21 +3145,12 @@ struct DataThreadView: View {
         // one item, not one each: the bar puts a gap around every item, and four of them left a compact phone's title a few letters
         ToolbarItem(placement: .topBarTrailing) { threadTools }.dflat()
     }
-    /// The bar at the side: an item each, as the system stacks them, with the thread's other actions in the system's own menu.
+    /// The bar at the side (ThreadBar): an item each, as the system stacks them, with the thread's other actions in the system's own menu.
     @ToolbarContentBuilder private var sideItems: some ToolbarContent {
+        let items = barItems
         BarLeading(deck: deck)
-        if client.has("viewers") && !client.streamer {
-            ToolbarItem(placement: .topBarTrailing) {
-                Toggle(isOn: Binding(get: { deck?.isOpen(id) == true }, set: { _ in viewerPressed() })) { Label(Tr.t("Viewer"), systemImage: deck?.wide == true ? "rectangle.split.2x1" : "square.grid.2x2") }
-                    .tint(BackplaneDesign.accent).accessibilityIdentifier("data.thread.design")
-            }.keptInBar()
-        }
-        if running {
-            ToolbarItem(placement: .topBarTrailing) { Button { Task { await client.interrupt(id) } } label: { Label(Tr.t("Stop"), systemImage: "stop.fill") }.accessibilityIdentifier("data.thread.stop.bar") }
-        }
-        if let b = buy {
-            ToolbarItem(placement: .topBarTrailing) { Button { startBuy() } label: { Label(streamed(Tr.t(b.label)), systemImage: "cart") }.disabled(buying).accessibilityIdentifier("data.thread.buy") }
-        }
+        if items.contains(.viewer) { ToolbarItem(placement: .topBarTrailing) { barButton(.viewer) }.keptInBar() }
+        ToolbarItemGroup(placement: .topBarTrailing) { ForEach(items.filter { $0 != .viewer }, id: \.self) { barButton($0) } }
     }
 
     private var threadDestinations: AnyView {
