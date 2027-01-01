@@ -34,7 +34,7 @@ die() { echo "package-kicad-blood: $*" >&2; exit 1; }
 
 out_dir=
 stock=
-version=10.99.0-bp.18.5
+version=10.99.0-bp.18.6
 platform=
 blood_dir=
 step2glb_bin=
