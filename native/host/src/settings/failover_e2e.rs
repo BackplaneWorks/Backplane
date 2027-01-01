@@ -602,3 +602,68 @@ impl Rig {
     let end = Instant::now() + Duration::from_secs(PATIENCE); while waits(&r) < before + 2 { assert!(Instant::now() < end, "{:?}", r.lines(T)); tokio::time::sleep(Duration::from_millis(40)).await }
     free(at).await; r.tick(at + 60 + 3600).await; r.rest(T, "interrupted", turns + 1).await;
 }
+
+/// #3929: once the thread moves to Backup, the CLI login is neither its binding nor an inventory profile.
+async fn codex_default_recovery(cleared: bool) {
+    let r = rig(if cleared { "cli-cleared" } else { "cli-expired" }, "codex").await;
+    let backup = r.mgr.plant("codex", "Backup", "b@x.com", Value::Null).await;
+    r.settled(&[&backup.0]).await;
+    let (short, weekly) = (now() + 3600, now() + 7 * 86400);
+    r.mode("default", &format!("limit:{short}"));
+    r.mode("b@x.com", &format!("limit:{weekly}"));
+    r.say(T, "m1", "CODEX-REQUEST").await;
+    r.rest(T, "interrupted", 2).await;
+    r.said(T, |l| l.starts_with("Every codex account is out")).await;
+    let turns = r.turns();
+    assert_eq!((&turns[0]["who"], &turns[1]["who"]), (&json!("default"), &json!("b@x.com")));
+    assert_eq!(r.binding(T, "codex").await, backup.0);
+    let hold = fb::hold_key("codex", "", 0);
+    let wait = r.hub.setting(&format!("provider.resume.{T}")).await.unwrap();
+    let pref = r.hub.setting(&fb::preference_key(T)).await.unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&r.hub.setting(&hold).await.unwrap()).unwrap()["reset"], short);
+    assert_eq!(serde_json::from_str::<Value>(&wait).unwrap()["reset"], weekly);
+
+    // Replay the same wait for six workers and three controls, sharing both account holds.
+    let workers = ["w1", "w2", "w3", "w4", "w5", "w6"];
+    let controls = ["held", "unrelated", "changed"];
+    for th in workers.into_iter().chain(controls) {
+        let model = if th == "changed" { "gpt-x" } else { "" };
+        let binding = if th == "unrelated" { ac::binding_show("other", 1) } else { ac::binding_show(&backup.0, backup.1) };
+        r.hub.commit_many(&[
+            json!({"$":"ThreadCreated","id":th,"project":"p1","title":th,"env":"local","branch":"","worktree":"","provider":"codex","model":model,"at":now()}),
+            json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":now()}),
+            json!({"$":"SettingSet","key":ac::binding_key(th, "codex"),"value":binding,"at":now()}),
+            json!({"$":"SettingSet","key":fb::preference_key(th),"value":pref,"at":now()}),
+            json!({"$":"SettingSet","key":format!("provider.resume.{th}"),"value":wait,"at":now()}),
+        ]).await.unwrap();
+    }
+    r.hub.commit_many(&[
+        json!({"$":"SettingSet","key":"thread.config.hold.held","value":"on","at":now()}),
+        json!({"$":"SettingSet","key":fb::hold_key("codex","other",1),"value":r.hub.setting(&fb::hold_key("codex",&backup.0,backup.1)).await.unwrap(),"at":now()}),
+    ]).await.unwrap();
+    r.tick(short - 1).await;
+    assert_eq!(r.binding(T, "codex").await, backup.0, "the original login is still held");
+    assert_eq!(r.turns().len(), 2);
+    if cleared { r.hub.commit(&json!({"$":"SettingSet","key":hold,"value":"","at":short})).await.unwrap(); }
+    r.mode("default", "ok");
+    r.tick(short + 1).await;
+    assert_eq!(r.binding(T, "codex").await, "", "still on Backup: {:?}", r.lines(T));
+    r.tick(short + 31).await;
+    for th in [T].into_iter().chain(workers) {
+        r.rest(th, "completed", 9).await;
+        assert_eq!(r.binding(th, "codex").await, "");
+        assert_eq!(r.lines(th).iter().filter(|l| *l == driver::EARLY_SAY).count(), 1);
+        r.cleared(&format!("provider.resume.{th}")).await;
+        r.cleared(&fb::preference_key(th)).await;
+    }
+    let turns = r.turns();
+    assert_eq!(turns.len(), 9);
+    assert!(turns[2..].iter().all(|t| t["who"] == "default" && t["cli"] == "codex"));
+    for th in controls {
+        assert_eq!(r.turn_of(th).await, "interrupted");
+        assert_eq!(r.binding(th, "codex").await, if th == "unrelated" { "other" } else { &backup.0 });
+        assert_eq!(r.hub.setting(&format!("provider.resume.{th}")).await.as_ref(), Some(&wait));
+    }
+}
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn codex_default_login_hold_expired() { codex_default_recovery(false).await }
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn codex_default_login_hold_cleared() { codex_default_recovery(true).await }
