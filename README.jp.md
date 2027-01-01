@@ -54,7 +54,7 @@
 | --- | --- | --- |
 | **Linux** (`x64`, `arm64`) | glibc Linux | 上のワンライナー、または [`backplane-v*-linux-<arch>-native.tar.gz`](https://github.com/BackplaneWorks/Backplane/releases/latest) をそのまま展開 |
 | **macOS** (`arm64`) | Appleシリコン（M1以降）、macOS 13以降（KiCadは15以降） | [`backplane-v<version>-darwin-arm64.dmg`](https://github.com/BackplaneWorks/Backplane/releases/latest) |
-| **Windows** (`x64`、実験段階) | Windows 10/11 + Git for Windows | [`backplane-v*-windows-x64-native.zip`](https://github.com/BackplaneWorks/Backplane/releases/latest) をすべて展開して `backplane-gpui.exe` を実行 |
+| **Windows** (`x64`、実験段階) | Windows 10/11 + Git for Windows | [`Backplane-Setup.exe`](https://github.com/BackplaneWorks/Backplane/releases/latest) をダウンロードして開く（0.17.5以前：`backplane-v*-windows-x64-native.zip` をすべて展開して `backplane-gpui.exe` を実行） |
 | **Android** | Android端末 | [`backplane-v*-android.apk`](https://github.com/BackplaneWorks/Backplane/releases/latest) をインストールし、**Settings → Devices** からペアリング |
 | **iOS** | Xcode（ソースビルド） | ソースからビルド（[iOSビルドガイド](docs/ios-build.md)）。公開TestFlightはApp Store審査待ち |
 
@@ -66,7 +66,7 @@
 - **macOS（Appleシリコン専用・Intel Mac非対応）：**
   - Apple の Developer ID 組織登録の承認を待つ間、ビルドはアドホック署名のみで未公証です。信頼できるダウンロードが Gatekeeper にブロックされた場合は、一度 Backplane を開いてから **システム設定 → プライバシーとセキュリティ → このまま開く** を選択してください。
   - Documents・Desktop・Downloadsに初めてアクセスする際、macOSが**Backplane**への許可を求めます。拒否した場合は **システム設定 → プライバシーとセキュリティ → ファイルとフォルダ** から許可できます。
-- **Windows：** `backplane-gpui.exe`（`backplane.exe` はハブのガード）を初回起動すると、`%LOCALAPPDATA%\Backplane` へのインストールとスタートメニュー登録（自動更新対応）が案内されます。Authenticode未署名のため初回はSmartScreenの警告が出る場合があります。
+- **Windows：** `Backplane-Setup.exe` は管理者権限なしで `%LOCALAPPDATA%\Backplane` にインストールし、スタートメニューに登録（自動更新対応）してBackplaneを開きます。Authenticode未署名のため初回はSmartScreenの警告が出る場合があります（**詳細情報 → 実行**）。アンインストールはWindowsの**設定 → アプリ**から行えます。
 - **ヘッドレス／サーバー導入（Linux・macOS）：** `BACKPLANE_NO_DESKTOP_APP=1` を付けてインストーラーを実行すると、ハブのみをインストールしてガード配下で起動します。
 - **スマートフォン・他ブラウザのペアリング：** **Settings → Devices → Add a device** でペアリングリンク、QRコード、または短いコードを発行します。
 - **詳細・アンインストール：** [docs/install.md](docs/install.md)（[macOS](docs/install.md#macos-apple-silicon)、[Windows](docs/install.md#windows-x64-experimental)、ナイトリービルドを含む）をご覧ください。

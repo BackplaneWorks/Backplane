@@ -674,6 +674,34 @@ jobs:
           name=backplane-$TAG-${{ matrix.target }}-native.zip
           (cd pkg && 7z a -tzip -r "../$name" . > /dev/null)
           echo "ARCHIVE=$name" >> $GITHUB_ENV
+      # the download for people: one file to double-click, the same release inside (deploy/windows/setup.nsi). The zip stays what the updater takes.
+      - name: installer (Windows)
+        if: runner.os == 'Windows'
+        run: scripts/windows-setup.sh pkg "$TAG" Backplane-Setup.exe
+      - name: sign the installer (Azure Trusted Signing)
+        if: runner.os == 'Windows' && vars.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
+        uses: azure/trusted-signing-action@1d365fec12862c4aa68fcac418143d73f0cea293 # v0.5.11
+        with:
+          endpoint: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
+          files: ${{ github.workspace }}\Backplane-Setup.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+          exclude-environment-credential: true
+      - name: verify the installer's signature
+        if: runner.os == 'Windows' && vars.AZURE_TRUSTED_SIGNING_ENDPOINT != ''
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature -FilePath Backplane-Setup.exe
+          if ($sig.Status -ne 'Valid') { Write-Error "Invalid Authenticode signature on Backplane-Setup.exe : $($sig.StatusMessage)"; exit 1 }
+      # installs and uninstalls for real, so only where the machine is thrown away after
+      - name: smoke test the installer
+        if: runner.os == 'Windows' && runner.environment == 'github-hosted'
+        timeout-minutes: 10
+        shell: pwsh
+        run: test/windows/setup-smoke.ps1 "$PWD\Backplane-Setup.exe" $env:TAG
       - name: Smoke test drag installation
         if: matrix.target == 'darwin-arm64'
         timeout-minutes: 6
@@ -693,6 +721,7 @@ jobs:
             ${{ env.ARCHIVE }}
             telemetry-${{ matrix.target }}.json
             ${{ matrix.target == 'darwin-arm64' && format('backplane-{0}-darwin-arm64.dmg', env.TAG) || '' }}
+            ${{ matrix.target == 'windows-x64' && 'Backplane-Setup.exe' || '' }}
           retention-days: 7
 
   # The Android data app (dev.backplane.mobile), signed with the release key 0.14.1 shipped with (repo secrets BACKPLANE_ANDROID_*). A job of its own, so an Android failure
@@ -881,7 +910,7 @@ jobs:
             tar -C compat -czf "$out" backplane-$t
           done
           shopt -s nullglob
-          files=(backplane-$TAG-*.tar.gz backplane-$TAG-*.zip backplane-$TAG-*.dmg)
+          files=(backplane-$TAG-*.tar.gz backplane-$TAG-*.zip backplane-$TAG-*.dmg Backplane-Setup*.exe)
           for f in backplane-$TAG-android.apk backplane-$TAG-android.aab; do [ -f "$f" ] && files+=("$f"); done
           sha256sum "${files[@]}" install.sh | sort -k2 > SHA256SUMS
           cat SHA256SUMS
@@ -893,6 +922,7 @@ jobs:
             backplane-*.tar.gz
             backplane-*.zip
             backplane-*.dmg
+            Backplane-Setup.exe
             install.sh
             SHA256SUMS
             backplane-*-android.apk
@@ -910,7 +940,7 @@ jobs:
           # Check the entire upload set, including Linux-only nightlies and the
           # nested native archives in the compatibility bundles.
           mkdir "$RUNNER_TEMP/verify-release"
-          mv backplane-*.* install.sh SHA256SUMS manifest.json* "$RUNNER_TEMP/verify-release/"
+          mv backplane-*.* $(ls Backplane-Setup.exe 2>/dev/null) install.sh SHA256SUMS manifest.json* "$RUNNER_TEMP/verify-release/"
           python3 scripts/backplane-verify-release-assets.py "$RUNNER_TEMP/verify-release" --version "${TAG#v}" --expected-commit "$GITHUB_SHA" --platforms "$PLATFORMS" --telemetry-receipts .
           mv "$RUNNER_TEMP/verify-release/"* .
       - name: publish (tags only, signed only; manifest and signature go last)
@@ -920,14 +950,14 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           pre=; case "$TAG" in *-*) pre=--prerelease;; esac
-          files="backplane-*.tar.gz backplane-*.zip backplane-*.dmg backplane-$TAG-android.apk backplane-$TAG-android.aab install.sh SHA256SUMS"
+          files="backplane-*.tar.gz backplane-*.zip backplane-*.dmg Backplane-Setup.exe backplane-$TAG-android.apk backplane-$TAG-android.aab install.sh SHA256SUMS"
           # a draft made ahead for this tag (its title and notes written by hand, e.g. "Backplane 0.16.0") is filled and published as it is; else a new one
           if [ -n "$(gh api "repos/$GH_REPO/releases" --paginate -q ".[] | select(.draft and .tag_name == \"$TAG\") | .id" | head -1)" ]; then
             # --clobber replaces same-name files but leaves unrelated draft assets intact.
             gh release view "$TAG" --json assets | python3 -c '
           import json, sys
           extra = {a["name"] for a in json.load(sys.stdin)["assets"]
-                   if a["name"].lower().endswith((".tar.gz", ".zip", ".dmg"))} - set(sys.argv[1:])
+                   if a["name"].lower().endswith((".tar.gz", ".zip", ".dmg", ".exe"))} - set(sys.argv[1:])
           if extra:
               sys.exit("draft contains unverified archives: " + repr(sorted(extra)))
           ' $files
@@ -952,7 +982,7 @@ jobs:
           for f in manifest.json manifest.json.sig manifest.json.keyid; do cp "$f" "nightly-$f"; done
           git tag "$TAG" "${{ github.sha }}" && git push origin "refs/tags/$TAG"
           shopt -s nullglob
-          files=(backplane-*.tar.gz backplane-*.zip backplane-*.dmg)
+          files=(backplane-*.tar.gz backplane-*.zip backplane-*.dmg Backplane-Setup*.exe)
           for f in backplane-$TAG-android.apk backplane-$TAG-android.aab; do [ -f "$f" ] && files+=("$f"); done
           gh release create "$TAG" --verify-tag --prerelease --draft --title "$TAG" --notes "Nightly build of ${{ github.sha }} (main; platforms: ${{ inputs.platforms || 'all' }}). Not a release: Settings, Update channel, nightly takes these." \
             "${files[@]}" install.sh SHA256SUMS
