@@ -2,7 +2,8 @@
 
 Status: accepted 2026-11-01 (all five proposals), with one constraint added:
 dictation must read as one calm stream (section 1b). What was built is in
-`docs/voice.md`.
+`docs/voice.md` (post-dictation clarification prompts are currently disabled in
+the hub via `dictation::CLARIFY_ASK = false`).
 
 ## What great dictation is
 

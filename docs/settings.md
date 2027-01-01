@@ -145,10 +145,11 @@ text with a left rule instead of another setting card. On iOS they do not
 create an empty boxed section; both phone clients dim their labels. Existing
 buttons and fields keep their normal treatment throughout Settings.
 
-Voice explains how an empty dictionary and Learned fixes become populated.
-Learned fixes are available now: choosing a suggested correction or using Fix
-after dictation adds one, and confirming the same correction twice lets it
-apply automatically. Existing fixes retain their forget controls.
+Voice shows Dictionary and Learned fixes under Advanced. Dictionary entries are
+added in Settings or via `voice_dictionary_add`. Post-dictation clarification
+prompts ("Fix…" / suggested corrections) are currently disabled in the hub
+(`dictation::CLARIFY_ASK = false`); existing learned fixes still apply
+automatically once confirmed twice and retain their forget controls.
 
 Local model setup shows starting, bytes received (and a percentage when the
 size is known), verification/unpacking, readiness, and errors with a retry.

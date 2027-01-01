@@ -33,6 +33,12 @@ live)
     echo '{"event":"turn","item":"l1","p":0.95,"ms":30}'; echo '{"event":"done","item":"l1","text":"","words":[["Ship",100,120,99],["it",120,130,99],["today.",130,160,99]]}'
     cat > /dev/null; echo '{"event":"stopping"}'; echo '{"event":"end"}'; exit 0;;
   esac
+  if [ -e "$here/low-conf" ]; then
+    echo '{"event":"ready","recorder":"pw-record","device":"m","label":"Desk mic"}'; echo '{"event":"loaded","ms":5,"resident":true}'
+    echo '{"event":"turn","item":"l0","p":0.95,"ms":30}'
+    echo '{"event":"done","item":"l0","text":"","words":[["Check",0,20,99],["the",20,30,99],["blorp",30,50,35],["on",50,60,99],["R12.",60,80,99]]}'
+    cat > /dev/null; echo '{"event":"stopping"}'; echo '{"event":"end"}'; exit 0
+  fi
   if [ -e "$here/eot" ]; then
     echo '{"event":"ready","recorder":"pw-record","device":"m","label":"Desk mic"}'; echo '{"event":"loaded","ms":5,"resident":true}'
     echo '{"event":"turn","item":"l0","p":0.93,"ms":30}'
@@ -562,6 +568,45 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
     let lit: Vec<&str> = row["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).filter_map(|b| b["label"].as_str()).collect();
     assert_eq!(lit, vec!["On"]);
 }
+
+#[tokio::test(flavor = "multi_thread")] async fn low_confidence_session_raises_no_ask_and_keeps_doubt_with_autosend_on_and_off() {
+    let _g = ONE.lock().await;
+    let mut r = rig("low-conf").await;
+    commit(&r.hub, &[("voice.engine".to_string(), "local".to_string())]).await.unwrap();
+    std::fs::write(r.bin.join("low-conf"), "").unwrap();
+
+    // Settings page keeps Dictionary and Learned fixes without promising a post-dictation Fix prompt.
+    let page = r.rpc(json!({"op":"page"})).await;
+    let rows = page["rows"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["label"] == "Dictionary"), "Dictionary row stays");
+    let learned = rows.iter().find(|row| row["label"] == "Learned fixes").unwrap();
+    assert_eq!(learned["note"], "None yet.");
+
+    // Auto-send ON: low-confidence word ("blorp", p=35) and technical word ("R12") arrive whole,
+    // raise no clarify ask, start EOT countdown, and keep agent doubt metadata.
+    r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await;
+    let mut fs_on = r.until(|v| v["ev"] == "countdown" && v["ms"].as_u64().unwrap_or(0) > 0).await;
+    r.rpc(json!({"op":"stop"})).await;
+    fs_on.extend(r.until(|v| off(v) && v["thread"] == "t1").await);
+    assert_eq!(replay(&fs_on, ""), "Check the blorp on R12.");
+    assert!(fs_on.iter().filter(|f| f["ev"] == "view").all(|f| f["view"]["ask"].is_null()), "no clarify ask: {fs_on:?}");
+    let meta_on = fs_on.iter().rev().find(|f| f["ev"] == "meta").expect("meta frame");
+    assert_eq!(meta_on["voice"]["doubt"], json!(["blorp"]));
+
+    // Auto-send OFF: text arrives whole in composer, no ask, no countdown/send, doubt metadata kept.
+    assert_eq!(r.rpc(json!({"op":"page-act","action":"setting","value":"voice.auto_send=off"})).await["ok"], true);
+    r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await;
+    let mut fs_off = r.until(|v| v["ev"] == "edit").await;
+    r.rpc(json!({"op":"stop"})).await;
+    fs_off.extend(r.until(|v| off(v) && v["thread"] == "t1").await);
+    assert_eq!(replay(&fs_off, ""), "Check the blorp on R12.");
+    assert!(fs_off.iter().filter(|f| f["ev"] == "view").all(|f| f["view"]["ask"].is_null()), "no clarify ask: {fs_off:?}");
+    assert!(!fs_off.iter().any(|f| f["ev"] == "countdown" && v_ms(f) > 0), "no countdown when off: {fs_off:?}");
+    assert!(!fs_off.iter().any(|f| f["ev"] == "command" && f["cmd"] == "send"), "no auto-send when off: {fs_off:?}");
+    let meta_off = fs_off.iter().rev().find(|f| f["ev"] == "meta").expect("meta frame");
+    assert_eq!(meta_off["voice"]["doubt"], json!(["blorp"]));
+}
+fn v_ms(f: &Value) -> u64 { f["ms"].as_u64().unwrap_or(0) }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_voice_removal_is_not_success() {
