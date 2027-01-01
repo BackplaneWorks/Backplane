@@ -10,17 +10,15 @@ Output: key=value lines (the form $GITHUB_OUTPUT takes).
 Stacks (true/false): host gpui browser guard android windows ios. A pull request runs the stacks its changed paths name (STACKS below). A push to
 main, a run by hand, and a change that cannot be listed (--paths absent) run every stack: main is the backstop for whatever a path rule missed.
 
-Runners (on_linux, on_macos, on_windows): the JSON list of labels of our own machine for that system, or empty for GitHub's. Ours is used only when
-all of these hold:
-  * the run is trusted: a push to main, a run by hand from main, or a pull request whose head branch is in this repository and whose author is a
-    person. A fork's pull request, a bot's (Dependabot: third-party code) and a run from any other branch are never trusted: exactly what the
-    guard's `ci` role takes, so a job is never sent to a runner that would refuse it. This is a courtesy to the fork, so its jobs do not sit in a queue; the wall is
-    the guard on each runner (scripts/runner-guard.sh), which no workflow can change.
-  * the system is named in --runners (the repo variable CI_RUNNERS, e.g. "linux macos windows"; unset: everything on GitHub's);
-  * --prefer is not "hosted" (a run by hand can choose), and for a pull request --pr-runners is not "off" (the variable CI_PR_RUNNERS);
-  * when --online is given (the runners GitHub lists, read with the CI_RUNNER_STATUS_TOKEN secret): a runner with those labels is online. Without it
-    the variable is taken at its word, and a job for a machine that is off waits in the queue.
---prefer self-hosted with a system that is not available is an error (exit 2), never a silent fall back.
+Runners (on_linux, on_macos, on_windows, on_light, on_ios): the JSON list of labels of our own machine for that work. on_light is the small Linux runner
+that takes only jobs of seconds, so a plan never waits behind a build; on_ios is the Mac when the change touches the app, and on_light when `ios` only has
+to say that it does not. There is no other answer: nothing here sends a job to GitHub's machines. The run stops (exit 2, with the reason) when
+  * it is not trusted. Trusted: a push to main, a run by hand from main, or a pull request whose head branch is in this repository and whose author is a
+    person. A fork's pull request, a bot's (Dependabot: third-party code) and a run from any other branch are never trusted: exactly what the guard's `ci`
+    role takes. The wall is the guard on each runner (scripts/runner-guard.sh), which no workflow can change; this is how the run says why.
+  * --runners (the repo variable CI_RUNNERS, "linux macos windows") does not name every system. A system is taken out of it while none of its machines can
+    work; the run then fails at once and names it, instead of waiting a day in a queue.
+--online (the runners GitHub lists, read with the CI_RUNNER_STATUS_TOKEN secret) adds a warning for a system whose runners are all off; its jobs wait for them.
 """
 import argparse
 import fnmatch
@@ -45,10 +43,12 @@ STACKS = {
 
 # Our machines, by the labels their runners register with (scripts/runners/setup-*). `backplane` is the CI fleet; a release or signing runner never has it.
 LABELS = {
+    "light": ["self-hosted", "linux", "x64", "backplane-light"],
     "linux": ["self-hosted", "linux", "x64", "backplane"],
     "macos": ["self-hosted", "macos", "arm64", "backplane"],
     "windows": ["self-hosted", "windows", "x64", "backplane"],
 }
+SYSTEMS = ("linux", "macos", "windows")
 
 
 def matches(path, pattern):
@@ -88,25 +88,24 @@ def online(listing):
     return up
 
 
-def route(event, payload, ref, runners, prefer, pr_runners, listing):
+def route(event, payload, ref, runners):
+    """Our labels per system, or a stop with the reason: never GitHub's machines."""
     want = {w.lower() for w in runners.replace(",", " ").split()}
-    unknown = want - set(LABELS)
+    unknown = want - set(SYSTEMS)
     if unknown:
-        raise SystemExit("ci-plan: CI_RUNNERS names %s; it takes: %s" % (", ".join(sorted(unknown)), " ".join(LABELS)))
-    ours = set(want)
-    why = "CI_RUNNERS"
+        stop("CI_RUNNERS names %s; it takes: %s" % (", ".join(sorted(unknown)), " ".join(SYSTEMS)))
     if not trusted(event, payload, ref):
-        ours, why = set(), "not a trusted run (a fork's or a bot's pull request, a branch other than main, or an event that never runs on our machines)"
-    elif prefer == "hosted":
-        ours, why = set(), "asked for GitHub's machines"
-    elif event == "pull_request" and pr_runners == "off":
-        ours, why = set(), "CI_PR_RUNNERS=off"
-    elif listing is not None:
-        ours &= online(listing)
-        why = "CI_RUNNERS, and online"
-    if prefer == "self-hosted" and ours != set(LABELS):
-        raise SystemExit("ci-plan: asked for our machines, but not all are available (%s): have %s" % (why, " ".join(sorted(ours)) or "none"))
-    return {s: (LABELS[s] if s in ours else None) for s in LABELS}, why
+        stop("not a trusted run (a fork's or a bot's pull request, a branch other than main, or an event that never runs on our machines): nothing is tested. "
+             "Somebody here reads the change and pushes it from a branch of this repository (docs/ci.md).")
+    off = [x for x in SYSTEMS if x not in want]
+    if off:
+        stop("no machine for %s: the repo variable CI_RUNNERS does not name it. No job falls back to GitHub's machines: bring one of ours up (docs/ci.md)." % ", ".join(off))
+    return dict(LABELS)
+
+
+def stop(why):
+    print("::error::ci-plan: " + why, file=sys.stderr)
+    raise SystemExit(2)
 
 
 def main():
@@ -116,8 +115,6 @@ def main():
     ap.add_argument("--event-path", help="GitHub's event payload (GITHUB_EVENT_PATH)")
     ap.add_argument("--paths", help="a file of changed paths, one a line ('-': stdin); absent: not known, every stack runs")
     ap.add_argument("--runners", default="", help='the systems our machines take, e.g. "linux macos windows" (CI_RUNNERS)')
-    ap.add_argument("--prefer", default="auto", choices=["auto", "hosted", "self-hosted", ""])
-    ap.add_argument("--pr-runners", default="", help='"off": pull requests stay on GitHub\'s machines (CI_PR_RUNNERS)')
     ap.add_argument("--online", help="GitHub's runner list as JSON (GET repos/OWNER/REPO/actions/runners); absent or unreadable: not checked")
     a = ap.parse_args()
 
@@ -143,13 +140,17 @@ def main():
         except (OSError, ValueError, AttributeError):
             listing = None
 
-    for name, on in stacks(a.event, paths).items():
+    routes = route(a.event, payload, a.ref, a.runners)
+    todo = stacks(a.event, paths)
+    for name, on in todo.items():
         print("%s=%s" % (name, "true" if on else "false"))
-    routes, why = route(a.event, payload, a.ref, a.runners, a.prefer or "auto", a.pr_runners.strip().lower(), listing)
+    routes["ios"] = routes["macos"] if todo["ios"] else routes["light"]
     for system, labels in routes.items():
-        print("on_%s=%s" % (system, json.dumps(labels, separators=(",", ":")) if labels else ""))
-    said = ", ".join("%s: %s" % (s, "ours" if l else "GitHub's") for s, l in routes.items())
-    print("ci-plan: %s (%s)" % (said, why), file=sys.stderr)
+        print("on_%s=%s" % (system, json.dumps(labels, separators=(",", ":"))))
+    if listing is not None:
+        for system in LABELS:
+            if system not in online(listing):
+                print("::warning::ci-plan: every %s runner of ours is off; its jobs wait until one is back" % system, file=sys.stderr)
 
 
 if __name__ == "__main__":

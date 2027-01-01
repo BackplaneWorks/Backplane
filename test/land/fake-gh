@@ -3,6 +3,12 @@
 # `pr merge` does what a GitHub rebase merge ends as: the PR head becomes main of the bare origin ($ORIGIN).
 case "$1 $2" in
   "api user") echo "${FAKE_LOGIN:-i2cjak}" ;;
+  "api repos/"*"/check-runs?"*)
+    if [ "${FAKE_IOS:-}" = churn ]; then
+      if [ -e "$FAKE/ios-wait" ]; then rm "$FAKE/ios-wait"; echo success
+      else touch "$FAKE/ios-wait"; echo pending; fi
+    elif [ -e "$FAKE/ios-pending" ]; then rm "$FAKE/ios-pending"; echo pending
+    else echo "${FAKE_IOS:-success}"; fi ;;
   "api repos/"*) echo "${FAKE_ADMIN:-false}" ;;
   "auth token") [ -z "${FAKE_NOLOGIN:-}" ] && echo fake-token || exit 1 ;;
   "pr list") head=; while [ $# -gt 0 ]; do [ "$1" = --head ] && head=$2; shift; done; n=$(cat "$FAKE/pr.$head" 2>/dev/null) && [ ! -f "$FAKE/merged.$n" ] && echo "$n" ;;

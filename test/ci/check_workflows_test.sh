@@ -26,13 +26,26 @@ errors = []
 
 # anything that can only be one of our machines
 SELF_HOSTED_TOKENS = ("self-hosted", "bp-mac", "bp-win", "bp-linux", "backplane", "RELEASE_", "NIGHTLY_", "TESTFLIGHT_")
-# where a routed job may run: our labels from the plan job's outputs, or GitHub's image
-ROUTED = [
-    r"\$\{\{ fromJSON\(needs\.plan\.outputs\.on_(linux|macos|windows) \|\| '\"[a-z0-9.-]+\"'\) \}\}",
-    r"\$\{\{ fromJSON\(matrix\.runner \|\| format\('\"\{0\}\"', matrix\.os\)\) \}\}",
-    r"\$\{\{ fromJSON\(inputs\.runner \|\| format\('\"\{0\}\"', inputs\.os\)\) \}\}",
-]
-# the workflows that name our runners outright, and so may never be started by anything a stranger can cause
+# a trusted run: what the guard's ci role takes (scripts/runner-guard.sh), word for word, so a stranger's job is never put in a queue nobody serves
+REPO = "github.repository == 'BackplaneWorks/Backplane'"
+TRUSTED = REPO + (" && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository"
+                  " && github.event.pull_request.user.type == 'User'))")
+LIGHT = "${{ " + TRUSTED + " && fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"backplane-light\"]') || 'ubuntu-latest' }}"
+# ci.yml and ci-hub.yml: the labels scripts/ci-plan.py hands out, in exactly these forms
+ROUTED = {
+    "ci.yml": [r"\$\{\{ fromJSON\(needs\.plan\.outputs\.on_(light|linux|macos|windows)\) \}\}", r"\$\{\{ fromJSON\(matrix\.runner\) \}\}"],
+    "ci-hub.yml": [r"\$\{\{ fromJSON\(inputs\.runner\) \}\}"],
+}
+# `ios` always reports: without a plan it lands on GitHub's image for the seconds it takes to fail
+IOS_ON = "${{ fromJSON(needs.plan.outputs.on_ios || '\"ubuntu-latest\"') }}"
+# the other test workflows name the CI fleet's labels outright, and every job of theirs carries the trust condition (by hand: main only)
+FLEET = [["self-hosted", "linux", "x64", "backplane"], ["self-hosted", "linux", "x64", "backplane-light"], ["self-hosted", "macos", "arm64", "backplane"],
+         ["self-hosted", "windows", "x64", "backplane"]] + [
+         ["self-hosted", "${{ %s.os }}" % v, "${{ %s.os == 'macos' && 'arm64' || 'x64' }}" % v, "backplane"] for v in ("matrix", "inputs")]
+BY_HAND = REPO + " && github.ref == 'refs/heads/main'"
+FLEET_FILES = {"browser-e2e.yml": TRUSTED, "e2e-sizes.yml": TRUSTED, "studio-live-e2e.yml": TRUSTED, "windows-install.yml": TRUSTED,
+               "e2e-macos.yml": BY_HAND, "windows-debug.yml": BY_HAND, "windows-rc.yml": BY_HAND}
+# the workflows that name our signing runners outright, and so may never be started by anything a stranger can cause
 OURS_ONLY = {"testflight.yml"}
 UNTRUSTED_EVENTS = {"pull_request", "pull_request_target", "workflow_run", "issue_comment", "issues", "discussion", "discussion_comment", "fork", "watch"}
 
@@ -83,17 +96,11 @@ for path in files:
         elif "concurrency:" not in text or "cancel-in-progress:" not in text:
             errors.append(f"{rel}: pull_request workflow must define concurrency and cancel-in-progress")
 
-        # 3. Public-repo security invariant: a workflow a pull request starts never names one of our runners. ci.yml (and ci-hub.yml, which it
-        #    calls) may take the labels scripts/ci-plan.py hands out, in exactly the forms below; nothing else may.
-        for lineno, line in enumerate(text.splitlines(), 1):
-            stripped = line.strip()
-            if stripped.startswith("#"):
-                continue
-            if re.match(r"runs-on\s*:", stripped):
-                if any(tok in stripped for tok in SELF_HOSTED_TOKENS):
-                    errors.append(f"{rel}:{lineno}: PR workflow must never name a self-hosted runner: {stripped}")
-                if "fromJSON" in stripped and os.path.basename(path) != "ci.yml":
-                    errors.append(f"{rel}:{lineno}: only ci.yml routes jobs with scripts/ci-plan.py: {stripped}")
+        # 3. Without PyYAML (rule 5 reads the parsed file): a pull-request workflow outside the known ones never names one of our runners
+        if os.path.basename(path) not in set(ROUTED) | set(FLEET_FILES):
+            for lineno, line in enumerate(text.splitlines(), 1):
+                if re.match(r"\s*runs-on\s*:", line) and any(tok in line for tok in SELF_HOSTED_TOKENS + ("fromJSON",)):
+                    errors.append(f"{rel}:{lineno}: PR workflow must never name a self-hosted runner: {line.strip()}")
 
     # 4. No duplicate entries inside dorny/paths-filter blocks
     if doc is not None and isinstance(doc.get("jobs"), dict):
@@ -130,14 +137,28 @@ if yaml is not None:
             if ro is None:
                 continue
             flat = " ".join(map(str, ro)) if isinstance(ro, list) else str(ro)
-            literal = any(tok in flat for tok in ("self-hosted", "backplane", "TESTFLIGHT_"))
-            if literal and name not in OURS_ONLY:
-                errors.append(f"{name}: job {jname} names a self-hosted runner outright; only {sorted(OURS_ONLY)} may")
-            if "fromJSON" in flat:
-                if name not in ("ci.yml", "ci-hub.yml"):
-                    errors.append(f"{name}: job {jname}: only ci.yml and ci-hub.yml route with scripts/ci-plan.py")
-                elif not any(re.fullmatch(r, flat) for r in ROUTED):
-                    errors.append(f"{name}: job {jname}: runs-on is not one of the routed forms: {flat}")
+            cond = str(job.get("if", "")).strip()
+            if name in ROUTED:
+                if jname in ("plan", "check") and name == "ci.yml":
+                    ok = flat == LIGHT
+                elif jname == "ios" and name == "ci.yml":
+                    ok = flat == IOS_ON
+                else:
+                    ok = isinstance(ro, str) and any(re.fullmatch(r, flat) for r in ROUTED[name])
+                if not ok:
+                    errors.append(f"{name}: job {jname}: runs-on is not this job's routed form (our machines, never GitHub's): {flat}")
+            elif name in FLEET_FILES:
+                if ro not in FLEET:
+                    errors.append(f"{name}: job {jname}: runs-on must be the CI fleet's labels (our machines, never GitHub's): {flat}")
+                want = FLEET_FILES[name]
+                if cond != want and not cond.startswith(want + " && "):
+                    errors.append(f"{name}: job {jname}: its `if` must begin with the trust condition: {want}")
+                if re.search(r"\|\|", re.sub(r"\([^()]*(?:\([^()]*\)[^()]*)*\)", "", cond)):
+                    errors.append(f"{name}: job {jname}: an `||` outside parentheses undoes the trust condition: {cond}")
+            elif any(tok in flat for tok in ("self-hosted", "backplane", "TESTFLIGHT_")) and name not in OURS_ONLY:
+                errors.append(f"{name}: job {jname} names a self-hosted runner outright")
+            elif "fromJSON" in flat:
+                errors.append(f"{name}: job {jname}: only ci.yml and ci-hub.yml route with scripts/ci-plan.py")
     # 6. A run for main is never cancelled mid-flight by the next push, and push workflows group by ref (never per-commit/per-run keys) so queued pushes collapse
     for name, doc in docs.items():
         conc = doc.get("concurrency")
@@ -148,16 +169,11 @@ if yaml is not None:
             for bad_key in ("github.sha", "github.run_id", "github.event.after"):
                 if bad_key in grp:
                     errors.append(f"{name}: push workflow concurrency.group uses {bad_key} (each push gets its own group and queues unboundedly); group by github.ref instead")
-    # 7. The hub's tests: GitHub's machines take the archive and the shards and are never routed; ours take the one job that builds and tests in place
+    # 7. The hub's tests: one job a system that builds and tests in place
     hub = (docs.get("ci-hub.yml") or {}).get("jobs") or {}
-    for jname in ("build", "test"):
-        job = hub.get(jname) or {}
-        if str(job.get("if", "")).strip() != "inputs.runner == ''" or job.get("runs-on") != "${{ inputs.os }}":
-            errors.append(f"ci-hub.yml: job {jname} is the GitHub-hosted path: if inputs.runner == '' and runs-on inputs.os")
-    local = hub.get("local") or {}
-    if str(local.get("if", "")).strip() != "inputs.runner != ''":
-        errors.append("ci-hub.yml: job local is our machines' path: if inputs.runner != ''")
-    if any("artifact" in str(s.get("uses", "")) for s in local.get("steps") or []):
+    if set(hub) != {"local"}:
+        errors.append(f"ci-hub.yml: one job, local (got {sorted(hub)})")
+    if any("artifact" in str(s.get("uses", "")) for s in (hub.get("local") or {}).get("steps") or []):
         errors.append("ci-hub.yml: job local builds and tests in place; it uploads and downloads nothing")
     # 8. TestFlight: the app's tests run before the archive, so a broken tree spends no build number
     runs = [str(s.get("run", "")) for j in ((docs.get("testflight.yml") or {}).get("jobs") or {}).values() for s in j.get("steps") or []]
@@ -177,9 +193,6 @@ if yaml is not None:
             if "github.repository == 'BackplaneWorks/Backplane'" not in str(job.get("if", "")):
                 errors.append(f"{name}: job {jname} must be limited to this repository (if: github.repository == ...)")
     ci = docs.get("ci.yml") or {}
-    plan = (ci.get("jobs") or {}).get("plan") or {}
-    if plan.get("runs-on") != "ubuntu-latest":
-        errors.append("ci.yml: the plan job decides who gets our runners and must itself run on ubuntu-latest")
     for jname, job in (ci.get("jobs") or {}).items():
         # what reaches matrix.runner and ci-hub.yml's `runner` input is the plan job's output and nothing else
         for inc in ((job.get("strategy") or {}).get("matrix") or {}).get("include") or []:
@@ -190,7 +203,7 @@ if yaml is not None:
         v = w.get("runner")
         if job.get("uses") and v is not None and not re.fullmatch(r"\$\{\{ needs\.plan\.outputs\.on_(linux|macos|windows) \}\}", str(v)):
             errors.append(f"ci.yml: job {jname}: `runner` passed to {job['uses']} must be a plan output: {v}")
-        if jname not in ("plan", "check") and "plan" not in (job.get("needs") or []) and job.get("uses"):
+        if jname not in ("plan", "check") and "plan" not in ([job.get("needs")] if isinstance(job.get("needs"), str) else job.get("needs") or []):
             errors.append(f"ci.yml: job {jname} must need plan")
     check = (ci.get("jobs") or {}).get("check") or {}
     missing = set(ci.get("jobs") or {}) - {"check"} - set(check.get("needs") or [])
@@ -199,20 +212,24 @@ if yaml is not None:
     hub = docs.get("ci-hub.yml") or {}
     if events(hub) != {"workflow_call"}:
         errors.append("ci-hub.yml: must be started by workflow_call only (it runs where its caller says)")
-    # 9. Hosted macOS hub shards stay bounded (1..2 contiguous shards) so one main ci run does not flood GitHub's 5-slot macOS pool
-    hub_macos = (ci.get("jobs") or {}).get("hub-macos") or {}
-    mac_shards_raw = ((hub_macos.get("with") or {}).get("shards"))
-    try:
-        mac_shards = yaml.safe_load(str(mac_shards_raw)) if mac_shards_raw is not None else None
-    except Exception:
-        mac_shards = None
-    if (
-        not isinstance(mac_shards, list)
-        or not (1 <= len(mac_shards) <= 2)
-        or any(not isinstance(x, int) or isinstance(x, bool) for x in mac_shards)
-        or mac_shards != list(range(1, len(mac_shards) + 1))
-    ):
-        errors.append(f"ci.yml: job hub-macos must set with.shards to contiguous 1-2 hosted shards (e.g. [1, 2]) to avoid macOS queue starvation (got {mac_shards_raw!r})")
+    # 9. `ios` is the check the ruleset on main requires, and GitHub counts a skipped one as passed: for a pull request into main it always runs and always
+    #    answers, it fails without a plan, and every other event reports under another name. `check` never takes a skipped `ios` for a pass.
+    ios = (ci.get("jobs") or {}).get("ios") or {}
+    live = "github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base)"
+    if ios.get("if") != "${{ !cancelled() && " + live + " }}":
+        errors.append(f"ci.yml: job ios must run whatever plan and the paths said (got if: {ios.get('if')!r})")
+    if ios.get("name") != ("${{ (github.event.action == 'closed' || (github.event.action == 'edited' && !github.event.changes.base) || (github.event_name == 'pull_request'"
+                           " && github.base_ref != 'main')) && 'ios-other' || 'ios' }}"):
+        errors.append(f"ci.yml: job ios must be named ios for a pull request into main and main alone (got {ios.get('name')!r})")
+    first = (ios.get("steps") or [{}])[0]
+    if "if" in first or '"$RESULT" = success' not in str(first.get("run", "")) or (first.get("env") or {}).get("RESULT") != "${{ needs.plan.result }}":
+        errors.append("ci.yml: job ios must fail in its first step when plan did not succeed")
+    for step in (ios.get("steps") or [])[1:]:
+        if not any(str(step.get("if", "")).startswith(x + "needs.plan.outputs.ios == 'true'") for x in ("", "always() && ")):
+            errors.append(f"ci.yml: job ios: step {step.get('name') or step.get('uses')} must run exactly when the change touches the app")
+    gate = "\n".join(str(x.get("run", "")) for x in ((ci.get("jobs") or {}).get("check") or {}).get("steps") or [])
+    if re.search(r"\bios:", gate):
+        errors.append("ci.yml: job check must not accept a skipped ios")
     # 10. Queue watchdog: schedule + workflow_dispatch only, minimal permissions, main-only repo guard, ubuntu-latest only
     wd = docs.get("ci-watchdog.yml")
     if wd is None:

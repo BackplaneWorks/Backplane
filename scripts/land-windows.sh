@@ -15,7 +15,7 @@
 #   2. the tree: git push over ssh into C:\bp\gate\src on the VM (refs/heads/gate there; nothing goes to GitHub), checked out detached at HEAD and
 #      cleaned (git clean -ffdx), keeping native\host\target: an incremental build between gates. A new VM's repository is seeded once from the public
 #      GitHub repository; Rust (rustup, stable MSVC) and cargo-nextest are installed if they are missing.
-#   3. the tests, as ci.yml's hub job runs them on windows-latest: cargo build --locked --bin bp-sh, then cargo nextest run --locked --no-fail-fast
+#   3. the tests, as ci.yml's hub job runs them on Windows: cargo build --locked --bin bp-sh, then cargo nextest run --locked --no-fail-fast
 #      --retries 1 -E "$(sh scripts/ci-hub-windows-filter.sh)", with TMP/TEMP in C:\bp\gate\tmp. While it runs, the VM's watchdog hold
 #      (C:\ProgramData\bp-watchdog\hold-until.txt) is kept at least LAND_WIN_HOLD_MIN (90) minutes ahead (never shortened) and put back at the end.
 #      The whole output goes to <git-dir>/land-windows.log.

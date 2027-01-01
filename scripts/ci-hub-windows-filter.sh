@@ -1,6 +1,6 @@
 #!/bin/sh
 # The nextest filter for the hub's tests on Windows: everything except the tests that do not hold there yet (docs/e2e/MATRIX.md, Windows).
-# CI (hub windows-latest) passes this to `cargo nextest run -E`. To un-skip a test, delete it here.
+# CI (hub windows) passes this to `cargo nextest run -E`. To un-skip a test, delete it here.
 set -eu
 # the hub's tests that do not hold on Windows, each group with why (docs/e2e/MATRIX.md, Windows); "debt" is to be ported, the rest is Unix by design
 skip='test(=agents::tests::sbs_child_probe)'

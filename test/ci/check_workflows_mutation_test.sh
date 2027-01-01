@@ -20,19 +20,38 @@ PY
   n=$((n + 1))
 }
 CHECK_WORKFLOWS_ROOT="$ROOT" bash "$ROOT/test/ci/check_workflows_test.sh" || { echo "FAIL: the real workflows do not pass" >&2; exit 1; }
-# a job of a pull-request workflow on our runners outright
-mut ci.yml 're.sub(r"runs-on: \$\{\{ fromJSON\(needs\.plan\.outputs\.on_linux[^\n]*", "runs-on: [self-hosted, linux, x64, backplane]", s)'
-mut windows-install.yml 's.replace("runs-on: windows-latest", "runs-on: [self-hosted, windows]")'
-mut e2e-sizes.yml 's.replace("runs-on: ubuntu-22.04", "runs-on: bp-linux-release", 1)'
-# routing that does not come from the plan job
+# a job on other labels than its own: a signing runner, a literal in ci.yml, a label that comes from the event
+mut ci.yml 's.replace("fromJSON(needs.plan.outputs.on_linux)", "[self-hosted, linux, x64, backplane]", 1)'
 mut ci.yml 's.replace("runner: ${{ needs.plan.outputs.on_macos }}", "runner: \x27[\"self-hosted\",\"macos\"]\x27")'
-mut ci.yml 're.sub(r"runs-on: \$\{\{ fromJSON\(matrix\.runner[^\n]*", "runs-on: ${{ fromJSON(github.event.pull_request.title) }}", s)'
-mut ci.yml 's.replace("fromJSON(needs.plan.outputs.on_macos ||", "fromJSON(vars.ANY ||")'
-mut windows-install.yml 's.replace("runs-on: windows-latest", "runs-on: ${{ fromJSON(vars.X) }}")'
-mut ci-hub.yml 's.replace("fromJSON(inputs.runner || format", "fromJSON(github.head_ref || format", 1)'
-# the plan job itself on one of ours; a job the check job does not wait for
-mut ci.yml 's.replace("runs-on: ubuntu-latest", "runs-on: [self-hosted]", 1)'
+mut ci.yml 's.replace("fromJSON(matrix.runner)", "fromJSON(github.event.pull_request.title)", 1)'
+mut ci-hub.yml 's.replace("fromJSON(inputs.runner)", "fromJSON(github.head_ref)", 1)'
+mut windows-install.yml 's.replace("[self-hosted, windows, x64, backplane]", "[self-hosted, windows]")'
+mut e2e-sizes.yml 's.replace("[self-hosted, macos, arm64, backplane]", "[self-hosted, macos, arm64, backplane-signing]", 1)'
+mut e2e-sizes.yml 's.replace("runs-on: [self-hosted, linux, x64, backplane]", "runs-on: bp-linux-release", 1)'
+mut windows-install.yml 's.replace("runs-on: [self-hosted, windows, x64, backplane]", "runs-on: ${{ fromJSON(vars.X) }}")'
+# a job back on GitHub's machines
+mut ci.yml 's.replace("fromJSON(needs.plan.outputs.on_windows)", "fromJSON(needs.plan.outputs.on_windows || \x27\"windows-latest\"\x27)", 1)'
+mut ci.yml 's.replace("runs-on: ${{ fromJSON(needs.plan.outputs.on_light) }}", "runs-on: ubuntu-latest")'
+mut ci.yml 're.sub(r"(  plan:\n    if: [^\n]*\n)    runs-on: [^\n]*", r"\1    runs-on: ubuntu-latest", s)'
+mut ci-hub.yml 's.replace("runs-on: ${{ fromJSON(inputs.runner) }}", "runs-on: ${{ inputs.os }}")'
+mut browser-e2e.yml 're.sub(r"runs-on: [^\n]*", "runs-on: ${{ matrix.os }}-latest", s)'
+mut e2e-sizes.yml 's.replace("runs-on: [self-hosted, linux, x64, backplane]", "runs-on: ubuntu-22.04", 1)'
+# the trust condition: gone, for one job of several, weakened by an || or by dropping the author test; a by-hand workflow open to any branch
+for f in browser-e2e studio-live-e2e windows-install; do mut "$f.yml" 're.sub(r"    if: github\.repository == [^\n]*", "    if: github.event.action != \x27closed\x27", s)'; done
+mut e2e-sizes.yml 're.sub(r"(    needs: ios-build\n)    if: [^\n]*\n", r"\1", s)'
+mut e2e-sizes.yml 're.sub(r"(    needs: ios-build\n    if: [^\n]*)", r"\1 || always()", s)'
+mut e2e-sizes.yml 's.replace(" && github.event.pull_request.user.type == \x27User\x27", "")'
+mut ci.yml 's.replace(" && github.event.pull_request.user.type == \x27User\x27", "", 1)'
+mut ci.yml 's.replace("github.event.pull_request.head.repo.full_name == github.repository && ", "", 1)'
+mut windows-debug.yml 's.replace(" && github.ref == \x27refs/heads/main\x27", "")'
+# a job the check job does not wait for
 mut ci.yml 's.replace("needs: [plan, author, guard, ", "needs: [plan, guard, ")'
+# `ios`: skipped for an untouched app, never failing without a plan, named ios on a closed pull request, a step without its condition, a skip that check takes
+mut ci.yml 're.sub(r"    if: \$\{\{ !cancelled\(\)[^\n]*", "    if: needs.plan.outputs.ios == \x27true\x27", s)'
+mut ci.yml 's.replace("[ \"$RESULT\" = success ] && ", "true && ")'
+mut ci.yml 're.sub(r"    name: \$\{\{ \(github\.event\.action == \x27closed\x27[^\n]*", "    name: ios", s)'
+mut ci.yml 's.replace("      - name: unit tests\n        if: needs.plan.outputs.ios == \x27true\x27\n", "      - name: unit tests\n        if: false\n")'
+mut ci.yml 's.replace("android: \"android\"}", "android: \"android\", ios: \"ios\"}")'
 # the signing workflow started by a stranger's event, or left open to a fork's own Actions
 mut testflight.yml 's.replace("  workflow_dispatch:", "  pull_request:\n  workflow_dispatch:", 1)'
 mut testflight.yml 's.replace("  workflow_dispatch:", "  workflow_run:\n    workflows: [ci]\n  workflow_dispatch:", 1)'
@@ -43,15 +62,11 @@ mut ci-hub.yml 's.replace("  workflow_call:", "  pull_request:\n  workflow_call:
 # a run for main cancelled by the next push, or a push workflow grouping by github.sha (unbounded main queue pileup)
 mut browser-e2e.yml 's.replace("cancel-in-progress: ${{ github.event_name == \x27pull_request\x27 }}", "cancel-in-progress: true")'
 mut ci.yml 's.replace("group: ci-${{ github.event.pull_request.number || github.ref }}", "group: ci-${{ github.event.pull_request.number || github.sha }}")'
-# the hub's tests: an archive job on our machine, the in-place job without its condition, an upload from it
-mut ci-hub.yml 's.replace("    if: inputs.runner == \x27\x27\n", "", 1)'
-mut ci-hub.yml 's.replace("    if: inputs.runner != \x27\x27\n", "")'
+# the hub's tests: an upload from the job that runs in place
 mut ci-hub.yml 's.replace("      - name: build and test\n", "      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02\n      - name: build and test\n")'
 # TestFlight archiving before the app's tests ran
 mut testflight.yml 's.replace("lockf -k /tmp/bp-mac-heavy.lockf sh scripts/mobile/ios-unit-tests.sh", "true")'
-# hub-macos shard fan-out / duplicate-shard regressions and ci-watchdog security guardrails
-mut ci.yml 's.replace("shards: \"[1, 2]\"", "shards: \"[1, 2, 3, 4]\"")'
-mut ci.yml 's.replace("shards: \"[1, 2]\"", "shards: \"[1, 1]\"")'
+# ci-watchdog security guardrails
 mut ci-watchdog.yml 's.replace("  workflow_dispatch:", "  pull_request:\n  workflow_dispatch:", 1)'
 mut ci-watchdog.yml 're.sub(r"  schedule:\n    - cron: [^\n]+\n", "", s, count=1)'
 mut ci-watchdog.yml 's.replace("*/20 * * * *", "0 0 1 * *")'

@@ -34,8 +34,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $repoUrl = 'https://github.com/BackplaneWorks/Backplane'
 $pins = @{   # scripts\winvm\release-runner-setup.ps1 pins the same
+  ninja   = @{ v = '1.13.2'; sha = '07fc8261b42b20e71d1720b39068c2e14ffcee6396b76fb7a795fb460b78dc65' }
   runner  = @{ v = '2.338.2'; sha = 'a1f17aa987fc8158bc7521d284912267a0d01b7c2c4684b33c86783b5e8221cc' }
-  rustup  = @{ sha = '38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db' }
+  rustup  = @{ sha = '0dc87b5146cae6cc2f7dd73ba0c44d5937cdbb50b3937d6a5bb3b9a8f303876b' }
   sccache = @{ v = '0.19.0'; sha = '130e4f8eb672e76590e9993c2ab890c4763b88238577bb11d8062158c7698353' }
 }
 if (-not $Name) { $Name = ("$([Environment]::MachineName)".ToLower() -replace '[^a-z0-9._-]', '-') + '-ci' }
@@ -99,6 +100,8 @@ function Get-Pinned([string]$url, [string]$sha, [string]$out) {
 }
 
 # ---- the machine
+# the PATH as the machine has it now: a service (sshd) started before a tool was installed hands on an older one
+if ($onWindows) { $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + $env:Path }
 Step 'check for Git for Windows (bash), Python 3, Visual Studio Build Tools (C++) and a Windows SDK (fxc.exe)' {
   foreach ($c in 'git', 'bash', 'python') { if (-not (Get-Command $c -ErrorAction SilentlyContinue)) { throw "setup-windows: $c is not on PATH: install it first" } }
   $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
@@ -123,10 +126,10 @@ Step "create the standard local account $User when it is not there; its password
   }
   if (Get-LocalGroupMember -Group 'Administrators' -Member $User -ErrorAction SilentlyContinue) { throw "setup-windows: $User is an administrator: the CI account must be a standard user" }
 }
-Step 'fetch sccache, rustup (stable, MSVC) and the runner, each by pinned sha256' {
+Step 'fetch sccache, ninja, rustup (stable, MSVC) and the runner, each by pinned sha256' {
   $env:RUSTUP_HOME = "$cache\rustup"; $env:CARGO_HOME = "$cache\cargo"
   if (-not (Test-Path "$cache\cargo\bin\rustup.exe")) {
-    $ri = Get-Pinned 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe' $pins.rustup.sha "$tools\dl\rustup-init.exe"
+    $ri = Get-Pinned 'https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-pc-windows-msvc/rustup-init.exe' $pins.rustup.sha "$tools\dl\rustup-init.exe"
     & $ri -y --no-modify-path --profile minimal --default-toolchain stable --default-host x86_64-pc-windows-msvc
     if ($LASTEXITCODE) { throw "rustup-init failed ($LASTEXITCODE)" }
   }
@@ -135,18 +138,29 @@ Step 'fetch sccache, rustup (stable, MSVC) and the runner, each by pinned sha256
     tar -xzf $t -C "$tools\dl"
     Copy-Item -Force "$tools\dl\sccache-v$($pins.sccache.v)-x86_64-pc-windows-msvc\sccache.exe" "$tools\bin\sccache.exe"
   }
+  if (-not (Test-Path "$tools\bin\ninja.exe")) {   # the cef crate's wrapper is built with CMake and Ninja
+    $n = Get-Pinned "https://github.com/ninja-build/ninja/releases/download/v$($pins.ninja.v)/ninja-win.zip" $pins.ninja.sha "$tools\dl\ninja.zip"
+    Expand-Archive -Force $n "$tools\bin"
+  }
   if (-not (Test-Path "$runner\config.cmd")) {
     $z = Get-Pinned "https://github.com/actions/runner/releases/download/v$($pins.runner.v)/actions-runner-win-x64-$($pins.runner.v).zip" $pins.runner.sha "$tools\dl\runner.zip"
     Expand-Archive -Force $z $runner
   }
 }
 Step "install the hooks and the runner's .env, and close them to $User (read and run only)" {
+  if (Test-Path "$hooks\*") { & icacls.exe "$hooks\*" /reset /Q | Out-Null }   # files an earlier version of this script closed to everybody
   Copy-Item -Force "$stageHooks\*" $hooks
   $path = "PATH=$cache\cargo\bin;$tools\bin;$env:ProgramFiles\Git\bin;$env:ProgramFiles\Git\usr\bin;$([Environment]::GetEnvironmentVariable('Path', 'Machine'))"
   Set-Content -LiteralPath "$runner\.env" -Value ($envLines + $path) -Encoding ascii
   # modify on the root, inherited by what is below it; the hooks and .env take no inheritance and give the account read (and run) alone
   & icacls.exe $Root /grant "${User}:(OI)(CI)M" /Q | Out-Null
-  & icacls.exe $hooks /inheritance:r /grant:r 'Administrators:(OI)(CI)F' 'SYSTEM:(OI)(CI)F' "${User}:(OI)(CI)RX" /T /Q | Out-Null
+  # (the directory alone, and its files inherit from it: an (OI)(CI) grant on a file itself leaves that file with no access entry at all)
+  & icacls.exe $hooks /inheritance:r /grant:r 'Administrators:(OI)(CI)F' 'SYSTEM:(OI)(CI)F' "${User}:(OI)(CI)RX" /Q | Out-Null
+  & icacls.exe "$hooks\*" /reset /Q | Out-Null
+  foreach ($f in 'runner-guard.ps1', 'job-completed.ps1', 'runner-guard.roles') {
+    $mine = @((Get-Acl "$hooks\$f").Access | Where-Object { "$($_.IdentityReference)" -like "*\$User" })
+    if ($mine.Count -ne 1 -or "$($mine[0].FileSystemRights)" -ne 'ReadAndExecute, Synchronize') { throw "setup-windows: $hooks\$f must be readable, and no more, by ${User}: $($mine.FileSystemRights)" }
+  }
   # the account may not replace .env (which names the guard): no write or delete on the file, no delete-child on its directory
   & icacls.exe "$runner\.env" /inheritance:r /grant:r 'Administrators:F' 'SYSTEM:F' "${User}:R" /Q | Out-Null
   & icacls.exe $runner /deny "${User}:(DC)" /Q | Out-Null
