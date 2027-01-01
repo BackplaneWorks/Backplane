@@ -10,6 +10,9 @@
 //!
 //! 10.99.0-bp.18.7 saves a board footprint, but leaves its dimensions, barcodes and images where they are on the board: in the library they
 //! are far from the part. A footprint that has one is refused, and so is one that cannot be read, until the server lists that it moves them.
+//!
+//! The other way, UpdateFootprintsFromLibrary puts a footprint on the back of the board onto its front, or writes a board KiCad cannot open
+//! when the library is in the newest format, and answers that it went well. It is refused until the server lists that it does this right.
 use serde_json::{json, Value};
 use std::future::Future;
 use unicode_normalization::UnicodeNormalization;
@@ -18,6 +21,7 @@ const DEFINITION: &str = "library-save-definition";
 const SYMBOLS: &str = "library-copy-symbols";
 const FOOTPRINT: &str = "library-save-board-footprint";
 const DRAWINGS: &str = "library-save-board-drawings";
+const UPDATE: &str = "footprint-update-from-library";
 
 /// Err(why) for a command that is not to be sent. `ask` sends a command to the KiCad this one would go to and gives its message. Only
 /// library writes ask anything. Backplane-eCAD gives the version of the KiCad it follows, not its own, so it is asked what it can
@@ -44,6 +48,7 @@ where
         "ImportLibraryItems" if msg["dry_run"] != true && msg["overwrite"] == true =>
             (SYMBOLS, "a footprint over another one safely", "Copy it without overwrite, under a name the library does not have."),
         "SaveFootprintToLibrary" => (FOOTPRINT, "a footprint on the board as its library part", "Copy it from its library with lib_save and from."),
+        "UpdateFootprintsFromLibrary" if msg["dry_run"] != true => (UPDATE, "", ""),
         _ => return Ok(()),
     };
     let r = ask("kiapi.backplane.GetCapabilities", json!({})).await?;
@@ -78,6 +83,9 @@ where
             no_drawings(&ask, msg).await.map_err(|why| format!("Nothing was written to the library. {why} {instead}"))?;
         }
         return Ok(());
+    }
+    if cap == UPDATE {
+        return Err("This Backplane-eCAD can damage a board when it updates its footprints from a library: parts on the back come out on the front, or KiCad cannot open the board any more. Nothing was changed. Use regular KiCad's Update Footprints from Library.".into());
     }
     Err(format!("This Backplane-eCAD does not save {what} yet. Nothing was written to the library. {instead}"))
 }
@@ -351,6 +359,17 @@ mod tests {
         }
         assert_eq!(goes(ty, json!({"type": 2, "library": "L", "names": ["r"]}), &server("10.99.0-bp.17.5", &[])).await, (Ok(()), 1));
         assert!(goes(ty, json!({"type": 2, "library": "L", "names": "R"}), &holds(&["R"])).await.0.is_err());
+    }
+
+    #[tokio::test]
+    async fn footprints_are_not_updated_from_a_library_until_the_server_does_it_right() {
+        let ty = "kiapi.backplane.UpdateFootprintsFromLibrary";
+        for msg in [json!({}), json!({"dry_run": false}), json!({"dry_run": null})] {
+            let why = goes(ty, msg.clone(), &server(OURS, &[DEFINITION, SYMBOLS, FOOTPRINT, DRAWINGS])).await.0.unwrap_err();
+            assert!(why.contains("Nothing was changed"), "{why}");
+            for able in [server(OURS, &[UPDATE]), server("10.99.0-bp.17.5", &[])] { assert_eq!(goes(ty, msg.clone(), &able).await, (Ok(()), 1)); }
+        }
+        assert_eq!(goes(ty, json!({"dry_run": true}), &server(OURS, &[])).await, (Ok(()), 0));
     }
 
     /// A server as 18.7, that finds `items` for the footprint.
