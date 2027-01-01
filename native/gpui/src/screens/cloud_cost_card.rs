@@ -115,7 +115,7 @@ pub fn card_el(
                 .px_3()
                 .py(px(4.))
                 .text_size(crate::scale::tpx(12.))
-                .cursor_pointer().map(|d| super::kit::plain(light, d));
+                .cursor_pointer();
             let btn = if b.primary {
                 super::kit::call(light, btn)
             } else {

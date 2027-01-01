@@ -94,9 +94,11 @@ fn restart(this: &mut Backplane, cx: &mut Context<Backplane>) {
     cx.notify();
 }
 
+/// A button before its look: `btn` or `kit::call` gives it one (never both: an element takes one hover style).
+fn bare(id: &'static str, label: &'static str) -> Stateful<Div> { div().id(id).px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(13.)).child(trs(label)) }
 fn btn(id: &'static str, label: &'static str, strong: bool, light: bool) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
-    let b = div().id(id).px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(13.)).map(|d| super::kit::plain(light, d)).child(trs(label));
+    let b = super::kit::plain(light, bare(id, label));
     if strong { b.bg(c("raise")) } else { b.text_color(c("dim")) }
 }
 /// A field's box: its own colour and border, the accent border while it has the keyboard, a click anywhere in it focuses it, and a right-click opens the Paste menu.
@@ -159,7 +161,7 @@ pub fn view(this: &mut Backplane, light: bool, window: &mut Window, cx: &mut Con
             .child(boxed(&link, 0, focused == Some(0), light, cx))
             .child(div().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(trs("Or the hub's address and short code")))
             .child(div().flex().gap_2().child(boxed(&addr, 1, focused == Some(1), light, cx).flex_1()).child(boxed(&code, 2, focused == Some(2), light, cx).w(crate::scale::tpx(110.))))
-            /* i18n-ok: button labels drawn through trs in btn; ctl labels are what drivers press */ .child(div().flex().gap_2().child(btn("pair-go", "Pair", true, light).map(|d| super::kit::call(light, d)).on_click(cx.listener(|this, _, _, cx| go(this, cx))))
+            /* i18n-ok: button labels drawn through trs in btn; ctl labels are what drivers press */ .child(div().flex().gap_2().child(super::kit::call(light, bare("pair-go", "Pair")).on_click(cx.listener(|this, _, _, cx| go(this, cx))))
                 /* i18n-ok: button labels drawn through trs in btn; ctl labels are what drivers press */ .when(adding, |d| d.child(btn("pair-back", "Cancel", false, light).on_click(cx.listener(|this, _, _, cx| { this.pair = None; cx.notify(); })))));
         /* i18n-ok: button labels drawn through trs in btn; ctl labels are what drivers press */ ctls.push(ctl("pair:go", "Pair", Ctl::PairGo));
     }

@@ -3,7 +3,6 @@
 use crate::{
     Backplane,
     i18n::{t, trs},
-    theme,
     viewers::downloads::{self, Event, Source, pct},
 };
 use gpui::{prelude::*, *};

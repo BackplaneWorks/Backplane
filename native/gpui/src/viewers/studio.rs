@@ -1283,7 +1283,6 @@ impl Backplane {
                     self.studio_tick(cx);
                     return Some(self.studio_stage(window, cx));
                 }
-                #[cfg(not(any(windows, target_os = "macos")))]
                 let marker = p.marker.clone();
                 let scheme = crate::mousecfg::solid();
                 let config = json!({"drag":scheme.drags.map(|a| a.name()),"wheel":scheme.wheels.map(|a| a.name()),"invert":crate::mousecfg::invert(),"scale":crate::scale::s()}).to_string();

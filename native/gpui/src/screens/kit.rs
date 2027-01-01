@@ -237,9 +237,9 @@ pub(crate) fn tick(light: bool, on: bool) -> Div {
 
 #[cfg(test)] mod tests {
     // A solid accent with the accent's lettering is a button (`call`) or a choice (`on`), and those are painted here alone. Things that are
-    // neither to press nor to choose (who holds the browser, a picture's number, words in a button, a red strip) are listed.
+    // neither to press nor to choose (who holds the browser, a picture's number, the setup step one is at, words in a button, a red strip) are listed.
     #[test] fn no_screen_paints_a_button_of_its_own() {
-        const MARKS: [&str; 4] = ["pane_header.rs", "timeline.rs", "asks.rs", "improvements.rs"];
+        const MARKS: [&str; 5] = ["pane_header.rs", "timeline.rs", "asks.rs", "improvements.rs", "onboard_steps.rs"];
         fn walk(d: &std::path::Path, bad: &mut Vec<String>) {
             for e in std::fs::read_dir(d).unwrap().flatten() {
                 let p = e.path(); if p.is_dir() { if p.file_name().is_none_or(|n| n != "kit") { walk(&p, bad); } continue } // (the painters are there)

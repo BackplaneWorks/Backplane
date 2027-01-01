@@ -158,7 +158,7 @@ impl Backplane {
     fn studio_picked(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let st = &mut self.screens.studio;
         if e.button != MouseButton::Left || !st.stage.state.click_focus { return false }
-        let Some(b) = st.child.as_ref().and_then(|p| *p.stream.bounds.lock().unwrap()) else { return false };
+        let Some((b, _)) = st.child.as_ref().and_then(|p| *p.stream.bounds.lock().unwrap()) else { return false };
         let said = st.stage.state.focus_at((e.position.x - b.origin.x) / b.size.width, (e.position.y - b.origin.y) / b.size.height);
         self.studio_say(said);
         cx.notify();
