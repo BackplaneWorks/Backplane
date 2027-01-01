@@ -2568,6 +2568,14 @@ struct DataThreadView: View {
     }
     private var running: Bool { thread?.state == "working" }
     private var rows: [DRow] { DataFold.rows(list, running: running, split: splitRuns) }
+    private func stamped(_ rows: [DRow]) -> Set<String> {
+        ChatRowModel.stamped(rows.map { .init(id: $0.id, at: $0.at) }, hasOlder: client.older[id] != nil || !fullWindowReady)
+    }
+    /// The last row is a run still growing: it says what is being done, so "Working…" need not stand under it.
+    private func endsInLiveRun(_ rows: [DRow]) -> Bool {
+        if case .fold(let f)? = rows.last { return f.live }
+        return false
+    }
     /// The draft's reference words the hub has not been asked about, in one line: what mentions.resolve is asked next ("" for nothing to ask).
     private var refAsk: String {
         guard client.has("skillrefs"), client.conn == .online, !id.isEmpty else { return "" }
@@ -2612,7 +2620,11 @@ struct DataThreadView: View {
             // tool runs folded, so the rows are few; older pages come as the reader nears the top (DTopLoadObserver), never by a row appearing:
             // in a VStack every row appears at once, so an onAppear would pull the whole history.
             VStack(alignment: .leading, spacing: dense ? 4 : 8) {
+                let rows = self.rows
+                let timed = stamped(rows)
                 ForEach(rows) { r in
+                    // over the row, not in it: the row's place is what is kept while older ones arrive
+                    if timed.contains(r.id) { ChatStamp(at: r.at) }
                     switch r {
                     case .entry(let e): DataEntryRow(client: client, thread: id, entry: e, goTo: { mark = $0; findGo = $0 }, reply: { client.startReply(id, $0) })
                         // the message a find or a search hit went to
@@ -2622,7 +2634,7 @@ struct DataThreadView: View {
                     case .fold(let f): DataFoldRow(client: client, thread: id, fold: f, openRuns: $openRuns).background { DRowMark(id: r.id, position: prependPosition) }.id(r.id)
                     }
                 }
-                DThreadTail(client: client, thread: id, empty: list.isEmpty, working: thread?.state == "working", follow: follow)
+                DThreadTail(client: client, thread: id, empty: list.isEmpty, working: running && !endsInLiveRun(rows), follow: follow)
             }
             .padding(.horizontal, dense ? 12 : 14).padding(.top, dense ? 6 : 10)
             .background(DPrependProbe(position: prependPosition))

@@ -1,0 +1,35 @@
+import Foundation
+
+var failed = 0
+func check(_ cond: Bool, _ name: String) { if !cond { failed += 1; print("FAIL \(name)") } }
+
+var utc = Calendar(identifier: .gregorian)
+utc.timeZone = TimeZone(identifier: "UTC")!
+let min = 60_000
+let noon = 1_798_804_800_000 // 2027-01-01 12:00 UTC
+func m(_ id: String, _ at: Int) -> ChatRowModel.Mark { .init(id: id, at: at) }
+func stamped(_ rows: [ChatRowModel.Mark], older: Bool = false) -> Set<String> { ChatRowModel.stamped(rows, hasOlder: older, calendar: utc) }
+
+check(stamped([]).isEmpty, "no rows, no time")
+check(stamped([m("a", noon), m("b", noon + min), m("c", noon + 9 * min)]) == ["a"], "one stretch says the time once")
+check(stamped([m("a", noon), m("b", noon + 10 * min)]) == ["a", "b"], "a pause starts a stretch")
+check(stamped([m("a", noon), m("b", noon + min)], older: true).isEmpty, "the top row waits for the older ones")
+let midnight = noon + 12 * 60 * min
+check(stamped([m("a", midnight - min), m("b", midnight + min)]) == ["a", "b"], "a new day says so without a pause")
+check(stamped([m("a", noon), m("x", 0), m("b", noon + min)]) == ["a"], "a row without a time changes nothing")
+check(stamped([m("a", noon), m("late", noon - 30 * min), m("b", noon + min)]) == ["a"], "a row out of order is not a pause")
+
+check(ChatRowModel.symbol(tool: "Bash") == "terminal", "a command")
+check(ChatRowModel.symbol(tool: "Edit") == "pencil" && ChatRowModel.symbol(tool: "apply_patch") == "pencil", "a change")
+check(ChatRowModel.symbol(tool: "Read") == "doc.text", "a read")
+check(ChatRowModel.symbol(tool: "WebSearch") == "globe", "the web before a search")
+check(ChatRowModel.symbol(tool: "thread_read") == "person.2", "another agent before a read")
+check(ChatRowModel.symbol(tool: "mystery") == "wrench.and.screwdriver", "an unknown tool")
+check(ChatRowModel.symbol(tools: [], steps: 0, live: false) == "brain", "thinking alone")
+check(ChatRowModel.symbol(tools: [], steps: 2, live: false) == "square.and.pencil", "design changes alone")
+check(ChatRowModel.symbol(tools: ["Bash", "Bash"], steps: 0, live: false) == "terminal", "one kind of work")
+check(ChatRowModel.symbol(tools: ["Bash", "Read"], steps: 0, live: false) == "square.stack.3d.up", "several kinds")
+check(ChatRowModel.symbol(tools: ["Bash", "Read"], steps: 0, live: true) == "doc.text", "the work of the moment")
+
+if failed > 0 { print("\(failed) failed"); exit(1) }
+print("ChatRowsTests passed")
