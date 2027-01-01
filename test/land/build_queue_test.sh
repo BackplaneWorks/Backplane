@@ -4,7 +4,7 @@
 set -eu
 S=$(cd "${BQ_SCRIPTS:-$(dirname "$0")/../../scripts}" && pwd); . "$S/lib-buildslot.sh"
 root=$(mktemp -d "$BP_TMP/queue.XXXXXX"); pids=()
-trap 'for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || :; done; rm -rf "$root"' EXIT
+trap 'for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null || :; done; for _ in 1 2 3 4 5; do rm -rf "$root" 2>/dev/null && break; sleep 0.2; done; [ ! -e "$root" ] || echo "left behind: $root" >&2' EXIT
 unset BQ_FAIR BQ_MAIN BQ_OFFLOAD BQ_OFFLOAD_AFTER BQ_WAIT_MAX BUILD_SLOTS BP_NO_BOAT BP_ON_BOAT
 export BQ_NO_SCOPE=1 GPUI_DEV_DIR=$root/dev BQ_LOW_GB=0 BQ_MEMINFO=$root/nomeminfo   # (what the machine has left: build_memory_test.sh)
 fail() { echo "build_queue: FAILED: $*" >&2; tail -n +1 "$d"/*.log "$d/order" >&2 2>/dev/null || :; exit 1; }
