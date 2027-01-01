@@ -95,6 +95,8 @@ async fn r170_commit_reports_unfinished_work() {
     let (hub, ag, _home, work) = start("mention", |w| base_log(w,2,""), |_| Cli::standin(&bin)).await;
     crate::files::register_for_test(&hub);
     ag.take_snapshot(T1,&work.to_string_lossy()).await.unwrap();
+    // the person's name is this repository's own: a build box has none
+    for (k,v) in [("user.name","t"),("user.email","t@t")] { assert!(std::process::Command::new("git").current_dir(&work).args(["config",k,v]).status().unwrap().success()); }
     running(&hub).await;
     std::fs::write(work.join("notes"), "draft").unwrap();
     let from = len(&hub).await;
