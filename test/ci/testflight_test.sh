@@ -76,6 +76,8 @@ build_of() { sed -n 's/^version [0-9.]*, build number \([0-9]*\)$/\1/p' <<<"$1" 
 cp "$repo/mobile/ios/build.sh" "$tmp/fake-build"
 cp "$ROOT/mobile/ios/build.sh" "$repo/mobile/ios/build.sh"
 echo 999912310000 > "$home/asc-max"
+# A gate that prints a failure but continues into signing must fail this test too.
+echo 'touch "$HOME/signing-started"' >> "$home/backplane-ios/signing.env"
 for check in Debug-build Debug-phone-stack Debug-duo-stack Release-build Release-phone-stack Release-duo-stack ui; do
   : > "$home/gates"; touch "$home/fail-$check"
   if out=$(arch IOS_ARCHIVE_FORCE=1 2>&1); then fail "forced upload ignored $check"; fi
@@ -86,9 +88,15 @@ for check in Debug-build Debug-phone-stack Debug-duo-stack Release-build Release
   esac
   grep -q "$want" <<<"$out" || { echo "$out"; fail "$check failure did not reach caller"; }
   [ ! -e "$home/bp-gpui-ios/last-upload" ] && [ ! -e "$home/bp-gpui-ios/last-build-number" ] || fail "failed gate recorded an upload"
+  [ ! -e "$home/signing-started" ] || fail "signing started after $check failed"
   rm "$home/fail-$check"
 done
 [ "$(cat "$home/gates")" = $'units\nbuild Debug\nstack Debug phone\nstack Debug duo\nbuild Release\nstack Release phone\nstack Release duo\nui' ] || fail "missing Simulator coverage"
+mv "$repo/scripts/mobile/ios-ship-gate.sh" "$tmp/gate"
+if out=$(arch IOS_ARCHIVE_FORCE=1 2>&1); then fail "forced upload without a gate"; fi
+grep -q "ios-ship-gate.sh" <<<"$out" || fail "missing gate did not reach archive entry point"
+[ ! -e "$home/signing-started" ] || fail "missing gate allowed signing"
+mv "$tmp/gate" "$repo/scripts/mobile/ios-ship-gate.sh"
 mv "$tmp/fake-build" "$repo/mobile/ios/build.sh"
 
 # Only abandoned private stages are removed.
