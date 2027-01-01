@@ -9,16 +9,21 @@ online. Release and nightly runners are in [release-runners.md](release-runners.
 
 | system | host role | labels (`runs-on`) | set up by | role |
 | --- | --- | --- | --- | --- |
-| Linux | Linux CI host | `self-hosted, linux, x64, backplane` | `scripts/ci-linux/up-ci.sh` (containers, no sudo), or `scripts/runners/setup-linux.sh` (systemd units) | `ci` |
+| Linux | Linux CI host | `self-hosted, linux, x64, backplane, backplane-main` | `scripts/ci-linux/up-ci.sh` (containers, no sudo), or `scripts/runners/setup-linux.sh` (systemd units) | `ci` |
 | Linux, seconds only | Linux CI host | `self-hosted, linux, x64, backplane-light` | `scripts/ci-linux/up-ci.sh` | `ci` |
 | macOS | macOS host, dedicated CI account | `self-hosted, macos, arm64, backplane` | `scripts/runners/setup-macos.sh --role ci --daemon` | `ci` |
 | macOS, `ios` alone | a second macOS host | `self-hosted, macos, arm64, backplane-ios`, without `backplane` | the same, then the labels (below) | `ci` |
 | macOS, with a desktop | the same, where the CI account signs in by itself at boot | also `backplane-gui` | `--daemon --desktop` | `ci` |
-| Windows | Windows CI host | `self-hosted, windows, x64, backplane` | `scripts/runners/setup-windows.ps1` | `ci` |
+| Windows | Windows CI host | `self-hosted, windows, x64, backplane, backplane-main` | `scripts/runners/setup-windows.ps1` | `ci` |
+| Linux, more of it | a Boat sandbox for one job ([below](#more-machines-when-jobs-wait)) | `self-hosted, linux, x64`, and `backplane` or `backplane-main` | `scripts/ci-boat/pool.py` | `ci` |
+| Windows, more of it | an Azure VM that is off when nothing waits | `self-hosted, windows, x64, backplane-main`, and `backplane` while main waits for nothing | `scripts/ci-azure/vm.sh` | `ci` |
 | macOS, signing | macOS host, signing account | `self-hosted, macos, arm64, backplane-signing` | `scripts/runners/setup-macos.sh --role signing` | `release nightly testflight` |
 
 `backplane` is the CI fleet's label and nothing else has it: the release runners register without the default labels (`bp-mac`,
 `bp-linux-release`, `bp-winbuild-release`), and the signing runner has `backplane-signing`. So a CI job can never land on a machine that signs.
+
+**main's own runs ask for `backplane-main` on Linux and Windows**, pull requests for `backplane`. Our machines have both. A machine started for a job of main
+has the first alone, so main, which is where everything is tested, never waits behind pull requests.
 
 **`ios` has a Mac of its own.** A merge waits for it, so it must not queue behind main's builds. Its runner has `backplane-ios` and not `backplane`:
 `gh api -X POST repos/OWNER/REPO/actions/runners/ID/labels -f 'labels[]=backplane-ios'`, then `gh api -X DELETE .../labels/backplane`. While that Mac is off,
@@ -153,6 +158,34 @@ What changed, and what it removes:
   Xcode, CMake and Ninja the Mac's. A job has no root and installs nothing outside its checkout.
 - **Our runners side by side.** `up-ci.sh --count` and `setup-linux.sh` (one runner per 8 cores) register several, so the hub's tests, the window tests
   and the browser job can run at once.
+
+## More machines when jobs wait
+
+One program on our side, `scripts/ci-boat/pool.py serve` (the systemd user unit `bp-ci-pool`), looks every few seconds for waiting jobs of trusted runs and
+starts a machine for them. The machine registers with the labels the job asks for, and whichever is free first takes the job, ours or that one. main's jobs get theirs first. So no workflow names a Boat or
+Azure, and the fallback needs no rule: when neither can start, the job waits for our own machine as it always did, and the log says why
+(`journalctl --user -u bp-ci-pool`). `pool.py install` puts it in place; the limits are in `~/.config/bp-ci/pool.env`.
+
+**Linux: a Boat for each waiting job.** It is a copy of the snapshot `bp-ci-base`: the CI container's file system, and main's builds made once,
+incrementally, where the runner checks out. A job compiles what its change touches. The pool makes the snapshot again from main once a day
+(`scripts/ci-boat/setup.sh base`), and a base that does not build leaves the last one in place. The Boat registers for one job (a just-in-time
+configuration: no registration token on the machine), runs it in our CI container, switches itself off and is erased. Three things end it, each by
+itself: that switch, the pool's `delete`, and the Boat's own time limit (`BP_CI_BOAT_TTL`, 80 minutes).
+
+**Windows: one Azure VM** (`scripts/ci-azure/`), with a permanent runner. The pool starts it when a Windows job has waited 45 seconds and
+deallocates it after 4 minutes without one. Two more things end it without the pool: a watchdog on the VM (10 minutes without a job: it deallocates
+itself), and a timer in Azure (a Logic App, every 15 minutes) when the time in the VM's tag `bp-ci-until` has passed, which the pool renews while there is work.
+
+**What it may cost.** Boats: at most `BP_CI_BOATS` at once and `BP_CI_BOAT_HOURS` VM-hours a day, none when the plan has less than
+`BP_CI_BOAT_RESERVE` hours left, none when a start would cost money. Azure: `BP_CI_AZURE_DOLLARS` ($10) in any 24 hours at the list price, disk
+included: no start without room for half an hour, and deallocated at the limit whatever it does. Each machine's job, time and use is a line in
+`~/.local/state/bp-ci/boats.jsonl` and `azure.jsonl`.
+
+**What keeps a stranger out** is the same as on our own machines: the guard is the job-started hook, root's and read-only to the job. The pool starts
+nothing for a run the guard would refuse, either. The Boat's container has no capability and cannot reach the sandbox's own services; the VM has no
+public address and lets nothing in, and its identity can only read and deallocate itself. Neither holds a secret of ours.
+
+To try a change of this on a branch: give the jobs there the label `backplane-trial`, and run `BP_CI_LABEL=backplane-trial scripts/ci-boat/pool.py serve`.
 
 ## Only what the change needs
 
@@ -316,6 +349,8 @@ bash test/ci/check_workflows_test.sh            # YAML, the routing forms, the s
 bash test/ci/check_workflows_mutation_test.sh   # broken copies of .github, each must fail the check
 python3 test/ci/ci_scope_test.py                # what a change is narrowed to, and that whatever cannot be judged is tested in full
 python3 test/ci/ci_nextest_test.py              # the second chance for tests on a starved machine, and when there is none
+python3 test/ci/ci_boat_test.py                 # which runs get a Boat, how many, and when one is deleted
+python3 test/ci/ci_azure_test.py                # when the Azure VM starts and stops, and that no day passes its dollars
 python3 test/ci/ci_watchdog_test.py             # queue-starvation and closed-PR watchdog rules in ci-watchdog.yml
 python3 test/update/mac_dmg_test.py             # macOS DMG smoke test guard-exit wait and cleanup retry logic
 sh test/runner-guard.sh                         # 177 cases against runner-guard.sh, and runner-guard.ps1 when pwsh is installed

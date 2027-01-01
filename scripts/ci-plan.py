@@ -62,6 +62,9 @@ LABELS = {
     "ios": ["self-hosted", "macos", "arm64", "backplane-ios"],   # a Mac that takes nothing else of ci.yml: a merge waits for this job, never behind a build
     "windows": ["self-hosted", "windows", "x64", "backplane"],
 }
+# main's own runs ask for this label instead on these systems: a pull request cannot take a machine that was started for main, and ours have both
+MAIN = "backplane-main"
+MAIN_ON = ("linux", "windows")
 SYSTEMS = ("linux", "macos", "windows")
 
 
@@ -129,13 +132,13 @@ def trusted(event, payload, ref):
         return False
 
 
-def online(listing):
-    """The systems with an online runner carrying all of that system's labels, from GitHub's runner list."""
+def online(listing, routes):
+    """The systems with an online runner carrying all of the labels this run asks for, from GitHub's runner list."""
     up = set()
     for r in listing.get("runners", []):
         have = {l["name"].lower() for l in r.get("labels", [])}
         if r.get("status") == "online":
-            up.update(s for s, want in LABELS.items() if set(want) <= have)
+            up.update(s for s, want in routes.items() if set(want) <= have)
     return up
 
 
@@ -151,7 +154,9 @@ def route(event, payload, ref, runners):
     off = [x for x in SYSTEMS if x not in want]
     if off:
         stop("no machine for %s: the repo variable CI_RUNNERS does not name it. No job falls back to GitHub's machines: bring one of ours up (docs/ci.md)." % ", ".join(off))
-    return dict(LABELS)
+    if event == "pull_request":
+        return dict(LABELS)
+    return {s: [MAIN if s in MAIN_ON and x == "backplane" else x for x in have] for s, have in LABELS.items()}
 
 
 def stop(why):
@@ -219,7 +224,7 @@ def main():
         print("on_%s=%s" % (system, json.dumps(labels, separators=(",", ":"))))
     if listing is not None:
         for system in LABELS:
-            if system not in online(listing):
+            if system not in online(listing, routes):
                 print("::warning::ci-plan: every %s runner of ours is off; its jobs wait until one is back" % system, file=sys.stderr)
 
 
