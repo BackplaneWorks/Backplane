@@ -558,6 +558,7 @@ impl Agents {
         if a["check"].as_bool().unwrap_or(true) {
             for (k, doc) in [("erc", v["schematic"].as_str().map(str::to_string)), ("drc", v["board"].as_str().map(str::to_string))] {
                 let Some(doc) = doc else { continue };
+                if let Some(why) = crate::files::kicad::checkrun::refused(&self.hub, &doc).await { v[k] = json!(why); continue }
                 v[k] = match crate::files::kicad::checkrun::report_of(&self.hub, &doc).await { Some(r) => kimport::check_counts(&r), None => json!("not run (no kicad-cli, or it took longer than 90 s)") };
             }
         }

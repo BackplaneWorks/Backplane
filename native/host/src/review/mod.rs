@@ -260,6 +260,7 @@ fn outputs_said(dir: &str, r: Result<fresh::Found, String>, order: bool) -> (Vec
 }
 /// The set in `kept` against the board, each export made in `tmp`.
 fn against_board(cli: &str, pcb: &str, tmp: &Path, kept: &Path) -> Result<fresh::Found, String> {
+    if let Some(why) = crate::files::kicad::deeplayers::args_refused(cli, &[pcb]) { return Err(why) }
     let board = crate::plat::read_text(pcb).map_err(|e| e.to_string())?;
     let r = fresh::compare(&board, &fresh::read(kept), |args| {
         let _ = std::fs::remove_dir_all(tmp); std::fs::create_dir_all(tmp).map_err(|e| e.to_string())?;
