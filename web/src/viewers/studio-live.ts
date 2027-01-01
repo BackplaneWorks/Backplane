@@ -4,6 +4,7 @@ import { mediaCopyButton } from "../media-copy";
 import type { HubClient } from "../ws";
 import type { Standins, Tell } from "./sexcrandr";
 import { kicadIcon, type KicadIconName } from "./kicad-icons";
+import { labels } from "./labels";
 
 export type Move = [string, ...(string | number | boolean)[]];
 
@@ -73,12 +74,17 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   box.className = "bp-studio bp-studio-live";
   const bar = document.createElement("div");
   bar.className = "bp-solid-bar";
-  const button = (label: string, icon?: KicadIconName, bare = false) => {
+  const words = labels();
+  const button = (label: () => string, icon?: KicadIconName, bare = false) => {
     const el = document.createElement("button");
     el.type = "button";
     el.className = "bp-v-btn";
     if (icon) el.append(kicadIcon(icon));
-    if (bare) { el.title = label; el.setAttribute("aria-label", label); } else el.append(label);
+    const text = new Text();
+    if (!bare) el.append(text);
+    words.set(() => {
+      if (bare) { el.title = label(); el.setAttribute("aria-label", label()); } else text.data = label();
+    });
     return el;
   };
   const stage = document.createElement("div");
@@ -114,7 +120,7 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   }
 
   const fitView = () => move(["fit"]);
-  const fitButton = button(t("viewer.fit", "Fit"), "fit");
+  const fitButton = button(() => t("viewer.fit", "Fit"), "fit");
   fitButton.onclick = fitView;
   bar.append(fitButton);
   const shots = new Map<string, HTMLButtonElement>();
@@ -123,7 +129,7 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   menu.popover = "auto";
   let shot = "hero";
   for (const [id, key, label] of SHOTS) {
-    const el = button(t(key, label));
+    const el = button(() => t(key, label));
     el.setAttribute("aria-pressed", "false");
     el.onclick = () => {
       if (menu.matches(":popover-open")) menu.hidePopover();
@@ -132,16 +138,16 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
     };
     shots.set(id, el);
   }
-  const ortho = button(t("viewer.c.proj.ortho", "Ortho"), "ortho");
+  const ortho = button(() => t("viewer.c.proj.ortho", "Ortho"), "ortho");
   ortho.setAttribute("aria-pressed", "false");
   ortho.onclick = () => move(["set", "ortho", ortho.getAttribute("aria-pressed") !== "true"]);
-  const more = button(t("common.more", "More"), "more", true);
+  const more = button(() => t("common.more", "More"), "more", true);
   more.popoverTargetElement = menu;
   more.setAttribute("aria-expanded", "false");
   menu.ontoggle = () => more.setAttribute("aria-expanded", String(menu.matches(":popover-open")));
   const toggles = new Map<string, HTMLButtonElement>();
   for (const [id, key, label] of TOGGLES) {
-    const el = button(t(key, label), "visible");
+    const el = button(() => t(key, label), "visible");
     el.setAttribute("aria-pressed", "true");
     el.onclick = () => {
       const on = el.getAttribute("aria-pressed") !== "true";
@@ -156,7 +162,7 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   // PNG: a full quality still from this camera, then Save or Copy.
   const files = document.createElement("div");
   files.className = "bp-mp-files";
-  const render = button(t("common.save", "Save") + " PNG", "download");
+  const render = button(() => t("common.save", "Save") + " PNG", "download");
   const save = document.createElement("a");
   let still: Blob | undefined, stillAt = 0, camera = 0;
   let waiting = undefined as ((ok: boolean) => void) | undefined;
@@ -366,6 +372,7 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
     },
     destroy() {
       dead = true;
+      words.stop();
       clearTimeout(sizing);
       resize.disconnect();
       waiting?.(false);

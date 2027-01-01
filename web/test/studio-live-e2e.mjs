@@ -415,7 +415,10 @@ try {
           await page.evaluate(() => localStorage.setItem('bp.locale', 'ja'));
           await reopen();
           await pane.getByRole('button', { name: '通常の3D', exact: true }).waitFor({ timeout: 60000 });
-          assert.equal(await sexy.textContent(), 'SexyRendr');
+          await sexy.click();
+          await settled();
+          await studio.getByRole('button', { name: '上', exact: true }).waitFor({ timeout: 5000 });
+          await regular.click();
           await page.evaluate(() => localStorage.removeItem('bp.locale'));
           step('the language of the app');
 

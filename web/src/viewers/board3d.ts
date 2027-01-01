@@ -3,6 +3,7 @@
 
 import { t } from "../i18n";
 import type { HubClient } from "../ws";
+import { labels } from "./labels";
 import { studio } from "./sexcrandr";
 
 type Who = "regular" | "sexyrendr";
@@ -55,25 +56,26 @@ export function board3d({ hub, thread, pcb, view, covered, again }: Board3dPane)
   let capture: ReturnType<typeof studio> | null = null;
   let over: HTMLElement | null = null;
   let shown = false, unsaid = false, gone = false;
-  const button = (id: string, label: string, press: () => void) => {
+  const words = labels();
+  const button = (id: string, label: () => string, press: () => void) => {
     const el = document.createElement("button");
     el.type = "button";
     el.className = "bp-v-btn";
-    el.textContent = label;
+    words.set(() => { el.textContent = label(); });
     el.setAttribute("data-testid", "board3d-" + id);
     el.onclick = press;
     return el;
   };
   const say = document.createElement("span");
   say.setAttribute("role", "status");
-  const regular = button("regular", t("sexcrandr.regular", "Regular 3D"), () => { keep("regular"); drop(); });
-  const sexy = button("sexyrendr", "SexyRendr", () => { keep("sexyrendr"); if (!capture) begin(); });
-  const cancel = button("cancel", t("common.cancel", "Cancel"), () => {
+  const regular = button("regular", () => t("sexcrandr.regular", "Regular 3D"), () => { keep("regular"); drop(); });
+  const sexy = button("sexyrendr", () => "SexyRendr", () => { keep("sexyrendr"); if (!capture) begin(); });
+  const cancel = button("cancel", () => t("common.cancel", "Cancel"), () => {
     if (capture?.cancel()) return;
     stopped.add(at);
     drop();
   });
-  const retry = button("retry", t("tools.retry", "Retry"), () => { drop(); begin(); });
+  const retry = button("retry", () => t("tools.retry", "Retry"), () => { drop(); begin(); });
   const row = document.createElement("div");
   row.className = "bp-board3d-choice";
   row.append(regular, sexy, say, cancel, retry);
@@ -133,6 +135,6 @@ export function board3d({ hub, thread, pcb, view, covered, again }: Board3dPane)
     get shown() { return shown; },
     missed() { unsaid = true; },
     fit: () => capture?.fit(),
-    destroy() { gone = true; clear(); },
+    destroy() { gone = true; words.stop(); clear(); },
   };
 }
