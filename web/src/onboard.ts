@@ -244,7 +244,7 @@ export interface OnboardCallbacks {
   onFieldChange: (name: string, text: string) => void;
   onOpenUrl?: (url: string) => void;
   onOpenAccounts?: () => void;
-  mountConnectPanel?: (host: HTMLElement, provider: string) => void;
+  mountConnectPanel?: (host: HTMLElement, provider: string, pressed?: boolean) => void;
 }
 
 // Keep all shared onboarding + rail i18n keys in the Web bundle so dynamic hub `trs(...)` strings translate 100% in es/ja.
@@ -1181,7 +1181,7 @@ export interface OnboardOptions {
   onClose: (land: OnboardLandTarget | null) => void;
   onOpenAccounts: () => void;
   onResumeChange?: (resume: OnboardResumeBanner | null) => void;
-  mountConnectPanel?: (host: HTMLElement, provider: string) => void;
+  mountConnectPanel?: (host: HTMLElement, provider: string, pressed?: boolean) => void;
 }
 
 /**
@@ -1194,6 +1194,8 @@ export class OnboardOverlay {
   private tour: OnboardTour | null = null;
   private resumeBanner: OnboardResumeBanner | null = null;
   private wantOpen = false;
+  /** An agent's Sign in was pressed: the accounts box that is drawn next starts it. */
+  private wantSignIn = false;
   /** Presses so far: an answer to a view asked before the last one is old, and is dropped. */
   private presses = 0;
   private drawn = "";
@@ -1206,7 +1208,7 @@ export class OnboardOverlay {
   private onClose: (land: OnboardLandTarget | null) => void;
   private onOpenAccounts: () => void;
   private onResumeChange?: (resume: OnboardResumeBanner | null) => void;
-  private mountConnectPanel?: (host: HTMLElement, provider: string) => void;
+  private mountConnectPanel?: (host: HTMLElement, provider: string, pressed?: boolean) => void;
   private keyHandler: (ev: KeyboardEvent) => void;
 
   constructor(opts: OnboardOptions) {
@@ -1348,7 +1350,11 @@ export class OnboardOverlay {
         this.close();
         this.onOpenAccounts();
       },
-      mountConnectPanel: this.mountConnectPanel,
+      mountConnectPanel: this.mountConnectPanel && ((host, provider) => {
+        const pressed = this.wantSignIn;
+        this.wantSignIn = false;
+        this.mountConnectPanel!(host, provider, pressed);
+      }),
     });
     if (keep) this.putBack(keep);
   }
@@ -1383,6 +1389,8 @@ export class OnboardOverlay {
   private async act(action: string, value: string): Promise<void> {
     this.presses++;
     if (action === "ob-cloud-signin") this.wantOpen = true;
+    // drawn again even where nothing changed: a second press brings the sign-in back into view
+    if (action === "ob-connect") { this.wantSignIn = true; this.drawn = ""; }
     if (action === "ob-cloud-cancel" || action === "ob-cloud-local") this.wantOpen = false;
     try {
       const res = await this.rpc("onboard.act", {

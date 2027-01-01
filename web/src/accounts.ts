@@ -68,6 +68,8 @@ export class AccountsPanel {
   private readonly chartPlace = el("div");
   /** the page is on screen: from `load` to `dispose` */
   private up = false;
+  /** `begin` was pressed and its sign-in is not on show yet */
+  private reveal = false;
   /** what stands over the chart and under it: the chart itself is never moved, so a redraw takes nothing from under the pointer or the keyboard */
   private readonly above = el("div");
   private readonly below = el("div");
@@ -115,6 +117,34 @@ export class AccountsPanel {
   async show(id: string): Promise<void> {
     if (this.openId !== id) await this.open(id);
     this.root.querySelector(`[data-testid="account-open-${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center" });
+  }
+
+  /** Setup's Sign in for `provider`, one press: the account that is waiting for it opens and its sign-in starts, or a new one's does. */
+  async begin(provider: string): Promise<void> {
+    this.reveal = true;
+    if (!this.page) await this.load(); // (drawn with the list, or with why there is none)
+    const group = this.page?.providers.find((g) => g.provider === provider);
+    if (!this.up || !group) return this.reveals();
+    const open = this.account;
+    if (!open || open.provider !== provider || !stepOf(open.signin).poll) {
+      const waits = group.accounts.find((a) => a.open && a.state !== "connected");
+      if (waits) {
+        if (this.openId !== waits.id || !this.account) { this.openId = ""; await this.open(waits.id); }
+        const a = this.account as AccountView | null;
+        if (a && a.id === this.openId && !stepOf(a.signin).poll && a.actions.some((x) => x.action === "signin")) await this.press(actRequest(a, "signin"));
+      } else if (group.add) await this.press(addRequest(provider));
+    }
+    this.reveals();
+  }
+
+  /** What `begin` opened comes into view, and its first button has the keyboard: once, when there is something to press. */
+  private reveals(): void {
+    if (!this.reveal || !this.up) return;
+    this.root.scrollIntoView({ block: "center" });
+    const at = this.root.querySelector<HTMLElement>('[data-testid="account-open-link"]');
+    if (!at) return; // the provider's page is not known yet: the next answer draws it
+    this.reveal = false;
+    at.focus({ preventScroll: true });
   }
 
   /** Stop asking the hub (Settings closed). */
@@ -192,7 +222,7 @@ export class AccountsPanel {
       this.draw();
       return;
     }
-    if (!sameView(before, this.account)) this.draw();
+    if (!sameView(before, this.account)) { this.draw(); this.reveals(); }
   }
 
   private take(a: AccountView | null): void {
