@@ -267,7 +267,7 @@ pub(crate) fn squinner_colored(id: &str, size: f32, primary: Hsla, secondary: Hs
         .flex_none()
         .with_animation(
             anim_id,
-            Animation::new(std::time::Duration::from_millis(800)).repeat(),
+            Animation::new(std::time::Duration::from_millis(480)).repeat(),
             move |d, delta| {
                 let active = ((delta * 8.0).floor() as usize) % 8;
                 d.child(
@@ -275,7 +275,6 @@ pub(crate) fn squinner_colored(id: &str, size: f32, primary: Hsla, secondary: Hs
                         let s = f32::from(b.size.width).min(f32::from(b.size.height));
                         let cell = (s / 3.0) * 0.8;
                         let gap = (s - cell * 3.0) * 0.5;
-                        let rad = if s <= 14.0 { 0.0 } else { (s * 0.05).max(1.0) };
                         for idx in 0..9 {
                             let (is_pri, alpha) = squinner_cell(idx, active);
                             let col = (idx % 3) as f32;
@@ -286,7 +285,7 @@ pub(crate) fn squinner_colored(id: &str, size: f32, primary: Hsla, secondary: Hs
                             w.paint_quad(gpui::fill(
                                 Bounds::new(point(x, y), gpui::size(px(cell), px(cell))),
                                 c,
-                            ).corner_radii(Corners::all(px(rad))));
+                            ));
                         }
                     })
                     .size_full(),
