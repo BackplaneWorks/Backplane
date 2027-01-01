@@ -249,7 +249,18 @@ mod over_tests {
             let mut asked = vec![]; while let Ok(c) = rx.try_recv() { if let Command::Action(a, v) = c { if a.starts_with("fm") || a.starts_with("view") { asked.push((a, v)); } } }
             assert_eq!(asked, [("fm".to_string(), String::new())]);
             show(cx, json!({"thread": {"id": "t1", "title": "one", "entries": [], "viewer": {"open": "files", "tabs": [], "files": {"rows": []}}}})); assert!(filter(cx), "its search box has the keys");
-            back(cx); show(cx, json!({"thread": {"id": "t1", "title": "one", "entries": [], "viewer": {"open": "files", "tabs": [], "files": {"rows": []}}}})); assert!(message(cx), "only once");
+            let files = json!({"thread": {"id": "t1", "title": "one", "entries": [], "viewer": {"open": "files", "tabs": [], "files": {"rows": [
+                {"label": "lamp.md", "value": "lamp.md", "action": "view", "kind": "text"}, {"label": "main.c", "value": "main.c", "action": "view", "kind": "text"}]}}}});
+            back(cx); show(cx, files.clone()); assert!(message(cx), "only once");
+            // in it: Down goes into the list, whose Enter opens the row; Enter opens the best match
+            let hunt = |cx: &mut App, words: &str| { window.update(cx, |a, w, cx| { let f = a.screens.files.filter.clone().unwrap(); f.update(cx, |i, cx| i.set(words.into(), cx)); f.focus_handle(cx).focus(w); }).unwrap(); draw(cx); };
+            let mut opened = || { let mut o = vec![]; while let Ok(c) = rx.try_recv() { if let Command::Action(a, v) = c { if a == "view" { o.push(v); } } } o };
+            hunt(cx, "main"); opened(); key(cx, "down"); assert!(!filter(cx) && !message(cx));
+            window.update(cx, |a, _, cx| a.screens.files.filter.clone().unwrap().update(cx, |_, cx| cx.notify())).unwrap(); draw(cx); // (its caret stops)
+            assert_eq!(window.update(cx, |a, _, _| a.screens.files.sel).unwrap(), Some(0), "the first row is picked, and stays so");
+            key(cx, "enter"); assert_eq!(opened(), ["main.c"]); assert!(message(cx), "not left on a list that has gone");
+            hunt(cx, ""); key(cx, "enter"); assert!(opened().is_empty() && filter(cx), "nothing typed, nothing opened");
+            hunt(cx, "main"); key(cx, "enter"); assert_eq!(opened(), ["main.c"]); assert!(message(cx), "the list has gone: the message box has the keys"); assert_eq!(text(cx), half);
             show(cx, json!({}));
 
             // Improvements
