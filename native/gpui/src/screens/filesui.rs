@@ -887,7 +887,7 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
     col = col.children(bar);
     // filter + status line
     let filt = div().flex().items_center().gap_2().px_3().py_1().border_b_1().border_color(c("line")).child(crate::art::icon("search", 13., c("dim")))
-        .child(div().flex_1().min_w_0().px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).children(ui.filter.clone()))
+        .child(div().flex_1().min_w_0().px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).key_context("FilesSearch").children(ui.filter.clone()))
         .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(if q.trim().is_empty() { tf("gpui.b.files.items", &[("n", rows.len().into())]) } else { tf("gpui.b.files.of", &[("shown", vis.len().into()), ("n", rows.len().into())]) }));
     let filt = filt.when(!q.is_empty(), |d| d.child(div().id("files-clear").flex().size(px(24.)).justify_center().items_center()
         .cursor_pointer().hover(|s|s.bg(c("raise"))).tooltip(crate::keys::tip(&t("gpui.preview.clearsearch"),"",light))
