@@ -599,7 +599,7 @@ fn card(frame: Stateful<Div>, cx: &mut Context<Backplane>, reg: &Reg, light: boo
         let boxed = div().flex().gap_2().items_center()
             .child(with_rect(div(), || format!("ask:{i}:box")).flex_1().min_w_0().px_2().py_1().map(|d| super::kit::well(light, d)).child(input))
             .child(with_rect(crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-go"))), || format!("ask:{i}:go")).min_w_0().px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(12.))
-                .map(|d| super::kit::button(light, d, sent { c("faint") } else if primary)).child(trs(&ask.go))
+                .map(|d| super::kit::button(light, d, primary)).when(sent, |d| d.text_color(c("faint"))).child(trs(&ask.go))
                 .map(|d| stop(d, light, false))
                 .on_click(cx.listener(move |this, _, _, cx| submit(this, &id, cx))));
         col = if ask.typed { col.child(boxed).child(chips) } else if ask.buttons.is_empty() { col.child(boxed) } else { col.child(chips).child(boxed) };
