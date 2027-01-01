@@ -265,7 +265,7 @@ impl Backplane {
                 }
                 self.timeline_picture(prev,&r["window"]);
                 if self.data["deleting"].is_object(){eprintln!("GPUI_LOG {{\"deleting\":{}}}",self.data["deleting"]["id"]);}let selected=string(&self.data["thread"],"id");
-                screens::accounts::thread_changed(self,&selected);if !selected.is_empty() {let selected=screens::attach::raw_id(&selected).to_string();self.picture_arrived(&selected,cx);self.selected=selected;screens::asks::sync(self,cx);let open:Vec<String>=r["attachAgain"].as_array().into_iter().flatten().filter_map(|p|p.as_str().map(str::to_string)).collect();self.look_for_files(&open,cx);} else {self.room_arrived(cx);}
+                screens::accounts::thread_changed(self,&selected);if !selected.is_empty() {let selected=screens::attach::raw_id(&selected).to_string();self.picture_arrived(&selected,cx);self.selected=selected;self.say_lost();screens::asks::sync(self,cx);let open:Vec<String>=r["attachAgain"].as_array().into_iter().flatten().filter_map(|p|p.as_str().map(str::to_string)).collect();self.look_for_files(&open,cx);} else {self.room_arrived(cx);}
                 self.thread_source="hub";
                 if let Some((label,t0))=self.confirm.take(){self.m("input",serde_json::json!({"step":label,"ok":true,"latency_ms":(t0.elapsed().as_secs_f64()*1e6).round()/1e3,"source":"hub"}));}
                 self.apply_ms=t_apply.elapsed().as_secs_f64()*1000.0;self.timing=Some(timing);self.applied_at=Some(Instant::now());self.adopt_new(cx);self.edit_due(cx);self.edit_pending_due(cx);crate::viewers::boards::edit_due(self,cx);
@@ -339,6 +339,7 @@ impl Backplane {
             // the hub twice did not take an upload's end: the box is free again, and the person is told
             Event::Data(tag,files) if tag=="files" => { self.screens.attacher.waiting=files;self.files_while_loading(cx); }
             Event::Data(tag,path) if tag=="attach-lost" => { self.screens.attacher.give_up(path.as_str().unwrap_or(""));self.error=crate::i18n::t("upload.failed");self.ui_epoch+=1;cx.notify(); }
+            Event::Data(tag,_) if tag=="attach-failed" => { if self.say_lost() { cx.notify(); } }
             // a page's Send whose thread the hub would not make (its machine away...): the text goes back in the box, the error is shown (Refused, next)
             // a message the hub has put together (with files, or an answer to another): from here on it goes like plain text, under its one id
             Event::Data(tag,v) if tag=="unsent" => { if let Ok(item)=serde_json::from_value::<screens::unsent::Item>(v) {
@@ -918,6 +919,8 @@ impl Backplane {
         let text=self.input.read(cx).content.to_string();
         // more than one request can carry: said, and the text stays where it is
         if text.len()>wire::TEXT_MAX {self.error=crate::i18n::t("gpui.hub.text.long");cx.notify();return;}
+        // a file of this message did not get to the hub, and the person has not read it yet: the message stays
+        if self.say_lost() {cx.notify();return;}
         // New thread was pressed and the hub is still making it: this text is that thread's, not the one's on show
         if self.hold_for_new(&text) {cx.notify();return;}
         if let Some(method) = screens::sidebox::registry::lookup(&text).and_then(|s|s.launch) {

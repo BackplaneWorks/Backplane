@@ -1496,7 +1496,7 @@ where S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {
             let lim = hub.setting(crate::files::attach::KEY).await.unwrap_or_default();
             let cap = crate::files::attach::max_bytes(&lim).min(crate::api::STREAM_MAX);
             if !known {
-                asset_json_response("404 Not Found", crate::files::attach::failed_plain(&thread, "No folder for this thread or project: unknown, deleted, removed or unavailable"))
+                asset_json_response("404 Not Found", crate::files::attach::failed_plain(&thread, crate::files::attach::no_folder(&thread)))
             } else if len > cap {
                 asset_json_response("413 Payload Too Large", crate::files::attach::failure(&thread, "upload.cap", &(cap / 1048576).to_string()))
             } else if (bytes.len() - end) as u64 > len {

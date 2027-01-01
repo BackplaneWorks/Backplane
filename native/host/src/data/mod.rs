@@ -1935,7 +1935,7 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     let _alone = if client_id.is_empty() { None } else { Some(alone(sent_key(hub, thread, client_id)).await) };
     if !client_id.is_empty() { if let Some(e) = recalled(hub, thread, client_id) { return Ok(e) } }
     let far = machines::is_far(thread);
-    if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err("Images go to threads on this machine only.")) } }
+    if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err(crate::files::attach::IMAGES_HERE)) } }
     else if !hub.model().await.threads.get(thread).map_or(false, |t| !t.deleted) { return Err(err("unknown thread")) }
     if !far && !client_id.is_empty() { if let Some(e) = stored_entry(hub, thread, client_id).await { remember(hub, thread, client_id, &e); return Ok(e) } }
     let (meta, paths, taken) = store_attachments(hub, thread, attachments)?;
@@ -2814,7 +2814,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             let atts = p.get("attachments").filter(|a| a.as_array().map_or(false, |x| !x.is_empty())).cloned().unwrap_or(Value::Null);
             let has_text = !s(p, "text").trim().is_empty() || !atts.is_null();
             let far_proj = machines::is_far(project);
-            if far_proj && !atts.is_null() { return Err(err("Images go to threads on this machine only.")) }
+            if far_proj && !atts.is_null() { return Err(err(crate::files::attach::IMAGES_HERE)) }
             if has_text && !far_proj {
                 if let Some(why) = crate::settings::provider_notice::send_guard(hub).await {
                     return Err(no_provider_err(why));

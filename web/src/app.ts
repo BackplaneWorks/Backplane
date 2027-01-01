@@ -1502,6 +1502,7 @@ function mountApp(): void {
     onDraftChange: (text) => {
       if (selectedThreadId) draftStore.set(selectedThreadId, text);
     },
+    filesStay: () => selectedThreadId.includes("~"),
     onInterrupt: () => {
       stopTurn(selectedThreadId);
     },

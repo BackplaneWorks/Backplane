@@ -106,6 +106,20 @@ impl Backplane {
         if let Err(e) = self.screens.attacher.event(&self.tx, &self.screens.images, to, cap, event, editor.text(), editor.head()) { if self.project_page.is_some() { self.screens.projects.refused = e; } else { self.error = e; } }
         cx.notify();
     }
+    /// Which files did not get to the thread or room on show, and why, on the error line. False: there is nothing to say.
+    pub(crate) fn say_lost(&mut self) -> bool {
+        let on = match attach::room_target(&self.data["bot"]) {
+            Some(room) => room,
+            None if self.project_page.is_some() || self.selected.is_empty() => return false,
+            None => attach::raw_id(&self.selected).to_string(),
+        };
+        let a = &mut self.screens.attacher;
+        let Some(line) = a.take_lost(&on) else { return false };
+        self.error = if !a.said.is_empty() && self.error == a.said { format!("{} \u{b7} {line}", self.error) } else { line };
+        a.said = self.error.clone();
+        self.ui_epoch += 1;
+        true
+    }
     pub(super) fn remove_images(&mut self, numbers: &[usize], cx: &mut Context<Self>) {
         if attach::room_target(&self.data["bot"]).is_some() {
             let paths = attach::pictures(&self.data["bot"]);
@@ -208,7 +222,15 @@ impl Backplane {
         }
         removing.retain(|p| listed.contains(p));
     }
+    /// The thread on show is on a linked machine and takes no files: said before a file is looked for or a drawing made.
+    pub(crate) fn files_stay(&mut self, pictures: bool, cx: &mut Context<Self>) -> bool {
+        if self.project_page.is_some() || attach::room_target(&self.data["bot"]).is_some() { return false }
+        let Some(why) = attach::elsewhere(&self.selected, pictures) else { return false };
+        self.error = why; self.ui_epoch += 1; cx.notify();
+        true
+    }
     pub(crate) fn pick_files(&mut self, cx: &mut Context<Self>) {
+        if self.files_stay(false, cx) { return }
         // test hook: BACKPLANE_GPUI_PICK_FILES=<path>:<path> stands in for the system file dialog (a private display has no portal)
         if let Some(v) = std::env::var_os("BACKPLANE_GPUI_PICK_FILES") { let paths: Vec<std::path::PathBuf> = std::env::split_paths(&v).filter(|p| !p.as_os_str().is_empty()).collect(); self.attach_event(&ComposerEvent::Files(paths), cx); return; }
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
@@ -396,6 +418,7 @@ impl Backplane {
         let paths = attach::pictures(&self.data["bot"]);
         self.screens.attacher.show(&room);
         self.screens.attacher.previews.reconcile(&room, &paths);
+        self.say_lost();
         for b in self.screens.attacher.batches.iter().filter(|b| b.thread == room) {
             b.paths.lock().unwrap().retain(|p| !paths.contains(p));
         }
