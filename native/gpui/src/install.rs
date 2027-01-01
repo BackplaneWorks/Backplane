@@ -111,6 +111,7 @@ pub fn install(src: &Path, prefix: &Path, tag: &str) -> std::io::Result<PathBuf>
         let _ = std::fs::remove_file(&fresh);
         return Err(e);
     }
+    let _ = std::fs::remove_file(prefix.join("backplane.exe.old"));
     // A previous install may still be running from backplane.exe.old. Use the
     // same disposable names as guard refresh, which collects them later.
     let old = prefix.join(format!(".backplane-{}.exe.old", std::process::id()));
