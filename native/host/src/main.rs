@@ -84,18 +84,21 @@ fn parse() -> std::result::Result<Args, i32> {
     match (home, port) { (Some(home), Some(port)) => Ok(Args { window, home, port, host, version, commit, tailscale: tailnet_flags(no_tailscale, https, copy::on()).0, https: tailnet_flags(no_tailscale, https, copy::on()).1 }), _ => { eprint!("{USAGE}"); Err(2) } }
 }
 
-/// One hub per home: an exclusive flock on <home>/hub.lock, which says "<pid> <port> flock".
+/// One hub per home: an exclusive flock on <home>/hub.lock, which says "<pid> <port> flock". The lock is what counts: a disk that is full or read-only keeps the words out, never the hub.
 fn take_lock(home: &std::path::Path, port: u16) -> Result<std::fs::File> {
     let path = home.join("hub.lock");
-    let f = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&path)?;
+    let f = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&path)
+        .or_else(|e| if e.raw_os_error() == Some(plat::errno::EROFS) { std::fs::File::open(&path) } else { Err(e) })?;
     if !plat::hub::lock(&f) {
         let said = std::fs::read_to_string(&path).unwrap_or_default();
         let mut it = said.split_whitespace();
         eprintln!("a hub already serves {} (pid {}, port {})", home.display(), it.next().unwrap_or("?"), it.next().unwrap_or("?"));
         std::process::exit(guard::EXIT_MACHINE);
     }
-    f.set_len(0)?;
-    use std::io::Write; (&f).write_all(format!("{} {} flock\n", std::process::id(), port).as_bytes())?;
+    use std::io::Write;
+    let says = format!("{} {} flock\n", std::process::id(), port);
+    // over the old words, then the length: cut first, the block would be anybody's on a full disk
+    if let Err(e) = (&f).write_all(says.as_bytes()).and_then(|_| f.set_len(says.len() as u64)) { eprintln!("backplane-hub: {} does not name this hub: {e}", path.display()); }
     Ok(f)
 }
 
@@ -243,8 +246,8 @@ async fn hub_main(inherited: Option<String>) {
 
 /// A start that cannot go on: the machine's fault (nothing a build can do: the disk, the port) or not. The guard blames a build only for the second.
 fn exit_code(e: &anyhow::Error) -> i32 {
-    // Rolling back to a build that mistakes an unreadable marker for absence can lose history.
-    if e.is::<store::ArchiveAccess>() && e.is::<std::io::Error>() { return guard::EXIT_MACHINE }
+    // Rolling back to a build that mistakes an unreadable marker, or an unreadable journal, for absence can lose history. (Lines that cannot be written back stop no start: journal.rs `Debt`.)
+    if (e.is::<store::ArchiveAccess>() || e.is::<store::journal::JournalAccess>()) && e.is::<std::io::Error>() { return guard::EXIT_MACHINE }
     let machine = e.chain().any(|c| c.downcast_ref::<std::io::Error>().map_or(false, |io| matches!(io.raw_os_error(), Some(plat::errno::ENOSPC | plat::errno::EDQUOT | plat::errno::EROFS | plat::errno::EACCES | plat::errno::EADDRINUSE | plat::errno::EADDRNOTAVAIL | plat::errno::EMFILE | plat::errno::ENFILE | plat::errno::EIO))));
     if machine { guard::EXIT_MACHINE } else { 1 }
 }
