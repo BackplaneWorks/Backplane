@@ -7667,3 +7667,4 @@ conversation.line.queued = {n, plural, other {待機中 #件}}
 conversation.line.refused = {n, plural, other {#件のメッセージを送信できませんでした}}
 conversation.line.context = コンテキスト使用率 {pct}%
 conversation.line.hint = 待機中のメッセージ、バックグラウンド作業、計画、コンテキストを表示
+conversation.tray.open = 待機中のメッセージとバックグラウンド作業

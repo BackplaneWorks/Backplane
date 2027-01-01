@@ -7445,6 +7445,7 @@ conversation.line.queued	{n, plural, one {# queued} other {# queued}}	{n, plural
 conversation.line.refused	{n, plural, one {# message was not sent} other {# messages were not sent}}	{n, plural, other {#件のメッセージを送信できませんでした}}	{n, plural, one {# mensaje sin enviar} other {# mensajes sin enviar}}
 conversation.line.context	Context {pct}% full	コンテキスト使用率 {pct}%	Contexto al {pct} %
 conversation.line.hint	Shows the queue, background work, plan and context	待機中のメッセージ、バックグラウンド作業、計画、コンテキストを表示	Muestra la cola, el trabajo en segundo plano, el plan y el contexto
+conversation.tray.open	Queue and background work	待機中のメッセージとバックグラウンド作業	Cola y trabajo en segundo plano
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}

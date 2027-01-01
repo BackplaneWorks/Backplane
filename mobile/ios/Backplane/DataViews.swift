@@ -2805,7 +2805,7 @@ struct DataThreadView: View {
             if !typing, let thread, client.has("browser") {
                 BrowserEntry(client: client, thread: thread).id(thread.id + client.usingKey)
             }
-            if client.has("tasks"), let bot = client.bots.first(where: { $0.thread == id }) {
+            if !typing, client.has("tasks"), let bot = client.bots.first(where: { $0.thread == id }) {
                 DataBotTasks(client: client, bot: bot.id, threadState: thread?.state ?? "")
                     .id("\(client.usingKey):\(bot.id)")
             }
@@ -3215,16 +3215,6 @@ struct DataThreadView: View {
         }
     }
 
-    private func planBannerText(_ pm: DPlanMode) -> String {
-        switch pm.phase {
-        case "armed": return pm.scope == "once" ? Tr.k("gpui.planmode.bar.once") : Tr.k("gpui.planmode.bar.always")
-        case "planning": return Tr.k("gpui.planmode.bar.planning")
-        case "pending": return Tr.k("gpui.planmode.bar.pending")
-        case "executing": return Tr.k("gpui.planmode.bar.executing")
-        default: return ""
-        }
-    }
-
     private func planModeTint(_ pm: DPlanMode?) -> Color {
         guard let pm else { return BackplaneDesign.accent }
         switch pm.phase {
@@ -3302,19 +3292,6 @@ struct DataThreadView: View {
             onOpenContext: { tray = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { contextOpen = true } },
             onCompact: { tray = nil; client.send(id, "/compact") }
         )
-    }
-
-    private func planChoices(_ pm: DPlanMode) -> some View {
-        VStack(alignment: .leading, spacing: Kit.Space.small) {
-            Text(planBannerText(pm)).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
-            if pm.phase == "armed" || pm.phase == "planning" {
-                HStack(spacing: Kit.Space.small) {
-                    let once = pm.scope == "once"
-                    Button(Tr.k(once ? "gpui.planmode.scope.always" : "gpui.planmode.scope.once")) { Task { try? await client.setPlanMode(id, target: once ? .always : .once) } }.buttonStyle(.kitTinted)
-                    Button(Tr.k("settings.lang.off")) { Task { try? await client.setPlanMode(id, target: .off) } }.buttonStyle(.kitTinted)
-                }
-            }
-        }
     }
 
     /// One press for what is one press away: the first waiting message goes into the turn.
@@ -3536,6 +3513,7 @@ struct DataThreadView: View {
                         if let m = thread?.memory { Text(streamed([Tr.t(m.line), Tr.t(m.status)].filter { !$0.isEmpty }.joined(separator: " · "))) }
                         Image(systemName: "chart.bar")
                     }.accessibilityIdentifier("data.thread.ctx")
+                    Button(Tr.k("conversation.tray.open"), systemImage: "tray.full") { tray = .work }.accessibilityIdentifier("data.composer.tray")
                 }
             } label: {
                 Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(planActive ? borderColor : Kit.secondary)
@@ -3795,66 +3773,7 @@ extension View {
     }
 }
 
-/// What waits (the desktop's queue strip over the composer, docs/PHONE-DATA.md `thread.queue`): each row's tag and first line, and the buttons it has.
-/// The hub's rows (Queued/Held with Steer, Edit, Remove; a thread elsewhere's Sending, Unsent, Refused with Edit and Remove) and this phone's own
-/// Unsent ones (Outbox.swift) look the same; DataClient.queueAct sends each press where it belongs.
-struct DataQueueStrip: View {
-    @Bindable var client: DataClient
-    let thread: String
-    let rows: [DQueueRow]
-    @Environment(\.dynamicTypeSize) private var typeSize
-    var body: some View {
-        Group {
-            // at the largest text two waiting messages are taller than a compact phone has: they scroll, and the conversation keeps its place
-            if typeSize.isAccessibilitySize && rows.count > 1 { ScrollView { waiting }.frame(height: 150) } else { waiting }
-        }
-        .background(BackplaneDesign.panel).overlay(alignment: .top) { DLine() }.dChromeCap()
-        .accessibilityElement(children: .contain).accessibilityIdentifier("thread.queue")
-    }
-    private var waiting: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(rows) { r in
-                let bot = client.bots.first { $0.thread == thread }
-                let line = r.delivery?.line(bot: bot?.name, machine: bot?.mark?.name)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        if line == nil { Text(Tr.t(r.tag).uppercased()).dmono(10).foregroundStyle(r.tag == "Refused" ? BackplaneDesign.bad : BackplaneDesign.faint).accessibilityIdentifier("queue.tag") }
-                        Text(r.preview).dui(14).foregroundStyle(BackplaneDesign.text).lineLimit(2).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("queue.text")
-                    }
-                    if let line {
-                        Text(line).dui(12).foregroundStyle(r.delivery?.failed == true ? BackplaneDesign.bad : BackplaneDesign.dim)
-                            .fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("queue.delivery")
-                    }
-                    // under the message, not beside it: Steer, Edit and Remove took two thirds of a compact phone's line
-                    let acts = r.buttons.filter { $0.action != "q-up" }
-                    if !acts.isEmpty {
-                        FlowRow(spacing: 8) {
-                            ForEach(acts, id: \.self) { b in
-                                Button { Task { await client.queueAct(thread, b) } } label: {
-                                    Text(Tr.t(b.label)).dui(13, weight: .medium).foregroundStyle(b.action == "q-steer" ? BackplaneDesign.accent : b.action.hasSuffix("-remove") ? BackplaneDesign.bad : BackplaneDesign.dim)
-                                        .lineLimit(1).padding(.horizontal, 12).frame(minWidth: 44, minHeight: 36)
-                                        .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
-                                        .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                                        .dTapArea(height: 36)
-                                }.buttonStyle(.plain).accessibilityIdentifier("queue.\(b.action)")
-                            }
-                        }
-                    }
-                }.accessibilityElement(children: .contain).accessibilityIdentifier("queue.row")
-            }
-            if let e = client.queueError[thread] {
-                HStack(spacing: 8) {
-                    Text(Tr.t(e)).dmono(11).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading).accessibilityIdentifier("queue.error")
-                    if DNoProvider.isSendError(e) {
-                        Button(Tr.t("Open Settings → Accounts")) { client.openAccounts = true }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("queue.error.accounts")
-                    }
-                }
-            }
-        }
-        .padding(.horizontal, 14).padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
+/// A bot's tasks that are not finished yet, over its chat; the finished ones are in the tray (ConversationTraySheet).
 private struct DataBotTasks: View {
     struct Row: Decodable, Identifiable {
         let action_id: String
@@ -3888,19 +3807,13 @@ private struct DataBotTasks: View {
     @State private var rows: [Row] = []
     @State private var busy: String?
     @State private var failed = false
-    @State private var recent = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(rows.filter { !$0.finished }) { row in taskRow(row) }
-            if rows.contains(where: { $0.finished }) {
-                DisclosureGroup(Tr.k("task.history"), isExpanded: $recent) {
-                    ForEach(rows.filter { $0.finished }) { row in taskRow(row) }
-                }
-            }
             if failed { Text(Tr.k("gpui.c.kicad.try.again")).dui(13).foregroundStyle(BackplaneDesign.bad) }
         }
-        .padding(rows.isEmpty && !failed ? 0 : 10)
+        .padding(rows.allSatisfy(\.finished) && !failed ? 0 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .task(id: "\(client.conn.rawValue):\(threadState)") { await load() }
     }
@@ -3945,73 +3858,6 @@ private struct DataBotTasks: View {
     }
 }
 
-struct DataWorkPanel: View {
-    @Bindable var client: DataClient
-    let thread: String
-    let work: DWork
-    @State private var chosen: Bool?
-    private var open: Bool { chosen ?? (work.live > 0) }
-    private var workRows: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            ForEach(work.rows, id: \.self) { r in
-                HStack(spacing: 8) {
-                    // a subagent's row opens its own view (feature subview)
-                    if !r.subKey.isEmpty && client.has("subview") {
-                        NavigationLink(value: DSubRoute(thread: thread, key: r.subKey)) {
-                            HStack(spacing: 6) {
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(r.title).dmono(12).lineLimit(1).foregroundStyle(BackplaneDesign.text)
-                                    if let m = r.meta, !m.isEmpty { Text(m).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
-                                    Text(r.doing.isEmpty ? Tr.t(r.kind) + " · " + Tr.t(r.state) : Tr.t(r.doing)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
-                                }
-                                Spacer(minLength: 0)
-                                Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.accent)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).accessibilityIdentifier("data.work.sub.\(r.subKey)")
-                    } else {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(r.title).dmono(12).lineLimit(1)
-                            Text(r.doing.isEmpty ? Tr.t(r.kind) + " · " + Tr.t(r.state) : Tr.t(r.doing)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
-                        }
-                        Spacer()
-                    }
-                    if let label = r.label, !label.isEmpty {
-                        Button { if r.act == "open-thread", let u = URL(string: "backplane://thread/\(r.value ?? "")") { client.openLink(u, thread: thread) } else { client.workAct(thread, r) } } label: { Text(Tr.t(label)).dui(13, weight: .medium).lineLimit(1).fixedSize().padding(.leading, 8).frame(minWidth: 44, minHeight: 44, alignment: .trailing).contentShape(Rectangle()) }.accessibilityIdentifier("data.work.\(r.act ?? "").\(r.value ?? "")")
-                    }
-                }
-            }
-        }
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button { withAnimation(.easeOut(duration: 0.15)) { chosen = !open } } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: open ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(BackplaneDesign.dim)
-                        .frame(width: 12)
-                    Text(Tr.ios_work_head(word: Tr.t(work.word)).uppercased())
-                        .dmono(11)
-                        .foregroundStyle(BackplaneDesign.dim)
-                    Spacer(minLength: 0)
-                }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(Tr.t(open ? "open" : "shut"))
-            .accessibilityIdentifier("data.work.head")
-            if open {
-                if work.rows.count > 3 {
-                    ScrollView { workRows }.frame(maxHeight: 168)
-                } else {
-                    workRows
-                }
-            }
-        }
-        .padding(.horizontal, 14).padding(.vertical, 4).background(BackplaneDesign.panel)
-    }
-}
 
 /// Asks for the next older page while the reader is near the top (ThreadScrollLogic.OlderGate decides).
 private struct DTopLoadObserver: ViewModifier {

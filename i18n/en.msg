@@ -7644,3 +7644,4 @@ conversation.line.queued = {n, plural, one {# queued} other {# queued}}
 conversation.line.refused = {n, plural, one {# message was not sent} other {# messages were not sent}}
 conversation.line.context = Context {pct}% full
 conversation.line.hint = Shows the queue, background work, plan and context
+conversation.tray.open = Queue and background work
