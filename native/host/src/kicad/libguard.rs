@@ -1,6 +1,8 @@
 //! What Backplane-eCAD would save broken into a library is refused before it is sent. Up to 10.99.0-bp.18.6 it answers that it saved, but a
 //! definition becomes an empty part, a renamed or derived symbol makes a library KiCad cannot open, and a board footprint keeps its turn
-//! and side, and its zones their place on the board. Backplane-eCAD lists a capability for each of these once it writes the whole part.
+//! and side, and its zones their place on the board. A footprint copied with `overwrite` can also take the file of another one whose name
+//! differs only in case, where the disk takes both names for one (Mac, Windows). Backplane-eCAD lists a capability for each of these once
+//! it writes the whole part.
 use serde_json::{json, Value};
 use std::future::Future;
 
@@ -21,6 +23,9 @@ where
         // (the type by name or number; one that is not given is not taken for a footprint)
         "ImportLibraryItems" if msg["dry_run"] != true && msg["type"] != "LT_FOOTPRINT" && msg["type"] != 2 =>
             (SYMBOLS, "every copied symbol whole", "Register the library that has the symbol in the project with lib_table (action upsert) and use it from there."),
+        // (without `overwrite` the file that is there is found, and nothing is replaced)
+        "ImportLibraryItems" if msg["dry_run"] != true && msg["overwrite"] == true =>
+            (SYMBOLS, "a footprint over another one safely", "Copy it without overwrite, under a name the library does not have."),
         "SaveFootprintToLibrary" => (FOOTPRINT, "a footprint on the board as its library part", "Copy it from its library with lib_save and from."),
         _ => return Ok(()),
     };
@@ -62,6 +67,7 @@ mod tests {
             ("ImportLibraryItems", json!({"type": "LT_SYMBOL"}), SYMBOLS),
             ("ImportLibraryItems", json!({"type": 1, "dry_run": false}), SYMBOLS),
             ("ImportLibraryItems", json!({}), SYMBOLS),
+            ("ImportLibraryItems", json!({"type": "LT_FOOTPRINT", "overwrite": true}), SYMBOLS),
             ("SaveFootprintToLibrary", json!({}), FOOTPRINT),
         ] {
             let ty = format!("kiapi.backplane.{ty}");
@@ -81,6 +87,8 @@ mod tests {
         let old = server(OURS, &[]);
         for (ty, msg) in [
             ("kiapi.backplane.ImportLibraryItems", json!({"type": "LT_FOOTPRINT"})),
+            ("kiapi.backplane.ImportLibraryItems", json!({"type": "LT_FOOTPRINT", "overwrite": false})),
+            ("kiapi.backplane.ImportLibraryItems", json!({"type": "LT_FOOTPRINT", "overwrite": true, "dry_run": true})),
             ("kiapi.backplane.ImportLibraryItems", json!({"type": "LT_SYMBOL", "dry_run": true})),
             ("kiapi.common.commands.GetItems", json!({})),
         ] {
