@@ -85,7 +85,7 @@ for p in "$tmp/mac-ci/works.backplane.runner.ci.plist" "$tmp/mac-sign/works.back
   python3 - "$p" <<'PY'
 import plistlib, sys
 d = plistlib.load(open(sys.argv[1], "rb"))
-assert d["ProgramArguments"][0].endswith("/runner/run.sh") and d["KeepAlive"] is True and d["ProcessType"] == "Background" and d["Nice"] == 10 and d["LowPriorityIO"] is True, d
+assert d["ProgramArguments"][0].endswith("/runner/run.sh") and d["KeepAlive"] is True and d["ProcessType"] == "Standard" and d["Nice"] == 10 and d["LowPriorityIO"] is True, d
 PY
 done
 # the daemon form: the same role from boot with nobody signed in, as an account of its own, never the signing role
