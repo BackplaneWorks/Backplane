@@ -1656,7 +1656,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         savePose(); Choreographer.getInstance().removeFrameCallback(frame); ticking = false
         shown = null; shownMesh = null; chunks = emptyList(); lit = emptyList(); picked = ""; lastDrawnFam = null
         restore.clear()
-        onPick = {}
+        onPick = {}; hand = null
         sourceEpoch++
         sheetHits = emptyList(); onSheet = {}
         onOrbitBasisChanged = {}; onPresetChanged = {}; onError = null; onDrawn = null
@@ -1735,6 +1735,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
     override fun requestRender() {
         super.requestRender()
+        hand?.let { it.camera++ }
         if (three) onOrbitBasisChanged(renderer.orbit)
     }
 
@@ -1858,8 +1859,10 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
             }
             requestRender()
         }
+        putBack()
         restorePose()
         centreFocus()
+        hand?.resized()
     }
     /** Whether the flat view is still the fit of a `w` by `h` view: nobody panned or zoomed it since. */
     private fun atFit(w: Int, h: Int): Boolean {
@@ -2062,6 +2065,119 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         renderer.scale = s.toFloat()
     }
 
+    // ---- marks over the view (MarkLayer.kt)
+    internal var hand: MarkHand? = null
+    val dp: Float get() = density
+    private var handed = false
+    private var two = false
+    private var midX = 0f
+    private var midY = 0f
+
+    /** The view as a mark about `anchor` sees it, in dp: of a plot the camera itself; of a model a plane through that place, facing the reader. */
+    fun lens(anchor: List<Float>?): MarkView? {
+        if (width <= 0 || height <= 0) return null
+        val w = width / density; val h = height / density
+        if (!three) return if (renderer.scale <= 0f) null else MarkView(w, h, renderer.offX / density, renderer.offY / density, renderer.scale / density)
+        val a = anchor ?: return null
+        val o = renderer.orbit; val eye = o.eye()
+        val depth = (a[0] - eye[0]) * o.f[0] + (-a[1] - eye[1]) * o.f[1] + (a[2] - eye[2]) * o.f[2] // (the model's y runs the other way: Orbit.mvp)
+        if (!o.orthographic && depth <= 1f) return null
+        val q = FloatArray(4)
+        Matrix.multiplyMV(q, 0, o.mvp(width.toFloat() / height), 0, floatArrayOf(a[0], a[1], a[2], 1f), 0)
+        if (q[3] == 0f) return null
+        val unit = o.unit(height) * density * if (o.orthographic) 1f else depth / o.dist
+        return MarkView(w, h, (q[0] / q[3] + 1) / 2 * w, (1 - q[1] / q[3]) / 2 * h, 1 / unit)
+    }
+    /** The place on the model under a finger (dp); beside the model, in the plane the camera turns about. Null on a plot. */
+    fun place(p: Pt): List<Float>? {
+        if (!three || width <= 0 || height <= 0) return null
+        val inv = FloatArray(16); val o = renderer.orbit
+        if (!Matrix.invertM(inv, 0, o.mvp(width.toFloat() / height), 0)) return null
+        fun at(z: Float): FloatArray {
+            val q = FloatArray(4)
+            Matrix.multiplyMV(q, 0, inv, 0, floatArrayOf(p.x * density / width * 2 - 1, 1 - p.y * density / height * 2, z, 1f), 0)
+            return floatArrayOf(q[0] / q[3], q[1] / q[3], q[2] / q[3])
+        }
+        val a = at(-1f); val b = at(1f); val d = FloatArray(3) { b[it] - a[it] }
+        val l = kotlin.math.sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]); for (i in 0..2) d[i] /= l
+        val m = shownMesh?.mesh
+        val t = m?.let { MeshRay.hit(it.verts, a, d, it.bodies.filter { b -> b.id in renderer.hiddenBodies }.map { b -> b.vertStart until b.vertStart + b.vertCount }) } ?: run {
+            val side = d[0] * o.f[0] - d[1] * o.f[1] + d[2] * o.f[2]; val g = o.target().also { it[1] = -it[1] }
+            if (kotlin.math.abs(side) < 1e-6f) return g.toList()
+            ((g[0] - a[0]) * o.f[0] - (g[1] - a[1]) * o.f[1] + (g[2] - a[2]) * o.f[2]) / side
+        }
+        return List(3) { a[it] + d[it] * t }
+    }
+    /** A mark put down: on a model it belongs to what is under its point or its middle. */
+    fun settled(m: DesignMark): DesignMark {
+        if (!three) return m
+        val old = lens(m.anchor) ?: return m
+        val at = place(MarkTouch.about(m, old)) ?: return m
+        return MarkTouch.anchored(m, old, at, lens(at) ?: return m)
+    }
+    /** Above the keyboard while its words are typed. */
+    fun reveal(r: MarkRect) {
+        if (kept.let { it == null || it.until > 0 }) kept = Kept(width, height, renderer.offX, renderer.offY, renderer.scale, renderer.orbit.copy())
+        val h = height / density; val top = 64f // (under the page's own buttons)
+        val by = (if (r.t < top) top - r.t else if (r.b > h * 0.62f) max(h * 0.3f - (r.t + r.b) / 2, top - r.t) else return) * density
+        slide(by)
+    }
+    /** The words are written: the view goes back to what it was before them, and once more when the keyboard has given back the room it took. */
+    fun unreveal() { kept?.let { it.until = android.os.SystemClock.uptimeMillis() + 2000; putBack() } }
+    private class Kept(val w: Int, val h: Int, val x: Float, val y: Float, val scale: Float, val orbit: Orbit) { var until = 0L }
+    private var kept: Kept? = null
+    private fun putBack() {
+        val k = kept ?: return
+        if (k.until == 0L) return
+        if (android.os.SystemClock.uptimeMillis() > k.until) { kept = null; return }
+        renderer.offX = k.x; renderer.offY = k.y; renderer.scale = k.scale; renderer.orbit = k.orbit.copy()
+        if (width == k.w && height == k.h) kept = null
+        requestRender()
+    }
+    private fun slide(by: Float) {
+        if (three) renderer.orbit = renderer.orbit.copy().let { it.pan(0f, by, it.unit(height)) } else renderer.offY += by
+        requestRender()
+    }
+    /** The finger is the marks' until a second one comes: then both are the camera's, and the one left at the end does nothing. */
+    private fun handTouch(e: MotionEvent): Boolean {
+        val h = hand ?: return false; val act = e.actionMasked
+        fun at(i: Int) = Pt(e.getX(i) / density, e.getY(i) / density)
+        if (act == MotionEvent.ACTION_DOWN) { handed = h.down(at(0)); two = false }
+        if (!handed) return false
+        when (act) {
+            MotionEvent.ACTION_DOWN -> {
+                requestFocus(); parent?.requestDisallowInterceptTouchEvent(true)
+                flingX = 0f; flingY = 0f; orbitVelX = 0f; orbitVelY = 0f; orbitAnim = null
+                if (three) touch3(e, act) else scaler.onTouchEvent(e)
+            }
+            MotionEvent.ACTION_MOVE -> if (!two) {
+                h.move((0 until e.historySize).map { Pt(e.getHistoricalX(0, it) / density, e.getHistoricalY(0, it) / density) } + at(0))
+            } else if (e.pointerCount >= 2) {
+                if (three) touch3(e, act) else {
+                    val x = (e.getX(0) + e.getX(1)) / 2; val y = (e.getY(0) + e.getY(1)) / 2
+                    moving2D(); renderer.offX += x - midX; renderer.offY += y - midY; midX = x; midY = y
+                    scaler.onTouchEvent(e); requestRender()
+                }
+            }
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                if (!two) h.cancel()
+                two = true; midX = (e.getX(0) + e.getX(1)) / 2; midY = (e.getY(0) + e.getY(1)) / 2
+                if (three) touch3(e, act) else scaler.onTouchEvent(e)
+            }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val left = (0 until e.pointerCount).filter { it != e.actionIndex }
+                if (left.size >= 2) { midX = (e.getX(left[0]) + e.getX(left[1])) / 2; midY = (e.getY(left[0]) + e.getY(left[1])) / 2 }
+                if (three) touch3(e, act) else scaler.onTouchEvent(e)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (!two) { if (act == MotionEvent.ACTION_UP) h.up(at(0)) else h.cancel() }
+                if (three) touch3(e, MotionEvent.ACTION_CANCEL) else scaler.onTouchEvent(e)
+                parent?.requestDisallowInterceptTouchEvent(false); handed = false
+            }
+        }
+        return true
+    }
+
     // where on the board a point of the view lands (micrometres), and on
     // which face's layers in 3D (the face toward the viewer)
     private fun board(px: Float, py: Float): Pair<FloatArray, IntArray?>? {
@@ -2113,6 +2229,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
     // what lies under a point, for to pick from (View.pick)
     fun pick(px: Float, py: Float) {
+        if (hand?.tapped(Pt(px / density, py / density)) == true) return
         val (q, face) = board(px, py) ?: run { onPick(null); return }
         // a sheet symbol opens that sheet (the smallest when they nest), only once the sheet's frame is shown
         if (!three && shown != null && shown!!.none.isEmpty()) {
@@ -2225,6 +2342,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (handTouch(e)) return true
         val act = e.actionMasked
         if (act == MotionEvent.ACTION_DOWN) {
             requestFocus()
@@ -2233,7 +2351,12 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
             if (three) parent?.requestDisallowInterceptTouchEvent(false)
         }
-        if (three) {
+        if (three) return touch3(e, act)
+        scaler.onTouchEvent(e)
+        gestures.onTouchEvent(e)
+        return true
+    }
+    private fun touch3(e: MotionEvent, act: Int): Boolean {
             val mapped = when (act) {
                 MotionEvent.ACTION_DOWN -> TouchCameraController.Action.DOWN
                 MotionEvent.ACTION_POINTER_DOWN -> TouchCameraController.Action.POINTER_DOWN
@@ -2280,10 +2403,6 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
                 run()
             }
             return true
-        }
-        scaler.onTouchEvent(e)
-        gestures.onTouchEvent(e)
-        return true
     }
 
     private val frame = object : Choreographer.FrameCallback {

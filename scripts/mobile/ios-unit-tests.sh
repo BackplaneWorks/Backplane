@@ -115,6 +115,7 @@ run file-fetch FileFetchTests.swift "" FileFetch.swift DataLinkGrammar.swift
 run render-board RenderBoardTests.swift "" RenderBoard.swift
 run diff-model DiffModelTests.swift "" DiffModel.swift
 run design-review DesignReviewTests.swift "" DesignReview.swift
+run design-marks DesignMarksTests.swift "" DesignMarks.swift DesignReview.swift
 run review-model ReviewModelTests.swift "" ReviewModel.swift
 run picture-tries PictureTriesTests.swift "" PictureTries.swift
 run room-refresh RoomRefreshTests.swift "" RoomRefresh.swift

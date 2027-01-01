@@ -21,7 +21,8 @@ $A pm clear $PKG >/dev/null; $A pm grant $PKG android.permission.POST_NOTIFICATI
 $A "am start -n $PKG/dev.backplane.mobile.DataActivity -d 'bpgpui://pair?url=$ENC'" >/dev/null; sleep 5
 # a link that pairs asks first (its Pair is the last "Pair" on screen: the pairing page behind has one too)
 if has "Pair with this hub?"; then set -- $($UI bounds "Pair" exact $(( $($UI count "Pair" exact) - 1 ))); $A input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); sleep 4; fi
-want "Fix the ecc83 board"; want "ada"; want "lab"; shot 01-home
+want "ada"; want "lab"; shot 01-home; has "Fix the ecc83 board" || tapt "demo" exact   # the threads may stand on the project's own page
+want "Fix the ecc83 board"
 if [ "${ONLY:-}" != viewer ]; then   # ONLY=viewer runs just the viewer steps (after pairing)
 # search
 tapf; typ bom; want "BOM review"; gone "Fix the ecc83 board"; shot 02-search; for i in 1 2 3; do $A input keyevent KEYCODE_DEL; done; want "Fix the ecc83 board"
@@ -61,10 +62,12 @@ $A cmd statusbar expand-notifications; sleep 2; shot 14-notification; $A cmd sta
 tapt "Settings" exact; tapt "Improvements" exact; tapf; typ "make%sit%sfaster"; shot 13-improve; tapt "Send to an agent thread" exact; want "Thread started"; shot 14b-improve-sent; gohome; want "Improvement idea"; shot 15-final
 fi
 # viewer: Board (layers, tap to inspect), Schematic, 3D, Mech, Files (image, PDF, markdown, open a board), Browser
-tapt "Fix the ecc83 board"; tapt "Viewer" exact; want "Board"; sleep 6; want "Layers" exact; shot 20-board
+# the row of tabs scrolls, and the viewer opens at the tab it had last
+vtab() { has "$1" exact || { $A input swipe 200 255 1000 255 200; sleep 1; }; has "$1" exact || { $A input swipe 1000 255 200 255 200; sleep 1; }; tapt "$1" exact; }
+tapt "Fix the ecc83 board"; tapt "Viewer" exact; sleep 2; vtab "Board"; sleep 6; want "Layers" exact; shot 20-board
 tapt "Layers" exact; want "B.Cu"; shot 21-layers; tapt "B.Cu" exact; sleep 1; shot 22-layer-focus; tapt "B.Cu" exact; tapt "Layers" exact
-for xy in "506 1682" "184 1206" "184 1338" "870 1200" "840 1090"; do $A input tap $xy; sleep 1; has "PICKED" && break; done
-has "PICKED" && { echo "ok   tap to inspect shows what was picked"; shot 23-picked; } || { echo "FAIL: a tap on a pad picked nothing"; exit 1; }
+for xy in "506 1682" "184 1206" "184 1338" "870 1200" "840 1090"; do $A input tap $xy; sleep 1; has "layer " && break; done
+has "layer " && { echo "ok   tap to inspect shows what was picked"; shot 23-picked; tapt "Close" exact; } || { echo "FAIL: a tap on a pad picked nothing"; exit 1; }
 # pan: a one-finger drag moves the board (the two screenshots differ)
 shot 23a-before-pan; $A input swipe 700 1300 300 1000 400; sleep 1; shot 23b-after-pan
 python3 - "$S/e2e-23a-before-pan.png" "$S/e2e-23b-after-pan.png" <<'PY' || { echo "FAIL: a drag did not move the board"; exit 1; }
@@ -84,16 +87,26 @@ a, b = (Image.open('$S/e2e-' + n + '.png').convert('L') for n in ('23c-before-pi
 sys.exit(0 if sum(1 for v in ImageChops.difference(a, b).getdata() if v > 40) > 40000 else 1)" 2>/dev/null; then DEV=/dev/input/event$d; break; fi; done
 [ -n "$DEV" ] && echo "ok   a two-finger pinch zooms the board ($DEV)" || { echo "FAIL: no touch device took a pinch"; exit 1; }
 $ROOT/scripts/mobile/android-pinch.sh $DEV in >/dev/null 2>&1; sleep 1; shot 23e-pinch-in
-tapt "Schematic" exact; sleep 6; want "Layers" exact; shot 24-schematic
-tapt "3D" exact; sleep 8; shot 25-3d; gone "Unable"
-tapt "Mech" exact; want "bracket.step"; sleep 8; shot 26-mech; gone "Unable"
-tapt "Files" exact; want "docs"; shot 27-files; tapt "docs" exact; want "picture.png"; tapt "picture.png"; sleep 2; want "‹ picture.png"; shot 28-image; tapt "‹ picture.png"
+# the modes: a box placed by a tap and zoomed by two fingers with the tool in hand, a text box typed and typed on, deleted and back, an arrow, and all sent to the thread
+for m in "Move" "Select" "Text box" "Box" "Arrow"; do want "$m" exact; done
+tapt "Box" exact; $A input tap 420 900; sleep 1; want "Delete" exact; shot 23f-box
+$ROOT/scripts/mobile/android-pinch.sh $DEV out >/dev/null 2>&1; sleep 1; shot 23g-box-pinched; $ROOT/scripts/mobile/android-pinch.sh $DEV in >/dev/null 2>&1; sleep 1
+tapt "Delete" exact; gone "Delete" exact; tapt "Undo" exact; want "Send to thread" exact
+tapt "Text box" exact; $A input tap 400 1250; sleep 2; typ "Move%sthis"; shot 23h-typing; tapt "Done" exact; want "Edit text" exact
+tapt "Edit text" exact; typ "%sleft"; tapt "Done" exact; shot 23i-text
+tapt "Arrow" exact; $A input swipe 800 700 620 860 500; sleep 1; shot 23j-marks
+tapt "Send to thread" exact; want "Move this left"; shot 23k-send; $A input keyevent KEYCODE_BACK; sleep 1; has "Move this left" && $A input keyevent KEYCODE_BACK
+tapt "Move" exact
+vtab "Schematic"; sleep 6; want "Layers" exact; shot 24-schematic
+vtab "3D"; sleep 8; shot 25-3d; gone "Unable"
+vtab "Mech"; want "bracket.step"; sleep 8; shot 26-mech; gone "Unable"
+vtab "Files"; want "docs"; shot 27-files; tapt "docs" exact; want "picture.png"; tapt "picture.png"; sleep 2; want "‹ picture.png"; shot 28-image; tapt "‹ picture.png"
 tapt "note.pdf"; sleep 2; want "page 1 of 1"; shot 29-pdf; tapt "‹ note.pdf"
 tapt "notes.md"; sleep 2; want "tube socket moves"; shot 30-markdown; tapt "‹ notes.md"
 tapt ".." exact; want "ecc83.kicad_pcb"; tapt "ecc83.kicad_pcb"; sleep 5; want "Layers" exact; shot 31-board-from-files
-tapt "Split" exact; sleep 9; shot 34-split; $UI has "Schematic" >/dev/null; want "SCHEMATIC"; want "BOARD"; want "3D"
+vtab "Split"; sleep 9; shot 34-split; $UI has "Schematic" >/dev/null; want "SCHEMATIC"; want "BOARD"; want "3D"
 echo "diff-marker-e2e" >> $ROOT/build/mobile/hub/proj/README.md
-tapt "Diff" exact; sleep 3; want "CHANGES"; if [ "${ONLY:-}" = viewer ]; then want "No changes"; else want "diff-marker-e2e"; fi; shot 35-diff
+vtab "Diff"; sleep 3; want "CHANGES"; if [ "${ONLY:-}" = viewer ]; then want "No changes"; else want "diff-marker-e2e"; fi; shot 35-diff
 $A input swipe 900 320 100 320 250; sleep 1; tapt "Review" exact; sleep 2; want "Checks" exact; tapt "Run checks" exact; sleep 8; shot 36-checks; tapt "BOM" exact; sleep 6; shot 37-bom
 tapt "Comments" exact; sleep 2; tapf; typ "check%sthe%sdecoupling"; tapt "Add" exact; sleep 3; want "check the decoupling"; shot 38-comment; tapt "resolve"; sleep 2; want "resolved"; shot 39-resolved
 if [ "${LIVE:-}" = 1 ]; then

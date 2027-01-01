@@ -30,7 +30,7 @@ final class LayoutAudit: XCTestCase {
         if let data = try? JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]) { try? data.write(to: URL(fileURLWithPath: "\(out)/layout-\(name).json")) }
         try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(out)/layout-\(name).png"))
     }
-    func back() { let b = d.app.buttons["data.back"]; if b.exists { b.tap(); sleep(1) } }
+    func back() { d.back(); sleep(1) }
 
     func testLayout() {
         d = Driver("layout"); out = d.out
