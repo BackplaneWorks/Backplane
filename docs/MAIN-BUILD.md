@@ -9,7 +9,7 @@ A thread lands its own work on upstream main (`origin/main`). Every move of `ori
 
 ## Merging
 
-From your own worktree: `scripts/land.sh`. It fetches, rebases onto `origin/main`, tests, pushes to origin main as a fast-forward, then fast-forwards local `main` (`docs/git.md`, Landing). No lock, no review step. Never force, never merge-commit, never move local `main` by hand.
+From your own worktree: `scripts/land.sh`. It fetches, rebases onto `origin/main`, has CI test the pull request, merges it, then fast-forwards local `main` (`docs/git.md`, Landing). Never force, never merge-commit, never move local `main` by hand.
 
 ## The builder
 

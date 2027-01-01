@@ -18,6 +18,27 @@ case "$1 $2" in
       fi
     elif [ -e "$FAKE/ios-pending" ]; then rm "$FAKE/ios-pending"; echo pending
     else echo "${FAKE_IOS:-success}"; fi ;;
+  # CI for a head: FAKE_CI is how `check` ends (success, failure, cancelled, skipped; pending: never; none: no run), FAKE_CI_JOBS the jobs the run has besides,
+  # as JSON. land.sh's own jq reads both, as gh does. Each head asked about is written down.
+  "api repos/"*"/workflows/ci.yml/runs?"*)
+    sha=${2#*head_sha=}; sha=${sha%%&*}; echo "$sha" >> "$FAKE/ci-heads"; [ "${FAKE_CI:-success}" = none ] && exit 0
+    if [ -e "$FAKE/ci-edited" ]; then   # the title was edited: a newer run that skips all, seen first before GitHub says how it ended
+      e=$(cat "$FAKE/ci-edited"); echo '"skipped"' > "$FAKE/ci-edited"
+      printf '{"workflow_runs":[{"id":7,"head_sha":"%s","path":".github/workflows/ci.yml","conclusion":null},{"id":8,"head_sha":"%s","path":".github/workflows/ci.yml","conclusion":%s}]}' "$sha" "$sha" "$e" | jq -r "$4"; exit
+    fi
+    printf '{"workflow_runs":[{"id":7,"head_sha":"%s","path":".github/workflows/ci.yml"},{"id":9,"head_sha":"another","path":".github/workflows/ci.yml"}]}' "$sha" | jq -r "$4" ;;
+  "api repos/"*"/actions/runs/"*"/jobs?"*)
+    end=\"${FAKE_CI:-success}\"; st=completed; [ "$end" != '"pending"' ] || { end=null; st=queued; }
+    case "$2" in */runs/8/*) end='"skipped"';; esac
+    [ ! -e "$FAKE/ci-wait" ] || { rm "$FAKE/ci-wait"; end=null; st=in_progress; }
+    more=${FAKE_CI_JOBS:-}
+    # from the gate that ran from here on ($FAKE/ci-then: what the jobs are by then, a line a look, the last one for good; an `end` in front of a line is how check ended)
+    if [ -s "$FAKE/ci-then" ] && [ -s "${FAKE_GATE_RAN:-/dev/null}" ]; then
+      more=$(head -n 1 "$FAKE/ci-then"); [ "$(wc -l < "$FAKE/ci-then")" -le 1 ] || sed -i 1d "$FAKE/ci-then"
+      case "$more" in end=*) end=\"${more#end=}\"; st=completed; more=;; esac
+    fi
+    [ "$more" != none ] || { echo '{"jobs":[]}' | jq -r "$4"; exit; }
+    printf '{"jobs":[%s{"id":1,"name":"check","status":"%s","conclusion":%s,"created_at":"2999-01-01T00:00:00Z","labels":["self-hosted","linux"]}]}' "$more" "$st" "$end" | jq -r "$4" ;;
   "api repos/"*) echo "${FAKE_ADMIN:-false}" ;;
   "auth token") [ -z "${FAKE_NOLOGIN:-}" ] && echo fake-token || exit 1 ;;
   "pr list") head=; while [ $# -gt 0 ]; do [ "$1" = --head ] && head=$2; shift; done; n=$(cat "$FAKE/pr.$head" 2>/dev/null) && [ ! -f "$FAKE/merged.$n" ] && echo "$n" ;;

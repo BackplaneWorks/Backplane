@@ -111,9 +111,10 @@ Upstream main (`origin/main`) is the one main. Local `main` only ever follows it
 1. `git fetch origin main`;
 2. `git rebase origin/main` (a conflict aborts the rebase and stops: resolve it by hand, then land again);
 3. `scripts/check-author.sh origin/main..HEAD`;
-4. free space first: the repo's disk and the tests' scratch (`$TMPDIR`, `~/.cache`) each need `LAND_MIN_FREE_GB` (10); less fails at once with `land: FAILED: only N GB free on /, need M: clean up` rather than as a dozen unrelated "No space left on device" test failures; then the tests, `scripts/dev-build.sh --gate --no-cut` (`LAND_TEST` replaces the command); a tree that already passed (`<git-dir>/land-tested`) is not tested again;
-5. `git push origin HEAD:main`, a fast-forward, never forced. Rejected because origin moved: back to 1, at most `LAND_TRIES` (3) times;
-6. local `main` fast-forwards to what was pushed (in the checkout that has it out).
+4. free space first: the repo's disk and the tests' scratch (`$TMPDIR`, `~/.cache`) each need `LAND_MIN_FREE_GB` (10); less fails at once with `land: FAILED: only N GB free on /, need M: clean up` rather than as a dozen unrelated "No space left on device" test failures;
+5. the branch is pushed (`--force-with-lease`), its pull request opened or reused, and CI's `check` on exactly that head waited for (`docs/ci.md`, What a merge waits for); `scripts/land-gate.sh` runs from the lane instead when CI cannot (`LAND_GATE=local` asks for it, `LAND_TEST` replaces the command); a tree that already passed (`<git-dir>/land-tested`) is not tested again;
+6. in the `land` lock, for seconds: rebased onto main as it is then, pushed, `ios` green or kept on the new head, and merged through GitHub with `--match-head-commit`. Refused because main moved: again, at most `LAND_TRIES` (3) times;
+7. local `main` fast-forwards to what was merged (in the checkout that has it out).
 
 Every failure prints `land: FAILED: <why>` and exits non-zero; nothing is half-landed: either origin has the commits and local main follows, or nothing moved.
 The main hook (`scripts/main.hook`, the reference-transaction hook) refuses any move of local `main` to a commit that is not on `origin/main`, so a hand merge into main fails at once. `scripts/main-build.sh` builds only `origin/main` (it fetches every minute), so nothing unpushed reaches the app.

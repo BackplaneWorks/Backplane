@@ -194,10 +194,18 @@ commit gained from main that touches a path of the `ios` stack in
 carried, and no answer means no. `scripts/land.sh` waits up to `LAND_KEEP_S`
 (150 seconds) for it with the lock held, so main cannot move again meanwhile.
 
-**Nobody waits for the full run before landing.** Run `scripts/land.sh` as soon
-as the work is done: what blocks a merge is its local gate and `ios`. The rest
-of `ci.yml` runs on main afterwards. A break there is fixed forward or reverted
-at once by the one who landed it.
+**What a merge waits for.** Run `scripts/land.sh` as soon as the work is done: it
+pushes, opens the pull request and waits for `check` on exactly that head. On a
+pull request that is what the change reaches, `ios` among it, side by side. Only
+a finished `success` counts, and a job that fails ends the landing at once. The
+whole of `ci.yml`, on every system, runs on main afterwards. A break there is
+fixed forward or reverted at once by the one who landed it.
+
+When CI has no run for the head (4 minutes), or no job or no Linux machine for it
+(15 minutes), `land.sh` says so and runs `scripts/land-gate.sh` from the lane
+instead. Then it asks CI once more: a job that failed meanwhile stops the
+landing, and Windows and Mac jobs are still waited for (90 minutes at most),
+because nothing else can stand in for them.
 
 The automatic uploader can start before CI finishes. Every entry point goes
 through `mobile/ios/build.sh archive`, which runs the

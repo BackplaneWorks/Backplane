@@ -1,14 +1,19 @@
 #!/bin/sh
 # Lands the branch checked out here on main through a pull request: main takes no direct push (ruleset 27493875: pull_request with one approving review).
 # usage: scripts/land.sh [--resume] [--dry-merge]        run from your lane's worktree, on your branch, with everything committed (no bp-lock.sh wrapper)
-#   1-3, OUTSIDE any lock (many lanes gate at once): git fetch origin main; git rebase origin/main (a conflict stops here: rebase by hand, then land
-#      again); the authors (scripts/check-author.sh, and i2cjak <231940135+i2cjak@users.noreply.github.com> for the lane's own commits); free space (LAND_MIN_FREE_GB, 10); the gate:
-#      scripts/land-gate.sh (LAND_TEST overrides the command), the PR's crates compiled and their touched unit tests, on a Boat box; skipped when this
-#      exact tree passed it already (<git-dir>/land-tested). Desktop platform, e2e, screenshot and KiCad embed suites stay in the
-#      release-candidate pass (docs/release-playbook.md).
+#   1-3, OUTSIDE any lock (many lanes at once): git fetch origin main; git rebase origin/main (a conflict stops here: rebase by hand, then land
+#      again); the authors (scripts/check-author.sh, and i2cjak <231940135+i2cjak@users.noreply.github.com> for the lane's own commits); free space (LAND_MIN_FREE_GB, 10); then the
+#      branch is pushed, its pull request opened, and CI tests it: `check` of ci.yml, for exactly this head, has to end in success. It holds what the change
+#      reaches (scripts/ci-scope.py, docs/ci.md), `ios` among it, side by side. A job that fails stops the land at once and is named; skipped, cancelled or
+#      missing is no success, and a check that never ends is a failure after LAND_CHECK_S (5400 s).
+#      When CI cannot do it (no run for the head within LAND_RUN_S, 240 s, or within LAND_QUEUE_S, 900 s, no job in it or no machine for a Linux one) the
+#      gate runs from here instead, and land.sh says so: scripts/land-gate.sh, the PR's crates on a Boat box. Then CI is asked once more: a job that failed
+#      meanwhile stops the land, and the Windows and Mac tests the change needs are waited for, as they are in any case: nothing here can stand in for them. LAND_GATE=local asks for that from the start; LAND_TEST is
+#      another command in its place. Skipped when this exact tree passed already (<git-dir>/land-tested). Desktop platform, e2e, screenshot and KiCad
+#      embed suites stay in the release-candidate pass (docs/release-playbook.md).
 #   The GitHub ios result must pass, including an explicit plan result for unrelated changes. A pending check releases the lock for the wait.
-#   Nobody waits for the rest of ci.yml: run this as soon as the local gate can be green. The whole run follows on main (docs/ci.md).
-#   4-5, INSIDE the land lock, which land.sh takes itself (scripts/bp-lock.sh land) once the gate is green and holds for seconds: git fetch origin
+#   The whole of ci.yml, on every system, follows on main (docs/ci.md).
+#   4-5, INSIDE the land lock, which land.sh takes itself (scripts/bp-lock.sh land) once the tests are green and holds for seconds: git fetch origin
 #      main; git rebase origin/main, with no gate again (the PR's own changes passed it, and main is main); a conflict releases the lock and stops with
 #      a line (resolve, then land again: the gate runs again outside the lock). Then the branch goes to origin (--force-with-lease), its pull request is
 #      opened or reused (gh as i2cjak: GH_TOKEN from `gh auth token --user i2cjak`, never printed or stored), and the PR's state decides:
@@ -20,7 +25,7 @@
 #   Main is never gated as a whole at a merge: main-build.sh keeps building main, and when main breaks, its owner fixes forward at once or reverts.
 #   --resume   the branch must already have an open PR
 #   --dry-merge   (or LAND_DRY_MERGE=1) everything up to the merge, which is only said ("would merge"); nothing is merged or fast-forwarded
-# Env: LAND_GH (the gh program), LAND_REPO (owner/name; default from origin), LAND_TRIES, LAND_TEST, LAND_MIN_FREE_GB, LAND_POLL_S (seconds between PR state reads, 2).
+# Env: LAND_GATE (ci, or local), LAND_CHECK_S, LAND_QUEUE_S, LAND_RUN_S, LAND_GH (the gh program), LAND_REPO (owner/name; default from origin), LAND_TRIES, LAND_TEST, LAND_MIN_FREE_GB, LAND_POLL_S (seconds between PR state reads, 2).
 # Any step that cannot be done fails loudly with "land: FAILED ..." and a non-zero exit; it never leaves local main ahead of origin.
 set -eu
 # sh reads a script as it runs: an edit, a rebase or this script's own fast-forward of a checkout would change what a running land reads next.
@@ -87,6 +92,94 @@ ios_result() {
   ghi api "repos/$repo/commits/$1/check-runs?check_name=ios&filter=latest" \
     --jq '[.check_runs[] | select(.app.id == 15368 and .name == "ios")] | max_by(.id) | .conclusion // "pending"'
 }
+# The branch on origin, forced with a lease (a rebase rewrote it; nothing else pushes to a lane's branch)
+push_branch() {
+  gitr fetch -q origin "$br" 2>/dev/null || true
+  [ "$br" != main ] && [ "$br" != master ] || die "refusing to push $br: land.sh never pushes to main, only a lane's branch (main takes the pull request's merge)"
+  gitr push -q --force-with-lease origin "HEAD:refs/heads/$br" || die "could not push $br to origin (see above); nothing landed"
+}
+# num: the branch's open pull request, opened when there is none
+open_pr() {
+  num=$(pr_number)
+  GH_TOKEN=$("$gh_prog" auth token --user i2cjak 2>/dev/null) || GH_TOKEN=; export GH_TOKEN; gh_who   # whose token the writes below use: asked here once, checked by ghi at each write
+  if [ -z "$num" ]; then
+    url=$(ghi pr create -R "$repo" --fill --base main --head "$br") || die "could not open the pull request for $br"
+    num=${url##*/}; case "$num" in ''|*[!0-9]*) num=$(pr_number);; esac   # the number ends the URL gh printed; asked for only when it does not
+    [ -n "$num" ] || die "opened a pull request for $br ($url) but could not read its number; run scripts/land.sh --resume"
+    say "opened PR #$num $url"
+  else say "PR #$num is open for $br"; fi
+}
+# ci_run SHA: the newest ci.yml run of a pull request for exactly this head, or nothing. A run that skipped everything tested nothing and is not one: GitHub
+# starts such a run when somebody edits the pull request's title
+ci_run() {
+  ghi api "repos/$repo/actions/workflows/ci.yml/runs?head_sha=$1&event=pull_request&per_page=20" \
+    --jq "[.workflow_runs[] | select(.head_sha == \"$1\" and .path == \".github/workflows/ci.yml\" and .conclusion != \"skipped\")] | max_by(.id) | .id // empty"
+}
+# ci_state RUN: reads the run's jobs into
+#   res    how its job `check` ended; pending until then          bad   the jobs that have ended so far in anything but success (failed, timed out, cancelled by
+#          hand, never started), or skipped: whether a skip was right is for `check` to say
+#   stuck  Linux jobs that have waited longer than LAND_QUEUE_S for a machine: what scripts/land-gate.sh can stand in for
+#   slow   the same for a Windows or Mac job: nothing here can stand in for one
+#   rest   the Windows and Mac jobs that have not ended, and `plan` until a minute after it has: it says which there are, and GitHub lists them a moment later
+#   jobs   how many jobs the run has
+# `ios` is in none of the last four: it is asked for by itself before the merge, whatever else ran. 1, and everything as if nothing had happened, when
+# GitHub does not answer: it is asked again, within the same time.
+ci_state() {
+  st=$(ghi api "repos/$repo/actions/runs/$1/jobs?per_page=100&filter=latest" --jq ".jobs as \$j
+    | def old: .status == \"queued\" and (now - (.created_at | fromdateiso8601)) > ${LAND_QUEUE_S:-900};
+      def linux: (.labels // [] | index(\"linux\")) != null;
+      def names(f): [\$j[] | select(f) | .name] | join(\", \");
+      [ ([\$j[] | select(.name == \"check\")] | max_by(.id) | .conclusion // \"pending\"),
+        names(.status == \"completed\" and .conclusion != \"success\" and .conclusion != \"skipped\"),
+        names(.name != \"ios\" and linux and old),
+        names(.name != \"ios\" and (linux | not) and old),
+        ([(\$j[] | select(.status != \"completed\" and .name != \"ios\" and (linux | not)) | .name),
+          (if any(\$j[]; .name == \"plan\" and .status == \"completed\" and (now - (.completed_at // .created_at | fromdateiso8601)) > 60) then empty else \"plan\" end)] | join(\", \")),
+        (\$j | length | tostring) ] | join(\"|\")") && [ -n "$st" ] || { res=pending bad= stuck= slow= rest=GitHub jobs=1; return 1; }
+  IFS='|' read -r res bad stuck slow rest jobs <<EOS
+$st
+EOS
+}
+ci_url() { echo "https://github.com/$repo/actions/runs/$run"; }
+ci_red() { [ -z "$bad" ] || die "CI failed on PR #$num: $bad ($(ci_url)). The pull request stays open: fix it, commit, and land again"; }
+ci_late() { [ $(( $(date +%s) - c0 )) -lt "${LAND_CHECK_S:-5400}" ] || die "CI's check on PR #$num did not end in ${LAND_CHECK_S:-5400}s ($(ci_url)); nothing merged"; }
+told() { [ "$1" = "${said:-}" ] || say "$1"; said=$1; }   # a line once, not once a look
+# ci_gate SHA: 0 CI tested this head and `check` is green; 1 it cannot, for a reason in $why that is not the change's. A red one ends the land.
+ci_gate() {
+  c0=$(date +%s); run=; why=
+  until run=$(ci_run "$1") && [ -n "$run" ]; do
+    [ $(( $(date +%s) - c0 )) -lt "${LAND_RUN_S:-240}" ] || { run=; why="GitHub has started no run of ci.yml for $(printf %s "$1" | cut -c1-10)"; return 1; }
+    sleep "${LAND_POLL_S:-5}"
+  done
+  say "CI tests $(printf %s "$1" | cut -c1-10), side by side with ios: $(ci_url)"
+  while :; do
+    ci_state "$run" || true
+    [ "$res" != success ] || return 0
+    if [ "$res" = skipped ] && other=$(ci_run "$1") && [ -n "$other" ] && [ "$other" != "$run" ]; then run=$other; continue; fi
+    ci_red
+    [ "$res" = pending ] || die "CI's check on PR #$num ended with ${res:-no result} ($(ci_url)); nothing merged"
+    [ -z "$stuck" ] || { why="no machine has taken $stuck for $(( ${LAND_QUEUE_S:-900} / 60 )) minutes"; return 1; }
+    [ "$jobs" != 0 ] || [ $(( $(date +%s) - c0 )) -lt "${LAND_QUEUE_S:-900}" ] || { why="its run has had no job for $(( ${LAND_QUEUE_S:-900} / 60 )) minutes ($(ci_url))"; return 1; }
+    [ -z "$slow" ] || told "waiting for a machine for $slow: no gate here can stand in for it ($(ci_url))"
+    ci_late
+    sleep "${LAND_POLL_S:-15}"
+  done
+}
+# ci_rest SHA: the gate from here was green. What CI has found out meanwhile counts as well, and the change's Windows and Mac tests are still CI's to run.
+ci_rest() {
+  c0=$(date +%s)
+  [ -n "$run" ] || run=$(ci_run "$1") || run=
+  [ -n "$run" ] || return 0   # no run to this moment: `ios`, asked for next, has no result either, and nothing merges without one
+  while :; do
+    ci_state "$run" || true
+    ci_red
+    case "$res" in success) say "CI's check is green by now too ($(ci_url))"; return 0;; pending) ;; *) die "CI's check on PR #$num ended with $res ($(ci_url)); nothing merged";; esac
+    [ "$jobs" != 0 ] && [ -z "$rest" ] && return 0
+    told "the gate from here is green; still waiting for CI's ${rest:-plan}, which it cannot stand in for ($(ci_url))"
+    ci_late
+    sleep "${LAND_POLL_S:-15}"
+  done
+}
 phase=${LAND_PHASE:-gate}
 # 1-3 the gate, outside any lock (lanes gate side by side): rebased on main as it is now, checked, gated
 # catalogs_only WHEN: the rebase stopped; when every conflicted file is a catalog the i18n generators write (Msg.kt, TrCatalog.swift, the
@@ -144,8 +237,15 @@ if [ "$phase" = gate ]; then
   if [ "$(cat "$mark" 2>/dev/null)" = "$tree" ]; then say "tests already passed on this tree ($(printf %s "$tree" | cut -c1-10))"
   else
     say "testing $(git rev-parse --short HEAD) on origin/main $(git rev-parse --short origin/main) (no lock held: other lanes gate at the same time)"
-    g0=$(date +%s); env -u LAND_COPY -u LAND_HERE -u LAND_PHASE -u LAND_GATED -u LAND_L0 sh -c "${LAND_TEST:-bash '$here/land-gate.sh'}" || die "the gate failed (above); nothing pushed"
-    say "gate passed in $(( $(date +%s) - g0 ))s"
+    g0=$(date +%s); by=here; num=
+    if [ -z "${LAND_TEST:-}" ] && [ "${LAND_GATE:-ci}" != local ]; then
+      push_branch; open_pr
+      if ci_gate "$gated"; then by=CI; else say "CI cannot test this now: $why. Running the gate from here instead (scripts/land-gate.sh), for the Linux jobs"; fi
+    fi
+    [ "$by" = CI ] || env -u LAND_COPY -u LAND_HERE -u LAND_PHASE -u LAND_GATED -u LAND_L0 sh -c "${LAND_TEST:-bash '$here/land-gate.sh'}" ||
+      die "the gate failed (above); $([ -z "$num" ] && echo "nothing pushed" || echo "the branch is pushed and PR #$num stays open: fix it, commit, and land again")"
+    [ "$by" = CI ] || [ -z "$num" ] || ci_rest "$gated"
+    say "gate passed in $(( $(date +%s) - g0 ))s$([ "$by" != CI ] || echo " (CI)")"
     printf '%s\n' "$tree" > "$mark"
   fi
   # 4-5 under the land lock, held for seconds: this same run (its private copy) again, as the merge phase. A land.sh already run inside
@@ -188,18 +288,7 @@ while :; do
   if [ "$sha" != "${LAND_GATED:-$sha}" ] && [ -f "$(git rev-parse --show-toplevel)/scripts/i18n-gate.sh" ]; then
     bash "$(git rev-parse --show-toplevel)/scripts/i18n-gate.sh" > /dev/null || die "after the rebase onto main in the land lock, $br's i18n catalogs are stale (above): run the generator it names, commit, and land again; nothing pushed"
   fi
-  # the branch: forced with a lease (a rebase rewrote it; nothing else pushes to a lane's branch)
-  gitr fetch -q origin "$br" 2>/dev/null || true
-  [ "$br" != main ] && [ "$br" != master ] || die "refusing to push $br: land.sh never pushes to main, only a lane's branch (main takes the pull request's merge)"
-  gitr push -q --force-with-lease origin "HEAD:refs/heads/$br" || die "could not push $br to origin (see above); nothing landed"
-  num=$(pr_number)
-  GH_TOKEN=$("$gh_prog" auth token --user i2cjak 2>/dev/null) || GH_TOKEN=; export GH_TOKEN; gh_who   # whose token the writes below use: asked here once, checked by ghi at each write
-  if [ -z "$num" ]; then
-    url=$(ghi pr create -R "$repo" --fill --base main --head "$br") || die "could not open the pull request for $br"
-    num=${url##*/}; case "$num" in ''|*[!0-9]*) num=$(pr_number);; esac   # the number ends the URL gh printed; asked for only when it does not
-    [ -n "$num" ] || die "opened a pull request for $br ($url) but could not read its number; run scripts/land.sh --resume"
-    say "opened PR #$num $url"
-  else say "PR #$num is open for $br"; fi
+  push_branch; open_pr
   # its state: GitHub works out mergeability a moment after a push, and its head must be the sha pushed
   st=; for _ in $(seq 60); do
     st=$(ghi pr view "$num" -R "$repo" --json state,mergeStateStatus,reviewDecision,headRefOid,mergeable -q '[.state,.mergeStateStatus,(if (.reviewDecision // "") == "" then "NONE" else .reviewDecision end),.headRefOid,.mergeable] | join(" ")' 2>/dev/null) || st=
