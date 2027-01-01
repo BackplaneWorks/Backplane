@@ -637,13 +637,13 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     if crate::copy::on() { return fail(COPY_SENDS_NOTHING) }
     let dir = sv(a, "dir").trim().to_string(); let root = PathBuf::from(cwd);
     let (d2, r2) = (dir.clone(), root.clone());
-    let design = PathBuf::from(crate::files::kicad::canonical::design_root(cwd));
+    let design = PathBuf::from(crate::files::kicad::canonical::design_root(cwd)); let d3 = design.clone();
     let got = tokio::task::spawn_blocking(move || {
         sendable(&r2, &d2)?; fill_finish(&r2, &d2);
         let (m, ps, h) = sendable(&r2, &d2)?;
         // noted before anything else looks at the files: what is checked and shown from here on is what these hashes say, or it is not sent
         let sums = super::order_files::sums(&r2.join(&d2), &m, &ps);
-        let fp = if design.is_dir() { let fp = design_print(&design); seed_fingerprint(&design, &fp); fp } else { String::new() };
+        let fp = if d3.is_dir() { let fp = design_print(&d3); seed_fingerprint(&d3, &fp); fp } else { String::new() };
         Some((m, ps, h, sums, fp))
     }).await.ok().flatten();
     let Some((m, files, manifest, sums, fp)) = got else { return fail(&format!("no manifest.json with files to send in {dir} (paths must stay inside the folder, plain characters only, and the folder must hold plain files, no links)")) };
@@ -652,6 +652,9 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     if !problems.is_empty() { return fail(&problems.join(" | ")) }
     let server = crate::settings::fab::server_of(&ag.hub.setting("order.server").await.unwrap_or_default());
     if server.is_empty() { return fail("the order server setting is not a usable address (https, or http to this machine only): nothing was sent") }
+    let (d2, o2, m2) = (design.clone(), root.join(&dir), m.clone());
+    let wrong = tokio::task::spawn_blocking(move || super::order_package::numbers(&d2, &o2, &m2)).await.unwrap_or_default();
+    if !wrong.is_empty() { return fail(&format!("{}. Nobody was asked and nothing was sent. Correct manifest.json and call order_quote again", wrong.join(" | "))) }
     let (h2, s2, m2) = (ag.hub.cfg.home.clone(), server.clone(), m.clone());
     let lacks = tokio::task::spawn_blocking(move || not_offered(&h2, &s2, &m2)).await.unwrap_or_else(|_| vec!["the board options could not be checked: nothing was sent".into()]);
     if !lacks.is_empty() { return fail(&lacks.join(" | ")) }

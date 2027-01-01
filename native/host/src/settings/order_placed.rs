@@ -37,7 +37,7 @@ pub fn applies(m: &Value) -> bool { !assembled(m).is_empty() }
 
 /// The board file a part of the manifest is made from: the project's only one; else the one its Gerbers are named after (KiCad puts the
 /// board's name first), and of several of that name the one beside the part's fab file. None: the project has no KiCad board.
-fn board_of(root: &Path, order: &Path, p: &Value) -> Result<Option<PathBuf>, String> {
+pub(super) fn board_of(root: &Path, order: &Path, p: &Value) -> Result<Option<PathBuf>, String> {
     let all: Vec<String> = crate::files::kicad::boards::pick(&crate::files::kicad::boards::find(root), "").into_iter().filter(|b| b.ends_with(".kicad_pcb")).collect();
     if all.len() < 2 { return Ok(all.first().map(|b| root.join(b))) }
     let split = |b: &str| { let (d, f) = b.rsplit_once('/').unwrap_or(("", b)); (d.to_string(), f.trim_end_matches(".kicad_pcb").to_string()) };
