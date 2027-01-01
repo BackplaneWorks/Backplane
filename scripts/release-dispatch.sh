@@ -25,6 +25,7 @@ DEFAULTS = {
     "build linux-x64": ("RELEASE_LINUX_RUNNER", "bp-linux-release"), "build linux-arm64": ("RELEASE_LINUX_ARM_RUNNER", "bp-linux-arm64"),
     "build darwin-arm64": ("RELEASE_MAC_RUNNER", "bp-mac"), "build windows-x64": ("RELEASE_WIN_RUNNER", "bp-win-release"),
     "build android": ("RELEASE_ANDROID_RUNNER", "bp-android-release"), "publish": (None, "bp-linux-ops"),
+    "drag installation darwin-arm64": ("RELEASE_MAC_SMOKE_RUNNER", "bp-mac-smoke"),
     "smoke linux-x64": ("RELEASE_LINUX_SMOKE_RUNNER", "bp-linux-ops"), "smoke darwin-arm64": ("RELEASE_MAC_SMOKE_RUNNER", "bp-mac-smoke"),
     "smoke windows-x64": ("RELEASE_WIN_SMOKE_RUNNER", "bp-win-smoke"),
 }
