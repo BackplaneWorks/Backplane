@@ -550,8 +550,10 @@ impl Agents {
     }
     async fn restore_turn(self: &Arc<Self>, th: &str, top: &str, turn: u64) -> Result<sn::Restored, String> {
         if self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") { let m = "Not restored: the thread's turn is still running. Stop it first, then restore.".to_string(); self.guard_say(th, "warn", m.clone()).await; return Err(m) }
+        crate::files::others::before(&self.hub, th, top, turn, false, crate::files::others::PERSON.try_with(|v| *v).unwrap_or(false)).await?;
         let (t, h, off) = (top.to_string(), th.to_string(), self.off_branch().await);
         let r = reach::apart(top, move || async move { sn::restore(&t, &h, &sn::snap_ref(&h, turn), &format!("{h} to before turn {turn}"), off).await }).await.unwrap_or_else(|s| Err(s.into()));
+        if let Ok(x) = &r { crate::files::others::after(&self.hub, th, top, turn, Some(&x.saved)); }
         // the next prompt its agent predicted was about the project as it was
         if r.is_ok() { self.restored.lock().unwrap().insert(th.to_string()); self.commit_events(vec![json!({"$":"SettingSet","key":crate::present::suggest::key(th),"value":"","at":now_s()})]).await }
         match &r {

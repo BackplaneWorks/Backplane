@@ -1062,7 +1062,7 @@ impl RpcHandler for Rpc {
                     reply["result"] = json!({"alreadyClosed": true});
                     return vec![reply]
                 }
-                return match self.0.answer(ask, answer).await { Ok(()) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
+                return match crate::files::others::PERSON.scope(who.client > 0, self.0.answer(ask, answer)).await { Ok(()) => vec![ok(id)], Err(e) => vec![err(id, &e)] }
             }
             let th = p.get("thread").and_then(Value::as_str).unwrap_or("");
             if th.is_empty() || !self.0.world().await.threads.contains_key(th) { eprintln!("agents: {method} refused: unknown thread {th:?}"); return vec![err(id, "unknown thread")] } // refused, and said so on the hub's log
@@ -1136,7 +1136,7 @@ impl RpcHandler for Rpc {
             }
             if method == "thread.restore" { // a user message's Restore to before this (snapguard.rs): the person pressed it and confirmed
                 let turn = p.get("turn").and_then(Value::as_u64).unwrap_or(0);
-                return vec![match self.0.restore_pressed(th, turn, p.get("commit").and_then(Value::as_str).unwrap_or("")).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
+                return vec![match crate::files::others::PERSON.scope(who.client > 0, self.0.restore_pressed(th, turn, p.get("commit").and_then(Value::as_str).unwrap_or(""))).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
             }
             if method == "thread.review" { // the review bar's Allow edits / Read-only again (snapguard.rs, #1305): the person's press, logged
                 return vec![match self.0.review_set(th, p.get("on").and_then(Value::as_bool).unwrap_or(false)).await { Ok(()) => ok(id), Err(e) => err(id, &e) }]
@@ -1190,7 +1190,7 @@ impl Agents {
                     let retry = p.get("retry").and_then(Value::as_bool).unwrap_or(false);
                     let attached: Vec<Value> = p.get("attachments").filter(|a| a.as_array().map_or(false, |x| !x.is_empty())).map(|a| vec![json!({"$":"MessageAttached","thread":th,"msg":msg,"attachments":a,"at":now_s()})]).unwrap_or_default();
                     // `/restore [turn]` from the person: the hub puts the project back to before that turn itself, no agent turn (snapguard.rs)
-                    if who.client > 0 && !retry { if let Some(n) = snapguard::restore_command(text) { return self.restore_command(th, n).await } }
+                    if who.client > 0 && !retry { if let Some(n) = snapguard::restore_command(text) { return crate::files::others::PERSON.scope(who.client > 0, self.restore_command(th, n)).await } }
                     if who.client > 0 && who.gen != "home" && !retry && (!text.trim().is_empty() || !attached.is_empty()) {
                         if let Some(why) = crate::settings::provider_notice::send_guard(&self.hub).await {
                             return Err(why.to_string());
