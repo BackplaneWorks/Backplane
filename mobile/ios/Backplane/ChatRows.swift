@@ -70,7 +70,7 @@ struct DataFoldRow: View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(reduceMotion ? nil : .snappy(duration: 0.2)) { DataFold.toggle(fold.id, in: &openRuns) }
-            } label: { line.dTapArea(height: 28) }
+            } label: { line.dTapArea(height: 36) }
             .buttonStyle(.plain).dChromeCap().accessibilityLabel(streamed(Tr.t(fold.label))).accessibilityValue(Tr.t(open ? "open" : "shut")).accessibilityIdentifier("data.fold." + fold.id)
             if open { opened }
         }.accessibilityIdentifier("data.entry.tool")
@@ -160,7 +160,7 @@ struct DataThoughtRow: View {
                     else { Text(DataFold.thoughtLine(entry.text)).dui(13).italic().foregroundStyle(Kit.secondary).lineLimit(1) }
                     Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Kit.tertiary).rotationEffect(.degrees(open ? 90 : 0))
                     Spacer(minLength: 0)
-                }.dTapArea(height: 28)
+                }.frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityLabel(streamed(Tr.t("thinking") + ": " + DataFold.thoughtLine(entry.text))).accessibilityValue(Tr.t(open ? "open" : "shut")).accessibilityIdentifier("data.thought." + entry.id)
             if open {
@@ -193,7 +193,7 @@ struct DataToolRow: View {
                     Text(what).dmono(12).foregroundStyle(Kit.secondary).lineLimit(2)
                     Spacer(minLength: 0)
                     Text(Tr.k("ios.handoff.open")).dmono(12).foregroundStyle(Kit.accent); Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Kit.accent)
-                }.dTapArea(height: 28)
+                }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("data.tool.sub.\(sub)")
         } else {
             VStack(alignment: .leading, spacing: 0) {
