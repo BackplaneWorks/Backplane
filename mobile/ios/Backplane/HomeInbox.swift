@@ -28,7 +28,7 @@ private enum InboxLook {
 
 // MARK: the screen
 
-struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
+struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMenu: View>: View {
     @Bindable var client: DataClient
     @Binding var scope: String
     let bub: DBot?
@@ -44,6 +44,8 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
     @ViewBuilder let projects: () -> Projects
     @ViewBuilder let crew: () -> Crew
     @ViewBuilder let newMenu: () -> NewMenu
+    /// A project row's long press
+    @ViewBuilder let projectMenu: (DSecRow) -> ProjectMenu
     @State private var center = SurfaceCenter.shared
     @State private var allNeeds = false
     @State private var allRunning = false
@@ -59,7 +61,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
         let feed = HomeFeed(client: client)
         List {
             top()
-            if current == .now { InboxTitle(needs: needsCount(feed), running: feed.running.count, small: beside).inboxRow() }
+            if current == .now { InboxTitle(needs: needsCount(feed), running: max(feed.running.count, section("running")?.count ?? 0), small: beside).inboxRow() }
             picker.inboxRow(top: 2, bottom: 10)
             switch current {
             case .now: now(feed)
@@ -73,17 +75,12 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
         .environment(\.defaultMinListRowHeight, 1)
         .background(Kit.ground)
         .refreshable { await client.refresh() }
-        .accessibilityIdentifier("home.inbox")
+        .accessibilityIdentifier("data.home.panes")
         .safeAreaInset(edge: .bottom, spacing: 0) { if !barAtSide { bar } }
     }
 
     private var picker: some View {
-        Picker(Tr.t("Tabs"), selection: $scope) {
-            ForEach(scopes) { s in Text(title(s)).tag(s.rawValue) }
-        }
-        .pickerStyle(.segmented)
-        .kitHaptic(.pick, trigger: scope)
-        .accessibilityIdentifier("home.scope")
+        ScopeSwitch(items: scopes.map { ($0.rawValue, title($0)) }, chosen: $scope)
     }
     private func title(_ s: HomeScope) -> String {
         let t = client.sideTabs.first { $0.id == s.rawValue }?.title ?? ""
@@ -97,8 +94,9 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
 
     // MARK: now
 
+    private func section(_ id: String) -> DSection? { client.sections.first { $0.id == id } }
     private func needsCount(_ feed: HomeFeed) -> Int {
-        Home.needsBadge(feed.needs.count + feed.waitingBots.count + elsewhere(feed).count, prompt: client.secondPrompt?.card != nil, conflicts: client.memoryCards.count)
+        Home.needsBadge(max(feed.needs.count, section("needs")?.count ?? 0) + feed.waitingBots.count + elsewhere(feed).count, prompt: client.secondPrompt?.card != nil, conflicts: client.memoryCards.count)
     }
     /// The request a row stands for, when the hub sent its words: it can be answered here.
     private func ask(_ thread: String) -> Overview.AskAt? {
@@ -129,6 +127,10 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
             }
         }
         if !allNeeds && !beside && feed.needs.count > shown { more(feed.needs.count - shown, id: "home.needs.more") { allNeeds = true } }
+        if let s = section("needs") {
+            if s.more > 0 && !s.toggle.isEmpty { more(s.more, id: "home.more.needs") { client.toggleSection(s.toggle) } }
+            if let a = s.headAction, !a.label.isEmpty { Button(streamed(Tr.t(a.label))) { act(a) }.buttonStyle(.kitPlain).inboxRow() }
+        }
         ForEach(feed.waitingBots) { b in
             InboxLine(title: b.name, word: Tr.t("Needs you"), tone: "bad", place: "", time: "", chosen: b.thread == selected) { door.thread(b.thread) }.inboxRow()
         }
@@ -139,10 +141,13 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
     }
 
     @ViewBuilder private func running(_ all: [DSecRow]) -> some View {
-        if !all.isEmpty {
-            InboxHead(title: Tr.t("Running"), count: all.count).inboxRow()
+        let s = section("running")
+        if !all.isEmpty || (s?.count ?? 0) > 0 {
+            InboxHead(title: Tr.t("Running"), count: max(all.count, s?.count ?? 0), open: s?.fold == true ? s?.open : nil, act: s?.headAction,
+                      toggle: { if let s { client.toggleSection(s.toggle) } }, press: act).inboxRow().accessibilityIdentifier("data.section.running")
             ForEach(allRunning ? all : Array(all.prefix(InboxLook.running))) { line($0) }
             if !allRunning && all.count > InboxLook.running { more(all.count - InboxLook.running, id: "home.running.more") { allRunning = true } }
+            if let s, s.more > 0, !s.toggle.isEmpty, allRunning || all.count <= InboxLook.running { more(s.more, id: "home.more.running") { client.toggleSection(s.toggle) } }
         }
     }
 
@@ -161,6 +166,13 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
                 if s.kind == "agenda" {
                     InboxLine(title: r.title, word: Tr.t(r.status), tone: "", place: r.project, time: r.when, symbol: r.kind == "reminder" ? "bell" : "checklist", chosen: false) { open(r) }
                         .disabled(r.nav.isEmpty).inboxRow()
+                } else if s.kind == "waiting" && (r.kind == "project" || !r.key.isEmpty) {
+                    InboxLine(r: r, chosen: selected == "@project:" + r.key, press: act) { door.project(r.key, r.title) }
+                        .inboxRow().accessibilityIdentifier("data.section.waiting." + r.key)
+                        .contextMenu { if !r.menu.isEmpty { projectMenu(r) } }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            if !r.wake.isEmpty { Button { Task { await client.rowAct("project-wait", r.wake) } } label: { Label(Tr.t("Resume"), systemImage: "play") }.tint(Kit.accentFill) }
+                        }
                 } else { line(r) }
             }
             if s.more > 0 && !s.toggle.isEmpty { more(s.more, id: "home.more." + s.id) { client.toggleSection(s.toggle) } }
@@ -170,7 +182,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
 
     private func line(_ r: DSecRow) -> some View {
         InboxLine(r: r, chosen: !selected.isEmpty && (r.nav == selected || r.swarmRoom == selected), press: act) { open(r) }
-            .inboxRow().threadPress(r, client, door)
+            .inboxRow().threadPress(r, client, door).accessibilityIdentifier("data.section.thread." + r.id)
     }
     private func open(_ r: DSecRow) {
         if r.off { return }
@@ -227,6 +239,31 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View>: View {
 }
 
 // MARK: pieces
+
+/// Now, projects, crew. The system's segmented control is 32 pt high; this one is a full press.
+private struct ScopeSwitch: View {
+    let items: [(id: String, title: String)]
+    @Binding var chosen: String
+    @Environment(\.dynamicTypeSize) private var size
+    var body: some View {
+        let across = size.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+        across {
+            ForEach(items, id: \.id) { item in
+                let on = item.id == chosen
+                Button { chosen = item.id } label: {
+                    Text(item.title).font(Kit.TypeRole.detail.weight(on ? .semibold : .medium)).foregroundStyle(on ? Kit.ink : Kit.secondary)
+                        .lineLimit(1).frame(maxWidth: .infinity, minHeight: Kit.touch)
+                        .background { if on { RoundedRectangle(cornerRadius: 19, style: .continuous).fill(Kit.card).padding(3) } }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("home.scope." + item.id)
+            }
+        }
+        .background(Kit.well, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .kitAnimation(value: chosen).kitHaptic(.pick, trigger: chosen)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("home.scope")
+    }
+}
 
 /// The state of the work in one line: how many things wait, and what runs.
 private struct InboxTitle: View {

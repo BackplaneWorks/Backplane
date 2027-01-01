@@ -25,7 +25,7 @@ enum BenchAsk: Identifiable {
     case prompt(DSecondPrompt.Card), conflict(DMemoryConflict), row(DSecRow), bot(DBot), far(Overview.AskAt)
     var id: String {
         switch self {
-        case .prompt: "@prompt"
+        case .prompt(_): "second"
         case .conflict(let c): "conflict." + c.id
         case .row(let r): "row." + r.id
         case .bot(let b): "bot." + b.id

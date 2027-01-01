@@ -432,7 +432,7 @@ struct DataThreadsView: View {
                   barAtSide: barAtSide, focusOn: execFocusEnabled, door: homeDoor) {
             if client.alertsAsk && client.conn == .online { DataAlertsBanner(client: client).dataRow(Kit.ground) } else { DataStarBanner(client: client).dataRow(Kit.ground) }
             awayRow
-        } projects: { projectsPaneRows } crew: { crewPaneRows } newMenu: { newMenu }
+        } projects: { projectsPaneRows } crew: { crewPaneRows } newMenu: { newMenu } projectMenu: { sectionMenu($0) }
             .safeAreaInset(edge: .bottom, spacing: 0) { reconnectingPill }
             .modifier(HomeTasks(client: client, focusOn: $execFocusEnabled, focusPending: $execFocusPending) { route in
                 homeScope = HomeScope.projects.rawValue
