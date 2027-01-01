@@ -13,7 +13,8 @@
 # cannot take the guard off for the next one. --sccache-gb and --min-free-gb fit the caches to a small disk.
 # --desktop (with --daemon): the runner works in the account's own desktop session and has the label backplane-gui too, for the jobs that open a
 # window. The account must sign in by itself at boot: give it a password and a login shell, choose it under System Settings, Users & Groups,
-# Automatically log in as (FileVault off). hooks/run-in-session.sh waits for that session; until there is one the runner stays offline.
+# Automatically log in as (FileVault off), and turn its screen lock off (sysadminctl -screenLock off, in its session): behind a lock screen, or on a
+# display that sleeps, a window gets no frames. This turns the machine's own sleep off. hooks/run-in-session.sh waits for that session; until there is one the runner stays offline.
 #
 # Two roles, two runners, and never one account for both (scripts/runner-guard.sh):
 #   ci       labels self-hosted, macos, arm64, backplane. ci.yml's macOS jobs: main, and this repository's own pull requests. It must run in an
@@ -213,6 +214,7 @@ if [ "$role" = ci ]; then
   as_ci env "RUSTUP_HOME=$cache/rustup" "CARGO_HOME=$cache/cargo" sh -c "[ -x '$cache/cargo/bin/rustup' ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable"
 fi
 session=; [ "$desktop" = 0 ] || session=run-in-session.sh
+[ "$daemon" = 0 ] || run pmset -a sleep 0 displaysleep 0   # a Mac that sleeps takes its runners offline
 for f in runner-guard.sh job-completed.sh $session; do run install -m 555 "$stage/hooks/$f" "$root/hooks/$f"; done
 run install -m 444 "$stage/hooks/runner-guard.roles" "$root/hooks/runner-guard.roles"
 run install -m 644 "$stage/env" "$root/runner/.env"
