@@ -327,24 +327,15 @@ jobs:
         if: needs.plan.outputs.ios == 'true'
         with:
           persist-credentials: false
-      - name: simulator build
+      - name: Debug and Release launch, stack, unit and UI tests
         if: needs.plan.outputs.ios == 'true'
-        working-directory: mobile/ios
         run: |
-          dd="$BP_CI_CACHE/ios-dd/$RUNNER_NAME"; mkdir -p "$dd"
-          lockf -k /tmp/bp-mac-heavy.lockf xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$dd" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" build
-          rm -rf "$dd/Logs" "$dd/Index.noindex"
-      - name: unit tests
-        if: needs.plan.outputs.ios == 'true'
-        run: scripts/mobile/ios-unit-tests.sh
-      # the simulator gives the main thread 8 MB and a phone 1: a screen too deep for a phone passed every test and crashed at launch
-      - name: a thread opened at launch fits a phone's stack
-        if: needs.plan.outputs.ios == 'true'
-        run: lockf -k /tmp/bp-mac-heavy.lockf scripts/mobile/ios-stack-check.sh "$BP_CI_CACHE/ios-dd/$RUNNER_NAME/Build/Products/Debug-iphonesimulator/Backplane.app"
+          set -eu
+          export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+          dd="${BP_CI_CACHE:?Mac CI cache required}/ios-dd/${RUNNER_NAME:?}"
+          # Only the module and SDK caches need to survive a job. Each runner owns its directory.
+          trap 'rm -rf "$dd/Build" "$dd/Logs" "$dd/Index.noindex" "$dd/TestResults"' EXIT
+          lockf -k /tmp/bp-mac-heavy.lockf sh scripts/mobile/ios-ship-gate.sh "$dd"
 
   # The one result to wait for (and the one name a ruleset needs): green only when every job passed, or was skipped because `plan` said the change
   # does not touch it. always(): a cancelled or failed job must still give a failing check, and a skipped job reports success to a ruleset.
