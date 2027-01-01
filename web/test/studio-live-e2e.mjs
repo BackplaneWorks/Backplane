@@ -21,6 +21,7 @@ assert.ok(
 );
 
 const FIXTURES = new URL('../../test/files/fixtures/', import.meta.url);
+const DIST = new URL('../dist/', import.meta.url);
 const temp = await fs.mkdtemp(path.join(process.env.BP_TMP, 'web-studio-live-'));
 const home = path.join(temp, 'hub');
 const agents = path.join(temp, 'agents');
@@ -194,6 +195,14 @@ try {
         await withBrowser(tls, async (context, origin) => {
           const webAccess = await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
           assert.equal(webAccess.ok, true, 'enable web access');
+
+          // The scripts and styles as built now, also where the hub's program is from before.
+          const types = { js: 'application/javascript', css: 'text/css' };
+          for (const file of (await fs.readdir(new URL('assets/', DIST))).filter((f) => /\.(js|css)$/.test(f))) {
+            const body = await fs.readFile(new URL('assets/' + file, DIST));
+            await context.route((u) => new URL(u).pathname.replace(/\/~[0-9a-f]+(?=\/)/, '') === '/assets/' + file,
+              (route) => route.fulfill({ status: 200, contentType: types[file.split('.').pop()], body }));
+          }
 
           const page = await context.newPage();
           const errors = [];
@@ -401,6 +410,41 @@ try {
           await drawnSolid();
           assert.ok(await pressed(regular) && await studio.count() === 0, 'the regular view after a reload');
           step('the choice is remembered');
+
+          // On a phone the modes and marks are the regular view's: SexyRendr covers them, and they are back with it.
+          await page.setViewportSize({ width: 390, height: 844 });
+          const cdp = await context.newCDPSession(page);
+          await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+          await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+          await reopen();
+          const modes = tid('viewer-modes'), marks = pane.locator('.bp-hand-layer');
+          await modes.waitFor({ timeout: 60000 });
+          await drawnSolid();
+          const at = await modes.boundingBox(), view = await solid.boundingBox();
+          const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([px, py], id) => ({ x: px, y: py, id })) });
+          const press = async (el) => {
+            const b = await el.boundingBox();
+            await touch('touchStart', [[b.x + b.width / 2, b.y + b.height / 2]]);
+            await touch('touchEnd', []);
+          };
+          await press(tid('mode-arrow'));
+          const from = [view.x + view.width * 0.3, view.y + view.height * 0.3];
+          await touch('touchStart', [from]);
+          for (let i = 1; i <= 8; i++) await touch('touchMove', [[from[0] + i * 12, from[1] + i * 12]]);
+          await Bun.sleep(150); // the finger rests before it lifts: else it is a fling, and the next tap only stops that
+          await touch('touchEnd', []);
+          await Bun.sleep(150);
+          await shot(page, 'live-7-phone-mark');
+          await press(sexy);
+          await page.waitForFunction(() => document.querySelector('[data-testid="board3d-sexyrendr"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+          await settled();
+          await shot(page, 'live-8-phone-rendered');
+          assert.ok(!await modes.isVisible() && !await marks.isVisible(), 'no marks over the rendered picture');
+          assert.ok(await page.evaluate(([mx, my]) => !!document.elementFromPoint(mx, my)?.closest('.bp-board3d-over'), [at.x + at.width / 2, at.y + at.height / 2]), 'the picture takes the finger where the modes were');
+          await press(regular);
+          await modes.waitFor();
+          assert.ok(await marks.isVisible(), 'the marks are back with the regular view');
+          step('phone: marks stay with the regular view');
 
           assert.deepEqual(errors, [], 'no browser page/CSP errors');
           step('zero page/CSP errors');
