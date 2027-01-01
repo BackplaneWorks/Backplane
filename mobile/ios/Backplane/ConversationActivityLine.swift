@@ -1,5 +1,7 @@
 import SwiftUI
 
+extension ConversationActivity.Kind: Identifiable { var id: Int { rawValue } }
+
 /// The one line over the composer: the most urgent thing in words with its own button, the rest as a symbol and a count. A press anywhere else opens
 /// the sheet that has all of it, at that part.
 struct ConversationActivityLine: View {

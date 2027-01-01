@@ -3264,6 +3264,38 @@ struct DataThreadView: View {
         .background(Kit.ground))
     }
 
+    private func traySheet(_ part: ConversationActivity.Kind) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Kit.Space.medium) {
+                    let queued = client.queueRows(id)
+                    if !queued.isEmpty || client.queueError[id] != nil { DataQueueStrip(client: client, thread: id, rows: queued) }
+                    if let w = client.work[id], !w.rows.isEmpty { DataWorkPanel(client: client, thread: id, work: w) }
+                    if let pm = DPlanMode.effective(for: thread), pm.isActive { planChoices(pm).padding(.horizontal, Kit.Space.gutter) }
+                    Button { tray = nil; DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { usageOpen = true } } label: {
+                        Label(Tr.t("Usage & Models"), systemImage: "chart.bar")
+                    }.buttonStyle(.kitPlain).padding(.horizontal, Kit.Space.gutter)
+                }.padding(.vertical, Kit.Space.medium)
+            }
+            .background(Kit.ground)
+            .navigationDestination(for: DSubRoute.self) { DataSubView(client: client, route: $0) }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func planChoices(_ pm: DPlanMode) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
+            Text(planBannerText(pm)).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+            if pm.phase == "armed" || pm.phase == "planning" {
+                HStack(spacing: Kit.Space.small) {
+                    let once = pm.scope == "once"
+                    Button(Tr.k(once ? "gpui.planmode.scope.always" : "gpui.planmode.scope.once")) { Task { try? await client.setPlanMode(id, target: once ? .always : .once) } }.buttonStyle(.kitTinted)
+                    Button(Tr.k("settings.lang.off")) { Task { try? await client.setPlanMode(id, target: .off) } }.buttonStyle(.kitTinted)
+                }
+            }
+        }
+    }
+
     /// One press for what is one press away: the first waiting message goes into the turn.
     private func lineAct(_ lead: ConversationActivity.Kind) -> (label: String, id: String, run: () -> Void)? {
         guard lead == .queue, let steer = client.queueRows(id).lazy.compactMap({ $0.buttons.first { $0.action == "q-steer" } }).first else { return nil }
@@ -3286,6 +3318,7 @@ struct DataThreadView: View {
         .padding(.horizontal, 8).padding(.bottom, typing ? 4 : 6).padding(.top, 2)
         .onChange(of: [thread?.suggest ?? "", turnRuns ? "1" : ""], initial: true) { _, now in client.suggestAway.heard(id, now[0], running: now[1] == "1") } // (here, not on the strip: that is not drawn while one is put away)
         .onGeometryChange(for: ComposerShape.Room.self) { ComposerShape.room($0.size.width) } action: { room = $0 }
+        .sheet(item: $tray) { traySheet($0) }
         .fullScreenCover(isPresented: $fullDraft, onDismiss: { ComposerHandle.view = rowField.view }) { fullDraftPage }
         #if DEBUG && targetEnvironment(simulator)
         .accessibilityElement(children: .contain).accessibilityIdentifier("gate.composer")
