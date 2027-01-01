@@ -7,6 +7,7 @@ pub mod owner;
 pub mod requests;
 pub mod mailbox;
 pub mod charter;
+pub mod brief;
 pub mod done;
 pub mod gate;
 pub mod escalate;
