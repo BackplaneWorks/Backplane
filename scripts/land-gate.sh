@@ -3,10 +3,11 @@
 # A crate is touched when the PR (origin/main...HEAD) changes a file under it, or a file outside it that its build or tests read
 # (scripts/hub-outside-files.py --crate: #[path], include_*!, CARGO_MANIFEST_DIR joins, build.rs inputs, path dependencies).
 # For each touched crate of native/{host,gpui,guard,voice}, through scripts/cargo-q on a Boat box (BUILD_SLOTS=0, BQ_OFFLOAD_AFTER=0):
-#   1. cargo test --locked --offline: compiles & checks every lib, bin, unit test, and integration test in one pass while respecting `test = false`
-#      on helper binaries (e.g. native/host's 7 helper bins, avoiding 7 duplicate `--test` compiles & 1,273 duplicate tests; `voice` adds `--all-targets`
-#      for its `examples/`), matching scripts/dev-build.sh --gate (every in-crate test including `::e2e::` stand-in suites, minus scripts/gate-skip.txt
-#      for the hub) so a PR cannot pass land.sh and then break main-build.sh.
+#   1. cargo test --locked --offline: compiles and runs every test in one pass while respecting `test = false` on helper binaries (native/host's, whose
+#      modules the hub's own tests cover; `voice` adds `--all-targets` for its `examples/`), matching scripts/dev-build.sh --gate (every in-crate test
+#      including `::e2e::` stand-in suites, minus scripts/gate-skip.txt for the hub) so a PR cannot pass land.sh and then break main-build.sh.
+#      For the hub, in the same build slot or Boat box (cargo-q's --check-bins): the test harness is compiled, then `cargo check --locked --offline --bins`
+#      checks its programs without cfg(test), then the tests run. As a job of its own the check went to the back of the line after the tests.
 #   2. host, gpui and guard: the Windows cross-compile check (scripts/windows-check.sh: cargo check --target x86_64-pc-windows-gnu --all-targets, with
 #      llvm-mingw; on a Boat box, which fetches it once): runs in parallel with the Linux tests on Boat (and across touched crates + i18n).
 #   3. gpui: scripts/engine-check.sh, a cargo check with the embedded browser engine (feature cef), which 1 and 2 leave out: in parallel too. When
@@ -17,7 +18,7 @@
 # the KiCad embed suites. A PR touching no crate (docs, scripts, mobile, web sources) compiles nothing and passes. A PR touching i18n/*.msg, a
 # catalog generator or a generated catalog: the catalogs made again and compared (below).
 # Says what ran and how long each step took. Exit 0 passed, 1 a step failed or ended without a result.
-# Env: LAND_GATE_CARGO (the cargo command; default scripts/cargo-q), LAND_GATE_WINCHECK (default bash scripts/windows-check.sh), LAND_GATE_ENGINE
+# Env: LAND_GATE_CARGO (in place of scripts/cargo-q; for the hub it is given cargo-q's own --check-bins), LAND_GATE_WINCHECK (default bash scripts/windows-check.sh), LAND_GATE_ENGINE
 # (default bash scripts/engine-check.sh), LAND_GATE_BASE (origin/main), LAND_GATE_LOCAL=1 (no Boat).
 set -u
 ROOT=$(git rev-parse --show-toplevel); cd "$ROOT"
@@ -78,8 +79,8 @@ run_crate_test() {
     BP_TEST_RUST=$(rustc -V | awk '{print $2}'); export BP_TEST_RUST
   fi
   local c=$1 d=$2 was=; [ -z "$here" ] || was=$(tree "$d")
-  # then the hub's own programs without cfg(test): its tests build none of them, so product code that names a test-only item would pass
-  if [ "$c" = host ]; then (cd "$d" && "$cargo" test --locked --offline -- "${skips[@]}" && "$cargo" check --locked --offline --bins)
+  # --check-bins: the hub's own programs without cfg(test) too: its tests build none of them, so product code that names a test-only item would pass
+  if [ "$c" = host ]; then (cd "$d" && "$cargo" test --locked --offline --check-bins -- "${skips[@]}")
   elif [ "$c" = voice ]; then (cd "$d" && RUSTC_WRAPPER= "$cargo" test --all-targets --locked --offline)
   else (cd "$d" && "$cargo" test --locked --offline); fi || return
   if [ -n "$here" ] && [ "$(tree "$d")" != "$was" ]; then
