@@ -54,7 +54,7 @@ Then launch Backplane:
 | --- | --- | --- |
 | **Linux** (`x64`, `arm64`) | glibc Linux | One-liner above, or unpack [`backplane-v*-linux-<arch>-native.tar.gz`](https://github.com/BackplaneWorks/Backplane/releases/latest) and run `./backplane-gpui` in the extracted directory |
 | **macOS** (`arm64`) | Apple silicon (M1+), macOS 13+ (KiCad: 15+) | [`backplane-v<version>-darwin-arm64.dmg`](https://github.com/BackplaneWorks/Backplane/releases/latest) |
-| **Windows** (`x64`, experimental) | Windows 10/11 + Git for Windows | Extract [`backplane-v*-windows-x64-native.zip`](https://github.com/BackplaneWorks/Backplane/releases/latest) and run `backplane-gpui.exe` |
+| **Windows** (`x64`, experimental) | Windows 10/11 + Git for Windows | Download [`Backplane-Setup.exe`](https://github.com/BackplaneWorks/Backplane/releases/latest) and open it (0.17.5 and older: extract `backplane-v*-windows-x64-native.zip`, run `backplane-gpui.exe`) |
 | **Android** | Android device | Install [`backplane-v*-android.apk`](https://github.com/BackplaneWorks/Backplane/releases/latest) and pair from **Settings → Machines** |
 | **iOS** | Xcode (source build) | Build from source ([iOS guide](docs/ios-build.md)); public TestFlight pending App Store review |
 
@@ -66,7 +66,7 @@ Then launch Backplane:
 - **macOS (Apple silicon only — Intel Macs are not supported):**
   - While Apple reviews our Developer ID organization enrollment, builds are ad-hoc signed and unnotarized. If Gatekeeper blocks a download you trust, try opening Backplane once, then choose **System Settings → Privacy & Security → Open Anyway**.
   - On first access to Documents, Desktop, or Downloads, macOS prompts for permission for **Backplane**. If denied, re-enable it under **System Settings → Privacy & Security → Files and Folders**.
-- **Windows:** Running `backplane-gpui.exe` (`backplane.exe` is the hub guard) offers on first launch to install into `%LOCALAPPDATA%\Backplane` with a Start menu shortcut and automatic updates. Windows SmartScreen may warn once since builds are not Authenticode-signed yet.
+- **Windows:** `Backplane-Setup.exe` installs for your user (no administrator) into `%LOCALAPPDATA%\Backplane` with a Start menu shortcut and automatic updates, then opens Backplane. Windows SmartScreen may warn once since builds are not Authenticode-signed yet: **More info → Run anyway**. Uninstall from Windows **Settings → Apps**.
 - **Headless / server install (Linux & macOS):** Run the installer with `BACKPLANE_NO_DESKTOP_APP=1` to install and start the hub alone under the guard.
 - **Pairing phones or remote browsers:** Open **Settings → Machines → Add a device** for a pairing link, QR code, or short code.
 - **Full guide & uninstall:** See [docs/install.md](docs/install.md) (including [macOS](docs/install.md#macos-apple-silicon), [Windows](docs/install.md#windows-x64-experimental), and nightly builds).

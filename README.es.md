@@ -54,7 +54,7 @@ Después, inicia Backplane:
 | --- | --- | --- |
 | **Linux** (`x64`, `arm64`) | Linux con glibc | Comando de arriba, o descomprime [`backplane-v*-linux-<arch>-native.tar.gz`](https://github.com/BackplaneWorks/Backplane/releases/latest) tal cual |
 | **macOS** (`arm64`) | Apple silicon (M1+), macOS 13+ (KiCad: 15+) | [`backplane-v<version>-darwin-arm64.dmg`](https://github.com/BackplaneWorks/Backplane/releases/latest) |
-| **Windows** (`x64`, experimental) | Windows 10/11 + Git for Windows | Extrae [`backplane-v*-windows-x64-native.zip`](https://github.com/BackplaneWorks/Backplane/releases/latest) completo y ejecuta `backplane-gpui.exe` |
+| **Windows** (`x64`, experimental) | Windows 10/11 + Git for Windows | Descarga [`Backplane-Setup.exe`](https://github.com/BackplaneWorks/Backplane/releases/latest) y ábrelo (0.17.5 y anteriores: extrae `backplane-v*-windows-x64-native.zip` completo y ejecuta `backplane-gpui.exe`) |
 | **Android** | Dispositivo Android | Instala [`backplane-v*-android.apk`](https://github.com/BackplaneWorks/Backplane/releases/latest) y vincula desde **Ajustes → Dispositivos** |
 | **iOS** | Xcode (compilación desde fuente) | Compila desde el código fuente ([guía de iOS](docs/ios-build.md)); TestFlight público pendiente de revisión en App Store |
 
@@ -66,7 +66,7 @@ Después, inicia Backplane:
 - **macOS (solo Apple silicon — los Mac con Intel no son compatibles):**
   - Mientras Apple revisa la inscripción de la organización para Developer ID, las compilaciones llevan firma ad hoc y aún no están notarizadas. Si Gatekeeper bloquea una descarga de confianza, intenta abrir Backplane una vez y ve a **Configuración del Sistema → Privacidad y seguridad → Abrir de todos modos**.
   - La primera vez que accede a Documentos, Escritorio o Descargas, macOS pide permiso para **Backplane**. Si lo rechazaste, vuelve a activarlo en **Configuración del Sistema → Privacidad y seguridad → Archivos y carpetas**.
-- **Windows:** Ejecutar `backplane-gpui.exe` (`backplane.exe` es el guardián del hub) ofrece en el primer arranque instalarlo en `%LOCALAPPDATA%\Backplane` con acceso en el menú Inicio y actualizaciones automáticas. Windows SmartScreen puede mostrar una advertencia la primera vez porque las compilaciones aún no llevan firma Authenticode.
+- **Windows:** `Backplane-Setup.exe` instala para tu usuario (sin administrador) en `%LOCALAPPDATA%\Backplane`, con acceso en el menú Inicio y actualizaciones automáticas, y abre Backplane. Windows SmartScreen puede mostrar una advertencia la primera vez porque las compilaciones aún no llevan firma Authenticode: **Más información → Ejecutar de todas formas**. Se desinstala desde **Configuración → Aplicaciones** de Windows.
 - **Instalación sin escritorio / servidor (Linux y macOS):** Ejecuta el instalador con `BACKPLANE_NO_DESKTOP_APP=1` para instalar e iniciar solo el hub bajo el guardián.
 - **Vincular teléfonos o navegadores remotos:** Abre **Ajustes → Dispositivos → Añadir un dispositivo** para obtener un enlace de vinculación, código QR o código corto.
 - **Guía completa y desinstalación:** Consulta [docs/install.es.md](docs/install.es.md) (incluye [macOS](docs/install.es.md#macos-apple-silicon), [Windows](docs/install.es.md#windows-x64-experimental) y compilaciones nocturnas).
