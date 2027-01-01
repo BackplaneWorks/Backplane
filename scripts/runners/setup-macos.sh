@@ -67,6 +67,9 @@ fi
 [ -n "$root" ] || root=$HOME/bp-runner-$role
 [ -n "$name" ] || name=$(hostname -s 2>/dev/null | tr -c 'A-Za-z0-9._\n-' '-')-$role
 case "$root" in /*) ;; *) die "--root must be an absolute path";; esac
+# --daemon: the caches, and so every target/, are not under /opt: the agents' strict sandbox lets an agent read /opt as part of the system, and its own
+# tests (native/host/src/agents/sandbox/live_tests.rs) lay a person's home out beside the test program and check that it is hidden
+cache=$root/cache; [ "$daemon" = 0 ] || cache=/private/var/$(basename "$root")/cache
 case "$name" in *[!A-Za-z0-9._-]*|'') die "--name takes letters, digits, . _ -";; esac
 [ -z "$token_file" ] || [ -s "$token_file" ] || die "--token-file $token_file is missing or empty"
 agent=works.backplane.runner.$role; plist=$HOME/Library/LaunchAgents/$agent.plist; uid=$(id -u); domain=gui/$uid
@@ -117,16 +120,17 @@ echo "$roles" > "$stage/hooks/runner-guard.roles"
   echo "BACKPLANE_KICAD_NO_SYSTEM=1"
   echo "LANG=en_US.UTF-8"
   if [ "$role" = ci ]; then
+    echo "SHELL=/bin/zsh"   # the account's own is /usr/bin/false (nobody signs in to it); the hub's tests open a person's shell
     # a home, toolchain and caches of the runner's own: a build reads and changes nothing of the account's
     echo "HOME=$root/home"
-    echo "CARGO_HOME=$root/cache/cargo"
-    echo "RUSTUP_HOME=$root/cache/rustup"
+    echo "CARGO_HOME=$cache/cargo"
+    echo "RUSTUP_HOME=$cache/rustup"
     echo "KICAD_CONFIG_HOME=$root/home/kicad-config"
     echo "KICAD_DOCUMENTS_HOME=$root/home/kicad-documents"
-    echo "BP_CI_CACHE=$root/cache"
+    echo "BP_CI_CACHE=$cache"
     echo "BP_CI_MIN_FREE_GB=$min_free_gb"
     echo "SCCACHE_CACHE_SIZE=${sccache_gb}G"
-    echo "PATH=$root/cache/cargo/bin:$root/tools/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    echo "PATH=$cache/cargo/bin:$root/tools/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
   else
     # the signing identity, its profiles and the App Store Connect key are in this account's own home: it stays the home
     echo "PATH=$HOME/.cargo/bin:$root/tools/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
@@ -170,7 +174,10 @@ if [ "$daemon" = 1 ]; then
     fi
     for not in admin staff; do ! id -Gn "$u" | tr " " "\n" | grep -qx "$not" || { echo "setup-macos: $u is in the group $not: the ci account must not be" >&2; exit 1; }; done' account "$user" "$root/home"
   run install -d -o root -g wheel -m 755 "$root" "$root/hooks"
-  run install -d -o "$user" -g "$user" -m 750 "$root/runner" "$root/tools" "$root/tools/bin" "$root/cache" "$root/cache/sccache" "$root/cache/target" "$root/home"
+  run install -d -o root -g wheel -m 755 "$(dirname "$cache")"
+  # caches of a setup from before they moved out of --root are taken along
+  run sh -c "[ ! -d '$root/cache' ] || [ -e '$cache' ] || mv '$root/cache' '$cache'"
+  run install -d -o "$user" -g "$user" -m 750 "$root/runner" "$root/tools" "$root/tools/bin" "$cache" "$cache/sccache" "$cache/target" "$root/home"
   run sh -c ": >> '$root/runner.log'; chown '$user:$user' '$root/runner.log'"
   # unlocked while this runs; locked again below
   run sh -c "[ ! -f '$root/runner/.env' ] || chflags noschg '$root/runner/.env'"
@@ -179,7 +186,7 @@ if [ "$daemon" = 1 ]; then
   fi
   [ "$apply" != 1 ] || cd /   # the account cannot read the directory this was started in
 else
-  run mkdir -p "$root/hooks" "$root/runner" "$root/tools/bin" "$root/cache/sccache" "$root/cache/target" "$root/home" "$HOME/Library/LaunchAgents"
+  run mkdir -p "$root/hooks" "$root/runner" "$root/tools/bin" "$cache/sccache" "$cache/target" "$root/home" "$HOME/Library/LaunchAgents"
 fi
 # shellcheck disable=SC2016  # a script for sh -c: its $1..$3 are its own
 fetch='set -eu; url=$1; sha=$2; out=$3; [ -f "$out" ] && [ "$(shasum -a 256 "$out" | cut -d" " -f1)" = "$sha" ] && exit 0; curl -sSfLo "$out" "$url"; [ "$(shasum -a 256 "$out" | cut -d" " -f1)" = "$sha" ] || { rm -f "$out"; echo "sha256 mismatch: $url" >&2; exit 1; }'
@@ -188,7 +195,7 @@ as_ci sh -c "[ -x '$root/runner/run.sh' ] || tar -xzf '$root/tools/runner.tgz' -
 as_ci sh -c "$fetch" fetch "https://github.com/mozilla/sccache/releases/download/v$SCCACHE_V/sccache-v$SCCACHE_V-aarch64-apple-darwin.tar.gz" "$SCCACHE_SHA" "$root/tools/sccache.tgz"
 as_ci sh -c "tar -xzf '$root/tools/sccache.tgz' -C '$root/tools' && install -m 755 '$root/tools/sccache-v$SCCACHE_V-aarch64-apple-darwin/sccache' '$root/tools/bin/sccache'"
 if [ "$role" = ci ]; then
-  as_ci env "RUSTUP_HOME=$root/cache/rustup" "CARGO_HOME=$root/cache/cargo" sh -c "[ -x '$root/cache/cargo/bin/rustup' ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable"
+  as_ci env "RUSTUP_HOME=$cache/rustup" "CARGO_HOME=$cache/cargo" sh -c "[ -x '$cache/cargo/bin/rustup' ] || curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal --default-toolchain stable"
 fi
 for f in runner-guard.sh job-completed.sh; do run install -m 555 "$stage/hooks/$f" "$root/hooks/$f"; done
 run install -m 444 "$stage/hooks/runner-guard.roles" "$root/hooks/runner-guard.roles"
