@@ -141,6 +141,12 @@ impl Agents {
         let short = ty.rsplit('.').next().unwrap_or(""); let run_key = |id: &Value| format!("{}|{}", ipc::pro_of(&routed), id.as_str().map(String::from).unwrap_or_else(|| id.to_string()));
         if short == "StopSimulation" && sim_runs().lock().unwrap().get(&run_key(&msg["run_id"])).map(String::as_str) != Some(thread) {
             return Err("StopSimulation stops a run this thread started (its run_id, from RunSimulation): this one is not this thread's. The person stops any run in KiCad's Simulator".into()) }
+        // a library write this KiCad would save broken (every way an agent sends one comes through here)
+        let to = &routed;
+        crate::files::kicad::libguard::refused(|ty, msg| async move {
+            let v = if beside { ipc::kicad_ipc_beside(&self.hub, Some(thread), to, ty, msg).await? } else { ipc::kicad_ipc_in(&self.hub, Some(thread), to, ty, msg).await? };
+            Ok(edit_message(v))
+        }, ty, &msg).await?;
         let v = if beside { ipc::kicad_ipc_beside(&self.hub, Some(thread), &routed, ty, msg).await? } else { ipc::kicad_ipc_in(&self.hub, Some(thread), &routed, ty, msg).await? };
         if short == "RunSimulation" && !v["message"]["run_id"].is_null() { let mut m = sim_runs().lock().unwrap(); if m.len() > 512 { m.clear() } m.insert(run_key(&v["message"]["run_id"]), thread.to_string()); }
         // a saved document is committed straight to main
