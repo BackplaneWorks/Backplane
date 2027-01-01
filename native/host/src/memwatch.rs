@@ -599,7 +599,8 @@ mod tests {
         w.hear(b.as_raw_fd(), 5, libc::EPOLLPRI).unwrap(); w.wait(0); assert!(w.said.is_empty(), "quiet");
         assert_eq!(unsafe { libc::send(a.as_raw_fd(), b"x".as_ptr() as *const libc::c_void, 1, libc::MSG_OOB) }, 1); w.wait(5000); assert_eq!(w.said, [5]);
         w.said.clear(); Watch::drop_fd(w.ep, b.as_raw_fd()); w.wait(0); assert!(w.said.is_empty(), "given back");
-        let f = std::fs::File::open("/proc/self/exe").unwrap(); assert!(w.hear(f.as_raw_fd(), 6, libc::EPOLLPRI).is_err(), "a file with no events is refused: its scope is polled");
+        // (never on a disk: on a build box whose home was still FUSE, epoll took the test program itself, 1 Jan)
+        let f = std::fs::File::open("/proc/self/status").unwrap(); assert!(w.hear(f.as_raw_fd(), 6, libc::EPOLLPRI).is_err(), "a file with no events is refused: its scope is polled");
     }
     #[test] fn a_process_going_down_is_seen_in_its_status() {
         let st = |state: &str, rss: &str, pnd: &str| format!("Name:\tpython3\nState:\t{state}\n{rss}SigPnd:\t0000000000000000\nShdPnd:\t{pnd}\n");
