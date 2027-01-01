@@ -309,6 +309,27 @@ async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     assert!(e.as_ref().is_err_and(|e| e.contains("unsaved edits of board.kicad_pcb")), "{e:?}");
     ag.shutdown();
 }
+/// The Desktop's editor cannot listen where something else is, so nobody can ask it for unsaved edits: an agent's write stops, with the reason,
+/// and the file stays as it is. On a Mac this runs as the hub does there, without XDG_RUNTIME_DIR.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")] async fn an_editor_that_cannot_be_asked_keeps_agents_from_the_files() {
+    use crate::files::kicad::embed;
+    let bin = dir("sg-ask-bin"); script(&bin, "claude", DOER); let full = board(20); let f2 = full.clone();
+    let (_hub, ag, _home, work) = start("sg-ask", move |w| {
+        std::fs::write(w.join("board.kicad_pcb"), &f2).unwrap(); std::fs::write(w.join("board.kicad_pro"), "{}").unwrap(); base_log(w, 1, "")
+    }, |_| Cli::standin(&bin)).await;
+    let real = std::fs::canonicalize(&work).unwrap(); let (pro, pcb) = (real.join("board.kicad_pro").to_string_lossy().into_owned(), real.join("board.kicad_pcb").to_string_lossy().into_owned());
+    // (a Linux session without the folder has no such editor at all)
+    let Some(sock) = embed::editor_socket_for_test(&pro) else { assert!(!cfg!(target_os = "macos"), "a Mac always has the folder"); return ag.shutdown() };
+    assert!(embed::cannot_ask(&pro).is_none(), "no editor: agents write");
+    struct Gone(std::path::PathBuf); impl Drop for Gone { fn drop(&mut self) { let _ = std::fs::remove_file(&self.0); } }
+    std::fs::write(&sock, "").unwrap(); let _gone = Gone(sock);
+    let e = ag.doc_gate(T1, &pcb).await; assert!(e.as_ref().is_err_and(|e| e.contains("Nothing was changed") && e.contains("unsaved edits")), "{e:?}");
+    let (ok, res) = ag.tool_kicad_edit(T1, &json!({"path": pcb, "ops": [{"delete": {"kind": "track", "net": "GND"}}], "check": false, "show": false})).await;
+    assert!(!ok && res.to_string().contains("cannot tell whether the person has unsaved edits"), "{res}");
+    assert_eq!(std::fs::read_to_string(work.join("board.kicad_pcb")).unwrap(), full);
+    ag.shutdown();
+}
 /// End-to-end `kicad_edit` full rip-up / large deletion: succeeds without refusal, records a pre-edit git snapshot before deleting,
 /// commits the post-save board to main via `commit_design`, and leaves rollback one git commit away.
 #[tokio::test(flavor = "multi_thread")] async fn kicad_edit_large_deletion_succeeds_and_commits_pre_and_post_edit_snapshots() {

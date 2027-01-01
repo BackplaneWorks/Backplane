@@ -1832,6 +1832,7 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
     if !gui_first && !beside && !pro.is_empty() && super::embed::gui_route(&pro).is_some() && !headless_active(&pro).await {
         return Err(HEADLESS_BESIDE_EDITOR.into())
     }
+    if !is_read(ty) && !is_sim(ty) { if let Some(why) = super::embed::cannot_ask(&pro) { return Err(why) } }
     if let Some(gui) = (gui_first && !pro.is_empty()).then(|| super::embed::gui_route(&pro)).flatten() {
         let plain = check_gui(ty, path, &pro, &msg, &gui.caps);
         if !plain.is_empty() { return Err(plain) }

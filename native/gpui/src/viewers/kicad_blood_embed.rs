@@ -157,31 +157,20 @@ fn canonical_project(project: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
+#[path = "../../../ecad_socket.rs"]
+mod ecad_socket;
+
+#[cfg(unix)]
 fn socket(project: &Path) -> Option<PathBuf> {
-    use std::os::unix::{
-        ffi::OsStrExt,
-        fs::{DirBuilderExt, FileTypeExt, MetadataExt},
-        net::UnixStream,
+    use std::os::unix::{ffi::OsStrExt, fs::FileTypeExt, net::UnixStream};
+    let dir = match ecad_socket::folder(true) {
+        Ok(dir) => dir?,
+        // The hub finds the same, and keeps agents from the files.
+        Err(why) => {
+            eprintln!("GPUI_LOG {}", serde_json::json!({"kicad_blood": "no socket", "why": why}));
+            return None;
+        }
     };
-    let runtime = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
-    if !runtime.is_absolute() {
-        return None;
-    }
-    let dir = runtime.join("backplane-blood");
-    let private = |path: &Path| {
-        path.symlink_metadata().is_ok_and(|m| {
-            m.is_dir() && m.mode() & 0o077 == 0 &&
-            // SAFETY: geteuid has no arguments or preconditions.
-            m.uid() == unsafe { libc::geteuid() }
-        })
-    };
-    if !private(&runtime) {
-        return None;
-    }
-    let _ = std::fs::DirBuilder::new().mode(0o700).create(&dir);
-    if !private(&dir) {
-        return None;
-    }
     let hash = project_hash(project.as_os_str().as_bytes());
     let path = dir.join(format!("{hash:016x}.sock"));
     // The bridge removes stale sockets on startup. Never replace another

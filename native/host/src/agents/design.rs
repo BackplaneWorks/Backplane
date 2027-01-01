@@ -768,10 +768,12 @@ impl Agents {
     pub async fn doc_gate(&self, thread: &str, doc: &str) -> Result<(), String> {
         if crate::copy::on() || !kc::is_document(doc) { return Ok(()) }
         let pro = crate::files::kicad::ipc::known_pro(doc).await?;
-        if !pro.is_empty() && crate::files::kicad::embed::gui_route(&pro).is_some() {
-            if let Some(why) = crate::files::kicad::embed::file_edit_refused(&pro, doc) {
-                return Err(why);
-            }
+        if !pro.is_empty() {
+            let why = match crate::files::kicad::embed::gui_route(&pro) {
+                Some(_) => crate::files::kicad::embed::file_edit_refused(&pro, doc),
+                None => crate::files::kicad::embed::cannot_ask(&pro),
+            };
+            if let Some(why) = why { return Err(why) }
         }
         let name = kc::doc_lock(doc);
         match kc::write_blocked(&self.lock_get(&name).await, thread, &name, doc) { None => Ok(()), Some(why) => Err(why) }

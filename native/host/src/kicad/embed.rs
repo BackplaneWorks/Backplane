@@ -1712,6 +1712,14 @@ pub fn gui_route(pro: &str) -> Option<GuiRoute> {
     })
 }
 
+/// Why an agent may not write `pro`'s files although no editor of it is known: one may be open that cannot be asked about unsaved edits.
+pub fn cannot_ask(pro: &str) -> Option<String> {
+    if pro.is_empty() || gui_route(pro).is_some() { None } else { super::blood::cannot_ask(pro) }
+}
+
+#[cfg(all(test, unix))]
+pub fn editor_socket_for_test(pro: &str) -> Option<PathBuf> { super::blood::socket_for_test(pro) }
+
 /// If the project's GUI KiCad process has already exited before the actor recorded it, notify the embed actor at once.
 pub fn check_exited(pro: &str) {
     if let Some(r) = gui_route(pro) {
