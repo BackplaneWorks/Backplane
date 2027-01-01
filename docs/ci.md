@@ -77,7 +77,8 @@ cannot unhook the guard for the next.
 ## Keeping Linux CI hosts usable
 
 `up-ci.sh` gives its containers together `--cpu-pct` of the cores (75) and `--mem-pct` of the memory (40), at half the CPU weight of everything else, each with
-a memory limit of its own. sccache stays within `--sccache-gb`, and under `--min-free-gb` of free disk a runner drops its `target/` directories after the job.
+a memory limit of its own. sccache stays within `--sccache-gb`, and under `--min-free-gb` of free disk a runner drops its `target/` directories after the job. A build also waits for that much room before it starts, up to 15 minutes, and
+then fails with the reason (`.github/actions/rust-env`).
 The rest of this section is `setup-linux.sh`, the same thing as systemd units.
 
 All Linux runners run in `bpci.slice` (`setup-linux.sh` writes it; `systemd-analyze verify` checks the units before anything is installed):
