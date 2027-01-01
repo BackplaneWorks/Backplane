@@ -592,12 +592,15 @@ async function buildInto(outDir: string): Promise<void> {
   if (existsSync(kicadEditorEntry)) {
     const kicadEditorSources = [
       kicadEditorEntry,
+      join(SRC_DIR, "viewers/board3d.ts"),
       join(SRC_DIR, "viewers/sexcrandr.ts"),
       join(SRC_DIR, "viewers/studio-live.ts"),
     ].filter(existsSync);
     // the studio asks for a phase's words by its name
     const studioKeys = Object.keys(parseMsg(join(I18N_DIR, "en.msg"))).filter((k) => k.startsWith("sexcrandr."));
-    builds.push([[kicadEditorEntry], buildI18nBundle([...new Set([...literalI18nKeys(kicadEditorSources), ...studioKeys])].sort()).source]);
+    builds.push([[kicadEditorEntry], buildI18nBundle([...new Set([...literalI18nKeys(kicadEditorSources), ...studioKeys])].sort()).source,
+      // (the language is the app's, which the person may have set apart from the browser's)
+      [sharedPlugin("backplane-kicad-editor-shared", USAGE_SHARED)]]);
   }
   if (existsSync(solid3dEntry)) {
     builds.push([[solid3dEntry], buildI18nBundle(literalI18nKeys([solid3dEntry])).source]);
@@ -622,7 +625,7 @@ async function buildInto(outDir: string): Promise<void> {
   }
   // a name a lazy chunk imports and app.js does not export would stop it from loading in the browser
   const given = new Set([...readFileSync(join(assetsDir, "app.js"), "utf8").matchAll(/export\s*\{([^}]*)\}/g)].flatMap((m) => m[1].split(",").map((x) => x.trim().split(/\s+as\s+/).pop())));
-  for (const chunk of ["viewer-pane.js", "mark-hand.js", "settings.js", "mgmt.js", "swarm.js", "addproject.js", "onboard.js", "usage-popover.js"]) {
+  for (const chunk of ["viewer-pane.js", "kicad-editor.js", "mark-hand.js", "settings.js", "mgmt.js", "swarm.js", "addproject.js", "onboard.js", "usage-popover.js"]) {
     for (const m of readFileSync(join(assetsDir, chunk), "utf8").matchAll(/import\s*\{([^}]*)\}\s*from\s*"\.\/app\.js"/g)) {
       const missing = m[1].split(",").map((x) => x.trim().split(/\s+as\s+/)[0]).filter((n) => !given.has(n));
       if (missing.length) { console.error(`${chunk} imports from app.js what it does not export: ${missing.join(", ")}`); process.exit(1); }

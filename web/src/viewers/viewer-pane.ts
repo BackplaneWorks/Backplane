@@ -801,69 +801,41 @@ export function mountViewerPane(
     solidBarEl.hidden = !show;
     if (!show) return;
     if (solidBarEl.childElementCount > 0) return;
-    for (const preset of SOLID_VIEW_PRESETS) {
+    const add = (id: string, label: string, act: () => void, title = ""): HTMLButtonElement => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "bp-v-btn";
-      btn.textContent = preset.label;
-      btn.setAttribute("data-testid", `solid-view-${preset.id}`);
-      btn.addEventListener("click", () => {
-        solid3d?.setView(preset.id);
-      });
+      btn.textContent = label;
+      if (title) btn.title = title;
+      btn.setAttribute("data-testid", "solid-" + id);
+      btn.addEventListener("click", act);
       solidBarEl.append(btn);
-    }
-    const wireBtn = document.createElement("button");
-    wireBtn.type = "button";
-    wireBtn.className = "bp-v-btn";
-    wireBtn.textContent = "Wire";
-    wireBtn.title = "Toggle wireframe (Off / Overlay / Wireframe only)";
-    wireBtn.setAttribute("data-testid", "solid-wire");
-    const syncWireBtn = () => {
-      const m = solid3d?.getWireframe() ?? "off";
-      wireBtn.textContent = m === "off" ? "Wire" : m === "overlay" ? "Wire+" : "Wireframe";
-      wireBtn.classList.toggle("is-active", m !== "off");
+      return btn;
     };
-    wireBtn.addEventListener("click", () => {
+    for (const preset of SOLID_VIEW_PRESETS) add("view-" + preset.id, preset.label, () => solid3d?.setView(preset.id));
+    const sync = () => {
+      const wire = solid3d?.getWireframe() ?? "off";
+      wireBtn.textContent = wire === "off" ? "Wire" : wire === "overlay" ? "Wire+" : "Wireframe";
+      wireBtn.classList.toggle("is-active", wire !== "off");
+      const shade = solid3d?.getShading() ?? "studio";
+      shadeBtn.textContent = shade === "studio" ? "Studio" : shade === "clay" ? "Clay" : "Normals";
+      shadeBtn.classList.toggle("is-active", shade !== "studio");
+    };
+    const wireBtn = add("wire", "Wire", () => {
       solid3d?.cycleWireframe();
-      syncWireBtn();
-    });
-
-    const shadeBtn = document.createElement("button");
-    shadeBtn.type = "button";
-    shadeBtn.className = "bp-v-btn";
-    shadeBtn.textContent = "Studio";
-    shadeBtn.title = "Cycle shading (Studio PBR / Clay / Normals)";
-    shadeBtn.setAttribute("data-testid", "solid-shade");
-    const syncShadeBtn = () => {
-      const m = solid3d?.getShading() ?? "studio";
-      shadeBtn.textContent = m === "studio" ? "Studio" : m === "clay" ? "Clay" : "Normals";
-      shadeBtn.classList.toggle("is-active", m !== "studio");
-    };
-    shadeBtn.addEventListener("click", () => {
+      sync();
+    }, "Toggle wireframe (Off / Overlay / Wireframe only)");
+    const shadeBtn = add("shade", "Studio", () => {
       solid3d?.cycleShading();
-      syncShadeBtn();
-    });
-
-    const resetBtn = document.createElement("button");
-    resetBtn.type = "button";
-    resetBtn.className = "bp-v-btn";
-    resetBtn.textContent = "Reset";
-    resetBtn.title = "Reset view, wireframe, and shading";
-    resetBtn.setAttribute("data-testid", "solid-reset");
-    resetBtn.addEventListener("click", () => {
+      sync();
+    }, "Cycle shading (Studio PBR / Clay / Normals)");
+    add("reset", "Reset", () => {
       solid3d?.setWireframe("off");
       solid3d?.setShading("studio");
       solid3d?.fit();
-      syncWireBtn();
-      syncShadeBtn();
-    });
-
-    const snapBtn = document.createElement("button");
-    snapBtn.type = "button";
-    snapBtn.className = "bp-v-btn";
-    snapBtn.textContent = "Snap view";
-    snapBtn.setAttribute("data-testid", "solid-snap");
-    snapBtn.addEventListener("click", () => {
+      sync();
+    }, "Reset view, wireframe, and shading");
+    add("snap", "Snap view", () => {
       if (!solid3d) return;
       void solid3d.snapPng().then((blob) => {
         if (!blob) return;
@@ -876,7 +848,6 @@ export function mountViewerPane(
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       });
     });
-    solidBarEl.append(wireBtn, shadeBtn, resetBtn, snapBtn);
   }
 
   async function applyHistorySelection(): Promise<void> {
@@ -1982,9 +1953,13 @@ export function mountViewerPane(
 
   /** SexyRendr asked for from another page: the choice, also for a board whose render was cancelled. */
   async function openSexy(pcb: string): Promise<void> {
-    const thread = threadId;
-    if (pcb) await loadKicadEditorMod().then(mod => mod.chooseSexy(thread, pcb), () => {});
-    if (thread !== threadId || !page) return;
+    const gen = watchGen;
+    if (pcb) {
+      const mod = await loadKicadEditorMod().catch(e => String(e));
+      if (gen !== watchGen) return;
+      if (typeof mod === "string") return setBanner(mod, true);
+      mod.chooseSexy(threadId, pcb);
+    }
     if (api.openStudio && pcb) api.openStudio(pcb);
     else {
       page = "3d";

@@ -7,7 +7,10 @@ import { bloodLayerIndexAndColor, decodeBloodFfiSceneFrame } from "./cbor";
 import { isImeEvent, shortcutKey } from "../dom";
 export { decodeBloodFfiSceneFrame };
 export { board3d, chooseSexy } from "./board3d";
-import { t } from "../i18n";
+import { addWords, t } from "../i18n";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore virtual module injected by web/build.ts: the words of this chunk, in the app's language
+import { CATALOGS } from "virtual:i18n";
 import type { HubClient } from "../ws";
 import { kicadIcon, type KicadIconName } from "./kicad-icons";
 import {
@@ -28,6 +31,8 @@ import {
 } from "./plot2d";
 import css from "./kicad-editor.css" with { type: "text" };
 import { drawReviewCallouts, resolveReviewFocus, type ResolvedReviewFocus, type ReviewFocusSpec } from "./review-focus";
+
+addWords(CATALOGS);
 
 export type KicadDocKind = "pcb" | "schematic";
 
