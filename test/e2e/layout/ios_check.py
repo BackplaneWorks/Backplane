@@ -17,6 +17,8 @@ def to_tree(snap):
     W, H = snap['screen']; nodes = []
     def walk(e, parent):
         f = e.get('frame') or [0, 0, 0, 0]; t = e.get('type', '')
+        # iOS owns the software keyboard's keys and buttons. Keep measuring the app's composer above it.
+        if t == 'keyboard': return
         # a container that merges its children's label (a cell, a button holding a staticText) carries the text itself: android_check skips a text node inside its ancestor's box
         label = (e.get('label') or '').strip()
         node = {'cls': t, 'pkg': PKG, 'text': label if t in TEXT and label else '', 'rid': e.get('id', ''), 'b': [round(f[0]), round(f[1]), round(f[0] + f[2]), round(f[1] + f[3])],
@@ -48,4 +50,7 @@ if __name__ == '__main__':
     assert R(S(E('scrollView', [0, 0, 390, 844], kids=[E('staticText', [16, 820, 100, 30], 'a row below the fold')]))) == []
     assert R(S(E('button', [10, 10, 200, 44], 'Row title', kids=[E('staticText', [16, 20, 100, 20], 'Row title')]))) == []
     assert R(S(E('staticText', [16, 60, 100, 20], 'x'), scr=(390, 844))) == []
+    system = E('keyboard', [0, 550, 390, 294], kids=[E('key', [0, 563, 32, 40], 'Q'), E('button', [0, 820, 30, 40], 'Dictate')])
+    assert R(S(system)) == []
+    assert R(S(E('button', [10, 482, 32, 32], 'Send'), system)) == ['touch']
     print('ios_check.py: self-test ok')
