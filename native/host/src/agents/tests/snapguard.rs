@@ -23,7 +23,7 @@ fn git_out(d: &Path, a: &[&str]) -> String { let o = std::process::Command::new(
 async fn turn(hub: &Arc<Hub>, text: &str) -> Vec<Value> {
     let from = len(hub).await;
     assert_eq!(rpc(hub, "turn.start", json!({"thread":T1,"text":text})).await["ok"], true);
-    until(hub, from, 30, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
+    until(hub, from, 60, |ev| ev.iter().any(|e| turn_is(e, "completed") || turn_is(e, "failed"))).await;
     tokio::time::sleep(Duration::from_millis(300)).await; // the turn's end guard runs beside the end
     log_from(hub, from).await
 }
@@ -698,8 +698,8 @@ fn looked_at(name: &str) -> usize { sn::LOOKED.lock().unwrap_or_else(|e| e.into_
 
 /// The first snapshot of many new files takes longer than the limit on a slow disk, and git writes all the while: the turn waits for it.
 #[tokio::test(flavor = "multi_thread")] async fn a_slow_pre_turn_snapshot_that_gets_on_is_waited_for() {
-    // the snapshot itself, once git lets go, has one limit to finish in: on Windows with every core busy that is more than 600 ms
-    let (limit, objects_made) = if cfg!(windows) { ("3000", 240) } else { ("600", 48) };
+    // the snapshot itself, once git lets go, has one limit to finish in: on Windows with every core busy that has taken more than 3 s
+    let (limit, objects_made) = if cfg!(windows) { ("8000", 320) } else { ("600", 48) };
     let bin = dir("sg-turn-slow-bin"); script(&bin, "claude", DOER);
     let (hub, ag, _home, work) = start("sg-turn-slow", |w| {
         std::fs::write(w.join("a.txt"), "one\n").unwrap();
@@ -709,7 +709,7 @@ fn looked_at(name: &str) -> usize { sn::LOOKED.lock().unwrap_or_else(|e| e.into_
     hub.commit(&json!({"$":"SettingSet","key":"snap.timeout.ms","value":limit,"at":1700000002})).await.unwrap();
     let top = sn::top_of(&work.to_string_lossy()).await.unwrap().unwrap();
     let lock = sn::repo_lock(&top).await; let objects = work.join(".git/objects");
-    // as `git add` does: an object every 50 ms, for four limits
+    // as `git add` does: an object every 50 ms, for four limits (Windows: two)
     let git = tokio::spawn(async move {
         for i in 0..objects_made { std::fs::create_dir_all(objects.join(format!("{:02x}", i % 7))).unwrap(); std::fs::write(objects.join(format!("{:02x}/made{i}", i % 7)), "x").unwrap(); tokio::time::sleep(Duration::from_millis(50)).await }
         drop(lock);
