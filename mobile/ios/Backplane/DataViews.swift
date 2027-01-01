@@ -3254,14 +3254,35 @@ struct DataThreadView: View {
     }
 
     private var activityLine: AnyView {
+        guard !ChatDirection.badge, let line = activity else { return AnyView(EmptyView()) }
+        return AnyView(line.padding(.horizontal, 8).background(Kit.ground))
+    }
+
+    /// What is going on beside the words, drawn as a line over the composer or as a badge in it.
+    private var activity: ConversationActivityLine? {
         let facts = activityFacts
-        guard let activity = ConversationActivity(facts) else { return AnyView(EmptyView()) }
+        guard let activity = ConversationActivity(facts) else { return nil }
         let pm = DPlanMode.effective(for: thread)
-        return AnyView(ConversationActivityLine(activity: activity, facts: facts, planWord: pm.map(planPhaseLabel) ?? "", planTint: planModeTint(pm), act: lineAct(activity.lead)) { kind in
+        return ConversationActivityLine(activity: activity, facts: facts, planWord: pm.map(planPhaseLabel) ?? "", planTint: planModeTint(pm), act: lineAct(activity.lead)) { kind in
             if kind == .asks, let ask = list.last(where: { $0.ask?.isOpen == true }) { findGo = ask.id } else { tray = kind }
         }
-        .padding(.horizontal, 8)
-        .background(Kit.ground))
+    }
+
+    /// The model, and in the badge direction what is going on beside it.
+    private var dockModel: AnyView? {
+        let model = shape.model == .chip ? AnyView(modelButton.dChromeCap().layoutPriority(1)) : shape.model == .mark ? AnyView(modelIcon) : nil
+        guard ChatDirection.badge, let line = activity else { return model }
+        return AnyView(HStack(spacing: 0) { if let model { model }; line.badge })
+    }
+    /// In the badge direction the one press that settles it stands before the mic, while nothing is written.
+    private func dockButtons(planPrimary: Bool) -> AnyView {
+        let buttons = composerButtons(planPrimary: planPrimary)
+        guard ChatDirection.badge, draftBlank, let act = activity?.act else { return buttons }
+        return AnyView(HStack(spacing: 0) {
+            Button(act.label, action: act.run).buttonStyle(.plain).font(Kit.TypeRole.meta.weight(.semibold)).foregroundStyle(Kit.accent)
+                .frame(minWidth: Kit.touch).dTapArea(height: ComposerShape.item).fixedSize().dChromeCap().accessibilityIdentifier(act.id)
+            buttons
+        })
     }
 
     private func traySheet(_ part: ConversationActivity.Kind) -> some View {
@@ -3310,9 +3331,9 @@ struct DataThreadView: View {
             tint: planActive ? planModeTint(pm) : nil,
             above: composerAbove,
             plus: plusMenu(pm, planActive: planActive, borderColor: planModeTint(pm)),
-            model: shape.model == .chip ? AnyView(modelButton.dChromeCap().layoutPriority(1)) : shape.model == .mark ? AnyView(modelIcon) : nil,
+            model: dockModel,
             field: draftField(typing || dense ? .compact : .regular),
-            buttons: composerButtons(planPrimary: planPrimary),
+            buttons: dockButtons(planPrimary: planPrimary),
             expand: draftIsLong ? { rowField.view = ComposerHandle.view; fullDraft = true } : nil
         )
         .padding(.horizontal, 8).padding(.bottom, typing ? 4 : 6).padding(.top, 2)

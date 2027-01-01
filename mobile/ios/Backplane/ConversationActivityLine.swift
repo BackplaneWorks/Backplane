@@ -115,4 +115,11 @@ struct ConversationActivityLine: View {
         .font(Kit.TypeRole.meta.weight(.medium)).foregroundStyle(tint(kind))
         .frame(minWidth: Kit.touch).dTapArea(height: ComposerShape.line)
     }
+
+    /// The same facts as one badge (ChatDockB.swift).
+    var badge: ConversationBadge {
+        let kinds = [activity.lead] + activity.rest
+        return ConversationBadge(symbol: symbol(activity.lead), tint: tint(activity.lead), count: kinds.reduce(0) { $0 + count($1) },
+                                 spoken: kinds.map(spoken).joined(separator: ", ")) { open(activity.lead) }
+    }
 }
