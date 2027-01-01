@@ -674,7 +674,7 @@ pub fn tools(app: &mut Backplane, has_page: bool, cx: &mut Context<Backplane>) -
         let page_rail = super::projects::page_rail(&app.data, app.project_page.as_deref(), &app.selected, t["viewer"]["rail"].is_array()).map(|r| json!({"rail": r}));
         let rv = page_rail.as_ref().unwrap_or(&t["viewer"]);
         let pages: Vec<_> = if bot_room { Vec::new() } else {
-            crate::ui::rail_rows(rv, false).into_iter().filter(|r| r.state != "disabled" && !r.fold && r.group != "tools" && !crate::ui::rail_row_hidden(r.group) && !matches!(r.id, "terminal" | "split")).collect()
+            crate::ui::rail_rows(rv, false).into_iter().filter(|r| r.state != "disabled" && !r.fold && r.under.is_empty() && r.group != "tools" && !crate::ui::rail_row_hidden(r.group) && !matches!(r.id, "terminal" | "split")).collect()
         };
         if !pages.is_empty() {
             row = row.child(sep(&l));
@@ -692,6 +692,9 @@ pub fn tools(app: &mut Backplane, has_page: bool, cx: &mut Context<Backplane>) -
     }
     row = row.child(div().flex_1());
     if st["kicad_busy"] == true { row = row.child(div().text_color(l.c("dim")).child(trs("KiCad is working…"))); }
+    if !on_show(app, "thread") {
+        row = row.child(button(cx, &l, "agent-open", Some("message-square"), "Agent", "The thread", "", false, "ui:thread")); // i18n-ok: drawn through trs
+    }
     if !has_page {
         row = row.child(button(cx, &l, "term", Some("terminal"), "Terminal", "Terminal", &crate::keys::hint(&app.local, "terminal"), app.screens.term.open, "ui:terminal")); // i18n-ok: drawn through trs
     }
@@ -1276,10 +1279,12 @@ fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)],
             continue
         }
         let badge = super::mgmt::badge(&app.screens.mgmt.data(id));
-        let mut t = tab(l, tag, icon, label, on, g.tabs.first() == Some(id)).child(spot(app, id)).when(faint, |d| d.opacity(0.45)).on_mouse_down(MouseButton::Left, press_tab(id.clone(), cx)).on_mouse_down(MouseButton::Middle, cx.listener({ let id = id.clone(); move |this, _, _, cx| { cx.stop_propagation(); close(this, &id, cx) } }))
+        let closable = !matches!(id.as_str(), "thread" | "projects"); // i18n-ok: panel ids (fold with chevron or toggle in Window menu)
+        let mut t = tab(l, tag, icon, label, on, g.tabs.first() == Some(id)).child(spot(app, id)).when(faint, |d| d.opacity(0.45)).on_mouse_down(MouseButton::Left, press_tab(id.clone(), cx))
+            .when(closable, |d| d.on_mouse_down(MouseButton::Middle, cx.listener({ let id = id.clone(); move |this, _, _, cx| { cx.stop_propagation(); close(this, &id, cx) } })))
             .children(badge.map(|(n, tone)| div().relative().flex_none().text_color(l.c(tone)).font_weight(FontWeight::BOLD).child(n)));
         if id == "thread" { t = t.on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, cx| { let items = this.title_menu(); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })); }
-        if on { t = t.pr(px(5.)).child(mini(l, format!("close:{id}"), "x", "Close (it is in the Window menu)", name).relative().size(l.h(16.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); close(this, &close_id, cx) }))); } // i18n-ok: drawn through trs
+        if on && closable { t = t.pr(px(5.)).child(mini(l, format!("close:{id}"), "x", "Close (it is in the Window menu)", name).relative().size(l.h(16.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); close(this, &close_id, cx) }))); } // i18n-ok: drawn through trs
         row = row.child(t);
     }
     if g.upright { return row.child(div().flex_1()).into_any_element() }

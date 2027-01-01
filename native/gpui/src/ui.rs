@@ -1839,7 +1839,7 @@ impl Render for Backplane {
             let menu = { let mut items = crate::screens::head::dropped_items(thread, self.screens.head.dropped.get()); items.extend(crate::screens::tools::context_items(thread)); cx.listener(move |this: &mut Self, e: &MouseDownEvent, _, cx| { if !items.is_empty() { this.ctx_open(e.position, items.clone(), cx); } }) };
             if head.one { top_mid = Some(with_rect(div().id("thread-head-top"), || "pane-row-reference".into()).flex_1().min_w_0().h(crate::scale::tpx(crate::screens::head::ROW_H)).overflow_hidden().flex().items_center().mx(px(crate::screens::head::GAP)).on_mouse_down(MouseButton::Right, menu).child(st).child(sh::drags(div().id("head-drag")).flex_1().h_full().min_w(px(crate::screens::head::GAP))).child(tl).into_any_element()); }
             else {
-                let shell_title = shell.then(|| {
+                let shell_title = (shell && shell_thread.map_or(true, |r| r.w >= 460. * crate::scale::s())).then(|| {
                     let t = string(thread, "title");
                     div().flex().items_center().min_w_0().max_w(crate::scale::tpx(240.)).pl_3().gap_1().text_size(crate::scale::tpx(12.))
                         .child(div().id("shell-thread-title").min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).text_color(c("text")).cursor_pointer().child(t)

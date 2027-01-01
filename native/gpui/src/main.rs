@@ -748,7 +748,7 @@ impl Backplane {
     /// A project's name was clicked: its page (its threads, a New thread button) opens in the main area, at once, from what the sidebar holds; the folder's goal and notes,
     /// parts and boards follow when the hub answers (screens::projects::ask_home).
     /// A viewer open beside it follows: it shows this project's page of the same kind, not the last thread's (projects::page_view).
-    pub fn open_project(&mut self,pid:String,cx:&mut Context<Self>){screens::projects::ask_home(self,&pid);
+    pub fn open_project(&mut self,pid:String,cx:&mut Context<Self>){if self.screens.shell.on && !screens::shell::on_show(self, "thread") { screens::shell::show(self, "thread", cx); } screens::projects::ask_home(self,&pid);
         let key=screens::projects::nav_key(&self.data,&pid);
         if !key.is_empty(){self.go("project-page",key,cx);}
         let follow=screens::viewer::is_open(&self.data["thread"]).then(||screens::viewer::active_kind(&self.data["thread"]["viewer"],None)).and_then(|k|screens::projects::page_view(&self.data,Some(&pid),&self.selected,&k));
@@ -790,6 +790,7 @@ impl Backplane {
     /// An action for the hub from a click or key; one that goes somewhere (projects::leaves_page) closes the project's page first.
     pub fn go(&mut self,action:&str,value:String,cx:&mut Context<Self>){if action=="open-thread" {if !value.is_empty() {self.select_id(value,cx);} return} if screens::projects::leaves_page(action)&&self.project_page.take().is_some(){self.ui_epoch+=1;let restored=self.drafts.get(&self.selected).cloned().unwrap_or_default();self.screens.last_caret=restored.len();self.input.update(cx,|i,cx|i.set(restored,cx));}let _=self.tx.try_send(Command::Action(action.into(),value));cx.notify();}
     pub(crate) fn select_id(&mut self,id:String,cx:&mut Context<Self>) {let page_open=self.project_page.take().is_some();self.ui_epoch+=1;self.screens.panels.sub_view=None;
+        if self.screens.shell.on && !screens::shell::on_show(self, "thread") { screens::shell::show(self, "thread", cx); }
         let raw=id.rsplit_once('|').map_or(id.as_str(),|(_,id)|id).to_string();
         self.leave_refused_list(cx);
         // over a project's page the box held the page's text, not the thread's draft: the thread keeps its own

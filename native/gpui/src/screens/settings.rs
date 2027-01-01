@@ -2059,7 +2059,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                 .child(div().h(px(16.)).flex_shrink_0())));
     // (the dim backdrop lets a press through: a thread clicked while Settings is open shuts Settings and shows that thread, as 0.14 did;
     // the dialog itself takes its own presses)
-    Some(div().id("settings").absolute().inset_0().track_focus(focus).bg(gpui::hsla(0., 0., 0., 0.58)).flex().items_center().justify_center().p(px(fit.pad)).child(dialog).into_any_element())
+    Some(div().id("settings").absolute().inset_0().occlude().track_focus(focus).bg(gpui::hsla(0., 0., 0., 0.58)).flex().items_center().justify_center().p(px(fit.pad)).child(dialog).into_any_element())
 }
 
 /// A result of the search in the page area: the row's label with the page that holds it at the right (a page found by its name: its title alone),
