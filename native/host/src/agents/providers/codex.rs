@@ -3,16 +3,17 @@
 //! goes over stdin (`-`). On Windows, CreateProcessW caps the whole command line at 32,767 characters (os error 206); on Linux one argument
 //! may be at most 128 KiB (MAX_ARG_STRLEN) and all of them with the environment about 2 MiB, past which execve fails with E2BIG
 //! ("Argument list too long", os error 7), as a Bub turn with its memory and project index did when its instructions were an argument.
-use super::{Driver, Made, Reaction, TurnIn};
+use super::{codex_tier as tier, Driver, Made, Reaction, TurnIn};
 use serde_json::Value;
 use crate::agents::{codex as c, proc};
 
-pub struct CodexDriver { profile: Option<String>, profile_file: Option<proc::RunFile> }
+/// `tier`: how this turn gets its speed (codex_tier.rs); `forks`: the conversation it forks for it, until the new one has said its id
+pub struct CodexDriver { profile: Option<String>, profile_file: Option<proc::RunFile>, tier: tier::Plan, forks: String }
 impl CodexDriver {
-    pub fn new() -> Self { Self { profile: None, profile_file: None } }
-    fn extra(a: &TurnIn) -> Vec<String> { [a.mcp.codex_args.clone(), crate::mcpx::gen::codex_approve(&a.mcp.ids, &a.runtime), a.speed_args.clone(), if a.no_store { vec!["-c".into(), "mcp_oauth_credentials_store=\"file\"".into()] } else { vec![] }].concat() }
+    pub fn new() -> Self { Self { profile: None, profile_file: None, tier: Default::default(), forks: String::new() } }
+    fn extra(a: &TurnIn) -> Vec<String> { [a.mcp.codex_args.clone(), crate::mcpx::gen::codex_approve(&a.mcp.ids, &a.runtime), if a.no_store { vec!["-c".into(), "mcp_oauth_credentials_store=\"file\"".into()] } else { vec![] }].concat() }
     fn args_in<'a>(a: &'a TurnIn, extra: &'a [String]) -> c::ArgsIn<'a> {
-        c::ArgsIn { model: &a.model, session: &a.session, runtime: &a.runtime, effort: &a.effort, think: a.think, images: &a.images, mcp_url: &a.mcp_url, pcbparts: &a.pcbparts_url, prompt: &a.prompt, extra, denied: a.denied }
+        c::ArgsIn { model: &a.model, session: &a.session, fork: false, runtime: &a.runtime, effort: &a.effort, think: a.think, images: &a.images, mcp_url: &a.mcp_url, pcbparts: &a.pcbparts_url, prompt: &a.prompt, extra, denied: a.denied }
     }
 }
 impl Default for CodexDriver { fn default() -> Self { Self::new() } }
@@ -24,6 +25,8 @@ impl Driver for CodexDriver {
         let toml = c::profile_toml(&Self::args_in(a, &extra));
         let name = format!("bp-{}", proc::unique());
         let file = proc::RunFile::private_in(&dir, &format!("{name}.config.toml"), &toml).map_err(|e| format!("could not write Codex profile config: {e}"))?;
+        self.tier = tier::plan(&a.session, &a.speed_args, &dir);
+        self.forks = if self.tier.fork { a.session.clone() } else { String::new() };
         self.profile = Some(name);
         self.profile_file = Some(file);
         Ok(())
@@ -32,13 +35,23 @@ impl Driver for CodexDriver {
     /// and still nothing of variable size goes on the command line
     fn argv(&self, a: &TurnIn) -> Vec<String> {
         let extra = Self::extra(a);
-        c::args_with_profile(&Self::args_in(a, &extra), self.profile.as_deref().unwrap_or(""))
+        let mut v = c::args_with_profile(&c::ArgsIn { fork: self.tier.fork, ..Self::args_in(a, &extra) }, self.profile.as_deref().unwrap_or(""));
+        let at = v.len() - 1; v.splice(at..at, self.tier.args.iter().cloned()); v // ahead of the `-`
     }
     /// a remote server's secret headers (mcpx gen::codex: env_http_headers)
     fn env(&self, a: &TurnIn) -> Vec<(String, String)> { [a.mcp.codex_env.clone(), c::bearer_env(&a.mcp_url)].concat() }
     /// the prompt over stdin (`-`); never empty, as `codex exec -` refuses "No prompt provided via stdin"
     fn start(&mut self, a: &TurnIn) -> Vec<String> { vec![if a.text.is_empty() { " ".into() } else { a.text.clone() }] }
-    fn on_line(&mut self, line: &Value) -> Reaction { if line.is_object() { Reaction { send: vec![], shapes: vec![line.clone()] } } else { Reaction::default() } }
+    fn on_line(&mut self, line: &Value) -> Reaction {
+        if !line.is_object() { return Reaction::default() }
+        let mut line = line.clone();
+        if line["type"] == "thread.started" {
+            // (agents/codex.rs: where this turn's running totals go on from)
+            if !self.tier.totals.is_empty() { line["totals"] = Value::String(std::mem::take(&mut self.tier.totals)); }
+            if !self.forks.is_empty() { tier::made(line["thread_id"].as_str().unwrap_or(""), &self.tier.tier); line["forked_from"] = Value::String(std::mem::take(&mut self.forks)); }
+        }
+        Reaction { send: vec![], shapes: vec![line] }
+    }
     fn closes_stdin(&self) -> bool { true }
     fn speaks_first(&self) -> bool { true }
     fn take_files(&mut self) -> Vec<proc::RunFile> { self.profile_file.take().into_iter().collect() }

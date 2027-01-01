@@ -254,7 +254,7 @@ fn shipped() -> Value { serde_json::from_str(include_str!("../../mcpx/pcbparts.j
     assert_eq!(local(own).as_deref(), Some(at)); assert_eq!(local("http://127.0.0.1:4000/mcp/t1.9").as_deref(), Some("http://127.0.0.1:4000/mcp/t1.9/parts")); assert_eq!(local(""), None);
     assert_eq!((address(true, false, own), address(true, true, own), address(true, false, ""), address(false, false, own)), (at.into(), gen::PCBPARTS.to_string(), gen::PCBPARTS.to_string(), String::new()));
     for k in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "NODE_EXTRA_CA_CERTS"] { assert!(own_way(&|x| (x == k).then(|| "v".into())), "{k}") } assert!(!own_way(&|_| None) && !own_way(&|_| Some(" ".into())));
-    let a = codex::ArgsIn { model: "m", session: "", runtime: "auto", effort: "", think: false, images: &[], mcp_url: own, pcbparts: at, prompt: "P", extra: &[], denied: Default::default() };
+    let a = codex::ArgsIn { model: "m", session: "", fork: false, runtime: "auto", effort: "", think: false, images: &[], mcp_url: own, pcbparts: at, prompt: "P", extra: &[], denied: Default::default() };
     let t = codex::profile_toml(&a); assert!(t.contains("mcp_servers.pcbparts.url = \"http://127.0.0.1:4000/mcp/t1.9/parts\"\nmcp_servers.pcbparts.bearer_token_env_var = \"BACKPLANE_MCP_BEARER_TOKEN\"\n") && !t.contains("KEY"), "{t}");
     let t = codex::profile_toml(&codex::ArgsIn { pcbparts: gen::PCBPARTS, ..a }); assert!(t.contains("mcp_servers.pcbparts.url = \"https://pcbparts.dev/mcp\"\nmcp_servers.pcbparts.default_tools"), "the hub's key is never sent to the service: {t}");
 }

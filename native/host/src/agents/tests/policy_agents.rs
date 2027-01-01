@@ -10,7 +10,7 @@ fn turn(runtime: &str, denied: Denied) -> TurnIn { TurnIn { thread: "t1".into(),
 fn words(v: &[String]) -> String { v.join(" ") }
 
 #[test] fn codex_loses_what_the_policy_takes_in_every_mode() {
-    let of = |runtime: &str, session: &str, denied| { let a = codex::ArgsIn { model: "", session, runtime, effort: "", think: false, images: &[], mcp_url: "http://m", pcbparts: "", prompt: "", extra: &[], denied };
+    let of = |runtime: &str, session: &str, denied| { let a = codex::ArgsIn { model: "", session, fork: false, runtime, effort: "", think: false, images: &[], mcp_url: "http://m", pcbparts: "", prompt: "", extra: &[], denied };
         (words(&codex::args_with_profile(&a, "p")), codex::profile_toml(&a)) };
     // no policy: the bytes of before
     assert_eq!(of("full-access", "", NONE).0, "exec -p p --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -");

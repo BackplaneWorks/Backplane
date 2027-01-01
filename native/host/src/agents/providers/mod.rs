@@ -12,7 +12,7 @@
 //! A driver is a small state machine for ONE turn: it names the command line, writes its handshake, and turns the process's own protocol
 //! (ACP / MSP / RPC JSON lines) into shapes and replies. It is built fresh per turn (`driver()`), so it keeps whatever it needs in itself.
 use serde_json::Value;
-pub mod acp; pub mod agy; pub mod agy_cli; pub mod agy_live; pub mod codex; pub mod deepseek; pub mod dialog; pub mod grok; pub mod msp; pub mod muse; pub mod omp; pub mod opencode; pub mod pi;
+pub mod acp; pub mod agy; pub mod agy_cli; pub mod agy_live; pub mod codex; mod codex_tier; pub mod deepseek; pub mod dialog; pub mod grok; pub mod msp; pub mod muse; pub mod omp; pub mod opencode; pub mod pi;
 
 /// Everything about the turn a driver may read. `text` is the message with `$skill` mentions made real; `images` its image attachments' paths;
 /// `prompt` the runtime prompt (Hub.prompt ++ skills); `mcp_url` this process's Backplane MCP endpoint; `home` the hub's home;
