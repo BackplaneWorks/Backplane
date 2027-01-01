@@ -43,7 +43,11 @@ runs:
         if [ -z "${BP_CI_CACHE:-}" ]; then echo "::notice::this runner sets no BP_CI_CACHE: building cold (scripts/runners/setup-* sets it)"; exit 0; fi
         # not on Windows: sccache expands cargo's @argfile and starts rustc with the whole line, which for gpui is past Windows' 32K limit (release.yml says
         # the same)
-        if [ "$RUNNER_OS" != Windows ] && command -v sccache >/dev/null 2>&1; then
+        # BP_CI_INCREMENTAL (the CI Boats' base): target/ holds main's own build with its incremental state, so a job compiles what changed. sccache keeps
+        # nothing of an incremental build, and the two together only cost time
+        if [ "${BP_CI_INCREMENTAL:-}" = 1 ]; then
+          echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"
+        elif [ "$RUNNER_OS" != Windows ] && command -v sccache >/dev/null 2>&1; then
           { echo "RUSTC_WRAPPER=sccache"; echo "SCCACHE_DIR=$BP_CI_CACHE/sccache"; } >> "$GITHUB_ENV"
         fi
         # Windows: target/ is moved into the checkout here and back out by the cleanup hook (job-completed.ps1), a rename on one volume: a junction

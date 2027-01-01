@@ -1,5 +1,5 @@
 #!/bin/bash
-# windows-check.sh [host|gpui|guard|all]: `cargo check --target x86_64-pc-windows-gnu --all-targets` of the hub and/or the client on this Linux machine,
+# windows-check.sh [host|gpui|guard|all] [cargo's -p NAME ...]: `cargo check --target x86_64-pc-windows-gnu --all-targets` of the hub and/or the client on this Linux machine,
 # windows-check.sh --xwin [DIR]: release-target programs (x86_64-pc-windows-msvc, cargo-xwin; PROFILE, default fast) of the hub, guard, bp-sh, client and voice helper in DIR
 # windows-check.sh --build [DIR]: Windows programs made here (debug): backplane-hub.exe, bp-sh.exe, backplane-gpui.exe and llvm-mingw's libunwind.dll
 #   in DIR (default build/windows), linked for x86_64-pc-windows-gnullvm (llvm-mingw has no libgcc, which the -gnu target links), to copy to a Windows machine.
@@ -66,12 +66,12 @@ if [ "${1:-}" = --build ]; then
 fi
 # its own target dir: a Windows check must not evict the Linux build's artifacts or contend on Linux's .cargo-lock
 . "$HERE/scripts/lib-bptmp.sh"
-rc=0
+rc=0; more=("${@:2}")
 for c in ${1:-all}; do case $c in all) set -- host gpui;; *) set -- "$c";; esac
   for k in "$@"; do
     echo "== $k"
     [ -n "${CARGO_TARGET_DIR:-}" ] || bp_target_link "$HERE/native/$k" target-wincheck
-    (cd "$HERE/native/$k" && CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HERE/native/$k/target-wincheck} "$HERE/scripts/cargo-q" check --locked --offline --target x86_64-pc-windows-gnu --all-targets) || rc=1
+    (cd "$HERE/native/$k" && CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HERE/native/$k/target-wincheck} "$HERE/scripts/cargo-q" check --locked --offline --target x86_64-pc-windows-gnu --all-targets ${more[@]+"${more[@]}"}) || rc=1
   done
 done
 exit $rc

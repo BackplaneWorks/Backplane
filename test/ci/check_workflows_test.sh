@@ -211,7 +211,12 @@ if yaml is not None:
     ci = docs.get("ci.yml") or {}
     for jname, job in (ci.get("jobs") or {}).items():
         # what reaches matrix.runner and ci-hub.yml's `runner` input is the plan job's output and nothing else
-        for inc in ((job.get("strategy") or {}).get("matrix") or {}).get("include") or []:
+        matrix = (job.get("strategy") or {}).get("matrix") or {}
+        if isinstance(matrix, str):
+            if not re.fullmatch(r"\$\{\{ fromJSON\(needs\.plan\.outputs\.(window|guard)_on\) \}\}", matrix):
+                errors.append(f"ci.yml: job {jname}: a computed matrix must be the plan's own: {matrix}")
+            matrix = {}
+        for inc in matrix.get("include") or []:
             v = inc.get("runner")
             if v is not None and not re.fullmatch(r"\$\{\{ needs\.plan\.outputs\.on_(linux|macos|windows) \}\}", str(v)):
                 errors.append(f"ci.yml: job {jname}: matrix `runner` must be a plan output: {v}")

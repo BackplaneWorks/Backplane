@@ -64,6 +64,43 @@ t host=true gpui=true ios=true android=true guard=true -- --event push --ref ref
 t host=true ios=true -- --event workflow_dispatch --ref refs/heads/main --runners "$ALL" --paths "$tmp/docs"
 printf 'native/host/src/main.rs\n' | t host=true ios=false -- --event pull_request "${T[@]}" --paths -
 
+# --- less than a stack (scripts/ci-scope.py; test/ci/ci_scope_test.py has its own cases): a real change in a repository of its own
+ROW='{"os":"linux","runner":"[\"self-hosted\",\"linux\",\"x64\",\"backplane\"]"}'
+MACR='{"os":"macos","runner":"[\"self-hosted\",\"macos\",\"arm64\",\"backplane\"]"}'; WINR='{"os":"windows","runner":"[\"self-hosted\",\"windows\",\"x64\",\"backplane\"]"}'
+ALL3="$ROW,$MACR,$WINR"
+g() { git -C "$tmp/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+git init -q "$tmp/repo"; mkdir -p "$tmp/repo/native/host/src/files" "$tmp/repo/native/gpui/src"
+was() { printf 'fn a() { f(1); }\n#[cfg(windows)]\nfn w() {\n    f(1);\n}\n' > "$tmp/repo/$1"; }
+was native/host/src/files/a.rs; was native/gpui/src/b.rs
+# the manifests and the scanner that say what is built from what: small, which the hub links, and aside, which only a feature nobody builds by default turns on
+mkdir -p "$tmp/repo/scripts" "$tmp/repo/test" "$tmp/repo/docs"; cp "$ROOT/scripts/hub-outside-files.py" "$tmp/repo/scripts/"; echo 1 > "$tmp/repo/test/data.json"; echo 1 > "$tmp/repo/docs/a.md"
+for c in small aside; do mkdir -p "$tmp/repo/native/host/crates/$c/src"; was "native/host/crates/$c/src/lib.rs"; printf '[package]\nname = "%s"\n' $c > "$tmp/repo/native/host/crates/$c/Cargo.toml"; done
+printf '[dependencies]\nsmall = { path = "crates/small" }\naside = { path = "crates/aside", optional = true }\n[features]\nextra = ["dep:aside"]\n' > "$tmp/repo/native/host/Cargo.toml"
+printf '[dependencies]\nsmall = { path = "../host/crates/small", optional = true }\n' > "$tmp/repo/native/gpui/Cargo.toml"
+printf 'const D: &str = include_str!("../../../test/data.json");\n' > "$tmp/repo/native/gpui/src/d.rs"
+g add -A; g commit -qm a; base=$(git -C "$tmp/repo" rev-parse HEAD)
+# scoped FILE SED-EXPRESSION KEY=VALUE...
+scoped() {
+  local f=$1 e=$2; shift 2; g checkout -q -f "$base"; sed -i.bak "$e" "$tmp/repo/$f"; rm -f "$tmp/repo/$f.bak"; g commit -qam b; printf '%s\n' "$f" > "$tmp/one"
+  cd "$tmp/repo"; t "$@" -- --event pull_request "${T[@]}" --paths "$tmp/one" --base "$base" --head HEAD; cd "$ROOT"
+}
+scoped native/host/src/files/a.rs '1s/f(1)/f(2)/' host=true host_macos=false host_windows=false windows=false gpui=false hub_tests= guard=false voice=false 'compile=host bins audit'
+scoped native/host/src/files/a.rs '4s/f(1)/f(2)/' host=true host_macos=false host_windows=true windows=true hub_tests= \
+  'hub_tests_elsewhere=package(bp-plat) | (package(backplane-hub) & test(/^files::/))'
+scoped native/host/src/files/a.rs '1s/$/ \/\/ why/' host=false host_macos=false host_windows=false windows=false
+scoped native/gpui/src/b.rs '1s/f(1)/f(2)/' gpui=true windows=false "window_on={\"include\":[$ROW]}"
+scoped native/gpui/src/b.rs '4s/f(1)/f(2)/' gpui=true windows=true "window_on={\"include\":[$ROW,$WINR]}" compile=audit
+scoped native/host/src/files/a.rs '1s/$/ \/\/ why/' host=false gpui=false guard=false compile=
+scoped docs/a.md 's/1/2/' host=false gpui=false guard=false voice=false windows=false ios=false compile=
+# a crate the hub links: all of the hub; one it does not: that crate's tests. What only the window reads outside its directory: the window
+scoped native/host/crates/small/src/lib.rs '1s/f(1)/f(2)/' host=true gpui=false hub_tests= 'compile=host bins'
+scoped native/host/crates/aside/src/lib.rs '1s/f(1)/f(2)/' host=true gpui=false 'hub_tests=package(aside) | package(bp-plat)' compile=
+scoped test/data.json 's/1/2/' host=false gpui=true browser=false "window_on={\"include\":[$ROW]}" compile=gpui
+# what the change is cannot be read, a change of what every job does, and main: every system, every test
+t host=true host_macos=true host_windows=true windows=true hub_tests= hub_tests_elsewhere= "window_on={\"include\":[$ALL3]}" -- --event pull_request "${T[@]}" --paths "$tmp/host"
+t host=true host_macos=true host_windows=true "guard_on={\"include\":[$ALL3]}" voice=true compile= -- --event pull_request "${T[@]}" --paths "$tmp/wf" --base "$base" --head HEAD
+t host=true host_macos=true host_windows=true hub_tests= hub_tests_elsewhere= "window_on={\"include\":[$ALL3]}" -- --event push --ref refs/heads/main --runners "$ALL" --base "$base" --head HEAD
+
 # --- runners: a trusted run has ours for everything, and `ios` goes to the Mac only when the change touches the app
 t "$L" "$M" "$W" "$S" -- --event push --ref refs/heads/main --runners "$ALL"
 t "$L" "$M" "$W" "$S" -- --event workflow_dispatch --ref refs/heads/main --runners "linux,macos,windows"
