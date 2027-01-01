@@ -11,7 +11,7 @@
 //! So the person's own message goes `now`, and a message nobody typed here (a room post, a report, a wake, mail, another thread's or a bot's message) goes `next`.
 use super::cmds::{self, Cmds};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// "1": every message goes `now` again, as before.
 pub const ALWAYS_NOW: &str = "BACKPLANE_MESSAGES_NOW";
@@ -47,6 +47,8 @@ pub struct Arrive {
     pub first: Vec<(String, String, String)>,
     /// messages a Stop withdrew and put into the ride: uuid, message id
     pub withdrawn: Vec<(String, String)>,
+    /// what waited and went into a running turn as one line: its message id, and whether the person's answer to a card is in it (agents/audience.rs)
+    pub rode: HashMap<String, bool>,
 }
 impl Arrive {
     pub fn open(&self) -> usize { self.calls.len() }

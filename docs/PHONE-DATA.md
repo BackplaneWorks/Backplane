@@ -32,6 +32,8 @@ Entry   = {id, kind, text, at, clientId?, agentOnly?, tool?, ask?, replyTo?, ref
           everything the hub hands the bot: launched-thread and task reports, watched work, mailroom/triage input, wake/routine/webhook
           prompts, other threads' messages, `[Backplane]` notes and system notes (`present::thread::bot_private`). A launched thread that
           waits on the person stays.
+          A bot's reply has it too when its turn is not the person's. A report that joins the person's running turn changes nothing: the answer shows.
+          A turn that a report, a wake or another bot began is private (`present::thread::backend_replies`, `agents/audience.rs`).
           push: on an assistant entry that is a mailroom push card (`present/mailpush.rs`): `{v, urgent, acked, summary, items:[{kind ∈ needs_you|landed|release|
           completed|failed|delivery|notice, badge, tone ∈ warn|ok|accent|bad|dim, at, source?, project?:{id,title,icon,css}, ref?, refLabel?, refUrl?, checks? ∈ passed|failed,
           title, body, next?, titleMd, bodyMd, previewMd?, nextMd?, links?:[{label, url}]}]}`. One item is a card, several a burst in one card.
