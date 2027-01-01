@@ -89,7 +89,8 @@ extension View {
     }
 
     /// The touch that goes with what happened, when `trigger` changes. Only for the person's own actions, never for an agent's.
-    func kitHaptic<T: Equatable>(_ kind: KitHaptic, trigger: T) -> some View { sensoryFeedback(kind.feedback, trigger: trigger) }
+    /// None with Haptics off in Settings.
+    func kitHaptic<T: Equatable>(_ kind: KitHaptic, trigger: T) -> some View { sensoryFeedback(trigger: trigger) { _, _ in Haptics.on ? kind.feedback : nil } }
 }
 
 enum KitHaptic {
