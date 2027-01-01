@@ -175,8 +175,23 @@ The GitHub Actions `ios` job runs on every main push and on PRs touching the app
 wire format, catalogs, fixtures or gate inputs. `scripts/land.sh` checks that
 result on the pushed SHA even when overriding a review requirement. A pending
 check releases the land lock. Only an explicit success counts.
-A rebase requires a result on the new head. Each wait allows three hours
-including queue time, with LAND_TRIES waits at most (default three).
+Each wait allows three hours including queue time, with LAND_TRIES waits at
+most (default three).
+
+**A rebase keeps a green `ios`** when it changes nothing for the app. The new
+head still needs its own result; `plan` asks `scripts/ios-keep.py`, and on a
+yes `ios` passes within a minute on the light runner and names the commit it
+was tested on. A yes needs a finished `success` from GitHub Actions on an
+earlier head of the branch, the same change (`git patch-id --verbatim`), and no
+commit gained from main that touches a path of the `ios` stack in
+`scripts/ci-plan.py`. A failed, cancelled or unfinished result is never
+carried, and no answer means no. `scripts/land.sh` waits up to `LAND_KEEP_S`
+(150 seconds) for it with the lock held, so main cannot move again meanwhile.
+
+**Nobody waits for the full run before landing.** Run `scripts/land.sh` as soon
+as the work is done: what blocks a merge is its local gate and `ios`. The rest
+of `ci.yml` runs on main afterwards. A break there is fixed forward or reverted
+at once by the one who landed it.
 
 The automatic uploader can start before CI finishes. Every entry point goes
 through `mobile/ios/build.sh archive`, which runs the
@@ -273,6 +288,7 @@ python3 test/ci/ci_watchdog_test.py             # queue-starvation and closed-PR
 python3 test/update/mac_dmg_test.py             # macOS DMG smoke test guard-exit wait and cleanup retry logic
 sh test/runner-guard.sh                         # 159 cases against runner-guard.sh, and runner-guard.ps1 when pwsh is installed
 bash test/ci/ci_plan_test.sh                    # stacks and routing, forks and bots included
+python3 test/ci/ios_keep_test.py                # when a green ios outlives a rebase, and when it must not
 bash test/ci/runner_setup_test.sh               # the three setup scripts' dry runs, the job-completed hook
 bash test/ci/ios_stack_check_test.sh            # a simulator that stops answering: ended, one more try, never a pass
 bash test/ci/testflight_test.sh                 # the upload path with stand-ins for Xcode and App Store Connect

@@ -28,7 +28,7 @@ import sys
 REPO = "BackplaneWorks/Backplane"
 
 # A path here changes what every job does.
-EVERYTHING = [".github/workflows/ci.yml", ".github/workflows/ci-hub.yml", ".github/actions/**", "scripts/ci-plan.py"]
+EVERYTHING = [".github/workflows/ci.yml", ".github/workflows/ci-hub.yml", ".github/actions/**", "scripts/ci-plan.py", "scripts/ios-keep.py"]
 
 STACKS = {
     "host": ["native/host/**", "skills/**", "assets/**"],
