@@ -140,6 +140,10 @@ for ws in "$tmp/outside/keep" "$w/link" "/" "" "relative/_work/x"; do
   env -i PATH="$PATH" GITHUB_WORKSPACE="$ws" RUNNER_TEMP="$ws" sh "$R/job-completed.sh" >/dev/null || fail "job-completed.sh must exit 0"
 done
 [ -f "$tmp/outside/keep/f" ] || fail "job-completed.sh deleted outside _work"
+# as the runner starts it, bash -e, with a directory nobody can delete from: still exit 0, and the rest is done
+mkdir -p "$w/Backplane/Backplane" "$w/_temp/a"; mkdir -p "$tmp/bin"; printf '#!/bin/sh\nexit 1\n' > "$tmp/bin/find"; chmod +x "$tmp/bin/find"
+env -i PATH="$tmp/bin:$PATH" GITHUB_WORKSPACE="$w/Backplane/Backplane" RUNNER_TEMP="$w/_temp" BP_CI_CACHE="$tmp/cache" RUNNER_NAME=r1 BP_CI_MIN_FREE_GB=0 \
+  bash --noprofile --norc -e -o pipefail "$R/job-completed.sh" >/dev/null || fail "job-completed.sh must exit 0 under bash -e"
 # a nearly full disk drops this runner's target directories, and only this runner's
 mkdir -p "$tmp/cache/target/r2/native/host"
 env -i PATH="$PATH" BP_CI_CACHE="$tmp/cache" RUNNER_NAME=r1 BP_CI_MIN_FREE_GB=99999999 sh "$R/job-completed.sh" >/dev/null

@@ -7,6 +7,7 @@
 #     under BP_CI_CACHE; a target/ no job has used for BP_CI_TARGET_DAYS (7) goes, and all of this runner's go when the disk has under
 #     BP_CI_MIN_FREE_GB (50) free.
 # It deletes only below the runner's own _work directory and BP_CI_CACHE, never follows a link out of them, and never fails the job (exit 0).
+set +e   # the runner starts a hook with `bash -e`: a file that cannot be deleted must not fail a job that passed
 below_work() { # is $1 a real directory below a _work directory?
   case "$1" in /*/_work/?*) [ -d "$1" ] && [ ! -L "$1" ];; *) return 1;; esac
 }
