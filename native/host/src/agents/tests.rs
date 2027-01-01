@@ -2887,6 +2887,7 @@ mod given_over;
 #[cfg(unix)] mod picked;
 #[cfg(unix)] mod skill_words;
 mod tool_wait;
+mod bot_answer;
 mod wake_gap;
 mod parts;
 mod retry;

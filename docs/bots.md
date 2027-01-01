@@ -85,6 +85,10 @@ launcher on another machine is sent its reports in order, again each
 minute until that machine takes them. A bot turn woken only by a report
 sends the person no push: the launched thread alerted for itself.
 
+A report that reaches a bot while it works on the person's message joins that
+turn, and the answer shows in the chat as ever. Only a turn the report itself
+began is private: there the bot reaches the person with `notify_person`.
+
 ## Conversation depth
 
 A message a bot sends carries a hop count: a human, a routine, a webhook or

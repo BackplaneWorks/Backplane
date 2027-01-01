@@ -1235,22 +1235,32 @@ fn far_entries(hub: &Hub, f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value,
     let ids: HashSet<u64> = page.ids.iter().take(limit).copied().collect();
     let mut rows: Vec<&crate::model::Row> = page.rows.iter().filter(|r| ids.contains(&r.ord) && r.thread == th).collect();
     rows.sort_by_key(|r| r.ord);
-    let backend = if bot { let o = oldest_ord(&page.rows); backend_of(th, &page.rows, if o > 1 { f.page(th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] }) } else { HashSet::new() };
+    let backend = if bot { backend_of(th, &page.rows, far_older(f, th, &page.rows)) } else { HashSet::new() };
     let mut noise = crate::present::thread::Noise::default();
     let models_cat = std::cell::OnceCell::new();
     let mut out: Vec<Value> = rows.iter().filter(|r| noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text)).filter_map(|r| row_entry_hid_with(r, bot, &backend, &models_cat)).collect();
     enrich_launched_far(hub, th, &mut out);
     let more = page.below > 0 || page.rows.iter().map(|r| r.ord).collect::<HashSet<_>>().len() > ids.len();
-    let next = if more { rows.first().map(|r| json!(r.ord.to_string())).unwrap_or(Value::Null) } else { Value::Null };
+    // (the oldest the page read, shown or not: what this thread sent into another takes a place on it too)
+    let next = if more { ids.iter().min().map(|o| json!(o.to_string())).unwrap_or(Value::Null) } else { Value::Null };
     let title = rows.iter().find(|r| r.kind == "msg" && r.role == "user").map(|r| clip(&shown_text(&r.text), 60)).unwrap_or_default();
     let thread = json!({"id":th,"project":"","title":title,"state":"idle","updatedAt":rows.last().map_or(0, |r| ms(r.at)),"pinned":false,"settled":false,"settledAt":0,"archived":false,"provider":"","model":"","effort":"","runtime":"","chip":"","preview":"","waiting":0,"parent":"","history":false});
     Ok(entries_response(thread, out, next))
 }
+/// The rows of a mirrored bot's conversation before a page, back to the input its turn began with
+fn far_older(f: &Arc<dyn crate::api::FarView>, th: &str, page: &[crate::model::Row]) -> Vec<crate::model::Row> {
+    let Some(from) = oldest_ent(page).filter(|e| e.ord > 1) else { return vec![] };
+    crate::present::thread::back_to_input(th, from, |e| f.page(th, e.ord as u64, 32).map(|p| p.rows).unwrap_or_default())
+}
+fn oldest_ent(rows: &[crate::model::Row]) -> Option<crate::model::Ent> { rows.iter().min_by_key(|r| r.ord).map(|r| crate::model::Ent { seq: r.seq as u32, ord: r.ord as u32 }) }
 /// Bot.backend over a page: its rows oldest first, and `older` (the rows before it, any order) for the turn the first one was written in.
 fn backend_of(thread: &str, rows: &[crate::model::Row], older: Vec<crate::model::Row>) -> HashSet<String> {
-    let mut old = older; old.retain(|r| r.thread == thread); old.sort_by(|a, b| b.seq.cmp(&a.seq)); let before = crate::present::thread::last_input_backend(&old);
+    let mut old = older; old.retain(|r| r.thread == thread); old.sort_by(|a, b| b.seq.cmp(&a.seq));
+    backend_from(thread, rows, crate::present::thread::turn_of(&old))
+}
+fn backend_from(thread: &str, rows: &[crate::model::Row], before: crate::present::thread::Turnk) -> HashSet<String> {
     let mut rs: Vec<&crate::model::Row> = rows.iter().filter(|r| r.thread == thread).collect(); rs.sort_by_key(|r| r.seq);
-    crate::present::thread::backend_replies(rs.into_iter().map(|r| (r.id.as_str(), r.kind == "msg", r.role.as_str(), r.text.as_str())), before)
+    crate::present::thread::backend_replies(rs.into_iter().map(crate::present::thread::turn_row), before)
 }
 /// The backend replies on the newest page of a local thread (what its chat leaves out: `present::thread::backend_replies`)
 #[cfg(test)]
@@ -1263,9 +1273,8 @@ pub async fn backend_now(hub: &Hub, th: &str) -> HashSet<String> {
     let older = older_picks.and_then(|op| crate::model::Model::hydrate_page(&hub.store, op).ok()).map(|p| p.rows).unwrap_or_default();
     backend_of(th, &page.rows, older)
 }
-fn oldest_ord(rows: &[crate::model::Row]) -> u64 { rows.iter().map(|r| r.ord).min().unwrap_or(0) }
 /// Whether `thread` is a bot's conversation (the uberbot's chat among them), from the hub's state; false before the state is up
-pub fn bot_chat(thread: &str) -> bool { crate::statehost::policies().and_then(|p| p.with_state(|st| st.bot_threads_has(thread))).unwrap_or(false) }
+pub fn bot_chat(thread: &str) -> bool { #[cfg(test)] if tests::BOTS.lock().unwrap().contains(thread) { return true } crate::statehost::policies().and_then(|p| p.with_state(|st| st.bot_threads_has(thread))).unwrap_or(false) }
 /// a linked machine's thread is a bot's conversation there (its mirror's state says)
 pub(crate) fn far_bot(hub: &Hub, th: &str) -> bool { hub.mirrors().shown(|far| machines::holder(far, th).map_or(false, |(_, st)| st.bot_threads_has(th))) }
 /// A person's message on a page, in a push and in the send result. Split one whole leading block
@@ -1321,7 +1330,7 @@ fn row_entry_hid_with(r: &crate::model::Row, bot: bool, backend: &HashSet<String
         }
         return Some(en);
     }
-    act_entry(&r.thread, &r.id, &r.role, &r.akind, &r.text, at)
+    act_entry(&r.thread, &r.id, &r.role, &r.akind, if bot { crate::present::thread::steer_said(&r.role, &r.akind, &r.text) } else { &r.text }, at)
 }
 /// An activity as the phones see it, in the desktop's words (present/thread.rs): a tool call by its shown name, a design step by what changed, anything else a note
 /// with its name and tone. A phone folds a run of `tool` and `step` entries (docs/PHONE-DATA.md); the design as it was before an edit is no entry at all.
@@ -1495,8 +1504,12 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let mut rows: Vec<&crate::model::Row> = page.rows.iter().filter(|r| ids.contains(&r.ord) && r.thread == th).collect();
     rows.sort_by_key(|r| r.ord);
     let backend = if bot {
-        let older_rows = older_picks.and_then(|op| crate::model::Model::hydrate_page(&hub.store, op).ok()).map(|p| p.rows).unwrap_or_default();
-        backend_of(th, &page.rows, older_rows)
+        let mut older_rows = older_picks.and_then(|op| crate::model::Model::hydrate_page(&hub.store, op).ok()).map(|p| p.rows).unwrap_or_default();
+        older_rows.retain(|r| r.thread == th);
+        match oldest_ent(&page.rows).filter(|e| e.seq > 1 && !crate::present::thread::names_turn(&older_rows)) {
+            Some(e) => backend_from(th, &page.rows, bot_turn_before(hub, th, e.seq as usize - 1).await),
+            None => backend_of(th, &page.rows, older_rows),
+        }
     } else { HashSet::new() };
     // routine bookkeeping and a warning said again are no entries; the person's message carries its turn's snapshot (`present::thread::Noise`, `restore_points`)
     let mut all: Vec<&crate::model::Row> = page.rows.iter().filter(|r| r.thread == th).collect(); all.sort_by_key(|r| r.ord);
@@ -1513,7 +1526,8 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
         Some(e) }).collect();
     // older entries exist when the page read more ordinals than it returns (its lookahead) or has rows below it
     let more = page.below > 0 || page.rows.iter().map(|r| r.ord).collect::<HashSet<_>>().len() > ids.len();
-    let next = if more { rows.first().map(|r| json!(r.ord.to_string())).unwrap_or(Value::Null) } else { Value::Null };
+    // (the oldest the page read, shown or not: what this thread sent into another takes a place on it too)
+    let next = if more { ids.iter().min().map(|o| json!(o.to_string())).unwrap_or(Value::Null) } else { Value::Null };
     if before == 0 {
         out.extend(open_asks_for(hub, th).await);
     }
@@ -1691,8 +1705,8 @@ async fn launched_push(hub: &Hub, th: &str, msg_id: &str, raw_val: &str) -> Opti
         rows = tail_of(hub, th).await;
     }
     let r = rows.iter().rev().find(|r| r.thread == th && r.kind == "msg" && r.id == msg_id)?;
-    let backend = if bot {
-        backend_of(th, &rows, Vec::new())
+    let backend = if bot && r.role == "assistant" && !crate::present::thread::told_row(&r.id) && bot_turn_before(hub, th, r.seq as usize - 1).await.backend {
+        HashSet::from([r.id.clone()])
     } else {
         HashSet::new()
     };
@@ -3103,17 +3117,27 @@ async fn post_before(hub: &Hub, th: &str, id: &str, start: usize) -> Option<Valu
 
 /// A bot reply belongs to the turn at the subscriber's cursor. Later entries
 /// can fill the entire tail while this socket is catching up.
-async fn bot_turn_before(hub: &Hub, th: &str, start: usize) -> crate::present::thread::Turnk {
-    let snap = {
-        let model = hub.model().await;
-        let ahead = (model.lines as usize).saturating_sub(start);
-        model.tail_ents_snap(th, ahead.saturating_add(48))
-    };
-    let ents = snap.resolve(); // newest first, one-based seq
-    let first = ents.partition_point(|e| e.seq as usize > start);
-    let before = &ents[first..];
-    let rows = crate::model::Model::hydrate_tail(&hub.store, &before[..before.len().min(48)]);
-    crate::present::thread::turn_of(&rows)
+pub(crate) async fn bot_turn_before(hub: &Hub, th: &str, start: usize) -> crate::present::thread::Turnk {
+    let known = { hub.turns.lock().unwrap().get(th).copied() }.filter(|k| k.0 <= start);
+    let mut n = 48;
+    loop {
+        let (snap, lines) = {
+            let model = hub.model().await;
+            let ahead = (model.lines as usize).saturating_sub(start);
+            (model.tail_ents_snap(th, ahead.saturating_add(n)), model.lines as usize)
+        };
+        let ents = snap.resolve(); // newest first, one-based seq
+        let first = ents.partition_point(|e| e.seq as usize > start);
+        let since = first + ents[first..].partition_point(|e| known.is_none_or(|k| e.seq as usize > k.0));
+        let whole = since < ents.len() || ents.len() < n.saturating_add(lines.saturating_sub(start)); // back to what is known, or to the thread's beginning
+        let rows = crate::model::Model::hydrate_tail(&hub.store, &ents[first..since.min(first + n)]);
+        let whole = whole && since <= first + n;
+        if !whole && !crate::present::thread::names_turn(&rows) { n = n.saturating_mul(8); continue }
+        let turn = match known.filter(|_| whole) { Some(k) => crate::present::thread::turn_from(k.1, &rows), None => crate::present::thread::turn_of(&rows) };
+        let mut kept = hub.turns.lock().unwrap(); let at = start.min(lines);
+        if kept.get(th).is_none_or(|k| k.0 <= at) { kept.insert(th.into(), (at, turn)); }
+        return turn;
+    }
 }
 
 // A connection-wide privacy change must precede content in the same batch,
@@ -3140,6 +3164,13 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
         let mut entry: Option<Value> = None;
         // a subagent's view moves with its own log line, and with its thread's background rows and turn
         if s(&e, "$") == "ActivityLogged" { if let Some(of) = th.strip_prefix("@sub:") { for (sub, k) in subs.sub_views(of, Some(s(&e, "tone"))) { if !viewed.contains(&(sub, of.to_string(), k.clone())) { viewed.push((sub, of.to_string(), k)) } } } }
+        // what waited began a turn of its own: whose it is stands on that row, which no client shows
+        if let Some(person) = e["personTurn"].as_bool().filter(|_| s(&e, "$") == "ActivityLogged" && subs.watches(&th)) { last_in.insert(th.clone(), crate::present::thread::Turnk { backend: !person, ..Default::default() }); }
+        else if s(&e, "$") == "ActivityLogged" && (last_in.contains_key(&th) || (s(&e, "kind") == "steer" && subs.watches(&th) && bot_chat(&th))) {
+            // (a steer's row ahead of the batch's first message belongs to an input of the batch before)
+            if !last_in.contains_key(&th) { let t = bot_turn_before(hub, &th, start).await; last_in.insert(th.clone(), t); }
+            if let Some(t) = last_in.get_mut(&th) { t.step("", false, s(&e, "tone"), s(&e, "kind"), ""); }
+        }
         if matches!(s(&e, "$"), "WorkSet" | "TurnChanged") { for (sub, k) in subs.sub_views(&th, None) { if !viewed.contains(&(sub, th.clone(), k.clone())) { viewed.push((sub, th.clone(), k)) } } }
         match s(&e, "$") {
             "ThreadDeleted" => gone.push(th.clone()),
@@ -3203,12 +3234,12 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 let bot = bot_chat(&th);
                 let backend = bot && {
                     use std::collections::hash_map::Entry;
-                    let text = s(&e, "text");
+                    let (text, kind) = (s(&e, "text"), match e["personTurn"].as_bool() { Some(true) => "turn:person", Some(false) => "turn:backend", None => "" });
                     let backend = match last_in.entry(th.clone()) {
-                        Entry::Occupied(t) => t.into_mut().step(id, role, text),
+                        Entry::Occupied(t) => t.into_mut().step(id, true, role, kind, text),
                         Entry::Vacant(t) => {
                             let history = bot_turn_before(hub, &th, start);
-                            let turn = crate::present::thread::Turnk::first_step(id, role, text, history).await;
+                            let turn = crate::present::thread::Turnk::first_step(id, role, kind, text, history).await;
                             t.insert(turn).backend
                         }
                     };
@@ -3242,7 +3273,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 let (tone, kind, sum) = (s(&e, "tone"), s(&e, "kind"), s(&e, "summary"));
                 if crate::present::thread::snap_line(sum).is_some() { restore_push(hub, &th, s(&e, "act")).await } // the turn's snapshot: no row; its message gains Restore to before this
                 else if tone == "warn" && !noise_shows(hub, &th, s(&e, "act")).await { None } // the same warning again
-                else { act_entry(&th, s(&e, "act"), tone, kind, sum, ms(e["at"].as_u64().unwrap_or(0))) }
+                else { act_entry(&th, s(&e, "act"), tone, kind, if bot_chat(&th) { crate::present::thread::steer_said(tone, kind, sum) } else { sum }, ms(e["at"].as_u64().unwrap_or(0))) }
             },
             "AskOpened" if subs.watches(&th) => entry = Some(ask_entry_for(hub, &e, None).await),
             // the only alert a phone hears on its socket: what the uberbot's gate let through (push), and its clear
@@ -3602,9 +3633,7 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
             if !known.0.insert(r.id.clone()) || !shows { continue }
             let hidden = backend.get_or_init(|| {
                 if !bot { return HashSet::new() }
-                let o = oldest_ord(&page.rows);
-                let older = if o > 1 { f.page(&th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] };
-                backend_of(&th, &page.rows, older)
+                backend_of(&th, &page.rows, far_older(&f, &th, &page.rows))
             });
             if let Some(mut en) = row_entry_hid(r, bot, hidden) {
                 enrich_launched_far(hub, &th, std::slice::from_mut(&mut en));
@@ -4377,4 +4406,6 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{bot_said, bot_streams, test_bot};
 

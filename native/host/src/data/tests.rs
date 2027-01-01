@@ -33,6 +33,46 @@ fn fleet_update_remembers_nonempty_changes_even_when_malformed() {
     assert_eq!(err_from_rpc(&json!({"ok": false})), json!(none));
 }
 
+/// Threads a test calls bots' conversations (`bot_chat` asks the process's one state, which is some other test's hub)
+pub(super) static BOTS: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+pub(crate) fn test_bot(th: &str) { BOTS.lock().unwrap().insert(th.into()); }
+/// What is streamed of the reply being written: (to a person, in all)
+pub(crate) async fn bot_streams(hub: &Hub, th: &str) -> (usize, usize) { (super::live::shown_in(hub, th, true).await.len(), hub.paras.shown(th).len()) }
+/// The bot's words a person sees in `th`, by each way they get there. "(mixed)": shown in one place and hidden in another of the same way.
+pub(crate) async fn bot_said(hub: &Hub, th: &str) -> Vec<(String, Vec<String>)> {
+    while (hub.model().await.lines as usize) < hub.store.len() { tokio::time::sleep(std::time::Duration::from_millis(5)).await } // (a line is stored before it is read in)
+    let lines = hub.store.range(0, usize::MAX).unwrap(); let n = lines.len();
+    let said: Vec<(String, String)> = lines.iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|e| e["$"] == "MessagePosted" && e["thread"] == th && e["role"] == "assistant").map(|e| (s(&e, "msg").to_string(), s(&e, "text").to_string())).collect();
+    let told = |way: String, seen: Vec<(String, bool)>| {
+        let of = |id: &str, shown: bool| seen.iter().any(|(i, v)| i == id && *v == shown);
+        (way, said.iter().filter(|(id, _)| !(of(id, false) && !of(id, true))).map(|(id, t)| if !of(id, true) { format!("{t} (never sent)") } else if of(id, false) { format!("{t} (mixed)") } else { t.clone() }).collect())
+    };
+    let pick = |v: &Value| { assert!(v["agentOnly"] == true || v["kind"] == "assistant" || !v.to_string().contains("zq-report"), "a worker's words show: {v}"); said_of(v) }; fn said_of(v: &Value) -> Option<(String, bool)> { (v["kind"] == "assistant").then(|| (s(v, "id").to_string(), v["agentOnly"] != true)) }
+    let mut subs = Subs::default(); subs.subs.push((1, Topic::Thread(th.into())));
+    let mut out = vec![];
+    for step in [1, 2, 3, n] {
+        let mut seen = vec![];
+        for at in (0..n).step_by(step) { seen.extend(deltas(hub, at, &lines[at..n.min(at + step)], &mut subs).await.iter().filter(|p| p["k"] == "entry").filter_map(|p| pick(&p["entry"]))) }
+        out.push(told(format!("live, {step} lines at once"), seen));
+    }
+    for limit in [1, 2, 3, 32] {
+        let (mut seen, mut before) = (vec![], String::new());
+        loop {
+            let r = entries(hub, &json!({"thread":th,"before":before,"limit":limit})).await.unwrap();
+            seen.extend(r["entries"].as_array().unwrap().iter().filter_map(pick));
+            match r["next"].as_str() { Some(x) => before = x.into(), None => break }
+        }
+        out.push(told(format!("history, {limit} to a page"), seen));
+    }
+    let mut seen = vec![]; for (id, _) in &said { seen.extend(launched_push(hub, th, id, "").await.and_then(|e| pick(&e))) }
+    out.push(told("one entry again".into(), seen));
+    // the desktop's page, cut before every line of the log
+    let top = hub.model().await.next_ord as u64; let mut seen = vec![];
+    for before in std::iter::once(0).chain(2..top) { if let Some((page, bb)) = hub.bot_page(th, before).await { seen.extend(crate::present::thread::page_shows(&page, th, bb)) } }
+    out.push(told("desktop".into(), seen));
+    out
+}
+
 struct Fake(Arc<Hub>);
 impl RpcHandler for Fake {
     fn methods(&self) -> &'static [&'static str] { &["project.add", "project.new", "thread.create", "thread.move_project", "thread.modes", "thread.effort", "thread.provider", "ask.answer", "turn.interrupt", "thread.pin", "thread.rename", "thread.detach", "setting.set", "thread.review", "thread.snooze"] }
@@ -4506,4 +4546,54 @@ async fn r153_missing_project_still_has_empty_phone_fields() {
     let page = call(&h, &mut c, "project.home", &p, false).await.unwrap();
     assert_eq!(page["boards"], json!([]));
     assert_eq!(page["intent"], "");
+}
+
+/// A log from before the hub wrote whose a turn is, whose answers come around a message the bot sent to another thread: the same whether the turn was followed from its
+/// start or read afterwards, and the history goes on below the line the sent message takes.
+#[tokio::test] async fn an_older_bots_log_reads_the_same_cold_and_page_by_page() {
+    let (hub, _) = up("bot-old-log").await; let (th, other) = ("t1700000300-old", "t1700000300-other"); test_bot(th);
+    let post = |to: &str, id: &str, role: &str, text: &str| json!({"$":"MessagePosted","thread":to,"msg":id,"role":role,"text":text,"at":1700000301});
+    for t in [th, other] { hub.commit(&json!({"$":"ThreadCreated","id":t,"project":"p1","title":"Bo","env":"local","branch":"","worktree":"","provider":"codex","model":"","at":1700000300})).await.unwrap(); }
+    hub.commit(&post(th, "u1", "user", "how far is it?")).await.unwrap();
+    hub.commit(&post(th, &format!("t:{other}:lr-1"), "user", "[Backplane] Launched thread \"worker\" completed:\n\nzq-report")).await.unwrap();
+    assert!(!bot_turn_before(&hub, th, usize::MAX).await.backend, "it joined the person's turn");
+    for i in 0..60 { hub.commit(&json!({"$":"ActivityLogged","thread":th,"act":format!("a{i}"),"tone":"tool","kind":"shell","summary":format!("step {i}"),"at":1700000302})).await.unwrap(); }
+    let warm = bot_turn_before(&hub, th, usize::MAX).await; hub.turns.lock().unwrap().clear();
+    assert_eq!(bot_turn_before(&hub, th, usize::MAX).await, warm); assert!(!warm.backend);
+    hub.commit(&post(th, "a-1", "assistant", "part one")).await.unwrap();
+    hub.commit(&post(other, &format!("t:{th}:1700000303-1"), "user", "[message from Bo] go on")).await.unwrap();
+    hub.commit(&post(th, "a-2", "assistant", "part two")).await.unwrap();
+    for (way, got) in bot_said(&hub, th).await { assert_eq!(got, ["part one", "part two"], "{way}") }
+}
+/// The same with the answer right behind the steer's row, so that a subscriber's batch can begin with that row; and a conversation that a report began.
+#[tokio::test] async fn an_older_logs_shortest_turns_read_the_same_every_way() {
+    let (hub, _) = up("bot-old-short").await;
+    let post = |th: &str, id: &str, role: &str, text: &str| json!({"$":"MessagePosted","thread":th,"msg":id,"role":role,"text":text,"at":1700000501});
+    for (th, asked) in [("t1700000500-asked", true), ("t1700000500-told", false)] {
+        test_bot(th); hub.commit(&json!({"$":"ThreadCreated","id":th,"project":"p1","title":"Bo","env":"local","branch":"","worktree":"","provider":"codex","model":"","at":1700000500})).await.unwrap();
+        if asked { hub.commit(&post(th, "u1", "user", "how far is it?")).await.unwrap(); hub.commit(&post(th, "a1", "assistant", "checking")).await.unwrap(); }
+        hub.commit(&post(th, "t:t9:lr-1", "user", "[Backplane] Launched thread \"worker\" completed:\n\nzq-report")).await.unwrap();
+        if asked { hub.commit(&json!({"$":"ActivityLogged","thread":th,"act":"s1","tone":"info","kind":"steer","summary":"Steered: [Backplane] Launched thread","at":1700000502})).await.unwrap(); }
+        hub.commit(&post(th, "a2", "assistant", "answer")).await.unwrap();
+        let want: &[&str] = if asked { &["checking", "answer"] } else { &[] };
+        for (way, got) in bot_said(&hub, th).await { assert_eq!(got, want, "{th} {way}") }
+    }
+}
+/// In such a log a steer's row behind a report says that it joined the turn that ran (codex and the like): the answer hidden until now shows, far below it too. A report
+/// with none began a turn of its own.
+#[tokio::test] async fn an_older_logs_steer_tells_a_report_that_joined() {
+    let (hub, _) = up("bot-old-steer").await; let th = "t1700000400-old"; test_bot(th);
+    hub.commit(&json!({"$":"ThreadCreated","id":th,"project":"p1","title":"Bo","env":"local","branch":"","worktree":"","provider":"codex","model":"","at":1700000400})).await.unwrap();
+    let post = |id: String, role: &str, text: &str| json!({"$":"MessagePosted","thread":th,"msg":id,"role":role,"text":text,"at":1700000401});
+    let act = |id: String, tone: &str, kind: &str, text: &str| json!({"$":"ActivityLogged","thread":th,"act":id,"tone":tone,"kind":kind,"summary":text,"at":1700000402});
+    hub.commit(&post("u1".into(), "user", "how far is it?")).await.unwrap();
+    for (n, steer) in [(1, true), (2, false), (3, true)] {
+        hub.commit(&post(format!("a{n}-1"), "assistant", &format!("checking {n}"))).await.unwrap();
+        hub.commit(&post(format!("t:t9:lr-{n}"), "user", "[Backplane] Launched thread \"worker\" completed:\n\ndone")).await.unwrap();
+        if steer { hub.commit(&act(format!("s{n}"), "info", "steer", "Steered: [Backplane] Launched thread \"worker\" completed: zq-report")).await.unwrap(); }
+        for i in 0..70 { hub.commit(&act(format!("x{n}-{i}"), "tool", "shell", &format!("step {i}"))).await.unwrap(); }
+        hub.commit(&post(format!("a{n}-2"), "assistant", &format!("answer {n}"))).await.unwrap();
+    }
+    // 2 began the bot's own turn, and 3 joined that
+    for (way, got) in bot_said(&hub, th).await { assert_eq!(got, ["checking 1", "answer 1", "checking 2"], "{way}") }
 }

@@ -194,7 +194,7 @@ fn rand_n() -> u64 { static N: std::sync::atomic::AtomicU64 = std::sync::atomic:
 /// the assistant lines the person's Bub chat shows: in the uberbot's conversation, not left out as a backend turn's reply
 fn shown_lines(hub: &Arc<Hub>, chat: &str) -> Vec<String> {
     let rows: Vec<Value> = log(hub).into_iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat).collect();
-    let hid = crate::present::thread::backend_replies(rows.iter().map(|e| (e["msg"].as_str().unwrap(), true, e["role"].as_str().unwrap(), e["text"].as_str().unwrap())), true);
+    let hid = crate::present::thread::backend_replies(rows.iter().map(|e| (e["msg"].as_str().unwrap(), true, e["role"].as_str().unwrap(), match e["personTurn"].as_bool() { Some(true) => "turn:person", Some(false) => "turn:backend", None => "" }, e["text"].as_str().unwrap())), crate::present::thread::Turnk { backend: true, ..Default::default() });
     rows.iter().filter(|e| e["role"] == "assistant" && !hid.contains(e["msg"].as_str().unwrap()) && !crate::present::thread::hidden(true, e["msg"].as_str().unwrap(), "assistant", e["text"].as_str().unwrap())).map(|e| e["text"].as_str().unwrap().to_string()).collect()
 }
 /// the collected updates go out: the tick a while after the hold, `after` seconds from now
