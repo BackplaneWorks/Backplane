@@ -26,8 +26,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, v: &Value) -> Option<AnyEl
     let tone = if b.on { "warn" } else { "dim" };
     let value = b.value.clone();
     // (an id of each state's own: a tooltip shown over the button does not outlive the press that changed what it says)
-    let btn = with_rect(div().id(if b.on { "review-btn-off" } else { "review-btn-on" }), || CTL.to_string()).flex_shrink_0().flex().items_center().gap_1().px_2().py(px(2.)).text_size(crate::scale::tpx(12.)).cursor_pointer().border_1()
-        .border_color(c(if b.on { "warn" } else { "line" })).text_color(c(if b.on { "warn" } else { "text" })).hover(|s| s.bg(c("raise")))
+    let btn = with_rect(div().id(if b.on { "review-btn-off" } else { "review-btn-on" }), || CTL.to_string()).flex_shrink_0().flex().items_center().gap_1().px_2().py(px(2.)).text_size(crate::scale::tpx(12.)).cursor_pointer()
+        .map(|d| super::kit::plain(light, d)).text_color(c(if b.on { "warn" } else { "text" }))
         .tooltip(crate::keys::tip(&b.tip, "", light))
         .child(ic(light, if b.on { "square-pen" } else { "search" }, 12., tone)).child(trs(&b.button))
         .on_click(cx.listener(move |this, _, _, cx| { this.go(ACTION, value.clone(), cx); }));

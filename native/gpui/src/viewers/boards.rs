@@ -90,8 +90,8 @@ pub fn picker(cx: &mut Context<Backplane>, light: bool, viewer: &Value, ui: &Boa
     let c = |n: &str| theme::color(light, n);
     let cur = all.iter().find(|b| b.on).map(|b| b.value.clone()).unwrap_or_default();
     let (name, folder) = if cur.is_empty() { (trs("Select board"), String::new()) } else { (stem(&cur), parent(&cur)) };
-    let btn = div().id("boards-btn").flex().items_center().gap_2().h(crate::scale::tpx(24.)).px_2().w(px(260.)).min_w(px(96.)).flex_shrink().border_1().border_color(c(if ui.open { "accent" } else { "line" })).bg(c("panel"))
-        .cursor_pointer().hover(|s| s.bg(c("raise"))).when(!ui.open, |d| d.tooltip(crate::keys::tip(&if cur.is_empty() { trs("Select board") } else { cur.clone() }, "", light)))
+    let btn = div().id("boards-btn").flex().items_center().gap_2().h(crate::scale::tpx(24.)).px_2().w(px(260.)).min_w(px(96.)).flex_shrink().map(|d| crate::screens::kit::open(light, d, ui.open))
+        .cursor_pointer().when(!ui.open, |d| d.tooltip(crate::keys::tip(&if cur.is_empty() { trs("Select board") } else { cur.clone() }, "", light)))
         .child(crate::art::icon("circuit-board", 14., c("dim")))
         .child(div().flex_1().min_w_0().flex().flex_col().justify_center().line_height(crate::scale::tpx(13.))
             .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(12.)).child(name))
@@ -124,7 +124,7 @@ fn popup(cx: &mut Context<Backplane>, light: bool, viewer: &Value, ui: &BoardsUi
         .bg(c("panel")).border_1().border_color(c("line")).shadow_lg().text_size(crate::scale::tpx(12.)).occlude()
         .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.screens.plots[0].boards.open = false; crate::screens::popover::shut("boards"); cx.notify(); }))
         .child(div().px_1().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Find a board")));
-    if let Some(f) = ui.find.clone() { menu = menu.child(div().id("boards-find").px_2().py_1().bg(c("bg")).border_1().border_color(c("line")).child(f)); }
+    if let Some(f) = ui.find.clone() { menu = menu.child(div().id("boards-find").px_2().py_1().map(|d| crate::screens::kit::well(light, d)).child(f)); }
     let root = viewer["boardsRoot"].as_str().unwrap_or("");
     if !root.is_empty() { menu = menu.child(div().px_2().py_1().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(tf("gpui.c.boards.folder", &[("folder", root.into())]))); }
     for (i, b) in rows.iter().enumerate() {

@@ -84,11 +84,8 @@ impl SolidCraftPane {
 
     pub(super) fn code_button(&self, cx: &Context<Self>) -> impl IntoElement {
         let light = self.light;
-        let c = |n: &str| crate::theme::color(light, n);
         crate::ui::with_rect(div().id("solidcraft-code"), || "solidcraft:code".into())
-            .cursor_pointer().px_2().py(px(2.)).border_1().border_color(c("line"))
-            .text_color(if self.code.visible { c("accent") } else { c("text") })
-            .hover(|s| s.bg(c("raise")))
+            .cursor_pointer().px_2().py(px(2.)).map(|d| if self.code.visible { crate::screens::kit::on(light, d) } else { crate::screens::kit::plain(light, d) })
             .child(if self.code.visible { t("gpui.mech.code.close") } else { t("gpui.mech.code.open") })
             .on_click(cx.listener(|this, _, window, cx| this.toggle_code(window, cx)))
     }
