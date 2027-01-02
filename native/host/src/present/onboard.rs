@@ -455,7 +455,7 @@ fn models_of(f: &Facts, agent: &str) -> Vec<Value> {
 }
 
 /// Whether at least one agent is set up: installed, new enough and signed in. Nothing past step 1 opens before.
-fn has_ready_agent(f: &Facts) -> bool { f.allowed_agents.iter().any(|a| agent_state(f, a) == AgentState::Ready) }
+pub(super) fn has_ready_agent(f: &Facts) -> bool { f.allowed_agents.iter().any(|a| agent_state(f, a) == AgentState::Ready) }
 /// Whether the steps after setup are open, and what to say while they are not.
 fn gate(f: &Facts, oc: &super::onboard_cloud::OrgConfigured) -> (bool, String) {
     if !oc.policy_error.is_empty() { return (false, oc.policy_error.clone()) }
@@ -1204,6 +1204,22 @@ mod tests {
         let personal = at(&cst(denied, &[]), "setup", &info("linux"), &desk());
         assert_eq!(personal["gate"]["ok"], true);
         assert_eq!(personal["agents"].as_array().unwrap().len(), AGENTS.len());
+    }
+
+    #[test] fn unfinished_sign_in_explains_when_continue_will_use_local_setup() {
+        let mut i = info("linux");
+        i["enterprise"] = json!(json!({"login":{"url":"https://example.com/login"}}).to_string());
+        for (checks, ready) in [(blank(), false), (claude(), true)] {
+            let st = cst(checks, &[]);
+            let page = at(&st, "setup", &i, &desk());
+            assert_eq!(page["enterprise_form"]["mode"], "waiting");
+            assert!(s(&page, "body").contains("not signed in to Enterprise"));
+            assert_eq!(s(&page, "body").contains("continue without"), ready);
+            assert_eq!(page["gate"]["ok"], ready);
+            let out = act(&st, "h", &sess(json!({})), &i, &desk(), "/h", "ob-next", "").unwrap();
+            assert_eq!(setting_of(&out, "onboard.step").as_deref(), ready.then_some("project"));
+            assert_eq!(setting_of(&out, "onboard.cloud").as_deref(), ready.then_some("local"));
+        }
     }
 
     #[test] fn signing_in_to_an_organization_never_hides_the_agents_for_good() {
