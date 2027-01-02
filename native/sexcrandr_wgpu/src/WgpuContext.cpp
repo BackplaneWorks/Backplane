@@ -595,6 +595,9 @@ std::vector<float> WgpuContext::readTextureRGBA32F(WGPUTexture tex, uint32_t w, 
     return out;
 }
 
+// The bundled core keeps only rt_hdr_calb_cnrm and its small/large variants.
+// Update scripts/trim-oidn-weights.py if RT, HDR, cleanAux, default quality
+// or the caller's albedo and normal inputs change.
 bool WgpuContext::denoiseOidn(std::vector<float>& beautyRgb, const std::vector<float>* albedoRgb,
                               const std::vector<float>* normalRgb, uint32_t w, uint32_t h) {
 #ifdef SEXCRANDR_HAS_OIDN
