@@ -209,21 +209,9 @@ struct DStateView: View {
             .frame(maxWidth: 320)
 
             if primaryTitle != nil || secondaryTitle != nil {
-                HStack(spacing: Kit.Space.small) {
-                    if let primaryTitle, let onPrimary {
-                        Button(action: onPrimary) {
-                            Text(verbatim: primaryTitle)
-                        }
-                        .buttonStyle(.kitFilled)
-                        .accessibilityIdentifier(primaryId ?? "")
-                    }
-                    if let secondaryTitle, let onSecondary {
-                        Button(action: onSecondary) {
-                            Text(verbatim: secondaryTitle)
-                        }
-                        .buttonStyle(.kitTinted)
-                        .accessibilityIdentifier(secondaryId ?? "")
-                    }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Kit.Space.small) { stateButtons }
+                    VStack(spacing: Kit.Space.small) { stateButtons }
                 }
                 .padding(.top, Kit.Space.tight)
             }
@@ -231,6 +219,24 @@ struct DStateView: View {
         .padding(.horizontal, compact ? Kit.Space.gutter : Kit.Space.large)
         .padding(.vertical, compact ? Kit.Space.gutter : Kit.Space.section)
         .frame(maxWidth: .infinity)
+    }
+
+    @ViewBuilder
+    private var stateButtons: some View {
+        if let primaryTitle, let onPrimary {
+            Button(action: onPrimary) {
+                Text(verbatim: primaryTitle)
+            }
+            .buttonStyle(.kitFilled)
+            .accessibilityIdentifier(primaryId ?? "")
+        }
+        if let secondaryTitle, let onSecondary {
+            Button(action: onSecondary) {
+                Text(verbatim: secondaryTitle)
+            }
+            .buttonStyle(.kitTinted)
+            .accessibilityIdentifier(secondaryId ?? "")
+        }
     }
 }
 
@@ -247,57 +253,23 @@ struct DConnectionStrip: View {
     var retryLabel: String? = nil
     @Environment(\.accessibilityReduceMotion) private var still
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        HStack(spacing: Kit.Space.medium) {
-            if connecting && !still {
-                ProgressView()
-                    .controlSize(.small)
-                    .tint(tone.foreground)
-                    .frame(width: 20, height: 20)
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Kit.Space.small) {
+                    HStack(alignment: .top, spacing: Kit.Space.medium) {
+                        leadingIcon
+                        labels
+                    }
+                    actions
+                }
             } else {
-                Image(systemName: symbol)
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(tone.foreground)
-                    .frame(width: 20, height: 20)
-                    .accessibilityHidden(true)
-            }
-
-            VStack(alignment: .leading, spacing: Kit.Space.hair) {
-                Text(verbatim: title)
-                    .font(Kit.TypeRole.detail.weight(.medium))
-                    .foregroundStyle(Kit.ink)
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !detail.isEmpty {
-                    Text(verbatim: detail)
-                        .font(Kit.TypeRole.meta)
-                        .foregroundStyle(Kit.secondary)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            HStack(spacing: Kit.Space.small) {
-                if let hubLabel {
-                    NavigationLink(value: DPage(name: "hub")) {
-                        Text(verbatim: hubLabel)
-                            .font(Kit.TypeRole.detail.weight(.semibold))
-                            .foregroundStyle(Kit.accent)
-                            .padding(.horizontal, Kit.Space.small)
-                            .frame(minWidth: Kit.touch, minHeight: Kit.touch)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("conn.hub")
-                }
-                if let onRetry, let retryLabel {
-                    Button(action: onRetry) {
-                        Text(verbatim: retryLabel)
-                    }
-                    .buttonStyle(.kitTinted)
-                    .accessibilityIdentifier("conn.retry")
+                HStack(spacing: Kit.Space.medium) {
+                    leadingIcon
+                    labels
+                    actions
                 }
             }
         }
@@ -308,6 +280,64 @@ struct DConnectionStrip: View {
             Rectangle()
                 .fill(contrast == .increased ? tone.foreground : Kit.hairline)
                 .frame(height: contrast == .increased ? 1 : 0.5)
+        }
+    }
+
+    @ViewBuilder
+    private var leadingIcon: some View {
+        if connecting && !still {
+            ProgressView()
+                .controlSize(.small)
+                .tint(tone.foreground)
+                .frame(width: 20, height: 20)
+        } else {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(tone.foreground)
+                .frame(width: 20, height: 20)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private var labels: some View {
+        VStack(alignment: .leading, spacing: Kit.Space.hair) {
+            Text(verbatim: title)
+                .font(Kit.TypeRole.detail.weight(.medium))
+                .foregroundStyle(Kit.ink)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                .fixedSize(horizontal: false, vertical: true)
+            if !detail.isEmpty {
+                Text(verbatim: detail)
+                    .font(Kit.TypeRole.meta)
+                    .foregroundStyle(Kit.secondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var actions: some View {
+        HStack(spacing: Kit.Space.small) {
+            if let hubLabel {
+                NavigationLink(value: DPage(name: "hub")) {
+                    Text(verbatim: hubLabel)
+                        .font(Kit.TypeRole.detail.weight(.semibold))
+                        .foregroundStyle(Kit.accent)
+                        .padding(.horizontal, Kit.Space.small)
+                        .frame(minWidth: Kit.touch, minHeight: Kit.touch)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("conn.hub")
+            }
+            if let onRetry, let retryLabel {
+                Button(action: onRetry) {
+                    Text(verbatim: retryLabel)
+                }
+                .buttonStyle(.kitTinted)
+                .accessibilityIdentifier("conn.retry")
+            }
         }
     }
 }

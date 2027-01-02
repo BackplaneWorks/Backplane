@@ -658,9 +658,9 @@ struct DUsageContentView: View {
                     ForEach(parts) { p in
                         HStack(spacing: Kit.Space.small) {
                             Circle().fill(DUsagePalette.partColor(p.key)).frame(width: 8, height: 8)
-                            Text(Tr.t(p.label ?? "")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(1)
+                            Text(Tr.t(p.label ?? "")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                             Spacer(minLength: Kit.Space.tight)
-                            Text(verbatim: p.short ?? "").dmono(12).monospacedDigit().foregroundStyle(Kit.ink)
+                            Text(verbatim: p.short ?? "").dmono(12).monospacedDigit().foregroundStyle(Kit.ink).fixedSize()
                         }
                     }
                 }
@@ -847,16 +847,25 @@ struct DUsageContentView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                HStack(spacing: Kit.Space.small) {
-                    Text(verbatim: mr.tokens ?? "").dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink).fixedSize()
-                    Text(verbatim: costText).dmono(13).monospacedDigit().foregroundStyle(Kit.secondary).frame(minWidth: 54, alignment: .trailing).fixedSize()
-                    if expandable {
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Kit.tertiary)
-                            .accessibilityHidden(true)
+                if !typeSize.isAccessibilitySize {
+                    HStack(spacing: Kit.Space.small) {
+                        Text(verbatim: mr.tokens ?? "").dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink).fixedSize()
+                        Text(verbatim: costText).dmono(13).monospacedDigit().foregroundStyle(Kit.secondary).frame(minWidth: 54, alignment: .trailing).fixedSize()
                     }
                 }
+                if expandable {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Kit.tertiary)
+                        .accessibilityHidden(true)
+                }
+            }
+            if typeSize.isAccessibilitySize {
+                HStack(spacing: Kit.Space.medium) {
+                    Text(verbatim: mr.tokens ?? "").dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink)
+                    Text(verbatim: costText).dmono(13).monospacedDigit().foregroundStyle(Kit.secondary)
+                }
+                .padding(.leading, Kit.Space.gutter)
             }
 
             let roles = mr.roles ?? []
@@ -912,16 +921,31 @@ struct DUsageContentView: View {
                 .padding(.leading, Kit.Space.gutter)
         }
         if !cells.isEmpty {
-            HStack(spacing: Kit.Space.small) {
-                ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
-                    VStack(alignment: .leading, spacing: Kit.Space.hair) {
-                        HStack(spacing: Kit.Space.tight) {
-                            Circle().fill(DUsagePalette.partColor(cell.key)).frame(width: 6, height: 6)
-                            Text(Tr.t(cell.label)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(1)
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: Kit.Space.small) {
+                        ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
+                            HStack(spacing: Kit.Space.small) {
+                                Circle().fill(DUsagePalette.partColor(cell.key)).frame(width: 6, height: 6)
+                                Text(Tr.t(cell.label)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary)
+                                Spacer(minLength: Kit.Space.tight)
+                                Text(verbatim: cell.value).dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink)
+                            }
                         }
-                        Text(verbatim: cell.value).dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    HStack(spacing: Kit.Space.small) {
+                        ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
+                            VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                                HStack(spacing: Kit.Space.tight) {
+                                    Circle().fill(DUsagePalette.partColor(cell.key)).frame(width: 6, height: 6)
+                                    Text(Tr.t(cell.label)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(1)
+                                }
+                                Text(verbatim: cell.value).dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
                 }
             }
             .padding(.horizontal, Kit.Space.medium)

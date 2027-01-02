@@ -63,6 +63,7 @@ struct OnboardingView: View {
     private let ep = EnterprisePush.shared
     @Environment(\.verticalSizeClass) private var vSize
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var state: OnboardingLogic.State
     @State private var link: String
@@ -149,7 +150,7 @@ struct OnboardingView: View {
                 topBar
             }
 
-            if state.step == .welcome && !isLandscape {
+            if state.step == .welcome && !isLandscape && !typeSize.isAccessibilitySize {
                 welcomePortraitBody
             } else {
                 ScrollView {
@@ -382,7 +383,7 @@ struct OnboardingView: View {
                         Text(title)
                             .font(Kit.TypeRole.section)
                             .foregroundStyle(Kit.ink)
-                            .lineLimit(2)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                             .multilineTextAlignment(.leading)
                     }
 
@@ -886,7 +887,8 @@ struct OnboardingView: View {
                     Text(Tr.k(pricingKey))
                         .font(Kit.TypeRole.meta)
                         .foregroundStyle(Kit.secondary)
-                        .lineLimit(1)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("onboard.ready.pricing")
                 }
             }
@@ -978,28 +980,39 @@ struct OnboardingView: View {
             }
 
             // Reversible footer — both links use the exact same quiet secondary style
-            HStack(spacing: Kit.Space.gutter) {
-                Button(Tr.k("mobile.onboard.switch.local")) {
-                    stepTick += 1
-                    state = OnboardingLogic.reduce(state, .switchToLocal)
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Kit.Space.small) {
+                    readyFooterLinks
                 }
-                .buttonStyle(.kitPlain)
-                .accessibilityIdentifier("onboard.switch.local")
-
-                Spacer()
-
-                Button(Tr.k("mobile.enterprise.signout")) {
-                    Task {
-                        OnboardingProfileCache.clear()
-                        client.forgetCloudHubs()
-                        await ep.signOut(apnsToken: client.apnsToken)
-                        state = OnboardingLogic.reduce(state, .enterpriseSignedOut)
-                    }
+            } else {
+                HStack(spacing: Kit.Space.gutter) {
+                    readyFooterLinks
                 }
-                .buttonStyle(.kitPlain)
-                .accessibilityIdentifier("onboard.enterprise.signout")
             }
         }
+    }
+
+    @ViewBuilder
+    private var readyFooterLinks: some View {
+        Button(Tr.k("mobile.onboard.switch.local")) {
+            stepTick += 1
+            state = OnboardingLogic.reduce(state, .switchToLocal)
+        }
+        .buttonStyle(.kitPlain)
+        .accessibilityIdentifier("onboard.switch.local")
+
+        if !typeSize.isAccessibilitySize { Spacer() }
+
+        Button(Tr.k("mobile.enterprise.signout")) {
+            Task {
+                OnboardingProfileCache.clear()
+                client.forgetCloudHubs()
+                await ep.signOut(apnsToken: client.apnsToken)
+                state = OnboardingLogic.reduce(state, .enterpriseSignedOut)
+            }
+        }
+        .buttonStyle(.kitPlain)
+        .accessibilityIdentifier("onboard.enterprise.signout")
     }
 
     private func cloudHubCard(_ h: EnterpriseLogic.CloudHub, isPrimaryTarget: Bool) -> some View {
@@ -1009,50 +1022,66 @@ struct OnboardingView: View {
         case .starting, .stopping: .waiting
         case .stopped: .idle
         }
-        return HStack(spacing: Kit.Space.medium) {
-            VStack(alignment: .leading, spacing: Kit.Space.tight) {
-                Text(h.name)
-                    .dmono(14, bold: true)
-                    .foregroundStyle(Kit.ink)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                HStack(spacing: Kit.Space.small) {
-                    KitStatusLabel(status: kitStatus, word: hubStatusText(status))
-                    if !h.region.isEmpty {
-                        Text(h.region)
-                            .dmono(11)
-                            .foregroundStyle(Kit.tertiary)
-                            .lineLimit(1)
-                    }
+        let info = VStack(alignment: .leading, spacing: Kit.Space.tight) {
+            Text(h.name)
+                .dmono(14, bold: true)
+                .foregroundStyle(Kit.ink)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .truncationMode(.tail)
+            FlowRow(spacing: Kit.Space.small) {
+                KitStatusLabel(status: kitStatus, word: hubStatusText(status))
+                if !h.region.isEmpty {
+                    Text(h.region)
+                        .dmono(11)
+                        .foregroundStyle(Kit.tertiary)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                 }
             }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .layoutPriority(1)
-            if isPrimaryTarget {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.body)
-                    .foregroundStyle(Kit.accent)
-                    .accessibilityHidden(true)
-            } else if EnterpriseLogic.canConnect(h) {
-                Button(Tr.k("mobile.enterprise.hub.connect")) {
-                    client.connectCloud(h.id)
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .layoutPriority(1)
+
+        return Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: Kit.Space.small) {
+                    info
+                    cloudHubAction(h, status: status, isPrimaryTarget: isPrimaryTarget)
                 }
-                .buttonStyle(.kitTinted)
-                .fixedSize()
-                .accessibilityIdentifier("enterprise.hub.connect.\(h.id)")
-            } else if ep.waking.contains(h.id) || status == .starting {
-                ProgressView()
-            } else if EnterpriseLogic.canWake(h) {
-                Button(Tr.k("mobile.enterprise.hub.wake")) {
-                    Task { await ep.wake(h.id) }
+            } else {
+                HStack(spacing: Kit.Space.medium) {
+                    info
+                    cloudHubAction(h, status: status, isPrimaryTarget: isPrimaryTarget)
                 }
-                .buttonStyle(.kitTinted)
-                .fixedSize()
-                .accessibilityIdentifier("enterprise.hub.wake.\(h.id)")
             }
         }
         .padding(.horizontal, Kit.Space.gutter)
         .padding(.vertical, isLandscape ? Kit.Space.small + 2 : Kit.Space.medium)
+    }
+
+    @ViewBuilder
+    private func cloudHubAction(_ h: EnterpriseLogic.CloudHub, status: EnterpriseLogic.Status, isPrimaryTarget: Bool) -> some View {
+        if isPrimaryTarget {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.body)
+                .foregroundStyle(Kit.accent)
+                .accessibilityHidden(true)
+        } else if EnterpriseLogic.canConnect(h) {
+            Button(Tr.k("mobile.enterprise.hub.connect")) {
+                client.connectCloud(h.id)
+            }
+            .buttonStyle(.kitTinted)
+            .fixedSize()
+            .accessibilityIdentifier("enterprise.hub.connect.\(h.id)")
+        } else if ep.waking.contains(h.id) || status == .starting {
+            ProgressView()
+        } else if EnterpriseLogic.canWake(h) {
+            Button(Tr.k("mobile.enterprise.hub.wake")) {
+                Task { await ep.wake(h.id) }
+            }
+            .buttonStyle(.kitTinted)
+            .fixedSize()
+            .accessibilityIdentifier("enterprise.hub.wake.\(h.id)")
+        }
     }
 
     private func cloudProgressStepper(_ progress: EnterpriseLogic.CloudProgress, error: String, isLandscape: Bool) -> some View {
