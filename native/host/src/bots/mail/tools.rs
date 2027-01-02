@@ -169,7 +169,7 @@ fn dispose(c: &mut Ctx, thread: &str, a: &Value) -> (Res, Step) {
     let th = target(c.w, &to);
     if !((to.starts_with("thread:") || to.starts_with("bot:")) && !to.contains('~') && !th.is_empty() && c.f.threads.contains_key(&th)) { return (fail("reply requires the current input's existing local thread or bot sender; use reviewed mail/escalate otherwise"), Step::none()) }
     let cs = vec![json!({"$":"SettingSet","key":disposition_pending(&r.thread, input),"value":"on","at":c.now})]; c.replay(&cs);
-    let out = RouteOut::File { o: Origin::new(&format!("thread:{}", r.thread), "run-reply", input), addr: to, text: gs(a, "text").into(), msg: c.id("mail-disposition"), want: "fyi".into(), after: receipt(c, &r, a), conv: r.conv.clone() };
+    let out = RouteOut::File { o: Origin::new(&format!("thread:{}", r.thread), "run-reply", input), addr: to.to_string(), text: gs(a, "text").into(), msg: c.id("mail-disposition"), want: "fyi".into(), after: receipt(c, &r, a), conv: r.conv.clone() };
     ((true, answer(&r, input, "pending journal commit")), Step { cs, outs: vec![out] })
 }
 /// Mcp.run.call: decide and escalate, on the run the thread is

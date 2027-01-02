@@ -120,7 +120,7 @@ impl Bots {
         } else {
             old
         };
-        let mail = Hdr { id: msg.into(), conv: conv_id, from: o.from.clone(), to: to.into(), kind: o.kind.clone(), r#ref: o.r#ref.clone(), want: super::want(&o.kind, want, &super::flags(o, text)), head: super::head(text), size: super::bytes(text), at: now };
+        let mail = Hdr { id: msg.into(), conv: conv_id.into(), from: (&o.from).into(), to: to.into(), kind: (&o.kind).into(), r#ref: (&o.r#ref).into(), want: super::want(&o.kind, want, &super::flags(o, text)).into(), head: super::head(text), size: super::bytes(text), at: now };
         self.file_new_unlocked(Body { conv, mail, text: text.into() }, is_new_conv, owner_snap, None, after).await
     }
     /// `file_room_mail` without holding `bots.world` across `store::append` or `commit_many` (caller holds `tx_lock()`).
@@ -128,7 +128,7 @@ impl Bots {
     pub async fn file_room_mail_tx(&self, _tx: &tokio::sync::MutexGuard<'_, ()>, now: u64, from: &str, room: &str, text: &str, msg: &str, parts: Vec<String>, subject: &str) -> Result<bool, String> {
         let o = Origin::new(from, "room", room); let to = format!("room:{room}"); let conv = super::route(&o, &to);
         let c = Conv { id: conv.clone(), subject: subject.into(), kind: super::conv_mail_kind(&conv, "room"), parts, project: String::new(), tags: vec![], made: now, last: now, n: 0 };
-        let mail = Hdr { id: msg.into(), conv: conv.clone(), from: from.into(), to, kind: "room".into(), r#ref: room.into(), want: "fyi".into(), head: super::head(text), size: super::bytes(text), at: now };
+        let mail = Hdr { id: msg.into(), conv: (&conv).into(), from: from.into(), to: to.into(), kind: "room".into(), r#ref: room.into(), want: "fyi".into(), head: super::head(text), size: super::bytes(text), at: now };
         let body = Body { conv: c, mail, text: text.into() };
         let (has_mail, is_new_conv, live_bot_threads, settings, uid, me, term) = {
             let w = self.world_read().await;
@@ -231,7 +231,7 @@ impl Bots {
             let project = or(self.project_of(w, &o.from).await, self.project_of(w, to).await);
             Conv { id: conv_id.clone(), subject: subj, kind: super::conv_mail_kind(&conv_id, &o.kind), parts: vec![o.from.clone(), to.to_string()], project, tags: vec![], made: now, last: now, n: 0 }
         } else { old };
-        let mail = Hdr { id: msg.into(), conv: conv_id, from: o.from.clone(), to: to.into(), kind: o.kind.clone(), r#ref: o.r#ref.clone(), want: super::want(&o.kind, want, &super::flags(o, text)), head: super::head(text), size: super::bytes(text), at: now };
+        let mail = Hdr { id: msg.into(), conv: conv_id.into(), from: (&o.from).into(), to: to.into(), kind: (&o.kind).into(), r#ref: (&o.r#ref).into(), want: super::want(&o.kind, want, &super::flags(o, text)).into(), head: super::head(text), size: super::bytes(text), at: now };
         self.file_body_with(w, Body { conv, mail, text: text.into() }, None, after).await
     }
     /// `extra`: the changes that replace Owner.track's (an imported owner mail brings its own ticket and receipt); `after`: Operational.after's, last in the commit
@@ -484,7 +484,7 @@ mod perf_tests {
             let conv = if k == 2 { conv2.clone() } else { conv1.clone() };
             let hdr = Hdr {
                 id: format!("msg-missing-{k}"),
-                conv: conv.id.clone(),
+                conv: (&conv.id).into(),
                 from: "person".into(),
                 to: "bot:b1".into(),
                 kind: "person".into(),

@@ -573,7 +573,7 @@ mod store_tests {
     
     fn body(conv: &str, id: &str) -> Body {
         Body { conv: Conv { id: conv.into(), subject: "s".into(), kind: "pair".into(), parts: vec![], project: String::new(), tags: vec![], made: 1, last: 1, n: 0 },
-            mail: Hdr { id: id.into(), conv: conv.into(), from: "a".into(), to: "b".into(), kind: "bot".into(), r#ref: String::new(), want: "fyi".into(), head: "h".into(), size: 1, at: 1 }, text: "SECRET".into() }
+            mail: Hdr { id: id.into(), conv: conv.into(), from: "a".into(), to: "b".into(), kind: "bot".into(), r#ref: Default::default(), want: "fyi".into(), head: "h".into(), size: 1, at: 1 }, text: "SECRET".into() }
     }
     fn home(name: &str) -> crate::plat::tmp::TempDir { crate::plat::tmp::dir(&format!("store-{name}")) }
     #[test] fn the_journal_is_not_opened_through_a_link() {
@@ -754,7 +754,7 @@ fn unprompted_probe() {
         until(&hub, |l| l.iter().any(|e| e["$"] == "UberSet") && l.iter().any(|e| e["$"] == "WorktreeSet" && e["id"] != "x")).await;
         let home = hub.cfg.home.clone();
         let conv = mail::Conv { id: "pair:orphan".into(), subject: "s".into(), kind: "pair".into(), parts: vec![], project: String::new(), tags: vec![], made: 1, last: 1, n: 0 };
-        let mail = mail::Hdr { id: "orph1".into(), conv: "pair:orphan".into(), from: "a".into(), to: "b".into(), kind: "bot".into(), r#ref: String::new(), want: "fyi".into(), head: "h".into(), size: 1, at: 1 };
+        let mail = mail::Hdr { id: "orph1".into(), conv: "pair:orphan".into(), from: "a".into(), to: "b".into(), kind: "bot".into(), r#ref: Default::default(), want: "fyi".into(), head: "h".into(), size: 1, at: 1 };
         assert_eq!(mail::store::append(&home, &mail::Body { conv, mail, text: "t".into() }), Ok(false));
         let n0 = hub.store.len();
         let (ticks, init, rec) = (bots.tick_at(now_s() + 300).await, bots.uber_init(now_s()).await, bots.mail_recover().await);

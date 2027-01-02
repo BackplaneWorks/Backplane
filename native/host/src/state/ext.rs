@@ -68,7 +68,8 @@ pub struct Sum {
     pub output: String,
     pub output_at: u64,
     /// the text (first 2000 characters) of its newest own user message and assistant reply: what the summary writer reads (Sum.last)
-    pub last_user: Box<str>,
+    /// Shared: thousands of mailroom and routine runs begin with the same text.
+    pub last_user: crate::state::share::Shared,
     pub last_reply: Box<str>,
     /// the newest time it sent a link message into each thread (key: the target thread)
     pub sent: HashMap<String, u64>,
@@ -89,7 +90,8 @@ pub struct Sum {
 pub struct Ext {
     /// TaskDelivered: tasks whose result was handed on
     pub delivered: HashSet<String>,
-    pub sum: HashMap<String, Sum>,
+    /// Boxed: a table keeps up to half its slots free, and a Sum is some 400 bytes.
+    pub sum: HashMap<String, Box<Sum>>,
     /// task index, kept by the fold so the writer-path checks do not scan the task table (it only grows): a parent's unfinished tasks, and
     /// the tasks whose child is a thread (smallest task id first: the one `parent_of` reads)
     pub kids_open: HashMap<String, u32>,
@@ -149,6 +151,8 @@ pub fn classify_kind(from: &str, msg: &str, text: &str) -> &'static str {
 /// Auto.direct: a message the person wrote themselves
 pub fn direct(id: &str, text: &str) -> bool { classify_kind(link_from(id), id, text) == "person" }
 
+/// the first 2000 characters, without a copy
+fn first_2000(text: &str) -> &str { text.char_indices().nth(2000).map_or(text, |(i, _)| &text[..i]) }
 /// one entry filed under `th` (and under its sender when a link message): the summary the policies read
 pub fn on_post(st: &mut State, th: &str, id: &str, at: u64, msg: Option<(&str, &str)>) {
     let from = link_from(id).to_string();
@@ -163,14 +167,14 @@ pub fn on_post(st: &mut State, th: &str, id: &str, at: u64, msg: Option<(&str, &
     if let Some((role, text)) = msg {
         if role == "user" {
             own.found = true;
-            own.last_user = text.chars().take(2000).collect::<String>().into_boxed_str();
+            own.last_user = first_2000(text).into();
             if own.person.len() < 2 && !own.person.iter().any(|x| x == id) && direct(id, text) { own.person.push(id.to_string()); }
             if super::turnend::policy_direct(id, text) {
                 own.person_id = id.to_string();
                 own.last_person_seq = seq;
                 if lean { own.last_person.clear(); } else { own.last_person = text.to_string(); }
             }
-        } else if role == "assistant" { own.output = id.to_string(); own.output_at = own.output_at.max(at); own.reply_line = super::turnend::told_first(text); own.last_reply = text.chars().take(2000).collect::<String>().into_boxed_str(); }
+        } else if role == "assistant" { own.output = id.to_string(); own.output_at = own.output_at.max(at); own.reply_line = super::turnend::told_first(text); own.last_reply = first_2000(text).into(); }
     }
     if !from.is_empty() && from != th {
         let s = st.ext.sum.entry(from).or_default();

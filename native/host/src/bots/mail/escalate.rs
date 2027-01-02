@@ -61,7 +61,7 @@ impl<'a> Ctx<'a> {
     /// Disposition.valid
     pub fn disposition_valid(&self, r: &Run, input: &str) -> bool { self.disposition_live(r) && !input.is_empty() && self.disposition_current(r) == input }
     /// Triage.ask.mail: the input is a real ask still open at its source
-    pub fn ask_mail(&self, conv: &str, input: &str) -> bool { self.w.mail.headers(conv).iter().any(|m| m.id == input && m.kind == "ask" && self.w.asks.get(&m.r#ref).map_or(false, |a| a.2)) }
+    pub fn ask_mail(&self, conv: &str, input: &str) -> bool { self.w.mail.headers(conv).iter().any(|m| m.id == input && m.kind == "ask" && self.w.asks.get(m.r#ref.as_str()).map_or(false, |a| a.2)) }
     fn conv_uri(conv: &str) -> String { ref_uri("conv", conv) }
     /// Triage.source
     fn source(&self, conv: &super::Conv) -> String {

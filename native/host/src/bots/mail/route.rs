@@ -413,7 +413,7 @@ impl<'a> Ctx<'a> {
             self.replay(&cs); return Step { cs, outs: vec![] }
         }
         let text = format!("[mail {} · {} from {}]\nCurrent actionable input: {}\n{}", m.conv, m.kind, self.f.names.of(&m.from), m.id, body.text);
-        Step { cs: vec![], outs: vec![RouteOut::Deliver { thread: th.into(), msg: m.id.clone(), text, origin: (m.from.clone(), m.kind.clone(), m.conv.clone()), system: false }] }
+        Step { cs: vec![], outs: vec![RouteOut::Deliver { thread: th.into(), msg: m.id.clone(), text, origin: (m.from.to_string(), m.kind.to_string(), m.conv.to_string()), system: false }] }
     }
     // ---- the owner's queue ----
     /// Run.queue.admit: a mail to the owner starts a run at once when nothing is live, held or queued, else it waits its turn

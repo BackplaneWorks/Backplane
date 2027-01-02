@@ -325,7 +325,7 @@ fn due_or_next_cfg(st: &State, th: &str, t: &Thread, now: u64, ix: &Index, cfg: 
         win
     };
     let sum = st.ext.sum.get(th);
-    if !reported_fast(st, th, sum, t.activity, cfg.v1, kbuf) {
+    if !reported_fast(st, th, sum.map(|s| &**s), t.activity, cfg.v1, kbuf) {
         return (false, u64::MAX);
     }
     let sum_quiet = sum.map_or(0, |s| s.quiet);
