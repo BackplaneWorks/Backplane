@@ -1309,7 +1309,7 @@ function mountApp(): void {
         return;
       }
       const queued = outbox.all().find((x) => x.clientId === cid);
-      if (outbox.retry(cid)) {
+      if (outbox.retry(cid, permissionMode.changing(queued?.thread ?? ""))) {
         if (queued) sendGuards.set(cid, permissionMode.captureSendGuard(queued.thread));
         syncOutboxBubbles(selectedThreadId);
         void flushOutbox();
@@ -4111,6 +4111,7 @@ function mountApp(): void {
         try {
           const guard = sendGuards.get(it.clientId) ?? 0;
           await permissionMode.awaitPendingForThread(it.thread, guard);
+          outbox.confirmed(it.clientId);
           if (!isOutboxOnline()) {
             outbox.clearInFlight(it.clientId);
             syncOutboxBubbles(it.thread);
@@ -4159,7 +4160,7 @@ function mountApp(): void {
     replyLine,
     queuePlainText: (item) => {
       sendGuards.set(item.clientId, permissionMode.captureSendGuard(item.thread));
-      outbox.push(item);
+      outbox.push(permissionMode.changing(item.thread) ? { ...item, waits: true } : item);
       syncOutboxBubbles(item.thread, true);
       void flushOutbox();
     },

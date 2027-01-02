@@ -255,6 +255,11 @@ export class PermissionModeController {
     return this.threadSettledSeq.get(threadId) ?? 0;
   }
 
+  /** A permission change for the thread is on its way. */
+  public changing(threadId: string): boolean {
+    return this.threadTail.has(threadId);
+  }
+
   /**
    * Wait for any in-flight permission changes on `threadId` before sending a message or command on that thread.
    * Throws `PermissionChangeFailedError` if the latest awaited permission change on `threadId` failed, or if

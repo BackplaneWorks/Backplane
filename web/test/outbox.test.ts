@@ -41,6 +41,51 @@ describe("WebOutbox", () => {
     expect(reopened.bubbleEntries("t1", true, [])).toHaveLength(0);
   });
 
+  test("a message that waits for a permission change is sent only by the page that asked for it", () => {
+    const store = memoryStorage(), a = new WebOutbox(store), already = new WebOutbox(store);
+    a.push({ thread: "t1", text: "careful", clientId: "c1", at: 1, waits: true });
+    a.push({ thread: "t2", text: "plain", clientId: "c2", at: 2 });
+    expect(a.next()?.clientId).toBe("c1");
+    // a tab that was open before, and one opened (or reloaded) while the change is on its way
+    already.syncFromStorage();
+    expect(already.next()?.clientId).toBe("c2");
+    expect(already.bubbleEntries("t1", true, [])[0].localState).toBe("queued");
+    const opened = new WebOutbox(store);
+    expect(opened.next()?.clientId).toBe("c2");
+    const shown = opened.bubbleEntries("t1", true, [])[0];
+    expect([shown.localState, shown.localWhy]).toEqual(["failed", "Could not update permissions; message not sent."]);
+    // what this page shows is not written back: the first page still sends it
+    opened.push({ thread: "t3", text: "more", clientId: "c3", at: 3 });
+    a.syncFromStorage();
+    expect(a.next()?.clientId).toBe("c1");
+    opened.syncFromStorage();
+    expect(opened.bubbleEntries("t1", true, [])[0].localState).toBe("failed");
+    // the change is in force: any page may send it
+    a.confirmed("c1");
+    for (const page of [already, opened]) {
+      page.syncFromStorage();
+      expect(page.next()?.clientId).toBe("c1");
+      expect(page.bubbleEntries("t1", true, [])[0].localState).toBe("queued");
+    }
+    expect(new WebOutbox(store).next()?.clientId).toBe("c1");
+  });
+
+  test("a message left behind by a reload during a permission change goes only when the person sends it again", () => {
+    const store = memoryStorage();
+    new WebOutbox(store).push({ thread: "t1", text: "careful", clientId: "c1", at: 1, waits: true });
+    const page = new WebOutbox(store);
+    expect(page.next()).toBeNull();
+    page.retry("c1");
+    expect(page.next()?.clientId).toBe("c1");
+    expect(new WebOutbox(store).next()?.clientId).toBe("c1");
+    // sent again while another change is on its way: this page waits for that one, others do not send it
+    page.fail("c1", "refused");
+    expect(new WebOutbox(store).bubbleEntries("t1", true, [])[0].localWhy).toBe("refused");
+    page.retry("c1", true);
+    expect(page.next()?.clientId).toBe("c1");
+    expect(new WebOutbox(store).next()).toBeNull();
+  });
+
   test("distinguishes transient transport errors from permanent hub refusals with Retry / Edit / Dismiss", () => {
     expect(isTransientSendError(new Error("Connection closed"))).toBe(true);
     expect(isTransientSendError(new Error("RPC timeout: message.send"))).toBe(true);

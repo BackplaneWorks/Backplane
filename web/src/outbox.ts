@@ -18,6 +18,8 @@ export interface OutboxItem {
   at: number;
   replyTo?: OutboxReply | null;
   why?: string;
+  /** Sent while a permission change was on its way: only the page that asked for the change knows how it ended, so no other page sends this. */
+  waits?: true;
 }
 
 export interface StorageLike {
@@ -47,6 +49,9 @@ export class WebOutbox {
   private storage: StorageLike | null;
   /** IDs known to have been loaded from or written to `storage` (distinguishes "acked by another tab" from "storage full"). */
   private persistedIds = new Set<string>();
+  /** Of the messages that wait for a permission change: those of this page, and those found when it opened (their page was closed or reloaded, or is another tab). */
+  private mine = new Set<string>();
+  private left = new Set<string>();
 
   constructor(storage?: StorageLike | null) {
     this.storage = storage ?? null;
@@ -78,8 +83,14 @@ export class WebOutbox {
   private load(): void {
     const stored = this.readStored();
     if (!stored) { this.items = []; return; }
-    this.items = stored;
+    for (const x of stored) if (x.waits) this.left.add(x.clientId);
+    this.items = this.unconfirmed(stored);
     for (const x of stored) this.persistedIds.add(x.clientId);
+  }
+
+  /** Nobody here learns how the permission change ended: shown as not sent, for the person to send again or edit. Not written back, as its own page may still send it. */
+  private unconfirmed(stored: OutboxItem[]): OutboxItem[] {
+    return stored.map((x) => (x.waits && !x.why && this.left.has(x.clientId) ? { ...x, why: new PermissionChangeFailedError(null).message } : x));
   }
 
   /** Read-modify-write only the touched row(s) in shared storage so concurrent tabs never overwrite or resurrect each other's items. */
@@ -142,7 +153,9 @@ export class WebOutbox {
       clientId: item.clientId,
       at: item.at,
       ...(item.replyTo ? { replyTo: item.replyTo } : {}),
+      ...(item.waits ? { waits: true } : {}),
     };
+    if (entry.waits) this.mine.add(entry.clientId);
     this.items.push(entry);
     if (this.persistRow((stored) => (stored.some((x) => x.clientId === entry.clientId) ? stored : [...stored, entry]))) {
       this.persistedIds.add(entry.clientId);
@@ -154,7 +167,19 @@ export class WebOutbox {
   public next(held: (thread: string) => boolean = () => false): OutboxItem | null {
     if (this.inFlightId !== null) return null;
     this.pruneAckedElsewhere();
-    return this.items.find((x) => !x.why && !held(x.thread)) ?? null;
+    return this.items.find((x) => !x.why && !(x.waits && !this.mine.has(x.clientId)) && !held(x.thread)) ?? null;
+  }
+
+  /** The permission change it waited for is in force: any page may send it from now on. */
+  public confirmed(clientId: string): void {
+    const item = this.items.find((x) => x.clientId === clientId);
+    if (!item?.waits) return;
+    delete item.waits;
+    this.persistRow((stored) => stored.map((x) => {
+      if (x.clientId !== clientId) return x;
+      const { waits: _w, ...rest } = x;
+      return rest;
+    }));
   }
 
   public markInFlight(clientId: string): void {
@@ -174,7 +199,7 @@ export class WebOutbox {
     const before = JSON.stringify(this.items);
     const localOnly = this.items.filter((x) => !this.persistedIds.has(x.clientId));
     const storedIds = new Set(stored.map((x) => x.clientId));
-    const next: OutboxItem[] = [...stored];
+    const next: OutboxItem[] = this.unconfirmed(stored);
     for (const x of localOnly) {
       if (!storedIds.has(x.clientId)) next.push(x);
     }
@@ -228,15 +253,19 @@ export class WebOutbox {
     return item;
   }
 
-  public retry(clientId: string): OutboxItem | null {
+  /** `waits`: a permission change of this page is on its way for the thread. */
+  public retry(clientId: string, waits = false): OutboxItem | null {
     const item = this.items.find((x) => x.clientId === clientId);
     if (!item) return null;
     delete item.why;
+    delete item.waits;
+    this.left.delete(clientId);
+    if (waits) { item.waits = true; this.mine.add(clientId); }
     if (this.inFlightId === clientId) this.inFlightId = null;
     this.persistRow((stored) => stored.map((x) => {
       if (x.clientId !== clientId) return x;
-      const { why: _w, ...rest } = x;
-      return rest;
+      const { why: _w, waits: _p, ...rest } = x;
+      return waits ? { ...rest, waits: true } : rest;
     }));
     return item;
   }
