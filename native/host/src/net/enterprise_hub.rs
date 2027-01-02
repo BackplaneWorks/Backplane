@@ -839,7 +839,11 @@ async fn ensure_policy_synced(hub: &Arc<Hub>, url: &str, token: &str, sh: &Arc<S
     use crate::enterprise::policy::{self, PolicyState};
     // Invalid too: a new sign-in waits for its own policy, and only a good answer opens the gate.
     if matches!(policy::state_for(&hub.cfg.home), PolicyState::Unverified { .. } | PolicyState::Invalid { .. }) {
-        let me_hints = match api_call("GET", &format!("{url}/v1/me"), Some(token), None).await {
+        // an answer for an account that was replaced meanwhile says nothing about the one signed in now
+        let current = || matches!(read_credentials(&hub.cfg.home), Ok(Some((u, t))) if u == url && t == token);
+        let profile = api_call("GET", &format!("{url}/v1/me"), Some(token), None).await;
+        if !current() { return }
+        let me_hints = match profile {
             Ok((200, body)) => serde_json::from_str::<Value>(&body)
                 .ok()
                 .and_then(|v| policy::parse_me_hints(&v).ok()),
@@ -852,6 +856,7 @@ async fn ensure_policy_synced(hub: &Arc<Hub>, url: &str, token: &str, sh: &Arc<S
             _ => None,
         };
         let pol_res = api_call("GET", &format!("{url}/v1/policy"), Some(token), None).await;
+        if !current() { return }
         match pol_res {
             Ok((200, body)) => match policy::parse_policy_response(&body) {
                 Ok(resp) => {
@@ -2991,6 +2996,23 @@ mod tests {
                 assert_eq!(view_of(&th.info_now())["vms"].as_array().unwrap().len(), 1);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_connect_of_the_old_account_does_not_open_the_new_accounts_gate() {
+        use crate::enterprise::policy::{state_for, PolicyState};
+        let th = test_hub("old-connect").await;
+        let sh = Arc::new(Shared::default());
+        let url = spawn_mock_enterprise(Arc::new(Mutex::new(vec![
+            ("*GET".into(), "/v1/me".into(), 200, json!({"email": "u@t.test", "tenantName": "T", "role": "org_admin"})),
+            ("*GET".into(), "/v1/policy".into(), 404, json!({})),
+        ]))).await;
+        write_credentials(&th.cfg.home, &url, "bpe_u_old").unwrap();
+        write_credentials(&th.cfg.home, &url, "bpe_u_new").unwrap();
+        ensure_policy_synced(&th.hub, &url, "bpe_u_old", &sh).await;
+        assert!(matches!(state_for(&th.cfg.home), PolicyState::Invalid { .. }));
+        ensure_policy_synced(&th.hub, &url, "bpe_u_new", &sh).await;
+        assert!(matches!(state_for(&th.cfg.home), PolicyState::Active(_)));
     }
 
     #[tokio::test]
