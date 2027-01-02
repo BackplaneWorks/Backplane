@@ -3380,6 +3380,7 @@ struct DataThreadView: View {
             plus: plusMenu(pm, planActive: planActive, borderColor: planModeTint(pm)),
             model: dockModel,
             field: draftField(typing || dense ? .compact : .regular),
+            fills: true,
             buttons: dockButtons(planPrimary: planPrimary),
             expand: draftIsLong ? { rowField.view = ComposerHandle.view; fullDraft = true } : nil
         )
@@ -3518,7 +3519,7 @@ struct DataThreadView: View {
         let mic = voice && (!shape.swaps || blank || on || client.voice.holding == id)
         let send = !shape.swaps || !blank || running || !voice
         return AnyView(
-            HStack(spacing: 0) {
+            HStack(spacing: ComposerShape.gap) { // (the press areas are 44: closer, Stop and Send would share some of it)
                 if mic {
                     // a tap starts or stops; held (0.4 s) it is hold-to-talk: letting go stops, and the message goes once its last words are in
                     ConversationRoundLabel(symbol: on ? "mic.fill" : "mic", tint: on ? Kit.bad : Kit.secondary).dTapSquare(ComposerShape.item)
