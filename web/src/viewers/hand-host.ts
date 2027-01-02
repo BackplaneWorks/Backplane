@@ -65,10 +65,11 @@ function handHost(model: boolean, api: ViewerHostApi, now: () => HandFacts, clea
           await api.hub.rpc("viewer.redline", { thread: threadId, ...plot2d.camera(), ...sent });
           return;
         }
+        const marks = book.marks; // as they are in the picture, whatever is drawn while it is made
         const png = model ? await solid3d?.hand?.png() : await plot2d?.hand?.png();
         if (!png) throw new Error(t("gpui.redline.error", "Could not send the markup"));
         const view = !model ? "Gerber files" : kind === "mech" ? "model" : "3D view";
-        await api.sendPicture!([note, markBlock(book.marks, view, model ? file() : "")].filter(Boolean).join("\n\n"), png);
+        await api.sendPicture!([note, markBlock(marks, view, model ? file() : "")].filter(Boolean).join("\n\n"), png);
       },
     }),
     ...(api.hub.hasFeature("boxSelect") && (model ? kind === "mech" : kind !== "gerbers") ? { box: (r: MarkRect) => (model ? boxModel(r) : boxPlot(r)) } : {}),

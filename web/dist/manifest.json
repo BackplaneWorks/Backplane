@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 1046150,
+  "totalAssetGzipBytes": 1046197,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1459,7 +1459,7 @@
     "web/src/viewers/files-explorer.ts": "338b80b1e62cc53e4c91161e6b41e5be628bb42c2bdc1e0de7a71ad6ae2b37de",
     "web/src/viewers/files-model.ts": "b207cbe7ac56e1b6ff5d7b846c6babf545cbaec8c578a0731f7ce48002739392",
     "web/src/viewers/files.css": "374d3353ae87daeecaf629c0a0b587a868346e74f714f39fb94def6a9cc5ccc5",
-    "web/src/viewers/hand-host.ts": "d874d4dfae79d983344911e324e420b96547cdab8baddd0857950eda640de300",
+    "web/src/viewers/hand-host.ts": "d84c469687d9be6eb68d328d31fd419660eb1e1dc3a05db8bcefafd659a59964",
     "web/src/viewers/host-pane-state.ts": "65df50883600d2fe4cea8a4d629d5e90eab2d90662eabbf8f28389459ce5494c",
     "web/src/viewers/inline-terminal.ts": "c29239e520a640cfabbd6229db33628b363e8cc98db7c2f7c9ace828d11ae236",
     "web/src/viewers/kicad-editor.css": "09efefc29fb48ddf6049b7e323accb596ae5943c0e733caba5577202b1d0906b",
@@ -1467,7 +1467,7 @@
     "web/src/viewers/kicad-icons.ts": "472a313cdf92f1fadb718bdca7ef1206d9cedac2f4f3d7aca1c07ea9ce64ea58",
     "web/src/viewers/kicad-path.ts": "ee7e125561c078dd6d0255ff88c0b0d71f3236a679910db5791dcfb6b8bd043c",
     "web/src/viewers/labels.ts": "a7caf424d4c991cf45159b68347c914b4da2a183561d1be771d2bff809771291",
-    "web/src/viewers/mark-hand.ts": "b0523ab5ee4258cb7a714bb48ef5eac17d05bdebcad9931e5102afcb59f02ed6",
+    "web/src/viewers/mark-hand.ts": "3fc46951f1dd658e5d35758fbd1f3b8e32f41db9f89520dd4fc832ea258b021a",
     "web/src/viewers/mech-picker.ts": "a37d31f1e2772ab8fb85c96edb2576e4f26c6ce8f39c60bc1084ced381f18232",
     "web/src/viewers/media-player.css": "f1746335ba4ae66cc2a4e9d9ffad659ebb189e25382e8e82a5fa176437799b35",
     "web/src/viewers/media-player.ts": "056039a25cc26a49d82918bbbd955df7d8c7641337927f598160cd20e78530bc",
@@ -1586,9 +1586,9 @@
       "sha256": "d2954f14dd607ae9f0ae6d14796c4c5e88862101776080346b9321e756bd5a54"
     },
     "assets/mark-hand.js": {
-      "bytes": 28003,
-      "gzipBytes": 10191,
-      "sha256": "a7ccdfd7f75d2e1ec6c9825e1e97a5f2035e1fdcdd2302b7ce9556a6063420f3"
+      "bytes": 28110,
+      "gzipBytes": 10238,
+      "sha256": "a3af553317a01d86f069cc261e893f27689bee0f2bfdc97f4e5d17ceaecd78fa"
     },
     "assets/mesh-worker.js": {
       "bytes": 8411,

@@ -474,8 +474,12 @@ export class MarkHand {
     note.oninput = () => { this.note = note.value; const k = kept.get(key); if (k) k.note = note.value; };
     err.className = "bp-hand-err"; err.setAttribute("role", "alert");
     const send = this.button(t("gpui.redline.send", "Send to thread"), "mark-send-now", () => {
+      const book = this.book, marks = book.marks, words = this.note;
       send.disabled = true; err.textContent = "";
-      this.host.send!(this.book, this.note.trim()).then(() => {
+      this.host.send!(book, words.trim()).then(() => {
+        const k = kept.get(key);
+        // drawn or typed while it was on its way: that was not sent, so all of it stays, to be sent again or undone
+        if (k && (k.book !== book || book.marks !== marks || k.note !== words)) { send.disabled = false; return; }
         kept.delete(key); this.sheet.close();
         if (this.key === key) { this.key = ""; this.mode = "move"; this.shown(); }
       }, (e) => { send.disabled = false; err.textContent = e instanceof Error ? e.message : String(e); });
