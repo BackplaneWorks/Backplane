@@ -479,8 +479,7 @@ fn made_with(hub: &Hub, th: &str) -> Value {
     let r = ask(&mut ws, 5, "thread.model", json!({"thread":th,"provider":"codex","model":"","effort":"high","speed":"fast","runtime":"auto"})).await; assert_eq!(r["ok"], true, "{r}");
     assert_eq!(said(&hub, &th).await.0, "codex");
     assert_eq!((hub.setting(&format!("effort.{th}")).await, hub.setting(&format!("speed.{th}")).await), (Some("high".into()), Some("fast".into())));
-    let r = ask(&mut ws, 8, "thread.picker", json!({"thread":th})).await; let sec = r["result"]["picker"]["sections"].as_array().unwrap().iter().find(|x| x["action"] == "runtime").unwrap().clone();
-    assert_eq!(sec["choices"].as_array().unwrap().iter().filter(|c| c["on"] == true).map(|c| s(c, "value")).collect::<Vec<_>>(), ["auto"]);
+    let level = hub.store.range(n, hub.store.len()).unwrap().iter().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|e| e["$"] == "ModesSet" && e["id"] == th.as_str()).last(); assert_eq!(level.unwrap()["runtime"], "auto");
     // the same agent: "" is the model's own effort, and what is not named stays
     let r = ask(&mut ws, 6, "thread.model", json!({"thread":th,"provider":"codex","model":"","effort":""})).await; assert_eq!(r["ok"], true, "{r}");
     assert_eq!((hub.setting(&format!("effort.{th}")).await.unwrap_or_default(), hub.setting(&format!("speed.{th}")).await), (String::new(), Some("fast".into())));
