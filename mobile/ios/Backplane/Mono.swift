@@ -52,7 +52,8 @@ extension Font {
     // JetBrains Mono at a text style's size, scaled with Dynamic Type
     static func mono(_ style: Font.TextStyle, weight: UIFont.Weight = .regular) -> Font {
         let ui = Mono.uiStyle(style)
-        let base = UIFont.preferredFont(forTextStyle: ui).pointSize
+        // the size at the standard setting: the metrics scale it. The preferred size is scaled already, and would grow twice
+        let base = UIFont.preferredFont(forTextStyle: ui, compatibleWith: UITraitCollection(preferredContentSizeCategory: .large)).pointSize
         return Font(UIFontMetrics(forTextStyle: ui).scaledFont(for: Mono.uiFont(size: base, weight: weight)))
     }
     static func mono(size: CGFloat, weight: UIFont.Weight = .regular) -> Font { Font(Mono.uiFont(size: size, weight: weight)) }

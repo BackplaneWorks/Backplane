@@ -4,18 +4,23 @@ import SwiftUI
 
 // What needs the person (over home and threads), the list of it on every hub, the talk screen, and the card an alert makes while the app is in front.
 
-/// The first request waiting elsewhere, over the foot of home and of a thread. Nothing waiting, or the keyboard up: no bar at all.
+/// The first request waiting, over the foot of home. Nothing waiting, or the keyboard up: no bar at all. (A thread says it in the line over its
+/// composer: `waiting`, ConversationActivity.)
 struct NeedsBar: View {
-    var thread = ""
     @State private var center = SurfaceCenter.shared
     @State private var typing = false
     @State private var sheet = false
     @Environment(DuoDeck.self) private var deck: DuoDeck?
-    private var asks: [Overview.AskAt] {
-        // beside the sidebar one of the two bars is enough: the sidebar's, without what the open thread already asks in its own page
-        if !thread.isEmpty, deck?.sidebarShown == true { return [] }
-        let open = thread.isEmpty && deck?.sidebarShown == true ? deck?.selected ?? "" : thread
-        return center.overview.asks.filter { open.isEmpty || $0.ask.thread != open || $0.hub != DataClient.shared.usingKey }
+    // beside the sidebar one place is enough: the sidebar's, without what the open thread already asks in its own page
+    private var asks: [Overview.AskAt] { Self.others(than: deck?.sidebarShown == true ? deck?.selected ?? "" : "") }
+    private static func others(than open: String) -> [Overview.AskAt] {
+        SurfaceCenter.shared.overview.asks.filter { open.isEmpty || $0.ask.thread != open || $0.hub != DataClient.shared.usingKey }
+    }
+    /// What waits in other threads, for the line in this one.
+    static func waiting(outside thread: String, deck: DuoDeck?) -> [Overview.AskAt] { deck?.sidebarShown == true ? [] : others(than: thread) }
+    /// A request's thread by name, unless its hub is being streamed.
+    static func name(_ a: Overview.AskAt) -> String {
+        SurfaceCenter.shared.overview.hubs.first { $0.key == a.hub }?.glance.streamer == true ? Tr.k("surface.needs.you") : a.ask.title
     }
 
     var body: some View {
@@ -85,7 +90,7 @@ struct AskButtons: View {
     @ViewBuilder private var buttons: some View {
         if a.ask.oneTap { Button(Tr.t("Allow")) { Task { if await center.answer(a, allow: true) { Haptics.success(); done?() } } }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("surface.allow") }
         if a.ask.approval { Button(Tr.t("Deny")) { Task { if await center.answer(a, allow: false) { done?() } } }.buttonStyle(DButton()).accessibilityIdentifier("surface.deny") }
-        Button(Tr.t(a.ask.wantsReply ? "Reply" : "Review")) { done?(); DataClient.shared.openPush(thread: a.ask.thread, ask: a.ask.id, hub: a.hub) }.buttonStyle(DButton(primary: !a.ask.oneTap)).accessibilityIdentifier("surface.review")
+        Button(a.ask.wantsReply ? Tr.t("Reply") : Tr.k("ask.review")) { done?(); DataClient.shared.openPush(thread: a.ask.thread, ask: a.ask.id, hub: a.hub) }.buttonStyle(DButton(primary: !a.ask.oneTap)).accessibilityIdentifier("surface.review")
     }
 }
 
@@ -264,7 +269,7 @@ struct SurfaceRoot: ViewModifier {
             .overlay(alignment: .top) { if let t = center.toast { ToastCard(t: t).id(t.id) } }
             .fullScreenCover(isPresented: Binding(get: { center.voice.open && !CarPlayScene.connected }, set: { if !$0 { center.voice.stop() } })) { TalkScreen().preferredColorScheme(AppSettings.shared.colorScheme).modifier(TextSizeModifier(size: AppSettings.shared.dynamicType)) }
             .sheet(isPresented: $needs) { NavigationStack { NeedsPage() }.dataSheet() }
-            .sheet(item: $compose) { c in DataNewThreadSheet(client: client, project: c.id) { path.append($0) } }
+            .sheet(item: $compose) { c in HomeNewThreadSheet(client: client, project: c.id) { path.append($0) } }
             .onChange(of: center.wanted, initial: true) { _, w in if let w { center.wanted = nil; arrive(w) } }
             .onChange(of: phase, initial: true) { _, p in if p != .inactive { center.watch(p == .active) }; if p == .active { Task { await center.readFocus() } } }
             .onChange(of: moves) { _, _ in center.refresh() }

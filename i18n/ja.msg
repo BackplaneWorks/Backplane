@@ -176,6 +176,7 @@ ask.event.create = この予定を作成しますか？
 ask.event.change = この予定を変更しますか？
 ask.event.delete = この予定を削除しますか？
 ask.allow = {tool}を許可しますか？
+ask.allow.on = {machine} で {tool} を許可しますか？
 ask.plan = 提案されたプラン
 ask.input = エージェントからの質問
 ask.dismissed = 閉じました
@@ -540,6 +541,7 @@ viewer.mech = Mech
 viewer.diff = 差分
 viewer.files = ファイル
 viewer.review = レビュー
+ask.review = レビュー
 viewer.layers.all = すべて
 viewer.layers.dim = 薄く
 viewer.layers.only = 選択のみ
@@ -5329,6 +5331,11 @@ mobile.enterprise.err.wake = Cloud Hub を起動できませんでした
 mobile.enterprise.err.notyours = その Cloud Hub はあなたに割り当てられていません
 mobile.enterprise.push.note = この電話の通知はこのアカウントに登録されます。
 mobile.enterprise.cloud = Cloud Hub
+ios.diff.line = {n, number}行目
+ios.diff.line.added = 追加された行
+ios.diff.line.removed = 削除された行
+ios.diff.pick.up = 選択を1行上へ
+ios.diff.pick.down = 選択を1行下へ
 # ---- end ----
 # the sidebar's sections (docs/ALWAYS-ON.md section 8): the hub's words, and the window's
 sidebar.sections.needs = 要対応
@@ -7927,6 +7934,10 @@ gpui.bots.mode.chat = このチャットで
 bots.mode.do.own = 長い作業は専用スレッドで行う
 
 bots.mode.do.chat = 長い作業はこのチャットで行う
+
+# ---- conversation: code blocks (iOS) ----
+conversation.code.wrap = コードを折り返す
+conversation.code.scroll = コードを横にスクロール
 
 # ---- customizable app icon (GPUI) ----
 gpui.appicon.app.icon = アプリアイコン

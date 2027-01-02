@@ -13,6 +13,7 @@
 		E2000000000000000000001D /* FRowsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000014 /* FRowsTests.swift */; };
 		E2000000000000000000001E /* NotifyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000015 /* NotifyTests.swift */; };
 		E200000000000000000000A1 /* LayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E200000000000000000000A0 /* LayoutTests.swift */; };
+		E200000000000000000000A3 /* PhoneVerifyTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E200000000000000000000A2 /* PhoneVerifyTests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -22,6 +23,7 @@
 		E20000000000000000000014 /* FRowsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FRowsTests.swift; sourceTree = "<group>"; };
 		E20000000000000000000015 /* NotifyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotifyTests.swift; sourceTree = "<group>"; };
 		E200000000000000000000A0 /* LayoutTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LayoutTests.swift; sourceTree = "<group>"; };
+		E200000000000000000000A2 /* PhoneVerifyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneVerifyTests.swift; sourceTree = "<group>"; };
 		E20000000000000000000012 /* BackplaneE2E.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BackplaneE2E.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -53,6 +55,7 @@
 				E20000000000000000000014 /* FRowsTests.swift */,
 				E20000000000000000000015 /* NotifyTests.swift */,
 				E200000000000000000000A0 /* LayoutTests.swift */,
+				E200000000000000000000A2 /* PhoneVerifyTests.swift */,
 			);
 			path = UITests;
 			sourceTree = "<group>";
@@ -123,6 +126,7 @@
 				E2000000000000000000001D /* FRowsTests.swift in Sources */,
 				E2000000000000000000001E /* NotifyTests.swift in Sources */,
 				E200000000000000000000A1 /* LayoutTests.swift in Sources */,
+				E200000000000000000000A3 /* PhoneVerifyTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

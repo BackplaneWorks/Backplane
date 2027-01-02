@@ -246,4 +246,27 @@ check(!DeviceOwner.matches("a", rows: "a", current: "b"), "old press before new 
 check(!DeviceOwner.matches("a", rows: "b", current: "b"), "old press after new rows arrive")
 check(!DeviceOwner.matches("", rows: "", current: ""), "no hub owns no controls")
 
+// 6. Search: the words on screen as well as the English ones, every page within reach, a slip of the finger forgiven.
+let everything = SettingsCatalog.searchEntries(for: SettingsCapabilities(
+    accounts: true, mcpsettings: true, approvalcards: true, sandbox: true, cats: true, hasDeletableBots: true, voice: true, ring: true,
+    machines: true, devices: true, hasHome: true, browserstart: true, notifysettings: true, push: true, editors: true))
+func first(_ q: String, _ shown: (String) -> String = { $0 }) -> String? { SettingsCatalog.search(q, in: everything, shown: shown).first?.entry.rowId }
+for (q, row) in [("dark mode", "theme"), ("streamer", "streamer"), ("screen share", "streamer"), ("tscircuit", "eda-backend"), ("chief of staff", "focus"),
+                 ("carplay", "surfaces"), ("widget", "widgets"), ("quiet", "quiet"), ("font", "textsize"), ("mcp", "mcp")] {
+    check(first(q) == row, "\(q) should find \(row), found \(first(q) ?? "nothing")")
+}
+let spanish = ["Language": "Idioma", "Haptics": "Háptica"]
+check(first("idioma", { spanish[$0] ?? $0 }) == "language", "the word on screen is found")
+check(first("haptica", { spanish[$0] ?? $0 }) == "haptics", "without its accent")
+check(first("language", { spanish[$0] ?? $0 }) == "language", "the English word still is")
+check(first("langauge") == "language", "two letters swapped")
+check(first("notifcation") != nil, "a letter missing")
+check(SettingsCatalog.search("zzzzqq", in: everything).isEmpty, "nothing like it")
+check(SettingsCatalog.search("  ", in: everything).isEmpty, "blank")
+check(!SettingsCatalog.oneSlip("dark", "bar"), "short words are not guessed at")
+check(Set(everything.map(\.id)).count == everything.count, "every entry has its own id")
+check(everything.first { $0.rowId == "widgets" }?.target == "widgets", "a page of its own")
+check(everything.first { $0.rowId == "usage" }?.target == "accounts", "accounts is one page")
+check(everything.first { $0.rowId == "theme" }?.target == "settings.general#theme", "a row of a section")
+
 print("SettingsModelTests: all passed")

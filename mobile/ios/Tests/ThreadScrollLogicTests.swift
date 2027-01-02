@@ -13,6 +13,10 @@ func check(_ cond: Bool, _ name: String, _ got: Any = "") {
     }
 }
 
+// Back in the app: within a minute the reader keeps their place, later the conversation is opened again (a clock set back counts as no time).
+check(!ThreadScrollLogic.opensAgain(away: 59) && ThreadScrollLogic.opensAgain(away: 60) && ThreadScrollLogic.opensAgain(away: 7200) && !ThreadScrollLogic.opensAgain(away: -30),
+      "a minute away opens the conversation again")
+
 // 1. Short content that fits in the viewport is always at end.
 check(
     ThreadScrollLogic.isAtEnd(contentHeight: 300, visibleMaxY: 300, visibleHeight: 600, previouslyAtEnd: false, userScrolling: true),
@@ -234,63 +238,20 @@ do {
 
 // 5. Auto-scroll NEVER fires while user is touching/dragging/decelerating, even if still atEnd.
 check(
-    ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: true, userScrolling: true, restoringAnchor: false) == false,
+    ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: true, userScrolling: true) == false,
     "never auto-scroll while user scrolling"
 )
 check(
-    ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: true, userScrolling: false, restoringAnchor: true) == false,
-    "never auto-scroll while restoring mid-scroll anchor"
-)
-check(
-    ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: false, userScrolling: false, restoringAnchor: false) == false,
+    ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: false, userScrolling: false) == false,
     "never auto-scroll when scrolled up"
 )
 check(
-    ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: true, userScrolling: false, restoringAnchor: false, hasPendingAsk: true) == false,
+    ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: true, userScrolling: false, hasPendingAsk: true) == false,
     "never auto-scroll over pending ask target"
 )
 check(
-    ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: true, userScrolling: false, restoringAnchor: false) == true,
+    ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: true, userScrolling: false) == true,
     "auto-scroll allowed when idle at bottom"
-)
-
-// 6. Restored anchor pinning only runs during restore or one-shot initial expansion, never after user scrolls.
-check(
-    ThreadScrollLogic.shouldPinRestoredAnchor(
-        atEnd: false, anchorEntryId: "e5", restoringAnchor: false, expandingInitialWindow: true, userHasScrolled: false, containsAnchor: true
-    ) == true,
-    "pin anchor during initial 10->40 window expansion"
-)
-check(
-    ThreadScrollLogic.shouldPinRestoredAnchor(
-        atEnd: false, anchorEntryId: "e5", restoringAnchor: false, expandingInitialWindow: false, userHasScrolled: false, containsAnchor: true
-    ) == false,
-    "do not snap back to stale anchor on new bottom messages after expansion"
-)
-check(
-    ThreadScrollLogic.shouldPinRestoredAnchor(
-        atEnd: false, anchorEntryId: "e5", restoringAnchor: true, expandingInitialWindow: true, userHasScrolled: true, containsAnchor: true
-    ) == false,
-    "never snap back once user has scrolled"
-)
-
-// 7. Anchor estimation on idle picks proportionate entry id without relying on VStack onAppear.
-let ids = ["e0", "e1", "e2", "e3", "e4", "e5", "e6", "e7", "e8", "e9"]
-check(
-    ThreadScrollLogic.estimateAnchorEntryId(visibleMinY: 0, contentHeight: 1000, entryIds: ids) == "e0",
-    "top of list maps to first entry"
-)
-check(
-    ThreadScrollLogic.estimateAnchorEntryId(visibleMinY: 500, contentHeight: 1000, entryIds: ids) == "e5",
-    "midpoint maps to middle entry"
-)
-check(
-    ThreadScrollLogic.estimateAnchorEntryId(visibleMinY: 999, contentHeight: 1000, entryIds: ids) == "e9",
-    "near bottom clamps to last entry"
-)
-check(
-    ThreadScrollLogic.estimateAnchorEntryId(visibleMinY: 100, contentHeight: 1000, entryIds: []) == nil,
-    "empty list yields nil anchor"
 )
 
 // 8. Reply swipe velocity gate rejects vertical & diagonal drags immediately.
@@ -323,12 +284,11 @@ check(!ThreadScrollLogic.isNearTop(offsetY: 451, topInset: 0, contentHeight: 160
 check(ThreadScrollLogic.isNearTop(offsetY: 1400, topInset: 0, contentHeight: 16000, viewportHeight: 700), "two screens before the top triggers prefetch")
 check(!ThreadScrollLogic.isNearTop(offsetY: 1410, topInset: 0, contentHeight: 16000, viewportHeight: 700), "cap runway at two screens")
 check(!ThreadScrollLogic.isNearTop(offsetY: 0, topInset: 0, contentHeight: 400, viewportHeight: 700), "a list shorter than the viewport is never near the top")
-func mayLoad(_ scrolled: Bool = true, end: Bool = false, restoring: Bool = false, under: Bool = false) -> Bool {
-    ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: scrolled, atEnd: end, restoringAnchor: restoring, atTop: under)
+func mayLoad(_ scrolled: Bool = true, end: Bool = false, under: Bool = false) -> Bool {
+    ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: scrolled, atEnd: end, atTop: under)
 }
 check(mayLoad(), "a reader who scrolled to the top loads earlier")
 check(!mayLoad(false), "first layout at the top loads nothing")
-check(!mayLoad(restoring: true), "anchor restore loads nothing")
 check(!mayLoad(end: true), "pinned to the end loads nothing")
 check(mayLoad(end: true, under: true), "an under-filled list is always at its end: a drag loads")
 check(!mayLoad(false, end: true, under: true), "an under-filled list no one touched loads nothing here")
@@ -397,9 +357,9 @@ do {
     check(atEnd, "50 pt from the end is still at it")
     let top = ThreadScrollLogic.isAtTop(offsetY: 0, topInset: 0)
     check(ThreadScrollLogic.isNearTop(offsetY: 0, topInset: 0, contentHeight: 750, viewportHeight: 700), "and in the runway")
-    check(ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: true, atEnd: atEnd, restoringAnchor: false, atTop: top), "so a reader who scrolled to the top reads on")
-    check(!ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: true, atEnd: atEnd, restoringAnchor: false, atTop: ThreadScrollLogic.isAtTop(offsetY: 50, topInset: 0)), "one at its end does not")
-    check(!ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: false, atEnd: atEnd, restoringAnchor: false, atTop: top), "nor one who has not scrolled")
+    check(ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: true, atEnd: atEnd, atTop: top), "so a reader who scrolled to the top reads on")
+    check(!ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: true, atEnd: atEnd, atTop: ThreadScrollLogic.isAtTop(offsetY: 50, topInset: 0)), "one at its end does not")
+    check(!ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: false, atEnd: atEnd, atTop: top), "nor one who has not scrolled")
 }
 
 // 11. A scroll with no finger on the list is one over the same content, upwards.

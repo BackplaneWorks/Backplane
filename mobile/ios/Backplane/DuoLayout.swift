@@ -19,6 +19,11 @@ struct DuoLayout: Equatable {
     var halfFolded = false
 
     var split: CGFloat?
+    var homeOverview = false
+    var accessibilityText = false
+
+    /// Keep the home overview reachable from every page, including the first sidebar selection.
+    func showsBack(depth: Int) -> Bool { !wide || depth > 1 || (homeOverview && depth == 1) }
 
     /// Two columns fit: a 626 pt unfolded portrait and up. A phone on its side is wide too but too short for them.
     static let wideWidth: CGFloat = 580, wideHeight: CGFloat = 500
@@ -45,7 +50,13 @@ struct DuoLayout: Equatable {
     }
     // A flat screen can span an inactive crease. Only a live division forces the two halves.
     var stacked: Bool { halfFolded ? fold == .horizontal : size.width + leading + trailing < size.height + top + bottom && size.width < Self.threeWidth }
-    var sidebarWidth: CGFloat {
+    private func sidebarWidth(pane: Bool) -> CGFloat {
+        // With no editor, spend the extra width on readable thread titles. Keep at
+        // least a compact phone's width for the detail, even with larger text.
+        if homeOverview && !pane {
+            let target = accessibilityText ? min(400, (size.width * 0.46).rounded()) : min(340, max(260, (size.width * 0.36).rounded()))
+            return min(size.width - 360, target)
+        }
         if stacked { return min(340, max(232, (size.width * 0.36).rounded())) }
         if size.width < Self.threeWidth { return 256 }
         if size.width >= 1100 { return 340 }
@@ -67,6 +78,7 @@ struct DuoLayout: Equatable {
         var out: [DuoPart: CGRect] = [:]
         let over = overlays(pane: pane)
         let rail = railShown(sidebar: sidebar, pane: pane)
+        let sidebarWidth = sidebarWidth(pane: pane)
         let left = min(w, rail ? Self.railWidth : sidebar && !over ? sidebarWidth : 0)
         if rail { out[.rail] = CGRect(x: 0, y: 0, width: left, height: h) }
         if sidebar { out[.sidebar] = CGRect(x: 0, y: 0, width: over ? min(w, max(300, sidebarWidth)) : left, height: h) }

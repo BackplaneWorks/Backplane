@@ -1,8 +1,8 @@
 import CoreGraphics
 
-// The thread's composer: how much of the screen it takes, and where the model's button is. The rule is the conversation's: while the keyboard is up, on a
-// short screen and wherever the width allows, everything is one row; memory, context and usage never have a row of their own (they are in the + menu and
-// the Usage & Models sheet). No UIKit and no SwiftUI here: Tests/ComposerShapeTests.swift runs it.
+// The thread's composer: one row at every size, so the conversation has the height. Memory, context and usage have no row of their own (the ring round the
+// model, the line over the composer when it matters, the + menu and the Usage & Models sheet). No UIKit and no SwiftUI here: Tests/ComposerShapeTests.swift
+// runs it.
 
 struct ComposerShape: Equatable {
     /// How wide the composer is, in steps: a pane that slides to a new width redraws it only when a step is passed.
@@ -13,26 +13,24 @@ struct ComposerShape: Equatable {
     /// The model's name and use on a chip; its maker's mark alone; or a line of the + menu.
     enum Model { case chip, mark, menu }
 
-    /// The mark's: a folded Duo, whose 466 pt screen leaves 382 beside its camera, has the model in reach (a tap the picker, held the favorites).
-    static let markWidth: CGFloat = 376, chipWidth: CGFloat = 560
+    static let markWidth: CGFloat = 340, chipWidth: CGFloat = 560
     /// A button's or an empty field's height. The press area is 44 (`dTapSquare`): the row's padding and the gaps are its other 4 pt.
     static let item: CGFloat = 40, gap: CGFloat = 4, pad: CGFloat = 2
+    /// The line over it, when there is one.
+    static let line: CGFloat = 36
 
     static func room(_ width: CGFloat) -> Room { width >= chipWidth ? .wide : width >= markWidth ? .medium : .narrow }
 
-    /// One row: +, the model, the field, the mic or Send. Else the field over them.
-    let row: Bool
     let model: Model
-    /// The context as the colour of the composer's top line, which takes no height. Nothing at all while typing or on a short screen.
-    let meter: Bool
     /// The mic and Send share one place: the mic while there is nothing to send.
     let swaps: Bool
 
-    init(room: Room, typing: Bool, dense: Bool) {
-        row = typing || dense || room == .wide
-        model = !row || room == .wide ? .chip : room == .medium ? .mark : .menu
-        meter = !typing && !dense
-        swaps = row && room != .wide
+    /// `running`: a turn runs, so Stop stands beside Send.
+    init(room: Room, typing: Bool, running: Bool = false) {
+        // While typing the words have the room: in half an open Duo always, on a phone when Stop takes a place too (a short draft wrapped there, and the
+        // second line cost the conversation 22 pt). Stop keeps its place: with the keyboard up a bar at the side has it in the overflow menu.
+        model = room == .wide ? .chip : typing && (room == .narrow || running) ? .menu : .mark
+        swaps = room != .wide
     }
 
     /// A software keyboard is up. A hardware keyboard's bar (55 to 69 pt) is not one, and a keyboard going away with a fade says an empty frame.

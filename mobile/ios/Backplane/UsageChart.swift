@@ -7,7 +7,7 @@ import SwiftUI
 /// The line colours, by the hub's slot (assets/web/style.css --series-1..6); one past the last is neutral.
 private let usageColors = [BackplaneDesign.color(0x257de0, 0x4a9bf5), BackplaneDesign.color(0xe0621a, 0xe8743a), BackplaneDesign.color(0x009c80, 0x00a888),
                            BackplaneDesign.color(0xb82390, 0xea60cf), BackplaneDesign.color(0x7935c6, 0x8e5ff2), BackplaneDesign.color(0x8d5901, 0x976b15)]
-func usageColor(_ slot: Int) -> Color { usageColors.indices.contains(slot) ? usageColors[slot] : BackplaneDesign.dim }
+func usageColor(_ slot: Int) -> Color { usageColors.indices.contains(slot) ? usageColors[slot] : Kit.secondary }
 private let usageRule = BackplaneDesign.color(0xbcbab2, 0x353c49)
 
 /// The page's charts: what the hub last said, and what the person picked.
@@ -78,58 +78,118 @@ struct UsageSpark: View {
     let series: USeries
     var body: some View {
         Canvas { ctx, size in
-            ctx.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)), with: .color(BackplaneDesign.line))
-            usageLine(ctx, CGRect(x: 0, y: 4, width: size.width - 4, height: size.height - 5), group, series, usageColor(series.slot), width: 1.5, wash: 0.28, ring: nil)
+            ctx.fill(Path(CGRect(x: 0, y: size.height - 1, width: size.width, height: 1)), with: .color(Kit.hairline))
+            usageLine(ctx, CGRect(x: 0, y: 4, width: size.width - 4, height: size.height - 5), group, series, usageColor(series.slot), width: 1.75, wash: 0.24, ring: nil)
         }.frame(height: 28).accessibilityHidden(true)
     }
 }
 
-/// A row of joined choices: the lit one raised.
+/// A segmented control on a quiet well surface: active choice sits on a crisp card pill, every segment meets the 44 pt touch minimum.
 private struct UsageChoices: View {
     let tag: String
     let items: [(id: String, word: String)]
     let lit: String
     let pick: (String) -> Void
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
     var body: some View {
-        HStack(spacing: 0) {
+        let trackShape = RoundedRectangle(cornerRadius: Kit.Corner.inner + 2, style: .continuous)
+        let pillShape = RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous)
+        HStack(spacing: Kit.Space.hair) {
             ForEach(items, id: \.id) { i in
                 let on = i.id == lit
                 Button { pick(i.id) } label: {
-                    Text(i.word).dui(13, weight: on ? .semibold : .regular).foregroundStyle(on ? BackplaneDesign.text : BackplaneDesign.dim).lineLimit(1)
-                        .padding(.horizontal, 11).padding(.vertical, 8).background(on ? BackplaneDesign.raised : .clear).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("\(tag).\(i.id)")
+                    Text(verbatim: i.word)
+                        .font(Kit.TypeRole.detail.weight(on ? .semibold : .regular))
+                        .foregroundStyle(on ? Kit.ink : Kit.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, Kit.Space.medium)
+                        .frame(minHeight: Kit.touch - 6)
+                        .background {
+                            if on {
+                                pillShape.fill(Kit.card)
+                                    .shadow(color: .black.opacity(scheme == .dark ? 0.28 : 0.08), radius: 2, y: 1)
+                            }
+                        }
+                        .frame(minHeight: Kit.touch)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityIdentifier("\(tag).\(i.id)")
             }
-        }.dbox(fill: BackplaneDesign.background).dChromeCap()
+        }
+        .padding(3)
+        .background(Kit.well, in: trackShape)
+        .overlay { if contrast == .increased { trackShape.strokeBorder(Kit.hairline, lineWidth: 1) } }
+        .dChromeCap()
+        .kitAnimation(Kit.Motion.quick, value: lit)
+        .kitHaptic(.pick, trigger: lit)
     }
 }
 
 /// The chart on top of the Accounts page. Nothing until the hub sent one.
 struct UsageChartCard: View {
     @Bindable var usage: UsageState
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if let c = usage.chart, let g = c.groups.first(where: { $0.id == usage.group }) ?? c.groups.first {
             let shown = g.series.filter { usage.on($0) }
             let moment = shown.isEmpty ? nil : usage.finger.map { Usage.moment(g, g.from + (g.to - g.from) * $0, now: c.now) }
             let said = moment.map { t in Dictionary(shown.compactMap { s in Usage.at(s, t, near: g.near).map { (s.id, $0) } }, uniquingKeysWith: { a, _ in a }) } ?? [:]
-            VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: Kit.Space.medium) {
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { groups(c, g); Spacer(minLength: 8); frames(c) }
-                    VStack(alignment: .leading, spacing: 8) { groups(c, g); frames(c) }
-                    VStack(alignment: .leading, spacing: 8) { ScrollView(.horizontal, showsIndicators: false) { groups(c, g) }; frames(c) }
+                    HStack(spacing: Kit.Space.small) { groups(c, g); Spacer(minLength: Kit.Space.small); frames(c) }
+                    VStack(alignment: .leading, spacing: Kit.Space.small) { groups(c, g); frames(c) }
+                    VStack(alignment: .leading, spacing: Kit.Space.small) { ScrollView(.horizontal, showsIndicators: false) { groups(c, g) }; frames(c) }
                 }
-                HStack(spacing: 8) {
-                    Text(verbatim: moment.map { Usage.head(c, g, $0, now: Tr.k("gpui.acct.now")) } ?? Usage.clock(c, c.now)).dmono(11).foregroundStyle(moment == nil ? BackplaneDesign.faint : BackplaneDesign.text).accessibilityIdentifier("usage.when")
-                    if let moment, moment > c.now { Text(Tr.k("gpui.usage.at.pace")).dmono(11).foregroundStyle(BackplaneDesign.dim) }
-                }.lineLimit(1)
+                let stampText = Text(verbatim: moment.map { Usage.head(c, g, $0, now: Tr.k("gpui.acct.now")) } ?? Usage.clock(c, c.now))
+                    .dmono(12, bold: moment != nil)
+                    .monospacedDigit()
+                    .foregroundStyle(moment == nil ? Kit.tertiary : Kit.ink)
+                    .accessibilityIdentifier("usage.when")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Kit.Space.small) {
+                        if moment != nil {
+                            Circle().fill(Kit.accent).frame(width: 6, height: 6).accessibilityHidden(true)
+                        }
+                        stampText.lineLimit(1)
+                        if let moment, moment > c.now {
+                            Text(Tr.k("gpui.usage.at.pace")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(1)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                        HStack(spacing: Kit.Space.small) {
+                            if moment != nil {
+                                Circle().fill(Kit.accent).frame(width: 6, height: 6).accessibilityHidden(true)
+                            }
+                            stampText.fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let moment, moment > c.now {
+                            Text(Tr.k("gpui.usage.at.pace")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
                 UsagePlot(chart: c, group: g, shown: shown, moment: moment, said: said, waiting: usage.frame != c.frame, finger: $usage.finger)
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(g.series) { s in Button { usage.press(s) } label: { UsageRow(group: g, series: s, on: usage.on(s), moment: moment, said: said[s.id]) }.buttonStyle(.plain).accessibilityIdentifier("usage.line." + s.id) }
+                    ForEach(Array(g.series.enumerated()), id: \.element.id) { idx, s in
+                        if idx > 0 { Rectangle().fill(Kit.hairline).frame(height: 1).padding(.leading, 24) }
+                        Button { usage.press(s) } label: {
+                            UsageRow(group: g, series: s, on: usage.on(s), moment: moment, said: said[s.id])
+                        }
+                        .buttonStyle(KitRowPress())
+                        .accessibilityIdentifier("usage.line." + s.id)
+                    }
                 }
-                if !c.hint.isEmpty { Text(Tr.t(c.hint)).dui(12).foregroundStyle(BackplaneDesign.faint).fixedSize(horizontal: false, vertical: true) }
+                if !c.hint.isEmpty {
+                    Text(Tr.t(c.hint)).font(Kit.TypeRole.meta).foregroundStyle(Kit.tertiary).fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(fill: BackplaneDesign.panel, radius: DRadius.card)
-            .accessibilityElement(children: .contain).accessibilityIdentifier("usage.chart")
+            .kitCard(padding: Kit.Space.gutter)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("usage.chart")
         }
     }
     private func groups(_ c: UChart, _ g: UGroup) -> some View { UsageChoices(tag: "usage.group", items: c.groups.map { ($0.id, Tr.t($0.label)) }, lit: g.id) { usage.group = $0 }.fixedSize() }
@@ -158,8 +218,8 @@ private struct UsagePlot: View {
             // the axis's words set the plot's place, so a larger text size takes its room from the plot and is never cut
             let left = gutter + 8, width = max(box.size.width - left - Self.right, 1)
             Canvas { ctx, size in
-                let ys = g.yticks.map { ($0.at, ctx.resolve(word($0.v, BackplaneDesign.faint))) }, xs = g.xticks.map { ($0.at, ctx.resolve(word($0.v, BackplaneDesign.faint))) }
-                let nowWord = ctx.resolve(word(Tr.k("gpui.acct.now"), BackplaneDesign.dim)), free = CGSize(width: 400, height: 100)
+                let ys = g.yticks.map { ($0.at, ctx.resolve(word($0.v, Kit.tertiary))) }, xs = g.xticks.map { ($0.at, ctx.resolve(word($0.v, Kit.tertiary))) }
+                let nowWord = ctx.resolve(word(Tr.k("gpui.acct.now"), Kit.secondary)), free = CGSize(width: 400, height: 100)
                 let nowSize = nowWord.measure(in: free), top: CGFloat = 7
                 let r = CGRect(x: left, y: top, width: width, height: max(size.height - top - nowSize.height - 8, 1))
                 func x(_ t: Double) -> CGFloat { r.minX + r.width * g.across(t) }
@@ -168,9 +228,9 @@ private struct UsagePlot: View {
                     var p = Path(); p.move(to: a); p.addLine(to: b); ctx.stroke(p, with: .color(color), style: StrokeStyle(lineWidth: w, dash: dash))
                 }
                 let at = x(c.now)
-                ctx.fill(Path(CGRect(x: at, y: r.minY, width: max(r.maxX - at, 0), height: r.height)), with: .color(BackplaneDesign.raised.opacity(0.5)))
+                ctx.fill(Path(CGRect(x: at, y: r.minY, width: max(r.maxX - at, 0), height: r.height)), with: .color(Kit.well.opacity(0.45)))
                 for (v, t) in ys {
-                    rule(CGPoint(x: r.minX, y: y(v)), CGPoint(x: r.maxX, y: y(v)), v == 0 ? usageRule : BackplaneDesign.line, 0.5)
+                    rule(CGPoint(x: r.minX, y: y(v)), CGPoint(x: r.maxX, y: y(v)), v == 0 ? usageRule : Kit.hairline, 0.5)
                     ctx.draw(t, at: CGPoint(x: left - 8, y: y(v)), anchor: .trailing)
                 }
                 rule(CGPoint(x: at, y: r.minY), CGPoint(x: at, y: r.maxY), usageRule)
@@ -188,10 +248,10 @@ private struct UsagePlot: View {
                         else { rule(CGPoint(x: x(t), y: r.minY), CGPoint(x: x(t), y: r.maxY), color.opacity(0.55), 1, dash: [2, 3]) }
                     }
                 }
-                for s in shown { usageLine(ctx, r, g, s, s.main ? usageColor(s.slot) : usageColor(s.slot).opacity(0.7), width: s.main ? 2 : 1.5, wash: shown.count == 1 ? 0.26 : shown.count <= 3 ? 0.14 : 0.09, ring: BackplaneDesign.panel) }
+                for s in shown { usageLine(ctx, r, g, s, s.main ? usageColor(s.slot) : usageColor(s.slot).opacity(0.7), width: s.main ? 2 : 1.5, wash: shown.count == 1 ? 0.24 : shown.count <= 3 ? 0.13 : 0.08, ring: Kit.card) }
                 if let moment {
-                    rule(CGPoint(x: x(moment), y: r.minY), CGPoint(x: x(moment), y: r.maxY), BackplaneDesign.dim)
-                    for s in shown { if let v = said[s.id] { usageDot(ctx, CGPoint(x: x(moment), y: y(v.y)), usageColor(s.slot), BackplaneDesign.panel) } }
+                    rule(CGPoint(x: x(moment), y: r.minY), CGPoint(x: x(moment), y: r.maxY), Kit.secondary)
+                    for s in shown { if let v = said[s.id] { usageDot(ctx, CGPoint(x: x(moment), y: y(v.y)), usageColor(s.slot), Kit.card) } }
                 }
             }
             .contentShape(Rectangle())
@@ -249,25 +309,53 @@ private struct UsageRow: View {
     let said: USaid?
     /// at the largest text the account has a line of its own, and the reset is written out
     @Environment(\.dynamicTypeSize) private var type
+
     var body: some View {
         let s = series, g = group, reading = moment != nil && on, large = type.isAccessibilitySize
-        let more = Text(verbatim: streamed(Usage.more(g, s, window: Tr.t))).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail)
+        let more = Text(verbatim: streamed(Usage.more(g, s, window: Tr.t))).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).lineLimit(1).truncationMode(.tail)
         let value = !reading ? s.text : said.map { g.tokens ? Usage.human($0.y) : ($0.ahead ? "≈" : "") + Usage.percent($0.y) } ?? "–"
         let facts = (reading ? said.map { Usage.facts(g, $0, moment ?? 0) } ?? [] : [s.pace, s.resets]).filter { !$0.isEmpty }.map { Tr.t($0) }.joined(separator: " · ")
-        let tone = reading ? BackplaneDesign.text : s.tone == "bad" ? BackplaneDesign.bad : s.runsOut || s.tone == "warn" ? BackplaneDesign.warn : BackplaneDesign.text
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 8) {
-                Rectangle().fill(on ? usageColor(s.slot) : BackplaneDesign.line).frame(width: 14, height: s.main ? 3 : 2)
-                if ProviderMarks.spec(s.provider) != nil { ProviderMark(provider: s.provider, size: 14) }
-                Text(Tr.t(s.name)).dui(14).foregroundStyle(BackplaneDesign.text).lineLimit(1).layoutPriority(1)
+        let tone = reading ? Kit.ink : s.tone == "bad" ? Kit.bad : s.runsOut || s.tone == "warn" ? Kit.warn : Kit.ink
+        VStack(alignment: .leading, spacing: Kit.Space.hair) {
+            HStack(spacing: Kit.Space.small) {
+                Capsule()
+                    .fill(on ? usageColor(s.slot) : Kit.hairline)
+                    .frame(width: 16, height: s.main ? 4 : 3)
+                if ProviderMarks.spec(s.provider) != nil { ProviderMark(provider: s.provider, size: 15) }
+                Text(Tr.t(s.name)).font(Kit.TypeRole.row).foregroundStyle(Kit.ink).lineLimit(large ? 2 : 1).layoutPriority(1)
                 if !large { more }
                 Spacer(minLength: 0)
-                Text(verbatim: value).dui(14, weight: .semibold).monospacedDigit().foregroundStyle(tone).lineLimit(1).layoutPriority(2)
+                if !large {
+                    Text(verbatim: value).font(Kit.TypeRole.rowStrong).monospacedDigit().foregroundStyle(tone).lineLimit(1).layoutPriority(2)
+                }
             }
-            if large && !Usage.more(g, s, window: { $0 }).isEmpty { more.padding(.leading, 22) }
+            if large {
+                Text(verbatim: value).font(Kit.TypeRole.rowStrong).monospacedDigit().foregroundStyle(tone).padding(.leading, 24)
+            }
+            if large && !Usage.more(g, s, window: { $0 }).isEmpty { more.padding(.leading, 24) }
             // the rows keep their height while the finger moves
-            if !(facts + s.pace + s.resets).isEmpty { Text(verbatim: facts.isEmpty ? " " : facts).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(large ? 2 : 1, reservesSpace: large).padding(.leading, 22) }
-            if !s.note.isEmpty { Text(Tr.t(s.note)).dui(12).foregroundStyle(s.runsOut ? BackplaneDesign.warn : BackplaneDesign.faint).fixedSize(horizontal: false, vertical: true).padding(.leading, 22).opacity(reading ? 0 : 1) }
-        }.padding(.vertical, 6).opacity(on ? 1 : 0.55).contentShape(Rectangle()).accessibilityElement(children: .combine).accessibilityAddTraits(on ? .isSelected : [])
+            if !(facts + s.pace + s.resets).isEmpty {
+                Text(verbatim: facts.isEmpty ? " " : facts)
+                    .font(Kit.TypeRole.meta)
+                    .foregroundStyle(Kit.secondary)
+                    .lineLimit(large ? 2 : 1, reservesSpace: large)
+                    .padding(.leading, 24)
+            }
+            if !s.note.isEmpty {
+                Text(Tr.t(s.note))
+                    .font(Kit.TypeRole.meta)
+                    .foregroundStyle(s.runsOut ? Kit.warn : Kit.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.leading, 24)
+                    .opacity(reading ? 0 : 1)
+            }
+        }
+        .padding(.vertical, Kit.Space.small)
+        .frame(maxWidth: .infinity, minHeight: Kit.touch, alignment: .leading)
+        .opacity(on ? 1 : 0.52)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .kitHaptic(.pick, trigger: on)
     }
 }

@@ -2,6 +2,7 @@
 # Box select and an agent at work on the iPhone Duo's layouts (test_duo_* in test/e2e/ios/UITests): a hub of our own (scripts/mobile/data-hub.sh, stand-in
 # agents) on this machine's tailnet address, the app driven in the Simulator with real drags. Shots land in $OUT/<phone|wide>.
 #   scripts/mobile/ios-duo-journey.sh [phone|wide|duo]...        env: HUBBIN (this branch's hub), OUT, JOURNEYS, M (the ssh wrapper), APP_DIR (the app built already, on the Mac)
+# D=<a folder on the Mac> for a run beside another one (default bp-duo-journey).
 # MODEL=<a .glb> stands in the project's mech/ too, for a hub without a STEP converter.
 # HUB_MAC=<a hub built on the Mac, from its home folder; scripts/mac-hub-build.sh> runs the hub there beside the Simulator, for when this machine has no hub or no memory to build one.
 # SIM=<udid>: a simulator that is booted already, as it stands, for one shape (an iPhone Duo somebody opened in Device Hub: a boot or a clone comes back folded).
@@ -10,7 +11,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); . "$ROOT/scripts/lib-bptmp.sh"; . "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
 MAIN=${MAIN:-$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")}; M=${M:-$MAIN/build/gpui/mac-ssh}
 [ -x "$HOME/.bun/bin/bun" ] && PATH="$HOME/.bun/bin:$PATH"; export PATH
-IP=$(tailscale ip -4 | head -1); D=bp-duo-journey; APP_DIR=${APP_DIR:-bp-duo-live/ios}; OUT=${OUT:-$BP_TMP/duo-journey/shots}
+IP=$(tailscale ip -4 | head -1); D=${D:-bp-duo-journey}; APP_DIR=${APP_DIR:-bp-duo-live/ios}; OUT=${OUT:-$BP_TMP/duo-journey/shots}
 export H=${H:-$BP_TMP/duo-journey/hub} PORT=${PORT:-3869} HOST=$IP HUBBIN=${HUBBIN:-$ROOT/native/host/target/fast/backplane-hub}
 RT=${KICAD_RT:-$(ls -d "$HOME"/.backplane-gpui-fresh/home/kicad/* | tail -1)}; export BACKPLANE_KICAD_CLI=$RT/bin/kicad-cli
 mkdir -p "$OUT" "$H"

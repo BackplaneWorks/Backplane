@@ -33,7 +33,16 @@ struct DAccount: Decodable {
 struct DSignIn: Decodable { var attempt: String; var state: String; var url: String; var code: String; var paste: Bool; var text: String; var error: String; var busy: Bool; var done: Bool }
 struct DAccAction: Decodable, Hashable { var label: String; var action: String; var danger: Bool }
 
-func dTone(_ t: String) -> Color { t == "ok" ? BackplaneDesign.ok : t == "bad" ? BackplaneDesign.bad : t == "warn" ? BackplaneDesign.warn : BackplaneDesign.faint }
+func dTone(_ t: String) -> Color { t == "ok" ? Kit.good : t == "bad" ? Kit.bad : t == "warn" ? Kit.warn : Kit.tertiary }
+
+private func dAccountStatus(_ tone: String, out: Bool = false) -> KitStatus {
+    if out || tone == "bad" { return .failed }
+    switch tone {
+    case "ok": return .done
+    case "warn": return .waiting
+    default: return .idle
+    }
+}
 
 /// A page of this screen: an account by id, `start` when an alert's tap opened it to sign in again.
 struct DAccountRoute: Hashable { var id: String; var start = false }
@@ -49,6 +58,7 @@ struct DataAccountsView: View {
     @State private var showUsageError = false
     @State private var expandedErrors: Set<String> = []
     @State private var usage = UsageState()
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private func isUsageError(_ text: String) -> Bool {
         let lower = text.lowercased()
@@ -58,90 +68,147 @@ struct DataAccountsView: View {
     private func load() async {
         do { page = try await client.call("accounts.page"); errors.read = "" } catch { errors.read = error.localizedDescription }
     }
+
     @ViewBuilder private func addGroup(_ providers: [DAccProvider]) -> some View {
         let addable = providers.filter { !$0.add.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
         if !addable.isEmpty {
             VStack(spacing: 0) {
                 ForEach(Array(addable.enumerated()), id: \.element.id) { i, pv in
+                    if i > 0 { Rectangle().fill(Kit.hairline).frame(height: 1).padding(.leading, 52) }
                     Button {
                         if pv.provider == "google" { Task { await add(pv, "") } } else { name = ""; adding = pv }
                     } label: {
-                        HStack(spacing: 12) {
+                        HStack(spacing: Kit.Space.medium) {
                             if ProviderMarks.spec(pv.provider) != nil {
-                                ProviderMark(provider: pv.provider, size: 16).frame(width: 24, height: 24)
+                                ProviderMark(provider: pv.provider, size: 18).frame(width: 24, height: 24)
                             } else {
-                                Image(systemName: "plus.circle").font(.system(size: 16)).foregroundStyle(BackplaneDesign.accent).frame(width: 24, height: 24)
+                                Image(systemName: "plus.circle.fill").font(.body).foregroundStyle(Kit.accent).frame(width: 24, height: 24)
                             }
-                            Text(Tr.t(pv.add)).dui(15).foregroundStyle(BackplaneDesign.text)
-                            Spacer(minLength: 6)
-                            Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint)
+                            Text(Tr.t(pv.add)).font(Kit.TypeRole.row).foregroundStyle(Kit.ink)
+                            Spacer(minLength: Kit.Space.small)
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Kit.tertiary).accessibilityHidden(true)
                         }
-                        .padding(.horizontal, 12).frame(minHeight: 48).contentShape(Rectangle())
+                        .padding(.horizontal, Kit.Space.gutter)
+                        .frame(minHeight: 48)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(KitRowPress())
                     .accessibilityIdentifier("accounts.add." + pv.provider)
-                    if i < addable.count - 1 { DLine().padding(.leading, 48) }
-                }
-            }.dbox(radius: DRadius.card)
-        }
-    }
-    @ViewBuilder private func usageErrorRow(_ text: String) -> some View {
-        if !text.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
-                Button { showUsageError.toggle() } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle").font(.system(size: 13)).foregroundStyle(BackplaneDesign.warn)
-                        Text(Tr.t("Usage unavailable")).dui(13, weight: .medium).foregroundStyle(BackplaneDesign.dim)
-                        Spacer(minLength: 4)
-                        Image(systemName: showUsageError ? "chevron.up" : "chevron.down").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint)
-                    }.frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                if showUsageError {
-                    Text(Tr.t(text)).dui(12).foregroundStyle(BackplaneDesign.bad).fixedSize(horizontal: false, vertical: true)
                 }
             }
+            .kitCard(padding: 0)
         }
     }
+
+    @ViewBuilder private func usageErrorRow(_ text: String) -> some View {
+        if !text.isEmpty {
+            VStack(alignment: .leading, spacing: Kit.Space.small) {
+                Button { showUsageError.toggle() } label: {
+                    HStack(spacing: Kit.Space.small) {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.subheadline).foregroundStyle(Kit.warn)
+                        Text(Tr.t("Usage unavailable")).font(Kit.TypeRole.detail.weight(.medium)).foregroundStyle(Kit.secondary)
+                        Spacer(minLength: Kit.Space.tight)
+                        Image(systemName: showUsageError ? "chevron.up" : "chevron.down").font(.footnote.weight(.semibold)).foregroundStyle(Kit.tertiary)
+                    }
+                    .frame(minHeight: Kit.touch)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if showUsageError {
+                    Text(Tr.t(text)).font(Kit.TypeRole.meta).foregroundStyle(Kit.bad).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .kitCard(padding: Kit.Space.medium)
+            .kitAnimation(Kit.Motion.quick, value: showUsageError)
+            .kitHaptic(.pick, trigger: showUsageError)
+        }
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: Kit.Space.gutter) {
                 if page != nil { UsageChartCard(usage: usage) }
-                if page != nil, !failure.isEmpty { Text(Tr.t(failure)).dui(14).foregroundStyle(BackplaneDesign.bad) }
+                if page != nil, !failure.isEmpty {
+                    HStack(alignment: .top, spacing: Kit.Space.small) {
+                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Kit.bad)
+                        Text(Tr.t(failure)).font(Kit.TypeRole.detail).foregroundStyle(Kit.bad).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .kitCard(padding: Kit.Space.medium)
+                }
                 if let p = page, let people = p.people {
                     ForEach(people) { person($0) }
                     let googleAccounts = p.providers.filter { $0.provider == "google" && !$0.accounts.isEmpty }
                     ForEach(googleAccounts) { pv in
-                        DHeading(text: pv.title)
-                        ForEach(pv.accounts) { a in Button { opened = DAccountRoute(id: a.id) } label: { row(a) }.buttonStyle(.plain).accessibilityIdentifier("accounts.row." + a.id) }
+                        VStack(alignment: .leading, spacing: Kit.Space.small) {
+                            KitSectionHeader(title: Tr.t(pv.title)).padding(.horizontal, Kit.Space.tight)
+                            VStack(spacing: 0) {
+                                ForEach(Array(pv.accounts.enumerated()), id: \.element.id) { idx, a in
+                                    if idx > 0 { Rectangle().fill(Kit.hairline).frame(height: 1).padding(.leading, Kit.Space.gutter) }
+                                    Button { opened = DAccountRoute(id: a.id) } label: { row(a) }
+                                        .buttonStyle(KitRowPress())
+                                        .accessibilityIdentifier("accounts.row." + a.id)
+                                }
+                            }
+                            .kitCard(padding: 0)
+                        }
                     }
                     addGroup(p.providers)
                     usageErrorRow(p.error)
-                    if !p.note.isEmpty { Text(Tr.t(p.note)).dui(13).foregroundStyle(BackplaneDesign.dim) }
+                    if !p.note.isEmpty {
+                        Text(Tr.t(p.note)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, Kit.Space.tight)
+                    }
                 } else if let p = page {
                     if let own = p.own, !own.isEmpty {
-                        ForEach(own) { a in row(a, chevron: false).accessibilityIdentifier("accounts.own") }
-                        DLine()
+                        VStack(spacing: 0) {
+                            ForEach(Array(own.enumerated()), id: \.element.id) { idx, a in
+                                if idx > 0 { Rectangle().fill(Kit.hairline).frame(height: 1).padding(.leading, Kit.Space.gutter) }
+                                row(a, chevron: false).accessibilityIdentifier("accounts.own")
+                            }
+                        }
+                        .kitCard(padding: 0)
                     }
                     ForEach(p.providers.filter { !$0.accounts.isEmpty || $0.provider != "google" }) { pv in
                         if !pv.accounts.isEmpty {
-                            HStack(spacing: 6) {
-                                if ProviderMarks.spec(pv.provider) != nil { ProviderMark(provider: pv.provider, size: 13) }
-                                DHeading(text: pv.title)
-                            }
-                            ForEach(pv.accounts) { a in
-                                if a.open == false { row(a, chevron: false).accessibilityIdentifier("accounts.row." + a.id) }
-                                else { Button { opened = DAccountRoute(id: a.id) } label: { row(a) }.buttonStyle(.plain).accessibilityIdentifier("accounts.row." + a.id) }
+                            VStack(alignment: .leading, spacing: Kit.Space.small) {
+                                HStack(spacing: Kit.Space.small) {
+                                    if ProviderMarks.spec(pv.provider) != nil { ProviderMark(provider: pv.provider, size: 15) }
+                                    KitSectionHeader(title: Tr.t(pv.title))
+                                }
+                                .padding(.horizontal, Kit.Space.tight)
+                                VStack(spacing: 0) {
+                                    ForEach(Array(pv.accounts.enumerated()), id: \.element.id) { idx, a in
+                                        if idx > 0 { Rectangle().fill(Kit.hairline).frame(height: 1).padding(.leading, Kit.Space.gutter) }
+                                        if a.open == false {
+                                            row(a, chevron: false).accessibilityIdentifier("accounts.row." + a.id)
+                                        } else {
+                                            Button { opened = DAccountRoute(id: a.id) } label: { row(a) }
+                                                .buttonStyle(KitRowPress())
+                                                .accessibilityIdentifier("accounts.row." + a.id)
+                                        }
+                                    }
+                                }
+                                .kitCard(padding: 0)
                             }
                         }
                     }
                     addGroup(p.providers)
                     usageErrorRow(p.error)
-                    if !p.note.isEmpty { Text(Tr.t(p.note)).dui(13).foregroundStyle(BackplaneDesign.dim) }
-                } else if !failure.isEmpty { Text(Tr.t(failure)).dui(14).foregroundStyle(BackplaneDesign.bad) }
-                else { DLoading(text: Tr.t("Asking the hub…")) }
-            }.padding(16)
+                    if !p.note.isEmpty {
+                        Text(Tr.t(p.note)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, Kit.Space.tight)
+                    }
+                } else if !failure.isEmpty {
+                    HStack(alignment: .top, spacing: Kit.Space.small) {
+                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Kit.bad)
+                        Text(Tr.t(failure)).font(Kit.TypeRole.detail).foregroundStyle(Kit.bad).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .kitCard(padding: Kit.Space.gutter)
+                } else {
+                    DLoading(text: Tr.t("Asking the hub…"))
+                }
+            }
+            .padding(Kit.Space.gutter)
         }
-        .background(BackplaneDesign.background)
+        .background(Kit.ground)
         .dataBar(Tr.t(SettingsSectionId.accounts.pageHeader))
         .refreshable { await load() }
         .task(id: client.conn) { await load() }
@@ -157,6 +224,7 @@ struct DataAccountsView: View {
             Button(Tr.t("Cancel"), role: .cancel) {}
         }
     }
+
     /// An account added: Google's with its loopback listener up first and its address sent as `redirect` (no listener: none sent, the paste path works as is).
     private func add(_ pv: DAccProvider, _ label: String) async {
         var p: [String: Any] = ["action": "add", "provider": pv.provider, "label": label]
@@ -171,94 +239,152 @@ struct DataAccountsView: View {
         } catch { GoogleLoop.shared.stop(); errors.action = error.localizedDescription }
         await load()
     }
+
     /// A person's card: the email, then each login (what it is, used for new threads, its state or hold, its bars); a login with an account page opens it.
     private func person(_ e: DPerson) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(e.title).dui(17, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).accessibilityIdentifier("accounts.person." + e.key)
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: e.title)
+                .font(Kit.TypeRole.title)
+                .foregroundStyle(Kit.ink)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, Kit.Space.gutter)
+                .padding(.top, Kit.Space.gutter)
+                .padding(.bottom, Kit.Space.small)
+                .accessibilityIdentifier("accounts.person." + e.key)
             ForEach(Array(e.logins.enumerated()), id: \.element.id) { i, l in
-                if i > 0 { DLine() }
-                if l.profile.isEmpty { login(l, e, chevron: false) }
-                else { Button { opened = DAccountRoute(id: l.profile) } label: { login(l, e, chevron: true) }.buttonStyle(.plain).accessibilityIdentifier("accounts.login." + l.profile) }
+                if i > 0 { Rectangle().fill(Kit.hairline).frame(height: 1).padding(.leading, Kit.Space.gutter) }
+                if l.profile.isEmpty {
+                    login(l, e, chevron: false)
+                } else {
+                    Button { opened = DAccountRoute(id: l.profile) } label: { login(l, e, chevron: true) }
+                        .buttonStyle(KitRowPress())
+                        .accessibilityIdentifier("accounts.login." + l.profile)
+                }
             }
-        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(radius: DRadius.card)
+        }
+        .kitCard(padding: 0)
     }
+
     private func login(_ l: DLogin, _ e: DPerson, chevron: Bool) -> some View {
         let what = [Tr.t(l.title), l.plan, l.kind == "cli" ? Tr.t("CLI login") : "", l.label.caseInsensitiveCompare(e.title) == .orderedSame ? "" : l.label].filter { !$0.isEmpty }.joined(separator: " · ")
         let hasErr = !l.note.isEmpty && isUsageError(l.note)
         let errOpen = expandedErrors.contains(l.id)
         let lineText = Tr.t(l.line)
-        let longLine = lineText.count > 24
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                if ProviderMarks.spec(l.provider) != nil { ProviderMark(provider: l.provider, size: 13) }
-                Text(what).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(2)
-                Spacer(minLength: 4)
-                if !l.out && !hasErr && !longLine && !lineText.isEmpty { Text(lineText).dui(12).foregroundStyle(dTone(l.tone)).lineLimit(1).fixedSize() }
-                if chevron { Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint) }
+        let stackStatus = lineText.count > 22 || typeSize.isAccessibilitySize
+        return VStack(alignment: .leading, spacing: Kit.Space.small) {
+            HStack(alignment: .center, spacing: Kit.Space.small) {
+                if ProviderMarks.spec(l.provider) != nil { ProviderMark(provider: l.provider, size: 15) }
+                Text(verbatim: what).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).lineLimit(typeSize.isAccessibilitySize ? nil : 2).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: Kit.Space.tight)
+                if !l.out && !hasErr && !stackStatus && !lineText.isEmpty {
+                    KitStatusLabel(status: dAccountStatus(l.tone), word: lineText)
+                }
+                if chevron {
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Kit.tertiary).accessibilityHidden(true)
+                }
             }
-            if !l.out && !hasErr && longLine { Text(lineText).dui(12).foregroundStyle(dTone(l.tone)).fixedSize(horizontal: false, vertical: true) }
-            if l.default { Text(Tr.t("Used for new threads")).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).padding(.horizontal, 6).padding(.vertical, 2).background(BackplaneDesign.raised, in: Capsule()) }
-            // out: the hold on a line of its own (its end time is the point), the state word beside it
-            if l.out { Text("\(Tr.t(l.hold)) · \(Tr.t(l.line))").dui(12).foregroundStyle(BackplaneDesign.bad).fixedSize(horizontal: false, vertical: true) }
+            if !l.out && !hasErr && stackStatus && !lineText.isEmpty {
+                KitStatusLabel(status: dAccountStatus(l.tone), word: lineText)
+            }
+            if l.default {
+                Text(Tr.t("Used for new threads"))
+                    .font(Kit.TypeRole.meta.weight(.medium))
+                    .foregroundStyle(Kit.secondary)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Kit.Space.small)
+                    .padding(.vertical, 3)
+                    .background(Kit.well, in: Capsule())
+            }
+            if l.out {
+                KitStatusLabel(status: .failed, word: "\(Tr.t(l.hold)) · \(Tr.t(l.line))")
+            }
             ForEach(l.bars, id: \.self) { bar($0, l.hist) }
             if hasErr {
                 Button {
                     if errOpen { expandedErrors.remove(l.id) } else { expandedErrors.insert(l.id) }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(Tr.t("Usage unavailable")).dui(12).foregroundStyle(BackplaneDesign.faint)
-                        Image(systemName: errOpen ? "chevron.up" : "chevron.down").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
-                    }.frame(minHeight: 36).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                if errOpen { Text(l.note).dmono(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+                    HStack(spacing: Kit.Space.tight) {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Kit.warn)
+                        Text(Tr.t("Usage unavailable")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary)
+                        Image(systemName: errOpen ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Kit.tertiary)
+                    }
+                    .frame(minHeight: Kit.touch)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if errOpen { Text(verbatim: l.note).dmono(12).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true) }
             } else if !l.note.isEmpty {
-                Text(Tr.t(l.note)).dui(12).foregroundStyle(BackplaneDesign.faint)
+                Text(Tr.t(l.note)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            if !l.also.isEmpty { Text(Tr.ios_acct_also(names: l.also.joined(separator: ", "))).dui(12).foregroundStyle(BackplaneDesign.faint) }
-        }.padding(.vertical, 4).frame(minHeight: chevron ? 44 : 0, alignment: .leading).contentShape(Rectangle())
+            if !l.also.isEmpty {
+                Text(Tr.ios_acct_also(names: l.also.joined(separator: ", "))).font(Kit.TypeRole.meta).foregroundStyle(Kit.tertiary)
+            }
+        }
+        .padding(.horizontal, Kit.Space.gutter)
+        .padding(.vertical, Kit.Space.medium)
+        .frame(maxWidth: .infinity, minHeight: chevron ? Kit.touch : 0, alignment: .leading)
+        .contentShape(Rectangle())
     }
+
     /// A limit window: its line in the usage charts, or a bar filled to its share when the hub draws none.
     private func bar(_ b: DAccBar, _ hist: String?) -> some View {
         var line: (UGroup, USeries)?
         if let hist, !hist.isEmpty, let w = b.window, !w.isEmpty { line = usage.chart?.line("\(hist)/\(w)").flatMap { $0.1.segs.isEmpty ? nil : $0 } }
         return DUsageBar(bar: b, line: line)
     }
+
     private func row(_ a: DAccRow, chevron: Bool = true) -> some View {
         let rawErr = isUsageError(a.limits) ? a.limits : (isUsageError(a.line) ? a.line : "")
         let errOpen = expandedErrors.contains(a.id)
         let lineText = Tr.t(a.line)
-        let longLine = lineText.count > 24
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 10) {
-                DDot(color: dTone(a.tone), size: 8)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(a.label).dui(17, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                    if !a.email.isEmpty { Text(a.email).dui(13).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
+        let stackStatus = lineText.count > 22 || typeSize.isAccessibilitySize
+        return VStack(alignment: .leading, spacing: Kit.Space.small) {
+            HStack(alignment: .center, spacing: Kit.Space.medium) {
+                VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                    Text(verbatim: a.label).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).lineLimit(typeSize.isAccessibilitySize ? nil : 1).fixedSize(horizontal: false, vertical: true)
+                    if !a.email.isEmpty { Text(verbatim: a.email).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1).fixedSize(horizontal: false, vertical: true) }
                 }
-                Spacer(minLength: 6)
-                if rawErr.isEmpty && !longLine && !lineText.isEmpty {
-                    Text(lineText).dui(13).foregroundStyle(dTone(a.tone)).lineLimit(1).fixedSize()
+                Spacer(minLength: Kit.Space.small)
+                if rawErr.isEmpty && !stackStatus && !lineText.isEmpty {
+                    KitStatusLabel(status: dAccountStatus(a.tone, out: a.out == true), word: lineText)
                 }
-                if chevron { Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(BackplaneDesign.faint) }
+                if chevron {
+                    Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Kit.tertiary).accessibilityHidden(true)
+                }
             }
-            if rawErr.isEmpty && longLine {
-                Text(lineText).dui(13).foregroundStyle(dTone(a.tone)).fixedSize(horizontal: false, vertical: true)
+            if rawErr.isEmpty && stackStatus && !lineText.isEmpty {
+                KitStatusLabel(status: dAccountStatus(a.tone, out: a.out == true), word: lineText)
             }
             if !rawErr.isEmpty {
                 Button {
                     if errOpen { expandedErrors.remove(a.id) } else { expandedErrors.insert(a.id) }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(Tr.t("Usage unavailable")).dui(13).foregroundStyle(BackplaneDesign.faint)
-                        Image(systemName: errOpen ? "chevron.up" : "chevron.down").font(.system(size: 10)).foregroundStyle(BackplaneDesign.faint)
-                    }.frame(minHeight: 36).contentShape(Rectangle())
-                }.buttonStyle(.plain)
+                    HStack(spacing: Kit.Space.tight) {
+                        Image(systemName: "exclamationmark.triangle.fill").font(.footnote).foregroundStyle(Kit.warn)
+                        Text(Tr.t("Usage unavailable")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary)
+                        Image(systemName: errOpen ? "chevron.up" : "chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Kit.tertiary)
+                    }
+                    .frame(minHeight: Kit.touch)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
-            if let bars = a.bars, !bars.isEmpty { ForEach(bars, id: \.self) { bar($0, a.hist) }.padding(.top, 2) }
-            else if !a.limits.isEmpty && rawErr.isEmpty { Text(Tr.t(a.limits)).dui(13).foregroundStyle(BackplaneDesign.faint).lineLimit(2) }
-            if errOpen && !rawErr.isEmpty { Text(rawErr).dmono(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
-            if !a.hold.isEmpty { Text(Tr.t(a.hold)).dui(12).foregroundStyle(a.out == true ? BackplaneDesign.bad : BackplaneDesign.warn) }
-        }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox(radius: DRadius.card).contentShape(Rectangle())
+            if let bars = a.bars, !bars.isEmpty {
+                ForEach(bars, id: \.self) { bar($0, a.hist) }.padding(.top, Kit.Space.hair)
+            } else if !a.limits.isEmpty && rawErr.isEmpty {
+                Text(Tr.t(a.limits)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(2)
+            }
+            if errOpen && !rawErr.isEmpty { Text(verbatim: rawErr).dmono(12).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true) }
+            if !a.hold.isEmpty {
+                KitStatusLabel(status: a.out == true ? .failed : .waiting, word: Tr.t(a.hold))
+            }
+        }
+        .padding(.horizontal, Kit.Space.gutter)
+        .padding(.vertical, Kit.Space.medium)
+        .frame(maxWidth: .infinity, minHeight: Kit.touch, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 
@@ -269,6 +395,7 @@ struct DataAccountView: View {
     var moved: (String) -> Void = { _ in }
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var a: DAccount?
     @State private var errors = AccountErrors()
     private var failure: String { errors.message }
@@ -283,6 +410,7 @@ struct DataAccountView: View {
             a = r.account
         } catch { errors.read = error.localizedDescription }
     }
+
     private func act(_ action: String, _ extra: [String: Any] = [:]) async {
         var p: [String: Any] = ["profile": route.id, "action": action]; for (k, v) in extra { p[k] = v }
         if action == "remove" {
@@ -296,33 +424,37 @@ struct DataAccountView: View {
             if port != nil { GoogleLoop.shared.profile = r.account.id.isEmpty ? route.id : r.account.id }
         } catch { if port != nil { GoogleLoop.shared.stop() }; errors.action = error.localizedDescription; await load() }
     }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: Kit.Space.gutter) {
                 if let a {
-                    HStack(spacing: 8) { DDot(color: dTone(a.tone), size: 8); Text(Tr.t(a.line)).dmono(13, bold: true).foregroundStyle(dTone(a.tone)) }.accessibilityIdentifier("account.state")
-                    if !a.email.isEmpty { Text(a.plan.isEmpty ? a.email : "\(a.email) · \(a.plan)").dmono(12).foregroundStyle(BackplaneDesign.dim) }
-                    if !a.message.isEmpty { Text(Tr.t(a.message)).dmono(12).foregroundStyle(BackplaneDesign.dim) }
-                    // the bars stand for the windows; the lines the hub sends besides them (a sync token's end) stay as words
-                    if let bars = a.bars, !bars.isEmpty {
-                        ForEach(a.limits.filter { l in !bars.contains { l.hasPrefix($0.name + "  ") } }, id: \.self) { Text(Tr.t($0)).dmono(12).foregroundStyle(BackplaneDesign.faint) }
-                        ForEach(bars, id: \.self) { DUsageBar(bar: $0) }
-                    } else { ForEach(a.limits, id: \.self) { Text(Tr.t($0)).dmono(12).foregroundStyle(BackplaneDesign.faint) } }
-                    if !a.hold.isEmpty { Text(Tr.t(a.hold)).dmono(12).foregroundStyle(BackplaneDesign.warn) }
-                    if let s = a.signin { DLine(); signin(s) }
-                    DLine()
-                    ForEach(a.actions, id: \.self) { b in
-                        Button { if b.action == "remove" { confirmRemove = true } else { Task { await act(b.action) } } } label: {
-                            Text(streamed(Tr.t(b.label))).frame(maxWidth: .infinity)
+                    statusCard(a)
+                    if hasLimits(a) { limitsCard(a) }
+                    if let s = a.signin { signinCard(s) }
+                    if !a.actions.isEmpty { actionsCard(a) }
+                    if !failure.isEmpty {
+                        HStack(alignment: .top, spacing: Kit.Space.small) {
+                            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Kit.bad)
+                            Text(Tr.t(failure)).font(Kit.TypeRole.detail).foregroundStyle(Kit.bad).fixedSize(horizontal: false, vertical: true)
                         }
-                            .buttonStyle(DButton(primary: b.action == "signin" && a.state == "expired", danger: b.danger)).accessibilityIdentifier("account.act." + b.action)
+                        .kitCard(padding: Kit.Space.medium)
+                        .accessibilityIdentifier("account.error")
                     }
-                    if !failure.isEmpty { Text(Tr.t(failure)).dmono(12).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("account.error") }
-                } else if !failure.isEmpty { Text(Tr.t(failure)).dmono(12).foregroundStyle(BackplaneDesign.bad) }
-                else { DLoading(text: Tr.t("Asking the hub…")) }
-            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                } else if !failure.isEmpty {
+                    HStack(alignment: .top, spacing: Kit.Space.small) {
+                        Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Kit.bad)
+                        Text(Tr.t(failure)).font(Kit.TypeRole.detail).foregroundStyle(Kit.bad).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .kitCard(padding: Kit.Space.gutter)
+                } else {
+                    DLoading(text: Tr.t("Asking the hub…"))
+                }
+            }
+            .padding(Kit.Space.gutter)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .background(BackplaneDesign.background)
+        .background(Kit.ground)
         .dataBar(a.map { "\($0.title) · \($0.label)" } ?? Tr.t("Account"))
         .task(id: client.conn) {
             await load()
@@ -351,28 +483,139 @@ struct DataAccountView: View {
             Button(Tr.t("Remove"), role: .destructive) { Task { await act("remove") } }
         }
     }
-    @ViewBuilder private func signin(_ s: DSignIn) -> some View {
-        Text(Tr.t(s.text)).dmono(13).foregroundStyle(s.done ? BackplaneDesign.ok : BackplaneDesign.text).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("account.signin.text")
-        if !s.url.isEmpty, let u = URL(string: s.url) {
-            McpFlow(spacing: 8, align: .leading) {
-                // a device code goes to the clipboard with the press that opens the provider's page, ready to paste there
-                Button(streamed(Tr.t(s.code.isEmpty ? "Open sign-in page" : "Open & copy code"))) { if !s.code.isEmpty { UIPasteboard.general.string = s.code }; openURL(u) }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("account.signin.open")
-                DCopyButton(text: s.url, label: Tr.t("Copy link")).frame(minHeight: 44).dbox()
+
+    private func hasLimits(_ a: DAccount) -> Bool {
+        !(a.bars ?? []).isEmpty || !a.limits.isEmpty || !a.hold.isEmpty
+    }
+
+    private func statusCard(_ a: DAccount) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
+            KitStatusLabel(status: dAccountStatus(a.tone), word: Tr.t(a.line))
+                .accessibilityIdentifier("account.state")
+            if !a.email.isEmpty {
+                Text(verbatim: a.plan.isEmpty ? a.email : "\(a.email) · \(a.plan)")
+                    .font(Kit.TypeRole.detail)
+                    .foregroundStyle(Kit.secondary)
+            }
+            if !a.message.isEmpty {
+                Text(Tr.t(a.message))
+                    .font(Kit.TypeRole.row)
+                    .foregroundStyle(Kit.ink)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        if !s.code.isEmpty {
-            StreamerCover(code: true) { Text(verbatim: s.code).font(.system(size: 28, weight: .bold, design: .monospaced)).foregroundStyle(BackplaneDesign.text).textSelection(.enabled).accessibilityIdentifier("account.signin.code") }
-            DCopyButton(text: s.code, label: Tr.t("Copy code")).frame(minHeight: 44).dbox()
-        }
-        if s.paste {
-            TextField(Tr.t("Paste the code here"), text: $code).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
-                .padding(.horizontal, 10).frame(minHeight: 44).dbox().accessibilityIdentifier("account.signin.field")
-            McpFlow(spacing: 8, align: .leading) {
-                Button(Tr.t("Paste")) { code = UIPasteboard.general.string ?? code }.buttonStyle(DButton())
-                Button(Tr.t("Send code")) { Task { await act("code", ["code": code.trimmingCharacters(in: .whitespacesAndNewlines)]) } }
-                    .buttonStyle(DButton(primary: true)).disabled(code.trimmingCharacters(in: .whitespaces).isEmpty).accessibilityIdentifier("account.signin.send")
+        .kitCard(padding: Kit.Space.gutter)
+    }
+
+    private func limitsCard(_ a: DAccount) -> some View {
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            if let bars = a.bars, !bars.isEmpty {
+                ForEach(a.limits.filter { l in !bars.contains { l.hasPrefix($0.name + "  ") } }, id: \.self) {
+                    Text(Tr.t($0)).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
+                }
+                ForEach(bars, id: \.self) { DUsageBar(bar: $0) }
+            } else {
+                ForEach(a.limits, id: \.self) {
+                    Text(Tr.t($0)).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
+                }
+            }
+            if !a.hold.isEmpty {
+                KitStatusLabel(status: .waiting, word: Tr.t(a.hold))
             }
         }
-        if !s.error.isEmpty { Text(Tr.t(s.error)).dmono(12).foregroundStyle(BackplaneDesign.bad) }
+        .kitCard(padding: Kit.Space.gutter)
+    }
+
+    private func signinCard(_ s: DSignIn) -> some View {
+        let fieldShape = RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous)
+        return VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            Text(Tr.t(s.text))
+                .font(Kit.TypeRole.row)
+                .foregroundStyle(s.done ? Kit.good : Kit.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("account.signin.text")
+            if !s.url.isEmpty, let u = URL(string: s.url) {
+                McpFlow(spacing: Kit.Space.small, align: .leading) {
+                    // a device code goes to the clipboard with the press that opens the provider's page, ready to paste there
+                    Button(streamed(Tr.t(s.code.isEmpty ? "Open sign-in page" : "Open & copy code"))) {
+                        if !s.code.isEmpty { UIPasteboard.general.string = s.code }
+                        openURL(u)
+                    }
+                    .buttonStyle(KitButton(kind: .filled))
+                    .accessibilityIdentifier("account.signin.open")
+                    DCopyButton(text: s.url, label: Tr.t("Copy link"))
+                        .frame(minHeight: Kit.touch)
+                        .padding(.horizontal, Kit.Space.small)
+                        .background(Kit.well, in: Capsule())
+                }
+            }
+            if !s.code.isEmpty {
+                let codeText = StreamerCover(code: true) {
+                    Text(verbatim: s.code)
+                        .font(.system(size: 28, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Kit.ink)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("account.signin.code")
+                }
+                let copyBtn = DCopyButton(text: s.code, label: Tr.t("Copy code"))
+                    .frame(minHeight: Kit.touch)
+                    .padding(.horizontal, Kit.Space.small)
+                    .background(Kit.card, in: Capsule())
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Kit.Space.medium) {
+                        codeText
+                        Spacer(minLength: Kit.Space.small)
+                        copyBtn
+                    }
+                    VStack(alignment: .leading, spacing: Kit.Space.small) {
+                        codeText
+                        copyBtn
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, Kit.Space.medium)
+                .padding(.vertical, Kit.Space.small)
+                .background(Kit.well, in: fieldShape)
+            }
+            if s.paste {
+                TextField(Tr.t("Paste the code here"), text: $code)
+                    .dmono(14)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, Kit.Space.medium)
+                    .frame(minHeight: Kit.touch)
+                    .background(Kit.well, in: fieldShape)
+                    .overlay { if contrast == .increased { fieldShape.strokeBorder(Kit.hairline, lineWidth: 1) } }
+                    .accessibilityIdentifier("account.signin.field")
+                McpFlow(spacing: Kit.Space.small, align: .leading) {
+                    Button(Tr.t("Paste")) { code = UIPasteboard.general.string ?? code }
+                        .buttonStyle(KitButton(kind: .tinted))
+                    Button(Tr.t("Send code")) { Task { await act("code", ["code": code.trimmingCharacters(in: .whitespacesAndNewlines)]) } }
+                        .buttonStyle(KitButton(kind: .filled))
+                        .disabled(code.trimmingCharacters(in: .whitespaces).isEmpty)
+                        .accessibilityIdentifier("account.signin.send")
+                }
+            }
+            if !s.error.isEmpty {
+                Text(Tr.t(s.error)).font(Kit.TypeRole.detail).foregroundStyle(Kit.bad).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .kitCard(padding: Kit.Space.gutter)
+    }
+
+    private func actionsCard(_ a: DAccount) -> some View {
+        VStack(spacing: Kit.Space.small) {
+            ForEach(a.actions, id: \.self) { b in
+                let isPrimary = b.action == "signin" && a.state == "expired" && a.signin == nil
+                Button {
+                    if b.action == "remove" { confirmRemove = true } else { Task { await act(b.action) } }
+                } label: {
+                    Text(streamed(Tr.t(b.label))).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(KitButton(kind: isPrimary ? .filled : .tinted, destructive: b.danger, wide: true))
+                .accessibilityIdentifier("account.act." + b.action)
+            }
+        }
+        .kitCard(padding: Kit.Space.medium)
     }
 }

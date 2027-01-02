@@ -42,7 +42,7 @@ struct BrandMark: View {
                 Rectangle().fill(BrandArt.rgb(on ? (dark ? 0x58c28a : 0x1c8550) : (dark ? 0xf06a6a : 0xc93434)))
                     .frame(width: 7, height: 7)
                     .padding(2)
-                    .background(BrandArt.rgb(dark ? 0x13161b : 0xf1f0ec))
+                    .background(BrandArt.rgb(dark ? 0x0d0e10 : 0xf1f0ec))
                     .offset(x: 3, y: 2)
             }
         }

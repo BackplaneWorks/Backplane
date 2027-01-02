@@ -131,3 +131,19 @@ export class ModelDeck {
     return out;
   }
 }
+
+export type DeckCall = [method: "thread.model", params: Record<string, string>] | [method: "thread.pick", params: { action: "effort" | "speed" | "runtime"; value: string }];
+/**
+ * Set, sent: in one request where the hub takes it all (`modelSet`), else agent and model first and the approval level last. `took` hears each answer.
+ * It is over only when the last of it is: until then the thread may still be on the approval level from before.
+ */
+export async function setDeck<T>(
+  deck: ModelDeck, to: DeckPick, whole: boolean,
+  rpc: (...call: DeckCall) => Promise<{ thread?: T }>, took: (r: { thread?: T }) => void = () => {},
+): Promise<{ thread?: T }> {
+  const steps = deck.steps(to);
+  let r: { thread?: T } = {};
+  if (whole && steps.length) took(r = await rpc("thread.model", deck.request(to)));
+  else for (const [action, value] of steps) took(r = await (action === "switch" ? rpc("thread.model", { provider: to.provider, model: value }) : rpc("thread.pick", { action: action as "effort" | "speed" | "runtime", value })));
+  return r;
+}

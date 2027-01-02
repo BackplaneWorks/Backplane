@@ -227,9 +227,10 @@ enum EnterpriseLogic {
         return ["name": n.isEmpty ? baseHubName : n, "assignedUserId": uid]
     }
 
-    /// True when `/v1/me` permissions include `vm:manage`.
+    /// True when `/v1/me` permissions include `vm_manage`, the role's permission as the server names it. `vm:manage` is the same right as a token's
+    /// scope and in older answers. It only decides whether Create shows; the server decides whether it works.
     static func mayCreate(permissions: [String]) -> Bool {
-        permissions.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "vm:manage" }
+        permissions.contains { ["vm_manage", "vm:manage"].contains($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
     enum CreateConflictResolution: Equatable {
@@ -351,7 +352,7 @@ enum EnterpriseLogic {
         let mayCreate: Bool
     }
 
-    /// Parses GET /v1/me (or /v1/auth/me) JSON into account, org, policy state, seat tier, userId, and vm:manage permission.
+    /// Parses GET /v1/me (or /v1/auth/me) JSON into account, org, policy state, seat tier, userId, and the vm_manage permission.
     static func parseProfile(_ json: Any?) -> AccountProfile? {
         guard let o = json as? [String: Any] else { return nil }
         let email = (o["email"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

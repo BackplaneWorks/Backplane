@@ -194,7 +194,7 @@ final class Journeys: XCTestCase {
         // a project added in an earlier run is already listed: no second add (a hub refuses a folder it already has)
         _ = d.app.buttons["New thread in \(title)"].waitForExistence(timeout: 6)
         if !d.app.buttons["New thread in \(title)"].exists {
-            guard d.step("add project", act: { d.tap(d.el("data.new")); d.tap(d.el("data.project.add")) }, expect: { d.el("data.project.path").waitForExistence(timeout: 10) }) else { return }
+            guard d.step("add project", act: { d.hold(d.el("data.new")); d.tap(d.el("data.project.add")) }, expect: { d.el("data.project.path").waitForExistence(timeout: 10) }) else { return }
             d.step("choose the folder", act: { let f = d.el("data.project.path"); d.tap(f); f.press(forDuration: 1.0); if d.app.menuItems["Select All"].waitForExistence(timeout: 2) { d.app.menuItems["Select All"].tap() }; f.typeText(path) },
                    expect: { d.el("data.project.add.confirm").isEnabled })
             guard d.step("project appears", act: { d.tap(d.el("data.project.add.confirm")) }, expect: { let ok = d.app.buttons["New thread in \(title)"].waitForExistence(timeout: 15); sleep(1); return ok && !d.el("data.project.path").exists }) else { d.shot("no-project"); return }
@@ -216,7 +216,7 @@ final class Journeys: XCTestCase {
         d.shot("approval")
         let allow = d.app.buttons["Allow"]
         guard d.el("data.entry.ask").exists || allow.exists else { d.note("no approval was raised for: \(second)"); d.block("no approval entry appeared within \(Int(reply)) s"); return }
-        d.step("allow", timeout: reply, act: { if allow.exists { allow.tap() } else if d.app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Allow'")).firstMatch.exists { d.app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Allow'")).firstMatch.tap() } else { d.el("data.entry.ask").buttons.firstMatch.tap() } }, expect: { if let s = secondSees { return d.label(s).waitForExistence(timeout: reply) }; let end = Date().addingTimeInterval(reply); while Date() < end { if !d.app.buttons["Allow"].exists && !d.el("data.thinking").exists { return true }; Thread.sleep(forTimeInterval: 0.5) }; return false })
+        d.step("allow", timeout: reply, act: { if allow.exists { allow.tap() } else if d.app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Allow'")).firstMatch.exists { d.app.buttons.matching(NSPredicate(format: "label BEGINSWITH[c] 'Allow'")).firstMatch.tap() } else { d.el("data.entry.ask").buttons.firstMatch.tap() } }, expect: { if let s = secondSees { return d.label(s).waitForExistence(timeout: reply) }; let end = Date().addingTimeInterval(reply); while Date() < end { if !d.app.buttons["Allow"].exists && !d.el("data.thinking").exists && !d.app.buttons.matching(NSPredicate(format: "label CONTAINS 'running: '")).firstMatch.exists { return true }; Thread.sleep(forTimeInterval: 0.5) }; return false })
         // back to the list, then the app again from nothing: the saved copy paints before the hub answers
         let back = d.app.navigationBars.buttons.element(boundBy: 0); if back.exists { back.tap() }
         sleep(2)
@@ -232,12 +232,14 @@ final class Journeys: XCTestCase {
     func test_new_thread_defaults() {
         d = Driver("new-thread-defaults"); defer { d.finish() }
         d.launch()
-        func sheet() -> Bool {
+        /// One press on + opens the sheet; a hold opens the menu, which has it too.
+        func sheet(menu: Bool) -> Bool {
             let plus = d.app.buttons["data.new"]; _ = plus.waitForExistence(timeout: 20)
             let later = d.app.buttons["alerts.later"]; if later.exists { later.tap() }
+            if !menu { return d.step("new thread sheet, one press on +", act: { d.tap(plus) }, expect: { d.el("data.thread.new.text").exists }) }
             let b = d.app.buttons["data.new.thread"]
-            for _ in 0..<10 where !b.exists { if plus.isHittable { plus.tap() }; _ = b.waitForExistence(timeout: 2) }
-            return d.step("new thread sheet", act: { b.tap() }, expect: { d.el("data.thread.new.text").exists })
+            for _ in 0..<10 where !b.exists { if plus.isHittable { d.hold(plus) }; _ = b.waitForExistence(timeout: 2) }
+            return d.step("new thread sheet from the menu", act: { b.tap() }, expect: { d.el("data.thread.new.text").exists })
         }
         func says(_ level: String) -> Bool { d.step("it says \(level)", act: {}, expect: { d.el("data.thread.new.approval").label.contains(level) }) }
         func start(_ words: String) {
@@ -247,11 +249,11 @@ final class Journeys: XCTestCase {
             d.shot(words.replacingOccurrences(of: " ", with: "-"))
             d.step("start \(words)", timeout: 30, act: { d.tap(d.el("data.thread.new.start")) }, expect: { d.el("thread.composer").exists && !d.el("data.thread.new.text").exists })
         }
-        guard sheet(), says("Full access") else { return }
+        guard sheet(menu: false), says("Full access") else { return }
         start("defaults as they are")
         // (a launch would open this thread again)
         d.step("back to the list", act: { d.tap(d.app.buttons["data.back"]) }, expect: { d.app.buttons["data.new"].exists })
-        guard sheet(), says("Full access") else { return }
+        guard sheet(menu: true), says("Full access") else { return }
         d.tap(d.el("data.thread.new.approval"))
         let pick = d.el("data.pick.runtime.approval-required")
         d.step("pick Approval required", act: { d.tap(pick) }, expect: { pick.isSelected })
@@ -399,7 +401,7 @@ final class Journeys: XCTestCase {
         let rows = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.thread.row.'"))
         guard d.step("threads tab", act: {}, expect: { d.el("data.new").waitForExistence(timeout: 20) }) else { return }
         if !d.app.buttons["New thread in \(title)"].waitForExistence(timeout: 6) {
-            d.tap(d.el("data.new")); d.tap(d.el("data.project.add")); let f = d.el("data.project.path"); _ = f.waitForExistence(timeout: 10); d.tap(f)
+            d.hold(d.el("data.new")); d.tap(d.el("data.project.add")); let f = d.el("data.project.path"); _ = f.waitForExistence(timeout: 10); d.tap(f)
             f.press(forDuration: 1.0); if d.app.menuItems["Select All"].waitForExistence(timeout: 2) { d.app.menuItems["Select All"].tap() }; f.typeText(path)
             d.tap(d.el("data.project.add.confirm")); _ = d.app.buttons["New thread in \(title)"].waitForExistence(timeout: 15)
         }
@@ -440,7 +442,7 @@ final class Journeys: XCTestCase {
         let rows = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.thread.row.'"))
         guard d.step("threads tab", act: {}, expect: { d.el("data.new").waitForExistence(timeout: 20) }) else { return }
         if !d.app.buttons["New thread in \(title)"].waitForExistence(timeout: 6) {
-            d.tap(d.el("data.new")); d.tap(d.el("data.project.add")); let f = d.el("data.project.path"); _ = f.waitForExistence(timeout: 10); d.tap(f)
+            d.hold(d.el("data.new")); d.tap(d.el("data.project.add")); let f = d.el("data.project.path"); _ = f.waitForExistence(timeout: 10); d.tap(f)
             f.press(forDuration: 1.0); if d.app.menuItems["Select All"].waitForExistence(timeout: 2) { d.app.menuItems["Select All"].tap() }; f.typeText(path)
             d.tap(d.el("data.project.add.confirm")); _ = d.app.buttons["New thread in \(title)"].waitForExistence(timeout: 15)
         }
@@ -477,7 +479,7 @@ final class Journeys: XCTestCase {
         let rows = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.thread.row.'"))
         guard d.step("threads tab", act: {}, expect: { d.el("data.new").waitForExistence(timeout: 20) }) else { return }
         if !d.app.buttons["New thread in \(title)"].waitForExistence(timeout: 6) {
-            d.tap(d.el("data.new")); d.tap(d.el("data.project.add")); let f = d.el("data.project.path"); _ = f.waitForExistence(timeout: 10); d.tap(f)
+            d.hold(d.el("data.new")); d.tap(d.el("data.project.add")); let f = d.el("data.project.path"); _ = f.waitForExistence(timeout: 10); d.tap(f)
             f.press(forDuration: 1.0); if d.app.menuItems["Select All"].waitForExistence(timeout: 2) { d.app.menuItems["Select All"].tap() }; f.typeText(path)
             d.tap(d.el("data.project.add.confirm")); _ = d.app.buttons["New thread in \(title)"].waitForExistence(timeout: 15)
         }
@@ -760,6 +762,44 @@ final class Journeys: XCTestCase {
         d.step("Set closes it", timeout: 20, act: { d.tap(set) }, expect: { !set.exists })
         guard open("Codex") else { return }
         d.shot(name + "-g-set")
+    }
+
+    /// The bar an iPhone Duo stands at the side: a thread's buttons are in it and work, folded and open on its side; open, the viewer beside the thread has
+    /// its Close there, and its tabs take presses (the system's empty bar over them swallows what is moved up under it).
+    func test_duo_bar() throws {
+        d = Driver("duo-bar"); defer { d.finish() }
+        func open(_ more: [String: String] = [:]) {
+            d.app.terminate()
+            d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": "t1", "BACKPLANE_ACTS": "ob-skip"].merging(more) { $1 }
+            d.app.launch()
+        }
+        open()
+        guard d.step("the thread", timeout: 40, act: {}, expect: { d.el("data.thread.design").exists }) else { return }
+        let page = d.app.windows.firstMatch.frame.size, viewer = d.el("data.thread.design")
+        try XCTSkipIf(viewer.frame.width > 0 && viewer.frame.minY < 120, "the bars lie on top on this phone")
+        let wide = page.width >= 580
+        let ids = ["data.thread.design", "data.thread.find"] + (wide ? [] : ["data.thread.bar.new"]) + ["data.chat.term"]
+        d.step("its buttons stand one under the other, in their order", act: {}, expect: {
+            let f = ids.map { d.el($0) }
+            return f.allSatisfy(\.exists) && zip(f, f.dropFirst()).allSatisfy { $0.frame.maxY <= $1.frame.minY + 1 && abs($0.frame.midX - $1.frame.midX) < 6 }
+        })
+        if wide { d.step("New is in the list beside it, not in the bar", act: {}, expect: { !d.el("data.thread.bar.new").exists }) }
+        d.shot("bar")
+        d.step("Find opens the find bar", act: { d.tap(d.el("data.thread.find")) }, expect: { d.el("data.find.bar").exists })
+        d.step("with the keyboard up the viewer's button stays", act: { d.tap(d.el("data.find.bar")) }, expect: { d.app.keyboards.firstMatch.exists && d.el("data.thread.design").isHittable })
+        d.shot("find")
+        if !wide {
+            open()
+            d.step("New thread opens its sheet", timeout: 40, act: { d.tap(d.el("data.thread.bar.new")) }, expect: { d.app.buttons["Start"].exists })
+            d.shot("new")
+            return
+        }
+        open(["BACKPLANE_DUO": "pane"])
+        let close = d.el("duo.pane.close"), tab = d.el("data.vtab.Diff")
+        guard d.step("the viewer beside it has its Close in the bar", timeout: 40, act: {}, expect: { close.exists && close.isHittable && tab.exists }) else { return }
+        d.step("a tab takes a press near its upper edge", act: { tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap() }, expect: { tab.isSelected })
+        d.shot("pane")
+        d.step("Close puts the viewer away", act: { close.tap() }, expect: { !tab.exists })
     }
 
     func test_duo_box() {
@@ -1577,7 +1617,7 @@ final class Journeys: XCTestCase {
         func val(_ id: String) -> String { let e = d.el(id); return e.exists ? (e.value as? String ?? "") : "" }
         func clear(_ f: XCUIElement) { d.tap(f); let n = (f.value as? String)?.count ?? 0; if n > 0 { f.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: n + 2)) } }
         d.launch()
-        guard d.step("Add project", act: { d.tap(d.el("data.new")); d.tap(d.el("data.project.add")) }, expect: { d.el("data.project.mode.clone").waitForExistence(timeout: 10) }) else { return }
+        guard d.step("Add project", act: { d.hold(d.el("data.new")); d.tap(d.el("data.project.add")) }, expect: { d.el("data.project.mode.clone").waitForExistence(timeout: 10) }) else { return }
         d.shot("sheet")
         guard d.step("Clone from git", act: { d.tap(d.el("data.project.mode.clone")) }, expect: { d.el("data.clone.repo").exists }) else { return }
         d.step("signed out: the hint and Sign in", timeout: 25, act: {}, expect: { d.el("data.clone.hint").exists && d.el("data.clone.signin").exists })

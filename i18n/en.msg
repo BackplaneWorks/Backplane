@@ -172,6 +172,7 @@ ask.event.create = Create this event?
 ask.event.change = Change this event?
 ask.event.delete = Delete this event?
 ask.allow = Allow {tool}?
+ask.allow.on = Allow {tool} on {machine}?
 ask.plan = Proposed plan
 ask.input = The agent asks
 ask.dismissed = Dismissed
@@ -526,6 +527,8 @@ viewer.mech = Mech
 viewer.diff = Diff
 viewer.files = Files
 viewer.review = Review
+# The button on a request, a verb. It stays after the tab viewer.review: the first key with an English text is what that text is looked up as.
+ask.review = Review
 viewer.layers.all = All
 viewer.layers.dim = Dim
 viewer.layers.only = Only
@@ -5306,6 +5309,11 @@ mobile.enterprise.err.wake = The Cloud Hub could not be woken
 mobile.enterprise.err.notyours = That Cloud Hub is not assigned to you
 mobile.enterprise.push.note = Alerts for this phone are registered with this account.
 mobile.enterprise.cloud = Cloud Hub
+ios.diff.line = Line {n, number}
+ios.diff.line.added = added line
+ios.diff.line.removed = removed line
+ios.diff.pick.up = Move the pick up one line
+ios.diff.pick.down = Move the pick down one line
 # ---- end ----
 # the sidebar's sections (docs/ALWAYS-ON.md section 8): the hub's words, and the window's
 sidebar.sections.needs = Needs you
@@ -7904,6 +7912,10 @@ gpui.bots.mode.chat = In this chat
 bots.mode.do.own = Do long work in its own threads
 
 bots.mode.do.chat = Do long work in this chat
+
+# ---- conversation: code blocks (iOS) ----
+conversation.code.wrap = Wrap code lines
+conversation.code.scroll = Scroll code horizontally
 
 # ---- customizable app icon (GPUI) ----
 gpui.appicon.app.icon = App icon

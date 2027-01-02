@@ -2234,7 +2234,8 @@ object DataClient {
         return parseDeck(call("thread.picker", p).getJSONObject("picker"))
     }
     /** The picker's Set: agent, model, effort, speed and approvals in one request. An older hub takes the agent and its model in one, and then the rest. */
-    suspend fun setModel(tid: String, deck: ModelDeck, to: DeckPick) {
+    // (all of it or up to a refusal: a screen that goes away meanwhile leaves no approval level unsent)
+    suspend fun setModel(tid: String, deck: ModelDeck, to: DeckPick) = withContext(NonCancellable) {
         val steps = deck.steps(to)
         if (steps.isNotEmpty() && has("modelSet")) {
             val p = JSONObject().put("thread", tid); deck.request(to).forEach { (k, v) -> p.put(k, v) }

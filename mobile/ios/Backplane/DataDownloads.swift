@@ -221,7 +221,7 @@ struct DFileCopy: View {
                 try? await Task.sleep(for: .milliseconds(1500))
                 if !Task.isCancelled { status = "" }
             }
-        }.disabled(!status.isEmpty).buttonStyle(DButton(compact: true)).accessibilityIdentifier("file.copy")
+        }.disabled(!status.isEmpty).buttonStyle(.kitPlain).accessibilityIdentifier("file.copy")
             .onDisappear { operation?.cancel(); status = "" }
     }
 }

@@ -490,23 +490,32 @@ extension DataClient {
         }
     }
 }
+/// What a long press on a thread row offers (farHide), for a row that puts an item of its own before it.
+struct DSectionThreadMenu: View {
+    let r: DSecRow
+    let client: DataClient
+    var after: () async -> Void = {}
+    var body: some View {
+        if !r.hide.isEmpty { Button(Tr.t("Hide"), systemImage: "eye.slash") { Task { await client.rowAct("thread-hide", r.hide) } } }
+        if !r.isProject && r.swarmRoom == nil { ForEach(DMenuItem.thread(r.menu)) { m in
+            // a chat in no project: Move to project… lists the hub's projects (`sub`, each a `row-move-project`), Move to folder… the project's folders; Remove from folder is a
+            // `sidebar.act` too, every other item a thread.act
+            if m.isMove { Menu { ForEach(m.sub.indices, id: \.self) { i in Button(streamed(m.sub[i].isNewFolder ? Tr.t(m.sub[i].label) : m.sub[i].label)) { client.pick(m.sub[i], after: after) }.accessibilityIdentifier("data.section." + m.id + "." + r.id + ".\(i)") } } label: { Label(streamed(Tr.t(m.label)), systemImage: m.id == "move_machine" ? "desktopcomputer" : "folder") }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
+            else if m.isUnfile { Button(streamed(Tr.t(m.label))) { client.pick(m, after: after) }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
+            else { Button(streamed(Tr.t(m.label))) { Task { await client.sectionThreadAct(r.id, m.id); await after() } }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
+        } }
+        // what a swipe does, for a finger that would rather press: the spans it can be snoozed for, or Wake
+        if !r.snooze.isEmpty { Menu { ForEach(r.snooze) { o in Button(streamed(Tr.t(o.label))) { Task { await client.snoozeRow(o.value); await after() } } } } label: { Label(Tr.t("Snooze"), systemImage: "clock") } }
+        if !r.wake.isEmpty { Button(Tr.t("Wake"), systemImage: "bell") { Task { await client.snoozeRow(r.wake); await after() } } }
+    }
+}
 extension View {
     /// A long press on a thread row. Another machine's thread (the hub's `hide`): Hide, here only, until something new happens there (`thread-hide`).
     /// A thread of this hub (the hub's `menu`): Pin or Unpin (a pinned thread stays under its project and never settles by itself), Settle or
     /// Unsettle, Archive. `after` runs once the hub has answered (a project page reads its lists again).
     func farHide(_ r: DSecRow, _ client: DataClient, after: @escaping () async -> Void = {}) -> some View {
         contextMenu {
-            if !r.hide.isEmpty { Button(Tr.t("Hide"), systemImage: "eye.slash") { Task { await client.rowAct("thread-hide", r.hide) } } }
-            if !r.isProject && r.swarmRoom == nil { ForEach(DMenuItem.thread(r.menu)) { m in
-                // a chat in no project: Move to project… lists the hub's projects (`sub`, each a `row-move-project`), Move to folder… the project's folders; Remove from folder is a
-                // `sidebar.act` too, every other item a thread.act
-                if m.isMove { Menu { ForEach(m.sub.indices, id: \.self) { i in Button(streamed(m.sub[i].isNewFolder ? Tr.t(m.sub[i].label) : m.sub[i].label)) { client.pick(m.sub[i], after: after) }.accessibilityIdentifier("data.section." + m.id + "." + r.id + ".\(i)") } } label: { Label(streamed(Tr.t(m.label)), systemImage: m.id == "move_machine" ? "desktopcomputer" : "folder") }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
-                else if m.isUnfile { Button(streamed(Tr.t(m.label))) { client.pick(m, after: after) }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
-                else { Button(streamed(Tr.t(m.label))) { Task { await client.sectionThreadAct(r.id, m.id); await after() } }.accessibilityIdentifier("data.section." + m.id + "." + r.id) }
-            } }
-            // what a swipe does, for a finger that would rather press: the spans it can be snoozed for, or Wake
-            if !r.snooze.isEmpty { Menu { ForEach(r.snooze) { o in Button(streamed(Tr.t(o.label))) { Task { await client.snoozeRow(o.value); await after() } } } } label: { Label(Tr.t("Snooze"), systemImage: "clock") } }
-            if !r.wake.isEmpty { Button(Tr.t("Wake"), systemImage: "bell") { Task { await client.snoozeRow(r.wake); await after() } } }
+            DSectionThreadMenu(r: r, client: client, after: after)
         }
     }
     /// A thread row's swipes (native, in a List): to the left Snooze, one button per span the hub offers (a full swipe takes the first, 1 hour), or
@@ -587,6 +596,7 @@ struct DataProjectPageView: View {
     @Binding var path: NavigationPath
     var onNew: (String) -> Void = { _ in }   // New thread in this project (the New thread sheet: where it runs, and the machine picker)
     private var project: DProject? { client.projects.first { !$0.key.isEmpty && $0.key == route.key } }
+    @Environment(\.barEdge) private var barEdge
     @State private var read = ProjectPageRead<DProjectPage>()
     private var page: DProjectPage? { read.page }
     @State private var done = false
@@ -720,13 +730,13 @@ struct DataProjectPageView: View {
         .toolbar {
             if let b = buy {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { buyAsk = b } label: { Image(systemName: "cart").foregroundStyle(BackplaneDesign.dim) }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.project.page.buy")
-                }.dflat()
+                    Button { buyAsk = b } label: { Label(streamed(Tr.t(b.label)), systemImage: "cart") }.tint(barEdge == nil ? BackplaneDesign.dim : BackplaneDesign.accent).disabled(buying).accessibilityIdentifier("data.project.page.buy")
+                }.dflat(barEdge == nil)
             }
             if let p = project {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { onNew(p.id) } label: { Image(systemName: "plus").foregroundStyle(BackplaneDesign.dim) }.accessibilityIdentifier("data.project.page.new")
-                }.dflat()
+                    Button { onNew(p.id) } label: { Label(Tr.t("New thread"), systemImage: "plus") }.tint(barEdge == nil ? BackplaneDesign.dim : BackplaneDesign.accent).accessibilityIdentifier("data.project.page.new")
+                }.dflat(barEdge == nil)
             }
         }
         .confirmationDialog(Tr.ios_buy_ask(project: route.title), isPresented: Binding(get: { buyAsk != nil }, set: { if !$0 { buyAsk = nil } }), titleVisibility: .visible) {

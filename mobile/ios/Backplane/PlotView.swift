@@ -1050,7 +1050,30 @@ final class PlotCanvas: MTKView {
 
     private var pins: [ReviewPin] = []
     private var pinLanguage = ""
-    private var pinViews: [String: UIButton] = [:]
+    private final class PinButton: UIButton {}
+    private var pinViews: [String: PinButton] = [:]
+
+    // Adjacent 44 pt targets often overlap before zooming. Respect the ink
+    // toolbar and other controls, then give the closest pin the tap. UIKit's
+    // frontmost button still wins exact ties, including coincident pins.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        guard var best = hit as? PinButton, pinViews.count > 1 else { return hit }
+        func distanceSquared(_ center: CGPoint) -> CGFloat {
+            let x = center.x - point.x, y = center.y - point.y
+            return x * x + y * y
+        }
+        var distance = distanceSquared(best.center)
+        for case let button as PinButton in subviews.reversed() {
+            guard !button.isHidden, button.frame.contains(point) else { continue }
+            let candidate = distanceSquared(button.center)
+            if candidate < distance {
+                best = button
+                distance = candidate
+            }
+        }
+        return best
+    }
     private var fitted = false
     private var shownFam = ""
     private var fadeFrom: Date?
@@ -1718,8 +1741,7 @@ final class PlotCanvas: MTKView {
         let ids = Set(ps.map { $0.id })
         for (id, v) in pinViews where !ids.contains(id) { v.removeFromSuperview(); pinViews[id] = nil }
         for p in ps where pinViews[p.id] == nil {
-            let b = UIButton(type: .custom)
-            b.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+            let b = PinButton(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
             let box = UIView(frame: CGRect(x: 8, y: 8, width: 28, height: 28))
             box.layer.cornerRadius = 14
             box.layer.shadowColor = UIColor.black.cgColor
@@ -1728,8 +1750,12 @@ final class PlotCanvas: MTKView {
             box.layer.shadowOffset = CGSize(width: 0, height: 1)
             box.isUserInteractionEnabled = false
             box.tag = 1
-            let n = UILabel(frame: box.bounds)
-            n.font = .systemFont(ofSize: 11, weight: .bold)
+            let n = UILabel(frame: box.bounds.insetBy(dx: 3, dy: 0))
+            n.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+                for: .monospacedDigitSystemFont(ofSize: 12, weight: .bold), maximumPointSize: 18)
+            n.adjustsFontForContentSizeCategory = true
+            n.adjustsFontSizeToFitWidth = true
+            n.minimumScaleFactor = 0.5
             n.textColor = .white
             n.textAlignment = .center
             n.tag = 2
@@ -1742,10 +1768,14 @@ final class PlotCanvas: MTKView {
         }
         for p in ps {
             guard let b = pinViews[p.id], let box = b.viewWithTag(1), let n = box.viewWithTag(2) as? UILabel else { continue }
-            box.backgroundColor = p.resolved ? .systemGray : .systemIndigo
+            // White lettering needs a dark fill on both light and dark plots.
+            box.backgroundColor = p.resolved
+                ? UIColor(white: 0.31, alpha: 1)
+                : UIColor(red: 0.25, green: 0.22, blue: 0.72, alpha: 1)
             box.layer.borderColor = UIColor.white.cgColor
             box.layer.borderWidth = 1.5
-            n.text = p.resolved ? "✓" : p.count > 0 ? String(p.count) : "•••"
+            n.text = p.resolved ? "✓" : p.count > 99 ? "99+" : p.count > 0 ? String(p.count) : "•••"
+            b.accessibilityValue = p.resolved ? Tr.k("native.review.resolved") : nil
             b.accessibilityLabel = Tr.native_review_pin(kind: p.count > 0 ? "replies" : "none", count: String(p.count))
         }
         layoutPins()
@@ -1879,6 +1909,9 @@ extension PlotCanvas: UIGestureRecognizerDelegate {
         // a finger on the mark in hand moves the mark, not the view; a second finger there still pinches
         if gestureRecognizer === panGesture, ink.tool == nil, ink.draft?.writing == nil, ink.takes(touch.location(in: self)) { return false }
         guard let v = touch.view else { return true }
+        // Starting a pinch or pan over a comment must still move the plot.
+        // The recognizer cancels the button press once movement begins.
+        if v is PinButton { return gestureRecognizer === pinchGesture || gestureRecognizer === panGesture }
         return v === self || (!v.isDescendant(of: ink) && !(v is UIControl))
     }
 
@@ -1932,6 +1965,9 @@ struct PlotCanvasView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         guard let c = PlotCanvas(canvas: .zero) else {
             let l = UILabel()
+            l.numberOfLines = 0
+            l.font = .preferredFont(forTextStyle: .body)
+            l.adjustsFontForContentSizeCategory = true
             l.text = Tr.k("native.viewer.metal")
             l.textAlignment = .center
             return l

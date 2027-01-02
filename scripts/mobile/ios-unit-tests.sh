@@ -108,6 +108,7 @@ run thread-find ThreadFindTests.swift "" ThreadFind.swift
 run viewer-rail ViewerRailTests.swift "" ViewerRail.swift
 run viewer-system ViewerSystemTests.swift "" ViewerSystem.swift ViewerRail.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run link-grammar LinkGrammarTests.swift "" DataLinkGrammar.swift
+run conversation-markdown ConversationMarkdownTests.swift "" ConversationMarkdown.swift DataLinkGrammar.swift
 run reply-images ReplyImagesTests.swift "" ReplyImages.swift
 run ref-links RefLinksTests.swift "" RefLinks.swift DataLinkGrammar.swift
 run file-fetch FileFetchTests.swift "" FileFetch.swift DataLinkGrammar.swift
@@ -120,9 +121,20 @@ run picture-tries PictureTriesTests.swift "" PictureTries.swift
 run room-refresh RoomRefreshTests.swift "" RoomRefresh.swift
 run room-posting RoomPostingTests.swift "" RoomPosting.swift
 run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.swift
+run chatrows ChatRowsTests.swift "" ChatRowModel.swift
+run chat-decision ChatDecisionModelTests.swift "" ChatDecisionModel.swift
 run thread-scroll-logic ThreadScrollLogicTests.swift "$ROOT/mobile/ios/Backplane/DataViews.swift" ThreadScrollLogic.swift
+run open-lists OpenListsTests.swift "" OpenLists.swift
+run home-feed HomeModelTests.swift "" HomeModel.swift HomeFeed.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
+run design-palette DesignPaletteTests.swift "" DesignPalette.swift
 run duo-layout DuoLayoutTests.swift "" DuoLayout.swift DuoSplit.swift
+run thread-bar ThreadBarTests.swift "" ThreadBar.swift
 run composer-shape ComposerShapeTests.swift "" ComposerShape.swift
+run composer-sizing ComposerSizingTests.swift "" ComposerSizing.swift
+run thread-chrome ThreadChromeTests.swift "" ThreadChrome.swift
+run conversation-activity ConversationActivityModelTests.swift "" ConversationActivityModel.swift
+run conversation-tray ConversationTrayModelTests.swift "" ConversationTrayModel.swift
+run thread-room ThreadRoomTests.swift "" ThreadRoom.swift
 run favorite-models FavoriteModelsTests.swift "$ROOT/test/mobile/favorite_models_cases.json" FavoriteModels.swift
 run model-deck ModelDeckTests.swift "$ROOT/test/mobile/model_deck_cases.json" ModelDeck.swift
 run duo-split DuoSplitTests.swift "" DuoSplit.swift
@@ -133,6 +145,10 @@ run live-paras LiveParasTests.swift "" LiveParas.swift
 run spoken-answer SpokenAnswerTests.swift "" SpokenAnswer.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run spoken-turn SpokenTurnTests.swift "" SpokenTurn.swift SpokenAnswer.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run snapshot-store SnapshotStoreTests.swift "" SnapshotStore.swift DataModels.swift DataRows.swift SectionMenu.swift SwarmModel.swift HomeModel.swift WireJSON.swift FavoriteModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
+run home-preview-fixtures HomePreviewFixturesTests.swift "" HomePreviewFixtures.swift DataModels.swift DataRows.swift SectionMenu.swift SwarmModel.swift HomeModel.swift WireJSON.swift FavoriteModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
+run home-search HomeSearchModelTests.swift "" HomeSearchModel.swift HomePreviewFixtures.swift DataModels.swift DataRows.swift SectionMenu.swift SwarmModel.swift HomeModel.swift WireJSON.swift FavoriteModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
+run home-new-thread HomeNewThreadModelTests.swift "" HomeNewThreadModel.swift
+run home-focus HomeFocusModelTests.swift "" HomeFocusModel.swift
 
 wait
 # alone, after the others: it runs on a clock ten times as fast as life, so a Mac busy compiling beside it is a line that stalls for seconds

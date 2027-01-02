@@ -790,6 +790,11 @@ mobile.enterprise.err.wake	The Cloud Hub could not be woken	Cloud Hub を起動�
 mobile.enterprise.err.notyours	That Cloud Hub is not assigned to you	その Cloud Hub はあなたに割り当てられていません	Ese Cloud Hub no está asignado a ti
 mobile.enterprise.push.note	Alerts for this phone are registered with this account.	この電話の通知はこのアカウントに登録されます。	Las alertas de este teléfono se registran con esta cuenta.
 mobile.enterprise.cloud	Cloud Hub	Cloud Hub	Cloud Hub
+ios.diff.line	Line {n, number}	{n, number}行目	Línea {n, number}
+ios.diff.line.added	added line	追加された行	línea añadida
+ios.diff.line.removed	removed line	削除された行	línea eliminada
+ios.diff.pick.up	Move the pick up one line	選択を1行上へ	Mover la selección una línea arriba
+ios.diff.pick.down	Move the pick down one line	選択を1行下へ	Mover la selección una línea abajo
 common.cancel	Cancel	キャンセル	Cancelar
 common.delete	Delete	削除	Eliminar
 common.save	Save	保存	Guardar
@@ -946,6 +951,7 @@ ask.event.create	Create this event?	この予定を作成しますか？	¿Crear
 ask.event.change	Change this event?	この予定を変更しますか？	¿Cambiar este evento?
 ask.event.delete	Delete this event?	この予定を削除しますか？	¿Eliminar este evento?
 ask.allow	Allow {tool}?	{tool}を許可しますか？	¿Permitir {tool}?
+ask.allow.on	Allow {tool} on {machine}?	{machine} で {tool} を許可しますか？	¿Permitir {tool} en {machine}?
 ask.plan	Proposed plan	提案されたプラン	Plan propuesto
 ask.input	The agent asks	エージェントからの質問	El agente pregunta
 ask.dismissed	Dismissed	閉じました	Descartada
@@ -1262,6 +1268,7 @@ viewer.mech	Mech	Mech	Mech
 viewer.diff	Diff	差分	Diff
 viewer.files	Files	ファイル	Archivos
 viewer.review	Review	レビュー	Revisión
+ask.review	Review	レビュー	Revisar
 viewer.layers.all	All	すべて	Todas
 viewer.layers.dim	Dim	薄く	Atenuar
 viewer.layers.only	Only	選択のみ	Solo
@@ -7697,6 +7704,8 @@ gpui.bots.mode.own	In threads under the bot	ボットのスレッドで	En hilos
 gpui.bots.mode.chat	In this chat	このチャットで	En este chat
 bots.mode.do.own	Do long work in its own threads	長い作業は専用スレッドで行う	Hacer el trabajo largo en sus propios hilos
 bots.mode.do.chat	Do long work in this chat	長い作業はこのチャットで行う	Hacer el trabajo largo en este chat
+conversation.code.wrap	Wrap code lines	コードを折り返す	Ajustar líneas de código
+conversation.code.scroll	Scroll code horizontally	コードを横にスクロール	Desplazar código horizontalmente
 gpui.appicon.app.icon	App icon	アプリアイコン	Icono de la app
 gpui.appicon.note	Dock and title-bar icon. Auto uses the accented Studio icon in Studio mode.	Dockとタイトルバーのアイコン。自動ではStudioモード時にアクセント色のStudioアイコンを使います。	Icono del Dock y la barra superior. Automático usa el icono de Studio con tu acento en el modo Studio.
 gpui.appicon.blueprint	Blueprint	ブループリント	Plano
@@ -7771,6 +7780,9 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
 
     /// ask.allow = Allow {tool}?
     static func ask_allow(tool: String) -> String { f("ask.allow", ["tool": tool]) }
+
+    /// ask.allow.on = Allow {tool} on {machine}?
+    static func ask_allow_on(tool: String, machine: String) -> String { f("ask.allow.on", ["tool": tool, "machine": machine]) }
 
     /// apikeys.kept = Agents use these without ever reading them: {n} kept.
     static func apikeys_kept(n: String) -> String { f("apikeys.kept", ["n": n]) }
@@ -11119,6 +11131,9 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
 
     /// mobile.snooze.wakes = Wakes in {time}
     static func mobile_snooze_wakes(time: String) -> String { f("mobile.snooze.wakes", ["time": time]) }
+
+    /// ios.diff.line = Line {n, number}
+    static func ios_diff_line(n: Int) -> String { f("ios.diff.line", ["n": String(n)]) }
 
     /// gpui.sections.move.to = Move to {group}
     static func gpui_sections_move_to(group: String) -> String { f("gpui.sections.move.to", ["group": group]) }

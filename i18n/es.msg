@@ -172,6 +172,7 @@ ask.event.create = ¿Crear este evento?
 ask.event.change = ¿Cambiar este evento?
 ask.event.delete = ¿Eliminar este evento?
 ask.allow = ¿Permitir {tool}?
+ask.allow.on = ¿Permitir {tool} en {machine}?
 ask.plan = Plan propuesto
 ask.input = El agente pregunta
 ask.dismissed = Descartada
@@ -526,6 +527,7 @@ viewer.mech = Mech
 viewer.diff = Diff
 viewer.files = Archivos
 viewer.review = Revisión
+ask.review = Revisar
 viewer.layers.all = Todas
 viewer.layers.dim = Atenuar
 viewer.layers.only = Solo
@@ -5308,6 +5310,11 @@ mobile.enterprise.err.wake = No se pudo activar el Cloud Hub
 mobile.enterprise.err.notyours = Ese Cloud Hub no está asignado a ti
 mobile.enterprise.push.note = Las alertas de este teléfono se registran con esta cuenta.
 mobile.enterprise.cloud = Cloud Hub
+ios.diff.line = Línea {n, number}
+ios.diff.line.added = línea añadida
+ios.diff.line.removed = línea eliminada
+ios.diff.pick.up = Mover la selección una línea arriba
+ios.diff.pick.down = Mover la selección una línea abajo
 # ---- end ----
 # the sidebar's sections (docs/ALWAYS-ON.md section 8): the hub's words, and the window's
 sidebar.sections.needs = Te necesita
@@ -7904,6 +7911,10 @@ gpui.bots.mode.chat = En este chat
 bots.mode.do.own = Hacer el trabajo largo en sus propios hilos
 
 bots.mode.do.chat = Hacer el trabajo largo en este chat
+
+# ---- conversation: code blocks (iOS) ----
+conversation.code.wrap = Ajustar líneas de código
+conversation.code.scroll = Desplazar código horizontalmente
 
 # ---- customizable app icon (GPUI) ----
 gpui.appicon.app.icon = Icono de la app

@@ -90,7 +90,7 @@ private struct Detail: View {
                     Button(intent: IslandDecision(hub, thread, id, status.quick ?? "", allow: false)) { Chip(text: Tr.t("Deny")) }.buttonStyle(.plain)
                 }
                 if let to = status.destination(hub, thread) {
-                    Link(destination: to) { Chip(text: Tr.t(status.wantsReply ? "Reply" : "Review"), symbol: status.wantsReply ? "arrowshape.turn.up.left.fill" : "arrow.up.right", strong: !status.oneTap || stale) }
+                    Link(destination: to) { Chip(text: status.wantsReply ? Tr.t("Reply") : Tr.k("ask.review"), symbol: status.wantsReply ? "arrowshape.turn.up.left.fill" : "arrow.up.right", strong: !status.oneTap || stale) }
                 }
             }
         }
