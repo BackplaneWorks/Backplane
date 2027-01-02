@@ -3969,6 +3969,8 @@ pub async fn run_with_timeouts_err(
         // the save gate's word (nothing to write; only KiCad's own load change) is not a save; a save says what else it wrote
         if s["not_saved"].is_string() { out["saved"] = json!(false); out["not_saved"] = s["not_saved"].clone() } else { out["saved"] = json!(path) }
         for k in ["format_upgrade", "kicad_load_changes", "detached_kicad"] { if s[k].is_string() { out[k] = s[k].clone() } }
+        // what an older file format cannot hold is left out of the file ("Do not place" in KiCad 7's): the save's own words name the parts
+        if out["saved"].is_string() { if let Some(w) = s["_status"].as_str().filter(|w| !w.trim().is_empty()) { out["save_warning"] = json!(format!("{} Tell the person.", w.trim())) } }
         if out["saved"].is_string() && !r.board { saved_texts = r.c.sheet_texts(); }
         // what was set on symbols is read back from the saved sheet files, never taken on the API's word (a sub-sheet's symbol most of all)
         if r.deferred == 0 { if let Some(ref texts) = saved_texts {
@@ -4494,6 +4496,14 @@ mod tests {
         let mut f = fake(None); f.save = json!({"format_upgrade": "upgraded the file format", "kicad_load_changes": "KiCad migrated 3 models"});
         let out = go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}]})).unwrap();
         assert_eq!((out["saved"].clone(), out["format_upgrade"].clone(), out["kicad_load_changes"].clone()), (json!("/p/b.kicad_pcb"), json!("upgraded the file format"), json!("KiCad migrated 3 models")));
+        assert!(out["save_warning"].is_null(), "{out}");
+        // what the file's format cannot hold is said with the save, not with one that wrote nothing
+        let mut f = fake(None); f.save = json!({"_status": "The file does not have 'Do not place' for R1."});
+        let out = go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}]})).unwrap();
+        assert_eq!((out["saved"].clone(), out["save_warning"].clone()), (json!("/p/b.kicad_pcb"), json!("The file does not have 'Do not place' for R1. Tell the person.")));
+        let mut f = fake(None); f.save = json!({"_status": "not modified: nothing written", "not_saved": "nothing was written"});
+        let out = go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}]})).unwrap();
+        assert!(out["saved"] == json!(false) && out["save_warning"].is_null(), "{out}");
         // a check is running: the write waits and goes again; the edit is one commit and is saved
         let f = fake(None); *f.busy.lock().unwrap() = 2;
         assert_eq!(go(&f, json!({"ops": [{"move": "R1", "by": [1, 0]}]})).unwrap()["saved"], "/p/b.kicad_pcb");
