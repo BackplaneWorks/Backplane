@@ -315,6 +315,7 @@ impl Bots {
         agents.set_recall(Arc::new(super::recall::Seam(rc.clone()))); agents.add_tools(Arc::new(super::recall::Tools(rc.clone()))); rc.start();
         let cut = agents.cut_at_start(); { let b = b.clone(); tokio::spawn(async move { b.left_deletes().await }); } b.run_recover(&cut).await; b.owner_legacy().await;
         b.file_owed().await; b.launch_owed().await; agents.first_words().await; // what the last run owed, now that the agents have their tools
+        { let b = b.clone(); tokio::spawn(async move { b.marks_left().await }); }
         b.wake_missed();
         b
     }
@@ -656,12 +657,21 @@ impl Bots {
     /// And each repository leaves the folders of the bot's threads alone (own.rs `repo`), before anything in the bot's chat can be pressed.
     /// (One with no threads yet gets that line with its first: each is a file written to the disk, and the hub waits for this.)
     pub(super) async fn homes_left(&self) {
-        if crate::copy::on() || !self.hub.setting("home.at").await.unwrap_or_default().is_empty() { return } // (the bots are on another machine)
-        let root = super::relocate::root(&self.hub.cfg.home);
-        let dirs: Vec<std::path::PathBuf> = { let w = self.world_read().await; w.bots.iter().filter(|(id, b)| !b.deleted && safe_id(id)).map(|(id, _)| root.join(id)).collect() };
+        let dirs = self.homes_here().await;
         let _ = tokio::task::spawn_blocking(move || for d in dirs {
-            if d.is_dir() && (!d.join(".git").exists() || d.join("threads").exists()) { if let Err(e) = super::own::repo(&d) { eprintln!("bots: {e}") } }
+            if !d.join(".git").exists() || d.join("threads").exists() { if let Err(e) = super::own::repo(&d) { eprintln!("bots: {e}") } }
         }).await;
+    }
+    /// At start, while the hub serves already (a file written for each bot, once): the move's marker leaves the bots' Changes (own.rs `leave_marker`).
+    pub(super) async fn marks_left(&self) {
+        let dirs = self.homes_here().await;
+        let _ = tokio::task::spawn_blocking(move || for d in dirs { super::own::leave_marker(&d) }).await;
+    }
+    /// The folders of the bots that live on this machine, those that are there.
+    async fn homes_here(&self) -> Vec<std::path::PathBuf> {
+        if crate::copy::on() || !self.hub.setting("home.at").await.unwrap_or_default().is_empty() { return vec![] } // (the bots are on another machine)
+        let root = super::relocate::root(&self.hub.cfg.home);
+        let w = self.world_read().await; w.bots.iter().filter(|(id, b)| !b.deleted && safe_id(id)).map(|(id, _)| root.join(id)).filter(|d| d.is_dir()).collect()
     }
 
     async fn edit(&self, id: &Value, p: &Value) -> Vec<Value> {
