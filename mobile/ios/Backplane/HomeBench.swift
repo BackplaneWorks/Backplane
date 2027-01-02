@@ -140,9 +140,16 @@ struct HomeBench: View {
         }
     }
 
+    private func here(_ feed: HomeFeed) -> [DSecRow] {
+        #if DEBUG
+        // for a picture of the other computers' rows, which are the last of the list
+        if ProcessInfo.processInfo.environment["BACKPLANE_HOME_RUNNING"] == "away" { return [] }
+        #endif
+        return feed.running
+    }
     /// Everything at work, on this computer and the others. Three rows, then the rest on a press; a project's card has its own as well.
     @ViewBuilder private func running(_ feed: HomeFeed) -> some View {
-        let all = feed.running, away = away, count = all.count + away.count, few = 3
+        let all = here(feed), away = away, count = all.count + away.count, few = 3
         if count > 0 {
             Section {
                 ForEach(allRunning ? all : Array(all.prefix(few))) { r in
