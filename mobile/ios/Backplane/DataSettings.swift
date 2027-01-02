@@ -68,6 +68,9 @@ struct DataSettingsPageView: View {
     @State private var codeSupported = false
     @State private var codeSaving = false
     @State private var codeNote = "Loading…"
+    @State private var bloodroute: BloodrouteReply? = nil
+    @State private var bloodrouteSaving = false
+    @State private var bloodrouteError = ""
     @State private var bloodOffer: BloodOffer? = nil
     @State private var bloodBusy = false
     @State private var bloodError = ""
@@ -470,6 +473,14 @@ struct DataSettingsPageView: View {
         var kicadCode: Bool?
         var kicadCodeSupported: Bool?
         var blood: BloodOffer?
+        var bloodroute: BloodrouteReply?
+    }
+
+    /// Labs: the second router, as the hub says it stands. Absent from older hubs.
+    private struct BloodrouteReply: Decodable {
+        var supported: Bool?
+        var on: Bool?
+        var note: String?
     }
 
     @discardableResult
@@ -480,6 +491,7 @@ struct DataSettingsPageView: View {
             codeSupported = reply.kicadCodeSupported == true
             codeMode = reply.kicadCode == true
             codeNote = codeSupported ? Self.codeDetail : Tr.k("mobile.kicad.code.linux")
+            bloodroute = reply.bloodroute
             let s = reconcileBloodOffer(previous: bloodOffer, incoming: reply.blood, pending: activePending, elapsedMs: elapsedMs)
             bloodOffer = s.shown
             if s.settled && activePending != .none {
@@ -570,6 +582,29 @@ struct DataSettingsPageView: View {
                         })).labelsHidden().disabled(!codeSupported || codeSaving)
                     }
                 }.id("kicad-code")
+            }
+            if let br = bloodroute {
+                DSettingsCard {
+                    DSettingsBlockRow(title: "Bloodroute", subtitle: bloodrouteError.isEmpty ? (br.note ?? "") : bloodrouteError, highlighted: isLit("bloodroute")) {
+                        HStack {
+                            Text(Tr.k("settings.channel.beta")).dui(12, weight: .medium).padding(.horizontal, 8).padding(.vertical, 3)
+                                .foregroundStyle(BackplaneDesign.accent).background(BackplaneDesign.raised, in: Capsule())
+                            Spacer()
+                            Toggle("Bloodroute", isOn: Binding(get: { br.on == true }, set: { next in
+                                bloodrouteSaving = true
+                                bloodrouteError = ""
+                                Task {
+                                    defer { bloodrouteSaving = false }
+                                    do {
+                                        let _: DEmpty = try await client.call("limits.set", ["key": "labs.bloodroute", "value": next ? "on" : "off"])
+                                        await reloadLabs()
+                                    } catch { bloodrouteError = error.localizedDescription }
+                                }
+                            })).labelsHidden().disabled(br.supported != true || bloodrouteSaving)
+                                .accessibilityIdentifier("labs.bloodroute")
+                        }
+                    }.id("bloodroute")
+                }
             }
         }
         .task(id: client.conn) {

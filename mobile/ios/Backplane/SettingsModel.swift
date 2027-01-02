@@ -374,6 +374,7 @@ enum SettingsCatalog {
         }
         if cap.editors {
             list.append(SettingsSearchEntry(.editors, "eda-backend", "EDA backend", subtitle: "KiCad or tscircuit", keywords: ["eda", "kicad", "tscircuit", "editor", "schematic", "pcb"]))
+            list.append(SettingsSearchEntry(.labs, "bloodroute", "Bloodroute", subtitle: "", keywords: ["labs", "beta", "experimental", "autorouter", "router"]))
             list.append(SettingsSearchEntry(.labs, "kicad-code", "KiCad Code Mode", subtitle: "Sandboxed scripts for KiCad", keywords: ["labs", "beta", "experimental"]))
             list.append(SettingsSearchEntry(.labs, "kicad-blood", "Backplane-eCAD (Experimental)", subtitle: "Experimental KiCad-compatible editor", keywords: ["labs", "experimental", "backplane-ecad", "ecad", "blood", "kicad"]))
         }
