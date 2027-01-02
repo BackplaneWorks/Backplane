@@ -555,6 +555,11 @@ async fn flush_cancel(home: &Path, r: &mut Rec) -> Result<&'static str, &'static
         Ok(_) => "cancelled",
         Err(buy_it::OFFLINE | buy_it::SIGN_IN) => "cancelling",
         Err(why) => {
+            // This cancellation was explicitly refused. Do not replay it
+            // ahead of a later payment or tracking update.
+            if let Some(queue) = r.ledger["pending"].as_array_mut() {
+                queue.retain(|step| step["status"] != "cancelled");
+            }
             r.ledger["error"] = json!(why);
             "cancel_refused"
         }
@@ -966,14 +971,27 @@ async fn sync_order(ag: &Arc<Agents>, r: &mut Rec, st: &str) {
     let _ = keep(home, r, st);
 }
 
+// A stale ready quote after a refused cancellation must not reopen
+// checkout. Continue following the actual order, including its tracking.
+fn follow_after_cancel(last: &str, next: &str) -> bool {
+    last != "cancel_refused" || matches!(next, "paid" | "placed" | "shipped" | "delivered" | "refunded" | "pilot")
+}
+
 /// Od.watch: one look every minute while unpaid, every ten after; a change is said once in the buy thread and kept in the record.
 async fn watch(ag: Arc<Agents>, mut r: Rec, mut last: String) {
     let home = ag.hub.cfg.home.clone();
     for _ in 0..9000 {
         tokio::time::sleep(pace(every(&last))).await;
         let _guard = order_guard(&home, &r.thread).await;
-        if !r.ledger.is_null() && receipt(&home, &r.thread, &r.id).is_some_and(|(_, st)| cancel_state(&st)) {
-            return
+        if !r.ledger.is_null() {
+            if let Some((saved, st)) = receipt(&home, &r.thread, &r.id) {
+                match st.as_str() {
+                    "cancelled" => return,
+                    "cancelling" => continue,
+                    "cancel_refused" => { r = saved; last = st; }
+                    _ => {}
+                }
+            }
         }
         if !buy_active(&ag, &r.thread).await { return }
         if done(&last) {
@@ -982,6 +1000,7 @@ async fn watch(ag: Arc<Agents>, mut r: Rec, mut last: String) {
             continue
         }
         let q = get(&home, &r).await; let st = state(&q);
+        if !follow_after_cancel(&last, &st) { continue }
         if st.is_empty() { sync_order(&ag, &mut r, &last).await; continue } // no answer: the server may be away; ask again
         if !buy_active(&ag, &r.thread).await { return }
         let had_link = pay_link(&r.id).is_some();
@@ -1158,8 +1177,12 @@ pub fn resume(ag: Arc<Agents>) {
             let Some((mut r, st)) = receipt(&home, &saved.thread, &saved.id) else { continue };
             if cancel_state(&st) {
                 let _ = show_cancel(&ag.hub, &r, &st).await;
-                if st == "cancelling" { retry_cancel(&ag.hub, r.thread, r.id); }
-                continue
+                if st == "cancelled" { continue }
+                if st == "cancelling" {
+                    retry_cancel(&ag.hub, r.thread.clone(), r.id.clone());
+                    tokio::spawn(watch(ag.clone(), r, st));
+                    continue
+                }
             }
             if r.ledger.is_null() { PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); }
             if done(&st) {
@@ -1174,6 +1197,10 @@ pub fn resume(ag: Arc<Agents>) {
             // its card is filled from a first look whatever its state (one missed stays on Details while its reply has Buy now), and a step it took
             // while the hub was away is said now, not a watch's pause later (paid, placed or shipped could otherwise wait ten minutes for its message)
             let q = get(&home, &r).await; let now = state(&q);
+            if !follow_after_cancel(&st, &now) {
+                tokio::spawn(watch(ag.clone(), r, st));
+                continue
+            }
             queue_order(&mut r, &q);
             if !now.is_empty() { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await }
             let st = if now.is_empty() || now == st { st } else { progress(&ag, &r, &now, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &now); now };
@@ -1476,11 +1503,29 @@ mod tests {
         assert!(!pending_sync(&saved));
 
         saved.id = "q_paid_elsewhere".into();
-        for _ in 0..2 {
+        for restart in [false, true] {
             queue_cancel(&home, &mut saved).unwrap();
             assert_eq!(flush_cancel(&home, &mut saved).await, Ok("cancel_refused"));
-            assert_eq!(receipt(&home, "t", &saved.id).unwrap().1, "cancel_refused");
-            assert!(pay_link(&saved.id).is_none());
+            let (disk, mut last) = receipt(&home, "t", &saved.id).unwrap();
+            assert_eq!(last, "cancel_refused");
+            let mut active = if restart { disk } else { saved.clone() };
+            assert!(!pending_sync(&active));
+            assert!(pay_link(&active.id).is_none());
+            assert!(!follow_after_cancel(&last, "ready"));
+            for stage in ["paid", "shipped"] {
+                let q = json!({"order":{"status":stage,"tracking":"T1"}});
+                assert!(follow_after_cancel(&last, &state(&q)));
+                queue_order(&mut active, &q);
+                last = state(&q);
+                keep(&home, &active, &last).unwrap();
+                let summary: Value = serde_json::from_str(&sum_for(&q, &active)).unwrap();
+                assert_eq!(summary["state"], stage);
+                assert_eq!(summary["tracking"], "T1");
+            }
+            let (disk, last) = receipt(&home, "t", &active.id).unwrap();
+            assert_eq!(last, "shipped");
+            assert_eq!(disk.ledger["pending"][0]["status"], "paid");
+            assert_eq!(disk.ledger["pending"][1]["status"], "shipped");
         }
         server.join().unwrap();
     }
