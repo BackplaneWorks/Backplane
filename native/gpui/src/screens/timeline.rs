@@ -2067,7 +2067,7 @@ pub fn images_n(cx: &mut Context<Backplane>, light: bool, list: &Value, key: &st
                 frame.overflow_hidden().cursor_pointer().on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); this.screens.ctx_img = Some(copy.clone()); this.screens.ctx_save = Some(save.clone()); this.ctx_open(e.position, super::ctxmenu::image_items(&ipath), cx); }))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| { this.lightbox_open(open.clone(), window, cx); }))
                     .child(gpui::img(imgs.decoded(&key_in).map_or(ImageSource::Image(img), ImageSource::Render)).id(SharedString::from(format!("timg-{key}-{i}"))).size_full().object_fit(ObjectFit::Contain)).into_any_element() }
-            Slot::Loading => div().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("gpui.timeline.loading", &[("name", name.as_str().into())])).into_any_element(),
+            Slot::Loading => div().px_2().py_1().border_1().border_color(c("line")).flex().items_center().gap_2().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(super::kit::squinner(light, &format!("tl-img-{key}-{i}"), 12.)).child(crate::i18n::tf("gpui.timeline.loading", &[("name", name.as_str().into())])).into_any_element(),
             Slot::Pending => pending_card(light, &name),
             Slot::Failed => div().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("image.missing", &[("name", name.as_str().into())])).into_any_element(),
         };

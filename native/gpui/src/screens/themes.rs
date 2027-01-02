@@ -10,11 +10,11 @@ pub struct Slide { key: String, was: theme::Skin }
 
 fn tweaks(app: &Backplane) -> theme::Skin { app.local.tweaks.get(&app.local.theme).cloned().unwrap_or_default() }
 /// Drawn again in the theme as it now is.
-fn dress(app: &mut Backplane, cx: &mut Context<Backplane>) { app.local.dress(); app.ui_epoch += 1; cx.refresh_windows(); cx.notify(); }
+fn dress(app: &mut Backplane, cx: &mut Context<Backplane>) { app.local.dress(); app.local.apply_icon(); app.ui_epoch += 1; cx.refresh_windows(); cx.notify(); }
 fn set(app: &mut Backplane, key: &str, value: &str, cx: &mut Context<Backplane>) { if app.local.set("tweak", &format!("{key}={value}")) { app.screens.shell.said.clear(); dress(app, cx); } } // i18n-ok: a setting's name and value
 fn put(app: &mut Backplane, key: &str, value: &str, cx: &mut Context<Backplane>) { set(app, key, value, cx); app.local.save(); }
 /// Esc, or the right button, while a slider is held.
-pub fn undo(app: &mut Backplane, s: Slide) { if s.was == theme::Skin::default() { app.local.tweaks.remove(&app.local.theme); } else { app.local.tweaks.insert(app.local.theme.clone(), s.was); } app.screens.shell.picked = None; app.local.dress(); app.ui_epoch += 1; }
+pub fn undo(app: &mut Backplane, s: Slide) { if s.was == theme::Skin::default() { app.local.tweaks.remove(&app.local.theme); } else { app.local.tweaks.insert(app.local.theme.clone(), s.was); } app.screens.shell.picked = None; app.local.dress(); app.local.apply_icon(); app.ui_epoch += 1; }
 fn hsl(light: bool, token: &str) -> [f32; 3] { let h: Hsla = theme::color(light, token).into(); [h.h, h.s, h.l] }
 /// The mouse is at `x` with slider `s` held.
 pub fn slid(app: &mut Backplane, s: &Slide, x: f32, cx: &mut Context<Backplane>) {
@@ -47,7 +47,6 @@ fn choice(l: &Look, key: &'static str, name: &str, now: &str, of: &[(&str, &str)
     row_of(l, name).child(row)
 }
 
-const ACCENTS: [(&str, &str); 8] = [("Orange", "#ff6a00"), ("Amber", "#ffb000"), ("Red", "#ff4545"), ("Pink", "#ff5fa8"), ("Purple", "#a678ff"), ("Blue", "#4f9dff"), ("Cyan", "#1fc7e8"), ("Green", "#3ecf7a")]; // i18n-ok: drawn through trs
 const DIAL_NAMES: [(&str, &str); 7] = [("contrast", "Contrast"), ("surface", "Brightness"), ("depth", "Depth"), ("corners", "Corners"), ("gap", "Spacing"), ("density", "Row height"), ("edge", "Lit edges")]; // i18n-ok: drawn through trs
 
 pub fn panel(app: &mut Backplane, l: &Look, cx: &mut Context<Backplane>) -> AnyElement {
@@ -80,13 +79,27 @@ pub fn panel(app: &mut Backplane, l: &Look, cx: &mut Context<Backplane>) -> AnyE
     if !l.light { col = col.child(choice(l, "board", "Board colours", &word("board", "classic"), &[("studio", "Vivid"), ("classic", "Classic")], cx)); } // i18n-ok: drawn through trs
     // its colours
     col = col.child(div().h(px(6.))).child(section(l, trs("Colours"), String::new())).child(div().h(px(5.)));
-    let mut dots = div().flex_1().flex().flex_wrap().gap(px(5.)); let now = theme::code(theme::color(l.light, "accent"));
-    for (name, c) in ACCENTS {
-        let rgb: Hsla = rgb(u32::from_str_radix(&c[1..], 16).unwrap_or(0)).into();
-        dots = dots.child(with_rect(div().id(name), move || format!("theme:accent:{name}")).size(tpx(20.)).rounded(l.r(3.)).bg(rgb).border_2().border_color(if now == c { l.c("text") } else { rgb }).cursor_pointer().tooltip(crate::keys::tip(name, "", l.light))
-            .on_click(cx.listener(move |this, _, _, cx| { this.screens.shell.picked = None; put(this, "color:accent", c, cx) })));
+    let mut dots = div().flex_1().flex().flex_wrap().gap(px(5.)); let now = theme::active_accent_rgb(l.light);
+    for (id, name, hex) in theme::ACCENTS {
+        let rgb: Hsla = rgb(hex).into();
+        let on = if app.local.accent.is_empty() && !tweaks(app).colors.contains_key("accent") { id == "orange" } else { now == hex };
+        dots = dots.child(with_rect(div().id(SharedString::from(format!("theme-accent-{id}"))), move || format!("theme:accent:{name}")).size(tpx(20.)).rounded(l.r(3.)).bg(rgb).border_2().border_color(if on { l.c("text") } else { rgb }).cursor_pointer().tooltip(crate::keys::tip(name, "", l.light))
+            .on_click(cx.listener(move |this, _, _, cx| { this.screens.shell.picked = None; this.local_press("accent", id, cx) })));
     }
     col = col.child(row_of(l, "Accent").child(dots)); // i18n-ok: drawn through trs
+    // app icon
+    col = col.child(div().h(px(6.))).child(section(l, trs("App icon"), String::new()));
+    let mut icons = div().flex_none().p(px(8.)).flex().flex_wrap().gap(px(6.));
+    for (id, name) in crate::appicon::ICONS {
+        let on = app.local.app_icon == id;
+        let spec = crate::appicon::resolve(id, app.local.editor_shell, now);
+        let tag = format!("theme:icon:{id}");
+        icons = icons.child(with_rect(div().id(SharedString::from(tag.clone())), move || tag).w(tpx(82.)).flex_none().rounded(l.r(3.)).overflow_hidden().border_1().border_color(l.c(if on { "accent" } else { "line" })).cursor_pointer().hover(|s| s.border_color(l.c("accent")))
+            .child(div().h(tpx(38.)).bg(l.c("bg")).flex().items_center().justify_center().child(crate::appicon::preview(spec, 28.)))
+            .child(div().h(tpx(20.)).px(px(4.)).flex().items_center().justify_center().bg(l.c("raise")).text_size(tpx(11.)).text_color(l.c(if on { "text" } else { "dim" })).child(one_line(trs(name))))
+            .on_click(cx.listener(move |this, _, _, cx| this.local_press("app-icon", id, cx))));
+    }
+    col = col.child(icons);
     let changed = tweaks(app); let picked = app.screens.shell.picked;
     for (token, name) in theme::EDITABLE {
         let c = theme::color(l.light, token); let open = picked.is_some_and(|p| p.0 == token); let light = l.light; let mine = changed.colors.contains_key(token);

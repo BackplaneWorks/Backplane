@@ -7911,3 +7911,12 @@ gpui.bots.mode.chat = このチャットで
 bots.mode.do.own = 長い作業は専用スレッドで行う
 
 bots.mode.do.chat = 長い作業はこのチャットで行う
+
+# ---- customizable app icon (GPUI) ----
+gpui.appicon.app.icon = アプリアイコン
+gpui.appicon.note = Dockとタイトルバーのアイコン。自動ではStudioモード時にアクセント色のStudioアイコンを使います。
+gpui.appicon.blueprint = ブループリント
+gpui.appicon.enig.green = ENIG/グリーン
+gpui.appicon.enig.black = ENIG/ブラック
+gpui.appicon.silver = シルバー
+gpui.appicon.monochrome = モノクロ

@@ -492,7 +492,7 @@ pub fn binary_page(
         .child(actions);
 
     let body: AnyElement = match &doc.kind {
-        BinaryKind::Loading => div().p_4().text_color(c("dim")).child(trs("Loading…")).into_any_element(),
+        BinaryKind::Loading => div().p_4().flex().items_center().gap_2().text_color(c("dim")).child(super::super::kit::squinner(light, "inspect", 14.)).child(trs("Loading…")).into_any_element(),
         BinaryKind::Error(e) => div().p_4().text_color(c("bad")).child(e.clone()).into_any_element(),
         BinaryKind::Archive(a) => {
             let mut list = div().id("archive-list").size_full().overflow_y_scroll().track_scroll(scroll).p_3().flex().flex_col().gap(px(2.));

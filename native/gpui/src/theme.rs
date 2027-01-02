@@ -115,9 +115,49 @@ fn ratio(a: u32, b: u32) -> f64 { let (x, y) = (luminance(a), luminance(b)); (x.
 /// What can be read on `accent`.
 fn on(accent: u32) -> u32 { let dark = back(Hsla { l: 0.05, ..hsl(accent) }); if ratio(dark, accent) >= ratio(0xffffff, accent) { dark } else { 0xffffff } }
 
+/// Curated accent palette shared by Settings, the Theme panel, and the Studio app icon.
+pub const ACCENTS: [(&str, &str, u32); 8] = [
+    ("orange", "Orange", 0xff6a00), // i18n-ok: drawn through trs
+    ("amber", "Amber", 0xffc000),   // i18n-ok: drawn through trs
+    ("red", "Red", 0xff2a3c),       // i18n-ok: drawn through trs
+    ("pink", "Pink", 0xff2494),     // i18n-ok: drawn through trs
+    ("purple", "Purple", 0x963cff), // i18n-ok: drawn through trs
+    ("blue", "Blue", 0x148aff),     // i18n-ok: drawn through trs
+    ("cyan", "Cyan", 0x00e0ff),     // i18n-ok: drawn through trs
+    ("green", "Green", 0x00e866),   // i18n-ok: drawn through trs
+];
+
+/// Resolves an accent choice (preset id like `"blue"` or `"#rrggbb"`) to its RGB value; `""` / `"orange"` returns `None` (theme default).
+pub fn accent_rgb(choice: &str) -> Option<u32> {
+    if choice.is_empty() { return None }
+    if let Some((_, _, c)) = ACCENTS.iter().find(|(id, _, _)| *id == choice) { return Some(*c) }
+    hex(choice)
+}
+pub fn known_accent(choice: &str) -> bool { choice.is_empty() || accent_rgb(choice).is_some() }
+/// Active resolved accent color as `0xrrggbb`.
+pub fn active_accent_rgb(light: bool) -> u32 { num(color(light, "accent")) }
+
+/// Maps retired built-in theme variant IDs to the locked-in Workbench (`cockpit`) or `light` theme so existing user configs migrate cleanly.
+pub fn migrate_id(id: &str) -> Option<&'static str> {
+    match id {
+        "matte" | "chassis" | "steel" | "graphite" | "neon" | "keycap" | "glass" | "wire" | "soft" => Some("cockpit"),
+        "ink" => Some("light"),
+        _ => None,
+    }
+}
+
 // The themes there are -----------------------------------------------------------------------------------------------------------
 
-const BUILTIN: [(&str, &str); 18] = [("hub", include_str!("themes/hub.json")), ("cockpit", include_str!("themes/cockpit.json")), ("matte", include_str!("themes/matte.json")), ("chassis", include_str!("themes/chassis.json")), ("steel", include_str!("themes/steel.json")), ("dark", include_str!("themes/dark.json")), ("light", include_str!("themes/light.json")), ("night", include_str!("themes/night.json")), ("daylight", include_str!("themes/daylight.json")), ("warm", include_str!("themes/warm.json")), ("graphite", include_str!("themes/graphite.json")), ("neon", include_str!("themes/neon.json")), ("contrast", include_str!("themes/contrast.json")), ("keycap", include_str!("themes/keycap.json")), ("glass", include_str!("themes/glass.json")), ("wire", include_str!("themes/wire.json")), ("soft", include_str!("themes/soft.json")), ("ink", include_str!("themes/ink.json"))];
+const BUILTIN: [(&str, &str); 8] = [
+    ("hub", include_str!("themes/hub.json")),
+    ("cockpit", include_str!("themes/cockpit.json")),
+    ("dark", include_str!("themes/dark.json")),
+    ("light", include_str!("themes/light.json")),
+    ("night", include_str!("themes/night.json")),
+    ("daylight", include_str!("themes/daylight.json")),
+    ("warm", include_str!("themes/warm.json")),
+    ("contrast", include_str!("themes/contrast.json")),
+];
 static BUILT: LazyLock<Vec<(&'static str, Skin)>> = LazyLock::new(|| BUILTIN.iter().map(|(k, t)| (*k, serde_json::from_str(t).unwrap_or_default())).collect());
 /// The person's own, by file name without its end; one that cannot be read says why.
 #[derive(Default)]
@@ -192,8 +232,18 @@ fn resolve(s: Skin) -> Theme {
     let face = |f: &Option<String>| f.as_ref().map(|f| f.trim().chars().take(80).collect::<String>()).unwrap_or_default().into();
     Theme { dark: palette(&s, false), light: palette(&s, true), style, font: face(&s.font), heads: face(&s.heads), skin: s }
 }
-/// Theme `id` with the person's changes over it is the one everything is drawn in from now on.
-pub fn choose(id: &str, changes: Option<&Skin>) { let mut s = whole(id); if let Some(c) = changes { s = s.under(c); } *NOW.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(resolve(s)); }
+/// Theme `id` with the optional device accent and the person's changes over it is the one everything is drawn in from now on.
+pub fn choose(id: &str, changes: Option<&Skin>) { choose_with_accent(id, "", changes); }
+pub fn choose_with_accent(id: &str, accent: &str, changes: Option<&Skin>) {
+    let mut s = whole(id);
+    if let Some(rgb) = accent_rgb(accent) {
+        let mut a = Skin::default();
+        a.colors.insert("accent".into(), text_of(rgb));
+        s = s.under(&a);
+    }
+    if let Some(c) = changes { s = s.under(c); }
+    *NOW.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(resolve(s));
+}
 pub fn style() -> Style { NOW.read().unwrap_or_else(|e| e.into_inner()).style }
 /// The theme's own typeface for text, if it brings one.
 pub fn font() -> Option<SharedString> { Some(now().font.clone()).filter(|f| !f.is_empty()) }
@@ -207,6 +257,11 @@ pub fn chip() -> &'static str { if style().depth < 0.1 { "panel" } else { "raise
 /// What the Theme panel shows as it is now: one number, one word.
 pub fn dial(k: &str) -> f32 { now().skin.dial(k) }
 pub fn word(k: &str) -> String { let t = now(); let s = &t.skin; match k { "tabs" => s.tabs.clone(), "kit" => s.kit.clone(), "board" => s.board.clone(), "font" => s.font.clone(), "heads" => s.heads.clone(), _ => None }.unwrap_or_default() }
+
+static LIGHT_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn set_light_now(light: bool) { LIGHT_NOW.store(light, std::sync::atomic::Ordering::Relaxed); }
+/// Live UI surface colour (`panel`) matching the current window's polarity (used by native host layers behind KiCad).
+pub fn surface_color() -> Rgba { color(LIGHT_NOW.load(std::sync::atomic::Ordering::Relaxed), "panel") }
 
 pub fn color(light: bool, name: &str) -> Rgba {
     let t = NOW.read().unwrap_or_else(|e| e.into_inner()); let v = if light { &t.light } else { &t.dark };
@@ -250,7 +305,17 @@ pub fn tokens(light: bool) -> Vec<(&'static str, u32)> {
         }
         // the plain ones are the web page's, to the last one
         for id in ["hub", "dark"] { assert_eq!(palette(&whole(id), false), tokens(false)); } for id in ["hub", "light"] { assert_eq!(palette(&whole(id), true), tokens(true)); } // i18n-ok: a test
-        assert_eq!((polarity("hub"), polarity("night"), polarity("daylight")), (None, Some(false), Some(true))); // i18n-ok: a test
+        assert_eq!((polarity("hub"), polarity("cockpit"), polarity("light")), (None, Some(false), Some(true))); // i18n-ok: a test
+        for (id, _, rgb) in ACCENTS {
+            assert_eq!(accent_rgb(id), Some(rgb), "{id}"); // i18n-ok: a test
+            assert!(ratio(on(rgb), rgb) >= 4.5, "accent {id} ({rgb:06x}) lettering contrast"); // i18n-ok: a test
+        }
+        assert_eq!(migrate_id("matte"), Some("cockpit")); // i18n-ok: a test
+        assert_eq!(migrate_id("ink"), Some("light")); // i18n-ok: a test
+        // Every theme an earlier release offered stays what the person chose.
+        for id in ["hub", "dark", "light", "night", "daylight", "warm"] { assert!(known(id) && migrate_id(id).is_none(), "{id}"); } // i18n-ok: a test
+        assert_eq!((polarity("night"), polarity("daylight"), polarity("warm")), (Some(false), Some(true), Some(false))); // i18n-ok: a test
+        assert_eq!(migrate_id("cockpit"), None); // i18n-ok: a test
     }
     #[test] fn a_dark_theme_leaves_a_light_window_alone() { assert_eq!(palette(&whole("cockpit"), true), tokens(true)); } // i18n-ok: a test
     #[test] fn whatever_the_sliders_say_the_text_can_be_read() {
@@ -262,7 +327,7 @@ pub fn tokens(light: bool) -> Vec<(&'static str, u32)> {
     #[test] fn a_change_lies_over_the_theme_and_can_be_taken_back() {
         let mut c = Skin::default(); assert!(c.put("color:accent", "00ff88") && c.put("depth", "0.5") && c.put("tabs", "underline") && c.put("corners", "99") && c.put("heads", "text")); // i18n-ok: a test
         for (k, v) in [("color:nope", "ffffff"), ("color:bg", "red"), ("depth", "deep"), ("tabs", "round"), ("font", "Comic"), ("nope", "1"), ("depth", "NaN")] { assert!(!c.put(k, v), "{k}"); } // i18n-ok: a test
-        let s = whole("cockpit").under(&c); let p = palette(&s, false); assert_eq!(at(&p, "accent"), 0x00ff88); assert!(ratio(at(&p, "on-accent"), 0x00ff88) > 7., "lettering of its own"); assert_eq!(at(&p, "panel"), 0x0e0f11); // i18n-ok: a test
+        let s = whole("cockpit").under(&c); let p = palette(&s, false); assert_eq!(at(&p, "accent"), 0x00ff88); assert!(ratio(at(&p, "on-accent"), 0x00ff88) > 7., "lettering of its own"); assert_eq!(at(&p, "panel"), 0x0d0e10); // i18n-ok: a test
         let t = resolve(s); assert_eq!((t.style.depth, t.style.corners, t.style.underline, t.font.as_ref(), t.heads.as_ref()), (0.5, 9., true, "Roboto", "")); // i18n-ok: a test
         for k in ["color:accent", "depth", "tabs", "corners", "heads"] { assert!(c.put(k, "")); } assert_eq!(c, Skin::default()); // i18n-ok: a test
     }

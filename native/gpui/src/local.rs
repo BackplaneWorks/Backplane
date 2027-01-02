@@ -31,7 +31,12 @@ pub struct Local {
     pub lang: String,
     /// Per-machine, per-project overrides. Hiding a model never touches the design.
     pub mech_shelf: BTreeMap<String, BTreeMap<String,bool>>,
-    pub theme: String, pub viewer_bg: String, pub viewer_bg_rgb: u32, pub solid_renderer: String, /** who draws a board on the 3D page: "regular", or "sexyrendr" once the person chose it (viewers/studio.rs) */ pub board_3d: String, pub text_pct: u32, pub font: String, pub sidebar_px: u32, pub viewer_px: u32, pub sidebar_open: bool,
+    pub theme: String,
+    /// Accent colour override (`""` = theme default orange, or an id from `theme::ACCENTS`, or `#rrggbb`).
+    pub accent: String,
+    /// Customizable app icon style (`appicon::ICONS`: `"auto"` uses Studio icon in Studio mode and Classic otherwise).
+    pub app_icon: String,
+    pub viewer_bg: String, pub viewer_bg_rgb: u32, pub solid_renderer: String, /** who draws a board on the 3D page: "regular", or "sexyrendr" once the person chose it (viewers/studio.rs) */ pub board_3d: String, pub text_pct: u32, pub font: String, pub sidebar_px: u32, pub viewer_px: u32, pub sidebar_open: bool,
     /// The Diff page in one column or two ("split"): this device's choice, kept across restarts ("": not chosen, the hub's).
     pub diff_mode: String,
     pub editor: String, pub notifications: bool, pub default_view: String, pub shortcuts: BTreeMap<String, String>,
@@ -66,7 +71,7 @@ pub struct Local {
     pub dock: String,
 }
 impl Default for Local {
-    fn default() -> Self { Local { tweaks: BTreeMap::new(), dock: String::new(), editor_shell: false, splash: true, shell_was: Vec::new(), diff_mode: String::new(), mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), board_3d: "regular".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, editor: String::new(), notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new(), editor_windows: Default::default() } }
+    fn default() -> Self { Local { tweaks: BTreeMap::new(), dock: String::new(), editor_shell: false, splash: true, shell_was: Vec::new(), diff_mode: String::new(), mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), accent: String::new(), app_icon: "auto".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), board_3d: "regular".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, editor: String::new(), notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new(), editor_windows: Default::default() } }
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -103,7 +108,14 @@ impl Local {
         if l.viewer_px != 0 { l.viewer_px = l.viewer_px.clamp(VIEWER_PX.0, VIEWER_PX.1); }
         if !crate::i18n::CHOICES.iter().any(|(k, _)| *k == l.lang) { l.lang = "auto".into() }
         if !l.app_channel.is_empty() && !APP_CHANNELS.contains(&l.app_channel.as_str()) { l.app_channel = String::new() }
+        if let Some(to) = crate::theme::migrate_id(&l.theme) {
+            if let Some(t) = l.tweaks.remove(&l.theme) { l.tweaks.entry(to.into()).or_insert(t); }
+            l.theme = to.into();
+        }
         if !crate::theme::known(&l.theme) { l.theme = "hub".into() }
+        if !crate::theme::known_accent(&l.accent) { l.accent.clear() }
+        if l.app_icon == "solder" { l.app_icon = "enig-green".into() }
+        if !crate::appicon::known(&l.app_icon) { l.app_icon = "auto".into() }
         if !VIEWER_BGS.iter().any(|(k, _)| *k == l.viewer_bg) { l.viewer_bg = "auto".into() }
         l.viewer_bg_rgb &= 0xff_ffff;
         if !SOLID_RENDERERS.iter().any(|(k, _)| *k == l.solid_renderer) { l.solid_renderer = "auto".into() }
@@ -146,6 +158,16 @@ impl Local {
         match name {
             "lang" if crate::i18n::CHOICES.iter().any(|(k, _)| *k == value) => self.lang = value.into(),
             "theme" if crate::theme::known(value) => self.theme = value.into(),
+            "accent" if crate::theme::known_accent(value) => {
+                self.accent = if value == "orange" { String::new() } else { value.into() };
+                // Clear any per-theme accent tweak so the chosen accent takes effect immediately.
+                if let Some(t) = self.tweaks.get_mut(&self.theme) {
+                    t.colors.remove("accent");
+                    t.colors.remove("on-accent");
+                    if *t == Default::default() { self.tweaks.remove(&self.theme); }
+                }
+            }
+            "app-icon" if crate::appicon::known(value) => self.app_icon = value.into(),
             // "<what>=<value>" of the theme in force (theme.rs Skin::put; nothing after the "=": the theme's own again), or everything
             "tweak" => { let Some((k, v)) = value.split_once('=') else { return false }; let mut t = self.tweaks.get(&self.theme).cloned().unwrap_or_default(); if !t.put(k, v) { return false } self.tweak(t); }
             "theme-reset" => { self.tweaks.remove(&self.theme); }
@@ -199,8 +221,10 @@ impl Local {
     /// Whether the picture is light: this device's choice, else the hub's.
 pub fn light(&self, hub_light: bool) -> bool { crate::theme::polarity(&self.theme).unwrap_or(hub_light) }
     fn tweak(&mut self, t: crate::theme::Skin) { if t == Default::default() { self.tweaks.remove(&self.theme); } else { self.tweaks.insert(self.theme.clone(), t); } }
-    /// The theme chosen, with what was changed about it, is the one in force.
-    pub fn dress(&self) { crate::theme::choose(&self.theme, self.tweaks.get(&self.theme)) }
+    /// The theme chosen, with the device accent and what was changed about it, is the one in force.
+    pub fn dress(&self) { crate::theme::choose_with_accent(&self.theme, &self.accent, self.tweaks.get(&self.theme)) }
+    /// Updates the host OS app icon (Dock icon on macOS) to match `app_icon`, `editor_shell`, and the resolved accent.
+    pub fn apply_icon(&self) { crate::appicon::apply(self) }
     /// The typeface text is set in: the theme's, or the one chosen here.
     pub fn face(&self) -> gpui::SharedString { crate::theme::font().unwrap_or_else(|| self.font.clone().into()) }
 }
@@ -276,5 +300,13 @@ mod tests {
         std::fs::write(&p, br#"{"text_pct":9999,"sidebar_px":1,"theme":"argon","shortcuts":{"send":"q","nope":"enter","close":"ctrl-b","models":"ctrl-shift-y","new":"secondary-q"}}"#).unwrap();
         let b = Local::read(&p); assert_eq!((b.text_pct, b.sidebar_px, b.theme.as_str()), (160, 180, "hub")); assert_eq!(b.key("send"), "enter", "a key that cannot be a shortcut is the default"); assert_eq!(b.key("close"), "ctrl-b", "an old stored choice still loads");
         assert_eq!(b.key("models"), "ctrl-shift-y", "a typed chord loads"); assert_eq!(b.key("new"), crate::keys::find("new").unwrap().key, "one not spelt as typed keys are is the default");
+        // Retired theme variants migrate cleanly to Workbench (cockpit) or Light, and accent + app-icon round-trip.
+        std::fs::write(&p, br#"{"theme":"matte","accent":"blue","app_icon":"solder"}"#).unwrap();
+        let m = Local::read(&p);
+        assert_eq!((m.theme.as_str(), m.accent.as_str(), m.app_icon.as_str()), ("cockpit", "blue", "enig-green"));
+        let mut a = m;
+        assert!(a.set("accent", "orange") && a.accent.is_empty());
+        assert!(a.set("app-icon", "enig-black") && a.app_icon == "enig-black");
+        assert!(!a.set("app-icon", "unknown"));
     }
 }

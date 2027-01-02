@@ -1450,7 +1450,7 @@ mod imp {
         // hand-off misses it (a runtime without the fork's popup keys, a frame KiCad has not focused)
         let (ctrl, ctrl_shift) = (u16::from(ModMask::CONTROL), u16::from(ModMask::CONTROL) | u16::from(ModMask::SHIFT));
         for (keysym, base) in [(0x60u32, ctrl), (0x62, alt_shift), (0x63, alt_shift), (0x6c, alt_shift), (0x66, alt_shift),
-                               (0x6b, ctrl), (0x6a, ctrl), (0xff09, ctrl), (0xff09, ctrl_shift), (0x3b, ctrl)] {
+                               (0x6b, ctrl), (0x6a, ctrl), (0xff09, ctrl), (0xff09, ctrl_shift), (0x3b, ctrl), (0x2c, ctrl)] {
             let Some(kc) = keycode(c, keysym) else { continue };
             for extra in [0u16, u16::from(ModMask::LOCK), u16::from(ModMask::M2), u16::from(ModMask::LOCK) | u16::from(ModMask::M2)] {
                 let mods = ModMask::from(base | extra);
@@ -2231,8 +2231,8 @@ mod imp {
                     hInstance: null_mut(),
                     hIcon: null_mut(),
                     hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-                    // #001023 in Win32 COLORREF (`0x00BBGGRR`)
-                    hbrBackground: CreateSolidBrush(0x0023_1000),
+                    // Matte surface (#0d0e10) in Win32 COLORREF (`0x00BBGGRR`)
+                    hbrBackground: CreateSolidBrush(0x0010_0e0d),
                     lpszMenuName: null_mut(),
                     lpszClassName: n.as_mut_ptr(),
                     hIconSm: null_mut(),

@@ -116,7 +116,7 @@ bool hosted(NSWindow* w) {
     NSInteger n = w.windowNumber;
     if (n > 0 && s_place.count(n)) return true;
     if (n > 0 && s_released.count(n)) return false;
-    if ((unseenBirth() || (s_client >= 0 && !s_free)) && !(w.styleMask & NSWindowStyleMaskTitled) && w.level == NSNormalWindowLevel && w.frame.size.width > 300 && w.frame.size.height > 200) return true;
+    if ((unseenBirth() || (s_client >= 0 && !s_free)) && !(w.styleMask & NSWindowStyleMaskTitled) && w.level == NSNormalWindowLevel && w.frame.size.width > 160 && w.frame.size.height > 100) return true;
     if (s_all && !s_free) return n > 0 && (w.styleMask & NSWindowStyleMaskTitled) && w.frame.size.width > 500;
     return false;
 }
@@ -344,10 +344,16 @@ void fitSoon(NSWindow* w) {
     });
 }
 
-char s_shadow;   // on a frame made unseen: whether it had a shadow
-/// Transparent, no mouse, no shadow.
+char s_shadow, s_min_size, s_content_min_size;   // on a frame made unseen: whether it had a shadow and its minimum sizes
+/// Transparent, no mouse, no shadow, and free to shrink to a narrow docked pane.
 void conceal(NSWindow* w) {
     if (!objc_getAssociatedObject(w, &s_shadow)) objc_setAssociatedObject(w, &s_shadow, @(w.hasShadow), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (!objc_getAssociatedObject(w, &s_min_size)) {
+        objc_setAssociatedObject(w, &s_min_size, [NSValue valueWithSize:w.minSize], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(w, &s_content_min_size, [NSValue valueWithSize:w.contentMinSize], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        w.minSize = NSMakeSize(64, 64);
+        w.contentMinSize = NSMakeSize(64, 64);
+    }
     ((void (*)(id, SEL, CGFloat))s_alpha)(w, @selector(setAlphaValue:), 0);
     ((void (*)(id, SEL, BOOL))s_ignores)(w, @selector(setIgnoresMouseEvents:), YES);
     w.hasShadow = NO;
@@ -357,7 +363,11 @@ void reveal(NSWindow* w) {
     ((void (*)(id, SEL, CGFloat))s_alpha)(w, @selector(setAlphaValue:), 1);
     ((void (*)(id, SEL, BOOL))s_ignores)(w, @selector(setIgnoresMouseEvents:), NO);
     if (NSNumber* had = objc_getAssociatedObject(w, &s_shadow)) w.hasShadow = had.boolValue;
+    if (NSValue* ms = objc_getAssociatedObject(w, &s_min_size)) w.minSize = ms.sizeValue;
+    if (NSValue* cms = objc_getAssociatedObject(w, &s_content_min_size)) w.contentMinSize = cms.sizeValue;
     objc_setAssociatedObject(w, &s_shadow, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(w, &s_min_size, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(w, &s_content_min_size, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     for (auto& [v, c] : s_canvas) if (((__bridge NSView*)v).window == w) [(__bridge NSView*)v setNeedsDisplay:YES];
 }
 /// Before a window is put on screen, by any of AppKit's ways to do it: a frame of ours is transparent in the first picture of it already.

@@ -1560,6 +1560,7 @@ impl Render for Backplane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::scale::set(self.local.text_pct); // every text size this frame draws at goes through it (scale.rs)
         crate::whose::drawing(&self.data);
+        crate::theme::set_light_now(self.light());
         self.nav_see(); // Back and Forward hear what is on show (screens/navhist.rs)
         // the title says where the window is once the hub has said (F4); before that it keeps the start's
         // (not on Linux yet: its e2e scripts and dev-reload.sh find this window by the start's title; they move to WM_CLASS first)
@@ -1730,7 +1731,7 @@ impl Render for Backplane {
         let (shell_thread, shell_side) = (docks.thread, docks.projects);
         // a narrow thread: the model has a line of its own under the message
         let shell_tight = shell_thread.map(|r| r.w).filter(|w| *w < 620. * crate::scale::s());
-        let shell_page = if shell_page_up { docks.page.map(|r| { let page = self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx); sh::put(div(), r).flex().flex_col().when(crate::art::rects_on(), |d| d.child(crate::art::probe_rect("tile:main".into()))).child(page) }) } else { None };
+        let mut shell_page = if shell_page_up { docks.page.map(|r| { let page = self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx); sh::put_corners(div(), r, docks.page_r).overflow_hidden().flex().flex_col().when(crate::art::rects_on(), |d| d.child(crate::art::probe_rect("tile:main".into()))).child(page) }) } else { None };
         // macOS: the window's buttons stand in the topmost row (main.rs main_window_options). Our bar is that row and keeps room for them, except
         // under a strip about the hub or a build, or with no bar (an editor at full size): they have a row of their own then
         let hub_strip = { let s = std::mem::take(&mut self.screens.hubbar); let far = self.screens.elsewhere.as_ref().map(|e| e.0.clone()); let e = crate::screens::hubbar::strip(cx, &s, far.as_deref(), light); self.screens.hubbar = s; e };
@@ -2383,15 +2384,15 @@ impl Render for Backplane {
                     .child(with_rect(div().id("improvements-btn"), || "ui:Improvements".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| crate::screens::improvements::toggle(this, cx))).px_2().flex().items_center().gap_2().map(|d| crate::screens::kit::plain(light, d)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).flex_none().child(ic(light, "message-square", 15., "dim"))
                         // a window with no room for the word: the icon, its word in the tip
                         .map(|d| if compact { d.py(px(3.)).tooltip(crate::keys::tip("Improvements", "", light)) } else { d.child(trs("Improvements")) }))
-                    .child(with_rect(div().id("gear"), || "ui:Settings".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.open_settings(cx); })).child(ic(light, "settings", 15., "dim")))))
+                    .child(with_rect(div().id("gear"), || "ui:Settings".to_string()).cursor_pointer().tooltip(crate::keys::tip("Settings", &crate::keys::hint(&self.local, "settings"), light)).on_click(cx.listener(|this, _, _, cx| { this.open_settings(cx); })).child(ic(light, "settings", 15., "dim")))))
             .children(if (kscreen && !shell) || sc_full { None } else { crate::screens::strip::view(light, &self.data) })
             .children(shell_top)
             .child(div().flex_1().min_h_0().flex().when(shell, |d| d.relative().overflow_hidden().bg(crate::screens::kit::gutter(light)))
-                .children(docks.low).children(shell_page).children(docks.mid)
+                .children(docks.low).children((!docks.page_loose).then(|| shell_page.as_ref().map(|_| ())).and_then(|_| shell_page.take())).children(docks.mid).children(shell_page)
                 // sidebar
                 // folded: the 44 px strip, its unfold chevron where the fold chevron is (screens/siderow.rs)
                 .when(!side_shown && !kscreen && !sc_full, |d| d.child(div().id("side-strip").w(px(44.)).h_full().flex_shrink_0().overflow_hidden().bg(c("bg")).border_r_1().border_color(c("rule")).flex().flex_col().children(self.side_strip(cx, light))))
-                .child(div().w(px(if side_shown { self.local.sidebar_px as f32 } else { 0. })).overflow_hidden().h_full().flex_shrink_0().relative().when(shell, |d| d.absolute().h(px(0.))).when_some(shell_side, |d, r| sh::put(d, r)).child(art::probe("sidebar")).children(crate::perf::mark("sidebar")).bg(c(if shell { theme::ground() } else { "bg" })).when(side_shown, |d| d.border_r_1()).border_color(c("rule")).flex().flex_col()
+                .child(div().w(px(if side_shown { self.local.sidebar_px as f32 } else { 0. })).overflow_hidden().h_full().flex_shrink_0().relative().when(shell, |d| d.absolute().h(px(0.))).when_some(shell_side, |d, r| sh::put_corners(d, r, docks.projects_r)).child(art::probe("sidebar")).children(crate::perf::mark("sidebar")).bg(c(if shell { theme::ground() } else { "bg" })).when(side_shown, |d| d.border_r_1()).border_color(c("rule")).flex().flex_col()
                     // two rows over the list: fold, which machines it shows (and the hub, screens/machines.rs) and New; then the search box
                     .child({
                         /* i18n-ok: a ui: id the drivers press */ let fold = with_rect(div().id("fold-sidebar"), || "ui:Fold sidebar".to_string()).flex_none().cursor_pointer().tooltip(crate::keys::tip("Fold the sidebar", &crate::keys::hint(&self.local, "sidebar"), light)).child(ic(light, "chevron-left", 16., "dim")).on_click(cx.listener(|this, _, _, cx| this.side_flip(cx)));
@@ -2411,7 +2412,7 @@ impl Render for Backplane {
                 .child(div().flex_1().min_w(px(thread_least)).when(pane_full, |d| d.flex_none().w(px(0.)).overflow_hidden()).h_full().relative().child(art::probe("main")).children(crate::perf::mark("main")).flex().flex_col()
                     // the editor interface docks the thread wherever the person has it
                     .when(shell, |d| d.absolute().h(px(0.)).bg(c(theme::ground())))
-                    .when_some(shell_thread, |d, r| sh::put(d, r))
+                    .when_some(shell_thread, |d, r| sh::put_corners(d, r, docks.thread_r).overflow_hidden())
                     .children(shows_bot_overlay(has_home).then(|| crate::screens::bots::bar(cx, light, &self.data["bot"])).flatten())
                     .children(head_row)
                     .children(chrome.then(|| crate::screens::mailpush::summary_bar(cx, light, thread, &self.selected)).flatten())
@@ -2429,7 +2430,7 @@ impl Render for Backplane {
                         d.child(div().id("workspace-loading").flex_1().flex().flex_col().items_center().justify_center().gap_3()
                             .child(art::logo(light, 36., "loading-logo"))
                             .child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(18.)).child(startup_title))
-                            .when(waiting, |d| d.child(div().text_color(c("dim")).child(detail))))
+                            .when(waiting, |d| d.child(div().flex().items_center().gap_2().text_color(c("dim")).child(crate::screens::kit::squinner(light, "boot", 16.)).child(detail))))
                     })
                     .when(!has_home && !bot_room && !has_swarm && (!loading || has_thread), |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col().child(self.screens.parts.el(Backplane::timeline_part, StyleRefinement::default().flex_1().min_h_0(), cx))
                         // the viewer out in its own window: Focus viewer and Dock back over the thread's top right, taking no room from the top bar (screens/detach.rs)

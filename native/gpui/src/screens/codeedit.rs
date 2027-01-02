@@ -469,7 +469,7 @@ pub fn body(cx: &mut Context<Backplane>, light: bool, d: &Doc, rendered: Option<
             .child(btn(cx, light, "find-all", trs("All"), false, false, n > 0, |this, _, cx| replace(this, true, cx))));
     }
     let main: AnyElement = match (&d.load, d.view) {
-        (Load::Loading, _) => div().p_3().text_color(c("dim")).child(trs("Loading…")).into_any_element(),
+        (Load::Loading, _) => div().p_3().flex().items_center().gap_2().text_color(c("dim")).child(super::kit::squinner(light, "codeedit", 14.)).child(trs("Loading…")).into_any_element(),
         (Load::Failed(e), _) => {
             let path = d.rel.clone();
             div().p_3().flex().flex_col().items_start().gap_2().text_color(c("bad"))

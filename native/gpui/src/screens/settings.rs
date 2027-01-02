@@ -411,12 +411,18 @@ pub fn row_fit(avail: f32, chips: &[f32], field: f32, qr: f32) -> RowFit {
 /// A row's button as wide as it is drawn: a copy press (`copyable::chip`) carries its icon and keeps the room of the wider of its label and
 /// "Copied", so it neither grows under the pointer nor ends past the edge the other buttons share.
 pub fn btn_w(b: &Btn) -> f32 {
-    match b.action.as_str() { "local:theme" => return THEME_TILE * crate::scale::s(), "local:viewer-bg-color" => return SWATCH, _ => {} }
+    match b.action.as_str() {
+        "local:theme" => return THEME_TILE * crate::scale::s(),
+        "local:app-icon" => return ICON_TILE * crate::scale::s(),
+        "local:viewer-bg-color" | "local:accent" => return SWATCH,
+        _ => {}
+    }
     if b.action != "copy" { return chip_w(&trs(&b.label)) }
     super::copyable::CHIP_ICON + chip_w(&trs(&b.label)).max(chip_w(&trs("Copied")))
 }
-/// A theme's tile, and a colour's square.
+/// A theme's tile, an app-icon tile, and a colour's square.
 const THEME_TILE: f32 = 68.;
+const ICON_TILE: f32 = 76.;
 const SWATCH: f32 = 26.;
 /// The least a text box keeps beside its row's buttons; narrower, the buttons go under it.
 pub const FIELD_MIN: f32 = 140.;
@@ -718,7 +724,7 @@ pub fn found(lines: &[NavLine]) -> Vec<(String, String, Found)> {
     out
 }
 /// Plain words the search also finds this device's rows by, keyed by label (the hub's rows have theirs in `also`).
-/* i18n-ok: search words, never drawn */ const DEVICE_ALSO: &[(&str, &str)] = &[("Language", "locale japanese spanish english translate"), ("Text size", "font size scale zoom bigger smaller text"), ("Font", "typeface mono sans font family"), ("3D renderer", "gpu igpu dgpu vulkan dedicated integrated cpu graphics 3d viewer"), ("Sidebar width", "narrower wider layout panel"), ("Opens on", "start launch startup"), ("Desktop notifications", "alerts popup toast sound"), ("Streamer mode", "hide private recording obs stream redact"), ("Theme", "dark mode light mode colours colors appearance")];
+/* i18n-ok: search words, never drawn */ const DEVICE_ALSO: &[(&str, &str)] = &[("Language", "locale japanese spanish english translate"), ("Text size", "font size scale zoom bigger smaller text"), ("Font", "typeface mono sans font family"), ("3D renderer", "gpu igpu dgpu vulkan dedicated integrated cpu graphics 3d viewer"), ("Sidebar width", "narrower wider layout panel"), ("Opens on", "start launch startup"), ("Desktop notifications", "alerts popup toast sound"), ("Streamer mode", "hide private recording obs stream redact"), ("Theme", "dark mode light mode colours colors appearance workbench matte"), ("Accent", "accent colour color orange blue green cyan purple red pink amber"), ("App icon", "dock icon badge logo ghostty studio classic blueprint enig gold black green silver monochrome")];
 /// What the search looks through of this device's rows (`device_rows`), by the page that holds them (`device_section`).
 pub fn device_finds(rows: &[Row]) -> HashMap<String, Vec<Find>> {
     let also = |l: &str| DEVICE_ALSO.iter().find(|(k, _)| *k == l).map_or("", |(_, a)| *a).to_string();
@@ -1628,7 +1634,7 @@ pub fn is_segmented_choices(buttons: &[Btn]) -> bool {
         let Some(k0) = buttons[0].value.split('=').next() else { return false };
         if !buttons.iter().all(|b| b.value.split('=').next() == Some(k0)) { return false }
     }
-    if matches!(buttons[0].action.as_str(), "local:theme" | "local:viewer-bg-color") { return false } // drawn as what they give (`swatch_el`)
+    if matches!(buttons[0].action.as_str(), "local:theme" | "local:accent" | "local:app-icon" | "local:viewer-bg-color") { return false } // drawn as what they give (`swatch_el`)
     let lit = buttons.iter().filter(|b| b.on).count();
     lit <= 1
 }
@@ -1695,6 +1701,19 @@ fn swatch_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &B
                 .child(div().py(px(2.)).flex().items_center().justify_center().gap(px(3.)).text_size(crate::scale::tpx(11.)).text_color(c(if b.on { "text" } else { "dim" }))
                     .when(b.on, |d| d.child(crate::art::icon("check", 10., c("accent")))).child(div().min_w_0().truncate().child(trs(&b.label))))
         }
+        "local:accent" => {
+            let rgb = theme::accent_rgb(&b.value)?;
+            let on_it = if (rgb >> 16 & 255) * 3 + (rgb >> 8 & 255) * 6 + (rgb & 255) > 1500 { gpui::rgb(0x101010) } else { gpui::rgb(0xffffff) };
+            d.size(px(SWATCH)).p(px(2.)).child(div().size_full().bg(gpui::rgb(rgb)).flex().items_center().justify_center().when(b.on, |d| d.child(crate::art::icon("check", 12., on_it))))
+        }
+        "local:app-icon" => {
+            let studio = crate::screens::viewer::SHELL.load(std::sync::atomic::Ordering::Relaxed);
+            let spec = crate::appicon::resolve(&b.value, studio, theme::active_accent_rgb(light));
+            d.w(px(btn_w(b))).flex().flex_col().bg(c("bg"))
+                .child(div().h(px(38.)).flex().items_center().justify_center().child(crate::appicon::preview(spec, 30.)))
+                .child(div().py(px(2.)).px(px(2.)).flex().items_center().justify_center().gap(px(3.)).text_size(crate::scale::tpx(11.)).text_color(c(if b.on { "text" } else { "dim" }))
+                    .when(b.on, |d| d.child(crate::art::icon("check", 10., c("accent")))).child(div().min_w_0().truncate().child(trs(&b.label))))
+        }
         "local:viewer-bg-color" => {
             let rgb = u32::from_str_radix(&b.value, 16).ok()?;
             let on_it = if (rgb >> 16 & 255) * 3 + (rgb >> 8 & 255) * 6 + (rgb & 255) > 1500 { gpui::rgb(0x101010) } else { gpui::rgb(0xffffff) };
@@ -1723,8 +1742,8 @@ fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn
             .flex().items_center().gap(px(6.)).cursor_default().opacity(0.68).border_1();
         let d = face_of(light, d, b, chosen);
         let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
-        let dot = div().flex_none().size(px(6.)).bg(if b.on { c("on-accent") } else { c("accent") });
-        return d.child(dot).child(crate::ui::icon_label().child(trs(pending))).into_any_element();
+        let spin = super::kit::squinner_colored(&format!("set-pend-{i}-{j}"), 12., if b.on { c("on-accent").into() } else { c("accent").into() }, if b.on { c("on-accent").into() } else { c("dim").into() });
+        return d.child(spin).child(crate::ui::icon_label().child(trs(pending))).into_any_element();
     }
     if let Some(e) = swatch_el(cx, light, i, j, b) { return e }
     let b2 = b.clone();
@@ -2277,6 +2296,8 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Appearance", "", vec![]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Language", "", crate::i18n::CHOICES.iter().map(|(k, key)| b(&crate::i18n::t(key), "lang", k, l.lang == *k)).collect()),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Theme", "", theme::list().iter().map(|(k, lab)| b(lab, "theme", k, l.theme == *k)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Accent", "", theme::ACCENTS.iter().map(|(id, lab, _)| b(lab, "accent", id, if l.accent.is_empty() { *id == "orange" } else { l.accent == *id })).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("App icon", "Dock and title-bar icon. Auto uses the accented Studio icon in Studio mode.", crate::appicon::ICONS.iter().map(|(id, lab)| b(lab, "app-icon", id, l.app_icon == *id)).collect()),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Editor interface", "Studio puts KiCad's canvas inside Backplane's own menus, tools and panels. Classic keeps KiCad's own window parts.", vec![b("Classic", "editor-shell", "off", !l.editor_shell), b("Studio", "editor-shell", "on", l.editor_shell)]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Splash screen", "When Backplane starts in Studio", vec![b("On", "splash", "on", l.splash), b("Off", "splash", "off", !l.splash)]),
         Row {fields:vec![editor_field(l)], ..r("Open in Editor", &editor_note, editors)}, // i18n-ok: stable row name translated by row_el
@@ -2415,7 +2436,7 @@ mod tests {    use super::*;
         let pages = ["appearance", "notifications", "privacy", "@keys"];
         let on: Vec<Row> = pages.iter().flat_map(|p| device_section(p, &rows)).collect();
         let names: Vec<String> = on.iter().flat_map(|r| r.buttons.iter().filter_map(|b| b.action.strip_prefix("local:").map(str::to_string)).chain(slider_of(&r.raw).map(|s| s.name))).collect();
-        let mut expected_names = vec!["lang", "theme", "editor-shell", "splash", "editor", "viewer-bg", "viewer-bg-color", "viewer-bg-shade", "text-reset", "font", "sidebar-width", "sidebar-open", "default-view", "notifications", "streamer", "streamer-share", "streamer-apps", "shortcut", "shortcuts-reset", "text"];
+        let mut expected_names = vec!["lang", "theme", "accent", "app-icon", "editor-shell", "splash", "editor", "viewer-bg", "viewer-bg-color", "viewer-bg-shade", "text-reset", "font", "sidebar-width", "sidebar-open", "default-view", "notifications", "streamer", "streamer-share", "streamer-apps", "shortcut", "shortcuts-reset", "text"];
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         expected_names.push("solid-renderer");
         for n in expected_names {
@@ -2423,7 +2444,7 @@ mod tests {    use super::*;
         }
         let controls = |r: &&Row| !r.buttons.is_empty() || slider_of(&r.raw).is_some();
         assert_eq!(on.iter().filter(controls).count(), rows.iter().filter(controls).count(), "every row with a control is on a page, once");
-        let mut expected_appearance = vec!["Language", "Theme", "Editor interface", "Splash screen", "Open in Editor", "Text size", "Font", "3D viewer background", "Custom background colour"];
+        let mut expected_appearance = vec!["Language", "Theme", "Accent", "App icon", "Editor interface", "Splash screen", "Open in Editor", "Text size", "Font", "3D viewer background", "Custom background colour"];
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         expected_appearance.push("3D renderer");
         expected_appearance.extend(["Sidebar width", "Sidebar", "Opens on"]);

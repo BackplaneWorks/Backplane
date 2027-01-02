@@ -54,8 +54,10 @@ pub struct LayerHost {
     clip: Id, host: Id, mask: Id,
     /// the view it was attached to (gpui's window's content view)
     view: Id,
-    /// `behind`: the view of its own it is in there, under gpui's
+    /// `behind`: the view of its own it is in there, under gpui's, and its root layer
     under: Id,
+    under_layer: Id,
+    ground_rgb: Cell<u32>,
     /// the other side draws down from its origin
     pub hangs: bool,
     /// under gpui's view instead of over it; set before the first `attach`
@@ -81,7 +83,7 @@ impl LayerHost {
             send!(clip, c"setHidden:", true => bool => ());
             send!(clip, c"addSublayer:", host => Id => ());
         });
-        Some(Self { clip, host, mask, view: std::ptr::null_mut(), under: std::ptr::null_mut(), hangs: false, behind: false, shown: Cell::new(false) })
+        Some(Self { clip, host, mask, view: std::ptr::null_mut(), under: std::ptr::null_mut(), under_layer: std::ptr::null_mut(), ground_rgb: Cell::new(u32::MAX), hangs: false, behind: false, shown: Cell::new(false) })
     }
 
     /// Shows another context's layers from now on.
@@ -99,8 +101,9 @@ impl LayerHost {
             // cleared and no canvas is there (the frame in which one goes, the strip a resize opens) the ground shows and not black.
             let (under, root) = (send!(send!(class(c"NSView"), c"alloc" => Id), c"initWithFrame:", send!(view, c"bounds" => Rect) => Rect => Id), send!(class(c"CALayer"), c"layer" => Id)); // i18n-ok: Objective-C class names
             if under.is_null() || root.is_null() { return }
+            let surf = crate::theme::surface_color();
             quietly(|| {
-                let ground = unsafe { CGColorCreateSRGB(0., f64::from(0x10) / 255., f64::from(0x23) / 255., 1.) };
+                let ground = unsafe { CGColorCreateSRGB(f64::from(surf.r), f64::from(surf.g), f64::from(surf.b), 1.) };
                 send!(root, c"setBackgroundColor:", ground => Id => ());
                 unsafe { CGColorRelease(ground) };
                 send!(under, c"setLayer:", root => Id => ()); // the layer first, then wantsLayer: the layer is ours to fill
@@ -110,6 +113,8 @@ impl LayerHost {
             });
             self.leave();
             self.under = under;
+            self.under_layer = root;
+            self.ground_rgb.set(rgb_key(surf));
             root
         } else { send!(view, c"layer" => Id) };
         if into.is_null() { return }
@@ -123,6 +128,8 @@ impl LayerHost {
     /// The view of its own away again, if it has one.
     fn leave(&mut self) {
         let was = std::mem::replace(&mut self.under, std::ptr::null_mut());
+        self.under_layer = std::ptr::null_mut();
+        self.ground_rgb.set(u32::MAX);
         if !was.is_null() { send!(was, c"removeFromSuperview" => ()); send!(was, c"release" => ()); }
     }
 
@@ -130,6 +137,18 @@ impl LayerHost {
     /// the top left of `at` itself, as `native_child::cut` gives them. None hides it.
     pub fn place(&self, at: Option<(R, &[R])>, scale: f32, height: f32) {
         if self.view.is_null() { return }
+        if !self.under_layer.is_null() {
+            let surf = crate::theme::surface_color();
+            let k = rgb_key(surf);
+            if self.ground_rgb.get() != k {
+                self.ground_rgb.set(k);
+                quietly(|| {
+                    let ground = unsafe { CGColorCreateSRGB(f64::from(surf.r), f64::from(surf.g), f64::from(surf.b), 1.) };
+                    send!(self.under_layer, c"setBackgroundColor:", ground => Id => ());
+                    unsafe { CGColorRelease(ground) };
+                });
+            }
+        }
         let k = f64::from(scale);
         self.shown.set(at.is_some());
         quietly(|| {
@@ -155,6 +174,11 @@ impl LayerHost {
             send!(self.clip, c"setHidden:", false => bool => ());
         });
     }
+}
+
+fn rgb_key(c: gpui::Rgba) -> u32 {
+    let b = |v: f32| (v * 255.).round().clamp(0., 255.) as u32;
+    (b(c.r) << 16) | (b(c.g) << 8) | b(c.b)
 }
 
 impl Drop for LayerHost {

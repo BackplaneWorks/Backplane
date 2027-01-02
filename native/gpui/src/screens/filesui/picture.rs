@@ -144,7 +144,7 @@ impl View {
     pub(super) fn body(&self, cx: &Context<Backplane>, light: bool, images: &Images, key: &str, slot: Slot) -> AnyElement {
         let img = match slot {
             Slot::Ready(img) => img,
-            Slot::Loading | Slot::Pending => return column().p_3().text_color(theme::color(light, "dim")).child(trs("Loading…")).into_any_element(),
+            Slot::Loading | Slot::Pending => return column().p_3().flex().flex_row().items_center().gap_2().text_color(theme::color(light, "dim")).child(super::super::kit::squinner(light, "picture", 14.)).child(trs("Loading…")).into_any_element(),
             Slot::Failed => return column().p_3().text_color(theme::color(light, "bad")).child(trs("Could not load the file")).into_any_element(),
         };
         let dims = images::dims(&img.bytes);

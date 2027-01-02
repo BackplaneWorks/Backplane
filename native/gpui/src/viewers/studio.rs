@@ -1548,6 +1548,7 @@ impl Backplane {
             .when(!docked, |d| {
                 d.child(button(cx, "regular", t("sexcrandr.regular"), !drawing)).child(button(cx, "open", BRAND.into(), drawing))
             })
+            .when(pending, |d| d.child(crate::screens::kit::squinner(light, "studio-3d", 14.)))
             .child(div().flex_1().min_w_0().px_1().truncate().text_color(c("dim")).child(say))
             .when(pending, |d| d.child(button(cx, "cancel", t("common.cancel"), false)))
             .when(retry, |d| d.child(button(cx, "retry", t("tools.retry"), false)));

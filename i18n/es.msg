@@ -7888,3 +7888,12 @@ gpui.bots.mode.chat = En este chat
 bots.mode.do.own = Hacer el trabajo largo en sus propios hilos
 
 bots.mode.do.chat = Hacer el trabajo largo en este chat
+
+# ---- customizable app icon (GPUI) ----
+gpui.appicon.app.icon = Icono de la app
+gpui.appicon.note = Icono del Dock y la barra superior. Automático usa el icono de Studio con tu acento en el modo Studio.
+gpui.appicon.blueprint = Plano
+gpui.appicon.enig.green = ENIG/Verde
+gpui.appicon.enig.black = ENIG/Negro
+gpui.appicon.silver = Plata
+gpui.appicon.monochrome = Monocromo

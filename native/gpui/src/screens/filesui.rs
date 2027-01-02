@@ -969,7 +969,13 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
         list = list.child(row_el);
     }
     if rows.len() > MAX_ROWS { list = list.child(div().px_3().py_1().text_color(c("dim")).child(tf("gpui.b.files.more", &[("n", (rows.len() - MAX_ROWS).into())]))); }
-    if vis.is_empty() { list = list.child(div().px_3().py_2().text_color(c("dim")).child(if files["ready"] == false { trs("Loading…") } else if !files["error"].as_str().unwrap_or("").is_empty() { trs(files["error"].as_str().unwrap_or("")) } else { trs(nothing_here(&q)) })); }
+    if vis.is_empty() {
+        list = list.child(if files["ready"] == false {
+            div().px_3().py_2().flex().items_center().gap_2().text_color(c("dim")).child(super::kit::squinner(light, "files-list", 14.)).child(trs("Loading…"))
+        } else {
+            div().px_3().py_2().text_color(c("dim")).child(if !files["error"].as_str().unwrap_or("").is_empty() { trs(files["error"].as_str().unwrap_or("")) } else { trs(nothing_here(&q)) })
+        });
+    }
     list = list.on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| { this.m("files_drop", json!({"paths": paths.paths().iter().map(|p| p.display().to_string()).collect::<Vec<_>>()})); act(this, Do::Upload(paths.paths().to_vec()), None, cx) }));
     let list = if standalone { super::viewer::main_body(list) } else { list };
     col = col.child(div().flex_1().min_h_0().relative().flex().flex_col().child(list).child(super::scrollbar::bar("files-list", super::scrollbar::Src::Handle(ui.scroll.clone()), light)));

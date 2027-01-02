@@ -371,6 +371,7 @@ impl Backplane {
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back),cx.listener(|app,_,_,cx|app.nav_button(NavigationDirection::Back,cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward),cx.listener(|app,_,_,cx|app.nav_button(NavigationDirection::Forward,cx)))
             .on_action(cx.listener(|this, _: &crate::OpenPaletteKey, _, cx| if !this.palette_close(cx) { this.palette_open(cx); this.screens.detach.palette_here = true; }))
+            .on_action(cx.listener(|this, _: &crate::keys::OpenSettings, _, cx| { if this.screens.palette.open { this.palette_close(cx); } this.focus_window(cx); this.open_settings(cx); }))
             .on_action(cx.listener(|this, _: &crate::keys::CloseWindow, _, cx| this.viewer_dock(cx)))
             .on_action(cx.listener(|this, _: &crate::keys::ToggleViewerWindow, _, cx| this.viewer_dock(cx)))
             .on_action(cx.listener(|this, _: &crate::ClosePopup, _, cx| { if !this.palette_close(cx) { cx.propagate(); } }))

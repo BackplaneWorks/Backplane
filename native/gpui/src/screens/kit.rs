@@ -235,7 +235,86 @@ pub(crate) fn tick(light: bool, on: bool) -> Div {
     if on { l.key(d, true).child(l.ic("check", 11., "accent")) } else { let c = l.c("dim"); l.well(d).hover(move |s| s.border_color(c)) }
 }
 
+/// Clockwise outer ring indices of a 3×3 grid (`squinner`): cells 0..9 with 4 as the center.
+const SQUINNER_RING: [usize; 8] = [0, 1, 2, 5, 8, 7, 6, 3];
+const SQUINNER_TRAIL: usize = 3;
+
+/// Returns `(is_primary, opacity)` for cell `index` (`0..9`) at step `active` (`0..8`). Pure.
+pub(crate) fn squinner_cell(index: usize, active: usize) -> (bool, f32) {
+    if index == 4 { return (false, 0.12) }
+    let Some(pos) = SQUINNER_RING.iter().position(|&i| i == index) else { return (false, 0.28) };
+    let dist = (active + 8 - pos) % 8;
+    if dist == 0 {
+        (true, 1.0)
+    } else if dist <= SQUINNER_TRAIL {
+        (true, 0.9 - ((dist - 1) as f32) * (0.6 / SQUINNER_TRAIL as f32))
+    } else {
+        (false, 0.28)
+    }
+}
+
+/// Square 3×3 animated loader ("Squinner") matching Backplane's square industrial aesthetic.
+/// Uses the active accent for the leading head + 3-cell trail and muted text for inactive cells; animates only while mounted.
+pub(crate) fn squinner(light: bool, id: &str, size: f32) -> AnyElement {
+    squinner_colored(id, size, theme::color(light, "accent").into(), theme::color(light, "dim").into())
+}
+
+pub(crate) fn squinner_colored(id: &str, size: f32, primary: Hsla, secondary: Hsla) -> AnyElement {
+    let sz = size * crate::scale::s().max(1.);
+    let anim_id = SharedString::from(format!("squinner-{id}"));
+    div()
+        .size(px(sz))
+        .flex_none()
+        .with_animation(
+            anim_id,
+            Animation::new(std::time::Duration::from_millis(480)).repeat(),
+            move |d, delta| {
+                let active = ((delta * 8.0).floor() as usize) % 8;
+                d.child(
+                    canvas(|_, _, _| {}, move |b, _, w, _| {
+                        let s = f32::from(b.size.width).min(f32::from(b.size.height));
+                        let cell = (s / 3.0) * 0.8;
+                        let gap = (s - cell * 3.0) * 0.5;
+                        for idx in 0..9 {
+                            let (is_pri, alpha) = squinner_cell(idx, active);
+                            let col = (idx % 3) as f32;
+                            let row = (idx / 3) as f32;
+                            let x = b.origin.x + px(col * (cell + gap));
+                            let y = b.origin.y + px(row * (cell + gap));
+                            let c = if is_pri { primary } else { secondary }.opacity(alpha);
+                            w.paint_quad(gpui::fill(
+                                Bounds::new(point(x, y), gpui::size(px(cell), px(cell))),
+                                c,
+                            ));
+                        }
+                    })
+                    .size_full(),
+                )
+            },
+        )
+        .into_any_element()
+}
+
 #[cfg(test)] mod tests {
+    #[test] fn squinner_walks_outer_ring_clockwise_with_three_cell_trail() {
+        use super::{squinner_cell, SQUINNER_RING};
+        // Center is always muted secondary
+        for step in 0..8 {
+            assert_eq!(squinner_cell(4, step), (false, 0.12));
+        }
+        // At step 0, head is cell 0 (1.0), trail is 3 (0.9), 6 (0.7), 7 (0.5), rest are inactive secondary (0.28)
+        assert_eq!(squinner_cell(0, 0), (true, 1.0));
+        assert!((squinner_cell(3, 0).1 - 0.9).abs() < 1e-5 && squinner_cell(3, 0).0);
+        assert!((squinner_cell(6, 0).1 - 0.7).abs() < 1e-5 && squinner_cell(6, 0).0);
+        assert!((squinner_cell(7, 0).1 - 0.5).abs() < 1e-5 && squinner_cell(7, 0).0);
+        for inactive in [1, 2, 5, 8] {
+            assert_eq!(squinner_cell(inactive, 0), (false, 0.28));
+        }
+        // Every step lights its ring cell at 1.0
+        for (step, &cell) in SQUINNER_RING.iter().enumerate() {
+            assert_eq!(squinner_cell(cell, step), (true, 1.0));
+        }
+    }
     // A solid accent with the accent's lettering is a button (`call`) or a choice (`on`), and those are painted here alone. Things that are
     // neither to press nor to choose (who holds the browser, a picture's number, the setup step one is at, words in a button, a red strip) are listed.
     #[test] fn no_screen_paints_a_button_of_its_own() {
