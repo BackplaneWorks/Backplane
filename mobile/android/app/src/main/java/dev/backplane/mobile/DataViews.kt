@@ -1959,7 +1959,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 order?.let { o -> OrderCard(id, o, cancellingOrder, onRequote = { DataClient.send(id, it) }, onCancel = {
                     if (!cancellingOrder) {
                         cancellingOrder = true
-                        scope.launch { try { DataClient.cancelOrder(id); order = null } catch (e: Exception) { notice = e.message ?: "" } finally { cancellingOrder = false } }
+                        scope.launch { try { order = DataClient.cancelOrder(id) } catch (e: Exception) { notice = e.message ?: "" } finally { cancellingOrder = false } }
                     }
                 }) }
                 if (showCommandMenu) commandMenu?.let { CommandBar(it, selectedCommand) { i -> pickCommand(i) } }

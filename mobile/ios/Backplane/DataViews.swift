@@ -2839,7 +2839,7 @@ struct DataThreadView: View {
             if let order {
                 DataOrderCard(order: order, canCancel: client.has("orderCancel"), cancelling: cancellingOrder, onRequote: { prompt in client.send(id, prompt) }, onCancel: {
                     guard !cancellingOrder else { return }; cancellingOrder = true
-                    Task { defer { cancellingOrder = false }; do { try await client.cancelOrder(id); self.order = nil } catch { notice = error.localizedDescription } }
+                    Task { defer { cancellingOrder = false }; do { self.order = try await client.cancelOrder(id) } catch { notice = error.localizedDescription } }
                 }).id(id)
             }
             if let m = thread?.mark { Text(dAway(SidebarText.machineLine(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
