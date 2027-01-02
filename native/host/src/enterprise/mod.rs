@@ -11,6 +11,7 @@ pub mod home;
 pub mod orders;
 pub mod policy;
 pub mod teams;
+pub(crate) mod buy_it;
 
 use crate::api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler};
 use crate::auth::Req;
@@ -1204,6 +1205,39 @@ mod tests {
         tokio::task::spawn_blocking(move || server.join().unwrap()).await.unwrap();
         assert!(read_secrets(&ent.home()).is_none());
         assert_eq!(ent.status_view().await["signin"]["busy"], false);
+    }
+
+    #[tokio::test]
+    async fn buy_it_upload_retries_the_same_quote_only_for_the_original_account() {
+        let home = crate::plat::tmp::dir("buy-it");
+        let count = AtomicU64::new(0);
+        let (url, server) = mock_server(3, move |method, route, _| {
+            assert_eq!((method, route), ("POST", "/v1/orders/buy-it"));
+            match count.fetch_add(1, Ordering::SeqCst) {
+                0 => (503, "{}".into()),
+                1 => (200, json!({"canPay":false}).to_string()),
+                _ => (200, json!({"canPay":true}).to_string()),
+            }
+        });
+        let mut s = Secrets { url, email: "buyer@example.test".into(), org_slug: "test".into(), token: "mock".into(), ..Default::default() };
+        write_secrets(&home, &s).unwrap();
+        std::fs::write(home.join("part.step"), b"abc").unwrap();
+        let mut ledger = buy_it::prepare(&buy_it::account(&home), &home, &["part.step".into()], &json!({"parts":[{"name":"Part","qty":3}]})).unwrap();
+        let q = json!({"quote":{"total":12.34},"token":"quote-private"});
+        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, None);
+        s.org_slug = "other".into();
+        write_secrets(&home, &s).unwrap();
+        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, None);
+        s.org_slug = "test".into();
+        write_secrets(&home, &s).unwrap();
+        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, Some(false));
+        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, Some(true));
+        let requests = server.join().unwrap();
+        let bodies: Vec<Value> = requests.iter().map(|raw| serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap()).collect();
+        assert_eq!(bodies[0], bodies[1]);
+        assert_eq!(bodies[0]["files"][0]["contentBase64"], "YWJj");
+        assert_eq!(bodies[2]["files"], json!([]));
+        assert!(!requests.join("").contains("quote-private"));
     }
 
     #[tokio::test]

@@ -322,7 +322,7 @@ pub fn id_ok(id: &str) -> bool { id.starts_with("q_") && id.len() <= 80 && id.by
 /// Od.pay
 fn pay_of(server: &str, qid: &str, token: &str) -> String { format!("{server}/q/{qid}?t={token}") }
 #[derive(Clone)]
-struct Rec { id: String, token: String, thread: String, server: String, boards: bool, fingerprint: String, /* the question whose Send made it; empty in an older record */ ask: String }
+struct Rec { ledger: Value, id: String, token: String, thread: String, server: String, boards: bool, fingerprint: String, /* the question whose Send made it; empty in an older record */ ask: String }
 /// Allowed `options` keys per `fab-spec` kind (matching `deploy/skills/fab-spec/SKILL.md`).
 /// Returns `None` for an unrecognized kind so callers do not false-positive on future kinds.
 pub fn allowed_fab_options(kind: &str) -> Option<&'static [&'static str]> {
@@ -498,13 +498,13 @@ fn keep(home: &Path, r: &Rec, status: &str) -> std::io::Result<()> {
     let d = home.join("orders"); std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&d)?; std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
     let (f, tmp) = (d.join(format!("{}.json", r.id)), d.join(format!(".{}.tmp", r.id)));
     let _ = std::fs::remove_file(&tmp);
-    let mut body = json!({"id":r.id,"token":r.token,"thread":r.thread,"server":r.server,"status":status,"boards":r.boards});
+    let mut body = json!({"ledger":r.ledger,"id":r.id,"token":r.token,"thread":r.thread,"server":r.server,"status":status,"boards":r.boards});
     if !r.fingerprint.is_empty() { body["fingerprint"] = json!(r.fingerprint); }
     if !r.ask.is_empty() { body["ask"] = json!(r.ask); }
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?.write_all(body.to_string().as_bytes())?;
-    crate::plat::fs::rename(&tmp, &f)?; PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); Ok(())
+    crate::plat::fs::rename(&tmp, &f)?; if r.ledger.is_null() { PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); } Ok(())
 }
-fn rec_of(j: &Value) -> Option<(Rec, String)> { let (id, token) = (sv(j, "id"), sv(j, "token")); if !id_ok(id) || token.is_empty() { return None } Some((Rec { id: id.into(), token: token.into(), thread: sv(j, "thread").into(), server: sv(j, "server").into(), boards: j["boards"].as_bool().unwrap_or(false), fingerprint: sv(j, "fingerprint").into(), ask: sv(j, "ask").into() }, sv(j, "status").to_string())) }
+fn rec_of(j: &Value) -> Option<(Rec, String)> { let (id, token) = (sv(j, "id"), sv(j, "token")); if !id_ok(id) || token.is_empty() { return None } Some((Rec { ledger: j["ledger"].clone(), id: id.into(), token: token.into(), thread: sv(j, "thread").into(), server: sv(j, "server").into(), boards: j["boards"].as_bool().unwrap_or(false), fingerprint: sv(j, "fingerprint").into(), ask: sv(j, "ask").into() }, sv(j, "status").to_string())) }
 /// Every record, newest first (200 at most, as `Od.resume` read).
 fn records(home: &Path) -> Vec<(Rec, String)> {
     let mut fs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(home.join("orders")).map(|r| r.flatten().filter(|e| { let n = e.file_name().to_string_lossy().to_string(); n.starts_with("q_") && n.ends_with(".json") })
@@ -568,13 +568,13 @@ pub fn specs(abs: &Path, m: &Value) -> Value {
 }
 /// What the person is deciding on: the folder, the files as listed, the manifest they saw, each file's hash (`sums`, None from an earlier
 /// Backplane), and the design fingerprint when quoted.
-pub struct Asked { thread: String, cwd: PathBuf, dir: String, files: Vec<String>, manifest: String, sums: Option<Sums>, server: String, fingerprint: String }
+pub struct Asked { account: Value, thread: String, cwd: PathBuf, dir: String, files: Vec<String>, manifest: String, sums: Option<Sums>, server: String, fingerprint: String }
 /// Od.asked: the approval is kept on disk too (`<home>/orders/ask-<id>.json`, 0600), so a hub restarted (or updated) while the person looks at the files
 /// keeps the card and its Send still sends exactly what they saw. Nothing secret is in it: the folder, the file names, the hashes of the manifest and the files, the server.
 fn asked_path(home: &Path, ask: &str) -> Option<PathBuf> { (ask.len() <= 80 && !ask.is_empty() && ask.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| home.join("orders").join(format!("ask-{ask}.json"))) }
 fn asked_keep(home: &Path, ask: &str, q: &Asked) -> std::io::Result<()> {
     let Some(f) = asked_path(home, ask) else { return Ok(()) }; let d = home.join("orders"); std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&d)?;
-    let mut body = json!({"thread":q.thread,"cwd":q.cwd.to_string_lossy(),"dir":q.dir,"files":q.files,"manifest":q.manifest,"server":q.server});
+    let mut body = json!({"account":q.account,"thread":q.thread,"cwd":q.cwd.to_string_lossy(),"dir":q.dir,"files":q.files,"manifest":q.manifest,"server":q.server});
     if let Some(s) = &q.sums { body["sums"] = json!(s); }
     if !q.fingerprint.is_empty() { body["fingerprint"] = json!(q.fingerprint); }
     let j = body.to_string();
@@ -585,7 +585,7 @@ fn asked_read(home: &Path, ask: &str) -> Option<Asked> {
     let j: Value = serde_json::from_str(&std::fs::read_to_string(asked_path(home, ask)?).ok()?).ok()?;
     let files: Vec<String> = j["files"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect();
     let sums = serde_json::from_value::<Sums>(j["sums"].clone()).ok().filter(|s| s.len() == files.len() && files.iter().all(|f| s.contains_key(f)));
-    Some(Asked { thread: sv(&j, "thread").into(), cwd: PathBuf::from(sv(&j, "cwd")), dir: sv(&j, "dir").into(), files, manifest: sv(&j, "manifest").into(), sums, server: sv(&j, "server").into(), fingerprint: sv(&j, "fingerprint").into() })
+    Some(Asked { account: j["account"].clone(), thread: sv(&j, "thread").into(), cwd: PathBuf::from(sv(&j, "cwd")), dir: sv(&j, "dir").into(), files, manifest: sv(&j, "manifest").into(), sums, server: sv(&j, "server").into(), fingerprint: sv(&j, "fingerprint").into() })
 }
 /// Where the record of a Send is while it runs: `ask-<id>.json` moves there when the person presses Send and is removed when they were told what
 /// came of it. What a stopped hub left there it tells at its next start (`cut_off`).
@@ -663,9 +663,13 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     let placed = placed(ag, &root, &root.join(&dir), &m).await;
     if !placed.stops.is_empty() { return fail(&placed.stops.join(" | ")) }
     let says: Vec<String> = [unsaved(ag, &design, &root.join(&dir), &m).await].into_iter().filter(|l| !l.is_empty()).collect();
-    let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let detail = ask_detail(&dir, &m, &files, &server, &says);
+    let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let mut detail = ask_detail(&dir, &m, &files, &server, &says);
+    let account = crate::enterprise::buy_it::account(&ag.hub.cfg.home);
+    if !account.is_null() {
+        detail.push_str(&format!("\nAlso share the files, price and tracking with Enterprise ({}) for approval before checkout.", sv(&account, "org")));
+    }
     let open: Vec<String> = ag.world().await.asks.keys().cloned().collect();
-    let asked = Asked { thread: thread.into(), cwd: root, dir, files, manifest, sums, server, fingerprint: fp }; let _ = asked_keep(&ag.hub.cfg.home, &ask, &asked);
+    let asked = Asked { account, thread: thread.into(), cwd: root, dir, files, manifest, sums, server, fingerprint: fp }; let _ = asked_keep(&ag.hub.cfg.home, &ask, &asked);
     { let mut q = ag.order_asks.lock().unwrap(); q.retain(|k, v| v.is_none() || open.contains(k)); /* (a taken one stays marked for this run) */ q.insert(ask.clone(), Some(asked)); }
     let pend = ag.pending_ev(thread, 1, "", now).await;
     ag.commit_events(vec![json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"approval","tool":"order_quote","detail":detail,"options":"","at":now}), pend]).await;
@@ -793,8 +797,27 @@ async fn progress(ag: &Arc<Agents>, r: &Rec, st: &str, tracking: &str) {
 #[cfg(not(test))] const TICK: Duration = Duration::from_secs(3);
 #[cfg(test)] fn pace(_: Duration) -> Duration { TICK }
 #[cfg(not(test))] fn pace(d: Duration) -> Duration { d }
+/// A failed sync keeps the previous durable stage, so resume retries even a final delivery.
+async fn sync_order(home: &Path, r: &mut Rec, q: &Value) -> bool {
+    if r.ledger.is_null() { return true }
+    PAY.write().unwrap().remove(&r.id);
+    let st = state(q);
+    let stage = match st.as_str() {
+        "ready" | "quoted" if payable(q) => "quoted",
+        "paid" | "placed" | "shipped" | "delivered" | "refunded" => st.as_str(),
+        _ => return true,
+    };
+    match crate::enterprise::buy_it::sync(home, &mut r.ledger, &r.id, q, stage).await {
+        Some(allowed) => {
+            if allowed { PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); }
+            true
+        }
+        None => false,
+    }
+}
+
 /// Od.watch: one look every minute while unpaid, every ten after; a change is said once in the buy thread and kept in the record.
-async fn watch(ag: Arc<Agents>, r: Rec, mut last: String) {
+async fn watch(ag: Arc<Agents>, mut r: Rec, mut last: String) {
     let home = ag.hub.cfg.home.clone();
     for _ in 0..9000 {
         tokio::time::sleep(pace(every(&last))).await;
@@ -802,6 +825,9 @@ async fn watch(ag: Arc<Agents>, r: Rec, mut last: String) {
         let q = get(&home, &r).await; let st = state(&q);
         if st.is_empty() { continue } // no answer: the server may be away; ask again
         if !buy_active(&ag, &r.thread).await { return }
+        let had_link = pay_link(&r.id).is_some();
+        if !sync_order(&home, &mut r, &q).await { continue }
+        if had_link != pay_link(&r.id).is_some() { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await; }
         // the card first, then the step's message: whoever reads the message finds the card already at that step
         if st != last && counts_order(&last, &st, r.boards) { crate::settings::telemetry_usage::bump(crate::settings::telemetry_usage::BOARDS_ORDERED, 1) }
         if st != last { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await; progress(&ag, &r, &st, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &st); last = st.clone(); }
@@ -809,9 +835,13 @@ async fn watch(ag: Arc<Agents>, r: Rec, mut last: String) {
     }
 }
 /// Od.quoted: post it, keep it for the card, tell the agent, and follow it.
-async fn quoted(ag: &Arc<Agents>, r: Rec, q: Value) {
+async fn quoted(ag: &Arc<Agents>, mut r: Rec, q: Value) {
     if !buy_active(ag, &r.thread).await { return }
     if sv(&q, "status").is_empty() { return wake(ag, &r.thread, &format!("The quote could not be worked out: {}.", q["error"].as_str().unwrap_or("no answer from the order server"))).await }
+    if !r.ledger.is_null() && payable(&q) {
+        let sent = sync_order(&ag.hub.cfg.home, &mut r, &q).await;
+        say(ag, &r.thread, "info", if sent { "Enterprise approval is required before checkout." } else { "Waiting for Enterprise to receive this quote. Backplane will retry." }).await;
+    }
     let md = quote_md(&q); let choosing = !stock_choices(&q).is_empty();
     // what is short is its own message: the quote the choice makes comes after it
     if !md.trim().is_empty() { ag.commit_events(vec![json!({"$":"MessagePosted","thread":r.thread,"msg":format!("q:{}{}", r.id, if choosing { ":short" } else { "" }),"role":"assistant","text":md,"at":now_s()})]).await }
@@ -868,6 +898,8 @@ async fn send(ag: &Arc<Agents>, ask: &str, q: &Asked) -> Result<Rec, (String, St
     let mut stops = validate_manifest_files(&taken.dir, &m, &q.files);
     if stops.is_empty() { stops = placed(ag, &q.cwd, &taken.dir, &m).await.stops }
     if !stops.is_empty() { let why = stops.join(" | "); return Err(no(found(&why), &why, "")) }
+    let ledger = crate::enterprise::buy_it::prepare(&q.account, &taken.dir, &q.files, &m)
+        .map_err(|e| no(format!("Not sent: {e}"), &e, ""))?;
     // noted before the first byte goes: a hub stopped from here on cannot say that nothing was sent
     if let Err(e) = sending(&home, ask, q) { let why = format!("the note that the files are being sent could not be written ({e})"); return Err(no(format!("Not sent: a file could not be copied for sending: {why}."), &why, ASK_AGAIN)) }
     let (h2, s2, files) = (home.clone(), q.server.clone(), q.files.clone());
@@ -888,7 +920,7 @@ async fn send(ag: &Arc<Agents>, ask: &str, q: &Asked) -> Result<Rec, (String, St
         tokio::task::spawn_blocking(move || if design.is_dir() { let fp = design_print(&design); seed_fingerprint(&design, &fp); fp } else { String::new() }).await.unwrap_or_default()
     };
     // the quote's own record takes over from the note
-    let r = Rec { id, token, thread: th.clone(), server: q.server.clone(), boards, fingerprint: fp, ask: ask.into() }; if keep(&home, &r, "quoting").is_ok() { sent_off(&home, ask) }
+    let r = Rec { ledger, id, token, thread: th.clone(), server: q.server.clone(), boards, fingerprint: fp, ask: ask.into() }; if keep(&home, &r, "quoting").is_ok() { sent_off(&home, ask) }
     ag.commit_events(vec![json!({"$":"SettingSet","key":format!("order.specs.{th}"),"value":sp.to_string(),"at":now_s()})]).await;
     Ok(r)
 }
@@ -953,8 +985,8 @@ pub fn resume(ag: Arc<Agents>) {
     let home = ag.hub.cfg.home.clone(); super::order_files::clear(&home);
     tokio::spawn(async move {
         cut_off(&ag).await;
-        for (r, st) in records(&home) {
-            PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token));
+        for (mut r, st) in records(&home) {
+            if r.ledger.is_null() { PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); }
             if done(&st) { continue }
             if st == CHOOSING { // its question is still open and it is followed once answered; one answered as the hub stopped (the thread still waits) goes on
                 if ag.hub.setting(&format!("order.wait.{}", r.thread)).await.unwrap_or_default().is_empty() { continue }
@@ -964,6 +996,7 @@ pub fn resume(ag: Arc<Agents>) {
             // its card is filled from a first look whatever its state (one missed stays on Details while its reply has Buy now), and a step it took
             // while the hub was away is said now, not a watch's pause later (paid, placed or shipped could otherwise wait ten minutes for its message)
             let q = get(&home, &r).await; let now = state(&q);
+            if !sync_order(&home, &mut r, &q).await { tokio::spawn(watch(ag.clone(), r, st)); continue }
             if !now.is_empty() { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await }
             let st = if now.is_empty() || now == st { st } else { progress(&ag, &r, &now, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &now); now };
             if done(&st) { continue }
@@ -1001,6 +1034,13 @@ async fn notes(hub: &Arc<crate::hub::Hub>, p: &Value) -> Result<Value, String> {
     let (h2, q2, t2) = (home.clone(), qid.clone(), thread.to_string());
     let rec = tokio::task::spawn_blocking(move || records(&h2).into_iter().map(|(r, _)| r).find(|r| r.id == q2 && r.thread == t2)).await.ok().flatten();
     let Some(r) = rec.filter(|_| !thread.is_empty() && id_ok(&qid)) else { return Err("This thread has no quote to pay.".into()) };
+    let mut r = r;
+    if !r.ledger.is_null() {
+        let q = get(&home, &r).await;
+        if !payable(&q) || !sync_order(&home, &mut r, &q).await || pay_link(&r.id).is_none() {
+            return Err("Enterprise must confirm approval before checkout.".into());
+        }
+    }
     let link = pay_of(&r.server, &r.id, &r.token);
     if text.is_empty() { return Ok(json!({"pay": link, "notes": false})) }
     let (code, out) = post(&home, &r, "notes", &json!({"notes": text})).await;
@@ -1129,7 +1169,7 @@ mod tests {
         assert_eq!(every("ready"), Duration::from_secs(60)); assert_eq!(every("placed"), Duration::from_secs(600));
     }
     #[test] fn a_quote_turns_stale_when_the_design_fingerprint_changes() {
-        let r = Rec { id: "q_stale".into(), token: "tok".into(), thread: "t".into(), server: "http://s".into(), boards: true, fingerprint: "fp_before".into(), ask: String::new() };
+        let r = Rec { ledger: Value::Null, id: "q_stale".into(), token: "tok".into(), thread: "t".into(), server: "http://s".into(), boards: true, fingerprint: "fp_before".into(), ask: String::new() };
         PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token));
         let mut q = ready(false);
         let s = sum_for(&q, &r);
@@ -1194,12 +1234,12 @@ mod tests {
     }
     #[test] fn a_record_is_private_and_a_server_id_cannot_leave_the_folder() {
         for id in ["../x", "q_../x", "q_a/b", "x", "", "q_a.b"] { assert!(!id_ok(id), "{id}") } assert!(id_ok("q_Ab-1_c"));
-        let h = tmp("rec"); let r = Rec { id: "q_rec".into(), token: "tok".into(), thread: "t1".into(), server: "http://s".into(), boards: false, fingerprint: String::new(), ask: String::new() }; keep(&h, &r, "quoting").unwrap();
+        let h = tmp("rec"); let r = Rec { ledger: Value::Null, id: "q_rec".into(), token: "tok".into(), thread: "t1".into(), server: "http://s".into(), boards: false, fingerprint: String::new(), ask: String::new() }; keep(&h, &r, "quoting").unwrap();
         let f = h.join("orders/q_rec.json"); assert_eq!(crate::plat::fs::mode_bits(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600), 0o600); assert_eq!(crate::plat::fs::mode_bits(std::fs::metadata(h.join("orders")).unwrap().permissions().mode() & 0o777, 0o700), 0o700);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), r#"{"id":"q_rec","token":"tok","thread":"t1","server":"http://s","status":"quoting","boards":false}"#, "the shape fab.look's search and 0.14's records have (and whether it holds a board, for the usage count)");
         keep(&h, &r, "quoted").unwrap(); let v = records(&h); assert_eq!((v.len(), v[0].1.as_str()), (1, "quoted")); assert_eq!(pay_link("q_rec").unwrap(), "http://s/q/q_rec?t=tok");
         std::fs::write(h.join("orders/q_bad.json"), r#"{"id":"../../x","token":"t"}"#).unwrap(); assert_eq!(records(&h).len(), 1, "a record with a bad id is not followed");
-        let r_fp = Rec { id: "q_recfp".into(), token: "tok2".into(), thread: "t1".into(), server: "http://s".into(), boards: true, fingerprint: "abc123".into(), ask: "q1-1".into() };
+        let r_fp = Rec { ledger: Value::Null, id: "q_recfp".into(), token: "tok2".into(), thread: "t1".into(), server: "http://s".into(), boards: true, fingerprint: "abc123".into(), ask: "q1-1".into() };
         keep(&h, &r_fp, "quoted").unwrap();
         let got_fp = records(&h).into_iter().find(|(x, _)| x.id == "q_recfp").unwrap().0;
         assert_eq!((got_fp.fingerprint.as_str(), got_fp.ask.as_str()), ("abc123", "q1-1"), "design fingerprint and question persist in the quote record");
