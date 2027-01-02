@@ -155,6 +155,7 @@ struct BrowserEntry: View {
     let thread: DThread
     @State private var page = BrowserPane()
     @State private var opened = false
+    @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
         let ask = client.entries[thread.id]?.last { $0.ask?.kind == "browser" && $0.ask?.isOpen == true }?.ask
         VStack(spacing: 0) {
@@ -163,8 +164,9 @@ struct BrowserEntry: View {
                     HStack(spacing: 8) {
                         Image(systemName: "globe")
                         Text(Tr.t("Browser")).dui(14, weight: .semibold)
+                        // no scroll view in here: it would take the taps of the row
                         Text(ask != nil ? Tr.k("state.needsyou") : page.driving ? Tr.t("You have the browser") : streamed(page.title.isEmpty ? page.url : page.title))
-                            .foregroundStyle(.secondary).lineLimit(1)
+                            .foregroundStyle(.secondary).multilineTextAlignment(.leading).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right").font(.caption.bold())
                     }.padding(.horizontal, 16).frame(minHeight: 44).background(BackplaneDesign.accent.opacity(0.09))
@@ -270,8 +272,12 @@ struct DataBrowserTab: View {
                     .font(.subheadline).padding(.horizontal, 12).frame(minHeight: 44)
                     .background(Kit.well, in: Capsule())
             } else {
-                Text(streamed(page.url.isEmpty ? Tr.t("Browser") : page.url)).font(.subheadline).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).frame(minHeight: 44).background(Kit.well, in: Capsule()).textSelection(.enabled)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(streamed(page.url.isEmpty ? Tr.t("Browser") : page.url))
+                        .font(.subheadline).textSelection(.enabled)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12).frame(minHeight: Kit.touch).background(Kit.well, in: Capsule())
             }
             if editing {
                 Button(action: navigate) { Text(Tr.t("Go")).frame(minWidth: 44, minHeight: 44) }.accessibilityIdentifier("data.browser.go")

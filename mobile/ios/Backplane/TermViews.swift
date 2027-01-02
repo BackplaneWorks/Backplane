@@ -20,7 +20,7 @@ private struct TermStopButton: View {
     let stop: () -> Void
     var body: some View {
         Button(role: .destructive, action: stop) {
-            Image(systemName: "stop.circle.fill").font(.title2)
+            Image(systemName: "stop.circle.fill").font(.title2).dynamicTypeSize(...DynamicTypeSize.accessibility1)
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .buttonStyle(.plain).foregroundStyle(Kit.bad)
@@ -194,7 +194,7 @@ struct TermFullView: View {
         let screen = terms.screen(route.key)
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                if !embedded { Button { terms.closeMachine(route.key); dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44).foregroundStyle(Kit.secondary).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("term.close") }
+                if !embedded { Button { terms.closeMachine(route.key); dismiss() } label: { Image(systemName: "xmark").dynamicTypeSize(...DynamicTypeSize.accessibility1).frame(width: 44, height: 44).foregroundStyle(Kit.secondary).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("term.close") }
                 ScrollView(.horizontal, showsIndicators: false) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(terms.machineLinks[route.key] != nil ? route.title : screen.title.isEmpty ? (route.title.isEmpty ? Tr.t("Terminal") : route.title) : screen.title).font(.subheadline.weight(.semibold)).foregroundStyle(Kit.ink)
@@ -207,8 +207,8 @@ struct TermFullView: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, embedded ? 8 : 0)
-                if scroll > 0 { Button { handle.surface?.scrollToBottom() } label: { Image(systemName: "arrow.down.to.line").frame(width: 44, height: 44).foregroundStyle(BackplaneDesign.accent).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Jump to the end")).accessibilityIdentifier("term.bottom") }
-                Button { handle.surface?.pasteFromButton() } label: { Image(systemName: "doc.on.clipboard").frame(width: 44, height: 44).foregroundStyle(Kit.secondary).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Paste")).accessibilityIdentifier("term.paste")
+                if scroll > 0 { Button { handle.surface?.scrollToBottom() } label: { Image(systemName: "arrow.down.to.line").dynamicTypeSize(...DynamicTypeSize.accessibility1).frame(width: 44, height: 44).foregroundStyle(BackplaneDesign.accent).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Jump to the end")).accessibilityIdentifier("term.bottom") }
+                Button { handle.surface?.pasteFromButton() } label: { Image(systemName: "doc.on.clipboard").dynamicTypeSize(...DynamicTypeSize.accessibility1).frame(width: 44, height: 44).foregroundStyle(Kit.secondary).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Paste")).accessibilityIdentifier("term.paste")
                 if let link = terms.machineLinks[route.key], client.conn == .online, !reconnecting, screen.missing || (!screen.state.isEmpty && !screen.live) {
                     Button {
                         reconnecting = true
@@ -217,13 +217,13 @@ struct TermFullView: View {
                             do { try await terms.openMachine(link, name: route.title, replacing: route.key) } catch { terms.notice = error.localizedDescription }
                         }
                     } label: {
-                        Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).contentShape(Rectangle())
+                        Image(systemName: "arrow.clockwise").dynamicTypeSize(...DynamicTypeSize.accessibility1).frame(width: 44, height: 44).contentShape(Rectangle())
                     }.accessibilityLabel(Tr.k("ios.reconnect"))
                 }
                 Button {
                     selection = screen.vt.lines(scroll).map { $0.runs.map(\.text).joined() }.joined(separator: "\n")
                     selecting = true
-                } label: { Image(systemName: "selection.pin.in.out").frame(width: 44, height: 44).foregroundStyle(Kit.secondary).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.k("native.text.select.action"))
+                } label: { Image(systemName: "selection.pin.in.out").dynamicTypeSize(...DynamicTypeSize.accessibility1).frame(width: 44, height: 44).foregroundStyle(Kit.secondary).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.k("native.text.select.action"))
                 if screen.live {
                     TermStopButton(busy: screen.stop.busy) { terms.stop(route.key) }.accessibilityIdentifier("term.stop")
                 }
