@@ -1,13 +1,13 @@
 ; Backplane-Setup.exe: one file to double-click. It unpacks the release, has the app lay itself out (backplane-gpui.exe --install, native/gpui/src/install.rs:
 ; the same layout, Start-menu entry and updates as an install from the zip), adds an entry to Windows' installed apps, and opens Backplane.
 ; Nothing to choose, no administrator. /S installs without a window and does not open the app.
-; Built by scripts/windows-setup.sh: -DSRC (the unpacked release), -DVERSION, -DVERSION4 (a.b.c.d), -DICON, -DOUT.
+; Built by scripts/windows-setup.sh: -DAPP (the release as a .7z), -DUNPACKER (7zr.exe), -DVERSION, -DVERSION4 (a.b.c.d), -DICON, -DOUT.
 Unicode true
 ManifestDPIAware true
 ManifestSupportedOS all
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
-SetCompressorDictSize 64
+; the release comes compressed (APP); not solid, so that it can go in as it is
+SetCompressor lzma
 !include MUI2.nsh
 !include x64.nsh
 !include WinVer.nsh
@@ -68,8 +68,22 @@ Section "Backplane"
   System::Call 'user32::SetWindowLong(p r1, i -16, i r2)'
   SendMessage $1 0x40A 1 30
   SetDetailsPrint none
+  SetOutPath "$PLUGINSDIR"
+  File "/oname=7zr.exe" "${UNPACKER}"
+  SetCompress off
+  File "/oname=app.7z" "${APP}"
+  SetCompress auto
+  nsExec::ExecToStack '"$PLUGINSDIR\7zr.exe" x -y -bso0 -bsp0 "-o$PLUGINSDIR\app" "$PLUGINSDIR\app.7z"'
+  Pop $0
+  Pop $1
+  ${If} $0 != 0
+    MessageBox MB_ICONSTOP "Backplane could not be unpacked. It needs 3 GB of free disk space.$\r$\n$\r$\n$1" /SD IDOK
+    SetErrorLevel 1
+    SetOutPath "$TEMP"
+    Quit
+  ${EndIf}
+  Delete "$PLUGINSDIR\app.7z"
   SetOutPath "$PLUGINSDIR\app"
-  File /r "${SRC}\*"
   SetDetailsPrint both
   DetailPrint "Installing Backplane..."
   nsExec::ExecToStack '"$PLUGINSDIR\app\backplane-gpui.exe" --install'

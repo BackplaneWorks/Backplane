@@ -51,6 +51,7 @@ esac
 
 case "$t" in linux-*) put quickjs-ng "$root/native/host/cm-jail/quickjs/LICENSE" ;; esac
 case "$t" in linux-x64) put jemalloc "$src/jemalloc/COPYING" ;; esac   # the hub's heap (native/host/src/alloc.rs)
+case "$t" in windows-*) put 7zip "$src/7zip/License.txt" "$src/7zip/copying.txt" ;; esac   # 7zr.exe, inside Backplane-Setup.exe (scripts/windows-setup.sh)
 put silero-vad "$src/silero-vad/LICENSE"
 put voice-engine "$src/voice-engine/NOTICE.md" "$src/voice-engine/sherpa-onnx-LICENSE" "$src/voice-engine/onnxruntime-LICENSE" "$src/voice-engine/CC-BY-4.0.txt"
 put fonts "$root/assets/fonts/jetbrains-mono/OFL.txt" "$root/assets/fonts/SPLEEN-LICENSE"
