@@ -62,6 +62,10 @@ internal fun EnterpriseCard(inSettings: Boolean, onConnected: () -> Unit) {
         } else {
             SignedOutBody(ctx, inSettings)
         }
+        // The connected hub's identity can differ from the phone's Cloud Hub account.
+        if (inSettings && DataClient.conn == DataClient.Conn.ONLINE && DataClient.has("enterprise") && !DataClient.streamer) {
+            key(DataClient.usingKey, EnterpriseAuth.signedIn) { HubTeam() }
+        }
     }
 }
 
@@ -253,7 +257,11 @@ private fun SignedInBody(onConnected: () -> Unit) {
     DLine()
     DMono(Msg.mobile_enterprise_hubs.uppercase(), dfaint, 11, bold = true)
 
-    if (EnterpriseAuth.hubs.isEmpty()) {
+    if (EnterpriseAuth.hubs.isEmpty() && (!EnterpriseAuth.hubsLoaded || EnterpriseAuth.loadingHubs)) {
+        if (EnterpriseAuth.loadingHubs || EnterpriseAuth.error.isEmpty()) {
+            DText(Msg.viewer_loading, dcs.onSurfaceVariant, 13, Modifier.testTag("enterprise.hubs.loading"))
+        }
+    } else if (EnterpriseAuth.hubs.isEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             DText(Msg.mobile_enterprise_hubs_none, dcs.onSurfaceVariant, 13, Modifier.testTag("enterprise.hubs.empty"))
             if (EnterpriseAuth.mayCreate) {
@@ -319,4 +327,55 @@ private fun CloudHubRow(hub: EnterpriseLogic.CloudHub, onConnected: () -> Unit) 
             }
         }
     }
+}
+
+@Composable
+private fun HubTeam() {
+    var expanded by remember { mutableStateOf(false) }
+    DLine()
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        DText(DataClient.hubName, dcs.onSurface, 14, Modifier.weight(1f), bold = true, lines = 1)
+        DBtn(if (expanded) Msg.common_close else Msg.native_room_members, false,
+            modifier = Modifier.testTag("enterprise.team"), small = true) { expanded = !expanded }
+    }
+    if (!expanded) return
+    var attempt by remember { mutableIntStateOf(0) }
+    var result by remember(attempt) { mutableStateOf<EnterpriseLogic.TeamOverview?>(null) }
+    LaunchedEffect(attempt) {
+        val reply = try {
+            DataClient.call("enterprise", org.json.JSONObject().put("op", "teams.overview"))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            org.json.JSONObject().put("state", "error").put("message", Msg.mobile_enterprise_err_unreachable)
+        }
+        result = EnterpriseLogic.teamOverview(reply)
+    }
+    val team = result
+    if (team == null) {
+        DText(Msg.viewer_loading, dfaint, 13)
+        return
+    }
+    if (team.organization.isNotBlank()) DText(team.organization, dcs.onSurface, 15, bold = true)
+    if (team.identity.isNotBlank()) DText(team.identity, dcs.onSurfaceVariant, 13)
+    if (team.state == "offline") {
+        val date = if (team.fetchedAt > 0) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(team.fetchedAt)) else ""
+        DText(listOf(Msg.android_offline_cap, date).filter { it.isNotBlank() }.joinToString(" · "), dfaint, 12)
+    }
+    if (team.message.isNotBlank()) DText(team.message, dcs.onSurfaceVariant, 13)
+    else if (team.state !in setOf("ok", "offline")) {
+        DText(if (team.state == "signed_out") Msg.gpui_acct_signed_out else Msg.android_hub_refused, dcs.error, 13)
+    }
+    var limit by remember(attempt) { mutableIntStateOf(12) }
+    if (team.state == "ok" || team.members.isNotEmpty()) {
+        DText(Msg.native_room_members + " · " + team.members.size, dfaint, 12)
+        team.members.take(limit).forEach { (name, detail) ->
+            Column {
+                DText(name, dcs.onSurface, 14)
+                if (detail.isNotEmpty()) DText(detail, dcs.onSurfaceVariant, 12)
+            }
+        }
+        if (limit < team.members.size) DBtn(Msg.common_more, false, small = true) { limit += 12 }
+    }
+    DBtn(Msg.mobile_enterprise_refresh, false, modifier = Modifier.testTag("enterprise.team.refresh"), small = true) { attempt++ }
 }
