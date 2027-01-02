@@ -33,8 +33,8 @@ Field names inside `data` are the server's own (camelCase), except in `teams.*` 
 | Op | `data` |
 | --- | --- |
 | `teams.overview` | `{me, org, seats, members, invitations, billing, portal}`; `members` and `invitations` are `{state, message, fetched_at, items}` |
-| `orders.list` | `{orders, portal_url}` |
-| `orders.get` `{id}` | the order, with `portalUrl`, `stateLabel` and `approvalState` |
+| `orders.list` | `{orders, portal_url}`; each order as in `orders.get` |
+| `orders.get` `{id}` | the order, with `portalUrl`, `stateLabel`, `approvalState` and, while it waits, `waitingOn` (`approver`, `requester`, `payment`) and `waitingLabel`: draw these before the state |
 | `orders.events` `{id}`, `orders.documents` `{id}` | a list |
 | `home.get` | `{home, canCreate, refusal, canRequest, requested, billing}` |
 | `home.start` | as `home.get` |
@@ -42,3 +42,8 @@ Field names inside `data` are the server's own (camelCase), except in `teams.*` 
 | `libraries.*` | see the file |
 
 One file each in `native/host/src/enterprise/`, over `client.rs`.
+
+A phone or a browser may ask the hub only `teams.overview`, `orders.list`, `libraries.get` and `home.get`, with `{op}` and nothing else. A hub
+that answers them lists `enterprise` in its `data/1` features.
+
+In `permissions` of an account the server writes names with an underscore (`admin_manage`). The form with a colon is a token's scope.
