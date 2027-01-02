@@ -527,6 +527,8 @@ viewer.mech = Mech
 viewer.diff = Diff
 viewer.files = Files
 viewer.review = Review
+# The button on a request, a verb. It stays after the tab viewer.review: the first key with an English text is what that text is looked up as.
+ask.review = Review
 viewer.layers.all = All
 viewer.layers.dim = Dim
 viewer.layers.only = Only

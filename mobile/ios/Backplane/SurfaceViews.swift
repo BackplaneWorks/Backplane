@@ -90,7 +90,7 @@ struct AskButtons: View {
     @ViewBuilder private var buttons: some View {
         if a.ask.oneTap { Button(Tr.t("Allow")) { Task { if await center.answer(a, allow: true) { Haptics.success(); done?() } } }.buttonStyle(DButton(primary: true)).accessibilityIdentifier("surface.allow") }
         if a.ask.approval { Button(Tr.t("Deny")) { Task { if await center.answer(a, allow: false) { done?() } } }.buttonStyle(DButton()).accessibilityIdentifier("surface.deny") }
-        Button(Tr.t(a.ask.wantsReply ? "Reply" : "Review")) { done?(); DataClient.shared.openPush(thread: a.ask.thread, ask: a.ask.id, hub: a.hub) }.buttonStyle(DButton(primary: !a.ask.oneTap)).accessibilityIdentifier("surface.review")
+        Button(a.ask.wantsReply ? Tr.t("Reply") : Tr.k("ask.review")) { done?(); DataClient.shared.openPush(thread: a.ask.thread, ask: a.ask.id, hub: a.hub) }.buttonStyle(DButton(primary: !a.ask.oneTap)).accessibilityIdentifier("surface.review")
     }
 }
 

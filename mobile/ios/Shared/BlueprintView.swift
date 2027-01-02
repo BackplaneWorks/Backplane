@@ -283,7 +283,7 @@ struct AskRow: View {
             HStack(spacing: 6) {
                 if ask.oneTap, !old { Button(intent: WidgetAnswer(hub, ask, allow: true, widget: widget)) { label(Tr.t("Allow"), .orange, strong: true) }.buttonStyle(.plain) }
                 if ask.approval, !old { Button(intent: WidgetAnswer(hub, ask, allow: false, widget: widget)) { label(Tr.t("Deny"), .primary) }.buttonStyle(.plain) }
-                if !ask.oneTap || old { Button(intent: OpenLinkIntent(review)) { label(Tr.t(ask.wantsReply ? "Reply" : "Review"), .orange) }.buttonStyle(.plain) }
+                if !ask.oneTap || old { Button(intent: OpenLinkIntent(review)) { label(ask.wantsReply ? Tr.t("Reply") : Tr.k("ask.review"), .orange) }.buttonStyle(.plain) }
             }
         }
     }

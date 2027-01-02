@@ -724,7 +724,7 @@ private struct BenchAnswers: View {
         if a.ask.approval { Button(Tr.t("Deny")) { send(false) }.buttonStyle(KitButton(kind: .tinted, wide: true)).accessibilityIdentifier("surface.deny") }
     }
     private var review: some View {
-        Button(Tr.t(a.ask.wantsReply ? "Reply" : "Review"), action: open).buttonStyle(KitButton(kind: a.ask.oneTap ? .tinted : .filled, wide: true)).accessibilityIdentifier("surface.review")
+        Button(a.ask.wantsReply ? Tr.t("Reply") : Tr.k("ask.review"), action: open).buttonStyle(KitButton(kind: a.ask.oneTap ? .tinted : .filled, wide: true)).accessibilityIdentifier("surface.review")
     }
     private func send(_ allow: Bool) { Task { if await center.answer(a, allow: allow), allow { allowed += 1 } } }
 }
