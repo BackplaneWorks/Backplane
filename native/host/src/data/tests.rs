@@ -468,16 +468,16 @@ fn made_with(hub: &Hub, th: &str) -> Value {
     let (h, port) = up("phone-model-set").await; let hub = h.hub.clone(); crate::commands::start(hub.clone());
     let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
     let r = ask(&mut ws, 1, "thread.create", json!({"project":"p1","provider":"claude","model":"opus"})).await; let th = s(&r["result"]["thread"], "id").to_string();
-    let said = |hub: &Arc<Hub>| { let g = hub.model(); let th = th.clone(); async move { let g = g.await; let t = &g.threads[&th]; (t.provider.clone(), t.model.clone()) } };
+    async fn said(hub: &Arc<Hub>, th: &str) -> (String, String) { let g = hub.model().await; let t = &g.threads[th]; (t.provider.to_string(), t.model.to_string()) }
     let n = hub.store.len();
     let r = ask(&mut ws, 2, "thread.picker", json!({"thread":th})).await; let agents = &r["result"]["picker"]["agents"];
     assert!(agents["claude"]["models"].as_array().is_some_and(|m| !m.is_empty()) && agents["codex"].is_object(), "{agents}");
     let r = ask(&mut ws, 3, "thread.picker", json!({"thread":th,"provider":"codex","model":"","effort":"high"})).await; assert_eq!(r["ok"], true, "{r}");
     assert_eq!(hub.store.len(), n, "looking writes nothing");
     let r = ask(&mut ws, 4, "models.favorite", json!({"provider":"codex","model":"gpt-x","on":true})).await; assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(said(&hub).await, ("claude".into(), "opus".into()), "a star is no switch");
+    assert_eq!(said(&hub, &th).await, ("claude".into(), "opus".into()), "a star is no switch");
     let r = ask(&mut ws, 5, "thread.model", json!({"thread":th,"provider":"codex","model":"","effort":"high","speed":"fast","runtime":"auto"})).await; assert_eq!(r["ok"], true, "{r}");
-    assert_eq!(said(&hub).await.0, "codex");
+    assert_eq!(said(&hub, &th).await.0, "codex");
     assert_eq!((hub.setting(&format!("effort.{th}")).await, hub.setting(&format!("speed.{th}")).await), (Some("high".into()), Some("fast".into())));
     let r = ask(&mut ws, 8, "thread.picker", json!({"thread":th})).await; let sec = r["result"]["picker"]["sections"].as_array().unwrap().iter().find(|x| x["action"] == "runtime").unwrap().clone();
     assert_eq!(sec["choices"].as_array().unwrap().iter().filter(|c| c["on"] == true).map(|c| s(c, "value")).collect::<Vec<_>>(), ["auto"]);
