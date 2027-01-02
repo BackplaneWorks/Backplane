@@ -34,9 +34,9 @@ struct EnterpriseAccountView: View {
     @ViewBuilder private var form: some View {
         if showHubs { Text(Tr.k("mobile.enterprise.blurb")).dui(13).foregroundStyle(BackplaneDesign.dim) }
         TextField(Tr.k("mobile.enterprise.server"), text: $url, prompt: Text(verbatim: streamed(EnterpriseLogic.defaultServer))).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-            .padding(.horizontal, 10).frame(height: 38).dbox().accessibilityIdentifier("enterprise.url")
+            .padding(.horizontal, 10).frame(minHeight: 44).dbox().accessibilityIdentifier("enterprise.url")
         TextField(Tr.k("mobile.enterprise.org"), text: $org).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
-            .padding(.horizontal, 10).frame(height: 38).dbox().accessibilityIdentifier("enterprise.org")
+            .padding(.horizontal, 10).frame(minHeight: 44).dbox().accessibilityIdentifier("enterprise.org")
         if ep.busy {
             HStack(spacing: 8) { ProgressView(); Text(Tr.k("mobile.enterprise.signing")).dui(13).foregroundStyle(BackplaneDesign.dim) }.accessibilityIdentifier("enterprise.signing")
         } else if orgEmpty {
@@ -50,10 +50,10 @@ struct EnterpriseAccountView: View {
                 .buttonStyle(DButton(primary: true)).disabled(urlEmpty).accessibilityIdentifier("enterprise.signin.sso")
         }
         Button(streamed(Tr.k(tokenShown ? "mobile.enterprise.token.hide" : "mobile.enterprise.token.use"))) { tokenShown.toggle() }
-            .dui(13).foregroundStyle(BackplaneDesign.accent).buttonStyle(.plain).accessibilityIdentifier("enterprise.token.toggle")
+            .dui(13).foregroundStyle(BackplaneDesign.accent).frame(minHeight: 44).contentShape(Rectangle()).buttonStyle(.plain).accessibilityIdentifier("enterprise.token.toggle")
         if tokenShown {
             SecureField(Tr.t("Enter your account token"), text: $token, prompt: Text(verbatim: "bpe_u_…")).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
-                .padding(.horizontal, 10).frame(height: 38).dbox().accessibilityIdentifier("enterprise.token")
+                .padding(.horizontal, 10).frame(minHeight: 44).dbox().accessibilityIdentifier("enterprise.token")
             Button(Tr.k("mobile.enterprise.token.signin")) { withToken() }.buttonStyle(DButton())
                 .disabled(ep.busy || urlEmpty || token.trimmingCharacters(in: .whitespaces).isEmpty)
                 .accessibilityIdentifier("enterprise.signin.token")
@@ -63,6 +63,7 @@ struct EnterpriseAccountView: View {
     @ViewBuilder private var account: some View {
         VStack(alignment: .leading, spacing: 4) {
             if !ep.accountEmail.isEmpty { Text(ep.accountEmail).dmono(13).foregroundStyle(BackplaneDesign.text).accessibilityIdentifier("enterprise.email") }
+            if !ep.org.isEmpty { Text(ep.org).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail).accessibilityIdentifier("enterprise.account.org") }
             Text(ep.baseURL).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.middle).accessibilityIdentifier("enterprise.server")
             if ep.expired { Text(Tr.k("mobile.enterprise.expired")).dmono(11).foregroundStyle(BackplaneDesign.bad).accessibilityIdentifier("enterprise.expired") }
             else if !ep.lastStatus.isEmpty { Text(ep.lastStatus).dmono(11).foregroundStyle(BackplaneDesign.faint).accessibilityIdentifier("enterprise.status") }
@@ -109,7 +110,7 @@ struct EnterpriseHubsView: View {
             HStack {
                 DHeading(text: Tr.k("mobile.enterprise.hubs"))
                 Spacer()
-                Button(Tr.k("mobile.enterprise.refresh")) { Task { await ep.refreshHubs() } }.buttonStyle(DButton(compact: true)).accessibilityIdentifier("enterprise.hubs.refresh")
+                Button(Tr.k("mobile.enterprise.refresh")) { Task { await ep.refreshHubs() } }.buttonStyle(DButton()).accessibilityIdentifier("enterprise.hubs.refresh")
             }
             if !ep.hubsLoaded, ep.hubsError.isEmpty { ProgressView().accessibilityIdentifier("enterprise.hubs.loading") }
             else if ep.hubs.isEmpty, ep.hubsError.isEmpty {
