@@ -315,6 +315,18 @@ enum Swarm {
         }
         return raw
     }
+    /// Author bar colour CSS string: prefers `post.color`, else falls back to the matching member's colour (by thread, member id, or name).
+    static func authorColor(_ post: DSwarmPost, members: [DSwarmMember]) -> String {
+        if !post.color.isEmpty { return post.color }
+        return members.first(where: {
+            (!post.thread.isEmpty && $0.thread == post.thread)
+                || (!post.from.isEmpty && ($0.member == post.from || $0.name == post.from))
+        })?.color ?? ""
+    }
+    /// On folded Duo while typing (at standard text sizes), fold swarm state into the title row so chat keeps ~68% height instead of sitting at ~60.2%.
+    static func foldStatusIntoTitle(barAtSide: Bool, typing: Bool, accessibility: Bool) -> Bool {
+        barAtSide && typing && !accessibility
+    }
 
     /// The providers a member may run on: those with a model the hub can run now, in name order (`models.list` is a map).
     static func providers(_ models: [String: [DModelRow]]) -> [String] { models.filter { $0.value.contains { $0.ok } }.keys.sorted() }
