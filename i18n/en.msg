@@ -5301,6 +5301,11 @@ mobile.enterprise.err.wake = The Cloud Hub could not be woken
 mobile.enterprise.err.notyours = That Cloud Hub is not assigned to you
 mobile.enterprise.push.note = Alerts for this phone are registered with this account.
 mobile.enterprise.cloud = Cloud Hub
+ios.diff.line = Line {n, number}
+ios.diff.line.added = added line
+ios.diff.line.removed = removed line
+ios.diff.pick.up = Move the pick up one line
+ios.diff.pick.down = Move the pick down one line
 # ---- end ----
 # the sidebar's sections (docs/ALWAYS-ON.md section 8): the hub's words, and the window's
 sidebar.sections.needs = Needs you
