@@ -134,6 +134,8 @@ pub fn progress(f: &Facts) -> Value {
         return out("creating", None, None, f, "", "enterprise-vm-create", "");
     };
     match f.bridge.filter(|(id, _, _)| *id == vm.id) {
+        // it was stopped while this computer used it: nothing is under way, and the same button wakes it
+        Some((_, "asleep", _)) => out("booting", None, Some(vm), f, "", "enterprise-vm-connect", vm.id),
         Some((_, _, err)) if !err.is_empty() => {
             // the step it failed at: before the VM ran it was booting, after it pairing
             let at = if vm.state == "running" && !vm.tunnel.is_empty() && vm.tunnel != "offline" { 3 } else { 2 };
