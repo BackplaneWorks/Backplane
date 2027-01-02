@@ -425,12 +425,13 @@ struct DataThreadsView: View {
     @State private var execFocusEnabled = false
     @State private var execFocusPending = 0
     private var sectioned: Bool { client.has("sections") && !client.sections.isEmpty }
-    /// Which redesigned home is drawn instead of the stacked panes ("" for today's). DEBUG only until one is chosen: BACKPLANE_HOME=inbox.
-    #if DEBUG
-    static let design = ProcessInfo.processInfo.environment["BACKPLANE_HOME"] ?? ""
-    #else
-    static let design = ""
-    #endif
+    /// Which home is drawn. Debug builds may ask for another with BACKPLANE_HOME=bench (or an empty value for the stacked panes).
+    static let design: String = {
+        #if DEBUG
+        if let asked = ProcessInfo.processInfo.environment["BACKPLANE_HOME"] { return asked }
+        #endif
+        return "inbox"
+    }()
     private var inbox: Bool { Self.design == "inbox" && sectioned }
     private var bench: Bool { Self.design == "bench" && sectioned }
     /// Either redesigned home: no row of boxed buttons, and the kit's ground behind the head.

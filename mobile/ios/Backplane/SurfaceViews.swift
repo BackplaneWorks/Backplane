@@ -269,7 +269,7 @@ struct SurfaceRoot: ViewModifier {
             .overlay(alignment: .top) { if let t = center.toast { ToastCard(t: t).id(t.id) } }
             .fullScreenCover(isPresented: Binding(get: { center.voice.open && !CarPlayScene.connected }, set: { if !$0 { center.voice.stop() } })) { TalkScreen().preferredColorScheme(AppSettings.shared.colorScheme).modifier(TextSizeModifier(size: AppSettings.shared.dynamicType)) }
             .sheet(isPresented: $needs) { NavigationStack { NeedsPage() }.dataSheet() }
-            .sheet(item: $compose) { c in DataNewThreadSheet(client: client, project: c.id) { path.append($0) } }
+            .sheet(item: $compose) { c in HomeNewThreadSheet(client: client, project: c.id) { path.append($0) } }
             .onChange(of: center.wanted, initial: true) { _, w in if let w { center.wanted = nil; arrive(w) } }
             .onChange(of: phase, initial: true) { _, p in if p != .inactive { center.watch(p == .active) }; if p == .active { Task { await center.readFocus() } } }
             .onChange(of: moves) { _, _ in center.refresh() }

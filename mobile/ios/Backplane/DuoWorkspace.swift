@@ -12,9 +12,8 @@ import SwiftUI
     /// `layout.landscape`, kept apart as `wide` is.
     fileprivate(set) var landscape = false
     var showsBack: Bool { layout.showsBack(depth: depth) }
-    #if DEBUG
-    private static let homeOverview = ["inbox", "bench"].contains(ProcessInfo.processInfo.environment["BACKPLANE_HOME"] ?? "")
-    #endif
+    /// The redesigned home stands as a page of its own on the wide side, so its first page has a Back.
+    private static let homeOverview = ["inbox", "bench"].contains(DataThreadsView.design)
     /// The open page: a thread's or a room's id, or a page's name with "@" before it (`@focus`, `@settings`); "" on the welcome page.
     private(set) var selected = ""
     /// How many pages are open on the column's stack.
@@ -97,9 +96,9 @@ import SwiftUI
             l.division = r.isActive ? CGRect(x: f.minX - m.leading, y: f.minY - m.top, width: f.width + m.leading + m.trailing, height: f.height + m.top + m.bottom) : f
         }
         #endif
-        #if DEBUG
         l.homeOverview = Self.homeOverview
         l.accessibilityText = accessibilityText
+        #if DEBUG
         if asked.contains("tabletop"), l.division == nil {
             let mid = l.crease.from
             l.division = l.fold == .vertical ? CGRect(x: mid - 10, y: 0, width: 20, height: geo.size.height) : CGRect(x: 0, y: mid - 10, width: geo.size.width, height: 20)
