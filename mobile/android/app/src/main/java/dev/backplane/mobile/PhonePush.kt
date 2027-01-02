@@ -45,6 +45,15 @@ object PhonePush {
         nm.createNotificationChannel(silent)
         if (nm.getNotificationChannel("data-alerts-silent") != null) nm.deleteNotificationChannel("data-alerts-silent")
     }
+    /** Both reconnect and worker deliveries go through show(), which deduplicates per hub. */
+    fun replay(result: JSONObject, deliver: (JSONObject) -> Unit) {
+        val rows = result.optJSONArray("pending") ?: return
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            if (row.optString("key").isNotBlank()) deliver(row)
+        }
+    }
+
     @Synchronized fun show(app: Context, hub: String, o: JSONObject, remoteStreamer: Boolean = false) {
         val key = o.optString("key")
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
@@ -227,9 +236,7 @@ class PendingPush(private val app: Context, params: WorkerParameters) : Worker(a
                             val nm = app.getSystemService(android.app.NotificationManager::class.java)
                             nm.activeNotifications.filter { it.tag == PhonePush.tag(hub) && it.id !in active }.forEach { nm.cancel(it.tag, it.id) }
                         }
-                        result?.optJSONArray("pending")?.let { rows ->
-                            for (i in 0 until rows.length()) rows.optJSONObject(i)?.let { PhonePush.show(app, hub, it, remoteStreamer) }
-                        }
+                        if (result != null) PhonePush.replay(result) { PhonePush.show(app, hub, it, remoteStreamer) }
                         latch.countDown()
                     }
                 }
