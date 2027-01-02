@@ -194,13 +194,14 @@ fn fs_main(in : VsOut, @builtin(front_facing) frontFacing : bool) -> GBufferOut 
     let p = in.worldPos;
     let mn = uFrame.clipMin.xyz;
     let mx = uFrame.clipMax.xyz;
-    if ((mx.x > mn.x && (p.x < mn.x || p.x > mx.x)) ||
-        (mx.y > mn.y && (p.y < mn.y || p.y > mx.y)) ||
-        (mx.z > mn.z && (p.z < mn.z || p.z > mx.z))) {
+    let role = i32(round(uMat.maps.w));
+    // The cutaway opens the assembly, not the desk it sits on.
+    if (role != 5 && ((mx.x > mn.x && (p.x < mn.x || p.x > mx.x)) ||
+                      (mx.y > mn.y && (p.y < mn.y || p.y > mx.y)) ||
+                      (mx.z > mn.z && (p.z < mn.z || p.z > mx.z)))) {
         discard;
     }
 
-    let role = i32(round(uMat.maps.w));
     var N = normalize(in.worldNormal);
     if (!frontFacing) { N = -N; }
     var T = normalize(in.worldTangent.xyz - N * dot(in.worldTangent.xyz, N));

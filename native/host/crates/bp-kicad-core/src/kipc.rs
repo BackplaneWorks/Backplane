@@ -203,7 +203,9 @@ async fn one(sock: &str, job: Job, conn: &mut Option<nng::Req>, token: &mut Stri
 }
 
 async fn exchange(sock: &str, job: Job, conn: &mut Option<nng::Req>, token: &mut String, client: &str) -> Value {
-    let Job { id, schema, ty, message, timeout, deadline, client: actor } = job;
+    let Job { id, schema, ty, mut message, timeout, deadline, client: actor } = job;
+    // "$without": fields of the reply the caller has no use for (never sent to KiCad)
+    let without: Vec<String> = message.as_object_mut().and_then(|m| m.remove("$without")).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
     let (s, t, tok, cl) = (schema.clone(), ty.clone(), token.clone(), if actor.is_empty() { client.to_string() } else { actor });
     let bytes = match tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || proto::encode_request(&s, &t, &message, &tok, &cl))).await {
         Ok(Ok(Ok(b))) => b,
@@ -232,7 +234,7 @@ async fn exchange(sock: &str, job: Job, conn: &mut Option<nng::Req>, token: &mut
         Ok(Err(e)) => { *conn = None; return fail(id, &e, None) }
         Err(_) => { *conn = None; return timed_out(id, &ty, timeout, "exchange", true) }
     };
-    match tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || proto::decode_response(&schema, &reply))).await {
+    match tokio::time::timeout_at(deadline, tokio::task::spawn_blocking(move || proto::decode_response_without(&schema, &reply, without))).await {
         Ok(Ok(Ok(rep))) => {
             if !rep.token().is_empty() { *token = rep.token().to_string() }
             match rep { Reply::Ok { ty, message, .. } => success(id, &ty, message), Reply::Err { status, error, .. } => fail(id, &error, Some(&status)) }

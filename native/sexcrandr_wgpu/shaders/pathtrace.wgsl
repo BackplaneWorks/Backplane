@@ -20,6 +20,8 @@ struct PathTraceUniforms {
     matTint     : vec4<f32>, // rgb = maskTint, w = hasCustomTint
     floorInfo   : vec4<f32>, // rgb = deskColor, w = showMat
     panels : array<StudioPanel, 4>,
+    clipMin     : vec4<f32>,
+    clipMax     : vec4<f32>,
 };
 
 struct BvhNode {
@@ -171,6 +173,13 @@ fn safeInvDir(d : vec3<f32>) -> vec3<f32> {
     );
 }
 
+// The same cutaway box as the G-buffer: rays pass through what it removed.
+fn cutAway(p : vec3<f32>) -> bool {
+    let mn = uPt.clipMin.xyz;
+    let mx = uPt.clipMax.xyz;
+    return any((mx > mn) & ((p < mn) | (p > mx)));
+}
+
 fn traceScene(orig : vec3<f32>, dir : vec3<f32>, tMin : f32, tMax : f32, includeFloor : bool, anyHit : bool) -> HitInfo {
     var best : HitInfo;
     best.hit = false;
@@ -196,6 +205,7 @@ fn traceScene(orig : vec3<f32>, dir : vec3<f32>, tMin : f32, tMax : f32, include
     let numNodes = u32(uPt.screenInfo.w);
     if (numNodes == 0u) { return best; }
 
+    let cutting = any(uPt.clipMax.xyz > uPt.clipMin.xyz);
     let invDir = safeInvDir(dir);
     if (intersectAabb(orig, invDir, bvhNodes[0].bmin, bvhNodes[0].bmax, tMin, best.t) >= 1e29) {
         return best;
@@ -224,7 +234,7 @@ fn traceScene(orig : vec3<f32>, dir : vec3<f32>, tMin : f32, tMax : f32, include
                 let v = f * dot(dir, q);
                 if (v < 0.0 || u + v > 1.0) { continue; }
                 let t = f * dot(tri.e2, q);
-                if (t > tMin && t < best.t) {
+                if (t > tMin && t < best.t && !(cutting && cutAway(orig + dir * t))) {
                     best.hit = true;
                     if (anyHit) { return best; }
                     best.t = t;
