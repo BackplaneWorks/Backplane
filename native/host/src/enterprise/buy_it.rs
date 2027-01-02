@@ -132,6 +132,10 @@ pub async fn flush(home: &Path, ledger: &mut Value) -> Result<bool, &'static str
         }
         let result: Value = serde_json::from_str(&response).map_err(|_| OFFLINE)?;
         allowed = result["canPay"].as_bool().ok_or(OFFLINE)?;
+        ledger["state"] = result["state"].clone();
+        if matches!(result["state"].as_str(), Some("cancelled" | "rejected" | "declined")) {
+            allowed = false;
+        }
         // A receipt can be acknowledged without changing a paid order.
         // Never infer cancellation from HTTP success or canPay alone.
         if cancelling {

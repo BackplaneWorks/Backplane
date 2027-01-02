@@ -244,10 +244,11 @@ pub fn said(q: &Value) -> Value {
     json!({"status":sv(q, "status"),"total":q["quote"]["total"],"lead_days":q["quote"]["lead_days"],"problems":or(&q["quote"]["problems"], json!([])),"unavailable":or(&q["quote"]["unavailable"], json!([])),"warnings":or(&q["quote"]["warnings"], json!([])),"order":q["order"],"note":note})
 }
 /// Order.quote.md after Order.quote.customs: the order server's text, what the price covers, and Buy now only when it can be paid. The link names the quote, never its token.
-pub fn quote_md(q: &Value) -> String {
+pub fn quote_md(q: &Value) -> String { quote_md_with_payment(q, true) }
+pub fn quote_md_with_payment(q: &Value, allow_payment: bool) -> String {
     let md = plain(sv(&q["quote"], "markdown")); let md = md.as_str();
     let md = if md.trim().is_empty() { md.to_string() } else { format!("{md}\n\n{}", customs(ddp(q))) };
-    if payable(q) { let l = sv(&q["quote"], "pay_label"); format!("{md}\n\n[{}]({LINK}{})", if l.is_empty() { "Buy now" } else { l }, sv(q, "id")) } else { md }
+    if allow_payment && payable(q) { let l = sv(&q["quote"], "pay_label"); format!("{md}\n\n[{}]({LINK}{})", if l.is_empty() { "Buy now" } else { l }, sv(q, "id")) } else { md }
 }
 pub fn total_of(label: &str, raw: &Value) -> String {
     if let Some(t) = label.strip_prefix("Buy now · ") { return t.to_string() }
@@ -302,7 +303,11 @@ pub fn card(name: &str, asked: bool, files: bool, waiting: bool, running: bool, 
     let stale = !asked && i == 3 && matches!(st, "ready" | "quoted") && !quoted_fp.is_empty() && !design_fp.is_empty() && quoted_fp != design_fp;
     let line = if asked { "Backplane needs your answer below.".to_string() } else { match i {
         0 => if running { "Getting the order ready…".into() } else { "Reply below to go on.".into() }, 1 => "Check the files below and send them for a quote.".into(), 2 => "Getting your quote… usually 1-2 min".into(), _ => card_said(st, pay, tracking, unavail, stale) } };
-    let buys = i == 3 && pay && matches!(st, "ready" | "quoted"); let (shown, total) = (i >= 3, sv(&q, "total"));
+    let approval = sv(&q, "approval");
+    let line = if !asked && i == 3 && !stale && matches!(st, "ready" | "quoted") && !approval.is_empty() {
+        approval.to_string()
+    } else { line };
+    let buys = i == 3 && pay && approval.is_empty() && matches!(st, "ready" | "quoted"); let (shown, total) = (i >= 3, sv(&q, "total"));
     let lead_days = q["lead_days"].as_u64().unwrap_or(0);
     let warns = { let w = sv(&q, "estimate_warnings"); if w.is_empty() { warnings_text(&q["warnings"]) } else { w.to_string() } };
     let mut o = json!({"name":name,"steps":STEPS.iter().enumerate().map(|(k, l)| json!({"label":l,"mark":if k < i { "done" } else if k == i { "on" } else { "" }})).collect::<Vec<_>>(),

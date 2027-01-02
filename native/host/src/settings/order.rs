@@ -898,13 +898,46 @@ async fn wake(ag: &Arc<Agents>, thread: &str, text: &str) {
     let unwait: Vec<Value> = if waiting { vec![json!({"$":"SettingSet","key":key,"value":"","at":now})] } else { vec![] };
     if ag.deliver_as("system", thread, &hub_id("m", now, ag.seq_n()), &format!("[Backplane] {text}"), None, unwait.clone()).await.is_err() && !unwait.is_empty() { ag.commit_events(unwait).await }
 }
+// A priced quote is not authorization to pay it. The same explanation
+// goes to the card and agent, including when restoring a saved quote.
+fn approval_notice<'a>(q: &Value, r: &'a Rec) -> Option<&'a str> {
+    if r.ledger.is_null() || !payable(q) || !matches!(state(q).as_str(), "ready" | "quoted") {
+        return None
+    }
+    match sv(&r.ledger, "state") {
+        "cancelled" => return Some("Enterprise cancelled this order."),
+        "rejected" | "declined" => return Some("Enterprise declined this order."),
+        _ => {}
+    }
+    let error = sv(&r.ledger, "error");
+    if !error.is_empty() { return Some(error) }
+    if pay_link(&r.id).is_some() { return None }
+    Some("Waiting for approval. An approver in your organization needs to approve this order before you can pay.")
+}
+
+fn quote_for(q: &Value, r: &Rec) -> String {
+    if approval_notice(q, r).is_some() { quote_md_with_payment(q, false) } else { quote_md(q) }
+}
+
+fn said_for(q: &Value, r: &Rec) -> Value {
+    let mut answer = said(q);
+    if let Some(note) = approval_notice(q, r) { answer["note"] = json!(note); }
+    answer
+}
+
 /// Hub.order.quoted: the quote for the card, by Order.sum.keeps; the same again writes nothing.
 /// Preserves the kept design fingerprint across status-polling refreshes for the same quote id.
 fn sum_for(q: &Value, r: &Rec) -> String {
     let mut s = q.clone();
     s["id"] = json!(r.id);
     if !r.fingerprint.is_empty() { s["fingerprint"] = json!(r.fingerprint); }
-    sum(&s)
+    let summary = sum(&s);
+    let Some(note) = approval_notice(q, r) else { return summary };
+    let mut card: Value = serde_json::from_str(&summary).expect("serialized quote summary");
+    card["approval"] = json!(note);
+    card["payable"] = json!(false);
+    card["label"] = json!("");
+    card.to_string()
 }
 /// Whether `thread` is still an active buy thread (`buy.<thread>` non-empty).
 async fn buy_active(ag: &Arc<Agents>, thread: &str) -> bool {
@@ -961,7 +994,9 @@ async fn sync_order(ag: &Arc<Agents>, r: &mut Rec, st: &str) {
     match crate::enterprise::buy_it::flush(home, &mut r.ledger).await {
         Ok(allowed) => {
             r.ledger["error"] = Value::Null;
-            if allowed { PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); }
+            if allowed && matches!(st, "quoting" | "quoted" | "ready") {
+                PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token));
+            }
         }
         Err(reason) => {
             if r.ledger["error"] != reason { say(ag, &r.thread, "info", reason).await; }
@@ -969,6 +1004,24 @@ async fn sync_order(ag: &Arc<Agents>, r: &mut Rec, st: &str) {
         }
     }
     let _ = keep(home, r, st);
+}
+
+async fn redraw_approval(ag: &Arc<Agents>, r: &mut Rec, q: &Value, st: &str) {
+    if r.ledger.is_null() || !matches!(st, "ready" | "quoted") || !payable(q) { return }
+    let summary = sum_for(q, r);
+    card_set(ag, &r.thread, &summary, &r.id, false).await;
+    if approval_notice(q, r).is_some() {
+        if r.ledger["waited"] == true { return }
+        r.ledger["waited"] = json!(true);
+    } else if r.ledger["waited"] == true && r.ledger["approvalNotified"] != true {
+        let current = ag.hub.setting(&format!("order.quote.{}", r.thread)).await.unwrap_or_default();
+        if !serde_json::from_str::<Value>(&current).is_ok_and(|v| v["id"] == r.id && v["payable"] == true) { return }
+        ag.commit_events(vec![json!({"$":"MessagePosted","thread":r.thread,
+            "msg":format!("o:{}:approved",r.id),"role":"assistant",
+            "text":"Your organization approved this order. You can now pay from the order card.","at":now_s()})]).await;
+        r.ledger["approvalNotified"] = json!(true);
+    } else { return }
+    let _ = keep(&ag.hub.cfg.home, r, st);
 }
 
 // A stale ready quote after a refused cancellation must not reopen
@@ -1003,13 +1056,12 @@ async fn watch(ag: Arc<Agents>, mut r: Rec, mut last: String) {
         if !follow_after_cancel(&last, &st) { continue }
         if st.is_empty() { sync_order(&ag, &mut r, &last).await; continue } // no answer: the server may be away; ask again
         if !buy_active(&ag, &r.thread).await { return }
-        let had_link = pay_link(&r.id).is_some();
         queue_order(&mut r, &q);
         // the card first, then the step's message: whoever reads the message finds the card already at that step
         if st != last && counts_order(&last, &st, r.boards) { crate::settings::telemetry_usage::bump(crate::settings::telemetry_usage::BOARDS_ORDERED, 1) }
         if st != last { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await; progress(&ag, &r, &st, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &st); last = st.clone(); }
         sync_order(&ag, &mut r, &last).await;
-        if had_link != pay_link(&r.id).is_some() { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await; }
+        redraw_approval(&ag, &mut r, &q, &last).await;
         if done(&st) && !pending_sync(&r) { return }
     }
 }
@@ -1021,16 +1073,17 @@ async fn quoted(ag: &Arc<Agents>, mut r: Rec, q: Value) {
     if !r.ledger.is_null() && payable(&q) {
         queue_order(&mut r, &q);
         sync_order(ag, &mut r, "quoting").await;
-        if !pending_sync(&r) { say(ag, &r.thread, "info", "Enterprise approval is required before checkout.").await; }
+        if approval_notice(&q, &r).is_some() { r.ledger["waited"] = json!(true); }
     }
-    let md = quote_md(&q); let choosing = !stock_choices(&q).is_empty();
+    let md = quote_for(&q, &r);
+    let choosing = !stock_choices(&q).is_empty();
     // what is short is its own message: the quote the choice makes comes after it
     if !md.trim().is_empty() { ag.commit_events(vec![json!({"$":"MessagePosted","thread":r.thread,"msg":format!("q:{}{}", r.id, if choosing { ":short" } else { "" }),"role":"assistant","text":md,"at":now_s()})]).await }
     card_set(ag, &r.thread, &sum_for(&q, &r), &r.id, true).await;
     let _ = keep(&ag.hub.cfg.home, &r, if choosing { CHOOSING } else { "quoted" });
-    if choosing { ask_stock(ag, &r.thread, &q).await; return wake(ag, &r.thread, &format!("{}", said(&q))).await }
+    if choosing { ask_stock(ag, &r.thread, &q).await; return wake(ag, &r.thread, &format!("{}", said_for(&q, &r))).await }
     // a quote the server could not work out has nothing posted: the agent hears why, and the card says it (state "failed")
-    wake(ag, &r.thread, &if sv(&q, "status") == "failed" { format!("The quote could not be worked out. {}", said(&q)) } else { format!("The quote is posted in this thread. {}", said(&q)) }).await;
+    wake(ag, &r.thread, &if sv(&q, "status") == "failed" { format!("The quote could not be worked out. {}", said_for(&q, &r)) } else { format!("The quote is posted in this thread. {}", said_for(&q, &r)) }).await;
     tokio::spawn(watch(ag.clone(), r, "quoted".into()));
 }
 /// Od.poll then Od.quoted: until it is worked out. A moment the server cannot be reached does not end it; only the time does, and a quote that slow is still posted when it comes.
@@ -1111,9 +1164,11 @@ async fn status(ag: &Arc<Agents>, thread: &str) -> (bool, Value) {
     if files { return (true, json!(STATUS_UNSENT)) }
     if !ag.hub.setting(&format!("order.wait.{thread}")).await.unwrap_or_default().is_empty() { return (true, json!(STATUS_SENT)) }
     let home = ag.hub.cfg.home.clone();
-    let Some((r, _)) = records(&home).into_iter().find(|(r, _)| r.thread == thread) else { return (true, json!("no quote yet in this thread")) };
+    let Some((r, st)) = records(&home).into_iter().find(|(r, _)| r.thread == thread) else { return (true, json!("no quote yet in this thread")) };
     if crate::copy::on() { return fail(COPY_SENDS_NOTHING) }
-    (true, json!(said(&get(&home, &r).await).to_string()))
+    if st == "cancelling" { return (true, json!(CANCEL_PENDING)) }
+    if st == "cancel_refused" { return (true, json!(CANCEL_REFUSED)) }
+    (true, json!(said_for(&get(&home, &r).await, &r).to_string()))
 }
 
 /// Cancel an unpaid order (or dismiss a terminal order card) directly from the buy thread's agent.
@@ -1205,6 +1260,7 @@ pub fn resume(ag: Arc<Agents>) {
             if !now.is_empty() { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await }
             let st = if now.is_empty() || now == st { st } else { progress(&ag, &r, &now, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &now); now };
             sync_order(&ag, &mut r, &st).await;
+            redraw_approval(&ag, &mut r, &q, &st).await;
             if done(&st) && !pending_sync(&r) { continue }
             tokio::spawn(watch(ag.clone(), r, st));
         }
@@ -1438,6 +1494,49 @@ mod tests {
         let o = tmp("elsewhere"); put(o.join("3/manifest.json"), &m.to_string()); put(o.join("3/a.zip"), "z"); crate::plat::fs::symlink(&o, r.join("linked")).unwrap(); assert!(sendable(&r, "linked/3").is_none(), "nor a link on the way there");
         put(r.join("mfg/4/manifest.json"), r#"{"files":{"gone.zip":"h"}}"#); assert!(sendable(&r, "mfg/4").is_none(), "a listed file that is not there"); put(r.join("mfg/5/manifest.json"), r#"{"files":{}}"#); assert!(sendable(&r, "mfg/5").is_none());
     }
+    #[test]
+    fn buy_it_approval_card_message_and_agent_agree_across_restart() {
+        let home = tmp("enterprise-approval");
+        let mut q = ready(false);
+        q["id"] = json!("q_approval_card");
+        let mut r = Rec { ledger: Value::Null, id:"q_approval_card".into(),token:"mock".into(),
+            thread:"t".into(),server:"http://localhost".into(),boards:false,
+            fingerprint:String::new(),ask:String::new() };
+        let draw = |r: &Rec| card("Board", false, false, false, false, &sum_for(&q, r), "");
+        assert_eq!(quote_for(&q, &r), quote_md(&q));
+        assert_eq!(said_for(&q, &r), said(&q));
+        assert_eq!(sum_for(&q, &r), sum(&q));
+        assert!(quote_for(&q, &r).contains("order:q_approval_card"));
+
+        for (state, error, expected) in [
+            ("pending_approval", "", "Waiting for approval"),
+            ("pending_approval", crate::enterprise::buy_it::OFFLINE, "unavailable"),
+            ("rejected", "", "declined"),
+            ("cancelled", "", "cancelled"),
+        ] {
+            r.ledger = json!({"state":state,"error":error,"waited":true});
+            keep(&home, &r, "quoted").unwrap();
+            let restored = receipt(&home, "t", &r.id).unwrap().0;
+            for rec in [&r, &restored] {
+                let view = draw(rec);
+                assert!(sv(&view, "line").contains(expected), "{view}");
+                assert_eq!(view["pay"], "");
+                assert_eq!(view["label"], "");
+                assert!(!quote_for(&q, rec).contains("order:q_"));
+                assert!(!quote_for(&q, rec).contains("Buy now"));
+                assert!(sv(&said_for(&q, rec), "note").contains(expected));
+            }
+        }
+        r.ledger = json!({"state":"ordered","waited":true});
+        keep(&home, &r, "quoted").unwrap();
+        let restored = receipt(&home, "t", &r.id).unwrap().0;
+        assert_eq!(draw(&restored)["pay"], "", "a saved approval is not a fresh checkout");
+        PAY.write().unwrap().insert(r.id.clone(), "fixture-link".into());
+        assert_eq!(draw(&restored)["pay"], "fixture-link");
+        assert!(sv(&draw(&restored), "line").contains("Buy now"));
+        PAY.write().unwrap().remove(&r.id);
+    }
+
     #[tokio::test]
     async fn buy_it_cancel_online_offline_restart_and_refusal() {
         use crate::enterprise::{buy_it, write_secrets, Secrets};
