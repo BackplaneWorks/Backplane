@@ -2662,6 +2662,26 @@ final class DataClient {
         let r: DThreadOpt = try await call("thread.model", ["thread": id, "provider": provider, "model": model])
         if let t = r.thread { upsert(t) }
     }
+    /// The full picker's answer: every agent with its models, what is in force and the stars (ModelDeck.swift). Asking changes nothing.
+    func modelDeck(thread: String?, _ choice: DNewThreadChoice = DNewThreadChoice()) async throws -> ModelDeck {
+        struct Reply: Decodable { var picker: ModelDeck }
+        var p = choice.params; if let thread { p["thread"] = thread }
+        return (try await call("thread.picker", p) as Reply).picker
+    }
+    /// The picker's Set: agent, model, effort, speed and approvals in one request. An older hub takes the agent and its model in one, and then the rest.
+    func setModel(_ id: String, _ deck: ModelDeck, _ to: DeckPick) async throws {
+        let steps = deck.steps(to)
+        if !steps.isEmpty, has("modelSet") {
+            var p: [String: Any] = deck.request(to); p["thread"] = id
+            let r: DThreadOpt = try await call("thread.model", p)
+            if let t = r.thread { upsert(t) }
+        } else {
+            for s in steps {
+                if s.action == "switch" { try await switchModel(id, provider: to.provider, model: s.value) } else { try await pick(id, action: s.action, value: s.value) }
+            }
+        }
+        if to.provider == deck.now.provider, to.account != deck.now.account { try await pick(id, action: "account", value: to.account) }
+    }
     // MARK: favorite models
     /// Whose models a thread runs on: this hub's, or the linked machine's it lives on (`<link>~<id>`).
     private func modelsPlace(_ id: String) -> String { usingKey + "|" + (id.contains("~") ? String(id.prefix { $0 != "~" }) : "") }
@@ -2875,6 +2895,8 @@ final class DataClient {
             // the chat is re-pointed once its row is in: until then it would draw a thread with no name (Nov 11: "Thread" for two seconds)
             if threads.contains(where: { $0.id == to }) { pushThread = to } else { let g = gen; Task { try? await self.loadThreads(g); self.pushThread = to } } } }
     }
+    /// Who does its long work (`bot.mode`), and the list is read again.
+    func botMode(_ bot: String, own: Bool) async { _ = try? await call("bot.mode", ["bot": bot, "mode": own ? "coordinator" : "worker"]) as DEmpty; await loadBots() }
     /// Delete bot (`bot.delete`; the row asked first): the hub stops its chat, and the list is read again.
     func botDelete(_ bot: String) async { _ = try? await call("bot.delete", ["bot": bot]) as DEmpty; await loadBots() }
     /// Delete room (`room.delete`; the row asked first), and the list is read again.

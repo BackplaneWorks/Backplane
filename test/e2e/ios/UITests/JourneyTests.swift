@@ -254,10 +254,9 @@ final class Journeys: XCTestCase {
         guard sheet(), says("Full access") else { return }
         d.tap(d.el("data.thread.new.approval"))
         let pick = d.el("data.pick.runtime.approval-required")
-        for _ in 0..<12 where !(pick.exists && pick.isHittable) { d.app.swipeUp() }
         d.step("pick Approval required", act: { d.tap(pick) }, expect: { pick.isSelected })
         d.shot("picked")
-        d.tap(d.el("data.picker.done"))
+        d.tap(d.el("data.picker.set"))
         guard says("Approval required") else { return }
         start("picked by hand")
     }
@@ -700,12 +699,67 @@ final class Journeys: XCTestCase {
                 d.step("\(name): the thread is on opus", timeout: 20, act: {}, expect: { on("claude/opus") })
                 d.step("\(name): the keyboard is still as it was", act: {}, expect: { d.app.keyboards.firstMatch.exists == keys })
             }
-            let star = d.el("data.star.claude/haiku")
+            let star = d.el("data.pick.model.claude/haiku")
             d.step("\(frame): a quick drag from it is no press of it", act: { middle(chip).press(forDuration: 0.02, thenDragTo: middle(chip).withOffset(CGVector(dx: 0, dy: -160)), withVelocity: .fast, thenHoldForDuration: 0.6) },
                    expect: { !menu.exists && !star.exists })
             d.step("\(frame): a tap opens the full picker", act: { d.tap(chip) }, expect: { !menu.exists && star.exists })
             d.shot(frame + "-picker")
         }
+    }
+
+    /// The full picker (ModelDeckSheet.swift) on t1, a hub seeded with FAVORITES=1: looking at another agent, choosing and starring change nothing on the
+    /// thread; Cancel drops the draft; Set takes agent, model and effort together. Shots a (browsing), b (chosen, not set) and c (starred).
+    func test_model_deck() {
+        d = Driver("model-deck"); defer { d.finish() }
+        let chip = d.el("data.thread.model"), set = d.el("data.picker.set"), now = d.el("data.picker.now"), next = d.el("data.picker.next")
+        let wide = d.env["DUO_WIDE"] == "1", name = wide ? "unfolded" : "own"
+        duo("", (wide ? ["BACKPLANE_DUO_FRAME": "626x890"] : [:]).merging(["BACKPLANE_DUO": "", "BACKPLANE_SELECT": "t1"]) { a, _ in a })
+        guard d.step("the thread is open", timeout: 60, act: {}, expect: { chip.exists && chip.isHittable }) else { return }
+        func open(_ on: String) -> Bool { d.step("the picker says \(on)", timeout: 20, act: { d.tap(chip) }, expect: { now.exists && now.label.contains(on) && !next.exists && !set.isEnabled }) }
+        guard open("Claude") else { return }
+        let before = now.label
+        if d.app.frame.width >= 600 {
+            // an unfolded phone: it stands at the model, clear of it, and with the keyboard up too
+            func clear() -> Bool { set.frame.maxY <= chip.frame.minY + 1 && d.app.frame.contains(set.frame) && d.app.frame.contains(d.el("data.picker.cancel").frame) }
+            // in the system's own area around it: on a Duo open on its side a spot of the app's frame goes out as if it stood upright, past the screen
+            func beside() -> XCUICoordinate { d.app.descendants(matching: .any)["PopoverDismissRegion"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.82, dy: wide ? 0.2 : 0.5)) }
+            d.step("it stands over the model it belongs to", act: {}, expect: { clear() })
+            d.step("a tap beside it puts it away", act: { beside().tap() }, expect: { !set.exists })
+            let box = d.app.textViews.firstMatch.exists ? d.app.textViews.firstMatch : d.app.textFields.firstMatch
+            d.tap(box); _ = d.app.keyboards.firstMatch.waitForExistence(timeout: 4)
+            guard open("Claude") else { return }
+            d.note("keyboard \(d.app.keyboards.firstMatch.exists), model \(chip.frame), Set \(set.frame), window \(d.app.frame)")
+            d.step("and with the keyboard up before", act: {}, expect: { clear() })
+        }
+        Thread.sleep(forTimeInterval: 1); d.shot(name + "-0-open")
+        d.step("another agent's models, nothing chosen", act: { d.tap(d.el("data.deck.codex")) }, expect: { d.el("data.pick.model.codex/").isHittable && now.label == before && !set.isEnabled })
+        Thread.sleep(forTimeInterval: 0.6); d.shot(name + "-a-browsing")
+        let sol = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.pick.model.codex/gpt'")).firstMatch
+        let model = String(sol.identifier.dropFirst("data.pick.model.".count)), star = d.el("data.star." + model)
+        d.step("a star is kept and nothing else moves", act: { d.tap(star) }, expect: { star.label.contains("Remove") && now.label == before && !next.exists && !set.isEnabled })
+        Thread.sleep(forTimeInterval: 0.6); d.shot(name + "-c-starred")
+        d.step("a tile is a draft", act: { d.tap(sol) }, expect: { next.exists && next.label.contains("Codex") && now.label == before && set.isEnabled })
+        let ramp = d.el("data.pick.effort")
+        d.step("a finger along the ramp", act: { ramp.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.8)).press(forDuration: 0.05, thenDragTo: ramp.coordinate(withNormalizedOffset: CGVector(dx: 0.97, dy: 0.8)), withVelocity: .slow, thenHoldForDuration: 0.1) },
+               expect: { (ramp.value as? String).map { !$0.hasPrefix("Auto") } ?? false })
+        Thread.sleep(forTimeInterval: 0.6); d.shot(name + "-b-chosen")
+        d.step("Cancel drops it", act: { d.tap(d.el("data.picker.cancel")) }, expect: { !set.exists })
+        guard open("Claude") else { return }
+        d.step("the star stayed, on the favorites' page", act: { d.tap(d.el("data.deck.*")) }, expect: { d.el("data.pick.model." + model).isHittable })
+        Thread.sleep(forTimeInterval: 0.6); d.shot(name + "-d-favorites")
+        let wheel = d.el("data.deck.*").frame, here = d.app.coordinate(withNormalizedOffset: .zero)
+        for _ in 0..<5 where !d.app.frame.insetBy(dx: 40, dy: 0).contains(d.el("data.deck.opencode").frame) {
+            here.withOffset(CGVector(dx: wheel.midX + 90, dy: wheel.midY)).press(forDuration: 0.05, thenDragTo: here.withOffset(CGVector(dx: wheel.midX - 90, dy: wheel.midY)))
+            Thread.sleep(forTimeInterval: 1)
+        }
+        d.step("an agent that is not here says so", act: { d.tap(d.el("data.deck.opencode")) }, expect: { d.el("data.deck.missing").exists && !set.isEnabled })
+        Thread.sleep(forTimeInterval: 0.6); d.shot(name + "-e-missing")
+        d.step("search finds another agent's model", act: { d.tap(d.el("data.picker.find")); d.type(d.el("data.picker.search"), "gpt") }, expect: { d.el("data.pick.model." + model).exists })
+        d.shot(name + "-f-search")
+        d.step("chosen from the search", act: { d.tap(d.el("data.pick.model." + model)) }, expect: { next.exists && set.isEnabled })
+        d.step("Set closes it", timeout: 20, act: { d.tap(set) }, expect: { !set.exists })
+        guard open("Codex") else { return }
+        d.shot(name + "-g-set")
     }
 
     func test_duo_box() {

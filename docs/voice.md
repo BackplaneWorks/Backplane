@@ -311,17 +311,18 @@ Settings (all clients see them; they live in the hub's log):
   `!um` (a word to drop). Settings, Voice, Dictionary takes many at once,
   one a line.
 - `voice.l.<heard>`: a learned fix, `<written>\t<confirmed>\t<undone>`.
-  Taking a guess or typing the right word confirms one; undoing a fix's
-  chip undoes one. It applies by itself once confirmed twice and never
-  undone; until then it is offered as a guess.
+  It applies by itself once confirmed twice and never undone; undoing a fix's
+  chip undoes one.
 
 An empty value removes either. The correction pass (`VDict::fix`): drop words, replacements and how terms sound
 (exact phrases, longest first), terms written another way (`kicad`,
 `stm 32`), then sound-alikes of terms (a rough sound key and edit
 distance: "Kai CAD", "SBI" for SPI), applied by themselves only where the
-engine was itself unsure (local engine), else offered as the guess. Words
-to ask about: the guesses, words the engine heard at under 50 %, then near
-misses and technical-looking words (`Voice.unsure`), at most five.
+engine was itself unsure (local engine). Post-dictation clarification prompts
+are off for now (`dictation::CLARIFY_ASK = false`), so guesses and low-confidence
+words are not prompted above the composer; `VDict::asks` is still used for Pebble
+ring notes, and the agent still receives each spoken message's confidence and
+doubt metadata (`voice/mark.rs`).
 `dictionary.txt` (older hubs) is still read as more terms; a bot's
 `voice_dictionary_add` writes a `voice.e.` entry. The hub reads the settings
 itself, so a ring's recording needs no client.
@@ -398,7 +399,7 @@ microphone, and a session that was stopped already, keep their place.
 
 The mic chip beside the paperclip starts a session in the thread on screen. The
 hub sends `{"t":"voice","thread","ev",…}` to that client only: `view` (what to
-draw: the strip's one word, the note, the fixes, the word to clarify), `level`
+draw: the strip's one word, the note, the fixes, and `ask`, currently `null`), `level`
 (0..100, four times a second), `edit` and `draft`. Nothing is sent to the agent
 until the person sends it. The session ends with its client.
 
@@ -421,10 +422,11 @@ The helper opens the recorder and the OpenAI session at once: `ready` goes out
 as soon as the microphone gives audio, and what is heard before the session
 opens is kept and sent the moment it does.
 
-The words to clarify show one at a time above the composer: use the guess,
-Fix… (type the right spelling: it replaces the word and joins the dictionary),
-add the word as heard to the dictionary, or skip it (not asked again). Sending
-the message clears them.
+Post-dictation word-clarification prompts (`ask`: "Heard …" with Fix… / Add to
+dictionary / Skip) are currently disabled in the hub (`dictation::CLARIFY_ASK =
+false`), so `view.ask` is always `null` and dictated text goes straight into the
+composer (or sends when `voice.auto_send` is on) without prompting. Clients keep
+their `ask` rendering code so turning the hub switch back on restores it.
 
 ## A Pebble ring
 

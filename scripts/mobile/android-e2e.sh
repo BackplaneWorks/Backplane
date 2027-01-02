@@ -32,7 +32,7 @@ longt "BOM review"; tapt "Rename" exact; $A input keyevent KEYCODE_MOVE_END; for
 want "Parts review"
 # open a thread: model picker, settle from the header menu
 tapt "Fix the ecc83 board"; want "4 tool calls"; gone "--output drc.rpt"; tapt "4 tool calls"; want "--output drc.rpt"; want "Design change"; shot 04b-fold-open; tapt "4 tool calls"; gone "--output drc.rpt"
-want "claude / default / auto"; tapt "claude / default / auto"; want "Fable"; want "EFFORT"; shot 05-models; tapt "Opus 5.5"; tapt "high" exact; want "claude / opus / high"; tapt "Done" exact; want "claude / opus / high"
+want "claude / default / auto"; tapt "claude / default / auto"; want "Fable"; want "Effort"; shot 05-models; tapt "Opus 5.5"; want "Next"; tapt "Set" exact; gone "Cancel" exact; want "Opus 5.5"
 tapt "More" exact; want "Archive"; shot 06-threadmenu; back
 # settle from the strip: the row goes under Settled, then back
 tapt "Settle" exact; want "Unsettle"; gohome; want "Settled 1"; gone "Fix the ecc83 board"; tapt "Settled 1"; want "Fix the ecc83 board"; shot 06b-settled; tapt "Fix the ecc83 board"; tapt "Unsettle" exact; want "Settle"

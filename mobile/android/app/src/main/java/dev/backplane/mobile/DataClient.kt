@@ -2234,6 +2234,20 @@ object DataClient {
     /** A model and its agent in one request: the same agent takes the model for its next turn, another one is a switch between turns (the hub refuses it
      *  while a turn runs, and its words are the error). Effort and account stay the hub's to settle, as with the full picker's presses. */
     suspend fun switchModel(tid: String, provider: String, model: String) { call("thread.model", JSONObject().put("thread", tid).put("provider", provider).put("model", model)).optJSONObject("thread")?.let { upsert(parseThread(it)) } }
+    /** The full picker's answer: every agent with its models, what is in force and the stars (ModelDeck.kt). Asking changes nothing. */
+    suspend fun modelDeck(thread: String?, choice: DNewThreadChoice = DNewThreadChoice()): ModelDeck {
+        val p = choice.into(JSONObject()); if (thread != null) p.put("thread", thread)
+        return parseDeck(call("thread.picker", p).getJSONObject("picker"))
+    }
+    /** The picker's Set: agent, model, effort, speed and approvals in one request. An older hub takes the agent and its model in one, and then the rest. */
+    suspend fun setModel(tid: String, deck: ModelDeck, to: DeckPick) {
+        val steps = deck.steps(to)
+        if (steps.isNotEmpty() && has("modelSet")) {
+            val p = JSONObject().put("thread", tid); deck.request(to).forEach { (k, v) -> p.put(k, v) }
+            call("thread.model", p).optJSONObject("thread")?.let { upsert(parseThread(it)) }
+        } else for ((action, value) in steps) { if (action == "switch") switchModel(tid, to.provider, value) else pick(tid, action, value) }
+        if (to.provider == deck.now.provider && to.account != deck.now.account) pick(tid, "account", to.account)
+    }
     // the starred models as last listed, by whose models a thread runs on: this hub's, or the linked machine's it lives on (`<link>~<id>`)
     private val favorites = HashMap<String, List<DFavorite>>()
     private fun modelsPlace(tid: String) = usingKey + "|" + if ('~' in tid) tid.substringBefore('~') else ""
@@ -2312,7 +2326,17 @@ object DataClient {
     /** `mark`: the short name of the linked machine a bot or room is on ("" for this hub's own) */
     /** `delete`: the hub offers Delete bot for it (a bot of this hub that is not the uberbot). */
     /** `look` (0..72) and `color` ("#rrggbb", "" the coat's own): its cat (feature cats). */
-    data class Bot(val id: String, val name: String, val thread: String, val uber: Boolean, val mark: String = "", val note: String = "", val delete: Boolean = false, val look: Int = 0, val color: String = "", val ask: Ask = Ask())
+    data class Bot(val id: String, val name: String, val thread: String, val uber: Boolean, val mark: String = "", val note: String = "", val delete: Boolean = false, val look: Int = 0, val color: String = "", val ask: Ask = Ask(), val work: Work = Work(),
+        /** who does its long work: "coordinator" hands it to threads of its own, "worker" does it in its chat; "" for a linked machine's bot or an older hub */
+        val mode: String = "")
+    /** The threads a bot owns, as the hub lists them under it (`bots.list` `work`, docs/BOT-THREADS.md): `few` show, `more` on a press; `key` is what its fold is kept by. */
+    data class Work(val rows: List<DSecRow> = emptyList(), val few: Int = 0, val more: Int = 0, val key: String = "", val folded: Boolean = false, val running: Int = 0, val needs: Int = 0, val failed: Int = 0) {
+        /** the rows to draw; `all`: "n more" was pressed */
+        fun shown(all: Boolean) = if (all) rows else rows.take(few)
+        companion object {
+            fun of(o: JSONObject?) = if (o == null) Work() else Work(DSecRow.list(o.optJSONArray("rows")), o.optInt("few"), o.optInt("more"), o.optString("key"), o.optBoolean("folded"), o.optInt("running"), o.optInt("needs"), o.optInt("failed"))
+        }
+    }
     /** Delete bot's confirm as the hub words it (`ask`: the bot by name and what goes with it); empty from an older hub. */
     data class Ask(val title: String = "", val body: String = "", val yes: String = "")
     /** The open chat `open` after a home move: the same bot's thread on its new home (`<link>~<id>` there, or the plain id back here); null when it did not move. */
@@ -2342,7 +2366,7 @@ object DataClient {
     suspend fun loadBots() {
         val r = call("bots.list")
         open?.let { o -> bots.firstOrNull { it.thread == o }?.let { b -> openBot = b } }
-        val nextBots = r.optJSONArray("bots")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Bot(it.optString("id"), it.optString("name"), it.optString("thread"), it.optBoolean("uber"), it.optJSONObject("mark")?.optString("short") ?: "", it.optString("note"), it.optBoolean("delete"), it.optInt("look"), it.optString("color"), it.optJSONObject("ask")?.let { a -> Ask(a.optString("title"), a.optString("body"), a.optString("yes")) } ?: Ask()) } } ?: emptyList()
+        val nextBots = r.optJSONArray("bots")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map { Bot(it.optString("id"), it.optString("name"), it.optString("thread"), it.optBoolean("uber"), it.optJSONObject("mark")?.optString("short") ?: "", it.optString("note"), it.optBoolean("delete"), it.optInt("look"), it.optString("color"), it.optJSONObject("ask")?.let { a -> Ask(a.optString("title"), a.optString("body"), a.optString("yes")) } ?: Ask(), Work.of(it.optJSONObject("work")), it.optString("mode")) } } ?: emptyList()
         var changed = false
         if (nextBots != bots) { bots = nextBots; changed = true }
         // the uberbot's chat follows a home move: the same row, the same thread, now drawn from the machine that holds it
@@ -2365,6 +2389,8 @@ object DataClient {
         call(if (swarm) "swarm.post" else "room.post", p)
     }
     /** Delete bot (`bot.delete`; the row asked first): the hub stops its chat, and the list is read again. */
+    /** Who does its long work (`bot.mode`), and the list is read again. */
+    suspend fun botMode(bot: String, own: Boolean) { call("bot.mode", JSONObject().put("bot", bot).put("mode", if (own) "coordinator" else "worker")); loadBots() }
     suspend fun botDelete(bot: String) { call("bot.delete", JSONObject().put("bot", bot)); loadBots() }
     /** Delete room (`room.delete`; the row asked first), and the list is read again. */
     suspend fun roomDelete(room: String) { call("room.delete", JSONObject().put("room", room)); loadBots() }

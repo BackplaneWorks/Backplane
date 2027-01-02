@@ -27,7 +27,7 @@ pub fn resolve<'a>(id: &str, thread: impl Fn(&str) -> Option<T<'a>>, project: im
     if id.is_empty() { return None }
     let t = thread(id)?;
     if t.deleted { return None }
-    if t.project.is_empty() || t.project == crate::sidebar::CHATS { return folder(t.worktree) }
+    if t.project.is_empty() || t.project == crate::sidebar::CHATS || t.project.starts_with("bot:") /* bots::own::PLACE */ { return folder(t.worktree) }
     let root = proj(t.project)?;
     if t.worktree.is_empty() { Some(root) } else { folder(t.worktree) }
 }
@@ -79,7 +79,7 @@ mod tests {
     }
     fn world() -> World { World {
         threads: vec![("t1", "p1", "", false), ("wt", "p1", "/p/.backplane/worktrees/w", false), ("gone", "p1", "", true), ("rm", "p2", "", false), ("badwt", "p1", "relative/wt", false),
-            ("priv", "", "/priv", false), ("chat1", crate::sidebar::CHATS, "/home/u/chats/chat1", false), ("privrel", "", "rel", false), ("privempty", "", "", false), ("badroot", "p3", "", false), ("nul", "p4", "", false)],
+            ("priv", "", "/priv", false), ("chat1", crate::sidebar::CHATS, "/home/u/chats/chat1", false), ("botw", "bot:b1", "/home/u/bots/b1/threads/botw", false), ("privrel", "", "rel", false), ("privempty", "", "", false), ("badroot", "p3", "", false), ("nul", "p4", "", false)],
         projects: vec![("p1", "/p", false), ("p2", "/q", true), ("p3", "", false), ("p4", "/a\0b", false), ("p5", "/five", false)] } }
     // law thread_folder_refuses_job: when the folder does not resolve, no job is scheduled whatever the job, thread or arguments
     #[test] fn thread_folder_refuses_job() {

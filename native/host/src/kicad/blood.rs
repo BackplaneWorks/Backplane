@@ -353,7 +353,7 @@ fn project_hash(canonical: &str) -> u64 {
 }
 
 const CLI: &str = "blood-kicad-cli";
-const SERVER: &str = "kicad-blood-ipc";
+pub(super) const SERVER: &str = "kicad-blood-ipc";
 /// Where the server reads KiCad's schema: it looks beside itself only on Linux.
 pub(super) const SCHEMA_ENV: &str = "KICAD_API_DESCRIPTOR";
 

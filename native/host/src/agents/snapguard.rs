@@ -171,7 +171,7 @@ impl Agents {
     ) -> Result<bool, String> {
         if crate::copy::on() || cwd.is_empty() { return Ok(true) }
         // a bot's own thread or a project-free Quick Chat works in its own folder, never blocked for git, never snapshotted
-        { let w = self.world().await; if w.bot_of.contains_key(th) || w.threads.get(th).is_some_and(|t| t.project == crate::sidebar::CHATS) { return Ok(true) } }
+        { let w = self.world().await; if w.bot_of.contains_key(th) || w.threads.get(th).is_some_and(|t| t.project == crate::sidebar::CHATS || crate::bots::own::owned(&t.project)) { return Ok(true) } }
         let git = tokio::select! {
             biased;
             _ = ends.stopped_since(stop_gen) => return Ok(false),
@@ -484,13 +484,18 @@ impl Agents {
         let open: Vec<String> = { let w = self.world().await; w.asks.iter().filter(|(_, a)| a.thread == th && a.tool == tool).map(|(i, _)| i.clone()).collect() };
         for id in open { let now = now_s(); let pend = self.pending_ev(th, 0, &id, now).await; self.commit_events(vec![json!({"$":"AskClosed","id":id,"answer":answer,"at":now}), pend]).await }
     }
+    /// The install did not go through (the password prompt was closed, say): the ask comes back, and its button with it, unless the thread works by now.
+    fn git_again_when_failed(self: &Arc<Self>, th: &str) {
+        let (me, th) = (self.clone(), th.to_string());
+        tokio::spawn(async move { if crate::settings::tools_install::failed("git").await && !me.is_stopped() && !me.world().await.running(&th) { me.git_missing(&th).await } });
+    }
     /// The person answered the Install Git ask.
     pub async fn git_answer(self: &Arc<Self>, ask: &str, th: &str, answer: &str) -> Result<(), String> {
         let now = now_s(); let pend = self.pending_ev(th, 0, ask, now).await;
         self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now}), pend]).await;
         if answer != GIT_YES { return Ok(()) }
         match crate::settings::onboard::install_tool(&self.hub, "git").await {
-            Ok(_) => self.guard_say(th, "info", "Installing Git. Setup's Design tools step shows how it goes; send your message again once it is done.".into()).await,
+            Ok(_) => { self.git_again_when_failed(th); self.guard_say(th, "info", "Installing Git. Setup's Design tools step shows how it goes; send your message again once it is done.".into()).await }
             Err(e) => self.guard_say(th, "error", format!("Git did not start installing: {e}. Install it from https://git-scm.com/downloads, then send your message again.")).await,
         }
         Ok(())

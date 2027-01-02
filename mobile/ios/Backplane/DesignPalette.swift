@@ -17,6 +17,8 @@ enum KitPalette {
     static let ground = KitTone(0xf1f0ec, 0x0d0f12, 0xf1f0ec, 0x000000)
     static let card = KitTone(0xffffff, 0x171b21, 0xffffff, 0x14171c)
     static let well = KitTone(0xe8e7e2, 0x222731, 0xe8e7e2, 0x222731)
+    /// Stands on a well: the chosen part of a switch. Lighter than the well in both looks.
+    static let raised = KitTone(0xffffff, 0x3d4655, 0xffffff, 0x4a5466)
     static let hairline = KitTone(0xdedcd5, 0x2a303a, 0x72777f, 0x8a93a3)
     // text and symbols
     static let ink = KitTone(0x1b1d21, 0xe6e9ee, 0x000000, 0xffffff)

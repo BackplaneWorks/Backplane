@@ -156,7 +156,7 @@ struct SettingsChoice<V: Hashable>: View {
                     Text(o.label).font(Kit.TypeRole.detail.weight(on ? .semibold : .medium))
                         .foregroundStyle(on ? Kit.ink : Kit.secondary).lineLimit(1).fixedSize()
                         .padding(.horizontal, Kit.Space.small).frame(maxWidth: .infinity, minHeight: Kit.touch)
-                        .background { if on { Capsule().fill(Kit.card).padding(3).matchedGeometryEffect(id: "on", in: space) } }
+                        .background { if on { Capsule().fill(Kit.raised).padding(3).matchedGeometryEffect(id: "on", in: space) } }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

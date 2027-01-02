@@ -36,7 +36,8 @@ the run, with the reason, when one of these does not hold:
 
 `plan`, `author` and `check` are short and have small runners of their own (`backplane-light`, two), so they never wait behind a build. `browser-e2e.yml`,
 `e2e-sizes.yml`, `studio-live-e2e.yml` and `windows-install.yml` name the fleet's labels themselves, and every job of theirs carries the same trust
-condition in its `if`. `e2e-macos.yml`, `windows-debug.yml` and `windows-rc.yml` start by hand from main.
+condition in its `if`. `e2e-macos.yml`, `windows-debug.yml` and `windows-rc.yml` start by hand from main
+(a release or nightly run also starts `windows-rc.yml` for its Windows smoke and waits for it: [release-runners.md](release-runners.md)).
 
 **What still touches a GitHub-hosted runner here:** the untrusted half of `ci.yml`. A fork's or a bot's pull request gets `plan`, `ios` and `check` on
 GitHub's image for the seconds it takes them to fail. Nothing of it is tested until somebody here has read it and pushed it from a branch of this repository.
@@ -321,6 +322,7 @@ python3 test/update/mac_dmg_test.py             # macOS DMG smoke test guard-exi
 sh test/runner-guard.sh                         # 177 cases against runner-guard.sh, and runner-guard.ps1 when pwsh is installed
 bash test/ci/ci_plan_test.sh                    # stacks and routing, forks and bots included
 python3 test/ci/ios_keep_test.py                # when a green ios outlives a rebase, and when it must not
+python3 test/ci/ci_check_test.py                # the last job `check`: green only when every job passed or had a reason to skip
 bash test/ci/runner_setup_test.sh               # the three setup scripts' dry runs, the job-completed hook
 bash test/ci/ios_stack_check_test.sh            # a simulator that stops answering: ended, one more try, never a pass
 bash test/ci/testflight_test.sh                 # the upload path with stand-ins for Xcode and App Store Connect

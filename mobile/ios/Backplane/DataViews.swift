@@ -392,6 +392,7 @@ struct DataThreadsView: View {
     @State private var renamingGroup: String?
     @State private var newGroupFor: String?     // a project key: New group… asks the group's name
     @State private var groupTitle = ""
+    @State private var workAll: Set<String> = [] // the bots whose "n more" was pressed
     @State private var treeOpen = Set(UserDefaults.standard.stringArray(forKey: "data.tree.open") ?? []) // parents whose subthreads show
     @State private var flash = ""   // the project a link just opened
 
@@ -1326,16 +1327,27 @@ struct DataThreadsView: View {
 
     /// A bot's row: its cat in a column every bot shares (Bub's is larger, the names still line up), the name on a line of its own and, under it,
     /// the status and the machine. A long name or note never pushes the other off the row.
-    private func catRow(_ b: DBot) -> some View {
+    /// (a tap gesture, not a button: the row it sits in is one)
+    private func workFold(_ w: DBotWork) -> some View {
+        Image(systemName: w.folded ? "chevron.right" : "chevron.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.faint)
+            .frame(width: 44, height: 44).contentShape(Rectangle()).padding(.trailing, -16)
+            .highPriorityGesture(TapGesture().onEnded { Task { await client.rowAct("project-fold", w.key) } })
+            .accessibilityElement().accessibilityLabel(streamed(Tr.t(w.folded ? "Show" : "Hide"))).accessibilityAddTraits(.isButton).accessibilityIdentifier("data.bot.fold." + w.key)
+    }
+    /// `fold`: with the chevron over the threads it owns. Folded away, they still say that one asks, failed or works.
+    private func catRow(_ b: DBot, fold: Bool = false) -> some View {
         let st = botStatusInfo(b)
-        return crewLine(name: b.name, strong: b.uber, status: Tr.t(st.word), color: st.tone == "dim" ? BackplaneDesign.dim : botToneColor(st.tone),
+        let away = fold && b.work?.folded == true ? b.work : nil
+        let word = (away?.needs ?? 0) > 0 ? Tr.t("Needs you") : (away?.failed ?? 0) > 0 ? Tr.t("Failed") : (away?.running ?? 0) > 0 ? Tr.ios_sections_running(n: away?.running ?? 0) : Tr.t(st.word)
+        let color = (away?.needs ?? 0) + (away?.failed ?? 0) > 0 ? BackplaneDesign.bad : (away?.running ?? 0) > 0 ? BackplaneDesign.accent : st.tone == "dim" ? BackplaneDesign.dim : botToneColor(st.tone)
+        return crewLine(name: b.name, strong: b.uber, status: word, color: color, work: fold ? b.work : nil,
                         // a bot whose machine does not answer: the hub's word for it (asleep, unreachable) stands alone, with no second "away" beside the machine
                         machine: b.mark.map { dAway($0.short, $0.away && b.note.isEmpty) } ?? "") {
             if client.has("cats") { DBouncingBotCat(client: client, look: b.look, color: b.color, size: b.uber ? 40 : 32, bouncing: botNeeds(b)) }
             else { Text(verbatim: "@").dmono(17, bold: true).foregroundStyle(BackplaneDesign.accent) }
         }
     }
-    @ViewBuilder private func crewLine<Icon: View>(name: String, strong: Bool = false, status: String, color: Color = BackplaneDesign.dim, machine: String, @ViewBuilder icon: () -> Icon) -> some View {
+    @ViewBuilder private func crewLine<Icon: View>(name: String, strong: Bool = false, status: String, color: Color = BackplaneDesign.dim, work: DBotWork? = nil, machine: String, @ViewBuilder icon: () -> Icon) -> some View {
         if dense {
             // one line: the name, then what it does. In the narrow sidebar a bot at rest has its name alone, for the eye
             let rest = [status, machine].filter { !$0.isEmpty }.joined(separator: " · ")
@@ -1346,6 +1358,7 @@ struct DataThreadsView: View {
                 if !rest.isEmpty, role != .sidebar || color != BackplaneDesign.dim {
                     Text(rest).dui(12).foregroundStyle(color).lineLimit(1).truncationMode(.tail).layoutPriority(role == .sidebar ? 0 : 1)
                 }
+                if let work { workFold(work) }
             }.padding(.horizontal, 12).frame(minHeight: 44).contentShape(Rectangle())
                 .accessibilityElement(children: .ignore).accessibilityLabel(streamed(name)).accessibilityValue(streamed(rest))
         } else { HStack(spacing: 12) {
@@ -1361,12 +1374,26 @@ struct DataThreadsView: View {
                 }
             }
             Spacer(minLength: 0)
-            Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.faint)
+            if let work { workFold(work) } else { Image(systemName: "chevron.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(BackplaneDesign.faint) }
         }.padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 58).contentShape(Rectangle()) }
     }
-    private func botRow(_ b: DBot) -> some View {
+    /// A bot's row and, under it, the threads it owns: a project's thread rows, folded by the chevron at its end (the hub keeps the fold, as a project's).
+    @ViewBuilder private func botRow(_ b: DBot) -> some View {
+        botLine(b)
+        if let w = b.work {
+            let all = workAll.contains(b.id)
+            ForEach(w.shown(all: all)) { t in DataSectionThread(r: t, indent: dense ? 16 : 44, owned: true) { path.append($0) }.farHide(t, client).rowSwipes(t, client).modifier(openRow(t.nav, BackplaneDesign.background)) }
+            if w.more > 0 {
+                Button { if all { workAll.remove(b.id) } else { workAll.insert(b.id) } } label: {
+                    Text(all ? Tr.t("Show fewer") : Tr.web_bots_more(n: String(w.more))).dmono(11).foregroundStyle(BackplaneDesign.faint)
+                        .padding(.leading, dense ? 44 : 72).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain).dataRow(BackplaneDesign.background).accessibilityIdentifier("data.bot.more." + b.id)
+            }
+        }
+    }
+    private func botLine(_ b: DBot) -> some View {
         Button { path.append(b.thread) } label: {
-            catRow(b)
+            catRow(b, fold: true)
         }.buttonStyle(.plain).modifier(openRow(b.thread, BackplaneDesign.panel)).accessibilityIdentifier("data.bot." + b.id)
             // Delete bot (a long press on a bot the hub offers it for): asked first, then `bot.delete`
             .contextMenu { if b.delete { Button(Tr.t("Delete bot"), systemImage: "trash", role: .destructive) { botDelete = b } } }
@@ -1615,7 +1642,9 @@ struct DataNewThreadSheet: View {
     @State private var choice = DNewThreadChoice()
     @State private var chip = ""
     @State private var approval = "" // the approval level it starts with, the hub's word
-    @State private var picking = false
+    /// The picker, on the page named ("": the agent's). One value for both: a sheet shown by a flag was built with the page from before the tap.
+    private struct Picking: Identifiable { let id: String }
+    @State private var picking: Picking?
     // a thread can start with pictures or videos, as a reply carries them: Attach (a photo/video, or one taken now) and Draw, sent with the first message
     @State private var pending: [Data] = []
     @State private var pendingVideos: [URL] = []
@@ -1690,7 +1719,7 @@ struct DataNewThreadSheet: View {
             HStack(spacing: 6) {
                 if client.has("picker") {
                     let pv = choice.provider.flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
-                    Button { picking = true } label: {
+                    Button { picking = Picking(id: "") } label: {
                         HStack(spacing: 6) {
                             if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
                             Text(chip.isEmpty ? " " : chip).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1)
@@ -1713,14 +1742,14 @@ struct DataNewThreadSheet: View {
                 startButton
             }
             if !approval.isEmpty {
-                Button { picking = true } label: { Text(Tr.native_thread_permissions_current(mode: Tr.t(approval))).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
+                Button { picking = Picking(id: DataPickerSheet.more) } label: { Text(Tr.native_thread_permissions_current(mode: Tr.t(approval))).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
                     .buttonStyle(.plain).accessibilityIdentifier("data.thread.new.approval")
             }
             Spacer(minLength: 0)
         }
         .padding(14).background(BackplaneDesign.panel)
         .presentationDetents([.medium, .large]).dataSheet()
-        .sheet(isPresented: $picking) { DataPickerSheet(client: client, thread: nil, choice: $choice) }
+        .sheet(item: $picking) { DataPickerSheet(client: client, thread: nil, choice: $choice, start: $0.id) }
         .fullScreenCover(isPresented: $drawing) { DataPadView { add([$0]) } }
         .photosPicker(isPresented: $photoLibrary, selection: $picked, maxSelectionCount: max(1, 4 - pending.count - pendingVideos.count), matching: .any(of: [.images, .videos]))
         .fullScreenCover(isPresented: $camera) { DCamera { d in camera = false; if let d { add([d]) } }.ignoresSafeArea() }
@@ -2428,6 +2457,7 @@ struct DataThreadView: View {
     @State private var renaming: DThread?
     @State private var deleting: DThread?
     @State private var modelSheet = false
+    @State private var modelPlace = ModelPlace() // the composer's model on this page, where the picker stands on a large screen
     @State private var noChoice = DNewThreadChoice()
     @State private var openRuns: Set<String> = []
     @State private var splitRuns: Set<String> = [] // every run opened on this visit (DataFold.rows)
@@ -2541,6 +2571,14 @@ struct DataThreadView: View {
     private var projectRoute: DProjectRoute? {
         guard let t = thread else { return nil }
         return client.projectRoute(t.project, history: t.history)
+    }
+    /// What the line under the title leads up to: the bot whose own thread this is (its chat), else the project's page.
+    private var upTo: (title: String, label: String, open: () -> Void)? {
+        if let o = thread?.bot, !o.isEmpty, let b = client.bots.first(where: { $0.id == o && !$0.thread.isEmpty }) {
+            return (b.name, b.name, { client.linkTarget = DLinkTarget(kind: .thread, id: b.thread) })
+        }
+        guard let route = projectRoute, let openProj = onOpenProject else { return nil }
+        return (route.title, Tr.t("Open project home") + ": " + route.title, { openProj(route) })
     }
     /// Buy it: the hub makes the buy thread, which opens (as a link to it would)
     private func startBuy() {
@@ -2945,16 +2983,16 @@ struct DataThreadView: View {
     /// Under the title: the project (at least `project` wide, 0 without it), the state, the connection and the plan.
     private func threadStatusLine(_ t: DThread, project: CGFloat, model: Bool = false) -> some View {
         HStack(spacing: 5) {
-            if project > 0, let route = projectRoute, let openProj = onOpenProject {
-                Button { openProj(route) } label: {
+            if project > 0, let up = upTo {
+                Button(action: up.open) {
                     HStack(spacing: 2) {
-                        Text(route.title).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1).truncationMode(.tail)
+                        Text(up.title).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.accent).lineLimit(1).truncationMode(.tail)
                             .frame(idealWidth: project.isFinite ? project : nil)
                         Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(BackplaneDesign.accent.opacity(0.75))
                     }.dTapArea(height: 14)
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(streamed(Tr.t("Open project home") + ": " + route.title))
+                .accessibilityLabel(streamed(up.label))
                 .accessibilityIdentifier("data.thread.project")
                 Text("·").dui(11).foregroundStyle(BackplaneDesign.faint)
             }
@@ -3081,7 +3119,7 @@ struct DataThreadView: View {
         }
         .sheet(isPresented: $finding) { DataFindInThread(client: client, thread: id) { m in finding = false; findGo = m } }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting, deleted: { dismiss() }))
-        .sheet(isPresented: $modelSheet) { DataPickerSheet(client: client, thread: id, choice: $noChoice) })
+        .modifier(ModelPicker(client: client, thread: id, open: $modelSheet, choice: $noChoice, place: modelPlace)))
     }
 
     var body: some View {
@@ -3136,7 +3174,7 @@ struct DataThreadView: View {
         #if DEBUG
         // BACKPLANE_SHOW: picker, fold (either, comma-separated)
         let show = ProcessInfo.processInfo.environment["BACKPLANE_SHOW"] ?? ""
-        if show.contains("picker") { modelSheet = true }
+        if show.contains("picker") { Task { while chip.isEmpty || modelPlace.rect.isNull { try? await Task.sleep(for: .seconds(0.3)) }; try? await Task.sleep(for: .seconds(2)); modelSheet = true } } // (once the model it stands at is drawn)
         if show.contains("fold") { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { for r in DataFold.rows(client.entries[id] ?? [], running: false) { if case .fold(let f) = r { openRuns.insert(f.id) } } } }
         #endif
     }
@@ -3354,7 +3392,7 @@ struct DataThreadView: View {
     }
     /// A tap opens the full picker; held, the favorites come up under the same finger (FavoriteModelsMenu.swift).
     private func modelChip(_ drawn: AnyView, square: Bool = false) -> FavoriteModelsChip {
-        FavoriteModelsChip(client: client, thread: id, drawn: drawn, square: square, full: { modelSheet = true }, said: { notice = $0 })
+        FavoriteModelsChip(client: client, thread: id, drawn: drawn, square: square, full: { modelSheet = true }, said: { notice = $0 }, place: modelPlace)
     }
     private var draftBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty && !photos.busy && !hasSelection }
     /// The mic and Send (Stop while a turn runs and there is nothing to send), as icons; a command's or the plan's Send has its word.

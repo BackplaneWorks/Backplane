@@ -160,7 +160,10 @@ fn plan_inner(f: &Fold, at: u64, id: &Value, method: &str, p: &Value, cx: &Ctx) 
             if !f.threads.get(&th).map_or(false, |t| t.pinned) && !f.nav(&th).pinned.is_empty() { ev.push(json!({"$":"ThreadOrdered","id":th,"section":"pinned","key":"","at":at})) }
             done(ev, id) }
         "thread.unpin" => done(vec![json!({"$":"ThreadPinned","id":th,"pinned":false,"at":at})], id),
-        "thread.unarchive" => done(vec![json!({"$":"ThreadArchived","id":th,"archived":false,"at":at})], id),
+        // (Archive settles: what brings the thread back undoes that too)
+        "thread.unarchive" => { let mut ev = vec![json!({"$":"ThreadArchived","id":th,"archived":false,"at":at})];
+            if f.threads.get(&th).is_some_and(|t| t.forced == 1 || t.settled_at > t.unsettled_at) { ev.push(json!({"$":"ThreadUnsettled","id":th,"at":at})) }
+            done(ev, id) }
         // a rename: the title trimmed; a blank one changes nothing (Rename.changes)
         "thread.rename" => { let t = s(p, "title", ""); let t = t.trim(); done(if t.is_empty() || th.is_empty() { vec![] } else { vec![json!({"$":"ThreadRenamed","id":th,"title":t,"at":at}), json!({"$":"SettingSet","key":format!("title.person.{th}"),"value":"1","at":at})] }, id) } // the person's own title: no titler replaces it
         "thread.delete" => {
@@ -275,8 +278,7 @@ fn plan_inner(f: &Fold, at: u64, id: &Value, method: &str, p: &Value, cx: &Ctx) 
         }
         // the speed dial (agents/speed.rs): "" Normal, "fast", "ultrafast"; kept per thread, a turn runs it only where the thread's model takes it
         "thread.speed" => {
-            let v = s(p, "speed", ""); let v = if crate::agents::speed::MODES.contains(&v.as_str()) { v } else { String::new() };
-            done(vec![json!({"$":"SettingSet","key":format!("speed.{th}"),"value":v,"at":at})], id)
+            done(vec![json!({"$":"SettingSet","key":format!("speed.{th}"),"value":speed_of(&s(p, "speed", "")),"at":at})], id)
         }
         "thread.provider" => switch(f, at, id, p, cx, false),
         "fallback.switch" => switch(f, at, id, p, cx, true),
@@ -408,6 +410,15 @@ fn hold(f: &Fold, th: &str, at: u64) -> Vec<Value> {
     if !running(f, th) && waits(f, th) && f.setting(&format!("thread.config.hold.{th}")) != "on" { vec![json!({"$":"SettingSet","key":format!("thread.config.hold.{th}"),"value":"on","at":at})] } else { vec![] }
 }
 
+/// The effort and the speed a request names beside its model (a picker's Set: all of it in one commit); what it leaves out stays as it is.
+fn effort_and_speed(th: &str, provider: &str, model: &str, p: &Value, at: u64) -> Vec<Value> {
+    let mut ev = vec![];
+    if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(provider, model, e),"at":at})) }
+    if let Some(v) = p.get("speed").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("speed.{th}"),"value":speed_of(v),"at":at})) }
+    ev
+}
+fn speed_of(v: &str) -> &str { if crate::agents::speed::MODES.contains(&v) { v } else { "" } }
+
 /// Hub.modes: what the request leaves out stays as it is.
 fn modes(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
     let th = s(p, "thread", ""); let t = f.threads.get(&th).cloned().unwrap_or_default();
@@ -416,6 +427,7 @@ fn modes(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
     let mut ev = vec![json!({"$":"ModesSet","id":th,"runtime":runtime_of(&s(p, "runtime", &rt)),"interaction":if s(p, "interaction", &im) == "plan" { "plan" } else { "default" },"model":model,"at":at})];
     if p.get("interaction").is_some() && !f.setting(&format!("plan.once.{th}")).is_empty() { ev.push(json!({"$":"SettingSet","key":format!("plan.once.{th}"),"value":"","at":at})) }
     if p.get("model").is_some() { ev.extend(hold(f, &th, at)) }
+    ev.extend(effort_and_speed(&th, &t.provider, ev[0]["model"].as_str().unwrap_or(""), p, at));
     // a turn keeps the mode it was started with: tightened while one runs, the thread says so. Loosened, nothing the person fears happens meanwhile
     let to = ev[0].clone(); let tighter = freedom(to["runtime"].as_str().unwrap_or("")) < freedom(&rt) || (to["interaction"] == "plan" && im != "plan");
     if tighter && t.turn == "running" { ev.push(mode_note(&th, at, f.n(), NEXT_TURN)) }
@@ -543,12 +555,13 @@ fn cancel_buy(f: &Fold, at: u64, id: &Value, th: &str, p: &Value, cb: &CancelBuy
 fn fork(f: &Fold, at: u64, id: &Value, src: &str, cx: &Ctx) -> Option<Plan> {
     let Some(t) = f.threads.get(src) else { return Some(Plan { events: vec![], reply: err(id, "no such thread"), stop: None, wt: None, scratch: None, chat: None, act: None }) };
     let n = f.n(); let th = hub_id("t", at, n);
-    let scratch = t.project == "scratch"; let chat = t.project == crate::sidebar::CHATS; let root = f.projects.get(&t.project).map(|x| x.root.clone()).unwrap_or_default();
-    let env = if scratch || chat || t.worktree.is_empty() { "local" } else { "worktree" };
+    let scratch = t.project == "scratch"; let chat = t.project == crate::sidebar::CHATS; let owned = crate::bots::own::owned(&t.project) && !t.worktree.is_empty(); let root = f.projects.get(&t.project).map(|x| x.root.clone()).unwrap_or_default();
+    let env = if scratch || chat || owned || t.worktree.is_empty() { "local" } else { "worktree" };
     let why = format!("This thread is a fork of \"{}\" ({src}). You continue its work from where it stands; its conversation so far, oldest first:", t.title);
     let model = crate::settings::models::sanitize_model_now(&t.provider, &t.model);
     let wt_dir = if scratch { format!("{root}/{th}") }
         else if chat { if f.chats_root.is_empty() { format!("chats/{th}") } else { format!("{}/{th}", f.chats_root) } }
+        else if owned { std::path::Path::new(&t.worktree).with_file_name(&th).to_string_lossy().into_owned() } // a folder of its own beside it (bots/own.rs)
         else { String::new() };
     let mut ev = vec![
         json!({"$":"ThreadCreated","id":th,"project":t.project,"title":format!("Fork: {}", t.title),"env":env,"branch":"","worktree":wt_dir,"provider":t.provider,"model":model,"at":at})];
@@ -564,7 +577,7 @@ fn fork(f: &Fold, at: u64, id: &Value, src: &str, cx: &Ctx) -> Option<Plan> {
     if !scratch && !chat && t.worktree.is_empty() {
         ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("g", at, n),"tone":"info","kind":"git","summary":format!("working in the project folder with \"{}\" (no worktree of its own): its edits change the same files", t.title),"at":at}));
     }
-    let wt = (!scratch && !chat && !t.worktree.is_empty()).then(|| (th.clone(), root, "fork".to_string(), src.to_string(), Default::default()));
+    let wt = (!scratch && !chat && !owned && !t.worktree.is_empty()).then(|| (th.clone(), root, "fork".to_string(), src.to_string(), Default::default()));
     Some(Plan { events: ev, reply: made(id, &th), stop: None, wt, scratch: scratch.then(|| th.clone()), chat: chat.then(|| th.clone()), act: None })
 }
 
@@ -592,11 +605,11 @@ fn switch(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, auto: bool) -> Opt
     if from == to {
         let mut ev = vec![];
         if let Some(m) = p.get("model").and_then(Value::as_str).filter(|m| f.threads.get(&th).map_or(false, |t| t.model != *m)) {
-            let mut q = json!({"thread": th, "model": m}); if let Some(o) = p.as_object() { for (k, v) in o { if k != "provider" && k != "effort" { q[k] = v.clone() } } }
+            let mut q = json!({"thread": th, "model": m}); if let Some(o) = p.as_object() { for (k, v) in o { if k != "provider" && k != "effort" && k != "speed" { q[k] = v.clone() } } }
             if let Some(pl) = modes(f, at, id, &q) { ev.extend(pl.events.into_iter().filter(|e| e["$"] == "ModesSet")) }
         }
         let now = if p.get("model").is_some() { model.clone() } else { f.threads.get(&th).map(|t| t.model.clone()).unwrap_or_default() };
-        if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(&to, &now, e),"at":at})) }
+        ev.extend(effort_and_speed(&th, &to, &now, p, at));
         ev.extend(hold(f, &th, at));
         return done(ev, id)
     }
@@ -606,7 +619,11 @@ fn switch(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, auto: bool) -> Opt
     let mut ev: Vec<Value> = vec![];
     for (m, _) in f.queue(&th) { if m.starts_with("handoff:switch:") { ev.push(json!({"$":"QueueRemoved","thread":th,"msg":m,"at":at})) } }
     ev.push(json!({"$":"ProviderSet","id":th,"provider":to,"model":model,"at":at}));
-    if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(&to, &model, e),"at":at})) }
+    ev.extend(effort_and_speed(&th, &to, &model, p, at));
+    // the approval level picked with it, in the same commit
+    if let (Some(rt), Some(t)) = (p.get("runtime").and_then(Value::as_str), f.threads.get(&th)) {
+        ev.push(json!({"$":"ModesSet","id":th,"runtime":runtime_of(rt),"interaction":if t.interaction.is_empty() { "default" } else { &t.interaction },"model":model,"at":at}))
+    }
     // what `to` has not seen, less Backplane's own switch notes ("Now on codex"): going back to the agent whose session the thread holds, with nothing
     // done meanwhile, resumes that session with no handoff
     let missed_es: Vec<Line> = if seen == 0 {

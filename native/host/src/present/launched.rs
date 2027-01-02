@@ -255,7 +255,9 @@ where
             Some(v) if v.project != rec.project_id || !v.name.trim().is_empty() => v.name.trim(),
             _ => rec.project_name.trim(),
         };
-        let label = pill_label(project_name, title, tid, &rec.machine);
+        // a bot's own thread stands in that bot's chat: its title is enough (docs/BOT-THREADS.md)
+        let place = if crate::state::botplace::owned(project_id) { "" } else { project_name };
+        let label = pill_label(place, title, tid, &rec.machine);
         let url = format!("backplane://thread/{tid}");
         let mut obj = json!({
             "threadId": tid,
@@ -280,6 +282,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_bots_own_thread_is_named_by_its_title_alone() {
+        let raw = json!([{"threadId":"t9","projectId":"bot:b1","projectName":"Bub","title":"Three stays in Lisbon","at":1}]).to_string();
+        let items = for_entry(&raw, "", &[], |_| Some(Live { title: String::new(), project: "bot:b1".into(), name: String::new() }));
+        assert_eq!((items.len(), items[0]["label"].as_str()), (1, Some("Three stays in Lisbon")), "{items:?}");
+    }
     use crate::model::Row;
 
     fn msg(seq: u64, thread: &str, id: &str, role: &str, akind: &str, text: &str) -> Row {

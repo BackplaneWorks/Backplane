@@ -70,7 +70,7 @@ struct DataSettingsView: View {
             approvalcards: client.has("approvalcards"),
             sandbox: client.has("sandbox"),
             cats: client.has("cats"),
-            hasDeletableBots: client.bots.contains(where: { $0.delete }),
+            hasDeletableBots: client.bots.contains(where: { $0.delete || !$0.mode.isEmpty }),
             voice: client.has("voice"),
             ring: client.has("ring"),
             machines: client.has("machines"),

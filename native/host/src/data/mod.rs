@@ -32,7 +32,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms", "boxSelect", "agentActivity", "textMarks"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms", "boxSelect", "agentActivity", "textMarks", "modelSet"];
 /// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
 /// none: no bot, or no machine waiting for the person's yes or not-now.
 async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
@@ -470,7 +470,7 @@ pub(super) fn thread_json_batched_from_snap(hub: &Hub, id: &str, snap: &ThreadSn
     let runtime = st.map_or("", |s| s.runtime.as_str());
     let chip = st.map(|s| s.combo_short.as_str()).filter(|c| !c.is_empty()).map(str::to_string).unwrap_or_else(|| ext::chip(&t.provider, &model, effort));
     let mut row = json!({"id":id,"project":t.project,"title":t.title,"state":state,"updatedAt":ms(t.activity.max(t.created)),"pinned":pinned,"pinOrder":st.map_or(0, |s| s.pin_order),"settled":settled,"settledAt":settled_at,"archived":t.archived,
-        "provider":t.provider,"model":model,"effort":effort,"speed":st.map_or("", |s| s.speed.as_str()),"runtime":runtime,"chip":chip,"preview":preview,"waiting":waiting,"status":st.map_or("", |s| s.status.as_str()),"parent":st.map_or("", |s| s.parent.as_str()),"history":t.project == crate::sidebar::SCRATCH,"chat":t.project == crate::sidebar::CHATS,"swarm":st.map_or("", |s| s.swarm.as_str()),
+        "provider":t.provider,"model":model,"effort":effort,"speed":st.map_or("", |s| s.speed.as_str()),"runtime":runtime,"chip":chip,"preview":preview,"waiting":waiting,"status":st.map_or("", |s| s.status.as_str()),"parent":st.map_or("", |s| s.parent.as_str()),"history":t.project == crate::sidebar::SCRATCH,"bot":crate::bots::own::owner(&t.project).unwrap_or_default(),"chat":t.project == crate::sidebar::CHATS,"swarm":st.map_or("", |s| s.swarm.as_str()),
         "memory":crate::bots::recall::progress::shown(&hub.cfg.home, id).unwrap_or(Value::Null)});
     if let Some(at) = st.and_then(|s| s.chip_reset_at) { row["chipResetAt"] = json!(at) }
     if let Some(pm) = st.map(|s| &s.plan_mode) {
@@ -523,7 +523,7 @@ pub(super) fn thread_json_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap, asks
     // the picker's title says it all)
     let chip = if !s.combo_short.is_empty() { s.combo_short } else { ext::chip(&t.provider, &model, &s.effort) };
     let mut row = json!({"id":id,"project":t.project,"title":t.title,"state":state,"updatedAt":ms(t.activity.max(t.created)),"pinned":s.pinned,"pinOrder":s.pin_order,"settled":s.settled,"settledAt":s.settled_at,"archived":t.archived,
-        "provider":t.provider,"model":model,"effort":s.effort,"speed":s.speed,"runtime":s.runtime,"chip":chip,"preview":preview,"waiting":waiting,"status":s.status,"parent":s.parent,"history":t.project == crate::sidebar::SCRATCH,"chat":t.project == crate::sidebar::CHATS,"swarm":s.swarm,
+        "provider":t.provider,"model":model,"effort":s.effort,"speed":s.speed,"runtime":s.runtime,"chip":chip,"preview":preview,"waiting":waiting,"status":s.status,"parent":s.parent,"history":t.project == crate::sidebar::SCRATCH,"bot":crate::bots::own::owner(&t.project).unwrap_or_default(),"chat":t.project == crate::sidebar::CHATS,"swarm":s.swarm,
         // infinite context (bots/recall/progress.rs): how far its memory is written, the composer's bar; null for a thread without it
         "memory":crate::bots::recall::progress::shown(&hub.cfg.home, id).unwrap_or(Value::Null)});
     if let Some(at) = s.chip_reset_at { row["chipResetAt"] = json!(at) }
@@ -1935,7 +1935,7 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     let _alone = if client_id.is_empty() { None } else { Some(alone(sent_key(hub, thread, client_id)).await) };
     if !client_id.is_empty() { if let Some(e) = recalled(hub, thread, client_id) { return Ok(e) } }
     let far = machines::is_far(thread);
-    if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err("Images go to threads on this machine only.")) } }
+    if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err(crate::files::attach::IMAGES_HERE)) } }
     else if !hub.model().await.threads.get(thread).map_or(false, |t| !t.deleted) { return Err(err("unknown thread")) }
     if !far && !client_id.is_empty() { if let Some(e) = stored_entry(hub, thread, client_id).await { remember(hub, thread, client_id, &e); return Ok(e) } }
     let (meta, paths, taken) = store_attachments(hub, thread, attachments)?;
@@ -2814,7 +2814,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             let atts = p.get("attachments").filter(|a| a.as_array().map_or(false, |x| !x.is_empty())).cloned().unwrap_or(Value::Null);
             let has_text = !s(p, "text").trim().is_empty() || !atts.is_null();
             let far_proj = machines::is_far(project);
-            if far_proj && !atts.is_null() { return Err(err("Images go to threads on this machine only.")) }
+            if far_proj && !atts.is_null() { return Err(err(crate::files::attach::IMAGES_HERE)) }
             if has_text && !far_proj {
                 if let Some(why) = crate::settings::provider_notice::send_guard(hub).await {
                     return Err(no_provider_err(why));
@@ -3169,12 +3169,14 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
     // Bot.backend: per bot conversation, whether the turn now being written is the person's (the lines before this batch come from the model)
     let mut last_in: HashMap<String, crate::present::thread::Turnk> = HashMap::new();
     let mut viewed: Vec<(u64, String, String)> = vec![];
+    let mut rowed: HashSet<String> = HashSet::new();
     let mut allowances = HashSet::new();
     for (l, seq) in lines.iter().zip(start + 1..) {
         let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
         let opened = if s(&e, "$") == "AskClosed" { ask_opened(hub, s(&e, "id")) } else { None };
         let th = if matches!(s(&e, "$"), "ThreadCreated" | "ThreadRenamed" | "ThreadSettled" | "ThreadUnsettled" | "ThreadWoke" | "ThreadMerged" | "ThreadArchived" | "ThreadPinned" | "ThreadForked" | "ThreadProjectSet" | "ProviderSet" | "ModesSet" | "SessionSet" | "ThreadDeleted") { s(&e, "id") } else if let Some(o) = &opened { s(o, "thread") } else { s(&e, "thread") }.to_string();
         let mut entry: Option<Value> = None;
+        if matches!(s(&e, "$"), "ThreadCreated" | "ThreadRenamed" | "ThreadSettled" | "ThreadUnsettled" | "ThreadWoke" | "ThreadSnoozed" | "ThreadArchived" | "ThreadPinned" | "ThreadDeleted" | "ThreadProjectSet" | "TurnChanged" | "PendingChanged" | "AskOpened" | "AskClosed") { rowed.insert(if th.is_empty() { s(&e, "id").to_string() } else { th.clone() }); }
         // a subagent's view moves with its own log line, and with its thread's background rows and turn
         if s(&e, "$") == "ActivityLogged" { if let Some(of) = th.strip_prefix("@sub:") { for (sub, k) in subs.sub_views(of, Some(s(&e, "tone"))) { if !viewed.contains(&(sub, of.to_string(), k.clone())) { viewed.push((sub, of.to_string(), k)) } } } }
         // what waited began a turn of its own: whose it is stands on that row, which no client shows
@@ -3191,6 +3193,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             "LockChanged" => locks_moved = true,
             // the bots, the uberbot or where the home is changed (a home move): the phones read bots.list again, and an open chat of the uberbot follows it
             "BotSet" | "BotDeleted" | "UberSet" => bots_moved = true,
+            "SettingSet" if s(&e, "key").strip_prefix("sidebar.fold.").is_some_and(crate::bots::own::owned) || s(&e, "key").starts_with("bot.mode.") => bots_moved = true,
             "SettingSet" if matches!(s(&e, "key"), "home.moving" | "home.at" | crate::present::sections::SIDE_TABS | crate::present::sections::PANE_SHUT | crate::present::sections::PANE_SIZE) => bots_moved = true,
             // Usage polls have no thread id. Refresh only open composers, including an idle
             // thread whose provider just reported a new window after the previous one expired.
@@ -3349,6 +3352,8 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
         let subs_now = ext::work_now(hub, th).await;
         for sub in targets { out.push(d(sub, "work", json!({"thread":th,"subs":subs_now}))) }
     }
+    // a bot's own thread began, moved on, asked or left: the bot's row lists it (present/botwork.rs)
+    if !bots_moved && !lists.is_empty() && !rowed.is_empty() { let g = hub.model().await; bots_moved = rowed.iter().any(|t| g.threads.get(t).is_some_and(|x| crate::bots::own::owned(&x.project))) }
     if bots_moved { for &sub in &lists { out.push(d(sub, "bots", json!({}))) } }
     if locks_moved && !lists.is_empty() { let l = ext::locks_now(hub).await; for &sub in &lists { out.push(d(sub, "locks", json!({"locks":l}))) } }
     for r in &swarms { for &sub in &lists { out.push(d(sub, "swarm", json!({"room":r}))) } }

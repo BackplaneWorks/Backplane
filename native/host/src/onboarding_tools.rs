@@ -1,5 +1,5 @@
 //! Compact first-run inventory from the same probes and installers as Settings.
-use super::{btn, draft, freecad_row, install_progress, link, s, solidcraft_row, Facts, KICAD_STOCK};
+use super::{btn, draft, freecad_row, git_row, install_progress, link, s, solidcraft_row, Facts, KICAD_STOCK};
 use crate::files::kicad::install;
 use serde_json::{json, Value};
 
@@ -255,10 +255,21 @@ fn mechanical(f: &Facts, solid: bool) -> Value {
     tool
 }
 
+/// Git, only where it is missing, too old or silent. Every thread needs it, so it stands before the tools one can do without.
+fn git(f: &Facts) -> Option<Value> {
+    let row = git_row(f)?;
+    let state = match s(&f.installs["git"], "state") { "running" => "installing", "failed" => "failed", _ => "missing" };
+    let mut tool = item("git", "Git", "", state, s(&row, "note"), vec![]);
+    tool["buttons"] = row["buttons"].clone();
+    tool["progress"] = row["progress"].clone();
+    Some(tool)
+}
+
 pub(super) fn groups(f: &Facts, session: &Value) -> Value {
     let scan = read(f.info, "onboard.hardware");
+    let electronics: Vec<Value> = git(f).into_iter().chain([kicad(f,&scan,session,false),tscircuit(f,&scan),kicad(f,&scan,session,true)]).collect();
     json!([
-        {"id":"electronics","title":"Electronics","items":[kicad(f,&scan,session,false),tscircuit(f,&scan),kicad(f,&scan,session,true)]},
+        {"id":"electronics","title":"Electronics","items":electronics},
         {"id":"mechanical","title":"Mechanical CAD","items":[mechanical(f,true),mechanical(f,false)]}
     ])
 }
@@ -296,6 +307,27 @@ mod tests {
         assert_eq!(items[0]["version"], "10.99.0-bp.17.4");
         assert_eq!(items[2]["version"], "10.99.0-bp.18.1");
         assert!(items.iter().all(|t| t["state"] == "ready" && t["buttons"] == json!([])));
+    }
+
+    #[test]
+    fn git_is_the_first_tool_where_it_is_missing_and_nowhere_when_it_runs() {
+        let at = |checks: Value, installs: Value| {
+            let mut st = State::new();
+            st.settings.insert("onboard.checks".into(), checks.to_string());
+            let info = json!({"os":"linux","arch":"x64","onboard.installs":installs.to_string()});
+            groups(&Facts::of(&st, &info), &json!({}))[0]["items"].clone()
+        };
+        let t = &at(json!({"git":false}), json!({}))[0];
+        assert_eq!((&t["id"], &t["state"]), (&json!("git"), &json!("missing")));
+        assert!(s(t, "note").contains("agents do not start in a project"), "{t}");
+        assert_eq!(t["buttons"][0], btn("Install", "ob-install", "git", true));
+        assert_eq!(t["buttons"].as_array().unwrap().last().unwrap()["action"], "copy", "{t}");
+        let t = &at(json!({"git":false}), json!({"git":{"state":"running","note":"Starting.","progress":0.5}}))[0];
+        assert_eq!((&t["state"], &t["progress"]), (&json!("installing"), &json!(0.5)));
+        let t = &at(json!({"git":false}), json!({"git":{"state":"failed","note":"Request dismissed"}}))[0];
+        assert_eq!((&t["state"], &t["buttons"][0]), (&json!("failed"), &btn("Try again", "ob-install", "git", true)));
+        assert!(s(t, "note").contains("Request dismissed"), "{t}");
+        assert_eq!(at(json!({"git":true,"gitVersion":"2.51.0"}), json!({}))[0]["id"], "kicad");
     }
 
     #[test]

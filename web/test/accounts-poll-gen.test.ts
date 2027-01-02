@@ -75,6 +75,46 @@ function setupEnv() {
   };
 }
 
+describe("setup's Sign in", () => {
+  const panelOf = (page: unknown, view: () => unknown, act: (p: any) => unknown) => {
+    const acts: any[] = [];
+    const panel = new AccountsPanel({ page: async () => page as any, view: async () => view() as any, act: async (p) => { acts.push(p); return act(p) as any; } });
+    Object.defineProperty(panel.root, "isConnected", { configurable: true, get: () => true });
+    let seen = 0;
+    // the test page's elements take no keyboard
+    (Object.getPrototypeOf(panel.root) as any).focus ??= () => {};
+    (panel.root as any).scrollIntoView = () => { seen++; };
+    return { panel, acts, seen: () => seen };
+  };
+
+  test("adds an account where there is none, shows its step, and a second press starts no second one", async () => {
+    const env = setupEnv();
+    try {
+      const page = { own: [], providers: [{ provider: "codex", title: "Codex", add: "Add Codex account", accounts: [] }, { provider: "claude", title: "Claude", add: "Add Claude account", accounts: [] }] };
+      const r = panelOf(page, () => makeAccount("claude:n", true), () => makeAccount("claude:n", true));
+      await r.panel.begin("claude");
+      expect(r.acts).toEqual([{ provider: "claude", action: "add" }]);
+      expect(r.seen()).toBe(1);
+      expect(r.panel.root.querySelector('[data-testid="account-open-link"]')).toBeTruthy();
+      await r.panel.begin("claude");
+      expect(r.acts.length).toBe(1);
+      expect(r.seen()).toBe(2);
+      r.panel.dispose();
+    } finally { env.restore(); }
+  });
+
+  test("signs in the account that is waiting for it instead of making another", async () => {
+    const env = setupEnv();
+    try {
+      const page = { own: [], providers: [{ provider: "claude", title: "Claude", add: "Add Claude account", accounts: [{ id: "claude:d", label: "Default", email: "", state: "expired", line: "Signed out", open: true, bars: [] }] }] };
+      const r = panelOf(page, () => makeAccount("claude:d", false, [{ label: "Sign in", action: "signin" }]), () => makeAccount("claude:d", true));
+      await r.panel.begin("claude");
+      expect(r.acts).toEqual([{ profile: "claude:d", provider: "claude", action: "signin" }]);
+      r.panel.dispose();
+    } finally { env.restore(); }
+  });
+});
+
 describe("AccountsPanel poll lifecycle, return-to-page resume, and account-switch guards", () => {
   test("does not restart polling after dispose(), resumes polling on return via load(), pauses while hidden, and ignores late view replies", async () => {
     const env = setupEnv();

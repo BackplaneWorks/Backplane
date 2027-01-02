@@ -8,6 +8,13 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 
 pub const KEY: &str = "files.max.mb";
+/// Why a thread of a linked machine takes none.
+pub const IMAGES_HERE: &str = "Images go to threads on this machine only.";
+pub const FILES_HERE: &str = "Files go to threads on this machine only.";
+/// Why there is no folder for `thread`.
+pub fn no_folder(thread: &str) -> &'static str {
+    if crate::net::far::is(thread) { FILES_HERE } else { "No folder for this thread or project: unknown, deleted, removed or unavailable" }
+}
 pub const MB_DEFAULT: u64 = 512;
 pub const MB_CEILING: u64 = 4000;
 

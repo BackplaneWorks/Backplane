@@ -447,7 +447,7 @@ async fn resolve_local(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
             let unbound = g.threads.get(th).map_or(true, |t| {
                 t.deleted
                     || t.project.is_empty()
-                    || t.project == crate::sidebar::CHATS
+                    || t.project == crate::sidebar::CHATS || crate::bots::own::owned(&t.project)
                     || t.project == crate::sidebar::SCRATCH
                     || g.projects.get(&t.project).map_or(true, |p| p.removed || p.root.is_empty())
             }) || crate::data::bot_chat(th);

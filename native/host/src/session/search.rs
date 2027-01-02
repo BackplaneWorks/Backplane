@@ -84,6 +84,7 @@ fn place(projects: &HashMap<String, String>, pid: &str) -> String { if pid == cr
 fn place_of(st: &crate::state::State, pid: &str) -> String {
     if pid == crate::sidebar::SCRATCH { crate::sidebar::NO_PROJECT.to_string() }
     else if pid == crate::sidebar::CHATS { crate::sidebar::CHATS_TITLE.to_string() }
+    else if let Some(bot) = crate::state::botplace::place_name([st], pid) { bot }
     else { st.projects.get(pid).map(|p| p.title.clone()).unwrap_or_default() }
 }
 

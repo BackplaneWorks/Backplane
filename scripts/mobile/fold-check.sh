@@ -6,7 +6,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd); MAIN=${MAIN:-$(dirname "$(git -C "$(d
 . "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
 # DataModels.swift names types of these other pure (Foundation-only) files: they compile with it, nothing of the app's UI or socket does.
 # The sidebar's sections (DataSections.swift) sit beside their SwiftUI views, so stubs.swift stands in for the one type DataModels decodes.
-SRC="DataModels FavoriteModels FileFetch WireJSON Copyable DataFold TermModels Outbox ThreadGroups RefLinks DataLinkGrammar Tr TrCatalog"
+SRC="DataModels DataRows HomeModel SectionMenu SwarmModel FavoriteModels FileFetch WireJSON Copyable DataFold TermModels Outbox ThreadGroups RefLinks DataLinkGrammar Tr TrCatalog"
 $M "$MAC_HOST" "rm -rf $D && mkdir -p $D"; trap '$M "$MAC_HOST" "rm -rf $D"' EXIT
 RSYNC_RSH=$M rsync -a $(for f in $SRC; do for d in Backplane Shared; do [ -f "$ROOT/mobile/ios/$d/$f.swift" ] && printf '%s ' "$ROOT/mobile/ios/$d/$f.swift"; done; done) $ROOT/test/mobile/fold_labels.json $ROOT/test/mobile/thought_lines.json "$MAC_HOST":$D/
 $M "$MAC_HOST" "cd $D && cat > stubs.swift" <<'SW'

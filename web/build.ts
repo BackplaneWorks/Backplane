@@ -563,6 +563,8 @@ async function buildInto(outDir: string): Promise<void> {
   entrypoints.push(join(SRC_DIR, "usage-chart.ts"));
   // the favorites a long press on the composer's model shows: fetched once the page is idle
   entrypoints.push(join(SRC_DIR, "favorite-models-menu.ts"));
+  // the phone's full model picker: loaded when it first opens
+  entrypoints.push(join(SRC_DIR, "model-deck-sheet.ts"));
 
   // Pairing runs before the app loads and uses only literal t() calls in pair.ts.
   // KiCad Web Editor, Solid3D, and Terminal load lazily; build them with only their own i18n subset.

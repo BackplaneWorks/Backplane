@@ -22,6 +22,7 @@ impl Driver for CodexDriver {
         let mut extra = Self::extra(a);
         let dir = if !a.codex_home.is_empty() { std::path::PathBuf::from(&a.codex_home) } else { proc::run_dir(std::path::Path::new(&a.home)) };
         extra.extend(crate::mcpx::gen::codex_tool_limits(&a.mcp.codex_from, &dir));
+        if a.mcp.coordinates { extra = crate::mcpx::gen::codex_coordinates(extra, &dir); }
         let toml = c::profile_toml(&Self::args_in(a, &extra));
         let name = format!("bp-{}", proc::unique());
         let file = proc::RunFile::private_in(&dir, &format!("{name}.config.toml"), &toml).map_err(|e| format!("could not write Codex profile config: {e}"))?;

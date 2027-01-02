@@ -130,6 +130,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "badge.list"
         | "bot.cat"
         | "bot.delete"
+        | "bot.mode"
         | "bots.list"
         | "presence.get"
         | "bot.tasks.get"

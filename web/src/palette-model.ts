@@ -335,7 +335,7 @@ export function buildPaletteItems(state: PaletteState, labels: PaletteLabels = D
     const { urgency, want } = urgencyOf(th);
     out.push({
       label: th.title || "Untitled thread",
-      place: th.project === "chats" ? t("chats.title", "Chats") : th.project ? (projById.get(th.project) ?? "") : "",
+      place: th.project === "chats" ? t("chats.title", "Chats") : th.bot ? (state.bots.find((b) => b.id === th.bot)?.name ?? "") : th.project ? (projById.get(th.project) ?? "") : "",
       kind: "thread",
       urgency,
       want,

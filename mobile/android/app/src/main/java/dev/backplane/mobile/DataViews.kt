@@ -779,6 +779,7 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val prefs = remember { ctx.getSharedPreferences("data.ui", android.content.Context.MODE_PRIVATE) }
     var shut by remember { mutableStateOf(prefs.getStringSet("projects.shut", emptySet())!!.toSet()) }
+    var workAll by remember { mutableStateOf(emptySet<String>()) } // the bots whose "n more" was pressed
     var treeOpen by remember { mutableStateOf(prefs.getStringSet("tree.open", emptySet())!!.toSet()) } // parents whose subthreads show
     val termsOpen = LocalTermsOpen.current
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
@@ -1031,14 +1032,15 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                                 // the name keeps its width; a long note (a move that failed) takes what is left and is cut with an ellipsis, never the name
                                                 Text(streamed(b.name), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                                 Spacer(Modifier.width(10.dp))
-                                                Text(streamed(onMachine(Tr.t(b.note).ifEmpty { Msg.bots_mood_sleep }, b.mark)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                                    textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.weight(1f))
+                                                BotSays(b, Modifier.weight(1f))
+                                                BotFold(b.work)
                                             }
                                         }
                                     }
+                                    uberBot?.let { b -> botWork(b, workAll, { workAll = it }, open) }
                                     if (bots.isNotEmpty()) {
                                         item("crew.bots.head") { DMono(Msg.plane_heading_bots.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 14.dp, top = 10.dp, bottom = 4.dp), bold = true) }
-                                        items(bots, key = { "cb:${it.id}" }) { b ->
+                                        for (b in bots) { item(key = "cb:${b.id}") {
                                             Row(
                                                 Modifier
                                                     .fillMaxWidth()
@@ -1052,9 +1054,10 @@ private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> 
                                                 else DMono("@", dcs.primary, 14, bold = true)
                                                 Spacer(Modifier.width(10.dp))
                                                 Text(streamed(b.name), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
-                                                Text(streamed(onMachine(Tr.t(b.note).ifEmpty { Msg.bots_mood_sleep }, b.mark)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
+                                                BotSays(b)
+                                                BotFold(b.work)
                                             }
-                                        }
+                                        }; botWork(b, workAll, { workAll = it }, open) }
                                     }
                                     if (rooms.isNotEmpty()) {
                                         item("crew.rooms.head") { DMono(Msg.plane_heading_rooms.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 14.dp, top = 12.dp, bottom = 4.dp), bold = true) }
@@ -1749,6 +1752,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             hasSections = DataClient.has("sections"),
         )
     }
+    // a bot's own thread: its bot's name leads back to its chat
+    val ofBot = thread?.bot?.takeIf { it.isNotEmpty() }?.let { o -> DataClient.bots.firstOrNull { it.id == o && it.thread.isNotEmpty() } }
     var runningCommand by remember(id) { mutableStateOf(false) }
     fun runCommand() {
         if (runningCommand || uploading.isNotEmpty() || DataClient.hasActiveUploads(id)) return
@@ -1881,8 +1886,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         DBar(
             thread?.title ?: "",
             back,
-            subtitle = if (chrome.tightIme) null else projTarget?.title,
-            onSubtitleClick = projTarget?.let { target -> { openProject(target.toSecRow()) } },
+            subtitle = if (chrome.tightIme) null else ofBot?.name ?: projTarget?.title,
+            onSubtitleClick = ofBot?.let { b -> { go(b.thread) } } ?: projTarget?.let { target -> { openProject(target.toSecRow()) } },
             subtitleTag = "thread.project",
             showDivider = chrome.showBarDivider,
         ) {
@@ -3064,6 +3069,31 @@ private fun AskCard(tid: String, e: DEntry) {
     }
 }
 
+/** How a bot is, in words, at the end of its row. */
+@Composable
+private fun BotSays(b: DataClient.Bot, modifier: Modifier = Modifier) {
+    // folded away, its threads still say that one asks, failed or works
+    val w = b.work; val asks = w.folded && w.needs > 0; val failed = w.folded && w.failed > 0; val works = w.folded && w.running > 0
+    Text(streamed(if (asks) Msg.sidebar_needs else if (failed) Msg.notify_failed else if (works) Msg.gpui_sections_running(w.running) else onMachine(Tr.t(b.note).ifEmpty { Msg.bots_mood_sleep }, b.mark)),
+        color = if (asks || failed) dcs.error else if (works) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = modifier)
+}
+/** The chevron that folds a bot's threads away or back; the hub keeps it, as a project's. Nothing for a bot that has none. */
+@Composable
+private fun BotFold(w: DataClient.Work) {
+    if (w.key.isEmpty()) return
+    Box(Modifier.size(48.dp).clickable { DataClient.rowAct("project-fold", w.key) }.testTag("home.bot.fold.${w.key}"), contentAlignment = Alignment.Center) {
+        Icon(if (w.folded) Icons.Default.ChevronRight else Icons.Default.ExpandMore, if (w.folded) Msg.common_show else Msg.common_hide, tint = dfaint, modifier = Modifier.size(16.dp))
+    }
+}
+/** The threads a bot owns, under its row: a project's thread rows, one step in. `all`: the bots whose "n more" was pressed. */
+private fun androidx.compose.foundation.lazy.LazyListScope.botWork(b: DataClient.Bot, all: Set<String>, setAll: (Set<String>) -> Unit, open: (String) -> Unit) {
+    val on = b.id in all
+    items(b.work.shown(on), key = { "bw:${b.id}:${it.id}" }) { r -> SectionThread(r, indent = 35, owned = true, open = open) }
+    if (b.work.more > 0) item(key = "bw.more:${b.id}") {
+        Row(Modifier.fillMaxWidth().height(36.dp).clickable { setAll(if (on) all - b.id else all + b.id) }.padding(start = 61.dp).testTag("home.bot.more.${b.id}"), verticalAlignment = Alignment.CenterVertically) { DMono(if (on) Msg.todos_fewer else Msg.web_bots_more(b.work.more), dfaint, 11) }
+    }
+}
 /** A bot row's cat (feature cats; the uberbot's larger, as the desktop's sidebar has it), or null: the row keeps its @. */
 private fun botCat(b: DataClient.Bot): (@Composable () -> Unit)? =
     if (!DataClient.has("cats")) null else ({ BotCat(b.look, b.color, if (b.uber) 56.dp else 28.dp) })
@@ -3082,14 +3112,19 @@ internal fun BotDeleteDialog(b: DataClient.Bot, done: () -> Unit) {
 @Composable
 internal fun BotsSettings() {
     LaunchedEffect(Unit) { runCatching { DataClient.loadBots() } }
-    val bots = DataClient.bots.filter { it.delete }
+    val bots = DataClient.bots.filter { it.delete || it.mode.isNotEmpty() }
+    val scope = rememberCoroutineScope()
     if (bots.isEmpty()) return
     var ask by remember { mutableStateOf<DataClient.Bot?>(null) }
     SettingsSection(Msg.bots_settings_head, upper = true)
     bots.forEach { b ->
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(streamed(b.name), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpMono, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            DBtn(Msg.bots_delete, false, modifier = Modifier.testTag("settings.bot.delete.${b.id}"), danger = true) { ask = b }
+            if (b.delete) DBtn(Msg.bots_delete, false, modifier = Modifier.testTag("settings.bot.delete.${b.id}"), danger = true) { ask = b }
+        }
+        if (b.mode.isNotEmpty()) Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(Msg.bots_mode_do_own, Modifier.weight(1f), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 13.sp)
+            Switch(b.mode == "coordinator", { on -> scope.launch { runCatching { DataClient.botMode(b.id, on) } } }, Modifier.testTag("settings.bot.mode.${b.id}"))
         }
     }
     ask?.let { b -> BotDeleteDialog(b) { ask = null } }
@@ -3159,6 +3194,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     var chip by remember { mutableStateOf("") }
     var approval by remember { mutableStateOf("") } // the approval level it starts with, the hub's word
     var picking by remember { mutableStateOf(false) }
+    var pickAt by remember { mutableStateOf("") } // the picker's page to open on: the approvals', from their own line
     // a thread can start with pictures, as a reply carries them: the same Attach and Draw as a thread's composer, sent with the first message
     val pending = remember { mutableStateListOf<ByteArray>().apply { addAll(DataClient.waitPictures(box)) } }
     LaunchedEffect(DataClient.conn) { err = BoxDraft.still(err, Msg.android_offline_cap, DataClient.conn == DataClient.Conn.ONLINE) }
@@ -3183,7 +3219,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     } else chosen?.takeIf { owner!!.newOn.size > 1 || owner.mark != null }?.line ?: ""   // "New thread on desktop", "Wait for desktop"
     if (pickRun && owner != null) ActionSheet(title, owner.newOn, { it.label }, { it.displayLabel }, { pickRun = false }) { target = it.value }
     LaunchedEffect(choice) { if (DataClient.has("picker")) runCatching { DataClient.picker(null, choice) }.onSuccess { chip = it.chip; approval = it.approval } }
-    if (picking) PickerSheet(null, choice, { choice = it }) { picking = false }
+    if (picking) PickerSheet(null, choice, { choice = it }, pickAt) { picking = false; pickAt = "" }
     val chrome = CompactChrome.of(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp, WindowInsets.isImeVisible)
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val pendingVideos = remember { mutableStateListOf<android.net.Uri>() }
@@ -3258,7 +3294,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
                     PhotoToolsButtons(photoTools)
                     startOrEdit(Modifier)
                 }
-                if (approval.isNotEmpty()) DMono(Msg.native_thread_permissions_current(Tr.t(approval)), dfaint, 11, Modifier.testTag("new.approval").clickable { picking = true })
+                if (approval.isNotEmpty()) DMono(Msg.native_thread_permissions_current(Tr.t(approval)), dfaint, 11, Modifier.testTag("new.approval").clickable { pickAt = DECK_MORE; picking = true })
             }
         }
     }

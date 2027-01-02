@@ -11,7 +11,6 @@ const REFUSED: &[(&str, &str)] = &[
     ("dev.profile.web", "developer builds of the client only (docs/DEV-PROFILE.md)"),
     ("notify.page.act", "Settings, Notifications: the sound and its volume; the page says why under the rows"),
     ("onboard.act", "the first-run setup, which a browser never gets"),
-    ("onboard.check", "as onboard.act"),
     ("onboard.view", "asked at every page open, the refusal dropped"),
 ];
 
@@ -26,6 +25,7 @@ const PATHS: &[(&str, &str, &str)] = &[
     ("/assets/favicon-light.svg", "GET", "/assets/favicon-light.svg"),
     ("/assets/favicon.svg", "GET", "/assets/favicon.svg"),
     ("/assets/favorite-models-menu.js", "GET", "/assets/favorite-models-menu.js"),
+    ("/assets/model-deck-sheet.js", "GET", "/assets/model-deck-sheet.js"),
     ("/assets/mesh-worker.js", "GET", "/assets/mesh-worker.js"),
     ("/assets/mgmt.js", "GET", "/assets/mgmt.js"),
     ("/assets/notify.mp3", "GET", "/assets/notify.mp3"),

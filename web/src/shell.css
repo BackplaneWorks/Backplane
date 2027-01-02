@@ -3186,6 +3186,10 @@ dialog.bp-modal-backdrop::backdrop, dialog.bp-palette-backdrop::backdrop { backg
   .bp-topbar { gap: 8px; padding: 0 8px; }
   .bp-brand { flex: 1; min-width: 0; }
   .bp-crumb-thread { max-width: none; }
+  /* a bot's own thread: the bot's name stays whole beside the title, and New gives its word for it */
+  .bp-crumb-proj:not(.bp-hide-phone) { flex: none; max-width: 96px; }
+  .bp-topbar:has(.bp-crumb-proj:not(.bp-hide-phone)) .bp-create-top .bp-app-trigger { gap: 3px; padding: 0 5px; }
+  .bp-topbar:has(.bp-crumb-proj:not(.bp-hide-phone)) .bp-create-top .bp-app-trigger > span { font-size: 0; }
   .bp-timeline-scroll { padding: 12px 12px 16px; }
   .bp-composer, .bp-swarm-composer { padding: 8px 12px 10px; }
   .bp-mp-effort, .bp-mp-perm { padding: 4px 8px; min-height: 28px; }
