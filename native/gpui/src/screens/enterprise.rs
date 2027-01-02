@@ -110,8 +110,11 @@ pub fn status_badge(v: &Value) -> (&'static str, &'static str) {
     if !is_connected(v) { return ("enterprise.status.disconnected", "faint") }
     match v["connection_status"].as_str().unwrap_or("connected") {
         "expired" => ("enterprise.status.expired", "bad"),
-        "error" => ("enterprise.status.error", "warn"),
-        _ => ("enterprise.status.connected", "ok"),
+        "offline" => ("enterprise.remote.offline", "warn"),
+        "not_allowed" => ("surface.denied", "bad"),
+        "checking" => ("machines.setup.ui.busy.checking", "faint"),
+        "connected" => ("enterprise.status.connected", "ok"),
+        _ => ("enterprise.status.error", "warn"),
     }
 }
 
@@ -617,7 +620,13 @@ fn read_url_org(this: &Backplane, cx: &Context<Backplane>) -> (String, String) {
 
 fn start_browser_signin(this: &mut Backplane, cx: &mut Context<Backplane>) {
     stop_listener(&mut this.screens.acct.enterprise);
-    let (url, org) = read_url_org(this, cx);
+    let v = &this.screens.acct.enterprise.view;
+    let (url, org) = if is_connected(v) {
+        // Reauthenticate against the saved server, including custom deployments.
+        (string(v, "url"), string(v, "org_slug"))
+    } else {
+        read_url_org(this, cx)
+    };
     let e = &mut this.screens.acct.enterprise;
     e.error.clear();
     e.info.clear();
@@ -747,10 +756,10 @@ pub fn got(this: &mut Backplane, v: Value, cx: &mut Context<Backplane>) {
     if !signin_err.is_empty() && v["signin"]["status"] == "failed" && e.error.is_empty() {
         e.error = trs(&signin_err);
     }
-    let was_revoked = e.view["policy"]["status"].as_str() == Some("revoked");
-    let now_revoked = v["policy"]["status"].as_str() == Some("revoked");
-    if now_revoked && !was_revoked {
-        e.error = t("enterprise.policy.revoked");
+    // The policy banner follows the current view. A separate sticky error
+    // would survive recovery and tell a signed-in person to sign in again.
+    if v["connection_status"] == "connected" && e.view["connection_status"] != "connected" {
+        e.error.clear();
     }
     e.view = v;
     cx.notify();
@@ -1025,10 +1034,20 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
             .flex_wrap()
             .items_center()
             .gap_2()
-            .child(button(cx, light, "ent-sync-now".into(), &t("enterprise.sync.now"), true, false, |this, cx| {
-                sync_now(this);
-                cx.notify();
-            }))
+            .map(|row| match v["connection_status"].as_str() {
+                Some("expired" | "not_allowed") if waiting => row.child(button(cx, light, "ent-cancel".into(), &t("enterprise.cancel"), false, false, |this, cx| {
+                    cancel_signin(this);
+                    cx.notify();
+                })),
+                Some("expired" | "not_allowed") => row.child(button(cx, light, "ent-signin-browser".into(), &t("enterprise.signin.browser"), true, false, |this, cx| {
+                    start_browser_signin(this, cx);
+                    cx.notify();
+                })),
+                _ => row.child(button(cx, light, "ent-sync-now".into(), &t("enterprise.sync.now"), true, false, |this, cx| {
+                    sync_now(this);
+                    cx.notify();
+                })),
+            })
             .child(button(cx, light, "ent-refresh".into(), &t("enterprise.refresh"), false, false, |this, cx| {
                 ask(this, json!({"op": "refresh"}));
                 cx.notify();
@@ -1194,6 +1213,21 @@ mod tests {
         assert!(!is_safe_auth_url("javascript:alert(1)"));
         assert!(!is_safe_auth_url("file:///etc/passwd"));
         assert!(!is_safe_auth_url("https://enterprise.backplaneworks.com/a\nb"));
+    }
+
+    #[test]
+    fn saved_credentials_do_not_imply_online() {
+        for (state, key) in [
+            ("offline", "enterprise.remote.offline"),
+            ("not_allowed", "surface.denied"),
+            ("expired", "enterprise.status.expired"),
+            ("checking", "machines.setup.ui.busy.checking"),
+            ("unknown", "enterprise.status.error"),
+            ("connected", "enterprise.status.connected"),
+        ] {
+            assert_eq!(status_badge(&json!({"connected": true, "connection_status": state})).0, key);
+        }
+        assert_eq!(status_badge(&json!({"connected": false})).0, "enterprise.status.disconnected");
     }
 
     #[test]
