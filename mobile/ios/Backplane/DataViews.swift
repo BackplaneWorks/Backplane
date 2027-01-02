@@ -1642,8 +1642,9 @@ struct DataNewThreadSheet: View {
     @State private var choice = DNewThreadChoice()
     @State private var chip = ""
     @State private var approval = "" // the approval level it starts with, the hub's word
-    @State private var picking = false
-    @State private var pickAt = "" // the picker's page to open on: the approvals', from their own line
+    /// The picker, on the page named ("": the agent's). One value for both: a sheet shown by a flag was built with the page from before the tap.
+    private struct Picking: Identifiable { let id: String }
+    @State private var picking: Picking?
     // a thread can start with pictures or videos, as a reply carries them: Attach (a photo/video, or one taken now) and Draw, sent with the first message
     @State private var pending: [Data] = []
     @State private var pendingVideos: [URL] = []
@@ -1718,7 +1719,7 @@ struct DataNewThreadSheet: View {
             HStack(spacing: 6) {
                 if client.has("picker") {
                     let pv = choice.provider.flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
-                    Button { picking = true } label: {
+                    Button { picking = Picking(id: "") } label: {
                         HStack(spacing: 6) {
                             if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
                             Text(chip.isEmpty ? " " : chip).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1)
@@ -1741,14 +1742,14 @@ struct DataNewThreadSheet: View {
                 startButton
             }
             if !approval.isEmpty {
-                Button { pickAt = DataPickerSheet.more; picking = true } label: { Text(Tr.native_thread_permissions_current(mode: Tr.t(approval))).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
+                Button { picking = Picking(id: DataPickerSheet.more) } label: { Text(Tr.native_thread_permissions_current(mode: Tr.t(approval))).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
                     .buttonStyle(.plain).accessibilityIdentifier("data.thread.new.approval")
             }
             Spacer(minLength: 0)
         }
         .padding(14).background(BackplaneDesign.panel)
         .presentationDetents([.medium, .large]).dataSheet()
-        .sheet(isPresented: $picking, onDismiss: { pickAt = "" }) { DataPickerSheet(client: client, thread: nil, choice: $choice, start: pickAt) }
+        .sheet(item: $picking) { DataPickerSheet(client: client, thread: nil, choice: $choice, start: $0.id) }
         .fullScreenCover(isPresented: $drawing) { DataPadView { add([$0]) } }
         .photosPicker(isPresented: $photoLibrary, selection: $picked, maxSelectionCount: max(1, 4 - pending.count - pendingVideos.count), matching: .any(of: [.images, .videos]))
         .fullScreenCover(isPresented: $camera) { DCamera { d in camera = false; if let d { add([d]) } }.ignoresSafeArea() }
