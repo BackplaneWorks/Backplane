@@ -16,7 +16,8 @@ The app has a new look. Every screen was touched, so please use it as you do eve
 ## Please try
 
 - **Home.** What needs you comes first, then what is running. Answer a request, stop an agent and start a thread from there. Is anything you used before hard to find?
-- **New on Home: hold for more.** One press on + starts a thread in your first project. Hold + for New project and New chat. Hold a row for its project. To change the order of Home's lists, hold the Focus, Projects, Crew switch.
+- **New on Home: hold for more.** One press on + starts a thread in your first project. Hold + for New project and New chat. Hold a thread's row for its project. To change the order of Home's lists, hold the Focus, Projects, Crew switch.
+- **Swarms.** To remove a member, open the members sheet, then swipe the member.
 - **Chat with the keyboard up.** The conversation should keep most of the space above the keyboard, and the title, the message box and Send should all stay in sight. Try a long draft and a large text size.
 - **The line over the message box.** Queued messages, background work, the plan and requests are now one line. Tap it to see everything.
 - **Opening a thread.** It should always open at its newest message, also while the agent is writing.
@@ -37,6 +38,7 @@ The app has a new look. Every screen was touched, so please use it as you do eve
 ## Known, no need to report
 
 - At the largest text size on a folded iPhone Duo, the conversation has too little room while you type: 44.7% of the space above the keyboard with one typed line, 28.1% while an agent asks for a secret, where the letters also touch the edge of the field. It will be repaired before the public 0.18.0.
+- There too, with a secret request open, the message field is cramped and overlaps the box. The full-screen button shows the whole draft.
 - A long draft opened over the whole screen needs a tap before the keyboard comes.
 - Tapping a button in the list of background work while the agent writes may do nothing. Tap it again.
 - Cancel closes the box for a secret, but the agent's request stays open.
