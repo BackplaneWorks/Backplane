@@ -8,11 +8,13 @@
 //! - **spans**: named, per call site (file:line), into per-thread log-linear histograms ([`hist::Hist`]) merged on read: p50/p95/p99/max, count, total.
 //! - **traces**: a root (a hub RPC, a GPUI frame, an interaction) collects its nested child spans (same-name siblings coalesced, at most
 //!   [`MAX_NODES`] nodes); a root slower than its threshold is kept whole in a bounded ring ([`SLOW_CAP`]) for the report's slowest traces.
+//! - **cost**: for each kept trace, what its threads' time went to: processor, run queue, blocked, and page faults that read the disk ([`cost`], Linux).
 //! - **locks**: wait (`lock.wait.<name>`) and hold (`lock.hold.<name>`) of every guard taken through `prof_lock!`.
 //! - **counters / gauges**: repaint triggers, queue depths, RSS.
 //!
 //! Snapshots (one JSON line per interval, schema [`SCHEMA`]) go to `<home>/dev-profile/<app>.jsonl`, rotated at [`ROTATE_BYTES`] with
 //! [`KEEP_FILES`] kept, so disk use is bounded (~5 x 4 MB per app). [`report`] ranks hotspots and slow traces and diffs commits from them.
+pub mod cost;
 pub mod hist;
 pub mod report;
 mod snap;
@@ -111,9 +113,9 @@ pub(crate) fn gauges() -> &'static Mutex<HashMap<&'static str, (f64, f64)>> { st
 
 #[derive(Clone, Debug)]
 pub struct Node { pub name: &'static str, pub parent: i32, pub start_ns: u64, pub dur_ns: u64, pub n: u32, open: bool }
-pub struct Trace { pub name: &'static str, t0: u64, pub nodes: Vec<Node>, stack: Vec<u32>, pub overflow: HashMap<&'static str, (u64, u64)>, pub note: String }
+pub struct Trace { pub name: &'static str, t0: u64, pub nodes: Vec<Node>, stack: Vec<u32>, pub overflow: HashMap<&'static str, (u64, u64)>, pub note: String, cost: Option<cost::Cost> }
 impl Trace {
-    fn new(name: &'static str, t0: u64) -> Trace { Trace { name, t0, nodes: Vec::new(), stack: Vec::new(), overflow: HashMap::new(), note: String::new() } }
+    fn new(name: &'static str, t0: u64) -> Trace { Trace { name, t0, nodes: Vec::new(), stack: Vec::new(), overflow: HashMap::new(), note: String::new(), cost: None } }
     fn open(&mut self, name: &'static str, at: u64) -> Option<u32> {
         let parent = self.stack.last().map_or(-1, |p| *p as i32);
         // a sibling of the same name right before (a loop of store reads): one node, counted
@@ -151,10 +153,24 @@ type Cur = Option<Arc<Mutex<Trace>>>;
 thread_local! { static CURRENT: RefCell<Cur> = const { RefCell::new(None) }; }
 fn current() -> Cur { CURRENT.try_with(|c| c.borrow().clone()).ok().flatten() }
 fn set_current(t: Cur) -> Cur { CURRENT.try_with(|c| std::mem::replace(&mut *c.borrow_mut(), t)).ok().flatten() }
+/// A trace current on this thread from [`Stretch::begin`] to [`Stretch::end`], which puts back the one before it and adds what the stretch cost.
+struct Stretch { prev: Cur, t: Cur, from: Option<cost::Cost> }
+impl Stretch {
+    fn begin(t: Cur) -> Stretch {
+        let prev = set_current(t.clone());
+        // the same trace already current here (work carried into the thread it came from): the outer stretch counts it
+        let t = t.filter(|t| !prev.as_ref().is_some_and(|p| Arc::ptr_eq(p, t)));
+        let from = t.as_ref().and_then(|_| cost::now()); Stretch { prev, t, from }
+    }
+    fn end(self) {
+        if let (Some(t), Some(c)) = (&self.t, cost::since(self.from)) { t.lock().unwrap().cost.get_or_insert_default().add(c) }
+        set_current(self.prev);
+    }
+}
 
 /// A finished trace kept because it was slow.
 #[derive(Clone, Debug)]
-pub struct Slow { pub name: &'static str, pub at_ms: u64, pub dur_ns: u64, pub nodes: Vec<Node>, pub overflow: Vec<(&'static str, u64, u64)>, pub note: String }
+pub struct Slow { pub name: &'static str, pub at_ms: u64, pub dur_ns: u64, pub nodes: Vec<Node>, pub overflow: Vec<(&'static str, u64, u64)>, pub note: String, pub cost: Option<cost::Cost> }
 pub(crate) fn slow_ring() -> &'static Mutex<std::collections::VecDeque<Slow>> { static S: OnceLock<Mutex<std::collections::VecDeque<Slow>>> = OnceLock::new(); S.get_or_init(Default::default) }
 
 /// The threshold over which a root is kept whole (ms): `frame*` 16.6, `rpc.*` 25, `interact.*` 50, otherwise 25; `BACKPLANE_DEV_PROFILE_SLOW_MS`
@@ -185,7 +201,7 @@ fn finish(t: Arc<Mutex<Trace>>, end: u64) {
     let dur = end.saturating_sub(g.t0);
     if (dur as f64) / 1e6 < slow_ms(g.name) { return }
     let mut nodes = std::mem::take(&mut g.nodes); for n in nodes.iter_mut() { if n.open { n.dur_ns = end.saturating_sub(g.t0 + n.start_ns); n.open = false } }
-    let s = Slow { name: g.name, at_ms: now_ms(), dur_ns: dur, nodes, overflow: g.overflow.iter().map(|(k, (c, d))| (*k, *c, *d)).collect(), note: std::mem::take(&mut g.note) };
+    let s = Slow { name: g.name, at_ms: now_ms(), dur_ns: dur, nodes, overflow: g.overflow.iter().map(|(k, (c, d))| (*k, *c, *d)).collect(), note: std::mem::take(&mut g.note), cost: g.cost };
     let mut r = slow_ring().lock().unwrap(); if r.len() >= SLOW_CAP { r.pop_front(); } r.push_back(s);
 }
 pub fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
@@ -213,12 +229,12 @@ impl Drop for Span {
 
 /// A root on this thread (a frame): the spans under it until [`end_trace`] form its tree. A root opened while another runs is a child span of it.
 pub fn begin_trace(name: &'static str) -> TraceGuard { TraceGuard::new(name) }
-pub struct TraceGuard { root: Option<(Arc<Mutex<Trace>>, Cur, Instant)>, child: Option<Span> }
+pub struct TraceGuard { root: Option<(Arc<Mutex<Trace>>, Stretch, Instant)>, child: Option<Span> }
 impl TraceGuard {
     fn new(name: &'static str) -> TraceGuard {
         if current().is_some() { return TraceGuard { root: None, child: Some(Span::named(name)) } }
         let t0 = Instant::now(); let t = Arc::new(Mutex::new(Trace::new(name, ns_since(t0))));
-        let prev = set_current(Some(t.clone())); TraceGuard { root: Some((t, prev, t0)), child: None }
+        let on = Stretch::begin(Some(t.clone())); TraceGuard { root: Some((t, on, t0)), child: None }
     }
     /// Notes a fact about this trace (what triggered it), shown with it in the report.
     pub fn note(&self, s: &str) { if let Some((t, _, _)) = &self.root { let mut g = t.lock().unwrap(); if g.note.len() < 200 { if !g.note.is_empty() { g.note.push_str("; ") } g.note.push_str(s) } } }
@@ -226,8 +242,8 @@ impl TraceGuard {
 impl Drop for TraceGuard {
     fn drop(&mut self) {
         drop(self.child.take());
-        if let Some((t, prev, t0)) = self.root.take() {
-            set_current(prev); let name = t.lock().unwrap().name; let end = Instant::now();
+        if let Some((t, on, t0)) = self.root.take() {
+            on.end(); let name = t.lock().unwrap().name; let end = Instant::now();
             record(name, end.duration_since(t0).as_nanos() as u64); finish(t, ns_since(end));
         }
     }
@@ -253,7 +269,7 @@ pub struct Carry(Cur);
 pub fn carry() -> Carry { Carry(current()) }
 impl Carry {
     /// Runs `f` with the carried trace current, so its spans nest under the caller's.
-    pub fn run<R>(self, f: impl FnOnce() -> R) -> R { let prev = set_current(self.0); let r = f(); set_current(prev); r }
+    pub fn run<R>(self, f: impl FnOnce() -> R) -> R { let on = Stretch::begin(self.0); let r = f(); on.end(); r }
 }
 
 /// An async root: the future's spans (on whichever thread polls it) nest under it; it finishes when the future does. Inside another trace it is a child span.
@@ -279,7 +295,7 @@ impl<F: std::future::Future> std::future::Future for Traced<F> {
         let inner = unsafe { std::pin::Pin::new_unchecked(&mut this.inner) };
         match &mut this.st {
             TState::Root(t, t0) => {
-                let prev = set_current(Some(t.clone())); let r = inner.poll(cx); set_current(prev);
+                let on = Stretch::begin(Some(t.clone())); let r = inner.poll(cx); on.end();
                 if r.is_ready() { this.done = true; let end = Instant::now(); record(this.name, end.duration_since(*t0).as_nanos() as u64); finish(t.clone(), ns_since(end)); }
                 r
             }
@@ -389,6 +405,22 @@ mod tests {
         while f.as_mut().poll(&mut cx).is_pending() {}
         let r = slow_ring().lock().unwrap(); let s = r.iter().find(|s| s.name == "testroot.async").unwrap();
         let names: Vec<_> = s.nodes.iter().map(|n| (n.name, n.parent)).collect(); assert_eq!(names, vec![("test.child1", -1), ("test.blocking", 0)]);
+    }
+    /// A kept trace says what its threads' time went to, on every thread it ran on and once for each.
+    #[cfg(target_os = "linux")]
+    #[test] fn a_kept_trace_says_what_its_time_went_to() {
+        let _s = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        set_slow_ms("testroot", 0.0);
+        let spin = |ms: u64| { let t = cost::now().unwrap().cpu; while cost::now().unwrap().cpu - t < ms * 1_000_000 { std::hint::spin_loop() } };
+        {
+            let _t = begin_trace("testroot.cost");
+            spin(20); let c = carry(); carry().run(|| spin(20)); // (the same thread: not counted twice)
+            std::thread::spawn(move || c.run(|| std::thread::sleep(std::time::Duration::from_millis(60)))).join().unwrap();
+        }
+        let r = slow_ring().lock().unwrap(); let c = r.iter().find(|s| s.name == "testroot.cost").unwrap().cost.unwrap();
+        assert!((40_000_000..60_000_000).contains(&c.cpu), "{c:?}");
+        assert!(c.blocked() >= 100_000_000, "the sleep, and the wait for it: {c:?}"); // (two threads at once: both count)
+        assert_eq!(c.on, c.cpu + c.runq + c.blocked(), "{c:?}");
     }
     /// The lock is free before the profiler writes the hold down, so its own work (for a long hold, the stack) never keeps the next one waiting;
     /// a hold handed on by `map` is one hold, written when the last guard goes.

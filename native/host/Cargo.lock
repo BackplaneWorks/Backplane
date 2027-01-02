@@ -214,6 +214,7 @@ dependencies = [
 name = "bp-prof"
 version = "0.17.4"
 dependencies = [
+ "libc",
  "serde_json",
 ]
 

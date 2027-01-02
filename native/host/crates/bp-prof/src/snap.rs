@@ -118,7 +118,8 @@ fn span_json(name: &str, h: &Hist) -> Value {
     v["name"] = json!(name); v
 }
 pub(crate) fn slow_json(s: &Slow) -> Value {
-    json!({"name": s.name, "at_ms": s.at_ms, "dur_ns": s.dur_ns, "note": s.note,
+    let cost = s.cost.map(|c| json!({"on_ns": c.on, "cpu_ns": c.cpu, "runq_ns": c.runq, "blocked_ns": c.blocked(), "majflt": c.majflt, "minflt": c.minflt}));
+    json!({"name": s.name, "at_ms": s.at_ms, "dur_ns": s.dur_ns, "note": s.note, "cost": cost,
         "nodes": s.nodes.iter().map(|n| json!([n.name, n.parent, n.start_ns, n.dur_ns, n.n])).collect::<Vec<_>>(),
         "overflow": s.overflow.iter().map(|(k, c, d)| json!([k, c, d])).collect::<Vec<_>>()})
 }

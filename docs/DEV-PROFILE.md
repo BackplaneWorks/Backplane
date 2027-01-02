@@ -40,7 +40,7 @@ profiler, and build.ts refuses a production bundle that still holds its marker.
 | --- | --- |
 | hub RPCs | `rpc.<method>` for every request (`view.update`, `mentions.list`, `thread.*`, `kicad.*`...), a trace root with its nested children |
 | hub locks | `lock.wait.<l>` and `lock.hold.<l>` for `model.read`/`model.write`, `state.read`/`state.write` (the policies, pebble's index included), `agents.world`, `bots.world`, `store.idx.read`/`store.idx.write`/`store.write` |
-| hub presenter | `present.view` (carried into the blocking pool under its RPC), `present.recent` (its parts: `.setup`, `.mirrors`, `.marks`, `.scan`, `.join`, then after `present.unified` `.release`, `.warm`, `.drop`), `present.unified`, `present.sidebar.{prepare,plan,rows}`, `present.timeline`, `present.settings`, `present.settings.focus`, `present.sections(.page)`, `present.fleet(.now)`, `present.rail`, `present.viewer.*`, `present.swarm`, `present.keys`, `present.panels`, `view.window_for`, `view.assemble`, `sigil.rows`, `slash.rows`, `pebble.rebuild` |
+| hub presenter | `present.view` (carried into the blocking pool under its RPC), `present.recent` (its parts: `.setup`, `.mirrors`, `.marks`, `.scan`, `.join`, then after `present.unified` `.release`, `.warm`, `.drop`), `present.unified`, `present.sidebar.{prepare,plan,rows}`, `present.timeline`, `present.settings`, `present.settings.focus`, `present.sections(.page)`, `present.fleet(.now)`, `present.rail`, `present.viewer.*`, `present.swarm`, `present.keys`, `present.panels`, `view.window_for`, `view.program_pages` (the program's own pages, dropped from memory, read back before a draw: `progpages.rs`), `view.assemble`, `sigil.rows`, `slash.rows`, `pebble.rebuild` |
 | board router | `kicad.route.net` (one net of a `route`, all its connections), `kicad.route.window` (one try in one window: drawing the grid, then `kicad.route.search`, the search and what follows it) |
 | hub commits and disk | `commit.wait` (a caller's), `commit.batch`, `commit.transforms`, `io.append`, `commit.model_apply`, `commit.observers`, `commit.presenter_fold`, `store.get`/`get_many`/`range`/`append`/`save_index`; `commit.queue` gauge, `commit.events` |
 | window frames | `frame` (trace root) = `frame.build` + `frame.layout` + `frame.prepaint` + `frame.paint` + `frame.present` (end to end, nothing unattributed); `frame.cpu` (without the present/vsync wait); `panel.<region>.{prepaint,paint}`; `frame.jank16`/`frame.jank50` counters |
@@ -64,7 +64,11 @@ read that folder. In memory: per-thread histograms of 498 buckets per span name,
 Snapshot (`schema_version` 1, `kind` `bp-prof.snapshot`): `app`, `commit`, `dirty`, `ts_ms`, `started_ms`, `window_ms`, `pid`, `platform`
 {os, arch, debug}, `rss_bytes`, `scale` (hub: threads, projects, settings, bots, rooms, log_lines, clients; window: projects, sidebar_threads,
 entries, bots), `spans` [{name, site "file:line", module, n, sum_ns, max_ns, b: sparse log-linear buckets}], `counters`, `gauges` {last, max},
-`slow` [{name, dur_ns, at_ms, note, nodes: [name, parent, start_ns, dur_ns, count], overflow}],
+`slow` [{name, dur_ns, at_ms, note, nodes: [name, parent, start_ns, dur_ns, count], overflow, cost}],
+  `cost` {on_ns, cpu_ns, runq_ns, blocked_ns, majflt, minflt} (Linux, else null): what the time went to on the threads that ran the trace, each
+  while it had it. `runq_ns` is time in line for a processor; `blocked_ns` is the rest of `on_ns`: a lock, a read, or a fault. Many `majflt` (page
+  faults that read the disk: memory in swap, or a part of the program that was dropped) with long blocked time is a computer short of memory. Work on two
+  threads at once counts on both.
 `long_holds` [{name, at_ms, dur_ns, moved, by}]: the up to 16 longest holds of a `prof_lock!` guard of 50 ms or more, longest first. `by` is our
 part of the stack where the guard was let go, the holder first; `moved` says it was let go on another thread, so the holder waited in between.
 On a thread in a trace (every RPC), `by` is instead the spans open there, innermost first, and the trace's name: taking a stack reads the unwind
