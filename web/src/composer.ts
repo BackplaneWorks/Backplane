@@ -1006,6 +1006,7 @@ export class ComposerView {
     }
     this.planChipBtn.disabled = !enabled;
     this.planBarEl.querySelectorAll<HTMLButtonElement>(".bp-plan-scope-btn").forEach((b) => { b.disabled = !enabled; });
+    if (this.deck && this.stopBtn.classList.contains("bp-hidden") === running) this.deck.refresh(); // a turn began or ended: whether another agent can be set
     this.stopBtn.classList.toggle("bp-hidden", !running);
   }
 

@@ -14,10 +14,13 @@ struct FavoriteModelsChip: View {
     let full: () -> Void
     /// What the hub said when it refused the model; "" when a switch begins.
     let said: (String) -> Void
+    /// Where it is drawn, on the thread's page: the full picker stands there where there is room.
+    let at: (CGRect) -> Void
     @State private var pressed = false
     @State private var asked = 0
     var body: some View {
         drawn.opacity(pressed ? 0.6 : 1)
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(ModelPicker.space)) } action: { at($0) }
             .frame(minWidth: square ? 44 : nil, minHeight: 44)
             .overlay(FavoriteHold(client: client, thread: thread, asked: asked, pressed: $pressed, full: full, said: said).accessibilityHidden(true))
             .padding(.vertical, -max(0, 44 - ComposerShape.item) / 2).padding(.horizontal, square ? -max(0, 44 - ComposerShape.item) / 2 : 0)

@@ -112,7 +112,7 @@ struct DataPickerSheet: View {
             }
         }
         .background(BackplaneDesign.panel)
-        .presentationDetents([.large]).presentationDragIndicator(.visible).dataSheet().modifier(DeckWide())
+        .presentationDetents([.large]).presentationDragIndicator(.visible).dataSheet()
         .interactiveDismissDisabled(busy)
         // (another client may move the thread while the sheet is open: what is "now" follows, the draft stays)
         .task(id: [row?.provider ?? "", row?.chip ?? ""]) { await load() }
@@ -481,10 +481,22 @@ private struct DeckMore: View {
 }
 
 // MARK: the dock
-/// On a large screen the sheet takes a page's width, not a form's.
-private struct DeckWide: ViewModifier {
+/// The picker of a thread's page. On a screen with room for it (an unfolded phone, an iPad) it stands at the composer's model, lower than it is wide, with
+/// the chat still there beside it; elsewhere, and once the phone is folded, it is a sheet.
+struct ModelPicker: ViewModifier {
+    static let space = "data.thread.page"
+    let client: DataClient
+    let thread: String
+    @Binding var open: Bool
+    @Binding var choice: DNewThreadChoice
+    /// Where the model is drawn, in `space`; empty while it is not.
+    let at: CGRect
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) { content.presentationSizing(.page) } else { content }
+        content.coordinateSpace(.named(Self.space))
+            .popover(isPresented: $open, attachmentAnchor: at.isEmpty ? .point(.bottom) : .rect(.rect(at)), arrowEdge: .bottom) {
+                DataPickerSheet(client: client, thread: thread, choice: $choice).frame(idealWidth: 660, idealHeight: 500)
+                    .presentationCompactAdaptation(horizontal: .sheet, vertical: .sheet)
+            }
     }
 }
 
