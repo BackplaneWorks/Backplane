@@ -21,20 +21,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-// The streamed studio is what Windows and macOS draw. The tests build it on every system, so a change made on Linux is checked too.
-#[cfg(any(windows, target_os = "macos", test))]
+// All desktop platforms share the GPUI toolbar, viewport and inspector.
 mod inspector;
-#[cfg(any(windows, target_os = "macos", test))]
 mod panel;
-#[cfg(any(windows, target_os = "macos", test))]
 mod picture;
-#[cfg(any(windows, target_os = "macos", test))]
 mod state;
-#[cfg(any(windows, target_os = "macos", test))]
 mod stream;
 
 /// Whether the renderer sends its pictures and its controls are drawn here, or it has a window of its own with its own controls.
-const STREAMED: bool = cfg!(any(windows, target_os = "macos"));
+const STREAMED: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
 
 pub(crate) const BRAND: &str = "SexyRendr"; // i18n-ok: product name
 const PNG_OK: &str = "png ok"; // i18n-ok: renderer reply
@@ -152,7 +147,6 @@ impl Drop for ClipboardDir {
 }
 
 struct ChildPane {
-    #[cfg(any(windows, target_os = "macos", test))]
     stream: stream::Stream,
     notice: Option<(Instant, String)>,
     status: String,
@@ -199,14 +193,7 @@ impl Drop for ChildPane {
 }
 impl ChildPane {
     fn ready(&self) -> bool {
-        #[cfg(any(windows, target_os = "macos", test))]
-        {
-            self.drawn && (self.stream.image.is_some() || self.frame.is_some())
-        }
-        #[cfg(not(any(windows, target_os = "macos", test)))]
-        {
-            self.frame.is_some() && self.drawn
-        }
+        self.drawn && if STREAMED { self.stream.image.is_some() } else { self.frame.is_some() }
     }
     /// `home`: the hub's. The program and its assets are looked for as the hub does (bp_plat::sexcrandr).
     fn start(scene: &Path, home: Option<&Path>, cx: &mut Context<Backplane>) -> Option<Self> {
@@ -261,13 +248,12 @@ impl ChildPane {
         } else {
             cmd.env_remove("BACKPLANE_STUDIO_COPY"); // i18n-ok: child environment
         }
-        #[cfg(any(windows, target_os = "macos", test))]
         let stream = {
             if STREAMED {
                 cmd.arg("--serve");
             }
-            // pictures without JPEG: faster over a Windows pipe; over a Mac's pipe a full-size one takes longer than the JPEG work it saves
-            if cfg!(windows) {
+            // pictures without JPEG: avoid JPEG on Windows and Linux; over a Mac's pipe a full-size one takes longer than the JPEG work it saves
+            if cfg!(any(windows, target_os = "linux")) {
                 cmd.arg("--raw");
             }
             stream::Stream {
@@ -275,7 +261,6 @@ impl ChildPane {
                 ..Default::default()
             }
         };
-        #[cfg(any(windows, target_os = "macos", test))]
         let export = stream.export.clone();
         let mut child = crate::launch::spawn_helper(&mut cmd).ok()?;
         let started = Instant::now();
@@ -298,7 +283,6 @@ impl ChildPane {
             let mut reader = BufReader::new(output);
             while let Some(mut line) = (&mut reader).lines().next().and_then(Result::ok) {
                 hears.store(true, Ordering::Relaxed);
-                #[cfg(any(windows, target_os = "macos", test))]
                 if picture::header(&line) {
                     let Some(data) = picture::read(&line, &mut reader) else {
                         break;
@@ -318,7 +302,6 @@ impl ChildPane {
                 } else {
                     None
                 };
-                #[cfg(any(windows, target_os = "macos", test))]
                 if line.starts_with("png ") {
                     let action = export.swap(0, Ordering::Relaxed);
                     line = match (line.as_str(), action) {
@@ -341,10 +324,8 @@ impl ChildPane {
             }
         });
         cx.spawn(async move |weak, cx| {
-            #[cfg(any(windows, target_os = "macos", test))]
             let mut last_frame = None;
             while let Ok((event, bytes)) = events.recv().await {
-                #[cfg(any(windows, target_os = "macos", test))]
                 let (event, bytes, picture) = if picture::header(&event) {
                     let Some(bytes) = bytes else { continue };
                     let line = event.clone();
@@ -367,7 +348,6 @@ impl ChildPane {
                         else {
                             return false;
                         };
-                        #[cfg(any(windows, target_os = "macos", test))]
                         {
                             // the next pictures are of the scene it was given last
                             p.drawn |= event == "loaded";
@@ -391,7 +371,6 @@ impl ChildPane {
                                 return true;
                             }
                         }
-                        #[cfg(any(windows, target_os = "macos", test))]
                         if app.screens.studio.stage.state.hear(&event) {
                             cx.notify();
                             return true;
@@ -464,8 +443,7 @@ impl ChildPane {
                         }
                         p.embedded |= event == "window";
                         // `present` comes with the first picture of a scene, the other two with any
-                        #[cfg(not(any(windows, target_os = "macos")))]
-                        if event == "present" {
+                        if !STREAMED && event == "present" {
                             (p.drawn, p.says) = (true, true);
                         } else if !p.says && (event.starts_with("status ") || event.starts_with("state ")) {
                             p.drawn = true;
@@ -483,14 +461,12 @@ impl ChildPane {
             }
             // GPUI's atlas outlives the pane. Release the final uploaded texture
             // even when the pane was closed before the renderer pipe drained.
-            #[cfg(any(windows, target_os = "macos", test))]
             if let Some(image) = last_frame {
                 let _ = cx.update(|app| app.drop_image(image, None));
             }
         })
         .detach();
         Some(Self {
-            #[cfg(any(windows, target_os = "macos", test))]
             stream,
             notice: None,
             status: String::new(),
@@ -522,6 +498,7 @@ impl ChildPane {
     }
 
     fn bind(&mut self, window: &mut Window, cx: &mut Context<Backplane>) -> Option<()> {
+        if STREAMED { return Some(()); }
         let top = kicad_pane::top_of(window)?;
         if top == self.top {
             return Some(());
@@ -628,7 +605,7 @@ impl ChildPane {
             self.drawn = true;
         }
         // A software GPU can take longer to compile shaders before its first frame.
-        let timeout = if cfg!(windows) || self.frame.is_some() { 60 } else { 15 };
+        let timeout = if cfg!(any(windows, target_os = "linux")) || self.frame.is_some() { 60 } else { 15 };
         self.ready() || self.waits.elapsed() < Duration::from_secs(timeout)
     }
 }
@@ -671,7 +648,6 @@ pub struct Studio {
     pressed: bool,
     status: String,
     /// The streamed studio's controls: they outlive the renderer, and the next one is told of them.
-    #[cfg(any(windows, target_os = "macos", test))]
     stage: panel::Stage,
     /// The last render ended without a picture, and what it was to be, and whether forced: Retry asks for that again.
     retry: bool,
@@ -867,7 +843,6 @@ impl Studio {
         self.fallback && (!self.absent || self.pressed)
     }
     /// A renderer that just started is put where the controls stand; what the last one said of its board is forgotten.
-    #[cfg(any(windows, target_os = "macos", test))]
     fn greet(&mut self) {
         (self.stage.state.meta, self.stage.state.prog, self.stage.state.selected_part) = (None, None, None);
         if let Some(p) = self.child.as_ref().filter(|_| STREAMED) {
@@ -1030,12 +1005,10 @@ impl Studio {
         // A start can finish after switching boards. Its reply still needs
         // the original owner to release the hub's single capture slot.
         let starts = std::mem::take(&mut self.starts);
-        #[cfg(any(windows, target_os = "macos", test))]
         let stage = std::mem::take(&mut self.stage);
         let stopped = std::mem::take(&mut self.stopped);
         *self = Self {
             starts,
-            #[cfg(any(windows, target_os = "macos", test))]
             stage,
             stopped,
             offered: self.offered,
@@ -1083,7 +1056,6 @@ impl Backplane {
 
     pub(crate) fn studio_action(&mut self, action: &str, cx: &mut Context<Self>) {
         let st = &mut self.screens.studio;
-        #[cfg(any(windows, target_os = "macos", test))]
         if STREAMED && st.child.is_some()
             && let Some(act) = panel::act_of(action)
         {
@@ -1266,11 +1238,11 @@ impl Backplane {
                                 return false;
                             }
                             (p.drawn, p.waits) = (false, Instant::now());
-                            #[cfg(any(windows, target_os = "macos"))]
-                            {
+                            if STREAMED {
                                 p.stream.image = None;
+                            } else {
+                                let _ = p.commands.send("1".into());
                             }
-                            let _ = p.commands.send("1".into());
                         }
                         p.scene = path.into();
                         p.modified = modified;
@@ -1279,7 +1251,6 @@ impl Backplane {
                 if !reused {
                     let home = r["home"].as_str().map(PathBuf::from).or_else(hub_home);
                     st.child = scene.and_then(|path| ChildPane::start(path, home.as_deref(), cx));
-                    #[cfg(any(windows, target_os = "macos", test))]
                     st.greet();
                 }
                 if let Some(child) = &mut st.child {
@@ -1474,15 +1445,18 @@ impl Backplane {
     /// The Render panel (the shell's): always SexyRendr's picture, whatever the 3D page is set to, and where there is none, the way to ask for it.
     pub(crate) fn studio_docked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Pane { choice, picture } = self.studio_view(Some(DOCK), window, cx);
-        let asking = self.screens.studio.pending();
+        let st = &self.screens.studio;
+        let show_start = !st.pending() && !(choice.is_some() && (st.trouble() || st.retry));
+        let look = crate::screens::kit::Look::of(self.light());
         div()
             .size_full()
             .flex()
             .flex_col()
             .children(choice)
-            .child(div().flex_1().min_h_0().w_full().children(picture.or_else(|| (!asking).then(|| {
+            .child(div().flex_1().min_h_0().w_full().children(picture.or_else(|| show_start.then(|| {
                 div()
                     .id("studio-retry")
+                    .map(|d| look.key(d, false))
                     .px_2()
                     .py_1()
                     .text_size(crate::scale::tpx(12.))
@@ -1497,7 +1471,7 @@ impl Backplane {
     /// The row over a board's 3D view, whoever draws it: which renderer, and what SexyRendr is doing with a way to stop it.
     fn studio_choice(&mut self, docked: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let light = self.light();
-        let c = |n: &str| theme::color(light, n);
+        let look = crate::screens::kit::Look::of(light);
         let st = &self.screens.studio;
         let trouble = st.trouble();
         let drawing = st.on && !st.fallback;
@@ -1513,11 +1487,8 @@ impl Backplane {
                 .flex_none()
                 .px_2()
                 .py_1()
-                .border_1()
-                .border_color(c(if active { "accent" } else { "line" }))
-                .text_color(c(if active { "accent" } else { "text" }))
+                .map(|d| look.key(d, active))
                 .cursor_pointer()
-                .hover(|s| s.bg(c("raise")))
                 .child(label)
                 .on_click(cx.listener(move |app, _, _, cx| app.studio_action(id, cx)))
         };
@@ -1536,6 +1507,7 @@ impl Backplane {
         };
         let row = div()
             .id("studio-choice")
+            .bg(look.tools())
             .flex_none()
             .w_full()
             .flex()
@@ -1549,7 +1521,7 @@ impl Backplane {
                 d.child(button(cx, "regular", t("sexcrandr.regular"), !drawing)).child(button(cx, "open", BRAND.into(), drawing))
             })
             .when(pending, |d| d.child(crate::screens::kit::squinner(light, "studio-3d", 14.)))
-            .child(div().flex_1().min_w_0().px_1().truncate().text_color(c("dim")).child(say))
+            .child(div().flex_1().min_w_0().px_1().truncate().text_color(look.c("dim")).child(say))
             .when(pending, |d| d.child(button(cx, "cancel", t("common.cancel"), false)))
             .when(retry, |d| d.child(button(cx, "retry", t("tools.retry"), false)));
         Some(row.into_any_element())
@@ -1585,7 +1557,7 @@ impl Backplane {
         let local = cfg!(any(target_os = "linux", windows, target_os = "macos"))
             && self.screens.offers.on_home.is_none()
             && target.is_some_and(|t| kicad_pane::local(Some(&t.addr), th))
-            && kicad_pane::top_of(window).is_some();
+            && (STREAMED || kicad_pane::top_of(window).is_some());
         let chosen = tile == Some(DOCK) || self.local.board_3d == "sexyrendr"; // i18n-ok: stored setting
         let light = self.light();
         let c = |n: &str| theme::color(light, n);
@@ -1707,7 +1679,6 @@ impl Backplane {
                 if !st.still {
                     st.before = None;
                 }
-                #[cfg(any(windows, target_os = "macos", test))]
                 if STREAMED {
                     self.studio_tick(cx);
                     return Some(Some(self.studio_stage(window, cx)));
