@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 1046150,
+  "totalAssetGzipBytes": 1046175,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1321,7 +1321,7 @@
     "web/src/cat-lounge.ts": "31e34b31cd7c0c33253e41b4db36291fb7ac8232546b0f1af256ba05e42926eb",
     "web/src/cat-picker.ts": "72587bfb2ae1e795189915ce28c8db185d793788019f8a70b1ef8d6fee7db4a9",
     "web/src/chat-feed.ts": "751fc647adc475c151a09d706b8c06dfb8d9a198458ddd3ae97c5d10ccd3d0ea",
-    "web/src/chat.ts": "c1b93de2d0655a38e979323b8e555db9cffb79a85a6c47ca4d6d6542a8a0621b",
+    "web/src/chat.ts": "3ade491d8431de8214ac6a96d2d10f9d33239f38984a84d46ef330a6bbd28d8d",
     "web/src/clone-model.ts": "d265df49436e14f415bbeb2a271ffa3552f9163be62bdc0158cecc10c3cdae45",
     "web/src/cloud-cost-card.ts": "391ba3180574e9612b2448dadbee1d49dd32adb9b951141cab04d187d1af5100",
     "web/src/composer-pills.ts": "a5d14fb968893eededa6220ebc07c6adcd3f8c2ee0fc41a6b63a980b467f78e1",
@@ -1536,9 +1536,9 @@
       "sha256": "8e7b462c3ad42bf0c99d6f2a9a0ba323b462b99b9fd367784073f9084c2c63a1"
     },
     "assets/app.js": {
-      "bytes": 746358,
-      "gzipBytes": 229264,
-      "sha256": "34ac15db6c1ef5a1170a38340379615c00353d1ce9ff1d3c7038d8d0c4c633bf"
+      "bytes": 746510,
+      "gzipBytes": 229289,
+      "sha256": "52094eab15ef14cdbefb85a7696515763146e4faf2d958bd1e8be662a96257b0"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,

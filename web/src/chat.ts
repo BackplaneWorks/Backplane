@@ -156,6 +156,11 @@ export interface EntryHandoff {
 }
 import { dedupeLaunchedThreads, type LaunchedThread } from "./launched";
 export { dedupeLaunchedThreads, launchedThreadLabel, type LaunchedThread } from "./launched";
+/** What a message answers: the other message, and its first words. */
+export interface EntryReply { id: string; quote: string }
+/** What an entry answers, the first and then the others. */
+export const answeredBy = (e: { replyTo?: EntryReply; replyAlso?: EntryReply[] }): EntryReply[] => [...(e.replyTo ? [e.replyTo] : []), ...(e.replyAlso ?? [])];
+
 export interface EntryItem {
   id: string;
   h?: string;
@@ -180,7 +185,9 @@ export interface EntryItem {
   ask?: EntryAsk;
   push?: EntryPush;
   launched?: LaunchedThread[];
-  replyTo?: { id: string; quote: string };
+  replyTo?: EntryReply;
+  /** The others a bot's message answers, after `replyTo`. */
+  replyAlso?: EntryReply[];
   refs?: MessageRef[];
   /** What `message.image` is asked with for a message of a linked machine. */
   imageEntry?: string;
@@ -1866,7 +1873,7 @@ export class ChatView {
       e.attached?.length ?? 0,
       e.files?.length ?? 0,
       e.refs?.length ?? 0,
-      e.replyTo?.id ?? "",
+      answeredBy(e).map((r) => r.id).join(","),
       e.launched?.map((l) => `${l.threadId}:${l.label ?? l.title}`).join(",") ?? "",
       e.push ? `push:${JSON.stringify(e.push.items.map(i => i.project))}:${e.push.acked ? 1 : 0}:${this.expandedPush.has(e.id) ? 1 : 0}:${this.expandedPush.has(`acked:${e.id}`) ? 1 : 0}:${Array.from(this.expandedPush).filter((k) => k.startsWith(`${e.id}:`)).length}` : "",
       delState,
@@ -2656,19 +2663,7 @@ export class ChatView {
     const hasAtts = Boolean(entry.attachments && entry.attachments.length > 0);
     const hasAttached = Boolean(entry.attached && entry.attached.length > 0);
 
-    if (entry.replyTo?.quote) {
-      const rq = document.createElement("div");
-      rq.className = "bp-reply-quote";
-      rq.textContent = t("gpui.b.in.reply.to", "↩ In reply to: {quote}", { quote: entry.replyTo.quote });
-      const to = entry.replyTo.id;
-      rq.setAttribute("role", "button");
-      rq.tabIndex = 0;
-      rq.setAttribute("data-testid", "entry-reply-quote");
-      const go = () => { if (this.cb.onGoToEntry) this.cb.onGoToEntry(to); else this.goTo(to); };
-      rq.addEventListener("click", go);
-      rq.addEventListener("keydown", (e) => { if (!isImeEvent(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go(); } });
-      row.appendChild(rq);
-    }
+    row.append(...this.replyQuotes(entry));
 
     if (entry.card === "review" && entry.label) {
       row.classList.add("bp-entry-review");
@@ -3242,6 +3237,22 @@ export class ChatView {
     this.pushBannerEl.replaceChildren(row);
   }
 
+  /** The lines over a message that say what it answers; a click goes there. */
+  private replyQuotes(entry: EntryItem): HTMLElement[] {
+    return answeredBy(entry).filter((r) => r.quote).map(({ id, quote }) => {
+      const rq = document.createElement("div");
+      rq.className = "bp-reply-quote";
+      rq.textContent = t("gpui.b.in.reply.to", "↩ In reply to: {quote}", { quote });
+      rq.setAttribute("role", "button");
+      rq.tabIndex = 0;
+      rq.setAttribute("data-testid", "entry-reply-quote");
+      const go = () => { if (this.cb.onGoToEntry) this.cb.onGoToEntry(id); else this.goTo(id); };
+      rq.addEventListener("click", go);
+      rq.addEventListener("keydown", (e) => { if (!isImeEvent(e) && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); go(); } });
+      return rq;
+    });
+  }
+
   /**
    * A mailroom push card: one update, or a burst of them in one box. Every word is the hub's: `title` is plain (a folded row, a read card's line),
    * `titleMd`, `previewMd`, `bodyMd` and `nextMd` are Markdown drawn as a reply's is, so no mark is ever shown raw and nothing is cut inside one.
@@ -3427,6 +3438,7 @@ export class ChatView {
     const urgentNow = Boolean(push.urgent) && !acked;
     const card = el("div", "bp-push" + (urgentNow ? " is-urgent" : "") + (acked ? " is-read" : ""));
     card.setAttribute("data-testid", `push-${entry.id}`);
+    card.append(...this.replyQuotes(entry));
 
     if (items.length === 1) {
       const item = items[0];

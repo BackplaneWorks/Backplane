@@ -182,6 +182,9 @@ impl<'a> Ctx<'a> {
         let _ = CTX_FALLBACK_COUNT.try_with(|c| c.set(c.get() + 1));
         self.w.setting(k, d)
     }
+    /// What this step has set `k` to, and every key it has set
+    pub(super) fn replayed(&self, k: &str) -> Option<&String> { self.set.get(k) }
+    pub(super) fn replayed_keys(&self) -> impl Iterator<Item = &String> { self.set.keys() }
     pub fn run_of(&self, th: &str) -> Option<Run> { self.over.runs.get(th).cloned().or_else(|| self.w.mail.run_of(th).cloned()) }
     pub fn live(&self, bot: &str, conv: &str) -> String { self.over.active.get(&format!("{bot}/{conv}")).cloned().unwrap_or_else(|| self.w.mail.live(bot, conv)) }
     pub fn live_n(&self, bot: &str) -> u64 { (self.w.mail.live_n(bot) as i64 + self.over.delta.get(bot).copied().unwrap_or(0)).max(0) as u64 }
@@ -393,6 +396,8 @@ impl<'a> Ctx<'a> {
     }
     fn route_bot_want(&mut self, act: bool, body: &Body, bot: &str) -> Step {
         if !act { return Step::none() }
+        // a thread whose loop is open is told of by its loop, here where the person asked for it
+        if self.triage_owner(bot) { if let Some(st) = self.loop_admit(body) { return st } }
         if self.owner_redirect(bot) { return Step { cs: vec![], outs: vec![RouteOut::OwnerMail] } }
         if self.triage_owner(bot) { if let Some(st) = self.done_admit(body, bot) { return st } self.run_queue_admit(body, bot) } else { self.run_spawn(body, bot) }
     }

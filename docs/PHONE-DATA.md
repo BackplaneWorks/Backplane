@@ -22,10 +22,13 @@ Thread  = {id, project, title, state, updatedAt, pinned, pinOrder, settled, sett
           pinOrder = where a pinned thread stands on its project's Pinned shelf (0 first: the order the pins were made, or a drag's), so a phone lists pins as the desktop does; 0 when not pinned
           mark? = {name, short, away, label, runs}: the machine the thread runs on when it is another one (see One project across machines); absent for this hub's
           state ∈ "idle" | "working" | "asking" | "failed"; preview ≤ 140 chars; waiting = open asks
-Entry   = {id, kind, text, at, clientId?, agentOnly?, tool?, ask?, replyTo?, refs?}
+Entry   = {id, kind, text, at, clientId?, agentOnly?, tool?, ask?, replyTo?, replyAlso?, refs?}
           kind ∈ "user" | "assistant" | "tool" | "ask" | "note" | "step"
           replyTo: {id, quote} on the person's reply to a message (the desktop's Reply): `text` is what they wrote, `quote` the first line of the
           message answered. Draw "↩ In reply to: <quote>" (`gpui.b.in.reply.to`) over the bubble; a tap goes to `id` (read older pages until held).
+          Also on an "assistant" entry, with or without a `push` card: the bot's message that says how a thread the person asked for ended
+          (docs/CLOSED-LOOPS.md). Draw and tap it the same way. It can come later than the entry: the same entry is sent again with it.
+          replyAlso: [{id, quote}] the other messages such an answer replies to, after `replyTo`: a line each. A client that does not know it shows the first
           refs: [{word, kind, id, label, desc}] optional: what the message's reference words point at (Pills, below). `kind` is `bot`, `thread`, `project`, `room`,
                 `machine` (each with its `id`; a machine has none), `model` (`id: ""`, concise `label`) or, with feature `skillrefs`, `skill` (with `name, note, state, path` too).
           agentOnly: true on a message only the agent reads (the hub's note about a quote it posted): a client does not show it; in a bot's conversation (the uberbot's chat) also

@@ -702,7 +702,8 @@ impl Mcp {
             return Some(res)
         }
         // a thread or a machine elsewhere (agents/far.rs): asked there, as a signed request, only over a link that is one of the owner's own
-        if let Some((ok, body)) = ag.far_route(thread, name, &a).await { return Some(result(id, shaped(ok, &body))) }
+        let about = if matches!(name, "thread_read" | "thread_wait" | "thread_send") { sv(&a, "threadId").to_string() } else { String::new() };
+        if let Some((ok, body)) = ag.far_route(thread, name, &a).await { ag.loop_touched(thread, name, &about, ok, &body).await; return Some(result(id, shaped(ok, &body))) }
         // a tool that needs a local thing (a board, a file of a project) asked by a thread of no project here: what it names is on another machine (agents/far.rs)
         if let Some(why) = ag.not_here(thread, name, &a).await { return Some(result(id, shaped(false, &json!({"error": why})))) }
         // a tool that works in the project's folder asks it first: a folder that does not answer is said, and nothing starts late
@@ -866,6 +867,7 @@ impl Mcp {
             }
             _ => fail("unknown tool"),
         };
+        ag.loop_touched(thread, name, &about, ok, &body).await;
         let mut res = result(id, shaped(ok, &body));
         if let Some(block) = ag.ride_take_gen(thread, gen).await { if let Some(a) = res.pointer_mut("/result/content").and_then(Value::as_array_mut) { a.push(json!({"type":"text","text":block})) } }
         Some(res)

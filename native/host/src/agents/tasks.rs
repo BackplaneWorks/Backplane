@@ -73,9 +73,11 @@ impl Agents {
         ]).chain((!effort.is_empty()).then(|| json!({"$":"SettingSet","key":format!("effort.{child}"),"value":effort,"at":now})))
             .chain((!speed.is_empty()).then(|| json!({"$":"SettingSet","key":format!("speed.{child}"),"value":speed,"at":now})))
             .chain(read_only.then(|| json!({"$":"SettingSet","key":super::review_mode::review_key(&child),"value":super::review_mode::PINNED,"at":now})))
-            .chain([super::first::Words::opening(&prompt).ev(&child, &mid, now)]).collect::<Vec<Value>>(); // (its words are owed from here on: agents/first.rs)
+            .chain([super::first::Words::opening(&prompt).ev(&child, &mid, now)]) // (its words are owed from here on: agents/first.rs)
+            .chain(match self.mailroom() { Some(m) => m.loop_open(thread, &child, &title, false).await, None => vec![] }).collect::<Vec<Value>>();
         self.commit_events(ev).await;
         if let Err(e) = self.deliver_as("user", &child, &mid, &prompt, None, vec![]).await {
+            if let Some(m) = self.mailroom() { m.loop_drop(&child).await }
             self.commit_events(vec![json!({"$":"TaskStateSet","task":task,"state":"failed","summary":format!("could not start the child: {e}"),"at":now_s()})]).await; // never left running with no turn
             return fail(&format!("could not start the child: {e}"))
         }

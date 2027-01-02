@@ -81,6 +81,7 @@ mod settings { pub mod order { pub use crate::order_view::*; } pub mod models {
 }
 #[path="../present/badge.rs"] #[allow(dead_code)] mod badge;
 #[path="../present/launched.rs"] #[allow(dead_code)] pub mod launched;
+#[path="../present/replyref.rs"] #[allow(dead_code)] pub mod replyref;
 #[path="../present/mailpush.rs"] #[allow(dead_code)] mod mailpush;
 #[path="../present/pushtext.rs"] #[allow(dead_code)] mod pushtext;
 #[path="../present/window.rs"] #[allow(dead_code)] mod window;
@@ -114,7 +115,7 @@ mod identity_context {
     pub fn browser(_: &Value, _: &str) -> (String, String) { Default::default() }
     pub fn far_exists(_: &str, _: &str) -> Option<bool> { None }
 }
-mod present { pub use crate::{keys, launched, ready, swarm_need, tokstats}; pub(crate) use crate::spelling; #[cfg(any(all(target_os = "linux", target_env = "gnu"), test))] pub use crate::thread; }
+mod present { pub use crate::{keys, launched, ready, replyref, swarm_need, tokstats}; pub(crate) use crate::spelling; #[cfg(any(all(target_os = "linux", target_env = "gnu"), test))] pub use crate::thread; }
 // the issue links' repository (present/thread.rs): the audit reads no project's git config, so it links nothing
 mod mirror { pub fn origin_of_root(_: &str) -> String { String::new() } }
 /// kicad/follow.rs keeps the hub to redraw the views after a follow; the audit has none.

@@ -1832,6 +1832,7 @@ struct DataNewThreadSheet: View {
     weak var probe: DPrependProbe.View?
     /// Where each row is (DRowMark): the views die with their rows.
     let marks = NSMapTable<NSString, UIView>.strongToWeakObjects()
+    func drawn(_ id: String) -> Bool { marks.object(forKey: id as NSString)?.window != nil }
     func sample() -> DScrollSample? { probe?.scroller.map(DScrollSample.init) }
     func capture() { guard latest.allowsPrependCapture else { return }; probe?.capture() }
     /// The end is where the list is going (ThreadScrollLogic.settled): set with each scroll of ours to it, dropped when the reader or we go elsewhere.
@@ -2788,7 +2789,11 @@ struct DataThreadView: View {
                 .task(id: findGo) {
                     guard let m = findGo else { return }
                     for n in 0..<30 {
-                        if list.contains(where: { $0.id == m }) { atEnd = false; prependPosition.leaveEnd(); mark = m; withAnimation { proxy.scrollTo(m, anchor: .center) }; break }
+                        if list.contains(where: { $0.id == m }) {
+                            // the list has a row before the screen does, and a scroll to a row that is not drawn yet goes nowhere
+                            for _ in 0..<10 where !prependPosition.drawn(m) { guard (try? await Task.sleep(for: .milliseconds(50))) != nil else { return } }
+                            atEnd = false; prependPosition.leaveEnd(); mark = m; withAnimation { proxy.scrollTo(m, anchor: .center) }; break
+                        }
                         if client.older[id] == nil { notice = "That message is no longer in this thread."; break }
                         // looking for it is asking: once past an earlier failure, and no further than the next (its Retry shows)
                         if n > 0, client.olderFailed.contains(id) { break }
@@ -4287,6 +4292,7 @@ struct DataEntryRow: View {
         // Delete message (feature `delete`): asked first; the hub deletes it everywhere
         if canDelete { Button(Tr.t("Delete message"), systemImage: "trash", role: .destructive) { deleting = true }.accessibilityIdentifier("data.entry.delete") }
     }
+    private var answers: some View { DataAnswers(entry: entry, goTo: goTo) }
     /// Delete is offered on the person's and the agent's logged messages, when the hub takes deletes
     private var canDelete: Bool { client.has("delete") && MessageDelete.of(id: entry.id, kind: entry.kind, live: entry.live, sending: entry.sending) }
     var body: some View {
@@ -4302,10 +4308,7 @@ struct DataEntryRow: View {
             HStack(alignment: .bottom) { Spacer(minLength: 32)
                 if let s = besideStamp { Text(s).dmono(11).foregroundStyle(BackplaneDesign.faint).fixedSize().padding(.bottom, 8).dChromeCap() }
                 VStack(alignment: .trailing, spacing: 3) {
-                    if let r = entry.replyTo {
-                        Button { goTo(r.id) } label: { Text(Tr.gpui_b_in_reply_to(quote: r.quote)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
-                            .buttonStyle(.plain).accessibilityIdentifier("data.entry.replyto")
-                    }
+                    answers
                     VStack(alignment: .leading, spacing: 6) {
                         ForEach(Array(entry.localImages.enumerated()), id: \.offset) { _, d in DataLocalImage(data: d) }
                         if entry.localImages.isEmpty { ForEach(entry.attachments) { a in DataAttachmentImage(client: client, attachment: a) } }
@@ -4356,11 +4359,12 @@ struct DataEntryRow: View {
             }.padding(.vertical, dense ? 2 : 4).modifier(DReplySwipe(ref: replyRef, on: !selecting, reply: reply)).accessibilityIdentifier("data.entry.user")
         case "assistant":
             if let push = entry.push, !push.items.isEmpty {
-                DataPushCard(client: client, thread: thread, entry: entry, push: push)
+                DataPushCard(client: client, thread: thread, entry: entry, push: push, goTo: goTo)
                     .contentShape(Rectangle()).contextMenu { menu(select: false) }.modifier(DReplySwipe(ref: replyRef, reply: reply))
                     .accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.push")
             } else {
             VStack(alignment: .leading, spacing: 4) {
+                answers
                 DataMarkdown(text: entry.text, thread: thread, entry: entry.imageEntry.isEmpty ? entry.id : entry.imageEntry, images: entry.live ? [] : entry.images, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), allowRelativePaths: dThreadAllowsRelativePaths(client, thread), links: entry.links, selecting: $selecting)
                 // the pictures the reply names (the hub lists them as attachments); tap for the full size
                 ForEach(entry.attachments) { a in DataAttachmentImage(client: client, attachment: a) }
@@ -4608,11 +4612,24 @@ struct DataLaunchedPills: View {
     }
 }
 
+/// What a message answers, a line each: a tap goes there
+struct DataAnswers: View {
+    let entry: DEntry
+    let goTo: (String) -> Void
+    var body: some View {
+        ForEach(Array(entry.answers.enumerated()), id: \.offset) { _, r in
+            Button { goTo(r.id) } label: { Text(Tr.gpui_b_in_reply_to(quote: r.quote)).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
+                .buttonStyle(.plain).accessibilityIdentifier("data.entry.replyto")
+        }
+    }
+}
+
 struct DataPushCard: View {
     let client: DataClient
     let thread: String
     let entry: DEntry
     let push: DPush
+    let goTo: (String) -> Void
     @State private var expanded = false
     @State private var openRows: Set<Int> = []
     @State private var openAcked = false
@@ -4723,6 +4740,8 @@ struct DataPushCard: View {
             .accessibilityIdentifier("push.receipt")
         } else {
         VStack(alignment: .leading, spacing: 0) {
+            // the message it answers, over the rest
+            if !entry.answers.isEmpty { VStack(alignment: .leading, spacing: 3) { DataAnswers(entry: entry, goTo: goTo) }.padding(.horizontal, 12).padding(.top, 9) }
             if push.items.count == 1, let item = push.items.first {
                 VStack(alignment: .leading, spacing: 7) {
                     HStack(spacing: 7) {

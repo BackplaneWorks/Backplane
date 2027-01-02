@@ -600,6 +600,13 @@ impl Backplane {
             self.timeline.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
         }
     }
+    /// The message a reply answers: at once when its row is held, else the older pages are read until it is there (screens/find.rs).
+    pub(crate) fn reply_goto(&mut self, id: &str) {
+        if self.data["thread"]["entries"].as_array().is_some_and(|r| r.iter().any(|e| e["id"].as_str() == Some(id))) { return self.timeline_goto(id) }
+        let raw = crate::string(&self.data["thread"], "id");
+        self.screens.find.thread = raw.rsplit('|').next().unwrap_or("").to_string();
+        self.find_go(id.to_string());
+    }
     /// A line in the client's log for a wheel turn over the thread (at most one in 400 ms): how far, where the list is, how long it is, and whether a history read or a place
     /// being looked for is going on. For finding why the list stops following the wheel.
     pub(crate) fn scroll_note(&mut self, e: &ScrollWheelEvent) {

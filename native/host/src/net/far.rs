@@ -155,6 +155,12 @@ pub(super) fn launched_msg_thread(c: &Value) -> Option<&str> {
     (!th.is_empty() && !msg.is_empty() && !is(th)).then_some(th)
 }
 
+/// The thread whose bot message this names an answered message for (present/replyref.rs): mirrors show the same reference.
+pub(super) fn reply_msg_thread(c: &Value) -> Option<&str> {
+    c["value"].as_str()?;
+    crate::present::replyref::parse_key(c["key"].as_str()?).map(|(th, _)| th).filter(|th| !is(th))
+}
+
 fn rewrite_launched_value(l: &str, raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty() {
@@ -185,6 +191,10 @@ pub fn change(l: &str, c: &Value, origin: &dyn Fn(&str, &str) -> String) -> Opti
         if let Some((th, msg)) = c["key"].as_str().and_then(|k| k.strip_prefix("launched.msg.")).and_then(|r| r.split_once('/')).filter(|(th, msg)| !th.is_empty() && !msg.is_empty() && !is(th)) {
             let val = rewrite_launched_value(l, c["value"].as_str()?)?;
             return Some(json!({"$":"SettingSet", "key":format!("launched.msg.{}/{}", id(l, th), sent(l, msg)), "value":val, "at":c["at"]}));
+        }
+        if let Some((th, msg)) = c["key"].as_str().and_then(crate::present::replyref::parse_key).filter(|(th, _)| !is(th)) {
+            let refs: Vec<_> = crate::present::replyref::parse(c["value"].as_str()?).into_iter().map(|mut r| { r.id = sent(l, &r.id); r }).collect();
+            return Some(json!({"$":"SettingSet", "key":crate::present::replyref::key(&id(l, th), &sent(l, msg)), "value":crate::present::replyref::merge("", &refs), "at":c["at"]}));
         }
         let ask = selection_ask(c)?;
         return Some(json!({"$":"SettingSet", "key":format!("ask.sel.{}", id(l, ask)), "value":c["value"], "at":c["at"]}));
@@ -230,6 +240,7 @@ pub fn shared(o: &dyn Owned, c: &Value) -> bool {
         "SettingSet" if suggest_thread(c).is_some() => suggest_thread(c).is_some_and(|t| thread_shared(o, t)),
         "SettingSet" if review_thread(c).is_some() => review_thread(c).is_some_and(|t| thread_shared(o, t)),
         "SettingSet" if launched_msg_thread(c).is_some() => launched_msg_thread(c).is_some_and(|t| thread_shared(o, t)),
+        "SettingSet" if reply_msg_thread(c).is_some() => reply_msg_thread(c).is_some_and(|t| thread_shared(o, t)),
         "SettingSet" => selection_ask(c).and_then(|a| o.ask_thread(a)).is_some_and(|t| thread_shared(o, &t)),
         "AskClosed" => o.ask_thread(f("id")).map_or(false, |t| thread_shared(o, &t)) || (o.ask_thread(f("id")).is_none() && thread_shared(o, "")),
         "BotSet" | "BotDeleted" | "RoutineSet" | "RoutineDeleted" | "RoutineFired" | "RoutinePlan" | "RoutineSlot" | "RoutineDone" | "Reminded"
@@ -293,6 +304,17 @@ mod tests {
         }
         assert!(!shared(&st(), &c("t1", "bogus")) && change("p1", &c("t1", "bogus"), &same).is_none());
         assert!(!shared(&st(), &c("p9~tm", "pin")) && change("p1", &c("p9~tm", "pin"), &same).is_none());
+    }
+    #[test] fn a_bots_reply_reference_goes_to_mirrors_with_rewritten_ids() {
+        let c = json!({"$":"SettingSet","key":"reply.msg.t1/tell:5","value":r#"[{"id":"m1","quote":"Fix it"}]"#,"at":10});
+        assert_eq!(reply_msg_thread(&c), Some("t1"));
+        let moved = change("p1", &c, &|t, _| t.to_string()).unwrap();
+        let (th, msg) = crate::present::replyref::parse_key(moved["key"].as_str().unwrap()).unwrap();
+        assert_eq!((th, msg), ("p1~t1", sent("p1", "tell:5").as_str()));
+        let refs = crate::present::replyref::parse(moved["value"].as_str().unwrap());
+        assert_eq!((refs[0].id.as_str(), refs[0].quote.as_str()), (sent("p1", "m1").as_str(), "Fix it"));
+        let foreign = json!({"$":"SettingSet","key":"reply.msg.p9~t1/a","value":"[]","at":10});
+        assert_eq!(reply_msg_thread(&foreign), None);
     }
     #[test] fn launched_msg_links_go_to_mirrors_with_rewritten_ids() {
         let val = serde_json::to_string(&vec![

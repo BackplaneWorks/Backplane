@@ -104,6 +104,8 @@ pub struct World {
     pub ask_text: HashMap<String, (String, String)>,
     /// a launched thread's launcher (M.Launch.by): the thread that launched it, "" for a launch with no thread behind it
     pub launched: HashMap<String, String>,
+    /// the open loops (bots/mail/loops.rs): a thread started for a message of the person's, whose end they have not been told -> its record
+    #[serde(default)] pub loops: HashMap<String, String>,
     /// a bot thread's room turn (Room.answer): the room the person's newest message came from ("" for any other message), the room the running turn
     /// was asked in, and the log line (1-based) of that turn's newest reply. A turn that ends with a room still owed posts its reply there.
     #[serde(default)] pub room_turns: HashMap<String, (String, String, usize)>,
@@ -506,7 +508,7 @@ impl World {
             // entire transcripts for every prefix. Leave unusual layouts, escapes
             // and duplicate keys to the normal JSON decoder.
             if let Some((key, rest)) = line.strip_prefix(r#"{"$":"SettingSet","key":""#).and_then(|s| s.split_once('"')) {
-                if !key.contains('\\') && !kept(key) && !uber_setting(key) && !rest.contains(r#""key""#) {
+                if !key.contains('\\') && !kept(key) && !uber_setting(key) && !key.starts_with(super::mail::LOOP_OPEN) && !rest.contains(r#""key""#) {
                     return true;
                 }
             }
@@ -903,6 +905,7 @@ impl World {
                 if k == "recall.bots" || k.starts_with("recall.bot.") || k.starts_with("recall.thread.") {
                     self.dirty_mask |= DIRTY_RECALL;
                 }
+                if let Some(th) = k.strip_prefix(super::mail::LOOP_OPEN) { if s(e, "value").is_empty() { self.loops.remove(th); } else { self.loops.insert(th.into(), s(e, "value").into()); } }
                 if uber_setting(k) { self.ub.apply(e); }
                 if kept(k) {
                     let v = s(e, "value");

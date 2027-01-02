@@ -70,6 +70,8 @@ pub fn lean_keeps(k: &str) -> bool {
     if k.starts_with("layout:") { return true }
     // a halt card's facts (agents/halt.rs), one per turn that ended out of memory or out of context: the thread view draws the card from it (a few KB at most)
     if k.starts_with("halt.") { return true }
+    // which of the person's messages a bot's message answers (present/replyref.rs), one short line a closed loop: the thread view draws the quote from it
+    if k.starts_with(crate::present::replyref::PREFIX) { return true }
     if k.starts_with("limits.") { return true } // master switch for hub-enforced budgets and limits (agents/budget.rs; on by default)
     if k.starts_with("task.budget.") { return true } // optional per-task / per-thread spend budget (agents/budget.rs; off by default)
     if k.starts_with("quota.stop.") { return true } // optional unattended usage-window stop threshold (agents/quota.rs; off by default)
@@ -722,6 +724,7 @@ mod tests {
         for k in ["bot.tools.p1", "bot.tools.gate.v1"] { assert!(lean_keeps(k), "{k}: Settings, Machines draws the bot's tools row from it"); }
         assert!(lean_keeps("plan.routing"), "Settings › Editors draws the Plan before routing switch from it");
         assert!(lean_keeps("halt.t1.oom5-1"), "the thread view draws a halt card from it");
+        assert!(lean_keeps_full("reply.msg.t1/tell:5"), "the thread view draws what a bot's message answers from it");
         assert!(lean_keeps("review.ro.t1"), "the thread view draws the review bar from it (#1305)");
         assert!(lean_keeps("limits.budgets"), "limits.budgets: master budgets/limits toggle");
         assert!(lean_keeps("sandbox.profile") && lean_keeps_full("sandbox.project.p1.rw") && lean_keeps_prefix_full("sandbox."), "Settings, Agents, Sandbox and the thread shield read the policy from it");

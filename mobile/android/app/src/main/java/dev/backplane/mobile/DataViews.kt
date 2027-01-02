@@ -2367,6 +2367,12 @@ private fun DeleteMessageDialog(title: String, dismiss: () -> Unit, go: () -> Un
         dismissButton = { TextButton(dismiss) { Text(Msg.common_cancel) } })
 }
 
+/** What a message answers, a line each: a tap goes there. */
+@Composable
+private fun Answers(e: DEntry, goTo: (String) -> Unit, modifier: Modifier = Modifier) {
+    e.answers.forEach { r -> DMono(Msg.gpui_b_in_reply_to(r.quote), dcs.onSurfaceVariant, modifier = modifier.clickable { goTo(r.id) }.padding(bottom = 3.dp).testTag("thread.entry.replyto")) }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (String) -> Unit = {}, reply: (DReplyRef) -> Unit = {}) {
@@ -2380,7 +2386,7 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
     when (e.kind) {
         "user" -> Column(Modifier.fillMaxWidth().replySwipe(rr, reply).padding(start = 32.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), horizontalAlignment = Alignment.End) {
             // a reply: what it answers, a tap goes there
-            e.replyTo?.let { r -> DMono(Msg.gpui_b_in_reply_to(r.quote), dfaint, modifier = Modifier.clickable { goTo(r.id) }.padding(bottom = 3.dp).testTag("thread.entry.replyto")) }
+            Answers(e, goTo)
             e.localImages.forEach { PicZoomable(it, 160, zoom = true); Spacer(Modifier.height(4.dp)) }
             e.attachments.filter { e.localImages.isEmpty() }.forEach { PicById(it.id, 160, zoom = true); Spacer(Modifier.height(4.dp)) }
             e.attached.forEach {
@@ -2422,8 +2428,9 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
             }
         }
         "assistant" -> if (e.push != null && e.push.items.isNotEmpty()) {
-            PushCard(tid, e, e.push, rr, reply)
+            PushCard(tid, e, e.push, rr, goTo, reply)
         } else Column(Modifier.fillMaxWidth().replySwipe(rr, reply).padding(horizontal = 14.dp, vertical = 6.dp)) {
+            Answers(e, goTo)
             MdText(e.text, thread = tid, links = e.links, images = e.images, copy = CopyLookup.of(e.copy, DataClient.has("copy"), e.live), allowRelativePaths = threadAllowsRelativePaths(tid))
             // the pictures the reply names (the hub lists them as attachments or `images`), tap for the full size
             e.attachments.forEach { Spacer(Modifier.height(6.dp)); PicById(it.id, 240, zoom = true) }
@@ -2547,7 +2554,7 @@ private fun LaunchedThreadPills(tid: String, items: List<DLaunchedThread>, align
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply: (DReplyRef) -> Unit) {
+private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, goTo: (String) -> Unit, reply: (DReplyRef) -> Unit) {
     var expanded by remember(e.id) { mutableStateOf(false) }
     var openRows by remember(e.id) { mutableStateOf(emptySet<Int>()) }
     var openAcked by remember(e.id) { mutableStateOf(false) }
@@ -2643,17 +2650,19 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
             .clip(dShapeCard).background(scheme.surfaceContainer).border(BorderStroke(1.dp, if (urgent) warn else scheme.outlineVariant), dShapeCard)
             .testTag("push.card"),
     ) {
+        // the message it answers, over the rest
+        if (e.answers.isNotEmpty()) Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 9.dp)) { Answers(e, goTo) }
         if (push.items.size == 1) {
             val item = push.items.first()
             Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth().offset(x = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                     Kind(item.tone, item.badge)
                     Column(Modifier.weight(1f)) {
                         item.project?.let { Project(it) }
                         if (item.source.isNotEmpty()) DMono(item.source, scheme.onSurfaceVariant, 11)
                     }
                     DMono(dStamp(e.at), faint, 11)
-                    Ack()
+                    Box(Modifier.offset(x = 8.dp)) { Ack() }
                 }
                 PushInline(item.titleText, tid, 15, bold = true)
                 Detail(item, folds = true, open = expanded) { expanded = !expanded }

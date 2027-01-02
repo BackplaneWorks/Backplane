@@ -13,7 +13,7 @@ pub(super) async fn uber(name: &str) -> (crate::hub::TestHub, Arc<Bots>, Arc<Rec
     assert!(bots.uber_init(now_s()).await > 0);
     (hub, bots, rec, bub, th)
 }
-fn runs(hub: &Arc<Hub>) -> Vec<Value> { log(hub).into_iter().filter(|e| e["$"] == "RunSet").collect() }
+pub(super) fn runs(hub: &Arc<Hub>) -> Vec<Value> { log(hub).into_iter().filter(|e| e["$"] == "RunSet").collect() }
 /// every reaction the mailroom owes the log so far is done (`Bots::idle`): what a check reads next is final, and a check that nothing happened has seen the work that could have done it end
 pub(super) async fn settle(b: &Bots) { b.idle().await }
 /// what an agent's turn leaves in the log; the mailroom answers from the log, as it does for a real one
@@ -22,10 +22,10 @@ pub(super) async fn turn_said(hub: &Arc<Hub>, th: &str, end: &str, text: &str) {
     hub.commit_many(&[json!({"$":"TurnChanged","thread":th,"state":"running","at":now_s()})]).await.unwrap();
     hub.commit_many(&[json!({"$":"MessagePosted","thread":th,"msg":format!("a{}", hub.store.len()),"role":"assistant","text":text,"at":now_s()}), json!({"$":"TurnChanged","thread":th,"state":end,"at":now_s()})]).await.unwrap();
 }
-async fn running(hub: &Arc<Hub>, th: &str) { hub.commit(&json!({"$":"TurnChanged","thread":th,"state":"running","at":now_s()})).await.unwrap(); }
-async fn end(hub: &Arc<Hub>, th: &str, st: &str) { hub.commit(&json!({"$":"TurnChanged","thread":th,"state":st,"at":now_s()})).await.unwrap(); }
+pub(super) async fn running(hub: &Arc<Hub>, th: &str) { hub.commit(&json!({"$":"TurnChanged","thread":th,"state":"running","at":now_s()})).await.unwrap(); }
+pub(super) async fn end(hub: &Arc<Hub>, th: &str, st: &str) { hub.commit(&json!({"$":"TurnChanged","thread":th,"state":st,"at":now_s()})).await.unwrap(); }
 async fn routine(hub: &Arc<Hub>, bot: &str, id: &str) { assert_eq!(rpc(hub, "bots.routine", json!({"bot":bot,"routine":id,"name":id,"schedule":"daily 09:30","prompt":"go"})).await["ok"], true); assert_eq!(rpc(hub, "bots.routine_run", json!({"routine":id})).await["ok"], true); }
-fn setting_of(hub: &Arc<Hub>, k: &str) -> String { log(hub).iter().rev().find(|e| e["$"] == "SettingSet" && e["key"] == k).map_or(String::new(), |e| e["value"].as_str().unwrap().to_string()) }
+pub(super) fn setting_of(hub: &Arc<Hub>, k: &str) -> String { log(hub).iter().rev().find(|e| e["$"] == "SettingSet" && e["key"] == k).map_or(String::new(), |e| e["value"].as_str().unwrap().to_string()) }
 fn origin(f: &str, k: &str, r: &str) -> (String, String, String) { (f.into(), k.into(), r.into()) }
 
 #[tokio::test] async fn overdue_uberbot_routines_fire_once_each_never_a_backlog_per_missed_minute() {
@@ -186,7 +186,7 @@ fn origin(f: &str, k: &str, r: &str) -> (String, String, String) { (f.into(), k.
 
 // ---- Done is material (mail/done.rs): a launched thread's finish reaches the person once, near-simultaneous finishes go out together, progress stays quiet ----
 /// what the agents lane does with a launched thread's report to the uberbot (`launch_tell` → the funnel)
-async fn report(bots: &Arc<Bots>, chat: &str, from: &str, kind: &str, text: &str) {
+pub(super) async fn report(bots: &Arc<Bots>, chat: &str, from: &str, kind: &str, text: &str) {
     let msg = format!("t:{from}:lr-{}", rand_n()); let o = origin(from, kind, "");
     assert!(matches!(Room(Arc::downgrade(bots)).funnel("user", chat, &msg, text, &o, "", &[]).await, Funnel::Filed(Ok(()))), "filed for the uberbot");
 }
@@ -201,11 +201,11 @@ fn shown_lines(hub: &Arc<Hub>, chat: &str) -> Vec<String> {
 async fn flush(bots: &Arc<Bots>, after: u64) { settle(bots).await; bots.done_tick_at(now_s() + after).await; settle(bots).await }
 const HELD: u64 = crate::bots::mail::gate::HOLD + 1;
 /// a thread of the person's, or one another thread is made to own by the events after it
-fn th(id: &str, title: &str) -> Value { json!({"$":"ThreadCreated","id":id,"project":"","title":title,"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}) }
+pub(super) fn th(id: &str, title: &str) -> Value { json!({"$":"ThreadCreated","id":id,"project":"","title":title,"env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}) }
 fn triage_ends(hub: &Arc<Hub>) -> Vec<String> { log(hub).iter().filter(|e| e["$"] == "MailPosted").filter_map(|e| crate::bots::mail::done::triage_end_thread_of_id(e["id"].as_str().unwrap())).collect() }
 /// GitHub's word, in a test: this ref is merged or published
 fn verified(r: &str) { let r = crate::bots::mail::gate::Ref::parse(r).unwrap(); crate::bots::mail::gate::test_verified().lock().unwrap().insert(r.key()); }
-fn lanes(hub: &Arc<Hub>, bub: &str) -> Vec<String> { runs(hub).iter().filter_map(|r| r["thread"].as_str().filter(|t| t.starts_with(&format!("mailcoord-{bub}-"))).map(str::to_string)).collect() }
+pub(super) fn lanes(hub: &Arc<Hub>, bub: &str) -> Vec<String> { runs(hub).iter().filter_map(|r| r["thread"].as_str().filter(|t| t.starts_with(&format!("mailcoord-{bub}-"))).map(str::to_string)).collect() }
 
 /// Spawn a real private escalation lane (`mailcoord-<bub>-...`) via an unresolved routine run for testing `tell_person`.
 async fn open_escalation_lane(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str, name: &str) -> String {

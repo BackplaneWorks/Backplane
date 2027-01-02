@@ -50,6 +50,7 @@ impl Index {
             "SettingSet" if far::suggest_thread(e).is_some() => th(far::suggest_thread(e).unwrap_or("")),
             "SettingSet" if far::review_thread(e).is_some() => th(far::review_thread(e).unwrap_or("")),
             "SettingSet" if far::launched_msg_thread(e).is_some() => th(far::launched_msg_thread(e).unwrap_or("")),
+            "SettingSet" if far::reply_msg_thread(e).is_some() => th(far::reply_msg_thread(e).unwrap_or("")),
             "SettingSet" => far::selection_ask(e).and_then(|id| self.asks.get(id)).map(|t| th(t)).unwrap_or_default(),
             "AskClosed" => th(self.asks.get(s(e, "id")).map(String::as_str).unwrap_or("")),
             _ => String::new(),

@@ -84,6 +84,15 @@ pub trait Mailroom: Send + Sync {
     fn launcher<'a>(&'a self, thread: &'a str) -> Fut<'a, String>;
     /// The bot `thread` works for (its chat, a run, the back office): (id, name); None for a thread of no bot.
     fn bot_of<'a>(&'a self, _thread: &'a str) -> Fut<'a, Option<(String, String)>> { Box::pin(async { None }) }
+    /// Closed loops (bots/mail/loops.rs): what a launch from `caller` writes with its own events, when the person's message started it. `held`: `child` is the
+    /// launch's id, of a launch on another machine that has no thread yet.
+    fn loop_open<'a>(&'a self, _caller: &'a str, _child: &'a str, _title: &'a str, _held: bool) -> Fut<'a, Vec<Value>> { Box::pin(async { vec![] }) }
+    /// that launch did not start
+    fn loop_drop<'a>(&'a self, _child: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
+    /// that launch has its thread
+    fn loop_started<'a>(&'a self, _launch: &'a str, _thread: &'a str, _title: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
+    /// `caller` read, waited for or wrote to `thread`
+    fn loop_touched<'a>(&'a self, _caller: &'a str, _tool: &'a str, _thread: &'a str) -> Fut<'a, ()> { Box::pin(async {}) }
     /// Run.queue.hold: the person or an agent stopped `thread`
     fn stopping<'a>(&'a self, thread: &'a str) -> Fut<'a, ()>;
     /// Bots.prompt: the bot part of a thread's system prompt ("" for a thread that works for no bot)

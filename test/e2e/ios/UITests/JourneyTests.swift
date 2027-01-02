@@ -762,6 +762,25 @@ final class Journeys: XCTestCase {
         d.shot(name + "-g-set")
     }
 
+    /// The bot's message that answers the person's: a tap on its quote goes to that message, far above what is loaded (docs/CLOSED-LOOPS.md).
+    /// The hub holds a chat (REPLY_THREAD) whose first message of the person's is REPLY_TEXT, many pages up.
+    func test_reply_jump() {
+        d = Driver("reply-jump"); defer { d.finish() }
+        guard let thread = d.env["REPLY_THREAD"], let text = d.env["REPLY_TEXT"], !thread.isEmpty, !text.isEmpty else { d.block("no REPLY_THREAD"); return }
+        d.app.terminate()
+        d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": thread, "BACKPLANE_ACTS": "ob-skip"]
+        d.app.launch(); d.skipTour()
+        let sb = XCUIApplication(bundleIdentifier: "com.apple.springboard"); if sb.buttons["Allow"].waitForExistence(timeout: 2) { sb.buttons["Allow"].tap() }
+        // by its words: inside a card it has the card's identifier
+        let quote = d.app.buttons.matching(NSPredicate(format: "label ENDSWITH %@ AND label != %@", text, text)).firstMatch
+        guard d.step("the closing message quotes the person's", timeout: 40, act: {}, expect: { quote.isHittable }) else { return }
+        let original = d.app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", text)).firstMatch
+        d.step("the original is not on screen yet", act: {}, expect: { !original.exists })
+        d.shot("before")
+        d.step("a tap on the quote shows the original", timeout: 30, act: { quote.tap() }, expect: { original.exists && original.isHittable })
+        Thread.sleep(forTimeInterval: 1); d.shot("after")
+    }
+
     func test_duo_box() {
         d = Driver("duo-box"); defer { d.finish() }
         let wide = d.env["DUO_WIDE"] == "1"

@@ -413,7 +413,7 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, i
     }
 
     if items.len() == 1 {
-        return single_card(cx, light, r, id, &clock, acked, items[0], tools);
+        return single_card(cx, light, r, e, id, &clock, acked, items[0], tools);
     }
 
     // Grouped burst notification stack (2+ items within micro-coalesce window).
@@ -444,6 +444,8 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, i
     }
     hdr = hdr.child(ack_button(cx, light, id, acked));
 
+    let quotes = crate::ui::reply_quotes(cx, light, id, e);
+    let answers = (!quotes.is_empty()).then(|| div().w_full().min_w_0().px_3().pt(px(7.)).children(quotes));
     // the kinds in a column of their own, so the headlines start on one line down the card
     let kind_w = px(74. * crate::scale::s());
     let mut rows = div().w_full().min_w_0().flex().flex_col();
@@ -502,7 +504,7 @@ pub fn card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, i
         rows = rows.child(row_el);
     }
 
-    div().id(SharedString::from(format!("e-{id}"))).w_full().py(px(6.)).child(shell(light, id, urgent, acked).child(hdr).child(rows)).into_any_element()
+    div().id(SharedString::from(format!("e-{id}"))).w_full().py(px(6.)).child(shell(light, id, urgent, acked).children(answers).child(hdr).child(rows)).into_any_element()
 }
 
 /// The texts `card` puts in the registry, in its order, without drawing it (ui.rs `row_shown`).
@@ -545,7 +547,7 @@ fn card_inner() -> Div {
         .pb(px(10.))
 }
 
-fn single_card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, id: &str, clock: &str, acked: bool, item: &Value, tools: AnyElement) -> AnyElement {
+fn single_card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, e: &Value, id: &str, clock: &str, acked: bool, item: &Value, tools: AnyElement) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let tone = tone_token(item["tone"].as_str().unwrap_or("dim"));
     let title = string(item, "title");
@@ -563,6 +565,7 @@ fn single_card(cx: &mut Context<Backplane>, light: bool, r: &mut Rich, id: &str,
     top = top.child(ack_button(cx, light, id, acked));
 
     let mut inner = card_inner()
+        .children(crate::ui::reply_quotes(cx, light, id, e))
         .child(top)
         .child(div().w_full().min_w_0().text_size(crate::scale::tpx(13.5)).font_weight(FontWeight::SEMIBOLD).child(rich(cx, light, r, &format!("{key}t"), item, "title", &title)));
     let fold_key = format!("push-body:{id}");

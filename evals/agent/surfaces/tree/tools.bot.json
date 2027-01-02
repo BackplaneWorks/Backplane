@@ -1917,6 +1917,35 @@
   }
  },
  {
+  "name": "close_loop",
+  "description": "From your back office: tell the person how a thread you started for them ended. They get it once, in your conversation, as the reply to the message that asked for it. Refused while the thread is at work.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "thread": {
+     "type": "string",
+     "description": "The thread's id."
+    },
+    "outcome": {
+     "type": "string",
+     "description": "done, failed, stopped, or blocked (only the person can move it on)."
+    },
+    "text": {
+     "type": "string",
+     "description": "What the person reads: the result first, in one to four short lines, with links to what landed and plainly what was not done."
+    },
+    "said": {
+     "type": "string",
+     "description": "Instead of text: the id of your own message in the conversation that already told them."
+    }
+   },
+   "required": [
+    "thread",
+    "outcome"
+   ]
+  }
+ },
+ {
   "name": "told_check",
   "description": "Whether the person was already told something: pass `key` (as given to told_mark) or `text` (what you are about to say), one of the two is required.",
   "inputSchema": {

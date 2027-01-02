@@ -2113,7 +2113,7 @@ impl PolicyState {
             | "memory_forget" | "memory_list" | "space_set" | "space_get" | "space_page"
             | "routine_list" | "project_list" | "project_create" | "project_state_set"
             | "voice_dictionary_add" | "plane_read" | "notify_person" | "remind_person"
-            | "tell_person" | "decide" | "escalate"
+            | "tell_person" | "close_loop" | "decide" | "escalate"
             | "person_timezone" | "focus_calendar_block" | "focus_publish_brief"
             | "focus_set_pillar" | "focus_snapshot" | "focus_stage_decision"
             | "focus_track_commitment" => self.check_capability(Capability::ComputeBotsOperate),
