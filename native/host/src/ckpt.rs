@@ -36,13 +36,14 @@ pub fn fnv_parts(parts: &[&[u8]]) -> u64 {
 /// Written whole beside and renamed over: a reader never sees a half file.
 pub fn write_atomic(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> { write_beside(path, parts, false) }
 /// `private`: for the owner only (0600), from the first byte on.
-fn write_beside(path: &Path, parts: &[&[u8]], private: bool) -> std::io::Result<()> {
+fn write_beside(path: &Path, parts: &[&[u8]], private: bool) -> std::io::Result<()> { beside(path, private, |f| { for p in parts { f.write_all(p)?; } Ok(()) }) }
+fn beside(path: &Path, private: bool, fill: impl FnOnce(&mut File) -> std::io::Result<()>) -> std::io::Result<()> {
     use crate::plat::fs::OpenOptionsExt;
     if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    let r = (|| { let mut o = std::fs::OpenOptions::new(); o.write(true).create(true).truncate(true);
+    let r = (|| { let mut o = std::fs::OpenOptions::new(); o.read(true).write(true).create(true).truncate(true);
         if private { let _ = std::fs::remove_file(&tmp); o.create_new(true).mode(0o600); }
-        let mut f = o.open(&tmp)?; for p in parts { f.write_all(p)?; } drop(f); crate::plat::fs::rename(&tmp, path) })();
+        let mut f = o.open(&tmp)?; fill(&mut f)?; drop(f); crate::plat::fs::rename(&tmp, path) })();
     if r.is_err() { let _ = std::fs::remove_file(&tmp); } // a full disk must not fill further with half files
     r
 }
@@ -93,22 +94,94 @@ pub mod pairs {
 }
 
 /// FNV-1a over 8 bytes at a time (one at a time costs eight times as much, and a start reads some 200 MB of these). Every step is one to one, so a change within one word always shows.
-fn sum(bytes: &[u8]) -> u64 {
-    let mut h = 0xcbf29ce484222325u64 ^ bytes.len() as u64; let mut c = bytes.chunks_exact(8);
-    for w in &mut c { h = (h ^ le64(w, 0)).wrapping_mul(0x100000001b3); h ^= h >> 32; }
-    for b in c.remainder() { h = (h ^ *b as u64).wrapping_mul(0x100000001b3); }
-    h
+/// Seeded with the length, so that is known first; then the bytes come in any pieces.
+struct Sum { h: u64, /** the start of a word whose end is in the next piece */ part: [u8; 8], held: usize }
+impl Sum {
+    fn new(len: u64) -> Sum { Sum { h: 0xcbf29ce484222325u64 ^ len, part: [0; 8], held: 0 } }
+    fn word(&mut self, w: u64) { self.h = (self.h ^ w).wrapping_mul(0x100000001b3); self.h ^= self.h >> 32; }
+    fn add(&mut self, mut b: &[u8]) {
+        if self.held > 0 {
+            let n = b.len().min(8 - self.held); self.part[self.held..self.held + n].copy_from_slice(&b[..n]); self.held += n; b = &b[n..];
+            if self.held < 8 { return }
+            self.word(u64::from_le_bytes(self.part)); self.held = 0;
+        }
+        let mut c = b.chunks_exact(8); for w in &mut c { self.word(le64(w, 0)); }
+        let rest = c.remainder(); self.part[..rest.len()].copy_from_slice(rest); self.held = rest.len();
+    }
+    fn end(mut self) -> u64 { for b in &self.part[..self.held] { self.h = (self.h ^ *b as u64).wrapping_mul(0x100000001b3); } self.h }
+}
+fn sum(bytes: &[u8]) -> u64 { let mut s = Sum::new(bytes.len() as u64); s.add(bytes); s.end() }
+/// What these files are read and written by: a checkpoint is some 80 MB, and one held whole in memory pushed the hub's other pages to swap.
+const PIECE: usize = 256 * 1024;
+/// The sum of `len` bytes of `f` from `at` on.
+fn sum_of(f: &File, mut at: u64, len: u64, buf: &mut [u8]) -> std::io::Result<u64> {
+    let (mut s, end) = (Sum::new(len), at + len);
+    while at < end { let n = buf.len().min((end - at) as usize); f.read_exact_at(&mut buf[..n], at)?; s.add(&buf[..n]); at += n as u64; }
+    Ok(s.end())
 }
 /// A JSON checkpoint (an object) on its way to disk: a sum of all of it goes first, as a field, so a build that knows no sum reads the file as before.
-pub fn write_summed(path: &Path, json: &[u8]) -> std::io::Result<()> { write_summed_as(path, json, false) }
-fn write_summed_as(path: &Path, json: &[u8], private: bool) -> std::io::Result<()> { let rest = json.get(1..).unwrap_or_default(); write_beside(path, &[format!("{{\"sum\":{},", sum(rest)).as_bytes(), rest], private) }
+pub fn write_summed(path: &Path, json: &[u8]) -> std::io::Result<()> { let rest = json.get(1..).unwrap_or_default(); write_beside(path, &[format!("{{\"sum\":{},", sum(rest)).as_bytes(), rest], false) }
+/// `write_summed` of a value's JSON (an object), byte for byte, without the whole of it in memory: what follows the sum goes to the file first, behind room for the longest sum,
+/// and is read back for it. A shorter sum (about every second one) leaves a gap, which the rest is then moved over.
+pub fn save_summed<T: serde::Serialize>(path: &Path, v: &T, private: bool) -> std::io::Result<()> {
+    /// All but the first byte, the object's `{`.
+    struct Rest<W> { w: W, first: Option<u8>, n: u64 }
+    impl<W: Write> Write for Rest<W> {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> { self.write_all(b).map(|()| b.len()) }
+        fn write_all(&mut self, mut b: &[u8]) -> std::io::Result<()> {
+            if self.first.is_none() { let Some((a, r)) = b.split_first() else { return Ok(()) }; self.first = Some(*a); b = r; }
+            self.n += b.len() as u64; self.w.write_all(b)
+        }
+        fn flush(&mut self) -> std::io::Result<()> { self.w.flush() }
+    }
+    const ROOM: usize = "{\"sum\":18446744073709551615,".len();
+    beside(path, private, |f| {
+        f.write_all(&[b' '; ROOM])?;
+        let mut out = Rest { w: BufWriter::with_capacity(PIECE, &mut *f), first: None, n: 0 };
+        serde_json::to_writer(&mut out, v)?; out.flush()?;
+        let (first, len) = (out.first, out.n); drop(out);
+        if first != Some(b'{') { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "a checkpoint is a JSON object")) }
+        let mut buf = vec![0u8; PIECE];
+        let head = format!("{{\"sum\":{},", sum_of(f, ROOM as u64, len, &mut buf)?);
+        let (mut from, mut to) = (ROOM as u64, head.len() as u64); let end = from + len;
+        if to < from {
+            while from < end { let n = buf.len().min((end - from) as usize); f.read_exact_at(&mut buf[..n], from)?; f.write_all_at(&buf[..n], to)?; from += n as u64; to += n as u64; }
+            f.set_len(to)?;
+        }
+        f.write_all_at(head.as_bytes(), 0)
+    })
+}
+/// A whole file's bytes: the file's own pages, which the system drops when it is short of memory instead of swapping them out (Linux and macOS), else a copy.
+/// Only for a file that is replaced by a rename and never written in place, as the checkpoints are: one cut short under a reader ends the process.
+pub enum Whole { #[cfg(unix)] Map(*const u8, usize), Copy(Vec<u8>) }
+// (the pages are private to this value and only ever read)
+unsafe impl Send for Whole {}
+unsafe impl Sync for Whole {}
+impl Whole {
+    fn of(f: &File, len: usize) -> std::io::Result<Whole> {
+        #[cfg(unix)] if len > 0 {
+            use std::os::fd::AsRawFd;
+            let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ, libc::MAP_PRIVATE, f.as_raw_fd(), 0) };
+            if p != libc::MAP_FAILED { return Ok(Whole::Map(p.cast(), len)) }
+        }
+        let mut b = vec![0u8; len]; f.read_exact_at(&mut b, 0)?; Ok(Whole::Copy(b))
+    }
+}
+impl std::ops::Deref for Whole {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] { match self { #[cfg(unix)] Whole::Map(p, n) => unsafe { std::slice::from_raw_parts(*p, *n) }, Whole::Copy(b) => b } }
+}
+impl Drop for Whole { fn drop(&mut self) { #[cfg(unix)] if let Whole::Map(p, n) = self { unsafe { libc::munmap(*p as *mut libc::c_void, *n); } } } }
 /// `write_summed`'s file, when every byte is as it was written. One without a sum is not trusted: every stamp is newer than the sums.
-pub fn read_summed(path: &Path) -> Option<Vec<u8>> {
-    let b = std::fs::read(path).ok()?;
-    let head = b.strip_prefix(b"{\"sum\":")?; let n = head.iter().take(21).position(|c| *c == b',')?;
+/// The sum is taken through plain reads, so a disk that cannot give a part of it back is an error here and not a fault in the pages.
+pub fn read_summed(path: &Path) -> Option<Whole> {
+    let f = File::open(path).ok()?; let len = f.metadata().ok()?.len(); let mut buf = vec![0u8; PIECE];
+    let k = len.min(32) as usize; f.read_exact_at(&mut buf[..k], 0).ok()?;
+    let head = buf[..k].strip_prefix(b"{\"sum\":")?; let n = head.iter().take(21).position(|c| *c == b',')?;
     let said: u64 = std::str::from_utf8(&head[..n]).ok()?.parse().ok()?;
-    if sum(&head[n + 1..]) != said { eprintln!("checkpoint: {} is damaged: ignored, the log is folded again", path.display()); return None }
-    Some(b)
+    let at = (k - head.len() + n + 1) as u64;
+    if sum_of(&f, at, len - at, &mut buf).ok()? != said { eprintln!("checkpoint: {} is damaged: ignored, the log is folded again", path.display()); return None }
+    Whole::of(&f, len as usize).ok()
 }
 
 /// A fold saved as JSON with the number of log lines it covers and the log's fingerprint there.
@@ -117,7 +190,7 @@ pub fn save_json<T: serde::Serialize>(path: &Path, store: &Store, lines: usize, 
 pub fn save_json_private<T: serde::Serialize>(path: &Path, store: &Store, lines: usize, stamp: u64, v: &T) { save_json_as(path, store, lines, stamp, v, true) }
 fn save_json_as<T: serde::Serialize>(path: &Path, store: &Store, lines: usize, stamp: u64, v: &T, private: bool) {
     #[derive(serde::Serialize)] struct Snap<'a, T> { v: u64, stamp: u64, lines: usize, fp: u64, data: &'a T }
-    let r = serde_json::to_vec(&Snap { v: VERSION, stamp, lines, fp: fingerprint(store, lines), data: v }).map_err(std::io::Error::from).and_then(|b| write_summed_as(path, &b, private));
+    let r = save_summed(path, &Snap { v: VERSION, stamp, lines, fp: fingerprint(store, lines), data: v }, private);
     if let Err(e) = r { eprintln!("checkpoint: {} not saved: {e}", path.display()) }
 }
 /// `save_json`'s file, when it is of this log: the value, which `lines_of` says covers that many lines.
@@ -671,6 +744,12 @@ impl DiskMap {
 impl serde::Serialize for DiskMap {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
+        if self.disk.is_none() { // all of it is here, in order: no second copy
+            let live = || self.delta.iter().filter_map(|(k, v)| Some((k, v.as_ref()?)));
+            let mut map = s.serialize_map(Some(live().count()))?;
+            for (k, v) in live() { map.serialize_entry(k, v)?; }
+            return map.end()
+        }
         let m = self.to_map();
         let mut map = s.serialize_map(Some(m.len()))?;
         for (k, v) in &m { map.serialize_entry(k, v)?; }
@@ -730,10 +809,67 @@ mod tests {
         assert!(v.late().now_or_never().is_some(), "registered after the round: it need not wait two minutes");
         v.run(&s); assert!(v.late().now_or_never().is_none());
     }
+    /// What `save_json` wrote before it streamed: the JSON whole, its sum in front.
+    fn whole<T: serde::Serialize>(v: &T) -> Vec<u8> { let b = serde_json::to_vec(v).unwrap(); let mut out = format!("{{\"sum\":{},", sum(&b[1..])).into_bytes(); out.extend(&b[1..]); out }
+    #[test] fn a_streamed_file_is_byte_for_byte_the_one_made_whole() {
+        let d = crate::plat::tmp::dir("ckpt-stream"); let p = d.join("x.json"); let mut digits = std::collections::BTreeSet::new();
+        for i in 0..200usize {
+            let v = serde_json::json!({ "v": i, "t": "é\"\\\n".repeat(i), "l": (0..i).collect::<Vec<_>>() }); save_summed(&p, &v, false).unwrap();
+            let b = std::fs::read(&p).unwrap(); assert_eq!(b, whole(&v), "{i}"); digits.insert(b.iter().position(|c| *c == b',').unwrap() - 7);
+            assert_eq!(&read_summed(&p).unwrap()[..], &b[..]);
+        }
+        assert!(digits.contains(&20) && digits.iter().any(|n| *n < 20), "sums that fill their room and sums that do not: {digits:?}");
+        for n in [PIECE - 40, PIECE - 1, PIECE, PIECE + 1, 3 * PIECE + 5] { for k in 0..8 {
+            let v = serde_json::json!({ "t": "x".repeat(n + k) }); save_summed(&p, &v, false).unwrap();
+            assert!(std::fs::read(&p).unwrap() == whole(&v), "{n}+{k}"); assert!(read_summed(&p).is_some());
+        } }
+        assert!(save_summed(&p, &1, false).is_err(), "not an object"); assert!(read_summed(&p).is_some(), "and the file before it stays");
+        assert_eq!(std::fs::read_dir(&*d).unwrap().count(), 1, "nothing is left beside it");
+    }
+    #[test] fn a_sum_is_the_same_in_any_pieces() {
+        let b: Vec<u8> = (0..1000u32).map(|i| (i * 7 % 251) as u8).collect();
+        for n in [0, 1, 7, 8, 9, 63, 1000] { for k in [1, 3, 8, 13, 64] { let mut s = Sum::new(n as u64); for c in b[..n].chunks(k) { s.add(c); } assert_eq!(s.end(), sum(&b[..n]), "{n} by {k}"); } }
+        // the value a build before this one gives: its files stay readable, and it reads these
+        let old = |bytes: &[u8]| { let mut h = 0xcbf29ce484222325u64 ^ bytes.len() as u64; let mut c = bytes.chunks_exact(8); for w in &mut c { h = (h ^ le64(w, 0)).wrapping_mul(0x100000001b3); h ^= h >> 32; } for b in c.remainder() { h = (h ^ *b as u64).wrapping_mul(0x100000001b3); } h };
+        for n in [0, 1, 7, 8, 9, 63, 1000] { assert_eq!(sum(&b[..n]), old(&b[..n])); }
+    }
+    #[test] fn a_damaged_file_is_refused_wherever_it_is_damaged() {
+        let (s, d) = rig("damaged"); let p = d.join("x.json"); save_json(&p, &s, 1, 11, &1usize); let good = std::fs::read(&p).unwrap(); assert_eq!(load(&p, &s, 11), Some(1));
+        for i in 0..good.len() { let mut b = good.clone(); b[i] ^= 1; std::fs::write(&p, &b).unwrap(); assert!(read_summed(&p).is_none(), "byte {i}"); }
+        for n in 0..good.len() { std::fs::write(&p, &good[..n]).unwrap(); assert!(read_summed(&p).is_none(), "cut at {n}"); }
+        std::fs::write(&p, [&good[..], b" "].concat()).unwrap(); assert!(read_summed(&p).is_none(), "one byte more");
+    }
+    /// The disk is full as the file is written: an error, the old file stays, nothing is left beside it.
+    #[test] fn a_write_that_fails_leaves_the_old_file() {
+        struct Full; impl serde::Serialize for Full { fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+            use serde::ser::{Error, SerializeMap}; let mut m = s.serialize_map(None)?; m.serialize_entry("t", &"x".repeat(2 * PIECE))?; Err(S::Error::custom("no room")) } }
+        let (s, d) = rig("full"); let p = d.join("x.json"); save_json(&p, &s, 1, 11, &1usize); let (good, n) = (std::fs::read(&p).unwrap(), std::fs::read_dir(&*d).unwrap().count());
+        assert!(save_summed(&p, &Full, false).is_err());
+        assert_eq!(std::fs::read(&p).unwrap(), good); assert_eq!(std::fs::read_dir(&*d).unwrap().count(), n); assert_eq!(load(&p, &s, 11), Some(1));
+    }
+    /// The same with a disk that is really full: `BP_SMALL_DISK` is a folder on a file system of a few MB.
+    #[test] #[ignore] fn a_full_disk_leaves_the_old_file() {
+        let d = PathBuf::from(std::env::var("BP_SMALL_DISK").expect("BP_SMALL_DISK")); let p = d.join("x.json");
+        save_summed(&p, &serde_json::json!({ "a": 1 }), false).unwrap(); let good = std::fs::read(&p).unwrap();
+        let e = save_summed(&p, &serde_json::json!({ "t": "x".repeat(64 << 20) }), false).unwrap_err(); assert_eq!(e.raw_os_error(), Some(28), "{e}");
+        assert_eq!(std::fs::read(&p).unwrap(), good); assert_eq!(std::fs::read_dir(&d).unwrap().filter(|e| e.as_ref().unwrap().file_name() != "lost+found").count(), 1);
+    }
+    #[cfg(unix)] #[test] fn a_private_file_is_the_owners_from_the_start() {
+        use std::os::unix::fs::PermissionsExt; let (s, d) = rig("private"); let p = d.join("x.json"); save_json_private(&p, &s, 1, 11, &1usize);
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600); assert_eq!(load(&p, &s, 11), Some(1));
+    }
     #[test] fn a_checkpoint_from_before_stamps_is_not_trusted() {
         let (s, d) = rig("old"); let p = d.join("x.json");
         std::fs::write(&p, format!("{{\"v\":{VERSION},\"lines\":1,\"fp\":{},\"data\":1}}", fingerprint(&s, 1))).unwrap();
         assert_eq!(load(&p, &s, stamps::COMMANDS), None, "this is what repairs a home a stale checkpoint already lost state on");
+    }
+    #[test] fn a_disk_map_is_written_the_same_with_and_without_its_file() {
+        let d = crate::plat::tmp::dir("ckpt-diskmap-json"); let mut m = DiskMap::default(); let json = |m: &DiskMap| serde_json::to_string(m).unwrap();
+        assert_eq!(json(&m), "{}");
+        for i in (0..200).rev() { m.insert(format!("k.{i:03}"), format!("\"{i}\"")); } m.remove("k.007"); m.remove("none");
+        let here = json(&m); assert_eq!(here, serde_json::to_string(&m.to_map()).unwrap());
+        m.compact_to(&d.join("m.bin")).unwrap(); assert_eq!(json(&m), here);
+        m.insert("k.001".into(), "new".into()); m.remove("k.002"); assert_eq!(json(&m), serde_json::to_string(&m.to_map()).unwrap());
     }
     #[test] fn disk_map_compacts_serves_lookups_prefixes_and_deltas() {
         let d = crate::plat::tmp::dir("ckpt-diskmap");
