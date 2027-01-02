@@ -2985,7 +2985,7 @@ struct DataThreadView: View {
     }
 
     private var threadTitle: some View {
-        VStack(alignment: dense || barAtSide ? .leading : .center, spacing: 1) {
+        VStack(alignment: dense || barAtSide || BarLeading.first(deck) ? .leading : .center, spacing: 1) {
             Text(thread?.title.isEmpty == false ? thread!.title : Tr.t("Thread"))
                 .dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).minimumScaleFactor(client.streamer ? 0.85 : 1).allowsTightening(true).truncationMode(.tail)
             if let t = thread {
@@ -3029,10 +3029,10 @@ struct DataThreadView: View {
 
     private var hasFind: Bool { client.has("find") || client.has("search") }
     private var findOnTop: Bool { deck?.wide == true && !dense }
+    private var findWord: String { client.has("find") ? Tr.k("ios.find.bar") : Tr.t("Search in thread") }
+    private func startFind() { if client.has("find") { findOpen = true; findFocus = true } else { finding = true } }
     private var findButton: some View {
-        let bar = client.has("find"), word = bar ? Tr.k("ios.find.bar") : Tr.t("Search in thread")
-        return Button { if bar { findOpen = true; findFocus = true } else { finding = true } } label: { Label(word, systemImage: "magnifyingglass") }
-            .accessibilityIdentifier("data.thread.find")
+        Button(action: startFind) { Label(findWord, systemImage: "magnifyingglass") }.accessibilityIdentifier("data.thread.find")
     }
     private var hasTerminal: Bool { client.has("termChat") && !ChatTerm.key(thread: id).isEmpty }
     private func openTerminal() {
@@ -3113,7 +3113,12 @@ struct DataThreadView: View {
                 }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.thread.buy")
             }
             // an open Duo held upright has the width for it
-            if findOnTop, hasFind { findButton.labelStyle(.iconOnly).foregroundStyle(BackplaneDesign.dim).frame(width: 40, height: 44).contentShape(Rectangle()) }
+            // (a symbol like its neighbours, not findButton: with a Label among them the system made the whole item that one button, measured on iOS 27.1)
+            if findOnTop, hasFind {
+                Button(action: startFind) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 16)).foregroundStyle(BackplaneDesign.accent).frame(width: 40, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel(findWord).accessibilityIdentifier("data.thread.find")
+            }
             if client.has("viewers") && !client.streamer {
                 Button { viewerPressed() } label: { viewerIcon }.accessibilityLabel(Tr.t("Viewer")).accessibilityAddTraits(deck?.isOpen(id) == true ? .isSelected : []).accessibilityIdentifier("data.thread.design")
             }
@@ -3142,7 +3147,8 @@ struct DataThreadView: View {
     @ToolbarContentBuilder private var topItems: some ToolbarContent {
         // beside the list nothing is before the title: it begins the row, as it does on the other ways a Duo is held
         if BarLeading.first(deck) {
-            ToolbarItem(placement: .topBarLeading) { HStack(spacing: 4) { DuoLeading { dismiss() }; threadTitle } }.dflat()
+            // (the title's own place, filled: as a leading item the system cut it to "Fix t…" beside the list, measured on iOS 27.1)
+            ToolbarItem(placement: .principal) { HStack(spacing: 4) { DuoLeading { dismiss() }; threadTitle }.frame(maxWidth: .infinity, alignment: .leading) }.dflat()
         } else {
             ToolbarItem(placement: .topBarLeading) { DuoLeading { dismiss() } }.dflat()
             ToolbarItem(placement: .principal) { threadTitle }.dflat()
