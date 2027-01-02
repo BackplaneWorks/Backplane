@@ -34,6 +34,15 @@ pub fn repo(dir: &std::path::Path) -> Result<(), String> {
     if !dir.join(".git").exists() && !git_init(dir) { return Ok(()) } // (no repository: nothing there takes them in)
     crate::files::syncsafe::keep_line_out_of_git(&dir.join(".git"), THREADS).map_err(|e| format!("the bot's repository {} could not be told to leave its threads' folders alone: {e}", dir.display()))
 }
+/// The move's marker (relocate.rs) is the hub's, not a change of the bot's: out of its Changes, where a Discard took it away. A repository that has it in a
+/// commit or staged keeps it as it is: git refuses to add a file by name that it has and is told to ignore.
+pub fn leave_marker(dir: &std::path::Path) {
+    use super::relocate::MARKER; let line = format!("/{MARKER}");
+    if !dir.join(MARKER).exists() || !dir.join(".git").is_dir() || std::fs::read_to_string(dir.join(".git/info/exclude")).is_ok_and(|s| s.lines().any(|l| l == line)) { return }
+    let held = crate::proc::std_cmd(crate::proc::Kind::Local, "git").args(["ls-files", "--", MARKER]).current_dir(dir).output();
+    if !held.is_ok_and(|o| o.status.success() && o.stdout.is_empty()) { return }
+    if let Err(e) = crate::files::syncsafe::keep_line_out_of_git(&dir.join(".git"), &line) { eprintln!("bots: {}: {MARKER} could not be left out of its changes: {e}", dir.display()) }
+}
 /// `folder`, made, once the bot's repository leaves it alone: a repository of its own, so its files are never the bot's repository's.
 pub fn make(home: &std::path::Path, bot: &str, thread: &str) -> Result<std::path::PathBuf, String> {
     let d = folder(home, bot, thread).ok_or("the bot has no folder of its own")?; let b = super::relocate::root(home).join(bot);

@@ -97,3 +97,22 @@ async fn the_chat_works(hub: &Arc<Hub>, chat: &str, d: &Path) {
         assert_eq!(std::fs::read_to_string(d.join("notes.md")).unwrap(), text, "turn {n}"); assert!(all(&d.join("threads")) == was, "the revert to {n} changed something under threads/");
     }
 }
+
+/// The move's marker is no change of the bot's: gone from Changes, and a Revert to a turn that holds it, and the way back, work as before.
+#[tokio::test] async fn the_marker_of_the_move_is_in_no_changes_of_a_bots_chat() {
+    use crate::files::{git::{checkpoint_capture, checkpoint_next}, snapshot}; const M: &str = crate::bots::relocate::MARKER;
+    let (hub, bots, _b, chat, d) = with_bot("ownrepo-marker").await; let c = d.to_string_lossy().into_owned(); let read = |n: &str| std::fs::read_to_string(d.join(n)).unwrap();
+    checkpoint_capture(&c, &chat, 0).await.unwrap(); std::fs::write(d.join(M), "{}").unwrap();
+    assert!(ok(&hub, "git.diff", json!({"thread":chat})).await.contains(M), "the fault");
+    checkpoint_next(&c, &chat).await.unwrap(); // (a turn that has it)
+    let other = bot(&hub, "keep").await; let o = d.with_file_name(&other); std::fs::write(o.join(M), "{}").unwrap(); git(&o, &["add", M]); let was = std::fs::read_to_string(o.join(".git/info/exclude")).unwrap();
+    bots.marks_left().await; bots.marks_left().await;
+    assert_eq!(read(".git/info/exclude").lines().filter(|l| *l == format!("/{M}")).count(), 1); assert_eq!(std::fs::read_to_string(o.join(".git/info/exclude")).unwrap(), was, "one that has it in its repository stays as it is");
+    std::fs::write(d.join("notes.md"), "one\ntwo\n").unwrap(); let diff = ok(&hub, "git.diff", json!({"thread":chat})).await; assert!(diff.contains("+two") && !diff.contains(M), "{diff}");
+    for n in [1, 0] {
+        std::fs::write(d.join("notes.md"), format!("mine {n}\n")).unwrap();
+        ok(&hub, "git.revert", json!({"thread":chat,"turn":n})).await; assert_eq!((read("notes.md"), read(M)), ("one\n".into(), "{}".into()), "turn {n}");
+        let back = snapshot::last_revert(&c, &chat).await.unwrap(); snapshot::restore(&c, &chat, &snapshot::revert_ref(&chat, back), "the state before", true).await.unwrap_or_else(|e| panic!("turn {n}: {e}"));
+        assert_eq!((read("notes.md"), read(M)), (format!("mine {n}\n"), "{}".into()));
+    }
+}
