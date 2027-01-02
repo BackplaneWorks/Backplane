@@ -84,6 +84,7 @@ pub(crate) async fn dispatch(ent: &Arc<Enterprise>, op: &str, p: &Value) -> Valu
     let a = match area {
         "teams" => super::teams::op(ent, verb, &asked).await,
         "home" => super::home::op(ent, verb, &asked).await,
+        "libraries" => super::libraries::op(ent, verb, &asked).await,
         "orders" => super::orders::op(ent, verb, &asked).await,
         _ => Answer::error(format!("unknown enterprise op {op:?}")),
     };
