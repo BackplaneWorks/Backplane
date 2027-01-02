@@ -771,7 +771,12 @@ struct DataThreadsView: View {
         .navigationDestination(for: DAccountRoute.self) { DataAccountView(client: client, route: $0) }
         .navigationDestination(for: DTermsRoute.self) { DataTermsView(client: client, project: $0.project) }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting))
-        .navigationDestination(for: DProjectRoute.self) { DataProjectPageView(client: client, route: $0, path: $path, onNew: { id in newThread = id }).duoPage("@project:" + $0.key) })
+        .navigationDestination(for: DProjectRoute.self) { r in
+            Group {
+                if redesigned { HomeProjectPageView(client: client, route: r, path: $path, onNew: { id in newThread = id }) }
+                else { DataProjectPageView(client: client, route: r, path: $path, onNew: { id in newThread = id }) }
+            }.duoPage("@project:" + r.key)
+        })
     }
 
     var body: some View {
@@ -803,7 +808,7 @@ struct DataThreadsView: View {
         .confirmationDialog(streamed(pickNew?.title ?? ""), isPresented: Binding(get: { pickNew != nil }, set: { if !$0 { pickNew = nil } }), titleVisibility: .visible) {
             ForEach(pickNew?.newOn ?? [], id: \.value) { n in Button(streamed(n.displayLabel)) { newThread = n.value; pickNew = nil }.accessibilityIdentifier("data.thread.new.on." + n.value) }
         }
-        .sheet(isPresented: $addingProject) { DataNewProjectSheet(client: client) }
+        .sheet(isPresented: $addingProject) { if redesigned { HomeNewProjectSheet(client: client) } else { DataNewProjectSheet(client: client) } }
         .sheet(isPresented: $crewSheet, onDismiss: { let go = crewAfter; crewAfter = nil; go?() }) { crewSwitcher }
         .onChange(of: client.openAddProject) { _, v in if v, role != .sidebar, role != .rail { // (the page column is always there, the sidebar is not)
             client.openAddProject = false; addingProject = true } }
