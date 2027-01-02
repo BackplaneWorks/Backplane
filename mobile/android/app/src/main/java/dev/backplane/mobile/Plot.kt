@@ -304,8 +304,16 @@ class PlotMesh(
     val bodies: List<MeshBody> = emptyList(),
     val packed: FloatArray = FloatArray(0),
     val edges: FloatArray = FloatArray(0),
+    /** A STEP's rough first picture (the frame's `level` 0): its model comes next. Nothing is marked, boxed or hidden on it, nor is it kept. */
+    val rough: Boolean = false,
 ) {
     companion object {
+        /** The most triangles this phone asks for in a STEP's rough first picture. */
+        const val ROUGH_MOST = 120_000
+        const val NO_ROOM = "This phone has too little free memory for the full detail"
+        /** What decoding a triangle takes at its most: its corners twice (read, then sorted by body), its keys and the graphics buffer. */
+        private const val BYTES_A_TRIANGLE = 400L
+        private fun freeMemory(): Long { val r = Runtime.getRuntime(); return r.maxMemory() - r.totalMemory() + r.freeMemory() }
         private const val MAX_BODIES = 32
         private const val MAX_EDGE_SEGMENTS = 200_000
         private const val CREASE_COS = 0.866f // ~30 deg crease threshold for sharp CAD feature edges
@@ -633,6 +641,8 @@ class PlotMesh(
             val n = o.int("n")
             val bytes = o["mesh"] as? ByteArray ?: ByteArray(0)
             require(n > 0 && n <= (64 shl 20) / 84 && bytes.size >= n * 10) { "Invalid or oversized model" }
+            val rough = PlotStore.isRough(o)
+            if (!rough && n * BYTES_A_TRIANGLE > freeMemory()) throw OutOfMemoryError(NO_ROOM)
             val b = (o["box3"] as? List<*>)?.map { ((it as? Long) ?: 0L).toInt() * 10f } ?: emptyList()
             val v = Varints(bytes)
             val verts = FloatArray(n * 18)
@@ -671,7 +681,8 @@ class PlotMesh(
             }
             require(!v.more && v.valid) { "Unexpected model bytes" }
             val (bodies, packed, edges) = analyzeBodiesAndEdgesInternal(verts, colors, qKeys, cancelled)
-            return PlotMesh(verts, colors, if (b.size == 6) b.toFloatArray() else FloatArray(0), bodies, packed, edges)
+            // (a rough picture's pieces are not the model's: none are listed until it is there)
+            return PlotMesh(verts, colors, if (b.size == 6) b.toFloatArray() else FloatArray(0), if (rough) emptyList() else bodies, packed, edges, rough)
         }
         /** A part frame's model placed at each instance: `at` is 12 little-endian f32 an instance, a row-major 3x4 affine from the
          *  mesh's integer coordinates to the board model's, applied to the integers before the 10 µm scale (as the board's mesh goes). */
@@ -798,7 +809,11 @@ class PlotFrame(
     val none: String, val at: Long, val fam: String = key, val badReference: Boolean = false,
 )
 
-class MeshFrame(val key: String, val mesh: PlotMesh?, val none: String, val at: Long, val decoding: Boolean = false)
+class MeshFrame(val key: String, val mesh: PlotMesh?, val none: String, val at: Long, val decoding: Boolean = false) {
+    /** What is on show is the rough first picture: the quiet line under it says that detail is loading, or why none comes. */
+    val rough get() = mesh?.rough == true
+    val detail get() = if (!rough) "" else none.ifEmpty { Msg.gpui_c_solid_sharpening }
+}
 
 // Exact bytes identify a revision; no hash collision can reuse old geometry.
 // The demultiplexer stays free to cancel work while one mesh is being built.
@@ -1074,17 +1089,22 @@ class PlotStore {
         val solid = key.startsWith("2|") || key.startsWith("3|") || key.startsWith("4|")
         if (solid && o["none"] == null && !isModel(o)) { more?.invoke(key, o); return } // parts after (or without) the model: for the view on show only (a `part` has a mesh of its own, and is not the model)
         val gen = generation; val slot = slot
+        val onShow = mesh?.takeIf { it.key == key }?.mesh; val exact = assets.frame(key)?.mesh
+        val rough = isRough(o)
+        if (rough && (exact != null || onShow?.rough == false)) return // a model is there already: it has more detail
         val ticket = if (solid) assets.issue(key, assets.epoch()) ?: return else 0L
-        val previous = if (solid) assets.frame(key)?.mesh else null
+        val previous = if (solid) exact ?: onShow else null
+        fun said(why: String) = if (previous == null) why else if (previous.rough) Msg.gpui_c_solid_rough(why) else Msg.android_mesh_previous(why)
         val why = o["none"] as? String
         if (why != null) {
-            if (solid) { mesh = MeshFrame(key, previous, if (previous == null) why else Msg.android_mesh_previous(why), System.currentTimeMillis()); return }
+            if (solid) { mesh = MeshFrame(key, previous, said(why), System.currentTimeMillis()); return }
             held.keep(key, emptyList())
             frame = PlotFrame(key, FloatArray(0), FloatArray(0), 0f, emptyList(), emptySet(), why, System.currentTimeMillis(), fam)
             keepFrame(); return
         }
         parts.reset() // a new board mesh: its parts come again after it
-        mesh = MeshFrame(key, previous, if (previous == null) Msg.android_mesh_decoding else Msg.android_mesh_previous(Msg.android_mesh_decoding), System.currentTimeMillis(), decoding = true)
+        // (over the rough picture nothing changes until the model is ready)
+        if (previous?.rough != true) mesh = MeshFrame(key, previous, said(Msg.android_mesh_decoding), System.currentTimeMillis(), decoding = true)
         meshQueue.execute meshJob@ {
             if (!assets.current(key, ticket)) return@meshJob
             val bytes = o["mesh"] as? ByteArray ?: ByteArray(0)
@@ -1092,11 +1112,13 @@ class PlotStore {
             val result = runCatching { assets.same(key, n, bytes) ?: PlotMesh.decode(o) { !assets.current(key, ticket) } }
             if (!assets.current(key, ticket)) return@meshJob
             val m = result.getOrNull()
-            if (m != null) { assets.put(key, n, bytes, m, ticket); MeshDisk.save(slot, key, n, (o["box3"] as? List<*>)?.map { (it as? Long) ?: 0L }.orEmpty(), bytes) }
+            if (m == null && rough) return@meshJob // the model itself is on its way
+            val bad = if (result.exceptionOrNull() is OutOfMemoryError) Msg.viewer_detail_memory else Msg.android_mesh_bad
+            if (m != null && !rough) { assets.put(key, n, bytes, m, ticket); MeshDisk.save(slot, key, n, (o["box3"] as? List<*>)?.map { (it as? Long) ?: 0L }.orEmpty(), bytes) }
             main.post {
                 if (gen != generation || !assets.current(key, ticket)) return@post
                 mesh = MeshFrame(key, m ?: previous,
-                    if (m != null) "" else if (previous == null) Msg.android_mesh_bad else Msg.android_mesh_previous(Msg.android_mesh_bad), System.currentTimeMillis())
+                    if (m != null) "" else said(bad), System.currentTimeMillis())
             }
         }
     }
@@ -1106,6 +1128,8 @@ class PlotStore {
         fun isPart(o: Map<String, Any?>?): Boolean = o != null && (o["part"] != null || o["parts"] != null)
         /** The board's own model: a mesh, and not a part's. */
         fun isModel(o: Map<String, Any?>?): Boolean = o != null && o["mesh"] != null && !isPart(o)
+        /** A STEP's rough first picture, asked for with `levels`. */
+        fun isRough(o: Map<String, Any?>?): Boolean = isModel(o) && o!!["level"] == 0L
         /** Two parked frames of one key the later replaces: two models (parts all wait, in order). */
         fun sameKind(a: Map<String, Any?>?, b: Map<String, Any?>?): Boolean = isModel(a) && isModel(b)
         private fun isAbsPath(p: String): Boolean =

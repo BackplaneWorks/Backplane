@@ -2079,9 +2079,11 @@ async fn failover(config:&Config,cfg:&Config,on_home:Option<&str>,down:Duration,
     crate::hubs::on_home(&main,&key,false,down,up,false).then(||Some((key,ws,cred)))
 }
 /// Every watch this window sends, its own or the hub's to pass on, says that the window puts a 3D model's equal parts at their places
-/// itself and reads packed meshes (viewers/solid.rs unfolds and unpacks them): each watch says it anew.
+/// itself and reads packed meshes (viewers/solid.rs unfolds and unpacks them), and shows a STEP roughly first (`levels`: the most
+/// triangles of that picture): each watch says it anew.
+const ROUGH_MOST: u32 = 260_000;
 fn with_places(request: &mut Value) {
-    if matches!(request["m"].as_str(), Some("kicad.watch" | "kicad.watch.set")) && let Some(p) = request["p"].as_object_mut() { p.insert("places".into(), json!(true)); p.insert("pack".into(), json!(true)); }
+    if matches!(request["m"].as_str(), Some("kicad.watch" | "kicad.watch.set")) && let Some(p) = request["p"].as_object_mut() { p.insert("places".into(), json!(true)); p.insert("pack".into(), json!(true)); p.insert("levels".into(), json!(ROUGH_MOST)); }
 }
 /// A watch set can stream its initial frames before its RPC reply. Announce the
 /// requested source keys after the picture and replace them with the hub's table

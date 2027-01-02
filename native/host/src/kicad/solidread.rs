@@ -5,6 +5,7 @@
 mod plot_disk;
 use super::plot::Plot;
 use super::stepglb::{self, Mesher, Ran};
+use bp_kicad_core::stepfast;
 use super::{glb, plotgen, sexpr, solid};
 
 #[derive(Debug)]
@@ -367,10 +368,12 @@ pub fn part_tris(bytes: &[u8]) -> Option<(Vec<glb::Tri3>, Vec<u8>, Vec<PartSame>
 }
 /// Pv.solid.parse, without the cached text: a model's plot from its GLB
 #[allow(dead_code)] // bp-plot and the tests; the hub reads through `read_streaming`
-pub fn plot_of(bytes: &[u8], step: bool) -> Result<Plot, glb::TooBig> { plot_as(bytes, step, false) }
-/// `plot_of`; `cad`: a design's own mesh (`cad_to_cached_glb`), kept exact while it fits as a STEP's is.
-fn plot_as(bytes: &[u8], step: bool, cad: bool) -> Result<Plot, glb::TooBig> {
+pub fn plot_of(bytes: &[u8], step: bool) -> Result<Plot, glb::TooBig> { plot_as(bytes, step, false, false) }
+/// `plot_of`; `cad`: a design's own mesh (`cad_to_cached_glb`), kept exact while it fits as a STEP's is; `fine`: a zoomed STEP's, too
+/// big rather than thinned (`solid::fit` would make all of it coarser than at rest).
+fn plot_as(bytes: &[u8], step: bool, cad: bool, fine: bool) -> Result<Plot, glb::TooBig> {
     let (mut ts, mut faces, same) = glb::tris_same(bytes)?;
+    if fine && ts.len() > solid::STEP_TRIS { return Err(glb::TooBig) }
     if step && ts.len() <= solid::STEP_TRIS && !same.is_empty() {
         if let Some(so) = solid::short(ts, faces, &same) { return Ok(solid::plot(Some(so))) }
         (ts, faces, _) = glb::tris_same(bytes)?; // too little to gain: as a file without places, read again rather than held twice
@@ -383,6 +386,18 @@ fn plot_as(bytes: &[u8], step: bool, cad: bool) -> Result<Plot, glb::TooBig> {
     let ts = if step || cad { solid::fit(ts, solid::STEP_TRIS) } else { solid::fit(solid::thin(ts), solid::STEP_TRIS) };
     let runs = if step { solid::face_runs(&faces, ts.len()) } else { vec![] };
     let mut so = solid::of(&ts); if let Some(s) = so.as_mut() { s.faces = runs }
+    Ok(solid::plot(so))
+}
+/// A STEP smaller than this has no rough picture first: its model is there as soon.
+pub const ROUGH_FROM: u64 = 256 << 10;
+/// A STEP's rough first picture (stepfast.rs), in the form and axes of its model. Never cached, and never what anything is measured on.
+pub fn rough_plot(path: &str, most: usize, stop: &std::sync::atomic::AtomicBool) -> Result<Plot, String> {
+    let b = std::fs::read(path).map_err(|e| e.to_string())?;
+    let mut r = stepfast::rough(&b, stepfast::Detail { most: most.min(stepfast::FIRST.most), ..stepfast::FIRST }, stop)?;
+    drop(b);
+    if !r.same.is_empty() { if let Some(so) = solid::short(r.tris.clone(), r.faces.clone(), &r.same) { return Ok(solid::plot(Some(so))) } }
+    solid::metres(&mut r.tris); solid::upright(&mut r.tris);
+    let mut so = solid::of(&r.tris); if let Some(s) = so.as_mut() { s.faces = solid::face_runs(&r.faces, r.tris.len()) }
     Ok(solid::plot(so))
 }
 /// The biggest design file converted unasked: one of 15 MB takes about 2 GB of memory while it is.
@@ -486,7 +501,7 @@ pub fn read_streaming(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos:
         plot_cache_put(&out, &out_rev, step, p.clone());
         return Got { code: 0, text: String::new(), plot: Some(p) };
     }
-    let decoded = plot_as(&std::fs::read(&out).unwrap_or_default(), step, cad);
+    let decoded = plot_as(&std::fs::read(&out).unwrap_or_default(), step, cad, fine.is_some());
     // Release large decode buffers once. Trimming every allocator arena on
     // a memory-cache hit stalls other readers and frees no triangle storage.
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
@@ -503,7 +518,7 @@ pub fn read_streaming(kind: u32, path: &str, cli: &str, tools: &[Mesher], infos:
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     #[test] fn a_model_is_cached_by_its_exact_revision_and_recipe() {
         let r = "1.2.3.4.5.6.7";
@@ -522,7 +537,7 @@ mod tests {
     }
     #[test] fn a_designs_mesh_is_kept_exact_where_another_glb_is_thinned() {
         let b = step_glb(&places(3), true);
-        let (cad, other) = (plot_as(&b, false, true).unwrap().solid.unwrap(), plot_as(&b, false, false).unwrap().solid.unwrap());
+        let (cad, other) = (plot_as(&b, false, true, false).unwrap().solid.unwrap(), plot_as(&b, false, false, false).unwrap().solid.unwrap());
         assert_eq!((cad.n, cad.d.clone()), solid::part_mesh(&glb::tris(&b).unwrap()));
         assert_ne!(cad.d, other.d);
     }
@@ -621,6 +636,21 @@ mod tests {
           "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}},{{"bufferView":1,"componentType":5125,"count":3,"type":"SCALAR"}},{{"bufferView":2,"componentType":5126,"count":60,"type":"VEC3"}},{{"bufferView":3,"componentType":5125,"count":{},"type":"SCALAR"}},{{"bufferView":4,"componentType":5125,"count":{},"type":"SCALAR"}}]}}"#,
             (0..=at.len()).map(|k| k.to_string()).collect::<Vec<_>>().join(","), nodes.join(","), vec![mesh; if flat { at.len() } else { 1 }].join(","), one.len(), two.len(), one.len() / 4, two.len() / 4), &bin)
     }
+    /// A meshed STEP for a test's stand-in mesher to write.
+    /// A GLB of one triangle more than a STEP's model goes out with.
+    pub(crate) fn past_most() -> Vec<u8> {
+        let n = (solid::STEP_TRIS + 1) * 3; let mut bin = Vec::with_capacity(n * 12);
+        for i in 0..n { let (t, k) = ((i / 3) as f32, i % 3); for v in [t % 800.0 + (k == 1) as u8 as f32, (t / 800.0).floor() + (k == 2) as u8 as f32, 0.0] { bin.extend(v.to_le_bytes()) } }
+        glb::tests::glb(&format!(r#"{{"asset":{{"version":"2.0"}},"scenes":[{{"nodes":[0]}}],"scene":0,"nodes":[{{"mesh":0}}],"meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],"accessors":[{{"bufferView":0,"componentType":5126,"count":{n},"type":"VEC3"}}],"bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{0}}}],"buffers":[{{"byteLength":{0}}}]}}"#, bin.len()), &bin)
+    }
+    #[test] fn a_zoomed_model_past_what_goes_out_is_refused_not_thinned() {
+        let b = past_most();
+        assert!(plot_as(&b, true, false, true).is_err());
+        let at_rest = plot_as(&b, true, false, false).unwrap().solid.unwrap(); assert!(at_rest.n as usize <= solid::STEP_TRIS);
+        assert!(plot_as(&two_bodies(), true, false, true).is_ok());
+    }
+    pub(crate) fn two_bodies() -> Vec<u8> { step_glb(&places(2), false) }
+    pub(crate) fn three_bodies() -> Vec<u8> { step_glb(&places(3), false) }
     /// Turned about a skew axis and moved; every fifth mirrored too.
     fn places(n: usize) -> Vec<[f64; 16]> {
         (0..n).map(|i| { let (s, c) = (i as f64 * 0.37).sin_cos(); let (r, q) = (0.6f64, 0.8f64); let f = if i % 5 == 4 { -1.0 } else { 1.0 };

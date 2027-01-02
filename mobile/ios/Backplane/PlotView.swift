@@ -854,6 +854,20 @@ final class PlotCanvas: MTKView {
     private var modelWorked = false
     private var changedBodies: Set<Int> = []
     private var model: PlotMesh?
+    /// At rest close to a STEP: the key, and where its solids are wanted finer (`FinerAsk`).
+    var onFiner: ((String, [Double], Double) -> Void)?
+    private var finer = FinerAsk(), modelKey = "", resting = false
+    private func restSoon() {
+        guard !resting, onFiner != nil, model != nil, let was = renderer?.orbit else { return }
+        resting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.resting = false
+            guard let o = self.renderer?.orbit, let m = self.model, self.bounds.height > 0 else { return }
+            guard o.dist == was.dist, o.target == was.target else { self.restSoon(); return }
+            if let a = self.finer.next(o, m, key: self.modelKey, aspect: Float(self.bounds.width / self.bounds.height)) { self.onFiner?(self.modelKey, a.at, a.r) }
+        }
+    }
     private var modelBounds: [Int: [Float]] = [:]
     private var tween: (from: (scale: Float, off: SIMD2<Float>), to: (scale: Float, off: SIMD2<Float>), start: Double)?
 
@@ -1096,7 +1110,7 @@ final class PlotCanvas: MTKView {
             return
         }
         if standalone, let next = frame.mesh { compare(model, next) }
-        model = frame.mesh; modelBounds = [:]
+        model = frame.mesh; modelKey = frame.key; modelBounds = [:]
         if !boxedBodies.isEmpty { boxedBodies = [] } // its numbers were the last model's
         renderer.load(mesh: frame.mesh)
         if standalone, let b = frame.mesh?.box, b.count == 6 {
@@ -1751,6 +1765,7 @@ final class PlotCanvas: MTKView {
     override func setNeedsDisplay() {
         super.setNeedsDisplay()
         guard renderer != nil else { return }
+        restSoon()
         layoutPins()
         placeOverlay()
         if ink.draft != nil { ink.redraw() }
@@ -1891,6 +1906,7 @@ struct PlotCanvasView: UIViewRepresentable {
     var thermal = SIMD4<Float>(0, 25, 0, 0)
     let viewer: Viewer
     var cameraController: PlotCameraController? = nil
+    var onFiner: ((String, [Double], Double) -> Void)?
     let pick: ((Int, Int)?) -> Void
     var sheet: (String) -> Void = { _ in }
     var onNote: (Double, Double) -> Void = { _, _ in }
@@ -1960,6 +1976,7 @@ struct PlotCanvasView: UIViewRepresentable {
         c.onNote = onNote
         c.onPin = onPin
         c.cameraController = cameraController
+        c.onFiner = onFiner
         cameraController?.canvas = c
         c.onBox = onBox
         c.boxing = boxing

@@ -63,14 +63,14 @@ pub struct Detail { pub linear: f64, pub angular: f64, pub relative: bool, pub f
 /// (OpenCascade's relative mode), so a small hole is as round as a big one and a big flat face stays cheap. As many triangles as 0.03 mm
 /// made before; the 16-gon a hole was drawn as came from the hub's grid (`solid::fit`), not from here.
 pub const NORMAL: Detail = Detail { linear: 0.002, angular: 0.2, relative: true, fine: None };
-/// What the solids in a zoomed view are meshed at (`refined`): 0.1 rad (2.9 degrees a segment, twice the segments of `NORMAL` on every
+/// What the edges and faces in a zoomed view are meshed at (`refined`), within limits by the view's size: 0.1 rad (2.9 degrees a segment, twice the segments of `NORMAL` on every
 /// curve: 126 a hole) and a 1000th of each edge. Not finer: the wire carries corners to 10 um, and a 3 mm fillet meshed at 0.05 rad
 /// (0.07 mm segments) shaded in ridges. Never coarser than `NORMAL` either: a floor on segment length (MinSize) made small parts coarser.
 pub const FINE: (f64, f64) = (0.001, 0.1);
 /// FreeCAD's scripts take millimetres, not a share of each edge: the deflection they get for a relative detail.
 const FREECAD_MM: f64 = 0.03;
 impl Detail {
-    /// `NORMAL` with the solids that meet `box` (x0 y0 z0 x1 y1 z1, the model's millimetres) meshed at `FINE`.
+    /// `NORMAL` with what meets `box` (x0 y0 z0 x1 y1 z1, the model's millimetres) meshed at `FINE`.
     pub fn refined(b: [f64; 6]) -> Detail { Detail { fine: Some(b), ..NORMAL } }
     /// The FreeCAD scripts' environment: BP_TOL the linear deflection (mm), BP_ANG the angular (radians).
     pub fn env(self) -> [(&'static str, String); 2] { [("BP_TOL", (if self.relative { FREECAD_MM } else { self.linear }).to_string()), ("BP_ANG", self.angular.to_string())] }
@@ -315,6 +315,15 @@ pub fn flat() -> bool { flat_said(std::env::var("BACKPLANE_STEP_FLAT").ok().as_d
 fn flat_said(v: Option<&str>) -> bool { v == Some("1") }
 /// The mesher's arguments for a model that streams its parts into `dir`.
 fn parts_args(dir: &str, flat: bool) -> Vec<&str> { let mut a = vec!["--parts", dir]; if flat { a.push("--flat") } a }
+thread_local! { static STOP: std::cell::RefCell<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> = const { std::cell::RefCell::new(None) }; }
+/// `run`, whose backplane-step2glb ends when `stop` is set (the file was closed): the conversion it starts on this thread fails then, and
+/// leaves nothing in the cache. One that another thread started for the same file goes on.
+pub fn until<T>(stop: &std::sync::Arc<std::sync::atomic::AtomicBool>, run: impl FnOnce() -> T) -> T {
+    struct Back(Option<std::sync::Arc<std::sync::atomic::AtomicBool>>);
+    impl Drop for Back { fn drop(&mut self) { STOP.with(|s| *s.borrow_mut() = self.0.take()) } }
+    let _back = Back(STOP.with(|s| s.borrow_mut().replace(stop.clone())));
+    run()
+}
 /// backplane-step2glb on `src` into `stage`, its stdout read line by line as it is written: each `Event` to `on` the moment it is said
 /// (the batch's GLB is there until this returns), and all its output in the answer. Stopped after STEP2GLB_SECS.
 fn step2glb_run(tool: &str, src: &str, stage: &str, detail: Option<Detail>, nice: bool, mut on: Option<&mut (dyn FnMut(Event) + '_)>) -> Ran {
@@ -330,8 +339,15 @@ fn step2glb_run(tool: &str, src: &str, stage: &str, detail: Option<Detail>, nice
         drop(c); // the pipe's writing ends are the child's alone: its exit ends the read
         // the guard: stops the tool at its time, or ends the moment the tool's output does (no polling: a part's 20 ms are not waited on)
         let (done, ended) = std::sync::mpsc::channel::<()>();
+        let stop = STOP.with(|s| s.borrow().clone());
         let guard = { let p = p.clone(); std::thread::spawn(move || {
-            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = ended.recv_timeout(Duration::from_secs(STEP2GLB_SECS)) { let _ = p.lock().unwrap_or_else(|e| e.into_inner()).kill(); }
+            let end = Instant::now() + Duration::from_secs(STEP2GLB_SECS);
+            // one that can be stopped is looked at ten times a second
+            loop {
+                let left = end.saturating_duration_since(Instant::now());
+                let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = ended.recv_timeout(if stop.is_some() { left.min(Duration::from_millis(100)) } else { left }) else { return };
+                if Instant::now() >= end || stop.as_ref().is_some_and(|s| s.load(Ordering::Relaxed)) { let _ = p.lock().unwrap_or_else(|e| e.into_inner()).kill(); return }
+            }
         }) };
         let mut out = String::new();
         for line in std::io::BufReader::new(r).lines() {
@@ -353,6 +369,7 @@ pub fn convert(tools: &[Mesher], src: &str, stage: &str, detail: Option<Detail>,
 pub fn convert_streaming(tools: &[Mesher], src: &str, stage: &str, detail: Option<Detail>, nice: bool, mut on: Option<&mut dyn FnMut(Event)>) -> Ran {
     let mut last = Ran { code: 127, out: NO_MESHER.into() };
     for t in tools {
+        if STOP.with(|s| s.borrow().as_ref().is_some_and(|s| s.load(Ordering::Relaxed))) { return Ran { code: 1, out: "stopped".into() } } // nobody waits for it: no other tool is tried
         match t {
             Mesher::FreeCad { gui, cmd } => {
                 let d = detail.unwrap_or(NORMAL);

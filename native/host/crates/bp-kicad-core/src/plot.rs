@@ -184,6 +184,13 @@ pub fn short_frame(key: &str, so: &Solid, s: &Short) -> Vec<u8> {
     o
 }
 
+/// A whole model's frame as one of a model still gaining detail (`viewer.watch {levels}`): `level: 0`, a rough picture that the same
+/// source's next model replaces. A frame without `level` is the model itself. Nothing is measured on, kept or named from a rough one.
+pub fn rough_frame(b: &[u8]) -> Vec<u8> {
+    let Some((5, pairs, _)) = item(b, 0).filter(|i| i.1 < 23 && b[0] & 31 < 23) else { return b.to_vec() };
+    let mut o = Vec::with_capacity(b.len() + 8); head(&mut o, 5, pairs as u32 + 1); o.extend_from_slice(&b[1..]); text(&mut o, "level"); uint(&mut o, 0); o
+}
+
 /// The bytes of one CBOR item of these frames from `at`: its head's major and number, and where it ends.
 fn item(b: &[u8], at: usize) -> Option<(u8, usize, usize)> {
     let h = *b.get(at)?; let (major, low) = (h >> 5, h & 31);

@@ -2,7 +2,7 @@
 //
 //   backplane-step2glb IN.step OUT.glb [--linear MM] [--relative] [--angular RAD] [--parts DIR]
 //   (--relative: --linear is a share of each edge's size, not millimetres)
-//   [--fine x0,y0,z0,x1,y1,z1 --fine-linear L --fine-angular A [--fine-min MM]]: the solids that meet that box (millimetres) are meshed at L
+//   [--fine x0,y0,z0,x1,y1,z1 --fine-linear L --fine-angular A [--fine-min MM]]: the edges and faces that meet that box (millimetres) are meshed at L
 //   and A instead, no segment under MM if given (careful: that also makes a small part coarser than L and A alone)
 //
 // Reads IN through XCAF (STEPCAFControl_Reader, colours on), meshes every distinct solid once with BRepMesh (several solids at a time on
@@ -219,7 +219,7 @@ static bool write_glb(const Model& all, const std::vector<Placed>& placed, const
 // A distinct solid: as read (no healing yet), the colours its faces carry in the STEP (by face), then healed, with those colours moved
 // onto the healed faces, then meshed.
 struct Solid {
-  TopoDS_Shape raw; std::vector<TopoDS_Shape> healed; TDF_Label label; size_t faces = 0; bool fine = false, inside_out = false;
+  TopoDS_Shape raw; std::vector<TopoDS_Shape> healed; TDF_Label label; size_t faces = 0; bool fine = false, inside_out = false; std::vector<Bnd_Box> near;
   std::vector<TopoDS_Shape> chunks; double size = 0; std::atomic<size_t> left{0};  // a big solid's faces in runs (split), its size
   std::unordered_map<const void*, Colour> raw_colour, colour;  // by face TShape
 };
@@ -306,14 +306,29 @@ static double volume(const std::vector<TopoDS_Shape>& in) {
 // OpenCascade's limits know nothing of the model's size: at one angle, a 0.3 mm ball on a circuit board gets the segments of a bore as
 // wide as the board, and thousands of such balls and fillets were most of a big model. `sag` is how far a chord may stand from its
 // curve wherever the angle asks for less (a share of the whole model's diagonal, SAG: a tenth of a pixel with the model filling a window),
-// `least` the shortest segment on a free-form curve or surface. What is zoomed in on is meshed again without them (--fine).
+// `least` the shortest segment on a free-form curve or surface. What is zoomed in on (--fine) is meshed
+// again by the size of its box, not the model's, and only its edges and faces that meet the box: a whole board can be one solid, and all
+// of it that fine was millions of triangles.
 struct Limits { double sag = 0, least = 0; };
+struct Seen {
+  Limits all, close; double linear = 0, angular = 0;  // what is not near is meshed as at rest
+  std::vector<Bnd_Box> near;                          // the --fine box in the solid's own axes, once a place of it that is zoomed in on
+  // By its geometry alone: an edge between two runs of a solid is asked about in each, and must get the same points.
+  bool far(const TopoDS_Shape& s) const {
+    if (near.empty()) return true;
+    Bnd_Box b; try { BRepBndLib::Add(s, b, Standard_False); } catch (Standard_Failure const&) { return false; }
+    if (b.IsVoid()) return false;
+    for (auto& n : near) if (!n.IsOut(b)) return false;
+    return true;
+  }
+  const Limits& at(const TopoDS_Shape& s, IMeshTools_Parameters& p) const { if (!far(s)) return close; p.Deflection = linear; p.Angle = angular; return all; }
+};
 static const double SAG = 1.0 / 10000, LEAST = 1.0 / 3000, WIDEST = 0.7;
 static double angle_at(double radius, double angle, double sag) { return radius > 0 ? std::max(angle, std::min(WIDEST, std::sqrt(8 * sag / radius))) : angle; }
 
 class SeenEdges : public BRepMesh_EdgeDiscret {
 public:
-  explicit SeenEdges(Limits l) : lim(l) {}
+  explicit SeenEdges(const Seen& l) : seen(l) {}
 protected:
   Standard_Boolean performInternal(const Handle(IMeshData_Model)& m, const IMeshTools_Parameters& p, const Message_ProgressRange&) Standard_OVERRIDE {
     if (m.IsNull()) return Standard_False;
@@ -324,6 +339,7 @@ private:
   // BRepMesh_EdgeDiscret::process for an edge never meshed before, with this edge's own angle
   void one(const Handle(IMeshData_Model)& m, const IMeshData::IEdgeHandle& e, IMeshTools_Parameters p) const {
     try {
+      const Limits& lim = seen.at(e->GetEdge(), p);
       BRepMesh_Deflection::ComputeDeflection(e, m->GetMaxSize(), p);
       e->SetDeflection(std::max(e->GetDeflection(), lim.sag));
       double a, b; Handle(Geom_Curve) c = BRep_Tool::Curve(e->GetEdge(), a, b);
@@ -342,13 +358,14 @@ private:
       if (!e->IsFree()) Tessellate2d(e, Standard_True);
     } catch (Standard_Failure const&) { e->SetStatus(IMeshData_Failure); }
   }
-  Limits lim;
+  Seen seen;
 };
 class SeenFace : public IMeshTools_MeshAlgo {
 public:
-  SeenFace(const Handle(IMeshTools_MeshAlgo)& a, Limits l) : algo(a), lim(l) {}
+  SeenFace(const Handle(IMeshTools_MeshAlgo)& a, const Seen& l) : algo(a), seen(l) {}
   void Perform(const IMeshData::IFaceHandle& f, const IMeshTools_Parameters& given, const Message_ProgressRange& r) Standard_OVERRIDE {
     IMeshTools_Parameters p = given; const Handle(BRepAdaptor_Surface)& s = f->GetSurface();
+    const Limits& lim = seen.at(f->GetFace(), p);
     f->SetDeflection(std::max(f->GetDeflection(), lim.sag));
     switch (s->GetType()) {
       case GeomAbs_Plane: break;
@@ -361,16 +378,16 @@ public:
     algo->Perform(f, p, r);
   }
 private:
-  Handle(IMeshTools_MeshAlgo) algo; Limits lim;
+  Handle(IMeshTools_MeshAlgo) algo; const Seen& seen;
 };
 class SeenFaces : public BRepMesh_MeshAlgoFactory {
 public:
-  explicit SeenFaces(Limits l) : lim(l) {}
+  explicit SeenFaces(const Seen& l) : seen(l) {}
   Handle(IMeshTools_MeshAlgo) GetAlgo(const GeomAbs_SurfaceType t, const IMeshTools_Parameters& p) const Standard_OVERRIDE {
-    Handle(IMeshTools_MeshAlgo) a = BRepMesh_MeshAlgoFactory::GetAlgo(t, p); if (a.IsNull()) return a; return new SeenFace(a, lim);
+    Handle(IMeshTools_MeshAlgo) a = BRepMesh_MeshAlgoFactory::GetAlgo(t, p); if (a.IsNull()) return a; return new SeenFace(a, seen);
   }
 private:
-  Limits lim;
+  Seen seen;
 };
 // A run of faces is meshed as a part of its solid: the relative deflection depends on the whole's size.
 class SizedBuilder : public BRepMesh_ModelBuilder {
@@ -385,10 +402,10 @@ protected:
 private:
   double size;
 };
-static void mesh(const TopoDS_Shape& s, const IMeshTools_Parameters& p, double size, Limits lim) {
+static void mesh(const TopoDS_Shape& s, const IMeshTools_Parameters& p, double size, const Seen& seen) {
   Handle(BRepMesh_Context) c = new BRepMesh_Context(p.MeshAlgo);
   if (size > 0) c->SetModelBuilder(new SizedBuilder(size));
-  if (lim.sag > 0) { c->SetEdgeDiscret(new SeenEdges(lim)); c->SetFaceDiscret(new BRepMesh_FaceDiscret(new SeenFaces(lim))); }
+  if (seen.all.sag > 0) { c->SetEdgeDiscret(new SeenEdges(seen)); c->SetFaceDiscret(new BRepMesh_FaceDiscret(new SeenFaces(seen))); }
   BRepMesh_IncrementalMesh m; m.SetShape(s); m.ChangeParameters() = p; m.Perform(c);
 }
 // A leaf's triangles (and optional loose free edges as LINES) into a model, at their place in the assembly, each face in its colour.
@@ -507,12 +524,14 @@ int main(int argc, char** argv) {
     Colour tint = has_colour(n.Style) ? surface(n.Style) : palette(PAL[plain++ % 6]);
     leaves.push_back(Leaf{n.Location, ix, tint});
     // --fine: a solid with a leaf in the box is meshed finer (the part the person zoomed in on)
-    if (fine && !solids[ix].fine) {
-      // its box; an unhealed solid's can come out open (unbounded, every axis +-1e100, which meets any box): then its vertices' box
-      Bnd_Box bb; TopoDS_Shape at = s.Located(n.Location); BRepBndLib::Add(at, bb, false);
+    if (fine) {
+      // its box; an unhealed solid's can fail (an arc of no length) or come out open (unbounded, every axis +-1e100, which meets any box): then its vertices' box
+      Bnd_Box bb; TopoDS_Shape at = s.Located(n.Location); try { BRepBndLib::Add(at, bb, false); } catch (Standard_Failure const&) { bb.SetVoid(); }
       if (bb.IsOpen() || bb.IsVoid()) { bb.SetVoid(); for (TopExp_Explorer v(at, TopAbs_VERTEX); v.More(); v.Next()) bb.Add(BRep_Tool::Pnt(TopoDS::Vertex(v.Current()))); }
       if (!bb.IsVoid()) { double x0, y0, z0, x1, y1, z1; bb.Get(x0, y0, z0, x1, y1, z1);
-        solids[ix].fine = x1 >= fine_box[0] && x0 <= fine_box[3] && y1 >= fine_box[1] && y0 <= fine_box[4] && z1 >= fine_box[2] && z0 <= fine_box[5]; }
+        if (x1 >= fine_box[0] && x0 <= fine_box[3] && y1 >= fine_box[1] && y0 <= fine_box[4] && z1 >= fine_box[2] && z0 <= fine_box[5]) {
+          solids[ix].fine = true;
+          Bnd_Box seen; seen.Update(fine_box[0], fine_box[1], fine_box[2], fine_box[3], fine_box[4], fine_box[5]); solids[ix].near.push_back(seen.Transformed(n.Location.Transformation().Inverted())); } }
     }
   }
   if (leaves.empty()) { say("no surfaces in %s", in.c_str()); return 1; }
@@ -527,10 +546,11 @@ int main(int argc, char** argv) {
     std::unordered_map<const void*, size_t> seen; size_t k = 0;
     for (auto& s : solids) { for (TopExp_Explorer f(s.raw, TopAbs_FACE); f.More() && !shared; f.Next()) shared = seen.emplace(f.Current().TShape().get(), k).first->second != k; if (shared) break; k++; }
   }
-  Limits lim;
+  Limits lim, close;
   if (relative && !full) {
     Bnd_Box b; for (auto& l : leaves) for (TopExp_Explorer v(solids[l.solid].raw.Located(l.at), TopAbs_VERTEX); v.More(); v.Next()) b.Add(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
     if (!b.IsVoid()) { const double d = std::sqrt(b.SquareExtent()); lim.sag = d * SAG; lim.least = d * LEAST; }
+    if (fine) { const double d = std::hypot(fine_box[3] - fine_box[0], fine_box[4] - fine_box[1], fine_box[5] - fine_box[2]); close.sag = std::min(lim.sag, d * SAG); close.least = std::min(lim.least, d * LEAST); }
   }
   ShapeProcess_OperLibrary::Init();  // the healing operators' registry, filled once before any worker reads it
   const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
@@ -566,7 +586,7 @@ int main(int argc, char** argv) {
           raw = c.Shape();
         }
         TopoDS_Shape h = heal(raw, *of, now, params, ops);
-        mesh(h, sp, s.size, s.fine ? Limits() : lim);
+        mesh(h, sp, s.size, Seen{lim, close, linear, angular, s.near});
         return h;
       };
       TopoDS_Shape h;

@@ -20,13 +20,15 @@ A STEP is meshed by `backplane-step2glb` (`native/step2glb/step2glb.cpp`): OpenC
 - **Detail that can be seen:** OCCT's limits do not know the model's size, so a 0.3 mm ball on a board got as many segments as a bore as
   wide as the board. With `--relative`, an arc, cylinder, sphere or torus takes a wider angle where its chord still stays within 1/10,000
   of the model's diagonal of the curve (about a tenth of a pixel with the model filling a window), and free-form curves and surfaces get no segment
-  under 1/3,000 of it (`Limits`). Big curves are meshed as before. Zoomed in, `--fine` meshes the solids in view without
-  these limits. `--full` turns them off.
+  under 1/3,000 of it (`Limits`). Big curves are meshed as before. Zoomed in, `--fine` takes the
+  limits from the size of the box in view. `--full` turns them off.
 - **Detail when zoomed:** at rest, a view that sees less than 35% of a STEP's size asks the hub to refine around the point it looks
-  at (`kicad.refine`, `solid::refine_focus`). The hub snaps that region to a power-of-two box, so nearby views share one cached mesh,
-  and re-meshes the solids meeting it at 0.1 rad, twice the segments on every curve (126 on a hole). Not finer: the wire carries
-  corners to 10 µm, and a 3 mm fillet at 0.05 rad (0.07 mm segments) shaded as ridges. No floor on segment length here: one made
-  small parts coarser than the view at rest. The finer model replaces the one on show under the
+  at (`kicad.refine`, `solid::refine_focus`; web and phones `viewer.refine`, by the same rule). The hub snaps that region to a power-of-two box, so nearby views share one cached mesh,
+  and re-meshes the edges and faces meeting it at up to 0.1 rad, twice the segments of a curve at rest (126 on a hole), with the
+  limits above taken from the box's size. What is outside the box stays as at rest: a board can be one solid, and all of it that fine
+  was 6.4 million triangles. A view much closer than the last refined asks again. Not finer: the wire carries corners to 10 µm, and a
+  3 mm fillet at 0.05 rad (0.07 mm segments) shaded as ridges. A finer model that fails, or is past the 600,000 triangles a model is
+  sent with, is not shown: the one on show stays. The finer model replaces the one on show under the
   same key, and the camera stays where the person left it. Only the native mesher refines.
 - **No grid:** a STEP model is sent exactly as meshed, as long as it fits 600,000 triangles (`solid::fit`). The old `thin()` grid, a
   4000th of the model's size, was 0.5 mm on a 2 m assembly. It turned a 6 mm hole into a jagged 16-gon with a broken rim and a
@@ -52,6 +54,16 @@ A STEP is meshed by `backplane-step2glb` (`native/step2glb/step2glb.cpp`): OpenC
   as the board's part frames, in the model's own integer coordinates (`solid::part_mesh`). The whole model follows and replaces them, and
   no part frame is ever sent after it (`a_steps_streamed_parts_never_come_after_its_model`). The desktop camera follows a model that grows
   until the person moves it. Phones draw parts only over a model, so they show the whole model when it comes.
+- **Levels:** reading and translating a STEP is 70 to 85% of the time to its model, so a coarser OpenCascade mesh would show nothing much
+  sooner. To a client whose watch says `levels: <n>` (every client does) the hub first sends a rough picture of its own
+  (`bp-kicad-core/src/stepfast.rs`): the faces, their edges and surfaces, the places and colours, read from the file's text on every core
+  and meshed coarsely, at most `n` triangles. It is the ordinary whole-model frame with `level: 0`; the model that follows has no `level`
+  and takes its place under the same camera. It is made beside the mesher and its queue, for a STEP of 256 KB or more that is not meshed
+  yet. It never goes over a model on show, after the model or its parts, into the cache or under a patch, and nothing is measured, picked
+  or exported from it (`watch.rs` `first_picture`, `send_rough`). What it cannot read it leaves out; with more than 3% of the faces left
+  out there is no rough picture. If the model then fails, the rough one stays and the page says why.
+- **Stopping:** a STEP nobody has looked at for 3 s (half a second when another model waits) is no longer meshed: the helper is ended and
+  nothing is cached. The next to open it starts again.
 - **Cache:** unchanged. A model is kept under the sha256 of its file in the models cache (`plat::dirs::models_cache`, one native folder
   on each system, #1102). A STEP the turn-end design commit records is meshed in the background (`agents/design.rs`), and so are a shown
   part's neighbours in `mech/` (`warm_mech`).

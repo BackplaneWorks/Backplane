@@ -178,6 +178,7 @@ export type Plain =
   | "viewer.probe"
   | "viewer.rail"
   | "viewer.redline"
+  | "viewer.refine"
   | "viewer.refs"
   | "viewer.resync"
   | "viewer.review"

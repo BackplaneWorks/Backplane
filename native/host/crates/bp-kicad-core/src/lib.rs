@@ -29,6 +29,7 @@ pub mod review;
 pub mod schematic;
 pub mod schlint;
 pub mod sexpr;
+pub mod stepfast;
 pub mod stepglb;
 pub mod strokefont;
 pub mod strokefont_data;

@@ -64,3 +64,14 @@ tessellation can change. Review geometry when they differ.
   `edited.ms` measures a new watch of the saved SC. `edit.through_reload_ms`
   includes the call and reload through model receipt. The test requires a
   changed mesh and verifies that the X maximum moved from 40 to 55 mm.
+
+## What a viewer shows while a STEP loads
+
+`step_levels_bench.py` times one opening as a viewer sees it: the first thing drawn, the rough picture (`level: 0`) and the finished
+model, each with its triangles and the bytes sent up to then. Any build of the hub can be measured; `--levels N` asks for a rough
+picture of at most N triangles, and without it the client takes no levels. `cold` is the first opening, `warm` a second one.
+
+```sh
+. scripts/lib-bptmp.sh
+uv run test/e2e/step_levels_bench.py "$HUB" "$MESHER" part.step assembly.step --runs 3 --levels 260000 --mbps 20
+```

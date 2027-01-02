@@ -36,6 +36,28 @@ class PlotMeshTest {
         dir.deleteRecursively()
     }
 
+    /** A STEP's rough first picture is known by its `level`, offers no bodies to hide, and says that its detail still loads; the model after it does not. */
+    @Test fun aRoughPictureIsNotTheModel() {
+        val rough = one() + ("level" to 0L)
+        assertTrue(PlotStore.isRough(rough)); assertEquals(false, PlotStore.isRough(one())); assertEquals(false, PlotStore.isRough(rough + ("part" to "p1")))
+        val r = PlotMesh.decode(rough); val m = PlotMesh.decode(one())
+        assertTrue(r.rough); assertEquals(emptyList<MeshBody>(), r.bodies); assertEquals(false, m.rough)
+        assertTrue(MeshFrame("k", r, "", 0).detail.isNotEmpty()); assertEquals("no room", MeshFrame("k", r, "no room", 0).detail); assertEquals("", MeshFrame("k", m, "", 0).detail)
+    }
+
+    @Test fun closeToAStepItsSolidsThereAreAskedForOnce() {
+        val key = "2|/r|/r/lid.STEP"; val box = floatArrayOf(0f, 0f, 0f, 100_000f, 100_000f, 100_000f)
+        val m = PlotMesh(FloatArray(0), IntArray(0), box); val rough = PlotMesh(FloatArray(0), IntArray(0), box, rough = true)
+        val ask = FinerAsk(); val far = Orbit(floatArrayOf(50_000f, -50_000f, 50_000f), dist = 300_000f); val near = far.copy().also { it.dist = 20_000f }
+        assertNull(ask.next(far, m, key, 1f)); assertNull("not of a rough picture", ask.next(near, rough, key, 1f))
+        assertNull("a board is as fine as it gets", ask.next(near, m, "2|/r|/r/a.kicad_pcb", 1f))
+        val a = ask.next(near, m, key, 1f)!!
+        assertEquals(listOf(50f, -50f, 50f), a.take(3)); assertEquals(20f * kotlin.math.tan(35f * Math.PI.toFloat() / 360f) * 1.5f, a[3], 0.01f)
+        assertNull("once a place", ask.next(near, m, key, 1f)); assertNull("within it", ask.next(near.copy().also { it.dist = 8_000f }, m, key, 1f))
+        assertNotNull("much closer: meshed by what is seen", ask.next(near.copy().also { it.dist = 4_000f }, m, key, 1f))
+        assertNotNull("another model", ask.next(near, m, "2|/r|/r/b.step", 1f))
+    }
+
     private fun writeVarint(out: ByteArrayOutputStream, value: Int) {
         var v = value
         while ((v and 0x7F.inv()) != 0) {

@@ -514,7 +514,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let mut refs = if mn::has_ref_word(&text) { crate::statehost::with_state_of(hub, |st| mn::refs_plain(st, &text)).unwrap_or_default() } else { vec![] };
             if mn::has_skill_word(&text) { refs.extend(tokio::task::spawn_blocking(move || super::skill_scope_of(&th).map(|sc| mn::skill_refs(&sc, &text)).unwrap_or_default()).await.unwrap_or_default()); }
             Ok(json!({"refs": refs})) }
-        "viewer.redline" | "viewer.optimize" | "viewer.files" | "viewer.eda" | "viewer.watch" | "viewer.probe" | "viewer.resync" | "viewer.box_select" | "viewer.mech_select" | "viewer.info" | "viewer.layers" | "viewer.refs" | "viewer.compare" | "viewer.rail" | "viewer.follow" | "viewer.layout" | "viewer.layout.act" | "files.entries" | "mech.list" | "browser" => Box::pin(viewers(hub, c, m, p, is_browser)).await?,
+        "viewer.redline" | "viewer.optimize" | "viewer.files" | "viewer.eda" | "viewer.watch" | "viewer.probe" | "viewer.resync" | "viewer.box_select" | "viewer.mech_select" | "viewer.refine" | "viewer.info" | "viewer.layers" | "viewer.refs" | "viewer.compare" | "viewer.rail" | "viewer.follow" | "viewer.layout" | "viewer.layout.act" | "files.entries" | "mech.list" | "browser" => Box::pin(viewers(hub, c, m, p, is_browser)).await?,
         // the side explorer and the editor (files/explore.rs): a file loaded with its hash, the guarded save, trash, duplicate, new file and
         // the other `files.op`s (`files.act {thread, op, path, to?, text?, base?}`), git's badges, and the OS's reveal / open on this machine
         "files.load" => rpc(hub, c, "files.op", json!({"thread":s(p, "thread"),"op":"load","path":s(p, "path"),"have":s(p, "have")})).await.map(result),
@@ -1366,6 +1366,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
                 if p["force"] == true { q["force"] = json!(true) }
                 if p["places"] == true { q["places"] = json!(true) }
                 if p["pack"] == true { q["pack"] = json!(true) }
+                if p["levels"].is_u64() { q["levels"] = p["levels"].clone() }
                 // (another machine's model comes whole: its frames pass through this hub, which keeps none of them)
                 if p["patch"] == true && !machines::is_far(th) { q["patch"] = json!(true) }
                 if leaving { q["leave"] = json!(true) }
@@ -1507,6 +1508,7 @@ async fn viewers(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: b
             "viewer.resync" => rpc(hub, c, "kicad.resync", json!({"key":s(p, "key")})).await.map(result),
             "viewer.box_select" => rpc(hub, c, "kicad.box_select", p.clone()).await.map(result),
             "viewer.mech_select" => rpc(hub, c, "kicad.mech_select", p.clone()).await.map(result),
+            "viewer.refine" => rpc(hub, c, "kicad.refine", json!({"key":s(p, "key"),"at":p["at"],"r":p["r"]})).await.map(result),
             "viewer.info" => rpc(hub, c, "kicad.info", json!({"key":s(p, "key"),"at":p["at"],"idx":p["idx"]})).await.map(result),
             "files.entries" => {
                 let r = rpc(hub, c, "files.dir", json!({"thread":th,"path":s(p, "path"),"dir":s(p, "path")})).await?; let res = result(r);

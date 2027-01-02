@@ -2088,6 +2088,8 @@ export function mountViewerPane(
             setBanner("", false);
           }
         },
+        t,
+        hub: api.hub,
         onUserMove: () => void pauseFollowOnUserMove(),
         hand: handMod && hand,
       });
@@ -2290,7 +2292,7 @@ export function mountViewerPane(
       return;
     }
 
-    const params: Record<string, unknown> = { thread: threadId, places: true, pack: true, patch: true }; // equal parts of a 3D model come once (mesh-worker.ts decodeSolidWithSame), its meshes packed (mesh-pack.ts), a changed one as a patch (byte-patch.ts)
+    const params: Record<string, unknown> = { thread: threadId, places: true, pack: true, patch: true, levels: phoneHand() ? 120_000 : 260_000 }; // equal parts of a 3D model come once (mesh-worker.ts decodeSolidWithSame), its meshes packed (mesh-pack.ts), a changed one as a patch (byte-patch.ts), a STEP roughly first (`levels`: the most triangles of that picture)
     if (force) params.force = true;
 
     if (page === "mech") {
@@ -2355,8 +2357,9 @@ export function mountViewerPane(
         return;
       }
     }
-    if (big) { setOverlay("error", none, false, true); return; }
-    setOverlay(retryable ? "error" : "empty", none || "Nothing to display", retryable);
+    // the full detail could not be made: the rough picture stays, and the page says so
+    const stays = solid3d?.staysRough(key, trs(none));
+    setOverlay(stays ? "none" : big || retryable ? "error" : "empty", none || "Nothing to display", !big && retryable, big);
   }
 
   /** `model`: a patch that did not fit: the model on show stays while the whole one is asked for. */

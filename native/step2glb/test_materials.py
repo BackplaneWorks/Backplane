@@ -144,11 +144,11 @@ def reachable(data, roots):
 
 
 def shape(file):
-    """Triangles, signed volume and B-rep faces of a GLB."""
+    """Triangles, signed volume and B-rep faces of a GLB, which must have no open edge."""
     data = file.read_bytes()
     size, = struct.unpack_from("<I", data, 12)
     model, bin = json.loads(data[20:20+size]), data[28+size:]
-    count, volume, faces = 0, 0.0, 0
+    count, volume, faces, open_ = 0, 0.0, 0, {}
     for prim in model["meshes"][0]["primitives"]:
         def read(accessor, kind, width):
             a = model["accessors"][accessor]
@@ -157,9 +157,13 @@ def shape(file):
         p, i = read(prim["attributes"]["POSITION"], "f", 3), read(prim["indices"], "I", 1)
         faces += len(prim["extras"]["faces"])
         for t in range(0, len(i), 3):
-            (a, b, c), (d, e, f), (g, h, k) = (p[3*v:3*v+3] for v in i[t:t+3])
+            corners = [p[3*v:3*v+3] for v in i[t:t+3]]
+            for u, v in zip(corners, corners[1:] + corners[:1]):
+                open_[u, v] = open_.get((u, v), 0) + 1
+            (a, b, c), (d, e, f), (g, h, k) = corners
             volume += (a * (e*k - f*h) + b * (f*g - d*k) + c * (d*h - e*g)) / 6
         count += len(i) // 3
+    assert all(open_.get((v, u)) == n for (u, v), n in open_.items()), "a crack between faces"
     return count, volume, faces
 
 
@@ -182,6 +186,13 @@ def check_split(tool):
     seen, volume, faces = run(many_cylinders(n))
     assert faces == 3 * n and seen < all_ / 1.5, (seen, all_)
     assert abs(volume / (n * one_volume) - 1) < 0.03, volume
+    # Zoomed in on the first: it is finer than at rest, the others as they were, and nothing is open between them.
+    def zoomed(n, *box):
+        return run(many_cylinders(n), "--fine", ",".join(map(str, box)), "--fine-linear", "0.001", "--fine-angular", "0.1")
+    close, volume, faces = zoomed(n, -4, -4, -50, 4, 4, 50)
+    assert faces == 3 * n and seen + 2 * seen / n < close < seen + 4 * one, (close, seen, one)
+    # Only its side meets this box, its ends do not: still nothing open.
+    assert seen <= zoomed(n, 2, -1, 4, 4, 1, 5)[0] <= close
     # Alone it fills the view, and is meshed as before.
     assert run(many_cylinders(1))[0] == one
 
