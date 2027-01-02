@@ -116,5 +116,9 @@ fun Theme(theme: String, content: @Composable () -> Unit) {
             }
         }
     }
-    MaterialTheme(colorScheme = if (dark) darkScheme else lightScheme, typography = typography, shapes = shapes, content = content)
+    val scheme = if (dark) darkScheme else lightScheme
+    // text with no colour of its own: Material's default is black, also in the dark theme, and only its own surfaces change it
+    MaterialTheme(colorScheme = scheme, typography = typography, shapes = shapes) {
+        androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides scheme.onSurface, content = content)
+    }
 }

@@ -27,6 +27,7 @@ internal data class EnterpriseOrder(
                 fun field(key: String) = (order.opt(key) as? String).orEmpty().trim()
                 val state = field("state")
                 val waiting = when (field("waitingOn")) {
+                    "request" -> "team.order.ask"
                     "approver" -> APPROVER
                     "requester" -> REQUESTER
                     "payment" -> PAYMENT
