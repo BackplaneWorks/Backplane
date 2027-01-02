@@ -105,6 +105,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
             .contentMargins(.top, Kit.Space.tight, for: .scrollContent)
             .environment(\.defaultMinListRowHeight, 1)
             .environment(\.inboxTight, tight)
+            .environment(\.rowGround, Kit.ground) // (the rows of Projects and Crew, which older pages have on two other colours)
             .refreshable { await client.refresh() }
             .modifier(StopAsk(ending: $ending))
             .accessibilityIdentifier("data.home.panes")
@@ -121,8 +122,8 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     }
 
     /// A list whose edge touches the safe area runs on under the system's bar at the side of a folded Duo, and takes its margins from the screen's edge.
-    /// So there the margin stands outside the list. Projects and Crew have margins in their rows and need only not to touch the edge.
-    private var clear: CGFloat { !barAtSide ? 0 : current == .now ? InboxLook.side(beside) : 1 }
+    /// One point of distance keeps it beside the bar. The rest of the margin stays the list's own: with none it draws its groups square, with a line above and below.
+    private var clear: CGFloat { barAtSide ? 1 : 0 }
 
     /// To the list of what runs, its head still in view.
     private func jump(_ proxy: ScrollViewProxy) {

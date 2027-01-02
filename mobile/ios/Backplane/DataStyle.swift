@@ -56,10 +56,21 @@ extension View {
     }
 
     /// A row of a flat list: no insets, no separator, its own background.
-    func dataRow(_ fill: Color = BackplaneDesign.panel) -> some View { listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(fill) }
+    func dataRow(_ fill: Color = BackplaneDesign.panel) -> some View { modifier(DataRowGround(fill: fill)) }
 
     /// Cap chrome (chips, section labels, breadcrumbs, timestamps, tool/control rows) so content scales fully at XXXL Dynamic Type without breaking chrome.
     func dChromeCap() -> some View { dynamicTypeSize(...DynamicTypeSize.accessibility1) }
+}
+
+private struct DataRowGround: ViewModifier {
+    let fill: Color
+    @Environment(\.rowGround) private var ground
+    func body(content: Content) -> some View { content.listRowInsets(EdgeInsets()).listRowSeparator(.hidden).listRowBackground(ground ?? fill) }
+}
+private struct RowGroundKey: EnvironmentKey { static let defaultValue: Color? = nil }
+extension EnvironmentValues {
+    /// One ground for every `dataRow` and `DuoOpenRow` of a list, whatever colour each asks for; nil leaves them theirs.
+    var rowGround: Color? { get { self[RowGroundKey.self] } set { self[RowGroundKey.self] = newValue } }
 }
 
 private struct DBar: ViewModifier {
