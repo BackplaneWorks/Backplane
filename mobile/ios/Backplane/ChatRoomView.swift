@@ -50,7 +50,7 @@ struct DataRoomView: View {
                 }
                 .padding(.horizontal, Kit.Space.gutter)
                 .frame(minHeight: titleHeight)
-                .background(Kit.card.ignoresSafeArea(edges: .top))
+                .background(Kit.ground.ignoresSafeArea(edges: .top))
                 .overlay(alignment: .bottom) { Rectangle().fill(Kit.hairline).frame(height: 0.5) }
                 .dChromeCap()
             }
@@ -96,7 +96,7 @@ struct DataRoomView: View {
                 content
                     .navigationBarTitleDisplayMode(.inline)
                     .navigationBarBackButtonHidden(BarLeading.first(deck))
-                    .toolbarBackground(Kit.card, for: .navigationBar)
+                    .toolbarBackground(Kit.ground, for: .navigationBar)
                     .toolbarBackground(.visible, for: .navigationBar)
                     .toolbar {
                         BarLeading(deck: deck)

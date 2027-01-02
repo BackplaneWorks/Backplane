@@ -2832,7 +2832,7 @@ struct DataThreadView: View {
             if ownBar { DuoBar(back: { dismiss() }) { threadTitle } tools: { threadTools } }
             else if ownTitle {
                 HStack(spacing: 8) { threadTitle.frame(maxWidth: .infinity, alignment: .leading); DataSandboxBadge(client: client, thread: id, state: thread?.state ?? ""); if client.streamer { StreamerBadge(compact: true) } }
-                    .padding(.horizontal, 12).frame(minHeight: chrome.titleHeight).background(BackplaneDesign.panel.ignoresSafeArea(edges: .top)).overlay(alignment: .bottom) { DLine() }
+                    .padding(.horizontal, 12).frame(minHeight: chrome.titleHeight).background(Kit.ground.ignoresSafeArea(edges: .top)).overlay(alignment: .bottom) { DLine() }
             }
             if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
@@ -3110,7 +3110,8 @@ struct DataThreadView: View {
         AnyView(threadWithUpdates
         .background(Kit.ground)
         .navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(!barAtSide || BarLeading.first(deck))
-        .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+        // (at the side the page's own colour: the system draws a strip of it across the bar's head, which showed as a band)
+        .toolbarBackground(barAtSide ? Kit.ground : BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         .toolbar(dense && !barAtSide ? .hidden : .visible, for: .navigationBar) // (dense: DuoBar at the head of threadContent)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
             guard let frame = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }

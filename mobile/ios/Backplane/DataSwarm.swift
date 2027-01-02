@@ -152,7 +152,7 @@ struct DataSwarmView: View {
                 }
                 .padding(.horizontal, Kit.Space.gutter)
                 .frame(minHeight: titleHeight)
-                .background(Kit.card.ignoresSafeArea(edges: .top))
+                .background(Kit.ground.ignoresSafeArea(edges: .top))
                 .dChromeCap()
             }
             statusBar
@@ -166,7 +166,6 @@ struct DataSwarmView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, Kit.Space.gutter)
                     .padding(.vertical, Kit.Space.tight)
-                    .background(Kit.card)
             }
             Rectangle().fill(Kit.hairline).frame(height: 0.5)
             feed
@@ -183,7 +182,7 @@ struct DataSwarmView: View {
                 swarmContent
                     .navigationBarTitleDisplayMode(.inline)
                     .navigationBarBackButtonHidden(BarLeading.first(deck))
-                    .toolbarBackground(Kit.card, for: .navigationBar)
+                    .toolbarBackground(Kit.ground, for: .navigationBar)
                     .toolbarBackground(.visible, for: .navigationBar)
                     .toolbar {
                         BarLeading(deck: deck)
@@ -385,7 +384,7 @@ struct DataSwarmView: View {
             }
         }
         .padding(.horizontal, Kit.Space.gutter)
-        .background(Kit.card)
+        .background(Kit.ground)
         .dChromeCap()
     }
 
@@ -416,7 +415,7 @@ struct DataSwarmView: View {
         .padding(.horizontal, Kit.Space.gutter)
         .padding(.vertical, Kit.Space.small)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(warn ? Kit.warn.opacity(0.10) : Kit.card)
+        .background(warn ? Kit.warn.opacity(0.10) : Kit.ground)
         .accessibilityIdentifier("data.swarm.sync")
     }
 
@@ -718,7 +717,7 @@ struct DataSwarmPost: View {
                                     .foregroundStyle(Kit.accent)
                                 Text(who)
                                     .font(Kit.TypeRole.meta.weight(.semibold))
-                                    .foregroundStyle(dSwarmColor(post.color))
+                                    .foregroundStyle(Kit.ink)
                                 DSwarmMachineBadge(machine: post.machine, off: authorOff)
                             }
                             DataMarkdown(text: post.text, thread: post.thread, entry: post.id, images: post.images, copy: Copyable.list(post.copy, hubHasCopy: hubHasCopy), allowRelativePaths: allowRelativePaths, project: project, links: post.links, selecting: $selecting)
@@ -732,14 +731,14 @@ struct DataSwarmPost: View {
                 default:
                     HStack(alignment: .top, spacing: 10) {
                         RoundedRectangle(cornerRadius: 1.5)
-                            .fill(dSwarmColor(post.color))
+                            .fill(authorColor)
                             .frame(width: 3)
                             .padding(.top, 3)
                         VStack(alignment: .leading, spacing: 4) {
                             SwarmMetadata {
                                 Text(who)
                                     .font(Kit.TypeRole.detail.weight(.semibold))
-                                    .foregroundStyle(dSwarmColor(post.color))
+                                    .foregroundStyle(Kit.ink)
                                 DSwarmMachineBadge(machine: post.machine, off: authorOff)
                                 ForEach(Swarm.labels(post), id: \.self) { t in tagPill(t) }
                                 Text(dAgo(Swarm.ms(post.at)))
@@ -774,6 +773,10 @@ struct DataSwarmPost: View {
         let name = Swarm.authorDisplayName(post, members: members)
         if name.isEmpty { return Tr.t("you") }
         return name == "Member" ? Tr.k("bots.member") : name
+    }
+    /// The author's colour is on the bar alone (as words some of them are too pale to read); a post without one takes its member's.
+    private var authorColor: Color {
+        dSwarmColor(post.color.isEmpty ? members.first { !post.thread.isEmpty && $0.thread == post.thread }?.color ?? "" : post.color)
     }
     private func tagPill(_ t: String) -> some View {
         let colors = dTagColors(t)
@@ -1178,7 +1181,7 @@ struct DataSwarmAddSheet: View {
     }
 }
 
-/// Both kinds of room use the thread photo preparation and preview controls: single-row iOS 27 dock without wireframe borders.
+/// Both kinds of room write in the field a thread has (ConversationDock), with a thread's picture preparation and previews.
 struct RoomComposer: View {
     let client: DataClient
     let room: String
@@ -1200,9 +1203,9 @@ struct RoomComposer: View {
     var body: some View {
         @Bindable var posting = posting
         let canSend = posting.post == nil && Swarm.canPost(posting.draft, images: posting.images.count)
-        VStack(spacing: 0) {
-            Rectangle().fill(Kit.hairline).frame(height: 0.5)
-            VStack(spacing: Kit.Space.small) {
+        let above = posting.post != nil || !notice.isEmpty || !posting.images.isEmpty
+        ConversationDock(
+            above: above ? AnyView(VStack(spacing: Kit.Space.small) {
                 if let post = posting.post { outgoing(post) }
                 if !notice.isEmpty {
                     Text(notice)
@@ -1211,64 +1214,27 @@ struct RoomComposer: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 DataPendingPics(pending: $posting.images)
-                HStack(alignment: .bottom, spacing: Kit.Space.small) {
-                    Menu {
-                        Button(Tr.k("native.attach.paste"), systemImage: "doc.on.clipboard") {
-                            if let data = UIPasteboard.general.image?.pngData() { add([data]) }
-                            else { notice = Tr.k("android.picture.bad") }
-                        }
-                        Button(Tr.t("Choose a photo"), systemImage: "photo") { library = true }
-                        if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                            Button(Tr.t("Take a photo"), systemImage: "camera") { camera = true }
-                        }
-                        Button(Tr.t("Choose a file"), systemImage: "doc") { choosing = true }
-                        Button(Tr.t("Draw"), systemImage: "pencil.tip") { drawing = true }
-                    } label: {
-                        Image(systemName: "plus")
-                            .font(.body.weight(.medium))
-                            .foregroundStyle(Kit.secondary)
-                            .frame(width: 36, height: 36)
-                            .background(Kit.well, in: Circle())
-                            .frame(width: Kit.touch, height: Kit.touch)
-                            .contentShape(Rectangle())
-                    }
-                    .disabled(posting.images.count >= 4)
-                    .accessibilityLabel(Tr.t("Attach pictures"))
-                    .accessibilityIdentifier("data.\(tag).attach")
-
-                    TextField(hint, text: $posting.draft, axis: .vertical)
-                        .font(Kit.TypeRole.row)
-                        .lineLimit(Swarm.composerLineLimit(keyboardUp: keyboardUp))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .frame(minHeight: 38)
-                        .background(Kit.card, in: RoundedRectangle(cornerRadius: 19, style: .continuous))
-                        .accessibilityIdentifier("data.\(tag).composer")
-
-                    Button {
-                        if let post = posting.begin() {
-                            sendTick += 1
-                            go(post)
-                        }
-                    } label: {
-                        Image(systemName: "arrow.up")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(canSend ? Kit.onAccent : Kit.tertiary)
-                            .frame(width: 36, height: 36)
-                            .background(canSend ? Kit.accentFill : Kit.well, in: Circle())
-                            .frame(width: Kit.touch, height: Kit.touch)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .layoutPriority(1)
-                    .disabled(!canSend)
-                    .accessibilityLabel(Tr.t("Post"))
-                    .accessibilityIdentifier(tag == "room" ? "data.room.post" : "data.swarm.send")
+            }) : nil,
+            plus: AnyView(plus),
+            field: AnyView(TextField(hint, text: $posting.draft, axis: .vertical)
+                .font(.body)
+                .lineLimit(Swarm.composerLineLimit(keyboardUp: keyboardUp))
+                .accessibilityIdentifier("data.\(tag).composer")),
+            buttons: AnyView(Button {
+                if let post = posting.begin() {
+                    sendTick += 1
+                    go(post)
                 }
+            } label: {
+                ConversationRoundLabel(symbol: "arrow.up", look: .filled).dTapSquare(ComposerShape.item)
             }
-            .padding(.horizontal, Kit.Space.medium)
-            .padding(.vertical, 6)
-        }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+            .accessibilityLabel(Tr.t("Post"))
+            .accessibilityIdentifier(tag == "room" ? "data.room.post" : "data.swarm.send")
+            .fixedSize().dChromeCap())
+        )
+        .padding(.horizontal, 8).padding(.bottom, keyboardUp ? 4 : 6).padding(.top, 2)
         .chatSurface(Kit.ground)
         .kitHaptic(.sent, trigger: sendTick)
         .disabled(busy)
@@ -1306,6 +1272,30 @@ struct RoomComposer: View {
         }
     }
 
+    private var plus: some View {
+        Menu {
+            Button(Tr.k("native.attach.paste"), systemImage: "doc.on.clipboard") {
+                if let data = UIPasteboard.general.image?.pngData() { add([data]) }
+                else { notice = Tr.k("android.picture.bad") }
+            }
+            Button(Tr.t("Choose a photo"), systemImage: "photo") { library = true }
+            if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button(Tr.t("Take a photo"), systemImage: "camera") { camera = true }
+            }
+            Button(Tr.t("Choose a file"), systemImage: "doc") { choosing = true }
+            Button(Tr.t("Draw"), systemImage: "pencil.tip") { drawing = true }
+        } label: {
+            Image(systemName: "plus").font(.system(size: 18, weight: .medium)).foregroundStyle(Kit.secondary)
+                .frame(width: ComposerShape.item, height: ComposerShape.item)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .menuOrder(.fixed)
+        .padding(-max(0, 44 - ComposerShape.item) / 2) // (outside, as a thread's: a Menu takes presses in its own bounds only)
+        .disabled(posting.images.count >= 4)
+        .accessibilityLabel(Tr.t("Attach pictures"))
+        .accessibilityIdentifier("data.\(tag).attach")
+    }
+
     private func add(_ raw: [Data]) {
         busy = true
         Task {
@@ -1335,7 +1325,7 @@ struct RoomComposer: View {
         }
         .padding(.horizontal, Kit.Space.medium)
         .padding(.vertical, Kit.Space.small)
-        .background(Kit.card, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
+        .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
     }
 
     private func go(_ post: RoomPosting.Post) {
