@@ -58,6 +58,8 @@ pub struct Shell {
     studio: bool, aside: String,
     /// the hub's digest of every design seen here: one gone back to shows what it last had at once
     digests: HashMap<String, String>,
+    /// the page `error` was said on: it goes with it
+    error_on: String,
     /// where the pointer is on the canvas, the grid and the like, as KiCad says it; "" for nothing. Written from outside, on change only
     pub status_coords: String,
 }
@@ -89,6 +91,8 @@ impl Shell {
     }
     /// The person's own Edit on `page`: KiCad is theirs again there.
     pub fn edit_asked(&mut self, page: &str) { self.viewer.remove(page); self.auto.remove(page); self.left_at = None; self.error.clear(); }
+    /// The window is on `page` now: what was said of another page is over.
+    fn on_page(&mut self, page: String) { if self.error_on != page { self.error_on = page; self.error.clear(); } }
     fn wish(&mut self, k: &str, v: Value) { let mut w = self.want.take().map_or(json!({}), |(w, _)| w); w[k] = v; self.want = Some((w, Instant::now())); }
     fn digest_of(&self, project: &str) -> Option<String> { self.digests.get(project).or_else(|| self.digests.iter().find(|(p, _)| same_design(p, project)).map(|(_, d)| d)).cloned() }
     fn parts_of(&self, kind: &str) -> Option<std::rc::Rc<Outline>> { self.parts.get(kind).map(|(_, v)| v.clone()) }
@@ -295,6 +299,7 @@ pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut
     let (native, empty) = pane(app).map_or((false, false), |p| { let p = p.read(cx); (p.is_native(), p.is_empty()) }); let own = kicad && (native || empty);
     let (studio, up) = (app.local.editor_shell, kicad && !own && on && page_up); let was = (app.screens.shell.studio, app.screens.shell.kicad);
     if !kicad { app.screens.shell.tries = 0; }
+    let page = page_key(app); app.screens.shell.on_page(page);
     app.screens.shell.plain = plain_in(kicad, own, app.screens.shell.own, app.screens.shell.plain); app.screens.shell.own = own;
     app.screens.shell.studio = studio; app.screens.shell.on = on; app.screens.shell.page_up = on && page_up; app.screens.shell.kicad = up && !app.screens.shell.plain;
     #[cfg(target_os = "macos")]
@@ -382,6 +387,8 @@ fn esc_in_canvas(app: &Backplane, frame: &str, cx: &App) {
     let w = pane(app).and_then(|p| p.read(cx).info["frames"].as_array().into_iter().flatten().find(|f| f["kind"] == frame).and_then(|f| f["xid"].as_u64()));
     if let Some(w) = w { crate::viewers::native_child::poke(w, 0xff1b, 0); }
 }
+/// The hub's refusal while KiCad is not in this window's pane (its shellui.rs `NOT_YOURS`).
+const NOT_HERE: &str = "KiCad is not in this window"; // i18n-ok: a hub's answer, compared and never drawn
 /// The hub's answer to a `kicad.shell` request (kicad_reply).
 pub fn replied(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) {
     let s = &mut app.screens.shell;
@@ -390,14 +397,15 @@ pub fn replied(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) 
         let why = crate::hub::rpc_error(reply);
         if s.use_native_menus(&why) { cx.notify(); return }
         // KiCad on its way into the pane: asked again soon, nothing to say to the person
+        let coming = why == NOT_HERE;
         if !s.live {
             // (a KiCad that cannot, a hub that will not: KiCad keeps its own menus, and the reason is said once)
-            let coming = why == "KiCad is not in this window";
             s.tries = s.tries.saturating_add(1);
             if !coming || s.tries > 100 { if !s.plain { s.plain = true; s.error = why; } cx.notify(); return }
             s.asked_at = Instant::now().checked_sub(LEASE_EVERY - Duration::from_millis(400)); let me = cx.entity(); cx.spawn(async move |_, cx| { cx.background_executor().timer(Duration::from_millis(450)).await; let _ = me.update(cx, |_, cx| cx.notify()); }).detach(); }
         else {
-            s.error = why;
+            // (KiCad on its way out of the pane or back into it: the lease is asked for again by itself, the person has nothing to do)
+            if !coming { s.error = why; }
             if let Some((_, _, t)) = &mut s.parts_asked && let Some(at) = Instant::now().checked_sub(PARTS_WAIT - Duration::from_secs(5)) { *t = (*t).min(at); }
             cx.notify();
         }
@@ -1625,6 +1633,11 @@ mod tests {
         assert!(!plain_in(true, false, true, true), "a KiCad after it is asked for its menus");
         assert!(plain_in(true, false, false, true), "a KiCad that will not hand them over is not asked again");
         assert!(!plain_in(false, false, true, true) && !plain_in(false, false, false, true), "no editor here");
+    }
+    #[test] fn what_was_said_of_a_page_goes_with_it() {
+        let mut s = Shell::default(); s.on_page("t1|board".into()); s.error = "no".into();
+        s.on_page("t1|board".into()); assert_eq!(s.error, "no", "the page stays, so does the line");
+        s.on_page("t1|3d".into()); assert!(s.error.is_empty(), "another page");
     }
     #[test] fn the_shelf_stands_while_the_state_is_on_its_way() {
         let s = Shell { kicad: true, digest: "new".into(), ..Default::default() }; assert!(s.state()["kind"].is_null());
