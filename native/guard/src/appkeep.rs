@@ -10,7 +10,9 @@
 //!
 //! Plain files beside the builds, in `<prefix>/app-update/`:
 //!   next         the build `keep` staged for the next launch
-//!   manual       marker naming a hand-installed Windows build in `next` (not discarded on channel checks)
+//!   manual       marker naming a hand-installed Windows build in `next` (not discarded on channel checks). Where a guard runs the hub, the guard
+//!                takes it at its start, on probation (run.rs), or hears of it from Setup (`backplane hub update`)
+//!   start-home   the home whose guard `backplane` starts before it opens the old app, so that this guard and not the old one takes `manual`
 //!   trial        {"tag","from","at","pid","nonce"}: the build a launch is trying; CURRENT still names `from` until the new app's window is up
 //!   good         builds whose app opened its window here, oldest first
 //!   status.json  what `keep` last did: {state, available, channel, note, checked}, and `said`: how the last switch ended ({"updated": tag} or {"stayed": tag})
@@ -309,7 +311,6 @@ pub fn add_good(prefix: &Path, tag: &str) { let _ = try_with_state_lock(prefix, 
 
 pub fn set_manual_next(prefix: &Path, tag: &str) -> std::io::Result<()> {
     try_with_state_lock(prefix, || {
-        if guard_runs(prefix) { return Ok(()); }
         let Ok(raw_cur) = fs::read_to_string(prefix.join("CURRENT")) else {
             return Err(std::io::Error::other("CURRENT is unreadable"));
         };
@@ -327,6 +328,24 @@ pub fn set_manual_next(prefix: &Path, tag: &str) -> std::io::Result<()> {
 pub fn is_manual_next(prefix: &Path, tag: &str) -> bool {
     !tag.is_empty() && fs::read_to_string(dir(prefix).join("manual")).ok().and_then(|s| valid_current(&s)).as_deref() == Some(tag)
 }
+/// The hand-installed build waiting to be tried over `cur`, the build CURRENT names: newer, whole and not marked bad. It is tried, never published here.
+pub fn noted(prefix: &Path, cur: &str) -> Option<String> {
+    let n = next(prefix);
+    (is_manual_next(prefix, &n) && !cur.is_empty() && current(prefix) == cur && newer(&n, cur) && !bad(prefix).contains(&n)
+        && app_of(prefix, &n).is_file() && guard_of(prefix, &n).is_file()).then_some(n)
+}
+/// The note is settled: the build it names (`only`) is CURRENT or failed, or the person chose another (None: whatever it names). A note Setup left
+/// for a later build meanwhile stays, and so does a staged build that is not a hand-installed one.
+pub fn drop_noted(prefix: &Path, only: Option<&str>) {
+    if !dir(prefix).join("manual").exists() && !dir(prefix).join("start-home").exists() { return }
+    let _ = try_with_state_lock(prefix, || {
+        if only.is_some_and(|t| !is_manual_next(prefix, t)) { return }
+        if matches!(try_read_next_unlocked(prefix), Ok(Some(ref n)) if is_manual_next(prefix, n)) { let _ = fs::remove_file(dir(prefix).join("next")); }
+        for f in ["manual", "start-home"] { let _ = fs::remove_file(dir(prefix).join(f)); }
+    });
+}
+pub fn set_start_home(prefix: &Path, home: &Path) -> std::io::Result<()> { put(&dir(prefix).join("start-home"), &format!("{}\n", home.display())) }
+pub fn start_home(prefix: &Path) -> Option<PathBuf> { let h = first(&dir(prefix).join("start-home")); (!h.is_empty()).then(|| h.into()) }
 /// Commit `next` assuming the caller already holds `<prefix>/app-update/state.lock`.
 pub fn commit_next_unlocked(prefix: &Path, tag: &str) -> Result<(), String> {
     if guard_runs(prefix) { return Err("a guard owns this prefix".into()); }

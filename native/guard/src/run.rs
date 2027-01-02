@@ -89,6 +89,19 @@ impl Guard {
         sys::notify("Backplane hub", &format!("{what}: {did}"));
     }
     fn rollback_to(&self) -> Option<String> { let (bad, good) = (self.bad(), self.d.good()); plan::fallback(&good, &bad, &self.build, &|b| self.exists(b)).cloned() }
+    /// A build installed by hand over this one (Windows' Setup, appkeep.rs) while no guard ran: tried as an update is, so one failure goes back. CURRENT
+    /// moves only once it is proven. A guard stopped in the middle of that trial is started again with the noted build itself: still a trial.
+    fn take_note(&mut self) {
+        let Some(p) = self.b.as_ref().map(|b| b.0.clone()) else { return };
+        let cur = crate::appkeep::current(&p);
+        if self.mode != Mode::Normal { return }
+        match crate::appkeep::noted(&p, &cur).filter(|n| self.exists(n)) {
+            Some(n) if self.build != cur && self.build != n => {} // a build asked for by name
+            Some(n) => { say(&format!("{n} was installed over {cur}: trying it")); self.keep_checkpoints(); self.probation = Some(cur); self.build = n; }
+            None => { let n = crate::appkeep::next(&p); if !crate::appkeep::newer(&n, &cur) { self.forget_note(Some(&n)) } }
+        }
+    }
+    fn forget_note(&self, only: Option<&str>) { if let Some(b) = &self.b { crate::appkeep::drop_noted(&b.0, only); } }
     fn has_control(&self, id: &str) -> bool { self.d.lines("control").iter().any(|b| b == id) }
 
     fn actions(&self) -> Value {
@@ -342,12 +355,12 @@ impl Guard {
             Action::Restart => { self.mode = Mode::Normal; self.skip.clear(); self.answer(&id, true, "restarting") }
             Action::Safe => { self.mode = Mode::Safe; self.answer(&id, true, "restarting in safe mode") }
             Action::Rollback => {
-                let to = target.unwrap_or_default();
+                let to = target.unwrap_or_default(); self.forget_note(None);
                 if let Some(b) = &self.b { b.mark_bad(&self.build, &format!("rolled back by {from}")); }
                 self.alert("Rolled back", &format!("asked from {from}"), &format!("{} marked bad, now on {}", Self::short(&self.build), Self::short(&to)));
                 self.set_aside_checkpoints(); self.build = to; self.moved = true; self.mode = Mode::Normal; self.answer(&id, true, "rolling back");
             }
-            Action::Use(b) => { if let Some(x) = &self.b { x.clear_bad(&b); } self.set_aside_checkpoints(); self.probation = None; self.build = b; self.moved = true; self.mode = Mode::Normal; self.answer(&id, true, "switching build") }
+            Action::Use(b) => { self.forget_note(None); if let Some(x) = &self.b { x.clear_bad(&b); } self.set_aside_checkpoints(); self.probation = None; self.build = b; self.moved = true; self.mode = Mode::Normal; self.answer(&id, true, "switching build") }
             Action::Update(b) => {
                 if self.bad().contains(&b) { self.answer(&id, false, &format!("{b} is marked bad")); return Move::Nothing }
                 self.probation = Some(self.build.clone()); self.down_before = self.down.clone(); self.keep_checkpoints(); self.build = b; self.mode = Mode::Normal; self.answer(&id, true, "updating");
@@ -453,7 +466,7 @@ impl Guard {
                         if self.stable && well && self.moved {
                             if let Some(b) = &self.b {
                                 match b.publish(&self.build) {
-                                    Ok(()) => self.moved = false,
+                                    Ok(()) => { self.moved = false; self.forget_note(Some(&self.build)) }
                                     Err(e) if !warned_current => {
                                         say(&format!("could not update CURRENT to {}: {e}. Will retry.", self.build));
                                         warned_current = true;
@@ -587,7 +600,8 @@ impl Guard {
                     if let Some(x) = &self.b { x.mark_bad(&from, &why); }
                     self.alert(&format!("Build {} would not run", Self::short(&from)), &why, &format!("marked it bad, back on {}", Self::short(&to)));
                     if self.probation.as_ref() == Some(&to) { self.put_checkpoints_back() } else { self.set_aside_checkpoints() }
-                    self.probation = None; self.build = to; self.moved = true;
+                    if self.probation.take().is_some() { self.forget_note(Some(&from)); }
+                    self.build = to; self.moved = true;
                 }
                 Next::Safe { build, .. } => {
                     if let Some(s) = self.step_that_failed() { if !self.skip.contains(&s) { self.skip.push(s); } }
@@ -704,6 +718,7 @@ pub fn run(o: Opts) -> i32 {
     let mut g = Guard { d, b, t, tm, build, mode, skip: vec![], hist: vec![], remote: vec![], why: String::new(), hub_pid: 0, state: "starting", stable: false, last_req: Value::Null, since: now(), probation: None, moved: false, low: vec![], space_at: None, swept: vec![], sweep: None, down: vec![], down_before: vec![], crashed: false, lock, rescue_state, _guard_lock, o };
     // a build already marked bad is not started: the newest one that is not
     if bad.contains(&g.build) { if let Some(to) = g.rollback_to() { say(&format!("{} is marked bad: starting {to}", g.build)); g.build = to; } }
+    g.take_note();
     g.pin(); g.go()
 }
 

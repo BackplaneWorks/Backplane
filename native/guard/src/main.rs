@@ -35,7 +35,7 @@ const USAGE: &str = "usage: backplane                            the desktop app
        backplane hub normal [--now]           restart out of safe mode
        backplane hub rollback [--now]         mark this build bad, go back to the last good one
        backplane hub use BUILD [--now]        run this build; takes its bad mark off
-       backplane hub update BUILD             run this build on probation; one failure goes back
+       backplane hub update BUILD [--when-idle]  run this build on probation; one failure goes back (--when-idle: wait for running turns)
        backplane hub stop                     stop the hub and its guard (only at the machine)
        backplane hub log                      where the logs are, and the last incidents
        backplane hub run --home DIR --port N [--host A] [--builds DIR] [--build ID | --bin DIR] [--log F] [--pidfile F] [--safe] [--default] [-- HUB ARGS]
@@ -44,7 +44,7 @@ Which hub: --home DIR, else $BACKPLANE_HOME, else the one started with --default
 Another machine: --url http://HOST:PORT --token-file F (restart, safe, normal, rollback, status).
 ";
 
-struct Cli { home: Option<PathBuf>, url: String, token_file: Option<PathBuf>, now: bool, json: bool, words: Vec<String> }
+struct Cli { home: Option<PathBuf>, url: String, token_file: Option<PathBuf>, now: bool, when_idle: bool, json: bool, words: Vec<String> }
 
 fn value(a: &[String], i: &mut usize) -> String { *i += 1; a.get(*i).cloned().unwrap_or_else(|| { eprint!("{USAGE}"); std::process::exit(2) }) }
 
@@ -120,6 +120,43 @@ fn turns(addr: &str, token: &str) -> Option<(u64, u64)> {
     if c != 200 { return None }
     let v = serde_json::from_str::<Value>(&b).ok()?;
     Some((v["running"].as_u64()?, v["background"].as_u64().unwrap_or(0)))
+}
+
+/// Setup's request, for a build it noted: it waits for running turns instead of cutting them, a day at most, and ends once the note is settled.
+fn update_when_idle(c: &Cli, build: &str) -> i32 {
+    let Some(home) = home_of(c) else { eprintln!("which hub? --home DIR, or BACKPLANE_HOME"); return 2 };
+    let d = Dir::of(&home);
+    let prefix = PathBuf::from(d.json("launch.json")["builds"].as_str().unwrap_or(""));
+    let t0 = now();
+    while now().saturating_sub(t0) < 86_400 {
+        let cur = appkeep::current(&prefix);
+        if appkeep::noted(&prefix, &cur).as_deref() != Some(build) {
+            // the guard that moved CURRENT may be an older one, which leaves the note: a build the person chooses later must not meet it
+            if cur == build { appkeep::drop_noted(&prefix, Some(build)); }
+            return 0
+        }
+        // the guard in between stops: the next one is asked, or takes the note itself
+        // and a hub that does not say whether turns run is waited for, unless the guard says it is down (rescue)
+        let st = d.json("status.json");
+        let idle = || st["state"] == "rescue" || turns(&format!("127.0.0.1:{}", st["port"]), &local_token(&home)) == Some((0, 0));
+        if guard_up(&d) && st["build"] != build && idle() { let r = local_action(c, "update", build); if r != 0 && r != 4 { return r } }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+    4
+}
+
+/// A build Setup noted while nothing ran: its guard starts now, before the old app opens. That app puts its own guard back in place of this one,
+/// and the old guard does not know the note.
+fn start_noted(prefix: &std::path::Path) {
+    let Some(home) = appkeep::start_home(prefix) else { return };
+    if appkeep::noted(prefix, &appkeep::current(prefix)).is_none() { return }
+    let d = Dir::of(&home);
+    // launch.json is what starts: it must be this home's own (a copied home still names the one it was copied from) and run from this install
+    let l = d.json("launch.json");
+    let same = |k: &str, p: &std::path::Path| l[k].as_str().and_then(|s| fs::canonicalize(s).ok()).is_some_and(|a| fs::canonicalize(p).is_ok_and(|b| a == b));
+    if guard_up(&d) || !same("builds", prefix) || !same("home", &home) { return }
+    if let Err(e) = start_guard(&d, false) { eprintln!("{e}"); return }
+    for _ in 0..100 { if guard_up(&d) { return } std::thread::sleep(Duration::from_millis(100)); }
 }
 
 fn local_action(c: &Cli, action: &str, build: &str) -> i32 {
@@ -205,12 +242,12 @@ fn print_status(v: &Value, as_json: bool) {
 
 fn hub(a: &[String]) -> i32 {
     if a.first().map(String::as_str) == Some("run") { return run::run(run_opts(&a[1..])) }
-    let mut c = Cli { home: None, url: String::new(), token_file: None, now: false, json: false, words: vec![] };
+    let mut c = Cli { home: None, url: String::new(), token_file: None, now: false, when_idle: false, json: false, words: vec![] };
     let mut i = 0;
     while i < a.len() {
         match a[i].as_str() {
             "--home" => c.home = Some(value(a, &mut i).into()), "--url" => c.url = value(a, &mut i), "--token-file" => c.token_file = Some(value(a, &mut i).into()),
-            "--now" => c.now = true, "--json" => c.json = true, "-h" | "--help" => { print!("{USAGE}"); return 0 }
+            "--now" => c.now = true, "--when-idle" => c.when_idle = true, "--json" => c.json = true, "-h" | "--help" => { print!("{USAGE}"); return 0 }
             w if w.starts_with("--") => { eprint!("{USAGE}"); return 2 }
             w => c.words.push(w.to_string()),
         }
@@ -231,6 +268,7 @@ fn hub(a: &[String]) -> i32 {
             0
         }
         "restart" | "safe" | "rollback" | "stop" => local_action(&c, &action, ""),
+        "update" if c.when_idle && !build.is_empty() => update_when_idle(&c, &build),
         "use" | "update" if !build.is_empty() => local_action(&c, &action, &build),
         _ => { eprint!("{USAGE}"); 2 }
     }
@@ -261,7 +299,7 @@ fn open_cmd(a: &[String]) -> i32 {
         }
         i += 1;
     }
-    let cli = Cli { home, url: String::new(), token_file: None, now: false, json: false, words: vec![] };
+    let cli = Cli { home, url: String::new(), token_file: None, now: false, when_idle: false, json: false, words: vec![] };
     let home = home_of(&cli).unwrap_or_else(default_hub_home);
     let d = Dir::of(&home);
     if guard_up(&d) {
@@ -285,6 +323,7 @@ fn open_app(home: Option<&std::path::Path>) -> i32 {
     let me = match std::env::current_exe() { Ok(p) => p, Err(e) => { eprintln!("{e}"); return 1 } };
     let prefix = me.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let cur = fs::read_to_string(prefix.join("CURRENT")).unwrap_or_default().trim().to_string();
+    start_noted(&prefix);
     let app = prefix.join("builds").join(&cur).join(if cfg!(windows) { "backplane-gpui.exe" } else { "backplane-gpui" });
     if cur.is_empty() || !app.is_file() { eprint!("{USAGE}"); return 2 }
     let mut command = Command::new(&app);
