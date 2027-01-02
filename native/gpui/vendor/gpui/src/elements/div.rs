@@ -84,7 +84,22 @@ impl<T: 'static> DragMoveEvent<T> {
     }
 }
 
+/// `top` over `style`, its text style one property at a time: a colour under the mouse leaves the size and typeface alone. (Backplane: see PATCH.md)
+fn lay(style: &mut Style, top: &StyleRefinement) {
+    let mut text = style.text.clone();
+    style.refine(top);
+    if let Some(t) = &top.text {
+        text.refine(t);
+        style.text = text;
+    }
+}
+
 impl Interactivity {
+    /// The styles for while the mouse is down on this element, for a caller that only knows it as an `InteractiveElement`. (Backplane: see PATCH.md)
+    pub fn set_active_style(&mut self, style: StyleRefinement) {
+        self.active_style = Some(Box::new(style));
+    }
+
     /// Create an `Interactivity`, capturing the caller location in debug mode.
     #[cfg(any(feature = "inspector", debug_assertions))]
     #[track_caller]
@@ -2542,13 +2557,13 @@ impl Interactivity {
                     && let Some(group_hitbox_id) = GroupHitboxes::get(&group_hover.group, cx)
                     && group_hitbox_id.is_hovered(window)
                 {
-                    style.refine(&group_hover.style);
+                    lay(&mut style, &group_hover.style);
                 }
 
                 if let Some(hover_style) = self.hover_style.as_ref()
                     && hitbox.is_hovered(window)
                 {
-                    style.refine(hover_style);
+                    lay(&mut style, hover_style);
                 }
             }
 
@@ -2590,13 +2605,13 @@ impl Interactivity {
             if clicked_state.group
                 && let Some(group) = self.group_active_style.as_ref()
             {
-                style.refine(&group.style)
+                lay(&mut style, &group.style)
             }
 
             if let Some(active_style) = self.active_style.as_ref()
                 && clicked_state.element
             {
-                style.refine(active_style)
+                lay(&mut style, active_style)
             }
         }
 
