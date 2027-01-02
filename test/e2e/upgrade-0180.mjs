@@ -33,7 +33,7 @@ async function run(bin, home, version, check) {
   assert(port >= 3799);
   const env = {HOME:root, USERPROFILE:root, APPDATA:root, LOCALAPPDATA:root,
     PATH:process.env.PATH, TMPDIR:root, TEMP:root, TMP:root,
-    BACKPLANE_COPY:'1', BACKPLANE_AGENTS:agents, BACKPLANE_NO_UPDATE:'1',
+    BACKPLANE_COPY:'1', BACKPLANE_VAULT_KEYRING:'file', BACKPLANE_AGENTS:agents, BACKPLANE_NO_UPDATE:'1',
     BACKPLANE_ORDER_SERVER:'http://127.0.0.1:9', BACKPLANE_NO_SCOPE:'1'};
   if (process.platform === 'win32') {
     for (const [key, value] of Object.entries(process.env)) {
