@@ -58,6 +58,7 @@ struct DataAccountsView: View {
     @State private var showUsageError = false
     @State private var expandedErrors: Set<String> = []
     @State private var usage = UsageState()
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private func isUsageError(_ text: String) -> Bool {
         let lower = text.lowercased()
@@ -245,7 +246,8 @@ struct DataAccountsView: View {
             Text(verbatim: e.title)
                 .font(Kit.TypeRole.title)
                 .foregroundStyle(Kit.ink)
-                .lineLimit(1)
+                .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, Kit.Space.gutter)
                 .padding(.top, Kit.Space.gutter)
                 .padding(.bottom, Kit.Space.small)
@@ -269,27 +271,28 @@ struct DataAccountsView: View {
         let hasErr = !l.note.isEmpty && isUsageError(l.note)
         let errOpen = expandedErrors.contains(l.id)
         let lineText = Tr.t(l.line)
-        let longLine = lineText.count > 22
+        let stackStatus = lineText.count > 22 || typeSize.isAccessibilitySize
         return VStack(alignment: .leading, spacing: Kit.Space.small) {
             HStack(alignment: .center, spacing: Kit.Space.small) {
                 if ProviderMarks.spec(l.provider) != nil { ProviderMark(provider: l.provider, size: 15) }
-                Text(verbatim: what).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).lineLimit(2)
+                Text(verbatim: what).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).lineLimit(typeSize.isAccessibilitySize ? nil : 2).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: Kit.Space.tight)
-                if !l.out && !hasErr && !longLine && !lineText.isEmpty {
+                if !l.out && !hasErr && !stackStatus && !lineText.isEmpty {
                     KitStatusLabel(status: dAccountStatus(l.tone), word: lineText)
                 }
                 if chevron {
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Kit.tertiary).accessibilityHidden(true)
                 }
             }
-            if !l.out && !hasErr && longLine {
+            if !l.out && !hasErr && stackStatus && !lineText.isEmpty {
                 KitStatusLabel(status: dAccountStatus(l.tone), word: lineText)
             }
             if l.default {
                 Text(Tr.t("Used for new threads"))
                     .font(Kit.TypeRole.meta.weight(.medium))
                     .foregroundStyle(Kit.secondary)
-                    .lineLimit(1)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, Kit.Space.small)
                     .padding(.vertical, 3)
                     .background(Kit.well, in: Capsule())
@@ -336,22 +339,22 @@ struct DataAccountsView: View {
         let rawErr = isUsageError(a.limits) ? a.limits : (isUsageError(a.line) ? a.line : "")
         let errOpen = expandedErrors.contains(a.id)
         let lineText = Tr.t(a.line)
-        let longLine = lineText.count > 22
+        let stackStatus = lineText.count > 22 || typeSize.isAccessibilitySize
         return VStack(alignment: .leading, spacing: Kit.Space.small) {
             HStack(alignment: .center, spacing: Kit.Space.medium) {
                 VStack(alignment: .leading, spacing: Kit.Space.hair) {
-                    Text(verbatim: a.label).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).lineLimit(1)
-                    if !a.email.isEmpty { Text(verbatim: a.email).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).lineLimit(1) }
+                    Text(verbatim: a.label).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).lineLimit(typeSize.isAccessibilitySize ? nil : 1).fixedSize(horizontal: false, vertical: true)
+                    if !a.email.isEmpty { Text(verbatim: a.email).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).lineLimit(typeSize.isAccessibilitySize ? nil : 1).fixedSize(horizontal: false, vertical: true) }
                 }
                 Spacer(minLength: Kit.Space.small)
-                if rawErr.isEmpty && !longLine && !lineText.isEmpty {
+                if rawErr.isEmpty && !stackStatus && !lineText.isEmpty {
                     KitStatusLabel(status: dAccountStatus(a.tone, out: a.out == true), word: lineText)
                 }
                 if chevron {
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Kit.tertiary).accessibilityHidden(true)
                 }
             }
-            if rawErr.isEmpty && longLine {
+            if rawErr.isEmpty && stackStatus && !lineText.isEmpty {
                 KitStatusLabel(status: dAccountStatus(a.tone, out: a.out == true), word: lineText)
             }
             if !rawErr.isEmpty {
@@ -547,20 +550,29 @@ struct DataAccountView: View {
                 }
             }
             if !s.code.isEmpty {
-                HStack(spacing: Kit.Space.medium) {
-                    StreamerCover(code: true) {
-                        Text(verbatim: s.code)
-                            .font(.system(size: 28, weight: .bold, design: .monospaced))
-                            .foregroundStyle(Kit.ink)
-                            .textSelection(.enabled)
-                            .accessibilityIdentifier("account.signin.code")
-                    }
-                    Spacer(minLength: Kit.Space.small)
-                    DCopyButton(text: s.code, label: Tr.t("Copy code"))
-                        .frame(minHeight: Kit.touch)
-                        .padding(.horizontal, Kit.Space.small)
-                        .background(Kit.card, in: Capsule())
+                let codeText = StreamerCover(code: true) {
+                    Text(verbatim: s.code)
+                        .font(.system(size: 28, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Kit.ink)
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("account.signin.code")
                 }
+                let copyBtn = DCopyButton(text: s.code, label: Tr.t("Copy code"))
+                    .frame(minHeight: Kit.touch)
+                    .padding(.horizontal, Kit.Space.small)
+                    .background(Kit.card, in: Capsule())
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Kit.Space.medium) {
+                        codeText
+                        Spacer(minLength: Kit.Space.small)
+                        copyBtn
+                    }
+                    VStack(alignment: .leading, spacing: Kit.Space.small) {
+                        codeText
+                        copyBtn
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, Kit.Space.medium)
                 .padding(.vertical, Kit.Space.small)
                 .background(Kit.well, in: fieldShape)

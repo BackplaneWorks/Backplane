@@ -132,6 +132,7 @@ private struct UsageChoices: View {
 /// The chart on top of the Accounts page. Nothing until the hub sent one.
 struct UsageChartCard: View {
     @Bindable var usage: UsageState
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if let c = usage.chart, let g = c.groups.first(where: { $0.id == usage.group }) ?? c.groups.first {
@@ -144,20 +145,33 @@ struct UsageChartCard: View {
                     VStack(alignment: .leading, spacing: Kit.Space.small) { groups(c, g); frames(c) }
                     VStack(alignment: .leading, spacing: Kit.Space.small) { ScrollView(.horizontal, showsIndicators: false) { groups(c, g) }; frames(c) }
                 }
-                HStack(spacing: Kit.Space.small) {
-                    if moment != nil {
-                        Circle().fill(Kit.accent).frame(width: 6, height: 6).accessibilityHidden(true)
+                let stampText = Text(verbatim: moment.map { Usage.head(c, g, $0, now: Tr.k("gpui.acct.now")) } ?? Usage.clock(c, c.now))
+                    .dmono(12, bold: moment != nil)
+                    .monospacedDigit()
+                    .foregroundStyle(moment == nil ? Kit.tertiary : Kit.ink)
+                    .accessibilityIdentifier("usage.when")
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Kit.Space.small) {
+                        if moment != nil {
+                            Circle().fill(Kit.accent).frame(width: 6, height: 6).accessibilityHidden(true)
+                        }
+                        stampText.lineLimit(1)
+                        if let moment, moment > c.now {
+                            Text(Tr.k("gpui.usage.at.pace")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(1)
+                        }
                     }
-                    Text(verbatim: moment.map { Usage.head(c, g, $0, now: Tr.k("gpui.acct.now")) } ?? Usage.clock(c, c.now))
-                        .dmono(12, bold: moment != nil)
-                        .monospacedDigit()
-                        .foregroundStyle(moment == nil ? Kit.tertiary : Kit.ink)
-                        .accessibilityIdentifier("usage.when")
-                    if let moment, moment > c.now {
-                        Text(Tr.k("gpui.usage.at.pace")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary)
+                    VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                        HStack(spacing: Kit.Space.small) {
+                            if moment != nil {
+                                Circle().fill(Kit.accent).frame(width: 6, height: 6).accessibilityHidden(true)
+                            }
+                            stampText.fixedSize(horizontal: false, vertical: true)
+                        }
+                        if let moment, moment > c.now {
+                            Text(Tr.k("gpui.usage.at.pace")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
-                .lineLimit(1)
                 UsagePlot(chart: c, group: g, shown: shown, moment: moment, said: said, waiting: usage.frame != c.frame, finger: $usage.finger)
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(g.series.enumerated()), id: \.element.id) { idx, s in
@@ -308,10 +322,15 @@ private struct UsageRow: View {
                     .fill(on ? usageColor(s.slot) : Kit.hairline)
                     .frame(width: 16, height: s.main ? 4 : 3)
                 if ProviderMarks.spec(s.provider) != nil { ProviderMark(provider: s.provider, size: 15) }
-                Text(Tr.t(s.name)).font(Kit.TypeRole.row).foregroundStyle(Kit.ink).lineLimit(1).layoutPriority(1)
+                Text(Tr.t(s.name)).font(Kit.TypeRole.row).foregroundStyle(Kit.ink).lineLimit(large ? 2 : 1).layoutPriority(1)
                 if !large { more }
                 Spacer(minLength: 0)
-                Text(verbatim: value).font(Kit.TypeRole.rowStrong).monospacedDigit().foregroundStyle(tone).lineLimit(1).layoutPriority(2)
+                if !large {
+                    Text(verbatim: value).font(Kit.TypeRole.rowStrong).monospacedDigit().foregroundStyle(tone).lineLimit(1).layoutPriority(2)
+                }
+            }
+            if large {
+                Text(verbatim: value).font(Kit.TypeRole.rowStrong).monospacedDigit().foregroundStyle(tone).padding(.leading, 24)
             }
             if large && !Usage.more(g, s, window: { $0 }).isEmpty { more.padding(.leading, 24) }
             // the rows keep their height while the finger moves
