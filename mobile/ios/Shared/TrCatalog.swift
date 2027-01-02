@@ -1268,6 +1268,7 @@ viewer.mech	Mech	Mech	Mech
 viewer.diff	Diff	差分	Diff
 viewer.files	Files	ファイル	Archivos
 viewer.review	Review	レビュー	Revisión
+ask.review	Review	レビュー	Revisar
 viewer.layers.all	All	すべて	Todas
 viewer.layers.dim	Dim	薄く	Atenuar
 viewer.layers.only	Only	選択のみ	Solo

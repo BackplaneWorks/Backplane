@@ -527,6 +527,7 @@ viewer.mech = Mech
 viewer.diff = Diff
 viewer.files = Archivos
 viewer.review = Revisión
+ask.review = Revisar
 viewer.layers.all = Todas
 viewer.layers.dim = Atenuar
 viewer.layers.only = Solo

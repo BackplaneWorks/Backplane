@@ -3446,7 +3446,7 @@ struct DataThreadView: View {
         }
         // one press opens the thread at its request, which is read there; Allow and Deny are also in the sheet behind the line
         if lead == .elsewhere, let a = NeedsBar.waiting(outside: id, deck: deck).first {
-            return (Tr.t(a.ask.wantsReply ? "Reply" : "Review"), "surface.review", { client.openPush(thread: a.ask.thread, ask: a.ask.id, hub: a.hub) })
+            return (a.ask.wantsReply ? Tr.t("Reply") : Tr.k("ask.review"), "surface.review", { client.openPush(thread: a.ask.thread, ask: a.ask.id, hub: a.hub) })
         }
         guard lead == .queue, let steer = client.queueRows(id).lazy.compactMap({ $0.buttons.first { $0.action == "q-steer" } }).first else { return nil }
         return (Tr.t(steer.label), "queue.q-steer", { Haptics.impact(.light); Task { await client.queueAct(id, steer) } })

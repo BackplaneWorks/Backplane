@@ -541,6 +541,7 @@ viewer.mech = Mech
 viewer.diff = 差分
 viewer.files = ファイル
 viewer.review = レビュー
+ask.review = レビュー
 viewer.layers.all = すべて
 viewer.layers.dim = 薄く
 viewer.layers.only = 選択のみ
