@@ -469,12 +469,12 @@ struct DataNotifySection: View {
                 footer: curTimeout == "0" ? Tr.k("push.ui.timeout.off.note") : Tr.k("push.ui.timeout.note"),
                 contentPadding: Kit.Space.medium
             ) {
-                KitSwitch(
-                    label: Tr.k("push.ui.timeout.label"),
-                    items: PushNotifyHelpers.timeoutPresets.map { (id: $0.value, title: Tr.k($0.key)) },
-                    chosen: timeoutBinding,
-                    id: "notify.timeout"
+                SettingsChoice(
+                    options: PushNotifyHelpers.timeoutPresets.map { (label: Tr.k($0.key), value: $0.value) },
+                    value: timeoutBinding,
+                    optionId: { "notify.timeout.\($0)" }
                 )
+                .accessibilityIdentifier("notify.timeout")
             }
             .id("notify.timeout")
 
