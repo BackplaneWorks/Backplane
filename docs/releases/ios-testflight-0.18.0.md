@@ -32,6 +32,12 @@ The app has a new look. Every screen was touched, so please use it as you do eve
 - Light and dark, and the largest text sizes. Dark now uses the desktop's Workbench colours.
 - Japanese and Spanish: words that are cut off or still in English.
 
+## Known, no need to report
+
+- At the largest text sizes on a folded iPhone Duo, the title and the message box leave the conversation less than half of the space above the keyboard, and less still while an agent asks for a secret.
+- At the largest text sizes, a long draft opened over the whole screen needs a tap before the keyboard comes.
+- Tapping a button in the list of background work while the agent writes may do nothing. Tap it again.
+
 ## When something is wrong
 
 Take a screenshot and choose Share, then Share Beta Feedback. Say which iPhone it is, whether a Duo was folded or open, and what you did just before.
