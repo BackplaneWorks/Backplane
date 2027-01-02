@@ -1798,7 +1798,7 @@ pub async fn kicad_ipc_beside(hub: &Arc<Hub>, thread: Option<&str>, path: &str, 
 }
 /// Before an agent's SaveDocument through the open KiCad: Err(the answer) when nothing is to be written (KiCad says the document is
 /// unmodified; or the board's only change since it opened is KiCad's own load-time migration, which has no way back: lane P, bp.12.2,
-/// UndoAgentChange of it drops the board's teardrops); else Ok(the format-upgrade line the save will carry, if any).
+/// UndoAgentChange of it drops the board's teardrops); else Ok(the formats of the files now, for `savegate::upgraded` after it).
 /// Fail-closed dirty-buffer guard for destructive document lifecycle commands (`RevertDocument`, `CloseDocument`) in a live GUI KiCad.
 /// Refuses if the person holds unsaved edits, if `msg["document"]` is missing/non-object, if KiCad reports `DMS_MODIFIED`, or if the dirty probe errors.
 pub(crate) async fn guard_destructive_doc_cmd(gui: &super::embed::GuiRoute, pro: &str, path: &str, short: &str, msg: &Value, thread: Option<&str>) -> Result<(), String> {
@@ -1824,7 +1824,7 @@ pub(crate) async fn guard_destructive_doc_cmd(gui: &super::embed::GuiRoute, pro:
     }
 }
 
-pub async fn save_gate(gui: &super::embed::GuiRoute, msg: &Value, path: &str, saves_board: bool) -> Result<Option<String>, Value> {
+pub async fn save_gate(gui: &super::embed::GuiRoute, msg: &Value, path: &str, saves_board: bool) -> Result<Vec<(String, u64)>, Value> {
     let skip = |why: String| json!({"type": "kiapi.common.commands.SaveDocumentResponse", "message": {}, "not_saved": why});
     let coedit = gui.caps.iter().any(|c| c == "coedit");
     match super::savegate::modified_result(gui, &msg["document"]).await {
@@ -1839,7 +1839,7 @@ pub async fn save_gate(gui: &super::embed::GuiRoute, msg: &Value, path: &str, sa
             return Err(skip(format!("{}; that is the board's only change since it opened, so it was not saved. Save your own change first (it is then saved with KiCad's, and the result says so).", super::coedit::load_migration_words(fp, zones))))
         }
     }
-    Ok(super::savegate::upgrade_of(gui, path).await)
+    Ok(super::savegate::formats(path).await)
 }
 /// Whether a SaveDocument is the board's: its document's type when given, else the path asked.
 pub fn board_save(msg: &Value, path: &str) -> bool {
@@ -1913,9 +1913,9 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
         }
         let saves_board = short == "SaveDocument" && board_save(&msg, path);
         // never a save of a document KiCad says is unmodified: it would write only KiCad's own rewrite (its format, its load changes)
-        let mut upgrade = None;
+        let mut formats = vec![];
         if short == "SaveDocument" && msg["document"].is_object() {
-            match save_gate(&gui, &msg, path, saves_board).await { Err(skip) => return Ok(skip), Ok(u) => upgrade = u }
+            match save_gate(&gui, &msg, path, saves_board).await { Err(skip) => return Ok(skip), Ok(f) => formats = f }
         }
         let msg_doc = json!({"document": msg["document"].clone()});
         // KiCad's task gate (a check or a refill running) refuses all but re-entrant-safe reads: a read, and the plan tools' requests
@@ -1948,7 +1948,7 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
         let mut out = command_reply(o);
         // an agent's save of a board KiCad changed on load (its 3D model migration): said, so the agent reports it rather than owns it
         if wrote_nothing { out["not_saved"] = json!(super::savegate::NOTHING_CHANGED); }
-        else if let Some(u) = upgrade { out["format_upgrade"] = json!(u); }
+        else if let Some(u) = super::savegate::upgraded(formats).await { out["format_upgrade"] = json!(u); }
         if saves_board {
             if let Some((fp, zones)) = super::coedit::load_migration(&gui).await { out["kicad_load_changes"] = json!(format!("{}. They were saved with yours: tell the person, they are not your changes.", super::coedit::load_migration_words(fp, zones))); }
         }
@@ -1993,6 +1993,7 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
             if short == "OpenDocument" { msg["path"] = json!(root) } else { super::blood::address(&mut msg, short, at) }
         }
     }
+    let formats = if ty.ends_with(".SaveDocument") { super::savegate::formats(path).await } else { vec![] };
     let mut outcome = ask_as(i, &pro, &env, ty, msg.clone(), &client).await;
     if !status && outcome.dead_invalidated && is_dial_refused(&outcome.reply) {
         outcome = ask_as(i, &pro, &env, ty, msg, &client).await;
@@ -2013,6 +2014,7 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
     }
     if !ok { return Err(err_of(&o)) }
     let mut out = command_reply(o);
+    if let Some(u) = super::savegate::upgraded(formats).await { out["format_upgrade"] = json!(u) }
     // a KiCad Open in KiCad started detached has this project open: it has no API server, so it does not show the agent's change, and
     // its next save would replace it. Said to the agent here and to the person in the thread (no silent overwrite trap)
     let short = ty.rsplit('.').next().unwrap_or(ty);
