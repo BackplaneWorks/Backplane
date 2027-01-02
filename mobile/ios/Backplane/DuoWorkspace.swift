@@ -22,6 +22,8 @@ import SwiftUI
     var sideAsk: String?
     /// Search results replace the inbox without closing the sidebar or changing its selected tab.
     var sidebarListsRuns = false
+    /// The sidebar shows the home with its own New and Bub, not search results. True at first, so the open half does not flash its own.
+    var sidebarShowsInbox = true
     private var sidebar: Bool
     /// The sidebar slid over two open parts. It is never kept: a choice in it, or a press beside it, puts it away.
     private var drawer = false

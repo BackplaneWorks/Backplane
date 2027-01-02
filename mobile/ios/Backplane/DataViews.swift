@@ -441,9 +441,11 @@ struct DataThreadsView: View {
         HomeDoor(thread: { path.append($0) }, swarm: { path.append(DSwarmRoute(id: $0, name: $1)) }, project: { path.append(DProjectRoute(key: $0, title: $1)) },
                  search: { searching = true; searchFocus = true }, focus: { path.append(DPage(name: "focus")) })
     }
+    /// A new thread in the first project; a chat where there is none.
+    private func startThread() { newThread = client.projects.first { $0.id != Home.chats }?.id ?? Home.chats }
     private var inboxHome: some View {
         HomeInbox(client: client, scope: $homeScope, bub: bub, bubAsks: bub.map(botNeeds) ?? false, selected: role == .sidebar ? selected : "", beside: role == .sidebar,
-                  barAtSide: barAtSide, focusOn: execFocusEnabled, newBot: { newThread = Home.chats }, door: homeDoor) {
+                  barAtSide: barAtSide, focusOn: execFocusEnabled, newBot: { newThread = Home.chats }, newThread: startThread, door: homeDoor) {
             if client.alertsAsk && client.conn == .online { DataAlertsBanner(client: client).dataRow(Kit.ground) } else { DataStarBanner(client: client).dataRow(Kit.ground) }
             awayRow
         } projects: { projectsPaneRows } crew: { crewPaneRows } newMenu: { newMenu } projectMenu: { sectionMenu($0) }
@@ -575,7 +577,7 @@ struct DataThreadsView: View {
             DuoRail(client: client, bub: sectioned ? bub : nil, bubAsks: bub.map(botNeeds) ?? false, focusTitle: sectioned ? focusTabTitle : "", focusBadge: focusBadge, selected: selected,
                     expand: { deck?.openSidebar(nil) }, openBub: { if let b = bub { path.append(b.thread) } },
                     search: { deck?.openSidebar("search") }, openFocus: { deck?.openSidebar("focus") },
-                    openThread: { path.append($0) }, openSettings: { path.append(DPage(name: "settings")) }) { newMenu }
+                    openThread: { path.append($0) }, openSettings: { path.append(DPage(name: "settings")) }, newThread: inbox ? startThread : nil) { newMenu }
                 .toolbar(.hidden, for: .navigationBar)
         } else {
             listContent
@@ -698,7 +700,10 @@ struct DataThreadsView: View {
     /// The cover of a Duo: the four actions in the system's bar at the side, and the machine alone at the head of the list.
     private var barAtSide: Bool { barEdge != nil && role == .stack }
     @ToolbarContentBuilder private var sideItems: some ToolbarContent {
-        ToolbarItem(placement: .finishing) { Menu { newMenu } label: { Label(Tr.t("New"), systemImage: "plus") }.accessibilityIdentifier("data.new") }
+        ToolbarItem(placement: .finishing) {
+            if inbox { NewPlus(start: startThread) { newMenu } face: { Label(Tr.t("New thread"), systemImage: "plus") }.accessibilityIdentifier("data.new") }
+            else { Menu { newMenu } label: { Label(Tr.t("New"), systemImage: "plus") }.accessibilityIdentifier("data.new") }
+        }
         if client.has("search") {
             ToolbarItem(placement: .topBarTrailing) { Button { searching = true; searchFocus = true } label: { Label(Tr.t("Search"), systemImage: "magnifyingglass") }.accessibilityIdentifier("data.home.search") }
         }

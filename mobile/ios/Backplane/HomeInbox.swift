@@ -47,6 +47,8 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     let barAtSide: Bool
     let focusOn: Bool
     let newBot: () -> Void
+    /// A thread in the first project, or a chat where there is none: one press on +
+    let newThread: () -> Void
     let door: HomeDoor
     @ViewBuilder let top: () -> Top
     @ViewBuilder let projects: () -> Projects
@@ -110,7 +112,8 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         .onChange(of: current, initial: true) { _, tab in
             if beside { deck?.sidebarListsRuns = tab == .now }
         }
-        .onDisappear { if beside { deck?.sidebarListsRuns = false } }
+        .onAppear { if beside { deck?.sidebarShowsInbox = true } }
+        .onDisappear { if beside { deck?.sidebarListsRuns = false; deck?.sidebarShowsInbox = false } }
         .onGeometryChange(for: Bool.self) { $0.size.width < 280 } action: { tight = $0 }
         .onGeometryChange(for: Bool.self) { $0.size.height < InboxLook.short } action: { short = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) { if !barAtSide { bar } }
@@ -124,7 +127,17 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     private var picker: some View {
         KitSwitch(label: Tr.t("Tabs"), items: scopes.map { ($0.rawValue, title($0)) }, chosen: $scope, id: "home.scope").dChromeCap()
             .padding(.horizontal, current == .now ? 0 : InboxLook.side(beside))
+            .contextMenu {
+                ForEach(scopes) { s in
+                    let rest = scopes.filter { $0 != s }
+                    Menu(title(s)) {
+                        Button(Tr.t("Move to top")) { order([s] + rest) }
+                        Button(Tr.t("Move to bottom")) { order(rest + [s]) }
+                    }
+                }
+            }
     }
+    private func order(_ s: [HomeScope]) { Task { await client.sidebarAct("tabs-order", s.map(\.rawValue).joined(separator: ",")) } }
     private func title(_ s: HomeScope) -> String {
         let t = client.sideTabs.first { $0.id == s.rawValue }?.title ?? ""
         if !t.isEmpty { return streamed(Tr.t(t)) }
@@ -295,17 +308,28 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
                 .accessibilityLabel(Tr.t("Search")).accessibilityIdentifier("data.home.search")
             }
             if !words || !client.has("search") { Spacer(minLength: 0) }
-            Menu { newMenu() } label: {
+            NewPlus(start: newThread) { newMenu() } face: {
                 Image(systemName: "plus").font(.title3.weight(.semibold)).foregroundStyle(Kit.onAccent)
                     .frame(width: side, height: side).background(Kit.accentFill, in: Circle()).contentShape(Circle())
             }
-            .accessibilityLabel(Tr.t("New")).accessibilityIdentifier("data.new")
+            .accessibilityIdentifier("data.new")
         }
         .padding(.horizontal, words ? Kit.Space.gutter : Kit.Space.small)
     }
 }
 
 // MARK: pieces
+
+/// The + of the redesigned home: a press starts a thread, a hold lists everything that can be new. VoiceOver has the list as actions.
+struct NewPlus<Items: View, Face: View>: View {
+    let start: () -> Void
+    @ViewBuilder let items: () -> Items
+    @ViewBuilder let face: () -> Face
+    var body: some View {
+        Menu { items() } label: { face() } primaryAction: { start() }
+            .accessibilityLabel(Tr.t("New thread")).accessibilityActions { items() }
+    }
+}
 
 /// How much waits and runs, here and on the other paired computers: the hub's own counts where it folds or shortens a list.
 private struct InboxCount {
@@ -786,7 +810,7 @@ private struct RunningMark: View {
 // MARK: the open half of an unfolded Duo
 
 /// Before a thread is open beside the list: the state of the work, the requests in full as wide as they read well,
-/// then what runs and what was answered last. It is never blank: with nothing to show it says so. New and Bub are in the sidebar's bar or the rail; with neither beside it, they are here.
+/// then what runs and what was answered last. It is never blank: with nothing to show it says so. New and Bub are in the sidebar's bar or the rail; where neither shows them, they are here.
 struct HomeInboxDetail: View {
     @Bindable var client: DataClient
     let bub: DBot?
@@ -796,8 +820,8 @@ struct HomeInboxDetail: View {
     @State private var shown = 12
     @State private var ending: Ending?
     @Environment(DuoDeck.self) private var deck: DuoDeck?
-    /// No sidebar and no rail beside this page: New and Bub stand here then, and only then.
-    private var alone: Bool { deck?.sidebarShown != true && deck?.railShown != true }
+    /// Nothing beside this page offers New and Bub: no rail, and the sidebar is away or shows search results. They stand here then, and only then.
+    private var alone: Bool { deck?.railShown != true && !(deck?.sidebarShown == true && deck?.sidebarShowsInbox == true) }
     /// The half beside this one lists what runs and the rest.
     private var listed: Bool { deck?.sidebarShown == true && deck?.sidebarListsRuns == true }
     var body: some View {
