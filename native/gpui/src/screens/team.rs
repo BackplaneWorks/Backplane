@@ -221,9 +221,9 @@ fn members(cx: &mut Context<Backplane>, light: bool, d: &Value) -> Vec<AnyElemen
 
 /// An amount in the smallest unit of its currency, as the server sends it.
 fn money(cents: i64, currency: &str) -> String {
-    let whole = matches!(currency.to_ascii_uppercase().as_str(), "JPY" | "KRW" | "VND" | "CLP"); // no smaller unit
+    let whole = matches!(currency.to_ascii_uppercase().as_str(), "JPY" | "KRW" | "VND" | "CLP"); // no smaller unit; i18n-ok: currency codes
     let cur = currency.to_ascii_uppercase();
-    if whole { format!("{cents} {cur}") } else { format!("{}{}.{:02} {cur}", if cents < 0 { "-" } else { "" }, cents.abs() / 100, cents.abs() % 100) }
+    if whole { format!("{cents} {cur}") } else { format!("{}{}.{:02} {cur}", if cents < 0 { "-" } else { "" }, cents.abs() / 100, cents.abs() % 100) } // i18n-ok: an amount
 }
 
 /// Where an order is, and when it waits: for whom (the hub's `waitingOn`).
@@ -244,7 +244,7 @@ fn orders(cx: &mut Context<Backplane>, light: bool, d: &Value) -> Vec<AnyElement
         let (say, tok) = order_state(o);
         let sub = [string(o, "orderNumber"), string(o, "boardName"), string(o, "vendorName")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         line(light, format!("team-order-{i}"), string(o, "title"), sub, vec![
-            (o["totalCents"].as_i64().filter(|c| *c > 0).map(|c| money(c, o["currency"].as_str().unwrap_or("USD"))).unwrap_or_default(), "dim"),
+            (o["totalCents"].as_i64().filter(|c| *c > 0).map(|c| money(c, o["currency"].as_str().unwrap_or("USD"))).unwrap_or_default(), "dim"), // i18n-ok: a currency code
             (say, tok),
             (day(&o["updatedAt"]), "faint"),
         ], i + 1 == n)
