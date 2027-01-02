@@ -410,7 +410,7 @@ struct DataAskCard: View {
     private func field(_ hint: String, text: Binding<String>, id: String = "data.ask.field", send: (() -> Void)?) -> some View {
         let empty = text.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return HStack(alignment: .bottom, spacing: 0) {
-            TextField(hint, text: text, axis: .vertical).lineLimit(1...5).dui(15).foregroundStyle(Kit.ink)
+            TextField(hint, text: text, prompt: Text(hint).foregroundStyle(Kit.secondary), axis: .vertical).lineLimit(1...5).dui(15).foregroundStyle(Kit.ink)
                 .padding(.leading, 12).padding(.vertical, 11).frame(minHeight: Kit.touch).accessibilityIdentifier(id)
             if let send {
                 Button(action: send) {
