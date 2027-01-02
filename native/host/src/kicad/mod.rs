@@ -83,6 +83,7 @@ pub mod parts;
 pub mod parthist;
 pub mod lifepanel;
 pub mod libtables;
+pub mod remote_libs;
 pub mod libguard;
 pub mod deeplayers;
 pub mod klib;
