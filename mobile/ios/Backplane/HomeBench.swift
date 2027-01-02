@@ -62,6 +62,7 @@ struct HomeBench: View {
     @State private var center = SurfaceCenter.shared
     @State private var open = Set<String>()
     @State private var asksShown = false
+    @State private var allRunning = false
     @State private var stopping: DSecRow?
     /// Beside a viewer on an unfolded Duo the list is 184 to 200 pt wide: symbols and counts there, no words in a bar.
     @State private var narrow = false
@@ -77,9 +78,11 @@ struct HomeBench: View {
         ScrollViewReader { proxy in
             List {
                 head(feed, asks: asks.count)
+                // what runs comes before what is done: with the requests it is what the person opens the app for
+                running(feed)
                 replies
-                // running work that no card below shows: of no project, or in a folded one
-                loose(feed)
+                Color.clear.frame(height: 0).listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
+                    .environment(\.defaultMinListRowHeight, 0).accessibilityHidden(true).id("bench.projects")
                 ForEach(feed.projects) { s in
                     BenchProjects(client: client, section: s, needs: feed.needs, selected: selected, door: door, parts: parts, stop: { stopping = $0 })
                 }
@@ -135,16 +138,19 @@ struct HomeBench: View {
         }
     }
 
-    @ViewBuilder private func loose(_ feed: HomeFeed) -> some View {
-        let rows = feed.runningOutsideProjects, away = away
-        if !rows.isEmpty || !away.isEmpty {
+    /// Everything at work, on this computer and the others. Three rows, then the rest on a press; a project's card has its own as well.
+    @ViewBuilder private func running(_ feed: HomeFeed) -> some View {
+        let all = feed.running, away = away, count = all.count + away.count, few = 3
+        if count > 0 {
             Section {
-                ForEach(rows) { thread($0, place: true) }
-                ForEach(away) { BenchAway(client: client, a: $0).kitListRow() }
-            } header: { KitSectionHeader(title: Tr.t("Running"), count: rows.count + away.count) }
+                ForEach(allRunning ? all : Array(all.prefix(few))) { thread($0, place: true) }
+                ForEach(allRunning ? away : Array(away.prefix(max(0, few - all.count)))) { BenchAway(client: client, a: $0).kitListRow() }
+                if !allRunning && count > few {
+                    Button(Tr.gpui_mgmt_checks_more(n: count - few)) { withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Kit.Motion.move) { allRunning = true } }
+                        .buttonStyle(.kitPlain).kitListRow().accessibilityIdentifier("home.running.more")
+                }
+            } header: { KitSectionHeader(title: Tr.t("Running"), count: count) }
         }
-        Color.clear.frame(height: 0).listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
-            .environment(\.defaultMinListRowHeight, 0).accessibilityHidden(true).id("bench.projects")
     }
 
     /// Recent, reminders, waiting, snoozed, chats, idle and the rooms: a line each, opened in place.
@@ -255,7 +261,9 @@ private struct BenchCrew: View {
             }
             .buttonStyle(.plain).dynamicTypeSize(...DynamicTypeSize.accessibility2)
         }
-        .scrollClipDisabled()
+        .contentMargins(.trailing, Kit.Space.section, for: .scrollContent)
+        // the row ends at the cards' edge: what goes on past it fades there
+        .mask { HStack(spacing: 0) { Color.black; LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: Kit.Space.section) } }
     }
     private func bot(_ b: DBot, _ needs: Set<String>) -> some View {
         let t = feed.threadsByID[b.thread]
@@ -498,13 +506,17 @@ private struct BenchThread: View {
     private var extras: some View {
         FlowRow(spacing: Kit.Space.small) {
             ForEach(r.refs.prefix(3)) { ref in
-                if let u = URL(string: ref.url), !ref.url.isEmpty { Button(ref.label) { openURL(u) }.buttonStyle(.kitPlain) }
+                if let u = URL(string: ref.url), !ref.url.isEmpty {
+                    Button { openURL(u) } label: { Text(verbatim: ref.label).font(Kit.TypeRole.detail.weight(.medium)).foregroundStyle(Kit.accent).frame(minWidth: Kit.touch, minHeight: Kit.touch, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(.plain)
+                }
                 else if !ref.label.isEmpty { Text(verbatim: ref.label).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary) }
             }
             ForEach(Array(r.actions.enumerated()), id: \.element.id) { _, a in
                 Button(streamed(Tr.t(a.label))) { Task { await client.rowAct(a.action, a.value) } }.buttonStyle(.kitTinted).accessibilityIdentifier("data.section.waitact." + r.id + "." + a.label)
             }
-        }.padding(.bottom, Kit.Space.small)
+        }
+        // in line with the row's words; the touch area reaches into the space around it
+        .padding(.leading, 24 + Kit.Space.medium).padding(.top, -Kit.Space.medium).padding(.bottom, r.actions.isEmpty ? -Kit.Space.tight : Kit.Space.small)
     }
     private func open() { door.open(r) }
 }
