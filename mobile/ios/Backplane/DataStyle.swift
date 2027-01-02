@@ -74,7 +74,7 @@ private struct DBar: ViewModifier {
     @Environment(DuoDeck.self) private var deck: DuoDeck?
     func body(content: Content) -> some View {
         content.navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(back && (barEdge == nil || close != nil || BarLeading.first(deck)))
-            .toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+            .barGround()
             .toolbar {
                 if DataClient.shared.streamer {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -123,8 +123,9 @@ private struct DBar: ViewModifier {
 
 extension ToolbarContent {
     /// The bar's items without iOS 26's rounded glass behind them: the app's corners are square.
-    @ToolbarContentBuilder func dflat() -> some ToolbarContent {
-        if #available(iOS 26, *) { sharedBackgroundVisibility(.hidden) } else { self }
+    /// Not in a bar at the side (`on: false`): its buttons stand in the system's glass.
+    @ToolbarContentBuilder func dflat(_ on: Bool = true) -> some ToolbarContent {
+        if #available(iOS 26, *) { sharedBackgroundVisibility(on ? .hidden : .automatic) } else { self }
     }
 }
 

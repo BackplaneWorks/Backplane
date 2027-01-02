@@ -44,6 +44,11 @@ import SwiftUI
     var drawerShown: Bool { drawer && layout.overlays(pane: paneShown) }
     var sidebarShown: Bool { wide && (layout.overlays(pane: paneShown) ? drawer : sidebar) }
 
+    /// What the system keeps free over a page whose bar stands at the side, and takes the presses of (BarGround measures it): nothing to press goes up there.
+    var sideTop: CGFloat = 0
+    /// A chat beside its viewer has no bar at the side: its head begins where the viewer's does.
+    var headTop: CGFloat { paneShown && landscape && !layout.stacked ? sideTop : 0 }
+
     var railShown: Bool { layout.railShown(sidebar: sidebarShown, pane: paneShown) }
     func openSidebar(_ ask: String?) {
         sideAsk = ask
@@ -214,8 +219,19 @@ private struct DuoPane: View {
             DViewerPage(client: client, route: route, session: deck.session(route.id)).id(route)
                 .environment(\.duoClose) { deck.closePane() }
         }
-        .clipped()
+        .clipShape(DuoPaneEdge(stacked: deck.layout.stacked))
         .accessibilityElement(children: .contain).accessibilityIdentifier("duo.pane")
+    }
+}
+
+/// The pane is cut off where another part begins, and nowhere else: the system stands the pane's own bar past its frame, in the column with the clock, and a
+/// plain `clipped()` cut that off, its Close with it.
+private struct DuoPaneEdge: Shape {
+    /// The thread is under the pane, not at its left.
+    let stacked: Bool
+    func path(in r: CGRect) -> Path {
+        let far: CGFloat = 400
+        return Path(CGRect(x: r.minX, y: r.minY - far, width: r.width + far, height: r.height + (stacked ? far : 2 * far)))
     }
 }
 

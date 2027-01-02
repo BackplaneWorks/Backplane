@@ -214,7 +214,7 @@ private struct ViewerBar: ViewModifier {
     func body(content: Content) -> some View {
         if barEdge != nil {
             content.navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(close != nil)
-                .toolbar { if let close { BarClose(act: close) } }
+                .toolbar { if let close { BarClose(act: close) } }.barGround(title: false, side: ViewerLook.current == .today ? BackplaneDesign.panel : Kit.ground)
         } else {
             content.dataBar(title).toolbar(hidden ? .hidden : .visible, for: .navigationBar)
         }
@@ -522,7 +522,7 @@ struct DataViewerView: View {
                 }
             }
             .background(BackplaneDesign.panel)
-            .dChromeCap()
+            .dChromeCap().barHead()
             whyRow
             DLine()
             if let backends = files?.edaBackends, backends.count > 1, ["Board", "Schematic", "3D", "Split"].contains(tab) {
@@ -596,7 +596,7 @@ struct DataViewerView: View {
         ViewerHead(nav: nav, look: ViewerLook.current, back: paneClose == nil && barEdge == nil ? { dismiss() } : nil,
                    close: barEdge == nil ? paneClose : nil, streamer: client.streamer) {
             if let path = renderPath { renderHeader(path, inBar: true) }
-        }
+        }.barHead()
     }
     private func openPage(_ item: DViewerRailTab) {
         let out = railState.tap(item, currentTab: tab)

@@ -127,6 +127,7 @@ run thread-scroll-logic ThreadScrollLogicTests.swift "$ROOT/mobile/ios/Backplane
 run home-feed HomeModelTests.swift "" HomeModel.swift HomeFeed.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run design-palette DesignPaletteTests.swift "" DesignPalette.swift
 run duo-layout DuoLayoutTests.swift "" DuoLayout.swift DuoSplit.swift
+run thread-bar ThreadBarTests.swift "" ThreadBar.swift
 run composer-shape ComposerShapeTests.swift "" ComposerShape.swift
 run composer-sizing ComposerSizingTests.swift "" ComposerSizing.swift
 run thread-chrome ThreadChromeTests.swift "" ThreadChrome.swift
