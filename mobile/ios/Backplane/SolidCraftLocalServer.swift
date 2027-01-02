@@ -39,6 +39,7 @@ final class SolidCraftLocalServer {
         cfg.httpShouldSetCookies = false
         cfg.urlCache = nil
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpMaximumConnectionsPerHost = 8
         self.session = URLSession(configuration: cfg)
     }
 
@@ -226,19 +227,20 @@ final class SolidCraftLocalServer {
             sendText(conn, status: "405 Method Not Allowed", body: "GET or HEAD only")
             return
         }
+        let wantKeepAlive = headers["connection"]?.lowercased() != "close"
         let headOnly = method == "HEAD"
         if rel.isEmpty || rel == "index.html" {
             let html = Data(SolidCraftBundleSupport.renderIndexHTML(manifest).utf8)
-            sendData(conn, status: "200 OK", ctype: "text/html; charset=utf-8", extra: "Cache-Control: private, no-store\r\n", body: html, headOnly: headOnly)
+            sendData(conn, status: "200 OK", ctype: "text/html; charset=utf-8", extra: "Cache-Control: private, no-store\r\n", body: html, headOnly: headOnly, keepAlive: wantKeepAlive, nextPrefix: bodyPrefix)
             return
         }
         if rel == "bp-boot.js" {
             let js = Data(SolidCraftBundleSupport.renderBootJS(manifest).utf8)
-            sendData(conn, status: "200 OK", ctype: "application/javascript; charset=utf-8", extra: "Cache-Control: private, no-store\r\n", body: js, headOnly: headOnly)
+            sendData(conn, status: "200 OK", ctype: "application/javascript; charset=utf-8", extra: "Cache-Control: private, no-store\r\n", body: js, headOnly: headOnly, keepAlive: wantKeepAlive, nextPrefix: bodyPrefix)
             return
         }
 
-        serveBundledAsset(conn, rel: rel, acceptEncoding: headers["accept-encoding"] ?? "", headOnly: headOnly)
+        serveBundledAsset(conn, rel: rel, acceptEncoding: headers["accept-encoding"] ?? "", headOnly: headOnly, keepAlive: wantKeepAlive, nextPrefix: bodyPrefix)
     }
 
     private func readBody(_ conn: NWConnection, prefix: Data, targetLength: Int, completion: @escaping (Data) -> Void) {
@@ -270,7 +272,7 @@ final class SolidCraftLocalServer {
         pump()
     }
 
-    private func serveBundledAsset(_ conn: NWConnection, rel: String, acceptEncoding: String, headOnly: Bool) {
+    private func serveBundledAsset(_ conn: NWConnection, rel: String, acceptEncoding: String, headOnly: Bool, keepAlive: Bool = false, nextPrefix: Data = Data()) {
         guard SolidCraftBundleSupport.isSafeRelativePath(rel) else {
             sendText(conn, status: "404 Not Found", body: "not found")
             return
@@ -314,9 +316,10 @@ final class SolidCraftLocalServer {
             extra += "X-Uncompressed-Length: \(rawSize)\r\n"
         }
 
-        let head = "HTTP/1.1 200 OK\r\nContent-Type: \(ctype)\r\nContent-Length: \(fileSize)\r\nConnection: close\r\n\(SolidCraftBundleSupport.securityHeaders)\(extra)\r\n"
+        let connHdr = keepAlive ? "keep-alive" : "close"
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: \(ctype)\r\nContent-Length: \(fileSize)\r\nConnection: \(connHdr)\r\n\(SolidCraftBundleSupport.securityHeaders)\(extra)\r\n"
         if headOnly || fileSize == 0 {
-            sendAndClose(conn, Data(head.utf8))
+            sendAndFinish(conn, Data(head.utf8), keepAlive: keepAlive, nextPrefix: nextPrefix)
             return
         }
         guard let handle = try? FileHandle(forReadingFrom: chosenURL) else {
@@ -329,16 +332,20 @@ final class SolidCraftLocalServer {
                 self?.close(conn)
                 return
             }
-            self.streamFile(conn, handle: handle)
+            self.streamFile(conn, handle: handle, keepAlive: keepAlive, nextPrefix: nextPrefix)
         })
     }
 
-    private func streamFile(_ conn: NWConnection, handle: FileHandle) {
-        let chunkSize = 64 * 1024
+    private func streamFile(_ conn: NWConnection, handle: FileHandle, keepAlive: Bool, nextPrefix: Data) {
+        let chunkSize = 1024 * 1024
         let chunk = (try? handle.read(upToCount: chunkSize)) ?? Data()
         if chunk.isEmpty {
             try? handle.close()
-            close(conn)
+            if keepAlive {
+                readHead(conn, buffer: nextPrefix)
+            } else {
+                close(conn)
+            }
             return
         }
         conn.send(content: chunk, completion: .contentProcessed { [weak self] err in
@@ -347,7 +354,7 @@ final class SolidCraftLocalServer {
                 self?.close(conn)
                 return
             }
-            self.streamFile(conn, handle: handle)
+            self.streamFile(conn, handle: handle, keepAlive: keepAlive, nextPrefix: nextPrefix)
         })
     }
 
@@ -406,19 +413,32 @@ final class SolidCraftLocalServer {
         sendData(conn, status: status, ctype: "application/json", extra: "Cache-Control: private, no-store\r\n", body: body, headOnly: false)
     }
 
-    private func sendData(_ conn: NWConnection, status: String, ctype: String, extra: String, body: Data, headOnly: Bool) {
-        let head = "HTTP/1.1 \(status)\r\nContent-Type: \(ctype)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\(SolidCraftBundleSupport.securityHeaders)\(extra)\r\n"
+    private func sendData(_ conn: NWConnection, status: String, ctype: String, extra: String, body: Data, headOnly: Bool, keepAlive: Bool = false, nextPrefix: Data = Data()) {
+        let connHdr = keepAlive ? "keep-alive" : "close"
+        let head = "HTTP/1.1 \(status)\r\nContent-Type: \(ctype)\r\nContent-Length: \(body.count)\r\nConnection: \(connHdr)\r\n\(SolidCraftBundleSupport.securityHeaders)\(extra)\r\n"
         var out = Data(head.utf8)
         if !headOnly && !body.isEmpty {
             out.append(body)
         }
-        sendAndClose(conn, out)
+        sendAndFinish(conn, out, keepAlive: keepAlive, nextPrefix: nextPrefix)
+    }
+
+    private func sendAndFinish(_ conn: NWConnection, _ data: Data, keepAlive: Bool, nextPrefix: Data) {
+        conn.send(content: data, completion: .contentProcessed { [weak self] err in
+            guard let self, !self.stopped, err == nil else {
+                self?.close(conn)
+                return
+            }
+            if keepAlive {
+                self.readHead(conn, buffer: nextPrefix)
+            } else {
+                self.close(conn)
+            }
+        })
     }
 
     private func sendAndClose(_ conn: NWConnection, _ data: Data) {
-        conn.send(content: data, completion: .contentProcessed { [weak self] _ in
-            self?.close(conn)
-        })
+        sendAndFinish(conn, data, keepAlive: false, nextPrefix: Data())
     }
 
     private func close(_ conn: NWConnection) {

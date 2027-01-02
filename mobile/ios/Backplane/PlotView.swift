@@ -43,6 +43,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     private let plain, stencilWrite, stencilCover, depthRead, depthWrite, depthStencilWrite, depthStencilCover: MTLDepthStencilState
     private var capBuf, triBuf, meshBuf, colorBuf, edgeBuf, slabBuf, colorSlab: MTLBuffer?
     private var layers: [LayerDraw] = []
+    private var lastMeshDraw: MTLCommandBuffer?
     private var meshCount = 0
     private var edgeCount = 0
     private(set) var meshBodies: [MeshBody] = []
@@ -229,14 +230,29 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
         layers = out
     }
 
+    private func reuseBuffer(_ existing: MTLBuffer?, bytes: UnsafeRawPointer, length: Int) -> MTLBuffer? {
+        guard length > 0 else { return nil }
+        if let buf = existing, buf.length >= length, buf.length <= max(length * 2, 65_536) {
+            memcpy(buf.contents(), bytes, length)
+            return buf
+        }
+        return device.makeBuffer(bytes: bytes, length: length, options: .storageModeShared)
+    }
+
     func load(mesh m: PlotMesh?) {
+        // Draws share one queue. If the last reader is still in flight, let Metal
+        // retain its buffers and allocate fresh ones without waiting on the UI thread.
+        if let lastMeshDraw, lastMeshDraw.status != .completed {
+            meshBuf = nil; colorBuf = nil; edgeBuf = nil
+        }
+        lastMeshDraw = nil
         guard let m, !m.colors.isEmpty else {
             meshBuf = nil; colorBuf = nil; edgeBuf = nil; meshCount = 0; edgeCount = 0; meshBodies = []
             return
         }
-        meshBuf = buffer(m.verts)
-        colorBuf = device.makeBuffer(bytes: m.colors, length: m.colors.count * 4, options: .storageModeShared)
-        edgeBuf = buffer(m.edges)
+        meshBuf = m.verts.isEmpty ? nil : m.verts.withUnsafeBytes { reuseBuffer(meshBuf, bytes: $0.baseAddress!, length: $0.count) }
+        colorBuf = m.colors.withUnsafeBytes { reuseBuffer(colorBuf, bytes: $0.baseAddress!, length: $0.count) }
+        edgeBuf = m.edges.isEmpty ? nil : m.edges.withUnsafeBytes { reuseBuffer(edgeBuf, bytes: $0.baseAddress!, length: $0.count) }
         meshCount = m.colors.count
         edgeCount = m.edges.count / 6
         meshBodies = m.bodies
@@ -448,6 +464,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
             }
         }
         encode(cb, drawable.texture, w, h, Float(view.contentScaleFactor))
+        if three && meshCount > 0 { lastMeshDraw = cb }
         cb.present(drawable)
         cb.commit()
     }
@@ -1112,6 +1129,9 @@ final class PlotCanvas: MTKView {
         setNeedsDisplay()
     }
     func showMesh(_ frame: MeshFrame, standalone: Bool) {
+        if let cur = model, let next = frame.mesh, cur.revision == next.revision {
+            return
+        }
         if standalone, let next = frame.mesh { compare(model, next) }
         model = frame.mesh; modelKey = frame.key; modelBounds = [:]
         if !boxedBodies.isEmpty { boxedBodies = [] } // its numbers were the last model's

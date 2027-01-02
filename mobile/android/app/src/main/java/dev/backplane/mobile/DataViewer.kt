@@ -49,6 +49,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import org.json.JSONArray
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -1274,7 +1275,7 @@ private fun PlotTab(
             !has -> none
             error.isNotEmpty() -> error
             frame != null && frame.none.isNotEmpty() -> frame.none
-            three && mesh != null && !mesh.decoding && mesh.none.isNotEmpty() -> mesh.none
+            three && mesh != null && !mesh.decoding && !mesh.rough && mesh.none.isNotEmpty() -> mesh.none
             else -> ""
         }
         if (frame?.badReference == true) PlotRetry(frame, Modifier.align(Alignment.Center))
@@ -1284,6 +1285,7 @@ private fun PlotTab(
         else if (!three && (frame == null || waitingDraw)) CircularProgressIndicator(Modifier.align(Alignment.Center))
         val progress = parts?.label.orEmpty()
         if (progress.isNotEmpty() && mesh?.mesh != null) DMono(Tr.t(progress), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.BottomStart).padding(8.dp).background(dcs.surfaceVariant.copy(alpha = 0.85f)).padding(horizontal = 8.dp, vertical = 4.dp).testTag("viewer.parts"))
+        if (three) mesh?.detail?.takeIf { it.isNotEmpty() }?.let { DMono(Tr.t(it), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.BottomStart).padding(8.dp).background(dcs.surfaceVariant.copy(alpha = 0.85f)).padding(horizontal = 8.dp, vertical = 4.dp).testTag("viewer.detail")) }
         val l = layers
         if (!three && layersPresent.isNotEmpty() && l != null) {
             Row(Modifier.align(Alignment.TopStart).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1685,7 +1687,7 @@ private fun MechSolid(thread: DThread, path: String) {
     var hiddenBodies by remember(thread.id, path) { mutableStateOf(emptySet<Int>()) }
     var hudCollapsed by remember(thread.id, path) { mutableStateOf(false) }
     val mechBg = dcs.background.toArgb() and 0xFFFFFF
-    val markKey = if (canMark(thread)) mesh?.takeIf { it.mesh != null }?.key.orEmpty() else ""
+    val markKey = if (canMark(thread)) mesh?.takeIf { it.mesh?.rough == false }?.key.orEmpty() else "" // (marks and boxes wait for the model itself)
     val hand = rememberHand(thread.id, markKey, path); val scope = rememberCoroutineScope()
     var boxed by remember(thread.id, path) { mutableStateOf<Boxed?>(null) }
     hand.surface = surfaceRef
@@ -1699,6 +1701,7 @@ private fun MechSolid(thread: DThread, path: String) {
             s.defaultBg(mechBg); s.hand = hand
             s.bindSource(thread.id + "\u0000mech\u0000" + path); s.setThree(true)
             s.backdrop(vbg)
+            s.onFiner = { key, a -> DataClient.scope.launch { runCatching { DataClient.call("viewer.refine", JSONObject().put("key", key).put("at", JSONArray(a.take(3).map { it.toDouble() })).put("r", a[3].toDouble())) } } }
             s.onOrbitBasisChanged = { o -> orbitHolder.value = o }
             s.onPresetChanged = { p -> activePreset = p }
             s.onError = { msg -> error = msg }
@@ -1708,7 +1711,7 @@ private fun MechSolid(thread: DThread, path: String) {
             val c = bgArgb; s.renderer.bg = floatArrayOf(((c shr 16) and 255) / 255f, ((c shr 8) and 255) / 255f, (c and 255) / 255f)
             s.mesh(mesh)
         })
-        val say = if (error.isNotEmpty()) error else mesh?.takeIf { !it.decoding }?.none.orEmpty()
+        val say = if (error.isNotEmpty()) error else mesh?.takeIf { !it.decoding && !it.rough }?.none.orEmpty()
         if (say.isNotEmpty()) DMono(Tr.t(say), dcs.onSurfaceVariant, 12, Modifier.align(Alignment.Center).padding(24.dp))
         else if (mesh?.mesh == null || mesh.decoding) Loading(Msg.android_viewer_loading3d, Modifier.align(Alignment.Center))
         else {
@@ -1729,6 +1732,8 @@ private fun MechSolid(thread: DThread, path: String) {
                 onToggleHud = { hudCollapsed = !hudCollapsed },
             )
         }
+        // a rough first picture of a STEP: its detail still loads, or why none comes
+        mesh?.detail?.takeIf { it.isNotEmpty() }?.let { DMono(Tr.t(it), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.BottomStart).padding(8.dp).background(dcs.surfaceVariant.copy(alpha = 0.85f)).padding(horizontal = 8.dp, vertical = 4.dp).testTag("viewer.detail")) }
         boxed?.let { b -> BoxedCard(b, thread.id, Modifier.align(Alignment.BottomCenter).padding(bottom = 58.dp)) { boxed = null; hand.marquee = null } } // (over the row of views)
     }
 }

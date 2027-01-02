@@ -8,15 +8,27 @@ A STEP is meshed by `backplane-step2glb` (`native/step2glb/step2glb.cpp`): OpenC
 - **Read:** `STEPCAFControl_Reader` with colours on, into an XCAF document. The reader's own shape healing runs one solid after another
   inside the transfer, and it was about 90% of a big file's transfer time (callgrind on the SOT-23 card). So the reader transfers without
   it, and each distinct solid is healed afterwards with the reader's own parameters (`XSAlgo_ShapeProcessor`, FixShape), several at once.
+- **A big solid on every core:** a solid of 96 faces or more is healed and meshed in runs of about 48 faces, each a copy of the topology
+  over the same geometry (`split`). Both sides of a cut mesh their shared edge from the same curve, the same limits and the whole solid's
+  size. The healer can lose faces of a run where more than two meet at an edge (touching solder balls), so a run that comes back
+  with a face missing or unmeshed is done again face by face. A solid with inconsistently oriented faces is healed whole, since only the
+  whole tells which way they go; one that is inside out is found by its volume. `--free-edges` keeps solids whole.
 - **Mesh:** each distinct solid (an instanced part once) is healed and meshed by `BRepMesh_IncrementalMesh` on its own thread, biggest
   first. With fewer solids than cores, each one's faces are meshed in parallel too. The detail is `stepglb::NORMAL`: 0.2 rad, which
   OCCT meshes as 5.7° a segment at most (a hole gets 63 or more segments), plus a linear deflection of 1/500 of each edge (OCCT's
   relative mode).
+- **Detail that can be seen:** OCCT's limits do not know the model's size, so a 0.3 mm ball on a board got as many segments as a bore as
+  wide as the board. With `--relative`, an arc, cylinder, sphere or torus takes a wider angle where its chord still stays within 1/10,000
+  of the model's diagonal of the curve (about a tenth of a pixel with the model filling a window), and free-form curves and surfaces get no segment
+  under 1/3,000 of it (`Limits`). Big curves are meshed as before. Zoomed in, `--fine` takes the
+  limits from the size of the box in view. `--full` turns them off.
 - **Detail when zoomed:** at rest, a view that sees less than 35% of a STEP's size asks the hub to refine around the point it looks
-  at (`kicad.refine`, `solid::refine_focus`). The hub snaps that region to a power-of-two box, so nearby views share one cached mesh,
-  and re-meshes the solids meeting it at 0.1 rad, twice the segments on every curve (126 on a hole). Not finer: the wire carries
-  corners to 10 µm, and a 3 mm fillet at 0.05 rad (0.07 mm segments) shaded as ridges. Not coarser anywhere either: a floor on
-  segment length made small parts coarser than the default. The finer model replaces the one on show under the
+  at (`kicad.refine`, `solid::refine_focus`; web and phones `viewer.refine`, by the same rule). The hub snaps that region to a power-of-two box, so nearby views share one cached mesh,
+  and re-meshes the edges and faces meeting it at up to 0.1 rad, twice the segments of a curve at rest (126 on a hole), with the
+  limits above taken from the box's size. What is outside the box stays as at rest: a board can be one solid, and all of it that fine
+  was 6.4 million triangles. A view much closer than the last refined asks again. Not finer: the wire carries corners to 10 µm, and a
+  3 mm fillet at 0.05 rad (0.07 mm segments) shaded as ridges. A finer model that fails, or is past the 600,000 triangles a model is
+  sent with, is not shown: the one on show stays. The finer model replaces the one on show under the
   same key, and the camera stays where the person left it. Only the native mesher refines.
 - **No grid:** a STEP model is sent exactly as meshed, as long as it fits 600,000 triangles (`solid::fit`). The old `thin()` grid, a
   4000th of the model's size, was 0.5 mm on a 2 m assembly. It turned a 6 mm hole into a jagged 16-gon with a broken rim and a
@@ -30,14 +42,28 @@ A STEP is meshed by `backplane-step2glb` (`native/step2glb/step2glb.cpp`): OpenC
 - **Equal parts:** a solid that stands in several places with one colour is written once, with a node a place (only with `--parts`, and up
   to 600,000 placed triangles; else flat). The hub sends such a model with its equal parts once and their places (`same`,
   `bp-kicad-core/src/unfold.rs`) to a client whose `viewer.watch`/`kicad.watch` says `places: true` (the desktop, the web), when that is
-  under three quarters of the bytes; every other client gets the whole mesh. Both are the same model to the byte: the hub makes the whole mesh by the
-  same `unfold` the clients run. `BACKPLANE_STEP_FLAT=1` in the hub's environment turns this off without a new version (from the hub's next
+  under three quarters of the bytes; every other client gets the whole mesh. The hub and desktop use `unfold` to expand the model. The web worker
+  decodes the same placements directly into vertex buffers, tested against `unfold`. `BACKPLANE_STEP_FLAT=1` in the hub's environment turns this off without a new version (from the hub's next
   start): the mesher gets `--flat`, and every client the whole mesh, also of models kept from before. The parts streamed before it carry their places in the part frames every client already reads.
-- **Streaming:** with `--parts DIR`, each batch of placed solids is written as its own GLB the moment its meshes are done (about 20,000
+- **Packed meshes:** a remote or browser client whose watch says `pack: true` can get every mesh of a model, of its equal parts and of the
+  streamed parts with each corner written once (`bp-kicad-core/src/meshpack.rs`; the frame says `packed: 1` and names the model in `id`).
+  Triangles, colours and faces are the same to the bit; those of one face come in another order. Every other client gets the plain mesh. On ten
+  STEPs of 6,000 to 580,000 triangles it was 1.8 to 5.5 times smaller than the plain mesh, both after the socket's own `deflate`.
+- **Streaming:** the hub skips the duplicate part for a single leaf. With `--parts DIR`, each batch of placed solids is written as its own GLB the moment its meshes are done (about 20,000
   triangles, or 60 ms, a batch) and announced on stdout. The hub (`watch.rs` `run_native`, `step_stream`) sends each batch to the views
   as the board's part frames, in the model's own integer coordinates (`solid::part_mesh`). The whole model follows and replaces them, and
   no part frame is ever sent after it (`a_steps_streamed_parts_never_come_after_its_model`). The desktop camera follows a model that grows
   until the person moves it. Phones draw parts only over a model, so they show the whole model when it comes.
+- **Levels:** reading and translating a STEP is 70 to 85% of the time to its model, so a coarser OpenCascade mesh would show nothing much
+  sooner. To a client whose watch says `levels: <n>` (every client does) the hub first sends a rough picture of its own
+  (`bp-kicad-core/src/stepfast.rs`): the faces, their edges and surfaces, the places and colours, read from the file's text on every core
+  and meshed coarsely, at most `n` triangles. It is the ordinary whole-model frame with `level: 0`; the model that follows has no `level`
+  and takes its place under the same camera. It is made beside the mesher and its queue, for a STEP of 256 KB or more that is not meshed
+  yet. It never goes over a model on show, after the model or its parts, into the cache or under a patch, and nothing is measured, picked
+  or exported from it (`watch.rs` `first_picture`, `send_rough`). What it cannot read it leaves out; with more than 3% of the faces left
+  out there is no rough picture. If the model then fails, the rough one stays and the page says why.
+- **Stopping:** a STEP nobody has looked at for 3 s (half a second when another model waits) is no longer meshed: the helper is ended and
+  nothing is cached. The next to open it starts again.
 - **Cache:** unchanged. A model is kept under the sha256 of its file in the models cache (`plat::dirs::models_cache`, one native folder
   on each system, #1102). A STEP the turn-end design commit records is meshed in the background (`agents/design.rs`), and so are a shown
   part's neighbours in `mech/` (`warm_mech`).

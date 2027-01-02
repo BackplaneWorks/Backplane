@@ -2639,6 +2639,7 @@ object DataClient {
             if (path.isNotEmpty()) put("path", path)
             if (board.isNotEmpty()) put("board", board)
             if (tree.isNotEmpty()) put("tree", tree)
+            if (kind.startsWith("3d")) put("levels", PlotMesh.ROUGH_MOST) // a STEP comes roughly first
             if (kind.isNotEmpty()) put("patch", true) // a changed 3D model comes as a patch of the one held (BytePatch.kt)
         }
         withContext(Dispatchers.Main.immediate) {

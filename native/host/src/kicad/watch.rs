@@ -72,6 +72,14 @@ async fn stamp_apart(path: &str, root: &str) -> Stamp {
     let (f, r) = (path.to_string(), root.to_string());
     crate::files::reach::blocking(move || stamp_in(&f, (!r.is_empty()).then(|| std::path::Path::new(&r)))).await
 }
+/// Keep both revision checks and a standalone model read on the same blocking worker.
+/// A save during conversion must still invalidate the result before publication.
+fn stamped_read<T>(file: &str, root: &str, read: impl FnOnce() -> T) -> (Stamp, T, Stamp) {
+    let dir = (!root.is_empty()).then(|| std::path::Path::new(root));
+    let before = stamp_in(file, dir);
+    let result = read();
+    (before, result, stamp_in(file, dir))
+}
 /// A source as the poll looks at it: its key, the read it was at and its file; and what was found there.
 type Look = (String, u64, String);
 type Found = Vec<(Look, Stamp)>;
@@ -114,7 +122,7 @@ pub fn stage_text(kind: u32, file: &str, native: bool, cached: bool, tools: &[st
     let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let tool = match tools.first() { Some(stepglb::Mesher::Step2glb(_)) => "OpenCascade", Some(stepglb::Mesher::FreeCad { .. }) => "FreeCAD", None => "" };
     if native { return format!("Making the board's 3D model from {name}…") }
-    if cached || path.ends_with(".glb") { return format!("Reading {name}…") }
+    if cached || solidread::is_other_cad(path) || path.to_ascii_lowercase().ends_with(".glb") { return format!("Reading {name}…") }
     if solidread::is_step(path) { return if tool.is_empty() { format!("Meshing {name}…") } else { format!("Meshing {name} with {tool}…") } }
     if solidread::is_assembly(path) { return format!("Putting the boards of {name} together…") }
     let _ = kind; format!("Exporting the board's 3D model with KiCad (kicad-cli)…")
@@ -147,11 +155,11 @@ pub fn next_wait(wait: u64, changed: bool) -> u64 { if changed { POLL_MS } else 
 /// `made_of`: the content `plot` was made from (plotread::read_board), None when it is not known: a save with the same content keeps the plot
 /// `index`: a 2D plot's info text until it is in its info file (`write_index`): the picture goes out first, and what is asked of it meanwhile is answered from here
 /// `asked`: the person asked for this model past the size limit (kicad.big, "Load it anyway"): read up to `solid::MOST_ASKED` from then on
-struct Src { kind: u32, root: String, file: String, stamp: Option<Stamp>, busy: bool, read_gen: u64, plot: Option<Arc<Plot>>, made_of: Option<plotread::Sum>, again: bool, parts: Vec<Arc<Vec<u8>>>, stop: Option<Arc<std::sync::atomic::AtomicBool>>, focus: Option<[f64; 6]>, index: Option<Arc<String>>, asked: bool }
+struct Src { kind: u32, root: String, file: String, stamp: Option<Stamp>, busy: bool, read_gen: u64, plot: Option<Arc<Plot>>, made_of: Option<plotread::Sum>, again: bool, parts: Vec<Arc<Vec<u8>>>, stop: Option<Arc<std::sync::atomic::AtomicBool>>, focus: Option<[f64; 6]>, index: Option<Arc<String>>, asked: bool, /** a STEP's rough first picture, until its model is there (`first_picture`) */ rough: Option<Arc<Plot>> }
 /// `kept`: the id (`plot::mesh_id`) of the model the client already holds from an earlier visit; that model is not sent again
 /// `parts_at`: how many of its source's part frames this watcher has been sent
 /// `late`: its client had no room for the picture, model or parts now (it has not read the last ones yet): `catch_up` sends what is newest then
-struct Sub { key: String, held: Vec<plot::Chunk>, mesh: Vec<u8>, fresh: bool, plot_id: u64, kept: u64, kept_chunks: std::collections::HashSet<u64>, with_chunk_hashes: bool, parts_at: usize, late: bool, /** the 3D model this client was sent last and whether its equal parts were written once: what a patch is made from (`State::patches`) */ base: Option<(Arc<Plot>, bool)> }
+struct Sub { key: String, held: Vec<plot::Chunk>, mesh: Option<Arc<Plot>>, fresh: bool, plot_id: u64, kept: u64, kept_chunks: std::collections::HashSet<u64>, with_chunk_hashes: bool, parts_at: usize, late: bool, /** the 3D model this client was sent last and how it was written: what a patch is made from (`State::patches`) */ base: Option<(Arc<Plot>, Form)>, /** this client shows the source's rough picture: its model comes next, no part frames over it */ rough: bool }
 /// A view opened on a project that has no board or schematic yet ("No schematic in this project yet"): what it asked for, kept so the
 /// drawing appears by itself when an agent makes the file (`poll` looks for it; any other watch or a stop by that client ends the wait).
 #[derive(Clone, Debug, PartialEq)]
@@ -182,36 +190,66 @@ const STILL: Duration = Duration::from_secs(2 * 60);
 /// `mech_warming`: the projects whose Mech parts are being meshed ahead (warm_mech)
 /// `places`: the clients that put equal parts at their places themselves (`viewer.watch {places}`: plot::short_frame)
 /// `patches`: the clients that take a changed 3D model as a patch of the one they hold (`viewer.watch {patch}`: wire/bytepatch.rs)
+/// `packs`: the clients that read packed meshes (`viewer.watch {pack}`: plot::packed_frame)
 /// `waiting`: the clients whose view shows "no board/schematic yet", `looking`: the projects being looked at for them
 /// `away`: the clients whose view waits for a folder that does not answer, each with the number of that watch
 /// `warming`: each board's prewarm converting now, by its file: its stop, set when the board's 3D view starts its own parts (start_parts)
-struct State { /** the clients a `catch_up` waits for, one each */ catching: std::collections::HashSet<u64>, writing: std::collections::HashSet<String>, warm_owed: HashMap<String, (std::time::Instant, bool)>, seen_3d: HashMap<String, Option<std::time::Instant>>, later: HashMap<String, tokio::task::AbortHandle>, still: Duration, warm_turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>, srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Vec<u8>, usize)>>, sets: HashMap<u64, Option<String>>, places: std::collections::HashSet<u64>, patches: std::collections::HashSet<u64>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, looking: std::collections::HashSet<String>, away: HashMap<u64, u64>, aways: u64, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, (String, bool)>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
+struct State { /** the clients that show a STEP roughly first, then as meshed (`viewer.watch {levels}`), each with the most triangles of the rough one */ levels: HashMap<u64, usize>, /** the clients a `catch_up` waits for, one each */ catching: std::collections::HashSet<u64>, writing: std::collections::HashSet<String>, warm_owed: HashMap<String, (std::time::Instant, bool)>, seen_3d: HashMap<String, Option<std::time::Instant>>, later: HashMap<String, tokio::task::AbortHandle>, still: Duration, warm_turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>, srcs: HashMap<String, Src>, subs: HashMap<u64, Vec<Sub>>, /** per client, the 3D models it stopped watching (key, mesh sent, part frames sent), the newest last, at most LEFT_MODELS: taken up again only when the client says it still holds the model (`keptModels`) */ left: HashMap<u64, Vec<(String, Arc<Plot>, usize)>>, sets: HashMap<u64, Option<String>>, places: std::collections::HashSet<u64>, patches: std::collections::HashSet<u64>, packs: std::collections::HashSet<u64>, sheet_sent: HashMap<(u64, String), (String, String, Stamp)>, waiting: HashMap<u64, Wait>, looking: std::collections::HashSet<String>, away: HashMap<u64, u64>, aways: u64, polling: bool, idle: Vec<String>, prewarmed: HashMap<String, (String, bool)>, took: HashMap<String, u64>, mech_warming: std::collections::HashSet<String>, warming: HashMap<String, Arc<std::sync::atomic::AtomicBool>> }
 
+/// A read that was stopped because nobody watched it any more (`LEFT_ALONE`).
+const LEFT: i32 = 4;
+/// How long nobody has to look at a STEP being meshed before that is stopped: a page reloading or a switch there and back goes on with it.
+const LEFT_ALONE: Duration = if cfg!(test) { Duration::from_millis(600) } else { Duration::from_secs(3) };
+impl State { fn form(&self, client: u64) -> Form { Form { short: self.places.contains(&client), pack: self.packs.contains(&client) } } }
+/// How a client is sent a 3D model: with its equal parts written once (`short`), its meshes packed (`pack`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Form { short: bool, pack: bool }
 /// A patch from the model `from` (as it was sent) to a newer one, as the frame that carries it.
-struct ModelPatch { from: (Arc<Plot>, bool), short: bool, frame: Vec<u8> }
+/// `sent`: the form the newer one is in for the client then, which is not `form` when it does not pack.
+struct ModelPatch { from: (Arc<Plot>, Form), form: Form, sent: Form, frame: Vec<u8> }
 /// A 3D model's frame, its equal parts written once for a client that places them itself (`short`).
 fn model_frame(ky: &str, so: &plot::Solid, short: bool) -> Vec<u8> {
     match &so.short { Some(s) if short => plot::short_frame(ky, so, s), _ => plot::solid_frame(ky, so) }
+}
+/// The packed frames of the models and parts on show, each made once: by the address of what it is made of (a Weak of it holds the
+/// address, so no other can have it), `short` and the watch key embedded in the frame. Identical STEP copies can share a plot. None: it does not pack, and goes as it is.
+#[derive(Default)]
+struct Packs(Mutex<HashMap<(usize, bool, String), (std::sync::Weak<dyn std::any::Any + Send + Sync>, Option<Arc<Vec<u8>>>)>>);
+impl Packs {
+    fn have<T>(&self, of: &Arc<T>, short: bool, key: &str) -> Option<Arc<Vec<u8>>> { self.0.lock().unwrap().get(&(Arc::as_ptr(of) as usize, short, key.to_owned())).and_then(|p| p.1.clone()) }
+    /// Made now unless it is there: a moment's work for a big model, so never under the state's lock.
+    fn make<T: Send + Sync + 'static>(&self, of: &Arc<T>, short: bool, key: &str, plain: impl FnOnce() -> Vec<u8>) {
+        let k = (Arc::as_ptr(of) as usize, short, key.to_owned());
+        if self.0.lock().unwrap().contains_key(&k) { return }
+        let made = plot::packed_frame(&plain()).map(Arc::new);
+        let any: Arc<dyn std::any::Any + Send + Sync> = of.clone();
+        let mut all = self.0.lock().unwrap(); all.retain(|_, p| p.0.strong_count() > 0); all.insert(k, (Arc::downgrade(&any), made));
+    }
+    fn model(&self, ky: &str, p: &Arc<Plot>, short: bool) { if let Some(so) = &p.solid { self.make(p, short && so.short.is_some(), ky, || model_frame(ky, so, short)) } }
+    /// A model in this form, and the form it is in: plain when its packed frame is not made, or it does not pack.
+    fn frame(&self, ky: &str, p: &Arc<Plot>, so: &plot::Solid, f: Form) -> (Vec<u8>, Form) {
+        match f.pack.then(|| self.have(p, f.short && so.short.is_some(), ky)).flatten() { Some(b) => (b.to_vec(), f), None => (model_frame(ky, so, f.short), Form { pack: false, ..f }) }
+    }
 }
 
 /// How many 3D models one client stopped watching are remembered as sent (a thread switched away from and back to: the desktop keeps a few).
 pub const LEFT_MODELS: usize = 4;
 /// The models of `had` this client stopped watching are remembered as sent, the oldest past LEFT_MODELS forgotten.
-fn leave_models(left: &mut Vec<(String, Vec<u8>, usize)>, had: Vec<(String, Vec<u8>, usize)>) {
+fn leave_models(left: &mut Vec<(String, Arc<Plot>, usize)>, had: Vec<(String, Arc<Plot>, usize)>) {
     for h in had { left.retain(|l| l.0 != h.0); left.push(h); }
     let over = left.len().saturating_sub(LEFT_MODELS); left.drain(..over);
 }
 /// What this client was sent of `ky` before it stopped watching it, taken up again when the client still holds that model (`holds`) and the
 /// source's model is still the one sent (`now`: its current mesh, None when none is made yet: sent again). Else nothing: everything is sent.
-fn take_left(left: &mut Vec<(String, Vec<u8>, usize)>, ky: &str, holds: bool, now: Option<&[u8]>) -> Option<(Vec<u8>, usize)> {
+fn take_left(left: &mut Vec<(String, Arc<Plot>, usize)>, ky: &str, holds: bool, now: Option<&[u8]>) -> Option<(Arc<Plot>, usize)> {
     let i = left.iter().position(|l| l.0 == ky)?;
     let (_, mesh, parts_at) = left.remove(i);
-    (holds && now == Some(mesh.as_slice())).then_some((mesh, parts_at))
+    (holds && now.is_some() && now == mesh.solid.as_ref().map(|so| so.d.as_slice())).then_some((mesh, parts_at))
 }
 
 /// The most distinct sources one client's `kicad.watch.set` holds.
 pub const MAX_WATCH_SOURCES: usize = 12;
-pub struct Plots { gen: std::sync::atomic::AtomicU64, st: Mutex<State>, dir: PathBuf, home: PathBuf, readers: tokio::sync::Semaphore, solid_readers: tokio::sync::Semaphore, solid: tokio::sync::Mutex<()>, wake: Arc<tokio::sync::Notify> }
+pub struct Plots { gen: std::sync::atomic::AtomicU64, st: Mutex<State>, dir: PathBuf, home: PathBuf, readers: tokio::sync::Semaphore, solid_readers: tokio::sync::Semaphore, solid: tokio::sync::Mutex<()>, /** how many 3D reads wait for `solid`: a model nobody looks at any more gives way to them sooner */ queued: std::sync::atomic::AtomicUsize, /** a test's own meshers */ #[cfg(test)] tools: Mutex<Option<Vec<stepglb::Mesher>>>, wake: Arc<tokio::sync::Notify>, packed: Packs }
 
 fn plots_registry() -> &'static Mutex<HashMap<PathBuf, std::sync::Weak<Plots>>> {
     static R: std::sync::OnceLock<Mutex<HashMap<PathBuf, std::sync::Weak<Plots>>>> = std::sync::OnceLock::new();
@@ -244,7 +282,7 @@ fn norm_cmp_path(p: &str) -> String {
 impl Plots {
     pub fn new(home: &std::path::Path) -> Arc<Plots> {
         let dir = home.join("plot"); let _ = std::fs::create_dir_all(&dir);
-        let plots = Arc::new(Plots { gen: Default::default(), st: Mutex::new(State { still: STILL, ..Default::default() }), dir, home: home.to_path_buf(), readers: tokio::sync::Semaphore::new(READERS), solid_readers: tokio::sync::Semaphore::new(READERS), solid: tokio::sync::Mutex::new(()), wake: Arc::new(tokio::sync::Notify::new()) });
+        let plots = Arc::new(Plots { gen: Default::default(), st: Mutex::new(State { still: STILL, ..Default::default() }), dir, home: home.to_path_buf(), readers: tokio::sync::Semaphore::new(READERS), solid_readers: tokio::sync::Semaphore::new(READERS), solid: tokio::sync::Mutex::new(()), queued: Default::default(), #[cfg(test)] tools: Default::default(), wake: Arc::new(tokio::sync::Notify::new()), packed: Packs::default() });
         {
             let mut reg = plots_registry().lock().unwrap();
             if reg.len() > 64 { reg.retain(|_, w| w.strong_count() > 0); }
@@ -376,18 +414,19 @@ impl Plots {
         { let mut st = self.st.lock().unwrap();
           // a model this client was already sent for the same source stays sent: a second watch of it (the Mech page's own beside the
           // view's) does not send its frames again; a forced watch (Retry) drops held state and re-reads even with an unchanged stamp
-          let mut had: Vec<(String, Vec<u8>, usize)> = if fold { vec![] } else if force { st.subs.remove(&client); vec![] } else { st.subs.remove(&client).unwrap_or_default().into_iter().filter(|s| !s.mesh.is_empty()).map(|s| (s.key, s.mesh, s.parts_at)).collect() };
+          let mut had: Vec<(String, Arc<Plot>, usize)> = if fold { vec![] } else if force { st.subs.remove(&client); vec![] } else { st.subs.remove(&client).unwrap_or_default().into_iter().filter_map(|s| Some((s.key, s.mesh?, s.parts_at))).collect() };
           for (k, ky, f) in views {
               let (mesh, parts_at) = had.iter().position(|h| h.0 == ky).map(|i| { let h = had.swap_remove(i); (h.1, h.2) })
                   .or_else(|| { if force || !solid_kind(k) { return None }
-                      let now = st.srcs.get(&ky).and_then(|s| s.plot.as_ref()).and_then(|p| p.solid.as_ref()).map(|so| so.d.clone());
-                      st.left.get_mut(&client).and_then(|l| take_left(l, &ky, holds.iter().any(|h| *h == ky), now.as_deref())) })
-                  .unwrap_or_default();
+                      let State { srcs, left, .. } = &mut *st;
+                      let now = srcs.get(&ky).and_then(|s| s.plot.as_ref()).and_then(|p| p.solid.as_ref()).map(|so| so.d.as_slice());
+                      left.get_mut(&client).and_then(|l| take_left(l, &ky, holds.iter().any(|h| *h == ky), now)) })
+                  .map(|(plot, at)| (Some(plot), at)).unwrap_or_default();
               if force && fold { if let Some(v) = st.subs.get_mut(&client) { v.retain(|s| s.key != ky); } }
               let held_already = fold && st.subs.get(&client).is_some_and(|v| v.iter().any(|s| s.key == ky));
               let room = st.subs.get(&client).map_or(0, |v| v.len()) < MAX_WATCH_SOURCES;
               let (kc, wch) = if force { (Default::default(), false) } else { (offered.clone(), true) };
-              if !held_already && (!fold || room) { st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh, fresh: true, plot_id: 0, kept: if !force && solid_kind(k) && (kept.0.is_empty() || kept.0 == ky) { kept.1 } else { 0 }, kept_chunks: kc, with_chunk_hashes: wch, parts_at, late: false, base: None }); }
+              if !held_already && (!fold || room) { st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh, fresh: true, plot_id: 0, kept: if !force && solid_kind(k) && (kept.0.is_empty() || kept.0 == ky) { kept.1 } else { 0 }, kept_chunks: kc, with_chunk_hashes: wch, parts_at, late: false, base: None, rough: false }); }
               else if !held_already { continue }
               let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: f.clone(), ..Default::default() });
               s.root = root.to_string();
@@ -435,7 +474,7 @@ impl Plots {
                   let held = st.subs.get(&client).is_some_and(|v| v.iter().any(|s| s.key == ky));
                   if held { continue }
                   if st.subs.get(&client).map_or(0, |v| v.len()) >= MAX_WATCH_SOURCES { continue }
-                  st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: if force { Default::default() } else { offered.clone() }, with_chunk_hashes: !force && !offered.is_empty(), parts_at: 0, late: false, base: None });
+                  st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: None, fresh: true, plot_id: 0, kept: 0, kept_chunks: if force { Default::default() } else { offered.clone() }, with_chunk_hashes: !force && !offered.is_empty(), parts_at: 0, late: false, base: None, rough: false });
                   let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: file.clone(), ..Default::default() });
                   s.root = root.to_string(); s.file = file;
                   if force { if !super::tscircuit::is_source(&s.file) { s.plot = None; } s.stamp = None; }
@@ -444,7 +483,7 @@ impl Plots {
               if !force {
                   if let Some(i) = old.iter().position(|o| o.key == ky) { let o = old.swap_remove(i); st.subs.entry(client).or_default().push(o); continue }
               }
-              st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: if force { Default::default() } else { offered.clone() }, with_chunk_hashes: !force && !offered.is_empty(), parts_at: 0, late: false, base: None });
+              st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: None, fresh: true, plot_id: 0, kept: 0, kept_chunks: if force { Default::default() } else { offered.clone() }, with_chunk_hashes: !force && !offered.is_empty(), parts_at: 0, late: false, base: None, rough: false });
               let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: file.clone(), ..Default::default() });
               s.root = root.to_string();
               s.file = file;
@@ -493,7 +532,7 @@ impl Plots {
               if !force {
                   if let Some(i) = old.iter().position(|o| o.key == ky) { let o = old.swap_remove(i); st.subs.entry(client).or_default().push(o); continue }
               }
-              st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None });
+              st.subs.entry(client).or_default().push(Sub { key: ky.clone(), held: vec![], mesh: None, fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None, rough: false });
               let s = st.srcs.entry(ky.clone()).or_insert_with(|| Src { kind: k, root: root.to_string(), file: file.clone(), ..Default::default() });
               s.root = root.to_string();
               s.file = file;
@@ -536,11 +575,16 @@ impl Plots {
     pub fn stop(&self, client: u64) { self.drop_subs(client) }
     /// Whether this client's request says it puts equal parts at their places (`places: true`); each watch says it anew.
     /// The same for `patch: true` (a changed 3D model as a patch of the one it holds).
-    /// Never with BACKPLANE_STEP_FLAT=1: every client then gets the whole mesh, also of a model kept from before.
+    /// And for `pack: true` (meshes in meshpack.rs's form).
+    /// Never places with BACKPLANE_STEP_FLAT=1: every client then gets the whole mesh, also of a model kept from before.
     pub fn takes_places(&self, client: u64, p: &Value) { self.takes_places_unless(super::stepglb::flat(), client, p) }
     fn takes_places_unless(&self, flat: bool, client: u64, p: &Value) {
+        // A local desktop can move the plain frame faster than it can index and unpack it.
+        let pack = p.get("pack").and_then(Value::as_bool) == Some(true) && !crate::settings::signin_remote::is_local(client);
         let mut st = self.st.lock().unwrap();
         if p.get("patch").and_then(Value::as_bool) == Some(true) { st.patches.insert(client); } else { st.patches.remove(&client); }
+        match p.get("levels").and_then(Value::as_u64) { Some(n) if n > 0 => { st.levels.insert(client, n as usize); } _ => { st.levels.remove(&client); } }
+        if pack { st.packs.insert(client); } else { st.packs.remove(&client); }
         if !flat && p.get("places").and_then(Value::as_bool) == Some(true) { st.places.insert(client); } else { st.places.remove(&client); }
     }
     /// The thread a connection's installed set was made for (None: it holds no set).
@@ -553,7 +597,7 @@ impl Plots {
     /// The sources stay (no gc here): the watch that follows takes them up again.
     pub fn forget(&self, client: u64) { let mut st = self.st.lock().unwrap(); st.subs.remove(&client); st.left.remove(&client); st.sets.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); }
     fn drop_subs(&self, client: u64) {
-        let mut st = self.st.lock().unwrap(); st.subs.remove(&client); st.left.remove(&client); st.sets.remove(&client); st.places.remove(&client); st.patches.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); st.waiting.remove(&client); self.gc(&mut st);
+        let mut st = self.st.lock().unwrap(); st.subs.remove(&client); st.left.remove(&client); st.sets.remove(&client); st.places.remove(&client); st.patches.remove(&client); st.packs.remove(&client); st.levels.remove(&client); st.sheet_sent.retain(|(c, _), _| *c != client); st.waiting.remove(&client); self.gc(&mut st);
     }
     /// The views waiting for a project's first board or schematic: each whose file is there now is watched as if it had just been opened
     /// (same key, so the client's "none" gives way to the drawing). Each folder is looked at for itself, one look at a time.
@@ -618,7 +662,7 @@ impl Plots {
             match ky.split('|').next() {
                 Some("0" | "1" | "5") => {}
                 // a 3D model (a patch that did not fit): the whole, and its parts after it
-                Some("2" | "3" | "4") => { sub.mesh.clear(); sub.base = None; sub.kept = 0; sub.parts_at = 0; }
+                Some("2" | "3" | "4") => { sub.mesh = None; sub.base = None; sub.kept = 0; sub.parts_at = 0; }
                 _ => return false,
             }
             sub.held.clear();
@@ -631,7 +675,9 @@ impl Plots {
     }
     /// Bring watchers of `key` (or just `only`) up to its plot; a source with none yet is read.
     fn fan_one(self: &Arc<Self>, hub: &Arc<Hub>, ky: &str, only: Option<u64>) {
-        let (plot, need_read, kind) = { let st = self.st.lock().unwrap(); match st.srcs.get(ky) { Some(s) => (s.plot.clone(), s.plot.is_none() && !s.busy, s.kind), None => return } };
+        let (plot, need_read, kind, rough) = { let st = self.st.lock().unwrap(); match st.srcs.get(ky) { Some(s) => (s.plot.clone(), s.plot.is_none() && !s.busy, s.kind, s.rough.clone().filter(|_| s.plot.is_none() && s.busy)), None => return } };
+        // one that joins while its model is still made: the rough picture that is there already
+        if let Some(r) = rough { self.pack_for(ky, &r, only); self.send_rough(hub, ky, &r, only, None); }
         if let Some(p) = plot { self.send_to(hub, ky, &p, only); self.sync_parts(hub, ky, only); self.revision(hub, ky, only); if solid_kind(kind) { self.note(hub, ky, only) } else { self.gerber_note(hub, ky, only) } }
         if need_read { self.read(hub, ky) }
     }
@@ -667,33 +713,43 @@ impl Plots {
     /// (`ms`) and, when known, about how long it took the last time (`about`, ms; 0 unknown). The window shows the text with the time running.
     /// A frame like a plot's (binary to a window), with neither `mesh`, `none` nor `parts`: a phone that does not know it passes it by.
     fn stage(&self, hub: &Arc<Hub>, ky: &str, text: &str, ms: u64, about: u64) {
-        let who: Vec<u64> = { let st = self.st.lock().unwrap(); st.subs.iter().filter(|(_, v)| v.iter().any(|s| s.key == ky && !s.late)).map(|(c, _)| *c).collect() };
+        let who: Vec<u64> = { let st = self.st.lock().unwrap(); st.subs.iter().filter(|(_, v)| v.iter().any(|s| s.key == ky && !s.late && (!s.rough || text.is_empty()))).map(|(c, _)| *c).collect() };
         for c in who { hub.push(c, json!({"t":"plot","key":ky,"stage":text,"ms":ms,"about":about})); }
     }
     fn send_to(self: &Arc<Self>, hub: &Arc<Hub>, ky: &str, p: &Arc<Plot>, only: Option<u64>) {
         self.send_to_gen(hub, ky, p, only, None);
     }
+    /// The packed frame of `p` made for each form its watchers take, before any lock that sends it.
+    fn pack_for(&self, ky: &str, p: &Arc<Plot>, only: Option<u64>) {
+        if p.solid.is_none() { return }
+        let forms: Vec<Form> = { let st = self.st.lock().unwrap(); st.subs.iter().filter(|(c, v)| only.is_none_or(|o| o == **c) && v.iter().any(|s| s.key == ky)).map(|(c, _)| st.form(*c)).filter(|f| f.pack).collect() };
+        for f in forms { self.packed.model(ky, p, f.short) }
+    }
+    /// A part frame, packed when any client reads those; on the thread that made it.
+    fn pack_part(&self, f: &Arc<Vec<u8>>) { if !self.st.lock().unwrap().packs.is_empty() { self.packed.make(f, false, "", || f.to_vec()) } }
     /// The patches from the models the watchers of `ky` hold to `p`, for those that take one: each pair once, and not under the state's lock
     /// (it reads both models whole). None for a pair that shares less than half.
     fn model_patches(&self, ky: &str, p: &Arc<Plot>, only: Option<u64>) -> Vec<ModelPatch> {
         let Some(so) = &p.solid else { return vec![] };
-        let mut pairs: Vec<((Arc<Plot>, bool), bool)> = vec![];
+        let mut pairs: Vec<((Arc<Plot>, Form), Form)> = vec![];
         { let st = self.st.lock().unwrap();
           for (client, subs) in st.subs.iter().filter(|(c, _)| only.is_none_or(|o| o == **c) && st.patches.contains(*c)) {
-              let short = st.places.contains(client);
+              let form = st.form(*client);
               for b in subs.iter().filter(|s| s.key == ky).filter_map(|s| s.base.as_ref()) {
-                  if !Arc::ptr_eq(&b.0, p) && !pairs.iter().any(|(h, s)| Arc::ptr_eq(&h.0, &b.0) && h.1 == b.1 && *s == short) { pairs.push((b.clone(), short)) }
+                  if !Arc::ptr_eq(&b.0, p) && !pairs.iter().any(|(h, s)| Arc::ptr_eq(&h.0, &b.0) && h.1 == b.1 && *s == form) { pairs.push((b.clone(), form)) }
               }
           } }
-        pairs.into_iter().filter_map(|(from, short)| {
+        pairs.into_iter().filter_map(|(from, form)| {
             let had = from.0.solid.as_ref().filter(|h| h.d != so.d)?;
-            let frame = crate::wire::bytepatch::model(ky, &model_frame(ky, had, from.1), &model_frame(ky, so, short))?;
-            Some(ModelPatch { from, short, frame })
+            let (new, sent) = self.packed.frame(ky, p, so, form);
+            let frame = crate::wire::bytepatch::model(ky, &self.packed.frame(ky, &from.0, had, from.1).0, &new)?;
+            Some(ModelPatch { from, form, sent, frame })
         }).collect()
     }
     /// Publish `p` to watchers of `ky` only if `expected_gen` still matches `Src::read_gen` under `self.st`.
     /// Prevents a late-finishing older render from ever overwriting a newer revision on the client.
     fn send_to_gen(self: &Arc<Self>, hub: &Arc<Hub>, ky: &str, p: &Arc<Plot>, only: Option<u64>, expected_gen: Option<u64>) -> bool {
+        self.pack_for(ky, p, only);
         let patches = self.model_patches(ky, p, only);
         let (mut gone, mut late) = (vec![], vec![]);
         { let mut st = self.st.lock().unwrap();
@@ -706,18 +762,19 @@ impl Plots {
               drop(st);
               return self.send_to_gen(hub, ky, &newer, only, None);
           }
-          let State { subs, places, patches: takes, .. } = &mut *st;
+          let State { subs, places, patches: takes, packs, .. } = &mut *st;
           for (client, subs) in subs.iter_mut() {
               if only.map_or(false, |o| o != *client) { continue }
               for sub in subs.iter_mut().filter(|s| s.key == ky) {
                   let got = if let Some(so) = &p.solid { // Pv.send.solid
-                      let same = so.d == sub.mesh || (sub.kept != 0 && plot::mesh_id(&so.d) == sub.kept); // sent already, or the client's cached model is this one
-                      let short = places.contains(client);
-                      let patch = sub.base.as_ref().filter(|_| takes.contains(client)).and_then(|b| patches.iter().find(|m| Arc::ptr_eq(&m.from.0, &b.0) && m.from.1 == b.1 && m.short == short));
-                      let got = if same { Pushed::Sent } else { hub.push_view(*client, patch.map_or_else(|| model_frame(ky, so, short), |m| m.frame.clone())) };
+                      let same = sub.mesh.as_ref().is_some_and(|prev| Arc::ptr_eq(prev, p) || prev.solid.as_ref().is_some_and(|s| s.d == so.d)) || (sub.kept != 0 && plot::mesh_id(&so.d) == sub.kept); // sent already, or the client's cached model is this one
+                      let form = Form { short: places.contains(client), pack: packs.contains(client) };
+                      let patch = sub.base.as_ref().filter(|_| takes.contains(client)).and_then(|b| patches.iter().find(|m| Arc::ptr_eq(&m.from.0, &b.0) && m.from.1 == b.1 && m.form == form));
+                      let (frame, form) = if same { (vec![], form) } else { patch.map_or_else(|| self.packed.frame(ky, p, so, form), |m| (m.frame.clone(), m.sent)) };
+                      let got = if same { Pushed::Sent } else { hub.push_view(*client, frame) };
                       if got == Pushed::Sent {
-                          if !same { sub.base = takes.contains(client).then(|| (p.clone(), short)) } // (one it had cached is no base: the hub does not have its frame)
-                          sub.mesh = so.d.clone(); sub.kept = 0;
+                          if !same { sub.base = takes.contains(client).then(|| (p.clone(), form)) } // (one it had cached is no base: the hub does not have its frame)
+                          sub.mesh = Some(p.clone()); sub.kept = 0; sub.rough = false;
                       }
                       got
                   } else {
@@ -777,14 +834,72 @@ impl Plots {
         let (mut gone, mut late) = (vec![], vec![]);
         { let mut st = self.st.lock().unwrap();
           let frames = match st.srcs.get(ky) { Some(s) if !s.parts.is_empty() => s.parts.clone(), _ => return };
-          for (client, subs) in st.subs.iter_mut() {
+          let State { subs, packs, .. } = &mut *st;
+          for (client, subs) in subs.iter_mut() {
               if only.map_or(false, |o| o != *client) { continue }
-              for sub in subs.iter_mut().filter(|s| s.key == ky && !s.late) { // (a late one: after its model)
-                  while sub.parts_at < frames.len() { match hub.push_view(*client, frames[sub.parts_at].to_vec()) { Pushed::Sent => sub.parts_at += 1, Pushed::Later => { sub.late = true; late.push(*client); break } Pushed::Gone => { gone.push(*client); break } } }
+              for sub in subs.iter_mut().filter(|s| s.key == ky && !s.late && !s.rough) { // (a late one: after its model; one with the rough picture is sent the model alone)
+                  while sub.parts_at < frames.len() { let f = &frames[sub.parts_at]; let f = packs.contains(client).then(|| self.packed.have(f, false, "")).flatten().unwrap_or_else(|| f.clone()); match hub.push_view(*client, f.to_vec()) { Pushed::Sent => sub.parts_at += 1, Pushed::Later => { sub.late = true; late.push(*client); break } Pushed::Gone => { gone.push(*client); break } } }
               }
           } }
         for c in gone { self.stop(c) }
         for c in late { self.catch_up(hub, c) }
+    }
+    /// A STEP not meshed yet, opened by a client that takes levels: its rough picture is made beside the reading and meshing (which are most
+    /// of the wait, stepfast.rs) and sent when it is ready. Not over a model on show or one the client kept: that has more detail. The flag
+    /// ends it (the model is there, or nobody looks any more).
+    fn first_picture(self: &Arc<Self>, hub: &Arc<Hub>, ky: &str, my_gen: u64, file: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        let most = { let st = self.st.lock().unwrap(); let s = st.srcs.get(ky)?;
+            if s.plot.is_some() || s.focus.is_some() { return None }
+            st.subs.iter().filter(|(_, v)| v.iter().any(|s| s.key == ky && s.mesh.is_none() && s.kept == 0)).filter_map(|(c, _)| st.levels.get(c).copied()).min()? };
+        if !std::fs::metadata(file).is_ok_and(|m| m.len() >= solidread::ROUGH_FROM && solid::fits_asked(m.len(), true, true)) { return None }
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (me, hub, ky, file, halt) = (self.clone(), hub.clone(), ky.to_string(), file.to_string(), stop.clone());
+        tokio::spawn(async move {
+            static TWO: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2); // each takes every core for a moment
+            let Ok(_turn) = TWO.acquire().await else { return };
+            let _ = tokio::task::spawn_blocking(move || {
+                let t = std::time::Instant::now();
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| solidread::rough_plot(&file, most, &halt))) {
+                    Ok(Ok(p)) if p.solid.is_some() => {
+                        let (p, n) = (Arc::new(p), t.elapsed().as_millis()); let tris = p.solid.as_ref().map_or(0, |s| s.n);
+                        me.pack_for(&ky, &p, None);
+                        if me.send_rough(&hub, &ky, &p, None, Some(my_gen)) { eprintln!("step: a rough picture of {tris} triangles in {n} ms") }
+                    }
+                    Ok(Ok(_)) => {} Ok(Err(why)) => if why != "stopped" { eprintln!("step: no rough picture: {why}") }, Err(_) => eprintln!("step: no rough picture: its reader failed"),
+                }
+            }).await;
+        });
+        Some(stop)
+    }
+    /// The rough picture to each watcher of `key` (or just `only`) that takes levels and shows nothing of it yet; whether it may still go out:
+    /// never once the model is there, or parts of it are, nor for an older read (`gen`).
+    fn send_rough(self: &Arc<Self>, hub: &Arc<Hub>, ky: &str, p: &Arc<Plot>, only: Option<u64>, gen: Option<u64>) -> bool {
+        let Some(so) = &p.solid else { return false };
+        let mut st = self.st.lock().unwrap(); let State { srcs, subs, levels, places, packs, .. } = &mut *st;
+        let Some(s) = srcs.get_mut(ky) else { return false };
+        if s.plot.is_some() || !s.busy || !s.parts.is_empty() && s.rough.is_none() || gen.is_some_and(|g| g != s.read_gen) { return false }
+        s.rough = Some(p.clone());
+        for (client, subs) in subs.iter_mut().filter(|(c, _)| only.is_none_or(|o| o == **c) && levels.contains_key(c)) {
+            for sub in subs.iter_mut().filter(|s| s.key == ky && s.mesh.is_none() && s.kept == 0 && !s.late && (gen.is_some() || !s.rough)) { // (a changed file's over the last one's)
+                let (frame, _) = self.packed.frame(ky, p, so, Form { short: places.contains(client), pack: packs.contains(client) });
+                // (a client with no room for it, or gone: the model is what it gets)
+                sub.rough = hub.push_view(*client, plot::rough_frame(&frame)) == Pushed::Sent;
+            }
+        }
+        true
+    }
+    /// Sets `stop` once nobody has watched `key` for LEFT_ALONE (a sixth of it when another model waits); ends when `done` drops.
+    fn stop_when_left(self: &Arc<Self>, ky: &str, stop: &Arc<std::sync::atomic::AtomicBool>, done: tokio::sync::oneshot::Receiver<()>) {
+        let (me, ky, stop) = (self.clone(), ky.to_string(), stop.clone());
+        tokio::spawn(async move {
+            let look = async { let mut left: Option<std::time::Instant> = None; loop {
+                tokio::time::sleep(LEFT_ALONE / 12).await;
+                if me.st.lock().unwrap().subs.values().flatten().any(|s| s.key == ky) { left = None; continue }
+                let most = if me.queued.load(std::sync::atomic::Ordering::Relaxed) > 0 { LEFT_ALONE / 6 } else { LEFT_ALONE };
+                if left.get_or_insert_with(std::time::Instant::now).elapsed() >= most { return }
+            } };
+            tokio::select! { _ = done => {} _ = look => stop.store(true, std::sync::atomic::Ordering::Relaxed) }
+        });
     }
     /// A STEP's parts stream (`run_native`): a new flag on the source (an older stream of it stops), its held part frames gone.
     fn step_stream(&self, ky: &str) -> Arc<std::sync::atomic::AtomicBool> {
@@ -799,10 +914,11 @@ impl Plots {
     }
     /// One frame of a STEP's stream onto its source and out to its watchers at once, in order; nothing once the stream is stopped.
     fn stream_frame(self: &Arc<Self>, hub: &Arc<Hub>, ky: &str, stop: &std::sync::atomic::AtomicBool, frame: Vec<u8>) {
+        let frame = Arc::new(frame); self.pack_part(&frame);
         { let mut st = self.st.lock().unwrap();
           if stop.load(std::sync::atomic::Ordering::Relaxed) { return } // checked under the lock that ends it: no frame lands after the model
           let Some(s) = st.srcs.get_mut(ky) else { return };
-          s.parts.push(Arc::new(frame)); }
+          s.parts.push(frame); }
         self.sync_parts(hub, ky, None)
     }
     /// The end of a STEP's stream, before its model goes out: the stream stops and its frames go, so a watcher that comes later gets
@@ -817,7 +933,7 @@ impl Plots {
     }
     /// kicad.refine: a client zoomed in on a STEP it watches, around `at` (the model's millimetres) within `r`. The source is read again
     /// with its solids in that box meshed finer, and the finer model replaces the one on show (same key); a box already refined, or within
-    /// the one refined, asks nothing. Err: not a STEP this client watches.
+    /// the one refined and not much smaller, asks nothing. Err: not a STEP this client watches.
     pub fn refine(self: &Arc<Self>, hub: &Arc<Hub>, client: u64, ky: &str, at: [f64; 3], r: f64) -> Result<bool, &'static str> {
         let b = focus_box(at, r);
         { let mut st = self.st.lock().unwrap();
@@ -825,11 +941,20 @@ impl Plots {
           let Some(s) = st.srcs.get_mut(ky) else { return Err("that model is not on show here") };
           if !solid_kind(s.kind) || !solidread::is_step(&s.file) || is_version(&s.file) { return Err("only a STEP part is refined") }
           // FreeCAD meshes a whole file one way: only the native mesher refines a region
-          if !matches!(stepglb::machine(&self.home).first(), Some(stepglb::Mesher::Step2glb(_))) { return Err("refining needs backplane-step2glb beside the hub") }
-          if s.focus.map_or(false, |f| within(b, f)) { return Ok(false) }
+          if !matches!(self.meshers().first(), Some(stepglb::Mesher::Step2glb(_))) { return Err("refining needs backplane-step2glb beside the hub") }
+          let wide = |b: [f64; 6]| (0..3).map(|k| b[k + 3] - b[k]).fold(0.0, f64::max);
+          if s.focus.map_or(false, |f| within(b, f) && wide(b) * 2.0 > wide(f)) { return Ok(false) }
           s.focus = Some(b); }
         self.read(hub, ky);
         Ok(true)
+    }
+    /// The finer model asked for cannot be had: a later read is as at rest. One is due now when no model is on show yet, or the file is
+    /// another than the one shown.
+    fn unfocus(&self, ky: &str, tried: Option<[f64; 6]>) {
+        let mut st = self.st.lock().unwrap(); let Some(s) = st.srcs.get_mut(ky) else { return };
+        if s.focus != tried { return } // another place was asked for meanwhile: that one is read next
+        s.focus = None;
+        if s.plot.is_none() || s.stamp.as_ref() != Some(&stamp(&s.file)) { s.again = true }
     }
     /// kicad.big: a client asked for a 3D model it watches that was refused for its size ("Load it anyway"). The source is read again up to
     /// `solid::MOST_ASKED`, and stays so while it is watched. Ok(false): it was asked for already. Err: not a 3D model this client watches.
@@ -861,10 +986,11 @@ impl Plots {
             let tools = stepglb::machine(&home);
             let cache = pcb3d::models::Cache::standard();
             let emit = |f: Vec<u8>| {
+                let f = Arc::new(f); me.pack_part(&f);
                 { let mut st = me.st.lock().unwrap();
                   if stop.load(std::sync::atomic::Ordering::Relaxed) { return } // checked under the lock that replaces it: no frame of an old stream lands after a new one starts
                   let Some(s) = st.srcs.get_mut(&ky) else { return };
-                  s.parts.push(Arc::new(f)); }
+                  s.parts.push(f); }
                 let (me, hub, ky) = (me.clone(), hub.clone(), ky.clone());
                 rt.spawn(async move { me.sync_parts(&hub, &ky, None) });
             };
@@ -1005,73 +1131,104 @@ impl Plots {
         }).await.ok()
     }
 
+    /// The tools that mesh a STEP on this machine.
+    fn meshers(&self) -> Vec<stepglb::Mesher> {
+        #[cfg(test)] if let Some(t) = self.tools.lock().unwrap().clone() { return t }
+        stepglb::machine(&self.home)
+    }
     fn read(self: &Arc<Self>, hub: &Arc<Hub>, ky: &str) {
-        let (kind, root, file, asked, my_gen) = { let mut st = self.st.lock().unwrap(); let Some(s) = st.srcs.get_mut(ky) else { return }; if s.busy { s.again = true; return } s.busy = true; s.read_gen = s.read_gen.wrapping_add(1); (s.kind, s.root.clone(), s.file.clone(), s.asked, s.read_gen) };
+        let (kind, root, file, asked, my_gen) = { let mut st = self.st.lock().unwrap(); let Some(s) = st.srcs.get_mut(ky) else { return }; if s.busy { s.again = true; return } s.busy = true; s.rough = None; s.read_gen = s.read_gen.wrapping_add(1); (s.kind, s.root.clone(), s.file.clone(), s.asked, s.read_gen) };
         let (me, hub, ky) = (self.clone(), hub.clone(), ky.to_string());
         tokio::spawn(async move {
             // its folder first: a read in one that does not answer would keep one of the few readers' places. The next poll that finds it there reads it
             if let (false, Err(s)) = (root.is_empty(), if root.is_empty() { Ok(true) } else { crate::files::reach::ask(&root).await }) { me.unanswered(&hub, &ky, my_gen, &s.to_string()); return }
             let t0 = std::time::Instant::now();
             let solid3 = solid_kind(kind);
-            let about = if solid3 { me.st.lock().unwrap().took.get(&file).copied().unwrap_or_else(|| first_estimate(kind, &file, &stepglb::machine(&me.home))) } else { 0 };
+            let about = if solid3 {
+                let previous = me.st.lock().unwrap().took.get(&file).copied();
+                previous.unwrap_or_else(|| if solidread::is_step(&file) { first_estimate(kind, &file, &me.meshers()) } else { 0 })
+            } else { 0 };
             let say = |text: &str| if solid3 { me.stage(&hub, &ky, text, t0.elapsed().as_millis() as u64, about) };
             // Separate 2D (`readers`: schematics, boards, Gerbers) from 3D/Mech (`solid_readers` + `solid`)
             // so slow STEP/SolidCraft conversions never head-of-line block instant 2D schematic/board loads.
             let native3d = solid3 && !file.starts_with("diff\n") && (is_altium_board(&file) || (file.ends_with(".kicad_pcb") && Self::board3d_native(&hub).await));
-            let known = if solid3 && !native3d { solidread::known(kind, &file) } else { 0 };
+            // Converted CAD uses a content hash, so a board cache lookup cannot find its GLB.
+            let cad = solid3 && !native3d && !is_version(&file) && solidread::is_other_cad(&file);
+            let known = if solid3 && !native3d && !cad { solidread::known(kind, &file) } else { 0 };
             let fits = solid::fits_asked(known, solidread::is_step(&file), asked);
+            // before the wait for the mesher: what it makes does not need it
+            let first = if solid3 && known == 0 && fits && solidread::is_step(&file) && !is_version(&file) { me.first_picture(&hub, &ky, my_gen, &file) } else { None };
             let _one = if solid3 && !native3d && fits {
-                let g = match me.solid.try_lock() { Ok(g) => g, Err(_) => { say("Waiting for another 3D model to finish…"); me.solid.lock().await } };
+                let g = match me.solid.try_lock() { Ok(g) => g, Err(_) => { say("Waiting for another 3D model to finish…"); me.queued.fetch_add(1, std::sync::atomic::Ordering::Relaxed); let g = me.solid.lock().await; me.queued.fetch_sub(1, std::sync::atomic::Ordering::Relaxed); g } };
                 Some(g)
             } else { None };
             let pool = if solid3 { &me.solid_readers } else { &me.readers };
             if solid3 && pool.available_permits() == 0 { say("Waiting for another drawing to finish…") }
             let _slot = pool.acquire().await.ok();
-            if solid3 { say(&stage_text(kind, &file, native3d, known > 0, &stepglb::machine(&me.home))) }
+            if solid3 {
+                let tools = if known == 0 && solidread::is_step(&file) { me.meshers() } else { vec![] };
+                say(&stage_text(kind, &file, native3d, known > 0, &tools))
+            }
             let circuit = super::tscircuit::is_source(&file);
             let circuit_stamp = || {
                 let r = PathBuf::from(&root);
                 async move { Stamp { rev: tokio::task::spawn_blocking(move || super::tscircuit_inputs::revision(&r)).await.unwrap_or_default(), ok: true } }
             };
             if circuit { tokio::time::sleep(Duration::from_millis(POLL_MS)).await; }
-            let before = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_apart(&file, &root).await };
-            // a newer save: the background 3D of the older one is of no use, and gives way to this picture
-            if matches!(kind, 0 | plotgen::NETCOLOR) && !is_version(&file) {
-                let rev = stamp_apart(&file, "").await.rev; let st = me.st.lock().unwrap();
-                if st.prewarmed.get(&file).is_none_or(|p| p.0 != rev) { if let Some(w) = st.warming.get(&file) { w.store(true, std::sync::atomic::Ordering::Relaxed) } }
-            }
             let mut parts = None;
-            // a live board's plot on show and the content it was made from; not when its info file is gone (a full read writes that again)
-            let board = kind == 0 && plotread::is_live_board(&file);
-            let had = if board { let st = me.st.lock().unwrap(); st.srcs.get(&ky).filter(|s| s.index.is_some() || me.infos(&ky).is_file()).and_then(|s| Some((s.made_of?, s.plot.clone()?))) } else { None };
             let (mut sum, mut kept) = (None, None);
-            let out = if super::tscircuit::is_source(&file) {
-                let cli = crate::update::tsci::prepare(&hub, &root).await;
-                match super::tscircuit::artifact(&me.home, &root, &file, &before.rev, kind, &cli).await {
-                    Ok(path) if kind == 1 => {
-                        tokio::task::spawn_blocking(move || -> Result<_, String> {
-                            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-                            let forms = super::sexpr::forms(&bytes).ok_or("Invalid compiled schematic")?;
-                            let mut items = plotgen::sch_items(&forms);
-                            items.retain(|item| item.key != "page" && item.layer != 0);
-                            Ok(plotgen::items_plot(items, 1))
-                        }).await.ok().map(|result| match result {
-                            Ok((plot, info)) => (0, info, Some(plot)),
-                            Err(error) => (3, error, None),
-                        })
-                    }
-                    Ok(path) => me.run_native(&hub, kind, &root, &path.to_string_lossy(), &ky, asked).await,
-                    Err(error) => Some((3, error, None)),
+            // Direct GLBs also need no export or STEP refinement. Keep the size
+            // refusal and saved-version paths below, as for other solid reads.
+            let glb = solid3 && !native3d && !is_version(&file) && file.to_ascii_lowercase().ends_with(".glb");
+            let (before, out, after) = if fits && (cad || glb) {
+                let (f, dir, infos) = (file.clone(), root.clone(), me.infos(&ky));
+                crate::files::reach::blocking(move || stamped_read(&f, &dir, || {
+                    let read = || solidread::read_streaming(kind, &f, "", &[], &infos.to_string_lossy(), None, asked, None);
+                    Some(match std::panic::catch_unwind(read) {
+                        Ok(g) => (g.code, g.text, g.plot),
+                        Err(_) => (3, plotgen::UNREAD.to_string(), None),
+                    })
+                })).await
+            } else {
+                let before = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_apart(&file, &root).await };
+                // a newer save: the background 3D of the older one is of no use, and gives way to this picture
+                if matches!(kind, 0 | plotgen::NETCOLOR) && !is_version(&file) {
+                    let rev = stamp_apart(&file, "").await.rev; let st = me.st.lock().unwrap();
+                    if st.prewarmed.get(&file).is_none_or(|p| p.0 != rev) { if let Some(w) = st.warming.get(&file) { w.store(true, std::sync::atomic::Ordering::Relaxed) } }
                 }
-            } else if native3d { me.run_board3d(&hub, kind, &file, &ky).await.map(|r| match r { Ok((p, plan)) => { parts = plan; (0, String::new(), Some(p)) } Err(e) => (3, e, None) }) }
-                else if !fits { Some((3, solid::big_for(known, solidread::is_step(&file), asked), None)) }
-                else if board { me.run_board(&file, had.as_ref().map(|h| h.0)).await.map(|(s, same, r)| { sum = s; if same { kept = had.map(|h| h.1) } r }) }
-                else { me.run_native(&hub, kind, &root, &file, &ky, asked).await };
-            let after = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_apart(&file, &root).await };
+                // a live board's plot on show and the content it was made from; not when its info file is gone (a full read writes that again)
+                let board = kind == 0 && plotread::is_live_board(&file);
+                let had = if board { let st = me.st.lock().unwrap(); st.srcs.get(&ky).filter(|s| s.index.is_some() || me.infos(&ky).is_file()).and_then(|s| Some((s.made_of?, s.plot.clone()?))) } else { None };
+                let out = if super::tscircuit::is_source(&file) {
+                    let cli = crate::update::tsci::prepare(&hub, &root).await;
+                    match super::tscircuit::artifact(&me.home, &root, &file, &before.rev, kind, &cli).await {
+                        Ok(path) if kind == 1 => {
+                            tokio::task::spawn_blocking(move || -> Result<_, String> {
+                                let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+                                let forms = super::sexpr::forms(&bytes).ok_or("Invalid compiled schematic")?;
+                                let mut items = plotgen::sch_items(&forms);
+                                items.retain(|item| item.key != "page" && item.layer != 0);
+                                Ok(plotgen::items_plot(items, 1))
+                            }).await.ok().map(|result| match result {
+                                Ok((plot, info)) => (0, info, Some(Arc::new(plot))),
+                                Err(error) => (3, error, None),
+                            })
+                        }
+                        Ok(path) => me.run_native(&hub, kind, &root, &path.to_string_lossy(), &ky, asked).await,
+                        Err(error) => Some((3, error, None)),
+                    }
+                } else if native3d { me.run_board3d(&hub, kind, &file, &ky).await.map(|r| match r { Ok((p, plan)) => { parts = plan; (0, String::new(), Some(Arc::new(p))) } Err(e) => (3, e, None) }) }
+                    else if !fits { Some((3, solid::big_for(known, solidread::is_step(&file), asked), None)) }
+                    else if board { me.run_board(&file, had.as_ref().map(|h| h.0)).await.map(|(s, same, r)| { sum = s; if same { kept = had.map(|h| h.1) } (r.0, r.1, r.2.map(Arc::new)) }) }
+                    else { me.run_native(&hub, kind, &root, &file, &ky, asked).await };
+                let after = if circuit { circuit_stamp().await } else if is_version(&file) { Stamp::default() } else { stamp_apart(&file, &root).await };
+                (before, out, after)
+            };
             let (code, text, made) = match out { Some((c, t, m)) => if before != after { (2, String::new(), None) } else { (c, t, m) }, None => (1, "cannot run the plot reader".into(), None) };
+            if let Some(f) = first { f.store(true, std::sync::atomic::Ordering::Relaxed) }
             // a 2D reader in this process gives its info text with the plot: shown first, written after (write_index)
             let (index, text) = if code == 0 && made.is_some() && !solid3 { (Some(Arc::new(text)), String::new()) } else { (None, text) };
-            let mut plot = if code == 0 { kept.or_else(|| made.map(Arc::new)) } else { None };
+            let mut plot = if code == 0 { kept.or(made) } else { None };
             // Keep `s.busy = true` across publication (`send_to_gen` + `revision_gen`) so no concurrent reader can
             // race into publication and reorder frames; also verify `s.read_gen == my_gen` under `self.st`.
             let stale = { let mut st = me.st.lock().unwrap();
@@ -1090,8 +1247,9 @@ impl Plots {
                               previous
                           });
                       }
+                      if code == LEFT { s.stamp = None; s.plot = None } // the next to open it reads it, and is shown nothing older
                       if let Some(p) = &plot {
-                          s.plot = Some(p.clone());
+                          s.plot = Some(p.clone()); s.rough = None;
                           if let Some(t) = &index { s.index = Some(t.clone()) }
                           // An unchanged drawing can gain or lose a compile diagnostic.
                           if circuit && (had_warning || p.warn) {
@@ -1112,6 +1270,7 @@ impl Plots {
                 }
                 match (&plot, code) {
                     (Some(p), _) => {
+                        if solid3 && !me.st.lock().unwrap().packs.is_empty() { let (me, ky, p) = (me.clone(), ky.clone(), p.clone()); let _ = tokio::task::spawn_blocking(move || me.pack_for(&ky, &p, None)).await; } // packed off the runtime's threads
                         me.step_stream_end(&ky); // a STEP's streamed parts: the model replaces them, and no part of them comes after it
                         if me.send_to_gen(&hub, &ky, p, None, Some(my_gen)) {
                             me.revision_gen(&hub, &ky, None, Some(my_gen));
@@ -1119,6 +1278,7 @@ impl Plots {
                         }
                         if index.is_some() { me.write_index(&ky) }
                     }
+                    (None, LEFT) => {} // closed while it was meshed: nobody is told, and the next to open it reads it again
                     (None, 0 | 2) => {} // half written or read again: the next poll sees the file change
                     (None, _) => { // Pv.fail: every watcher told why, and holding nothing
                         let why: String = text.trim().chars().take(200).collect();
@@ -1128,7 +1288,7 @@ impl Plots {
                         if solid3 && !asked && solid::is_big(&why) { frame["big"] = json!(true) }
                         let mut st = me.st.lock().unwrap(); let mut gone = vec![];
                         if st.srcs.get(&ky).is_some_and(|s| s.read_gen == my_gen) {
-                            for (c, subs) in st.subs.iter_mut() { for s in subs.iter_mut().filter(|s| s.key == ky) { s.held.clear(); s.plot_id = 0; s.fresh = true; s.kept_chunks.clear(); if !hub.push(*c, frame.clone()) { gone.push(*c) } } }
+                            for (c, subs) in st.subs.iter_mut() { for s in subs.iter_mut().filter(|s| s.key == ky) { s.held.clear(); s.plot_id = 0; s.fresh = true; s.kept_chunks.clear(); let mut frame = frame.clone(); if s.rough { frame["rough"] = json!(true) } /* what it shows stays the rough picture */ if !hub.push(*c, frame) { gone.push(*c) } } }
                         }
                         drop(st); for c in gone { me.stop(c) } }
                 }
@@ -1138,7 +1298,8 @@ impl Plots {
             let again = { let mut st = me.st.lock().unwrap();
               if let Some(s) = st.srcs.get_mut(&ky) {
                   if s.read_gen == my_gen { s.busy = false; }
-                  std::mem::take(&mut s.again)
+                  // opened again just as its meshing was stopped
+                  std::mem::take(&mut s.again) || code == LEFT && st.subs.values().flatten().any(|s| s.key == ky)
               } else { false } };
             if again { me.read(&hub, &ky) }
             me.pay_warm(&hub, &file, code == 2);
@@ -1161,22 +1322,29 @@ impl Plots {
     fn still_away(&self, client: u64, n: u64) -> bool { self.st.lock().unwrap().away.get(&client) == Some(&n) }
     /// Read a plot in process and return its status, info text or error
     /// message. A panic in a reader is an unread file, never the hub's end; a big file's memory goes back when it is done.
-    async fn run_native(self: &Arc<Self>, hub: &Arc<Hub>, kind: u32, root: &str, file: &str, ky: &str, asked: bool) -> Option<(i32, String, Option<Plot>)> {
+    async fn run_native(self: &Arc<Self>, hub: &Arc<Hub>, kind: u32, root: &str, file: &str, ky: &str, asked: bool) -> Option<(i32, String, Option<Arc<Plot>>)> {
         let f = file.to_string();
         if solid_kind(kind) {
             let infos = self.infos(ky);
             let assembly = solidread::is_assembly(file);
             if let Some(no) = assembly.then(|| solidread::assembly_refusal(root, file)).flatten() { return Some((3, no, None)) }
-            let (cli, home) = (if assembly { super::ipc::assembly_cli(hub).await } else { super::ipc::runtime(hub).await.cli }, self.home.clone());
+            // Only board exports need KiCad. Direct models should not probe
+            // the installed board runtime and FreeCAD on every reopen.
+            let step = solidread::is_step(file);
+            let cli = if assembly { super::ipc::assembly_cli(hub).await }
+                else if step || solidread::is_other_cad(file) || file.to_ascii_lowercase().ends_with(".glb") { String::new() }
+                else { super::ipc::runtime(hub).await.cli };
             // a STEP not meshed yet streams: its parts go out as they are meshed, its whole model after them replaces them. A refined one
             // (zoomed in on) does not: the model on show stays until the finer one replaces it
             let focus = self.st.lock().unwrap().srcs.get(ky).and_then(|s| s.focus);
             let stream = (focus.is_none() && solidread::is_step(file) && !is_version(file) && solidread::known(kind, file) == 0).then(|| self.step_stream(ky));
+            let halt = Arc::new(std::sync::atomic::AtomicBool::new(false)); let (_done, done) = tokio::sync::oneshot::channel();
+            if step && !is_version(file) { self.stop_when_left(ky, &halt, done) }
             let (me, hub, ky) = (self.clone(), hub.clone(), ky.to_string());
             return tokio::task::spawn_blocking(move || {
                 let i = infos.to_string_lossy().into_owned();
-                let tools = stepglb::machine(&home);
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match &stream {
+                let tools = if step || assembly { me.meshers() } else { vec![] };
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stepglb::until(&halt, || match &stream {
                     Some(stop) => {
                         let rev = stamp(&f).rev; let (mut done, mut n) = (0u32, 0u32);
                         let emit = |frame: Vec<u8>| me.stream_frame(&hub, &ky, stop, frame);
@@ -1196,17 +1364,19 @@ impl Plots {
                         solidread::read_streaming(kind, &f, &cli, &tools, &i, None, asked, Some(&mut on))
                     }
                     None => solidread::read_streaming(kind, &f, &cli, &tools, &i, focus, asked, None),
-                }));
-                let o = match r { Ok(g) => (g.code, g.text, g.plot), Err(_) => (3, plotgen::UNREAD.to_string(), None) };
-                #[cfg(all(target_os = "linux", target_env = "gnu"))] unsafe { libc::malloc_trim(0); }
-                o
+                })));
+                // could not be meshed finer, or not within what a model goes out with (all of it would be coarser than at rest): the model
+                // on show stays
+                let failed = match &r { Ok(g) => g.plot.is_none(), Err(_) => true };
+                if focus.is_some() && failed && !halt.load(std::sync::atomic::Ordering::Relaxed) { me.unfocus(&ky, focus); return (2, String::new(), None) }
+                match r { Ok(g) if g.plot.is_none() && halt.load(std::sync::atomic::Ordering::Relaxed) => (LEFT, String::new(), None), Ok(g) => (g.code, g.text, g.plot), Err(_) => (3, plotgen::UNREAD.to_string(), None) }
             }).await.ok()
         }
         let root = (!root.is_empty()).then(|| std::path::PathBuf::from(root));
         tokio::task::spawn_blocking(move || {
             let r = std::panic::catch_unwind(|| plotread::read_in(kind, &f, root.as_deref()));
             let o = match r {
-                Ok(plotgen::Read::Plot(p, t)) => (0, t, Some(*p)),
+                Ok(plotgen::Read::Plot(p, t)) => (0, t, Some(Arc::from(p))),
                 Ok(plotgen::Read::Half) => (2, String::new(), None),
                 Ok(plotgen::Read::Fail(m)) => (3, m, None),
                 Err(_) => (3, plotgen::UNREAD.to_string(), None),
@@ -1265,7 +1435,7 @@ impl Plots {
             { let mut st = self.st.lock().unwrap();
               // clients that went away
               let gone: Vec<u64> = st.subs.keys().chain(st.waiting.keys()).copied().filter(|c| !hub.is_attached(*c)).collect();
-              for c in gone { st.subs.remove(&c); st.left.remove(&c); st.sets.remove(&c); st.sheet_sent.retain(|(cl, _), _| *cl != c); st.waiting.remove(&c); }
+              for c in gone { st.subs.remove(&c); st.left.remove(&c); st.sets.remove(&c); st.levels.remove(&c); st.sheet_sent.retain(|(cl, _), _| *cl != c); st.waiting.remove(&c); }
               self.gc(&mut st);
               if st.subs.is_empty() && st.waiting.is_empty() { st.polling = false; return }
               let watched: std::collections::HashSet<String> = st.subs.values().flatten().map(|s| s.key.clone()).collect();
@@ -1684,6 +1854,18 @@ impl RpcHandler for KicadRpc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn a_save_during_a_standalone_model_read_changes_its_stamp() {
+        let d = crate::plat::tmp::dir("cad-read");
+        let f = d.join("part.sc");
+        std::fs::write(&f, "first").unwrap();
+        let (before, _, after) = stamped_read(&f.to_string_lossy(), &d.to_string_lossy(), || std::fs::write(&f, "updated").unwrap());
+        assert_ne!(before, after);
+        let (next, _, unchanged) = stamped_read(&f.to_string_lossy(), &d.to_string_lossy(), || ());
+        assert_eq!(after, next);
+        assert_eq!(next, unchanged);
+        assert_eq!(stage_text(2, "part.sc", false, false, &[]), "Reading part.sc…");
+    }
+
     /// A person opens the Schematic view of a new, empty project and an agent then makes the schematic: the view said "No schematic in
     /// this project yet" and stayed so until it was closed and opened again. The view now waits, and the drawing arrives by itself.
     #[tokio::test] async fn a_view_opened_before_the_projects_first_schematic_gets_it_when_it_appears() {
@@ -1823,7 +2005,7 @@ mod tests {
         let so = plot::Solid { n, b: plot::mesh_box(n, &d).unwrap(), d, faces, without: "", short: Some(Box::new(short.clone())) };
         let p = Arc::new(solid::plot(Some(so.clone())));
         let (mut old, mut new) = (hub.attach(7), hub.attach(8));
-        let sub = |kept| Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None };
+        let sub = |kept| Sub { key: ky.clone(), held: vec![], mesh: None, fresh: true, plot_id: 0, kept, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None, rough: false };
         let watch = |kept| { let mut st = plots.st.lock().unwrap(); for c in [7, 8] { st.subs.insert(c, vec![sub(kept)]); } };
         let raw = |out: &mut crate::hub::Outbox| { let mut v = vec![]; while let Ok(o) = out.try_recv() { if let Out::Raw(b) = o { v.push(b.to_vec()) } } v };
         plots.takes_places(7, &json!({})); plots.takes_places(8, &json!({"places": true}));
@@ -1843,6 +2025,56 @@ mod tests {
         plots.takes_places(8, &json!({"places": true})); plots.stop(8);
         assert!(plots.st.lock().unwrap().places.is_empty(), "nothing kept of a client that left");
     }
+    /// A client that reads packed meshes is sent the model and its parts so, one that does not as before; a change of it is a patch between
+    /// packed frames, and one whose mesh does not pack goes as it is.
+    #[tokio::test] async fn a_client_that_reads_packed_meshes_is_sent_them() {
+        use crate::{hub::{Cfg, Out}, presenter::Canned};
+        let home = crate::plat::tmp::dir("packs");
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.15.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let plots = Plots::new(&home); let ky = "2|/p/mech/plate.step|".to_string();
+        let model = |bump: usize| {
+            let h = |i: usize, j: usize| if (i, j) == (bump, bump) { 0.002 } else { ((i * 7919 + j * 104729) % 97) as f32 * 1e-5 }; let at = |i: usize, j: usize| [i as f32 * 0.001, h(i, j), j as f32 * 0.0013];
+            let ts: Vec<_> = (0..40).flat_map(|j| (0..40).flat_map(move |i| [[(i, j), (i + 1, j), (i + 1, j + 1)], [(i, j), (i + 1, j + 1), (i, j + 1)]])).map(|t| { let [a, b, c] = t.map(|(i, j)| at(i, j)); super::super::glb::Tri3 { a, b, c, color: 7 } }).collect();
+            Arc::new(solid::plot(solid::of(&ts)))
+        };
+        let (a, b) = (model(3), model(30));
+        let whole = |p: &Arc<Plot>| plot::solid_frame(&ky, p.solid.as_ref().unwrap()); let packed = |p: &Arc<Plot>| plot::packed_frame(&whole(p)).unwrap();
+        assert!(packed(&a).len() * 2 < whole(&a).len());
+        let copy = "2|/p|/p/mech/copy.step";
+        plots.packed.model(&ky, &a, false);
+        plots.packed.model(copy, &a, false);
+        let second = plot::solid_frame(copy, a.solid.as_ref().unwrap());
+        assert_eq!(*plots.packed.have(&a, false, copy).unwrap(), plot::packed_frame(&second).unwrap());
+        assert_eq!(*plots.packed.have(&a, false, &ky).unwrap(), packed(&a));
+        let (mut old, mut new) = (hub.attach(7), hub.attach(8));
+        let raw = |out: &mut crate::hub::Outbox| { let mut v = vec![]; while let Ok(o) = out.try_recv() { if let Out::Raw(b) = o { v.push(b.to_vec()) } } v };
+        { let mut st = plots.st.lock().unwrap(); st.srcs.insert(ky.clone(), Src { kind: 2, file: "/p/mech/plate.step".into(), plot: Some(a.clone()), ..Default::default() });
+          for c in [7, 8] { st.subs.insert(c, vec![Sub { key: ky.clone(), held: vec![], mesh: None, fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None, rough: false }]); } }
+        let local = u64::MAX - 112;
+        crate::settings::signin_remote::note_local(local);
+        plots.takes_places(local, &json!({"pack": true}));
+        crate::settings::signin_remote::forget(local);
+        assert!(!plots.st.lock().unwrap().form(local).pack);
+        plots.takes_places(7, &json!({"patch": true})); plots.takes_places(8, &json!({"patch": true, "pack": true}));
+        let so = a.solid.as_ref().unwrap(); let part = plot::part_frame("2|k", "step1", so.n, &so.d, &[IDENTITY], &[], 1);
+        plots.stream_frame(&hub, &ky, &std::sync::atomic::AtomicBool::new(false), part.clone());
+        assert_eq!(raw(&mut old), [part.clone()]); assert_eq!(raw(&mut new), [plot::packed_frame(&part).unwrap()]);
+        plots.step_stream_end(&ky); plots.send_to(&hub, &ky, &a, None);
+        assert_eq!(raw(&mut old), [whole(&a)], "a client that never heard of it"); assert_eq!(raw(&mut new), [packed(&a)]);
+        plots.st.lock().unwrap().srcs.get_mut(&ky).unwrap().plot = Some(b.clone()); plots.send_to(&hub, &ky, &b, None);
+        let patch = |x: Vec<u8>, y: Vec<u8>| crate::wire::bytepatch::model(&ky, &x, &y).unwrap_or(y);
+        assert_eq!(raw(&mut old), [patch(whole(&a), whole(&b))]); assert_eq!(raw(&mut new), [patch(packed(&a), packed(&b))]);
+        let odd = Arc::new(solid::plot(Some(plot::Solid { n: 1, b: [0; 6], d: vec![3; 100_000], faces: vec![], without: "", short: None })));
+        plots.st.lock().unwrap().srcs.get_mut(&ky).unwrap().plot = Some(odd.clone()); plots.send_to(&hub, &ky, &odd, None);
+        assert_eq!(raw(&mut new), [patch(packed(&b), whole(&odd))], "not a mesh: as it is");
+        assert_eq!(plots.st.lock().unwrap().subs[&8][0].base.as_ref().unwrap().1, Form::default(), "and known to be held so");
+        assert!(plots.resync(&hub, 8, &ky)); assert_eq!(raw(&mut new), [whole(&odd)]);
+        plots.st.lock().unwrap().srcs.get_mut(&ky).unwrap().plot = Some(a.clone()); plots.send_to(&hub, &ky, &a, None);
+        assert_eq!(raw(&mut new), [patch(whole(&odd), packed(&a))]);
+        drop((a, b)); plots.stop(8);
+        assert!(plots.st.lock().unwrap().packs.is_empty(), "nothing kept of a client that left");
+    }
     /// A changed model goes as a patch of the one before to the client that takes patches, as itself to the other; a client whose patch did
     /// not fit is sent the whole on `kicad.resync`, its parts after it, and patches again from there.
     #[tokio::test] async fn a_changed_model_goes_as_a_patch_of_the_one_sent() {
@@ -1860,7 +2092,7 @@ mod tests {
         let (mut old, mut new) = (hub.attach(7), hub.attach(8));
         { let mut st = plots.st.lock().unwrap();
           st.srcs.insert(ky.clone(), Src { kind: 2, parts: vec![Arc::new(b"part".to_vec())], ..Default::default() });
-          for c in [7, 8] { st.subs.insert(c, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 1, late: false, base: None }]); } }
+          for c in [7, 8] { st.subs.insert(c, vec![Sub { key: ky.clone(), held: vec![], mesh: None, fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 1, late: false, base: None, rough: false }]); } }
         let raw = |out: &mut crate::hub::Outbox| { let mut v = vec![]; while let Ok(o) = out.try_recv() { if let Out::Raw(b) = o { v.push(b.to_vec()) } } v };
         let send = |p: &Arc<Plot>| { plots.st.lock().unwrap().srcs.get_mut(&ky).unwrap().plot = Some(p.clone()); plots.send_to(&hub, &ky, p, None); };
         plots.takes_places(7, &json!({})); plots.takes_places(8, &json!({"patch": true}));
@@ -1903,8 +2135,8 @@ mod tests {
         let plots = Plots::new(&home); let ky = "2|/p/mech/lid.step|".to_string();
         let mut out = hub.attach(7);
         { let mut st = plots.st.lock().unwrap();
-          st.srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/mech/lid.step".into(), stamp: None, busy: true, read_gen: 0, plot: None, made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false });
-          st.subs.insert(7, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None }]); }
+          st.srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/mech/lid.step".into(), stamp: None, busy: true, read_gen: 0, plot: None, made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false, rough: None });
+          st.subs.insert(7, vec![Sub { key: ky.clone(), held: vec![], mesh: None, fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None, rough: false }]); }
         let raw = |out: &mut crate::hub::Outbox| { let mut v = vec![]; while let Ok(o) = out.try_recv() { if let Out::Raw(b) = o { v.push(String::from_utf8_lossy(&b).into_owned()) } } v };
         let old = plots.step_stream(&ky);
         let stop = plots.step_stream(&ky);
@@ -1917,6 +2149,118 @@ mod tests {
         assert!(raw(&mut out).is_empty(), "nothing of the stream after its end (the model goes next)");
         assert!(plots.st.lock().unwrap().srcs[&ky].parts.is_empty(), "a later view is sent the model alone");
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A hub with one STEP past ROUGH_FROM and a stand-in mesher (`tool`, a shell script's body, `$2` the GLB it writes), watched by `who`:
+    /// each a client and what its watch says.
+    #[cfg(unix)] async fn step_hub(tag: &str, tool: &str, who: &[(u64, Value)]) -> (Arc<Hub>, Arc<Plots>, String, Vec<crate::hub::Outbox>, [crate::plat::tmp::TempDir; 2]) {
+        use crate::{hub::Cfg, presenter::Canned};
+        let (home, proj) = (crate::plat::tmp::dir(&format!("{tag}-home")), crate::plat::tmp::dir(&format!("{tag}-proj")));
+        let cfg = Cfg { home: home.to_path_buf(), version: "0.15.0".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let plots = Plots::new(&home);
+        // (its own content each time: the models cache goes by it)
+        let mut b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../test/files/fixtures/mesh/bracket.step")).unwrap();
+        b.extend(format!("\n/* {tag} {} */", std::process::id()).bytes()); b.resize(solidread::ROUGH_FROM as usize + 1, b'\n');
+        let file = proj.join("lid.step"); std::fs::write(&file, b).unwrap();
+        let exe = home.join("mesher"); crate::plat::tmp::exe(&exe, format!("#!/bin/sh\n{tool}\n"));
+        *plots.tools.lock().unwrap() = Some(vec![stepglb::Mesher::Step2glb(exe.to_string_lossy().into())]);
+        let (root, path) = (proj.to_string_lossy().into_owned(), file.to_string_lossy().into_owned());
+        let outs = who.iter().map(|(c, _)| hub.attach(*c)).collect();
+        let mut ky = String::new();
+        for (c, p) in who { plots.takes_places(*c, p); ky = plots.watch(&hub, *c, Some(2), &root, &path, "", ("", 0), false).remove(0); }
+        (hub, plots, ky, outs, [home, proj])
+    }
+    /// What a client is sent of its model until `end` says so: "rough" and "model" for the whole models, "parts", a failure's words.
+    #[cfg(unix)] async fn levels_seen(out: &mut crate::hub::Outbox, end: impl Fn(&str) -> bool) -> Vec<String> {
+        use crate::hub::Out;
+        let mut seen: Vec<String> = vec![]; let t = std::time::Instant::now();
+        let has = |b: &[u8], k: &str| b.windows(k.len()).any(|w| w == k.as_bytes());
+        while t.elapsed() < Duration::from_secs(30) {
+            let word = match out.try_recv() {
+                Ok(Out::Raw(b)) if has(&b, "fpart") || has(&b, "dpart") => "parts".to_string(),
+                Ok(Out::Raw(b)) if has(&b, "dmesh") => if b.ends_with(b"\x65level\x00") { "rough".into() } else { "model".into() },
+                Ok(Out::Value(v)) if v["none"].is_string() => if v["rough"] == true { "failed, rough stays".into() } else { "failed".into() },
+                Ok(_) => continue,
+                Err(_) => { tokio::time::sleep(Duration::from_millis(10)).await; continue }
+            };
+            let last = end(&word); seen.push(word); if last { break }
+        }
+        seen
+    }
+    /// A STEP's levels come in order, and only to a client that asked for them: the rough picture, then the model, and never the rough one
+    /// again. One that joins while the model is made has the rough picture at once.
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_step_comes_roughly_first_and_then_as_meshed() {
+        let held = crate::plat::tmp::dir("levels-glb"); let glb = held.join("m.glb"); std::fs::write(&glb, solidread::tests::two_bodies()).unwrap();
+        let ask = json!({"places": true, "levels": 9000});
+        let go = glb.with_extension("go");
+        let tool = format!("until [ -e {0} ]; do sleep 0.05; done; cp {1} \"$2\"", crate::plat::fs::script_path(&go), crate::plat::fs::script_path(&glb));
+        let (hub, plots, ky, mut outs, _dirs) = step_hub("levels", &tool, &[(7, ask.clone()), (8, json!({"places": true}))]).await;
+        assert_eq!(levels_seen(&mut outs[0], |w| w == "rough").await, ["rough"]);
+        let src = |plots: &Plots| { let st = plots.st.lock().unwrap(); let s = &st.srcs[&ky]; (s.plot.is_some(), s.rough.is_some(), s.root.clone(), s.file.clone()) };
+        let (model, rough, root, file) = src(&plots);
+        assert!(!model && rough, "nothing is measured on the rough one: the source has no model yet");
+        assert!(selection::query(&plots, 7, &ky, true, &json!({"camera_pose": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1], "min_x": -1, "max_x": 1, "min_y": -1, "max_y": 1})).await.map_or(true, |v| v["hit_bodies"].as_array().is_none_or(|a| a.is_empty())), "nor picked");
+        let mut late = hub.attach(9); plots.takes_places(9, &ask); plots.watch(&hub, 9, Some(2), &root, &file, "", ("", 0), false);
+        assert_eq!(levels_seen(&mut late, |w| w == "rough").await, ["rough"]);
+        std::fs::write(&go, "").unwrap();
+        for out in [&mut outs[0], &mut late] { assert_eq!(levels_seen(out, |w| w == "model").await, ["model"]) }
+        assert_eq!(levels_seen(&mut outs[1], |w| w == "model").await, ["model"], "a client that never heard of levels");
+        let p = { let st = plots.st.lock().unwrap(); assert!(st.srcs[&ky].rough.is_none()); st.srcs[&ky].plot.clone().unwrap() };
+        assert!(!plots.send_rough(&hub, &ky, &p, None, None), "never after the model");
+        let mut next = hub.attach(10); plots.takes_places(10, &ask); plots.watch(&hub, 10, Some(2), &root, &file, "", ("", 0), false);
+        assert_eq!(levels_seen(&mut next, |w| w == "model").await, ["model"], "a model that is there opens as it is");
+    }
+    /// The finer level fails: the client that shows the rough picture is told that it stays, the other that there is none.
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_failed_model_leaves_the_rough_picture() {
+        let (_hub, plots, ky, mut outs, _dirs) = step_hub("levelfail", "sleep 2; echo no; exit 3", &[(7, json!({"levels": 9000})), (8, json!({}))]).await;
+        assert_eq!(levels_seen(&mut outs[0], |w| w.starts_with("failed")).await, ["rough", "failed, rough stays"]);
+        assert_eq!(levels_seen(&mut outs[1], |w| w.starts_with("failed")).await, ["failed"]);
+        assert!(plots.st.lock().unwrap().srcs[&ky].plot.is_none());
+    }
+    /// Zoomed in, the finer model takes the place of the one on show; one that cannot be made, or has more triangles than a model goes out
+    /// with, leaves it there with no word, and the next place is asked for as ever.
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_finer_model_that_fails_leaves_the_one_on_show() {
+        let held = crate::plat::tmp::dir("finer-glb"); let path = |n: &str| crate::plat::fs::script_path(&held.join(n));
+        std::fs::write(held.join("m.glb"), solidread::tests::two_bodies()).unwrap(); std::fs::write(held.join("big.glb"), solidread::tests::past_most()).unwrap(); std::fs::write(held.join("finer.glb"), solidread::tests::three_bodies()).unwrap();
+        // at rest the model; then, by the turn: fails, too big, a finer one
+        let tool = format!("case \"$*\" in *--fine*) echo x >> {0}; case $(wc -l < {0}) in *1) exit 3;; *2) cp {1} \"$2\";; *) cp {3} \"$2\";; esac;; *) cp {2} \"$2\";; esac", path("turns"), path("big.glb"), path("m.glb"), path("finer.glb"));
+        let (hub, plots, ky, mut outs, _dirs) = step_hub("finer", &tool, &[(7, json!({"places": true}))]).await;
+        assert_eq!(levels_seen(&mut outs[0], |w| w == "model").await, ["model"]);
+        let src = |plots: &Plots| { let st = plots.st.lock().unwrap(); let s = &st.srcs[&ky]; (s.busy, s.focus, s.plot.clone()) };
+        soon("the model is settled", || !src(&plots).0).await;
+        let shown = src(&plots).2.unwrap();
+        for (turn, at) in [[0.0; 3], [100.0; 3]].into_iter().enumerate() {
+            assert_eq!(plots.refine(&hub, 7, &ky, at, 1.0), Ok(true));
+            soon("the finer one was tried", || { let (busy, focus, _) = src(&plots); !busy && focus.is_none() }).await;
+            assert_eq!(std::fs::read_to_string(held.join("turns")).unwrap().lines().count(), turn + 1);
+            assert!(Arc::ptr_eq(&shown, &src(&plots).2.unwrap()), "the one on show stays");
+        }
+        assert_eq!(plots.refine(&hub, 7, &ky, [200.0; 3], 1.0), Ok(true));
+        assert_eq!(levels_seen(&mut outs[0], |w| w != "parts").await, ["model"], "nothing was said of the two before");
+        soon("it is settled", || !src(&plots).0).await;
+        assert_eq!(plots.refine(&hub, 7, &ky, [200.0; 3], 0.9), Ok(false), "near enough to the one refined");
+        assert_eq!(plots.refine(&hub, 7, &ky, [200.0; 3], 0.1), Ok(true), "much closer");
+    }
+    #[cfg(unix)] async fn soon(what: &str, ok: impl Fn() -> bool) { let t = std::time::Instant::now(); while !ok() { assert!(t.elapsed() < Duration::from_secs(20), "{what}"); tokio::time::sleep(Duration::from_millis(20)).await } }
+    /// The file is closed: its mesher is stopped soon after, and the next to open it has it meshed again.
+    #[cfg(unix)] #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn closing_a_step_stops_its_meshing() {
+        let pids = crate::plat::tmp::dir("levelstop-pid"); let pid = pids.join("pid");
+        let (hub, plots, ky, mut outs, dirs) = step_hub("levelstop", &format!("echo $$ >> {}; exec sleep 60", crate::plat::fs::script_path(&pid)), &[(7, json!({"levels": 9000}))]).await;
+        assert_eq!(levels_seen(&mut outs[0], |w| w == "rough").await, ["rough"]);
+        let begun = || std::fs::read_to_string(&pid).map_or(0, |t| t.lines().count());
+        soon("meshing began", || begun() == 1).await;
+        let n: i32 = std::fs::read_to_string(&pid).unwrap().trim().parse().unwrap();
+        let t = std::time::Instant::now(); plots.stop(7);
+        soon("the mesher ended", move || unsafe { libc::kill(n, 0) } != 0).await;
+        assert!(t.elapsed() >= LEFT_ALONE && t.elapsed() < LEFT_ALONE + Duration::from_secs(10), "{:?}", t.elapsed());
+        let file = dirs[1].join("lid.step").to_string_lossy().into_owned(); let mut out = hub.attach(8); plots.takes_places(8, &json!({"levels": 9000}));
+        plots.watch(&hub, 8, Some(2), &dirs[1].to_string_lossy(), &file, "", ("", 0), false);
+        assert_eq!(levels_seen(&mut out, |w| w == "rough").await, ["rough"]);
+        soon("it is meshed again", || begun() == 2).await;
+        plots.stop(8); let _ = ky;
+        let n: i32 = std::fs::read_to_string(&pid).unwrap().lines().last().unwrap().parse().unwrap();
+        soon("and that one ends too", move || unsafe { libc::kill(n, 0) } != 0).await;
     }
 
     #[tokio::test]
@@ -1987,7 +2331,7 @@ mod tests {
         let board = key(0, "/p", "");
         let c = plot::Chunk { sig: 1, layer: 0, color: 0, alpha: 255, mode: 1, width: 1, d: vec![], info: String::new() };
         let picture = |n| Arc::new(Plot { cs: vec![c.clone(); n], b: Default::default(), thick: 1, solid: None, edge: Default::default(), note: String::new(), warn: false });
-        let sub = |k: &String| Sub { key: k.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: [plot::chunk_id(&c)].into(), with_chunk_hashes: true, parts_at: 0, late: false, base: None };
+        let sub = |k: &String| Sub { key: k.clone(), held: vec![], mesh: None, fresh: true, plot_id: 0, kept: 0, kept_chunks: [plot::chunk_id(&c)].into(), with_chunk_hashes: true, parts_at: 0, late: false, base: None, rough: false };
         {
             let mut st = plots.st.lock().unwrap();
             for client in [4,5] { st.subs.insert(client, vec![sub(&sheet), sub(&board)]); }
@@ -2028,8 +2372,8 @@ mod tests {
         let plot_v2 = Arc::new(Plot { cs: vec![plot::Chunk { sig: 222, layer: 0, color: 2, alpha: 255, mode: 1, width: 200, d: vec![4, 5, 6], info: String::new() }], b: plot::Rect::default(), thick: 1600, solid: None, edge: plot::Rect::default(), note: String::new(), warn: false });
         {
             let mut st = plots.st.lock().unwrap();
-            st.srcs.insert(ky.clone(), Src { kind: 0, root: "/p".into(), file: "/p/board.kicad_pcb".into(), stamp: Some(Stamp { rev: "rev-2".into(), ok: true }), busy: true, read_gen: 2, plot: Some(plot_v2.clone()), made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false });
-            st.subs.insert(4, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None }]);
+            st.srcs.insert(ky.clone(), Src { kind: 0, root: "/p".into(), file: "/p/board.kicad_pcb".into(), stamp: Some(Stamp { rev: "rev-2".into(), ok: true }), busy: true, read_gen: 2, plot: Some(plot_v2.clone()), made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false, rough: None });
+            st.subs.insert(4, vec![Sub { key: ky.clone(), held: vec![], mesh: None, fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None, rough: false }]);
         }
         // Forced interleaving: gen=2 publishes first, then late gen=1 attempts to publish over it.
         assert!(plots.send_to_gen(&hub, &ky, &plot_v2, None, Some(2)), "current gen=2 must publish");
@@ -2059,8 +2403,8 @@ mod tests {
         let ky = key(2, "/p", "");
         let model = |v: u8, n: usize| Arc::new(Plot { cs: vec![], b: plot::Rect::default(), thick: 1600, solid: Some(plot::Solid { n: 1, b: [0; 6], d: vec![v; n], faces: vec![], without: "", short: None }), edge: plot::Rect::default(), note: String::new(), warn: false });
         let watch = |c: u64| { let mut st = plots.st.lock().unwrap();
-            st.subs.insert(c, vec![Sub { key: ky.clone(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None }]); };
-        plots.st.lock().unwrap().srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/b.kicad_pcb".into(), stamp: Some(Stamp { rev: "r1".into(), ok: true }), busy: true, read_gen: 1, plot: None, made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false });
+            st.subs.insert(c, vec![Sub { key: ky.clone(), held: vec![], mesh: None, fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None, rough: false }]); };
+        plots.st.lock().unwrap().srcs.insert(ky.clone(), Src { kind: 2, root: "/p".into(), file: "/p/b.kicad_pcb".into(), stamp: Some(Stamp { rev: "r1".into(), ok: true }), busy: true, read_gen: 1, plot: None, made_of: None, again: false, parts: vec![], stop: None, focus: None, index: None, asked: false, rough: None });
         let show = |v: u8, n: usize| { let p = model(v, n);
             { let mut st = plots.st.lock().unwrap(); let s = st.srcs.get_mut(&ky).unwrap(); s.plot = Some(p.clone()); s.stamp = Some(Stamp { rev: format!("r{v}"), ok: true }); s.parts = vec![Arc::new(vec![100 + v; 5])]; for s in st.subs.values_mut().flatten() { s.parts_at = 0 } }
             plots.send_to_gen(&hub, &ky, &p, None, None); plots.revision(&hub, &ky, None); plots.sync_parts(&hub, &ky, None) };
@@ -2102,7 +2446,7 @@ mod tests {
             { let mut st = plots.st.lock().unwrap(); st.srcs.clear(); st.subs.clear();
               for k in &KEYS[..keys] { st.srcs.insert(k.to_string(), Src { kind: 2, busy: true, ..Default::default() }); } }
             let mut cs: Vec<C> = (0..1 + r.below(3)).map(|_| { id += 1; C { id, o: hub.attach(id), how: Reads::any(&mut r), old: Old::default(), same: Default::default(), sent: Default::default(), seen: [(0, 0, false); 2] } }).collect();
-            for c in &cs { plots.st.lock().unwrap().subs.insert(c.id, KEYS[..keys].iter().map(|k| Sub { key: k.to_string(), held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None }).collect()); }
+            for c in &cs { plots.st.lock().unwrap().subs.insert(c.id, KEYS[..keys].iter().map(|k| Sub { key: k.to_string(), held: vec![], mesh: None, fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None, rough: false }).collect()); }
             let mut newest = [(0u32, 0usize); 2]; // a view's last save and its number of parts
             for step in 0..24 {
                 if r.below(10) < 4 { // a message that must arrive
@@ -2352,7 +2696,7 @@ mod tests {
         {
             let mut st = plots.st.lock().unwrap();
             st.srcs.insert(key.clone(), Src { kind: 2, root: root.clone(), file: file.clone(), stamp: Some(before), ..Default::default() });
-            st.subs.insert(7, vec![Sub { key, held: vec![], mesh: vec![], fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None }]);
+            st.subs.insert(7, vec![Sub { key, held: vec![], mesh: None, fresh: true, plot_id: 0, kept: 0, kept_chunks: Default::default(), with_chunk_hashes: false, parts_at: 0, late: false, base: None, rough: false }]);
         }
         let quiet = silence(&root);
         let folder = dir.to_path_buf();
