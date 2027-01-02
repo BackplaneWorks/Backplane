@@ -184,11 +184,13 @@ RSYNC_RSH="$M" rsync -a --delete "$ROOT/test/e2e/ios/" "$MAC_HOST:$D/e2e/"
 RSYNC_RSH="$M" rsync -a "$H/home/token" "$MAC_HOST:$D/token"
 
 TESTS="$*"
-[ -n "$TESTS" ] || TESTS="test_phone_1_start test_phone_2_stream_links test_phone_3_keyboard_composer test_phone_4_busy_newest test_phone_5_model_picker test_phone_6_long_scroll test_phone_7_board_3d test_phone_8_notification test_phone_9_connection_loss test_phone_10_pair_read_answer_approve"
+[ -n "$TESTS" ] || TESTS="test_phone_1_start test_phone_2_stream_links test_phone_3_keyboard_composer test_phone_4_busy_newest test_phone_5_model_picker test_phone_6_long_scroll test_phone_7_board_3d test_phone_8_notification test_phone_9_connection_loss test_phone_10_pair_read_answer_approve test_phone_11_home_needs_open"
 
 APP_DIR=${APP_DIR:-$D/ios}
+APP_PATH_OVERRIDE=${APP_PATH:-}
 
-$M "$MAC_HOST" sh -s -- "$MODE" "$D" "$APP_DIR" "$DEV_UDID" "$SIM_DEVICE" "$DEV_MODEL" "$IP" "$RELAY_PORT" "$CTL_PORT" "${SKIP_BUILD:-0}" "$TESTS" <<'REMOTE'
+RC=0
+$M "$MAC_HOST" sh -s -- "$MODE" "$D" "$APP_DIR" "$DEV_UDID" "$SIM_DEVICE" "$DEV_MODEL" "$IP" "$RELAY_PORT" "$CTL_PORT" "${SKIP_BUILD:-0}" "$TESTS" "$APP_PATH_OVERRIDE" <<'REMOTE' || RC=$?
 set -eu
 MODE=$1
 D=$2
@@ -202,11 +204,12 @@ CTL_PORT=$9
 shift 9
 SKIP_BUILD=$1
 TESTS=$2
+APP_PATH_OVERRIDE=${3:-}
 
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 OUT=~/"$D"/out
 DD=~/"$D"/e2e-dd
-rm -rf "$OUT"/phone-*.json "$OUT"/phone-*.png "$OUT"/phone-*.xcresult "$OUT"/phone-*.log
+rm -rf "$OUT"/phone-*.json "$OUT"/phone-*.png "$OUT"/phone-*.xcresult "$OUT"/phone-*.log "$OUT"/att-*
 
 if [ "$MODE" = physical ]; then
   cd ~/"$APP_DIR"
@@ -217,11 +220,11 @@ if [ "$MODE" = physical ]; then
   # Dedicated test bundle ID so a Debug test build never shares the TestFlight bundle ID or its pairings.
   VERIFY_BUNDLE_ID="$BUNDLE_ID.verify"
 
-  # Ironclad fail-closed app guard: list installed apps via devicectl JSON; refuse if the list
-  # cannot be read or if BUNDLE_ID (TestFlight/existing app) is installed. No override flag; never uninstalls.
+  # Ironclad fail-closed app guard: list ALL installed apps (including TestFlight) via devicectl JSON;
+  # refuse if the list cannot be read, is empty, or contains BUNDLE_ID. No override flag; never uninstalls.
   check_phone_apps_safe() {
     af=$(mktemp /tmp/bp-apps.XXXXXX.json)
-    if ! xcrun devicectl device info apps --device "$UDID" --json-output "$af" >/dev/null 2>&1; then
+    if ! xcrun devicectl device info apps --device "$UDID" --include-all-apps --json-output "$af" </dev/null >/dev/null 2>&1; then
       rm -f "$af"
       echo "REFUSED: cannot read installed apps on $UDID; refusing physical run to protect existing apps/pairings" >&2
       exit 4
@@ -231,8 +234,8 @@ import json, sys
 data = json.load(open(sys.argv[1]))
 prod = sys.argv[2]
 apps = data.get("result", {}).get("apps")
-if not isinstance(apps, list):
-    print("REFUSED: devicectl apps JSON missing result.apps list", file=sys.stderr)
+if not isinstance(apps, list) or len(apps) == 0:
+    print("REFUSED: devicectl apps JSON missing or empty result.apps list", file=sys.stderr)
     sys.exit(4)
 for app in apps:
     bid = app.get("bundleIdentifier") or ""
@@ -248,18 +251,18 @@ PY
 
   if [ "$SKIP_BUILD" != 1 ]; then
     if [ "${SKIP_SOLIDCRAFT_WEB_BUNDLE:-0}" != 1 ]; then
-      sh ./stage-solidcraft-web.sh > "$OUT/stage.log" 2>&1 || { tail -40 "$OUT/stage.log" >&2; exit 1; }
+      sh ./stage-solidcraft-web.sh </dev/null > "$OUT/stage.log" 2>&1 || { tail -40 "$OUT/stage.log" >&2; exit 1; }
     fi
     xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
       -destination "platform=iOS,id=$UDID" -derivedDataPath build/dd -allowProvisioningUpdates \
       DEVELOPMENT_TEAM="$TEAM_ID" BASE_BUNDLE_ID="$VERIFY_BUNDLE_ID" \
       MARKETING_VERSION="${MARKETING_VERSION:-0.18.0}" \
       SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" build \
-      > "$OUT/app-build.log" 2>&1 || { tail -40 "$OUT/app-build.log" >&2; exit 1; }
+      </dev/null > "$OUT/app-build.log" 2>&1 || { tail -40 "$OUT/app-build.log" >&2; exit 1; }
     # Check 2: again right before installing.
     check_phone_apps_safe
     xcrun devicectl device install app --device "$UDID" build/dd/Build/Products/Debug-iphoneos/Backplane.app \
-      >> "$OUT/app-build.log" 2>&1 || { tail -40 "$OUT/app-build.log" >&2; exit 1; }
+      </dev/null >> "$OUT/app-build.log" 2>&1 || { tail -40 "$OUT/app-build.log" >&2; exit 1; }
   fi
 
   cd ~/"$D"/e2e
@@ -268,8 +271,10 @@ PY
     -destination "platform=iOS,id=$UDID" -derivedDataPath "$DD" \
     CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic \
     DEVELOPMENT_TEAM="$TEAM_ID" PRODUCT_BUNDLE_IDENTIFIER="$VERIFY_BUNDLE_ID.e2e" \
-    -allowProvisioningUpdates > "$OUT/e2e-build.log" 2>&1 || { tail -40 "$OUT/e2e-build.log" >&2; exit 1; }
+    -allowProvisioningUpdates </dev/null > "$OUT/e2e-build.log" 2>&1 || { tail -40 "$OUT/e2e-build.log" >&2; exit 1; }
 
+  # Demo hub token passed as value (never logged) because the physical runner cannot read Mac file paths.
+  DEMO_TOKEN=$(cat "$HOME/$D/token")
   rc=0
   for fn in $TESTS; do
     echo "=== [PHYSICAL] running $fn on $UDID ($VERIFY_BUNDLE_ID) ==="
@@ -278,9 +283,8 @@ PY
     TEST_RUNNER_APP_ID="$VERIFY_BUNDLE_ID" \
     TEST_RUNNER_HUB_HOST="$HUB_HOST" \
     TEST_RUNNER_HUB_PORT="$HUB_PORT" \
-    TEST_RUNNER_HUB_TOKEN_FILE="$HOME/$D/token" \
+    TEST_RUNNER_HUB_TOKEN="$DEMO_TOKEN" \
     TEST_RUNNER_HUB_CTL="http://$HUB_HOST:$CTL_PORT" \
-    TEST_RUNNER_OUT="$OUT" \
     xcodebuild test-without-building \
       -resultBundlePath "$OUT/$fn.xcresult" \
       -project E2E.xcodeproj -scheme BackplaneE2E -sdk iphoneos \
@@ -289,7 +293,28 @@ PY
       PRODUCT_BUNDLE_IDENTIFIER="$VERIFY_BUNDLE_ID.e2e" \
       -parallel-testing-enabled NO \
       -only-testing:"BackplaneE2E/PhoneVerify/$fn" \
-      > "$OUT/$fn.xcodebuild.log" 2>&1 || rc=1
+      </dev/null > "$OUT/$fn.xcodebuild.log" 2>&1 || rc=1
+
+    # Extract JSON and PNG XCTAttachments out of the .xcresult bundle onto the Mac.
+    if [ -d "$OUT/$fn.xcresult" ]; then
+      att_dir="$OUT/att-$fn"
+      mkdir -p "$att_dir"
+      if xcrun xcresulttool export attachments --path "$OUT/$fn.xcresult" --output-path "$att_dir" </dev/null >/dev/null 2>&1; then
+        python3 - "$att_dir" "$OUT" <<'PY' || true
+import json, os, shutil, sys
+att_dir, out_dir = sys.argv[1], sys.argv[2]
+mf = os.path.join(att_dir, "manifest.json")
+if not os.path.isfile(mf):
+    sys.exit(0)
+for entry in json.load(open(mf)):
+    for att in entry.get("attachments", []):
+        src = os.path.join(att_dir, att.get("exportedFileName", ""))
+        name = os.path.basename(att.get("suggestedHumanReadableName", ""))
+        if name.startswith("phone-") and (name.endswith(".json") or name.endswith(".png")) and os.path.isfile(src):
+            shutil.copy2(src, os.path.join(out_dir, name))
+PY
+      fi
+    fi
   done
   exit "$rc"
 else
@@ -297,33 +322,33 @@ else
   cd ~/"$APP_DIR"
   if [ "$SKIP_BUILD" != 1 ]; then
     if [ "${SKIP_SOLIDCRAFT_WEB_BUNDLE:-0}" != 1 ]; then
-      sh ./stage-solidcraft-web.sh > "$OUT/stage.log" 2>&1 || { tail -40 "$OUT/stage.log" >&2; exit 1; }
+      sh ./stage-solidcraft-web.sh </dev/null > "$OUT/stage.log" 2>&1 || { tail -40 "$OUT/stage.log" >&2; exit 1; }
     fi
     xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
       -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd \
       CODE_SIGNING_ALLOWED=NO MARKETING_VERSION="${MARKETING_VERSION:-0.18.0}" \
       SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" build \
-      > "$OUT/app-build.log" 2>&1 || { tail -40 "$OUT/app-build.log" >&2; exit 1; }
+      </dev/null > "$OUT/app-build.log" 2>&1 || { tail -40 "$OUT/app-build.log" >&2; exit 1; }
   fi
-  APP_PATH=~/"$APP_DIR"/build/dd/Build/Products/Debug-iphonesimulator/Backplane.app
+  APP_PATH=${APP_PATH_OVERRIDE:-$HOME/$APP_DIR/build/dd/Build/Products/Debug-iphonesimulator/Backplane.app}
   [ -d "$APP_PATH" ] || { echo "missing simulator app at $APP_PATH" >&2; exit 1; }
 
-  SIM_UDID=$(xcrun simctl create "bp-phone-verify" "$SIM_DEVICE")
-  trap 'xcrun simctl shutdown "$SIM_UDID" >/dev/null 2>&1 || true; xcrun simctl delete "$SIM_UDID" >/dev/null 2>&1 || true' EXIT
-  xcrun simctl boot "$SIM_UDID" >/dev/null 2>&1 || true
-  xcrun simctl bootstatus "$SIM_UDID" -b >/dev/null 2>&1
-  xcrun simctl install "$SIM_UDID" "$APP_PATH"
+  SIM_UDID=$(xcrun simctl create "bp-phone-verify" "$SIM_DEVICE" </dev/null)
+  trap 'xcrun simctl shutdown "$SIM_UDID" </dev/null >/dev/null 2>&1 || true; xcrun simctl delete "$SIM_UDID" </dev/null >/dev/null 2>&1 || true' EXIT
+  xcrun simctl boot "$SIM_UDID" </dev/null >/dev/null 2>&1 || true
+  xcrun simctl bootstatus "$SIM_UDID" -b </dev/null >/dev/null 2>&1
+  xcrun simctl install "$SIM_UDID" "$APP_PATH" </dev/null
 
   cd ~/"$D"/e2e
   xcodebuild build-for-testing -quiet \
     -project E2E.xcodeproj -scheme BackplaneE2E -sdk iphonesimulator \
     -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DD" \
-    CODE_SIGNING_ALLOWED=NO > "$OUT/e2e-build.log" 2>&1 || { tail -40 "$OUT/e2e-build.log" >&2; exit 1; }
+    CODE_SIGNING_ALLOWED=NO </dev/null > "$OUT/e2e-build.log" 2>&1 || { tail -40 "$OUT/e2e-build.log" >&2; exit 1; }
 
   rc=0
   for fn in $TESTS; do
     echo "=== [SIMULATOR] running $fn on $SIM_DEVICE ($SIM_UDID) ==="
-    xcrun simctl terminate "$SIM_UDID" dev.backplane.gpui >/dev/null 2>&1 || true
+    xcrun simctl terminate "$SIM_UDID" dev.backplane.gpui </dev/null >/dev/null 2>&1 || true
     TEST_RUNNER_TARGET_KIND=simulator \
     TEST_RUNNER_TARGET_DEVICE="$DEV_MODEL" \
     TEST_RUNNER_APP_ID="dev.backplane.gpui" \
@@ -338,12 +363,11 @@ else
       -destination "platform=iOS Simulator,id=$SIM_UDID" -derivedDataPath "$DD" \
       CODE_SIGNING_ALLOWED=NO -parallel-testing-enabled NO \
       -only-testing:"BackplaneE2E/PhoneVerify/$fn" \
-      > "$OUT/$fn.xcodebuild.log" 2>&1 || rc=1
+      </dev/null > "$OUT/$fn.xcodebuild.log" 2>&1 || rc=1
   done
   exit "$rc"
 fi
 REMOTE
-RC=$?
 
 RSYNC_RSH="$M" rsync -a --exclude '*.xcresult' "$MAC_HOST:$D/out/" "$OUT/"
 
