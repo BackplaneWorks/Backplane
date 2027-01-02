@@ -632,7 +632,7 @@ pub fn place(hub: &Hub, link: &str, of: &str, term: u64) -> Result<(), String> {
         Some(p) if p.key == key && p.of == of && p.term == term && term > 0 && !p.back => { if p.done { return Ok(()) } p }
         // another move's: one that was in its place holds, one that stopped half way goes back
         // (what waits stays: a sender that names no move never says `kept`, and its next one waits in the same folder)
-        Some(mut p) => { if p.done && !p.back && !hub.home_move.copy.back_due.load(SeqCst) { forget_placed(home, &p)? } else { put_back(hub, &mut p)?; hub.home_move.copy.back_due.store(false, SeqCst) } Placed::default() }
+        Some(mut p) => { if p.done && !p.back && !hub.home_move.copy.back_due.load(SeqCst) { shut_in(home, &p.key, &p.of)?; forget_placed(home, &p)? } else { put_back(hub, &mut p)?; hub.home_move.copy.back_due.store(false, SeqCst) } Placed::default() }
         // (without a record nothing was put aside)
         None => { if let Err(e) = std::fs::remove_dir_all(home.join("home-move-before")) { if e.kind() != std::io::ErrorKind::NotFound { return Err(e.to_string()) } } Placed::default() }
     };

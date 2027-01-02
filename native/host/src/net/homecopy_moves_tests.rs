@@ -227,6 +227,25 @@ async fn bring(h: &Arc<Hub>, rel: &str, b: &[u8]) { let r = serve(h, "L", "home.
     homecopy::place(b, "L", "mv2", 4).unwrap(); for _ in 0..2 { assert_eq!(serve(b, "L", "home.drop", &json!({"kept": true, "of": "mv2"})).await["ok"], true) }
     let mut p = piece(20, "mail/c", 0, "new"); p["of"] = json!("mv2"); assert_eq!(serve(b, "L", "home.file", &p).await["ok"], false); assert!(waits_there(&two, "home/mail/c").is_none());
 }
+/// The home went to this machine from one, was taken back, and came from another later: what the first says late does not take it away.
+#[tokio::test(flavor = "multi_thread")] async fn a_late_retire_of_one_machine_does_not_take_what_another_brought() {
+    let two = Two::new("links").await; let (b, home) = (&two.b.hub, &two.b.home);
+    let say = async |l: &str, of: &str, m: &str, mut p: Value| { p["of"] = json!(of); serve(b, l, m, &p).await };
+    let finish = |t: u64| json!({"revive": [{"$":"ThreadCreated","id":"t-bub","project":"","title":"Bub","at":1}, {"$":"BotSet","id":"b-bub","name":"Bub","thread":"t-bub","at":now_s()}, {"$":"UberSet","bot":"b-bub","uid":"u-two","at":now_s()}], "leaseTerm": t, "reclaimEpoch": 0});
+    let retire = |t: u64| json!({"retire": [{"$":"UberSet","bot":"","uid":"","at":now_s()}, {"$":"BotDeleted","id":"b-bub","at":now_s()}], "uid": "u-two", "leaseTerm": t});
+    let bring = async |l: &str, of: &str, t: u64| { for (m, p) in [("home.have", json!({"begin": true, "fresh": true})), ("home.file", json!({"root":"home","rel":"mail/a","off":0,"b64":b64(of.as_bytes()),"seq":1})), ("home.finish", finish(t))] { let r = say(l, of, m, p).await; assert_eq!(r["ok"], true, "{l} {m}: {r}") } };
+    let at = || std::fs::read(home.join("mail/a")).ok(); let uber = async || two.bots_b.world_read().await.uber_bot();
+    bring("A", "one", 5).await; assert_eq!(uber().await, "b-bub"); let r = say("A", "one", "home.retire", retire(5)).await; assert_eq!(r["ok"], true); assert!(r["moot"].is_null()); assert_eq!((uber().await, at()), (String::new(), None));
+    // (asked again before anything else came: done again, as after a commit that failed)
+    assert!(say("A", "one", "home.retire", retire(5)).await["moot"].is_null());
+    bring("C", "two", 7).await; let here = b.setting("home.here").await.unwrap(); assert!(here.contains("\"C\""), "{here}");
+    for _ in 0..2 { assert_eq!(say("A", "one", "home.retire", retire(5)).await["moot"], true); b.home_move.over.lock().unwrap().clear(); }
+    assert_eq!((uber().await, at()), ("b-bub".into(), Some(b"two".to_vec()))); assert_eq!(b.setting("home.here").await.unwrap(), here);
+    // the one it came from can still take it back, and what was never said to hold is over when another follows
+    assert!(say("C", "two", "home.retire", retire(7)).await["moot"].is_null()); assert_eq!((uber().await, at()), (String::new(), None));
+    bring("C", "three", 9).await; serve(b, "C", "home.retire", &json!({"retire": [{"$":"UberSet","bot":"","uid":"","at":now_s()}, {"$":"BotDeleted","id":"b-bub","at":now_s()}]})).await; bring("A", "four", 11).await;
+    b.home_move.over.lock().unwrap().clear(); let r = say("C", "three", "home.file", json!({"root":"home","rel":"mail/a","off":0,"b64":b64(b"late"),"seq":1})).await; assert_eq!(r["ok"], false, "{r}"); assert_eq!(at().unwrap(), b"four");
+}
 /// A sender from before this names no move and never says that one holds: its next move brings all it has, and a late piece of it is no harm.
 #[tokio::test(flavor = "multi_thread")] async fn two_moves_of_an_older_sender_one_after_the_other() {
     let two = Two::new("older").await; let (b, home) = (&two.b.hub, &two.b.home); let at = |f: &str| std::fs::read(home.join(f)).unwrap();

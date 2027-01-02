@@ -1365,7 +1365,14 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let unfinished = gs(p, "unfinished");
             let of = if unfinished.is_empty() { gs(p, "of") } else { unfinished };
             // (said late, of a move that never got as far: the home has come here since, from another machine or by a later move)
-            if homecopy::past(hub, link, of) || !unfinished.is_empty() && !hub.setting("home.here").await.unwrap_or_default().is_empty() && !uber(hub).await.is_empty() { return homelog::close(hub, link, of, async { match homecopy::shut(hub, link, of) { Ok(()) => ok(json!({"moot": true})), Err(e) => no(&e) } }).await }
+            // (said late, with a lease that another has followed since: the home came here by a later move, from whichever machine, and stays. One that
+            // failed here is not such a case: its sender takes no new lease before this has answered)
+            let (uid, term) = (gs(p, "uid").to_string(), p["leaseTerm"].as_u64().unwrap_or(0));
+            let followed = if uid.is_empty() || term == 0 { false } else {
+                let held = match crate::bots::api::of(hub) { Some(b) => serde_json::from_str::<Value>(&b.world_read().await.reg(&uid, "lease")).ok().and_then(|v| v["term"].as_u64()).unwrap_or(0), None => 0 };
+                held.max(hub.setting(&format!("home.retired.{uid}")).await.and_then(|t| t.parse::<u64>().ok()).unwrap_or(0)) > term
+            };
+            if followed || homecopy::past(hub, link, of) || !unfinished.is_empty() && !hub.setting("home.here").await.unwrap_or_default().is_empty() && !uber(hub).await.is_empty() { return homelog::close(hub, link, of, async { match homecopy::shut(hub, link, of) { Ok(()) => ok(json!({"moot": true})), Err(e) => no(&e) } }).await }
             let ev: Vec<Value> = p["retire"].as_array().cloned().unwrap_or_default();
             let now = now_s();
             let mut ev: Vec<Value> = ev.into_iter().filter(|e| matches!(gs(e, "$"), "BotDeleted" | "RoomDeleted" | "HookSet" | "UberSet")).collect();
