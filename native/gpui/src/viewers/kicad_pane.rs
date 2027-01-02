@@ -879,6 +879,10 @@ pub fn failed_words(info: &Value) -> String {
 }
 /// Whether what the pane waits for comes by itself: no failure, no question, no editor this pane cannot have. Pure.
 pub fn coming(info: &Value, windows: bool) -> bool { !try_again(info) && !open_again(info) && !lock_asked(info) && !(windows && info["mode"] == "stock") }
+/// An open top menu lays a plain layer over the whole window, for the press that closes it. That is not cut out of KiCad's window: where the
+/// menu's list does not reach the board, the board went blank. A layer that takes the mouse (`covered`: a dialog, Settings) still is. Only
+/// `menu_open` is asked, which Linux alone sets (`set_menu_open`). Pure.
+pub fn menu_shows_board(menu_open: bool, covered: bool) -> bool { menu_open && !covered }
 /// The pane asks about another KiCad's lock (Open anyway / Cancel).
 pub fn lock_asked(info: &Value) -> bool { info["lock_ask"].is_object() }
 /// KiCad closed unexpectedly after it was ready: the pane's one button opens the editor again (a new KiCad).
@@ -1060,6 +1064,8 @@ pub struct KicadPane {
     markup_open: bool,
     /// the saved drawing is under the pane while KiCad starts (`set_over_picture`)
     over_picture: bool,
+    /// one of Studio's top menus is open (`set_menu_open`)
+    menu_open: bool,
     /// Backplane's own editor interface is on (screens/shell.rs): the frame fits KiCad's canvas while keeping native warnings visible
     /// (nc::fit_switch), measured in `fit_tick`. `fit_seen`: the last measurement (frame, insets, frame size) and when it was first seen.
     pub fit: bool, fit_seen: Option<(u64, nc::Insets, (i32, i32), std::time::Instant)>, fit_looked: Option<std::time::Instant>,
@@ -1525,7 +1531,7 @@ impl KicadPane {
             #[cfg(feature = "kicad-blood")]
             blood: None,
             born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, pressed: 0, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
-            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, last_theme_sent: None, home: 0, conflicts: Vec::new(), coedit: Value::Null, save_failed: String::new(), coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, over_picture: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, cleared: Default::default(), starting_since: None, starting_said: 0, opening_timer: Arc::default() }
+            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, last_theme_sent: None, home: 0, conflicts: Vec::new(), coedit: Value::Null, save_failed: String::new(), coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, over_picture: false, menu_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, cleared: Default::default(), starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
     pub fn edit_again(&mut self, cx: &mut Context<Self>) {
@@ -2096,6 +2102,17 @@ impl KicadPane {
             // Placement gives focus back once the native frame is mapped.
             if self.in_page { self.ask_keys(false); }
         }
+    }
+    /// One of Studio's top menus opened or closed. Linux: KiCad stays on show round the menu (`menu_shows_board`) and takes no pointer
+    /// meanwhile, so a press on the board is Backplane's and closes the menu. `others`: something else of Backplane's holds the keyboard now.
+    /// Windows and macOS are as they were: there this is not tried yet.
+    pub fn set_menu_open(&mut self, on: bool, others: bool, cx: &mut Context<Self>) {
+        if !cfg!(target_os = "linux") || self.native { return }
+        // (asked every frame: an editor that came while the menu was open is held too)
+        if self.menu_open == on && !(on && self.container.is_some_and(|c| !nc::is_input_off(c))) { return }
+        self.menu_open = on;
+        if on { self.hold_keys(true); } else if !others && !self.markup_open { self.release_hold(); }
+        cx.notify();
     }
     /// Backplane's window over the editor has the keyboard (`on`): the editor takes no pointer input meanwhile, so the keys typed with the pointer
     /// resting over it come to Backplane (native_child `input_off`).
@@ -2762,7 +2779,7 @@ impl KicadPane {
         let mut over: Vec<nc::R> = after.as_ref().map(|(_, o)| o.iter().filter(|b| f32::from(b.size.width) >= least && f32::from(b.size.height) >= least).filter_map(|b| r(b)).collect()).unwrap_or_default();
         // Centered modals (keysheet, improvements) draw a full-window dim backdrop plus a smaller card: cut out the card so the uncovered pane stays visible.
         if let Some(p) = after.as_ref().and_then(|(b, _)| r(b)).or(at) {
-            if over.iter().any(|o| *o != p) || (linked && !self.end_marker.lock().unwrap().is_some_and(|id| window.occluded_after(id))) { over.retain(|o| *o != p); }
+            if over.iter().any(|o| *o != p) || (linked && !self.end_marker.lock().unwrap().is_some_and(|id| window.occluded_after(id))) || menu_shows_board(self.menu_open, self.end_marker.lock().unwrap().is_some_and(|id| window.occluded_after(id))) { over.retain(|o| *o != p); }
         }
         if linked { over.extend(self.end_marker.lock().unwrap().and_then(|id| window.tooltip_drawn_over(id)).and_then(|b| r(&b))); }
         // the pane asks about another KiCad's lock: no editor over the question (KiCad's frame, mapped in its container, covered the
@@ -3506,6 +3523,11 @@ mod tests {
         assert!(super::no_windows(&info) && !super::app_instead(&info, false) && !super::app_instead(&info, true));
         let other = json!({"state": "failed", "reason": "it did not start in 30 s"});
         assert!(!super::no_windows(&other) && super::app_instead(&other, false));
+    }
+    #[test] fn an_open_menu_leaves_the_board_and_a_dialog_covers_it() {
+        assert!(super::menu_shows_board(true, false));
+        assert!(!super::menu_shows_board(true, true), "a dialog over menu and board");
+        assert!(!super::menu_shows_board(false, false), "any other layer is cut out as before");
     }
     #[test] fn only_what_comes_by_itself_is_waited_for_over_the_drawing() {
         use serde_json::json;

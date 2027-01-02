@@ -319,6 +319,7 @@ pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut
         let coords = if app.screens.shell.kicad { crate::viewers::kicad_link::status_text().unwrap_or_default() } else { String::new() };
         if app.screens.shell.status_coords != coords { app.screens.shell.status_coords = coords; }
     }
+    if let Some(p) = pane(app) { let (menu, others) = (app.screens.shell.menu.is_some(), app.screens.kicad_loan.is_some() || app.screens.kcomment.is_some()); p.update(cx, |p, cx| p.set_menu_open(menu, others, cx)); }
     if let Some(p) = pane(app) { let fit = app.screens.shell.kicad; if p.read(cx).fit != fit { p.update(cx, |p, cx| p.set_fit(fit, cx)); } }
     let project = if up { project_now(app, cx) } else { String::new() };
     // the pane says the design's folder until it knows its file: the same design, and what KiCad was told stands
