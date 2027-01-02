@@ -59,7 +59,7 @@ while read -r line; do
   done
   case "$line" in *--privileged*|*docker.sock*|*"--network host"*|*"-v /:"*|*"-v /home:"*|*"-v $HOME:"*) fail "a CI container reaches the host: $line";; esac
 done < "$tmp/up.runs"
-has "$tmp/up.runs" "--name box-ci-2 --hostname box-ci-2"; has "$tmp/up.runs" "RUNNER_LABEL=backplane-light"
+has "$tmp/up.runs" "--name box-ci-2 --hostname box-ci-2"; has "$tmp/up.runs" "RUNNER_LABEL=backplane-light"; has "$tmp/up.runs" 'RUNNER_LABEL=backplane\,backplane-main'
 has "$tmp/up.runs" "--cpus 6 --cpu-shares 512 --memory 6553m --memory-swap 6553m"   # 75 % of 16 cores and 40 % of 32 GB, by two
 [ "$(cat "$tmp/up/hooks/runner-guard.roles")" = ci ] || fail "the containers' role is ci"
 cmp -s "$tmp/up/hooks/runner-guard.sh" "$ROOT/scripts/runner-guard.sh" || fail "the containers' guard is not scripts/runner-guard.sh"
@@ -123,7 +123,7 @@ if [ -n "$pwsh" ]; then
     BP_PARSE="$f" "$pwsh" -NoLogo -NoProfile -NonInteractive -Command '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:BP_PARSE, [ref]$null, [ref]$e); if ($e.Count) { $e | ForEach-Object { [Console]::Error.WriteLine($_.ToString()) }; exit 1 }' || fail "$f does not parse"
   done
   "$pwsh" -NoLogo -NoProfile -NonInteractive -File "$R/setup-windows.ps1" -Stage "$tmp/win" -Name win01-ci > "$out" 2>&1 || { cat "$out"; fail "setup-windows.ps1 dry run"; }
-  has "$out" "dry run, nothing was changed"; has "$out" "labels self-hosted,windows,x64,backplane, role ci"; hasnt "$out" "register the runner"
+  has "$out" "dry run, nothing was changed"; has "$out" "labels self-hosted,windows,x64,backplane,backplane-main, role ci"; hasnt "$out" "register the runner"
   [ "$(tr -d '\r\n' < "$tmp/win/hooks/runner-guard.roles")" = ci ] || fail "the Windows runner's role is ci"
   cmp -s "$tmp/win/hooks/runner-guard.ps1" "$ROOT/scripts/runner-guard.ps1" || fail "the staged guard is not scripts/runner-guard.ps1"
   has "$tmp/win/env" 'ACTIONS_RUNNER_HOOK_JOB_STARTED=C:\bp-ci\hooks\runner-guard.ps1'

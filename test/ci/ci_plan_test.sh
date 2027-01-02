@@ -21,8 +21,8 @@ for row in rows:
 json.dump({"runners": rs}, open(out, "w"))
 PY
 }
-runners "$tmp/all-up.json" "l1:online:self-hosted,Linux,X64,backplane" "s1:online:self-hosted,Linux,X64,backplane-light" "m1:online:self-hosted,macOS,ARM64,backplane" "m2:online:self-hosted,macOS,ARM64,backplane-ios" "w1:online:self-hosted,Windows,X64,backplane"
-runners "$tmp/mac-down.json" "l1:online:self-hosted,Linux,X64,backplane" "s1:online:self-hosted,Linux,X64,backplane-light" "m1:offline:self-hosted,macOS,ARM64,backplane" "sign:online:self-hosted,macOS,ARM64,backplane-signing"
+runners "$tmp/all-up.json" "l1:online:self-hosted,Linux,X64,backplane,backplane-main" "s1:online:self-hosted,Linux,X64,backplane-light" "m1:online:self-hosted,macOS,ARM64,backplane" "m2:online:self-hosted,macOS,ARM64,backplane-ios" "w1:online:self-hosted,Windows,X64,backplane,backplane-main"
+runners "$tmp/mac-down.json" "l1:online:self-hosted,Linux,X64,backplane,backplane-main" "s1:online:self-hosted,Linux,X64,backplane-light" "m1:offline:self-hosted,macOS,ARM64,backplane" "sign:online:self-hosted,macOS,ARM64,backplane-signing"
 # want KEY=VALUE... -- ci-plan arguments: every KEY=VALUE must be a line of the output
 t() {
   local want=() ; while [ "$1" != -- ]; do want+=("$1"); shift; done; shift
@@ -36,6 +36,7 @@ refuses() {
   { [ "$rc" = 2 ] && [ ! -s "$tmp/r.out" ] && grep -q '^::error::' "$tmp/r.err" && grep -qF -- "$text" "$tmp/r.err"; } || { echo "FAIL: ci-plan $* should have stopped with '$text' (exit $rc)"; cat "$tmp/r.out" "$tmp/r.err"; fail=1; }
 }
 L='on_linux=["self-hosted","linux","x64","backplane"]'; M='on_macos=["self-hosted","macos","arm64","backplane"]'; W='on_windows=["self-hosted","windows","x64","backplane"]'
+ML='on_linux=["self-hosted","linux","x64","backplane-main"]'; MW='on_windows=["self-hosted","windows","x64","backplane-main"]'   # main's own runs
 I='on_ios=["self-hosted","macos","arm64","backplane-ios"]'; S='on_light=["self-hosted","linux","x64","backplane-light"]'; ALL="linux macos windows"
 T=(--event-path "$tmp/same.json" --runners "$ALL")   # a pull request from this repository by a person
 
@@ -68,6 +69,7 @@ printf 'native/host/src/main.rs\n' | t host=true ios=false -- --event pull_reque
 ROW='{"os":"linux","runner":"[\"self-hosted\",\"linux\",\"x64\",\"backplane\"]"}'
 MACR='{"os":"macos","runner":"[\"self-hosted\",\"macos\",\"arm64\",\"backplane\"]"}'; WINR='{"os":"windows","runner":"[\"self-hosted\",\"windows\",\"x64\",\"backplane\"]"}'
 ALL3="$ROW,$MACR,$WINR"
+ALL3M="${ROW/backplane/backplane-main},$MACR,${WINR/backplane/backplane-main}"   # main's own runs
 g() { git -C "$tmp/repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
 git init -q "$tmp/repo"; mkdir -p "$tmp/repo/native/host/src/files" "$tmp/repo/native/gpui/src"
 was() { printf 'fn a() { f(1); }\n#[cfg(windows)]\nfn w() {\n    f(1);\n}\n' > "$tmp/repo/$1"; }
@@ -99,11 +101,11 @@ scoped test/data.json 's/1/2/' host=false gpui=true browser=false "window_on={\"
 # what the change is cannot be read, a change of what every job does, and main: every system, every test
 t host=true host_macos=true host_windows=true windows=true hub_tests= hub_tests_elsewhere= "window_on={\"include\":[$ALL3]}" -- --event pull_request "${T[@]}" --paths "$tmp/host"
 t host=true host_macos=true host_windows=true "guard_on={\"include\":[$ALL3]}" voice=true compile= -- --event pull_request "${T[@]}" --paths "$tmp/wf" --base "$base" --head HEAD
-t host=true host_macos=true host_windows=true hub_tests= hub_tests_elsewhere= "window_on={\"include\":[$ALL3]}" -- --event push --ref refs/heads/main --runners "$ALL" --base "$base" --head HEAD
+t host=true host_macos=true host_windows=true hub_tests= hub_tests_elsewhere= "window_on={\"include\":[$ALL3M]}" -- --event push --ref refs/heads/main --runners "$ALL" --base "$base" --head HEAD
 
 # --- runners: a trusted run has ours for everything, and `ios` goes to the Mac only when the change touches the app
-t "$L" "$M" "$W" "$S" -- --event push --ref refs/heads/main --runners "$ALL"
-t "$L" "$M" "$W" "$S" -- --event workflow_dispatch --ref refs/heads/main --runners "linux,macos,windows"
+t "$ML" "$M" "$MW" "$S" -- --event push --ref refs/heads/main --runners "$ALL"
+t "$ML" "$M" "$MW" "$S" -- --event workflow_dispatch --ref refs/heads/main --runners "linux,macos,windows"
 t "$L" "$M" "$W" "$S" -- --event pull_request "${T[@]}"
 t ios=true "$I" -- --event pull_request "${T[@]}" --paths "$tmp/ios"
 t ios=false "${S/on_light/on_ios}" "$M" -- --event pull_request "${T[@]}" --paths "$tmp/docs"
@@ -123,7 +125,7 @@ refuses "no machine for macos, windows" -- --event push --ref refs/heads/main --
 refuses "no machine for windows" -- --event pull_request --event-path "$tmp/same.json" --runners "linux macos"
 refuses "solaris" -- --event push --ref refs/heads/main --runners "linux macos windows solaris"
 # a machine that is off: its labels stay, and the log says so (a signing runner is not CI's)
-t "$L" "$M" "$W" "$S" -- --event push --ref refs/heads/main --runners "$ALL" --online "$tmp/mac-down.json"
+t "$ML" "$M" "$MW" "$S" -- --event push --ref refs/heads/main --runners "$ALL" --online "$tmp/mac-down.json"
 warns() { local want=$1 f=$2 got; n=$((n + 1)); got=$(python3 "$plan" --event push --ref refs/heads/main --runners "$ALL" --online "$tmp/$f" 2>&1 >/dev/null | grep -c '^::warning::' || true); [ "$got" = "$want" ] || { echo "FAIL: $f: $got warnings, want $want"; fail=1; }; }
 warns 0 all-up.json; warns 3 mac-down.json; warns 0 junk.json; warns 0 missing.json
 
