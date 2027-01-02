@@ -1596,6 +1596,8 @@ final class DataClient {
             scheduleSave()
         } else {
             loadedThreads.insert(id)
+            // "unchanged" answers for the entries on disk; the queue and the background work are not kept there, so after a start they are asked for
+            if work[id] == nil { Task { await loadQueue(id); await loadWork(id) } }
             if cur.seq > prevSeq {
                 dirtyThreads.insert(id)
                 scheduleSave()
