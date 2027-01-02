@@ -4637,9 +4637,18 @@ impl crate::Backplane {
         let pid = crate::keys::project_of(&self.data, tid);
         let pr = p.read(cx);
         // Keep the live documents owned by the pane while Studio occupies the 3D page.
-        if pr.native && thread["viewer"]["open"] == "3d" { return None }
+        if pr.native && on_3d(thread["viewer"]["open"].as_str(), self.screens.rail_pending.as_deref()) { return None }
         belongs_to(&pr.project, &pr.root, &pr.project_id, &key, &pid).then(|| p.clone())
     }
+}
+
+/// Whether the page is 3D, or is about to be: `pending` is a page the rail was pressed for and the hub has not answered yet.
+fn on_3d(open: Option<&str>, pending: Option<&str>) -> bool { pending.filter(|p| !p.is_empty()).or(open) == Some("3d") }
+#[cfg(test)]
+#[test]
+fn kicad_blood_is_put_away_for_3d_from_the_press_and_is_back_from_the_press() {
+    assert!(on_3d(Some("3d"), None) && on_3d(Some("3d"), Some("")) && on_3d(Some("board"), Some("3d")));
+    assert!(!on_3d(Some("board"), None) && !on_3d(Some("3d"), Some("board")) && !on_3d(None, None));
 }
 
 /// The parts of the editor's own row that say something the person may have to answer, or should know: drawn in the row (`strip`), and by the Studio
