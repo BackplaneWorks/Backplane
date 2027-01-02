@@ -63,6 +63,8 @@ enum EnterpriseTeamModel {
     }
 
     struct RawAreaReply: Decodable {
+        let op: String?
+        let org: String?
         let state: String?
         let message: String?
         let fetched_at: UInt64?
@@ -73,6 +75,8 @@ enum EnterpriseTeamModel {
             let rawData = data?.foundationValue
             let payload: Any? = (rawData is NSNull) ? nil : rawData
             return AreaAnswer(
+                op: op ?? "",
+                org: cleanNoBoat(org ?? ""),
                 state: AreaState.parse(state),
                 message: cleanNoBoat(message ?? ""),
                 fetchedAt: fetched_at ?? 0,
@@ -83,11 +87,23 @@ enum EnterpriseTeamModel {
     }
 
     struct AreaAnswer {
+        let op: String
+        let org: String
         let state: AreaState
         let message: String
         let fetchedAt: UInt64
         let http: Int
         let data: Any?
+
+        init(op: String = "", org: String = "", state: AreaState, message: String, fetchedAt: UInt64, http: Int, data: Any?) {
+            self.op = op
+            self.org = org
+            self.state = state
+            self.message = message
+            self.fetchedAt = fetchedAt
+            self.http = http
+            self.data = data
+        }
 
         var hasData: Bool {
             guard let data else { return false }
@@ -95,13 +111,15 @@ enum EnterpriseTeamModel {
         }
 
         static func parse(_ dict: [String: Any]) -> AreaAnswer {
+            let op = dict["op"] as? String ?? ""
+            let org = cleanNoBoat(dict["org"] as? String ?? "")
             let state = AreaState.parse(dict["state"] as? String)
             let msg = cleanNoBoat(dict["message"] as? String ?? "")
             let fetchedAt = (dict["fetched_at"] as? NSNumber)?.uint64Value ?? 0
             let http = (dict["http"] as? NSNumber)?.intValue ?? 0
             let rawData = dict["data"]
             let data: Any? = (rawData is NSNull) ? nil : rawData
-            return AreaAnswer(state: state, message: msg, fetchedAt: fetchedAt, http: http, data: data)
+            return AreaAnswer(op: op, org: org, state: state, message: msg, fetchedAt: fetchedAt, http: http, data: data)
         }
 
         static func parseJSON(_ jsonData: Data) -> AreaAnswer {
@@ -225,9 +243,10 @@ enum EnterpriseTeamModel {
             )
 
         case .notAllowed:
+            let effectiveOrg = answer.org.isEmpty ? org : answer.org
             return StateNotice(
-                headline: notAllowedLine(org: org),
-                detail: notAllowedLine(org: org, detail: answer.message),
+                headline: notAllowedLine(org: effectiveOrg),
+                detail: notAllowedLine(org: effectiveOrg, detail: answer.message),
                 tone: "bad",
                 showCached: false,
                 showSignIn: false,
@@ -556,16 +575,29 @@ struct EnterpriseTeamView: View {
         var id: String { rawValue }
     }
 
-    @State private var tab: Tab = .members
+    /// Fixed list of enabled tabs (mirrors desktop `team.rs` `TABS`).
+    /// Members and Libraries stay hidden until their server & two-hub proofs pass.
+    static let shownTabs: [Tab] = [.orders, .home]
+
+    @State private var tab: Tab = .orders
     @State private var loading = false
     @State private var answer: EnterpriseTeamModel.AreaAnswer?
+
+    private func label(for t: Tab) -> String {
+        switch t {
+        case .members: Tr.k("team.tab.members")
+        case .libraries: t.rawValue.capitalized
+        case .orders: Tr.k("team.tab.orders")
+        case .home: Tr.k("team.tab.home")
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 6) {
-                ForEach(Tab.allCases) { t in
+                ForEach(Self.shownTabs) { t in
                     let active = tab == t
-                    Button(t.rawValue.capitalized) {
+                    Button(label(for: t)) {
                         tab = t
                         Task { await loadCurrent() }
                     }
@@ -639,25 +671,29 @@ struct EnterpriseTeamView: View {
             }
         case .orders:
             let orders = EnterpriseTeamModel.TeamOrder.parseList(answer.data)
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(orders) { ord in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(ord.title).dmono(13).foregroundStyle(BackplaneDesign.text)
-                            if !ord.approvalState.isEmpty {
-                                Text(ord.approvalState).dmono(11).foregroundStyle(BackplaneDesign.warn)
+            if orders.isEmpty {
+                Text(Tr.k("team.orders.none")).dui(12).foregroundStyle(BackplaneDesign.dim)
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(orders) { ord in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(ord.title).dmono(13).foregroundStyle(BackplaneDesign.text)
+                                if !ord.approvalState.isEmpty {
+                                    Text(ord.approvalState).dmono(11).foregroundStyle(BackplaneDesign.warn)
+                                }
+                            }
+                            Spacer()
+                            if !ord.status.isEmpty {
+                                Text(ord.status).dmono(11).foregroundStyle(BackplaneDesign.dim)
                             }
                         }
-                        Spacer()
-                        if !ord.status.isEmpty {
-                            Text(ord.status).dmono(11).foregroundStyle(BackplaneDesign.dim)
-                        }
+                        DLine()
                     }
-                    DLine()
                 }
             }
         case .home:
-            if let home = EnterpriseTeamModel.AgentHome.parse(answer.data) {
+            if let home = EnterpriseTeamModel.AgentHome.parse(answer.data), !home.name.isEmpty || !home.status.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     if !home.name.isEmpty {
                         Text(home.name).dmono(13, weight: .semibold).foregroundStyle(BackplaneDesign.text)
@@ -674,6 +710,10 @@ struct EnterpriseTeamView: View {
                         Text(home.whereRunning).dui(12).foregroundStyle(BackplaneDesign.dim)
                     }
                 }
+            } else if let home = EnterpriseTeamModel.AgentHome.parse(answer.data), home.requested {
+                Text(Tr.k("team.home.asked")).dui(12).foregroundStyle(BackplaneDesign.dim)
+            } else {
+                Text(Tr.k("team.home.none")).dui(12).foregroundStyle(BackplaneDesign.dim)
             }
         }
     }

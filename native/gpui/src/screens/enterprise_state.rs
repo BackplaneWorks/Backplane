@@ -42,6 +42,8 @@ impl AreaState {
 /// Parsed response from an `enterprise` RPC `<area>.<verb>` call.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AreaAnswer {
+    pub op: String,
+    pub org: String,
     pub state: AreaState,
     pub message: String,
     pub fetched_at: u64,
@@ -52,6 +54,8 @@ pub struct AreaAnswer {
 impl AreaAnswer {
     pub fn from_value(v: &Value) -> Self {
         Self {
+            op: v["op"].as_str().unwrap_or("").to_string(),
+            org: clean_no_boat(v["org"].as_str().unwrap_or("")),
             state: AreaState::parse(v["state"].as_str().unwrap_or("error")),
             message: clean_no_boat(v["message"].as_str().unwrap_or("")),
             fetched_at: v["fetched_at"].as_u64().unwrap_or(0),
@@ -212,14 +216,17 @@ pub fn notice_for_answer(ans: &AreaAnswer, org: Option<&str>, now_ms: u64) -> Op
                 show_retry: true,
             })
         }
-        AreaState::NotAllowed => Some(StateNotice {
-            headline: not_allowed_line(org, ""),
-            detail: not_allowed_line(org, &ans.message),
-            tone: "bad",
-            show_cached: false,
-            show_signin: false,
-            show_retry: false,
-        }),
+        AreaState::NotAllowed => {
+            let effective_org = if !ans.org.is_empty() { Some(ans.org.as_str()) } else { org };
+            Some(StateNotice {
+                headline: not_allowed_line(effective_org, ""),
+                detail: not_allowed_line(effective_org, &ans.message),
+                tone: "bad",
+                show_cached: false,
+                show_signin: false,
+                show_retry: false,
+            })
+        }
         AreaState::NotOffered => Some(StateNotice {
             headline: "Not available on this server".to_string(), // i18n-ok: canonical Enterprise not_offered state copy
             detail: if !ans.message.is_empty() {
