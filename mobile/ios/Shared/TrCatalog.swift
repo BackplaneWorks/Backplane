@@ -7548,6 +7548,7 @@ onboard.step.gate.none	Set up at least one agent to continue.	続けるには、
 onboard.step.gate.signin	Sign in to at least one agent to continue.	続けるには、エージェントに1つ以上サインインしてください。	Inicia sesión en al menos un agente para continuar.
 onboard.step.gate.first	Set up an agent first.	先にエージェントをセットアップしてください。	Configura primero un agente.
 onboard.step.more	More options	その他の設定	Más opciones
+onboard.step.enterprise.ask	Does your organization use Backplane Enterprise?	組織で Backplane Enterprise をお使いですか？	¿Tu organización usa Backplane Enterprise?
 onboard.step.enterprise.note	Use your organization's providers, policy and settings.	組織のプロバイダー、ポリシー、設定を使います。	Usa los proveedores, la política y los ajustes de tu organización.
 onboard.step.project.title	Create your first project	最初のプロジェクトを作成	Crea tu primer proyecto
 onboard.step.project.sub	A project is a folder for your boards, parts and code. An existing folder works too.	プロジェクトは、基板、部品、コードを入れるフォルダです。既存のフォルダも使えます。	Un proyecto es una carpeta para tus placas, piezas y código. También sirve una carpeta existente.

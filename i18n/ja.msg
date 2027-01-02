@@ -7758,6 +7758,7 @@ onboard.step.gate.none = 続けるには、エージェントを1つ以上セッ
 onboard.step.gate.signin = 続けるには、エージェントに1つ以上サインインしてください。
 onboard.step.gate.first = 先にエージェントをセットアップしてください。
 onboard.step.more = その他の設定
+onboard.step.enterprise.ask = 組織で Backplane Enterprise をお使いですか？
 onboard.step.enterprise.note = 組織のプロバイダー、ポリシー、設定を使います。
 onboard.step.project.title = 最初のプロジェクトを作成
 onboard.step.project.sub = プロジェクトは、基板、部品、コードを入れるフォルダです。既存のフォルダも使えます。
