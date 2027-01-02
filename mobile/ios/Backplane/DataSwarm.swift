@@ -1269,7 +1269,7 @@ struct RoomComposer: View {
                 DataPendingPics(pending: $posting.images)
             }) : nil,
             plus: AnyView(plus),
-            field: AnyView(TextField(hint, text: $posting.draft, axis: .vertical)
+            field: AnyView(TextField(hint, text: $posting.draft, prompt: Text(hint).foregroundStyle(Kit.secondary), axis: .vertical)
                 .font(.body)
                 .lineLimit(Swarm.composerLineLimit(keyboardUp: keyboardUp))
                 .focused($writing)
