@@ -227,9 +227,12 @@ enum EnterpriseLogic {
         return ["name": n.isEmpty ? baseHubName : n, "assignedUserId": uid]
     }
 
-    /// True when `/v1/me` permissions include `vm:manage`.
+    /// True when `/v1/me` permissions include `vm_manage`.
     static func mayCreate(permissions: [String]) -> Bool {
-        permissions.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "vm:manage" }
+        permissions.contains {
+            let permission = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return permission == "vm_manage" || permission == "vm:manage"
+        }
     }
 
     enum CreateConflictResolution: Equatable {
@@ -351,7 +354,7 @@ enum EnterpriseLogic {
         let mayCreate: Bool
     }
 
-    /// Parses GET /v1/me (or /v1/auth/me) JSON into account, org, policy state, seat tier, userId, and vm:manage permission.
+    /// Parses GET /v1/me (or /v1/auth/me) JSON into account, org, policy state, seat tier, userId, and vm_manage permission.
     static func parseProfile(_ json: Any?) -> AccountProfile? {
         guard let o = json as? [String: Any] else { return nil }
         let email = (o["email"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)

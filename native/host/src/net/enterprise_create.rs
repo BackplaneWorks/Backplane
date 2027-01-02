@@ -30,10 +30,10 @@ pub fn create_body(name: &str, me: &Value) -> Option<Value> {
     Some(json!({"name": name, "assignedUserId": uid}))
 }
 
-/// Whether `/v1/me` says this credential may make a Cloud Hub (`vm:manage`). A person without it is told to ask their admin
+/// Whether `/v1/me` says this credential may make a Cloud Hub (`vm_manage`). A person without it is told to ask their admin
 /// instead of being shown a button that answers 403.
 pub fn may_create(me: &Value) -> bool {
-    me["permissions"].as_array().is_some_and(|a| a.iter().any(|p| p.as_str() == Some("vm:manage")))
+    me["permissions"].as_array().is_some_and(|a| a.iter().any(|p| matches!(p.as_str(), Some("vm_manage" | "vm:manage"))))
 }
 
 /// Plain words for a refused create, and whether trying again could help.
@@ -139,6 +139,15 @@ pub fn progress(f: &Facts) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn create_requires_vm_management_permission() {
+        for name in ["vm_manage", "vm:manage"] {
+            assert!(may_create(&json!({"permissions":["vm_use", name]})));
+        }
+        assert!(!may_create(&json!({"permissions":["vm_use", "vm:use", "vm_manage_extra"]})));
+        assert!(!may_create(&json!({})));
+    }
 
     const ME: &str = "3f1c2b8e-1d2a-4c55-9a7e-0e1f2a3b4c5d";
     fn vm<'a>(id: &'a str, state: &'a str, tunnel: &'a str) -> Vm<'a> { Vm { id, name: "Cloud Hub", kind: "cloud", state, tunnel, assignee: ME } }

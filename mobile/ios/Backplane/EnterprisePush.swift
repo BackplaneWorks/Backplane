@@ -72,7 +72,7 @@ final class EnterprisePush {
     private(set) var org: String
     /// UUID of the signed-in user from GET /v1/me (required for assignedUserId on POST /v1/vms).
     private(set) var userId: String
-    /// True when GET /v1/me permissions include vm:manage.
+    /// True when GET /v1/me permissions include vm_manage.
     private(set) var mayCreate: Bool
     var busy = false
     var lastError = ""
@@ -246,7 +246,7 @@ final class EnterprisePush {
         waking = waking.filter { id in hubs.contains { $0.id == id && EnterpriseLogic.status($0) != .online } }
     }
 
-    /// Refreshes `/v1/me` to keep `userId` and `mayCreate` (`vm:manage`) current.
+    /// Refreshes `/v1/me` to keep `userId` and `mayCreate` (`vm_manage`) current.
     func refreshProfile() async {
         guard !baseURL.isEmpty, let t = EnterpriseStore.load() else { return }
         let (code, data) = await send(request(baseURL, "/v1/me", token: t))
