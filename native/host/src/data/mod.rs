@@ -2895,7 +2895,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
         // a phone has no Restart & install: what its Check now finds is installed once no turn runs. A client that draws `buttons` says `ask`
         "update.status" | "update.check" | "app.update" | "update.now" | "update.cancel" | "update.later" => Ok(rpc(hub, c, m, json!({"install": m == "update.check" && p["ask"] != true})).await?["result"].clone()),
         "fleet.update.status" | "fleet.update.start" | "fleet.update.cancel" | "fleet.update.settings" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
-        "hub.offer.take" | "hub.offer.done" | "home.move.dismiss" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
+        "hub.offer.take" | "hub.offer.done" | "home.move.dismiss" | "home.move.cancel" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),
         // the bot's presence and a press on it (net/presence.rs): a stale press answers `{stale, label_key, presence}`. And `home.move`: the phones'
         // Move here sent it and the data socket did not know the method, so the button did nothing (a browser is refused both: data/webpolicy.rs)
         "presence.get" | "presence.act" | "home.move" => Ok(rpc(hub, c, m, p.clone()).await?["result"].clone()),

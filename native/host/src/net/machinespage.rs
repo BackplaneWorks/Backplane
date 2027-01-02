@@ -646,6 +646,7 @@ pub async fn act(p: &Arc<Peering>, hub: &Arc<Hub>, action: &str, value: &str, fi
         "machine-home-reclaim-ask" => super::homemove::set_reclaim_confirm(hub, true).await,
         "machine-home-reclaim-cancel" => super::homemove::set_reclaim_confirm(hub, false).await,
         "machine-home-reclaim-dismiss" => super::homemove::dismiss_reclaim_info(hub).await,
+        "machine-home-cancel" => super::homemove::cancel(hub).await,
         "machine-home-dismiss" => Ok(super::homemove::dismiss(hub).await),
         "machine-home-preflight" => super::homemove::preflight(hub, value).await,
         "machine-enterprise-sync" => {

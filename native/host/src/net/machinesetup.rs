@@ -26,6 +26,7 @@ fn destination<'a>(
         | "machine-home-reclaim-cancel"
         | "machine-home-reclaim-dismiss"
         | "machine-home-dismiss"
+        | "machine-home-cancel"
         | "machine-home-preflight"
         | "settings-page"
         | "machine-enterprise-sync"

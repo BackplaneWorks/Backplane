@@ -58,11 +58,18 @@ pub fn headers(peer: &str, now: u64, sig: &str) -> String {
 pub fn args(post_file: Option<&Path>, url: &str) -> Vec<String> {
     let mut a: Vec<String> = ["-sS", "--proto", "=http,https", "-m", "15", "--max-filesize", "1048576", "-X", if post_file.is_some() { "POST" } else { "GET" }, "-H", "@-"].map(String::from).into();
     if let Some(f) = post_file { a.push("--data-binary".into()); a.push(format!("@{}", f.display())) }
-    a.extend(["-w", "\n%{http_code}", "--url"].map(String::from)); a.push(url.into()); a
+    a.extend(["-w", "\n%{http_code} %header{retry-after}", "--url"].map(String::from)); a.push(url.into()); a
 }
+/// Under the text of a 429 that says how long to wait: this and the seconds.
+pub(super) const RETRY_AFTER: &str = "Retry-After: ";
 fn parse_resp(out: &[u8]) -> Resp {
     let t = String::from_utf8_lossy(out); let t = t.as_ref();
-    match t.rsplit_once('\n') { Some((body, code)) => Resp { code: code.trim().parse().unwrap_or(0), body: body.to_string() }, None => Resp { code: 0, body: t.to_string() } }
+    let Some((body, end)) = t.rsplit_once('\n') else { return Resp { code: 0, body: t.to_string() } };
+    // (a curl from before `%header{}` prints that as it stands)
+    let (code, wait) = end.trim().split_once(' ').unwrap_or((end.trim(), ""));
+    let code = code.parse().unwrap_or(0); let mut body = body.to_string();
+    if code == 429 { if let Ok(s) = wait.trim().parse::<u64>() { body += &format!("\n{RETRY_AFTER}{s}") } }
+    Resp { code, body }
 }
 // Only advertise on direct signed POSTs. Tunnel replies are UTF-8 JSON,
 // and older hubs may answer an offer with the original uncompressed body.
@@ -360,6 +367,11 @@ mod tests {
         assert_eq!(check_peer(&s, 1000, "p1", "1000", "", body), "");
         assert_eq!(check_peer(&s, 1000, "p1", "10x0", &sig, body), "", "a timestamp that is not digits");
         assert_eq!(check_peer(&s, 1000, "p1", "", &sig, body), "");
+    }
+    #[test] fn a_429_keeps_how_long_it_says_to_wait() {
+        let r = |o: &str| { let r = parse_resp(o.as_bytes()); (r.code, r.body) };
+        assert_eq!(r("busy\n429 30"), (429, "busy\nRetry-After: 30".into())); assert_eq!(r("busy\n429 "), (429, "busy".into()));
+        assert_eq!(r("busy\n429 %header{retry-after}"), (429, "busy".into())); assert_eq!(r("{}\n200 "), (200, "{}".into())); assert_eq!(r("{}\n503 5"), (503, "{}".into()));
     }
     #[test] fn bot_curl_args_keep_secrets_off_argv() {
         let a = args(Some(Path::new("/h/secrets/tmp/x")), "http://h:1/far/rpc");

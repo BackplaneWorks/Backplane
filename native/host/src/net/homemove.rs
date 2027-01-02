@@ -4,8 +4,8 @@
 //! receiver holds it all, and a move whose check fails is undone at once.
 //!
 //! Requests (this hub's clients): `home.move {to}` (a linked machine's link id or name; "back" asks the machine that holds the home now to move
-//! it here), `home.move.dismiss`, `home.status`, `hub.offer.take {id}`, `hub.offer.done {id, ok}`. Far requests (an owner's machine, signed): `home.state`,
-//! `home.adopt`, `home.secret`, `home.file`, `home.log` (net/homelog.rs), `home.import` (an older sender's), `home.finish`, `home.retire`, `home.mint`, `home.pull`.
+//! it here), `home.move.cancel`, `home.move.dismiss`, `home.status`, `hub.offer.take {id}`, `hub.offer.done {id, ok}`. Far requests (an owner's machine, signed): `home.state`,
+//! `home.adopt`, `home.secret`, `home.file`, `home.have` and `home.drop` (net/homecopy.rs), `home.log` (net/homelog.rs), `home.import` (an older sender's), `home.finish`, `home.retire`, `home.mint`, `home.pull`, `home.cancel`.
 //! Settings: `home.at` (JSON `{link, name, url, at}`: the machine that holds the home now; "" when this one does), `home.here` (on the holder:
 //! `{from, at}`). Info: `home.move` (the job's state), `hub.offer` (docs/PHONE-DATA.md: a client adds the holder to its hubs by itself).
 #[path = "botmove.rs"]
@@ -14,6 +14,8 @@ pub mod botmove;
 pub mod custody;
 #[path = "homelog.rs"]
 pub mod homelog;
+#[path = "homecopy.rs"]
+pub mod homecopy;
 
 use crate::{api::{Caller, Fut, RpcHandler}, hub::{now_ms, Hub}};
 use serde_json::{json, Value};
@@ -32,6 +34,8 @@ pub struct MoveRuntime {
     seen: Mutex<Option<HashSet<[u8; 32]>>>,
     /// held while a move from this hub is checked and made: one at a time
     one: Arc<tokio::sync::Mutex<()>>,
+    /// the copy of the files: its pace, and whether it is to stop
+    copy: homecopy::Copying,
     /// one taking of lines at a time (`homelog::take`)
     taking: tokio::sync::Mutex<()>,
     intake: tokio::sync::Mutex<Option<homelog::Intake>>,
@@ -236,6 +240,8 @@ pub struct Carry {
     pub retire: Vec<Value>,
     /// the 64-hex names the lines mention (message images are kept under them)
     pub hashes: HashSet<String>,
+    /// the threads whose messages the lines hold: the pictures filed for them go along (`homecopy::collect`)
+    pub threads: HashSet<String>,
 }
 const SKIP_T: &[&str] = &["UberOp", "LockChanged", "SessionSet", "WorktreeSet", "PeerSet", "ProjectCreated", "ProjectRemoved", "TaskDelegated", "TaskDelivered", "TaskStateSet", "PushCleared"];
 const DEVICE_T: &[&str] = &["DeviceRegistered", "DevicePrefs", "DeviceDropped"];
@@ -297,6 +303,7 @@ pub fn carry(lines: &[String], now: u64) -> Carry {
             if ["parent", "by", "source"].iter().any(|f| desk.contains(gs(e, f))) { continue }
         }
         hex64(l, &mut c.hashes);
+        if t == "MessagePosted" { c.threads.insert(gs(e, "thread").into()); }
         c.lines.push(l.clone());
     }
     for k in setting_order {
@@ -394,6 +401,7 @@ pub fn carry_from_store(store: &crate::store::Store, from: usize, to: usize, uid
                 if ["parent", "by", "source"].iter().any(|f| desk.contains(gs(&e, f))) { continue }
             }
             hex64(&l, &mut c.hashes);
+            if t == "MessagePosted" && !c.threads.contains(gs(&e, "thread")) { c.threads.insert(gs(&e, "thread").into()); }
             lines.push(at);
         }
     }
@@ -1094,6 +1102,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let epoch = current_reclaim_epoch(hub).await;
             let mut st = json!({"mid":mid,"uber": status.uber, "uber_empty": status.empty, "uber_used": status.used, "version": hub.cfg.version, "commit": hub.cfg.commit, "features": super::peerver::PEER_FEATURES, "capabilities": super::peerver::REQUIRED_MOVE_CAPABILITIES, "reclaim_epoch": epoch, "lines": hub.store.len(), "here": hub.setting("home.here").await.unwrap_or_default(), "at": hub.setting("home.at").await.unwrap_or_default(), "move": hub.home_move.state.lock().unwrap().clone().unwrap_or(Value::Null)});
             if homelog::offered(hub) { st["log"] = json!(homelog::V) }
+            st["resume"] = json!(homecopy::V);
             ok(st)
         }
         "home.ping" => {
@@ -1198,10 +1207,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             } else {
                 gs(p, "value")
             };
-            use crate::settings::vault as v;
-            let r = if v::reserved(name) { if v::own_get(name).is_some() { "kept".to_string() } else { v::own_put(name, value, purpose) } }
-                    else if v::names().iter().any(|n| n == name) { "kept".to_string() } else { v::put(name, value, purpose, "home move") };
-            if r.starts_with("fail") { no(&r) } else { ok(json!({})) }
+            homecopy::take_secret(hub, link, name, value, purpose)
         }
         "bot.stage.delta" => {
             let Ok(delta) = serde_json::from_value::<botmove::JournalDelta>(p.clone()) else {
@@ -1219,6 +1225,8 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 Err(e) => no(&e.to_string()),
             }
         }
+        "home.have" | "home.drop" => match homecopy::serve(hub, link, m, p).await { Ok(v) => ok(v), Err(e) => no(&e) },
+        "home.cancel" => match cancel(hub).await { Ok(v) => ok(v), Err(e) => no(&e) },
         "home.file" => {
             let (root, rel) = (gs(p, "root"), gs(p, "rel"));
             let entry = botmove::ManifestEntry {
@@ -1237,8 +1245,10 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             let off = p["off"].as_u64().unwrap_or(0);
             let (path, first, secret) = (dir.join(rel), off == 0, root == "apns" || rel.starts_with("secrets/"));
             let rel = rel.to_string(); let root = root.to_string();
+            let (h, from, name, at) = (hub.clone(), link.to_string(), rel.clone(), root.clone());
             let r = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
                 use std::io::Write; use crate::plat::fs::OpenOptionsExt;
+                if first { homecopy::bring_file(&h, &from, &at, &name, &path, secret)?; }
                 if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
                 // a file this hub has already (a move back): replaced, whatever its mode (git keeps its objects read-only)
                 if first && std::fs::symlink_metadata(&path).map_or(false, |m| m.is_file()) { std::fs::remove_file(&path)?; }
@@ -1323,6 +1333,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             if let Err(e) = hub.commit_many(&ev).await { return no(&format!("{e:#}")) }
             { let h = hub.clone(); tokio::spawn(async move { file_owed(&h).await }); } // what a routine had not filed there (it waits for `_tx`)
             drop(_tx);
+            homecopy::kept(hub);
             publish_switch(hub).await;
             if was_open && hub.home_move.state.lock().unwrap().as_ref().map_or(true, |s| s["state"] != "moving") { let h = hub.clone(); tokio::spawn(async move { release(&h, false).await }); }
             if job(hub)["state"] == "failed" { tell(hub, "done", "moved", "this machine").await }
@@ -2354,6 +2365,7 @@ async fn tell_full(
             v["total"] = json!(total);
         }
     }
+    if state == "moving" && step != "stopping" && (hub.home_move.copy.may_stop() || hub.home_move.copy.there.load(std::sync::atomic::Ordering::SeqCst)) { v["cancel"] = json!(true) }
     if let Some((link, target, replace_needed)) = detail {
         v["link"] = json!(link);
         v["to"] = json!(target);
@@ -2403,8 +2415,12 @@ pub async fn tries<F, Fu>(waits: &[u64], unit: std::time::Duration, mut call: F)
         tokio::time::sleep(unit * waits[n - 1] as u32).await;
     }
 }
+/// The calls that copy: these wait for a relay or a machine that is gone for a while (`homecopy::QUIET`), the others only for the tries above.
+const COPIES: &[&str] = &["home.have", "home.file", "home.adopt", "home.secret", "home.log", "home.import"];
 /// How an error of `far_move` begins when the machine gave no answer at all.
 const AWAY: &str = "that machine is away";
+/// And when a relay on the way refused it all the time.
+const BUSY: &str = "the relay between the two machines takes no more for now";
 /// One of the move's own calls (each idempotent on the receiver: a chunk taken again is taken once): sent to the paired machine whatever another
 /// caller's last answer marked it (away), tried again on no answer or a 5xx, and logged with its size and time so a failure says which.
 /// While a move is active, transient away-flaps surface a visible `retrying` state (attempt N/5) distinct from normal progress and failure.
@@ -2412,14 +2428,22 @@ async fn far_move(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Valu
     let size = p.to_string().len();
     let t0 = std::time::Instant::now();
     let max_tries = MOVE_BACKOFF_S.len() + 1;
-    let prev_state = hub.home_move.state.lock().unwrap().clone();
-    let mut n = 0usize;
+    let copy = &hub.home_move.copy;
+    // what the move copies waits out a relay that is busy or gone, as long as any of it is answered now and then
+    let patient = COPIES.contains(&m);
+    let (mut n, mut lost, mut told) = (0usize, 0usize, false);
     let (code, text) = loop {
+        copy.turn(hub, link, p).await?;
         let (c, t) = hub.far_raw_paired(link, m, p).await;
         n += 1;
-        if !(c == 0 || (c >= 500 && c != 501)) || n > MOVE_BACKOFF_S.len() {
-            break (c, t);
-        }
+        let busy = c == 429;
+        if !(busy || c == 0 || (c >= 500 && c != 501)) { copy.answered(); break (c, t) }
+        if patient { copy.lower() }
+        if if patient { copy.silent() } else if busy { t0.elapsed() > homecopy::QUIET[2] } else { lost >= MOVE_BACKOFF_S.len() } { break (c, t) }
+        if busy { copy.nap(homecopy::busy_wait(&t, n)).await?; continue }
+        lost += 1;
+        if patient && told { copy.nap(std::time::Duration::from_secs(MOVE_BACKOFF_S[(lost - 1).min(3)])).await?; continue }
+        told = true;
         let cur_state = hub.home_move.state.lock().unwrap().clone();
         if let Some(prev) = cur_state.as_ref().filter(|s| s["state"] == "moving") {
             let mut retrying = prev.clone();
@@ -2428,29 +2452,32 @@ async fn far_move(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Valu
             if !prev_step.is_empty() && prev_step != "retrying" {
                 retrying["prev_step"] = json!(prev_step);
             }
-            if !prev_note.is_empty() && retrying.get("prev_note").is_none() {
+            if !prev_note.is_empty() && prev_step != "retrying" {
                 retrying["prev_note"] = json!(prev_note);
             }
             retrying["state"] = json!("moving");
             retrying["step"] = json!("retrying");
             retrying["retrying"] = json!(true);
-            retrying["attempt"] = json!(n + 1);
-            retrying["max_attempts"] = json!(max_tries);
+            if !patient { retrying["attempt"] = json!(lost + 1); retrying["max_attempts"] = json!(max_tries); }
             retrying["at"] = json!(now_s());
             *hub.home_move.state.lock().unwrap() = Some(retrying.clone());
             hub.set_info("home.move", &retrying.to_string()).await;
             hub.bump_views();
             let to_name = gs(&retrying, "to").to_string();
             if !to_name.is_empty() {
-                set_moving(hub, json!({"to": to_name, "state": "moving", "step": "retrying", "attempt": n + 1, "max_attempts": max_tries, "at": now_s()})).await;
+                let mut v = json!({"to": to_name, "state": "moving", "step": "retrying", "at": now_s()});
+                if !patient { v["attempt"] = json!(lost + 1); v["max_attempts"] = json!(max_tries); }
+                set_moving(hub, v).await;
             }
         }
-        tokio::time::sleep(std::time::Duration::from_secs(MOVE_BACKOFF_S[n - 1])).await;
+        copy.nap(std::time::Duration::from_secs(MOVE_BACKOFF_S[(lost - 1).min(3)])).await?;
     };
-    if n > 1 && code == 200 {
+    if told && code == 200 {
         // Restore prior moving step & progress note so the warning badge clears immediately once the link recovers.
+        let prev_state = hub.home_move.state.lock().unwrap().clone().filter(|s| gs(s, "step") == "retrying");
         if let Some(mut restored) = prev_state {
             if restored["state"] == "moving" {
+                for (k, from) in [("step", "prev_step"), ("note", "prev_note")] { let v = gs(&restored, from).to_string(); restored[k] = json!(v); }
                 if let Some(o) = restored.as_object_mut() {
                     o.remove("retrying");
                     o.remove("attempt");
@@ -2462,10 +2489,13 @@ async fn far_move(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Valu
                 *hub.home_move.state.lock().unwrap() = Some(restored.clone());
                 hub.set_info("home.move", &restored.to_string()).await;
                 hub.bump_views();
+                let to_name = gs(&restored, "to");
+                if !to_name.is_empty() { set_moving(hub, json!({"to": to_name, "state": "moving", "at": now_s()})).await; }
             }
         }
     }
     eprintln!("backplane: home move: {m} {size} B: {code} in {} ms{}", t0.elapsed().as_millis(), if n > 1 { format!(" after {n} tries") } else { String::new() });
+    if code == 429 { return Err(format!("{BUSY} ({m} was refused {n} times in {} minutes): try again later, and the move goes on from here", t0.elapsed().as_secs().div_ceil(60))) }
     if code == 0 { return Err(format!("{AWAY}: {m} of {size} bytes had no answer after {n} tries")) }
     if code != 200 {
         if let Ok(v) = serde_json::from_str::<Value>(&text) {
@@ -2512,41 +2542,6 @@ const FILE_CONCURRENCY: usize = 16;
 /// Minimum interval between intermediate progress broadcasts so tight loops do not flood WS frames.
 const PROGRESS_TICK: std::time::Duration = std::time::Duration::from_millis(250);
 
-async fn send_files_concurrent(hub: &Arc<Hub>, link: &str, items: Vec<(&'static str, String, PathBuf)>) -> Result<(), String> {
-    let total = items.len();
-    if total == 0 {
-        tell_progress(hub, "files", "0 / 0 files", 0, 0, true).await;
-        return Ok(());
-    }
-    tell_progress(hub, "files", &format!("0 / {total} files"), 0, total, true).await;
-    let mut iter = items.into_iter();
-    let mut set: tokio::task::JoinSet<Result<(), String>> = tokio::task::JoinSet::new();
-    let mut done = 0usize;
-    let mut last_tick = std::time::Instant::now();
-    for _ in 0..FILE_CONCURRENCY {
-        let Some((root, rel, path)) = iter.next() else { break };
-        let h = hub.clone(); let l = link.to_string();
-        set.spawn(async move { send_file(&h, &l, root, &rel, &path).await });
-    }
-    while let Some(res) = set.join_next().await {
-        match res {
-            Ok(Ok(())) => {
-                done += 1;
-                if done == total || last_tick.elapsed() >= PROGRESS_TICK {
-                    last_tick = std::time::Instant::now();
-                    tell_progress(hub, "files", &format!("{done} / {total} files"), done, total, done == total).await;
-                }
-                if let Some((root, rel, path)) = iter.next() {
-                    let h = hub.clone(); let l = link.to_string();
-                    set.spawn(async move { send_file(&h, &l, root, &rel, &path).await });
-                }
-            }
-            Ok(Err(e)) => { set.abort_all(); return Err(e); }
-            Err(e) => { set.abort_all(); return Err(format!("home.file task failed: {e}")); }
-        }
-    }
-    Ok(())
-}
 /// The lines to the receiver: by `home.log` when it takes that (`log`: its `home.state` said so), then compared on both sides before this returns;
 /// to an older one by one `home.import` after another, as it always was (also when switched off, or after `home.log` failed there).
 async fn send_lines(hub: &Arc<Hub>, link: &str, log: bool, lines: homelog::Lines, fresh: bool, progress: Option<(usize, usize)>) -> Result<(), String> {
@@ -2594,9 +2589,9 @@ async fn send_lines_progress(hub: &Arc<Hub>, link: &str, lines: &[String], progr
 /// Enforces server-side `preflight` before any data moves.
 #[cfg(test)]
 pub async fn move_to_with(hub: &Arc<Hub>, link: &str, replace: bool) -> Result<Value, String> {
-    move_to_inner(hub, link, replace, false).await
+    move_to_inner(hub, link, replace, false, false).await
 }
-async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done: bool) -> Result<Value, String> {
+async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done: bool, hold: bool) -> Result<Value, String> {
     let Some((_, name, url)) = hub.far_machines().into_iter().find(|(id, _, _)| id == link) else { return Err("no such machine is linked".into()) };
     if !preflight_done {
         let c = match preflight(hub, link).await {
@@ -2625,71 +2620,105 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
     if !gs(&st, "uber").is_empty() {
         eprintln!("backplane: home move: replacing {} uberbot {} on {name}", if replace { "existing" } else { "untouched default" }, gs(&st, "uber"));
     }
-    // a rehearsal (test/e2e/homemove/everywhere.py) holds the copy open a moment, so a message can be sent mid-move
-    if let Some(ms) = std::env::var("BACKPLANE_MOVE_PAUSE_MS").ok().and_then(|v| v.parse::<u64>().ok()) { tokio::time::sleep(std::time::Duration::from_millis(ms.min(30_000))).await; }
     let home = hub.cfg.home.clone();
-    super::registry::flush(hub).await;
     let log = st["log"].as_u64().unwrap_or(0) >= 1;
-    // the log as it is now
-    let n0 = hub.store.len();
-    let (c, places, ops) = {
-        let store = hub.store.clone();
-        let uid_s = uid.clone();
-        tokio::task::spawn_blocking(move || carry_from_store(&store, 0, n0, &uid_s, now_s())).await.map_err(|_| "carry".to_string())??
+    let relayed = homecopy::relayed(hub, link, &url).await;
+    let copy = homecopy::Copy::new(hub, link, gs(&st, "mid"), st["resume"].as_u64().unwrap_or(0) >= 1, relayed);
+    hub.home_move.copy.begin(relayed);
+    let scan = || {
+        let (store, uid) = (hub.store.clone(), uid.clone()); let n = store.len();
+        async move { tokio::task::spawn_blocking(move || carry_from_store(&store, 0, n, &uid, now_s()).map(|(c, places, ops)| (c, places, ops, n))).await.map_err(|_| "carry".to_string())? }
     };
-    let step = |s: &'static str| s;
-    let r: Result<(), String> = async {
-        tell(hub, "moving", step("devices"), "").await;
-        let ds: Vec<Value> = std::fs::read_to_string(home.join("devices-v1.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["devices"].as_array().cloned()).unwrap_or_default();
-        far_move(hub, link, "home.adopt", &json!({"devices": ds})).await?;
-        tell(hub, "moving", step("vault"), "").await;
-        let target_mid = gs(&st, "mid");
-        let cur_term = { bots.world_read().await.lease().1 };
-        let peer_sec = crate::net::botnet::peer_secret(&home, link);
-        if let Ok(items) = crate::settings::vault::read_other(&home) {
-            let total = items.len();
-            if total > 0 {
-                tell_progress(hub, "vault", &format!("0 / {total} secrets"), 0, total, false).await;
-            }
-            for (idx, (nm, purpose, value)) in items.into_iter().enumerate() {
-                if !peer_sec.is_empty() && !target_mid.is_empty() && !uid.is_empty() {
-                    let key = custody::derive_sealing_key(peer_sec.as_bytes(), target_mid);
-                    let env = custody::seal_secret_random(&key, &uid, cur_term, &nm, value.as_bytes())
-                        .map_err(|e| format!("seal secret {nm}: {e:?}"))?;
-                    far_move(hub, link, "home.secret", &json!({"name": nm, "purpose": purpose, "sealed": env})).await?;
-                } else {
-                    far_move(hub, link, "home.secret", &json!({"name": nm, "purpose": purpose, "value": value})).await?;
-                }
-                let done = idx + 1;
-                tell_progress(hub, "vault", &format!("{done} / {total} secrets"), done, total, false).await;
-            }
+    let r: Result<(Arc<Carry>, Vec<u32>, usize), String> = async {
+        // the files first, while the bots still answer: pass after pass, until what changed since the last one is little
+        let files = async |c: &Arc<Carry>| homecopy::collect(hub, c).await.into_iter().filter(|i| !homecopy::secret(i)).collect::<Vec<_>>();
+        let c = Arc::new(scan().await?.0);
+        let mut items = files(&c).await;
+        copy.ask(&items).await?;
+        for _ in 0..4 {
+            let t0 = std::time::Instant::now();
+            let sent = copy.pass(items, false).await?;
+            if sent < 16 << 20 && t0.elapsed().as_secs() < 30 { break }
+            items = files(&c).await;
         }
-        // the sync accounts arrive whole: their registry entries with their tokens (the vault entries above are only the tokens; a renewal made since is in this one)
-        tell(hub, "moving", step("accounts"), "").await;
-        crate::settings::accounts_sync::push_to(hub, link).await?;
-        // Best-effort Enterprise session refresh on the target (no-op if unenrolled or target predates `enterprise.sync`).
-        crate::net::enterprise_hub::push_to_link(hub, link).await;
-        let bots_dir = crate::bots::relocate::root(&home);
-        let mut all_files: Vec<(&'static str, String, PathBuf)> = Vec::new();
-        for b in &c.bots {
-            let mut fs = vec![];
-            walk(&bots_dir, b, true, &mut fs);
-            for f in fs { let p = bots_dir.join(&f); all_files.push(("bots", f, p)); }
-        }
-        let mut fs = vec![]; for d in ["mail", "ring"] { walk(&home, d, false, &mut fs); }
-        for h in &c.hooks { for f in [format!("secrets/hooks/{h}"), format!("secrets/hooks/{h}.token")] { if home.join(&f).is_file() { fs.push(f) } } }
-        if home.join("secrets/ring.key").is_file() { fs.push("secrets/ring.key".into()) }
-        let mut imgs = vec![]; walk(&home, "message-images", false, &mut imgs);
-        fs.extend(imgs.into_iter().filter(|f| f.rsplit('/').next().and_then(|n| n.split('.').next()).map_or(false, |s| c.hashes.contains(&s.to_ascii_lowercase()))));
-        for f in fs { let p = home.join(&f); all_files.push(("home", f, p)); }
-        send_files_concurrent(hub, link, all_files).await?;
+        // a turn that runs now may end first
+        let t0 = std::time::Instant::now();
+        while t0.elapsed().as_secs() < 120 && carried_threads(hub).await.iter().any(|t| crate::bots::api::turn_running(t)) { hub.home_move.copy.nap(std::time::Duration::from_secs(1)).await? }
+        // from here on messages to the bots wait for the new home; the log is not sent before this, or their routines would run on both machines
+        if hold { hold_from_now(hub, link).await? }
+        hub.home_move.copy.phase(1);
+        // a rehearsal (test/e2e/homemove/everywhere.py) holds the copy open a moment, so a message can be sent mid-move
+        if let Some(ms) = std::env::var("BACKPLANE_MOVE_PAUSE_MS").ok().and_then(|v| v.parse::<u64>().ok()) { tokio::time::sleep(std::time::Duration::from_millis(ms.min(30_000))).await; }
+        super::registry::flush(hub).await;
+        // the log as it is now
+        let (c, places, ops, n0) = scan().await?;
+        let c = Arc::new(c);
+        copy.pass(files(&c).await, false).await?;
+        // (this hub may end in the middle: then it still knows what the other machine is to let go of)
+        { let mut b = copy.book.lock().unwrap(); b.retire = c.retire.iter().filter(|e| e["$"] != "UberSet").cloned().collect(); }
+        copy.save()?;
         let lines = homelog::Lines::At(hub.store.clone(), places.iter().chain(&ops).copied().collect());
         let total_lines = lines.len();
         tell_progress(hub, "log", &format!("0 / {total_lines} events"), 0, total_lines, true).await;
         send_lines(hub, link, log, lines, false, Some((0, total_lines))).await?;
-        Ok(())
+        tell(hub, "moving", "devices", "").await;
+        let ds: Vec<Value> = std::fs::read_to_string(home.join("devices-v1.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["devices"].as_array().cloned()).unwrap_or_default();
+        far_move(hub, link, "home.adopt", &json!({"devices": ds})).await?;
+        // what is secret goes last, so a move that fails has most often sent none of it
+        tell(hub, "moving", "vault", "").await;
+        copy.book.lock().unwrap().secrets = true; copy.save()?;
+        let target_mid = gs(&st, "mid");
+        let cur_term = { bots.world_read().await.lease().1 };
+        let peer_sec = crate::net::botnet::peer_secret(&home, link);
+        if let Ok(items) = crate::settings::vault::read_other(&home) {
+            let total = items.len(); let mut differ = vec![];
+            if total > 0 {
+                tell_progress(hub, "vault", &format!("0 / {total} secrets"), 0, total, false).await;
+            }
+            for (idx, (nm, purpose, value)) in items.into_iter().enumerate() {
+                let r = if !peer_sec.is_empty() && !target_mid.is_empty() && !uid.is_empty() {
+                    let key = custody::derive_sealing_key(peer_sec.as_bytes(), target_mid);
+                    let env = custody::seal_secret_random(&key, &uid, cur_term, &nm, value.as_bytes())
+                        .map_err(|e| format!("seal secret {nm}: {e:?}"))?;
+                    far_move(hub, link, "home.secret", &json!({"name": nm, "purpose": purpose, "sealed": env})).await?
+                } else {
+                    far_move(hub, link, "home.secret", &json!({"name": nm, "purpose": purpose, "value": value})).await?
+                };
+                if r["differs"] == true && !crate::settings::vault::reserved(&nm) { differ.push(nm) }
+                let done = idx + 1;
+                tell_progress(hub, "vault", &format!("{done} / {total} secrets"), done, total, false).await;
+            }
+            if !differ.is_empty() { hub.home_move.warn.lock().unwrap().push(format!("{name} keeps its own value of these secrets, which is not the one here: {}", differ.join(", "))); }
+        }
+        // the sync accounts arrive whole: their registry entries with their tokens (the vault entries above are only the tokens; a renewal made since is in this one)
+        tell(hub, "moving", "accounts", "").await;
+        let mut n = 0;
+        while let Err(e) = crate::settings::accounts_sync::push_to(hub, link).await {
+            // (a relay that is busy just now does not undo all that went)
+            if n >= 2 * MOVE_BACKOFF_S.len() { return Err(e) }
+            hub.home_move.copy.nap(std::time::Duration::from_secs(MOVE_BACKOFF_S[n.min(3)])).await?; n += 1;
+        }
+        // Best-effort Enterprise session refresh on the target (no-op if unenrolled or target predates `enterprise.sync`).
+        crate::net::enterprise_hub::push_to_link(hub, link).await;
+        // what changed while the log went, and the secrets that are files
+        copy.pass(homecopy::collect(hub, &c).await, true).await?;
+        let lost = copy.lost.lock().unwrap().len();
+        if lost > 0 { hub.home_move.warn.lock().unwrap().push(format!("{lost} {} of the chats could not be read here and did not move", if lost == 1 { "picture" } else { "pictures" })); }
+        hub.home_move.copy.commit()?;
+        Ok((c, places, n0))
     }.await;
-    if let Err(e) = r { tell(hub, "failed", "copying", &e).await; return Err(e) }
+    let (c, places, n0) = match r {
+        Ok(v) => v,
+        Err(e) => {
+            let cancelled = e == homecopy::CANCELLED;
+            hub.home_move.copy.end();
+            tell(hub, "moving", "stopping", "").await;
+            let e = match homecopy::undo(hub, &copy, &name, cancelled).await { Some(more) => format!("{e}; {more}"), None => e };
+            if e == homecopy::CANCELLED { no_move(hub).await } else { tell(hub, "failed", "copying", &e).await }
+            return Err(e)
+        }
+    };
+    hub.home_move.copy.phase(2);
     // one owner: the receiver holds it all; this hub lets go now, and what was written meanwhile follows
     tell(hub, "moving", "switching", "").await;
     let lease_term = {
@@ -2734,6 +2763,8 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
         restore.extend(w.ops_with(&uid, now_s(), &[crate::bots::uber::b_lease(&w.me(), term)]));
         restore.push(json!({"$":"SettingSet","key":"home.switching","value":"","at":now_s()}));
         hub.commit_many(&restore).await.map_err(|e| format!("{e:#}"))?;
+        copy.book.lock().unwrap().retire.clear(); let _ = copy.save(); // (that machine has just retired them)
+        let e = match homecopy::undo(hub, &copy, &name, false).await { Some(more) => format!("{e}; {more}"), None => e };
         tell(hub, "failed", "undone", &format!("{e}; Uberbot stayed on this computer")).await;
         return Err(e)
     }
@@ -2742,6 +2773,7 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
         json!({"$":"SettingSet","key":"home.here","value":"","at":now_s()}),
         json!({"$":"SettingSet","key":"home.switching","value":"","at":now_s()}),
     ]).await.map_err(|e| format!("{e:#}"))?;
+    homecopy::Book::forget(&home);
     publish_offer(hub).await;
     tell(hub, "done", "moved", &name).await;
     Ok(json!({"to": name, "events": events, "bots": c.bots.len(), "rooms": c.rooms.len(), "hooks": c.hooks.len()}))
@@ -2795,8 +2827,30 @@ pub fn public_url(u: &str) -> String {
 }
 pub async fn publish_offer(hub: &Arc<Hub>) { let at = hub.setting("home.at").await.unwrap_or_default(); hub.set_info("hub.offer", &offer_of(&at)).await; }
 
+/// The bots' messages are held from now until the move is over (`release`).
+async fn hold_from_now(hub: &Arc<Hub>, link: &str) -> Result<(), String> {
+    let m = Moving { link: link.into(), threads: carried_threads(hub).await, held: vec![], path: Some(held_path(&hub.cfg.home)) };
+    m.save()?; *hub.home_move.moving.lock().unwrap() = Some(m); eprintln!("backplane: home move: messages are held"); Ok(())
+}
+/// The state of a hub that moves nothing and has nothing to say about it.
+async fn no_move(hub: &Arc<Hub>) {
+    *hub.home_move.state.lock().unwrap() = None; hub.home_move.warn.lock().unwrap().clear();
+    hub.set_info("home.move", "").await; hub.bump_views();
+}
+/// The person's "Cancel": a move that still copies stops, what it brought leaves the other machine, and the bots never stopped answering here. On the
+/// machine a home is coming back to, the one that sends it is asked. Refused once the home changes hands.
+pub async fn cancel(hub: &Arc<Hub>) -> Result<Value, String> {
+    let late = "the move can no longer be cancelled";
+    if hub.home_move.copy.ask_stop() { tell(hub, "moving", "stopping", "").await; return Ok(json!({"cancelled": true})) }
+    if !hub.home_move.copy.there.load(std::sync::atomic::Ordering::SeqCst) { return Err(late.into()) }
+    let at: Value = serde_json::from_str(&hub.setting("home.at").await.unwrap_or_default()).unwrap_or(Value::Null);
+    far_move(hub, gs(&at, "link"), "home.cancel", &json!({})).await?;
+    hub.home_move.copy.stopped_there.store(true, std::sync::atomic::Ordering::SeqCst);
+    Ok(json!({"cancelled": true}))
+}
+
 /// A move from this hub to `l`, checked first (a move that would leave Bub where it cannot answer is refused before anything is copied, and says why),
-/// then run in the background with the person's messages to the moving threads held.
+/// then run in the background. The person's messages to the moving threads are held once the files are over (`hold_from_now`).
 pub async fn begin(hub: &Arc<Hub>, l: &str) -> Result<(), String> { begin_with(hub, l, false).await }
 /// Like `begin`, with an explicit `replace` flag to replace an active/used Uberbot on `l`.
 pub async fn begin_with(hub: &Arc<Hub>, l: &str, replace: bool) -> Result<(), String> {
@@ -2819,14 +2873,13 @@ pub async fn begin_with(hub: &Arc<Hub>, l: &str, replace: bool) -> Result<(), St
         set_moving(hub, json!({"to": name, "state": "failed", "why": why, "reason_code": rc, "label_key": lk, "provider": provider, "verdict": c["verdict"], "at": now_s()})).await;
         return Err(why);
     }
-    let threads = carried_threads(hub).await;
-    { let m = Moving { link: l.clone(), threads, held: vec![], path: Some(held_path(&hub.cfg.home)) }; m.save()?; *hub.home_move.moving.lock().unwrap() = Some(m); }
     set_moving(hub, json!({"to": name, "state": "moving", "at": now_s()})).await;
     let h = hub.clone(); tokio::spawn(async move {
         let _one = one;
-        let r = move_to_inner(&h, &l, replace, true).await;
+        let r = move_to_inner(&h, &l, replace, true, true).await;
         match &r {
             Ok(_) => set_moving(&h, Value::Null).await,
+            Err(e) if e == homecopy::CANCELLED => set_moving(&h, Value::Null).await,
             Err(e) => {
                 let rc = if e.contains("away") || e.contains("link is down") {
                     botmove::PreflightReasonCode::TargetAway.as_str()
@@ -2858,6 +2911,8 @@ async fn watch_back(hub: &Arc<Hub>, link: &str, me: &str, tick: std::time::Durat
         }
         if let Ok(st) = far_move(hub, link, "home.state", &json!({})).await {
             let mv = &st["move"];
+            hub.home_move.copy.there.store(mv["state"] == "moving" && mv["cancel"] == true, std::sync::atomic::Ordering::SeqCst);
+            if mv["state"] != "moving" && mv["state"] != "failed" && hub.home_move.copy.stopped_there.swap(false, std::sync::atomic::Ordering::SeqCst) { set_moving(hub, Value::Null).await; no_move(hub).await; return }
             if mv["state"] == "failed" {
                 let rc = mv["reason_code"].as_str().unwrap_or(botmove::PreflightReasonCode::TransferFailed.as_str());
                 set_moving(hub, json!({"to": me, "state": "failed", "why": gs(mv, "note"), "reason_code": rc, "label_key": botmove::catalog_key(rc), "at": now_s()})).await;
@@ -2893,6 +2948,7 @@ pub async fn start_with(hub: &Arc<Hub>, to: &str, replace: bool) -> Result<Value
         let l = gs(&at, "link").to_string(); if l.is_empty() { return Ok(already_here()) }
         let me = crate::net::botnet::name().await;
         let cur_epoch = current_reclaim_epoch(hub).await;
+        hub.home_move.copy.stopped_there.store(false, std::sync::atomic::Ordering::SeqCst); hub.home_move.copy.there.store(false, std::sync::atomic::Ordering::SeqCst);
         if let Err(e) = far_move(hub, &l, "home.pull", &json!({"reclaimEpoch": cur_epoch})).await {
             let rc = if e.contains("away") || e.contains("link is down") {
                 botmove::PreflightReasonCode::TargetAway.as_str()
@@ -2945,6 +3001,7 @@ fn step_label(step: &str) -> &'static str {
         "switching" => "Switching ownership",
         "back" => "Moving back to this computer",
         "undoing" => "Restoring Uberbot on this computer",
+        "stopping" => "Stopping the move",
         "retrying" => "Reconnecting",
         _ => "Moving",
     }
@@ -3374,7 +3431,8 @@ pub fn rows_with_fleet(
                 } else {
                     String::new()
                 };
-                format!("Attempt {attempt} of {max_attempts}{step_part} — paused, will resume automatically.")
+                if mv["attempt"].is_null() { format!("Reconnecting{step_part} — paused, will resume automatically.") }
+                else { format!("Attempt {attempt} of {max_attempts}{step_part} — paused, will resume automatically.") }
             }
             "moving" if step == "back" => "Moving back to this computer now.".to_string(),
             "moving" => progress_summary(step, gs(&mv, "note")),
@@ -3411,6 +3469,9 @@ pub fn rows_with_fleet(
             }
             buttons.push(json!({"label": "Dismiss", "action": "machine-home-dismiss", "value": "dismiss", "on": false}));
         }
+        if gs(&mv, "state") == "moving" && mv["cancel"] == true {
+            buttons.push(json!({"label": "Cancel", "action": "machine-home-cancel", "value": "cancel", "on": false}));
+        }
         let mut x = row("Uberbot move", note.trim(), buttons);
         if is_retrying {
             x["tone"] = json!("warn");
@@ -3439,6 +3500,7 @@ impl RpcHandler for HomeRpc {
             "home.move",
             "home.move.preflight",
             "home.move.dismiss",
+            "home.move.cancel",
             "home.reclaim",
             "home.reconcile",
             "home.check",
@@ -3456,6 +3518,7 @@ impl RpcHandler for HomeRpc {
                 "home.status" => reply(hub.home_move.state.lock().unwrap().clone().unwrap_or(json!({"state":"idle"}))),
                 "home.move" => match start_with(hub, gs(p, "to"), p["replace"] == true).await { Ok(v) => reply(v), Err(e) => fail(&e) },
                 "home.move.dismiss" => reply(dismiss(hub).await),
+                "home.move.cancel" => match cancel(hub).await { Ok(v) => reply(v), Err(e) => fail(&e) },
                 "home.reclaim" => match reclaim_as(hub, gs(p, "asked")).await { Ok(v) => reply(v), Err(e) => fail(&e) },
                 "home.reconcile" => {
                     let to = gs(p, "to");
@@ -3531,6 +3594,8 @@ pub fn install(hub: &Arc<Hub>) {
         // Periodic sweep: keep Ring page fresh while home is elsewhere, and retry any pending
         // post-reclaim demotion if the old holder is connected (handles transient 5xx after WS hello).
         loop {
+            homecopy::settle(&h).await;
+            { let h = h.clone(); let _ = tokio::task::spawn_blocking(move || homecopy::sweep(&h, now_s())).await; }
             if !h.setting("home.at").await.unwrap_or_default().is_empty() {
                 if let Some(b) = crate::bots::api::of(&h) { b.ring_publish().await; }
             } else if !uber(&h).await.is_empty() {
@@ -4440,8 +4505,37 @@ mod tests {
         }
     }
 
+    /// What a test does with a call on its way to the other machine.
+    enum Act { Pass, Say(u16, &'static str) }
+    type Rule = Box<dyn Fn(&str, &Value) -> Act + Send + Sync>;
+    /// The first hub's way to the second: as it is, or as a test makes it.
+    struct Gate { to: crate::net::rpc::Router, rule: std::sync::Mutex<Option<Rule>>, old: std::sync::atomic::AtomicBool, calls: std::sync::Mutex<Vec<(String, Value)>> }
+    struct Gated(Arc<Gate>);
+    impl crate::api::FarRouter for Gated {
+        fn wants(&self, m: &str, p: &Value) -> bool { self.0.to.wants(m, p) }
+        fn call<'a>(&'a self, h: &'a Arc<Hub>, c: u64, id: &'a Value, m: &'a str, p: &'a Value) -> Fut<'a, Vec<Value>> { self.0.to.call(h, c, id, m, p) }
+        fn machines(&self) -> Vec<(String, String, String)> { self.0.to.machines() }
+        fn raw<'a>(&'a self, h: &'a Arc<Hub>, l: &'a str, m: &'a str, p: &'a Value) -> Fut<'a, (u16, String)> { self.0.to.raw(h, l, m, p) }
+        fn raw_paired<'a>(&'a self, h: &'a Arc<Hub>, l: &'a str, m: &'a str, p: &'a Value) -> Fut<'a, (u16, String)> {
+            Box::pin(async move {
+                let g = &self.0;
+                if let Some(Act::Say(code, body)) = g.rule.lock().unwrap().as_ref().map(|r| r(m, p)) { return (code, body.to_string()) }
+                g.calls.lock().unwrap().push((m.into(), p.clone()));
+                // (a receiver of 0.17.3: it knows neither of these requests and does not say `resume`)
+                let old = g.old.load(Ordering::SeqCst);
+                if old && matches!(m, "home.have" | "home.drop" | "home.cancel") { return (200, json!({"ok": false, "error": "not something this machine does"}).to_string()) }
+                let (code, body) = g.to.raw_paired(h, l, m, p).await;
+                if old && m == "home.state" { if let Ok(mut v) = serde_json::from_str::<Value>(&body) { if let Some(o) = v.as_object_mut() { o.remove("resume"); o.remove("log"); } return (code, v.to_string()) } }
+                (code, body)
+            })
+        }
+        fn on_peer_connected(&self, h: &Arc<Hub>, l: &str) { self.0.to.on_peer_connected(h, l) }
+        fn on_peer_disconnected(&self, h: &Arc<Hub>, l: &str) { self.0.to.on_peer_disconnected(h, l) }
+    }
+    include!("homecopy_moves_tests.rs");
+
     /// Two hubs that see each other over a real `/far/ws`, the first with an uberbot.
-    struct Two { a: crate::net::peering::tests::Node, b: crate::net::peering::tests::Node, link: String, url_b: String, sa: Arc<FarSync>, _sb: Arc<FarSync>, bots_a: Arc<crate::bots::Bots>, bots_b: Arc<crate::bots::Bots>, tasks: Vec<tokio::task::JoinHandle<()>> }
+    struct Two { gate: Arc<Gate>, a: crate::net::peering::tests::Node, b: crate::net::peering::tests::Node, link: String, url_b: String, sa: Arc<FarSync>, _sb: Arc<FarSync>, bots_a: Arc<crate::bots::Bots>, bots_b: Arc<crate::bots::Bots>, tasks: Vec<tokio::task::JoinHandle<()>> }
     impl Two {
         async fn new(tag: &str) -> Two {
             let a = node_extra(&format!("{tag}-a"), false, false, None).await;
@@ -4451,6 +4545,7 @@ mod tests {
             let bots_a = crate::bots::Bots::start_with(a.hub.clone(), Arc::new(DummyInbox)).await;
             let bots_b = crate::bots::Bots::start_with(b.hub.clone(), Arc::new(DummyInbox)).await;
             let (sa, sb) = (FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone()), FarSync::new(FarStore::open(&b.home).unwrap(), b.p.clone()));
+            let gate = Arc::new(Gate { to: crate::net::rpc::Router::with_copy(sa.clone(), false), rule: Default::default(), old: Default::default(), calls: Default::default() }); a.hub.set_far_router(Arc::new(Gated(gate.clone())));
             let mut tasks = vec![];
             for (n, s) in [(&a, &sa), (&b, &sb)] {
                 let f = crate::net::feed::Feed::new(); let rx = f.pushes(); f.start(&n.hub).await; let _ = s.feed.set(f);
@@ -4460,7 +4555,7 @@ mod tests {
             }
             let lb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let url_b = format!("http://127.0.0.1:{}", lb.local_addr().unwrap().port());
             let hb = b.hub.clone(); tasks.push(tokio::spawn(async move { while let Ok((s, _)) = lb.accept().await { let h = hb.clone(); tokio::spawn(async move { let _ = crate::wire::serve(h, s).await; }); } }));
-            let mut two = Two { a, b, link, url_b, sa, _sb: sb, bots_a, bots_b, tasks };
+            let mut two = Two { gate, a, b, link, url_b, sa, _sb: sb, bots_a, bots_b, tasks };
             two.connect().await;
             // signed in on both, so that the check before a move does not depend on this machine
             let live = json!({"profiles":[{"provider":"claude","state":"connected","label":"Synced"}]}).to_string();

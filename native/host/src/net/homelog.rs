@@ -26,10 +26,10 @@ fn off(hub: &Hub) -> bool { *hub.home_move.one_by_one.get_or_init(|| off_by(std:
 pub fn offered(hub: &Hub) -> bool { !off(hub) }
 /// Whether this hub sends `home.log` to that machine: not when switched off, nor after it failed there (`failed`).
 pub fn usable(hub: &Hub, link: &str) -> bool { !off(hub) && !hub.home_move.log_failed.lock().unwrap_or_else(|e| e.into_inner()).contains(link) }
-/// A log that did not go over by `home.log`. Unless that machine was only away (then the next try goes on where this one stopped), the next moves
+/// A log that did not go over by `home.log`. Unless that machine was only away, the relay busy or the move cancelled (then the next try goes on where this one stopped), the next moves
 /// to it use `home.import` until this hub restarts, so a fault of this way over cannot refuse every press.
 pub fn failed(hub: &Hub, link: &str, why: &str) {
-    if why.starts_with(super::AWAY) { return }
+    if why.starts_with(super::AWAY) || why.starts_with(super::BUSY) || why == super::homecopy::CANCELLED { return }
     eprintln!("backplane: home move: home.log failed ({why}): the next try sends one call after another");
     hub.home_move.log_failed.lock().unwrap_or_else(|e| e.into_inner()).insert(link.to_string());
 }
@@ -202,6 +202,11 @@ fn make(src: &Lines, mut at: usize, mut hash: String, out: &tokio::sync::mpsc::S
         if out.blocking_send(Ok(Made::Call { z, upto: at })).is_err() { return Ok(()) }
     }
 }
+/// Ends a sending that failed: first the calls on the way end, so none of them arrives after the bots it made there were switched off again.
+async fn over(set: &mut tokio::task::JoinSet<Result<Value, String>>, e: String) -> Result<usize, String> {
+    let _ = tokio::time::timeout(Duration::from_secs(25), async { while set.join_next().await.is_some() {} }).await;
+    Err(e)
+}
 /// Sends the lines to a receiver that takes `home.log`, `WINDOW` calls on the way, and answers how many there were once both sides hold the same
 /// ones by count and hash. It goes on from the last line both have: after calls that got no answer, after the receiver was restarted, and (not
 /// `fresh`) after a move that stopped half way. `progress` is `(events before these, all events)`.
@@ -235,7 +240,7 @@ pub async fn send(hub: &Arc<Hub>, link: &str, src: Arc<Lines>, fresh: bool, prog
         while !gone && !(end.is_some() && out.is_empty()) {
             if set.is_empty() && out.len() >= WINDOW || set.is_empty() && end.is_some() {
                 // all answered and some not on disk there: it lost calls it held (or a gap): those again
-                stuck += 1; if stuck > 5 { set.abort_all(); return Err("the other machine did not take the log in order".into()) }
+                stuck += 1; if stuck > 5 { return over(&mut set, "the other machine did not take the log in order".into()).await }
                 for (p, _) in out.values() { go(&mut set, p.clone()) }
             }
             tokio::select! {
@@ -243,11 +248,11 @@ pub async fn send(hub: &Arc<Hub>, link: &str, src: Arc<Lines>, fresh: bool, prog
                 m = rx.recv(), if end.is_none() && out.len() < WINDOW && set.len() < WINDOW => match m {
                     Some(Ok(Made::Call { z, upto })) => { let p = Arc::new(json!({"move": id, "n": n, "z": z})); out.insert(n, (p.clone(), upto)); n += 1; go(&mut set, p) }
                     Some(Ok(Made::End { hash })) => end = Some(hash),
-                    Some(Err(e)) => { set.abort_all(); return Err(e) }
-                    None => { set.abort_all(); return Err("the log could not be read".into()) }
+                    Some(Err(e)) => { return over(&mut set, e).await }
+                    None => { return over(&mut set, "the log could not be read".into()).await }
                 },
                 Some(r) = set.join_next(), if !set.is_empty() => {
-                    let v = match r { Ok(Ok(v)) => v, Ok(Err(e)) => { set.abort_all(); return Err(e) } Err(e) => { set.abort_all(); return Err(format!("home.log: {e}")) } };
+                    let v = match r { Ok(Ok(v)) => v, Ok(Err(e)) => { return over(&mut set, e).await } Err(e) => { return over(&mut set, format!("home.log: {e}")).await } };
                     if v["gone"] == true { gone = true; continue }
                     let k = v["next"].as_u64().unwrap_or(0);
                     if k > next {
