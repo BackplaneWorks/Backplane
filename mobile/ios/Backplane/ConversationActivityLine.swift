@@ -96,10 +96,18 @@ struct ConversationActivityLine: View {
         .accessibilityElement(children: .contain)
     }
 
+    /// What VoiceOver reads for the lead: what it is before its words, where the words alone do not say it.
+    private var leadSpoken: String {
+        switch activity.lead {
+        case .queue, .work, .asks, .elsewhere: spoken(activity.lead) + ": " + words
+        case .refused, .plan, .context: words
+        }
+    }
+
     private func leadButton(whole: Bool) -> some View {
         Button { open(activity.lead) } label: { lead(whole: whole) }
             .buttonStyle(.plain)
-            .accessibilityLabel(streamed([.queue, .work, .asks, .elsewhere].contains(activity.lead) ? spoken(activity.lead) + ": " + words : words))
+            .accessibilityLabel(streamed(leadSpoken))
             .accessibilityHint(activity.lead == .asks ? "" : Tr.k("conversation.line.hint"))
             .accessibilityIdentifier("conversation.line")
     }
