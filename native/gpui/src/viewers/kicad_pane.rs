@@ -4682,19 +4682,22 @@ fn away_from_editor(open: Option<&str>, pending: Option<&str>) -> bool {
     }
 }
 #[cfg(test)]
-#[test]
-fn kicad_blood_is_put_away_for_3d_and_split_from_the_press_and_is_back_from_the_press() {
-    // Board, Split, Board (with 3D beside it: the page is the board's), 3D, Board: each press, then the hub's answer
-    let mut open = "board";
-    for (press, away) in [("split", true), ("board", false), ("3d", true), ("board", false), ("3d", true), ("split", true), ("schematic", false)] {
-        assert_eq!(away_from_editor(Some(open), Some(press)), away, "{open}, {press} pressed");
-        open = press;
-        assert_eq!(away_from_editor(Some(open), None), away, "{open} on show");
-        assert_eq!(away_from_editor(Some(open), Some("")), away, "{open} pressed again");
+mod away_tests {
+    use super::away_from_editor;
+    #[test]
+    fn kicad_blood_is_put_away_for_3d_and_split_from_the_press_and_is_back_from_the_press() {
+        // Board, Split, Board (with 3D beside it: the page is the board's), 3D, Board: each press, then the hub's answer
+        let mut open = "board";
+        for (press, away) in [("split", true), ("board", false), ("3d", true), ("board", false), ("3d", true), ("split", true), ("schematic", false)] {
+            assert_eq!(away_from_editor(Some(open), Some(press)), away, "{open}, {press} pressed");
+            open = press;
+            assert_eq!(away_from_editor(Some(open), None), away, "{open} on show");
+            assert_eq!(away_from_editor(Some(open), Some("")), away, "{open} pressed again");
+        }
+        // a page without an editor: what is on show stays until the hub answers
+        assert!(away_from_editor(Some("3d"), Some("files")) && away_from_editor(Some("split"), Some("files")));
+        assert!(!away_from_editor(Some("board"), Some("files")) && !away_from_editor(None, None));
     }
-    // a page without an editor: what is on show stays until the hub answers
-    assert!(away_from_editor(Some("3d"), Some("files")) && away_from_editor(Some("split"), Some("files")));
-    assert!(!away_from_editor(Some("board"), Some("files")) && !away_from_editor(None, None));
 }
 
 /// The parts of the editor's own row that say something the person may have to answer, or should know: drawn in the row (`strip`), and by the Studio
