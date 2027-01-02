@@ -253,14 +253,14 @@ pub fn bindings(l: &Local) -> Vec<KeyBinding> {
     // (including fields, the files editor, the shell and the drawing pad).
     // Register them after both sets of NoAction bindings so rebindings work too.
     v.push(KeyBinding::new(&k("streamer"), StreamerToggle, None));
-    v.push(KeyBinding::new(&k("settings"), OpenSettings, None));
-    // When Settings uses its default (`secondary-,`), bind the alternate modifier too so both Cmd+, and Ctrl+, open Settings on every platform.
-    if k("settings") == "secondary-," {
-        let alt_comma = if mac() { "ctrl-," } else { "super-," };
-        if let Some(an) = norm(alt_comma) && !TABLE.iter().any(|x| x.id != "settings" && keys_now(l, x).contains(&an)) {
-            v.push(KeyBinding::new(alt_comma, OpenSettings, None));
-        }
-    }
+    // Ctrl+, came to Settings after people could give it to something else: a key a person chose for another action stays that action's,
+    // and Settings has it only when it is free or was chosen for Settings. While Settings has its default (`secondary-,`), the other
+    // modifier opens it too, so both Cmd+, and Ctrl+, do on every platform.
+    let taken = |key: &str| norm(key).is_some_and(|n| TABLE.iter().any(|x| x.id != "settings" && keys_now(l, x).contains(&n)));
+    let settings = k("settings");
+    if l.shortcuts.contains_key("settings") || !taken(&settings) { v.push(KeyBinding::new(&settings, OpenSettings, None)); }
+    let other = if mac() { "ctrl-," } else { "super-," };
+    if settings == "secondary-," && !taken(other) { v.push(KeyBinding::new(other, OpenSettings, None)); }
     v.extend(window_bindings(mac()));
     // last: a copy button's keys win over the window's Ctrl+C at the same depth, and nothing above is derived from them (pad_bindings, term_bindings)
     v.extend(crate::screens::copyable::bindings());
@@ -887,6 +887,19 @@ mod tests {
             assert_eq!(does_as_typed(&Local::default(), if mac() { "cmd-," } else { "super-," }, ctx), "keys::OpenSettings", "cmd/super-, in {ctx:?}");
         }
         assert_eq!(hint(&Local::default(), "settings"), if mac() { "⌘," } else { "Ctrl+," });
+    }
+    /// Somebody gave Ctrl+, to the privacy switch before Settings had it: the update must not take it away (it hides private data).
+    #[test] fn a_chosen_comma_chord_stays_with_its_action_after_settings_got_it() {
+        let comma = if mac() { "cmd-," } else { "ctrl-," };
+        for id in ["streamer", "new"] {
+            let mut l = Local::default(); let before = does_as_typed(&l, &pk(find(id).unwrap().key), &[]);
+            l.shortcuts.insert(id.into(), comma.into());
+            assert!(!before.is_empty()); assert_eq!(does_as_typed(&l, comma, &[]), before, "{id}");
+            // Settings keeps the other modifier, and a key chosen for it
+            assert_eq!(does_as_typed(&l, if mac() { "ctrl-," } else { "super-," }, &[]), "keys::OpenSettings", "{id}");
+            l.shortcuts.insert("settings".into(), "ctrl-alt-9".into());
+            assert_eq!(does_as_typed(&l, comma, &[]), before, "{id}"); assert_eq!(does_as_typed(&l, "ctrl-alt-9", &[]), "keys::OpenSettings", "{id}");
+        }
     }
     #[test] fn focused_blood_canvas_owns_editor_shortcuts() {
         for key in ["escape", "ctrl-k", "home", "pageup", "pagedown", "b", "g", "m", "ctrl-s", "ctrl-z", "ctrl-d", "f2", "f8"] {
