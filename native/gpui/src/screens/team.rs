@@ -226,17 +226,26 @@ fn money(cents: i64, currency: &str) -> String {
     if whole { format!("{cents} {cur}") } else { format!("{}{}.{:02} {cur}", if cents < 0 { "-" } else { "" }, cents.abs() / 100, cents.abs() % 100) }
 }
 
+/// Where an order is, and when it waits: for whom (the hub's `waitingOn`).
+fn order_state(o: &Value) -> (String, &'static str) {
+    match (o["waitingOn"].as_str(), o["state"].as_str().unwrap_or("")) {
+        (Some("payment"), _) => (t("team.order.unpaid"), "warn"),
+        (Some("requester"), _) => (t("team.order.confirm"), "warn"),
+        (Some("approver"), _) => (t("team.orders.approval"), "warn"),
+        (_, "cancelled") if o["buyItStatus"] == "refunded" => (t("team.order.refunded"), "text"),
+        (_, state) => (named("team.order", state), "text"),
+    }
+}
+
 fn orders(cx: &mut Context<Backplane>, light: bool, d: &Value) -> Vec<AnyElement> {
     let all = d["orders"].as_array().cloned().unwrap_or_default();
     let n = all.len();
     let rows = all.iter().enumerate().map(|(i, o)| {
-        let state = o["state"].as_str().unwrap_or("");
-        let wait = o["approvalRequired"] == true && o["approvedBy"].is_null();
+        let (say, tok) = order_state(o);
         let sub = [string(o, "orderNumber"), string(o, "boardName"), string(o, "vendorName")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
         line(light, format!("team-order-{i}"), string(o, "title"), sub, vec![
             (o["totalCents"].as_i64().filter(|c| *c > 0).map(|c| money(c, o["currency"].as_str().unwrap_or("USD"))).unwrap_or_default(), "dim"),
-            (if wait { t("team.orders.approval") } else { String::new() }, "warn"),
-            (named("team.order", state), "text"),
+            (say, tok),
             (day(&o["updatedAt"]), "faint"),
         ], i + 1 == n)
     }).collect::<Vec<_>>();
@@ -295,6 +304,16 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, ent: &super::enterprise::E
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test; // gpui exports its own `test`
+
+    #[test]
+    fn an_order_says_whom_it_waits_for() {
+        assert_eq!(order_state(&json!({"state": "ordered", "buyItStatus": "quoted", "waitingOn": "payment"})).0, t("team.order.unpaid"));
+        assert_eq!(order_state(&json!({"state": "pending_approval", "waitingOn": "requester"})).0, t("team.order.confirm"));
+        assert_eq!(order_state(&json!({"state": "pending_approval", "waitingOn": "approver"})).0, t("team.orders.approval"));
+        assert_eq!(order_state(&json!({"state": "cancelled", "buyItStatus": "refunded"})).0, t("team.order.refunded"));
+        assert_eq!(order_state(&json!({"state": "ordered", "buyItStatus": "paid"})), (t("team.order.ordered"), "text"));
+    }
 
     #[test]
     fn a_refused_change_leaves_the_list_and_says_why() {
