@@ -309,7 +309,23 @@ struct HomeFocusView: View {
         .buttonStyle(KitButton(kind: .tinted, wide: typeSize.isAccessibilitySize))
         .accessibilityIdentifier("focus.decision.delegate.\(d.id)")
 
-        let moreMenu = Menu {
+        let snoozeBtn = Button(Tr.t("Snooze")) {
+            Task { await callAndApply("focus.decision.act", ["id": d.id, "action": "snooze"], recordAction: true) }
+        }
+        .buttonStyle(.kitPlain)
+        .accessibilityIdentifier("focus.decision.snooze.\(d.id)")
+
+        let dropMenu = Menu {
+            Button(Tr.t("Drop"), systemImage: "trash", role: .destructive) {
+                Task { await callAndApply("focus.decision.act", ["id": d.id, "action": "drop"], recordAction: true) }
+            }
+        } label: {
+            moreLabel
+        }
+        .accessibilityLabel(Tr.t("More"))
+        .accessibilityIdentifier("focus.decision.more.\(d.id)")
+
+        let fullMenu = Menu {
             Button(Tr.t("Snooze"), systemImage: "clock") {
                 Task { await callAndApply("focus.decision.act", ["id": d.id, "action": "snooze"], recordAction: true) }
             }
@@ -317,11 +333,7 @@ struct HomeFocusView: View {
                 Task { await callAndApply("focus.decision.act", ["id": d.id, "action": "drop"], recordAction: true) }
             }
         } label: {
-            Image(systemName: "ellipsis.circle")
-                .font(.title3)
-                .foregroundStyle(Kit.secondary)
-                .frame(minWidth: Kit.touch, minHeight: Kit.touch)
-                .contentShape(Rectangle())
+            moreLabel
         }
         .accessibilityLabel(Tr.t("More"))
         .accessibilityIdentifier("focus.decision.more.\(d.id)")
@@ -331,17 +343,34 @@ struct HomeFocusView: View {
                 approveBtn
                 HStack(spacing: Kit.Space.small) {
                     delegateBtn
-                    moreMenu
+                    fullMenu
                 }
             }
         } else {
-            HStack(spacing: Kit.Space.small) {
-                approveBtn
-                delegateBtn
-                Spacer(minLength: 0)
-                moreMenu
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Kit.Space.small) {
+                    approveBtn
+                    delegateBtn
+                    snoozeBtn
+                    Spacer(minLength: 0)
+                    dropMenu
+                }
+                HStack(spacing: Kit.Space.small) {
+                    approveBtn
+                    delegateBtn
+                    Spacer(minLength: 0)
+                    fullMenu
+                }
             }
         }
+    }
+
+    private var moreLabel: some View {
+        Image(systemName: "ellipsis.circle")
+            .font(.title3)
+            .foregroundStyle(Kit.secondary)
+            .frame(minWidth: Kit.touch, minHeight: Kit.touch)
+            .contentShape(Rectangle())
     }
 
     // MARK: Focus Pillars
@@ -433,37 +462,61 @@ struct HomeFocusView: View {
     private func radarActions(_ item: HomeFocusRadarItem) -> some View {
         let primaryLabel = item.isIdle ? Tr.t("Delegate") : Tr.t("Resume")
         let secondaryLabel = item.isIdle ? Tr.t("Resume") : Tr.t("Delegate")
-        return HStack(spacing: Kit.Space.small) {
-            Button(primaryLabel) {
-                Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": item.primaryAction], recordAction: true) }
-            }
-            .buttonStyle(.kitTinted)
-            .accessibilityIdentifier("focus.radar.primary.\(item.id)")
+        let primaryBtn = Button(primaryLabel) {
+            Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": item.primaryAction], recordAction: true) }
+        }
+        .buttonStyle(.kitTinted)
+        .accessibilityIdentifier("focus.radar.primary.\(item.id)")
 
-            Button(secondaryLabel) {
-                Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": item.secondaryAction], recordAction: true) }
-            }
-            .buttonStyle(.kitPlain)
-            .accessibilityIdentifier("focus.radar.secondary.\(item.id)")
+        let secondaryBtn = Button(secondaryLabel) {
+            Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": item.secondaryAction], recordAction: true) }
+        }
+        .buttonStyle(.kitPlain)
+        .accessibilityIdentifier("focus.radar.secondary.\(item.id)")
 
-            Spacer(minLength: 0)
+        let parkBtn = Button(Tr.t("Park")) {
+            Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": "park"], recordAction: true) }
+        }
+        .buttonStyle(.kitPlain)
+        .accessibilityIdentifier("focus.radar.park.\(item.id)")
 
-            Menu {
-                Button(Tr.t("Park"), systemImage: "pause.circle") {
-                    Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": "park"], recordAction: true) }
-                }
-                Button(Tr.t("Archive"), systemImage: "archivebox") {
-                    Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": "archive"], recordAction: true) }
-                }
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.title3)
-                    .foregroundStyle(Kit.secondary)
-                    .frame(minWidth: Kit.touch, minHeight: Kit.touch)
-                    .contentShape(Rectangle())
+        let archiveMenu = Menu {
+            Button(Tr.t("Archive"), systemImage: "archivebox") {
+                Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": "archive"], recordAction: true) }
             }
-            .accessibilityLabel(Tr.t("More"))
-            .accessibilityIdentifier("focus.radar.more.\(item.id)")
+        } label: {
+            moreLabel
+        }
+        .accessibilityLabel(Tr.t("More"))
+        .accessibilityIdentifier("focus.radar.more.\(item.id)")
+
+        let fullMenu = Menu {
+            Button(Tr.t("Park"), systemImage: "pause.circle") {
+                Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": "park"], recordAction: true) }
+            }
+            Button(Tr.t("Archive"), systemImage: "archivebox") {
+                Task { await callAndApply("focus.radar.act", ["id": item.id, "source": item.source, "action": "archive"], recordAction: true) }
+            }
+        } label: {
+            moreLabel
+        }
+        .accessibilityLabel(Tr.t("More"))
+        .accessibilityIdentifier("focus.radar.more.\(item.id)")
+
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: Kit.Space.small) {
+                primaryBtn
+                secondaryBtn
+                parkBtn
+                Spacer(minLength: 0)
+                archiveMenu
+            }
+            HStack(spacing: Kit.Space.small) {
+                primaryBtn
+                secondaryBtn
+                Spacer(minLength: 0)
+                fullMenu
+            }
         }
     }
 
