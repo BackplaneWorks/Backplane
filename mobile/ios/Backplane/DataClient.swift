@@ -2775,6 +2775,57 @@ final class DataClient {
         }
     }
 
+    // Drive the real conversation and tray on the Simulator. Feed completed
+    // paragraphs through the same live subscription as a data/1 push.
+    func streamGateLinks() async {
+        let env = ProcessInfo.processInfo.environment
+        let hub = env["BP_LINK_HUB"] == "1" && env["BACKPLANE_LINK"] != nil
+        let idle = env["BP_LINK_IDLE"] == "1"
+        if hub {
+            openThread("preview")
+            if conn == .offline { connect() }
+            while paras("preview").isEmpty {
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        } else {
+            features = ["reply", "skillrefs"]
+            threads = [DThread(id: "preview", title: "Preview", state: idle ? "done" : "working")]
+        }
+        var skill = DEntry(id: "skill", kind: "user", text: "$pdf", at: 1)
+        skill.refs = [DWordRef(word: "$pdf", kind: "skill", name: "pdf", state: "ok")]
+        var fetch = DEntry(id: "fetch", kind: "tool", text: "https://tool.example.org", at: 2)
+        fetch.tool = DTool(name: "Fetch", summary: fetch.text, state: "done")
+        entries["preview"] = [
+            DEntry(id: "old", kind: "assistant", text: "Select these words.\n\n[Older reply](https://example.org)\n\n[Other thread](backplane://thread/other)", at: 1),
+            skill, fetch,
+            DEntry(id: "note", kind: "note", text: "https://note.example.org", at: 3),
+            DEntry(id: "mail", kind: "user", text: "person@example.org", at: 4),
+        ]
+        if !hub {
+            let ask = live.ask("preview")
+            live.answer(ask, sub: 1, rows: [LivePara(id: "reply", pieces: [
+                "[Live file](file:///src/main.swift)", String(repeating: "More text in the reply. ", count: 80),
+            ])])
+        }
+        var tick = 0
+        while !Task.isCancelled {
+            if idle && tick > 0 {
+                try? await Task.sleep(for: .seconds(10))
+                continue
+            }
+            tick += 1
+            LinkGate.active?.tick = tick
+            let row = DWorkRow(title: Tr.t("Working…"), kind: "task", state: "working", doing: "Step \(tick)",
+                               act: "open-thread", value: "child", label: Tr.t("Open"))
+            work["preview"] = DWork(word: "working", live: 1, rows: [row])
+            if !hub && !idle && tick.isMultiple(of: 5) {
+                live.push(["thread": "preview", "sub": 1, "id": "reply", "append": "Next paragraph \(tick)."])
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
     func previewGate(_ scene: String) {
         previewWideThread()
         if scene == "scroll" {

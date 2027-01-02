@@ -197,10 +197,22 @@ struct ConversationTraySheet: View {
     private var workSection: some View {
         if let work, !work.rows.isEmpty {
             Section {
+                #if DEBUG && targetEnvironment(simulator)
+                if LinkGate.active?.candidate == true {
+                    ForEach(LinkGate.targets(work.rows), id: \.id) { item in
+                        workRow(item.row).kitListRow().onAppear { LinkGate.active?.appearances += 1 }
+                    }
+                } else {
+                    ForEach(work.rows, id: \.self) { row in
+                        workRow(row).kitListRow().onAppear { LinkGate.active?.appearances += 1 }
+                    }
+                }
+                #else
                 ForEach(work.rows, id: \.self) { row in
                     workRow(row)
                         .kitListRow()
                 }
+                #endif
             } header: {
                 KitSectionHeader(
                     title: Tr.ios_work_head(word: Tr.t(work.word)),

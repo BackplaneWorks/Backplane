@@ -314,7 +314,11 @@ func dMdLayout(_ text: String, images: [String]) -> ReplyImages.Layout {
     DataClient.shared.lastLink = url.absoluteString
     #endif
     switch url.scheme?.lowercased() {
-    case "http", "https", "mailto", "tel": return .systemAction
+    case "http", "https", "mailto", "tel":
+        #if DEBUG && targetEnvironment(simulator)
+        if let gate = LinkGate.active { gate.record(url); return .handled }
+        #endif
+        return .systemAction
     case "backplane", AppIdentity.scheme.lowercased(), dPathScheme, "file", "sandbox": DataClient.shared.openLink(url, thread: thread, project: project, basePath: basePath); return .handled
     default: return .discarded
     }

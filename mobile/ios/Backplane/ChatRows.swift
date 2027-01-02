@@ -85,7 +85,7 @@ struct DataFoldRow: View {
                         get: { openRuns.contains(key) },
                         set: { if $0 { openRuns.insert(key) } else { openRuns.remove(key) } }
                     ))
-                } else { DataToolRow(entry: e) }
+                } else { DataToolRow(entry: e, thread: thread) }
             }
             if DataFold.needsCollapse(fold.items) {
                 FoldCollapse(target: "fold:" + fold.id) { DataFold.toggle(fold.id, in: &openRuns) }
@@ -199,6 +199,7 @@ struct DataThoughtRow: View {
 
 struct DataToolRow: View {
     let entry: DEntry
+    let thread: String
     @State private var whole = false
     @Environment(\.dataSubThread) private var subThread
     private var name: String { entry.kind == "step" ? "" : entry.tool?.name ?? "tool" }
@@ -222,7 +223,16 @@ struct DataToolRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     icon
                     if !name.isEmpty { Text(name).dui(12, weight: .semibold).foregroundStyle(Kit.ink) }
+                    #if DEBUG && targetEnvironment(simulator)
+                    if LinkGate.active?.candidate == true {
+                        DLinkText(text: what, size: 12, mono: true, thread: thread, links: entry.links)
+                            .foregroundStyle(Kit.secondary).lineLimit(whole ? nil : 3)
+                    } else {
+                        Text(what).dmono(12).foregroundStyle(Kit.secondary).lineLimit(whole ? nil : 3).textSelection(.enabled)
+                    }
+                    #else
                     Text(what).dmono(12).foregroundStyle(Kit.secondary).lineLimit(whole ? nil : 3).textSelection(.enabled)
+                    #endif
                     if !subThread.isEmpty, ["read","edit","write","read_file","write_file"].contains(name.lowercased()), !what.isEmpty, !what.contains("\n") {
                         EditorMenu(client: DataClient.shared, thread: subThread, path: what, link: true)
                     }
@@ -370,7 +380,7 @@ struct DataEntryRow: View {
             .accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.assistant")
             }
         case "tool", "step":
-            DataToolRow(entry: entry).accessibilityIdentifier("data.entry.tool")
+            DataToolRow(entry: entry, thread: thread).accessibilityIdentifier("data.entry.tool")
         case "ask":
             DataAskCard(client: client, thread: thread, entry: entry)
         case "term" where client.has("terms") && entry.term != nil:

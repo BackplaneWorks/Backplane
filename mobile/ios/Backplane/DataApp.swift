@@ -16,7 +16,9 @@ struct DataApp: App {
             #if DEBUG
             if let scene = ProcessInfo.processInfo.environment["BP_GATE_SCENE"] {
                 #if targetEnvironment(simulator)
-                if let box = duoDebugFrame() {
+                if scene == "links" || scene == "work-links" {
+                    LinkGateView(client: client, tray: scene == "work-links")
+                } else if let box = duoDebugFrame() {
                     // Pin the top of the viewport while the keyboard reduces the available height.
                     GeometryReader { canvas in
                         let top = max(canvasHeight, canvas.size.height) - box.height
