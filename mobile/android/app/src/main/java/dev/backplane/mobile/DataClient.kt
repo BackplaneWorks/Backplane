@@ -753,7 +753,7 @@ object DataClient {
                         launch { runCatching { loadTelemetryNotice() } }
                         launch { loadHistory() }
                         launch { Swarms.load() }
-                        launch { syncPush() }
+                        launch { syncPush(recover = true) }
                         launch { loadMemConflicts() }
                     }
                 }
@@ -778,7 +778,7 @@ object DataClient {
                         launch { loadHistory() }
                         launch { Swarms.load() }
                         launch { loadSections() }
-                        launch { syncPush() }
+                        launch { syncPush(recover = true) }
                         launch { loadMemConflicts() }
                     }
                 }
@@ -2445,14 +2445,22 @@ object DataClient {
     var quiet by mutableStateOf(""); private set
     var quietUrgent by mutableStateOf(false); private set
     // what is waiting, on connect and on coming to the front: whatever was dealt with while this phone slept leaves it
-    private suspend fun syncPush() {
+    private suspend fun syncPush(recover: Boolean = false) {
         if (!has("push")) return
-        PhonePush.register(app)?.let { runCatching { call("device.register", it.put("hubKey", usingKey)) } }
-        val r = runCatching { call("push.state") }.getOrNull() ?: return
+        val g = gen
+        val hub = usingKey
+        PhonePush.register(app)?.let { runCatching { call("device.register", it.put("hubKey", hub)) } }
+        if (g != gen || hub != usingKey) return
+        // A background socket can miss alerts while offline even without a push distributor.
+        val pending = recover && !foreground && !streamer
+        val r = runCatching { call("push.state", JSONObject().put("pending", pending)) }.getOrNull() ?: return
+        if (g != gen || hub != usingKey) return
         quiet = r.optString("quiet"); quietUrgent = r.optBoolean("urgent")
-        val keys = r.optJSONArray("keys")?.let { a -> (0 until a.length()).map { a.getString(it).hashCode() }.toSet() } ?: emptySet()
+        val keys = r.optJSONArray("keys") ?: return
+        val active = (0 until keys.length()).map { keys.optString(it).hashCode() }.toSet()
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        nm.activeNotifications.filter { it.tag == alertTag && it.id !in keys }.forEach { nm.cancel(alertTag, it.id) }
+        nm.activeNotifications.filter { it.tag == alertTag && it.id !in active }.forEach { nm.cancel(it.tag, it.id) }
+        if (pending && !foreground && !streamer) PhonePush.replay(r) { notify(it) }
     }
     fun putQuiet(spec: String) { quiet = spec; scope.launch { runCatching { call("push.prefs", JSONObject().put("notify.quiet", spec)) } } }
     fun putQuietUrgent(on: Boolean) { quietUrgent = on; scope.launch { runCatching { call("push.prefs", JSONObject().put("notify.quiet.urgent", if (on) "on" else "off")) } } }

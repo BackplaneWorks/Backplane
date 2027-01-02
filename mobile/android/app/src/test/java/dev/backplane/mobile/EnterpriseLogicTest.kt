@@ -10,6 +10,27 @@ import org.junit.Test
 import java.io.File
 
 class EnterpriseLogicTest {
+    @Test fun teamOverviewHonorsBothPermissionLevelsAndOfflineAge() {
+        val members = JSONObject("""{"state":"ok","items":[null,{},{"email":"member@example.com","role":"member"}]}""")
+        val data = JSONObject("""{"me":{"tenant_name":"Example","role":"owner"}}""").put("members", members)
+        val reply = JSONObject().put("state","offline").put("fetched_at",42L).put("data",data)
+        val cached = EnterpriseLogic.teamOverview(reply)
+        assertEquals("Example", cached.organization)
+        assertEquals(42L, cached.fetchedAt)
+        assertEquals(listOf("member@example.com" to "member"), cached.members)
+        members.put("state","not_allowed").put("message","Restricted")
+        val restricted = EnterpriseLogic.teamOverview(reply.put("state","ok"))
+        assertEquals("owner", restricted.identity)
+        assertEquals("Restricted", restricted.message)
+        assertTrue(restricted.members.isEmpty())
+        members.put("state","ok")
+        for (state in listOf("signed_out","not_allowed","error","not_offered","unknown")) {
+            val denied = EnterpriseLogic.teamOverview(reply.put("state",state))
+            assertTrue(denied.members.isEmpty())
+            assertTrue(denied.organization.isEmpty())
+        }
+    }
+
 
     @Test fun normalizeAndResolveUrls() {
         assertEquals(EnterpriseLogic.DEFAULT_URL, EnterpriseLogic.resolveUrl(""))
