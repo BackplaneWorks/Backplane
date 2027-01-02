@@ -1330,13 +1330,18 @@ fn narrow_fold(dock: &Dock, plan: &Plan, area: R, rule: docking::Rule, has_page:
         }
         return changed.then_some(cur);
     }
-    let mins: &[(&str, f32)] = &[("projects", 180.), ("layers", 160.), ("outline", 160.), ("thread", 240.), ("inspector", 160.)];
+    let mins: &[(&str, f32)] = &[("projects", 180.), ("layers", 160.), ("outline", 160.), ("thread", 270.), ("inspector", 160.)];
     for &(id, min_w) in mins {
         if cur.body(id).is_some_and(|b| b.w < min_w * rule.scale) && tmp.folds(id) {
             tmp.fold(id, true);
             cur = tmp.plan(area, rule, is);
             changed = true;
         }
+    }
+    if cur.body("inspector").is_some() && cur.body("thread").is_some_and(|t| t.h < 380. * rule.scale) && tmp.folds("inspector") {
+        tmp.fold("inspector", true);
+        cur = tmp.plan(area, rule, is);
+        changed = true;
     }
     changed.then_some(cur)
 }
@@ -1847,6 +1852,19 @@ mod tests {
         let folded_chat = narrow_fold(&d, &raw_chat, area, r, false, &there_chat).expect("chat folds squeezed projects");
         assert!(folded_chat.body("projects").is_none());
         assert!(folded_chat.body("thread").is_some_and(|b| b.w > 500.));
+        // 640x720 @ 80% on viewer-3d: thread (~206px = 257 unscaled < 270) folds so Sandbox off never clips
+        let area80 = R::new(0., 0., 640., 660.);
+        let r80 = docking::Rule { scale: 0.8, gap: 4., strip: 22. };
+        let raw80 = d.plan(area80, r80, &there);
+        let folded80 = narrow_fold(&d, &raw80, area80, r80, true, &there).expect("640x720@80% folds squeezed thread");
+        assert!(folded80.body("thread").is_none());
+        // 1366x768 @ 110% on viewer-board: inspector above thread squeezes thread height (< 380*1.1), so inspector folds
+        let area_short = R::new(0., 0., 1366., 680.);
+        let r110 = docking::Rule { scale: 1.1, gap: 4., strip: 31. };
+        let there_pcb = |t: &str| matches!(t, "projects" | "layers" | "outline" | "inspector" | "thread" | "theme" | "view:board" | "terminal");
+        let raw_short = d.plan(area_short, r110, &there_pcb);
+        let folded_short = narrow_fold(&d, &raw_short, area_short, r110, true, &there_pcb).expect("short window folds inspector above thread");
+        assert!(folded_short.body("inspector").is_none() && folded_short.body("thread").is_some_and(|t| t.h > 550.));
         // Normal desktop 1440x900 @ 100%: nothing folded
         let wide_area = R::new(0., 0., 1440., 820.);
         let wide_r = docking::Rule { scale: 1., gap: 4., strip: 28. };
