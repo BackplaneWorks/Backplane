@@ -416,7 +416,7 @@ impl Render for BrowserPage {
                 div().id("browser-view").size_full().bg(c("bg")).flex().flex_col().items_center().justify_center().gap_3().px_6().text_size(crate::scale::tpx(13.)).text_color(c("dim"))
                     .child(div().max_w(px(480.)).text_color(c(if said.is_some() { "text" } else { "dim" })).child(trs(&line)))
                     .children(said.as_ref().map(|m| div().max_w(px(480.)).text_size(crate::scale::tpx(12.)).child(trs(&m.1))))
-                    .children(said.is_some().then(|| div().id("browser-retry").px_4().py_1().cursor_pointer().border_1().border_color(c("line")).bg(c("raise")).text_color(c("text")).hover(|s| s.border_color(c("accent"))).child(trs("Retry"))
+                    .children(said.is_some().then(|| div().id("browser-retry").px_4().py_1().cursor_pointer().map(|d| crate::screens::kit::plain(self.light, d)).child(trs("Retry"))
                         .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))))
                     .when(waiting, |d| d.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("starting the hub's browser…"))))
                     .into_any_element()

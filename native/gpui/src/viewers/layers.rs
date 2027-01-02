@@ -108,14 +108,14 @@ pub fn panel_el(cx: &mut Context<Backplane>, slot: usize, light: bool, s: &Strip
         let present = s.present;
         let nets_pill = show_net_toggle.then(|| {
             let d = div().id("layer-mode-nets").px_2().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
-            (if net_color { d.bg(rgb(0x00f0ff)).text_color(rgb(0x000000)).border_color(rgb(0x00f0ff)) } else { d.border_color(c("line")).hover(|s| s.bg(c("raise"))) })
+            crate::screens::kit::choice(light, d, net_color)
                 .tooltip(crate::keys::tip("Net & power-rail color mode (Cadence Allegro PDN view)", "N", light)) // i18n-ok: technical PDN mode tooltip
                 .child("Nets") // i18n-ok: short technical toggle label
                 .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-net-color".into(), String::new())); cx.notify(); }))
         });
         /* i18n-ok: drawn through trs */ panel = panel.child(div().flex().gap_1().children(["All", "Dim", "Only"].iter().enumerate().map(|(i, label)| {
             let on = s.mode == i as u32; let d = div().id(SharedString::from(format!("layer-mode-{i}"))).px_2().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
-            (if on { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else { d.border_color(c("line")).hover(|s| s.bg(c("raise"))) }).child(trs(label))
+            crate::screens::kit::choice(light, d, on).child(trs(label))
                 /* i18n-ok: an action value */ .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("view-layer-mode".into(), format!("{i} {present}"))); cx.notify(); }))
         })).children(nets_pill));
     }
