@@ -86,7 +86,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     }
 
     private var picker: some View {
-        ScopeSwitch(items: scopes.map { ($0.rawValue, title($0)) }, chosen: $scope)
+        KitSwitch(label: Tr.t("Tabs"), items: scopes.map { ($0.rawValue, title($0)) }, chosen: $scope, id: "home.scope")
     }
     private func title(_ s: HomeScope) -> String {
         let t = client.sideTabs.first { $0.id == s.rawValue }?.title ?? ""
@@ -251,47 +251,6 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
 }
 
 // MARK: pieces
-
-/// Now, projects, crew. The system's segmented control is 32 pt high; this one is a full press. Where the words do not fit side by side (the
-/// sidebar of three columns, the largest text) it is a menu that says which one is on show, so no word is ever cut.
-private struct ScopeSwitch: View {
-    let items: [(id: String, title: String)]
-    @Binding var chosen: String
-    var body: some View {
-        ViewThatFits(in: .horizontal) { words; menu }
-            .kitAnimation(value: chosen).kitHaptic(.pick, trigger: chosen)
-            .accessibilityElement(children: .contain).accessibilityIdentifier("home.scope")
-    }
-    private var words: some View {
-        HStack(spacing: 0) {
-            ForEach(items.indices, id: \.self) { i in
-                if i > 0 { Spacer(minLength: 0) }
-                word(items[i])
-            }
-        }
-        .background(Kit.well, in: Capsule())
-    }
-    private func word(_ item: (id: String, title: String)) -> some View {
-        let on = item.id == chosen
-        return Button { chosen = item.id } label: {
-            Text(item.title).font(Kit.TypeRole.detail.weight(on ? .semibold : .medium)).foregroundStyle(on ? Kit.ink : Kit.secondary)
-                .fixedSize().padding(.horizontal, 18).frame(minWidth: 72, minHeight: Kit.touch)
-                .background { if on { Capsule().fill(Kit.card).padding(3) } }
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("home.scope." + item.id)
-    }
-    private var menu: some View {
-        Menu {
-            Picker(Tr.t("Tabs"), selection: $chosen) { ForEach(items, id: \.id) { Text($0.title).tag($0.id) } }
-        } label: {
-            HStack(spacing: Kit.Space.small) {
-                Text(items.first { $0.id == chosen }?.title ?? "").font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).fixedSize(horizontal: false, vertical: true)
-                Image(systemName: "chevron.up.chevron.down").font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary)
-            }.frame(minHeight: Kit.touch).contentShape(Rectangle())
-        }
-    }
-}
 
 /// The state of the work in one line: how many things wait, and what runs.
 private struct InboxTitle: View {

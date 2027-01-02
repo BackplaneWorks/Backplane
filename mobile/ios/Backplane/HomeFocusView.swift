@@ -86,12 +86,7 @@ struct HomeFocusView: View {
 
     private var briefSection: some View {
         VStack(alignment: .leading, spacing: Kit.Space.medium) {
-            Picker("", selection: $briefTab) {
-                Text(Tr.t("Morning Brief")).tag("morning")
-                Text(Tr.t("EOD Sweep")).tag("eod")
-            }
-            .pickerStyle(.segmented)
-            .accessibilityIdentifier("focus.brief.picker")
+            KitSwitch(label: Tr.t("Executive Focus"), items: [("morning", Tr.t("Morning Brief")), ("eod", Tr.t("EOD Sweep"))], chosen: $briefTab, id: "focus.brief.picker")
 
             if briefTab == "morning" {
                 morningBriefBody
