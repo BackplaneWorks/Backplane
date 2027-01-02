@@ -1,0 +1,23 @@
+{
+  "name": "Contrast",
+  "base": "dark",
+  "light": false,
+  "corners": 2,
+  "gap": 2,
+  "font": "Roboto",
+  "heads": "",
+  "colors": {
+    "bg": "#000000",
+    "panel": "#000000",
+    "raise": "#1c1c1c",
+    "line": "#8a8a8a",
+    "rule": "#6e6e6e",
+    "rail-rule": "#8a8a8a",
+    "text": "#ffffff",
+    "dim": "#e2e2e2",
+    "faint": "#c4c4c4",
+    "accent": "#ffd000",
+    "on-accent": "#000000",
+    "view": "#000000"
+  }
+}
