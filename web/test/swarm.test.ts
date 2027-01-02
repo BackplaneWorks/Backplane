@@ -1,5 +1,8 @@
 import { describe, expect, mock, test } from "bun:test";
-import "./md-swarm.test";
+import { installFakeDom } from "./md-swarm.test";
+
+// a test file that ran before this one may have left a page of its own
+installFakeDom();
 
 mock.module("virtual:i18n", () => ({ CATALOGS: {} }));
 

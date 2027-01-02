@@ -7757,6 +7757,7 @@ onboard.step.enterprise.waiting.skip = You're not signed in to Enterprise yet. Y
 onboard.step.gate.signin = Sign in to at least one agent to continue.
 onboard.step.gate.first = Set up an agent first.
 onboard.step.more = More options
+onboard.step.enterprise.ask = Does your organization use Backplane Enterprise?
 onboard.step.enterprise.note = Use your organization's policy and settings.
 onboard.step.project.title = Create your first project
 onboard.step.project.sub = A project is a folder for your boards, parts and code. An existing folder works too.
