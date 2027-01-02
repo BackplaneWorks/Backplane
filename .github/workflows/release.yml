@@ -178,6 +178,17 @@ jobs:
               cargo build --release
             fi
           )
+          # The client. On Windows its last step, the whole program optimised as one piece on one core, took 10 to 20 minutes: there it is optimised in parts
+          # side by side (thin LTO), with a higher limit for inlining from one part into another, without which the app is slower.
+          build_client() (
+            cd native/gpui || exit 1
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              cargo rustc --release --features cef --bin backplane-gpui --config 'profile.release.lto="thin"' --config 'profile.release.package.backplane-gpui.codegen-units=4' \
+                -- -C llvm-args=-import-instr-limit=300
+            else
+              cargo build --release --features cef
+            fi
+          )
           # Four optimised builds at once need cores and some 20 GB of memory. With 4 cores or less the two small crates go first, then hub and client together; with
           # under 16 GB (the arm64 VM) hub and client go one after the other, or the kernel ends a rustc.
           cores=$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
@@ -188,16 +199,16 @@ jobs:
             wait $g; rg=$?; wait $v; rv=$?; [ $((rg | rv)) -eq 0 ] || exit 1
             if [ "${mem_gb:-64}" -lt 15 ]; then
               (cd native/host && cargo build --release --bin backplane-hub --bin bp-sh) || exit 1
-              (cd native/gpui && CMAKE_BUILD_PARALLEL_LEVEL=4 cargo build --release --features cef) || exit 1
+              CMAKE_BUILD_PARALLEL_LEVEL=4 build_client || exit 1
               exit 0
             fi
             (cd native/host && cargo build --release --bin backplane-hub --bin bp-sh) & a=$!
-            (cd native/gpui && cargo build --release --features cef) & b=$!
+            build_client & b=$!
             wait $a; ra=$?; wait $b; rb=$?; exit $((ra | rb))
           else
             (cd native/host && cargo build --release --bin backplane-hub --bin bp-sh) & a=$!
             # the client with the embedded Chromium (feature cef) on every platform; its runtime is packaged beside it below (docs/browser-gpui-cef.md)
-            (cd native/gpui && cargo build --release --features cef) & b=$!
+            build_client & b=$!
             build_guard & g=$!   # the guard: it starts the hub, updates it and brings it back (docs/deploy.md)
             (cd native/voice && cargo build --release --bin backplane-voice) & v=$!   # dictation's helper: the hub runs it from beside itself (voice/session.rs)
             wait $a; ra=$?; wait $b; rb=$?; wait $g; rg=$?; wait $v; rv=$?; exit $((ra | rb | rg | rv))
