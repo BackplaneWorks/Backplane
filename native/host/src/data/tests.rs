@@ -4683,3 +4683,34 @@ async fn r153_missing_project_still_has_empty_phone_fields() {
     // 2 began the bot's own turn, and 3 joined that
     for (way, got) in bot_said(&hub, th).await { assert_eq!(got, ["checking 1", "answer 1", "checking 2"], "{way}") }
 }
+
+/// A phone's cursor (`seq`) never goes past what the reply shows. A reply written while `thread.open` reads, on a socket that drops before the push, would
+/// stay away from that phone: its next open asks from a cursor past the reply and hears "unchanged".
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)] async fn a_phones_cursor_never_passes_what_its_reply_shows() {
+    let (h, port) = up("cursor").await; let hub = h.hub.clone();
+    for i in 0..60u64 {
+        let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+        let id = format!("late{i}"); let to = hub.clone();
+        let ev = json!({"$":"MessagePosted","thread":"t1","msg":id,"role":"assistant","text":format!("reply {i}"),"at":1700000200 + i});
+        let write = tokio::spawn(async move { tokio::time::sleep(Duration::from_micros(i % 30 * 100)).await; to.commit(&ev).await.unwrap() });
+        let first = ask(&mut ws, 1, "thread.open", json!({"thread":"t1"})).await["result"].clone();
+        drop(ws); // before the push
+        let line = write.await.unwrap();
+        let mut have = first["h"].as_object().unwrap().clone();
+        for e in first["entries"].as_array().unwrap() { have.insert(s(e, "id").into(), e["h"].clone()); }
+        if have.contains_key(&id) { continue }
+        assert!(first["seq"].as_u64().unwrap() < line, "try {i}: the cursor {} is past line {line}, which the reply lacks", first["seq"]);
+        let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+        let again = ask(&mut ws, 1, "thread.open", json!({"thread":"t1","have":have,"sinceSeq":first["seq"],"epoch":first["epoch"]})).await["result"].clone();
+        assert!(again["entries"].as_array().unwrap().iter().any(|e| e["id"] == id), "try {i}: the reply comes after the reconnect: {again}");
+    }
+    // the moment between the two steps of a write, held still: the line is in the store and not yet in the model
+    let shown = hub.model().await.lines as u64;
+    hub.store.append(r#"{"$":"ThreadRenamed","id":"t1","title":"Renamed","at":1700000300}"#).unwrap();
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    for (m, p) in [("shell.sync", json!({"open":[]})), ("thread.open", json!({"thread":"t1"}))] {
+        let r = ask(&mut ws, 1, m, p).await["result"].clone();
+        assert!(!r.to_string().contains("Renamed"), "{r}");
+        assert_eq!(r["seq"].as_u64(), Some(shown), "{m}: the cursor stays at what it shows");
+    }
+}

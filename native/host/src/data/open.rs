@@ -56,7 +56,6 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
     // Opening a local thread marks its newest reply read (same as view.open), so Recently finished clears Unread across Web/iOS/Android. This reply shows it, and
     // the write follows: the person does not wait for the disk (`Policy::read_now`).
     let read_marked = !is_far && crate::statehost::policy_for(hub).is_some_and(|pol| pol.read_now(&th, crate::hub::now_ms() / 1000, |evs| hub.commit_later(evs)));
-    let after_seq = hub.store.len() as u64;
     let have = p.get("have").filter(|h| h.is_object()).cloned().unwrap_or(json!({}));
     if !is_far && !is_running && !read_marked
         && p["epoch"].as_str() == Some(hub.epoch.as_str())
@@ -83,14 +82,14 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
                     let q = call(hub, c, "thread.queue", &json!({"thread": th}), is_browser).await.unwrap_or(Value::Null);
                     if held(&have, "@work") == Some(part_hash(&w).as_str())
                         && held(&have, "@queue") == Some(part_hash(&q).as_str())
-                        && hub.store.len() as u64 == after_seq
+                        && hub.store.len() as u64 == before_seq
                     {
                         subs.next += 1;
                         subs.subs.push((subs.next, Topic::Thread(th.clone())));
-                        if hub.store.len() as u64 == after_seq {
+                        if hub.store.len() as u64 == before_seq {
                             let mut r = json!({
                                 "sub": subs.next,
-                                "seq": after_seq,
+                                "seq": before_seq,
                                 "epoch": hub.epoch,
                                 "unchanged": true,
                                 "entries": []
@@ -105,6 +104,9 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
             }
         }
     }
+    // The cursor is read before the page, and from the model (a line is in the store a moment before it): a line this reply does not show is after
+    // its `seq`. A cursor past a reply the page lacks would answer the next open "unchanged" without it, had the socket dropped before the push.
+    let seq = hub.model().await.lines as u64;
     let mut page = entries(hub, &json!({"thread": th, "limit": limit_of(p, 40, 32)})).await?;
     let mut panels = serde_json::Map::new();
     for (key, m) in [("work", "thread.work"), ("queue", "thread.queue"), ("buy", "thread.buy"), ("rail", "viewer.rail")] {
@@ -114,7 +116,6 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
         let v = call(hub, c, m, &q, is_browser).await.unwrap_or(Value::Null);
         panels.insert(key.into(), v);
     }
-    let final_seq = hub.store.len() as u64;
     // subscribed once the reads are done: the pushes after this are news to what was read
     subs.next += 1; subs.subs.push((subs.next, Topic::Thread(th.clone()))); far_seed(hub, subs, &th);
     // (what this reply says, not what the mirror says by now: a prediction that went during the reads is still pushed)
@@ -122,7 +123,7 @@ pub(super) async fn thread_open(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p
     let (mut out, mut h) = (serde_json::Map::new(), serde_json::Map::new());
     out.insert("sub".into(), json!(subs.next));
     if live::asked(p) { out.insert("paras".into(), live::begin(hub, &mut subs.live, subs.next, &th).await); }
-    out.insert("seq".into(), json!(final_seq));
+    out.insert("seq".into(), json!(seq));
     out.insert("epoch".into(), json!(hub.epoch));
     put(&mut out, &mut h, &have, "@thread", "thread", take_field(&mut page, "thread"));
     let list = take_array(&mut page, "entries");
@@ -248,7 +249,7 @@ pub(super) async fn shell_sync(hub: &Arc<Hub>, c: &mut Conn, subs: &mut Subs, p:
     if p.get("open").is_some_and(Value::is_array) { sec_q["open"] = p["open"].clone(); }
     if p["machine"].as_str().is_some_and(|m| !m.is_empty()) { sec_q["machine"] = p["machine"].clone(); }
     let open_hash = part_hash(&json!([sec_q, settled_n]));
-    let cur_seq = hub.store.len() as u64;
+    let cur_seq = hub.model().await.lines as u64; // (not the store's length: the rows below are the model's, which has a line a moment later)
     if hub.far().is_none()
         && p["epoch"].as_str() == Some(hub.epoch.as_str())
         && p["sinceSeq"].as_u64() == Some(cur_seq)
