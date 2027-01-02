@@ -69,6 +69,8 @@ fn mark(hub: &Hub, pro: &str, sock: &str) {
 }
 pub fn start(hub: &Arc<Hub>) {
     *HUB.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::downgrade(hub)); hub.register_rpc(Arc::new(ShellRpc));
+    // a copied home carries the marks of the hub it was copied from: that hub's KiCads are not this one's to speak to
+    if crate::copy::on() { return }
     for e in std::fs::read_dir(marks(hub)).into_iter().flatten().flatten() {
         let v: Value = std::fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
         match (v["project"].as_str(), v["sock"].as_str()) { (Some(p), Some(k)) if !p.is_empty() && !k.is_empty() => { with(p, |s| s.dark = k.to_string()); run(hub, p); } _ => { let _ = std::fs::remove_file(e.path()); } }
@@ -292,6 +294,7 @@ async fn publish(hub: &Arc<Hub>, pro: &str) {
 }
 /// No KiCad answers at `sock` any more: its process ended (a socket file alone may outlive it).
 fn dead(sock: &str) -> bool {
+    if crate::copy::on() { return true }
     #[cfg(unix)] { std::os::unix::net::UnixStream::connect(sock.trim_start_matches("ipc://")).is_err_and(|e| matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused)) }
     #[cfg(not(unix))] { let _ = sock; false }
 }
