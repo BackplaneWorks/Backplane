@@ -66,6 +66,7 @@ struct HomeBench: View {
     /// Beside a viewer on an unfolded Duo the list is 184 to 200 pt wide: symbols and counts there, no words in a bar.
     @State private var narrow = false
 
+    private var away: [Overview.RowAt] { center.overview.working.filter { $0.hub != client.usingKey } }
     private var lists: [DSection] {
         client.sections.filter { Home.tab(section: $0.id, kind: $0.kind, tab: $0.tab) == .inbox && $0.id != "needs" && $0.id != "running" }
     }
@@ -105,7 +106,7 @@ struct HomeBench: View {
         .safeAreaInset(edge: .bottom, spacing: 0) { foot(asks) }
         .onGeometryChange(for: Bool.self) { $0.size.width < 280 } action: { narrow = $0 }
         .sheet(isPresented: $asksShown) { BenchAsksPage(client: client, door: door) }
-        .confirmationDialog(Tr.surface_car_stop_ask(title: streamed(stopping?.title ?? "")), isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible) {
+        .confirmationDialog(Tr.surface_car_stop_ask(title: center.overview.streamer ? Tr.k("surface.hidden.thread") : streamed(stopping?.title ?? "")), isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible) {
             Button(Tr.t("Stop"), role: .destructive) { if let r = stopping { Task { await center.stop(client.usingKey, thread: r.id) } } }
             Button(Tr.k("surface.stop.keep"), role: .cancel) {}
         }
@@ -117,7 +118,7 @@ struct HomeBench: View {
                 .listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden).id("bench.top")
             parts.top
             if focusOn { DataFocusHomeEntry(client: client, onOpen: door.focus).kitListRow() }
-            if asks == 0 && feed.running.isEmpty && client.listsLoaded {
+            if asks == 0 && feed.running.isEmpty && away.isEmpty && client.listsLoaded {
                 Label(Tr.t("All clear"), systemImage: "checkmark.circle.fill").font(Kit.TypeRole.detail).foregroundStyle(Kit.good)
                     .frame(minHeight: Kit.touch).kitListRow().accessibilityIdentifier("data.inbox.clear")
             }
@@ -135,9 +136,12 @@ struct HomeBench: View {
     }
 
     @ViewBuilder private func loose(_ feed: HomeFeed) -> some View {
-        let rows = feed.runningOutsideProjects
-        if !rows.isEmpty {
-            Section { ForEach(rows) { thread($0, place: true) } } header: { KitSectionHeader(title: Tr.t("Running"), count: rows.count) }
+        let rows = feed.runningOutsideProjects, away = away
+        if !rows.isEmpty || !away.isEmpty {
+            Section {
+                ForEach(rows) { thread($0, place: true) }
+                ForEach(away) { BenchAway(client: client, a: $0).kitListRow() }
+            } header: { KitSectionHeader(title: Tr.t("Running"), count: rows.count + away.count) }
         }
         Color.clear.frame(height: 0).listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
             .environment(\.defaultMinListRowHeight, 0).accessibilityHidden(true).id("bench.projects")
@@ -546,6 +550,35 @@ private struct BenchRow: View {
     }
 }
 
+extension Overview {
+    /// Names and words of this computer's threads stay out of sight. Each paired computer has a switch of its own.
+    func hides(_ hub: String) -> Bool { hubs.first { $0.key == hub }?.glance.streamer == true }
+}
+
+/// An agent at work on another paired computer, with its Stop.
+private struct BenchAway: View {
+    let client: DataClient
+    let a: Overview.RowAt
+    @State private var center = SurfaceCenter.shared
+    @State private var asking = false
+    private var hidden: Bool { client.streamer || center.overview.streamer }
+    private var title: String { hidden ? Tr.k("surface.hidden.thread") : a.row.title }
+    private var place: String { hidden ? "" : [a.hubName, a.row.owner].filter { !$0.isEmpty }.joined(separator: " · ") }
+    var body: some View {
+        HStack(spacing: Kit.Space.small) {
+            BenchRow(title: title, status: .running, word: Tr.t(a.row.doing), detail: place, trailing: "") {
+                client.openPush(thread: a.row.thread, ask: "", hub: a.hub)
+            }.accessibilityIdentifier("home.away." + a.id)
+            KitIconButton(symbol: "stop.fill", label: Tr.t("Stop") + " " + title, tint: Kit.bad) { asking = true }
+                .disabled(center.sending[a.row.thread] != nil).accessibilityIdentifier("surface.needs.stop")
+        }
+        .confirmationDialog(Tr.surface_car_stop_ask(title: title), isPresented: $asking, titleVisibility: .visible) {
+            Button(Tr.t("Stop"), role: .destructive) { Task { await center.stop(a.hub, thread: a.row.thread) } }
+            Button(Tr.k("surface.stop.keep"), role: .cancel) {}
+        }
+    }
+}
+
 // MARK: what needs the person
 
 /// One request at a time over the bar, with its answer. Put away, it is one line that still says how many wait.
@@ -604,7 +637,9 @@ private struct BenchAskBody: View {
         case .prompt(let card): DataSecondPromptCard(client: client, card: card)
         case .conflict(let card): DataMemoryConflictCard(client: client, card: card)
         case .bot(let b): plain(title: b.name, place: "", words: "", ask: center.overview.asks.first { $0.hub == client.usingKey && $0.ask.thread == b.thread }) { door.thread(b.thread) }
-        case .far(let a): plain(title: a.ask.title, place: [a.hubName, a.ask.project].filter { !$0.isEmpty }.joined(separator: " · "), words: "", ask: a) { DataClient.shared.openPush(thread: a.ask.thread, ask: a.ask.id, hub: a.hub) }
+        case .far(let a):
+            let hidden = center.overview.hides(a.hub)
+            plain(title: hidden ? Tr.k("surface.needs.you") : a.ask.title, place: hidden ? "" : [a.hubName, a.ask.project].filter { !$0.isEmpty }.joined(separator: " · "), words: "", ask: a) { DataClient.shared.openPush(thread: a.ask.thread, ask: a.ask.id, hub: a.hub) }
         case .row(let r):
             if let room = r.swarmRoom, let need = r.need {
                 DataSwarmNeedRow(client: client, r: r, need: need, room: room, openRoom: { door.swarm(room, r.title) }, openThread: door.thread)
@@ -615,7 +650,7 @@ private struct BenchAskBody: View {
         }
     }
     private func plain(title: String, place: String, words: String, ask: Overview.AskAt?, open: @escaping () -> Void) -> some View {
-        let hidden = client.streamer
+        let hidden = client.streamer || ask.map { center.overview.hides($0.hub) } == true
         let said = hidden ? Tr.k("surface.ask.hidden") : ask.map { $0.ask.quick ?? $0.ask.text } ?? words
         return VStack(alignment: .leading, spacing: Kit.Space.small) {
             Button(action: open) {
@@ -699,13 +734,20 @@ struct HomeBenchDetail: View {
     var body: some View {
         let feed = HomeFeed(client: client)
         let asks = BenchAsk.all(client, feed, center.overview)
+        let away = center.overview.working.filter { $0.hub != client.usingKey }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Kit.Space.medium) {
                 KitSectionHeader(title: asks.isEmpty ? Tr.t("All clear") : Tr.surface_needs_count(n: asks.count))
                 ForEach(asks) { BenchAskBody(client: client, ask: $0, door: door, lines: 4).kitCard() }
-                if !feed.running.isEmpty {
-                    KitSectionHeader(title: Tr.t("Running"), count: feed.running.count).padding(.top, Kit.Space.medium)
-                    VStack(spacing: 0) { ForEach(feed.running) { running($0, last: $0.id == feed.running.last?.id) } }.kitCard(padding: 0)
+                if !feed.running.isEmpty || !away.isEmpty {
+                    KitSectionHeader(title: Tr.t("Running"), count: feed.running.count + away.count).padding(.top, Kit.Space.medium)
+                    VStack(spacing: 0) {
+                        ForEach(feed.running) { running($0, last: away.isEmpty && $0.id == feed.running.last?.id) }
+                        ForEach(away) { a in
+                            BenchAway(client: client, a: a).padding(.horizontal, Kit.Space.gutter)
+                                .overlay(alignment: .bottom) { if a.id != away.last?.id { Kit.hairline.frame(height: 1).padding(.leading, Kit.Space.gutter) } }
+                        }
+                    }.kitCard(padding: 0)
                 }
                 FlowRow(spacing: Kit.Space.small) {
                     Button(action: newThread) { Label(Tr.t("New thread"), systemImage: "plus") }.buttonStyle(KitButton(kind: asks.isEmpty ? .filled : .tinted)).accessibilityIdentifier("duo.welcome.new")
@@ -714,7 +756,7 @@ struct HomeBenchDetail: View {
             }.padding(Kit.Space.gutter)
         }
         .background(Kit.ground).accessibilityIdentifier("home.bench.detail")
-        .confirmationDialog(Tr.surface_car_stop_ask(title: streamed(stopping?.title ?? "")), isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible) {
+        .confirmationDialog(Tr.surface_car_stop_ask(title: center.overview.streamer ? Tr.k("surface.hidden.thread") : streamed(stopping?.title ?? "")), isPresented: Binding(get: { stopping != nil }, set: { if !$0 { stopping = nil } }), titleVisibility: .visible) {
             Button(Tr.t("Stop"), role: .destructive) { if let r = stopping { Task { await center.stop(client.usingKey, thread: r.id) } } }
             Button(Tr.k("surface.stop.keep"), role: .cancel) {}
         }
