@@ -255,11 +255,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
             .accessibilityIdentifier("data.section.thread." + r.id)
     }
     private func open(_ r: DSecRow) {
-        if r.off { return }
-        if let room = r.swarmRoom { door.swarm(room, r.title) }
-        else if r.nav.hasPrefix("@room:") { door.swarm(String(r.nav.dropFirst(6)), r.title) }
-        else if r.kind == "wait" || r.kind == "project" { if let k = [r.projectKey, r.key].first(where: { !$0.isEmpty }) { door.project(k, r.title) } }
-        else if !r.nav.isEmpty { door.thread(r.nav) }
+        door.open(r)
     }
     private func more(_ n: Int, id: String, _ show: @escaping () -> Void) -> some View {
         Button { withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Kit.Motion.move) { show() } } label: {
@@ -464,7 +460,7 @@ private enum InboxNeed: Identifiable {
     @MainActor private static func place(_ r: DSecRow) -> String { [r.project, r.mark.map { dAway($0.short, $0.away) } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") }
     @MainActor func open(_ client: DataClient, _ door: HomeDoor) {
         switch self {
-        case .row(let r, _): if !r.off, !r.nav.isEmpty { door.thread(r.nav) }
+        case .row(let r, _): door.open(r)
         case .swarm(let r, _, let room): if !r.off { door.swarm(room, r.title) }
         case .bot(let b, _): door.thread(b.thread)
         case .far(let a): client.openPush(thread: a.ask.thread, ask: a.ask.id, hub: a.hub)
@@ -886,7 +882,7 @@ struct HomeInboxDetail: View {
         if let s = client.sections.first(where: { $0.id == "needs" }), s.more > 0 || s.headAction != nil { InboxNeedsTail(client: client, s: s, more: true) }
     }
     private func open(_ r: DSecRow) {
-        if let room = r.swarmRoom { door.swarm(room, r.title) } else if !r.off, !r.nav.isEmpty { door.thread(r.nav) }
+        door.open(r)
     }
 }
 
