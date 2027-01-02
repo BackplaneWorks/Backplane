@@ -1350,26 +1350,6 @@ private fun ThreadRow(t: DThread, onClick: () -> Unit, depth: Int = 0, kids: Int
 }
 
 // ---- thread
-// The thread's background work: a head that folds, its rows, and the Release, Cancel or Stop a row offers. Open while any is at work.
-@Composable
-private fun WorkPanel(id: String, w: DWork) {
-    var chosen by remember(id) { mutableStateOf<Boolean?>(null) }
-    val open = chosen ?: (w.live > 0)
-    Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("thread.work")) {
-        DMono(Msg.android_work_head(Tr.t(w.word)).uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().clickable { chosen = !open }.testTag("thread.work.head"))
-        val openSub = LocalOpenSub.current
-        if (open) w.rows.forEach { r ->
-            // a subagent's row opens its own view (feature subview)
-            val sub = r.key.isNotEmpty() && DataClient.has("subview")
-            Row(Modifier.fillMaxWidth().clickable(enabled = sub) { openSub(r.key) }.padding(top = 4.dp).testTag(if (sub) "thread.work.sub.${r.key}" else "thread.work.row"), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) { DMono(r.title, dcs.onSurface, 12); if (r.meta.isNotEmpty()) DMono(Tr.t(r.meta), dfaint, 11); DMono(Tr.t(r.doing.ifEmpty { "${r.kind} · ${r.state}" }), dfaint, 11) }
-                if (sub) { Icon(Icons.Default.ChevronRight, Msg.android_open, tint = dcs.primary, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)) }
-                if (r.label.isNotEmpty()) DBtn(Tr.t(r.label), false, modifier = Modifier.testTag("thread.work.${r.act}.${r.value}")) { if (r.act == "open-thread") DataClient.openLink("backplane://thread/${r.value}", id) else DataClient.workAct(id, r) }
-            }
-        }
-    }
-}
-
 // Who holds each lock, on the home list; a tap opens the holder's thread.
 @Composable
 private fun LocksStrip(open: (String) -> Unit) {
@@ -1413,7 +1393,7 @@ private fun ThreadScreen(id: String, viewer: () -> Unit, hub: () -> Unit, go: (S
     var browsing by rememberSaveable(id, DataClient.usingKey) { mutableStateOf(false) }
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     // Keep the list and draft mounted. The activity already applies safe and keyboard insets.
-    Box(Modifier.fillMaxSize()) {
+    KitPage { Box(Modifier.fillMaxSize().background(Kit.ground)) {
         Box(if (browsing) Modifier.clearAndSetSemantics {} else Modifier) {
             CompositionLocalProvider(LocalChatTerm provides ct) {
                 ThreadBody(id, viewer, hub, go, settings, openProject, back, ct) {
@@ -1426,7 +1406,7 @@ private fun ThreadScreen(id: String, viewer: () -> Unit, hub: () -> Unit, go: (S
             BackHandler { browsing = false }
             Surface(Modifier.fillMaxSize()) { BrowserTab(thread, { browsing = false }, true) }
         }
-    }
+    } }
 }
 
 /** Where the reader was in one thread, scrolled up, while a page opened over it is on screen. In memory only: leaving the thread forgets it. */
@@ -1913,7 +1893,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     if (trayOpen) TraySheet({ trayOpen = false }) {
         // A remote send may label the recipient with the machine's name. The bot directory identifies the bot by this exact thread.
         if (queue.isNotEmpty()) QueueStrip(id, queue, DataClient.bots.firstOrNull { it.thread == id }?.name)
-        work?.let { WorkPanel(id, it) }
+        work?.let { TrayWork(id, it) }
         if (queue.isEmpty() && work == null) DText(Msg.native_plane_waiting, dcs.onSurfaceVariant, 14, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
     }
     Column(Modifier.fillMaxSize()) {
@@ -2118,7 +2098,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             if (!chrome.compactIme && thread != null && thread.chipResetAt > 0) ModelChip(thread.chip, "thread.model.reset", Modifier.fillMaxWidth(), provider = thread.provider, resetAt = thread.chipResetAt) { models = true }
             var typing by remember(id) { mutableStateOf(false) }
             ComposerShell(if (planActive) planTint else Color.Unspecified, typing) {
-                ComposerPlus(photoTools, { pickFile.launch(arrayOf("*/*")) }, planMode.takeIf { DataClient.has("plan") }, ::setPlan) { focus.clearFocus(); trayOpen = true }
+                ComposerPlus(photoTools, { pickFile.launch(arrayOf("*/*")) }, planMode.takeIf { DataClient.has("plan") }, { to -> setPlan(to) }) { focus.clearFocus(); trayOpen = true }
                 if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) ModelRing(thread, favorites) { models = true }
                 val model = if (id.contains('~')) "" else chipModelName(thread?.chip.orEmpty(), thread?.model.orEmpty())
                 ComposerField(
