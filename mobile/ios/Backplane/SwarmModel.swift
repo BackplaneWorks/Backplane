@@ -285,26 +285,33 @@ enum Swarm {
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.hasPrefix("thread:") || t.hasPrefix("bot:")
     }
-    /// Human-readable display name for a swarm member: avoids raw ids (`thread:sw1`) and generic `"peer"` when role, title, model or provider is available.
+    /// Count of active (non-removed) members whose machine currently reports a reachability warning.
+    static func unreachableMemberCount(_ members: [DSwarmMember]) -> Int {
+        members.filter { $0.state != "removed" && !$0.reachSay.isEmpty }.count
+    }
+    /// Human-readable display name for a swarm member: avoids raw ids (`thread:sw1`, bare `m.thread`/`m.member`) and generic `"peer"` when role, title, model or provider is available.
     static func memberDisplayName(_ m: DSwarmMember) -> String {
         let name = m.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !name.isEmpty, !isRawId(name), name.lowercased() != "peer" { return name }
+        let isMemberRaw = isRawId(name) || (!m.thread.isEmpty && name == m.thread) || (!m.member.isEmpty && name == m.member)
+        if !name.isEmpty, !isMemberRaw, name.lowercased() != "peer" { return name }
         for candidate in [m.role, m.title, m.model, m.provider] {
             let c = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !c.isEmpty, !isRawId(c), c.lowercased() != "peer" { return c }
+            let cRaw = isRawId(c) || (!m.thread.isEmpty && c == m.thread) || (!m.member.isEmpty && c == m.member)
+            if !c.isEmpty, !cRaw, c.lowercased() != "peer" { return c }
         }
-        return (!name.isEmpty && !isRawId(name)) ? name : "Member"
+        return (!name.isEmpty && !isMemberRaw) ? name : "Member"
     }
-    /// Human-readable author name for a swarm post; returns `""` for the person's own posts (caller renders localized "you"), and never falls back to a raw id (`thread:sw1`).
+    /// Human-readable author name for a swarm post; returns `""` for the person's own posts (caller renders localized "you"), and never falls back to a raw id (`thread:sw1` or bare `post.thread`).
     static func authorDisplayName(_ post: DSwarmPost, members: [DSwarmMember]) -> String {
         let raw = post.from.trimmingCharacters(in: .whitespacesAndNewlines)
         if raw.isEmpty || (raw == "you" && post.thread.isEmpty) { return "" }
-        let needsLookup = isRawId(raw) || raw == post.thread || raw.lowercased() == "peer"
+        let rawId = isRawId(raw) || (!post.thread.isEmpty && raw == post.thread)
+        let needsLookup = rawId || raw.lowercased() == "peer"
         if needsLookup {
             if let m = members.first(where: { (!post.thread.isEmpty && $0.thread == post.thread) || $0.member == raw }) {
                 return memberDisplayName(m)
             }
-            return isRawId(raw) ? "Member" : raw
+            return rawId ? "Member" : raw
         }
         return raw
     }

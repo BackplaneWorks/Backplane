@@ -217,6 +217,17 @@ swPost.thread = "sw1"
 check(Swarm.authorDisplayName(swPost, members: [peerMember]) == "Reviewer", "authorDisplayName resolves thread:sw1 via roster", Swarm.authorDisplayName(swPost, members: [peerMember]))
 let orphanRaw = DSwarmPost(id: "sp2", from: "thread:sw9", text: "hi")
 check(Swarm.authorDisplayName(orphanRaw, members: []) == "Member", "authorDisplayName never leaks raw thread id", Swarm.authorDisplayName(orphanRaw, members: []))
+var bareIdPost = DSwarmPost(id: "sp4", from: "t1798846266-1", text: "hi")
+bareIdPost.thread = "t1798846266-1"
+check(Swarm.authorDisplayName(bareIdPost, members: []) == "Member", "authorDisplayName never leaks bare thread id", Swarm.authorDisplayName(bareIdPost, members: []))
+let bareIdMember = DSwarmMember(member: "m1", thread: "t1798846266-2", name: "t1798846266-2", state: "idle")
+check(Swarm.memberDisplayName(bareIdMember) == "Member", "memberDisplayName never leaks bare thread id", Swarm.memberDisplayName(bareIdMember))
+let unreachableRoster = [
+    DSwarmMember(member: "m1", thread: "t1", name: "a", state: "offline", machine: "Desk", reachSay: "offline since 5m ago"),
+    DSwarmMember(member: "m2", thread: "t2", name: "b", state: "removed", machine: "Desk", reachSay: "offline"),
+    DSwarmMember(member: "m3", thread: "t3", name: "c", state: "working")
+]
+check(Swarm.unreachableMemberCount(unreachableRoster) == 1, "unreachableMemberCount counts only active unreachable members", Swarm.unreachableMemberCount(unreachableRoster))
 check(Swarm.authorDisplayName(DSwarmPost(id: "sp3", from: "you", text: "hi"), members: []) == "", "authorDisplayName empty for person")
 
 print("swarm-model: \(passed) passed, \(failed) failed")

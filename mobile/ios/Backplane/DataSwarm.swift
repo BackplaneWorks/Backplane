@@ -263,12 +263,19 @@ struct DataSwarmView: View {
         }
     }
 
-    /// Toolbar menu keeping every swarm action (Overview, Add member, Pause/Resume, Stop) 1–2 taps away even with the keyboard up.
+    /// Toolbar menu keeping every swarm action (Overview, Project home while typing on Duo, Add member, Pause/Resume, Stop) 1–2 taps away even with the keyboard up.
     private var swarmMenu: some View {
         let edit = Swarm.canEditMembers(state, count: activeCount)
         return Menu {
             Button { detailsOpen = true } label: {
                 Label(Tr.k("ios.swarm.goal"), systemImage: "info.circle")
+            }
+            if typing, barAtSide, let r = projectRoute, let open = onOpenProject {
+                Button { open(r) } label: {
+                    Label(streamed(r.title), systemImage: "folder")
+                }
+                .accessibilityLabel(streamed(Tr.t("Open project home") + ": " + r.title))
+                .accessibilityIdentifier("data.swarm.project")
             }
             if edit.add {
                 Button { adding = true } label: {
@@ -310,6 +317,7 @@ struct DataSwarmView: View {
             : Tr.ios_swarm_members(n: activeCount)
         let primaryAction = Swarm.actions(state).first { $0 != "stop" }
         let activeMembers = board.members.filter { $0.state != "removed" }
+        let unreachable = Swarm.unreachableMemberCount(board.members)
 
         return HStack(spacing: Kit.Space.small) {
             Button { detailsOpen = true } label: {
@@ -334,6 +342,18 @@ struct DataSwarmView: View {
                             .monospacedDigit()
                             .foregroundStyle(Kit.secondary)
                             .lineLimit(1)
+                    }
+                    if unreachable > 0 {
+                        HStack(spacing: 3) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                            Text(verbatim: "\(unreachable)")
+                                .font(Kit.TypeRole.meta.weight(.semibold))
+                                .monospacedDigit()
+                        }
+                        .foregroundStyle(Kit.warn)
+                        .accessibilityLabel(streamed(activeMembers.first(where: { !$0.reachSay.isEmpty })?.reachSay ?? Tr.t("Offline")))
+                        .accessibilityIdentifier("data.swarm.unreachable")
                     }
                     Spacer(minLength: 0)
                 }
@@ -527,18 +547,26 @@ private struct DataSwarmDetailSheet: View {
                                     .fill(dSwarmColor(m.color))
                                     .frame(width: 10, height: 10)
                             } detail: {
-                                HStack(spacing: Kit.Space.small) {
-                                    KitStatusLabel(status: st, word: Tr.t(m.state))
-                                    if !m.role.isEmpty, m.role != display {
-                                        Text(streamed(m.role)).foregroundStyle(Kit.secondary)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    HStack(spacing: Kit.Space.small) {
+                                        KitStatusLabel(status: st, word: Tr.t(m.state))
+                                        if !m.role.isEmpty, m.role != display {
+                                            Text(streamed(m.role)).foregroundStyle(Kit.secondary)
+                                        }
+                                        DSwarmMachineBadge(machine: m.machine, off: !m.reachSay.isEmpty)
                                     }
-                                    DSwarmMachineBadge(machine: m.machine, off: !m.reachSay.isEmpty)
+                                    if !m.reachSay.isEmpty {
+                                        Text(streamed(m.reachSay))
+                                            .font(Kit.TypeRole.meta)
+                                            .foregroundStyle(Kit.warn)
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
                                 }
                             }
                         }
                         .buttonStyle(KitRowPress())
                         .disabled(m.thread.isEmpty)
-                        .accessibilityLabel(streamed((m.about.isEmpty ? display : m.about) + ", " + Tr.t(m.state)))
+                        .accessibilityLabel(streamed([m.about.isEmpty ? display : m.about, Tr.t(m.state), m.reachSay].filter { !$0.isEmpty }.joined(separator: ", ")))
                         .accessibilityIdentifier("data.swarm.member." + m.name)
                         .kitListRow()
                         .contextMenu {
