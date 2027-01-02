@@ -1999,7 +1999,7 @@ impl KicadPane {
         if !theme_sync_needed(self.light, light, self.theme_sent) { return }
         self.light = light; self.theme_sent = true;
         #[cfg(feature = "kicad-blood")]
-        if let Some(editor) = &self.blood { editor.update(cx, |view, cx| view.gerbers_theme(light, cx)); }
+        if let Some(editor) = &self.blood { editor.update(cx, |view, cx| view.dress(light, cx)); }
         if self.attached || !self.project.is_empty() {
             let pid = self.info["pid"].as_u64().unwrap_or(0);
             if should_send_theme_rpc(self.last_theme_sent, pid, light) {
@@ -2665,6 +2665,9 @@ impl KicadPane {
             super::kicad_blood_embed::Told::Notice => cx.notify(),
             super::kicad_blood_embed::Told::Leaves => cx.emit(PaneFrameClosed),
         }).detach();
+        // one kept from before may still wear the theme of then
+        let light = self.light;
+        editor.update(cx, |view, cx| view.dress(light, cx));
         self.blood = Some(editor);
     }
     /// The one frame of KiCad's a pane in a window of its own is for, as the hub names it.
