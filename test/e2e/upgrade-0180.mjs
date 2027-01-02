@@ -32,9 +32,15 @@ async function run(bin, home, version, check) {
   await new Promise(ok => server.close(ok));
   assert(port >= 3799);
   const env = {HOME:root, USERPROFILE:root, APPDATA:root, LOCALAPPDATA:root,
-    PATH:process.env.PATH, SystemRoot:process.env.SystemRoot, TMPDIR:root, TEMP:root, TMP:root,
+    PATH:process.env.PATH, TMPDIR:root, TEMP:root, TMP:root,
     BACKPLANE_COPY:'1', BACKPLANE_AGENTS:agents, BACKPLANE_NO_UPDATE:'1',
     BACKPLANE_ORDER_SERVER:'http://127.0.0.1:9', BACKPLANE_NO_SCOPE:'1'};
+  if (process.platform === 'win32') {
+    for (const [key, value] of Object.entries(process.env)) {
+      if (['SYSTEMROOT','SYSTEMDRIVE','WINDIR','COMSPEC','PATHEXT','PATH'].includes(key.toUpperCase()))
+        env[key.toUpperCase()] = value;
+    }
+  }
   const hub = spawn(resolve(bin), ['--home',home,'--port',String(port),'--host','127.0.0.1',
     '--no-tailscale','--foreground'], {env, cwd:root, stdio:['ignore','inherit','inherit']});
   const exited = new Promise(ok => hub.once('exit', ok).once('error', ok));
@@ -66,9 +72,12 @@ async function run(bin, home, version, check) {
   } finally {
     conn?.ws.close();
     hub.kill('SIGTERM');
-    const timeout = setTimeout(() => hub.kill('SIGKILL'), 10000);
+    let forced = process.platform === 'win32'; // Windows SIGTERM terminates immediately.
+    const timeout = setTimeout(() => { forced = true; hub.kill('SIGKILL'); }, 10000);
     await exited;
     clearTimeout(timeout);
+    console.log(home === original ? 'original' : 'copy', forced ? 'hard stop' : 'SIGTERM',
+      'exit code', hub.exitCode, 'signal', hub.signalCode);
   }
 }
 
