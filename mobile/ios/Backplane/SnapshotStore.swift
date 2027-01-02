@@ -1,11 +1,5 @@
 import Foundation
 
-/// Preserved scroll position for a thread across cold launch, background/foreground, and delta reconnects.
-struct ScrollAnchor: Codable, Equatable, Sendable {
-    var entryId: String?
-    var atEnd: Bool
-}
-
 /// Fast-to-decode per-hub shell snapshot for instant (<15 ms) cold-launch first paint.
 /// Strictly keyed by `hub` to prevent cross-hub leaks.
 struct ShellSnapshot<Section: Codable & Equatable, GroupTo: Codable & Equatable, Swarm: Codable & Equatable>: Codable, Equatable {
@@ -25,17 +19,15 @@ struct ShellSnapshot<Section: Codable & Equatable, GroupTo: Codable & Equatable,
     var home: DHome?
     var shellHashes: [String: String]
     var activeThreadId: String?
-    var scrollAnchors: [String: ScrollAnchor] = [:]
     /// The machine switcher's rows; nil in a snapshot written before they were kept.
     var chips: [DChip]?
 }
 
-/// The open thread and the places read to: the part of the shell snapshot the hub does not know and cannot send again. Kept beside it while the
+/// The open thread: the part of the shell snapshot the hub does not know and cannot send again. Where its reader was is not kept: a thread opens at its end. Kept beside it while the
 /// shell is held back (ShellHold), so that part is never older than a moment; writing the shell takes it away.
 struct SavedPlace: Codable, Equatable {
     var hub: String
     var activeThreadId: String?
-    var scrollAnchors: [String: ScrollAnchor]
 }
 
 /// When the shell snapshot may be written again: the first change after a start (or another hub) at once, then one write every `every` seconds.
@@ -120,7 +112,7 @@ final class SnapshotStore: @unchecked Sendable {
               var snap = try? JSONDecoder().decode(ShellSnapshot<S, G, W>.self, from: data),
               snap.hub == hubKey else { return nil }
         if let d = try? Data(contentsOf: placeURL(for: hubKey)), let place = try? JSONDecoder().decode(SavedPlace.self, from: d), place.hub == hubKey {
-            snap.activeThreadId = place.activeThreadId; snap.scrollAnchors = place.scrollAnchors
+            snap.activeThreadId = place.activeThreadId
         }
         return snap
     }

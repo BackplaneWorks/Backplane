@@ -6,6 +6,8 @@
 # A Debug or Release Simulator build: the pairing comes from BACKPLANE_LINK. It makes its own simulators and deletes them.
 # A simctl command that times out gets one fresh Simulator. Never retry an app failure.
 # SIM_LIMIT and BOOT_LIMIT bound individual Simulator calls (seconds).
+# A Debug build also says how far from its newest message the thread opened (EndGate.swift): the saved one is long, and was last left further up, as an
+# older app kept it. END=1: a build that says nothing of it fails too.
 # env: LIMIT_KB (default 640), SECS it is watched once the thread is open (default 6), SHOTS (a folder for a picture of each)
 set -u
 [ "$(uname -s)" = Darwin ] || { echo "ios-stack-check.sh: must run on macOS" >&2; exit 2; }
@@ -107,11 +109,13 @@ for type in "$@"; do
       D=$(sim get_app_container "$U" $ID data) && [ -d "$D" ] || fail "$type, $what: the app has no data folder"
       python3 - "$SEED" "$D" <<'PY' || fail "$type, $what: the saved thread was not written"
 import json,os,shutil,sys
-seed=json.load(open(sys.argv[1])); hub=seed["shell"]["hub"]; base=sys.argv[2]+"/Library/Application Support/snapshots-v2"
+seed=json.load(open(sys.argv[1])); t=seed["thread"]; first=t["entries"][0]
+t["entries"]=[{**first,"id":f"old{n}","kind":"assistant" if n%2 else "user","text":f"Earlier message {n}. "+"Routed the next net and checked its clearance. "*(n%5),"attachments":[],"h":f"old{n}"} for n in range(80)]+t["entries"]
+hub=seed["shell"]["hub"]; base=sys.argv[2]+"/Library/Application Support/snapshots-v2"
 shutil.rmtree(base,ignore_errors=True); d=base+"/"+hub.replace(":","_"); os.makedirs(d+"/threads")
 json.dump(seed["shell"],open(d+"/shell.json","w")); json.dump(seed["thread"],open(d+"/threads/"+seed["thread"]["threadId"]+".json","w"))
 PY
-      export SIMCTL_CHILD_BACKPLANE_LINK="http://127.0.0.1:9/#token=stack-check"
+      export SIMCTL_CHILD_BACKPLANE_LINK="http://127.0.0.1:9/#token=stack-check" SIMCTL_CHILD_BP_END_LOG="$W/end"
     fi
     if [ "$what" = warm ]; then
       sim launch "$U" com.apple.Preferences >/dev/null || fail "$type: cannot background app"
@@ -153,8 +157,14 @@ PY
     elif [ "$size" != 1024 ]; then fail "$type, $what: the main stack is ${size} KB, not a phone's 1024: is OTHER_LDFLAGS[sdk=iphonesimulator*] gone from project.pbxproj?"
     elif [ "$used" -gt "$LIMIT_KB" ]; then fail "$type, $what: $used KB of the main stack used, over $LIMIT_KB"
     else echo "ok   $type, $what: $used of 1024 KB of the main stack used"; fi
+    if [ "$what" != fresh ] && { [ -n "${END:-}" ] || [ -s "$W/end" ]; }; then python3 - "$W/end" <<'PY' || fail "$type, $what: the thread is not at its newest message"
+import json,sys
+at=[o for o in map(json.loads,open(sys.argv[1])) if "t" in o]
+print("     from its newest message, pt:", " ".join(f"{o['t']}s={o['gap']:g}" for o in at)); sys.exit(not any(o["t"]>=3 for o in at) or any(abs(o["gap"])>8 for o in at))
+PY
+    fi
   done
-  unset SIMCTL_CHILD_BACKPLANE_LINK
+  unset SIMCTL_CHILD_BACKPLANE_LINK SIMCTL_CHILD_BP_END_LOG
   sim shutdown "$U" >/dev/null 2>&1
   sim delete "$U" || fail "$type: cannot delete simulator"
   U=

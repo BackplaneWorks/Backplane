@@ -9,6 +9,8 @@ lp, rp, d = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 live = set()
 phones = set()   # the sockets of phones past their handshake
 playing = set()
+net = {"kbps": 0, "ms": 0}   # a slow line to the phone (GET /net/<kbps>/<ms>): every byte of the hub's takes its time on it, and then the delay. 0: as it is
+free = {}   # when a phone's line is free again
 asked = {}   # the older-page requests on their way: request id, thread
 room_reads = {}   # completed room.posts replies, per room
 room_extra = {}   # synthetic post appended to room.posts replies, per room (for reconnect assertions)
@@ -19,8 +21,17 @@ def mode():
     except OSError: return ""
 
 
-async def pipe(r, w):
-    while data := await r.read(65536): w.write(data); await w.drain()
+def give(w, data):
+    """To the phone, over the line as it is now. What was written first arrives first."""
+    loop = asyncio.get_running_loop(); now = loop.time(); sent, last = free.get(w, (0, 0))
+    if not net["kbps"] and last <= now: return w.write(data)
+    sent = max(now, sent) + (len(data) / (net["kbps"] * 125) if net["kbps"] else 0)
+    last = max(last + 1e-5, sent + net["ms"] / 1000); free[w] = (sent, last)
+    loop.call_at(last, lambda: None if w.is_closing() else w.write(data))
+
+
+async def pipe(r, w, slow=False):
+    while data := await r.read(65536): give(w, data) if slow else w.write(data); await w.drain()
 
 
 async def frame(r):
@@ -64,8 +75,8 @@ async def up(r, w, room_asked):
 
 
 async def down(r, w, room_asked):
-    head = await r.readuntil(b"\r\n\r\n"); w.write(head)
-    if b" 101 " not in head[:20]: return await pipe(r, w)   # a plain request, as /hello
+    head = await r.readuntil(b"\r\n\r\n"); give(w, head)
+    if b" 101 " not in head[:20]: return await pipe(r, w, True)   # a plain request, as /hello
     phones.add(w)
     try:
         while True:
@@ -83,12 +94,12 @@ async def down(r, w, room_asked):
                     if extra and isinstance(msg.get("result", {}).get("posts"), list):
                         msg["result"]["posts"].append(extra)
                         out_frame = text(msg)
-            w.write(out_frame); await w.drain()
+            give(w, out_frame); await w.drain()
             if msg is None or not asked: continue
             thread = asked.pop(msg.get("id"), None)
             for n in range(40) if thread and mode() == "tail" else ():
                 e = {"id": f"{thread}-tail{n}", "kind": "assistant", "text": f"Tail {n}: another reply at the end.", "at": 9999999999}
-                w.write(text({"t": "d", "k": "entry", "thread": thread, "entry": e})); await w.drain(); await asyncio.sleep(0.008)
+                give(w, text({"t": "d", "k": "entry", "thread": thread, "entry": e})); await w.drain(); await asyncio.sleep(0.008)
     except asyncio.IncompleteReadError as e: w.write(e.partial)
     finally: phones.discard(w)
 
@@ -101,7 +112,7 @@ def text(o):
 async def play(steps):
     for ms, o in steps:
         await asyncio.sleep(ms / 1000)
-        for w in list(phones): w.write(text(o))
+        for w in list(phones): give(w, text(o))
 
 
 async def handle(r, w):
@@ -113,7 +124,7 @@ async def handle(r, w):
     await asyncio.wait(jobs, return_when=asyncio.FIRST_COMPLETED)
     for j in jobs: j.cancel()
     await asyncio.gather(*jobs, return_exceptions=True)
-    for x in (w, rw): live.discard(x); x.close()
+    for x in (w, rw): live.discard(x); free.pop(x, None); x.close()
 
 
 async def control(r, w):
@@ -123,6 +134,7 @@ async def control(r, w):
     if path.startswith("/play?"):
         job = asyncio.ensure_future(play(json.loads(urllib.parse.unquote(path[6:])))); playing.add(job); job.add_done_callback(playing.discard)
     elif path.startswith("/mode/"): open(os.path.join(d, "mode"), "w").write(path[6:])
+    elif path.startswith("/net/"): net["kbps"], net["ms"] = (int(x) for x in path[5:].split("/"))
     elif path == "/clear": open(pages, "w").close()
     elif path.startswith("/room-extra/"):
         rest = path[len("/room-extra/"):]
