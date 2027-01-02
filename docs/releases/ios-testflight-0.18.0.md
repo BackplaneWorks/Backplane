@@ -18,7 +18,6 @@ The app has a new look. Every screen was touched, so please use it as you do eve
 - **Chat with the keyboard up.** The conversation should keep most of the space above the keyboard, and the title, the message box and Send should all stay in sight. Try a long draft and a large text size.
 - **The line over the message box.** Queued messages, background work, the plan and requests are now one line. Tap it to see everything.
 - **Opening a thread.** It should always open at its newest message, also while the agent is writing.
-- **Links.** Tap a link while the agent is writing. It should open on the first tap.
 - **Model picker.** Turn the wheel to an agent, then pick a model. Nothing changes until you press Set. Starring a model must not switch to it.
 - **Boards, schematics and 3D.** Move, select and draw on a board with the viewer's modes. Open a STEP file: it should show roughly at once, then sharpen.
 - **Settings.** Search for a setting by name.

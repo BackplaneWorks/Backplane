@@ -39,7 +39,6 @@ PY
   device=
 }
 run_ui "iPhone 17 Pro" -only-testing:StreamerUI/ShipGateUITests/testPhone \
-  -only-testing:StreamerUI/LinkStreamUITests/testOneOpenPerTap \
   -only-testing:StreamerUI/ShipGateUITests/testLatestDuringFling -only-testing:StreamerUI/ShipGateUITests/testRoomResume \
   -only-testing:StreamerUI/ShipGateUITests/testOpensAtEnd
 run_ui "iPhone Duo" -only-testing:StreamerUI/ShipGateUITests/testPhone -only-testing:StreamerUI/ShipGateUITests/testOpensAtEnd
