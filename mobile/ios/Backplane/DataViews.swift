@@ -2869,7 +2869,6 @@ struct DataThreadView: View {
             if box != nil || asked != nil {
                 DataSecretBox(client: client, thread: id, name0: box ?? asked?.name ?? "", asked: (box == nil || asked?.name == box) ? asked : nil) { box = nil }.id((box ?? "") + (asked?.name ?? ""))
             }
-            NeedsBar(thread: id)
             activityLine
             composer
                 .fixedSize(horizontal: false, vertical: true)
@@ -3268,6 +3267,7 @@ struct DataThreadView: View {
             let first = Outbox.firstLine(ask.ask?.question ?? "")
             f.asks = first.isEmpty ? Tr.t("Needs you") : first
         }
+        if !typing { f.elsewhere = NeedsBar.waiting(outside: id, deck: deck).map(NeedsBar.name) }
         let rows = client.queueRows(id)
         f.queue = rows.map(\.preview)
         f.refused = rows.filter { $0.tag == "Refused" || $0.delivery?.failed == true }.count
@@ -3312,7 +3312,7 @@ struct DataThreadView: View {
 
     private func traySheet(_ part: ConversationActivity.Kind) -> some View {
         let initial: ConversationTraySection = switch part {
-        case .asks, .refused, .queue: .queue
+        case .asks, .refused, .queue, .elsewhere: .queue
         case .work: .work
         case .plan: .plan
         case .context: .context
@@ -3338,6 +3338,10 @@ struct DataThreadView: View {
                   let yes = ask.options.first(where: { $0.id == "accept" }) else { return nil }
             return (Tr.t(yes.label), "conversation.line.allow", { Haptics.success(); Task { await client.answer(id, ask: ask.id, option: yes.id) } })
         }
+        // one press opens the thread at its request, which is read there; Allow and Deny are also in the sheet behind the line
+        if lead == .elsewhere, let a = NeedsBar.waiting(outside: id, deck: deck).first {
+            return (Tr.t(a.ask.wantsReply ? "Reply" : "Review"), "surface.review", { client.openPush(thread: a.ask.thread, ask: a.ask.id, hub: a.hub) })
+        }
         guard lead == .queue, let steer = client.queueRows(id).lazy.compactMap({ $0.buttons.first { $0.action == "q-steer" } }).first else { return nil }
         return (Tr.t(steer.label), "queue.q-steer", { Haptics.impact(.light); Task { await client.queueAct(id, steer) } })
     }
@@ -3358,7 +3362,9 @@ struct DataThreadView: View {
         .padding(.horizontal, 8).padding(.bottom, typing ? 4 : 6).padding(.top, 2)
         .onChange(of: [thread?.suggest ?? "", turnRuns ? "1" : ""], initial: true) { _, now in client.suggestAway.heard(id, now[0], running: now[1] == "1") } // (here, not on the strip: that is not drawn while one is put away)
         .onGeometryChange(for: ComposerShape.Room.self) { ComposerShape.room($0.size.width) } action: { room = $0 }
-        .sheet(item: $tray) { traySheet($0) }
+        .sheet(item: $tray) { part in
+            if part == .elsewhere { NavigationStack { NeedsPage() }.dataSheet().presentationDetents([.medium, .large]) } else { traySheet(part) }
+        }
         .fullScreenCover(isPresented: $fullDraft, onDismiss: { ComposerHandle.view = rowField.view }) { fullDraftPage }
         #if DEBUG && targetEnvironment(simulator)
         .accessibilityElement(children: .contain).accessibilityIdentifier("gate.composer")

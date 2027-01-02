@@ -10,7 +10,10 @@ struct ConversationActivity: Equatable {
         case asks
         /// A message that did not go.
         case refused
-        case queue, work, plan, context
+        case queue
+        /// Other threads wait for an answer.
+        case elsewhere
+        case work, plan, context
         static func < (a: Kind, b: Kind) -> Bool { a.rawValue < b.rawValue }
     }
 
@@ -21,6 +24,8 @@ struct ConversationActivity: Equatable {
         var queue: [String] = []
         /// How many of them did not go.
         var refused = 0
+        /// The other threads that wait for an answer, by title.
+        var elsewhere: [String] = []
         /// What runs beside the turn, by name.
         var work: [String] = []
         /// The plan mode's phase ("" or "off" for none).
@@ -42,6 +47,7 @@ struct ConversationActivity: Equatable {
             case .asks: !f.asks.isEmpty
             case .refused: f.refused > 0
             case .queue: f.queue.count > f.refused
+            case .elsewhere: !f.elsewhere.isEmpty
             case .work: !f.work.isEmpty
             case .plan: !f.plan.isEmpty && f.plan != "off"
             case .context: (f.context ?? 0) >= Self.contextFull

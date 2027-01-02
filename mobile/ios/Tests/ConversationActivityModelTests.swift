@@ -18,6 +18,9 @@ for (facts, kind) in [(A.Facts(asks: "Run kicad-cli?"), .asks), (.init(queue: ["
 // everything at once: the question leads, the rest follow by urgency
 let all = A(.init(asks: "?", queue: ["a", "b"], refused: 1, work: ["w"], plan: "planning", context: 97))
 check(all?.lead == .asks && all?.rest == [.refused, .queue, .work, .plan, .context], "all", String(describing: all))
+// another thread's request leads what only runs, and stands behind this thread's own messages
+check(A(.init(elsewhere: ["Motor Driver"], work: ["w"]))?.lead == .elsewhere, "elsewhere before work")
+check(A(.init(queue: ["a"], elsewhere: ["Motor Driver"]))?.rest == [.elsewhere], "elsewhere behind the queue")
 // a message that did not go is not also counted as waiting
 check(A(.init(queue: ["a"], refused: 1, work: ["w"]))?.rest == [.work], "refused only")
 

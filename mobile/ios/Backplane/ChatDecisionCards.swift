@@ -276,21 +276,34 @@ struct DataAskCard: View {
                 .accessibilityIdentifier("data.ask." + a.id)
         }
         if let tool = card.tool, !tool.isEmpty {
-            ForEach(known) { action in
-                switch action.id {
-                case "allow_session":
-                    Button(streamed(Tr.approval_action_session_tool(tool: tool))) { sent += 1; answerApproval(card, scope: "session") }
-                        .buttonStyle(KitButton(wide: true)).accessibilityIdentifier("data.ask.allow_session")
-                case "allow_project":
-                    if let project = DPresenceArg.vars(action.args)["project"], !project.isEmpty {
-                        Button(streamed(Tr.approval_action_project_tool(tool: tool, project: project))) { sent += 1; answerApproval(card, scope: "this_project") }
-                            .buttonStyle(KitButton(wide: true)).accessibilityIdentifier("data.ask.allow_project")
+            VStack(spacing: 0) {
+                ForEach(known) { action in
+                    switch action.id {
+                    case "allow_session":
+                        Button { sent += 1; answerApproval(card, scope: "session") } label: { wider(streamed(Tr.approval_action_session_tool(tool: tool))) }
+                            .buttonStyle(KitRowPress()).accessibilityIdentifier("data.ask.allow_session")
+                    case "allow_project":
+                        if let project = DPresenceArg.vars(action.args)["project"], !project.isEmpty {
+                            Button { sent += 1; answerApproval(card, scope: "this_project") } label: { wider(streamed(Tr.approval_action_project_tool(tool: tool, project: project))) }
+                                .buttonStyle(KitRowPress()).accessibilityIdentifier("data.ask.allow_project")
+                        }
+                    case "allow_until":
+                        if !card.presets.isEmpty { longer(card, action, tool) }
+                    default: EmptyView()
                     }
-                case "allow_until":
-                    if !card.presets.isEmpty { longer(card, action, tool) }
-                default: EmptyView()
                 }
             }
+        }
+    }
+
+    /// A yes that reaches further than this one call: a row under the two answers, quieter than they are.
+    private func wider(_ words: String, menu: Bool = false) -> some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(Kit.hairline).frame(height: 1)
+            HStack(spacing: 8) {
+                Text(words).dui(14, weight: .medium).foregroundStyle(Kit.ink).multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading)
+                if menu { Image(systemName: "chevron.up.chevron.down").font(.caption2.weight(.semibold)).foregroundStyle(Kit.tertiary) }
+            }.padding(.vertical, 6).frame(minHeight: Kit.touch)
         }
     }
 
@@ -303,8 +316,8 @@ struct DataAskCard: View {
                     }
                 }
             }
-        } label: { Label(Tr.k("approval.action.allow.longer"), systemImage: "clock") }
-            .buttonStyle(KitButton(wide: true)).accessibilityIdentifier("data.ask.allow_until")
+        } label: { wider(Tr.k("approval.action.allow.longer"), menu: true) }
+            .buttonStyle(KitRowPress()).accessibilityIdentifier("data.ask.allow_until")
     }
 
     // MARK: an approval or a question

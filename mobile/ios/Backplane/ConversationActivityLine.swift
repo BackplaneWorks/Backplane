@@ -19,6 +19,7 @@ struct ConversationActivityLine: View {
         case .asks: facts.asks
         case .refused: Tr.conversation_line_refused(n: facts.refused)
         case .queue: facts.queue.first ?? ""
+        case .elsewhere: facts.elsewhere.first ?? ""
         case .work: facts.work.first ?? ""
         case .plan: planWord
         case .context: Tr.conversation_line_context(pct: String(facts.context ?? 0))
@@ -29,6 +30,7 @@ struct ConversationActivityLine: View {
         switch kind {
         case .asks, .refused, .context: Kit.bad
         case .queue: Kit.secondary
+        case .elsewhere: Kit.warn
         case .work: Kit.accent
         case .plan: planTint
         }
@@ -39,6 +41,7 @@ struct ConversationActivityLine: View {
         case .asks: KitStatus.needs.symbol
         case .refused: KitStatus.failed.symbol
         case .queue: "text.append"
+        case .elsewhere: "hand.raised.fill"
         case .work: KitStatus.running.symbol
         case .plan: "list.bullet.rectangle"
         case .context: "gauge.with.dots.needle.100percent"
@@ -50,6 +53,7 @@ struct ConversationActivityLine: View {
         switch kind {
         case .refused: facts.refused
         case .queue: facts.queue.count - facts.refused
+        case .elsewhere: facts.elsewhere.count
         case .work: facts.work.count
         case .asks, .plan, .context: 1
         }
@@ -60,6 +64,7 @@ struct ConversationActivityLine: View {
         case .asks: Tr.t("Needs you")
         case .refused: Tr.conversation_line_refused(n: facts.refused)
         case .queue: Tr.conversation_line_queued(n: count(.queue))
+        case .elsewhere: Tr.surface_needs_waiting(n: count(.elsewhere))
         case .work: Tr.surface_active(n: count(.work))
         case .plan: planWord
         case .context: Tr.conversation_line_context(pct: String(facts.context ?? 0))
@@ -94,7 +99,7 @@ struct ConversationActivityLine: View {
     private func leadButton(whole: Bool) -> some View {
         Button { open(activity.lead) } label: { lead(whole: whole) }
             .buttonStyle(.plain)
-            .accessibilityLabel(streamed(activity.lead == .queue || activity.lead == .work || activity.lead == .asks ? spoken(activity.lead) + ": " + words : words))
+            .accessibilityLabel(streamed([.queue, .work, .asks, .elsewhere].contains(activity.lead) ? spoken(activity.lead) + ": " + words : words))
             .accessibilityHint(activity.lead == .asks ? "" : Tr.k("conversation.line.hint"))
             .accessibilityIdentifier("conversation.line")
     }
