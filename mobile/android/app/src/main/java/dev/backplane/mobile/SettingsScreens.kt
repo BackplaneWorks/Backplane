@@ -41,8 +41,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
-private val SettingsCardShape = RoundedCornerShape(16.dp)
-private val SettingsIconShape = RoundedCornerShape(9.dp)
+private val SettingsIconShape = RoundedCornerShape(10.dp)
 private val SettingsSearchShape = RoundedCornerShape(24.dp)
 private val SettingsChoiceTrackShape = RoundedCornerShape(12.dp)
 private val SettingsChoicePillShape = RoundedCornerShape(9.dp)
@@ -61,26 +60,26 @@ private fun SettingsSectionId.iconVector(): ImageVector = when (this) {
     SettingsSectionId.ABOUT -> Icons.Default.Info
 }
 
-// Distinct section tints matching iOS SettingsTint (>= 3:1 contrast with white icons).
+@Composable
 private fun SettingsSectionId.tintColor(): Color = when (this) {
-    SettingsSectionId.GENERAL -> Color(0xFF6A6F78)
-    SettingsSectionId.ACCOUNTS -> Color(0xFF1F8F57)
-    SettingsSectionId.ENTERPRISE -> Color(0xFF1F6FD1)
-    SettingsSectionId.NOTIFICATIONS -> Color(0xFFCF4040)
-    SettingsSectionId.AGENTS -> Color(0xFF7A5FD0)
-    SettingsSectionId.VOICE -> Color(0xFFBD4785)
-    SettingsSectionId.MACHINES -> Color(0xFF1F8F97)
-    SettingsSectionId.EDITORS -> Color(0xFFC06318)
-    SettingsSectionId.LABS -> Color(0xFF7A5FD0)
-    SettingsSectionId.ABOUT -> Color(0xFF6A6F78)
+    SettingsSectionId.GENERAL -> Kit.dim
+    SettingsSectionId.ACCOUNTS -> Kit.ok
+    SettingsSectionId.ENTERPRISE -> Kit.accent
+    SettingsSectionId.NOTIFICATIONS -> Kit.bad
+    SettingsSectionId.AGENTS -> Kit.accent
+    SettingsSectionId.VOICE -> Kit.warn
+    SettingsSectionId.MACHINES -> Kit.ok
+    SettingsSectionId.EDITORS -> Kit.warn
+    SettingsSectionId.LABS -> Kit.accent
+    SettingsSectionId.ABOUT -> Kit.dim
 }
 
 @Composable
-internal fun SettingsLine(inset: Dp = 16.dp) {
+internal fun SettingsLine(inset: Dp = Kit.gutter) {
     HorizontalDivider(
         modifier = Modifier.padding(start = inset),
         thickness = 0.5.dp,
-        color = dcs.outlineVariant.copy(alpha = 0.55f),
+        color = Kit.line.copy(alpha = 0.6f),
     )
 }
 
@@ -94,28 +93,24 @@ internal fun SettingsCard(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val cardBorder = when {
-        highlighted -> BorderStroke(1.5.dp, dcs.primary)
-        danger -> BorderStroke(1.dp, dcs.error.copy(alpha = 0.35f))
-        else -> null
-    }
-    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val cardBorder = if (highlighted) BorderStroke(1.5.dp, Kit.accent) else null
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Kit.small)) {
         if (!title.isNullOrEmpty()) {
             Text(
                 streamed(title),
-                color = if (danger) dcs.error else dcs.onSurfaceVariant,
+                color = if (danger) Kit.bad else Kit.dim,
                 fontFamily = BpUi,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.padding(horizontal = Kit.gutter),
             )
         }
         Column(
             Modifier
                 .fillMaxWidth()
-                .clip(SettingsCardShape)
-                .background(dcs.surfaceContainerLow)
-                .then(if (cardBorder != null) Modifier.border(cardBorder, SettingsCardShape) else Modifier),
+                .clip(Kit.cardShape)
+                .background(Kit.card)
+                .then(if (cardBorder != null) Modifier.border(cardBorder, Kit.cardShape) else Modifier),
             content = content,
         )
     }
@@ -133,26 +128,26 @@ internal fun SettingsRow(
     val rowMod = modifier
         .fillMaxWidth()
         .heightIn(min = 52.dp)
-        .background(if (highlighted) dcs.primary.copy(alpha = 0.14f) else Color.Transparent)
-        .then(if (highlighted) Modifier.border(BorderStroke(1.5.dp, dcs.primary), RoundedCornerShape(10.dp)) else Modifier)
-        .padding(horizontal = 16.dp, vertical = 12.dp)
+        .background(if (highlighted) Kit.accent.copy(alpha = 0.14f) else Color.Transparent)
+        .then(if (highlighted) Modifier.border(BorderStroke(1.5.dp, Kit.accent), Kit.inner) else Modifier)
+        .padding(horizontal = Kit.gutter, vertical = Kit.medium)
 
     if (largeFont) {
-        Column(rowMod, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(rowMod, verticalArrangement = Arrangement.spacedBy(Kit.small)) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(streamed(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(streamed(title), color = Kit.text, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 if (!subtitle.isNullOrEmpty()) {
-                    Text(streamed(subtitle), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+                    Text(streamed(subtitle), color = Kit.dim, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
                 }
             }
             control()
         }
     } else {
-        Row(rowMod, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(rowMod, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Kit.medium)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(streamed(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(streamed(title), color = Kit.text, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 if (!subtitle.isNullOrEmpty()) {
-                    Text(streamed(subtitle), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+                    Text(streamed(subtitle), color = Kit.dim, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
                 }
             }
             control()
@@ -183,7 +178,7 @@ internal fun SettingsToggleRow(
             checked = checked,
             onCheckedChange = null,
             colors = if (warnTrack) {
-                SwitchDefaults.colors(checkedTrackColor = dwarn, checkedThumbColor = dcs.surface)
+                SwitchDefaults.colors(checkedTrackColor = Kit.warn, checkedThumbColor = Kit.card)
             } else {
                 SwitchDefaults.colors()
             },
@@ -205,7 +200,7 @@ internal fun <T> SettingsChoice(
             Modifier
                 .fillMaxWidth()
                 .clip(SettingsChoiceTrackShape)
-                .background(dcs.surfaceContainerHigh)
+                .background(Kit.well)
                 .padding(4.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
@@ -214,26 +209,26 @@ internal fun <T> SettingsChoice(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = Kit.touch)
                         .clip(SettingsChoicePillShape)
-                        .background(if (active) dcs.primary else Color.Transparent)
+                        .background(if (active) Kit.raised else Color.Transparent)
                         .semantics { selected = active }
                         .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) }
-                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .padding(horizontal = Kit.medium, vertical = Kit.small)
                         .testTag(tagOf(value)),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Kit.small),
                 ) {
                     Text(
                         streamed(label),
-                        color = if (active) dcs.onPrimary else if (enabled) dcs.onSurface else dfaint,
+                        color = if (active) Kit.text else if (enabled) Kit.dim else Kit.faint,
                         fontFamily = BpUi,
                         fontSize = 14.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                         modifier = Modifier.weight(1f),
                     )
                     if (active) {
-                        Icon(Icons.Default.Check, null, tint = dcs.onPrimary, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Check, null, tint = Kit.accent, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -243,7 +238,7 @@ internal fun <T> SettingsChoice(
             Modifier
                 .fillMaxWidth()
                 .clip(SettingsChoiceTrackShape)
-                .background(dcs.surfaceContainerHigh)
+                .background(Kit.well)
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(3.dp),
         ) {
@@ -252,18 +247,18 @@ internal fun <T> SettingsChoice(
                 Box(
                     Modifier
                         .weight(1f)
-                        .heightIn(min = 40.dp)
+                        .heightIn(min = 42.dp)
                         .clip(SettingsChoicePillShape)
-                        .background(if (active) dcs.primary else Color.Transparent)
+                        .background(if (active) Kit.raised else Color.Transparent)
                         .semantics { selected = active }
                         .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(value) }
-                        .padding(horizontal = 6.dp, vertical = 8.dp)
+                        .padding(horizontal = 6.dp, vertical = Kit.small)
                         .testTag(tagOf(value)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         streamed(label),
-                        color = if (active) dcs.onPrimary else if (enabled) dcs.onSurface else dfaint,
+                        color = if (active) Kit.text else if (enabled) Kit.dim else Kit.faint,
                         fontFamily = BpUi,
                         fontSize = 13.sp,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
@@ -287,16 +282,16 @@ internal fun SettingsBlockRow(
     Column(
         modifier
             .fillMaxWidth()
-            .background(if (highlighted) dcs.primary.copy(alpha = 0.14f) else Color.Transparent)
-            .then(if (highlighted) Modifier.border(BorderStroke(1.5.dp, dcs.primary), RoundedCornerShape(10.dp)) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .background(if (highlighted) Kit.accent.copy(alpha = 0.14f) else Color.Transparent)
+            .then(if (highlighted) Modifier.border(BorderStroke(1.5.dp, Kit.accent), Kit.inner) else Modifier)
+            .padding(horizontal = Kit.gutter, vertical = Kit.medium),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         if (!title.isNullOrEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(streamed(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                Text(streamed(title), color = Kit.text, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                 if (!subtitle.isNullOrEmpty()) {
-                    Text(streamed(subtitle), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
+                    Text(streamed(subtitle), color = Kit.dim, fontFamily = BpUi, fontSize = 12.sp, lineHeight = 16.sp)
                 }
             }
         }
@@ -318,41 +313,41 @@ internal fun SettingsAdvancedCard(
     Column(
         modifier
             .fillMaxWidth()
-            .clip(SettingsCardShape)
-            .background(dcs.surfaceContainerLow)
-            .then(if (highlighted) Modifier.border(BorderStroke(1.5.dp, dcs.primary), SettingsCardShape) else Modifier),
+            .clip(Kit.cardShape)
+            .background(Kit.card)
+            .then(if (highlighted) Modifier.border(BorderStroke(1.5.dp, Kit.accent), Kit.cardShape) else Modifier),
     ) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 52.dp)
                 .clickable(onClick = onToggle)
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = Kit.gutter)
                 .testTag(tag),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(Kit.small),
         ) {
             Icon(
                 if (isOpen) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
                 if (isOpen) Msg.common_hide else Msg.common_show,
-                tint = dcs.onSurfaceVariant,
+                tint = Kit.dim,
                 modifier = Modifier.size(18.dp),
             )
-            Text(streamed(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+            Text(streamed(title), color = Kit.text, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             if (count != null && count > 0) {
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(10.dp))
-                        .background(dcs.surfaceContainerHigh)
+                        .background(Kit.well)
                         .padding(horizontal = 7.dp, vertical = 2.dp),
                 ) {
-                    Text(streamed("$count"), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp)
+                    Text(streamed("$count"), color = Kit.dim, fontFamily = BpMono, fontSize = 11.sp)
                 }
             }
             Spacer(Modifier.weight(1f))
         }
         if (isOpen) {
-            SettingsLine(inset = 16.dp)
+            SettingsLine(inset = Kit.gutter)
             content()
         }
     }
@@ -391,7 +386,8 @@ internal fun SettingsIndexScreen(
     val hits = remember(query, entries) { SettingsCatalog.search(query, entries) }
     val scroll = rememberScrollState()
 
-    Column(Modifier.fillMaxSize().background(dcs.background)) {
+    KitPage {
+    Column(Modifier.fillMaxSize().background(Kit.ground)) {
         DBar(Msg.palette_settings, back)
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -399,38 +395,38 @@ internal fun SettingsIndexScreen(
                 .widthIn(max = SettingsMaxColumnWidth)
                 .fillMaxSize()
                 .verticalScroll(scroll)
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = Kit.side, vertical = 14.dp)
                 .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(Kit.gutter),
         ) {
             // Tonal pill search bar
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
+                    .heightIn(min = Kit.touch)
                     .clip(SettingsSearchShape)
-                    .background(dcs.surfaceContainerHigh)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .background(Kit.well)
+                    .padding(horizontal = Kit.gutter, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Icon(Icons.Default.Search, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                Icon(Icons.Default.Search, null, tint = Kit.dim, modifier = Modifier.size(20.dp))
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) {
-                        Text(Msg.settings_search, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(Msg.settings_search, color = Kit.dim, fontFamily = BpUi, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     BasicTextField(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp),
-                        cursorBrush = SolidColor(dcs.primary),
+                        textStyle = TextStyle(color = Kit.text, fontFamily = BpUi, fontSize = 15.sp),
+                        cursorBrush = SolidColor(Kit.accent),
                         modifier = Modifier.fillMaxWidth().testTag("settings.search"),
                     )
                 }
                 if (query.isNotEmpty()) {
                     IconButton(onClick = { query = "" }, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Close, Msg.common_clear, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.Close, Msg.common_clear, tint = Kit.dim, modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -442,11 +438,12 @@ internal fun SettingsIndexScreen(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(Msg.gpui_no_matches, color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Text(Msg.gpui_no_matches, color = Kit.dim, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     }
                 } else {
                     SettingsCard {
                         hits.forEachIndexed { idx, hit ->
+                            val tint = hit.entry.section.tintColor()
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -455,27 +452,27 @@ internal fun SettingsIndexScreen(
                                         if (hit.entry.section == SettingsSectionId.ACCOUNTS) openAccounts()
                                         else openSection(hit.entry.section, hit.entry.rowId)
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                                    .padding(horizontal = Kit.gutter, vertical = Kit.medium)
                                     .testTag("settings.found.${hit.id}"),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(Kit.medium),
                             ) {
                                 Box(
-                                    Modifier.size(30.dp).clip(SettingsIconShape).background(hit.entry.section.tintColor()),
+                                    Modifier.size(30.dp).clip(SettingsIconShape).background(tint.copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(hit.entry.section.iconVector(), null, tint = Color.White, modifier = Modifier.size(17.dp))
+                                    Icon(hit.entry.section.iconVector(), null, tint = tint, modifier = Modifier.size(17.dp))
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(streamed(Tr.t(hit.entry.title)), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    Text(streamed(Tr.t(hit.entry.title)), color = Kit.text, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                     if (hit.matchedKeyword != null) {
-                                        Text(streamed(Msg.gpui_settings_matches(hit.matchedKeyword)), color = dcs.primary, fontFamily = BpMono, fontSize = 11.sp)
+                                        Text(streamed(Msg.gpui_settings_matches(hit.matchedKeyword)), color = Kit.accent, fontFamily = BpMono, fontSize = 11.sp)
                                     } else if (hit.entry.subtitle.isNotEmpty()) {
-                                        Text(streamed(Tr.t(hit.entry.subtitle)), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(streamed(Tr.t(hit.entry.subtitle)), color = Kit.dim, fontFamily = BpUi, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     }
                                 }
-                                Text(streamed(Tr.t(hit.entry.section.navLabel)), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1)
-                                Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(16.dp))
+                                Text(streamed(Tr.t(hit.entry.section.navLabel)), color = Kit.dim, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
+                                Icon(Icons.Default.ChevronRight, null, tint = Kit.faint, modifier = Modifier.size(16.dp))
                             }
                             if (idx < hits.lastIndex) SettingsLine(inset = 58.dp)
                         }
@@ -485,9 +482,9 @@ internal fun SettingsIndexScreen(
                 // Connected hub summary card
                 val hubName = DataClient.usingKey?.let { DataClient.hubLabel(it) } ?: Msg.ios_notpaired
                 val dotColor = when (DataClient.conn) {
-                    DataClient.Conn.ONLINE -> dok
-                    DataClient.Conn.CONNECTING -> dwarn
-                    else -> dcs.error
+                    DataClient.Conn.ONLINE -> Kit.ok
+                    DataClient.Conn.CONNECTING -> Kit.warn
+                    else -> Kit.bad
                 }
                 val connWord = when (DataClient.conn) {
                     DataClient.Conn.ONLINE -> Msg.android_online
@@ -500,10 +497,10 @@ internal fun SettingsIndexScreen(
                             .fillMaxWidth()
                             .heightIn(min = 60.dp)
                             .clickable { openSection(SettingsSectionId.ENTERPRISE, "hubs") }
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .padding(horizontal = Kit.gutter, vertical = Kit.medium)
                             .testTag("settings.hub.banner"),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Kit.medium),
                     ) {
                         Box(
                             Modifier.size(36.dp).clip(CircleShape).background(dotColor.copy(alpha = 0.14f)),
@@ -512,16 +509,17 @@ internal fun SettingsIndexScreen(
                             Box(Modifier.size(10.dp).clip(CircleShape).background(dotColor))
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(streamed(hubName), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(streamed(connWord), color = if (DataClient.conn == DataClient.Conn.OFFLINE) dcs.error else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
+                            Text(streamed(hubName), color = Kit.text, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(streamed(connWord), color = if (DataClient.conn == DataClient.Conn.OFFLINE) Kit.bad else Kit.dim, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1)
                         }
-                        Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Default.ChevronRight, null, tint = Kit.faint, modifier = Modifier.size(18.dp))
                     }
                 }
 
                 groups.forEach { group ->
                     SettingsCard {
                         group.forEachIndexed { idx, section ->
+                            val tint = section.tintColor()
                             Row(
                                 Modifier
                                     .fillMaxWidth()
@@ -530,23 +528,23 @@ internal fun SettingsIndexScreen(
                                         if (section == SettingsSectionId.ACCOUNTS) openAccounts()
                                         else openSection(section, null)
                                     }
-                                    .padding(horizontal = 16.dp, vertical = 11.dp)
+                                    .padding(horizontal = Kit.gutter, vertical = 11.dp)
                                     .testTag(section.testTag),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(Kit.medium),
                             ) {
                                 Box(
-                                    Modifier.size(32.dp).clip(SettingsIconShape).background(section.tintColor()),
+                                    Modifier.size(32.dp).clip(SettingsIconShape).background(tint.copy(alpha = 0.14f)),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    Icon(section.iconVector(), null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                    Icon(section.iconVector(), null, tint = tint, modifier = Modifier.size(18.dp))
                                 }
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(streamed(Tr.t(section.navLabel)), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                                    Text(streamed(Tr.t(section.navLabel)), color = Kit.text, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium)
                                     SettingsSectionSummary(section)
                                 }
                                 SettingsSectionValue(section)
-                                Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.ChevronRight, null, tint = Kit.faint, modifier = Modifier.size(18.dp))
                             }
                             if (idx < group.lastIndex) SettingsLine(inset = 60.dp)
                         }
@@ -554,7 +552,7 @@ internal fun SettingsIndexScreen(
                 }
                 Text(
                     streamed(Msg.ios_version(BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE)),
-                    color = dfaint,
+                    color = Kit.dim,
                     fontFamily = BpMono,
                     fontSize = 11.sp,
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 12.dp).wrapContentWidth(Alignment.CenterHorizontally),
@@ -562,6 +560,7 @@ internal fun SettingsIndexScreen(
             }
         }
         }
+    }
     }
 }
 
@@ -652,7 +651,8 @@ internal fun SettingsSubScreen(
 
     fun isLit(rowId: String) = activeHighlight == rowId
 
-    Column(Modifier.fillMaxSize().background(dcs.background)) {
+    KitPage {
+    Column(Modifier.fillMaxSize().background(Kit.ground)) {
         DBar(Tr.t(section.pageHeader), back)
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
@@ -660,9 +660,9 @@ internal fun SettingsSubScreen(
                 .widthIn(max = SettingsMaxColumnWidth)
                 .fillMaxSize()
                 .verticalScroll(scroll)
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .padding(horizontal = Kit.side, vertical = 14.dp)
                 .navigationBarsPadding(),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(Kit.gutter),
         ) {
             when (section) {
                 SettingsSectionId.GENERAL -> {
@@ -1253,6 +1253,7 @@ internal fun SettingsSubScreen(
             }
         }
         }
+    }
     }
 
     forgetKey?.let { k ->
