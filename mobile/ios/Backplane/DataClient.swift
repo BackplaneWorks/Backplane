@@ -1268,7 +1268,7 @@ final class DataClient {
             NotifySound.play(volume: notifySoundVolume)
         }
     }
-    private(set) var sectionsOpen = Set(UserDefaults.standard.stringArray(forKey: "data.sections.open") ?? [])
+    private(set) var sectionsOpen = OpenLists.kept(UserDefaults.standard.stringArray(forKey: "data.sections.open") ?? [])
     func loadSections() async {
         let asked = machine
         guard has("sections"),
@@ -1282,7 +1282,7 @@ final class DataClient {
         if changed { scheduleSave() }
     }
     func toggleSection(_ toggle: String) {
-        if sectionsOpen.contains(toggle) { sectionsOpen.remove(toggle) } else { sectionsOpen.insert(toggle) }
+        sectionsOpen = OpenLists.pressed(toggle, in: sectionsOpen)
         UserDefaults.standard.set(Array(sectionsOpen), forKey: "data.sections.open"); Task { await loadSections() }
     }
     func sidebarAct(_ action: String, _ value: String) async { _ = try? await call("sidebar.act", ["action": action, "value": value]) as DEmpty; await loadSections() }

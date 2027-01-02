@@ -124,6 +124,7 @@ run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.
 run chatrows ChatRowsTests.swift "" ChatRowModel.swift
 run chat-decision ChatDecisionModelTests.swift "" ChatDecisionModel.swift
 run thread-scroll-logic ThreadScrollLogicTests.swift "$ROOT/mobile/ios/Backplane/DataViews.swift" ThreadScrollLogic.swift
+run open-lists OpenListsTests.swift "" OpenLists.swift
 run home-feed HomeModelTests.swift "" HomeModel.swift HomeFeed.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run design-palette DesignPaletteTests.swift "" DesignPalette.swift
 run duo-layout DuoLayoutTests.swift "" DuoLayout.swift DuoSplit.swift
