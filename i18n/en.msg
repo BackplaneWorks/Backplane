@@ -7662,3 +7662,7 @@ gpui.bots.mode.chat = In this chat
 bots.mode.do.own = Do long work in its own threads
 
 bots.mode.do.chat = Do long work in this chat
+
+# ---- conversation: code blocks (iOS) ----
+conversation.code.wrap = Wrap code lines
+conversation.code.scroll = Scroll code horizontally

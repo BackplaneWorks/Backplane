@@ -105,3 +105,16 @@ func parseBlocks(_ lines: [String]) -> [DMdBlock] {
     }
     return out
 }
+
+enum ConversationMarkdown {
+    // Keep long listings and generated data compact when opening history.
+    static func wrapInitially(_ text: String) -> Bool {
+        text.utf8.count <= 640 && text.utf8.filter { $0 == 10 }.count < 8
+    }
+
+    // Leave room for numeric columns next to longer descriptions on a phone.
+    static func columnWidth(columns: Int, compact: Bool, size: CGFloat) -> CGFloat {
+        guard compact, columns >= 4 else { return 240 }
+        return min(240, max(132, 9 * size))
+    }
+}

@@ -7685,3 +7685,7 @@ gpui.bots.mode.chat = このチャットで
 bots.mode.do.own = 長い作業は専用スレッドで行う
 
 bots.mode.do.chat = 長い作業はこのチャットで行う
+
+# ---- conversation: code blocks (iOS) ----
+conversation.code.wrap = コードを折り返す
+conversation.code.scroll = コードを横にスクロール
