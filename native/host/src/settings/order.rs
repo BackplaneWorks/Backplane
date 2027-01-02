@@ -1537,28 +1537,18 @@ mod tests {
         PAY.write().unwrap().remove(&r.id);
     }
 
-    #[tokio::test]
-    async fn buy_it_cancel_online_offline_restart_and_refusal() {
-        use crate::enterprise::{buy_it, write_secrets, Secrets};
+    fn cancel_server(home: &Path, steps: &'static [(&str, u16, &str)]) -> std::thread::JoinHandle<()> {
+        use crate::enterprise::{write_secrets, Secrets};
         use std::io::{BufRead, BufReader, Read};
-        let home = tmp("enterprise-cancel");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let login = Secrets {
             url: format!("http://{}", listener.local_addr().unwrap()),
             email: "buyer@example.com".into(), org_slug: "example".into(),
             token: "fixture".into(), ..Default::default()
         };
-        write_secrets(&home, &login).unwrap();
-        let server = std::thread::spawn(move || {
-            for (expected, code, state) in [
-                ("quoted", 200, "pending_approval"),
-                ("cancelled", 200, "cancelled"),
-                ("quoted", 503, ""),
-                ("quoted", 200, "pending_approval"),
-                ("cancelled", 200, "cancelled"),
-                ("cancelled", 409, "ordered"),
-                ("cancelled", 200, "ordered"),
-            ] {
+        write_secrets(home, &login).unwrap();
+        std::thread::spawn(move || {
+            for &(expected, code, state) in steps {
                 let (mut socket, _) = listener.accept().unwrap();
                 let mut reader = BufReader::new(&socket);
                 let mut length = 0;
@@ -1575,14 +1565,123 @@ mod tests {
                 assert_eq!(receipt["status"], expected);
                 assert_eq!(receipt["totalCents"], 11240);
                 assert!(receipt.get("token").is_none());
-                let body = json!({"state":state,"canPay":false}).to_string();
+                let body = json!({"state":state,"canPay":state == "ordered" && expected == "quoted"}).to_string();
                 write!(socket, "HTTP/1.1 {code} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
-        });
-        let mut r = Rec { ledger: json!({"account":buy_it::account(&home),"request":{"title":"Part","quantity":1,"files":[]}}),
-            id:"q_cancel_test".into(),token:"fixture".into(),thread:"t".into(),server:"http://localhost".into(),
-            boards:false,fingerprint:String::new(),ask:String::new() };
+        })
+    }
+
+    async fn cancel_hub(home: &Path) -> Arc<crate::hub::Hub> {
+        use crate::{hub::{Cfg, Hub}, presenter::Canned};
+        let hub = Hub::start(Cfg {
+            home: home.to_owned(), version: "0.18.0".into(), commit: "c".into(),
+            listen: "x".into(), os: "linux".into(), arch: "x64".into(),
+        }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        crate::commands::start(hub.clone());
+        hub
+    }
+
+    fn pending_quote(home: &Path, id: &str) -> Rec {
+        let mut r = Rec {
+            ledger: json!({"account":crate::enterprise::buy_it::account(home),
+                "request":{"title":"Part","quantity":1,"files":[]}}),
+            id:id.into(), token:"fixture".into(), thread:"t".into(), server:"http://localhost".into(),
+            boards:false, fingerprint:String::new(), ask:String::new()
+        };
         queue_order(&mut r, &ready(false));
+        r
+    }
+
+    #[tokio::test]
+    async fn buy_it_cancel_rpc_offline_keeps_the_pending_card() {
+        let home = tmp("cancel-rpc");
+        let hub = cancel_hub(&home).await;
+        let server = cancel_server(&home, &[("quoted", 503, "")]);
+        let r = pending_quote(&home, "q_rpc_cancel");
+        keep(&home, &r, "quoted").unwrap();
+        let quote = json!({"id":r.id,"state":"quoted","payable":true}).to_string();
+        hub.commit_many(&[
+            json!({"$":"ProjectCreated","id":"p","title":"Part","root":home.to_path_buf(),"at":1}),
+            json!({"$":"ThreadCreated","id":"t","project":"p","title":"Buy","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+            json!({"$":"SettingSet","key":"buy.t","value":"source","at":3}),
+            json!({"$":"SettingSet","key":"order.quote.t","value":quote,"at":4}),
+        ]).await.unwrap();
+        let from = hub.store.len();
+        let (mut conn, _) = hub.connect(true);
+        let out = hub.request(&mut conn, &json!({"id":7,"m":"order.cancel","p":{"thread":"t"}})).await;
+        assert_eq!(out[0]["ok"], true, "{out:?}");
+        assert_eq!(out[0]["cancelled"], false);
+        assert_eq!(out[0]["pending"], true);
+        let sum = hub.setting("order.quote.t").await.unwrap();
+        let view = card("Part", false, false, false, false, &sum, "");
+        assert!(sv(&view, "line").starts_with("Cancellation pending"), "{view}");
+        assert_eq!(view["pay"], "");
+        assert_eq!(hub.setting("buy.t").await.as_deref(), Some("source"));
+        let events = hub.store.range(from, hub.store.len()).unwrap();
+        assert!(events.iter().any(|line| line.contains("Cancellation pending")));
+        assert!(!events.iter().any(|line| line.contains("Order cancelled")));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !server.is_finished() { tokio::time::sleep(TICK).await }
+        }).await.unwrap();
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn buy_it_cancel_beats_queued_checkout_and_stale_watcher() {
+        let home = tmp("cancel-stale");
+        let hub = cancel_hub(&home).await;
+        let ag = Agents::start_with(hub, crate::agents::proc::Cli::standin(&home)).await.unwrap();
+        let server = cancel_server(&home, &[("quoted", 200, "ordered"), ("cancelled", 200, "cancelled")]);
+        let mut r = pending_quote(&home, "q_stale_cancel");
+        let stale = r.clone();
+        ag.hub.commit(&json!({"$":"SettingSet","key":"buy.t","value":"source","at":1})).await.unwrap();
+        queue_cancel(&home, &mut r).unwrap();
+        assert_eq!(flush_cancel(&home, &mut r).await, Ok("cancelled"));
+        assert!(pay_link(&r.id).is_none());
+        tokio::time::timeout(Duration::from_secs(5), watch(ag, stale, "quoted".into())).await.unwrap();
+        assert!(pay_link(&r.id).is_none());
+        assert_eq!(receipt(&home, "t", &r.id).unwrap().1, "cancelled");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn buy_it_cancel_restart_replays_cancellation_saved_while_quoting() {
+        let home = tmp("cancel-quoting");
+        let server = cancel_server(&home, &[("quoted", 200, "pending_approval"), ("cancelled", 200, "cancelled")]);
+        let id = "q_restart_cancel";
+        let mut r = pending_quote(&home, id);
+        keep(&home, &r, "quoting").unwrap();
+        queue_cancel(&home, &mut r).unwrap();
+        drop(r);
+        let hub = cancel_hub(&home).await;
+        let ag = Agents::start_with(hub, crate::agents::proc::Cli::standin(&home)).await.unwrap();
+        resume(ag);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (saved, st) = receipt(&home, "t", id).unwrap();
+                if st == "cancelled" {
+                    assert!(!pending_sync(&saved));
+                    break
+                }
+                tokio::time::sleep(TICK).await;
+            }
+        }).await.unwrap();
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn buy_it_cancel_online_offline_restart_and_refusal() {
+        let home = tmp("enterprise-cancel");
+        let server = cancel_server(&home, &[
+            ("quoted", 200, "pending_approval"),
+            ("cancelled", 200, "cancelled"),
+            ("quoted", 503, ""),
+            ("quoted", 200, "pending_approval"),
+            ("cancelled", 200, "cancelled"),
+            ("cancelled", 409, "ordered"),
+            ("cancelled", 200, "ordered"),
+        ]);
+        let mut r = pending_quote(&home, "q_cancel_test");
         PAY.write().unwrap().insert(r.id.clone(), "fixture-link".into());
         queue_cancel(&home, &mut r).unwrap();
         assert!(pay_link(&r.id).is_none());
