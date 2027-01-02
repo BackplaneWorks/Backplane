@@ -181,6 +181,27 @@ async fn read_failure_keeps_the_error_and_only_saves_explicitly_retained_edits()
 }
 
 #[tokio::test]
+async fn file_batches_get_the_same_write_guards_as_inline_steps() {
+    let r = rig();
+    r.opened().await;
+    let no: &session::Guard = &|p| Box::pin(async move { Err(format!("in review: {}", p.join(","))) });
+    let file = r.root.join("batch.json");
+    let steps = json!([{"command":"execute","params":{"command":"file.trash","params":{"path":"other.sc"}}}]);
+    for script in [steps.clone(),json!({"commands":steps})] {
+        std::fs::write(&file, script.to_string()).unwrap();
+        let (ok,v) = r.s.call(&r.seam, "batch", &json!({"path":"batch.json"}), no).await;
+        assert!(!ok && v["error"].as_str().unwrap().contains("other.sc"), "{v}");
+    }
+    std::fs::write(&file, r#"[{"command":"file.export_parts","params":{"folder":"out"}}]"#).unwrap();
+    let (ok,v) = r.call("batch", json!({"path":file})).await;
+    assert!(!ok && v["error"].as_str().unwrap().contains("separately"), "{v}");
+    for a in [json!({"path":"../batch.json"}), json!({"path":file,"commands":[]})] {
+        assert!(!r.call("batch", a).await.0);
+    }
+    assert!(!r.log().contains("call batch"));
+}
+
+#[tokio::test]
 async fn a_refused_snapshot_refuses_the_write() {
     let r = rig(); let f = r.opened().await; r.call("execute", json!({"command":"solid.box"})).await;
     let no: &session::Guard = &|p| Box::pin(async move { Err(format!("in review: {}", p.join(","))) });
