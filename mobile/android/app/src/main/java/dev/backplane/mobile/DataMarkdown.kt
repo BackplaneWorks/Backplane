@@ -10,7 +10,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -352,6 +356,17 @@ internal fun isHubFileImagePath(url: String): Boolean {
 
 private fun heading(level: Int) = when (level) { 1 -> 18; 2 -> 16; 3 -> 14 else -> 13 }
 
+// Replacing the annotated text can dispose Compose's link node between down and up.
+// Keep the touched layout (including inline buttons) until its children have handled up.
+internal class MarkdownFrame(val blocks: List<MdBlock>, val copy: CopyLookup)
+
+internal class MarkdownPress {
+    private var held by mutableStateOf<MarkdownFrame?>(null)
+    fun down(frame: MarkdownFrame) { held = frame }
+    fun visible(latest: MarkdownFrame) = held ?: latest
+    fun release() { held = null }
+}
+
 /** A message's Markdown. `thread` lets a picture at a path on the hub's machine load. Everything in it can be selected. */
 @Composable
 /** [mono]: the whole message in the mono face at [fontSize] (a tool's or the hub's note); else prose is the system face a size up, code staying mono. */
@@ -377,8 +392,26 @@ fun MdText(src: String, modifier: Modifier = Modifier, thread: String? = null, c
     val display = streamed(named)
     val blocks = remember(display, soft) { mdBlocks(display, soft) }
     val chat = LocalChatTerm.current?.takeIf { DataClient.has("termChat") }
+    val press = remember(resolvedThread, project, basePath) { MarkdownPress() }
+    val current = MarkdownFrame(blocks, copy)
+    val latest by rememberUpdatedState(current)
+    val frame = press.visible(current)
+    val observe = Modifier.pointerInput(press) {
+        awaitEachGesture {
+            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            press.down(latest)
+            try {
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Final)
+                } while (event.changes.any { it.pressed } &&
+                    event.changes.none { it.isConsumed && it.position != it.previousPosition })
+            } finally {
+                press.release()
+            }
+        }
+    }
     CompositionLocalProvider(LocalUriHandler provides uriHandler) {
-        SelectionContainer { MdBlocks(blocks, pal, resolvedThread.ifEmpty { null }, modifier, copy, chat, fontSize, mono, allowRelativePaths, fillWidth) }
+        SelectionContainer(modifier = observe) { MdBlocks(frame.blocks, pal, resolvedThread.ifEmpty { null }, modifier, frame.copy, chat, fontSize, mono, allowRelativePaths, fillWidth) }
     }
 }
 

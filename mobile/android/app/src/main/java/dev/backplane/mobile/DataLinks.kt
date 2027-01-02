@@ -49,6 +49,11 @@ private fun linkText(url: String): String? {
     return null
 }
 
+// A tap can wait for hello or an RPC across a hub switch. Never resolve it on the new hub.
+internal class LinkOrigin(private val hub: String) {
+    fun accepts(current: String) = hub == current
+}
+
 fun DataClient.openLink(url: String, thread: String, project: String = "", basePath: String = "") {
     val text = linkText(url) ?: return
     val tappedPath = pathOf(url)
@@ -62,9 +67,15 @@ fun DataClient.openLink(url: String, thread: String, project: String = "", baseP
     if (has("fileLinks") && listed != null && listed.open != "view") {
         MdLinks.ctx?.let { c -> Downloads.file(c, listed, thread); return }
     }
+    val origin = LinkOrigin(usingKey)
     scope.launch {
         // a link tapped before the hub has said hello (a cached list, just launched) waits a moment for it: only the hub knows what `desktop~t9` is
-        for (i in 0 until 50) { if (conn == DataClient.Conn.ONLINE && has("links")) break; delay(100) }
+        for (i in 0 until 50) {
+            if (!origin.accepts(usingKey)) return@launch
+            if (conn == DataClient.Conn.ONLINE && has("links")) break
+            delay(100)
+        }
+        if (!origin.accepts(usingKey)) return@launch
         // a hub that does not know link.resolve: a thread link as before, the rest says so
         if (!has("links")) {
             val id = if (text.startsWith("backplane://thread/")) text.removePrefix("backplane://thread/").substringBefore('#').substringBefore('/') else ""
@@ -86,6 +97,7 @@ fun DataClient.openLink(url: String, thread: String, project: String = "", baseP
             if (resolvedProj.isNotEmpty()) q.put("project", resolvedProj)
             if (basePath.isNotEmpty()) q.put("basePath", basePath)
             val r = call("link.resolve", q)
+            if (!origin.accepts(usingKey)) return@launch
             linkTarget = when (r.optString("kind")) {
                 "thread" -> LinkTarget(LinkTarget.Kind.THREAD, r.optString("thread"))
                 "project" -> LinkTarget(LinkTarget.Kind.PROJECT, r.optString("project"))
@@ -107,7 +119,7 @@ fun DataClient.openLink(url: String, thread: String, project: String = "", baseP
                     if (f != null && c != null) Downloads.file(c, f, thread) else say(Tr.t(r.optString("note").ifEmpty { "That link does not open here." })); null
                 }
             }
-        } catch (e: Exception) { say(if (conn == DataClient.Conn.ONLINE) (e.message ?: Msg.android_link_failed) else Msg.android_link_offline) }
+        } catch (e: Exception) { if (origin.accepts(usingKey)) say(if (conn == DataClient.Conn.ONLINE) (e.message ?: Msg.android_link_failed) else Msg.android_link_offline) }
     }
 }
 
