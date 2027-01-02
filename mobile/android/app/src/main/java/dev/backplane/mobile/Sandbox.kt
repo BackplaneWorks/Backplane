@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -224,7 +225,7 @@ private fun SandboxSheet(v: JSONObject, close: () -> Unit, reload: suspend () ->
     }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
-            Modifier.fillMaxWidth(.95f).heightIn(max = 640.dp).background(dcs.surface).padding(14.dp).verticalScroll(rememberScrollState()).testTag("sandbox.sheet"),
+            Modifier.fillMaxWidth(.95f).heightIn(max = 640.dp).clip(Kit.cardShape).background(Kit.card).padding(Kit.gutter).verticalScroll(rememberScrollState()).testTag("sandbox.sheet"),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
