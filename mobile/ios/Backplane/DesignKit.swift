@@ -24,6 +24,8 @@ enum Kit {
     static let card = color(KitPalette.card)
     /// Pressed, selected, or a field inside a card.
     static let well = color(KitPalette.well)
+    /// Stands on a well: the chosen part of a switch.
+    static let raised = color(KitPalette.raised)
     static let hairline = color(KitPalette.hairline)
     static let ink = color(KitPalette.ink)
     static let secondary = color(KitPalette.secondary)
@@ -234,7 +236,7 @@ struct KitSwitch: View {
         return Button { chosen = item.id } label: {
             Text(verbatim: item.title).font(Kit.TypeRole.detail.weight(on ? .semibold : .medium)).foregroundStyle(on ? Kit.ink : Kit.secondary)
                 .fixedSize().padding(.horizontal, Kit.Space.medium).frame(minWidth: 72, maxWidth: .infinity, minHeight: Kit.touch)
-                .background { if on { Capsule().fill(Kit.card).padding(3) } }
+                .background { if on { Capsule().fill(Kit.raised).padding(3) } }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier(id + "." + item.id)
