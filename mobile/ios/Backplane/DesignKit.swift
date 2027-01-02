@@ -212,6 +212,45 @@ struct KitIconButton: View {
     }
 }
 
+/// A choice between a few things on one page. The system's segmented control is 32 pt high; this one is a full press. Where the words do not fit
+/// side by side (a Duo's narrow sidebar, the accessibility text sizes) it is a menu, so none is cut.
+struct KitSwitch: View {
+    /// What is chosen, for VoiceOver.
+    let label: String
+    let items: [(id: String, title: String)]
+    @Binding var chosen: String
+    /// The accessibility id; each choice has it with its own after a dot.
+    var id = ""
+    var body: some View {
+        ViewThatFits(in: .horizontal) { words; menu }
+            .kitAnimation(value: chosen).kitHaptic(.pick, trigger: chosen)
+            .accessibilityElement(children: .contain).accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+    private var words: some View {
+        HStack(spacing: 0) { ForEach(items, id: \.id) { word($0) } }.background(Kit.well, in: Capsule())
+    }
+    private func word(_ item: (id: String, title: String)) -> some View {
+        let on = item.id == chosen
+        return Button { chosen = item.id } label: {
+            Text(verbatim: item.title).font(Kit.TypeRole.detail.weight(on ? .semibold : .medium)).foregroundStyle(on ? Kit.ink : Kit.secondary)
+                .fixedSize().padding(.horizontal, Kit.Space.medium).frame(minWidth: 72, maxWidth: .infinity, minHeight: Kit.touch)
+                .background { if on { Capsule().fill(Kit.card).padding(3) } }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier(id + "." + item.id)
+    }
+    private var menu: some View {
+        Menu {
+            Picker(label, selection: $chosen) { ForEach(items, id: \.id) { Text(verbatim: $0.title).tag($0.id) } }
+        } label: {
+            HStack(spacing: Kit.Space.small) {
+                Text(verbatim: items.first { $0.id == chosen }?.title ?? "").font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.up.chevron.down").font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).accessibilityHidden(true)
+            }.frame(minHeight: Kit.touch).contentShape(Rectangle())
+        }
+    }
+}
+
 // MARK: status
 
 /// What state a thread, run or job is in. Each has a symbol of its own shape, so colour is never the only sign.
