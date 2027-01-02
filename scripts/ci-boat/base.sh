@@ -11,6 +11,10 @@ here=$(cd "$(dirname "$0")" && pwd)   # a copy of scripts/: ci-boat/, ci-linux/,
 H=/opt/bp/hooks
 case "${1:-}" in
 image)
+  # a copy of the last base answers before its disk and its name lookup are there
+  for _ in $(seq 240); do
+    if { [ ! -d /var/lib/ascii-lazy ] || [ -e /var/lib/ascii-lazy/hydration-done ]; } && getent hosts auth.docker.io github.com > /dev/null; then break; fi; sleep 5
+  done
   docker build -q -t bp-ci-runner -f "$here/../ci-linux/Dockerfile.ci" "$here/../ci-linux"
   install -d -m 755 /opt/bp $H
   # the image as one file (start.sh says why), what its ENV lines say beside it, and nothing of it left with Docker

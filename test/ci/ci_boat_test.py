@@ -159,6 +159,30 @@ class Life(unittest.TestCase):
             self.assertNotIn(("resume", "bx_x"), [c[:2] for c in fake.calls])
             self.assertEqual(sum(c[:2] == ("resume", used["id"]) for c in fake.calls), 1)
             self.assertEqual([b["state"] for b in fake.boxes.values()], ["stopped", "stopped"])
+            # three quarters of the day's hours are used: a pull request's job waits for our own machine, main's gets a Boat, whatever its label
+            with unittest.mock.patch.object(p, "used", return_value=100):
+                jobs.append({"id": 2, "run_id": 6, "name": "hub linux", "status": "queued", "labels": ["self-hosted", "linux", "x64", "backplane"], "of_main": False})
+                n = sum(c[0] == "resume" for c in fake.calls)
+                ticks(p, 2)
+                self.assertEqual(sum(c[0] == "resume" for c in fake.calls), n)
+                jobs[0]["of_main"] = True
+                ticks(p, 2)
+                self.assertEqual(sum(c[0] == "resume" for c in fake.calls), n + 1)
+                took = next(b for b in fake.boxes.values() if b["state"] == "idle")
+                jobs[0].update(status="completed", runner_name=took["name"][len("bp-ci-"):])
+                ticks(p, 5)
+                jobs.clear()
+                ticks(p, 3)
+            self.assertEqual([b["state"] for b in fake.boxes.values()], ["stopped", "stopped"])
+            # they stood too long: both are woken and stopped again, none is made or given away for it
+            made, given = fake.made, sum("generate-jitconfig" in str(c) for c in fake.calls)
+            for b in p.parked:
+                b["stood"] -= pool.STANDS + 5
+            n = sum(c[0] == "resume" for c in fake.calls)
+            ticks(p, 3)
+            self.assertEqual(sum(c[0] == "resume" for c in fake.calls), n + 2)
+            self.assertEqual([b["state"] for b in fake.boxes.values()], ["stopped", "stopped"])
+            self.assertEqual((fake.made, sum("generate-jitconfig" in str(c) for c in fake.calls)), (made, given))
             # a new base: what was made from the old one goes
             old, fake.base, p.base_at = set(fake.boxes), "base-2", 0
             ticks(p, 6)
@@ -186,6 +210,13 @@ class Money(unittest.TestCase):
         with unittest.mock.patch.object(pool.subprocess, "run", side_effect=subprocess.TimeoutExpired(["boat", "secret"], 1)), self.assertRaises(RuntimeError) as e:
             pool.boat("exec", "bx_1", "secret")
         self.assertNotIn("secret", str(e.exception))
+
+    def test_which_stand_too_long(self):
+        b = lambda name, stood, on=False: {"name": name, "stood": stood, "on": on}   # noqa: E731
+        parked = [b("new", 900), b("old", 100), b("older", 50), b("oldest", 10), b("on", 0, True)]
+        self.assertEqual([x["name"] for x in pool.stale(parked, 1000, 0)], ["oldest", "older"])
+        self.assertEqual([x["name"] for x in pool.stale(parked, 1000, 1)], ["oldest"])
+        self.assertEqual(pool.stale(parked, 1000, 3), [])
 
     def test_refusals(self):
         cfg = dict(pool.DEFAULTS)

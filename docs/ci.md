@@ -170,7 +170,7 @@ Azure, and the fallback needs no rule: when neither can start, the job waits for
 **Linux: a Boat for each waiting job.** It is a copy of the snapshot `bp-ci-base`: the CI container's file system, and main's builds made once,
 incrementally, where the runner checks out. A job compiles what its change touches. The timer `bp-ci-base` makes the snapshot again from main every morning
 (`scripts/ci-boat/setup.sh base`), and a base that does not build leaves the last one in place. A copy's disk takes one to five minutes to arrive, so
-`BP_CI_READY` (6) copies stand ready: made, waited for and stopped, which uses no hours. One is back within two seconds of being asked, is never given a second
+`BP_CI_READY` (6) copies stand ready: made, waited for and stopped, which uses no hours. Each is woken for a few seconds every 8 minutes: after about 10 its disk leaves the machine and has to come again. One is back within two seconds of being asked, is never given a second
 job, and is replaced. Nothing of ours is on a Boat before it has a job. The Boat registers for one job (a just-in-time
 configuration: no registration token on the machine), runs it in our CI container, switches itself off and is erased with its snapshots. Three things end it, each by
 itself: that switch, the pool's `delete`, and the Boat's own time limit (`BP_CI_BOAT_TTL`, 80 minutes).

@@ -11,7 +11,8 @@ machine). Whichever is free first takes the job, ours or a Boat. So nothing in a
 program is not there, the job waits for our own machine as it always did: that is the fallback, and the log says why no Boat was started.
 
 A copy of the base takes one to five minutes until its disk is there, and a Boat that was stopped after that is back in two seconds. So a few stand ready:
-made, waited for, stopped (a stopped one uses no hours). A waiting job gets one of them; each is resumed once, for one job, and erased.
+made, waited for, stopped (a stopped one uses no hours), and woken for a few seconds every 8 minutes, or their disk would have to come again. A waiting job gets
+one of them; each gets one job, and is erased.
 
 What bounds it: after its job a Boat switches itself off and this program erases it with its snapshots; its TTL switches it off when both fail, and the next
 start of this program erases what it finds. At most BP_CI_BOATS at once, BP_CI_BOAT_HOURS VM-hours a day, and none once the plan has under BP_CI_BOAT_RESERVE VM-hours left or a start would
@@ -117,6 +118,14 @@ def plan(queued, coming, running, parked, making, active, most, ready, left, all
     others = min(need[1], room - main)
     want = ready + min(sum(need) - main - others, max(0, most - active - main - others))
     return main, others, max(0, min(want - (running + parked - main - others) - making, MAKING - making, left))
+
+
+STANDS = 480   # seconds a stopped Boat stands before it is woken for a moment: after 9 minutes its disk was still on its machine, after 11 it had to come again
+
+
+def stale(parked, now, busy):
+    """The Boats to wake, those that stood longest first; two at once, so the others can take a job meanwhile."""
+    return sorted((b for b in parked if not b["on"] and now - b.get("stood", 0) > STANDS), key=lambda b: b.get("stood", 0))[:max(0, 2 - busy)]
 
 
 def starts_left(limits):
@@ -257,9 +266,7 @@ class Pool:
             out = boat("new", "--from", self.cfg["BP_CI_BOAT_BASE"], "--no-env", "--inbound", "boat-only", *self.type(),
                        "--ttl", "1500", "--name", "bp-ci-" + name, "--label", "bp-ci=linux", "--json", timeout=180)
             box = {"name": name, "id": last_json(out)["id"], "born": time.time(), "state": "ready", "base": base, "on": True}
-            while "here" not in self.run(box["id"], "test -e /var/lib/ascii-lazy/hydration-done && echo here || sleep 4"):
-                if time.time() - box["born"] > 1200:
-                    raise RuntimeError("the disk of %s was not there after 20 minutes" % name)
+            self.whole(box)
             log("made %s %s in %d s" % (name, box["id"], time.time() - box["born"]))
             return box
         except Exception as e:  # noqa: BLE001
@@ -272,13 +279,29 @@ class Pool:
             time.sleep(3)
             return ""
 
+    def whole(self, box):
+        """Wait until its disk is there."""
+        end = time.time() + 1200
+        while "here" not in self.run(box["id"], "test -e /var/lib/ascii-lazy/hydration-done && echo here || sleep 4"):
+            if time.time() > end:
+                raise RuntimeError("the disk of %s was not there after 20 minutes" % box["name"])
+
+    def wake(self, box):
+        """Resume it and stop it again, a few seconds: its disk stays where it is for another while."""
+        try:
+            boat("resume", box["id"], "--no-env", "--no-wait", *self.type(), "--ttl", "1500", "--json")
+            self.whole(box)
+        except Exception as e:  # noqa: BLE001
+            return (box, e)
+        return self.park(box)
+
     def park(self, box):
         """Stop it: it is back in seconds, and uses no hours until then."""
         try:
             boat("stop", box["id"], "--json")
             for _ in range(60):
                 if json.loads(boat("info", box["id"], "--json"))["sandbox"]["state"] in ("stopped", "archived"):
-                    return {**box, "on": False}
+                    return {**box, "on": False, "stood": time.time()}
                 time.sleep(2)
             raise RuntimeError("%s did not stop" % box["name"])
         except Exception as e:  # noqa: BLE001
@@ -363,7 +386,7 @@ class Pool:
             for run in self.gh.call("GET", "actions/runs?per_page=50&status=" + status)["workflow_runs"]:
                 if trusted(run) and recent(run, time.time()):
                     for j in self.gh.call("GET", "actions/runs/%d/jobs?per_page=100" % run["id"])["jobs"]:
-                        out.append(j)
+                        out.append({**j, "of_main": run.get("event") != "pull_request"})
         return out
 
     def tick(self, now):
@@ -394,7 +417,7 @@ class Pool:
             why = over(box, now, int(self.cfg["BP_CI_BOAT_TTL"]), int(self.cfg["BP_CI_BOAT_IDLE"]))
             if why and self.end(box, why):
                 del self.boxes[box["name"]]
-        queue = waiting(jobs)
+        queue = list(waiting(jobs))
         used = self.used(now - 86400)
         no = refusal(self.limits, used, self.cfg)
         kept = mains_alone(used, self.cfg)
@@ -409,12 +432,14 @@ class Pool:
                 self.end(box, "there is a newer base")
         idle = [b.get("main") for b in self.boxes.values() if not b.get("job")] + [main for _, main in self.giving.values()]
         running = [b for b in self.parked if b["on"]]
-        new = plan([len(queue[0]), 0 if kept else len(queue[1])], (idle.count(True), len(idle) - idle.count(True)), len(running), len(self.parked) - len(running), len(self.making) + len(self.parking),
+        if kept:   # main's own by its run, not by its label: a main run from before the label counts too
+            queue[1] = [j for j in queue[1] if j.get("of_main")]
+        new = plan([len(q) for q in queue], (idle.count(True), len(idle) - idle.count(True)), len(running), len(self.parked) - len(running), len(self.making) + len(self.parking),
                    len(self.boxes) + len(self.giving), int(self.cfg["BP_CI_BOATS"]), int(self.cfg["BP_CI_READY"]), starts, not no and now >= self.paused)
         if new[0] + new[1]:
             log("waiting Linux jobs: %d of main, %d of pull requests; %d Boats ready" % (len(queue[0]), len(queue[1]), len(self.parked)))
         for main in [True] * new[0] + [False] * new[1]:
-            box = running.pop() if running else next(b for b in self.parked if not b["on"])
+            box = running.pop() if running else max((b for b in self.parked if not b["on"]), key=lambda b: b.get("stood", 0))
             self.parked.remove(box)
             box = {**box, "main": main, "born": now}
             self.boxes[box["name"]] = box
@@ -427,6 +452,9 @@ class Pool:
         for box in running:
             self.parked.remove(box)
             self.parking[self.workers.submit(self.park, box)] = box["name"]
+        for box in stale(self.parked, now, len(self.parking)) if not no else []:
+            self.parked.remove(box)
+            self.parking[self.workers.submit(self.wake, box)] = box["name"]
         self.keep()
 
     def arrived(self, now):
