@@ -52,6 +52,8 @@ pub struct Shell {
     board: &'static str,
     /// how often in a row the hub would not give this design's interface, and whether that is for good: KiCad then keeps its own chrome here
     tries: u8, pub plain: bool,
+    /// Backplane-eCAD, which is drawn in our own window with menus of its own, is the editor here: there is no KiCad to ask for its chrome
+    own: bool,
     /// the setting as of the last frame, and the design KiCad shows outside the interface (`shown_aside`)
     studio: bool, aside: String,
     /// the hub's digest of every design seen here: one gone back to shows what it last had at once
@@ -273,10 +275,15 @@ impl Lease { pub fn op(self) -> Option<Value> { match self { Lease::Keep => None
 pub fn lease(was: (bool, bool), now: (bool, bool), plain: bool, moved: bool, aside: bool) -> Lease {
     if (was.0 && !now.0) || (was.1 && plain) { Lease::OffAll } else if was.1 && (!now.1 || moved) && !aside { Lease::Park } else { Lease::Keep }
 }
+/// Whether the editor in the interface keeps its own menus (`Shell.plain`): Backplane-eCAD (`own`) always does, and the KiCad that comes after
+/// it is asked anew. Of a KiCad, what the hub said stands while it is there.
+fn plain_in(kicad: bool, own: bool, was_own: bool, plain: bool) -> bool { own || (kicad && !was_own && plain) }
 /// Each frame, before the window is drawn (ui.rs): whether the interface is on, whether a design page is open, and KiCad told so.
 pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut Context<Backplane>) {
-    let (studio, up) = (app.local.editor_shell, kicad && on && page_up); let was = (app.screens.shell.studio, app.screens.shell.kicad);
-    if !kicad { app.screens.shell.plain = false; app.screens.shell.tries = 0; }
+    let native = pane(app).is_some_and(|p| p.read(cx).is_native()); let own = kicad && native;
+    let (studio, up) = (app.local.editor_shell, kicad && !own && on && page_up); let was = (app.screens.shell.studio, app.screens.shell.kicad);
+    if !kicad { app.screens.shell.tries = 0; }
+    app.screens.shell.plain = plain_in(kicad, own, app.screens.shell.own, app.screens.shell.plain); app.screens.shell.own = own;
     app.screens.shell.studio = studio; app.screens.shell.on = on; app.screens.shell.page_up = on && page_up; app.screens.shell.kicad = up && !app.screens.shell.plain;
     #[cfg(target_os = "macos")]
     {
@@ -289,7 +296,7 @@ pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut
     // the pane says the design's folder until it knows its file: the same design, and what KiCad was told stands
     if same_design(&app.screens.shell.project, &project) { app.screens.shell.project = project.clone(); }
     let old = app.screens.shell.project.clone(); let moved = !project.is_empty() && !old.is_empty() && project != old;
-    let aside = if studio && !up { shown_aside(app, cx) } else { String::new() };
+    let aside = if studio && !up && !native { shown_aside(app, cx) } else { String::new() };
     let step = lease(was, (studio, up), app.screens.shell.plain, moved, !aside.is_empty() && (aside == old || same_design(&aside, &old)));
     if let Some(op) = step.op() {
         // (the setting turned off with KiCad out of sight: the last design here, or none; the hub goes by the window)
@@ -311,7 +318,7 @@ pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut
         if kicad { if app.screens.shell.viewer.contains(&k) && app.screens.rail_pending.is_none() {
                 // a page the person put on the viewer, and KiCad here from another page of the design: the viewer it is
                 let me = cx.entity(); cx.defer(move |cx| me.update(cx, |this, cx| { if this.screens.shell.viewer.contains(&page_key(this)) { this.kicad_view(cx); } }));
-            } else if app.screens.shell.live { app.screens.shell.auto.remove(&k); app.screens.shell.up_on = k; app.screens.shell.left_at = None; } }
+            } else if own || app.screens.shell.live { app.screens.shell.auto.remove(&k); app.screens.shell.up_on = k; app.screens.shell.left_at = None; } }
         else if app.screens.shell.up_on == k && matches!(app.data["thread"]["viewer"]["open"].as_str(), Some("board" | "schematic" | "3d")) && app.data["thread"]["diff"].is_null() {
             // (a page on its way to another one lets KiCad go a moment before it changes: only a page that stays was left by an act)
             if app.screens.rail_pending.is_some() { app.screens.shell.left_at = None; }
@@ -1556,6 +1563,12 @@ mod tests {
         assert_eq!(lease(up, up, true, false, false), Lease::OffAll); assert_eq!(lease(idle, up, true, false, false), Lease::Keep, "said once");
         assert_eq!(lease(up, idle, false, false, true), Lease::Keep, "in a window of its own it is told to have its chrome, not parked");
         assert_eq!(Lease::Park.op(), Some(json!({"op": "park"}))); assert_eq!(Lease::OffAll.op(), Some(json!({"op": "off", "all": true}))); assert_eq!(Lease::Keep.op(), None);
+    }
+    #[test] fn backplane_ecad_keeps_its_own_menus_from_the_first_frame() {
+        assert!(plain_in(true, true, false, false) && plain_in(true, true, true, true));
+        assert!(!plain_in(true, false, true, true), "a KiCad after it is asked for its menus");
+        assert!(plain_in(true, false, false, true), "a KiCad that will not hand them over is not asked again");
+        assert!(!plain_in(false, false, true, true) && !plain_in(false, false, false, true), "no editor here");
     }
     #[test] fn the_shelf_stands_while_the_state_is_on_its_way() {
         let s = Shell { kicad: true, digest: "new".into(), ..Default::default() }; assert!(s.state()["kind"].is_null());
