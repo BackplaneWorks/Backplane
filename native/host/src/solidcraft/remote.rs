@@ -1318,7 +1318,7 @@ mod tests {
         let here = here.parent().unwrap();
         mirrorlist::tests::more_files_than_a_list_holds(own.parent().unwrap(), here, &LIST, "sc", "step", old,
             |discard| sync_pull(&hub, &link, "p1", if discard { PullMode::Discard } else { PullMode::Merge }), |label| sync_push(&hub, &link, "p1", label)).await;
-        assert_eq!(short(&here.to_string_lossy()).map(|s| (s.here, s.of)), Some((1024, if old { 0 } else { 1076 })));
+        assert_eq!(short(&here.to_string_lossy()).map(|s| (s.here, s.of)), Some((mirrorlist::tests::LIMIT, if old { 0 } else { mirrorlist::tests::LIMIT + 52 })));
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn more_files_than_a_list_holds() { over_the_limit(false).await }

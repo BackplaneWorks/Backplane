@@ -26,7 +26,7 @@ use std::{collections::{BTreeMap, HashMap}, path::{Path, PathBuf}, sync::{Arc, M
 
 /// A project stays live this long after a client last asked (clients ask again while their panel or chip shows).
 const WATCH_MS: u64 = 10 * 60_000;
-const TICK_MS: u64 = 1000;
+const TICK_MS: u64 = if cfg!(test) { 200 } else { 1000 };
 const RUN_SECS: u64 = 600;
 pub const SOURCES: [&str; 2] = ["erc", "drc"];
 

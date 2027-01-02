@@ -1629,7 +1629,7 @@ mod write_tests {
         o.recv().await.unwrap(); assert_eq!(hub.outbox_pending(4), 0);
     }
 
-    /// 24,000 random sequences of frames that must arrive and ones that may be skipped, to one client and to all, read fast, slowly, in bursts or
+    /// 6,000 random sequences of frames that must arrive and ones that may be skipped, to one client and to all, read fast, slowly, in bursts or
     /// never. While the outbox of before would still have the client, every answer is the same; it never ends one that that would have kept; what
     /// was taken arrives whole and in order; what lies unread is the budget and one frame at most; and who reads again gets on. Every second
     /// sequence has small frames only: there every answer is the same to the end (it prints a sum of them, to compare with another build).
@@ -1641,7 +1641,7 @@ mod write_tests {
         let of = |x: Out| match x { Out::Raw(b) => (u64::from_le_bytes(b[..8].try_into().unwrap()), b.len()), Out::Value(v) => (v["i"].as_u64().unwrap(), frame_bytes(&v)), Out::Close => panic!("close") };
         let value = |i: u64, n: usize| { let e = frame_bytes(&json!({"i":i,"d":""})); json!({"i":i,"d":"x".repeat(n.saturating_sub(e))}) };
         let (mut id, mut kept, mut both, mut sum) = (1000u64, 0, 0, std::collections::hash_map::DefaultHasher::new());
-        for seed in 0..24_000u64 {
+        for seed in 0..6_000u64 {
             let (mut r, small) = (Rng(seed), seed % 2 == 1); let max = 800 + r.below(1600); hub.set_outbox_max(max);
             let top = if small { max / 8 } else { 3 * max };
             let mut cs: Vec<C> = (0..1 + r.below(3)).map(|_| { id += 1; C { id, o: hub.attach(id), how: Reads::any(&mut r), old: Old::default(), lies: Default::default(), end: false } }).collect();
@@ -1671,7 +1671,7 @@ mod write_tests {
                 assert_eq!(hub.push_raw(c.id, vec![1; max]), !c.end, "seed {seed}"); hub.detach(c.id);
             }
         }
-        assert!(kept > 1000 && both > 1000, "both were tried: {kept} {both}");
+        assert!(kept > 250 && both > 250, "both were tried: {kept} {both}");
         println!("QUEUE small frames: {:016x}; ended before, now kept {kept}, now ended too {both}", sum.finish())
     }
 

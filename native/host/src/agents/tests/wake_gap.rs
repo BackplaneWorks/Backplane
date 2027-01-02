@@ -21,7 +21,7 @@ async fn run(name: &str, log: String, n: usize) -> Vec<Value> {
 
 #[tokio::test(flavor = "multi_thread")] async fn an_end_nobody_was_told_of_is_told_by_the_next_start_once() {
     let (w, go) = (wake(&["end"], true, 1700000100), went(T1, 1700000101));
-    let work = dir("wg-ends-work"); let every = wake(&["end"], false, 1700000100); let end = turn(T1, "completed", 1700000105);
+    let every = wake(&["end"], false, 1700000100); let end = turn(T1, "completed", 1700000105);
     let cases = [
         ("cut", off() + &w + &go, 1, "interrupted", false),                                     // killed: this start marks the turn
         ("stopped", off() + &w + &go + &turn(T1, "interrupted", 1700000105), 1, "interrupted", false), // marked by the hub that stopped
@@ -32,12 +32,13 @@ async fn run(name: &str, log: String, n: usize) -> Vec<Value> {
         ("was-told", every.clone() + &go + &end + &seen("end", 1700000105, 1), 0, "", true),
         ("newer", every.clone() + &go + &end + &turn(T1, "running", 1700000110) + &turn(T1, "completed", 1700000120) + &seen("end", 1700000105, 1), 1, "completed", true), // the one before it was told
     ];
-    for (name, log, n, word, stays) in cases {
-        let l = run(&format!("wg-{name}"), base_log(&work, 2, &log), n).await; let t = told(&l);
+    // (each has a hub and folders of its own: side by side)
+    futures_util::future::join_all(cases.map(|(name, log, n, word, stays)| async move {
+        let work = dir(&format!("wg-{name}-work")); let l = run(&format!("wg-{name}"), base_log(&work, 2, &log), n).await; let t = told(&l);
         assert_eq!((t.len(), open(&l)), (n, stays), "{name}: {t:?}"); assert!(t.iter().all(|t| t.contains(word)), "{name}: {t:?}");
         // another restart does not say it again
         let again: String = l.iter().map(|e| ev(e.clone())).collect(); let l = run(&format!("wg-{name}2"), again, 0).await; assert_eq!(told(&l).len(), n, "{name}, the start after it");
-    }
+    })).await;
 }
 
 #[tokio::test(flavor = "multi_thread")] async fn a_cut_turn_that_carries_on_wakes_at_its_real_end_only() {

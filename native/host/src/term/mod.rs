@@ -53,8 +53,8 @@ pub const ALL: u64 = u64::MAX;
 /// How long a terminal keeps one size before its older lines go out again (`Terms::whole`). Two windows that each take their own size back would get them
 /// each time on a slow line: the time doubles with each going out, up to REST_MOST, until the size was left alone for CALM.
 const REST: std::time::Duration = std::time::Duration::from_millis(150);
-const REST_MOST: std::time::Duration = std::time::Duration::from_secs(2);
-const CALM: std::time::Duration = std::time::Duration::from_secs(3);
+const REST_MOST: std::time::Duration = std::time::Duration::from_millis(2000);
+const CALM: std::time::Duration = std::time::Duration::from_millis(3000);
 
 struct Shell { pid: i32, pty: Arc<pty::Pty> }
 /// A shell's folder answers, or the words that it does not (files/reach.rs): a start in one that does not would hold a hub worker.

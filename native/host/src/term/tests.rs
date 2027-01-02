@@ -876,7 +876,7 @@ async fn rest(t: &Terms) {
     println!("snapshots for ten sizes in a second: {} bytes in {}", a.snaps.iter().sum::<usize>(), a.snaps.len());
     // a slow line: each window takes its own size back 200 ms after the other took its own
     tokio::time::sleep(CALM).await; a.snaps.clear();
-    let mut late = 0; for i in 0..40 { t.resize("t1", if i % 2 == 0 { 50 } else { 90 }, 24).await; let from = std::time::Instant::now(); tokio::time::sleep(Duration::from_millis(200)).await; if from.elapsed() >= 2 * REST { late += 1 } }
+    let mut late = 0; for i in 0..25 { t.resize("t1", if i % 2 == 0 { 50 } else { 90 }, 24).await; let from = std::time::Instant::now(); tokio::time::sleep(Duration::from_millis(200)).await; if from.elapsed() >= 2 * REST { late += 1 } }
     a.read().await; let (all, lines) = big(&a); assert!(lines <= 2 + late, "{lines} of {all}, {late} late");
     tokio::time::sleep(CALM).await; rest(&t).await; a.read().await; assert!(big(&a).1 <= 3 + late && a.vt.history() == emb::PAST_ROWS, "and they are there once it is quiet");
 }

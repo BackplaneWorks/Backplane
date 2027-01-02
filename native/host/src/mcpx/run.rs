@@ -1104,7 +1104,7 @@ mod tests {
     #[test] fn keep_alive_comments_hold_only_a_tool_call() {
         const INIT: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
         const READY: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
-        for sse in [false, true] { for first in [INIT, READY] {
+        std::thread::scope(|sc| for sse in [false, true] { for first in [INIT, READY] { sc.spawn(move || {
             // the first request is never answered: it ends at its limit, and the call after it is made and answered
             let (got, posts, took) = bridge(sse, &[first, CALL], "", within(2, 30, 30), |s, _, v, _, _| {
                 s.write_all(STREAM).unwrap(); if v["method"] == "tools/call" { event(s, &done(v)) } else { pings(s, 20) }
@@ -1113,11 +1113,11 @@ mod tests {
             let (one, rest): (Vec<Value>, Vec<Value>) = got.into_iter().partition(|m| m["id"] == 1);
             is_done(&rest); assert_eq!(one.len(), usize::from(first == INIT), "{one:?}");
             for m in one { assert!(m["error"]["message"].as_str().unwrap().contains("did not answer within 2 s"), "{m}") }
-        }
+        }); }
             // a tool call goes on past both limits while the server shows that it lives
-            let (got, posts, _) = bridge(sse, &[CALL], "", within(1, 2, 30), |s, _, v, _, _| { s.write_all(STREAM).unwrap(); pings(s, 4); event(s, &done(v)) });
-            is_done(&got); assert_eq!(posts, 1);
-        }
+            sc.spawn(move || { let (got, posts, _) = bridge(sse, &[CALL], "", within(1, 4, 30), |s, _, v, _, _| { s.write_all(STREAM).unwrap(); pings(s, 6); event(s, &done(v)) });
+            is_done(&got); assert_eq!(posts, 1); });
+        });
     }
 
     #[test] fn an_answer_on_a_stream_that_stays_open_is_given_at_once() {

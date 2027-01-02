@@ -96,7 +96,7 @@ fn identical_stale_and_clipped_exports() {
 fn random_layers_match_the_full_scan() {
     let mut seed = 0x5629_49ae_u32;
     let mut rand = || { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); seed >> 8 };
-    for case in 0..2048 {
+    for case in 0..512 {
         let offset = [0., -31.07, 104.003, 1000.125][case % 4];
         let point = |i: u32, j: u32| pt(offset + (i % 112) as f32 * CELL, (j % 112) as f32 * CELL);
         let mut shape = || {

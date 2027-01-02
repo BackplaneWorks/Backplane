@@ -55,11 +55,18 @@ live)
   echo '{"event":"end"}';;
 esac
 "#;
-/// Writes the stand-in helper inside `home/helper` and points `BACKPLANE_VOICE_BIN` at it (serialized by `ONE`).
+/// Writes the stand-in helper inside `home/helper`, where a hub of this home finds it (`exe`).
 fn setup_bin(home: &Path) -> PathBuf {
     let d = home.join("helper"); std::fs::create_dir_all(&d).unwrap();
     let f = d.join("backplane-voice"); crate::plat::tmp::exe(&f, HELPER);
-    std::env::set_var("BACKPLANE_VOICE_BIN", &f); d
+    d
+}
+/// The helper `BACKPLANE_VOICE_BIN` names is the one that is used. In a process of its own: the environment is the process's.
+#[test] fn the_helper_the_environment_names_is_used() {
+    let (home, me) = (crate::plat::tmp::dir("v-env"), "voice::session::tests::the_helper_the_environment_names_is_used");
+    if std::env::var_os("BP_VOICE_ENV_PROBE").is_some() { assert_eq!(exe(&home), Some(PathBuf::from("/named/by/the/environment"))); return }
+    let o = crate::proc::std_cmd(crate::proc::Kind::Local, std::env::current_exe().unwrap()).args([me, "--exact", "--nocapture"]).env("BP_VOICE_ENV_PROBE", "1").env("BACKPLANE_VOICE_BIN", "/named/by/the/environment").output().unwrap();
+    let s = String::from_utf8_lossy(&o.stdout); assert!(o.status.success() && s.contains("1 passed"), "{s}{}", String::from_utf8_lossy(&o.stderr));
 }
 /// For what comes by itself when the code is right, however slow the machine: only a fault waits this long. Nothing here is measured against real time.
 const STUCK: Duration = Duration::from_secs(120);
@@ -70,8 +77,6 @@ impl Hand {
     pub(super) fn now(&self) -> Instant { *self.now.borrow() }
     pub(super) async fn until(&self, t: Instant) { let mut now = self.now.subscribe(); *self.next.lock().unwrap() = Some(t); let _ = now.wait_for(|n| *n >= t).await; }
 }
-/// The tests share `BACKPLANE_VOICE_BIN`: one at a time.
-static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 struct Rig { hub: Arc<Hub>, v: Arc<Voice>, out: crate::hub::Outbox, bin: PathBuf, home: crate::plat::tmp::TempDir }
 async fn rig(tag: &str) -> Rig {
     let home = crate::plat::tmp::short_dir(&format!("v-{tag}"));
@@ -110,7 +115,7 @@ fn edits(fs: &[Value], draft: &str, caret: usize) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")] async fn a_session_writes_corrected_words_and_ends_when_stopped() {
-    let _g = ONE.lock().await; let mut r = rig("live").await; r.key();
+    let mut r = rig("live").await; r.key();
     commit(&r.hub, &[("voice.e.kicad".to_string(), "KiCad = key cad".to_string())]).await.unwrap();
     let a = r.rpc(json!({"op":"start","thread":"t1","draft":"see","caret":3,"src":"hub"})).await; assert_eq!(a["path"], "");
     let fs = r.until(|v| v["ev"] == "edit").await;
@@ -125,7 +130,7 @@ fn edits(fs: &[Value], draft: &str, caret: usize) -> String {
     assert_eq!(std::fs::read_to_string(keywords_path(&r.home)).unwrap(), "KiCad");
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_clients_audio_goes_to_its_session_and_only_its_key_opens_it() {
-    let _g = ONE.lock().await; let mut r = rig("up").await; r.key();
+    let mut r = rig("up").await; r.key();
     let a = r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"client"})).await; let path = a["path"].as_str().unwrap().to_string(); assert!(path.starts_with("/voice/in?s="), "{a}");
     let key = path.split('=').nth(1).unwrap().to_string();
     r.until(|v| v["ev"] == "edit").await;
@@ -143,7 +148,7 @@ async fn upload(r: &Rig, target: &str, body: &[u8]) -> (String, String) {
     let a = VoiceIn(r.v.clone()).call_body(&r.hub, &req, Body::new(&mut s, body.len() as u64, false)).await; drop(c.await); (a.status.into(), String::from_utf8(a.body).unwrap())
 }
 #[tokio::test(flavor = "multi_thread")] async fn sound_sent_again_is_heard_once_and_sound_nobody_hears_is_never_ok() {
-    let _g = ONE.lock().await; let mut r = rig("again").await; r.key(); let ok = |n: u32| ("200 OK".to_string(), format!("ok {n}"));
+    let mut r = rig("again").await; r.key(); let ok = |n: u32| ("200 OK".to_string(), format!("ok {n}"));
     let a = r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"client"})).await; let p = a["path"].as_str().unwrap().to_string();
     r.until(|v| v["ev"] == "edit").await;
     assert_eq!(upload(&r, &format!("{p}&at=0"), b"abcd").await, ok(4));
@@ -175,7 +180,7 @@ struct Way { name: &'static str, sends: Sends, always: bool, end: End, /** secon
         ("always-on off in Settings, without at", Plain, true, Settings, 3), ("the last request", At, false, Last, 0), ("the client is gone", At, false, Gone, 0), ("the client is gone in the middle of a request", Endless, false, Gone, 0),
         ("the helper dies", At, false, HelperDies, 0), ("the hub records: stop", Hub, false, Stop, 0), ("the hub records: stopped at another client", Hub, false, Other, 0), ("the hub records: off in Settings", Hub, true, Settings, 0),
         ("the hub records: the client is gone", Hub, false, Gone, 0), ("the hub records: the helper dies", Hub, false, HelperDies, 0), ("the hub records: paused", Hub, true, Paused, 0)].map(|(name, sends, always, end, closes)| Way { name, sends, always, end, closes });
-    let _g = ONE.lock().await; let mut rigs = vec![];
+    let mut rigs = vec![];
     for (i, w) in ways.iter().enumerate() {
         let mut r = rig(&format!("e{i}")).await; r.key(); let other = r.hub.attach(2);
         // the pause this test makes itself, and none for the screen or the microphone of the machine it runs on
@@ -224,7 +229,7 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
 }
 /// A window that records looks at its own machine: it gets what the person set, also when that changes elsewhere, and says what it cannot see. A lost one is not "running".
 #[tokio::test(flavor = "multi_thread")] async fn a_window_that_records_is_told_what_pauses_always_on() {
-    let _g = ONE.lock().await; let mut r = rig("pause").await; r.key(); let _other = r.hub.attach(2); let on = format!("{}=on", super::super::always::ON);
+    let mut r = rig("pause").await; r.key(); let _other = r.hub.attach(2); let on = format!("{}=on", super::super::always::ON);
     let h = r.hub.rpc_for("bots.voice").unwrap(); let call = async |r: &Rig, client: u64, p: Value| { let a = h.call(&r.hub, &Caller { gen: "2".into(), client }, &json!(8), "bots.voice", &p).await.remove(0); assert_eq!(a["ok"], true, "{a}") };
     let set = |v: &str| json!({"op":"page-act","action":"setting","value":v});
     call(&r, 1, set(&on)).await; let f = r.until(|v| v["ev"] == "always").await.pop().unwrap(); assert_eq!((&f["want"], &f["running"], &f["pause"]), (&json!(true), &json!(false), &json!({"lock":true,"call":true,"away":false,"ignore":[]})));
@@ -239,13 +244,13 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
     assert_eq!(rows(&[on], "lock"), ["Whether the screen is locked. The microphone stays open then."]); assert!(rows(&[on], "lock,call")[0].contains("another app"));
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_client_that_goes_away_stops_the_microphone() {
-    let _g = ONE.lock().await; let mut r = rig("gone").await; r.key();
+    let mut r = rig("gone").await; r.key();
     r.rpc(json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await; r.until(|v| v["ev"] == "edit").await;
     r.hub.detach(1);
     assert!(comes(|| r.over()).await, "the session outlived its client");
 }
 #[tokio::test(flavor = "multi_thread")] async fn the_key_is_checked_kept_masked_and_never_answered() {
-    let _g = ONE.lock().await; let r = rig("key").await;
+    let r = rig("key").await;
     assert_eq!(r.rpc(json!({"op":"api-add","name":"@voice","value":"not a key"})).await["error"], "that is not an OpenAI API key (they start with sk-)");
     let a = r.rpc(json!({"op":"api-add","name":"@voice","value":"sk-abcdefghijklmnopqrstuvwxyz"})).await; assert_eq!(a["voiceKey"], "sk-…wxyz"); assert!(!a.to_string().contains("sk-abc"));
     assert_eq!(crate::plat::fs::mode_bits(std::fs::metadata(key_path(&r.home)).unwrap().permissions().mode() & 0o777, 0o600), 0o600);
@@ -257,8 +262,6 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
 }
 
 #[cfg(unix)] #[tokio::test(flavor = "multi_thread")] async fn concurrent_cold_wakes_spawn_only_one_resident_server() {
-    let _g = ONE.lock().await;
-    std::env::remove_var("BACKPLANE_VOICE_IDLE_SECS");
     let r = rig("resident-race").await;
     std::fs::create_dir_all(local_dir(&r.home)).unwrap();
     std::fs::write(local_dir(&r.home).join("ready-parakeet-v2"), "ok").unwrap();
@@ -302,7 +305,7 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
 
 /// Always-on with the hub's own microphone, look by look: what the machine shows (`app`, `locked`), and whether the microphone is open after it.
 #[tokio::test(flavor = "multi_thread")] async fn a_look_that_does_not_answer_leaves_the_hubs_microphone_as_it_was() {
-    let _g = ONE.lock().await; let (free, none) = (|| Ask::Seen(false), || Ask::Seen(vec![])); let zoom = || Ask::Seen(vec!["Zoom".to_string()]);
+    let (free, none) = (|| Ask::Seen(false), || Ask::Seen(vec![])); let zoom = || Ask::Seen(vec!["Zoom".to_string()]);
     let cases: Vec<(&str, Vec<(Shown, bool)>)> = vec![
         ("locked, then it hangs", vec![((none(), free()), true), ((none(), Ask::Seen(true)), false), ((none(), Ask::Late), false), ((Ask::Late, Ask::Late), false), ((none(), free()), true)]),
         ("another app, then it hangs", vec![((none(), free()), true), ((zoom(), free()), false), ((Ask::Late, free()), false), ((none(), free()), true)]),
@@ -331,7 +334,6 @@ async fn ends(w: &Way, mut r: Rig, p: &str, pid: &str) -> Option<String> {
 }
 /// What is typed already counts for the first words, also when they wait for the look (or for the screen to be unlocked), and for no later start.
 #[tokio::test(flavor = "multi_thread")] async fn always_on_with_the_hubs_microphone_goes_on_after_what_is_typed() {
-    let _g = ONE.lock().await;
     for (i, (name, draft, caret, locked, want)) in [("free", "see", 3, false, "see ship it today."), ("in the middle", "see  now", 4, false, "see ship it today"), ("locked at first", "see", 3, true, "see ship it today."), ("nothing typed", "", 0, false, "Ship it today.")].into_iter().enumerate() {
         let mut r = rig(&format!("typed{i}")).await; commit(&r.hub, &[("voice.engine".to_string(), "local".to_string())]).await.unwrap(); if locked { r.v.seen.get().unwrap().lock().unwrap().1 = Ask::Seen(true) }
         r.rpc(json!({"op":"start","thread":"t1","draft":draft,"caret":caret,"src":"hub","always":true})).await;
@@ -373,7 +375,6 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
 
 /// Who may take the place of a client that records, after how long without a byte of its sound.
 #[tokio::test(flavor = "multi_thread")] async fn a_start_takes_the_place_of_a_client_that_is_not_heard_and_of_no_other() {
-    let _g = ONE.lock().await;
     // (what, who starts, ms of silence before it, ms more while it is held, taken)
     for (i, (name, by, before, held, taken)) in [("the same device, silent for 2 s", 2, 2000, 0, true), ("the same device, silent for less", 2, 200, 1800, true), ("another device, silent for 4 s", 3, 4000, 0, false),
         ("another device, silent for 64.9 s", 3, 64_900, 0, false), ("another device, silent for 65 s", 3, 65_000, 0, true), ("the hub's own token, silent for 64.9 s", 4, 64_900, 0, false), ("the hub's own token, silent for 65 s", 4, 65_000, 0, true)].into_iter().enumerate() {
@@ -398,7 +399,6 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
     }
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_client_that_is_heard_or_was_stopped_and_the_hubs_microphone_keep_their_place() {
-    let _g = ONE.lock().await;
     // the hub's own microphone, however long
     let mut t = two("keep-hub").await; t.call(1, json!({"op":"start","thread":"t1","draft":"","src":"hub"})).await.unwrap(); t.helper().await; t.go(1_000_000);
     for by in [2, 3] { assert_eq!(t.start(by, "t2", false).await.unwrap()["path"], ""); assert!(refused(&t.told(by))); } assert_eq!(t.live(), Some((1, "t1".into())));
@@ -412,7 +412,7 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
 }
 /// One request that takes 10 s, a few bytes a second: that is a client that is heard.
 #[tokio::test(flavor = "multi_thread")] async fn a_slow_request_is_sound_that_arrives() {
-    let _g = ONE.lock().await; let mut t = two("slow").await; let (p, _) = t.runs(1, "t1", false).await; assert_eq!(upload(&t.r, &format!("{p}&at=0"), &[1; 64]).await.0, "200 OK");
+    let mut t = two("slow").await; let (p, _) = t.runs(1, "t1", false).await; assert_eq!(upload(&t.r, &format!("{p}&at=0"), &[1; 64]).await.0, "200 OK");
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let mut c = tokio::net::TcpStream::connect(l.local_addr().unwrap()).await.unwrap(); let (mut s, _) = l.accept().await.unwrap(); let (v, hub) = (t.r.v.clone(), t.r.hub.clone());
     // the second half was sent before: what comes again shows as well that the line lives
     let up = tokio::spawn(async move { let req = Req { method: "POST".into(), target: format!("{p}&at=0"), headers: vec![], body: vec![], peer: None, trusted: false }; VoiceIn(v).call_body(&hub, &req, Body::new(&mut s, 100, false)).await.status });
@@ -421,7 +421,6 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
     t.go(1500); let s = t.start(2, "t1", false); t.held().await; assert_eq!(t.live().unwrap().0, 1); assert_eq!(up.await.unwrap(), "200 OK"); t.go(500); assert!(!answer(s).await["path"].as_str().unwrap().is_empty(), "after the last byte 2 s went by"); assert!(!refused(&t.told(2)));
 }
 #[tokio::test(flavor = "multi_thread")] async fn starts_that_meet_and_one_nobody_waits_for() {
-    let _g = ONE.lock().await;
     // the second one is told at once, and the first one gets its turn; twice as many change nothing
     let mut t = two("meet").await; t.runs(1, "t1", false).await; t.go(500); let s = t.start(2, "t1", false); t.held().await;
     for by in [3, 4, 5] { assert_eq!(tokio::time::timeout(STUCK, async { t.start(by, "t3", false).await.unwrap() }).await.unwrap()["path"], ""); assert!(refused(&t.told(by))) }
@@ -441,7 +440,6 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
 }
 /// A refused start is told to the client that asked, and to nobody else.
 #[tokio::test(flavor = "multi_thread")] async fn a_refused_start_changes_nothing() {
-    let _g = ONE.lock().await;
     for (by, src) in [(3, "client"), (3, "hub"), (4, "client")] {
         let mut t = two(&format!("refused{by}{src}")).await; let (p, _) = t.runs(1, "t1", true).await; assert!(comes(|| t.r.v.view("t1")["state"] == "live").await); tokio::time::sleep(Duration::from_millis(200)).await; t.told(1);
         let state = |t: &Two| { let g = t.r.v.st.lock().unwrap(); let a = g.always.as_ref().unwrap(); (a.client, a.off, a.paused.clone(), a.params.clone()) }; let (was, view) = (state(&t), t.r.v.view("t1"));
@@ -451,7 +449,6 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
 }
 /// Always-on ended by its last request, before the stop: the hub starts it again a second later. The client was faster, and its new session is not disturbed.
 #[tokio::test(flavor = "multi_thread")] async fn the_hubs_own_start_of_always_on_leaves_a_running_session_alone() {
-    let _g = ONE.lock().await;
     for always in [true, false] {
         let mut t = two(&format!("own{always}")).await; let (p, _) = t.runs(1, "t1", true).await; let key = p.split('=').nth(1).unwrap().to_string();
         assert_eq!(upload(&t.r, &format!("{p}&at=0&end=1"), &[]).await.0, "200 OK"); assert!(comes(|| t.r.v.sink(&key).is_none()).await); t.told(1);
@@ -461,7 +458,6 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
 }
 /// Refused because the same client dictates: always-on is noted, and starts when that is over.
 #[tokio::test(flavor = "multi_thread")] async fn always_on_asked_for_while_the_same_client_dictates_starts_after_that() {
-    let _g = ONE.lock().await;
     for src in ["client", "hub"] {
         let mut t = two(&format!("after{src}")).await; let (p, _) = t.runs(1, "t1", false).await; t.told(1);
         assert_eq!(t.call(1, json!({"op":"start","thread":"t1","draft":"","src":src,"always":true})).await.unwrap()["path"], ""); let fs = t.told(1); assert!(refused(&fs) && !fs.iter().any(off), "{src}: {fs:?}"); assert!(t.r.hears());
@@ -470,20 +466,20 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
 }
 /// The web page's sound has a way of its own into the session: it counts as well, from the first byte of a piece on.
 #[tokio::test(flavor = "multi_thread")] async fn sound_from_a_browser_is_heard_as_it_comes() {
-    let _g = ONE.lock().await; let t = two("browser").await; let (p, _) = t.runs(1, "t1", false).await; let key = p.split('=').nth(1).unwrap(); t.r.v.st.lock().unwrap().live.as_mut().unwrap().browser_owner = Some("b".into());
+    let t = two("browser").await; let (p, _) = t.runs(1, "t1", false).await; let key = p.split('=').nth(1).unwrap(); t.r.v.st.lock().unwrap().live.as_mut().unwrap().browser_owner = Some("b".into());
     let silent = || t.r.v.clock.now() - t.r.v.st.lock().unwrap().live.as_ref().unwrap().got.lock().unwrap().at;
     t.go(1000); t.r.v.browser_heard("other", key, true); t.r.v.browser_heard("b", "wrong", true); assert_eq!(t.r.v.browser_chunk("b", key, vec![], false), Ok(1)); assert_eq!(silent(), Duration::from_secs(1), "not its sound, or none");
     let began = || t.r.v.st.lock().unwrap().live.as_ref().unwrap().got.lock().unwrap().began; t.r.v.browser_heard("b", key, true); let b = began(); assert_eq!((silent(), b), (Duration::ZERO, t.r.v.clock.now())); t.go(500); t.r.v.browser_heard("b", key, false); assert_eq!((silent(), began()), (Duration::ZERO, b)); t.go(1000); assert_eq!(t.r.v.browser_chunk("b", key, vec![0; 64], false), Ok(1)); assert_eq!(silent(), Duration::ZERO);
 }
 /// A dictation takes the place of an always-on session: always-on is off then, and does not start at the client that only dictated.
 #[tokio::test(flavor = "multi_thread")] async fn a_dictation_that_takes_the_place_of_always_on_ends_it() {
-    let _g = ONE.lock().await; let mut t = two("ends-always").await; t.runs(1, "t1", true).await; t.go(2000); let (p, _) = t.runs(2, "t1", false).await; assert_eq!(t.r.v.view("t1")["always"]["on"], false);
+    let mut t = two("ends-always").await; t.runs(1, "t1", true).await; t.go(2000); let (p, _) = t.runs(2, "t1", false).await; assert_eq!(t.r.v.view("t1")["always"]["on"], false);
     assert_eq!(upload(&t.r, &format!("{p}&at=0&end=1"), &[]).await.0, "200 OK"); assert!(comes(|| t.live().is_none()).await); t.told(2);
     tokio::time::sleep(Duration::from_millis(2500)).await; assert_eq!(t.live(), None); let fs = t.told(2); assert!(!fs.iter().any(|f| f["ev"] == "audio"), "{fs:?}");
 }
 /// The client is gone, and what it had sent still trickles in: one request, begun before the start. It holds the place no longer than a start waits; for another device it is heard.
 #[tokio::test(flavor = "multi_thread")] async fn what_is_left_of_a_gone_clients_sound_does_not_hold_its_place() {
-    let _g = ONE.lock().await; let mut t = two("rest").await; let (p, _) = t.runs(1, "t1", true).await;
+    let mut t = two("rest").await; let (p, _) = t.runs(1, "t1", true).await;
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let mut c = tokio::net::TcpStream::connect(l.local_addr().unwrap()).await.unwrap(); let (mut s, _) = l.accept().await.unwrap(); let (v, hub, q) = (t.r.v.clone(), t.r.hub.clone(), format!("{p}&at=0"));
     let up = tokio::spawn(async move { let req = Req { method: "POST".into(), target: q, headers: vec![], body: vec![], peer: None, trusted: false }; VoiceIn(v).call_body(&hub, &req, Body::new(&mut s, 700, false)).await });
     let at = |t: &Two| t.r.v.st.lock().unwrap().live.as_ref().unwrap().got.lock().unwrap().at; let mut more = async |t: &Two| { let now = t.r.v.clock.now(); c.write_all(&[1; 100]).await.unwrap(); assert!(comes(|| t.live().unwrap().0 == 1 && at(t) == now).await) };
@@ -495,7 +491,6 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
 }
 /// Always-on is about to start again when another start is on its way, which then comes to nothing; or the person stops it in that moment.
 #[tokio::test(flavor = "multi_thread")] async fn always_on_starts_again_after_a_start_that_came_to_nothing_and_not_after_a_stop() {
-    let _g = ONE.lock().await;
     for stopped in [false, true] {
         let t = two(&format!("nothing{stopped}")).await; let (p, _) = t.runs(1, "t1", true).await; let key = p.split('=').nth(1).unwrap().to_string();
         assert_eq!(upload(&t.r, &format!("{p}&at=0&end=1"), &[]).await.0, "200 OK"); assert!(comes(|| t.r.v.sink(&key).is_none()).await); tokio::time::sleep(Duration::from_millis(200)).await;
@@ -506,7 +501,6 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
 }
 /// The stop that a client sends by itself after its session was cut off does nothing. One that a person presses there ends the session that runs, as at any client.
 #[tokio::test(flavor = "multi_thread")] async fn a_person_can_stop_at_the_client_that_was_cut_off() {
-    let _g = ONE.lock().await;
     // (seconds after the cut, whether that stop counts)
     for (i, stops) in [&[(0, false), (0, true)][..], &[(9, false), (1, true)], &[(11, true)]].into_iter().enumerate() {
         let mut t = two(&format!("press{i}")).await; t.runs(1, "t1", false).await; t.go(2000); t.runs(2, "t1", false).await; t.told(2);
@@ -518,7 +512,6 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
     }
 }
 #[tokio::test(flavor = "multi_thread")] async fn auto_send_disabled_persists_and_keeps_dictated_text_in_composer() {
-    let _g = ONE.lock().await;
     let mut r = rig("autosend").await;
     commit(&r.hub, &[("voice.engine".to_string(), "local".to_string())]).await.unwrap();
     std::fs::write(r.bin.join("eot"), "").unwrap();
@@ -570,7 +563,6 @@ fn refused(fs: &[Value]) -> bool { fs.iter().any(|f| f["ev"] == "view" && f["vie
 }
 
 #[tokio::test(flavor = "multi_thread")] async fn low_confidence_session_raises_no_ask_and_keeps_doubt_with_autosend_on_and_off() {
-    let _g = ONE.lock().await;
     let mut r = rig("low-conf").await;
     commit(&r.hub, &[("voice.engine".to_string(), "local".to_string())]).await.unwrap();
     std::fs::write(r.bin.join("low-conf"), "").unwrap();
@@ -610,7 +602,6 @@ fn v_ms(f: &Value) -> u64 { f["ms"].as_u64().unwrap_or(0) }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_voice_removal_is_not_success() {
-    let _guard = ONE.lock().await;
     let r = rig("remove-failed").await;
     let print = crate::voice::speaker::path(&r.home);
     std::fs::create_dir_all(&print).unwrap();

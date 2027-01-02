@@ -74,7 +74,7 @@ pub fn ask_here(dir: &str, most: Duration) -> Result<bool, Silent> {
         std::thread::sleep(if took < Duration::from_millis(2) { Duration::from_micros(50) } else { Duration::from_millis(2) });
     }
 }
-fn most_wait(_dir: &str) -> Duration { #[cfg(test)] if tests::silent(_dir) { return tests::WAIT } WAIT }
+fn most_wait(_dir: &str) -> Duration { #[cfg(test)] if let Some(t) = tests::most(_dir) { return t } WAIT }
 /// The check of `dir` that is under way, or a new one.
 fn begin(dir: &str) -> (watch::Receiver<Option<bool>>, Instant) {
     let (done, began, mine) = checks(|m| {
