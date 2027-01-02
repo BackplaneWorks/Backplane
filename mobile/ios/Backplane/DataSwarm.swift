@@ -352,25 +352,24 @@ struct DataSwarmView: View {
             Button { detailsOpen = true } label: {
                 HStack(spacing: Kit.Space.small) {
                     KitStatusLabel(status: dSwarmStatus(state), word: stateText)
+                        .lineLimit(1).layoutPriority(1)
                         .accessibilityIdentifier("data.swarm.state")
                     if activeCount > 0 {
                         Text(verbatim: "·")
                             .font(Kit.TypeRole.meta)
                             .foregroundStyle(Kit.tertiary)
-                        HStack(spacing: -3) {
-                            ForEach(activeMembers.prefix(5)) { m in
-                                Circle()
-                                    .fill(dSwarmColor(m.color))
-                                    .frame(width: 8, height: 8)
-                                    .overlay(Circle().stroke(Kit.card, lineWidth: 1))
-                            }
+                        // whole words or a number, never a word cut short
+                        ViewThatFits(in: .horizontal) {
+                            HStack(spacing: Kit.Space.small) { memberDots(activeMembers); Text(streamed(countText)) }
+                            Text(streamed(countText))
+                            HStack(spacing: Kit.Space.tight) { memberDots(activeMembers); Text(verbatim: String(activeCount)) }
                         }
-                        .accessibilityHidden(true)
-                        Text(streamed(countText))
-                            .font(Kit.TypeRole.meta)
-                            .monospacedDigit()
-                            .foregroundStyle(Kit.secondary)
-                            .lineLimit(1)
+                        .font(Kit.TypeRole.meta)
+                        .monospacedDigit()
+                        .foregroundStyle(Kit.secondary)
+                        .lineLimit(1)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(streamed(countText))
                     }
                     if unreachable > 0 {
                         HStack(spacing: 3) {
@@ -396,6 +395,18 @@ struct DataSwarmView: View {
             .buttonStyle(.plain)
             .accessibilityHint(Tr.k("ios.swarm.goal"))
 
+            if !typing, Swarm.canEditMembers(state, count: activeCount).add {
+                Button { adding = true } label: {
+                    Image(systemName: "person.badge.plus")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Kit.accent)
+                        .frame(width: Kit.touch, height: Kit.touch)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Tr.k("ios.swarm.add"))
+                .accessibilityIdentifier("data.swarm.add")
+            }
             if !typing, let a = primaryAction {
                 Button(streamed(Tr.t(a == "pause" ? "Pause" : "Resume"))) {
                     actionTick += 1
@@ -416,6 +427,17 @@ struct DataSwarmView: View {
         .padding(.horizontal, Kit.Space.gutter)
         .background(Kit.ground)
         .dChromeCap()
+    }
+
+    private func memberDots(_ members: [DSwarmMember]) -> some View {
+        HStack(spacing: -3) {
+            ForEach(members.prefix(5)) { m in
+                Circle()
+                    .fill(dSwarmColor(m.color))
+                    .frame(width: 8, height: 8)
+                    .overlay(Circle().stroke(Kit.ground, lineWidth: 1))
+            }
+        }
     }
 
     /// A swarm across machines: where it runs and how each machine answers, then what is wrong or was just put right, in the hub's words.
