@@ -2978,8 +2978,8 @@ struct DataThreadView: View {
     private var chrome: ThreadChrome {
         ThreadChrome(side: barAtSide, typing: typing, readingHistory: userHasScrolled && !atEnd,
                      accessibility: denseType.isAccessibilitySize,
-                     hasProject: onOpenProject != nil && projectRoute != nil,
-                     needsStatus: client.restartLine != .none || DPlanMode.effective(for: thread)?.isActive == true)
+                     hasProject: upTo != nil,
+                     needsStatus: client.restartLine != .none)
     }
 
     private var threadName: some View {
@@ -2992,13 +2992,13 @@ struct DataThreadView: View {
         if chrome.singleLine, let t = thread {
             HStack(spacing: 6) {
                 threadName
-                if let route = projectRoute, let open = onOpenProject {
-                    Button { open(route) } label: {
+                if !chrome.projectInMenu, let up = upTo {
+                    Button(action: up.open) {
                         Image(systemName: "folder").foregroundStyle(BackplaneDesign.accent)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(streamed(Tr.t("Open project home") + ": " + route.title))
+                    .accessibilityLabel(streamed(up.label))
                     .accessibilityIdentifier("data.thread.project")
                 }
                 Spacer(minLength: 0)
@@ -3023,7 +3023,7 @@ struct DataThreadView: View {
             }
         }
     }
-    /// Under the title: the project (at least `project` wide, 0 without it), the state, the connection and the plan.
+    /// Under the title: the project (at least `project` wide, 0 without it), the state and the connection.
     private func threadStatusLine(_ t: DThread, project: CGFloat, model: Bool = false) -> some View {
         HStack(spacing: 5) {
             if project > 0, let up = upTo {
@@ -3044,10 +3044,6 @@ struct DataThreadView: View {
                 .accessibilityIdentifier("data.thread.state")
             threadConnStatus.layoutPriority(1)
             if model, !chip.isEmpty { Text("· " + DThread.modelChip(chip)).dui(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1) }
-            if let pm = DPlanMode.effective(for: t), pm.isActive {
-                Text("· " + planPhaseLabel(pm)).dui(11, weight: .medium).foregroundStyle(planModeTint(pm)).lineLimit(1)
-                    .accessibilityIdentifier("data.thread.planmode")
-            }
         }
     }
 
@@ -3056,6 +3052,10 @@ struct DataThreadView: View {
             .accessibilityLabel(Tr.t("Thread actions")).accessibilityIdentifier("data.thread.more")
     }
     @ViewBuilder private var threadMenuItems: some View {
+            if chrome.projectInMenu, let up = upTo {
+                Button(streamed(up.label), systemImage: "folder", action: up.open)
+                    .accessibilityIdentifier("data.thread.project")
+            }
             if client.has("viewers") {
                 Button(Tr.t("Viewer"), systemImage: "square.grid.2x2") { viewerPressed() }.accessibilityIdentifier("data.thread.viewer")
             }
