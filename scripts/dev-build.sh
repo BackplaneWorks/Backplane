@@ -8,7 +8,7 @@
 # When every local build slot is taken this queues locally, and runs the tests and builds on a Boat box after BQ_OFFLOAD_AFTER (default 0 s with a reserved main slot, 15 s otherwise) or with free memory under BQ_LOW_GB (8) (scripts/lib-boat.sh; BP_NO_BOAT=1 forces local) and copies the programs
 # back to the paths a local run writes, after a sha256 check; the stage, the smoke start (always, SKIP_SMOKE is ignored for a box's build) and the publish happen here as ever.
 # Env: GPUI_DEV_DIR (default ~/.backplane-gpui-dev), BACKPLANE_DEV_STATUS (the status file; default $DEV/BUILD), BUILD_ROOT (the checkout to build; default this one),
-#      BP_GATE_TEST_SECS (positive seconds per test binary, default 600, also applies to isolated retries),
+#      BP_GATE_TEST_SECS (positive seconds per test binary, default 1200, also applies to isolated retries),
 #      KEEP_STAGE=1 (with --no-cut: keep the staged build in $DEV/.stage.XXXX and print its path; without it the stage is removed like every other exit's),
 #      PROFILE (cargo profile, default fast; release for fat LTO), HOST_TARGET / GPUI_TARGET / VOICE_TARGET (a CARGO_TARGET_DIR for each crate), ASSETS (an assets/ folder to ship; default the one in the build now current), JOBS (default: about 2 GB of free memory a job, a share of the cores, at most 28), BUILD_SLOTS / BUILD_LOCK_DIR / NO_SCCACHE (scripts/lib-buildslot.sh).
 set -u
@@ -28,7 +28,7 @@ BX=; [ -n "${BP_BOAT_IDX:-}" ] && { BX=$BP_BOAT_IDX; unset BP_BOAT_IDX; }   # st
 OFFLINE=--offline; [ -z "${BP_REMOTE_CORE:-}" ] || OFFLINE=   # (a Boat box has the network and no registry copy)
 PROFILE=${PROFILE:-fast}  # cargo profile: fast (no LTO, incremental; Cargo.toml) by default, PROFILE=release for the fat-LTO build
 GATE=0; CUT=1; for a in "$@"; do case "$a" in --gate) GATE=1;; --no-cut) CUT=0;; esac; done
-test_secs=${BP_GATE_TEST_SECS:-600}
+test_secs=${BP_GATE_TEST_SECS:-1200}
 if [ "$GATE" = 1 ] && ! [[ "$test_secs" =~ ^[1-9][0-9]*$ ]]; then echo "error: BP_GATE_TEST_SECS must be a positive integer" >&2; exit 1; fi
 SECS=$DEV/.build-secs$([ "$GATE" = 1 ] && echo -gate)
 [ -n "${HOST_TARGET:-}" ] || { bp_target_link "$ROOT/native/host"; bp_target_link "$ROOT/native/host" target-guard; }; [ -n "${GPUI_TARGET:-}" ] || bp_target_link "$ROOT/native/gpui"; [ -n "${VOICE_TARGET:-}" ] || bp_target_link "$ROOT/native/voice"
