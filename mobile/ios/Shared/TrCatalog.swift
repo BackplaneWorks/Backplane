@@ -7542,6 +7542,8 @@ onboard.step.update.needed	Update needed: version {found} is older than {need}	�
 onboard.step.gate.looking	Looking for agents on this computer.	このコンピューターのエージェントを探しています。	Buscando agentes en este equipo.
 onboard.step.gate.none	Set up at least one agent to continue.	続けるには、エージェントを1つ以上セットアップしてください。	Configura al menos un agente para continuar.
 onboard.step.gate.blocked	Your organization does not allow any of the agents available in Backplane.	Backplane で使えるエージェントは、どれも組織で許可されていません。	Tu organización no permite ninguno de los agentes disponibles en Backplane.
+onboard.step.enterprise.waiting	You're not signed in to Enterprise yet.	まだ Enterprise にサインインしていません。	Aún no has iniciado sesión en Enterprise.
+onboard.step.enterprise.waiting.skip	You're not signed in to Enterprise yet. You can continue without it.	まだ Enterprise にサインインしていません。サインインせずに続けることもできます。	Aún no has iniciado sesión en Enterprise. Puedes continuar sin hacerlo.
 onboard.step.gate.signin	Sign in to at least one agent to continue.	続けるには、エージェントに1つ以上サインインしてください。	Inicia sesión en al menos un agente para continuar.
 onboard.step.gate.first	Set up an agent first.	先にエージェントをセットアップしてください。	Configura primero un agente.
 onboard.step.more	More options	その他の設定	Más opciones
