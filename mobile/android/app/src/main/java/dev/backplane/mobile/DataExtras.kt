@@ -209,22 +209,24 @@ fun SearchResults(q: String, open: (String) -> Unit) {
     val r = res
     if (r == null) { if (q.isNotBlank()) DText(Msg.android_searching, dcs.onSurfaceVariant, 14, Modifier.padding(12.dp)); return }
     if (r.threads.isEmpty() && r.projects.isEmpty() && r.messages.isEmpty()) { DText(Msg.android_search_none(q), dcs.onSurfaceVariant, 14, Modifier.padding(12.dp).testTag("search.none")); return }
-    LazyColumn(Modifier.fillMaxSize().testTag("search.list")) {
-        items(r.projects, key = { "sp:${it.id}" }) { p -> Column { DText(Msg.android_search_project(p.title), dcs.onSurface, 15, Modifier.fillMaxWidth().padding(12.dp), lines = 1); DLine() } }
-        items(r.threads.filter { !it.history }, key = { "st:${it.id}" }) { t -> ThreadRowPublic(t) { open(t.id) } }
-        // the old Scratch chats the search found, under their group's name (feature history)
-        val old = r.threads.filter { it.history }
-        if (old.isNotEmpty()) item("sh") { DMono(Msg.android_history_head, dfaint, 11, Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, bottom = 4.dp).testTag("search.history")) }
-        items(old, key = { "sh:${it.id}" }) { t -> ThreadRowPublic(t) { open(t.id) } }
-        if (r.messages.isNotEmpty()) item("sm") { DMono(Msg.android_search_messages, dfaint, 11, Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, bottom = 4.dp).testTag("search.messages")) }
-        items(r.messages, key = { "sm:${it.thread}:${it.msg}" }) { m ->
-            Column(Modifier.fillMaxWidth().clickable { DataClient.pendingMsg = m.msg; open(m.thread) }.padding(horizontal = 12.dp, vertical = 10.dp).testTag("search.msg")) {
-                Text(streamed(marked(m.text, q, dcs.primary)), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, lineHeight = 19.sp, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                DMono(Tr.t(DataFind.who(m.role)) + " · " + m.title + (if (m.project.isNotEmpty()) " · " + m.project else "") + " · " + dAgo(m.at), dfaint, 11)
-            }
-            DLine()
+    // the old Scratch chats the search found, under their group's name (feature history)
+    val (old, now) = r.threads.partition { it.history }
+    val feed = KitFeed()
+    if (r.projects.isNotEmpty()) feed.group { r.projects.forEach { p -> row("sp:${p.id}") {
+        Box(Modifier.fillMaxWidth().heightIn(min = Kit.touch).padding(horizontal = Kit.gutter), contentAlignment = Alignment.CenterStart) { DText(Msg.android_search_project(p.title), Kit.text, 16, lines = 1) }
+    } } }
+    if (r.projects.isNotEmpty() && now.isNotEmpty()) feed.item("st.gap") { Spacer(Modifier.height(Kit.medium)) }
+    feed.group { now.forEach { t -> row("st:${t.id}", 40.dp) { ThreadRowPublic(t) { open(t.id) } } } }
+    if (old.isNotEmpty()) feed.item("sh") { KitHead(Msg.android_history_head, Modifier.padding(horizontal = Kit.side).padding(top = Kit.small).testTag("search.history")) }
+    feed.group { old.forEach { t -> row("sh:${t.id}", 40.dp) { ThreadRowPublic(t) { open(t.id) } } } }
+    if (r.messages.isNotEmpty()) feed.item("sm") { KitHead(Msg.ios_search_messages, Modifier.padding(horizontal = Kit.side).padding(top = Kit.small).testTag("search.messages")) }
+    feed.group { r.messages.forEach { m -> row("sm:${m.thread}:${m.msg}") {
+        Column(Modifier.fillMaxWidth().clickable { DataClient.pendingMsg = m.msg; open(m.thread) }.padding(horizontal = Kit.gutter, vertical = 10.dp).testTag("search.msg")) {
+            Text(streamed(marked(m.text, q, Kit.accent)), color = Kit.text, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            DText(Tr.t(DataFind.who(m.role)) + " · " + m.title + (if (m.project.isNotEmpty()) " · " + m.project else "") + " · " + dAgo(m.at), Kit.dim, 13, Modifier.padding(top = 2.dp), lines = 1)
         }
-    }
+    } } }
+    LazyColumn(Modifier.fillMaxSize().testTag("search.list"), contentPadding = PaddingValues(top = Kit.small, bottom = Kit.large)) { kitFeed(feed) }
 }
 
 /** A snippet with the words of `q` in bold (DataFind.marks). */

@@ -644,7 +644,7 @@ class AndroidTest(unittest.TestCase):
 
     def test_thread_lookup_reverses_only_on_stall_and_unfolds(self):
         # Walking >4 steps on a short list must not rewind prematurely at k == 4;
-        # wait through Loading..., reverse when stalled or when GOAL & NOTES is reached
+        # wait through Loading..., reverse when stalled or when Goal and notes is reached
         # (even if a row's relative age ticks), unfold a closed DONE (6), then scan down.
         def proj_list(*rows):
             return page(
@@ -666,7 +666,7 @@ class AndroidTest(unittest.TestCase):
                           scroller(node('fixtures', 150), node('readme.txt', 250)))
         status, new, actions = self._run_small_portrait_f13([
             home, page(node('Pair')), home,
-            loading, *steps, bottom_goal,  # 5 forward drags + GOAL & NOTES at bottom -> reverses immediately
+            loading, *steps, bottom_goal,  # 5 forward drags + Goal and notes at bottom -> reverses immediately
             closed_fold,                   # taps DONE (6), resets direction downward
             steps[0], found,               # scans down to e2e thread 0
             page(node('Viewer', 30)), *settled(viewer_top, viewer_top),

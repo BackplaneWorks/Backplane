@@ -4422,6 +4422,7 @@ android.diff.commit.ask = このスレッドの変更をタイトルをメッセ
 android.diff.pr.ask = このスレッドの変更をコミットしてプッシュし、プルリクエストを開きますか？
 android.ctx.pct = ctx {pct}%
 android.project.gone = このフォルダーはもうありません。
+android.project.notes = 目標とメモ
 android.hub.setup.thiscomputer.named = このコンピューター: {name}
 android.hub.setup.top.away = プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動き、このコンピューターがスリープしても動き続けます。
 android.hub.setup.top.homeaway = プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動いていますが、現在応答がありません。

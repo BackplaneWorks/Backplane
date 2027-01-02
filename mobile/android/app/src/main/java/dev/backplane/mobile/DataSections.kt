@@ -1119,10 +1119,7 @@ private fun ProjectNote(title: String, tag: String, empty: String, project: Stri
         }
     }
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().height(36.dp).clickable { open = !open }.padding(start = 12.dp, top = 6.dp).testTag("project.page.$tag"), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-            DMono(title, dcs.onSurfaceVariant, 11)
-        }
+        KitHead(title, Modifier.clickable { open = !open }.testTag("project.page.$tag"), open = open)
         if (open && error.isNotEmpty()) DMono(Tr.t(error), dcs.error, 12, Modifier.padding(14.dp), lines = 3)
         else if (open) when (val t = text) {
             null -> DMono(Msg.viewer_loading, dfaint, 12, Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
@@ -1153,8 +1150,8 @@ data class DProjectUsage(val chip: String, val tokens: String, val cost: String,
 @Composable
 fun ProjectUsageLine(u: DProjectUsage) {
     var open by remember(u) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 12.dp).padding(bottom = 8.dp).testTag("project.page.usage")) {
-        DMono(u.chip, if (u.complete) dcs.onSurfaceVariant else dwarn, 11)
+    Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = Kit.gutter, vertical = Kit.medium).testTag("project.page.usage")) {
+        DText(u.chip, if (u.complete) Kit.dim else Kit.warn, 14)
         if (open) {
             DMono(u.tip, dfaint, 10, Modifier.padding(top = 4.dp), lines = 2)
             u.models.forEach { (m, t, c) -> Row(Modifier.fillMaxWidth().padding(top = 2.dp)) { DMono(Tr.t(m), dcs.onSurface, 11, Modifier.weight(1f)); DMono("$t · $c", dcs.onSurfaceVariant, 11) } }
@@ -1168,86 +1165,82 @@ fun ProjectUsageLine(u: DProjectUsage) {
 /** Each project page's open folds ("<key>/done", "<key>/older") for this app run: the page comes back as it was left after a thread opened from it. */
 private val pageFolds = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
 
-/** A project's page: running, then needs you, then recent, then Done (n) folded; every machine's threads. */
+/** What a project's page opens with: what it is, what can be started, and its board, 3D and files. What it keeps lives with the page, not with the
+ *  drawn head, so the head can scroll away and come back as it was. */
 @Composable
-fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) -> Unit, openSwarm: (String) -> Unit = {}, openViewer: (String, String) -> Unit = { _, _ -> }, openRoom: (DataClient.Room) -> Unit = {}, back: () -> Unit) {
-    val done = pageFolds[p.key + "/done"] == true
-    // a long Done list: its newest rows, the rest behind the hub's "Older (m)" (`page-older`)
-    val older = pageFolds[p.key + "/older"] == true
-    var lists by remember { mutableStateOf<List<DSection>?>(null) }
-    // record this visit on the hub so the Recent bench order follows this phone too
-    LaunchedEffect(p.key) { DataClient.visitProject(p.key) }
-    LaunchedEffect(p.key, done, older, DataClient.sections) { lists = DataClient.projectPage(p.key, done, older) }
-    Column(Modifier.fillMaxSize().background(dcs.surfaceVariant)) {
-        DBar(p.title, back)
-        // New thread in this project: its New thread screen says where it runs and has the machine picker (projects.list's row of the same key)
-        DataClient.projects.firstOrNull { it.key.isNotEmpty() && it.key == p.key }?.let { pr ->
-            // Buy it beside New thread, as a thread's header has it: the hub's button for this project. It sits at the end of the New thread row, where a
-            // thumb lands, and a buy thread starts an agent's turn at once: a press asks first, and only its answer makes the buy thread and opens it
-            var buy by remember(pr.id) { mutableStateOf<DataClient.Buy?>(null) }; var buying by remember(pr.id) { mutableStateOf(false) }; var failed by remember(pr.id) { mutableStateOf("") }
-            var asking by remember(pr.id) { mutableStateOf(false) }
-            val scope = rememberCoroutineScope()
-            LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.buyOfProject(pr.id) }.onSuccess { buy = it } }
-            // both 48 dp tall at least: 14 sp text and its padding alone make 45 dp
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f).heightIn(min = 48.dp).clickable { newThread(pr.id) }.testTag("project.page.new"), contentAlignment = Alignment.CenterStart) { DText("+ " + Msg.android_thread_new_in(pr.title), dcs.primary, 14, Modifier.padding(horizontal = 12.dp, vertical = 12.dp), lines = 1) }
-                buy?.let { b ->
-                    Box(Modifier.heightIn(min = 48.dp).clickable(enabled = !buying) { asking = true }.testTag("project.page.buy"), contentAlignment = Alignment.Center) { DText(Tr.t(b.label), dcs.primary, 14, Modifier.padding(horizontal = 12.dp, vertical = 12.dp), bold = true, lines = 1) }
-                    if (asking) AlertDialog(onDismissRequest = { asking = false }, shape = dShapeDialog,
-                        title = { Text(streamed(Msg.android_buy_ask(pr.title)), fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                        text = if (b.tip.isEmpty()) null else { { Text(streamed(Tr.t(b.tip)), fontFamily = BpUi, fontSize = 14.sp) } },
-                        confirmButton = { DBtn(Msg.android_buy_it, true, modifier = Modifier.testTag("project.page.buy.confirm")) { asking = false; buying = true; failed = ""
-                            scope.launch { try { val t = DataClient.buy(b.thread); if (t.isNotEmpty()) open(t) } catch (e: Exception) { failed = e.message ?: Msg.android_buy_failed } finally { buying = false } } } },
-                        dismissButton = { DBtn(Msg.common_cancel, false, modifier = Modifier.testTag("project.page.buy.cancel")) { asking = false } })
+private fun projectHead(p: DSecRow, pr: DProject, open: (String) -> Unit, newThread: (String) -> Unit, openViewer: (String, String) -> Unit): @Composable () -> Unit {
+    // Buy it beside New thread, as a thread's header has it: the hub's button for this project. It sits at the end of the New thread row, where a
+    // thumb lands, and a buy thread starts an agent's turn at once: a press asks first, and only its answer makes the buy thread and opens it
+    var buy by remember(pr.id) { mutableStateOf<DataClient.Buy?>(null) }; var buying by remember(pr.id) { mutableStateOf(false) }; var failed by remember(pr.id) { mutableStateOf("") }
+    var asking by remember(pr.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.buyOfProject(pr.id) }.onSuccess { buy = it } }
+    // what the project is, as the desktop's project page opens: its goal (a tap shows it whole) and its boards
+    var card by remember(pr.id) { mutableStateOf<DataClient.ProjectCard?>(null) }
+    var whole by remember(pr.id) { mutableStateOf(false) }
+    LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.projectCard(pr.id) }.onSuccess { card = it } }
+    val hasProjectRail = DataClient.has("rail") && DataClient.has("rail.project")
+    val hasGerbers = DataClient.has("gerbers")
+    var projectRail by remember(pr.id) { mutableStateOf(ProjectRailState(projectId = pr.id)) }
+    var hostError by remember(pr.id) { mutableStateOf("") }
+    var ensuringTab by remember(pr.id) { mutableStateOf("") }
+    LaunchedEffect(pr.id, DataClient.conn, hasProjectRail, DataClient.sections) {
+        val (nextState, req) = projectRail.beginRequest(pr.id, hasRail = hasProjectRail)
+        projectRail = nextState
+        if (DataClient.conn != DataClient.Conn.ONLINE || !hasProjectRail || !ViewerRail.canUseProjectRail(pr.id)) return@LaunchedEffect
+        runCatching { DataClient.viewerRailProject(pr.id, prefer = req.prefer) }
+            .onSuccess { got -> projectRail = projectRail.onReply(req, got, hasRail = DataClient.has("rail") && DataClient.has("rail.project")) }
+            .onFailure { projectRail = projectRail.onFailure(req, hasRail = DataClient.has("rail") && DataClient.has("rail.project")) }
+    }
+    val railStrip = remember(projectRail, hasProjectRail, hasGerbers, card) {
+        projectRail.strip(hasRail = hasProjectRail, gerbersSupported = hasGerbers, hasBoards = card?.boards?.isNotEmpty() == true)
+    }
+    // more than one board: each opens on its own, as the desktop's project page lists them (one board: Board above is it)
+    var boards by remember(pr.id) { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.projectBoards(pr.id) }.onSuccess { boards = it } }
+    buy?.let { b -> if (asking) AlertDialog(onDismissRequest = { asking = false }, shape = dShapeDialog,
+        title = { Text(streamed(Msg.android_buy_ask(pr.title)), fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        text = if (b.tip.isEmpty()) null else { { Text(streamed(Tr.t(b.tip)), fontFamily = BpUi, fontSize = 14.sp) } },
+        confirmButton = { DBtn(Msg.android_buy_it, true, modifier = Modifier.testTag("project.page.buy.confirm")) { asking = false; buying = true; failed = ""
+            scope.launch { try { val t = DataClient.buy(b.thread); if (t.isNotEmpty()) open(t) } catch (e: Exception) { failed = e.message ?: Msg.android_buy_failed } finally { buying = false } } } },
+        dismissButton = { DBtn(Msg.common_cancel, false, modifier = Modifier.testTag("project.page.buy.cancel")) { asking = false } }) }
+    return {
+        Column(Modifier.fillMaxWidth().padding(top = Kit.medium), verticalArrangement = Arrangement.spacedBy(Kit.medium)) {
+            KitCardPart {
+                Column(Modifier.fillMaxWidth().clickable(enabled = card?.goal?.isNotEmpty() == true) { whole = !whole }.padding(horizontal = Kit.gutter, vertical = Kit.medium).testTag("project.page.card"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    card?.let { c ->
+                        if (c.goal.isNotEmpty()) DText(c.goal, Kit.text, 15, lines = if (whole) 20 else 2)
+                        if (c.boards.isNotEmpty()) DText(Msg.android_viewer_boards + "  " + c.boards.joinToString(" · "), Kit.dim, 14, lines = 2)
+                        if (c.leadDays > 0) DText(Msg.order_lead_days(c.leadDays), Kit.dim, 14, Modifier.testTag("project.page.lead"))
+                        if (c.estimateWarnings.isNotEmpty()) DText(Msg.order_estimate_warnings(c.estimateWarnings), Kit.warn, 14, Modifier.testTag("project.page.warnings"), lines = 4)
+                    }
+                    // the folder can be selected, so it can be copied, as on the desktop's project page
+                    if (pr.root.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { DMono(pr.root, Kit.dim, 12, Modifier.fillMaxWidth().testTag("project.page.path"), lines = 2) }
+                    // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
+                    if (pr.gone) DText(Msg.android_project_gone, Kit.bad, 14, Modifier.fillMaxWidth().testTag("project.page.gone"))
                 }
             }
-            if (failed.isNotEmpty()) DMono(failed, dcs.error, 11, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), lines = 3)
-            // what the project is, as the desktop's project page opens: its goal (a tap shows it whole) and its boards
-            var card by remember(pr.id) { mutableStateOf<DataClient.ProjectCard?>(null) }
-            var whole by remember(pr.id) { mutableStateOf(false) }
-            LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.projectCard(pr.id) }.onSuccess { card = it } }
-            // as the desktop's project page: the folder (selectable, so it can be copied), and the viewer on the project itself without a thread
-            // (`project-home-<id>`, the hub's own folder of a project): Board, Schematic and 3D when it has a board, Files always
-            if (pr.root.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { DMono(pr.root, dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).testTag("project.page.path"), lines = 2) }
-            // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
-            if (pr.gone) DMono(Msg.android_project_gone, dcs.error, 12, Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).testTag("project.page.gone"))
-            // what every thread of the project cost (tokens, estimated cost, and what it leaves out), as the desktop's page says it
-            DataClient.pageUsage[p.key]?.let { ProjectUsageLine(it) }
-            val hasProjectRail = DataClient.has("rail") && DataClient.has("rail.project")
-            val hasGerbers = DataClient.has("gerbers")
-            var projectRail by remember(pr.id) { mutableStateOf(ProjectRailState(projectId = pr.id)) }
-            var hostError by remember(pr.id) { mutableStateOf("") }
-            if (hostError.isNotEmpty()) DMono(Tr.t(hostError), dcs.error, 12, Modifier.padding(12.dp), lines = 3)
-            var ensuringTab by remember(pr.id) { mutableStateOf("") }
-            LaunchedEffect(pr.id, DataClient.conn, hasProjectRail, DataClient.sections) {
-                val (nextState, req) = projectRail.beginRequest(pr.id, hasRail = hasProjectRail)
-                projectRail = nextState
-                if (DataClient.conn != DataClient.Conn.ONLINE || !hasProjectRail || !ViewerRail.canUseProjectRail(pr.id)) return@LaunchedEffect
-                runCatching { DataClient.viewerRailProject(pr.id, prefer = req.prefer) }
-                    .onSuccess { got -> projectRail = projectRail.onReply(req, got, hasRail = DataClient.has("rail") && DataClient.has("rail.project")) }
-                    .onFailure { projectRail = projectRail.onFailure(req, hasRail = DataClient.has("rail") && DataClient.has("rail.project")) }
+            Row(Modifier.fillMaxWidth().padding(horizontal = Kit.side), horizontalArrangement = Arrangement.spacedBy(Kit.small)) {
+                KitButton(Msg.android_thread_new_in(pr.title), KitKey.Fill, Modifier.weight(1f).testTag("project.page.new")) { newThread(pr.id) }
+                buy?.let { b -> KitButton(Tr.t(b.label), KitKey.Plain, Modifier.testTag("project.page.buy"), enabled = !buying) { asking = true } }
             }
-            val railStrip = remember(projectRail, hasProjectRail, hasGerbers, card) {
-                projectRail.strip(hasRail = hasProjectRail, gerbersSupported = hasGerbers, hasBoards = card?.boards?.isNotEmpty() == true)
-            }
+            if (failed.isNotEmpty()) DText(failed, Kit.bad, 14, Modifier.padding(horizontal = Kit.side + Kit.gutter), lines = 3)
+            // the viewer on the project itself without a thread (`project-home-<id>`, the hub's own folder of a project): Board, Schematic and 3D when it has a board, Files always
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 10.dp).testTag("project.page.tools"),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Kit.side).testTag("project.page.tools"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!pr.gone) EditorMenu("project-home-" + pr.id, "")
                 railStrip.forEachIndexed { idx, item ->
                     if (idx > 0 && item.group.isNotEmpty() && railStrip[idx - 1].group.isNotEmpty() && item.group != railStrip[idx - 1].group) {
-                        Box(Modifier.width(1.dp).height(18.dp).background(dcs.outlineVariant))
+                        Box(Modifier.width(1.dp).height(18.dp).background(Kit.line))
                     }
                     val label = Tr.t(item.label.ifEmpty { item.tab })
                     val enabled = !item.disabled && ensuringTab.isEmpty()
                     Row(
                         Modifier
-                            .heightIn(min = 34.dp)
-                            .clip(dShape)
-                            .background(dcs.surface)
-                            .border(BorderStroke(1.dp, dcs.outlineVariant), dShape)
+                            .heightIn(min = Kit.touch)
+                            .clip(CircleShape)
                             .alpha(if (item.disabled) .45f else 1f)
                             .clickable(enabled = enabled) {
                                 val target = projectRail.targetForTap(item) ?: return@clickable
@@ -1286,62 +1279,76 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
                                     openViewer(target.threadId, "")
                                 }
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(vertical = 3.dp).clip(CircleShape).background(Kit.card).heightIn(min = 42.dp)
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
                             .testTag("project.page.tool.${item.tab}"),
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DText(label, if (item.disabled) dfaint else dcs.onSurface, 12, bold = true, lines = 1)
+                        DText(label, if (item.disabled) Kit.dim else Kit.text, 15, lines = 1)
                         item.badge?.let { ViewerRailBadgeChip(it, activeTab = false) }
                     }
                 }
+                if (!pr.gone) EditorMenu("project-home-" + pr.id, "")
             }
-            // more than one board: each opens on its own, as the desktop's project page lists them (one board: Board above is it)
-            var boards by remember(pr.id) { mutableStateOf<List<String>>(emptyList()) }
-            LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.projectBoards(pr.id) }.onSuccess { boards = it } }
-            if (boards.size > 1) Column(Modifier.fillMaxWidth().padding(bottom = 6.dp).testTag("project.page.boards")) {
-                boards.forEach { b -> Row(Modifier.fillMaxWidth().clickable { openViewer("project-home-" + pr.id, b) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.DeveloperBoard, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
-                    DMono(b, dcs.onSurface, 12, Modifier.weight(1f), lines = 2); Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(16.dp))
+            if (hostError.isNotEmpty()) DText(Tr.t(hostError), Kit.bad, 14, Modifier.padding(horizontal = Kit.side + Kit.gutter), lines = 3)
+            if (boards.size > 1) Column(Modifier.testTag("project.page.boards")) {
+                boards.forEachIndexed { i, b -> KitCardPart(i == 0, i == boards.lastIndex, 44.dp) {
+                    Row(Modifier.fillMaxWidth().clickable { openViewer("project-home-" + pr.id, b) }.heightIn(min = Kit.touch).padding(horizontal = Kit.gutter, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.DeveloperBoard, null, tint = Kit.dim, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(10.dp))
+                        DText(b, Kit.text, 15, Modifier.weight(1f), lines = 2); Icon(Icons.Default.ChevronRight, null, tint = Kit.dim, modifier = Modifier.size(20.dp))
+                    }
                 } }
             }
-            card?.takeIf { it.goal.isNotEmpty() || it.boards.isNotEmpty() || it.leadDays > 0 || it.estimateWarnings.isNotEmpty() }?.let { c ->
-                Column(Modifier.fillMaxWidth().background(dcs.surface).clickable(enabled = c.goal.isNotEmpty()) { whole = !whole }.padding(horizontal = 12.dp, vertical = 8.dp).testTag("project.page.card")) {
-                    if (c.goal.isNotEmpty()) DText(c.goal, dcs.onSurface, 13, lines = if (whole) 20 else 2)
-                    if (c.boards.isNotEmpty()) DMono(Msg.android_viewer_boards.uppercase() + "  " + c.boards.joinToString(" · "), dcs.onSurfaceVariant, 10, Modifier.padding(top = if (c.goal.isNotEmpty()) 4.dp else 0.dp), lines = 2)
-                    if (c.leadDays > 0) DMono(Msg.order_lead_days(c.leadDays), dcs.onSurfaceVariant, 11, Modifier.padding(top = 4.dp).testTag("project.page.lead"))
-                    if (c.estimateWarnings.isNotEmpty()) DMono(Msg.order_estimate_warnings(c.estimateWarnings), dwarn, 11, Modifier.padding(top = 4.dp).testTag("project.page.warnings"), lines = 4)
-                }
-                DLine()
-            }
+            // what every thread of the project cost (tokens, estimated cost, and what it leaves out), as the desktop's page says it
+            DataClient.pageUsage[p.key]?.let { u -> KitCardPart { ProjectUsageLine(u) } }
         }
+    }
+}
+
+/** A project's page: running, then needs you, then recent, then Done (n) folded; every machine's threads. */
+@Composable
+fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) -> Unit, openSwarm: (String) -> Unit = {}, openViewer: (String, String) -> Unit = { _, _ -> }, openRoom: (DataClient.Room) -> Unit = {}, back: () -> Unit) = KitPage {
+    val done = pageFolds[p.key + "/done"] == true
+    // a long Done list: its newest rows, the rest behind the hub's "Older (m)" (`page-older`)
+    val older = pageFolds[p.key + "/older"] == true
+    var lists by remember { mutableStateOf<List<DSection>?>(null) }
+    // record this visit on the hub so the Recent bench order follows this phone too
+    LaunchedEffect(p.key) { DataClient.visitProject(p.key) }
+    LaunchedEffect(p.key, done, older, DataClient.sections) { lists = DataClient.projectPage(p.key, done, older) }
+    Column(Modifier.fillMaxSize().background(Kit.ground)) {
+        DBar(p.title, back)
+        val head = DataClient.projects.firstOrNull { it.key.isNotEmpty() && it.key == p.key }?.let { pr -> key(pr.id) { projectHead(p, pr, open, newThread, openViewer) } }
         val ls = lists
         val notesOf = DataClient.projects.firstOrNull { it.key.isNotEmpty() && it.key == p.key }
         var readme by remember(notesOf?.id) { mutableStateOf<String?>(null) }
         LaunchedEffect(notesOf?.id, DataClient.conn) { if (notesOf != null && DataClient.conn == DataClient.Conn.ONLINE) readme = DataClient.fileBytes("project-home-" + notesOf.id, "README.md")?.toString(Charsets.UTF_8) }
-        if (ls == null) { DMono(Msg.viewer_loading, dfaint, 12, Modifier.padding(16.dp)); return@Column }
         val rooms = DataClient.pageRooms[p.key].orEmpty()
-        LazyColumn(Modifier.fillMaxSize().testTag("project.page")) {
+        val feed = KitFeed()
+        if (head != null) feed.item("pg:head", head)
+        if (ls == null) feed.item("pg:load") { DText(Msg.viewer_loading, Kit.dim, 15, Modifier.padding(horizontal = Kit.side + Kit.gutter, vertical = Kit.gutter)) }
+        else {
             if (rooms.isNotEmpty()) {
-                item("pg:rooms") { DMono(Msg.plane_heading_rooms.uppercase(), dcs.onSurfaceVariant, 11, Modifier.padding(start = 12.dp, top = 12.dp, bottom = 4.dp)) }
-                items(rooms, key = { "pgr:${it.id}" }) { r -> SectionRoom(r) { openRoom(r) } }
+                feed.item("pg:rooms") { KitHead(Msg.sidebar_crew_rooms, Modifier.padding(horizontal = Kit.side).padding(top = Kit.small), count = rooms.size) }
+                feed.group { rooms.forEach { r -> row("pgr:${r.id}", 48.dp) { SectionRoom(r) { openRoom(r) } } } }
             }
             for (s in ls) {
                 if (s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
-                item("pg:${s.id}") {
-                    Row(Modifier.fillMaxWidth().height(36.dp).clickable(enabled = s.fold) { if (s.toggle == "page-older") pageFolds[p.key + "/older"] = !older else pageFolds[p.key + "/done"] = !done }.padding(start = 12.dp, top = 6.dp).testTag("project.page.${s.id}"), verticalAlignment = Alignment.CenterVertically) {
-                        if (s.fold) { Icon(if (s.open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)) }
-                        DMono(Tr.t(s.title).uppercase(), dcs.onSurfaceVariant, 11)
-                    }
+                feed.item("pg:${s.id}") {
+                    KitHead(Tr.t(s.title), Modifier.padding(horizontal = Kit.side).padding(top = Kit.small).clip(dShape).clickable(enabled = s.fold) { if (s.toggle == "page-older") pageFolds[p.key + "/older"] = !older else pageFolds[p.key + "/done"] = !done }.testTag("project.page.${s.id}"), open = if (s.fold) s.open else null)
                 }
-                items(s.rows, key = { "pgt:${s.id}:${it.id}" }) { r -> val room = r.swarmRoom; SectionThread(r, openThread = open) { if (room != null) openSwarm(room) else open(it) } }
+                feed.group { s.rows.forEach { r -> row("pgt:${s.id}:${r.id}", 48.dp) { val room = r.swarmRoom; SectionThread(r, openThread = open) { if (room != null) openSwarm(room) else open(it) } } } }
             }
-            if (ls.all { it.rows.isEmpty() && it.count == 0 }) item("pg:none") { DMono(Msg.android_threads_none, dfaint, 12, Modifier.padding(16.dp)) }
+            if (ls.all { it.rows.isEmpty() && it.count == 0 }) feed.item("pg:none") { DText(Msg.android_threads_none, Kit.dim, 15, Modifier.padding(horizontal = Kit.side + Kit.gutter, vertical = Kit.gutter)) }
             // under the threads, as the desktop's project page: its README (when it has one) and its goal and notes, folded, read-only
             notesOf?.let { pr ->
-                if (readme != null) item("pg:readme") { ProjectNote(Msg.gpui_readme.uppercase(), "readme", "", project = pr.id) { readme } }
-                if (DataClient.has("projecthome")) item("pg:goal") { ProjectNote(Msg.gpui_goal_notes, "goal", Msg.gpui_no_goal_yet_ask_an, project = pr.id) { DataClient.projectIntent(pr.id) } }
+                feed.item("pg:notes.gap") { Spacer(Modifier.height(Kit.gutter)) }
+                feed.group {
+                    if (readme != null) row("pg:readme") { ProjectNote(Msg.gpui_readme, "readme", "", project = pr.id) { readme } }
+                    if (DataClient.has("projecthome")) row("pg:goal") { ProjectNote(Msg.android_project_notes, "goal", Msg.gpui_no_goal_yet_ask_an, project = pr.id) { DataClient.projectIntent(pr.id) } }
+                }
             }
         }
+        LazyColumn(Modifier.fillMaxSize().testTag("project.page"), contentPadding = PaddingValues(bottom = Kit.large)) { kitFeed(feed) }
     }
 }

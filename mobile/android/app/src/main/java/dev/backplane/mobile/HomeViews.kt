@@ -322,24 +322,24 @@ private fun ThreadRow(t: DThread, onClick: () -> Unit, depth: Int = 0, kids: Int
         .pointerInput(t.id) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); DataClient.prefetch(t.id, touch = true) } }
         .combinedClickable(onClick = onClick, onLongClick = { menu = true }).padding(start = (8 + 16 * depth.coerceAtMost(4)).dp, end = 12.dp).alpha(if (t.mark?.away == true) .5f else if (t.settled) .55f else 1f).testTag("row.${t.id}"), verticalAlignment = Alignment.Top) {
         Box(Modifier.width(22.dp).height(36.dp).then(if (kids > 0) Modifier.clickable(onClick = toggle).testTag("row.kids.${t.id}") else Modifier), contentAlignment = Alignment.Center) {
-            if (kids > 0) Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, if (open) Msg.android_kids_hide(kids) else Msg.android_kids_show(kids), tint = dfaint, modifier = Modifier.size(16.dp))
+            if (kids > 0) Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, if (open) Msg.android_kids_hide(kids) else Msg.android_kids_show(kids), tint = Kit.dim, modifier = Modifier.size(16.dp))
         }
         Box(Modifier.padding(top = 14.dp)) { StatusDot(t) }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (t.pinned) { Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = dcs.primary, modifier = Modifier.size(11.dp)); Spacer(Modifier.width(5.dp)) }
+                if (t.pinned) { Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = Kit.accent, modifier = Modifier.size(11.dp)); Spacer(Modifier.width(5.dp)) }
                 if (t.provider.isNotEmpty()) { ProviderMark(t.provider, 12.dp); Spacer(Modifier.width(6.dp)) }
-                Text(streamed(t.title.ifEmpty { Msg.thread_new }), color = dcs.onSurface, fontSize = 15.sp, fontFamily = BpUi, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(streamed(t.title.ifEmpty { Msg.thread_new }), color = Kit.text, fontSize = 16.sp, fontFamily = BpUi, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (t.preview.isNotEmpty()) Text(streamed(t.preview.replace("**", "").replace("`", "")), color = dfaint, fontSize = 13.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (t.preview.isNotEmpty()) Text(streamed(t.preview.replace("**", "").replace("`", "")), color = Kit.dim, fontSize = 14.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(8.dp))
         Row(Modifier.padding(top = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (kids > 0 && !open) { DMono("$kids", dfaint, 11, Modifier.testTag("row.kidcount.${t.id}")); Spacer(Modifier.width(6.dp)) }
-            if (t.waiting > 0) { DMono("${t.waiting}", dcs.error, 11, bold = true); Spacer(Modifier.width(6.dp)) }
+            if (kids > 0 && !open) { DText("$kids", Kit.dim, 13, Modifier.testTag("row.kidcount.${t.id}")); Spacer(Modifier.width(6.dp)) }
+            if (t.waiting > 0) { DText("${t.waiting}", Kit.bad, 13, bold = true); Spacer(Modifier.width(6.dp)) }
             MarkText(t.mark, "row.mark.${t.id}")
-            DMono(dAgo(t.updatedAt), dfaint)
+            DText(dAgo(t.updatedAt), Kit.dim, 13)
         }
     }
 }
@@ -652,10 +652,10 @@ private fun KitFeed.bench(bench: List<DSection>, door: HomeDoor) {
 /** The uberbot, the other bots and the rooms, each bot with the threads it owns under it. */
 private fun KitFeed.crew(bub: DataClient.Bot?, bots: List<DataClient.Bot>, rooms: List<DataClient.Room>, botNeeds: (DataClient.Bot) -> Boolean, workAll: Set<String>, setWorkAll: (Set<String>) -> Unit, door: HomeDoor) {
     if (bub != null) group { row("crew.bub") { BotRow(bub, botNeeds(bub), door) }; botWork(bub, workAll, setWorkAll, door.open) }
-    item("crew.bots.head") { Box(Modifier.padding(horizontal = Kit.side).padding(top = Kit.small)) { KitHead(Msg.plane_heading_bots, count = bots.size, action = Msg.bots_new, actionTag = "home.crew.new") { door.newThread(DataClient.CHATS) } } }
+    item("crew.bots.head") { Box(Modifier.padding(horizontal = Kit.side).padding(top = Kit.small)) { KitHead(Msg.sidebar_crew_bots, count = bots.size, action = Msg.bots_new, actionTag = "home.crew.new") { door.newThread(DataClient.CHATS) } } }
     if (bots.isNotEmpty()) group { for (b in bots) { row("cb:${b.id}", 60.dp) { BotRow(b, botNeeds(b), door) }; botWork(b, workAll, setWorkAll, door.open) } }
     if (rooms.isNotEmpty()) {
-        item("crew.rooms.head") { Box(Modifier.padding(horizontal = Kit.side).padding(top = Kit.small)) { KitHead(Msg.plane_heading_rooms, count = rooms.size) } }
+        item("crew.rooms.head") { Box(Modifier.padding(horizontal = Kit.side).padding(top = Kit.small)) { KitHead(Msg.sidebar_crew_rooms, count = rooms.size) } }
         group { rooms.forEach { r -> row("cr:${r.id}", 48.dp) { Box(Modifier.testTag("side.#${r.name}")) { SectionRoom(r, 16, if (r.delete) ({ door.roomMenu(r) }) else null) { door.room(r) } } } } }
     }
     if (bub == null && bots.isEmpty() && rooms.isEmpty()) group { row("crew.empty") {
