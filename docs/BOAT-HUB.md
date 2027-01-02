@@ -42,7 +42,8 @@ The always-on push (docs/ALWAYS-ON.md, D1-D10) made the move a single press with
     left alone, and the move fails.
   - Each move has a name, which all its calls carry (`of`) and `home.have {begin}` announces. Calls of an earlier move that
     come late change nothing, nor do those of one that was taken back; both are on disk, so a restart forgets neither. Within a move the calls are
-    numbered (`seq`): a piece that arrives once more after later ones of its file is not written.
+    numbered (`seq`): a piece that arrives once more after later ones of its file is not written. From `home.finish` on
+    nothing that the move still says is taken.
   - After a failed move the secrets that wait are removed (`home.drop`), after a cancelled one (Cancel in Settings, Machines; `home.move.cancel`) the
     files too. What the other machine has not confirmed yet stays in `home-move-sent.json` and is asked for again each minute. A sender that is never
     heard of again: secrets go after a day, files after a week. An older receiver cannot do this: what it was sent stays, and the failure says so.

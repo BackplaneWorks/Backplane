@@ -207,12 +207,34 @@ async fn bring(h: &Arc<Hub>, rel: &str, b: &[u8]) { let r = serve(h, "L", "home.
     say("home.have", begin.clone()).await;
     say("home.file", piece(2, "mail/a", 0, "abc")).await; say("home.file", piece(3, "mail/a", 3, "def")).await;
     say("home.file", piece(4, "mail/b", 0, "old")).await; let gone = json!({"files": ["home/mail/b"], "seq": 5}); say("home.drop", gone.clone()).await; say("home.file", piece(6, "mail/b", 0, "new")).await;
-    let repeat = async || { say("home.have", begin.clone()).await; say("home.file", piece(2, "mail/a", 0, "abc")).await; say("home.file", piece(4, "mail/b", 0, "old")).await; say("home.drop", gone.clone()).await };
+    // (of files that were not there, the one piece there is)
+    let new = [piece(7, "mail/c", 0, "new"), piece(8, "secrets/hooks/n", 0, "new")]; for p in &new { say("home.file", p.clone()).await }
     let at = |f: &str| std::fs::read(home.join(f)).unwrap();
-    repeat().await; homecopy::place(b, "L", "mv", 3).unwrap(); assert_eq!((at("mail/a"), at("mail/b")), (b"abcdef".to_vec(), b"new".to_vec()));
-    // after the finish, before the sender has seen that it holds
-    repeat().await; assert_eq!((at("mail/a"), at("home-move-before/home/mail/a")), (b"abcdef".to_vec(), b"own".to_vec()));
+    for p in [begin.clone(), gone.clone()] { say(if p["begin"] == true { "home.have" } else { "home.drop" }, p).await } for p in [piece(2, "mail/a", 0, "abc"), piece(4, "mail/b", 0, "old")].iter().chain(&new) { say("home.file", p.clone()).await }
+    homecopy::place(b, "L", "mv", 3).unwrap(); assert_eq!((at("mail/a"), at("mail/b"), at("mail/c")), (b"abcdef".to_vec(), b"new".to_vec(), b"new".to_vec()));
+    // after the finish, before the sender has seen that it holds; then once more with what this hub knew only in memory gone
+    let after = async || {
+        say("home.have", begin.clone()).await; say("home.drop", gone.clone()).await;
+        for (m, p) in new.iter().cloned().chain([piece(2, "mail/a", 0, "abc"), piece(4, "mail/b", 0, "old")]).map(|p| ("home.file", p)).chain([("home.secret", json!({"name": "late", "value": "v"}))]) { let mut p = p; p["of"] = json!("mv"); let r = serve(b, "L", m, &p).await; assert_eq!(r["ok"], false, "{m}: {r}") }
+        for f in ["mail/a", "mail/b", "mail/c", "secrets/hooks/n"] { assert!(waits_there(&two, &format!("home/{f}")).is_none(), "{f} waits again") }
+        assert_eq!((at("mail/a"), at("home-move-before/home/mail/a")), (b"abcdef".to_vec(), b"own".to_vec()));
+    };
+    after().await; b.home_move.copy.forget_calls(); b.home_move.over.lock().unwrap().clear(); after().await;
     homecopy::take_back(b, "L", 3).unwrap(); assert_eq!((at("mail/a"), at("mail/b")), (b"own".to_vec(), b"own".to_vec()), "it can still be taken back");
+    for f in ["mail/c", "secrets/hooks/n"] { assert!(!home.join(f).exists(), "{f} was not there before") }
+    // one that holds brings nothing more either
+    for (of, seq) in [("mv2", 20)] { for (m, mut p) in [("home.have", json!({"begin": true, "fresh": true})), ("home.file", piece(seq, "mail/c", 0, "new"))] { p["of"] = json!(of); assert_eq!(serve(b, "L", m, &p).await["ok"], true) } }
+    homecopy::place(b, "L", "mv2", 4).unwrap(); for _ in 0..2 { assert_eq!(serve(b, "L", "home.drop", &json!({"kept": true, "of": "mv2"})).await["ok"], true) }
+    let mut p = piece(20, "mail/c", 0, "new"); p["of"] = json!("mv2"); assert_eq!(serve(b, "L", "home.file", &p).await["ok"], false); assert!(waits_there(&two, "home/mail/c").is_none());
+}
+/// A sender from before this names no move and never says that one holds: its next move brings all it has, and a late piece of it is no harm.
+#[tokio::test(flavor = "multi_thread")] async fn two_moves_of_an_older_sender_one_after_the_other() {
+    let two = Two::new("older").await; let (b, home) = (&two.b.hub, &two.b.home); let at = |f: &str| std::fs::read(home.join(f)).unwrap();
+    for (n, t) in [(1, b"one"), (2, b"two")] { for f in ["mail/a", "mail/b"] { bring(b, f, t).await } homecopy::place(b, "L", "", n).unwrap(); assert_eq!((at("mail/a"), at("mail/b")), (t.to_vec(), t.to_vec())); }
+    homecopy::take_back(b, "L", 2).unwrap(); assert_eq!(at("mail/a"), b"one", "back to what the move before brought");
+    bring(b, "mail/d", b"new").await; homecopy::place(b, "L", "", 3).unwrap(); bring(b, "mail/d", b"new").await; homecopy::take_back(b, "L", 3).unwrap(); assert!(!home.join("mail/d").exists());
+    // a day after one, in the middle of the next
+    homecopy::place(b, "L", "", 4).unwrap(); bring(b, "mail/e", b"next").await; homecopy::sweep(b, now_s() + 86_400 + 30); homecopy::place(b, "L", "", 5).unwrap(); assert_eq!(at("mail/e"), b"next");
 }
 /// A folder or a link where a file is to go stays what it is, and the move says so at once.
 #[tokio::test(flavor = "multi_thread")] async fn a_folder_in_the_place_of_a_file_is_not_touched() {

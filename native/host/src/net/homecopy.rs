@@ -112,6 +112,7 @@ impl Copying {
         #[cfg(not(test))] self.quiet.store(QUIET[n].as_millis() as u64, SeqCst);
     }
     pub fn id(&self) -> String { self.id.lock().unwrap().clone() }
+    #[cfg(test)] pub fn forget_calls(&self) { self.last.lock().unwrap().clear() }
     pub fn next(&self) -> u64 { self.seq.fetch_add(1, SeqCst) + 1 }
     fn last_of(&self, key: &str, f: &str) -> Arc<Mutex<u64>> { self.last.lock().unwrap().entry(format!("{key}/{f}")).or_default().clone() }
     pub fn answered(&self) { *self.heard.lock().unwrap() = Instant::now(); }
@@ -559,9 +560,12 @@ fn claim(hub: &Hub, key: &str, of: &str, fresh: bool) -> Result<(), String> {
     if !was.is_empty() { super::homelog::end(hub, &was); o.past.push(was); let n = o.past.len().saturating_sub(64); o.past.drain(..n); }
     o.t = now_ms() / 1000; own(home, key, &o)
 }
+/// Whether what this move brought is being put in place, or is: nothing that it still says changes what waits. On disk, so after a restart too.
+fn frozen(home: &Path, key: &str, of: &str) -> Result<bool, String> { Ok(!of.is_empty() && placed(home)?.is_some_and(|p| p.key == key && p.of == of)) }
 /// A call that brings something: only of the move that is going on. A sender that names none begins with what it brings.
 fn brings(hub: &Hub, key: &str, of: &str) -> Result<(), String> {
     let home = &hub.cfg.home; let mut o = owner(home, key)?; let now = now_ms() / 1000;
+    if frozen(home, key, of)? { return Err(super::homelog::OVER.into()) }
     if !o.goes(of) { if !of.is_empty() { return Err(super::homelog::OVER.into()) } claim(hub, key, of, false)?; o = owner(home, key)?; }
     if o.t + 60 < now { o.t = now; own(home, key, &o)? } Ok(())
 }
@@ -575,7 +579,7 @@ pub fn take_piece(hub: &Hub, link: &str, (of, seq): (&str, u64), root: &str, rel
     // (a sender that names no move is from before this: its first piece may end what an earlier move left)
     if of.is_empty() && off == 0 { let _g = hub.home_move.copy.brought.write().unwrap_or_else(|e| e.into_inner()); brings(hub, &key, of).map_err(no)?; }
     let _g = hub.home_move.copy.brought.read().unwrap_or_else(|e| e.into_inner());
-    if !owner(home, &key).map_err(no)?.goes(of) { return Err(no(super::homelog::OVER.into())) }
+    if !owner(home, &key).map_err(no)?.goes(of) || frozen(home, &key, of).map_err(no)? { return Err(no(super::homelog::OVER.into())) }
     // (a piece whose answer was lost and that arrives once more after the ones that follow it would cut the file short)
     let last = hub.home_move.copy.last_of(&key, &f); let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
     if seq < *last { return Ok(()) } *last = seq;
@@ -627,7 +631,8 @@ pub fn place(hub: &Hub, link: &str, of: &str, term: u64) -> Result<(), String> {
     let mut p = match placed(home)? {
         Some(p) if p.key == key && p.of == of && p.term == term && term > 0 && !p.back => { if p.done { return Ok(()) } p }
         // another move's: one that was in its place holds, one that stopped half way goes back
-        Some(mut p) => { if p.done && !p.back && !hub.home_move.copy.back_due.load(SeqCst) { settle_placed(home, &p)? } else { put_back(hub, &mut p)?; hub.home_move.copy.back_due.store(false, SeqCst) } Placed::default() }
+        // (what waits stays: a sender that names no move never says `kept`, and its next one waits in the same folder)
+        Some(mut p) => { if p.done && !p.back && !hub.home_move.copy.back_due.load(SeqCst) { forget_placed(home, &p)? } else { put_back(hub, &mut p)?; hub.home_move.copy.back_due.store(false, SeqCst) } Placed::default() }
         // (without a record nothing was put aside)
         None => { if let Err(e) = std::fs::remove_dir_all(home.join("home-move-before")) { if e.kind() != std::io::ErrorKind::NotFound { return Err(e.to_string()) } } Placed::default() }
     };
@@ -661,7 +666,7 @@ pub fn place(hub: &Hub, link: &str, of: &str, term: u64) -> Result<(), String> {
         if !here(&from) { continue } // (in its place already)
         let old = before_of(home, f);
         if *own && !here(&old) { shift(&to, &old)? }
-        shift(&from, &to)?;
+        shift(&from, &to)?; prune(&from, &stages(home));
     }
     for w in &come { if v::holds(gs(w, "name"), gs(w, "value")) != Some(true) { vault_put(gs(w, "name"), gs(w, "value"), gs(w, "purpose"), BY)? } }
     p.done = true; write_placed(home, &p)
@@ -675,7 +680,8 @@ fn put_back(hub: &Hub, p: &mut Placed) -> Result<(), String> {
         let (at, Some(real)) = (stage_of(home, &p.key, f), real_of(hub, f)) else { continue };
         let old = before_of(home, f);
         if *own { if here(&old) { if here(&real) { shift(&real, &at)? } shift(&old, &real)? } }
-        else if here(&real) && !here(&at) { shift(&real, &at)?; if let Some(top) = f.split_once('/').and_then(|(root, _)| root_dir(hub, root)) { prune(&real, &top) } }
+        // (once all was in place, what waits under that name came late and this is the move's)
+        else if here(&real) && (!here(&at) || p.done) { shift(&real, &at)?; if let Some(top) = f.split_once('/').and_then(|(root, _)| root_dir(hub, root)) { prune(&real, &top) } }
     }
     for (name, own) in &p.secrets {
         let Some(w) = waiting(&in_name(&p.key, name)) else { if v::made(&in_name(&p.key, name)).is_some() { return Err("the vault is locked".into()) } continue };
@@ -694,7 +700,7 @@ fn forget_placed(home: &Path, p: &Placed) -> Result<(), String> {
     gone(std::fs::remove_file(placed_path(home)))
 }
 /// The move holds: what it brought is this machine's.
-fn settle_placed(home: &Path, p: &Placed) -> Result<(), String> { clear_stage(home, &p.key, true, true)?; forget_placed(home, p) }
+fn settle_placed(home: &Path, p: &Placed) -> Result<(), String> { shut_in(home, &p.key, &p.of)?; clear_stage(home, &p.key, true, true)?; forget_placed(home, p) }
 /// Takes away what waits from that machine: the secrets, the files that are not secret, or both.
 fn clear_stage(home: &Path, key: &str, secrets: bool, files: bool) -> Result<usize, String> {
     use crate::settings::vault as v;
@@ -725,7 +731,7 @@ pub fn sweep(hub: &Hub, now: u64) {
     if !stages(home).exists() && !placed_path(home).exists() { return }
     let _g = hub.home_move.copy.brought.write().unwrap_or_else(|e| e.into_inner());
     let r = match placed(home) {
-        Ok(Some(mut p)) => if p.back || hub.home_move.copy.back_due.load(SeqCst) || !p.done && now > p.t + SECRETS_KEPT_S { put_back(hub, &mut p).inspect(|_| hub.home_move.copy.back_due.store(false, SeqCst)) } else if p.done && now > p.t + SECRETS_KEPT_S { settle_placed(home, &p) } else { Ok(()) },
+        Ok(Some(mut p)) => if p.back || hub.home_move.copy.back_due.load(SeqCst) || !p.done && now > p.t + SECRETS_KEPT_S { put_back(hub, &mut p).inspect(|_| hub.home_move.copy.back_due.store(false, SeqCst)) } else if p.done && now > p.t + SECRETS_KEPT_S { shut_in(home, &p.key, &p.of).and_then(|_| forget_placed(home, &p)) } else { Ok(()) },
         Ok(None) => Ok(()), Err(e) => Err(e),
     };
     if let Err(e) = r { eprintln!("backplane: home move: {e}"); return }
@@ -761,7 +767,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Val
         let _g = h.home_move.copy.brought.write().unwrap_or_else(|e| e.into_inner());
         // (said by a move that another has followed: what waits or is kept now is not its own. It is done all the same)
         let mine = placed(home)?.filter(|x| x.key == key && x.of == of);
-        if p["kept"] == true { if let Some(x) = mine { if x.back || !x.done { return Err("that move is not in its place here".into()) } settle_placed(home, &x)? } return Ok(json!({})) }
+        if p["kept"] == true { if let Some(x) = mine { if x.back || !x.done { return Err("that move is not in its place here".into()) } settle_placed(home, &x)? } shut_in(home, &key, of)?; return Ok(json!({})) }
         if owner(home, &key)?.of != of { return Ok(json!({"moot": true})) }
         let ends = p["secrets"] == true || p["all"] == true;
         if let Some(mut x) = mine {
@@ -770,7 +776,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Val
             // the sender takes a move back (`home.retire`, its lease term) before it asks for this; one that it did not take back holds
             else if ends && x.done { settle_placed(home, &x)? }
         }
-        let mut n = 0;
+        let mut n = 0; if !ends && frozen(home, &key, of)? { return Ok(json!({"moot": true})) }
         for f in list.iter().filter_map(Value::as_str) { if f.split_once('/').is_some_and(|(root, rel)| rel_ok(root, rel)) {
             let last = h.home_move.copy.last_of(&key, f); let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
             let seq = p["seq"].as_u64().unwrap_or(u64::MAX); if seq < *last { continue } if seq != u64::MAX { *last = seq }
