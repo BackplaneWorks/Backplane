@@ -189,7 +189,7 @@ const cliB = await client(hubB);
 const rpc = async (cli, params) => {
   const res = await cli.rpc('enterprise', params, 15000);
   assert.equal(res?.o?.ok, true, `enterprise rpc failed: ${JSON.stringify(res)}`);
-  return res.o;
+  return res.o.result;
 };
 
 try {
@@ -202,6 +202,7 @@ try {
   await rpc(cliA, { op: 'set_token', url: entUrl, org_slug: 'example-org', token: adminToken });
   const ovAdmin = await rpc(cliA, { op: 'teams.overview' });
   assert.equal(ovAdmin.state, 'ok');
+  assert.equal(ovAdmin.data.me.can_manage_team, true);
   assert.ok(ovAdmin.data.org.name.length > 0, 'org name populated');
   assert.equal(ovAdmin.data.members.state, 'ok');
   assert.ok(ovAdmin.data.members.items.length >= 1, 'admin sees members');
