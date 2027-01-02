@@ -63,6 +63,16 @@ pub struct Shell {
 }
 
 impl Shell {
+    /// An older hub has no shell RPC. Leave the menus in KiCad and skip
+    /// lease renewals until the editor changes. Keep real editor errors visible.
+    fn use_native_menus(&mut self, why: &str) -> bool {
+        if why != "unknown method" { return false } // i18n-ok: protocol error
+        self.live = false;
+        self.plain = true;
+        self.menu = None;
+        self.parts_asked = None;
+        true
+    }
     pub fn state(&self) -> Value {
         let mut v = self.infos.get(&format!("kicad.shell.{}", self.digest)).or_else(|| self.last.get(&self.digest)).cloned().unwrap_or(Value::Null);
         if let Some((w, at)) = &self.want { if at.elapsed() < Duration::from_millis(1500) { if let (Some(o), Some(w)) = (v.as_object_mut(), w.as_object()) { for (k, x) in w { o.insert(k.clone(), x.clone()); } } } }
@@ -377,15 +387,17 @@ pub fn replied(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) 
     let s = &mut app.screens.shell;
     if reply["ok"] != true {
         s.want = None;
+        let why = crate::hub::rpc_error(reply);
+        if s.use_native_menus(&why) { cx.notify(); return }
         // KiCad on its way into the pane: asked again soon, nothing to say to the person
         if !s.live {
-            // (a KiCad that cannot, a hub that will not: KiCad keeps its own menus and the Classic row over it, and the reason is said once)
-            let why = crate::hub::rpc_error(reply); let coming = why == "KiCad is not in this window";
+            // (a KiCad that cannot, a hub that will not: KiCad keeps its own menus, and the reason is said once)
+            let coming = why == "KiCad is not in this window";
             s.tries = s.tries.saturating_add(1);
             if !coming || s.tries > 100 { if !s.plain { s.plain = true; s.error = why; } cx.notify(); return }
             s.asked_at = Instant::now().checked_sub(LEASE_EVERY - Duration::from_millis(400)); let me = cx.entity(); cx.spawn(async move |_, cx| { cx.background_executor().timer(Duration::from_millis(450)).await; let _ = me.update(cx, |_, cx| cx.notify()); }).detach(); }
         else {
-            s.error = crate::hub::rpc_error(reply);
+            s.error = why;
             if let Some((_, _, t)) = &mut s.parts_asked && let Some(at) = Instant::now().checked_sub(PARTS_WAIT - Duration::from_secs(5)) { *t = (*t).min(at); }
             cx.notify();
         }
@@ -665,16 +677,27 @@ pub fn canvas_list(cx: &mut Context<Backplane>, window: &Window, light: bool, m:
         .child(anchored().position(m.at).child(list)).into_any_element()
 }
 
-/// The design on show, as a person calls it.
+/// The title and the project button name the same project on every page.
 fn shown_name(app: &Backplane) -> String {
-    let shown = if app.screens.shell.project.is_empty() { let v = &app.data["thread"]["viewer"]; crate::viewers::kicad_pane::project_of(&super::viewer::shown_key(v)).unwrap_or_default() } else { app.screens.shell.project.clone() };
-    if !shown.is_empty() { return std::path::Path::new(&shown).file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default() }
-    if let Some(p) = app.project_page.as_deref().and_then(|p| super::projects::find(&app.data, p)) {
-        let t = crate::string(p, "title"); if !t.is_empty() { return crate::streamer::project_shown(&t) }
+    let page = app.project_page.as_deref().and_then(|id| super::projects::find(&app.data, id));
+    let thread = &app.data["thread"];
+    let name = project_label(page, thread, &app.screens.shell.project);
+    if name.is_empty() { crate::string(thread, "title") } else { crate::streamer::project_shown(&name) }
+}
+
+fn project_label(page: Option<&Value>, thread: &Value, bound: &str) -> String {
+    let project = page.unwrap_or(&thread["project"]);
+    if let Some(title) = project["title"].as_str().filter(|t| !t.is_empty()) {
+        return title.to_owned();
     }
-    let proj = crate::string(&app.data["thread"]["project"], "title");
-    if !proj.is_empty() { return crate::streamer::project_shown(&proj) }
-    crate::string(&app.data["thread"], "title")
+    // Older hubs may omit the project title. A 3D key can end in an empty
+    // file component, in which case project_of returns the parent folder.
+    let viewer = &thread["viewer"];
+    let source = viewer["identity"]["source"]["name"].as_str().unwrap_or("");
+    let shown = if !bound.is_empty() { bound.to_owned() }
+        else if !source.is_empty() && matches!(viewer["open"].as_str(), Some("board" | "schematic" | "3d")) { source.to_owned() }
+        else { crate::viewers::kicad_pane::project_of(&super::viewer::shown_key(viewer)).unwrap_or_default() };
+    std::path::Path::new(&shown).file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default()
 }
 /// Under the menus: what is done to the whole design (and, when no viewer page is open yet, one-click openers for the thread/project's pages).
 pub fn tools(app: &mut Backplane, has_page: bool, cx: &mut Context<Backplane>) -> AnyElement {
@@ -1515,6 +1538,29 @@ fn press_tab(id: String, cx: &mut Context<Backplane>) -> impl Fn(&MouseDownEvent
 #[cfg(test)]
 mod tests {
     use super::*; use core::prelude::v1::test;
+    #[test] fn older_hubs_keep_native_menus_without_reporting_an_error() {
+        for live in [false, true] {
+            let mut shell = Shell { live, ..Default::default() };
+            assert!(!shell.use_native_menus("permission denied") && !shell.plain);
+            let reply = json!({"ok":false, "error":"unknown method"});
+            assert!(shell.use_native_menus(&crate::hub::rpc_error(&reply)));
+            assert!(!shell.live && shell.plain && shell.error.is_empty());
+            assert!(plain_in(true, false, false, shell.plain));
+            assert!(!plain_in(false, false, false, shell.plain));
+        }
+    }
+    #[test] fn project_title_survives_a_page_change_and_an_empty_model_path() {
+        let mut thread = json!({"project":{"title":"ecc83-pp"}, "viewer":{"open":"board","key":"0|/proj|ecc83-pp.kicad_pcb"}});
+        assert_eq!(project_label(None, &thread, "/proj/ecc83-pp.kicad_pro"), "ecc83-pp");
+        for page in ["3d", "schematic", "files", "review"] {
+            thread["viewer"] = json!({"open":page,"key":"2|/proj|"});
+            assert_eq!(project_label(None, &thread, ""), "ecc83-pp");
+        }
+        assert_eq!(project_label(Some(&json!({"title":"Other"})), &thread, ""), "Other");
+        thread["project"] = Value::Null;
+        thread["viewer"] = json!({"open":"3d","key":"2|/proj|","identity":{"source":{"name":"ecc83-pp.kicad_pcb"}}});
+        assert_eq!(project_label(None, &thread, ""), "ecc83-pp");
+    }
     #[test] fn every_menu_has_only_what_its_editor_can_run() {
         for k in ["PCB", "SCH", "PCB_3D", ""] { for (name, rows) in menus(k) {
             assert!(!rows.is_empty() && rows[0].0 != "-" && rows[rows.len() - 1].0 != "-", "{k} {name}");

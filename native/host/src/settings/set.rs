@@ -169,6 +169,20 @@ mod tests {
         let h = hub.rpc_for(m).unwrap(); h.call(hub, &Caller { gen: "1".into(), client: 1 }, &json!(5), m, &p).await.remove(0)
     }
 
+    /// A client hands its own shortcuts to a hub that has none yet: Ctrl+, somebody gave to the privacy switch stays there, though it is the
+    /// default of Settings now. A real double is still refused, and a key chosen for Settings is kept.
+    #[tokio::test(flavor = "multi_thread")] async fn a_key_chosen_before_settings_had_it_is_taken_in() {
+        for (mac, comma) in [(false, "ctrl-,"), (true, "super-,")] {
+            let dir = crate::plat::tmp::dir("keybinds-import"); let hub = start(&dir).await;
+            assert_eq!(call(&hub, "keybinds.list", json!({"compact": true})).await["result"]["initial"], true);
+            let r = call(&hub, "keybinds.set", json!({"import": {"streamer": comma, "new": "secondary-k"}, "mac": mac})).await; assert_eq!(r["result"]["saved"], true, "{r}");
+            let r = call(&hub, "keybinds.list", json!({"compact": true})).await; assert_eq!(r["result"]["overrides"], json!({"streamer": comma}), "{r}");
+            let dir = crate::plat::tmp::dir("keybinds-import-both"); let hub = start(&dir).await;
+            call(&hub, "keybinds.set", json!({"import": {"settings": comma, "streamer": comma}, "mac": mac})).await;
+            let r = call(&hub, "keybinds.list", json!({"compact": true})).await; assert_eq!(r["result"]["overrides"], json!({"settings": comma}), "{r}");
+        }
+    }
+
     // slim's `private` scenario: a client writes a turn's input; the JS hub logs it whole and sends it blank
     #[tokio::test(flavor = "multi_thread")] async fn a_turn_input_written_by_a_client_is_logged_whole_and_goes_out_blank() {
         let home = crate::plat::tmp::dir("set-input");

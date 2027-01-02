@@ -1697,6 +1697,12 @@ pub(super) fn solidcraft_full_tool(cx: &Context<Backplane>, full: bool) -> Tool 
     hint(tool, tip, "")
 }
 
+/// Classic header and editor controls. Studio has its own header, and only
+/// an actual full-screen editor needs the row with the exit control.
+fn editor_rows(shell: bool, screen: bool, popped: bool) -> (bool, bool) {
+    (!shell && !screen, !popped && (!shell || screen))
+}
+
 /// The panel (None while nothing is open). 520 px wide, between the thread and the rail.
 pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::ParseCache, light: bool, files_ui: &super::filesui::FilesUi, media: &super::media_copy::State, images: &super::images::Images, target: Option<&super::attach::Target>, thread: &Value, plot: &super::plot::Store, pv: &mut super::plotview::PlotView, split_pv: Option<[&mut super::plotview::PlotView; 2]>, studio: crate::viewers::studio::Pane, solid: Option<&Entity<crate::viewers::solid::SolidPage>>, browser: Option<&Entity<crate::viewers::browser::BrowserPage>>, editor: Option<&Entity<crate::viewers::kicad_pane::KicadPane>>, solidcraft: Option<&Entity<crate::viewers::solidcraft_pane::SolidCraftPane>>, update: Option<AnyElement>, review_panel: Option<AnyElement>, checks: &super::mgmt_checks::State, tile_menu: &super::tile_menu::State) -> AnyElement {
     let shared_scroll = review_panel.is_some();
@@ -1742,7 +1748,18 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
         let (popped, full) = (KICAD_POPPED.load(std::sync::atomic::Ordering::Relaxed), KICAD_FULL.load(std::sync::atomic::Ordering::Relaxed));
         let (screen, shell) = (KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed), SHELL.load(std::sync::atomic::Ordering::Relaxed));
         let this_plain = SHELL_PLAIN.load(std::sync::atomic::Ordering::Relaxed);
-        let strip = crate::viewers::kicad_pane::strip(cx, light, &e, checks, false, full, screen, |this: &mut Backplane, a, _, cx| this.kicad_strip_act(a, cx));
+        let (show_header, show_strip) = editor_rows(shell, screen, popped);
+        let strip = if show_strip {
+            Some(crate::viewers::kicad_pane::strip(cx, light, &e, checks, false, full, screen, |this: &mut Backplane, a, _, cx| this.kicad_strip_act(a, cx)))
+        } else if shell && this_plain && !popped {
+            // Native menus replace the controls, but keep decisions and notices reachable.
+            let urgent = crate::viewers::kicad_pane::urgent(light, &e, cx);
+            let notices = crate::viewers::kicad_pane::passing(light, &e, cx);
+            (urgent.is_some() || !notices.is_empty()).then(|| {
+                div().flex_none().w_full().flex().flex_wrap().items_center().gap_1()
+                    .children(urgent).children(notices).into_any_element()
+            })
+        } else { None };
         let e_frame = e.read(cx).tab();
         // Keep KiCad alive while the saved plot takes over the pane. Unsaved
         // graphics have no watched plot geometry yet.
@@ -1796,7 +1813,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
         } else { div().flex_1().min_h_0().child(e).into_any_element() };
         // the Boards menu (a project with several boards) stays where the viewer's bar has it; a pick moves KiCad to that board (boards::edit_due)
         let boards = crate::viewers::boards::picker(cx, light, viewer, &pv.boards);
-        div().size_full().flex().flex_col().when(!screen, |d| d.child(bar(light).child(super::pane_header::embedded_title(&e_frame, &viewer["identity"], light)).children(boards).child(a))).children(update).when(!popped && (!shell || this_plain), |d| d.child(strip)).children(launch.filter(|_| !shell || markup_open)).child(body).into_any_element()
+        div().size_full().flex().flex_col().when(show_header, |d| d.child(bar(light).child(super::pane_header::embedded_title(&e_frame, &viewer["identity"], light)).children(boards).child(a))).children(update).children(strip).children(launch.filter(|_| !shell || markup_open)).child(body).into_any_element()
     }
     else if early {
         let k = open;
@@ -1952,7 +1969,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
 /// window by ui.rs) fills the rest, so the pane's frame is known without building the page.
 /// Backplane's own editor interface is drawn round the page this frame (screens/shell.rs).
 pub static SHELL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// ... with a KiCad that keeps its own menus (not the fork, or the hub will not): the Classic row stays over it.
+/// ... with a KiCad that keeps its own menus (not the fork, or the hub will not): only actual notices need a row.
 pub static SHELL_PLAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn pane(cx: &mut Context<Backplane>, light: bool, thread: &Value, page: AnyElement) -> Option<AnyElement> {
     let (open, _) = pane_page(thread, false)?;
@@ -2207,6 +2224,14 @@ pub fn follow(tx: &tokio::sync::mpsc::Sender<Command>, thread: &Value) {
 
 #[cfg(test)]
 mod tests {
+    #[test] fn studio_has_no_spare_editor_row_or_false_exit_button() {
+        use super::editor_rows;
+        assert_eq!(editor_rows(true, false, false), (false, false));
+        assert_eq!(editor_rows(true, true, false), (false, true));
+        assert_eq!(editor_rows(false, true, false), (false, true));
+        assert_eq!(editor_rows(false, false, false), (true, true));
+        assert_eq!(editor_rows(false, false, true), (true, false));
+    }
     #[test] fn a_model_asked_for_waits_for_its_thread_once() {
         let mut held = std::collections::HashMap::from([("t1".to_string(), ("mech".to_string(), "/p/mech/a.step".to_string()))]);
         assert!(super::take_asked(&mut held, "t2").is_none());
