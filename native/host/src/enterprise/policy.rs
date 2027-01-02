@@ -2243,12 +2243,50 @@ impl PolicyState {
         if method == "project.home" && params["op"].as_str() == Some("intent") {
             return self.check_capability(Capability::BoardsWrite);
         }
+        // The same method carries both sign-in and privileged operations.
+        // Keep recovery reachable even if the current credentials are revoked.
+        if method == "enterprise" {
+            let op = params["op"].as_str().unwrap_or("status");
+            let capability = match op {
+                "status" | "policy" | "refresh" | "begin" | "finish" | "set_token"
+                | "cancel" | "sign_out" | "sync_now" | "autolink_unlink" | "autolink_reconnect" => return Ok(()),
+                // The member overview can include partial results. Its individual
+                // admin sections are filtered by the server.
+                "teams.me" | "teams.overview" | "teams.summary" | "teams.billing_status" => {
+                    return self.fail_closed_denial(None).map_or(Ok(()), Err);
+                }
+                "teams.org" | "teams.members" | "teams.list" | "teams.invitations"
+                | "teams.invite" | "teams.revoke_invitation" | "teams.set_role"
+                | "teams.set_status" | "teams.set_seat_tier" | "teams.remove_member" => Capability::AdminManage,
+                "teams.billing" => Capability::BillingManage,
+                "home.get" | "home.request" | "home.start" => Capability::ComputeVmUse,
+                "home.requests" => Capability::ComputeVmManage,
+                "libraries.get" | "libraries.sync" | "libraries.add_to_kicad" => Capability::PartsRead,
+                "libraries.use_model" => {
+                    self.check_capability(Capability::PartsRead)?;
+                    Capability::ToolsFilesWrite
+                }
+                "orders.list" | "orders.get" | "orders.events" | "orders.documents"
+                | "orders.download_document" | "orders.bom" => Capability::OrdersRead,
+                "orders.transition" if params["state"].as_str().map(str::trim) == Some("ordered") => {
+                    Capability::OrdersApprove
+                }
+                "orders.create" | "orders.transition" | "orders.issue" => Capability::OrdersWrite,
+                _ => return Err(PolicyDenial {
+                    capability: None,
+                    source: ResolutionSource::PolicyUnavailable,
+                    seat_tier: self.resolved().map(|p| p.seat_tier),
+                    code: "enterprise_unknown_operation",
+                    message: "This Enterprise action is unavailable in this version.".into(),
+                }),
+            };
+            return self.check_capability(capability);
+        }
         // Always permit Enterprise lifecycle, views, and passive session management.
         if method.starts_with("view.")
             || matches!(
                 method,
-                "enterprise"
-                    | "enterprise.view"
+                "enterprise.view"
                     | "enterprise.act"
                     | "subscribe"
                     | "unsubscribe"
@@ -3479,6 +3517,33 @@ mod tests {
     }
 
     #[test]
+    fn enterprise_actions_require_their_own_permissions() {
+        let me = parse_me_hints(&json!({
+            "role": "engineer",
+            "effectiveCapabilities": ["orders.write", "parts.read"]
+        })).unwrap();
+        let st = PolicyState::Active(resolve_policy(Some(&me), None, 1000));
+        let check = |op: &str| st.check_rpc("enterprise", &json!({"op": op}));
+        assert!(check("teams.overview").is_ok());
+        assert!(check("libraries.get").is_ok());
+        assert!(check("orders.create").is_ok());
+        assert!(check("orders.unknown").is_err());
+        for (op, cap) in [
+            ("teams.set_seat_tier", Capability::AdminManage),
+            ("home.start", Capability::ComputeVmUse),
+            ("orders.documents", Capability::OrdersRead),
+            ("libraries.use_model", Capability::ToolsFilesWrite),
+        ] {
+            assert_eq!(check(op).unwrap_err().capability, Some(cap));
+        }
+        let transition = |state: &str| st.check_rpc("enterprise", &json!({
+            "op": "orders.transition", "state": state
+        }));
+        assert!(transition("pending_approval").is_ok());
+        assert_eq!(transition(" ordered ").unwrap_err().capability, Some(Capability::OrdersApprove));
+    }
+
+    #[test]
     fn malformed_policy_and_revoked_session_fail_closed() {
         assert!(parse_policy_response("not json").is_err());
         assert!(parse_policy_response(r#"{"seatTier":"bogus"}"#).is_err());
@@ -3503,6 +3568,9 @@ mod tests {
             }
             assert!(state.check_permission_prompt("Read", &json!({})).is_err());
             // Auth/lifecycle RPCs still allowed so user can sign out or re-sign-in.
+            for op in ["teams.invite", "home.start", "libraries.use_model", "orders.create"] {
+                assert!(state.check_rpc("enterprise", &json!({"op": op})).is_err());
+            }
             assert!(state.check_rpc("enterprise", &json!({"op": "sign_out"})).is_ok());
             assert!(state.check_rpc("enterprise.act", &json!({"action": "enterprise-logout"})).is_ok());
         }
