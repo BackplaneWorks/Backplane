@@ -1105,6 +1105,16 @@ pub fn resolve_policy(
             )
         };
 
+        // The two requests can straddle a permission change. Require both
+        // snapshots to grant access until the next consistent refresh.
+        if allowed && me.and_then(|m| m.effective_capabilities.as_ref())
+            .is_some_and(|caps| !caps.contains(&cap))
+        {
+            allowed = false;
+            source = ResolutionSource::PolicyUnavailable;
+            explanation = "Account permissions changed. Refresh Enterprise to check access.".into();
+        }
+
         // Token scope narrowing (never widens).
         if allowed && !scope_allows(scopes, cap) {
             allowed = false;
@@ -2935,24 +2945,22 @@ pub fn set_active(home: &Path, mut policy: ResolvedPolicy) -> PolicyTransition {
 
 /// Immediately fail closed on token revocation/expiry (`401`/`403`), purging any cached policy.
 pub fn set_revoked(home: &Path, reason: impl Into<String>) {
-    let key = home_key(home);
-    let mut pending = PENDING_CACHE.lock().unwrap();
-    pending.remove(&key);
-    remove_cache(home);
-    store()
-        .write()
-        .unwrap()
-        .insert(key, PolicyState::Revoked { reason: reason.into() });
-    finish_initial_sync(home);
+    invalidate(home, PolicyState::Revoked { reason: reason.into() });
 }
 
 /// Immediately fail closed on malformed/corrupted policy payload.
 pub fn set_invalid(home: &Path, reason: impl Into<String>) {
+    invalidate(home, PolicyState::Invalid { reason: reason.into() });
+}
+
+// An offline restart must not restore grants superseded by a bad response.
+// Cancel delayed writes too, or a later retry can recreate the old cache.
+fn invalidate(home: &Path, state: PolicyState) {
     let key = home_key(home);
-    store()
-        .write()
-        .unwrap()
-        .insert(key, PolicyState::Invalid { reason: reason.into() });
+    let mut pending = PENDING_CACHE.lock().unwrap();
+    pending.remove(&key);
+    store().write().unwrap().insert(key, state);
+    remove_cache(home);
     finish_initial_sync(home);
 }
 
@@ -2989,6 +2997,12 @@ pub fn state_for(home: &Path) -> PolicyState {
         return PolicyState::Unenrolled;
     }
     let key = home_key(home);
+    if let Some(st) = store().read().unwrap().get(&key).cloned() {
+        return st;
+    }
+    // Serialize cold reads with replacement and removal. Another sync may
+    // have installed a more restrictive policy while we waited.
+    let _cache_guard = PENDING_CACHE.lock().unwrap();
     if let Some(st) = store().read().unwrap().get(&key).cloned() {
         return st;
     }
@@ -3423,6 +3437,45 @@ mod tests {
                 assert_eq!(err.code, "enterprise_seat_tier_blocked", "cap {cap:?}");
             }
         }
+    }
+
+    #[test]
+    fn capability_snapshots_must_agree_before_granting_access() {
+        let resp = parse_policy_response(&sample_policy_json().to_string()).unwrap();
+        let me = parse_me_hints(&json!({
+            "effectiveCapabilities": ["ai.llm.use", "parts.write"]
+        })).unwrap();
+        let st = PolicyState::Active(resolve_policy(Some(&me), Some(&resp), 1000));
+        assert!(st.check_capability(Capability::AiLlmUse).is_ok());
+        assert!(st.check_capability(Capability::PartsWrite).is_err());
+        let denied = st.check_capability(Capability::AiModelsHighEffort).unwrap_err();
+        assert_eq!(denied.source, ResolutionSource::PolicyUnavailable);
+        let empty = parse_me_hints(&json!({"effectiveCapabilities": []})).unwrap();
+        let restricted = resolve_policy(Some(&empty), Some(&resp), 2000);
+        assert!(restricted.effective.allowed_capabilities.is_empty());
+    }
+
+    #[test]
+    fn invalid_policy_survives_offline_restart_without_restoring_grants() {
+        let dir = crate::plat::tmp::dir("pol-invalid");
+        set_for_test(&dir, &[]);
+        let file = cache_path(&dir);
+        assert!(file.exists());
+        set_invalid(&dir, "malformed policy");
+        assert!(!file.exists());
+        store().write().unwrap().remove(&home_key(&dir));
+        assert!(matches!(state_for(&dir), PolicyState::Unverified { .. }));
+        assert!(check_capability(&dir, Capability::AiLlmUse).is_err());
+
+        std::fs::create_dir(&file).unwrap();
+        set_active(&dir, resolve_policy(None, None, 1000));
+        std::fs::remove_dir(&file).unwrap();
+        set_invalid(&dir, "malformed policy");
+        retry_cache(&dir);
+        assert!(!file.exists());
+        set_active(&dir, resolve_policy(None, None, 2000));
+        assert!(check_capability(&dir, Capability::AiLlmUse).is_ok());
+        clear(&dir);
     }
 
     #[test]
