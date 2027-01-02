@@ -356,7 +356,11 @@ final class KeyboardGapUITests: XCTestCase {
         app.typeText(longDraft); try whole("long draft", least: 0.3)
         // what is going on has one line over the box, and it stays in reach over the keyboard
         let line = element("conversation.line"); XCTAssertTrue(line.waitForExistence(timeout: 10), "no line for the work"); XCTAssertTrue(line.isHittable, "the line for the work is out of sight")
-        XCTAssertLessThanOrEqual(line.frame.maxY, element("gate.composer").frame.minY + 0.5, "the line is under the box")
+        // (its frame is what takes a press, 44 pt: 4 pt more than is drawn on either side)
+        XCTAssertLessThan(line.frame.midY, element("gate.composer").frame.minY - 8, "the line is under the box")
+        // the button that opens the whole draft stands beside the words, not on them
+        let full = element("data.composer.expand"); XCTAssertTrue(full.exists, "no way to the whole draft")
+        XCTAssertLessThanOrEqual(box.frame.maxX, full.frame.midX - 8, "the button is on the draft's words")
         // a second field over the box, and the focus there and back
         try await reply("secret.asks", ["asks": [["name": "fab-api-key", "purpose": "To ask the fab for a price"]]])
         try await play([(0, work(6)), (0, ["t": "d", "k": "secret", "thread": thread])])

@@ -27,6 +27,7 @@ struct ConversationDock: View {
                 plus
                 if let model { model }
                 field
+                    .padding(.trailing, expand == nil ? 0 : 26) // the button's corner: no word goes under it
                     .padding(.horizontal, Kit.Space.tight).padding(.vertical, fills ? -ComposerShape.pad : 7)
                     .frame(maxWidth: .infinity, minHeight: ComposerShape.item, alignment: .leading)
                     .overlay(alignment: .topTrailing) { if let expand { expandButton(expand) } }
