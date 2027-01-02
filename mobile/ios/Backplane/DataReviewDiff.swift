@@ -488,6 +488,7 @@ struct DataReviewDiff: View {
         .buttonStyle(.plain).accessibilityIdentifier("data.diff.fold.\(fi).\(x.from)")
     }
 
+    /// A code line keeps the height of its text: a 44 pt row would show under half the lines. The press area is 44 pt wide.
     /// One row in one column: the staged bar, the old and new numbers (a tap picks the line), the sign, the coloured text, wrapping; then its comments.
     @ViewBuilder private func unifiedRow(_ p: ReviewModel.Page, _ fi: Int, _ f: ReviewModel.File, _ ri: Int, _ w: CGFloat) -> some View {
         let r = f.lines[ri]
@@ -501,7 +502,7 @@ struct DataReviewDiff: View {
                     HStack(spacing: 0) {
                         number(r.o, w, r.k, on)
                         number(r.n, w, r.k, on)
-                    }.frame(minWidth: Kit.touch, minHeight: Kit.touch, maxHeight: .infinity, alignment: .topTrailing).background(numberFill(r.k, on)).contentShape(Rectangle())
+                    }.frame(minWidth: Kit.touch, maxHeight: .infinity, alignment: .topTrailing).background(numberFill(r.k, on)).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityLabel(Tr.k("gpui.c.dv.lines.picked")).accessibilityValue(r.n.isEmpty ? r.o : r.n).accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier("data.diff.line.\(fi).\(ri)")
@@ -536,7 +537,7 @@ struct DataReviewDiff: View {
             HStack(alignment: .top, spacing: 0) {
                 Rectangle().fill(r.s ? BackplaneDesign.ok : Color.clear).frame(width: 3)
                 Button { tap(f, ri) } label: {
-                    number(old ? r.o : r.n, w, r.k, on).frame(minWidth: Kit.touch, minHeight: Kit.touch, maxHeight: .infinity, alignment: .topTrailing).background(numberFill(r.k, on)).contentShape(Rectangle())
+                    number(old ? r.o : r.n, w, r.k, on).frame(minWidth: Kit.touch, maxHeight: .infinity, alignment: .topTrailing).background(numberFill(r.k, on)).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityLabel(Tr.k("gpui.c.dv.lines.picked")).accessibilityValue(old ? r.o : r.n).accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier("data.diff.line.\(fi).\(ri)." + (old ? "o" : "n"))
