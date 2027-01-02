@@ -869,6 +869,7 @@ home.phone.start = Add a project to start.
 home.phone.pick = Pick a thread, or start one in a project.
 home.pair = Pair with a hub to start.
 home.no.results = No project matches.
+home.project.open = Open {project}
 picker.back = Back to projects
 terminal.input = Terminal input
 terminal.unpin = Unpin it back into the chat

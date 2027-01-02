@@ -30,10 +30,11 @@ internal val bpLight = BpTokens(
     text = Color(0xFF1B1D21), dim = Color(0xFF5B6068), faint = Color(0xFF72777F),
     accent = Color(0xFF1F6FD1), onAccent = Color(0xFFFFFFFF), ok = Color(0xFF1C8550), warn = Color(0xFF9A6700), bad = Color(0xFFC93434),
 )
+// Dark is the desktop's Workbench (themes/cockpit.json), its look when no theme is chosen.
 internal val bpDark = BpTokens(
-    bg = Color(0xFF0D0F12), panel = Color(0xFF13161B), raise = Color(0xFF1A1E25), line = Color(0xFF262B34),
-    text = Color(0xFFD9DDE4), dim = Color(0xFF8A93A3), faint = Color(0xFF5C6473),
-    accent = Color(0xFF5FB3FF), onAccent = Color(0xFF06121F), ok = Color(0xFF58C28A), warn = Color(0xFFE3B341), bad = Color(0xFFF06A6A),
+    bg = Color(0xFF000000), panel = Color(0xFF0D0E10), raise = Color(0xFF181A1D), line = Color(0xFF25272C),
+    text = Color(0xFFECEDEE), dim = Color(0xFFA6AAB0), faint = Color(0xFF8A8F98),
+    accent = Color(0xFFFF6A00), onAccent = Color(0xFF190800), ok = Color(0xFF58C28A), warn = Color(0xFFE3B341), bad = Color(0xFFF06A6A),
 )
 
 // Wallpaper colours must not make ordinary thread controls look like errors.

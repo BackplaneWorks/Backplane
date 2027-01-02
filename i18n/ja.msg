@@ -889,6 +889,7 @@ home.phone.start = プロジェクトを追加してください。
 home.phone.pick = スレッドを選ぶか、プロジェクト内で作成してください。
 home.pair = ハブとペアリングしてください。
 home.no.results = 一致するプロジェクトはありません
+home.project.open = {project}を開く
 picker.back = プロジェクトに戻る
 terminal.input = ターミナル入力
 terminal.unpin = ピンを外してチャットに戻す
