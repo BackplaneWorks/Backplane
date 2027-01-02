@@ -330,8 +330,10 @@ impl RpcHandler for GitRpc {
                     let title = { let m = hub.model().await; m.threads.get(&thread).map(|t| t.title.clone()).unwrap_or_default() };
                     let message = match p.get("message").and_then(Value::as_str) { Some(m) if !m.is_empty() => m.to_string(), _ => if action == "init" { "start".into() } else if title.is_empty() { "Backplane: changes from this thread".into() } else { title } };
                     let warning = others::unfinished(hub, &thread, &cwd, &action).await;
+                    // (a bot's folder: its threads' folders stay out of its first commit too)
+                    let bots = action == "init" && std::path::Path::new(&cwd).parent() == Some(crate::bots::relocate::root(&hub.cfg.home).as_path());
                     let (c, a) = (cwd.clone(), action.clone());
-                    let r = reach::apart(&cwd, move || async move { git::act(&c, &a, &message, "", "").await }).await.unwrap_or_else(|s| format!("error: {s}"));
+                    let r = reach::apart(&cwd, move || async move { if bots { git::init_without(&c, crate::bots::own::THREADS).await } else { git::act(&c, &a, &message, "", "").await } }).await.unwrap_or_else(|s| format!("error: {s}"));
                     note(hub, &thread, if git::failed(&r) { "error" } else { "info" }, &format!("{action}{}{}", if r.is_empty() { String::new() } else { format!(": {}", r.trim()) }, if r.starts_with("commit: ") && !r.starts_with("commit: nothing to commit") { &warning } else { "" })).await;
                     // GitJob.text.pr: a pull request just opened gets its parts change, after the answer's note
                     if !git::failed(&r) && git::last_line(&r).starts_with("pr: http") {

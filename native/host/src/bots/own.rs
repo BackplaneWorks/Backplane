@@ -43,6 +43,25 @@ pub fn leave_marker(dir: &std::path::Path) {
     if !held.is_ok_and(|o| o.status.success() && o.stdout.is_empty()) { return }
     if let Err(e) = crate::files::syncsafe::keep_line_out_of_git(&dir.join(".git"), &line) { eprintln!("bots: {}: {MARKER} could not be left out of its changes: {e}", dir.display()) }
 }
+/// Whether an entry of the index (`git ls-files -s`) is a thread's folder (a repository git holds as one entry) or a file in one.
+fn of_a_thread(mode: &[u8], path: &[u8]) -> bool {
+    let Some(p) = path.strip_prefix(b"threads/") else { return false }; let (name, inside) = match p.iter().position(|b| *b == b'/') { Some(i) => (&p[..i], true), None => (p, false) };
+    (inside || mode == b"160000") && matches!(name, [b't', b'-' | b'0'..=b'9', ..])
+}
+/// The threads' folders out of the bot's index: a Commit in its chat from before `THREADS` was there took them in, and git goes on with what it has, told to
+/// leave it alone or not: Changes shows it, Revert deletes such files, and the way back from that is refused. The files stay; the next Commit there leaves them out.
+pub fn untrack(dir: &std::path::Path) -> Result<(), String> {
+    use std::{io::Write, process::Stdio};
+    if !dir.join("threads").is_dir() || !dir.join(".git").is_dir() || !std::fs::read_to_string(dir.join(".git/info/exclude")).is_ok_and(|s| s.lines().any(|l| l == THREADS)) { return Ok(()) }
+    let run = |a: &[&str], feed: &[u8]| -> std::io::Result<Vec<u8>> {
+        let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, "git").args(a).current_dir(dir).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
+        let fed = c.stdin.take().map_or(Ok(()), |mut i| i.write_all(feed)); let o = c.wait_with_output()?;
+        if !o.status.success() { return Err(std::io::Error::other(String::from_utf8_lossy(&o.stderr).trim().to_string())) } fed.map(|()| o.stdout)
+    };
+    let held = run(&["ls-files", "-s", "-z", "--", "threads"], b"").map_err(|e| e.to_string())?; let mut out = vec![];
+    for e in held.split(|b| *b == 0) { if let Some(t) = e.iter().position(|b| *b == b'\t') { if of_a_thread(e.split(|b| *b == b' ').next().unwrap_or_default(), &e[t + 1..]) { out.extend_from_slice(&e[t + 1..]); out.push(0) } } }
+    if out.is_empty() { Ok(()) } else { run(&["update-index", "--force-remove", "-z", "--stdin"], &out).map(|_| ()).map_err(|e| e.to_string()) }
+}
 /// `folder`, made, once the bot's repository leaves it alone: a repository of its own, so its files are never the bot's repository's.
 pub fn make(home: &std::path::Path, bot: &str, thread: &str) -> Result<std::path::PathBuf, String> {
     let d = folder(home, bot, thread).ok_or("the bot has no folder of its own")?; let b = super::relocate::root(home).join(bot);

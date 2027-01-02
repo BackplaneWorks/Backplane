@@ -24,6 +24,15 @@ pub fn munge(p: &str) -> String { p.chars().map(|c| if c.is_ascii_alphanumeric()
 /// What a file is called in its new folder until it is whole: a start that was cut in a copy leaves this, never a short file under the real name.
 const PART: &str = ".move.bp-tmp-0-0";
 fn there(p: &Path) -> bool { std::fs::symlink_metadata(p).is_ok() }
+/// A branch or tag of a repository that `d`'s own has in `packed-refs`, written since the move: the old folder's loose file is from before it, and git reads
+/// that one first, so the branch would go back. (The same `packed-refs` in both came with the move, and there the loose file is the newer one.)
+fn packed_since(s: &Path, d: &Path) -> bool {
+    let Some(git) = d.ancestors().find(|a| a.file_name().is_some_and(|n| n == ".git")) else { return false }; let Ok(rel) = d.strip_prefix(git) else { return false };
+    let Some(was) = s.ancestors().nth(rel.components().count()) else { return false }; if !rel.starts_with("refs") { return false }
+    let Ok(now) = std::fs::read(git.join("packed-refs")) else { return false }; if std::fs::read(was.join("packed-refs")).is_ok_and(|w| w == now) { return false }
+    let name = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+    String::from_utf8_lossy(&now).lines().any(|l| l.split_once(' ').is_some_and(|(_, n)| n == name))
+}
 /// Copies what `dst` does not have of `src` into it (files and folders; symlinks are skipped). What is there stays as it is, whatever it holds: a bot that
 /// lost its marker has worked on in `dst`, and the old folder has only what it was before the move.
 fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<usize> {
@@ -32,7 +41,7 @@ fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<usize> {
         let e = e?; let ty = e.file_type()?; let (s, d) = (e.path(), dst.join(e.file_name()));
         if ty.is_symlink() { continue }
         if ty.is_dir() { if d.is_dir() || !there(&d) { n += copy_tree(&s, &d)?; } continue }
-        if there(&d) { continue }
+        if there(&d) || packed_since(&s, &d) { continue }
         let part = dst.join(PART); if there(&part) { std::fs::remove_file(&part)?; }
         let len = std::fs::copy(&s, &part)?;
         if std::fs::metadata(&part)?.len() != len { return Err(std::io::Error::other(format!("{} was not copied whole", s.display()))) }
@@ -46,7 +55,7 @@ fn verify_tree(src: &Path, dst: &Path) -> bool {
     for e in rd.flatten() {
         let Ok(ty) = e.file_type() else { return false }; let d = dst.join(e.file_name());
         if ty.is_symlink() { continue }
-        if !there(&d) || ty.is_dir() && d.is_dir() && !verify_tree(&e.path(), &d) { return false }
+        if !there(&d) && !packed_since(&e.path(), &d) || ty.is_dir() && d.is_dir() && !verify_tree(&e.path(), &d) { return false }
     }
     true
 }
@@ -142,6 +151,22 @@ mod tests {
         for n in [4, 5] {
             std::fs::remove_file(new.join(MARKER)).unwrap(); assert!(move_bot(&home, &root, "b1", "", n).contains("(0 files"));
             assert_eq!((read(&new.join("notes.md")), read(&is.join("s1.jsonl"))), ("newer and longer".into(), "old session, and what was said since".into())); assert!(!t.join(format!("dot/backups/bots-move-{n}")).exists());
+        }
+    }
+
+    /// Git packed the branches after the move, so the old folder's loose file is "missing": it stays away, or the branch goes back to the commit of then.
+    #[test] fn a_branch_that_was_packed_since_the_move_does_not_go_back() {
+        let t = crate::plat::tmp::dir("relocate-packed"); let (home, root) = (t.join("hub"), t.join("dot/bots")); let (old, new) = (home.join("bots/b1"), root.join("b1"));
+        let git = |d: &Path, a: &[&str]| { let o = crate::proc::std_cmd(crate::proc::Kind::Local, "git").args(["-c", "user.name=t", "-c", "user.email=t@example.com"]).args(a).current_dir(d).output().unwrap(); assert!(o.status.success(), "{a:?}: {}", String::from_utf8_lossy(&o.stderr)); String::from_utf8_lossy(&o.stdout).trim().to_string() };
+        w(&old.join("a"), "1"); git(&old, &["init", "-q", "-b", "main"]); git(&old, &["add", "a"]); git(&old, &["commit", "-qm", "1"]); git(&old, &["pack-refs", "--all"]);
+        w(&old.join("a"), "2"); git(&old, &["commit", "-qam", "2"]); git(&old, &["tag", "then"]); let then = git(&old, &["rev-parse", "main"]); // (a packed branch, and its newer loose file)
+        // cut after `packed-refs` and before the branch: the loose file still has to come
+        w(&new.join(".git/packed-refs"), &std::fs::read_to_string(old.join(".git/packed-refs")).unwrap());
+        assert!(move_bot(&home, &root, "b1", "", 1).contains(" moved to ")); assert_eq!(git(&new, &["rev-parse", "main"]), then);
+        w(&new.join("a"), "3"); git(&new, &["commit", "-qam", "3"]); let now = git(&new, &["rev-parse", "main"]); git(&new, &["pack-refs", "--all"]); assert!(!new.join(".git/refs/heads/main").exists() && now != then);
+        for n in [2, 3] {
+            std::fs::remove_file(new.join(MARKER)).unwrap(); let a = move_bot(&home, &root, "b1", "", n); assert!(a.contains("(0 files") && !t.join(format!("dot/backups/bots-move-{n}")).exists(), "{a}");
+            assert_eq!((git(&new, &["rev-parse", "main"]), git(&new, &["rev-parse", "then"])), (now.clone(), then.clone())); assert_eq!(git(&new, &["status", "--porcelain", "--", "a"]), "");
         }
     }
 

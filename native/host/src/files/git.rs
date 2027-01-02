@@ -1405,17 +1405,19 @@ fn open_already(out: &str) -> Option<&str> {
     let (_, after) = out.split_once("a pull request for branch ")?.1.split_once("already exists:")?;
     after.split_whitespace().next().filter(|u| u.starts_with("https://") && u.contains("/pull/"))
 }
-async fn step_init(cwd: &str) -> Result<String, String> {
-    let out = seq(proc("sh", &["-c", INIT], cwd, &[]).await, false)?;
+async fn step_init(cwd: &str, leave: &str) -> Result<String, String> {
+    let out = seq(proc("sh", &["-c", INIT], cwd, &[("BP_LEAVE", leave)]).await, false)?;
     Ok(format!("{cwd} is a git repository now (commit {out}); new threads get their own worktree"))
 }
+/// `act`'s "init" with one more line of `info/exclude`, there before the first commit takes in all there is.
+pub async fn init_without(cwd: &str, leave: &str) -> String { step_init(cwd, leave).await.unwrap_or_else(|e| e) }
 /// Git.act: one line per step ("commit: <sha> <subject>", "push: <branch>", "pr: <url>"); the first failing step ends it with "error: <step>: ...".
 pub async fn act(cwd: &str, action: &str, message: &str, title: &str, body: &str) -> String {
     let steps: &[&str] = match action { "commit" => &["c"], "push" => &["p"], "create_pr" => &["r"], "commit_push" => &["c", "p"], "commit_push_pr" => &["c", "p", "r"], "init" => &["i"], _ => return format!("error: unknown action {action}") };
     let mut log = String::new();
     for s in steps {
         if matches!(*s, "p" | "r") { crate::wire::beside::network().await }
-        let line = match *s { "c" => step_commit(cwd, message).await, "p" => step_push(cwd).await, "r" => step_pr(cwd, title, body).await, _ => step_init(cwd).await };
+        let line = match *s { "c" => step_commit(cwd, message).await, "p" => step_push(cwd).await, "r" => step_pr(cwd, title, body).await, _ => step_init(cwd, "").await };
         let (l, bad) = match line { Ok(l) => (l, false), Err(e) => (e, true) };
         log = if log.is_empty() { l } else { format!("{log}\n{l}") };
         if bad { return log }
@@ -2161,7 +2163,7 @@ mod tests {
                       index_seed(&cwd, "i").await.map_or_else(|e| Ran::of(126, e), |_| Ran::of(0, "")),
                       snapshot(&cwd, "t").await.map_or_else(|e| Ran::of(126, e), |s| Ran::of(0, s)),
                       checkpoint_capture(&cwd, "t", 0).await.map_or_else(|e| Ran::of(126, e), |s| Ran::of(0, s)),
-                      step_init(&cwd).await.map_or_else(|e| Ran::of(126, e), |s| Ran::of(0, s))] { assert_eq!(r.code, 126, "{}", r.out); }
+                      step_init(&cwd, "").await.map_or_else(|e| Ran::of(126, e), |s| Ran::of(0, s))] { assert_eq!(r.code, 126, "{}", r.out); }
             assert!(!d.join("w1").exists() && !d.join("w2").exists() && !d.join("w3").exists() && !d.join(".git").exists(), "something was written");
             // listed reads still run
             assert_eq!(proc_ro("sh", &["-c", "echo ok"], &cwd, &[]).await.out.trim(), "ok");
@@ -2262,9 +2264,11 @@ mod tests {
         assert!(run_git(&r, &["ls-tree", "-r", "--name-only", &t.unwrap()]).contains("a.txt")); assert_eq!(same, "*.log\n");
     }
     #[test] fn the_first_commit_of_a_new_repository_leaves_temp_files_out() {
-        let d = crate::plat::tmp::dir("git-temps-init"); for f in ["a.txt", ".a.txt.bp-tmp-12-3", "notes.bp-tmp-x"] { std::fs::write(d.join(f), "x").unwrap() }
-        let o = std::process::Command::new("sh").args(["-c", INIT]).current_dir(&*d).envs([("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t")]).output().unwrap(); assert!(o.status.success(), "{o:?}");
-        assert_eq!(super::super::syncsafe::tests::git(&d, &["ls-tree", "--name-only", "HEAD"]), "a.txt\nnotes.bp-tmp-x\n");
+        for (leave, all) in [("", "a.txt\nnotes.bp-tmp-x\nthreads/own.md\nthreads/t1-1/f\n"), (crate::bots::own::THREADS, "a.txt\nnotes.bp-tmp-x\nthreads/own.md\n")] {
+            let d = crate::plat::tmp::dir("git-temps-init"); std::fs::create_dir_all(d.join("threads/t1-1")).unwrap(); for f in ["a.txt", ".a.txt.bp-tmp-12-3", "notes.bp-tmp-x", "threads/own.md", "threads/t1-1/f"] { std::fs::write(d.join(f), "x").unwrap() }
+            let o = std::process::Command::new("sh").args(["-c", INIT]).current_dir(&*d).envs([("GIT_AUTHOR_NAME", "t"), ("GIT_AUTHOR_EMAIL", "t@t"), ("GIT_COMMITTER_NAME", "t"), ("GIT_COMMITTER_EMAIL", "t@t"), ("BP_LEAVE", leave)]).output().unwrap(); assert!(o.status.success(), "{o:?}");
+            assert_eq!(super::super::syncsafe::tests::git(&d, &["ls-tree", "-r", "--name-only", "HEAD"]), all, "{leave}");
+        }
     }
 }
 

@@ -81,6 +81,40 @@ async fn the_chat_works(hub: &Arc<Hub>, chat: &str, d: &Path) {
     let diff = ok(&hub, "git.diff", json!({"thread":chat})).await; assert!(diff.contains("threads/notes.md") && diff.contains("threads/topics/n.md") && !diff.contains("threads/t1"), "{diff}");
 }
 
+/// Commit was pressed in the bot's chat before the line was there, so its repository holds the threads: one as a repository, one as files. The next start takes
+/// them out of the index, once, and the next Commit leaves them out; a Revert, also to a commit's state that holds them, and its way back touch nothing there.
+#[tokio::test] async fn a_bot_whose_repository_holds_its_threads_lets_go_of_them_at_the_next_start() {
+    use crate::files::{git::checkpoint_capture, snapshot};
+    for committed in [true, false] {
+        let (hub, bots, _b, chat, d) = with_bot("ownrepo-held").await; without_the_line(&d); let c = d.to_string_lossy().into_owned();
+        checkpoint_capture(&c, &chat, 0).await.unwrap();
+        before_the_line(&d, "t1-1", true); let plain = before_the_line(&d, "t1-2", false); std::fs::remove_dir_all(plain.join(".git")).unwrap();
+        std::fs::create_dir_all(d.join("threads/topics")).unwrap(); for n in ["threads/topics/n.md", "threads/t1.md"] { std::fs::write(d.join(n), "the bot's own\n").unwrap(); }
+        git(&d, &["add", "-A"]); if committed { git(&d, &["commit", "-qm", "all"]); }
+        let held = || git(&d, &["ls-files", "-s", "--", "threads"]); let h = held(); assert!(h.contains("160000 ") && h.contains("threads/t1-2/answer.md"), "the fault: {h}");
+        checkpoint_capture(&c, &chat, 1).await.unwrap(); std::fs::write(plain.join("answer.md"), "three stays, and four\n").unwrap(); let was = all(&d.join("threads"));
+        bots.homes_left().await; let once = std::fs::read(d.join(".git/index")).unwrap(); bots.homes_left().await; assert!(std::fs::read(d.join(".git/index")).unwrap() == once, "nothing to do the second time");
+        let h = held(); assert!(!h.contains("threads/t1-") && h.contains("threads/topics/n.md") && h.contains("threads/t1.md"), "{h}");
+        for n in [0, 1] {
+            std::fs::write(d.join("notes.md"), format!("mine {n}\n")).unwrap(); // (in no commit: the revert keeps it, and so has a way back)
+            ok(&hub, "git.revert", json!({"thread":chat,"turn":n})).await; for t in ["t1-1", "t1-2"] { let t = Path::new("threads").join(t); assert!(all(&d.join(&t)).iter().all(|(p, b)| was.get(p) == Some(b)) && all(&d.join(&t)).len() == was.keys().filter(|p| p.starts_with(d.join(&t))).count(), "the revert to {n} changed something in {}", t.display()); }
+            let back = snapshot::last_revert(&c, &chat).await.unwrap(); snapshot::restore(&c, &chat, &snapshot::revert_ref(&chat, back), "the state before", true).await.unwrap_or_else(|e| panic!("turn {n}: {e}"));
+            assert!(all(&d.join("threads")) == was, "the way back from {n}");
+        }
+        ok(&hub, "git.act", json!({"thread":chat,"action":"commit","message":"without them"})).await; assert!(all(&d.join("threads")) == was);
+        assert!(!git(&d, &["ls-tree", "-r", "--name-only", "HEAD"]).contains("threads/t1-")); assert_eq!(git(&d, &["status", "--porcelain"]), "");
+    }
+}
+
+/// A bot that was moved here arrives with no repository, and so do its threads: made by hand in its chat, the new one leaves them out from its first commit.
+#[tokio::test] async fn a_repository_made_by_hand_in_a_bots_chat_leaves_its_threads_out() {
+    let (hub, _bots, _b, chat, d) = with_bot("ownrepo-init").await; let t = before_the_line(&d, "t1-1", false);
+    for d in [&t, &d] { std::fs::remove_dir_all(d.join(".git")).unwrap(); } let was = all(&d.join("threads"));
+    let r = rpc(&hub, "git.act", json!({"thread":chat,"action":"init"})).await.to_string();
+    if r.contains("does not know your name and email") { eprintln!("not tested here: git has no name and email on this machine"); return }
+    assert!(r.contains("is a git repository now"), "{r}"); let held = git(&d, &["ls-tree", "-r", "--name-only", "HEAD"]); assert!(held.contains("notes.md") && !held.contains("threads/"), "{held}"); assert!(all(&d.join("threads")) == was);
+}
+
 /// Back to a turn from before the bot had a thread, to one that holds the thread's folder as an embedded repository, and to one made after turns that
 /// got none: each is that turn's own state, and the threads' files stay, every byte.
 #[tokio::test] async fn a_revert_in_a_bots_chat_leaves_its_threads_alone() {
