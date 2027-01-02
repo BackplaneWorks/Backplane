@@ -34,7 +34,7 @@ enum HomePreviewFixtures {
         let botSpecs = makeBotSpecs()
         let roomSpecs = makeRoomSpecs()
         let threadSpecs = makeThreadSpecs(count: targetCount, projects: projectSpecs, bots: botSpecs, nowMs: nowMs)
-        let sectionsObj = makeSectionsObject(projects: projectSpecs, threads: threadSpecs, rooms: roomSpecs)
+        let sectionsObj = makeSectionsObject(projects: projectSpecs, threads: threadSpecs, rooms: roomSpecs, nowMs: nowMs)
 
         let projectsJSON = encodeJSON(projectSpecs)
         let threadsJSON = encodeJSON(threadSpecs)
@@ -677,7 +677,8 @@ enum HomePreviewFixtures {
     private static func makeSectionsObject(
         projects: [[String: Any]],
         threads: [[String: Any]],
-        rooms: [[String: Any]]
+        rooms: [[String: Any]],
+        nowMs: Int
     ) -> [String: Any] {
         let snoozeOpts: [[String: String]] = [
             ["label": "1 hour", "value": "snooze|1h"],
@@ -747,7 +748,7 @@ enum HomePreviewFixtures {
                 "chat": chat,
                 "wake": wake,
                 "kind": kind,
-                "nav": nav,
+                "nav": nav.isEmpty && kind == "thread" ? id : nav,
                 "members": members,
                 "working": working,
                 "when": when,
@@ -828,51 +829,26 @@ enum HomePreviewFixtures {
             ),
         ]
 
-        let runningRows: [[String: Any]] = [
-            secRow(
-                id: "t-run-1",
-                name: "Tune EKF2 accelerometer bias estimation during high-vibration hover test",
-                word: "running", badgeLabel: "Working", tone: "run", glyph: "circle-play", ago: "1m",
-                project: "FlightCtrl STM32", projectKey: "github.com/acme-hw/flight-ctrl",
-                detail: "Running 240s bench replay on log_0412.bin", checks: "12/12 passing",
-                refs: [["label": "c8a1f02", "url": "https://github.com/acme-hw/flight-ctrl/commit/c8a1f02"]]
-            ),
-            secRow(
-                id: "t-run-2",
-                name: "Audit thermal via stitching under Q3 GaN half-bridge FETs and measure copper pour clearance",
-                word: "running", badgeLabel: "Working", tone: "run", glyph: "circle-play", ago: "2m",
-                project: "PowerBoard Rev C", projectKey: "github.com/acme-hw/power-board",
-                detail: "Inspecting B.Cu thermal relief pads"
-            ),
-            secRow(
-                id: "t-run-3",
-                name: "Generate 5-axis CNC toolpath clearances for M2.5 brass heat-set inserts",
-                word: "running", badgeLabel: "Working", tone: "run", glyph: "circle-play", ago: "3m",
-                project: "Enclosure CNC", projectKey: "github.com/acme-hw/enclosure-cnc",
-                detail: "Checking wall thickness >= 1.8 mm around boss", model: "astra", provider: "codex"
-            ),
-            secRow(
-                id: "t-run-4",
-                name: "Simulate 2.45 GHz pi-matching network S11 return loss with 0402 Murata caps",
-                word: "running", badgeLabel: "Working", tone: "run", glyph: "circle-play", ago: "4m",
-                project: "RF Front-End 2.4G", projectKey: "github.com/acme-hw/rf-frontend",
-                detail: "Sweeping 2.38–2.52 GHz across ±5% tolerance", model: "neon", provider: "antigravity"
-            ),
-            secRow(
-                id: "t-run-5",
-                name: "Implement dead-time compensation lookup table for 48V 60A phase shunts",
-                word: "running", badgeLabel: "Working", tone: "run", glyph: "circle-play", ago: "5m",
-                project: "MotorDrive FOC", projectKey: "github.com/acme-fw/motordrive-foc",
-                detail: "Compiling stm32g4 target with -O2", model: "astra", provider: "codex"
-            ),
-            secRow(
-                id: "t-run-6",
-                name: "Stream CBOR frame deltas over UART at 2 Mbps without heap allocations",
-                word: "running", badgeLabel: "Working", tone: "run", glyph: "circle-play", ago: "7m",
-                project: "Telemetry CLI", projectKey: "github.com/acme-sw/telemetry-cli",
-                detail: "Benchmarking zero-copy ring parser", model: "neon", provider: "antigravity"
-            ),
-        ]
+        // Match the hub's thread_section: all running project threads, in order.
+        // The home screens decide how many rows to reveal at first.
+        var runningRows: [[String: Any]] = []
+        for thread in threads {
+            guard let id = thread["id"] as? String, id.hasPrefix("t-run-"),
+                  let pid = thread["project"] as? String,
+                  let project = projects.first(where: { $0["id"] as? String == pid }) else { continue }
+            let minutes = (nowMs - (thread["updatedAt"] as? Int ?? nowMs)) / 60_000
+            let first = id == "t-run-1"
+            var row = secRow(
+                id: id, name: thread["title"] as? String ?? "",
+                word: "running", badgeLabel: "Working", tone: "run", glyph: "circle-play", ago: "\(minutes)m",
+                project: project["title"] as? String ?? "", projectKey: project["key"] as? String ?? "",
+                detail: thread["preview"] as? String ?? "", checks: first ? "12/12 passing" : "",
+                model: thread["model"] as? String ?? "", provider: thread["provider"] as? String ?? "",
+                refs: first ? [["label": "c8a1f02", "url": "https://github.com/acme-hw/flight-ctrl/commit/c8a1f02"]] : []
+            )
+            row["mark"] = thread["mark"]
+            runningRows.append(row)
+        }
 
         let waitingRows: [[String: Any]] = [
             secRow(
@@ -1028,8 +1004,8 @@ enum HomePreviewFixtures {
             ],
             [
                 "id": "running", "kind": "threads", "tab": "focus", "title": "Running",
-                "count": runningRows.count, "more": 6, "fold": false, "open": true,
-                "glyph": "circle-play", "summary": "12 active", "summaryTone": "run",
+                "count": runningRows.count, "more": 0, "fold": false, "open": true,
+                "glyph": "circle-play", "summary": "\(runningRows.count) active", "summaryTone": "run",
                 "rows": runningRows,
             ],
             [

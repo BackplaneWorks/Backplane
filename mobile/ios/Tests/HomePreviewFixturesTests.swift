@@ -55,6 +55,17 @@ for required in ["needs", "running", "waiting", "recent", "agenda", "chats", "sn
     check(secIds.contains(required), "sections includes \(required)", secIds)
 }
 
+let running = secList.first { $0["id"] as? String == "running" }
+let runRows = running?["rows"] as? [[String: Any]] ?? []
+let runIDs = ds.threads.filter { $0.id.hasPrefix("t-run-") }.map(\.id)
+check(runIDs.count == 12 && runRows.compactMap { $0["nav"] as? String } == runIDs,
+      "all twelve local runs have a route in seed order", runRows.count)
+check(running?["count"] as? Int == runIDs.count && running?["more"] as? Int == 0,
+      "running count matches the available rows")
+let needs = secList.first { $0["id"] as? String == "needs" }?["rows"] as? [[String: Any]] ?? []
+check(needs.contains { $0["nav"] as? String == "t-need-approval" }, "approval opens its thread")
+check(needs.contains { $0["nav"] as? String == "@room:r-fixture-swarm-1" }, "swarm opens its room")
+
 // 6. Search fixtures
 let searchHit = HomePreviewFixtures.search(query: "impedance", in: ds)
 check(!searchHit.threads.isEmpty, "search finds impedance thread", searchHit.threads.count)
