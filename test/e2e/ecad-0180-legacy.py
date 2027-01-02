@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run with BP_TMP, HUB_BIN, BACKPLANE_KICAD_BLOOD and paths to legacy ecc83-pp.kicad_pro demos.
 
+Also accepts the KiCad 7 DNP fixture 7.0.11_via.kicad_pcb to exercise save_warning.
 Uses the stand-in agent over MCP. Only disposable copies are ever registered with the hub.
 """
 from collections import Counter
@@ -29,18 +30,24 @@ def check(hub, doc, operation):
     result = hub.edit(0, doc, operation, show=False)
     if "error" in result or "DEFERRED" in str(result):
         raise RuntimeError(str(result)[:800])
-    return result["results"][0]
+    return result
 
 
 def inventory(hub, doc, kind):
-    rows = check(hub, doc, {"find": {"kind": kind, "limit": 500}})["rows"]
+    rows = check(hub, doc, {"find": {"kind": kind, "limit": 500}})["results"][0]["rows"]
     return Counter((item["ref"], item["value"]) for item in rows)
 
 
 def probe(source):
-    if source.name != "ecc83-pp.kicad_pro":
-        raise ValueError("Only run on the single-sheet ecc83-pp demo")
-    originals = [source.with_suffix(".kicad_" + ext) for ext in ("pro", "pcb", "sch")]
+    dnp = source.name == "7.0.11_via.kicad_pcb"
+    if dnp:
+        if version(source) != "20221018" or b"(attr smd dnp)" not in source.read_bytes():
+            raise ValueError("Expected the unmodified KiCad 7 DNP fixture")
+        originals = [source]
+    elif source.name == "ecc83-pp.kicad_pro":
+        originals = [source.with_suffix(".kicad_" + ext) for ext in ("pro", "pcb", "sch")]
+    else:
+        raise ValueError("Expected the single-sheet ecc83-pp demo or the DNP fixture")
     before = list(map(digest, originals))
     scratch = Path(tempfile.mkdtemp(prefix="legacy-", dir=os.environ["BP_TMP"]))
     try:
@@ -48,22 +55,29 @@ def probe(source):
         project.mkdir()
         for doc in originals:
             shutil.copyfile(doc, project / doc.name)
-        targets = [(project / doc.name, kind) for doc, kind in zip(originals[1:], ("footprint", "symbol"))]
+        targets = [(project / doc.name, kind, count)
+                   for doc, kind, count in zip(originals if dnp else originals[1:],
+                                               ("footprint", "symbol"), (1 if dnp else 15, 26))]
         expected = {}
         for phase in ("edit", "reopen"):
             work = scratch / phase
             work.mkdir()
             hub = Hub(work, [project])
             try:
-                for doc, kind in targets:
+                for doc, kind, count in targets:
                     items = inventory(hub, doc, kind)
-                    if sum(items.values()) != {"footprint": 15, "symbol": 26}[kind]:
+                    if sum(items.values()) != count:
                         raise ValueError(f"Incomplete {kind} inventory: {items}")
                     if phase == "edit":
                         [(ref, old)] = [pair for pair in items if pair[0] == "R1"]
                         if old == "127k" or items[ref, old] != 1:
                             raise ValueError("Expected one unmodified R1")
-                        check(hub, doc, {"set": ref, "value": "127k"})
+                        reply = check(hub, doc, {"set": ref, "value": "127k"})
+                        if dnp:
+                            warning = reply.get("save_warning") or ""
+                            if not reply.get("saved") or "R1" not in warning or "do not place" not in warning.lower():
+                                raise ValueError(f"Missing DNP save warning: {reply!r}")
+                            print("save_warning", warning, flush=True)
                         del items[ref, old]
                         items[ref, "127k"] = 1
                         expected[doc] = items
