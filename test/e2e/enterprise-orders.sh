@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# End-to-end test for Enterprise Orders (orders.* RPC over a real backplane-hub + local fixture server).
+# End-to-end test for Enterprise Orders (orders.* RPC + Buy it approval/cancel sync)
+# over a real backplane-hub + local fixture servers.
 # HUB_BIN points to a built backplane-hub binary.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -11,6 +12,7 @@ trap 'rm -rf "$ORDERS_ROOT"' EXIT
 
 bun - <<'JS'
 import assert from "node:assert/strict";
+import {chmodSync, mkdirSync, readFileSync, writeFileSync} from "node:fs";
 import {client, makeStandins, startHub, stopHub} from "./test/perf/lib.mjs";
 
 const root = process.env.ORDERS_ROOT;
@@ -43,6 +45,8 @@ const ORDERS = {
 };
 
 let denyOrders = false;
+let buyItOffline = false;
+const buyItReceipts = [];
 const allowedCaps = ["orders.read", "orders.write", "orders.approve"];
 
 const server = Bun.serve({
@@ -71,6 +75,18 @@ const server = Bun.serve({
     if (denyOrders && route.startsWith("/v1/orders")) {
       return Response.json({error: {code: "forbidden", message: "not allowed"}}, {status: 403});
     }
+    if (req.method === "POST" && route === "/v1/orders/buy-it") {
+      if (buyItOffline) {
+        return Response.json({error: {code: "unavailable", message: "offline"}}, {status: 503});
+      }
+      const body = await req.json();
+      buyItReceipts.push(body);
+      if (body.status === "cancelled") {
+        ORDERS[OID1].state = "cancelled";
+        return Response.json({id: OID1, state: "cancelled", canPay: false});
+      }
+      return Response.json({id: OID1, state: "pending_approval", canPay: false});
+    }
     if (req.method === "GET" && route === "/v1/orders") return Response.json(Object.values(ORDERS));
     if (req.method === "GET" && route === `/v1/orders/${OID1}`) return Response.json(ORDERS[OID1]);
     if (req.method === "GET" && route === `/v1/orders/${OID1}/events`) {
@@ -92,21 +108,72 @@ const server = Bun.serve({
   },
 });
 
+const quoteServer = Bun.serve({
+  hostname: "127.0.0.1",
+  port: 0,
+  fetch(req) {
+    const route = new URL(req.url).pathname;
+    if (route === "/v1/quotes/q_e2e_wait") {
+      return Response.json({
+        id: "q_e2e_wait",
+        status: "ready",
+        quote: {
+          total: 112.4,
+          currency: "USD",
+          lead_days: 9,
+          pay_label: "Buy now · $112.40",
+          markdown: "| Part | Qty |\n|---|---|\n| Lamp | 5 |",
+          problems: [],
+          warnings: [],
+          shipping: {ddp: true},
+        },
+      });
+    }
+    return new Response("not found", {status: 404});
+  },
+});
+
+function freePort() {
+  const probe = Bun.serve({hostname: "127.0.0.1", port: 0, fetch: () => new Response()});
+  const port = probe.port;
+  probe.stop(true);
+  return port;
+}
+
+function readEvents(home) {
+  return readFileSync(`${home}/events.jsonl`, "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+async function waitFor(label, fn, timeoutMs = 15000) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const v = await fn();
+    if (v) return v;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`timed out waiting for ${label}`);
+}
+
+const hubs = [];
+const clients = [];
+
 const home = root + "/hub";
 const standins = root + "/bin";
 makeStandins(standins);
-const probe = Bun.serve({hostname: "127.0.0.1", port: 0, fetch: () => new Response()});
-const hubPort = Number(process.env.ORDERS_PORT || probe.port);
-probe.stop(true);
 const h = await startHub({
   bin: process.env.HUB_BIN,
   home,
   standins,
   host: "127.0.0.1",
-  port: hubPort,
+  port: Number(process.env.ORDERS_PORT || freePort()),
   extraEnv: {HOME: home, BACKPLANE_VAULT_KEYRING: "file"},
 });
+hubs.push(h);
 const c = await client(h);
+clients.push(c);
 
 async function call(op, args = {}) {
   const r = await c.rpc("enterprise", {op, ...args});
@@ -165,13 +232,110 @@ try {
   assert.equal(bom.state, "ok");
   assert.equal(bom.data[0].mpn, "RP2350");
 
-  // 4. 403 drops cached list and returns not_allowed
+  // 4. J5-7 + J5-6: Buy it waiting-for-approval card (no raw order:q_ link) + offline/online cancel sync
+  const home2 = root + "/hub-buy";
+  const projDir = root + "/proj";
+  mkdirSync(`${home2}/secrets`, {recursive: true, mode: 0o700});
+  mkdirSync(`${home2}/orders`, {recursive: true, mode: 0o700});
+  mkdirSync(projDir, {recursive: true});
+  writeFileSync(
+    `${home2}/secrets/enterprise.json`,
+    JSON.stringify({
+      url: server.url.origin,
+      token: "tok-ok",
+      org_slug: "acme",
+      email: "eng@example.com",
+      org_name: "Acme",
+    }),
+  );
+  chmodSync(`${home2}/secrets/enterprise.json`, 0o600);
+  writeFileSync(
+    `${home2}/orders/q_e2e_wait.json`,
+    JSON.stringify({
+      id: "q_e2e_wait",
+      token: "qtok",
+      thread: "t_buy1",
+      server: quoteServer.url.origin,
+      status: "quoting",
+      boards: true,
+      ledger: {
+        account: {url: server.url.origin, org: "acme", email: "eng@example.com"},
+        request: {title: "Lamp", quantity: 5, files: []},
+      },
+    }),
+  );
+  chmodSync(`${home2}/orders/q_e2e_wait.json`, 0o600);
+  writeFileSync(
+    `${home2}/events.jsonl`,
+    [
+      JSON.stringify({$: "ProjectAdded", id: "p_e2e", name: "Lamp", path: projDir, at: 1700000000}),
+      JSON.stringify({$: "ThreadCreated", id: "t_buy1", project: "p_e2e", title: "Buy it", at: 1700000001}),
+      JSON.stringify({$: "SettingSet", key: "buy.t_buy1", value: "t_src", at: 1700000001}),
+      JSON.stringify({$: "SettingSet", key: "order.enabled", value: "on", at: 1700000001}),
+    ].join("\n") + "\n",
+  );
+
+  const h2 = await startHub({
+    bin: process.env.HUB_BIN,
+    home: home2,
+    standins,
+    host: "127.0.0.1",
+    port: freePort(),
+    extraEnv: {HOME: home2, BACKPLANE_VAULT_KEYRING: "file"},
+  });
+  hubs.push(h2);
+  const c2 = await client(h2);
+  clients.push(c2);
+
+  // J5-7: wait for quoted() to post the quote message and card summary
+  const quoteSummary = await waitFor("waiting-for-approval quote summary", () => {
+    const evs = readEvents(home2);
+    const set = [...evs].reverse().find((e) => e.$ === "SettingSet" && e.key === "order.quote.t_buy1" && e.value);
+    if (!set) return null;
+    const parsed = JSON.parse(set.value);
+    return parsed.approval ? parsed : null;
+  });
+  assert(
+    quoteSummary.approval.startsWith("Waiting for approval."),
+    `unexpected waiting card text: ${quoteSummary.approval}`,
+  );
+  assert.equal(quoteSummary.payable, false, "waiting card must not be payable");
+  assert.equal(quoteSummary.label, "", "waiting card must not carry a Buy now label");
+
+  const quoteMsg = readEvents(home2).find((e) => e.$ === "MessagePosted" && e.msg === "q:q_e2e_wait");
+  assert(quoteMsg, "expected posted quote message q:q_e2e_wait");
+  assert(
+    !String(quoteMsg.text || "").includes("order:q_"),
+    `posted quote message must not leak raw order:q_ link: ${quoteMsg.text}`,
+  );
+
+  // J5-6 (offline): cancel while Enterprise is unreachable stays pending, never settled
+  buyItOffline = true;
+  const offCancel = await c2.rpc("order.cancel", {thread: "t_buy1"});
+  assert.equal(offCancel?.o?.ok, true, `offline cancel rpc failed: ${JSON.stringify(offCancel)}`);
+  assert.equal(offCancel.o.cancelled, false, "offline cancel must not claim cancelled: true");
+  assert.equal(offCancel.o.pending, true, "offline cancel must return pending: true");
+
+  // J5-6 (online): Enterprise confirms {state: "cancelled", canPay: false} -> order cancelled on server and app
+  buyItOffline = false;
+  const onCancel = await c2.rpc("order.cancel", {thread: "t_buy1"});
+  assert.equal(onCancel?.o?.ok, true, `online cancel rpc failed: ${JSON.stringify(onCancel)}`);
+  assert.equal(onCancel.o.cancelled, true, "online cancel must confirm cancelled: true");
+  assert(
+    buyItReceipts.some((r) => r.quoteId === "q_e2e_wait" && r.status === "cancelled"),
+    `stand-in Enterprise server did not receive cancelled receipt: ${JSON.stringify(buyItReceipts)}`,
+  );
+  const cancelledOrder = await call("orders.get", {id: OID1});
+  assert.equal(cancelledOrder.state, "ok");
+  assert.equal(cancelledOrder.data.state, "cancelled");
+
+  // 5. 403 drops cached list and returns not_allowed
   denyOrders = true;
   const na = await call("orders.list");
   assert.equal(na.state, "not_allowed");
   assert.equal(na.data, null);
 
-  // 5. Restore, populate cache, stop server -> offline retains last good list
+  // 6. Restore, populate cache, stop server -> offline retains last good list
   denyOrders = false;
   const ok2 = await call("orders.list");
   assert.equal(ok2.state, "ok");
@@ -184,11 +348,17 @@ try {
 
   console.log("enterprise-orders e2e: PASS");
 } finally {
-  c.ws.close();
-  stopHub(h);
+  for (const cli of clients) cli.ws.close();
+  for (const hub of hubs) stopHub(hub);
   server.stop(true);
-  await new Promise((resolve) =>
-    h.proc.exitCode === null && !h.proc.signalCode ? h.proc.once("exit", resolve) : resolve(),
+  quoteServer.stop(true);
+  await Promise.all(
+    hubs.map(
+      (hub) =>
+        new Promise((resolve) =>
+          hub.proc.exitCode === null && !hub.proc.signalCode ? hub.proc.once("exit", resolve) : resolve(),
+        ),
+    ),
   );
 }
 JS
