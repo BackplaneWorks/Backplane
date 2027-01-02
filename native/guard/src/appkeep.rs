@@ -334,10 +334,12 @@ pub fn noted(prefix: &Path, cur: &str) -> Option<String> {
     (is_manual_next(prefix, &n) && !cur.is_empty() && current(prefix) == cur && newer(&n, cur) && !bad(prefix).contains(&n)
         && app_of(prefix, &n).is_file() && guard_of(prefix, &n).is_file()).then_some(n)
 }
-/// The note is settled: its build runs, failed, or the person chose another. A staged build that is not a hand-installed one stays.
-pub fn drop_noted(prefix: &Path) {
+/// The note is settled: the build it names (`only`) is CURRENT or failed, or the person chose another (None: whatever it names). A note Setup left
+/// for a later build meanwhile stays, and so does a staged build that is not a hand-installed one.
+pub fn drop_noted(prefix: &Path, only: Option<&str>) {
     if !dir(prefix).join("manual").exists() && !dir(prefix).join("start-home").exists() { return }
     let _ = try_with_state_lock(prefix, || {
+        if only.is_some_and(|t| !is_manual_next(prefix, t)) { return }
         if matches!(try_read_next_unlocked(prefix), Ok(Some(ref n)) if is_manual_next(prefix, n)) { let _ = fs::remove_file(dir(prefix).join("next")); }
         for f in ["manual", "start-home"] { let _ = fs::remove_file(dir(prefix).join(f)); }
     });

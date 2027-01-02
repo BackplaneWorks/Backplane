@@ -97,11 +97,10 @@ impl Guard {
         if self.mode != Mode::Normal || self.build != cur { return }
         match crate::appkeep::noted(&p, &cur).filter(|n| self.exists(n)) {
             Some(n) => { say(&format!("{n} was installed over {cur}: trying it")); self.keep_checkpoints(); self.probation = Some(cur); self.build = n; }
-            None if !crate::appkeep::newer(&crate::appkeep::next(&p), &cur) => self.forget_note(),
-            None => {}
+            None => { let n = crate::appkeep::next(&p); if !crate::appkeep::newer(&n, &cur) { self.forget_note(Some(&n)) } }
         }
     }
-    fn forget_note(&self) { if let Some(b) = &self.b { crate::appkeep::drop_noted(&b.0); } }
+    fn forget_note(&self, only: Option<&str>) { if let Some(b) = &self.b { crate::appkeep::drop_noted(&b.0, only); } }
     fn has_control(&self, id: &str) -> bool { self.d.lines("control").iter().any(|b| b == id) }
 
     fn actions(&self) -> Value {
@@ -355,12 +354,12 @@ impl Guard {
             Action::Restart => { self.mode = Mode::Normal; self.skip.clear(); self.answer(&id, true, "restarting") }
             Action::Safe => { self.mode = Mode::Safe; self.answer(&id, true, "restarting in safe mode") }
             Action::Rollback => {
-                let to = target.unwrap_or_default(); self.forget_note();
+                let to = target.unwrap_or_default(); self.forget_note(None);
                 if let Some(b) = &self.b { b.mark_bad(&self.build, &format!("rolled back by {from}")); }
                 self.alert("Rolled back", &format!("asked from {from}"), &format!("{} marked bad, now on {}", Self::short(&self.build), Self::short(&to)));
                 self.set_aside_checkpoints(); self.build = to; self.moved = true; self.mode = Mode::Normal; self.answer(&id, true, "rolling back");
             }
-            Action::Use(b) => { self.forget_note(); if let Some(x) = &self.b { x.clear_bad(&b); } self.set_aside_checkpoints(); self.probation = None; self.build = b; self.moved = true; self.mode = Mode::Normal; self.answer(&id, true, "switching build") }
+            Action::Use(b) => { self.forget_note(None); if let Some(x) = &self.b { x.clear_bad(&b); } self.set_aside_checkpoints(); self.probation = None; self.build = b; self.moved = true; self.mode = Mode::Normal; self.answer(&id, true, "switching build") }
             Action::Update(b) => {
                 if self.bad().contains(&b) { self.answer(&id, false, &format!("{b} is marked bad")); return Move::Nothing }
                 self.probation = Some(self.build.clone()); self.down_before = self.down.clone(); self.keep_checkpoints(); self.build = b; self.mode = Mode::Normal; self.answer(&id, true, "updating");
@@ -459,14 +458,14 @@ impl Guard {
                         let was_stable = self.stable;
                         if plan::proven(well, &body, self.stable, now_awake.saturating_sub(at), self.tm.stable) { self.stable = true; self.hist.retain(|f| f.kind != plan::FailKind::External); self.d.add_good(&self.build); self.pin(); say(&format!("{} started cleanly", Self::short(&self.build))); let tried = self.probation.take().is_some();
                             // CURRENT is the build whose app opens, and the window moves to it: after a way back it named the build left for good
-                            if tried { self.drop_kept(); self.forget_note(); if let Some(b) = &self.b { b.refresh_guard(&self.build); } }
+                            if tried { self.drop_kept(); if let Some(b) = &self.b { b.refresh_guard(&self.build); } }
                             self.moved |= tried;
                         }
                         // A scanner may briefly hold CURRENT. Retry only on healthy probes of a proven build.
                         if self.stable && well && self.moved {
                             if let Some(b) = &self.b {
                                 match b.publish(&self.build) {
-                                    Ok(()) => self.moved = false,
+                                    Ok(()) => { self.moved = false; self.forget_note(Some(&self.build)) }
                                     Err(e) if !warned_current => {
                                         say(&format!("could not update CURRENT to {}: {e}. Will retry.", self.build));
                                         warned_current = true;
@@ -600,7 +599,7 @@ impl Guard {
                     if let Some(x) = &self.b { x.mark_bad(&from, &why); }
                     self.alert(&format!("Build {} would not run", Self::short(&from)), &why, &format!("marked it bad, back on {}", Self::short(&to)));
                     if self.probation.as_ref() == Some(&to) { self.put_checkpoints_back() } else { self.set_aside_checkpoints() }
-                    if self.probation.take().is_some() { self.forget_note(); }
+                    if self.probation.take().is_some() { self.forget_note(Some(&from)); }
                     self.build = to; self.moved = true;
                 }
                 Next::Safe { build, .. } => {

@@ -7,7 +7,7 @@ use std::{fs, io::{Read, Write}, net::TcpListener, os::unix::fs::PermissionsExt,
 const OLD: &str = "v0.17.6";
 const NEW: &str = "v0.18.0-test.2";
 
-/// The stand-in hub (this test binary, started by the shim `build` writes): `ok` answers, `die` ends at once; `busy` in the home is a running turn.
+/// The stand-in hub (this test binary, started by the shim `build` writes): `ok` answers, `die` ends at once; `busy` in the home is a running turn, `mute` no answer about turns.
 #[test]
 fn stand_in_hub() {
     let Ok(home) = std::env::var("BP_STAND_IN_HOME").map(PathBuf::from) else { return };
@@ -16,7 +16,8 @@ fn stand_in_hub() {
     for s in l.incoming() {
         let Ok(mut s) = s else { continue }; let mut b = [0u8; 1024]; let n = s.read(&mut b).unwrap_or(0);
         let body = if String::from_utf8_lossy(&b[..n]).starts_with("GET /dev/turns") { json!({"running": u8::from(home.join("busy").exists()), "background": 0}) } else { json!({"status": "ok", "degraded": []}) }.to_string();
-        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        let code = if home.join("mute").exists() && String::from_utf8_lossy(&b[..n]).starts_with("GET /dev/turns") { "503 Busy" } else { "200 OK" };
+        let _ = write!(s, "HTTP/1.1 {code}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
     }
 }
 
@@ -72,16 +73,19 @@ impl Rig {
     fn proven(&self, b: &str) { self.until(&format!("proven on {b}"), |s| s["build"] == b && s["state"] == "running" && s["stable"] == true) }
     fn stop(&mut self) { assert!(self.cli(&["hub", "stop"]).status().unwrap().success()); for k in &mut self.kids { k.wait().unwrap(); } self.kids.clear(); }
     fn went_back(&self) { self.until("back on the old build", |s| s["bad"] == json!([NEW])); self.proven(OLD); self.until("CURRENT stays", |_| self.current() == OLD && !self.noted()); }
-    fn moved(&self) { self.proven(NEW); self.until("CURRENT on the new build", |_| self.current() == NEW); assert!(!self.noted(), "the note is settled"); }
+    fn moved(&self) { self.proven(NEW); self.until("CURRENT on the new build and the note settled", |_| self.current() == NEW && !self.noted()); }
     fn data_kept(&self) { assert_eq!(fs::read_to_string(self.home.join("events.jsonl")).unwrap(), "the person's threads\n"); }
 }
 
 #[test]
 fn a_running_guard_is_asked_and_waits_for_a_running_turn() {
     let mut r = rig("ask", "ok"); r.note(false);
-    fs::write(r.home.join("busy"), "").unwrap();
+    fs::write(r.home.join("mute"), "").unwrap();
     let ask = r.cli(&["hub", "update", NEW, "--when-idle"]).spawn().unwrap(); r.kids.push(ask);
     std::thread::sleep(Duration::from_secs(3));
+    assert_eq!((r.status()["build"].as_str(), r.current().as_str()), (Some(OLD), OLD), "a hub that does not say whether turns run is left alone");
+    fs::write(r.home.join("busy"), "").unwrap(); fs::remove_file(r.home.join("mute")).unwrap();
+    std::thread::sleep(Duration::from_secs(6));
     assert_eq!((r.status()["build"].as_str(), r.current().as_str()), (Some(OLD), OLD), "a running turn is not cut");
     fs::remove_file(r.home.join("busy")).unwrap();
     r.moved(); r.data_kept();
@@ -114,6 +118,15 @@ fn without_a_note_or_with_another_install_s_home_no_guard_is_started() {
     r.note(true); let l = r.home.join("guard/launch.json"); let mut v: Value = serde_json::from_str(&fs::read_to_string(&l).unwrap()).unwrap();
     v["builds"] = json!(r.t); fs::write(&l, v.to_string()).unwrap();
     assert!(r.cli(&[]).status().unwrap().success()); assert_eq!(r.status()["state"], "stopped"); assert_eq!(r.current(), OLD);
+}
+#[test]
+fn a_later_setup_s_note_outlives_the_build_being_proven() {
+    let mut r = rig("later", "ok"); r.note(false);
+    let ask = r.cli(&["hub", "update", NEW]).spawn().unwrap(); r.kids.push(ask);
+    r.until("trying the new build", |s| s["build"] == NEW);
+    let d = r.prefix.join("app-update"); for f in ["next", "manual"] { fs::write(d.join(f), "v0.18.0-test.3\n").unwrap(); }
+    r.proven(NEW); r.until("CURRENT on the new build", |_| r.current() == NEW); std::thread::sleep(Duration::from_secs(2));
+    for f in ["next", "manual"] { assert_eq!(fs::read_to_string(d.join(f)).unwrap().trim(), "v0.18.0-test.3"); }
 }
 #[test]
 fn a_build_the_person_chose_is_not_moved_by_an_old_note() {

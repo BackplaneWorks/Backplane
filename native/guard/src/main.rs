@@ -132,11 +132,14 @@ fn update_when_idle(c: &Cli, build: &str) -> i32 {
         let cur = appkeep::current(&prefix);
         if appkeep::noted(&prefix, &cur).as_deref() != Some(build) {
             // the guard that moved CURRENT may be an older one, which leaves the note: a build the person chooses later must not meet it
-            if cur == build { appkeep::drop_noted(&prefix); }
+            if cur == build { appkeep::drop_noted(&prefix, Some(build)); }
             return 0
         }
         // the guard in between stops: the next one is asked, or takes the note itself
-        if guard_up(&d) && d.json("status.json")["build"] != build { let r = local_action(c, "update", build); if r != 0 && r != 4 { return r } }
+        // and a hub that does not say whether turns run is waited for, unless the guard says it is down (rescue)
+        let st = d.json("status.json");
+        let idle = || st["state"] == "rescue" || turns(&format!("127.0.0.1:{}", st["port"]), &local_token(&home)) == Some((0, 0));
+        if guard_up(&d) && st["build"] != build && idle() { let r = local_action(c, "update", build); if r != 0 && r != 4 { return r } }
         std::thread::sleep(Duration::from_secs(5));
     }
     4
