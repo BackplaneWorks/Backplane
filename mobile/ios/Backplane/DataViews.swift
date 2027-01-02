@@ -3173,7 +3173,7 @@ struct DataThreadView: View {
         #if DEBUG
         // BACKPLANE_SHOW: picker, fold (either, comma-separated)
         let show = ProcessInfo.processInfo.environment["BACKPLANE_SHOW"] ?? ""
-        if show.contains("picker") { modelSheet = true }
+        if show.contains("picker") { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { modelSheet = true } } // (once the model it stands at is drawn)
         if show.contains("fold") { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { for r in DataFold.rows(client.entries[id] ?? [], running: false) { if case .fold(let f) = r { openRuns.insert(f.id) } } } }
         #endif
     }
