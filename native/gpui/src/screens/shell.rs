@@ -786,11 +786,11 @@ fn outline(app: &mut Backplane, l: &Look, cx: &mut Context<Backplane>) -> AnyEle
     if d.is_none() { list = list.child(div().p_3().text_color(l.c("dim")).child(trs("Reading the design…"))); }
     let d = d.unwrap_or_default(); let hit = |t: &str| q.is_empty() || t.to_lowercase().contains(&q);
     let odd = std::cell::Cell::new(false);
-    let mut row = |list: Stateful<Div>, id: String, icon: &'static str, name: String, note: String, on: bool, refs: Vec<String>, nets: Vec<String>, cx: &mut Context<Backplane>| list.child(
+    let row = |list: Stateful<Div>, id: String, icon: &'static str, name: String, note: String, on: bool, refs: Vec<String>, nets: Vec<String>, cx: &mut Context<Backplane>| list.child(
         with_rect(div().id(SharedString::from(format!("shell-row-{id}"))), move || format!("shell:row:{id}")).flex_none().h(l.h(25.)).pl(px(30.)).pr(px(8.)).flex().items_center().gap(px(7.)).cursor_pointer().when(on, |d| d.relative().bg(l.row()).children(l.row_bar())).when(!on, |d| d.when(odd.replace(!odd.get()), |d| d.bg(l.shade("panel", 0.014))).hover(|s| s.bg(l.shade("panel", 0.06))))
             .child(l.ic(icon, 13., if on { "accent" } else { "dim" })).child(div().flex_none().min_w(tpx(42.)).max_w(tpx(130.)).child(one_line(name)).when(on, |d| d.font_weight(FontWeight::SEMIBOLD))).child(one_line(note).flex_1().text_color(l.c("dim")))
             .on_click(cx.listener(move |this, _, _, cx| select(this, refs.clone(), nets.clone(), cx))));
-    let mut fold = |app: &Backplane, list: Stateful<Div>, name: &'static str, icon: &'static str, n: usize, first: bool, cx: &mut Context<Backplane>| {
+    let fold = |app: &Backplane, list: Stateful<Div>, name: &'static str, icon: &'static str, n: usize, first: bool, cx: &mut Context<Backplane>| {
         let open = !q.is_empty() || app.screens.shell.open.contains(name) || (first && !app.screens.shell.shut.contains(name));
         (open, list.child(with_rect(div().id(SharedString::from(format!("shell-group-{name}"))), move || format!("shell:group:{name}")).flex_none().h(l.h(26.)).pl(px(8.)).pr(px(10.)).flex().items_center().gap(px(6.)).cursor_pointer().bg(l.sect()).border_t_1().border_color(l.seam()).hover(|s| s.bg(l.shade("panel", 0.075)))
             .child(l.ic(if open { "chevron-down" } else { "chevron-right" }, 12., "dim")).child(l.ic(icon, 14., "dim")).child(div().flex_1().map(theme::heads).text_size(tpx(13.)).font_weight(FontWeight::BOLD).child(trs(name))).child(div().text_color(l.c("faint")).child(n.to_string()))
@@ -1135,8 +1135,10 @@ pub fn put_corners(d: Div, r: R, (bl, br): (f32, f32)) -> Div {
 fn secondary_view_body(app: &mut Backplane, l: &Look, vk: &str, window: &mut Window, cx: &mut Context<Backplane>) -> AnyElement {
     let light = l.light;
     let body: Option<AnyElement> = match vk {
-        "3d" => app.studio_view(Some("dock-view-3d"), window, cx)
-            .or_else(|| app.screens.active_solid().cloned().map(|s| s.into_any_element())),
+        "3d" => {
+            let crate::viewers::studio::Pane { choice, picture } = app.studio_view(Some("dock-view-3d"), window, cx);
+            picture.or_else(|| app.screens.active_solid().cloned().map(|s| s.into_any_element())).map(|view| super::viewer::under_choice(choice, view))
+        }
         "browser" => {
             let tid = app.data["thread"]["id"].as_str().and_then(|s| s.rsplit('|').next());
             app.screens.browser.as_ref()
@@ -1395,7 +1397,7 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
                 if let Target::Tab { before, .. } = t { if let (Some(x), Some(o)) = (before.as_ref().and_then(|b| app.screens.shell.tab_at.borrow().get(b).copied()), plan.of(before.as_deref().unwrap_or(""))) { let x = here(x); out.over.push(put(div(), if o.upright { R::new(x.x, x.y - 1., x.w, 3.) } else { R::new(x.x - 1., x.y, 3., x.h) }).bg(l.c("accent")).into_any_element()); } }
             } }
         }
-        for (n, (r, t)) in docking::guides(&plan, under(&plan, &ids, at), area, &ids, s).into_iter().enumerate() {
+        for (r, t) in docking::guides(&plan, under(&plan, &ids, at), area, &ids, s) {
             let on = to.as_ref() == Some(&t); let (side, edge) = match &t { Target::Beside { side, .. } => (Some(*side), false), Target::Edge(side) => (Some(*side), true), _ => (None, false) };
             let q = here(r); let w = q.w - 14. * s; let (a, b) = (l.c(if on { "on-accent" } else { "accent" }), l.c(if on { "on-accent" } else { "dim" }));
             // a small window with the part that would be taken filled in

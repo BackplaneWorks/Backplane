@@ -44,7 +44,7 @@ fn sunk(l: &Look) -> Coat {
 
 impl Paint for Kit {
     fn key(&self, l: &Look, k: Key) -> Coat {
-        let (raise, view) = (l.c("raise"), l.c("view")); let side = mix(raise, black(1.), 0.66);
+        let raise = l.c("raise"); let side = mix(raise, black(1.), 0.66);
         match k {
             Key::Fill(n) => { let f = l.c(n); let mut c = cap(l, f, mix(f, black(1.), 0.56)); c.base = c.base.text_color(l.c("on-accent")).font_weight(FontWeight::BOLD); c.icon = Some("on-accent"); c } // i18n-ok: ids
             Key::On | Key::Segment(true) | Key::Choice(true) => sunk(l),
