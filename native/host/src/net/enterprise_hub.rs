@@ -837,7 +837,8 @@ fn resolve_cloud_cli() -> CloudCli {
 
 async fn ensure_policy_synced(hub: &Arc<Hub>, url: &str, token: &str, sh: &Arc<Shared>) {
     use crate::enterprise::policy::{self, PolicyState};
-    if matches!(policy::state_for(&hub.cfg.home), PolicyState::Unverified { .. }) {
+    // Invalid too: a new sign-in waits for its own policy, and only a good answer opens the gate.
+    if matches!(policy::state_for(&hub.cfg.home), PolicyState::Unverified { .. } | PolicyState::Invalid { .. }) {
         let me_hints = match api_call("GET", &format!("{url}/v1/me"), Some(token), None).await {
             Ok((200, body)) => serde_json::from_str::<Value>(&body)
                 .ok()
@@ -1845,6 +1846,7 @@ async fn create_hub_single_flight(hub: &Arc<Hub>, sh: &Arc<Shared>, url: &str, t
         if g.creating {
             return Err("A Cloud Hub is already being created.".into());
         }
+        if g.onboard_started_ms == 0 { g.onboard_started_ms = now_ms(); }
         // a stale view or an older client may still offer Create: a hub of the person's (any name) is connected to, never a second made
         let me = g.me_user_id.clone();
         if let Some(v) = g.vms.iter().find(|v| {
@@ -1855,7 +1857,6 @@ async fn create_hub_single_flight(hub: &Arc<Hub>, sh: &Arc<Shared>, url: &str, t
         }
         g.creating = true;
         g.create_error.clear();
-        if g.onboard_started_ms == 0 { g.onboard_started_ms = now_ms(); }
         (me, g.may_create)
     };
     // cleared however this ends, also when the press's future is dropped mid-POST (a client gone, the hub stopping)
