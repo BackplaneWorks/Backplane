@@ -949,7 +949,7 @@ pub fn update_offer_os(p: Option<&Package>, status: &str, version: &str, caps: &
     // over stock KiCad (which the pane cannot show here): clarify that stock KiCad works for viewing/export and Backplane's patched build installs beside it
     let ver = if version.is_empty() { String::new() } else { format!(" {version}") };
     let reason = if over_stock { format!("Stock KiCad{ver} works for viewing and export. Install Backplane's patched KiCad ({}) alongside it to edit inside Backplane{}, with KiCad's and Backplane's libraries.", p.version, if os == "macos" { " on the Mac" } else { "" }) }
-                 else { update_reason_os(&have, version, os, to13).unwrap_or_default() };
+                 else { update_reason_os(&have, version, os, to13).unwrap_or_else(|| format!("Backplane KiCad {} is available.", p.version)) };
     let from = if over_stock { format!("stock KiCad {version}").trim().to_string() } else { version.to_string() };
     Some(json!({"offer": true, "stock": over_stock, "from": from, "to": p.version, "reason": reason, "mb": p.size >> 20, "size": size_words(p)}))
 }
@@ -1533,6 +1533,10 @@ mod tests {
         assert!(update_offer_os(Some(&LINUX_BLOOD), "ok", reg_ver, &[], "linux").is_none());
         // Regular 13.6 on regular default offers the pinned regular version in the strip
         assert_eq!(update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.13.6", &[], "linux").unwrap()["to"], reg_ver);
+        // A newer regular pin over a runtime that already has every named bp.13 capability still carries a non-empty reason
+        let full_caps: Vec<String> = ["embedded", "drc-zone-guard", "routing-plan", "plan-keys", "no-load-migration", "global-tables-seeded"].iter().map(|c| c.to_string()).collect();
+        let o_full = update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.13.6", &full_caps, "linux").expect("bp.13.6 is offered current regular pin");
+        assert_eq!(o_full["reason"].as_str(), Some(format!("Backplane KiCad {reg_ver} is available.").as_str()), "{o_full}");
         // Race guard: strip offered 13.6 -> current regular pin, auto-update finished first, user presses Update -> NEVER installs Blood
         let target_no_ver = resolve_install_target(false, false, None, Some(&LINUX), Some(&LINUX_BLOOD), true).unwrap();
         assert_eq!(target_no_ver, Some(&LINUX));
