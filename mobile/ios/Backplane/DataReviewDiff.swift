@@ -336,7 +336,7 @@ struct DataReviewDiff: View {
 
     @ViewBuilder private func rows(_ p: ReviewModel.Page, _ mode: String, narrow: Bool) -> some View {
         if !p.summary.isEmpty, !p.files.isEmpty {
-            Text(summary(p)).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(2)
+            Text(summary(p)).dmono(12).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 6).background(BackplaneDesign.panel).accessibilityIdentifier("data.diff.summary")
         }
         if narrow {
@@ -383,42 +383,37 @@ struct DataReviewDiff: View {
         }
     }
 
-    /// A file's header: a chevron, its status letter, the folder dim and the name bold, +N −M, how much is staged; then what may be done to it.
+    /// A file's header: a chevron, its status letter, the full path, +N −M, how much is staged; then what may be done to it.
     private func fileHead(_ p: ReviewModel.Page, _ fi: Int, _ f: ReviewModel.File, _ closed: Bool) -> some View {
         let badge = ReviewModel.statusBadge(f.status)
-        let cut = f.name.lastIndex(of: "/")
-        let dir = cut.map { String(f.name[...$0]) } ?? ""
-        let base = cut.map { String(f.name[f.name.index(after: $0)...]) } ?? f.name
         let notes = p.comments.filter { $0.file == f.name && $0.state != "resolved" }.count
         return VStack(alignment: .leading, spacing: 0) {
             Button { if closed { shut.remove(f.name) } else { shut.insert(f.name) } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: closed ? "chevron.right" : "chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 16)
                     Text(verbatim: badge.letter).dmono(11, bold: true).foregroundStyle(badge.tone == "add" ? BackplaneDesign.ok : badge.tone == "del" ? BackplaneDesign.bad : BackplaneDesign.warn)
-                    HStack(spacing: 0) {
-                        if !dir.isEmpty { Text(verbatim: dir).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.head) }
-                        Text(verbatim: base).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1).layoutPriority(1)
+                    FlowRow {
+                        Text(verbatim: f.name).dmono(12, bold: true)
+                            .foregroundStyle(Kit.ink).multilineTextAlignment(.leading)
+                        if notes > 0 {
+                            Label(String(notes), systemImage: "text.bubble").font(.caption).foregroundStyle(Kit.accent)
+                        }
+                        Text(verbatim: "+" + String(f.add)).dmono(11).foregroundStyle(Kit.good)
+                        Text(verbatim: "−" + String(f.del)).dmono(11).foregroundStyle(Kit.bad)
                     }
-                    Spacer(minLength: 8)
-                    if notes > 0 {
-                        HStack(spacing: 2) { Image(systemName: "text.bubble").font(.system(size: 10)); Text(verbatim: String(notes)).dmono(11) }.foregroundStyle(BackplaneDesign.accentText)
-                    }
-                    Text(verbatim: "+" + String(f.add)).dmono(11).foregroundStyle(BackplaneDesign.ok)
-                    Text(verbatim: "−" + String(f.del)).dmono(11).foregroundStyle(BackplaneDesign.bad)
                 }
                 .padding(.horizontal, 8).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
             }
             .buttonStyle(.plain).accessibilityIdentifier("data.diff.file.\(fi)")
             if !f.from.isEmpty {
-                Text(verbatim: "← " + f.from).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.head).padding(.leading, 30).padding(.trailing, 8).padding(.bottom, 4)
+                Text(verbatim: "← " + f.from).dmono(11).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true).padding(.leading, 30).padding(.trailing, 8).padding(.bottom, 4)
             }
             let opens = f.status != "deleted" && !f.binary
             if !f.acts.isEmpty || stagedWord(f.st) != nil || opens {
-                HStack(spacing: 14) {
+                FlowRow {
                     if let w = stagedWord(f.st) { chip(w, BackplaneDesign.ok) }
                     // the file in the person's editor, at its first changed line (a deleted file has none to open)
                     if opens { EditorMenu(client: client, thread: thread.id, path: f.name, line: ReviewModel.firstChanged(f.lines)) }
-                    Spacer(minLength: 0)
                     ForEach(f.acts, id: \.self) { a in
                         Button(fileWord(a)) {
                             if a == "discard" { asking = discard("file", f.name, "", [], yes: fileWord(a), place: f.name) } else { act(a, f.name, "") }
@@ -445,8 +440,8 @@ struct DataReviewDiff: View {
     }
 
     private func chip(_ word: String, _ color: Color) -> some View {
-        Text(verbatim: word).dui(10, weight: .semibold).foregroundStyle(color).lineLimit(1).padding(.horizontal, 6).padding(.vertical, 2)
-            .overlay(RoundedRectangle(cornerRadius: DRadius.pill).strokeBorder(color.opacity(0.55), lineWidth: 1)).fixedSize()
+        Text(verbatim: word).dui(10, weight: .semibold).foregroundStyle(color).padding(.horizontal, 6).padding(.vertical, 2)
+            .overlay(RoundedRectangle(cornerRadius: DRadius.pill).strokeBorder(color.opacity(0.55), lineWidth: 1)).fixedSize(horizontal: false, vertical: true)
     }
 
     /// The gutter's width: four digits, more when the file's numbers are longer.
@@ -460,12 +455,12 @@ struct DataReviewDiff: View {
     /// A hunk's header: its range in the accent and what follows it, how much is staged, and what may be done to the hunk.
     private func hunkHead(_ fi: Int, _ f: ReviewModel.File, _ r: ReviewModel.Row, _ ri: Int) -> some View {
         let parts = ReviewModel.headerParts(r.t)
-        let words = HStack(spacing: 6) {
-            Text(verbatim: parts.range).dmono(11).foregroundStyle(BackplaneDesign.accentText).lineLimit(1).fixedSize()
-            if !parts.context.isEmpty { Text(verbatim: parts.context).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
+        let words = FlowRow {
+            Text(verbatim: parts.range).dmono(11).foregroundStyle(Kit.accent)
+            if !parts.context.isEmpty { Text(verbatim: parts.context).dmono(11).foregroundStyle(Kit.secondary) }
             if let w = stagedWord(r.st) { chip(w, BackplaneDesign.ok) }
         }
-        let buttons = HStack(spacing: 14) {
+        let buttons = FlowRow {
             ForEach(r.a, id: \.self) { a in
                 Button(hunkWord(a)) {
                     if a == "discard" { asking = discard("hunk", f.name, r.h, [], yes: hunkWord(a), place: f.name + " " + parts.range) } else { act(a, f.name, r.h) }
@@ -506,7 +501,7 @@ struct DataReviewDiff: View {
                     HStack(spacing: 0) {
                         number(r.o, w, r.k, on)
                         number(r.n, w, r.k, on)
-                    }.frame(maxHeight: .infinity, alignment: .top).background(numberFill(r.k, on)).contentShape(Rectangle())
+                    }.frame(minWidth: Kit.touch, minHeight: Kit.touch, maxHeight: .infinity, alignment: .topTrailing).background(numberFill(r.k, on)).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityLabel(Tr.k("gpui.c.dv.lines.picked")).accessibilityValue(r.n.isEmpty ? r.o : r.n).accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier("data.diff.line.\(fi).\(ri)")
@@ -541,7 +536,7 @@ struct DataReviewDiff: View {
             HStack(alignment: .top, spacing: 0) {
                 Rectangle().fill(r.s ? BackplaneDesign.ok : Color.clear).frame(width: 3)
                 Button { tap(f, ri) } label: {
-                    number(old ? r.o : r.n, w, r.k, on).frame(maxHeight: .infinity, alignment: .top).background(numberFill(r.k, on)).contentShape(Rectangle())
+                    number(old ? r.o : r.n, w, r.k, on).frame(minWidth: Kit.touch, minHeight: Kit.touch, maxHeight: .infinity, alignment: .topTrailing).background(numberFill(r.k, on)).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityLabel(Tr.k("gpui.c.dv.lines.picked")).accessibilityValue(old ? r.o : r.n).accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier("data.diff.line.\(fi).\(ri)." + (old ? "o" : "n"))
@@ -562,14 +557,14 @@ struct DataReviewDiff: View {
 
     private func number(_ n: String, _ w: CGFloat, _ k: Int, _ on: Bool) -> some View {
         Text(verbatim: n.isEmpty ? " " : n).dmono(10).lineLimit(1)
-            .foregroundStyle(on ? BackplaneDesign.text : k == 1 ? BackplaneDesign.ok : k == 2 ? BackplaneDesign.bad : BackplaneDesign.faint)
+            .foregroundStyle(on ? BackplaneDesign.text : k == 1 ? BackplaneDesign.ok : k == 2 ? BackplaneDesign.bad : Kit.secondary)
             .frame(width: w, alignment: .trailing).padding(.vertical, 2).padding(.trailing, 3)
     }
     private func numberFill(_ k: Int, _ on: Bool) -> Color {
         on ? BackplaneDesign.accent.opacity(0.34) : k == 1 ? BackplaneDesign.ok.opacity(0.2) : k == 2 ? BackplaneDesign.bad.opacity(0.2) : BackplaneDesign.panel
     }
     private func sign(_ k: Int) -> some View {
-        Text(verbatim: k == 1 ? "+" : k == 2 ? "−" : " ").dmono(12).foregroundStyle(k == 1 ? BackplaneDesign.ok : k == 2 ? BackplaneDesign.bad : BackplaneDesign.faint)
+        Text(verbatim: k == 1 ? "+" : k == 2 ? "−" : " ").dmono(12).foregroundStyle(k == 1 ? BackplaneDesign.ok : k == 2 ? BackplaneDesign.bad : Kit.secondary)
             .frame(width: 14 * codeSize / 12).padding(.vertical, 1)
     }
     private func tint(_ k: Int) -> Color {
@@ -617,7 +612,7 @@ struct DataReviewDiff: View {
         switch kind {
         case 1: PhaseColor.input
         case 2: BackplaneDesign.warn
-        case 3: BackplaneDesign.faint
+        case 3: Kit.secondary
         case 4: PhaseColor.queued
         case 5: BackplaneDesign.accentText
         case 6: PhaseColor.waiting
@@ -627,7 +622,7 @@ struct DataReviewDiff: View {
 
     /// A note of the diff ("\ No newline at end of file"), the hub's words.
     private func note(_ r: ReviewModel.Row) -> some View {
-        Text(verbatim: Tr.t(r.t)).dmono(11).italic().foregroundStyle(BackplaneDesign.faint)
+        Text(verbatim: Tr.t(r.t)).dmono(11).italic().foregroundStyle(Kit.secondary)
             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 2)
     }
 
@@ -650,17 +645,16 @@ struct DataReviewDiff: View {
         let edge = c.state == "held" ? BackplaneDesign.warn : c.state == "resolved" ? BackplaneDesign.ok : PhaseColor.input
         let folded = c.state == "resolved" && !shown.contains(c.id)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
+            FlowRow {
                 chip(c.state == "held" ? Tr.k("gpui.c.dv.pending") : c.state == "resolved" ? Tr.t("Resolved") : Tr.k("gpui.c.dv.sent"), edge)
-                if outdated { chip(Tr.k("gpui.c.dv.outdated"), BackplaneDesign.faint) }
-                Text(verbatim: who(c.by)).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                Text(verbatim: dAgo(c.at * 1000)).dui(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1)
-                Spacer(minLength: 0)
+                if outdated { chip(Tr.k("gpui.c.dv.outdated"), Kit.secondary) }
+                Text(verbatim: who(c.by)).dui(12, weight: .medium).foregroundStyle(BackplaneDesign.text)
+                Text(verbatim: dAgo(c.at * 1000)).dui(11).foregroundStyle(Kit.secondary)
                 if folded {
                     Button(Tr.t("Show")) { shown.insert(c.id) }.buttonStyle(DReviewLink()).accessibilityIdentifier("data.diff.comment." + c.id + ".show")
                 }
             }
-            Text(verbatim: c.place).dmono(11).foregroundStyle(BackplaneDesign.dim).lineLimit(2).truncationMode(.head)
+            Text(verbatim: c.place).dmono(11).foregroundStyle(BackplaneDesign.dim)
             if !folded {
                 if outdated && !c.snip.isEmpty {
                     Text(verbatim: c.snip.split(separator: "\n", omittingEmptySubsequences: false).prefix(8).joined(separator: "\n")).dmono(11).foregroundStyle(BackplaneDesign.dim)
@@ -671,7 +665,7 @@ struct DataReviewDiff: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(verbatim: who(r.by)).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.dim)
-                            Text(verbatim: dAgo(r.at * 1000)).dui(11).foregroundStyle(BackplaneDesign.faint)
+                            Text(verbatim: dAgo(r.at * 1000)).dui(11).foregroundStyle(Kit.secondary)
                         }
                         DataMarkdown(text: r.text, thread: thread.id, baseSize: 13)
                     }
@@ -720,10 +714,13 @@ struct DataReviewDiff: View {
             let target = ReviewModel.lineTarget(f.lines, k.a, k.b)
             let place = at.map { ReviewModel.place(f.name, $0) } ?? f.name
             VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: place).dmono(11).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.head)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.top, 6).accessibilityIdentifier("data.diff.sel.place")
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(verbatim: place).dmono(11).foregroundStyle(Kit.ink)
+                        .accessibilityIdentifier("data.diff.sel.place")
+                }.defaultScrollAnchor(.trailing).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12).padding(.top, 6)
                 if k.a == k.b {
-                    Text(Tr.k("gpui.c.dv.hint.pick")).dui(11).foregroundStyle(BackplaneDesign.faint).lineLimit(2).padding(.horizontal, 12)
+                    Text(Tr.k("gpui.c.dv.hint.pick")).dui(11).foregroundStyle(Kit.secondary).padding(.horizontal, 12)
                 }
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
@@ -787,7 +784,7 @@ struct DataReviewNote: View {
                 }
             }
             DataMarkdown(text: entry.text, thread: thread, entry: entry.id, copy: copy, baseSize: 13, allowRelativePaths: allowRelativePaths)
-            Text(verbatim: dStamp(entry.at)).dmono(11).foregroundStyle(BackplaneDesign.faint)
+            Text(verbatim: dStamp(entry.at)).dmono(11).foregroundStyle(Kit.secondary)
         }
         .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -822,6 +819,18 @@ struct DataReviewComposer: View {
     @Environment(\.dismiss) private var dismiss
     private var empty: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var body: some View {
+        GeometryReader { bounds in
+            ScrollView {
+                composer.frame(minHeight: bounds.size.height, alignment: .topLeading)
+            }
+        }
+        .chatSurface(BackplaneDesign.panel)
+        .onAppear { if text.isEmpty { text = draft.text }; typing = true }
+        .presentationDetents([.medium, .large]).dataSheet()
+        .accessibilityElement(children: .contain).accessibilityIdentifier("data.diff.composer")
+    }
+
+    private var composer: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text(verbatim: draft.kind == .edit ? Tr.k("gpui.c.dv.edit.comment") : draft.kind == .reply ? Tr.t("Reply") : Tr.t("Comment")).dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text)
@@ -829,30 +838,28 @@ struct DataReviewComposer: View {
                 Button(Tr.t("Cancel")) { dismiss() }.buttonStyle(DReviewLink()).accessibilityIdentifier("data.diff.composer.cancel")
             }
             if let reason = save.refusal { Text(verbatim: reason).dui(13).foregroundStyle(BackplaneDesign.bad).textSelection(.enabled) }
-            Text(verbatim: draft.place).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(2).truncationMode(.head).accessibilityIdentifier("data.diff.composer.place")
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(verbatim: draft.place).dmono(12).foregroundStyle(Kit.secondary)
+                    .accessibilityIdentifier("data.diff.composer.place")
+            }.defaultScrollAnchor(.trailing).fixedSize(horizontal: false, vertical: true)
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $text).dui(15).scrollContentBackground(.hidden).padding(6).focused($typing).disabled(save.busy).accessibilityIdentifier("data.diff.composer.text")
                 if text.isEmpty {
-                    Text(Tr.k("gpui.c.dv.placeholder")).dui(15).foregroundStyle(BackplaneDesign.faint).padding(.horizontal, 11).padding(.vertical, 14).allowsHitTesting(false)
+                    Text(Tr.k("gpui.c.dv.placeholder")).dui(15).foregroundStyle(Kit.secondary).padding(.horizontal, 11).padding(.vertical, 14).allowsHitTesting(false)
                 }
             }
             .frame(minHeight: 120, maxHeight: .infinity).dbox(BackplaneDesign.accent)
             if case .lines = draft.kind {
-                Text(Tr.k("gpui.c.dv.write.hint")).dui(11).foregroundStyle(BackplaneDesign.faint)
+                Text(Tr.k("gpui.c.dv.write.hint")).dui(11).foregroundStyle(Kit.secondary)
             }
-            HStack(spacing: 8) {
-                Spacer(minLength: 0)
+            FlowRow(spacing: 8) {
                 if case .lines = draft.kind {
-                    Button(Tr.k("gpui.c.dv.send.now")) { submit(true) }.buttonStyle(DButton()).disabled(empty || save.busy).accessibilityIdentifier("data.diff.composer.send")
+                    Button(Tr.k("gpui.c.dv.send.now")) { submit(true) }.buttonStyle(.kitPlain).disabled(empty || save.busy).accessibilityIdentifier("data.diff.composer.send")
                 }
                 Button(draft.kind == .edit ? Tr.t("Save") : draft.kind == .reply ? Tr.t("Reply") : Tr.k("gpui.c.dv.add")) { submit(false) }
-                    .buttonStyle(DButton(primary: true)).disabled(empty || save.busy).accessibilityIdentifier("data.diff.composer.add")
+                    .buttonStyle(.kitFilled).disabled(empty || save.busy).accessibilityIdentifier("data.diff.composer.add")
             }
         }
         .padding(16)
-        .chatSurface(BackplaneDesign.panel)
-        .onAppear { if text.isEmpty { text = draft.text }; typing = true }
-        .presentationDetents([.medium, .large]).dataSheet()
-        .accessibilityElement(children: .contain).accessibilityIdentifier("data.diff.composer")
     }
 }

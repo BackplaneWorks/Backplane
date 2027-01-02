@@ -163,8 +163,10 @@ struct BrowserEntry: View {
                     HStack(spacing: 8) {
                         Image(systemName: "globe")
                         Text(Tr.t("Browser")).dui(14, weight: .semibold)
-                        Text(ask != nil ? Tr.k("state.needsyou") : page.driving ? Tr.t("You have the browser") : streamed(page.title.isEmpty ? page.url : page.title))
-                            .foregroundStyle(.secondary).lineLimit(1)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            Text(ask != nil ? Tr.k("state.needsyou") : page.driving ? Tr.t("You have the browser") : streamed(page.title.isEmpty ? page.url : page.title))
+                                .foregroundStyle(.secondary).fixedSize()
+                        }.fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right").font(.caption.bold())
                     }.padding(.horizontal, 16).frame(minHeight: 44).background(BackplaneDesign.accent.opacity(0.09))
@@ -270,8 +272,12 @@ struct DataBrowserTab: View {
                     .font(.subheadline).padding(.horizontal, 12).frame(minHeight: 44)
                     .background(Kit.well, in: Capsule())
             } else {
-                Text(streamed(page.url.isEmpty ? Tr.t("Browser") : page.url)).font(.subheadline).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).frame(minHeight: 44).background(Kit.well, in: Capsule()).textSelection(.enabled)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(streamed(page.url.isEmpty ? Tr.t("Browser") : page.url))
+                        .font(.subheadline).textSelection(.enabled)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12).frame(minHeight: Kit.touch).background(Kit.well, in: Capsule())
             }
             if editing {
                 Button(action: navigate) { Text(Tr.t("Go")).frame(minWidth: 44, minHeight: 44) }.accessibilityIdentifier("data.browser.go")
