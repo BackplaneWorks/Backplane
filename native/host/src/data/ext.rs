@@ -633,11 +633,11 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 Err(e) => Err(err(e)),
             }
         }
-        // Phone tabs read the paired hub's account. Forward only the operation,
+        // Phone and web tabs read the paired hub's account. Forward only the operation,
         // never a caller-supplied machine, token, mutation or file destination.
         "enterprise" => {
             let op = s(p, "op");
-            if is_browser || !matches!(op, "teams.overview" | "libraries.get" | "orders.list" | "home.get") {
+            if webpolicy::policy(m, p) != webpolicy::Policy::Passive {
                 Err(err("Enterprise operation unavailable on this connection"))
             } else {
                 rpc(hub, c, m, json!({"op":op})).await.map(|r| r["result"].clone())
