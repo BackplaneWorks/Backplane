@@ -14,8 +14,7 @@ const TAG: u64 = 0x7465 << 48;
 #[allow(dead_code)] // a tab left out of TABS
 pub enum Tab { #[default] Account, Members, Orders, Home, Libraries }
 /// The tabs a person gets. One that is not in here is not drawn and asks nothing: leaving a tab out of a build is taking its word out of this line.
-/// Libraries waits for its check against a real server.
-pub const TABS: &[Tab] = &[Tab::Account, Tab::Members, Tab::Orders, Tab::Home];
+pub const TABS: &[Tab] = &[Tab::Account, Tab::Members, Tab::Orders, Tab::Home, Tab::Libraries];
 
 impl Tab {
     fn key(self) -> &'static str { match self { Tab::Account => "team.tab.account", Tab::Members => "team.tab.members", Tab::Orders => "team.tab.orders", Tab::Home => "team.tab.home", Tab::Libraries => "team.tab.libraries" } }
