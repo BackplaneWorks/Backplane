@@ -447,7 +447,16 @@ private fun HomePage(
                         DataClient.call("ask.answer", org.json.JSONObject().put("thread", ask.thread).put("ask", ask.id).put("answer", if (allow) "accept" else "decline").apply { if (ask.quick.isNotEmpty()) put("quick", ask.quick) })
                         DataClient.loadSections(); readRequests()
                     }
-                    if (partition.inboxEmpty && execFocus == 0 && quietInbox(partition.inbox).none { it.rows.isNotEmpty() }) feed.group { row("inbox.clear") { InboxAllClearRow(bub, door.open) } }
+                    if (partition.inboxEmpty && execFocus == 0 && quietInbox(partition.inbox).none { it.rows.isNotEmpty() }) {
+                        // the title says that nothing waits; the page then offers what was worked on last
+                        val owned = DataClient.bots.map { it.thread }.toSet()
+                        val last = DataClient.threads.filter { !it.archived && !it.history && it.swarm.isEmpty() && it.id !in owned }.sortedByDescending { it.updatedAt }.take(6)
+                        if (last.isEmpty()) feed.group { row("inbox.clear") { InboxAllClearRow(bub, door.open) } }
+                        else {
+                            feed.item("home.last") { Box(Modifier.padding(horizontal = Kit.side)) { KitHead(Msg.surface_recent) } }
+                            feed.group { last.forEach { t -> row("last:${t.id}", 40.dp) { ThreadRow(t, { door.open(t.id) }) } } }
+                        }
+                    }
                 }
                 HomeTab.BENCH -> feed.bench(partition.bench, door)
                 HomeTab.CREW -> feed.crew(bub, bots, DataClient.Room.crew(DataClient.rooms), botNeeds, workAll, setWorkAll, door)

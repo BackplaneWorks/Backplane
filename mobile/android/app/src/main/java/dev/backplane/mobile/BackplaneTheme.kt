@@ -13,10 +13,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
 // The colours and their names are the desktop's (native/gpui/src/themes, src/web/style.css): one table, read by the Material scheme and by Kit.
@@ -86,7 +88,12 @@ val dShapeSheet = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
 val BpMono = FontFamily(Font(R.font.jetbrains_mono_regular, FontWeight.Normal), Font(R.font.jetbrains_mono_bold, FontWeight.Bold))
 const val NO_LIGATURES = "calt 0"
 // Words are in the system face, those on buttons and tabs too; mono is asked for by name where there is code, a path or an id.
-private val typography = Typography()
+// No extra space between letters: Material's default (0.5 sp on body text, which every plain Text takes) reads loose, and the iPhone and the desktop have none.
+private val typography = Typography().run {
+    fun TextStyle.close() = copy(letterSpacing = 0.sp)
+    Typography(displayLarge.close(), displayMedium.close(), displaySmall.close(), headlineLarge.close(), headlineMedium.close(), headlineSmall.close(), titleLarge.close(), titleMedium.close(), titleSmall.close(),
+        bodyLarge.close(), bodyMedium.close(), bodySmall.close(), labelLarge.close(), labelMedium.close(), labelSmall.close())
+}
 
 // This device's appearance: light, dark, or the system's. Both explicit
 // modes keep their contrast even when the system uses the other mode.
