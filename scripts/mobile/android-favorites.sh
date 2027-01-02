@@ -23,8 +23,8 @@ $A pm clear $PKG >/dev/null; $A pm grant $PKG android.permission.POST_NOTIFICATI
 $A "am start -W -n $PKG/dev.backplane.mobile.DataActivity -d 'bpgpui://pair?url=$ENC'" >/dev/null; sleep 4
 if $UI has "Pair with this hub?" 2>/dev/null; then set -- $($UI bounds "Pair" exact $(( $($UI count "Pair" exact) - 1 ))); $A input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); sleep 4; fi
 want "demo"; $A "am start -n $PKG/dev.backplane.mobile.DataActivity --es thread t1" >/dev/null; want "Settle" exact
-# the chip is the leftmost of the composer's buttons, whatever it says ("default", "Sonnet 5.5")
-chip() { set -- $($UI bounds "Plan" exact) ; echo "$(( $1 / 3 )) $(( ($2 + $4) / 2 ))"; }
+# the model stands right after Attach in the composer, and is as wide
+chip() { set -- $($UI bounds "Attach" exact); echo "$(( $3 + ($3 - $1) / 2 )) $(( ($2 + $4) / 2 ))"; }
 for k in down up; do
   n=$k; [ $k = up ] && { $A input tap $($UI edit); sleep 2; }
   [ "$(keys)" = $k ] || fail "the keyboard is not $k"

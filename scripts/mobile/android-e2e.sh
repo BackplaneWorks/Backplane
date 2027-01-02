@@ -33,9 +33,9 @@ want "Parts review"
 # open a thread: model picker, settle from the header menu
 tapt "Fix the ecc83 board"; want "4 tool calls"; gone "--output drc.rpt"; tapt "4 tool calls"; want "--output drc.rpt"; want "Design change"; shot 04b-fold-open; tapt "4 tool calls"; gone "--output drc.rpt"
 want "claude / default / auto"; tapt "claude / default / auto"; want "Fable"; want "Effort"; shot 05-models; tapt "Opus 5.5"; want "Next"; tapt "Set" exact; gone "Cancel" exact; want "Opus 5.5"
-tapt "More" exact; want "Archive"; shot 06-threadmenu; back
-# settle from the strip: the row goes under Settled, then back
-tapt "Settle" exact; want "Unsettle"; gohome; want "Settled 1"; gone "Fix the ecc83 board"; tapt "Settled 1"; want "Fix the ecc83 board"; shot 06b-settled; tapt "Fix the ecc83 board"; tapt "Unsettle" exact; want "Settle"
+tapt "Menu" exact; want "Rename" exact; shot 06-threadmenu; back
+# settle from the thread's menu: the row goes under Settled, then back
+tapt "Menu" exact; tapt "Settle" exact; gohome; want "Settled 1"; gone "Fix the ecc83 board"; tapt "Settled 1"; want "Fix the ecc83 board"; shot 06b-settled; tapt "Fix the ecc83 board"; tapt "Menu" exact; tapt "Unsettle" exact; tapt "Menu" exact; want "Settle" exact; back
 # mention popup
 tapf; typ "@a"; want "@ada"; shot 07-mention; tapt "@ada"
 # ask card: approve
@@ -44,13 +44,13 @@ for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do $A input keyeven
 typ "approve:%sgo"; tapt "Send" exact; want "Allow" exact; shot 08-ask; tapt "Allow" exact; want "answered"; shot 09-answered
 gohome
 # bots and rooms: a bot's thread, a room post
-tapt "ada"; want "STATE"; gohome
+tapt "ada"; want "Attach" exact; gohome
 tapt "lab"; typ_room=1; tapf; typ "hello%sroom"; tapt "Post" exact; want "hello room"; shot 10-room; gohome
 # add project: folder browser
 tapt "Add project"; want "Use this folder"; shot 11-folders; tapt "Use this folder"; sleep 2; want "New thread"; shot 12-newthread; gohome
 # attach a picture: the system picker, then send it
 $E adb push $ROOT/test/mobile/pic.png /sdcard/Download/bp-test.png >/dev/null; $A am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/bp-test.png >/dev/null
-tapt "Fix the ecc83 board"; tapt "Attach" exact; sleep 2; shot 12b-picker
+tapt "Fix the ecc83 board"; tapt "Attach" exact; tapt "Choose a photo"; sleep 2; shot 12b-picker
 tapt "Photo taken"; sleep 3; want "Send"; shot 12c-attached; tapt "Send" exact; sleep 4; shot 12d-picture-sent
 gohome
 # alerts: a turn that ends while the app is in the background raises a notification
