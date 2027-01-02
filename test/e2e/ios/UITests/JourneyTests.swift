@@ -718,6 +718,17 @@ final class Journeys: XCTestCase {
         func open(_ on: String) -> Bool { d.step("the picker says \(on)", timeout: 20, act: { d.tap(chip) }, expect: { now.exists && now.label.contains(on) && !next.exists && !set.isEnabled }) }
         guard open("Claude") else { return }
         let before = now.label
+        if d.app.frame.width >= 600 {
+            // an unfolded phone: it stands at the model, clear of it, and with the keyboard up too
+            func clear() -> Bool { set.frame.maxY <= chip.frame.minY + 1 && d.app.frame.contains(set.frame) && d.app.frame.contains(d.el("data.picker.cancel").frame) }
+            d.step("it stands over the model it belongs to", act: {}, expect: { clear() })
+            d.step("a tap beside it puts it away", act: { d.app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.15)).tap() }, expect: { !set.exists })
+            let box = d.app.textViews.firstMatch.exists ? d.app.textViews.firstMatch : d.app.textFields.firstMatch
+            d.tap(box); _ = d.app.keyboards.firstMatch.waitForExistence(timeout: 4)
+            guard open("Claude") else { return }
+            d.note("keyboard \(d.app.keyboards.firstMatch.exists), model \(chip.frame), Set \(set.frame), window \(d.app.frame)")
+            d.step("over the keyboard as well", act: {}, expect: { clear() })
+        }
         Thread.sleep(forTimeInterval: 1); d.shot(name + "-0-open")
         d.step("another agent's models, nothing chosen", act: { d.tap(d.el("data.deck.codex")) }, expect: { d.el("data.pick.model.codex/").isHittable && now.label == before && !set.isEnabled })
         Thread.sleep(forTimeInterval: 0.6); d.shot(name + "-a-browsing")

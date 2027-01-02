@@ -117,7 +117,7 @@ struct DataPickerSheet: View {
         // (another client may move the thread while the sheet is open: what is "now" follows, the draft stays)
         .task(id: [row?.provider ?? "", row?.chip ?? ""]) { await load() }
         #if DEBUG
-        .task { await Self.rehearse(client, pages: { page = $0 }, draft: { draft = $0 }) }
+        .task { await Self.rehearse(client, pages: { page = $0 }, draft: { var p = $0; p.runtime = deck?.now.runtime ?? ""; draft = p }) }
         #endif
     }
     #if DEBUG
