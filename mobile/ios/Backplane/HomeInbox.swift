@@ -52,7 +52,6 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     @State private var allRunning = false
     /// The thread whose Stop was pressed: asked first, its work in progress is lost.
     @State private var ending: Ending?
-    private struct Ending { var hub: String; var thread: String; var title: String }
     @Environment(\.dynamicTypeSize) private var size
 
     private var current: HomeScope { HomeScope(rawValue: scope) ?? .now }
@@ -65,7 +64,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         let feed = HomeFeed(client: client)
         List {
             top()
-            if current == .now { InboxTitle(needs: needsCount(feed), running: max(feed.running.count, section("running")?.count ?? 0) + away.count, small: beside).inboxRow() }
+            if current == .now { InboxTitle(count: InboxCount(client, feed, center.overview), small: beside).inboxRow() }
             picker.inboxRow(top: 2, bottom: 10)
             switch current {
             case .now: now(feed)
@@ -81,10 +80,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         .environment(\.defaultMinListRowHeight, 1)
         .background(Kit.ground)
         .refreshable { await client.refresh() }
-        .confirmationDialog(Tr.surface_car_stop_ask(title: streamed(ending?.title ?? "")), isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }), titleVisibility: .visible, presenting: ending) { r in
-            Button(Tr.t("Stop"), role: .destructive) { Task { await center.stop(r.hub, thread: r.thread) } }.accessibilityIdentifier("home.stop.confirm")
-            Button(Tr.k("surface.stop.keep"), role: .cancel) {}
-        }
+        .modifier(StopAsk(ending: $ending))
         .accessibilityIdentifier("data.home.panes")
         .safeAreaInset(edge: .bottom, spacing: 0) { if !barAtSide { bar } }
     }
@@ -105,15 +101,12 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     // MARK: now
 
     private func section(_ id: String) -> DSection? { client.sections.first { $0.id == id } }
-    private func needsCount(_ feed: HomeFeed) -> Int {
-        Home.needsBadge(max(feed.needs.count, section("needs")?.count ?? 0) + feed.waitingBots.count + elsewhere(feed).count, prompt: client.secondPrompt?.card != nil, conflicts: client.memoryCards.count)
-    }
     /// The request a row stands for, when the hub sent its words: it can be answered here.
     private func ask(_ thread: String) -> Overview.AskAt? {
         center.overview.asks.first { $0.hub == client.usingKey && $0.ask.thread == thread }
     }
     /// Requests on the other paired hubs, which this hub's lists do not hold.
-    private func elsewhere(_ feed: HomeFeed) -> [Overview.AskAt] { center.overview.asks.filter { $0.hub != client.usingKey } }
+    private var elsewhere: [Overview.AskAt] { center.overview.asks(beyond: client.usingKey) }
 
     @ViewBuilder private func now(_ feed: HomeFeed) -> some View {
         needs(feed)
@@ -144,14 +137,13 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         ForEach(feed.waitingBots) { b in
             InboxLine(title: b.name, word: Tr.t("Needs you"), tone: "bad", place: "", time: "", chosen: b.thread == selected) { door.thread(b.thread) }.inboxRow()
         }
-        ForEach(elsewhere(feed)) { a in
-            VStack(alignment: .leading, spacing: 10) { AskText(a: a, lines: 3); AskButtons(a: a) }
-                .padding(Kit.Space.gutter).frame(maxWidth: .infinity, alignment: .leading).inboxCard().inboxRow()
+        ForEach(elsewhere) { a in
+            AwayCard(a: a).inboxRow()
         }
     }
 
     /// What runs on the other paired computers, as far as they answered.
-    private var away: [Overview.RowAt] { center.overview.working.filter { $0.hub != client.usingKey } }
+    private var away: [Overview.RowAt] { center.overview.working(beyond: client.usingKey) }
 
     @ViewBuilder private func running(_ all: [DSecRow]) -> some View {
         let s = section("running")
@@ -161,13 +153,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
             ForEach(allRunning ? all : Array(all.prefix(InboxLook.running))) { line($0) }
             if !allRunning && all.count > InboxLook.running { more(all.count - InboxLook.running, id: "home.running.more") { allRunning = true } }
             if let s, s.more > 0, !s.toggle.isEmpty, allRunning || all.count <= InboxLook.running { more(s.more, id: "home.more.running") { client.toggleSection(s.toggle) } }
-            ForEach(away) { a in
-                InboxLine(title: a.row.title, word: "", tone: "run", place: [a.hubName, a.row.owner].filter { !$0.isEmpty }.joined(separator: " · "), time: "", detail: a.row.doing, chosen: false) {
-                    client.openPush(thread: a.row.thread, ask: "", hub: a.hub)
-                }
-                .inboxRow().accessibilityIdentifier("home.away." + a.id)
-                .contextMenu { Button(Tr.t("Stop"), systemImage: "stop.circle", role: .destructive) { ending = Ending(hub: a.hub, thread: a.row.thread, title: a.row.title) } }
-            }
+            ForEach(away) { a in AwayLine(client: client, a: a) { ending = $0 }.inboxRow() }
         }
     }
 
@@ -266,16 +252,24 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
 
 // MARK: pieces
 
+/// How much waits and runs, here and on the other paired computers: the hub's own counts where it folds or shortens a list.
+private struct InboxCount {
+    let needs: Int, running: Int
+    @MainActor init(_ client: DataClient, _ feed: HomeFeed, _ o: Overview) {
+        func hub(_ id: String) -> Int { client.sections.first { $0.id == id }?.count ?? 0 }
+        needs = Home.needsBadge(max(feed.needs.count, hub("needs")) + feed.waitingBots.count + o.asks(beyond: client.usingKey).count, prompt: client.secondPrompt?.card != nil, conflicts: client.memoryCards.count)
+        running = max(feed.running.count, hub("running")) + o.working(beyond: client.usingKey).count
+    }
+}
 /// The state of the work in one line: how many things wait, and what runs.
 private struct InboxTitle: View {
-    let needs: Int
-    let running: Int
+    let count: InboxCount
     let small: Bool
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(needs > 0 ? Tr.surface_needs_count(n: needs) : Tr.t("All clear"))
+            Text(count.needs > 0 ? Tr.surface_needs_count(n: count.needs) : count.running > 0 ? Tr.k("surface.needs.none") : Tr.t("All clear"))
                 .font(small ? Kit.TypeRole.title : Kit.TypeRole.screen).foregroundStyle(Kit.ink).contentTransition(.numericText())
-            Text(running > 0 ? Tr.ios_sections_running(n: running) : Tr.k("surface.threads.none"))
+            Text(count.running > 0 ? Tr.ios_sections_running(n: count.running) : Tr.k("surface.threads.none"))
                 .font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
@@ -425,6 +419,44 @@ extension InboxLine {
     }
 }
 
+// What the other paired computers want and do. The list and the open half of a Duo both draw these, so their counts agree.
+private extension Overview {
+    func asks(beyond hub: String) -> [AskAt] { asks.filter { $0.hub != hub } }
+    func working(beyond hub: String) -> [RowAt] { working.filter { $0.hub != hub } }
+}
+private struct AwayCard: View {
+    let a: Overview.AskAt
+    var body: some View {
+        VStack(alignment: .leading, spacing: Kit.Space.small) { AskText(a: a, lines: 3); AskButtons(a: a) }
+            .padding(Kit.Space.gutter).frame(maxWidth: .infinity, alignment: .leading).inboxCard()
+    }
+}
+private struct AwayLine: View {
+    let client: DataClient
+    let a: Overview.RowAt
+    let stop: (Ending) -> Void
+    var body: some View {
+        InboxLine(title: a.row.title, word: "", tone: "run", place: [a.hubName, a.row.owner].filter { !$0.isEmpty }.joined(separator: " · "), time: "", detail: a.row.doing, chosen: false) {
+            client.openPush(thread: a.row.thread, ask: "", hub: a.hub)
+        }
+        .accessibilityIdentifier("home.away." + a.id)
+        .contextMenu { Button(Tr.t("Stop"), systemImage: "stop.circle", role: .destructive) { stop(Ending(hub: a.hub, thread: a.row.thread, title: a.row.title)) } }
+    }
+}
+
+/// A running thread whose Stop was pressed, with the computer it runs on.
+private struct Ending { var hub: String; var thread: String; var title: String }
+/// Asked first: the work in progress is lost.
+private struct StopAsk: ViewModifier {
+    @Binding var ending: Ending?
+    func body(content: Content) -> some View {
+        content.confirmationDialog(Tr.surface_car_stop_ask(title: SurfaceCenter.shared.overview.streamer ? Tr.k("surface.hidden.thread") : streamed(ending?.title ?? "")), isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }), titleVisibility: .visible, presenting: ending) { r in
+            Button(Tr.t("Stop"), role: .destructive) { Task { await SurfaceCenter.shared.stop(r.hub, thread: r.thread) } }.accessibilityIdentifier("home.stop.confirm")
+            Button(Tr.k("surface.stop.keep"), role: .cancel) {}
+        }
+    }
+}
+
 /// Work going on: a dot with a slow ring. Still under Reduce Motion.
 private struct RunningMark: View {
     @Environment(\.accessibilityReduceMotion) private var still
@@ -450,19 +482,24 @@ struct HomeInboxDetail: View {
     let newThread: () -> Void
     @State private var center = SurfaceCenter.shared
     @State private var shown = 12
+    @State private var ending: Ending?
     var body: some View {
-        let feed = HomeFeed(client: client)
+        let feed = HomeFeed(client: client), away = center.overview.working(beyond: client.usingKey)
         ScrollView {
             VStack(alignment: .leading, spacing: Kit.Space.large) {
                 VStack(alignment: .leading, spacing: Kit.Space.medium) {
-                    InboxTitle(needs: count(feed), running: feed.running.count, small: false)
+                    InboxTitle(count: InboxCount(client, feed, center.overview), small: false)
                     ViewThatFits(in: .horizontal) { HStack(spacing: Kit.Space.small) { starts }; VStack(alignment: .leading, spacing: Kit.Space.small) { starts } }
                 }
                 requests(feed)
-                if !feed.running.isEmpty {
+                if !feed.running.isEmpty || !away.isEmpty {
                     VStack(alignment: .leading, spacing: 0) {
-                        InboxHead(title: Tr.t("Running"), count: feed.running.count)
-                        ForEach(feed.running) { r in InboxLine(r: r, chosen: false, press: { a in Task { await client.rowAct(a.action, a.value) } }) { open(r) } }
+                        InboxHead(title: Tr.t("Running"), count: feed.running.count + away.count)
+                        ForEach(feed.running) { r in
+                            InboxLine(r: r, chosen: false, press: { a in Task { await client.rowAct(a.action, a.value) } }) { open(r) }
+                                .threadMenu(r, client, door, stop: r.swarmRoom == nil && !r.off ? { ending = Ending(hub: client.usingKey, thread: r.id, title: r.title) } : nil)
+                        }
+                        ForEach(away) { a in AwayLine(client: client, a: a) { ending = $0 } }
                     }
                 }
                 if !feed.recent.isEmpty {
@@ -478,17 +515,17 @@ struct HomeInboxDetail: View {
                 }
             }.padding(Kit.Space.gutter)
         }
-        .background(Kit.ground).accessibilityIdentifier("home.inbox.detail")
+        .background(Kit.ground).modifier(StopAsk(ending: $ending)).accessibilityIdentifier("home.inbox.detail")
     }
     @ViewBuilder private var starts: some View {
         Button(action: newThread) { Label(Tr.t("New thread"), systemImage: "plus") }.buttonStyle(.kitFilled).accessibilityIdentifier("duo.welcome.new")
         if let b = bub { Button(Tr.t("Talk to Bub")) { door.thread(b.thread) }.buttonStyle(.kitTinted).accessibilityIdentifier("duo.welcome.bub") }
     }
-    private func count(_ feed: HomeFeed) -> Int {
-        Home.needsBadge(feed.needs.count + feed.waitingBots.count, prompt: client.secondPrompt?.card != nil, conflicts: client.memoryCards.count)
-    }
     @ViewBuilder private func requests(_ feed: HomeFeed) -> some View {
-        if !feed.needs.isEmpty {
+        let elsewhere = center.overview.asks(beyond: client.usingKey)
+        if let prompt = client.secondPrompt?.card { DataSecondPromptCard(client: client, card: prompt).inboxCard() }
+        ForEach(client.memoryCards) { DataMemoryConflictCard(client: client, card: $0).inboxCard() }
+        if !feed.needs.isEmpty || !elsewhere.isEmpty {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: Kit.Space.medium, alignment: .top)], alignment: .leading, spacing: 0) {
                 ForEach(feed.needs) { r in
                     if let room = r.swarmRoom, let n = r.need {
@@ -497,6 +534,7 @@ struct HomeInboxDetail: View {
                         NeedCard(r: r, ask: center.overview.asks.first { $0.hub == client.usingKey && $0.ask.thread == r.id }) { open(r) }
                     }
                 }
+                ForEach(elsewhere) { AwayCard(a: $0) }
             }
         }
         ForEach(feed.waitingBots) { b in
@@ -519,7 +557,11 @@ private extension View {
     }
     /// A thread row's swipes and its long press, with its project first: the name is no small target inside the row any more.
     func threadPress(_ r: DSecRow, _ client: DataClient, _ door: HomeDoor, stop: (() -> Void)? = nil) -> some View {
-        rowSwipes(r, client).contextMenu {
+        rowSwipes(r, client).threadMenu(r, client, door, stop: stop)
+    }
+    /// The long press alone, for a page that is no List and so has no swipes.
+    func threadMenu(_ r: DSecRow, _ client: DataClient, _ door: HomeDoor, stop: (() -> Void)? = nil) -> some View {
+        contextMenu {
             if !r.projectKey.isEmpty { Button(streamed(r.project), systemImage: "folder") { door.project(r.projectKey, r.project) } }
             DSectionThreadMenu(r: r, client: client)
             if let stop { Button(Tr.t("Stop"), systemImage: "stop.circle", role: .destructive, action: stop).accessibilityIdentifier("home.stop." + r.id) }
