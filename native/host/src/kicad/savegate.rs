@@ -131,7 +131,7 @@ mod tests {
     use super::*;
     use serde_json::json;
     #[tokio::test] async fn a_save_is_said_to_upgrade_only_what_it_did() {
-        let dir = std::env::temp_dir().join(format!("bp-save-format-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::plat::tmp::dir("save-format");
         let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
         let head = |kind: &str, v: u64, rest: &str| format!("(kicad_{kind} (version {v}) (generator \"x\") {rest:200})");
         let (board, root, sub) = (at("b.kicad_pcb"), at("b.kicad_sch"), at("sub.kicad_sch"));
@@ -151,7 +151,6 @@ mod tests {
         let was = formats(&root).await; assert_eq!(was.len(), 2);
         std::fs::write(&root, head("sch", 20261130, names)).unwrap();
         assert!(upgraded(was).await.unwrap().contains("(version 20250114 to 20261130)"));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
     #[test] fn the_files_format_and_the_upgrade_line() {
         assert_eq!(file_version("(kicad_sch\n\t(version 20260306)\n\t(generator \"eeschema\")"), Some(20260306));
