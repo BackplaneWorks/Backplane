@@ -80,8 +80,8 @@ fn has_permission(me_raw: &Value, perm: &str) -> bool {
 fn normalize_me(v: &Value) -> Value {
     let role = str_field(v, "role", "role");
     let auth_kind = str_field(v, "authKind", "auth_kind");
-    let can_manage_team = has_permission(v, "admin:manage");
-    let can_manage_billing = has_permission(v, "billing:manage");
+    let can_manage_team = has_permission(v, "admin_manage");
+    let can_manage_billing = has_permission(v, "billing_manage");
     json!({
         "tenant_id": str_field(v, "tenantId", "tenant_id"),
         "tenant_slug": str_field(v, "tenantSlug", "tenant_slug"),
@@ -459,9 +459,9 @@ mod tests {
                 ("GET", "/v1/me") => {
                     let is_admin = mode == 0;
                     let perms = if is_admin {
-                        json!(["admin:manage", "billing:manage", "parts:read", "orders:read"])
+                        json!(["admin_manage", "billing_manage", "parts_read", "orders_read"])
                     } else {
-                        json!(["parts:read", "orders:read"])
+                        json!(["parts_read", "orders_read"])
                     };
                     let role = if is_admin { "org_admin" } else { "engineer" };
                     (

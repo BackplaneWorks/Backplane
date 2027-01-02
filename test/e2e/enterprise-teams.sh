@@ -89,7 +89,7 @@ if (!liveUrl) {
         role: isAdmin ? 'org_admin' : 'engineer',
         authKind: 'user_token',
         scopes: ['*'],
-        permissions: isAdmin ? ['admin:manage', 'billing:manage', 'parts:read'] : ['parts:read'],
+        permissions: isAdmin ? ['admin_manage', 'billing_manage', 'parts_read'] : ['parts_read'],
         seatTier: isAdmin ? 'enterprise_full' : 'bot_only',
         effectiveCapabilities: ['parts.read'],
         overrideCount: 0,
