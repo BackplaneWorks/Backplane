@@ -3004,9 +3004,9 @@ mod tests {
 
     #[test]
     fn install_uses_offered_release_and_rounded_archive_size() {
-        let runtime = json!({"version":"older", "offer":{"version":"0.79.0", "size":261_771_341}});
+        let runtime = json!({"version":"older", "offer":{"version":"0.80.0", "size":277_863_920}});
         let words = install_words(&runtime);
-        assert!(words.contains("0.79.0") && words.contains("250"), "{words}");
+        assert!(words.contains("0.80.0") && words.contains("265"), "{words}");
         assert!(!words.contains("older"));
     }
 

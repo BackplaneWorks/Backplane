@@ -516,6 +516,23 @@ pub fn probe_output_until(
     let rx_err = drain_pipe(child.stderr.take());
     let mut stdout_done: Option<Vec<u8>> = None;
     let mut stderr_done: Option<Vec<u8>> = None;
+    // Short SolidCraft exports can finish well inside the polling interval.
+    // Wake on pipe EOF, still polling the child if it closes its streams early.
+    // Both readers drain concurrently, so waiting for either cannot fill the other pipe.
+    // EOF can precede the exit notification by a fraction of a millisecond.
+    // Back off to the usual interval for programs that continue with both pipes closed.
+    let mut after_eof = std::time::Duration::from_micros(250);
+    let mut wait_for_output = |out: &mut Option<Vec<u8>>, err: &mut Option<Vec<u8>>, remaining: std::time::Duration| {
+        let tick = std::time::Duration::from_millis(10).min(remaining);
+        if out.is_none() {
+            *out = rx_out.recv_timeout(tick).ok();
+        } else if err.is_none() {
+            *err = rx_err.recv_timeout(tick).ok();
+        } else {
+            std::thread::sleep(after_eof.min(tick));
+            after_eof = (after_eof * 2).min(std::time::Duration::from_millis(10));
+        }
+    };
     let timeout_err = |child: &mut std::process::Child, stdout_done: &mut Option<Vec<u8>>, stderr_done: &mut Option<Vec<u8>>| -> Result<std::process::Output, ProbeError> {
         kill_and_reap_group(child, pid, stdout_done, stderr_done, &rx_out, &rx_err, cleanup_deadline);
         eprintln!("kicad: a probe ({:?} {:?}, pid {pid}) ran over {} s and was killed", c.get_program(), c.get_args().collect::<Vec<_>>(), log_limit.as_secs());
@@ -560,7 +577,7 @@ pub fn probe_output_until(
                 }
                 ChildWait::Running | ChildWait::Exited => {
                     if let Some(rem) = end.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) {
-                        std::thread::sleep(std::time::Duration::from_millis(10).min(rem));
+                        wait_for_output(&mut stdout_done, &mut stderr_done, rem);
                     } else {
                         return timeout_err(&mut child, &mut stdout_done, &mut stderr_done);
                     }
@@ -595,7 +612,7 @@ pub fn probe_output_until(
                 return Ok(std::process::Output { status, stdout: stdout.clone(), stderr: stderr.clone() });
             }
             if let Some(rem) = end.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) {
-                std::thread::sleep(std::time::Duration::from_millis(10).min(rem));
+                wait_for_output(&mut stdout_done, &mut stderr_done, rem);
             } else {
                 return timeout_err(&mut child, &mut stdout_done, &mut stderr_done);
             }
@@ -1268,6 +1285,18 @@ mod tests {
 
     #[cfg(unix)]
     pub(super) fn is_live_non_zombie(pid: &str) -> bool { super::is_live_non_zombie(pid) }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_collects_both_streams_when_one_closes_early() {
+        let d = crate::plat::tmp::dir("probe-eof");
+        let cli = d.join("kicad-cli");
+        crate::plat::tmp::exe(&cli, "#!/bin/sh\nprintf first\nexec 1>&-\nsleep 0.03\nprintf last >&2\nexit 7\n");
+        let result = probe_output_result(std_cmd(Kind::Local, &cli), std::time::Duration::from_secs(3)).unwrap();
+        assert_eq!(result.status.code(), Some(7));
+        assert_eq!(result.stdout, b"first");
+        assert_eq!(result.stderr, b"last");
+    }
 
     #[cfg(unix)]
     #[test]

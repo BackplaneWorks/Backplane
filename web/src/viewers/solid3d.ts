@@ -9,6 +9,7 @@
 import { fnv1a64Hex, type CborValue } from "./cbor";
 import { assetUrl } from "../asset-url";
 import { solidViewAngles, type SolidViewName } from "./viewer-tools";
+import type { t as Words } from "../i18n";
 import type { HandView, MarkHand } from "./mark-hand";
 import { rayHit, type MarkView, type Pt, type Vec3 } from "./design-marks";
 
@@ -17,12 +18,19 @@ export type SolidShadeMode = "studio" | "clay" | "normals";
 
 export interface Solid3DCallbacks {
   onStatus?: (msg: string, streaming?: boolean) => void;
+  /** The page's words, for the line over a STEP's rough first picture. Given from outside: this chunk is loaded alone. */
+  t?: typeof Words;
   onUserMove?: () => void;
+  /** What a view at rest close to a STEP asks for a finer model there (viewer.refine: `at` in mm, within `r`). */
+  hub?: { rpc(method: "viewer.refine", params: Record<string, unknown>): Promise<unknown> };
   /** On a phone: the modes, and marks that stay where they are put on the model. Given from outside: this chunk is loaded alone. */
   hand?: ((view: HandView) => MarkHand) | null;
 }
 
 const FOV = (35 * Math.PI) / 180;
+/** As the desktop's (native/gpui/src/viewers/solid.rs): a view that sees less than this share of a STEP asks for finer solids there. */
+const REFINE_AT = 0.35;
+const REST_MS = 300;
 
 interface GpuSubBatch {
   vao: WebGLVertexArrayObject;
@@ -351,6 +359,8 @@ export class Solid3DViewer {
   private activeKey = "";
   private lastMeshId = "";
   private nextJobId = 1;
+  private latestSolidJobId = 0;
+  private latestIsRough = false;
   private partsTotal = 0;
   private partsDone = 0;
 
@@ -361,10 +371,16 @@ export class Solid3DViewer {
   private dist = 120;
   private yaw = 0.6;
   private pitch = 0.7;
+  private hasFitted = false;
+  private userMoved = false;
+  /** What is on show is a STEP's rough first picture (`level` 0): its model comes next, and no mark is put on it. */
+  rough = false;
   private lightTheme = false;
   private wireMode: SolidWireMode = "off";
   private shadeMode: SolidShadeMode = "studio";
 
+  private restTimer: ReturnType<typeof setTimeout> | undefined;
+  private refined?: { at: [number, number, number]; r: number };
   private dirty = false;
   private rafId = 0;
   private pointers = new Map<number, { x: number; y: number; button: number; shift: boolean }>();
@@ -374,6 +390,7 @@ export class Solid3DViewer {
   hand?: MarkHand;
   /** The corners of what is on show, for the place under a finger (kept only where there are marks). */
   private corners: Float32Array[] = [];
+  private boardCornerCount = 0;
   private tapAt: { id: number; x: number; y: number } | null = null;
 
   /** The camera: what a model point (mm) is multiplied with, its eye and its axes. */
@@ -420,7 +437,9 @@ export class Solid3DViewer {
   }
   size(): [number, number] { return [this.canvas.clientWidth, this.canvas.clientHeight]; }
 
-  constructor(container: HTMLElement, cbs: Solid3DCallbacks = {}) {
+  private line?: HTMLElement;
+
+  constructor(private container: HTMLElement, cbs: Solid3DCallbacks = {}) {
     this.cbs = cbs;
     this.canvas = document.createElement("canvas");
     this.canvas.className = "bp-viewer-canvas";
@@ -467,7 +486,7 @@ export class Solid3DViewer {
     this.resizeObs = new ResizeObserver(() => this.scheduleDraw());
     this.resizeObs.observe(this.canvas);
 
-    if (cbs.hand) this.hand = cbs.hand({ canvas: this.canvas, draw: () => { this.draw(performance.now()); }, view: (a) => this.lens(a), place: (p) => this.place(p), panBy: (dx, dy) => { this.slide(dx, dy); this.scheduleDraw(); }, keep: () => { const was = [...this.target]; return () => { was.forEach((v, i) => { this.target[i] = v; }); this.scheduleDraw(); }; } });
+    if (cbs.hand) this.hand = cbs.hand({ canvas: this.canvas, draw: () => { this.draw(performance.now()); }, view: (a) => this.lens(a), place: (p) => this.place(p), waits: () => { if (this.rough) this.say(this.t("viewer.detail.mark", "Marks can be placed once the full detail is here")); return this.rough; }, panBy: (dx, dy) => { this.slide(dx, dy); this.scheduleDraw(); }, keep: () => { const was = [...this.target]; return () => { was.forEach((v, i) => { this.target[i] = v; }); this.scheduleDraw(); }; } });
     this.canvas.addEventListener("pointerdown", this.onPointerDown);
     this.canvas.addEventListener("pointermove", this.onPointerMove);
     this.canvas.addEventListener("pointerup", this.onPointerUp);
@@ -476,6 +495,9 @@ export class Solid3DViewer {
     this.canvas.addEventListener("dblclick", this.onDblClick);
     this.canvas.addEventListener("contextmenu", this.onContextMenu);
   }
+
+  /** Whether the model on show is of `key`. */
+  shows(key: string): boolean { return this.activeKey === key && !!this.boardBatch; }
 
   /** Cached mesh key+id for `viewer.watch {kept}` to skip re-sending unchanged boards. */
   keptToken(): string {
@@ -535,9 +557,19 @@ export class Solid3DViewer {
     radius: number
   ): void {
     if (!this.gl) return;
+    const sameKey = this.activeKey === key;
     this.activeKey = key;
+    if (!sameKey) {
+      this.hasFitted = false;
+      this.userMoved = false;
+      this.refined = undefined;
+    }
     this.clearParts();
-    this.deleteBatch(this.boardBatch);
+    this.rough = false;
+    if (this.hand) {
+      this.corners = [positions];
+      this.boardCornerCount = 1;
+    }
     const triCount = Math.floor(positions.length / 9);
     const triColors = new Uint32Array(triCount);
     for (let t = 0; t < triCount; t++) {
@@ -549,34 +581,67 @@ export class Solid3DViewer {
       const tr = Math.max(0, Math.min(255, Math.round((1.0 - a) * 255)));
       triColors[t] = ((tr << 24) | (r << 16) | (g << 8) | b) >>> 0;
     }
-    this.boardBatch = this.uploadBatch(positions, normals, triColors, 0);
-    this.center = [center[0], center[1], center[2]];
-    this.target = [center[0], center[1], center[2]];
-    this.radius = Math.max(radius, 0.001);
-    this.fit();
+    this.boardBatch = this.uploadBatch(positions, normals, triColors, 0, this.boardBatch);
+    const nextCenter: [number, number, number] = [center[0], center[1], center[2]];
+    const nextRadius = Math.max(radius, 0.001);
+    const shouldFit = !this.hasFitted || !this.userMoved || this.needsRefit(nextCenter, nextRadius);
+    this.center = nextCenter;
+    this.radius = nextRadius;
+    if (shouldFit) {
+      this.target = [nextCenter[0], nextCenter[1], nextCenter[2]];
+      this.fit();
+    }
     this.cbs.onStatus?.("");
     this.scheduleDraw();
+  }
+
+  private needsRefit(nextCenter: [number, number, number], nextRadius: number): boolean {
+    const d = Math.hypot(
+      nextCenter[0] - this.center[0],
+      nextCenter[1] - this.center[1],
+      nextCenter[2] - this.center[2]
+    );
+    return d > nextRadius * 0.2 || Math.abs(nextRadius - this.radius) > nextRadius * 0.2;
   }
 
   /** Handle a decoded binary CBOR solid/parts/part frame. */
   handleFrame(map: Record<string, CborValue>): void {
     const key = typeof map.key === "string" ? map.key : "";
     if (!key) return;
+    const enc =
+      typeof map.meshEnc === "string"
+        ? map.meshEnc
+        : typeof map.enc === "string"
+          ? map.enc
+          : undefined;
 
     // 1. Bare/full solid mesh frame
     if (map.mesh instanceof Uint8Array && typeof map.n === "number" && !map.part) {
+      const sameKey = this.activeKey === key;
       this.activeKey = key;
+      if (!sameKey) {
+        this.hasFitted = false;
+        this.userMoved = false;
+        this.refined = undefined;
+      }
       const same = map.same instanceof Uint8Array ? new Uint8Array(map.same) : undefined; // its equal parts, written once
-      this.lastMeshId = same && typeof map.id === "string" ? map.id : fnv1a64Hex(map.mesh);
+      // (a rough picture is never named as held: the model is what the hub compares)
+      const rough = map.level === 0;
+      this.lastMeshId = rough ? "" : typeof map.id === "string" ? map.id : fnv1a64Hex(map.mesh);
       this.clearParts();
-      this.cbs.onStatus?.("Building 3D model…");
+      if (!this.boardBatch || !sameKey) {
+        this.cbs.onStatus?.("Building 3D model…");
+      }
       const meshCopy = new Uint8Array(map.mesh);
       const facesCopy = map.faces instanceof Uint8Array ? new Uint8Array(map.faces) : undefined;
       const transfers: Transferable[] = [meshCopy.buffer];
       if (facesCopy) transfers.push(facesCopy.buffer);
       if (same) transfers.push(same.buffer);
+      const jobId = this.nextJobId++;
+      this.latestSolidJobId = jobId;
+      this.latestIsRough = rough;
       this.worker?.postMessage(
-        { id: this.nextJobId++, kind: "solid", key, n: map.n, mesh: meshCopy, faces: facesCopy, same },
+        { id: jobId, kind: "solid", key, n: map.n, mesh: meshCopy, faces: facesCopy, same, enc, packed: map.packed === 1 },
         transfers
       );
       return;
@@ -614,6 +679,8 @@ export class Solid3DViewer {
           mesh: meshCopy,
           at: atCopy,
           faces: facesCopy,
+          packed: map.packed === 1,
+          enc,
           refs: Array.isArray(map.refs) ? map.refs : [],
           done: typeof map.done === "number" ? map.done : 0,
         },
@@ -630,19 +697,38 @@ export class Solid3DViewer {
     if (msg.key !== this.activeKey || !this.gl) return;
 
     if (msg.kind === "solid") {
-      this.deleteBatch(this.boardBatch);
-      this.boardBatch = this.uploadBatch(msg.positions, msg.normals, msg.colors, 0);
-      if (this.hand) this.corners = [msg.positions];
-      this.center = [msg.center[0], msg.center[1], msg.center[2]];
-      this.target = [msg.center[0], msg.center[1], msg.center[2]];
-      this.radius = msg.radius;
-      this.fit();
+      // Drop stale solid decode if a newer revision arrived while this job ran
+      if (typeof msg.id === "number" && msg.id < this.latestSolidJobId) return;
+      const sharper = this.rough && !!this.boardBatch;
+      this.rough = this.latestIsRough;
+      this.boardBatch = msg.packed
+        ? this.uploadPackedBatch(msg.packed, 0, this.boardBatch)
+        : this.uploadBatch(msg.positions, msg.normals, msg.colors, 0, this.boardBatch);
+      if (this.hand) {
+        this.corners.length = 0;
+        this.keepCorners(msg);
+        this.boardCornerCount = this.corners.length;
+      }
+      const nextCenter: [number, number, number] = [msg.center[0], msg.center[1], msg.center[2]];
+      const nextRadius = msg.radius;
+      // (the same model with more detail: the camera stays as it is)
+      const shouldFit = !this.hasFitted || (!sharper && (!this.userMoved || this.needsRefit(nextCenter, nextRadius)));
+      this.center = nextCenter;
+      this.radius = nextRadius;
+      if (shouldFit) {
+        this.target = [nextCenter[0], nextCenter[1], nextCenter[2]];
+        this.fit();
+      }
       this.cbs.onStatus?.("");
+      if (sharper) this.rest(); // (zoomed in on the rough picture already)
+      if (this.rough || sharper) this.say(this.rough ? this.t("gpui.c.solid.sharpening", "Loading detail…") : "");
       this.scheduleDraw();
     } else if (msg.kind === "part") {
-      const batch = this.uploadBatch(msg.positions, msg.normals, msg.colors, performance.now());
+      const batch = msg.packed
+        ? this.uploadPackedBatch(msg.packed, performance.now(), null)
+        : this.uploadBatch(msg.positions, msg.normals, msg.colors, performance.now(), null);
       if (batch) this.partBatches.push(batch);
-      if (this.hand) this.corners.push(msg.positions);
+      if (this.hand) this.keepCorners(msg);
       this.partsDone = msg.done || this.partsDone + 1;
       if (this.partsTotal > 0 && this.partsDone < this.partsTotal) {
         this.cbs.onStatus?.(`Loading parts ${this.partsDone}/${this.partsTotal}…`, true);
@@ -653,20 +739,25 @@ export class Solid3DViewer {
     }
   }
 
-  private createSubBatch(
+  private upsertSubBatch(
     positions: Float32Array,
-    normals: Float32Array,
+    normals: Float32Array | Int16Array,
     colBytes: Uint8Array,
-    vertCount: number
+    vertCount: number,
+    reuse: GpuSubBatch | null
   ): GpuSubBatch | null {
     const gl = this.gl;
-    if (!gl || vertCount === 0) return null;
-    const vao = gl.createVertexArray();
-    const posBuf = gl.createBuffer();
-    const nrmBuf = gl.createBuffer();
-    const colBuf = gl.createBuffer();
+    if (!gl || vertCount === 0) {
+      this.deleteSubBatch(reuse);
+      return null;
+    }
+    const vao = reuse?.vao ?? gl.createVertexArray();
+    const posBuf = reuse?.posBuf ?? gl.createBuffer();
+    const nrmBuf = reuse?.nrmBuf ?? gl.createBuffer();
+    const colBuf = reuse?.colBuf ?? gl.createBuffer();
     if (!vao || !posBuf || !nrmBuf || !colBuf) return null;
 
+    const isShortNrm = normals instanceof Int16Array;
     gl.bindVertexArray(vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
     gl.bufferData(gl.ARRAY_BUFFER, positions, gl.STATIC_DRAW);
@@ -676,7 +767,7 @@ export class Solid3DViewer {
     gl.bindBuffer(gl.ARRAY_BUFFER, nrmBuf);
     gl.bufferData(gl.ARRAY_BUFFER, normals, gl.STATIC_DRAW);
     gl.enableVertexAttribArray(1);
-    gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 0, 0);
+    gl.vertexAttribPointer(1, 3, isShortNrm ? gl.SHORT : gl.FLOAT, isShortNrm, 0, 0);
 
     gl.bindBuffer(gl.ARRAY_BUFFER, colBuf);
     gl.bufferData(gl.ARRAY_BUFFER, colBytes, gl.STATIC_DRAW);
@@ -687,12 +778,45 @@ export class Solid3DViewer {
     return { vao, posBuf, nrmBuf, colBuf, vertCount };
   }
 
+  /** Zero-copy main-thread GPU upload from pre-split, snorm16-packed worker sub-batches, reusing VAO/VBOs on edit reload. */
+  private uploadPackedBatch(
+    packed: {
+      opaque: { positions: Float32Array; normals: Int16Array; colors: Uint8Array; vertCount: number } | null;
+      translucent: { positions: Float32Array; normals: Int16Array; colors: Uint8Array; vertCount: number } | null;
+    },
+    fadeStartMs: number,
+    reuse: GpuBatch | null
+  ): GpuBatch | null {
+    if (!this.gl) return null;
+    const opaque = packed.opaque
+      ? this.upsertSubBatch(
+          packed.opaque.positions,
+          packed.opaque.normals,
+          packed.opaque.colors,
+          packed.opaque.vertCount,
+          reuse?.opaque ?? null
+        )
+      : (this.deleteSubBatch(reuse?.opaque ?? null), null);
+    const translucent = packed.translucent
+      ? this.upsertSubBatch(
+          packed.translucent.positions,
+          packed.translucent.normals,
+          packed.translucent.colors,
+          packed.translucent.vertCount,
+          reuse?.translucent ?? null
+        )
+      : (this.deleteSubBatch(reuse?.translucent ?? null), null);
+    if (!opaque && !translucent) return null;
+    return { opaque, translucent, fadeStartMs };
+  }
+
   /** Split triangles into opaque (TT == 0) and translucent (TT > 0) sub-batches for two-pass rendering. */
   private uploadBatch(
     positions: Float32Array,
     normals: Float32Array,
     triColors: Uint32Array,
-    fadeStartMs: number
+    fadeStartMs: number,
+    reuse: GpuBatch | null = null
   ): GpuBatch | null {
     if (!this.gl) return null;
     const triCount = triColors.length;
@@ -717,11 +841,15 @@ export class Solid3DViewer {
         colBytes[d + 4] = r; colBytes[d + 5] = g; colBytes[d + 6] = b; colBytes[d + 7] = a;
         colBytes[d + 8] = r; colBytes[d + 9] = g; colBytes[d + 10] = b; colBytes[d + 11] = a;
       }
-      const sub = this.createSubBatch(positions, normals, colBytes, triCount * 3);
-      if (!sub) return null;
-      return trnTris === 0
-        ? { opaque: sub, translucent: null, fadeStartMs }
-        : { opaque: null, translucent: sub, fadeStartMs };
+      if (trnTris === 0) {
+        this.deleteSubBatch(reuse?.translucent ?? null);
+        const sub = this.upsertSubBatch(positions, normals, colBytes, triCount * 3, reuse?.opaque ?? null);
+        return sub ? { opaque: sub, translucent: null, fadeStartMs } : null;
+      } else {
+        this.deleteSubBatch(reuse?.opaque ?? null);
+        const sub = this.upsertSubBatch(positions, normals, colBytes, triCount * 3, reuse?.translucent ?? null);
+        return sub ? { opaque: null, translucent: sub, fadeStartMs } : null;
+      }
     }
 
     const opqPos = new Float32Array(opqTris * 9);
@@ -768,8 +896,8 @@ export class Solid3DViewer {
       }
     }
 
-    const opaque = this.createSubBatch(opqPos, opqNrm, opqCol, opqTris * 3);
-    const translucent = this.createSubBatch(trnPos, trnNrm, trnCol, trnTris * 3);
+    const opaque = this.upsertSubBatch(opqPos, opqNrm, opqCol, opqTris * 3, reuse?.opaque ?? null);
+    const translucent = this.upsertSubBatch(trnPos, trnNrm, trnCol, trnTris * 3, reuse?.translucent ?? null);
     if (!opaque && !translucent) return null;
     return { opaque, translucent, fadeStartMs };
   }
@@ -789,10 +917,23 @@ export class Solid3DViewer {
     this.deleteSubBatch(b.translucent);
   }
 
+  // Both GPU passes contain pickable triangles. Keep their transferred arrays without copying.
+  private keepCorners(msg: { positions?: Float32Array; packed?: {
+    opaque: { positions: Float32Array } | null;
+    translucent: { positions: Float32Array } | null;
+  } }): void {
+    if (msg.packed) {
+      if (msg.packed.opaque) this.corners.push(msg.packed.opaque.positions);
+      if (msg.packed.translucent) this.corners.push(msg.packed.translucent.positions);
+    } else if (msg.positions) {
+      this.corners.push(msg.positions);
+    }
+  }
+
   private clearParts(): void {
     for (const b of this.partBatches) this.deleteBatch(b);
     this.partBatches = [];
-    this.corners = this.corners.slice(0, 1);
+    this.corners.length = this.boardCornerCount;
   }
 
   fit(): void {
@@ -810,6 +951,8 @@ export class Solid3DViewer {
     const { yaw, pitch } = solidViewAngles(view);
     this.yaw = yaw;
     this.pitch = pitch;
+    this.hasFitted = true;
+    this.userMoved = false;
     this.scheduleDraw();
   }
 
@@ -819,6 +962,33 @@ export class Solid3DViewer {
     return new Promise((resolve) => {
       this.canvas.toBlob((blob) => resolve(blob), "image/png");
     });
+  }
+
+  /** The person moved the view: drawn now, and once it rests what is in it may be asked for finer. */
+  private moved(): void {
+    this.userMoved = true;
+    this.cbs.onUserMove?.();
+    this.scheduleDraw();
+    this.rest();
+  }
+
+  private rest(): void {
+    clearTimeout(this.restTimer);
+    this.restTimer = setTimeout(() => this.rested(), REST_MS);
+  }
+
+  /** At rest close to a STEP: the place is asked for once (again when much closer), and the finer model takes the place of this one under the same camera. */
+  private rested(): void {
+    if (this.pointers.size) return this.rest();
+    if (!this.userMoved || this.rough || !this.boardBatch || !/\.(step|stp)$/i.test(this.activeKey.split("|").slice(2).join("|"))) return;
+    const half = Math.tan(FOV / 2) * this.dist * Math.max((this.canvas.clientWidth || 1) / (this.canvas.clientHeight || 1), 1);
+    if (half >= this.radius * REFINE_AT) return;
+    const at: [number, number, number] = [...this.target], r = half * 1.5;
+    const a = this.refined;
+    if (a && r * 4 > a.r && Math.hypot(a.at[0] - at[0], a.at[1] - at[1], a.at[2] - at[2]) + r <= a.r) return;
+    this.refined = { at, r };
+    // (a hub that cannot refine says so, and what is on show stays)
+    this.cbs.hub?.rpc("viewer.refine", { key: this.activeKey, at, r }).catch(() => {});
   }
 
   private scheduleDraw(): void {
@@ -981,8 +1151,7 @@ export class Solid3DViewer {
       const mid: [number, number] = [(a.x + b.x) / 2, (a.y + b.y) / 2];
       if (this.hand) this.slide(mid[0] - this.pinchMid[0], mid[1] - this.pinchMid[1]);
       this.pinchMid = mid;
-      this.cbs.onUserMove?.();
-      this.scheduleDraw();
+      this.moved();
       return;
     }
 
@@ -999,8 +1168,7 @@ export class Solid3DViewer {
       this.yaw += dx * 0.008;
       this.pitch = Math.max(-Math.PI * 0.49, Math.min(Math.PI * 0.49, this.pitch + dy * 0.008));
     }
-    this.cbs.onUserMove?.();
-    this.scheduleDraw();
+    this.moved();
   };
 
   private pinchMid: [number, number] = [0, 0];
@@ -1022,8 +1190,7 @@ export class Solid3DViewer {
     ev.preventDefault();
     const factor = ev.deltaY < 0 ? 1 / 1.16 : 1.16;
     this.dist = Math.max(Math.min(this.radius * 0.015, 0.5), Math.min(this.radius * 20, this.dist * factor));
-    this.cbs.onUserMove?.();
-    this.scheduleDraw();
+    this.moved();
   };
 
   private onDblClick = (): void => {
@@ -1035,8 +1202,32 @@ export class Solid3DViewer {
     ev.preventDefault();
   };
 
+  /** The full detail of `key` could not be made: whether its rough picture is on show, which then stays and says so. */
+  staysRough(key: string, why: string): boolean {
+    if (!this.rough || !this.shows(key)) return false;
+    this.say(this.t("gpui.c.solid.rough", "{why} — rough picture shown", { why }), true);
+    return true;
+  }
+
+  private t(key: string, english: string, values?: Record<string, string>): string { return this.cbs.t?.(key, english, values) ?? english; }
+
+  /** The line lies on the view: a row above it would make the view smaller and move the part. */
+  private say(note = "", warn = false): void {
+    if (!this.line) {
+      if (!note) return;
+      this.line = document.createElement("div");
+      this.line.setAttribute("data-testid", "viewer-detail");
+      this.container.appendChild(this.line);
+    }
+    this.line.className = warn ? "bp-v-detail is-warn" : "bp-v-detail";
+    this.line.textContent = note;
+    this.line.hidden = !note;
+  }
+
   destroy(): void {
     this.hand?.destroy();
+    this.line?.remove();
+    clearTimeout(this.restTimer);
     if (this.rafId) cancelAnimationFrame(this.rafId);
     this.resizeObs.disconnect();
     this.canvas.removeEventListener("pointerdown", this.onPointerDown);

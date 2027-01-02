@@ -14,7 +14,7 @@ internal object SolidEngine {
     }
 
     class Engine(private val file: File, val length: Long) {
-        val stream: InputStream = file.inputStream()
+        val stream: InputStream = file.inputStream().buffered(262_144)
         // Only discard the version served to the page that failed to start.
         fun bootFailed() { runCatching { file.delete() } }
     }

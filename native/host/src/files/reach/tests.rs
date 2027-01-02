@@ -51,9 +51,13 @@ fn repo(dir: &str) { std::fs::create_dir_all(dir).unwrap(); sh(dir, &["init", "-
 #[tokio::test] async fn a_folder_that_is_missing_is_no_silent_one() {
     let t = crate::plat::tmp::dir("silent-none"); let none = t.join("none").to_string_lossy().into_owned();
     assert_eq!(ask(&none).await, Ok(false)); assert_eq!(git::is_repo(&none).await, Ok(false)); assert_eq!(git::dirs_of(&none).await, Ok(None)); assert_eq!(git::is_repo(&t.to_string_lossy()).await, Ok(false));
+    assert_eq!(design_root(&none).await, Ok(none));
+    let root = t.to_string_lossy().into_owned();
+    assert_eq!(design_root(&root).await, Ok(root));
     // a silent one is never made a repository, and never walked
     let s = t.join("s").to_string_lossy().into_owned(); std::fs::create_dir(&s).unwrap(); std::fs::write(format!("{s}/f"), "x").unwrap(); let quiet = silence(&s);
-    let (a, b) = tokio::join!(crate::files::snapshot::ensure_repo(&s, None, false), crate::files::filelist::list(&s, ""));
+    let (a, b, view) = tokio::join!(crate::files::snapshot::ensure_repo(&s, None, false), crate::files::filelist::list(&s, ""), design_root(&s));
+    assert_eq!(view, Err(Silent(s.clone())));
     for e in [a.err().unwrap(), b.err().unwrap()] { assert_eq!(e, Silent(s.clone()).to_string()) } assert!(!Path::new(&s).join(".git").exists()); drop(quiet);
 }
 

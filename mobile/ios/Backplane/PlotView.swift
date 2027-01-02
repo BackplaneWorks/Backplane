@@ -43,6 +43,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     private let plain, stencilWrite, stencilCover, depthRead, depthWrite, depthStencilWrite, depthStencilCover: MTLDepthStencilState
     private var capBuf, triBuf, meshBuf, colorBuf, edgeBuf, slabBuf, colorSlab: MTLBuffer?
     private var layers: [LayerDraw] = []
+    private var lastMeshDraw: MTLCommandBuffer?
     private var meshCount = 0
     private var edgeCount = 0
     private(set) var meshBodies: [MeshBody] = []
@@ -229,14 +230,29 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
         layers = out
     }
 
+    private func reuseBuffer(_ existing: MTLBuffer?, bytes: UnsafeRawPointer, length: Int) -> MTLBuffer? {
+        guard length > 0 else { return nil }
+        if let buf = existing, buf.length >= length, buf.length <= max(length * 2, 65_536) {
+            memcpy(buf.contents(), bytes, length)
+            return buf
+        }
+        return device.makeBuffer(bytes: bytes, length: length, options: .storageModeShared)
+    }
+
     func load(mesh m: PlotMesh?) {
+        // Draws share one queue. If the last reader is still in flight, let Metal
+        // retain its buffers and allocate fresh ones without waiting on the UI thread.
+        if let lastMeshDraw, lastMeshDraw.status != .completed {
+            meshBuf = nil; colorBuf = nil; edgeBuf = nil
+        }
+        lastMeshDraw = nil
         guard let m, !m.colors.isEmpty else {
             meshBuf = nil; colorBuf = nil; edgeBuf = nil; meshCount = 0; edgeCount = 0; meshBodies = []
             return
         }
-        meshBuf = buffer(m.verts)
-        colorBuf = device.makeBuffer(bytes: m.colors, length: m.colors.count * 4, options: .storageModeShared)
-        edgeBuf = buffer(m.edges)
+        meshBuf = m.verts.isEmpty ? nil : m.verts.withUnsafeBytes { reuseBuffer(meshBuf, bytes: $0.baseAddress!, length: $0.count) }
+        colorBuf = m.colors.withUnsafeBytes { reuseBuffer(colorBuf, bytes: $0.baseAddress!, length: $0.count) }
+        edgeBuf = m.edges.isEmpty ? nil : m.edges.withUnsafeBytes { reuseBuffer(edgeBuf, bytes: $0.baseAddress!, length: $0.count) }
         meshCount = m.colors.count
         edgeCount = m.edges.count / 6
         meshBodies = m.bodies
@@ -448,6 +464,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
             }
         }
         encode(cb, drawable.texture, w, h, Float(view.contentScaleFactor))
+        if three && meshCount > 0 { lastMeshDraw = cb }
         cb.present(drawable)
         cb.commit()
     }
@@ -837,6 +854,20 @@ final class PlotCanvas: MTKView {
     private var modelWorked = false
     private var changedBodies: Set<Int> = []
     private var model: PlotMesh?
+    /// At rest close to a STEP: the key, and where its solids are wanted finer (`FinerAsk`).
+    var onFiner: ((String, [Double], Double) -> Void)?
+    private var finer = FinerAsk(), modelKey = "", resting = false
+    private func restSoon() {
+        guard !resting, onFiner != nil, model != nil, let was = renderer?.orbit else { return }
+        resting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.resting = false
+            guard let o = self.renderer?.orbit, let m = self.model, self.bounds.height > 0 else { return }
+            guard o.dist == was.dist, o.target == was.target else { self.restSoon(); return }
+            if let a = self.finer.next(o, m, key: self.modelKey, aspect: Float(self.bounds.width / self.bounds.height)) { self.onFiner?(self.modelKey, a.at, a.r) }
+        }
+    }
     private var modelBounds: [Int: [Float]] = [:]
     private var tween: (from: (scale: Float, off: SIMD2<Float>), to: (scale: Float, off: SIMD2<Float>), start: Double)?
 
@@ -1075,8 +1106,11 @@ final class PlotCanvas: MTKView {
         setNeedsDisplay()
     }
     func showMesh(_ frame: MeshFrame, standalone: Bool) {
+        if let cur = model, let next = frame.mesh, cur.revision == next.revision {
+            return
+        }
         if standalone, let next = frame.mesh { compare(model, next) }
-        model = frame.mesh; modelBounds = [:]
+        model = frame.mesh; modelKey = frame.key; modelBounds = [:]
         if !boxedBodies.isEmpty { boxedBodies = [] } // its numbers were the last model's
         renderer.load(mesh: frame.mesh)
         if standalone, let b = frame.mesh?.box, b.count == 6 {
@@ -1731,6 +1765,7 @@ final class PlotCanvas: MTKView {
     override func setNeedsDisplay() {
         super.setNeedsDisplay()
         guard renderer != nil else { return }
+        restSoon()
         layoutPins()
         placeOverlay()
         if ink.draft != nil { ink.redraw() }
@@ -1871,6 +1906,7 @@ struct PlotCanvasView: UIViewRepresentable {
     var thermal = SIMD4<Float>(0, 25, 0, 0)
     let viewer: Viewer
     var cameraController: PlotCameraController? = nil
+    var onFiner: ((String, [Double], Double) -> Void)?
     let pick: ((Int, Int)?) -> Void
     var sheet: (String) -> Void = { _ in }
     var onNote: (Double, Double) -> Void = { _, _ in }
@@ -1940,6 +1976,7 @@ struct PlotCanvasView: UIViewRepresentable {
         c.onNote = onNote
         c.onPin = onPin
         c.cameraController = cameraController
+        c.onFiner = onFiner
         cameraController?.canvas = c
         c.onBox = onBox
         c.boxing = boxing

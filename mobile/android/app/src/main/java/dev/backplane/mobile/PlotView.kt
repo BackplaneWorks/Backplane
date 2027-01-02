@@ -1543,7 +1543,36 @@ internal fun pickSheetHit(hits: List<SheetHit>, qx: Float, qy: Float): String? =
     }?.id
 
 @SuppressLint("ViewConstructor")
+/**
+ * A view at rest that sees less than SHARE of a STEP asks the hub to mesh its solids there finer (`viewer.refine`, as the desktop's
+ * solid.rs): x, y, z and the size around it, millimetres. A place is asked for once a model.
+ */
+internal class FinerAsk {
+    private var key = ""
+    private var asked: FloatArray? = null
+    fun next(o: Orbit, mesh: PlotMesh, key: String, aspect: Float): FloatArray? {
+        if (key != this.key) { this.key = key; asked = null }
+        val file = key.split("|", limit = 3).last().lowercase(); val b = mesh.box
+        if (mesh.rough || b.size != 6 || !(file.endsWith(".step") || file.endsWith(".stp"))) return null
+        val half = tan(o.fov * Math.PI.toFloat() / 360f) * o.dist * max(aspect, 1f)
+        val diag = sqrt((b[3] - b[0]) * (b[3] - b[0]) + (b[4] - b[1]) * (b[4] - b[1]) + (b[5] - b[2]) * (b[5] - b[2]))
+        if (half >= diag / 2f * SHARE) return null
+        val t = o.target(); val a = floatArrayOf(t[0] / 1000f, t[1] / 1000f, t[2] / 1000f, half * 1.5f / 1000f)
+        if (asked?.let { a[3] * 4 > it[3] && sqrt((it[0] - a[0]) * (it[0] - a[0]) + (it[1] - a[1]) * (it[1] - a[1]) + (it[2] - a[2]) * (it[2] - a[2])) + a[3] <= it[3] } == true) return null
+        asked = a
+        return a
+    }
+    companion object { const val SHARE = 0.35f }
+}
+
 class PlotSurface(context: Context) : GLSurfaceView(context) {
+    /** At rest close to a STEP: the key, and where its solids are wanted finer. */
+    var onFiner: ((String, FloatArray) -> Unit)? = null
+    private val finer = FinerAsk()
+    private val rested = Runnable {
+        val m = shownMesh
+        if (m?.mesh != null && three && height > 0) finer.next(renderer.orbit, m.mesh, m.key, width.toFloat() / height)?.let { onFiner?.invoke(m.key, it) }
+    }
     val renderer = PlotRenderer()
     var box = FloatArray(0)
     // the board's rectangle: the 3D view turns about its centre
@@ -1659,6 +1688,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         onPick = {}; hand = null
         sourceEpoch++
         sheetHits = emptyList(); onSheet = {}
+        onFiner = null; removeCallbacks(rested)
         onOrbitBasisChanged = {}; onPresetChanged = {}; onError = null; onDrawn = null
         renderer.onFade = null; renderer.onCreated = {}; renderer.onFrameDrawn = null
         releaseGlObjects()
@@ -1737,6 +1767,7 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
         super.requestRender()
         hand?.let { it.camera++ }
         if (three) onOrbitBasisChanged(renderer.orbit)
+        if (onFiner != null) { removeCallbacks(rested); postDelayed(rested, 300) }
     }
 
     /** Compute the fitted home ISO Orbit for either a PCB 3D board or a standalone SolidCraft/Mech mesh. */
@@ -1963,7 +1994,9 @@ class PlotSurface(context: Context) : GLSurfaceView(context) {
 
     fun mesh(m: MeshFrame?) {
         if (m == null || m === shownMesh) return
+        val sameGeometry = m.mesh === shownMesh?.mesh
         shownMesh = m
+        if (sameGeometry) return
         restore.updateAndQueue(
             mutate = { restore.setMeshUnsafe(m.mesh) },
             upload = { renderer.mesh(m.mesh) },
