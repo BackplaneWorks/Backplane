@@ -1157,6 +1157,15 @@ pub fn enterprise_policy_status(home: &Path) -> (&'static str, String) {
     }
 }
 
+/// Why nothing gets through to `link`, a machine at `url`: it is a remote hub this computer reaches through Enterprise, and this
+/// computer's own sign-in has expired or was revoked. None for every other link.
+pub async fn link_needs_signin(hub: &Arc<Hub>, link: &str, url: &str) -> Option<String> {
+    let state = crate::enterprise::policy::state_for(&hub.cfg.home);
+    if !matches!(state, crate::enterprise::policy::PolicyState::Revoked { .. }) || super::machines::host(url) != "127.0.0.1" { return None }
+    if !hub.settings_with_prefix(&vm_peer_key("")).await.values().any(|peer| peer == link) { return None }
+    state.check_capability(crate::enterprise::policy::Capability::ComputeVmUse).err().map(|d| d.message)
+}
+
 /// Push this machine's active Enterprise session to all currently connected Enterprise Cloud Hub bridges.
 pub async fn push_to_bridges(hub: &Arc<Hub>, sh: &Arc<Shared>) {
     if crate::copy::on() { return }

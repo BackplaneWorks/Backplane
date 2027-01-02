@@ -2198,13 +2198,31 @@ pub fn evaluate_preflight_response(
     })
 }
 
+/// The check's answer when this computer's own Enterprise sign-in is over and `name` is reached through it.
+fn own_signin_expired(name: &str, link: &str, why: &str) -> Value {
+    let code = botmove::PreflightReasonCode::EnterpriseSyncFailed.as_str();
+    json!({
+        "ready": false, "link": link, "machine": name,
+        "reason_code": code, "label_key": botmove::catalog_key(code),
+        "reasons": [why], "warnings": [], "block_kind": "enterprise_auth",
+        "update_required": false, "auth_sync_failed": true, "own_signin_expired": true, "callback_failed": false,
+        "missing_capabilities": [], "missing_labels": "", "at": now_s(),
+    })
+}
+
 /// Mandatory pre-flight handshake (`home.move.preflight` over `far_move`) before any transfer commits:
 /// verifies required capabilities, Enterprise/provider auth (auto-running `enterprise.sync` + verifying),
 /// bidirectional `/far/ws` + `/far/rpc` callback reachability, and disk/memory readiness.
 pub async fn preflight(hub: &Arc<Hub>, link: &str) -> Result<Value, String> {
-    let Some((_, name, _)) = hub.far_machines().into_iter().find(|(id, _, _)| id == link) else {
+    let Some((_, name, url)) = hub.far_machines().into_iter().find(|(id, _, _)| id == link) else {
         return Err("no such machine is linked".into());
     };
+    // without this computer's own sign-in the way there is closed: say that, not that the other machine is away
+    if let Some(why) = super::enterprise_hub::link_needs_signin(hub, link, &url).await {
+        let result = own_signin_expired(&name, link, &why);
+        publish_preflight_cache(hub, link, result.clone()).await;
+        return Ok(result);
+    }
     let (bytes, mut need) = providers_and_bytes_fast(hub).await;
     let uber = uber_provider(hub).await;
     if !need.contains(&uber) {
@@ -3212,7 +3230,12 @@ pub fn rows_with_fleet(
                     .and_then(|p| p["reasons"].as_array().and_then(|a| a.first()).and_then(Value::as_str))
                     .unwrap_or("Enterprise session sync to this machine failed.");
                 let auto_tried = pf.is_some_and(|p| p["auto_sync_attempted"] == true || gs(p, "enterprise_state") == "revoked");
-                let (title, btns) = if auto_tried {
+                let (title, btns) = if pf.is_some_and(|p| p["own_signin_expired"] == true) {
+                    (
+                        "Enterprise sign-in expired on this computer".to_string(),
+                        vec![json!({"label": "Sign in to Enterprise", "action": "settings-page", "value": "enterprise", "on": true})],
+                    )
+                } else if auto_tried {
                     (
                         format!("Enterprise sign-in expired on {lname}"),
                         vec![
@@ -4169,6 +4192,39 @@ mod tests {
     fn pull_finished(a: &PullSide, b: &PullSide) -> bool {
         a.bot == "b-bub" && b.bot.is_empty()
             && [a, b].iter().all(|s| s.state == "done" && s.step == "moved" && !s.holding)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_check_through_enterprise_says_first_that_this_computer_must_sign_in_again() {
+        use crate::enterprise::policy;
+        use crate::net::{farstore::FarStore, farsync::FarSync, peering::tests::{know, link_by_code, node_extra}};
+        let a = node_extra("own-signin-a", false, false, None).await;
+        let b = node_extra("own-signin-b", false, false, None).await;
+        know(&a, &b);
+        know(&b, &a);
+        let link = link_by_code(&b, &a).await;
+        let sync = FarSync::new(FarStore::open(&a.home).unwrap(), a.p.clone());
+        a.hub.set_far_router(Arc::new(crate::net::rpc::Router::with_copy(sync, false)));
+        // (the two are paired over loopback, as a remote hub is through its bridge)
+        a.hub.commit(&json!({"$":"SettingSet","key":"enterprise.vm.peer.vm-1","value":link,"at":1})).await.unwrap();
+        crate::net::enterprise_hub::write_credentials(&a.home, "http://127.0.0.1:1", "bpe_u_own_signin_test").unwrap();
+        policy::set_revoked(&a.home, "expired");
+
+        let c = check(&a.hub, &link).await.unwrap();
+        assert_eq!((&c["ready"], c["reason_code"].as_str()), (&json!(false), Some("presence.move.failed.enterprise_sync_failed")), "{c}");
+        let why = c["reasons"][0].as_str().unwrap();
+        assert!(why.contains("Sign in again in Settings → Accounts"), "{why}");
+        let offer = json!([{"id": link, "name": "hub-b", "state": "paired"}]);
+        let rs = rows_with(true, "", "", &offer, &json!({link.as_str(): c}).to_string(), "", false, false);
+        let row = rs.iter().find(|r| r["label"] == "Enterprise sign-in expired on this computer").unwrap();
+        assert_eq!(row["buttons"].as_array().unwrap().len(), 1, "{row}");
+
+        // reached another way, or not a remote hub of Enterprise: the sign-in is not what stands in the way
+        use crate::net::enterprise_hub::link_needs_signin;
+        assert_eq!(link_needs_signin(&a.hub, &link, "http://192.0.2.1:3787").await, None);
+        assert_eq!(link_needs_signin(&a.hub, "another", "http://127.0.0.1:9").await, None);
+        policy::set_active(&a.home, policy::resolve_policy(None, None, now_ms()));
+        assert_eq!(link_needs_signin(&a.hub, &link, "http://127.0.0.1:9").await, None);
     }
 
     #[tokio::test(flavor = "multi_thread")]
