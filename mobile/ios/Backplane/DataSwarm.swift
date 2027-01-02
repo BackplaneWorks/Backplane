@@ -1228,6 +1228,7 @@ struct RoomComposer: View {
     @State private var notice = ""
     @State private var keyboardUp = false
     @State private var sendTick = 0
+    @FocusState private var writing: Bool
 
     var body: some View {
         @Bindable var posting = posting
@@ -1248,7 +1249,12 @@ struct RoomComposer: View {
             field: AnyView(TextField(hint, text: $posting.draft, axis: .vertical)
                 .font(.body)
                 .lineLimit(Swarm.composerLineLimit(keyboardUp: keyboardUp))
-                .accessibilityIdentifier("data.\(tag).composer")),
+                .focused($writing)
+                .accessibilityIdentifier("data.\(tag).composer")
+                // 44 pt with one line, and a press beside the words is a press of the field
+                .padding(.vertical, 11).frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle()).onTapGesture { writing = true }),
+            fills: true,
             buttons: AnyView(Button {
                 if let post = posting.begin() {
                     sendTick += 1

@@ -7898,6 +7898,10 @@ bots.mode.do.own = Hacer el trabajo largo en sus propios hilos
 
 bots.mode.do.chat = Hacer el trabajo largo en este chat
 
+# ---- conversation: code blocks (iOS) ----
+conversation.code.wrap = Ajustar líneas de código
+conversation.code.scroll = Desplazar código horizontalmente
+
 # ---- customizable app icon (GPUI) ----
 gpui.appicon.app.icon = Icono de la app
 gpui.appicon.note = Icono del Dock y la barra superior. Automático usa el icono de Studio con tu acento en el modo Studio.

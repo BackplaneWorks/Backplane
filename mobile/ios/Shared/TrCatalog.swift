@@ -7690,6 +7690,8 @@ gpui.bots.mode.own	In threads under the bot	ボットのスレッドで	En hilos
 gpui.bots.mode.chat	In this chat	このチャットで	En este chat
 bots.mode.do.own	Do long work in its own threads	長い作業は専用スレッドで行う	Hacer el trabajo largo en sus propios hilos
 bots.mode.do.chat	Do long work in this chat	長い作業はこのチャットで行う	Hacer el trabajo largo en este chat
+conversation.code.wrap	Wrap code lines	コードを折り返す	Ajustar líneas de código
+conversation.code.scroll	Scroll code horizontally	コードを横にスクロール	Desplazar código horizontalmente
 gpui.appicon.app.icon	App icon	アプリアイコン	Icono de la app
 gpui.appicon.note	Dock and title-bar icon. Auto uses the accented Studio icon in Studio mode.	Dockとタイトルバーのアイコン。自動ではStudioモード時にアクセント色のStudioアイコンを使います。	Icono del Dock y la barra superior. Automático usa el icono de Studio con tu acento en el modo Studio.
 gpui.appicon.blueprint	Blueprint	ブループリント	Plano

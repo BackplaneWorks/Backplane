@@ -7898,6 +7898,10 @@ bots.mode.do.own = Do long work in its own threads
 
 bots.mode.do.chat = Do long work in this chat
 
+# ---- conversation: code blocks (iOS) ----
+conversation.code.wrap = Wrap code lines
+conversation.code.scroll = Scroll code horizontally
+
 # ---- customizable app icon (GPUI) ----
 gpui.appicon.app.icon = App icon
 gpui.appicon.note = Dock and title-bar icon. Auto uses the accented Studio icon in Studio mode.
