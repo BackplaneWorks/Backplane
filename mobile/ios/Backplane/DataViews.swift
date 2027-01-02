@@ -538,15 +538,21 @@ struct DataThreadsView: View {
         UserDefaults.standard.set(Array(shut), forKey: "data.projects.shut")
     }
 
+    // Both overviews draw their own heading. Keep the system bar only when it
+    // carries the sole way back to the sidebar, e.g. a half-folded tabletop.
+    private var needsSidebarToggle: Bool {
+        role == .detail && deck?.sidebarShown != true && deck?.railShown != true
+    }
+
     @ViewBuilder private var homeContent: some View {
         if role == .detail && inbox {
             HomeInboxDetail(client: client, bub: bub, door: homeDoor, newThread: { newThread = client.projects.first { $0.id != Home.chats }?.id ?? Home.chats })
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(Kit.ground, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+                .toolbar(needsSidebarToggle ? .visible : .hidden, for: .navigationBar)
         } else if role == .detail && bench {
             HomeBenchDetail(client: client, bub: bub, door: homeDoor, newThread: { newThread = client.projects.first { $0.id != Home.chats }?.id ?? Home.chats })
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbarBackground(Kit.ground, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+                .toolbar(needsSidebarToggle ? .visible : .hidden, for: .navigationBar)
         } else if role == .detail {
             DuoWelcome(client: client, bub: bub, openBub: { if let b = bub { path.append(b.thread) } }, newThread: { newThread = client.projects.first { $0.id != Home.chats }?.id ?? Home.chats })
                 .navigationBarTitleDisplayMode(.inline)
@@ -756,7 +762,7 @@ struct DataThreadsView: View {
 
     private var homeNavigation: AnyView {
         AnyView(homeContent
-        .toolbar { if role == .detail, deck?.sidebarShown != true, deck?.railShown != true { ToolbarItem(placement: .topBarLeading) { DuoSidebarToggle() }.dflat() } })
+        .toolbar { if needsSidebarToggle { ToolbarItem(placement: .topBarLeading) { DuoSidebarToggle() }.dflat() } })
     }
 
     private var homeDestinations: AnyView {
