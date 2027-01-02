@@ -174,12 +174,9 @@ impl Render for ViewerWindow {
 }
 
 fn button(light: bool, id: &'static str, icon: &'static str, label: String, primary: bool) -> Stateful<Div> {
-    let c = |n: &str| theme::color(light, n);
-    let (bg, fg, line) = if primary { (c("accent"), c("on-accent"), c("accent")) } else { (c("raise"), c("text"), c("line")) };
-    crate::ui::with_rect(div().id(id), move || format!("ui:{id}")).h(crate::scale::tpx(26.)).px_2().flex().flex_shrink_0().whitespace_nowrap().items_center().gap(px(6.))
-        .border_1().border_color(line).bg(bg).text_color(fg).text_size(crate::scale::tpx(12.)).cursor_pointer()
-        .hover(move |s| if primary { s.opacity(0.9) } else { s.bg(c("panel")) })
-        .child(crate::art::icon(icon, 13., fg)).child(label)
+    let d = crate::ui::with_rect(div().id(id), move || format!("ui:{id}")).h(crate::scale::tpx(26.)).px_2().flex().flex_shrink_0().whitespace_nowrap().items_center().gap(px(6.));
+    super::kit::button(light, d, primary).text_size(crate::scale::tpx(12.)).cursor_pointer()
+        .child(crate::art::icon(icon, 13., theme::color(light, if primary { "on-accent" } else { "text" }))).child(label)
 }
 
 /// The pane header's Pop out (docked) or Dock back (in its own window): a square button beside Close, as Close is drawn.
@@ -374,6 +371,7 @@ impl Backplane {
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back),cx.listener(|app,_,_,cx|app.nav_button(NavigationDirection::Back,cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward),cx.listener(|app,_,_,cx|app.nav_button(NavigationDirection::Forward,cx)))
             .on_action(cx.listener(|this, _: &crate::OpenPaletteKey, _, cx| if !this.palette_close(cx) { this.palette_open(cx); this.screens.detach.palette_here = true; }))
+            .on_action(cx.listener(|this, _: &crate::keys::OpenSettings, _, cx| { if this.screens.palette.open { this.palette_close(cx); } this.focus_window(cx); this.open_settings(cx); }))
             .on_action(cx.listener(|this, _: &crate::keys::CloseWindow, _, cx| this.viewer_dock(cx)))
             .on_action(cx.listener(|this, _: &crate::keys::ToggleViewerWindow, _, cx| this.viewer_dock(cx)))
             .on_action(cx.listener(|this, _: &crate::ClosePopup, _, cx| { if !this.palette_close(cx) { cx.propagate(); } }))

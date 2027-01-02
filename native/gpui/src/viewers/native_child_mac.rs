@@ -117,7 +117,7 @@ pub fn host_visible(top: u64) -> bool {
     unsafe {
         let w = ns_window(top); if w.is_null() { return false }
         const FULL_SCREEN: usize = 1 << 14;
-        send_bool(w, c"isVisible") && !send_bool(w, c"isMiniaturized") && send_bool(w, c"isOnActiveSpace") && send_usize(w, c"styleMask") & FULL_SCREEN == 0
+        send_bool(w, c"isVisible") && !send_bool(w, c"isMiniaturized") && send_bool(w, c"isOnActiveSpace") && (send_usize(w, c"styleMask") & FULL_SCREEN == 0 || linked())
     }
 }
 
@@ -204,7 +204,11 @@ pub fn dialogs(_pid: u32, _container: u64, _toplevel: u64) {}
 pub fn centre_dialogs(_pid: u32, _over: R) -> Vec<String> { vec![] }
 /// KiCad's frames are its own windows: nothing of ours to list, map or unmap (the hub shows and hides them; `local_map` is off here).
 pub fn frames(_container: u64) -> Vec<Frame> { vec![] }
-pub fn place(_container: u64, _r: Option<R>, _show: Option<u64>, _managed: Option<&[u64]>, _last_root: &mut (i32, i32)) {}
+/// KiCad places its own frames, but its canvas shown in our window (kicad_link.rs) is ours to take away: the pane gone (the 3D view, Files,
+/// another design) takes the keyboard back too; no frame to show for a moment (a change of editor) leaves the keyboard for the next one.
+pub fn place(_container: u64, r: Option<R>, show: Option<u64>, _managed: Option<&[u64]>, _last_root: &mut (i32, i32)) {
+    if r.is_none() { crate::viewers::kicad_link::hide(); } else if show.is_none() { crate::viewers::kicad_link::blank(); }
+}
 pub fn place_local(_container: u64, _r: Option<R>, _show: Option<u64>, _mine: &[u64], _last_root: &mut (i32, i32)) {}
 pub fn sync_root(_container: u64, _r: R, _show: u64, _last_root: &mut (i32, i32)) {}
 /// gpui's overlays cannot be cut out of another process's window: an overlay over the pane is drawn under KiCad's frame (the client
@@ -215,7 +219,24 @@ pub fn holes(_container: u64, _keep: Option<&[R]>) {}
 /// The KiCad the pane shows (the hub's session pid): a frame not on screen yet is not in the window list, so its owner is known from here.
 pub fn note_kicad_pid(pid: u32) { if pid > 0 { KICAD_PID.store(pid as i64, std::sync::atomic::Ordering::Relaxed); } }
 
+/// The canvas in our own window (kicad_link.rs) at `at` of our window `top`, as `step` says, `pid` the pane's KiCad (0: not known). True when that
+/// changed. `over` is cut out of the picture where it lies over ours, `block` keeps the mouse (kicad_link's `Placed`).
+pub fn link(top: u64, at: Option<R>, over: &[R], block: &[R], show: Option<u64>, step: crate::viewers::kicad_pane::LinkStep, pid: u32) -> bool {
+    use crate::viewers::{kicad_link as l, kicad_pane::LinkStep};
+    let pid = if pid != 0 { pid } else { KICAD_PID.load(std::sync::atomic::Ordering::Relaxed).max(0) as u32 };
+    let changed = match step { LinkStep::Join => l::join(pid, true), LinkStep::Free => l::join(pid, false), LinkStep::Rest => l::rest(), LinkStep::Keep => l::reap() };
+    if l::on() { let (view, scale, height) = l::view_of(ns_window(top)); l::place(top, view, at, over, block, show, scale, height, at.and_then(|r| screen_rect(top, r))); }
+    changed
+}
+pub fn linked() -> bool { crate::viewers::kicad_link::on() }
+
 pub fn focus(w: u64) {
+    if linked() {
+        let ours = !ns_window(w).is_null();
+        crate::viewers::kicad_link::keys(!ours);
+        if unsafe { send_bool(app(), c"isActive") } { return } // a dialog of KiCad's may have made it the active app
+        if !ours { return }
+    }
     // ours: one of our own windows (never "whoever the window list does not know": KiCad's frame before it is on screen is not there)
     let ours = !ns_window(w).is_null();
     let pid = if ours { own_pid() } else { match owner(w) { 0 => KICAD_PID.load(std::sync::atomic::Ordering::Relaxed), p => p } };
@@ -288,6 +309,7 @@ static YIELD_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 pub fn cancel_yield() { YIELD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
 pub fn yield_to(w: u64) {
     if any_input_off() { return }
+    if linked() { crate::viewers::kicad_link::keys(true); return }
     let pid = match owner(w) { 0 => KICAD_PID.load(std::sync::atomic::Ordering::Relaxed), p => p };
     if pid <= 0 || pid == own_pid() { return }
     let mine = YIELD_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
@@ -359,7 +381,7 @@ pub fn semicolon_held() -> Option<bool> { None }
 static KICAD_PID: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 fn app_active(pid: i64) -> bool { if pid <= 0 { return false } let a = running_app(pid); !a.is_null() && unsafe { send_bool(a, c"isActive") } }
 /// KiCad has the keyboard: its app is the active one.
-pub fn has_focus(_container: u64) -> bool { app_active(KICAD_PID.load(std::sync::atomic::Ordering::Relaxed)) }
+pub fn has_focus(_container: u64) -> bool { crate::viewers::kicad_link::has_keys() || app_active(KICAD_PID.load(std::sync::atomic::Ordering::Relaxed)) }
 /// Strict live focus check for placement decisions (same as `has_focus` on macOS).
 pub fn has_live_focus(container: u64) -> bool { has_focus(container) }
 /// The app `pid` is the active one (an accessory app is active while it holds the keyboard, though it never owns the menu bar).
@@ -386,7 +408,7 @@ pub fn discard_events_for(_container: u64) {}
 pub fn mac_chord(chord: &str) -> String {
     if matches!(chord, "ctrl-tab" | "ctrl-shift-tab" | "ctrl-`") { chord.to_string() } else { chord.replacen("ctrl-", "cmd-", 1) }
 }
-pub fn poke(_w: u64, _keysym: u32, _mods: u16) {}
+pub fn poke(w: u64, keysym: u32, _mods: u16) { crate::viewers::kicad_link::poke(w, keysym); }
 /// Live CoreGraphics bounds and on-screen status of CGWindowID `w` (no Screen Recording permission required).
 fn window_bounds(w: u64) -> Option<(R, bool)> {
     if w == 0 { return None }
@@ -417,3 +439,6 @@ pub fn window_meta(w: u64, _container: Option<u64>, toplevel: u64) -> Option<(u8
     let above_host = on && toplevel != 0 && (w == toplevel || crate::viewers::kicad_pane::order_plan(&stack(toplevel, w)) == crate::viewers::kicad_pane::OrderPlan::Above);
     Some((32, (r.x, r.y), 1, above_host))
 }
+
+/// The canvas is only measured on X11 so far: the frame fills the pane here.
+pub fn canvas_insets(_k: u64) -> Option<(super::Insets, (i32, i32))> { None }
