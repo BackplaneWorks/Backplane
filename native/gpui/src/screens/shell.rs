@@ -399,8 +399,6 @@ fn esc_in_canvas(app: &Backplane, frame: &str, cx: &App) {
     let w = pane(app).and_then(|p| p.read(cx).info["frames"].as_array().into_iter().flatten().find(|f| f["kind"] == frame).and_then(|f| f["xid"].as_u64()));
     if let Some(w) = w { crate::viewers::native_child::poke(w, 0xff1b, 0); }
 }
-/// The hub's refusal while KiCad is not in this window's pane (its shellui.rs `NOT_YOURS`).
-const NOT_HERE: &str = "KiCad is not in this window"; // i18n-ok: a hub's answer, compared and never drawn
 /// The hub's answer to a `kicad.shell` request (kicad_reply).
 pub fn replied(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) {
     let s = &mut app.screens.shell;
@@ -409,15 +407,14 @@ pub fn replied(app: &mut Backplane, reply: &Value, cx: &mut Context<Backplane>) 
         let why = crate::hub::rpc_error(reply);
         if s.use_native_menus(&why) { cx.notify(); return }
         // KiCad on its way into the pane: asked again soon, nothing to say to the person
-        let coming = why == NOT_HERE;
         if !s.live {
             // (a KiCad that cannot, a hub that will not: KiCad keeps its own menus, and the reason is said once)
+            let coming = why == "KiCad is not in this window";
             s.tries = s.tries.saturating_add(1);
             if !coming || s.tries > 100 { if !s.plain { s.plain = true; s.error = why; } cx.notify(); return }
             s.asked_at = Instant::now().checked_sub(LEASE_EVERY - Duration::from_millis(400)); let me = cx.entity(); cx.spawn(async move |_, cx| { cx.background_executor().timer(Duration::from_millis(450)).await; let _ = me.update(cx, |_, cx| cx.notify()); }).detach(); }
         else {
-            // (KiCad on its way out of the pane or back into it: the lease is asked for again by itself, the person has nothing to do)
-            if !coming { s.error = why; }
+            s.error = why;
             if let Some((_, _, t)) = &mut s.parts_asked && let Some(at) = Instant::now().checked_sub(PARTS_WAIT - Duration::from_secs(5)) { *t = (*t).min(at); }
             cx.notify();
         }
