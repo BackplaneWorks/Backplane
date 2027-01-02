@@ -93,8 +93,8 @@ pub fn view(state: &Inspector, cx: &mut Context<Backplane>, light: bool, viewpor
                     let path = string(f, "path");
                     let key = path.clone();
                     let expanded = state.expanded == path;
-                    let row = div().id(("instruction", i)).p_3().flex().flex_col().gap_2().border_1().border_color(c("line"))
-                        .cursor_pointer().hover(|d| d.bg(c("raise")))
+                    let row = div().id(("instruction", i)).p_3().flex().flex_col().gap_2()
+                        .cursor_pointer().map(|d| super::kit::plain(light, d))
                         .child(div().flex().justify_between().gap_2().child(div().min_w_0().child(path)).child(badge(f["status"].as_str().unwrap_or(""), light)))
                         .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(crate::i18n::tf("thread.context.size", &[("bytes", f["bytes"].as_u64().unwrap_or_default().into()), ("tokens", f["estimated_tokens"].as_u64().unwrap_or_default().into())])))
                         .on_click(cx.listener(move |app, _, _, cx| {

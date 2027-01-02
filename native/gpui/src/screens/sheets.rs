@@ -429,7 +429,7 @@ pub fn menu(cx: &mut Context<Backplane>, light: bool, slot: usize, sheets: &[She
             .on_click(cx.listener(move |this, _, _, cx| pick(this, slot, i, cx))));
     }
     if rows.is_empty() { list = list.child(div().px_2().py_1().text_color(c("dim")).child(trs("Nothing matches"))); }
-    let field = ui.find.clone().filter(|_| finding).map(|f| div().id(SharedString::from(format!("{id}-find"))).m_1().px_2().py_1().bg(c("bg")).border_1().border_color(c("line")).child(f));
+    let field = ui.find.clone().filter(|_| finding).map(|f| div().id(SharedString::from(format!("{id}-find"))).m_1().px_2().py_1().map(|d| super::kit::well(light, d)).child(f));
     div().id(SharedString::from(format!("{id}-list"))).mt(px(2.)).min_w(px(240.)).max_w(px(420.)).max_h(crate::scale::tpx(420.)).flex().flex_col()
         .text_size(crate::scale::tpx(12.)).bg(c("panel")).border_1().border_color(c("line")).shadow_lg().occlude()
         .on_mouse_down_out(cx.listener(move |this, _, _, cx| { this.screens.pv(slot).sheets_open = false; super::popover::shut(pop); cx.notify(); }))

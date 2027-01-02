@@ -780,9 +780,7 @@ impl Render for Lounge {
         let mut bar = div().flex_shrink_0().flex().items_center().gap_1();
         for (tool, id, ctl, key) in tools {
             let on = cur_tool == tool;
-            let b = crate::ui::with_rect(div().id(id), move || ctl.to_string()).px_2().py_1().text_size(crate::scale::tpx(11.)).cursor_pointer().border_1()
-                .bg(if on { c("accent") } else { c("raise") }).text_color(if on { c("on-accent") } else { c("text") }).border_color(if on { c("accent") } else { c("line") })
-                .when(!on, |s| s.hover(|h| h.bg(c("panel"))))
+            let b = crate::ui::with_rect(div().id(id), move || ctl.to_string()).px_2().py_1().text_size(crate::scale::tpx(11.)).cursor_pointer().map(|d| super::kit::choice(light, d, on))
                 .child(t(key)).on_click(cx.listener(move |this, _, _, _| this.room.set_tool(tool)));
             bar = bar.child(b);
         }

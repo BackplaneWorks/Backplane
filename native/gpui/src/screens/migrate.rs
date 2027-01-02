@@ -24,7 +24,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, m: &Value) -> Option<AnyEl
         let (a, v, on) = (string(b, "action"), string(b, "value"), b["on"] == true);
         let id = format!("btn:{a}:{v}");
         let d = div().id(SharedString::from(format!("migrate-btn-{i}"))).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
-        let d = if on { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)) } else { d.bg(c("raise")).border_1().border_color(c("line")).hover(|s| s.bg(c("line"))) };
+        let d = super::kit::button(light, d, on);
         // its rectangle for the e2e drivers (BACKPLANE_GPUI_RECTS=1 only)
         let d = if crate::art::rects_on() { d.relative().child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&id, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
         row = row.child(d.child(trs(&string(b, "label"))).on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action(a.clone(), v.clone())); cx.notify(); })));

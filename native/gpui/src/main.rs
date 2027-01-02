@@ -48,6 +48,7 @@ mod script;
 mod swatch;
 mod streamer;
 mod pane_tool;
+mod appicon;
 mod ui;
 mod bot_tasks_view;
 mod approval_cards_view;
@@ -114,11 +115,13 @@ impl Backplane {
         cx.spawn(async move |weak,cx|{cx.background_executor().timer(Duration::from_secs(10)).await;let _=weak.update(cx,|this,_|{if !this.usable {this.m("not_usable",serde_json::json!({"after_s":10,"status":this.status,"error":this.error,"projects":this.data["projects"].as_array().map_or(0,|p|p.len())}));}});}).detach();
         let input=cx.new(screens::composer::Composer::new);input.focus_handle(cx).focus(window);
         let local=local::Local::load();
-        theme::choose(&local.theme);
+        theme::rescan();local.dress();local.apply_icon();
+        // a theme file of the person's own shows as it is saved
+        cx.spawn(async move |weak,cx|{loop{cx.background_executor().timer(Duration::from_millis(1500)).await;if !cx.background_executor().spawn(async{theme::rescan()}).await{continue}if weak.update(cx,|this,cx|{this.local.dress();cx.refresh_windows();}).is_err(){break}}}).detach();
         // a device left in streamer mode masks from its first frame (the hub's identifiers follow once it answers)
         if local.streamer {streamer::set(Some(streamer::Masker::new(&streamer::Ids::local())));}
         let target=screens::attach::Target::from(&config.hub,&config.token_file);let drafts_path=screens::place::beside_credential(&config.token_file,"gpui-drafts.json");let saved=screens::drafts::load(&drafts_path);
-        eprintln!("GPUI_LOG {}",serde_json::json!({"hub_in_use":pairing::host_port(&config.hub).0}));let open_link=config.pair_link.clone().filter(|l|pairing::is_open_link(l));let pair=screens::pair::start(config.unpaired,config.pair_link.as_deref().filter(|l|!pairing::is_open_link(l)),cx);let paired=config.paired;let has_hub=!config.unpaired;
+        eprintln!("GPUI_LOG {}",serde_json::json!({"hub_in_use":pairing::host_port(&config.hub).0}));let open_link=config.pair_link.clone().filter(|l|pairing::is_open_link(l));let pair=screens::pair::start(config.unpaired,config.pair_link.as_deref().filter(|l|!pairing::is_open_link(l)),cx);let paired=config.paired;let has_hub=!config.unpaired;let no_splash=!steps.is_empty()||open_link.is_some();
         cx.spawn(async move |weak,cx|{while let Ok(link)=OPENED.1.recv().await {if weak.update(cx,|this,cx|screens::pair::incoming(this,&link,cx)).is_err(){break;}}}).detach();
         let(hub_at,token_file)=(screens::attach::Target::from(&config.hub,&config.token_file),config.token_file.clone());
         let elsewhere=hubs::elsewhere(&config.hub);screens::hubpick::at_start(&config.hub,&config.token_file);let(tx,events)=hub::connect(config);
@@ -174,7 +177,7 @@ impl Backplane {
         // keep focused desk.look fresh without waking any UI repaint while an agent thinks silently past WINDOW_S
         {let tx_beat=tx.clone();let bg=cx.background_executor().clone();cx.background_executor().spawn(async move{loop{bg.timer(Duration::from_secs(screens::desk::BEAT_S)).await;if tx_beat.is_closed(){break}screens::desk::heartbeat(&tx_beat);}}).detach();}
         {closing::asks_in(window,cx.entity().downgrade());let weak=cx.entity().downgrade();window.on_window_should_close(cx,move|_,cx|{if weak.update(cx,|this,cx|this.close_window(cx)).is_err(){std::process::exit(0)}false});}
-        Self{pair,paired,hubs:hubs::load(),hub_menu:false,has_hub,input,data:Value::Null,status:"Connecting…".into(),lost:None,silent:None,note:String::new(),error:art::assets_missing().unwrap_or_default(),tx,selected:String::new(),refused_list:None,drafts:saved,sent_wait:None,started,usable:false,first_frame:false,script_done:false,timeline:ListState::new(0,ListAlignment::Bottom,px(screens::timeline::LIST_OVERDRAW)),cats:art::Cats::new(),links_sent:false,links_last:String::new(),sidebar_open:local.sidebar_open,models_pending:false,local,project_page:None,arm_new:None,echo_seq:0,thread_cache:ThreadCache::default(),thread_source:"hub",confirm:None,ack_pending:None,recording:None,ui_epoch:0,controls:Vec::new(),ctl_last:String::new(),probes_last:String::new(),last_layout:String::new(),win_op:None,wake_at:None,reconnected:false,had_hello:false,hub_update_timer:false,app_update_timer:false,hub_upd_ready:false,click_info:None,timing:None,applied_at:None,apply_ms:0.0,render_us:0,swatches,gallery,fonts,theme_override:theme.as_deref().map(|t|t=="light"),script_window:window.window_handle(),steps,pending:None,seq:0,want_focus:false,script_total,screens:{let mut s=screens::Screens::new(cx,target,drafts_path);s.elsewhere=elsewhere;s}}
+        Self{pair,paired,hubs:hubs::load(),hub_menu:false,has_hub,input,data:Value::Null,status:"Connecting…".into(),lost:None,silent:None,note:String::new(),error:art::assets_missing().unwrap_or_default(),tx,selected:String::new(),refused_list:None,drafts:saved,sent_wait:None,started,usable:false,first_frame:false,script_done:false,timeline:ListState::new(0,ListAlignment::Bottom,px(screens::timeline::LIST_OVERDRAW)),cats:art::Cats::new(),links_sent:false,links_last:String::new(),sidebar_open:local.sidebar_open,models_pending:false,local,project_page:None,arm_new:None,echo_seq:0,thread_cache:ThreadCache::default(),thread_source:"hub",confirm:None,ack_pending:None,recording:None,ui_epoch:0,controls:Vec::new(),ctl_last:String::new(),probes_last:String::new(),last_layout:String::new(),win_op:None,wake_at:None,reconnected:false,had_hello:false,hub_update_timer:false,app_update_timer:false,hub_upd_ready:false,click_info:None,timing:None,applied_at:None,apply_ms:0.0,render_us:0,swatches,gallery,fonts,theme_override:theme.as_deref().map(|t|t=="light"),script_window:window.window_handle(),steps,pending:None,seq:0,want_focus:false,script_total,screens:{let mut s=screens::Screens::new(cx,target,drafts_path);s.elsewhere=elsewhere;s.splash.had=no_splash;s}}
     }
     /// What the window's close keeps before the process exits: the drafts written (bounded, normally a few ms) and a screen recording ended.
     /// (KiCad's holders first: out of every container before the process ends, kicad_pane::release_all)
@@ -300,6 +303,8 @@ impl Backplane {
             Event::KicadReply(m,reply) if m=="kicad.install"=>screens::kicad_update::replied(self,&reply,cx),
             Event::KicadReply(m,reply) if m=="kicad.redline"=>screens::redline::reply(self,reply,cx),
             Event::KicadReply(m,reply) if m=="editor.kicad.capture"||m=="kicad.comment.post"=>self.kcomment_reply(&m,reply,cx),
+            Event::KicadReply(m,reply) if m=="kicad.shell"=>screens::shell::replied(self,&reply,cx),
+            Event::KicadShell(key,text)=>{if self.screens.shell.info(&key,&text){cx.notify();}},
             Event::KicadReply(m,reply)=>self.kicad_reply(m,reply,cx),
             Event::SolidCraftReply(m,reply)=>self.solidcraft_reply(m,reply,cx),
             Event::KicadComment(text)=>self.kicad_comment(&text,cx),
@@ -590,8 +595,8 @@ impl Backplane {
         }
         if name=="hub-check"{let _=self.tx.try_send(hub::Command::Rpc("update.check".into(),screens::settings::Secret(serde_json::json!({})),"hubchk"));return;}
         if !self.local.set(name,value){return;}
-        if name=="theme"{theme::choose(&self.local.theme);}
-        if matches!(name,"theme"|"font"){cx.refresh_windows();}
+        if matches!(name,"theme"|"accent"|"font"|"editor-shell"|"tweak"|"theme-reset"){self.local.dress();cx.refresh_windows();}
+        if matches!(name,"app-icon"|"accent"|"theme"|"editor-shell"|"tweak"|"theme-reset"){self.local.apply_icon();}
         if name=="sidebar-open"{self.sidebar_open=self.local.sidebar_open;}
         if name=="notifications"{screens::desk::set_enabled(self.local.notifications);}
         if name=="lang"{crate::i18n::set_choice(&self.local.lang);cx.defer(keys::install_menus);}
@@ -705,6 +710,7 @@ impl Backplane {
         self.hub_menu = false;
         self.screens.ctx = None;
         self.screens.keysheet = false;
+        self.screens.splash.open = false; self.screens.splash.had = true;
         if target.account.is_empty() && target.settings.is_empty() {
             if screens::settings::is_open(self) {
                 screens::settings::close(self, cx);
@@ -804,7 +810,7 @@ impl Backplane {
     /// A project's name was clicked: its page (its threads, a New thread button) opens in the main area, at once, from what the sidebar holds; the folder's goal and notes,
     /// parts and boards follow when the hub answers (screens::projects::ask_home).
     /// A viewer open beside it follows: it shows this project's page of the same kind, not the last thread's (projects::page_view).
-    pub fn open_project(&mut self,pid:String,cx:&mut Context<Self>){screens::projects::ask_home(self,&pid);
+    pub fn open_project(&mut self,pid:String,cx:&mut Context<Self>){if self.screens.shell.on && !screens::shell::on_show(self, "thread") { screens::shell::show(self, "thread", cx); } screens::projects::ask_home(self,&pid);
         let key=screens::projects::nav_key(&self.data,&pid);
         if !key.is_empty(){self.go("project-page",key,cx);}
         let follow=screens::viewer::is_open(&self.data["thread"]).then(||screens::viewer::active_kind(&self.data["thread"]["viewer"],None)).and_then(|k|screens::projects::page_view(&self.data,Some(&pid),&self.selected,&k));
@@ -859,6 +865,7 @@ impl Backplane {
         }
     }
     pub(crate) fn select_id(&mut self,id:String,cx:&mut Context<Self>) {self.end_new_words(cx);let page_open=self.project_page.take().is_some();self.ui_epoch+=1;self.screens.panels.sub_view=None;
+        if self.screens.shell.on && !screens::shell::on_show(self, "thread") { screens::shell::show(self, "thread", cx); }
         let raw=id.rsplit_once('|').map_or(id.as_str(),|(_,id)|id).to_string();
         if raw!=self.selected || page_open {self.clear_transient_error();}
         if !page_open&&!raw.is_empty() {self.leave_list(cx);} else {self.leave_refused_list(cx);}
@@ -1069,7 +1076,7 @@ impl Backplane {
     /// Ctrl/Cmd-C with no text field focused (a click in the timeline leaves none): copy what is selected there.
     fn copy_selection(&mut self,_:&CopySelection,_:&mut Window,cx:&mut Context<Self>){self.timeline_copy(cx);}
     fn select_all_keyed(&mut self,_:&SelectAllKey,window:&mut Window,cx:&mut Context<Self>){self.select_all_key(Some(window),cx);}
-    fn close_popup(&mut self,_:&ClosePopup,window:&mut Window,cx:&mut Context<Self>){if self.screens.dock.cancel_drag(){cx.notify();return;}if screens::export10::visible(self){screens::export10::on_key(self,"escape",cx);return;}if screens::migrate::is_up(&self.data){return;}if self.kcomment_escape(cx){return;}if screens::asks::escape_revise(self,cx)||screens::asks::escape_box(self,window,cx){return;}if self.screens.plots[0].part_search.is_some() && self.screens.plots[0].part_search.take().is_some(){cx.notify();return;}if viewers::boards::escape(self,cx){return;}if screens::sheets::escape(self,cx){return;}if viewers::layers::escape(self,cx){return;}if self.pad_escape(window,cx){return;}if self.ctx_close(cx){return;}if screens::machines::escape(self,cx){return;}if screens::thread_context::close(self,cx){return;}if self.screens.acct.menu{self.combo_account(window,cx);return;}if self.picker_keys(){self.picker_close(cx);return;}if screens::filesui::escape(self,window,cx){return;}if self.palette_close(cx){return;}if self.keysheet_close(cx){return;}if self.find_close(cx){return;}if screens::histbar::escape(self){cx.notify();return;}if self.lightbox_close(window,cx){return;}if self.screens.picker_open{self.picker_close(cx);return;}if screens::dropdown::escape(self,cx){return;}if screens::settings::escape_search(self,cx){return;}if screens::settings::is_open(self){screens::settings::close(self,cx);return;}if self.data["tour"].is_object(){screens::settings::flush_fields(self);/* Esc backs out of Enterprise sign-in form, otherwise Finish later (keeps current step) */let a=if self.data["tour"]["enterprise_form"]["mode"]=="idle"{"ob-back"}else{"ob-skip"};let _=self.tx.try_send(Command::Action(a.into(),String::new()));cx.notify();return;}if screens::improvements::escape(self,cx){return;}if screens::catlounge::escape(self,cx){return;}if screens::focus::escape(self,cx){return;}if screens::projects::search_escape(self,window,cx){return;}if screens::term::esc_hides(&self.data)&&self.term_hide(cx){return;}if self.screens.panels.sub_view.is_some(){self.sub_back(cx);return;}if let Some(a)=screens::projects::close_on_escape(&self.data){let _=self.tx.try_send(a);cx.notify();return;}if let Some(a)=screens::tools::close_question(&self.data) {let _=self.tx.try_send(a);}else if self.data["settings"].is_object() {let _=self.tx.try_send(Command::Action("flag".into(),"settings".into()));}else if let Some(a)=screens::bots::close_form(&self.data) {let _=self.tx.try_send(a);}else if self.input.read(cx).popup_open {let (draft, caret) = { let r = self.input.read(cx); (r.content.to_string(), r.editor().head()) }; self.screens.popup_off=Some((draft, caret));}else if self.suggest_away(cx) {}else if self.screens.ctx_open || !self.selection_escape(cx) {if !self.escape_rest(window,cx)&&keys::escape_is_the_pages(window){cx.propagate();return;}}cx.notify();}
+    fn close_popup(&mut self,_:&ClosePopup,window:&mut Window,cx:&mut Context<Self>){if self.screens.dock.cancel_drag(){cx.notify();return;}if self.screens.shell.on&&screens::shell::let_go(self){cx.notify();return;}if self.screens.shell.menu.is_some()&&screens::shell::escape(self,cx){return;}if screens::export10::visible(self){screens::export10::on_key(self,"escape",cx);return;}if screens::migrate::is_up(&self.data){return;}if self.kcomment_escape(cx){return;}if screens::asks::escape_revise(self,cx)||screens::asks::escape_box(self,window,cx){return;}if self.screens.plots[0].part_search.is_some() && self.screens.plots[0].part_search.take().is_some(){cx.notify();return;}if viewers::boards::escape(self,cx){return;}if screens::sheets::escape(self,cx){return;}if viewers::layers::escape(self,cx){return;}if self.pad_escape(window,cx){return;}if self.ctx_close(cx){return;}if screens::machines::escape(self,cx){return;}if screens::thread_context::close(self,cx){return;}if self.screens.acct.menu{self.combo_account(window,cx);return;}if self.picker_keys(){self.picker_close(cx);return;}if screens::filesui::escape(self,window,cx){return;}if self.palette_close(cx){return;}if self.keysheet_close(cx){return;}if screens::splash::close(self,cx){return;}if self.find_close(cx){return;}if screens::histbar::escape(self){cx.notify();return;}if self.lightbox_close(window,cx){return;}if self.screens.picker_open{self.picker_close(cx);return;}if screens::dropdown::escape(self,cx){return;}if screens::settings::escape_search(self,cx){return;}if screens::settings::is_open(self){screens::settings::close(self,cx);return;}if self.data["tour"].is_object(){screens::settings::flush_fields(self);/* Esc backs out of Enterprise sign-in form, otherwise Finish later (keeps current step) */let a=if self.data["tour"]["enterprise_form"]["mode"]=="idle"{"ob-back"}else{"ob-skip"};let _=self.tx.try_send(Command::Action(a.into(),String::new()));cx.notify();return;}if screens::improvements::escape(self,cx){return;}if screens::catlounge::escape(self,cx){return;}if screens::focus::escape(self,cx){return;}if screens::projects::search_escape(self,window,cx){return;}if screens::term::esc_hides(&self.data)&&self.term_hide(cx){return;}if self.screens.panels.sub_view.is_some(){self.sub_back(cx);return;}if let Some(a)=screens::projects::close_on_escape(&self.data){let _=self.tx.try_send(a);cx.notify();return;}if let Some(a)=screens::tools::close_question(&self.data) {let _=self.tx.try_send(a);}else if self.data["settings"].is_object() {let _=self.tx.try_send(Command::Action("flag".into(),"settings".into()));}else if let Some(a)=screens::bots::close_form(&self.data) {let _=self.tx.try_send(a);}else if self.input.read(cx).popup_open {let (draft, caret) = { let r = self.input.read(cx); (r.content.to_string(), r.editor().head()) }; self.screens.popup_off=Some((draft, caret));}else if self.suggest_away(cx) {}else if self.screens.ctx_open || !self.selection_escape(cx) {if !self.screens.ctx_open&&screens::shell::escape(self,cx){return;}if !self.escape_rest(window,cx)&&keys::escape_is_the_pages(window){cx.propagate();return;}}cx.notify();}
 }
 /// Every key binding, from the defaults and this device's shortcut choices (called again when one changes).
 static OPENED:std::sync::LazyLock<(async_channel::Sender<String>,async_channel::Receiver<String>)>=std::sync::LazyLock::new(||async_channel::bounded(8));
@@ -1113,6 +1120,16 @@ pub(crate) fn window_options(bounds: Bounds<Pixels>, title: impl Into<SharedStri
         ..Default::default()
     }
 }
+/// `window_options` for Backplane's own window. On macOS its top bar is the title bar (screens/shell.rs `top`, ui.rs): the system's is see-through
+/// over it and its three buttons stand in the bar, in the room `screens::shell::lights` keeps. A window with KiCad, SolidCraft or a page of its own
+/// keeps the system's title bar: their content starts at the window's top edge.
+pub(crate) fn main_window_options(bounds: Bounds<Pixels>, title: impl Into<SharedString>) -> WindowOptions {
+    let mut o = window_options(bounds, title);
+    if cfg!(target_os = "macos") { if let Some(t) = o.titlebar.as_mut() { t.appears_transparent = true; t.traffic_light_position = Some(LIGHTS_AT); } }
+    o
+}
+/// Where macOS puts the window's buttons (their frames' corner, 16 px tall): the middle of the 36 px bar, and within a pixel of it in Studio's of 34.
+pub(crate) const LIGHTS_AT: Point<Pixels> = point(px(12.), px(10.));
 
 #[derive(Default)]
 struct ThreadCache(Vec<(String, Value, usize)>);
@@ -1505,7 +1522,9 @@ fn main()->anyhow::Result<()> {
         let (ww,wh)=std::env::var("BACKPLANE_GPUI_SIZE").ok().and_then(|v|{let (w,h)=v.split_once('x')?;Some((w.trim().parse::<f32>().ok()?,h.trim().parse::<f32>().ok()?))}).unwrap_or((1400.,900.));
         let fit=std::env::var_os("BACKPLANE_GPUI_SIZE").is_none();let bounds=centered_window(size(px(ww),px(wh)),fit,cx);
         // i18n-ok: the start's window title, until the hub says where the window is (screens/detach.rs main_title); Linux keeps it, its e2e scripts and dev-reload.sh find the window by it
-        let opts=window_options(bounds,if cfg!(target_os="linux") {"Backplane GPUI · experimental"} else {"Backplane"});
+        let title=if cfg!(target_os="linux") {"Backplane GPUI · experimental"} else {"Backplane"};
+        // (the 3D page alone has no bar of ours to be its title bar)
+        let opts=if config.solid_demo.is_some() {window_options(bounds,title)} else {main_window_options(bounds,title)};
         if let Some(spec)=config.solid_demo.clone() { // --solid-demo TRIS|FILE[,STEPS]: the 3D page alone on a synthetic model or a frame file (measurement, check mode)
             let mut it=spec.split(',');let source=it.next().unwrap_or("100000").to_string();let steps=it.next().and_then(|t|t.parse().ok()).unwrap_or(200);
             cx.open_window(opts,move|_,cx|cx.new(|cx|viewers::demo::Demo::new(cx,&source,steps,started))).unwrap_or_else(window_failed);
@@ -1593,6 +1612,20 @@ mod tests {
         }
     }
 
+    #[test]
+    fn only_the_main_window_has_its_buttons_in_our_bar() {
+        use gpui::{point, px, size, Bounds};
+        let b = Bounds::new(point(px(0.), px(0.)), size(px(800.), px(600.)));
+        let (main, other) = (crate::main_window_options(b, "Backplane"), crate::window_options(b, "KiCad"));
+        let (main, other) = (main.titlebar.unwrap(), other.titlebar.unwrap());
+        assert_eq!((main.title.unwrap().to_string(), other.title.unwrap().to_string()), ("Backplane".to_string(), "KiCad".to_string()));
+        assert_eq!(main.appears_transparent, cfg!(target_os = "macos"));
+        assert_eq!(main.traffic_light_position, cfg!(target_os = "macos").then_some(crate::LIGHTS_AT));
+        assert!(!other.appears_transparent && other.traffic_light_position.is_none());
+        // the middle of the Classic bar (ui.rs, 36 px), one pixel under it at most in Studio's (shell.rs, 34 px)
+        let middle = f32::from(crate::LIGHTS_AT.y) + 8.;
+        assert_eq!(middle, 18.); assert!((middle - 17.).abs() <= 1.);
+    }
     #[test]
     fn every_window_options_goes_through_window_options_helper() {
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

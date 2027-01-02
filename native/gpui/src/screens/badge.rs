@@ -57,7 +57,7 @@ pub fn editor(cx: &mut Context<Backplane>, light: bool, pid: &str, look: &Value)
     }
     // Pick again: the hub's model chooses anew (the person's choice is cleared); the hub names the press (`again`)
     let again = again(look).map(|(label, value)| crate::ui::with_rect(div().id(SharedString::from(format!("look-again-{pid}"))), || "look:again".to_string()).px_2().h(crate::scale::tpx(22.)).flex().items_center()
-        .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().border_1().border_color(c("line")).hover(|s| s.bg(c("raise")).text_color(c("text"))).child(crate::i18n::trs(&label))
+        .text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("dim")).child(crate::i18n::trs(&label))
         .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action("look-again".into(), value.clone())); cx.notify(); })));
     div().id(SharedString::from(format!("look-{pid}"))).flex().flex_col().gap_2().px_3().py_2().border_b_1().border_color(c("line")).bg(c("panel")).child(colors).child(icons).children(again.map(|b| div().flex().child(b))).into_any_element()
 }
