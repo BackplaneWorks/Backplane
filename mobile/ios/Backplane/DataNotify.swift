@@ -367,7 +367,6 @@ struct DataNotifySection: View {
     @Bindable var client: DataClient
     @State private var refusal: String?
     @State private var pickTick = 0
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     private func press(action: String, value: String) {
         let hub = client.usingKey
@@ -470,27 +469,14 @@ struct DataNotifySection: View {
                 footer: curTimeout == "0" ? Tr.k("push.ui.timeout.off.note") : Tr.k("push.ui.timeout.note"),
                 contentPadding: Kit.Space.medium
             ) {
-                if typeSize.isAccessibilitySize {
-                    FlowRow(spacing: Kit.Space.small) {
-                        ForEach(PushNotifyHelpers.timeoutPresets, id: \.value) { preset in
-                            Button(streamed(Tr.k(preset.key))) {
-                                timeoutBinding.wrappedValue = preset.value
-                            }
-                            .buttonStyle(KitButton(kind: curTimeout == preset.value ? .filled : .tinted))
-                            .accessibilityAddTraits(curTimeout == preset.value ? .isSelected : [])
-                        }
-                    }
-                } else {
-                    Picker(Tr.k("push.ui.timeout.label"), selection: timeoutBinding) {
-                        ForEach(PushNotifyHelpers.timeoutPresets, id: \.value) { preset in
-                            Text(Tr.k(preset.key)).tag(preset.value)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                }
+                KitSwitch(
+                    label: Tr.k("push.ui.timeout.label"),
+                    items: PushNotifyHelpers.timeoutPresets.map { (id: $0.value, title: Tr.k($0.key)) },
+                    chosen: timeoutBinding,
+                    id: "notify.timeout"
+                )
             }
             .id("notify.timeout")
-            .accessibilityIdentifier("notify.timeout")
 
             if (st.any_active && curTimeout != "0") || st.deferred_count > 0 {
                 activeSummary(st, curTimeout: curTimeout)
