@@ -99,17 +99,17 @@ internal fun SandboxSettingsContent() {
             val heading = !row.optBoolean("intro") && buttons.isEmpty() && fields.isEmpty() && note.isEmpty() && !row.has("mark")
             if (heading) {
                 if (index > 0) DLine()
-                DMono(Tr.t(label).uppercase(), dfaint, 11, bold = true)
+                DNote(Tr.t(label), dfaint, 11, bold = true)
                 return@forEachIndexed
             }
             Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (row.optString("icon").isNotEmpty()) Icon(sandboxGlyph(row.optString("icon")), null, Modifier.size(18.dp), tint = sandboxTone(tone))
-                    if (row.optString("mark").isNotEmpty()) DMono(row.optString("mark"), sandboxTone(tone), 13)
+                    if (row.optString("mark").isNotEmpty()) DNote(row.optString("mark"), sandboxTone(tone), 13)
                     if (isPath) DMono(label, dcs.onSurface, 13, Modifier.weight(1f, fill = false))
                     else DText(if (isProject) label else Tr.t(label), dcs.onSurface, 15, Modifier.weight(1f, fill = false), bold = true, lines = 2)
-                    if (row.optString("value").isNotEmpty()) DMono(row.optString("value"), sandboxTone(tone), 11)
-                    if (row.optBoolean("changed")) DMono(Tr.t("Own profile"), dcs.primary, 11)
+                    if (row.optString("value").isNotEmpty()) DNote(row.optString("value"), sandboxTone(tone), 11)
+                    if (row.optBoolean("changed")) DNote(Tr.t("Own profile"), dcs.primary, 11)
                 }
                 if (note.isNotEmpty()) DText(Tr.t(note), if (tone == "bad") dcs.error else dcs.onSurfaceVariant, 12, lines = 8)
                 fields.forEach { f ->
@@ -232,29 +232,29 @@ private fun SandboxSheet(v: JSONObject, close: () -> Unit, reload: suspend () ->
                 DText(Tr.t(v.optString("label")), dcs.onSurface, 16, Modifier.weight(1f), bold = true, lines = 2)
                 TextButton(onClick = close) { Text(Tr.t("Close")) }
             }
-            if (v.optString("machine").isNotEmpty()) DMono(v.optString("machine"), dcs.onSurfaceVariant, 11)
+            if (v.optString("machine").isNotEmpty()) DNote(v.optString("machine"), dcs.onSurfaceVariant, 11)
             DText(Tr.t(v.optString("headline")), dcs.onSurface, 14)
             v.strings("gaps").forEach { DText(it, dwarn, 13) }
             if (failure.isNotEmpty()) DText(failure, dcs.error, 13)
             DLine()
             v.list("lines").forEach { l ->
-                DMono(Tr.t(l.optString("label")).uppercase(), dfaint, 10, bold = true)
+                DNote(Tr.t(l.optString("label")), dfaint, 10, bold = true)
                 DText(Tr.t(l.optString("text")), dcs.onSurface, 13)
             }
             val writable = v.strings("writable")
             if (writable.isNotEmpty()) {
-                DMono(Tr.t("Writable now").uppercase(), dfaint, 10, bold = true)
+                DNote(Tr.t("Writable now"), dfaint, 10, bold = true)
                 writable.take(6).forEach { DMono(it, dcs.onSurface, 12) }
-                if (writable.size > 6) DMono("+${writable.size - 6}", dcs.onSurfaceVariant, 11)
+                if (writable.size > 6) DNote("+${writable.size - 6}", dcs.onSurfaceVariant, 11)
             }
             if (v.optString("source_text").isNotEmpty()) {
-                DMono(Tr.t("Set by").uppercase(), dfaint, 10, bold = true)
+                DNote(Tr.t("Set by"), dfaint, 10, bold = true)
                 DText(v.optString("source_text"), dcs.onSurface, 13)
             }
             val denials = v.list("denials")
             if (denials.isNotEmpty()) {
                 DLine()
-                DMono(Tr.t("Blocked in this thread").uppercase(), dfaint, 10, bold = true)
+                DNote(Tr.t("Blocked in this thread"), dfaint, 10, bold = true)
                 denials.forEach { d ->
                     DText(d.optString("text"), dcs.onSurface, 13, lines = 4)
                     val allow = d.optJSONObject("allow")

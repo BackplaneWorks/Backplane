@@ -111,7 +111,10 @@ internal fun dAgo(ms: Long): String {
 }
 @Composable internal fun DMono(t: String, c: Color = dcs.onSurfaceVariant, size: Int = 11, modifier: Modifier = Modifier, bold: Boolean = false, lines: Int = 1) =
     Text(streamed(t), modifier, color = c, fontFamily = BpMono, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis)
-/** Interface text (titles, sentences, labels of controls) in the system face; [DMono] stays for code, paths, ids, meta lines and the small uppercase labels. */
+/** A short quiet line of interface words (a state, a hint, an error, a time): [DMono]'s defaults in the system face. */
+@Composable internal fun DNote(t: String, c: Color = dcs.onSurfaceVariant, size: Int = 11, modifier: Modifier = Modifier, bold: Boolean = false, lines: Int = 1) =
+    Text(streamed(t), modifier, color = c, fontFamily = BpUi, fontSize = size.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis)
+/** Interface text (titles, sentences, labels of controls) in the system face; [DMono] stays for code, paths and ids. */
 @Composable internal fun DText(t: String, c: Color = dcs.onSurface, size: Int = 14, modifier: Modifier = Modifier, bold: Boolean = false, lines: Int = Int.MAX_VALUE) =
     // one line keeps the theme's line height (rows stay as tall as they were); a paragraph reads closer, as the settings' notes do
     Text(streamed(t), modifier, color = c, fontFamily = BpUi, fontSize = size.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis,
@@ -375,7 +378,7 @@ internal fun BoxScope.ConnOverlayPill(hub: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         DDot(if (connecting) dwarn else dcs.error, 6); Spacer(Modifier.width(6.dp))
-        DMono(
+        DNote(
             if (connecting) Msg.mobile_conn_reconnecting else Msg.android_conn_offline,
             dcs.onSurfaceVariant,
             11,
@@ -383,7 +386,7 @@ internal fun BoxScope.ConnOverlayPill(hub: () -> Unit) {
         )
         if (!connecting) {
             Spacer(Modifier.width(8.dp))
-            DMono(Msg.android_hub, dcs.primary, 11, Modifier.testTag("conn.hub").clickable(onClick = hub).padding(horizontal = 2.dp), bold = true)
+            DNote(Msg.android_hub, dcs.primary, 11, Modifier.testTag("conn.hub").clickable(onClick = hub).padding(horizontal = 2.dp), bold = true)
         }
     }
 }
@@ -397,7 +400,7 @@ internal fun ConnBanner(hub: () -> Unit, settings: () -> Unit, showOffers: Boole
         Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("home.away")) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 // the whole sentence, wrapped: a move that failed says why and what to do, and that is the part an ellipsis would cut
-                DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 8)
+                DNote(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 8)
                 // the hub offers it on a line that can be put away (a move that failed): pressed, the hub clears it for every client
                 if (DataClient.presence?.offers("dismiss") == true) Box(Modifier.size(40.dp).clickable { DataClient.presenceAct("dismiss") }.testTag("home.away.dismiss"), contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.Close, Msg.presence_act_dismiss, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp))
@@ -425,10 +428,10 @@ internal fun ConnBanner(hub: () -> Unit, settings: () -> Unit, showOffers: Boole
     if (!online && restart == null && hasCached) return
     Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("conn.strip"), verticalAlignment = Alignment.CenterVertically) {
         DDot(if (online) dcs.primary else if (restart != null || DataClient.conn == DataClient.Conn.CONNECTING) dwarn else dcs.error, 8); Spacer(Modifier.width(8.dp))
-        DMono(restart?.let { Tr.t(it) } ?: if (DataClient.conn == DataClient.Conn.CONNECTING) Msg.android_conn_connecting(DataClient.hubName) else Msg.android_conn_offline, dcs.onSurface, 12, Modifier.weight(1f))
+        DNote(restart?.let { Tr.t(it) } ?: if (DataClient.conn == DataClient.Conn.CONNECTING) Msg.android_conn_connecting(DataClient.hubName) else Msg.android_conn_offline, dcs.onSurface, 12, Modifier.weight(1f))
         if (!online) {
             Spacer(Modifier.width(8.dp))
-            DMono(Msg.android_hub, dcs.primary, 12, Modifier.testTag("conn.hub").clickable(onClick = hub).padding(horizontal = 4.dp, vertical = 4.dp), bold = true)
+            DNote(Msg.android_hub, dcs.primary, 12, Modifier.testTag("conn.hub").clickable(onClick = hub).padding(horizontal = 4.dp, vertical = 4.dp), bold = true)
         }
     }
 }
@@ -504,7 +507,7 @@ private fun AskPair(link: String) {
     Column(Modifier.fillMaxSize().background(dcs.background).padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text(Msg.android_pair_ask, color = dcs.onSurface, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
-        DMono(hub, dcs.onSurface, 14)
+        DNote(hub, dcs.onSurface, 14)
         Spacer(Modifier.height(8.dp))
         Text(Msg.android_pair_ask_note, color = dcs.onSurfaceVariant, fontSize = 14.sp)
         Spacer(Modifier.height(16.dp))
@@ -724,7 +727,7 @@ internal fun PendingPics(pending: androidx.compose.runtime.snapshots.SnapshotSta
 internal fun FileChip(name: String, modifier: Modifier = Modifier, remove: (() -> Unit)? = null) {
     Row(modifier.clip(dShape).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(start = 8.dp, end = if (remove == null) 10.dp else 2.dp).heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Description, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-        DMono(name, dcs.onSurface, 12, Modifier.widthIn(max = 220.dp))
+        DNote(name, dcs.onSurface, 12, Modifier.widthIn(max = 220.dp))
         if (remove != null) Box(Modifier.size(32.dp).clickable(onClick = remove).testTag("thread.pending.file.remove"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, Msg.common_remove, tint = dcs.onSurfaceVariant, modifier = Modifier.size(14.dp)) }
     }
 }
@@ -766,7 +769,7 @@ internal fun ModelChip(text: String, tag: String, modifier: Modifier = Modifier,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-            } else DMono(Tr.t(text), dcs.onSurface, 12)
+            } else DNote(Tr.t(text), dcs.onSurface, 12)
         }
     }
 }
@@ -777,10 +780,10 @@ internal fun ModelChip(text: String, tag: String, modifier: Modifier = Modifier,
 @Composable
 internal fun LocksStrip(open: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("home.locks")) {
-        DMono(Msg.plane_heading_locks, dcs.onSurfaceVariant, 11)
+        DNote(Msg.plane_heading_locks, dcs.onSurfaceVariant, 11)
         DataClient.locks.forEach { l ->
             Row(Modifier.fillMaxWidth().clickable(enabled = l.thread.isNotEmpty()) { open(l.thread) }.padding(top = 3.dp).testTag("home.lock.${l.name}"), verticalAlignment = Alignment.CenterVertically) {
-                DMono(l.name, dcs.onSurface, 12); Spacer(Modifier.width(8.dp)); DMono(Tr.t(l.line), dfaint, 11, Modifier.weight(1f)); if (l.waiting > 0) DMono(Msg.android_lock_waiting(l.waiting), dfaint, 11)
+                DMono(l.name, dcs.onSurface, 12); Spacer(Modifier.width(8.dp)); DNote(Tr.t(l.line), dfaint, 11, Modifier.weight(1f)); if (l.waiting > 0) DNote(Msg.android_lock_waiting(l.waiting), dfaint, 11)
             }
         }
     }
@@ -1378,7 +1381,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         }
                     }
                     items(paras.size, key = { "para:" + paras[it].id }, contentType = { "para" }) { ParaRow(id, paras[it]) }
-                    if (list.isEmpty() && paras.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
+                    if (list.isEmpty() && paras.isEmpty() && DataClient.listsLoaded) item("empty") { DNote(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
                     if (thread?.state == "working") item("working") { WorkingRow() }
                 }
                 OlderNotice(id, Modifier.align(Alignment.TopCenter))
@@ -1405,7 +1408,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             if (chrome.showSecondaryComposerChrome) {
                 if (chrome.modalSecretEditor && asked != null && dismissedAsk && box == null) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DMono(Msg.android_secret_named(asked.name), dcs.onSurface, 12, Modifier.weight(1f), lines = 1)
+                        DNote(Msg.android_secret_named(asked.name), dcs.onSurface, 12, Modifier.weight(1f), lines = 1)
                         DBtn(Msg.android_open, true, true, Modifier.testTag("thread.secret.reopen"), small = true) { dismissedAsk = false }
                     }
                 }
@@ -1416,10 +1419,10 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     DataClient.replying[id] != null || (planMode != null && planActive) || showSuggestion
                 if (hasSecondary) {
                     Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, end = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (notice.isNotEmpty()) DMono(Tr.t(notice), dwarn, 12)
+                        if (notice.isNotEmpty()) DNote(Tr.t(notice), dwarn, 12)
                         existing?.let { (dir, original) -> DBtn(Msg.android_hub_cmd_project_existing, false, true, Modifier.testTag("thread.project.existing")) { scope.launch { try { DataClient.addProject(dir); existing = null; notice = ""; if (DataClient.field(id).text == original) put("") } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } } }
                         DataClient.sendError[id]?.let {
-                            DMono(Tr.t(it), dcs.error, 12, Modifier.testTag("thread.refused"))
+                            DNote(Tr.t(it), dcs.error, 12, Modifier.testTag("thread.refused"))
                             if (DNoProvider.isSendError(it)) DBtn(Msg.provider_notice_button, false, true, Modifier.testTag("thread.refused.accounts")) { DataClient.openAccounts = true }
                         }
                         val messages = LocalEditorNotices.current
@@ -1430,11 +1433,11 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                                 if (VideoMedia.isVideoName(f.name)) VideoChip(f, Modifier.testTag("thread.pending.video")) { pendingFiles.remove(f) }
                                 else FileChip(f.name, Modifier.testTag("thread.pending.file")) { pendingFiles.remove(f) }
                             }
-                            if (uploading.isNotEmpty()) DMono(Msg.gpui_attach_uploading(uploading), dfaint, 12, Modifier.testTag("thread.pending.uploading"))
+                            if (uploading.isNotEmpty()) DNote(Msg.gpui_attach_uploading(uploading), dfaint, 12, Modifier.testTag("thread.pending.uploading"))
                         }
                         if (dictate && chrome.modalSecretEditor && voiceFixing && dismissedVoiceFix) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                DMono(Tr.t(voiceAskKey), dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 1)
+                                DNote(Tr.t(voiceAskKey), dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 1)
                                 DBtn(Msg.android_open, true, true, Modifier.testTag("voice.fix.reopen"), small = true) { dismissedVoiceFix = false }
                             }
                         } else if (dictate && !voiceFixDialogOpen) VoiceStrip(id)
@@ -1447,10 +1450,10 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Box(Modifier.width(2.dp).height(14.dp).background(planTint))
-                                DMono(planBannerText(planMode), planTint, 10, Modifier.weight(1f), lines = 2)
+                                DNote(planBannerText(planMode), planTint, 10, Modifier.weight(1f), lines = 2)
                                 if (planMode.phase == "armed" || planMode.phase == "planning") {
                                     val isOnce = planMode.scope == "once"
-                                    DMono(
+                                    DNote(
                                         if (isOnce) Msg.gpui_planmode_scope_always else Msg.gpui_planmode_scope_once,
                                         planTint,
                                         10,
@@ -1459,7 +1462,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                                         }.padding(horizontal = 6.dp, vertical = 2.dp),
                                         bold = true,
                                     )
-                                    DMono(
+                                    DNote(
                                         Msg.settings_lang_off,
                                         dcs.onSurfaceVariant,
                                         10,
@@ -1567,7 +1570,7 @@ private fun FoldCollapse(target: String, close: () -> Unit) {
         .testTag("collapse.$target"), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.ExpandLess, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(8.dp))
-        DMono(Msg.gpui_c_term_collapse, dcs.onSurfaceVariant, 12)
+        DNote(Msg.gpui_c_term_collapse, dcs.onSurfaceVariant, 12)
     }
 }
 
@@ -1639,7 +1642,7 @@ private fun ToolRow(e: DEntry, reveal: () -> Unit) {
             if (LocalEditorThread.current.isNotEmpty() && name.lowercase() in setOf("edit","read","write","read_file","write_file") && what.isNotBlank() && !what.contains('\n')) {
                 EditorMenu(LocalEditorThread.current, what, link = true)
             }
-            if (sub != null) { Spacer(Modifier.width(8.dp)); DMono(Msg.android_open, dcs.primary, 12); Icon(Icons.Default.ChevronRight, null, tint = dcs.primary, modifier = Modifier.size(14.dp)) }
+            if (sub != null) { Spacer(Modifier.width(8.dp)); DNote(Msg.android_open, dcs.primary, 12); Icon(Icons.Default.ChevronRight, null, tint = dcs.primary, modifier = Modifier.size(14.dp)) }
         }
         if (whole && DataFold.detailLines(what) >= 8) {
             Box(Modifier.padding(start = 14.dp)) { FoldCollapse("tool:${e.id}") { whole = false; reveal() } }
@@ -1690,7 +1693,7 @@ private fun WorkingRow() {
 private fun BtwCard(b: DataClient.Btw, close: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 12.dp, vertical = 8.dp).testTag("thread.btw")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            DMono(Msg.native_composer_btw(b.q), modifier = Modifier.weight(1f))
+            DNote(Msg.native_composer_btw(b.q), modifier = Modifier.weight(1f))
             IconButton(onClick = close, modifier = Modifier.testTag("thread.btw.close")) { Icon(Icons.Default.Close, Msg.common_close, tint = dcs.onSurfaceVariant) }
         }
         Text(streamed(b.a), color = dcs.onSurface, fontSize = 13.sp, modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()))
@@ -1708,14 +1711,14 @@ private fun SecretBox(tid: String, name0: String, asked: DataClient.SecretAsk?, 
             // an agent's request: × says no to it (its agent goes on without), Cancel only shuts the box
             if (asked != null) DismissX(Msg.android_secret_notneeded, "thread.secret.dismiss") { scope.launch { runCatching { DataClient.dismissSecret(tid, asked.name) }; value = ""; shut() } }
         }
-        asked?.purpose?.takeIf { it.isNotEmpty() }?.let { DMono(it) }
+        asked?.purpose?.takeIf { it.isNotEmpty() }?.let { DNote(it) }
         if (name0.isEmpty()) DField(name, { name = it }, Msg.bots_name, Modifier.testTag("thread.secret.name"), mono = true)
         Box(Modifier.fillMaxWidth().clip(dShape).background(dcs.surface).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(12.dp)) {
             if (value.isEmpty()) Text(Msg.android_secret_paste, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 13.sp)
             BasicTextField(value, { value = it }, textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp), cursorBrush = SolidColor(dcs.primary), maxLines = 1,
                 visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth().testTag("thread.secret.value"))
         }
-        if (err.isNotEmpty()) DMono(Tr.t(err), dcs.error, 12)
+        if (err.isNotEmpty()) DNote(Tr.t(err), dcs.error, 12)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DBtn(Msg.common_save, true, name.isNotBlank() && value.isNotBlank(), Modifier.testTag("thread.secret.save")) { scope.launch { try { DataClient.saveSecret(tid, name.trim(), value, asked?.purpose ?: ""); value = ""; shut() } catch (e: Exception) { err = e.message ?: Msg.android_secret_refused } } }
             DBtn(Msg.common_cancel, false, true, Modifier.testTag("thread.secret.cancel")) { value = ""; shut() }
@@ -1729,8 +1732,8 @@ private fun ReplyStrip(r: DReplyRef, go: () -> Unit, drop: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).testTag("thread.reply.strip"), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(2.dp).fillMaxHeight().background(dcs.primary))
         Column(Modifier.weight(1f).clickable(onClick = go).padding(horizontal = 8.dp, vertical = 4.dp)) {
-            DMono(if (ReplyDraft.mine(r)) Msg.secret_you else Msg.model_col_agent, dcs.primary, 11, bold = true)
-            DMono(Msg.gpui_b_replying_to(ReplyDraft.firstLine(r.text)), dcs.onSurfaceVariant, 11, lines = 1)
+            DNote(if (ReplyDraft.mine(r)) Msg.secret_you else Msg.model_col_agent, dcs.primary, 11, bold = true)
+            DNote(Msg.gpui_b_replying_to(ReplyDraft.firstLine(r.text)), dcs.onSurfaceVariant, 11, lines = 1)
         }
         IconButton(onClick = drop, modifier = Modifier.size(36.dp).testTag("thread.reply.drop")) { Icon(Icons.Default.Close, Msg.reply_cancel, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
     }
@@ -1790,7 +1793,7 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
     when (e.kind) {
         "user" -> Column(Modifier.fillMaxWidth().replySwipe(rr, reply).padding(start = 32.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), horizontalAlignment = Alignment.End) {
             // a reply: what it answers, a tap goes there
-            e.replyTo?.let { r -> DMono(Msg.gpui_b_in_reply_to(r.quote), dfaint, modifier = Modifier.clickable { goTo(r.id) }.padding(bottom = 3.dp).testTag("thread.entry.replyto")) }
+            e.replyTo?.let { r -> DNote(Msg.gpui_b_in_reply_to(r.quote), dfaint, modifier = Modifier.clickable { goTo(r.id) }.padding(bottom = 3.dp).testTag("thread.entry.replyto")) }
             e.localImages.forEach { PicZoomable(it, 160, zoom = true); Spacer(Modifier.height(4.dp)) }
             e.attachments.filter { e.localImages.isEmpty() }.forEach { PicById(it.id, 160, zoom = true); Spacer(Modifier.height(4.dp)) }
             e.attached.forEach {
@@ -1817,18 +1820,18 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
                 // spoken: the mic, and how sure the engine was (edited when typed in); just sent by voice: Undo, for a moment
                 e.voice?.let { v ->
                     Icon(Icons.Default.Mic, Msg.voice_mark_tip(v.stt, ((v.conf ?: 0.0) * 100).toInt().toString()), tint = dfaint, modifier = Modifier.size(12.dp).testTag("thread.entry.voice"))
-                    v.conf?.let { c -> DMono("${(c * 100).toInt()}%" + if (v.edited) " · " + Msg.voice_mark_edited else "", dfaint) }
+                    v.conf?.let { c -> DNote("${(c * 100).toInt()}%" + if (v.edited) " · " + Msg.voice_mark_edited else "", dfaint) }
                 }
                 DataVoice.recent?.takeIf { it.tid == tid && (e.clientId == it.cid || e.id == it.cid || e.id == "local:" + it.cid) }?.let {
-                    DMono(Msg.voice_cmd_undo, dcs.primary, modifier = Modifier.clickable { DataVoice.unsend() }.testTag("thread.entry.undo"))
+                    DNote(Msg.voice_cmd_undo, dcs.primary, modifier = Modifier.clickable { DataVoice.unsend() }.testTag("thread.entry.undo"))
                 }
-                if (e.sending) DMono(Msg.thread_sending, dfaint)
+                if (e.sending) DNote(Msg.thread_sending, dfaint)
                 else if (!e.failed) stamp() // Copy and Reply are on the bubble, held; a swipe replies too
             }
             // a line of their own: beside a dictated one's mark the second is cut off on a narrow phone. And apart: one of the two cannot be undone
             if (e.failed) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                DMono(Msg.android_send_retry, dcs.error, modifier = Modifier.clickable { DataClient.retry(tid, e) }.padding(vertical = 6.dp).testTag("thread.entry.retry"))
-                DMono(Msg.queue_remove, modifier = Modifier.clickable { DataClient.removeNotSent(tid, e) }.padding(vertical = 6.dp).testTag("thread.entry.remove"))
+                DNote(Msg.android_send_retry, dcs.error, modifier = Modifier.clickable { DataClient.retry(tid, e) }.padding(vertical = 6.dp).testTag("thread.entry.retry"))
+                DNote(Msg.queue_remove, modifier = Modifier.clickable { DataClient.removeNotSent(tid, e) }.padding(vertical = 6.dp).testTag("thread.entry.remove"))
             }
         }
         "assistant" -> if (e.push != null && e.push.items.isNotEmpty()) {
@@ -1888,7 +1891,7 @@ private fun ReviewSentCard(tid: String, e: DEntry) {
         Row(Modifier.fillMaxWidth().testTag("thread.review.card.head"), verticalAlignment = Alignment.CenterVertically) {
             Text(what, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             if (count.isNotEmpty()) Text(" · $count", Modifier.weight(1f), color = dfaint, fontFamily = BpUi, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) else Spacer(Modifier.weight(1f))
-            DMono(dStamp(e.at), dfaint)
+            DNote(dStamp(e.at), dfaint)
         }
         if (e.text.isNotBlank()) MdText(e.text, thread = tid, links = e.links, copy = CopyLookup.of(e.copy, DataClient.has("copy")), allowRelativePaths = threadAllowsRelativePaths(tid))
     }
@@ -1915,10 +1918,10 @@ private fun PushBar(tid: String, list: List<DEntry>) {
     Column(Modifier.fillMaxWidth().testTag("push.bar")) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.size(6.dp).clip(RoundedCornerShape(1.5.dp)).background(if (needs > 0) dwarn else dcs.primary))
-            DMono(Msg.push_card_unread(count), dcs.onSurface, 11)
-            if (needs > 0) DMono("· " + Msg.push_card_needyou(needs), dwarn, 11)
+            DNote(Msg.push_card_unread(count), dcs.onSurface, 11)
+            if (needs > 0) DNote("· " + Msg.push_card_needyou(needs), dwarn, 11)
             Spacer(Modifier.weight(1f))
-            DMono(Msg.push_card_markallread, dcs.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { DataClient.pushAckAll(tid, list) }.padding(horizontal = 8.dp, vertical = 9.dp).testTag("push.ackall"))
+            DNote(Msg.push_card_markallread, dcs.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { DataClient.pushAckAll(tid, list) }.padding(horizontal = 8.dp, vertical = 9.dp).testTag("push.ackall"))
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(dcs.outlineVariant))
     }
@@ -1948,8 +1951,8 @@ private fun LaunchedThreadPills(tid: String, items: List<DLaunchedThread>, align
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                DMono(item.displayLabel(), dcs.onSurface, 11)
-                DMono("↗", dcs.onSurface.copy(alpha = .7f), 10)
+                DNote(item.displayLabel(), dcs.onSurface, 11)
+                DNote("↗", dcs.onSurface.copy(alpha = .7f), 10)
             }
         }
     }
@@ -1972,7 +1975,7 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             if (p.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (scheme.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), null, Modifier.size(14.dp))
             else Icon(badgeGlyph(p.icon), null, tint = runCatching { Color(android.graphics.Color.parseColor(p.css)) }.getOrDefault(ok), modifier = Modifier.size(14.dp))
-            DMono(p.title, scheme.onSurface, 11, Modifier.weight(1f), bold = true)
+            DNote(p.title, scheme.onSurface, 11, Modifier.weight(1f), bold = true)
         }
     }
 
@@ -1985,12 +1988,12 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Icon(Icons.Default.Check, null, tint = faint, modifier = Modifier.size(12.dp))
-            DMono(if (push.items.size == 1) first.badge else Msg.push_card_updates(push.items.size), faint, 10, bold = true)
+            DNote(if (push.items.size == 1) first.badge else Msg.push_card_updates(push.items.size), faint, 10, bold = true)
             Column(Modifier.weight(1f)) {
                 first.project?.let { Project(it) }
                 Text(streamed(first.title), color = scheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            DMono(dStamp(e.at), faint, 10)
+            DNote(dStamp(e.at), faint, 10)
         }
         return
     }
@@ -2000,12 +2003,12 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
         val c = if (acked) faint else toneColor(tone)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Box(Modifier.size(6.dp).clip(RoundedCornerShape(1.5.dp)).then(if (acked) Modifier.border(BorderStroke(1.dp, c), RoundedCornerShape(1.5.dp)) else Modifier.background(c)))
-            DMono(label, c, 10, bold = true)
+            DNote(label, c, 10, bold = true)
         }
     }
     @Composable fun Ack() {
         Box(Modifier.clip(dShape).clickable { toggleAck() }.defaultMinSize(minWidth = 36.dp, minHeight = 32.dp).testTag("push.ack"), contentAlignment = Alignment.Center) {
-            if (acked) DMono(Msg.push_card_markunread, scheme.onSurfaceVariant, 11, Modifier.padding(horizontal = 6.dp))
+            if (acked) DNote(Msg.push_card_markunread, scheme.onSurfaceVariant, 11, Modifier.padding(horizontal = 6.dp))
             else Icon(Icons.Default.Check, Msg.push_card_markread, tint = scheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
         }
     }
@@ -2020,8 +2023,8 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
                 }.padding(horizontal = 10.dp, vertical = 5.dp).testTag("push.link"),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            DMono(l.label, c, 11)
-            DMono("↗", c.copy(alpha = .7f), 10)
+            DNote(l.label, c, 11)
+            DNote("↗", c.copy(alpha = .7f), 10)
         }
     }
     /** The body (its preview while folded), the next step, the links and the checks of one item. */
@@ -2029,11 +2032,11 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
         if (item.bodyText.isNotEmpty()) {
             if (folds && !open && item.previewMd.isNotEmpty()) PushInline(item.previewMd, tid, 13, lines = 4)
             else MdText(item.bodyText, thread = tid, fontSize = 12, allowRelativePaths = false)
-            if (folds && item.previewMd.isNotEmpty()) DMono(if (open) Msg.push_card_less else Msg.push_card_more, scheme.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { toggle() }.padding(vertical = 4.dp).testTag("push.more"))
+            if (folds && item.previewMd.isNotEmpty()) DNote(if (open) Msg.push_card_less else Msg.push_card_more, scheme.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { toggle() }.padding(vertical = 4.dp).testTag("push.more"))
         }
         if (item.nextText.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                DMono(Msg.push_card_next, scheme.primary, 10, Modifier.alignByBaseline(), bold = true)
+                DNote(Msg.push_card_next, scheme.primary, 10, Modifier.alignByBaseline(), bold = true)
                 PushInline(item.nextText, tid, 13, Modifier.weight(1f).alignByBaseline())
             }
         }
@@ -2041,8 +2044,8 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
         if (links.isNotEmpty() || item.checks == "passed" || item.checks == "failed") {
             FlowRow(Modifier.fillMaxWidth().padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 links.forEachIndexed { i, l -> Pill(l, item.kind == "needs_you" && i == 0) }
-                if (item.checks == "passed") DMono("✓ " + Msg.push_card_checks_passed, ok, 11, Modifier.align(Alignment.CenterVertically).padding(start = 2.dp))
-                else if (item.checks == "failed") DMono("✕ " + Msg.push_card_checks_failed, scheme.error, 11, Modifier.align(Alignment.CenterVertically).padding(start = 2.dp))
+                if (item.checks == "passed") DNote("✓ " + Msg.push_card_checks_passed, ok, 11, Modifier.align(Alignment.CenterVertically).padding(start = 2.dp))
+                else if (item.checks == "failed") DNote("✕ " + Msg.push_card_checks_failed, scheme.error, 11, Modifier.align(Alignment.CenterVertically).padding(start = 2.dp))
             }
         }
     }
@@ -2060,9 +2063,9 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
                     Kind(item.tone, item.badge)
                     Column(Modifier.weight(1f)) {
                         item.project?.let { Project(it) }
-                        if (item.source.isNotEmpty()) DMono(item.source, scheme.onSurfaceVariant, 11)
+                        if (item.source.isNotEmpty()) DNote(item.source, scheme.onSurfaceVariant, 11)
                     }
-                    DMono(dStamp(e.at), faint, 11)
+                    DNote(dStamp(e.at), faint, 11)
                     Ack()
                 }
                 PushInline(item.titleText, tid, 15, bold = true)
@@ -2072,10 +2075,10 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
             val needs = push.items.count { it.kind == "needs_you" }
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 Kind(if (push.urgent) "warn" else push.items.first().tone, Msg.push_card_updates(push.items.size))
-                if (needs > 0) DMono("· " + Msg.push_card_needyou_caps(needs), warn, 10, bold = true)
+                if (needs > 0) DNote("· " + Msg.push_card_needyou_caps(needs), warn, 10, bold = true)
                 Spacer(Modifier.weight(1f))
-                DMono(if (expanded) Msg.push_card_collapse else Msg.push_card_expand, scheme.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { expanded = !expanded }.padding(horizontal = 4.dp, vertical = 9.dp).testTag("push.expand"))
-                DMono(dStamp(e.at), faint, 11)
+                DNote(if (expanded) Msg.push_card_collapse else Msg.push_card_expand, scheme.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { expanded = !expanded }.padding(horizontal = 4.dp, vertical = 9.dp).testTag("push.expand"))
+                DNote(dStamp(e.at), faint, 11)
                 Ack()
             }
             push.items.forEachIndexed { idx, item ->
@@ -2094,7 +2097,7 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
                         Box(Modifier.alignByBaseline()) { Kind(item.tone, item.badge) }
                         if (open) PushInline(item.titleText, tid, 14, Modifier.weight(1f).alignByBaseline(), bold = true)
                         else Text(streamed(item.title), color = scheme.onSurface, fontSize = 14.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).alignByBaseline())
-                        if (opens) DMono(if (open) "⌄" else "›", faint, 13, Modifier.alignByBaseline())
+                        if (opens) DNote(if (open) "⌄" else "›", faint, 13, Modifier.alignByBaseline())
                     }
                     if (open) Detail(item, folds = false, open = true) {}
                 }
@@ -2111,7 +2114,7 @@ private fun HandoffCard(tid: String, e: DEntry) {
         val from = "backplane://thread/${h.from}"
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val backLabel = if (h.fromMachine.isEmpty()) Msg.android_handoff_from(h.title) else "‹ Moved from ${h.fromMachine} · ${h.title}"
-            DMono(backLabel, dcs.primary, 11, Modifier.weight(1f).clickable { DataClient.openLink(from, tid) }.testTag("handoff.back"))
+            DNote(backLabel, dcs.primary, 11, Modifier.weight(1f).clickable { DataClient.openLink(from, tid) }.testTag("handoff.back"))
             val gitStatus = when (h.gitStatus) { "applied" -> "patch applied"; "saved_patch" -> "patch saved"; "clean", "" -> ""; else -> h.gitStatus }
             val gitBadge = listOf(h.gitBranch, gitStatus).filter { it.isNotEmpty() }.joinToString(" · ")
             if (gitBadge.isNotEmpty()) {
@@ -2119,11 +2122,11 @@ private fun HandoffCard(tid: String, e: DEntry) {
             }
         }
         Text(streamed(h.summary), color = dcs.onSurface, fontSize = 14.sp, fontFamily = BpUi, modifier = Modifier.padding(top = 6.dp).testTag("handoff.summary"))
-        if (h.note.isNotEmpty()) DMono(Msg.android_handoff_note(h.note), dcs.onSurfaceVariant, 12, Modifier.padding(top = 4.dp), lines = 4)
+        if (h.note.isNotEmpty()) DNote(Msg.android_handoff_note(h.note), dcs.onSurfaceVariant, 12, Modifier.padding(top = 4.dp), lines = 4)
         h.refs.forEachIndexed { i, r ->
             val mark = when (r.kind) { "thread" -> "▸"; "message" -> "“"; "board" -> "▦"; else -> "·" }
             Row(Modifier.fillMaxWidth().padding(top = 6.dp).clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { DataClient.openLink(if (r.kind == "file" || r.kind == "board") PATH_SCHEME + r.url else r.url, r.thread) }.padding(horizontal = 8.dp, vertical = 6.dp).testTag("handoff.ref.$i")) {
-                DMono(mark, dcs.primary, 12, bold = true); Spacer(Modifier.width(8.dp)); DMono(r.label, dcs.onSurface, 12, Modifier.weight(1f))
+                DNote(mark, dcs.primary, 12, bold = true); Spacer(Modifier.width(8.dp)); DNote(r.label, dcs.onSurface, 12, Modifier.weight(1f))
             }
         }
     }
@@ -2302,7 +2305,7 @@ private fun ProjectedApproval(card: org.json.JSONObject, summary: String, open: 
 /** What was typed for a question that was closed without an answer. */
 @Composable private fun Stayed(words: String) {
     if (words.isEmpty()) return
-    DMono(Msg.surface_not_sent, dcs.error, 11)
+    DNote(Msg.surface_not_sent, dcs.error, 11)
     androidx.compose.foundation.text.selection.SelectionContainer { Text(streamed(words), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, modifier = Modifier.testTag("ask.stayed")) }
 }
 
@@ -2360,9 +2363,9 @@ private fun AskCard(tid: String, e: DEntry) {
             if (a.open) Box(Modifier.width(3.dp).fillMaxHeight().background(dinput))
             Column(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DMono(if (a.head.isNotEmpty()) Tr.t(a.head) else Msg.ask_plan, dcs.onSurface, 12, bold = true)
+                    DNote(if (a.head.isNotEmpty()) Tr.t(a.head) else Msg.ask_plan, dcs.onSurface, 12, bold = true)
                     if (a.open) {
-                        DMono(
+                        DNote(
                             Msg.gpui_ask_plan_ready,
                             dinput,
                             10,
@@ -2420,7 +2423,7 @@ private fun AskCard(tid: String, e: DEntry) {
                         }
                     }
                 } else if (a.answered != null) {
-                    DMono(answeredLine(a, a.answered))
+                    DNote(answeredLine(a, a.answered))
                 }
                 Stayed(stayed)
             }
@@ -2431,7 +2434,7 @@ private fun AskCard(tid: String, e: DEntry) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, border), dShapeCard).padding(12.dp).testTag("ask.card")) {
         val heading = if (a != null && a.head.isNotEmpty()) Tr.t(a.head) else if (a?.open == true) Msg.android_ask_open else Msg.android_ask_done
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DMono(heading, dfaint, 11, Modifier.weight(1f), lines = Int.MAX_VALUE)
+            DNote(heading, dfaint, 11, Modifier.weight(1f), lines = Int.MAX_VALUE)
             // a sign-in card has its own Cancel; an approval's Deny is its way out
             if (a != null && a.dismissable) DismissX(Msg.approval_dismiss, "ask.dismiss") { DataClient.answer(tid, a.id, "") }
         }
@@ -2474,7 +2477,7 @@ private fun AskCard(tid: String, e: DEntry) {
                     }
                 }
             }
-        } else if (a?.answered != null) DMono(answeredLine(a, a.answered))
+        } else if (a?.answered != null) DNote(answeredLine(a, a.answered))
         Stayed(stayed)
     }
 }
@@ -2637,7 +2640,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
             ),
             verticalArrangement = Arrangement.spacedBy(if (chrome.compactIme) 4.dp else 8.dp),
         ) {
-            if (!chrome.compactIme && where.isNotEmpty()) DMono(where + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
+            if (!chrome.compactIme && where.isNotEmpty()) DNote(where + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
             // Keep DField at one composition site across IME transitions so auto-focus never drops when compact landscape inlines Start.
             Row(
                 Modifier.fillMaxWidth().let { m -> if (chrome.inlineComposer) m else m.weight(1f, fill = false) },
@@ -2667,7 +2670,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
             }
             if (chrome.showSecondaryComposerChrome) {
                 if (err.isNotEmpty()) Text(streamed(Tr.t(err)), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
-                else if (wait != null && !starting) DMono(if (goes) Msg.action_state_reserved else Msg.surface_not_sent, if (goes) dcs.onSurfaceVariant else dcs.error, 12, Modifier.testTag("new.wait"))
+                else if (wait != null && !starting) DNote(if (goes) Msg.action_state_reserved else Msg.surface_not_sent, if (goes) dcs.onSurfaceVariant else dcs.error, 12, Modifier.testTag("new.wait"))
             }
             if (!chrome.inlineComposer) {
                 PendingPics(pending, "new")
@@ -2679,7 +2682,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
                     PhotoToolsButtons(photoTools)
                     startOrEdit(Modifier)
                 }
-                if (approval.isNotEmpty()) DMono(Msg.native_thread_permissions_current(Tr.t(approval)), dfaint, 11, Modifier.testTag("new.approval").clickable { pickAt = DECK_MORE; picking = true })
+                if (approval.isNotEmpty()) DNote(Msg.native_thread_permissions_current(Tr.t(approval)), dfaint, 11, Modifier.testTag("new.approval").clickable { pickAt = DECK_MORE; picking = true })
             }
         }
     }
@@ -2729,7 +2732,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     val p = picture
     when {
         p != null -> Column {
-            if (p.live) DMono(Msg.history_file_tip, dcs.onSurfaceVariant, 12)
+            if (p.live) DNote(Msg.history_file_tip, dcs.onSurfaceVariant, 12)
             PicZoomable(p.bytes, size, zoom = true)
         }
         waiting -> Column(Modifier.widthIn(min = 220.dp).heightIn(min = 72.dp).border(1.dp, dcs.outlineVariant).background(dcs.surfaceVariant).padding(12.dp).testTag("picture.waiting"), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
@@ -2760,8 +2763,8 @@ private fun ImproveScreen(back: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         DBar(Msg.android_improve, back)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (sent.isNotEmpty()) DMono(Tr.t(sent), dcs.primary, 12, Modifier.testTag("improve.sent"))
-            DMono(Msg.android_improve_ask)
+            if (sent.isNotEmpty()) DNote(Tr.t(sent), dcs.primary, 12, Modifier.testTag("improve.sent"))
+            DNote(Msg.android_improve_ask)
             DField(text, { text = it; DataClient.setDraft(box, it) }, "", Modifier.testTag("improve.text"), 8)
             DText(Msg.android_improve_note, dcs.onSurfaceVariant, 12)
             DBtn(Msg.android_improve_github, false, text.isNotBlank(), Modifier.testTag("improve.github")) {
@@ -2771,11 +2774,11 @@ private fun ImproveScreen(back: () -> Unit) {
                 ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, u))
             }
             if (DataClient.projects.isNotEmpty() || rows.isNotEmpty()) {
-                DLine(); DMono(Msg.android_project_head)
+                DLine(); DNote(Msg.android_project_head)
                 DField(q, { q = it }, Msg.android_improve_search, Modifier.testTag("improve.search"), 1)
-                if (rows.isEmpty()) DMono(Msg.android_improve_nomatch, dcs.onSurfaceVariant, 12)
+                if (rows.isEmpty()) DNote(Msg.android_improve_nomatch, dcs.onSurfaceVariant, 12)
                 rows.take(12).forEach { p -> val id = p.optString("id"); val short = p.optString("short")
-                    DMono((if (id == project) "● " else "○ ") + p.optString("title") + (if (short.isEmpty()) "" else " · $short"), dcs.onSurface, 13,
+                    DNote((if (id == project) "● " else "○ ") + p.optString("title") + (if (short.isEmpty()) "" else " · $short"), dcs.onSurface, 13,
                         Modifier.fillMaxWidth().testTag("improve.project.$id").clickable {
                             project = id
                             scope.launch { runCatching { DataClient.call("improvements.project", org.json.JSONObject().put("project", id)) } }
@@ -2794,7 +2797,7 @@ private fun ImproveScreen(back: () -> Unit) {
 internal fun ReviewBar(r: DReviewBar, enabled: Boolean, press: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(dShapeCard).border(BorderStroke(1.dp, if (r.on) dwarn else dcs.outlineVariant), dShapeCard).background(dcs.surfaceVariant).padding(horizontal = 10.dp, vertical = 6.dp).testTag("thread.review"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        DMono(Tr.t(r.text), if (r.on) dcs.onSurface else dcs.onSurfaceVariant, 12, Modifier.weight(1f).testTag("thread.review.text"), lines = 3)
+        DNote(Tr.t(r.text), if (r.on) dcs.onSurface else dcs.onSurfaceVariant, 12, Modifier.weight(1f).testTag("thread.review.text"), lines = 3)
         DBtn(Tr.t(r.button), false, enabled, Modifier.testTag("thread.review.button")) { press() }
     }
 }
@@ -2832,11 +2835,11 @@ private fun OrderCard(thread: String, o: DataClient.Order, cancelling: Boolean, 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.weight(1f).clickable { folded = !folded }.padding(vertical = 6.dp).testTag("thread.order.fold"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(streamed(if (o.name.isEmpty()) Msg.android_order_head else Msg.android_order_named(o.name)), Modifier.weight(1f), maxLines = 1, color = dcs.onSurface)
-                if (folded && o.total.isNotEmpty()) DMono(o.total, dcs.onSurface, 12, bold = true)
-                DMono(if (folded) Msg.gpui_c_term_expand else Msg.gpui_c_term_collapse, dcs.primary, 12)
+                if (folded && o.total.isNotEmpty()) DNote(o.total, dcs.onSurface, 12, bold = true)
+                DNote(if (folded) Msg.gpui_c_term_expand else Msg.gpui_c_term_collapse, dcs.primary, 12)
             }
             if (!folded && DataClient.has("orderCancel") && o.canCancelOrDismiss) {
-                DMono(
+                DNote(
                     if (o.cancellable) Msg.common_cancel else Msg.approval_dismiss,
                     if (cancelling) dfaint else dcs.onSurfaceVariant,
                     11,
@@ -2847,20 +2850,20 @@ private fun OrderCard(thread: String, o: DataClient.Order, cancelling: Boolean, 
         if (!folded) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 o.steps.forEachIndexed { i, s ->
-                    if (i > 0) DMono("›", dcs.outlineVariant, 11)
-                    val sl = Tr.t(s.label); when (s.mark) { "done" -> DMono("✓ $sl", dcs.onSurfaceVariant, 11); "on" -> DMono(sl, dcs.primary, 11, bold = true); else -> DMono(sl, dcs.outlineVariant, 11) }
+                    if (i > 0) DNote("›", dcs.outlineVariant, 11)
+                    val sl = Tr.t(s.label); when (s.mark) { "done" -> DNote("✓ $sl", dcs.onSurfaceVariant, 11); "on" -> DNote(sl, dcs.primary, 11, bold = true); else -> DNote(sl, dcs.outlineVariant, 11) }
                 }
             }
-            DMono(Tr.t(o.line), if (o.stale && !o.waiting) dwarn else if (o.waiting) dcs.onSurfaceVariant else dcs.onSurface, 12, lines = 4) // the card's words wrap, as on iOS and in the window
-            if (o.total.isNotEmpty()) DMono(o.total, dcs.onSurface, 14, bold = true)
-            if (o.customs.isNotEmpty()) DMono(Tr.t(o.customs), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.customs"), lines = 4)
-            if (o.leadDays > 0) DMono(Msg.order_lead_days(o.leadDays), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.lead"))
-            if (o.estimateWarnings.isNotEmpty()) DMono(Msg.order_estimate_warnings(o.estimateWarnings), dwarn, 11, Modifier.testTag("thread.order.warnings"), lines = 4)
+            DNote(Tr.t(o.line), if (o.stale && !o.waiting) dwarn else if (o.waiting) dcs.onSurfaceVariant else dcs.onSurface, 12, lines = 4) // the card's words wrap, as on iOS and in the window
+            if (o.total.isNotEmpty()) DNote(o.total, dcs.onSurface, 14, bold = true)
+            if (o.customs.isNotEmpty()) DNote(Tr.t(o.customs), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.customs"), lines = 4)
+            if (o.leadDays > 0) DNote(Msg.order_lead_days(o.leadDays), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.lead"))
+            if (o.estimateWarnings.isNotEmpty()) DNote(Msg.order_estimate_warnings(o.estimateWarnings), dwarn, 11, Modifier.testTag("thread.order.warnings"), lines = 4)
             // every board's specs before Buy now (the hub's words: layers, finish in words, quantity, assembly)
             o.specs.forEach { b ->
                 Column(Modifier.fillMaxWidth().testTag("thread.order.specs"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (b.name.isNotEmpty()) DMono(b.name, dcs.onSurface, 12, bold = true)
-                    b.rows.forEach { (l, v) -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { DMono(Tr.t(l), dcs.onSurfaceVariant, 11, Modifier.width(120.dp), lines = 2); DMono(Tr.t(v), dcs.onSurface, 11, lines = 2) } }
+                    if (b.name.isNotEmpty()) DNote(b.name, dcs.onSurface, 12, bold = true)
+                    b.rows.forEach { (l, v) -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { DNote(Tr.t(l), dcs.onSurfaceVariant, 11, Modifier.width(120.dp), lines = 2); DNote(Tr.t(v), dcs.onSurface, 11, lines = 2) } }
                 }
             }
             val acts = o.actions()
@@ -2888,8 +2891,8 @@ fun onMachine(kind: String, mark: String): String = if (mark.isEmpty()) kind els
     val tone = when (m.state) { "held" -> dwarn; "caught" -> dok; else -> dcs.primary }
     Row(Modifier.fillMaxWidth().testTag("thread.memory"), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(48.dp).height(4.dp).background(dcs.outlineVariant)) { Box(Modifier.fillMaxHeight().fillMaxWidth(m.fill).background(tone)) }
-        DMono(Tr.t(m.line), dcs.onSurfaceVariant, 11, Modifier.weight(1f, fill = false))
-        DMono(Tr.t(m.status), if (m.state == "held") dwarn else dfaint, 11)
+        DNote(Tr.t(m.line), dcs.onSurfaceVariant, 11, Modifier.weight(1f, fill = false))
+        DNote(Tr.t(m.status), if (m.state == "held") dwarn else dfaint, 11)
     }
 }
 
