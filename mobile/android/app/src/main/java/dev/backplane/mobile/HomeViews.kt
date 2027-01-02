@@ -139,7 +139,7 @@ internal fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () ->
     }
     if (sectioned) KitPage {
         HomePage(
-            tab, { tab = it }, q, { q = it }, searchOpen, { searchOpen = it; if (!it) q = "" }, listState, partition, asks, uberBot, ::botNeeds, workAll, { workAll = it },
+            tab, { tab = it }, q, { q = it }, searchOpen, { searchOpen = it; if (!it) q = "" }, listState, partition, asks, uberBot, { botNeeds(it) }, workAll, { workAll = it },
             HomeDoor(open, settings, hub, addProject, newThread, openSwarm, onFocus, openRoom, termsOpen, page = { showSec(it) }, pageMenu = { secMenu = it }, rename = { secRename = it }, botMenu = { botDelete = it }, roomMenu = { roomDelete = it }),
         )
     } else Column(Modifier.fillMaxSize().background(dcs.surfaceVariant)) {
