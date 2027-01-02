@@ -478,36 +478,22 @@ fun FindInThread(tid: String, close: () -> Unit, go: (String) -> Unit) {
 @Composable
 fun QueueStrip(tid: String, rows: List<QRow>, recipient: String?) {
     val err = DataClient.queueError[tid] ?: ""
-    Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("thread.queue"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        rows.forEach { r ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                if (r.delivery == null) {
-                    DMono(Tr.t(r.tag).uppercase(), dfaint, 10)
-                    Spacer(Modifier.width(8.dp))
-                }
-                DMono(r.shownText(), dcs.onSurface, 12, Modifier.weight(1f))
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
+    Column(Modifier.fillMaxWidth().testTag("thread.queue")) {
+        rows.forEachIndexed { i, r -> KitCardPart(i == 0, i == rows.lastIndex) { Column(Modifier.padding(top = Kit.medium, bottom = Kit.tight)) {
+            val failed = r.delivery?.failed == true
+            val said = r.delivery?.line(recipient)
+            Text(streamed(r.shownText()), Modifier.padding(horizontal = Kit.gutter), color = Kit.text, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (r.delivery == null) Text(streamed(Tr.t(r.tag)), Modifier.padding(horizontal = Kit.gutter), color = Kit.dim, fontFamily = BpUi, fontSize = 13.sp)
+            else if (said != null) Text(streamed(said), Modifier.padding(horizontal = Kit.gutter).testTag("queue.delivery"), color = if (failed) Kit.bad else Kit.dim, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp)
+            if (said != null) r.delivery?.extra()?.forEach { (_, label) -> KitButton(label, KitKey.Quiet, Modifier.padding(start = Kit.small), enabled = false) {} }
+            // q-* the hub's queue, o-* its far outbox, u-* this phone's own outbox (Outbox.kt; never sent to the hub)
+            Row(Modifier.fillMaxWidth().padding(horizontal = Kit.small), horizontalArrangement = Arrangement.End) {
                 r.buttons.filter { it.action != "q-up" }.forEach { b ->
-                    // q-* the hub's queue, o-* its far outbox, u-* this phone's own outbox (Outbox.kt; never sent to the hub)
-                    DMono(r.buttonLabel(b), if (b.action == "q-steer") dcs.primary else if (b.action.endsWith("-remove")) dcs.error else dcs.onSurfaceVariant, 12,
-                        Modifier.clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { DataClient.queuePress(tid, b) }
-                            .padding(horizontal = 10.dp, vertical = 5.dp).testTag("queue.${b.action}"), bold = b.action == "q-steer")
+                    KitButton(r.buttonLabel(b), if (b.action.endsWith("-remove")) KitKey.Danger else KitKey.Quiet, Modifier.padding(start = Kit.tight).testTag("queue.${b.action}")) { DataClient.queuePress(tid, b) }
                 }
             }
-            r.delivery?.line(recipient)?.let { line ->
-                Text(
-                    streamed(line),
-                    color = if (r.delivery.failed) dcs.error else dcs.onSurfaceVariant,
-                    fontFamily = BpUi,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.testTag("queue.delivery"),
-                )
-                r.delivery.extra().forEach { (_, label) -> DBtn(label, false, enabled = false) {} }
-            }
-        }
-        if (err.isNotEmpty()) DMono(Tr.t(err), dcs.error, 11)
+        } } }
+        if (err.isNotEmpty()) Text(Tr.t(err), Modifier.padding(horizontal = Kit.gutter, vertical = Kit.small), color = Kit.bad, fontFamily = BpUi, fontSize = 13.sp)
     }
 }
 

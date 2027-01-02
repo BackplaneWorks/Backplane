@@ -7869,6 +7869,14 @@ settings.update.unchecked = Aún no se han buscado actualizaciones.
 
 settings.restore.skipped = Algunos ajustes no eran válidos o compatibles. Se omitieron {count} entradas.
 
+# ---- conversation: the line over the composer (iOS) ----
+conversation.message.model = Mensaje para {model}
+conversation.line.queued = {n, plural, one {# en cola} other {# en cola}}
+conversation.line.refused = {n, plural, one {# mensaje sin enviar} other {# mensajes sin enviar}}
+conversation.line.context = Contexto al {pct} %
+conversation.line.hint = Muestra la cola, el trabajo en segundo plano, el plan y el contexto
+conversation.tray.open = Cola y trabajo en segundo plano
+
 # ---- splash screen (GPUI) ----
 gpui.splash.splash.screen = Pantalla de inicio
 gpui.splash.when.backplane.starts.in.studio = Al iniciar Backplane en Studio

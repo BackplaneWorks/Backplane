@@ -24,7 +24,7 @@ It always runs on the same copy: `switch.sh reload` copies nothing and deletes n
 ## What comes back
 
 - The view the hub last drew: thread or page, panel, viewer, folds (`gpui-place.json` beside the token, 0600, no drafts in it).
-- The scroll place per thread; a thread left at its end opens at its end.
+- The scroll place in the thread on screen, when the window is back within a minute. Every other opening of a thread shows its newest message.
 - Sidebar open or shut, and drafts (`gpui-drafts.json`, as before).
 - The i3 workspace the window was on.
 

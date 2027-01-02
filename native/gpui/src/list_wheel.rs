@@ -211,14 +211,13 @@ mod tests {
             crate::art::load_fonts(cx);
             cx.open_window(WindowOptions::default(), move |w, cx| cx.new(|cx| {
                 let mut app = crate::screens::text_bounds::test_app(w, cx, token);
-                app.screens.offsets.insert("thread".into(), ("stale".into(), 43.));
                 let prev = json!({"id":"thread","entries":[{"id":"reading"}]});
                 let fresh = json!({"id":"thread","entries":[{"id":"new"}]});
                 let page = json!({"older":"page","hasMore":true});
                 app.timeline.reset(1);
                 app.data = json!({"thread":fresh});
                 app.timeline_picture(prev.clone(), &page);
-                assert_eq!(app.screens.seeking, None, "Latest must not restore a stale place");
+                assert_eq!(app.screens.seeking, None, "Latest stays Latest");
                 app.timeline.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(17.) });
                 app.data = json!({"thread":fresh});
                 app.screens.pages_read.insert("page".into());

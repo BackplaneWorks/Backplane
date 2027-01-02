@@ -288,7 +288,7 @@ impl Backplane {
         let Some(msg) = self.screens.find.going.clone() else { return };
         let raw = crate::string(&self.data["thread"], "id"); let raw = raw.rsplit('|').next().unwrap_or("");
         if raw != self.screens.find.thread || self.data["thread"]["loading"] == true { return } // its thread is still on its way
-        self.screens.seeking = None; // a place kept from the last visit gives way to the message asked for
+        self.screens.seeking = None; // a place on its way back gives way to the message asked for
         if let Some(ix) = self.data["thread"]["entries"].as_array().and_then(|r| row_of(r, &msg)) {
             self.timeline.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
             self.screens.find.going = None; self.screens.find.seek = Some((msg, 0)); return;

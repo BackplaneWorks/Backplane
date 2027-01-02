@@ -51,7 +51,6 @@ class SnapshotCacheTest {
                 rooms = listOf(DataClient.Room(id = "r1", name = "Design")),
                 shellHashes = mapOf("p:p1" to "abc12345", "@sections" to "def67890"),
                 activeRoute = ActiveRoute(kind = "thread", threadId = "t1", homeTab = "FOCUS"),
-                scrollAnchors = mapOf("t1" to ScrollAnchor(entryId = "e25", offsetPx = 148, stick = false)),
             )
 
             assertTrue(cache.saveShell(snap))
@@ -76,7 +75,6 @@ class SnapshotCacheTest {
             assertEquals("t-bub", loaded.bots.first().thread)
             assertEquals("thread", loaded.activeRoute.kind)
             assertEquals("t1", loaded.activeRoute.threadId)
-            assertEquals(ScrollAnchor("e25", 148, false), loaded.scrollAnchors["t1"])
             assertEquals("abc12345", loaded.shellHashes["p:p1"])
         } finally {
             dir.deleteRecursively()

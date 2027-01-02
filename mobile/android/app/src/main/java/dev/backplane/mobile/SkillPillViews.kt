@@ -244,7 +244,7 @@ private fun TextFieldValue.rules() = SkillPills.Value(text, selection.start, sel
  * boxes move with the text.
  */
 @Composable
-internal fun ComposerField(tid: String, v: TextFieldValue, on: (TextFieldValue) -> Unit, hint: String, modifier: Modifier = Modifier, lines: Int = 6, line: Color = Color.Unspecified) {
+internal fun ComposerField(tid: String, v: TextFieldValue, on: (TextFieldValue) -> Unit, hint: String, modifier: Modifier = Modifier, lines: Int = 6, line: Color = Color.Unspecified, bare: Boolean = false) {
     val style = TextStyle(color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
     var focused by remember { mutableStateOf(false) }
     val known = if (DataClient.has("skillrefs")) DataClient.pillRefs(tid) else emptyMap()
@@ -295,10 +295,11 @@ internal fun ComposerField(tid: String, v: TextFieldValue, on: (TextFieldValue) 
     }, textStyle = style, cursorBrush = SolidColor(dcs.primary),
         visualTransformation = if (pills.isEmpty()) VisualTransformation.None else remember(pills) { PillColours(pills) },
         onTextLayout = { layout = it },
-        modifier = modifier.fillMaxWidth().heightIn(min = composerMinHeight).clip(dShape).background(dview).border(dFieldLine(line, focused), dShape)
+        modifier = modifier.fillMaxWidth().heightIn(min = composerMinHeight)
+            .then(if (bare) Modifier else Modifier.clip(dShape).background(dview).border(dFieldLine(line, focused), dShape)) // bare: the composer's own shell is around it
             .onFocusChanged { focused = it.isFocused },
         decorationBox = { inner ->
-            Box(Modifier.padding(10.dp), contentAlignment = Alignment.CenterStart) {
+            Box(if (bare) Modifier.padding(horizontal = 4.dp, vertical = 12.dp) else Modifier.padding(10.dp), contentAlignment = Alignment.CenterStart) {
                 if (v.text.isEmpty()) Text(streamed(hint), color = dfaint, fontFamily = BpUi, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Box(Modifier.fillMaxWidth().heightIn(max = tallest).verticalScroll(scroll).drawBehind { layout?.let { drawPills(it, pills) } }) {
                     inner()
