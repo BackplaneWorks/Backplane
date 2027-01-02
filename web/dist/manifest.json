@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 1036282,
+  "totalAssetGzipBytes": 1046126,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -100,6 +100,7 @@
     "common.cancel",
     "common.close",
     "common.copy",
+    "common.default",
     "common.delete",
     "common.dismiss",
     "common.go",
@@ -111,6 +112,7 @@
     "common.remove",
     "common.save",
     "common.search",
+    "common.set",
     "common.show",
     "common.undo",
     "composer.attach.tip",
@@ -368,6 +370,8 @@
     "gpui.picker.favorite.add",
     "gpui.picker.favorite.remove",
     "gpui.picker.favorites",
+    "gpui.picker.no.effort",
+    "gpui.picker.speed",
     "gpui.planmode.bar.always",
     "gpui.planmode.bar.executing",
     "gpui.planmode.bar.once",
@@ -534,6 +538,11 @@
     "model.choose",
     "model.col.agent",
     "model.col.effort",
+    "model.deck.busy",
+    "model.deck.count",
+    "model.deck.next",
+    "model.deck.now",
+    "model.deck.title",
     "model.favorites.none",
     "model.level.auto",
     "model.level.default",
@@ -551,6 +560,7 @@
     "native.history.play",
     "native.mailroom.later",
     "native.plane.unread",
+    "native.thread.effort",
     "native.thread.new",
     "native.thread.permissions",
     "native.thread.permissions.approval",
@@ -1281,14 +1291,14 @@
     "web.voice.limit",
     "web.voice.tail"
   ],
-  "i18nSubsetSha256": "b45aa30e1bc2c28e58cd300e8fecd293a9dace0c91d80df3a12d4b547d2fbaa2",
+  "i18nSubsetSha256": "e244416d06f1af885fbf02211ff46ed8f08bf68b608566061aaa757ab2891e0f",
   "inputs": {
     "web/src/accounts-model.ts": "90e0cef39ec4d41aac6948623a1ebca0970348d1529e62d54fb10e9320d442b9",
     "web/src/accounts.ts": "52118bcd43e82ae43ec538203096ccf35040529e2a766f387f1bf5dd3538cce0",
     "web/src/addproject-lazy.ts": "6fed17b24277f32ee59a6275cd8e20df631917049a0145019ecfc80f538523a1",
     "web/src/addproject.ts": "fc2f4beaa2e052e470871af9788b968796ca2340956c0054ece6b9f433dcdc8b",
     "web/src/alert-coord.ts": "20b70674ef0eb22b8d50f2393d1772dd756ea35b747d331f82c66fa181116da4",
-    "web/src/app.ts": "e193f891bf43e83037bba0225088f66533c1fa5a87cb66bbaf0250a749dfcf85",
+    "web/src/app.ts": "c33fdbcefeb239144571597e9552a22da7d6b2b1b4826cf34437ef75490e9571",
     "web/src/approval-cards.ts": "eff47091db61f49a5643d3a52e06dcd9c9e7748db20eba5553712bbd7dac1dff",
     "web/src/ask-words.ts": "19abc6a9f2754137ee860e940e37f788112b6ad9fe1d901f429e0814970db8a1",
     "web/src/asset-url.ts": "63b71a39758993bd02bbf1c69114468eb3e698b412c9246ec15972e6a21c760c",
@@ -1316,7 +1326,7 @@
     "web/src/cloud-cost-card.ts": "391ba3180574e9612b2448dadbee1d49dd32adb9b951141cab04d187d1af5100",
     "web/src/composer-pills.ts": "a5d14fb968893eededa6220ebc07c6adcd3f8c2ee0fc41a6b63a980b467f78e1",
     "web/src/composer-triggers.ts": "b1823c5c124cc8c818d280f7aed05d822e7ab45e612a4145fc68d8f4e583bc6d",
-    "web/src/composer.ts": "8a325c871a8251b9412f20bfb4a6d1c9f1501651e6c029d6c61265e9d222b758",
+    "web/src/composer.ts": "610216ea9324bfd3bb31202a4ee8bcb258c285040afe20fc46f22cc2b0abd93b",
     "web/src/copy-kind.ts": "7674172254e71057ef773c7050a05772891553127b109da482c7e4ac3ad16f85",
     "web/src/copy-text.ts": "dc1b09fd9b648b73274e0e392c94ea582696ea35d6c7b3cc5202a0ecaaf15990",
     "web/src/delivery-ladder.ts": "f1777f615b88d3b027f5b47e8cc28224476a8807ae04a16930e50f1c25c4028e",
@@ -1357,10 +1367,13 @@
     "web/src/media-copy.ts": "531d9920d4b4614e0df674d94f459bea402b8d466f2d3d3622dae02925794efd",
     "web/src/memory-conflicts.ts": "b681134277f8db40e7546036c66cae155ec5c12bd121914793d815f1120ca360",
     "web/src/message-delete.ts": "ae70b4cbcf4238b7d6074ee5875e43ab4028e928b524d911fcbad53d398c7489",
-    "web/src/methods.ts": "87ddac4fb87ed09da45c955b48e1690d13acf952fe928be1765acb413dc69952",
+    "web/src/methods.ts": "99a2fff18451a9ba379aa3cfbae362e3bb09e24f8a57a72b41267034a259ce5c",
     "web/src/mgmt-lazy.ts": "bd08c85b5b8e56cb2353920cf022e8a733fbb910f852a56b40b5c8d44dd7efe2",
     "web/src/mgmt-model.ts": "57ff7b24b66b2f2e6262f061307b7e769fea8f0cb6b827beb672f98b5aeb4502",
     "web/src/mgmt.ts": "0ec9c957ae824e51605d9e4727bda0b34429e81eb3c40925b6920d04f631c71b",
+    "web/src/model-deck-lazy.ts": "5ea25b087071d9238e8193a655e7793b4fe43615a61667fadefa64e84fa81938",
+    "web/src/model-deck-sheet.ts": "9cec64129006b3856e5e3a7bf9b9d4c26cd5c69ec3e50d580051cb904d1bd550",
+    "web/src/model-deck.ts": "af087570911f79f28f76b008db9c228f2715ec62eda7d69e8650d6e45bfbd3c9",
     "web/src/model-picker-model.ts": "f0120660b5171579472ee2303dbe55581b66c19eb5c54f8aaa21a1b3d81efba7",
     "web/src/notify-model.ts": "49f5e192258a481ef434b7800f4507d7dea6625825fd6453c4b0d7b2f510eafd",
     "web/src/notify-sound.ts": "ee373c93164043d415c04e289917bb4af7881d140fb234797e5b1e4191c6c660",
@@ -1497,7 +1510,7 @@
     "web/vendor/xterm/addon-fit.js": "bdaefa370b1bfc42ee88d46fe6072400902a4d4b2d45cd93438dda9b23c97089",
     "web/vendor/xterm/xterm.css": "ba8e6985669488981ccf40c0cefe3aba80722cb6c92de7ad628b0bd717faf2b6",
     "web/vendor/xterm/xterm.js": "1f991ac3b4b283ebf96e60ae23a00a52765dd3a2e46fa6fdda9f1aab032f7495",
-    "web/build.ts": "97d35bb7a0da2a56d93dbf53f7db2c98b85ab6769bd1fcf888c46832d266d8f1",
+    "web/build.ts": "352537ac6ad291c866dbd18e6ecc2b032dc14b730fdc6a6e22dec7bf1f8b3447",
     "assets/providers/claude.svg": "2d6fda79eb18ddccca35b799eeb3cece0dfabc22520ce3b10abd25668df9fa93",
     "assets/providers/codex.svg": "71f7c8cae66142a92f69e2681dff60da996b64e1a64495a21e14c1ef40f3b277",
     "assets/providers/grok.svg": "752909b823c8d6e0262a7495b76a09950bcd11652a46c5796b47499ada6226ec",
@@ -1523,9 +1536,9 @@
       "sha256": "8e7b462c3ad42bf0c99d6f2a9a0ba323b462b99b9fd367784073f9084c2c63a1"
     },
     "assets/app.js": {
-      "bytes": 744154,
-      "gzipBytes": 228487,
-      "sha256": "3a3e1a4f91e9444cfbcb25d09bc4e5f0edf57b39b4244eef1a5164ee4c0ebc88"
+      "bytes": 746275,
+      "gzipBytes": 229240,
+      "sha256": "d18dce289c2a91de254746df31c07398fc7a8bcc38d2f2142839049fa2240952"
     },
     "assets/bp-wasm-core.wasm": {
       "bytes": 1399627,
@@ -1558,14 +1571,14 @@
       "sha256": "ce6189224f1c2661f6532e6d976992c25aab08a43f571d03cb05e7858e8e048e"
     },
     "assets/i18n-es.js": {
-      "bytes": 67272,
-      "gzipBytes": 19526,
-      "sha256": "cbbcf4dbfd6b3d2974c77d03f2cd25c14dc6a3f902dd784cfbafbcab42a0f427"
+      "bytes": 67684,
+      "gzipBytes": 19650,
+      "sha256": "6a0f5cad2841df2ce4a72b66c17f50896b88e85751329ed5fde98df5f82cbaf5"
     },
     "assets/i18n-ja.js": {
-      "bytes": 77905,
-      "gzipBytes": 20295,
-      "sha256": "7583ea820d2a60285ae81deea48abbea76e38cab166cc62e574855de3ad3ce1b"
+      "bytes": 78366,
+      "gzipBytes": 20430,
+      "sha256": "6ca8c3b448dfde053717345fa045238a3b4856d6c55023f8614b66bd739d54be"
     },
     "assets/kicad-editor.js": {
       "bytes": 93307,
@@ -1586,6 +1599,11 @@
       "bytes": 119629,
       "gzipBytes": 32508,
       "sha256": "f3c75e2ed6ea3a91f83b3734584b11e17189b7160b8b044f60391e0ec5929d22"
+    },
+    "assets/model-deck-sheet.js": {
+      "bytes": 27151,
+      "gzipBytes": 8832,
+      "sha256": "2fa628b6d930b2f5e2863129dd3401045dc3d26b581e23b1c916ac116cf2e4ff"
     },
     "assets/notify.mp3": {
       "bytes": 12581,

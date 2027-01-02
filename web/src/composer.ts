@@ -23,6 +23,7 @@ import {
   applyFavoriteKeysToSnapshot,
   applyRuntimeToSnapshot,
   buildPickerViewModel,
+  matchesModelQuery,
   normalizeFavKey,
   normalizeFavKeys,
   parsePickerResponse,
@@ -34,6 +35,9 @@ import { chunk, chunkFailed } from "./lazy-chunk";
 import type { renderUsagePopover, UsageActId, UsageCombo, UsagePayload } from "./usage-popover";
 import { LazyFavoriteMenu } from "./favorite-models-lazy";
 import { makeProviderMarkSvg, providerBadge } from "./provider-mark";
+import { deckFits, fetchDeck } from "./model-deck-lazy";
+import type { DeckPick, ModelDeck } from "./model-deck";
+import type { DeckSheet } from "./model-deck-sheet";
 
 /** Local time until the hub-selected allowance window resets, rounded up to the minute. */
 export function chipResetTime(at: number, now: number): string {
@@ -124,6 +128,10 @@ export interface ComposerCallbacks {
   reconcilePickerSnapshot?: (snap: PickerSnapshot) => PickerSnapshot;
   onSelectModel?: (provider: string, model: string) => Promise<void> | void;
   onSelectEffort?: (effort: string) => Promise<void> | void;
+  /** The phone's picker: one agent's list of an older hub, and a whole draft set at once (rejects when the hub refuses it). */
+  onLoadAgentModels?: (provider: string) => Promise<unknown>;
+  onSetModel?: (deck: ModelDeck, to: DeckPick) => Promise<void>;
+  isRunning?: () => boolean;
   onSelectPermission?: (runtime: string) => Promise<void> | void;
   onToggleFavorite?: (provider: string, model: string, on: boolean) => Promise<string[] | null | void> | void;
   getFavoriteModels?: () => string[];
@@ -134,6 +142,30 @@ export interface ComposerCallbacks {
   onDraftChange?: (text: string) => void;
   /** The open thread is on a linked machine: files stay on this one. */
   filesStay?: () => boolean;
+}
+
+/** "High": a level's word in the page's language. "" is the model's own: auto, or default where the model has an "auto" of its own. */
+function effortWord(value: string, fallback: string, hasExplicitAuto = false): string {
+  const key = value === "" ? (hasExplicitAuto ? "default" : "auto") : value.toLowerCase();
+  let text: string;
+  switch (key) {
+    case "default": text = t("model.level.default", "default"); break;
+    case "auto": text = t("model.level.auto", "auto"); break;
+    case "off": text = t("model.level.off", "off"); break;
+    case "none": text = t("model.level.none", "none"); break;
+    case "minimal": text = t("model.level.minimal", "minimal"); break;
+    case "low": text = t("model.level.low", "low"); break;
+    case "medium": text = t("model.level.medium", "medium"); break;
+    case "high": text = t("model.level.high", "high"); break;
+    case "xhigh":
+      text = getLocale() === "en" ? t("ios.effort.xhigh", "Extra high") : t("model.level.xhigh", "xhigh");
+      break;
+    case "max": text = t("model.level.max", "max"); break;
+    case "ultra": text = t("model.level.ultra", "ultra"); break;
+    case "persistent": text = t("model.level.persistent", "persistent"); break;
+    default: text = (fallback || key).replace(/[_-]+/g, " "); break;
+  }
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -215,6 +247,9 @@ export class ComposerView {
   private modelPickerSnap: PickerSnapshot | null = null;
   private modelPickerContext = "";
   private modelPickerGen = 0;
+  /** The phone's picker while it is open. */
+  private deck: DeckSheet | null = null;
+  private deckGen = 0;
   private modelPickerQuery = "";
   private modelPickerFocusIdx = -1;
   private usageBtn: HTMLButtonElement;
@@ -1020,11 +1055,14 @@ export class ComposerView {
   public setPickerContext(contextKey: string): void {
     if (contextKey === this.modelPickerContext) return;
     this.modelPickerContext = contextKey;
+    this.deckGen++;
+    this.deck?.close(); // its draft was for the thread before
     this.favoriteMenu.close();
     this.invalidateModelPicker();
   }
 
   public invalidateModelPicker(): void {
+    this.deck?.refresh();
     this.modelPickerSnap = null;
     this.modelPickerGen++;
     if (this.modelPickerOpen) {
@@ -1050,6 +1088,7 @@ export class ComposerView {
 
   /** Re-fetch authoritative picker state in the background without flashing a loading placeholder. */
   public refreshModelPicker(): void {
+    this.deck?.refresh();
     if (!this.modelPickerOpen) return;
     void this.reloadModelPicker();
   }
@@ -1061,6 +1100,7 @@ export class ComposerView {
       return;
     }
     this.closePopup();
+    if (this.cb.onSetModel && this.modelPickerContext && deckFits() && await this.openDeck()) return;
     this.modelPickerOpen = true;
     this.modelPickerQuery = "";
     this.modelPickerFocusIdx = -1;
@@ -1075,6 +1115,28 @@ export class ComposerView {
     this.renderModelPicker(false);
     this.modelSearchInput.focus();
     await this.reloadModelPicker();
+  }
+
+  /** The sheet for a phone (model-deck-sheet.ts); false when its chunk did not come: the list at the composer then. */
+  private async openDeck(): Promise<boolean> {
+    if (this.deck) return true;
+    const gen = ++this.deckGen;
+    const mod = await fetchDeck().catch(() => null);
+    if (gen !== this.deckGen) return true; // pressed again, or another thread meanwhile
+    if (!mod) return false;
+    this.modelBtn.setAttribute("aria-expanded", "true");
+    this.deck = new mod.DeckSheet({
+      load: async (provider) => (provider ? this.cb.onLoadAgentModels?.(provider) : this.cb.onLoadModelPicker?.()),
+      set: async (deck, to) => { await this.cb.onSetModel!(deck, to); },
+      star: async (provider, model, on) => { await this.cb.onToggleFavorite?.(provider, model, on); },
+      running: () => this.cb.isRunning?.() ?? false,
+      closed: () => { this.deck = null; this.modelBtn.setAttribute("aria-expanded", "false"); },
+      t, trs, level: effortWord, starIcon: makeStarIcon,
+      mark: (provider) => this.renderProviderGlyph(provider),
+      agentName: (provider) => providerBadge(provider).title,
+      matches: matchesModelQuery, trap: trapDialog,
+    }, null);
+    return true;
   }
 
   /** The picker grows upwards from the composer: no higher than the room under the top bar, or its search box is cut off in a low window. */
@@ -1337,34 +1399,12 @@ export class ComposerView {
       lbl.textContent = t("model.col.effort", "Effort");
       effFrag.appendChild(lbl);
       const hasExplicitAuto = vm.efforts.some((e) => e.value === "auto");
-      const labelForEffort = (value: string, fallback: string): string => {
-        const key = value === "" ? (hasExplicitAuto ? "default" : "auto") : value.toLowerCase();
-        let text: string;
-        switch (key) {
-          case "default": text = t("model.level.default", "default"); break;
-          case "auto": text = t("model.level.auto", "auto"); break;
-          case "off": text = t("model.level.off", "off"); break;
-          case "none": text = t("model.level.none", "none"); break;
-          case "minimal": text = t("model.level.minimal", "minimal"); break;
-          case "low": text = t("model.level.low", "low"); break;
-          case "medium": text = t("model.level.medium", "medium"); break;
-          case "high": text = t("model.level.high", "high"); break;
-          case "xhigh":
-            text = getLocale() === "en" ? t("ios.effort.xhigh", "Extra high") : t("model.level.xhigh", "xhigh");
-            break;
-          case "max": text = t("model.level.max", "max"); break;
-          case "ultra": text = t("model.level.ultra", "ultra"); break;
-          case "persistent": text = t("model.level.persistent", "persistent"); break;
-          default: text = (fallback || key).replace(/[_-]+/g, " "); break;
-        }
-        return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
-      };
       for (const ef of vm.efforts) {
         const b = document.createElement("button");
         b.type = "button";
         b.className = "bp-mp-effort" + (ef.on ? " active" : "");
         b.disabled = !ef.ok;
-        b.textContent = labelForEffort(ef.value, ef.label);
+        b.textContent = effortWord(ef.value, ef.label, hasExplicitAuto);
         const tip = !ef.ok && ef.why ? trs(ef.why) : (ef.note ? trs(ef.note) : "");
         if (tip) b.title = tip;
         b.addEventListener("click", () => {
