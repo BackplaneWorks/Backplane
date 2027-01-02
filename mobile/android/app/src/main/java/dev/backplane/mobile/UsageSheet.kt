@@ -324,14 +324,14 @@ fun parseUsagePayload(u: JSONObject): UsagePayloadData {
 // MARK: - Palette matching assets/web/style.css
 
 private fun usagePaletteColor(dark: Boolean, name: String): Color = when (name) {
-    "accent" -> Color(if (dark) 0xFF5FB3FF else 0xFF1F6FD1)
+    "accent" -> (if (dark) bpDark else bpLight).accent
     "input" -> Color(if (dark) 0xFFB48CFF else 0xFF7446D0)
     "ok" -> Color(if (dark) 0xFF58C28A else 0xFF1C8550)
     "queued" -> Color(if (dark) 0xFF4FC1C9 else 0xFF127C84)
     "waiting" -> Color(if (dark) 0xFFE07BD0 else 0xFFA3399A)
     "warn" -> Color(if (dark) 0xFFE3B341 else 0xFF9A6700)
     "bad" -> Color(if (dark) 0xFFF06A6A else 0xFFC93434)
-    else -> Color(if (dark) 0xFF5FB3FF else 0xFF1F6FD1)
+    else -> (if (dark) bpDark else bpLight).accent
 }
 
 private fun usagePartColor(dark: Boolean, key: String): Color = when (key) {

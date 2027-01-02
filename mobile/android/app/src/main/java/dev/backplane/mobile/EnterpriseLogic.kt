@@ -11,6 +11,45 @@ import java.util.Base64
 // Pure Kotlin Backplane Enterprise auth, Cloud Hub models, PKCE S256, and relay link grammar.
 // Zero Android framework imports so EnterpriseLogicTest runs directly on the JVM.
 object EnterpriseLogic {
+    data class TeamOverview(
+        val organization: String,
+        val identity: String,
+        val state: String,
+        val message: String,
+        val fetchedAt: Long,
+        val members: List<Pair<String, String>>,
+    ) {
+        val canRefresh get() = state in setOf("ok", "offline", "error")
+    }
+
+    /** A hub can supply cached data offline or after a server error. A refusal at either level hides that level's data. */
+    fun teamOverview(reply: JSONObject): TeamOverview {
+        val state = reply.optString("state", "error")
+        val allowed = setOf("ok", "offline", "error")
+        val data = reply.optJSONObject("data")?.takeIf { state in allowed }
+        val me = data?.optJSONObject("me")
+        val group = data?.optJSONObject("members")
+        val memberState = group?.optString("state") ?: "error"
+        val items = group?.optJSONArray("items")?.takeIf { memberState in allowed }
+        fun JSONObject?.field(key: String) = (this?.opt(key) as? String).orEmpty().trim()
+        val rows = buildList {
+            if (items != null) for (i in 0 until items.length()) {
+                val member = items.optJSONObject(i) ?: continue
+                val name = member.field("display_name").ifBlank { member.field("email") }
+                if (name.isNotEmpty()) add(name to listOf(member.field("role"), member.field("status")).filter { it.isNotBlank() }.joinToString(" · "))
+            }
+        }
+        val overall = if (state == "ok" || (group != null && memberState !in allowed)) memberState else state
+        return TeamOverview(
+            data?.optJSONObject("org").field("name").ifBlank { me.field("tenant_name") },
+            listOf(me.field("email").ifBlank { me.field("display_name") }, me.field("role")).filter { it.isNotBlank() }.joinToString(" · "),
+            overall,
+            listOf(reply.field("message"), group.field("message")).filter { it.isNotBlank() }.distinct().joinToString(" · "),
+            if (state == "ok") group?.optLong("fetched_at") ?: 0L else reply.optLong("fetched_at"),
+            rows,
+        )
+    }
+
     const val DEFAULT_URL = "https://enterprise.backplaneworks.com"
     const val CALLBACK_URI = "backplane://enterprise/callback"
     const val RELAY_HUB_PREFIX = "/v1/relay/hub/"

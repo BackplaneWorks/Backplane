@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -159,7 +160,7 @@ object EnterpriseAuth {
                     providers = list
                 }
             } finally {
-                busy = false
+                if (isActive) busy = false
             }
         }
     }
@@ -292,8 +293,10 @@ object EnterpriseAuth {
                             }
                         }
                     } finally {
-                        signingIn = false
-                        busy = false
+                        if (isActive) {
+                            signingIn = false
+                            busy = false
+                        }
                     }
                 }
             }
@@ -340,7 +343,7 @@ object EnterpriseAuth {
                     else -> error = "${Msg.ios_enterprise_server_answered} ($code)"
                 }
             } finally {
-                busy = false
+                if (isActive) busy = false
             }
         }
     }
@@ -380,6 +383,7 @@ object EnterpriseAuth {
     fun refreshHubs() {
         val tok = EnterpriseStore.loadToken() ?: return
         if (loadingHubs) return
+        if (hubs.isEmpty()) hubsLoaded = false
         loadingHubs = true
         scope.launch {
             try {
@@ -396,14 +400,14 @@ object EnterpriseAuth {
                         if (list.any { it.isTransitioning }) ensurePolling() else pollJob?.cancel()
                     }
                     401, 403 -> {
-                        hubsLoaded = true
+                        hubsLoaded = false
                         error = Msg.mobile_enterprise_expired
                     }
                     0 -> error = Msg.mobile_enterprise_err_unreachable
                     else -> error = "${Msg.ios_enterprise_server_answered} ($code)"
                 }
             } finally {
-                loadingHubs = false
+                if (isActive) loadingHubs = false
             }
         }
     }
@@ -471,7 +475,7 @@ object EnterpriseAuth {
                     else -> error = Msg.cloud_onboard_err_create
                 }
             } finally {
-                creatingHub = false
+                if (isActive) creatingHub = false
             }
         }
     }
@@ -504,7 +508,7 @@ object EnterpriseAuth {
                     else -> error = Msg.mobile_enterprise_err_wake
                 }
             } finally {
-                wakingIds = wakingIds - vmId
+                if (isActive) wakingIds = wakingIds - vmId
             }
         }
     }
@@ -520,7 +524,10 @@ object EnterpriseAuth {
     fun signOut() {
         val tok = EnterpriseStore.loadToken()
         val url = baseUrl
-        pollJob?.cancel()
+        // Discard profile, discovery, creation and wake replies from the outgoing account.
+        scope.coroutineContext.cancelChildren()
+        busy = false
+        loadingHubs = false
         pollJob = null
         DataClient.forgetEnterpriseHubs(url)
         EnterpriseStore.clear()

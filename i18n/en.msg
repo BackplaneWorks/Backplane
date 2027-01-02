@@ -869,6 +869,7 @@ home.phone.start = Add a project to start.
 home.phone.pick = Pick a thread, or start one in a project.
 home.pair = Pair with a hub to start.
 home.no.results = No project matches.
+home.project.open = Open {project}
 picker.back = Back to projects
 terminal.input = Terminal input
 terminal.unpin = Unpin it back into the chat
@@ -3701,7 +3702,7 @@ android.project.remove.ask = Remove “{title}” and its threads from the list?
 android.searching = searching…
 android.search.none = nothing matches “{q}”
 android.search.project = project · {title}
-android.history.head = CHATS WITH NO PROJECT
+android.history.head = Chats with no project
 android.done = Done
 android.you = you
 android.agent = agent
@@ -4338,7 +4339,7 @@ cat.color.bad = Type a colour like #6fb3f2.
 android.copy.run = Run in terminal
 android.copy.fullscreen = The terminal is running a full-screen program: quit it, then try again.
 android.term.chat.old = This hub has no terminal for chats yet. Update it to use one here.
-android.browser.head = BROWSER
+android.browser.head = Browser
 android.clone.mode.folder = Open folder
 android.clone.mode.git = Clone from git
 android.clone.repo.hint = https or ssh URL, or owner/repo
@@ -4401,6 +4402,7 @@ android.diff.commit.ask = Commit this thread''s changes with its title as the me
 android.diff.pr.ask = Commit this thread''s changes, push them and open a pull request?
 android.ctx.pct = ctx {pct}%
 android.project.gone = This folder is gone.
+android.project.notes = Goal and notes
 android.hub.setup.thiscomputer.named = This computer: {name}
 android.hub.setup.top.away = Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which stays on when this computer sleeps.
 android.hub.setup.top.homeaway = Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which is not answering right now.
@@ -7873,6 +7875,14 @@ routine.zone.unknown = Unknown time zone “{zone}”. Choose a different time z
 settings.update.unchecked = No update check yet.
 
 settings.restore.skipped = Some settings were invalid or unsupported. Entries skipped: {count}.
+
+# ---- conversation: the line over the composer (iOS) ----
+conversation.message.model = Message {model}
+conversation.line.queued = {n, plural, one {# queued} other {# queued}}
+conversation.line.refused = {n, plural, one {# message was not sent} other {# messages were not sent}}
+conversation.line.context = Context {pct}% full
+conversation.line.hint = Shows the queue, background work, plan and context
+conversation.tray.open = Queue and background work
 
 # ---- splash screen (GPUI) ----
 gpui.splash.splash.screen = Splash screen

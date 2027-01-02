@@ -21,9 +21,9 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun BrandMark(online: Boolean, modifier: Modifier = Modifier) {
     val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
-    val ring = if (light) Color(0xFFF1F0EC) else Color(0xFF13161B)
-    val ok = if (light) Color(0xFF1C8550) else Color(0xFF58C28A)
-    val bad = if (light) Color(0xFFC93434) else Color(0xFFF06A6A)
+    val ring = (if (light) bpLight else bpDark).panel
+    val ok = Kit.ok
+    val bad = Kit.bad
     Box(modifier.size(18.dp)) {
         Image(painterResource(if (light) R.drawable.brand_light else R.drawable.brand_dark), "Backplane",
             Modifier.size(18.dp), contentScale = ContentScale.Fit)

@@ -10,6 +10,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -47,7 +48,7 @@ internal fun ThreadContextSheet(thread: String, close: () -> Unit) {
     }
     LaunchedEffect(thread) { load() }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxWidth(.95f).fillMaxHeight(.9f).background(dcs.surface).padding(12.dp)) {
+        Column(Modifier.fillMaxWidth(.95f).fillMaxHeight(.9f).clip(Kit.cardShape).background(Kit.card).padding(Kit.gutter)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(Tr.t("Context & Prompt"), Modifier.weight(1f), color = dcs.onSurface)
                 TextButton(onClick = { scope.launch { load() } }, enabled = !busy) { Text(Tr.t("Refresh")) }

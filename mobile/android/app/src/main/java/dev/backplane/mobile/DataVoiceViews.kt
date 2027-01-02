@@ -44,7 +44,7 @@ internal suspend fun letGo(held: (Boolean) -> Unit, awaitRelease: suspend () -> 
 
 /** The composer's mic chip: red while the hub has a session on. */
 @Composable
-internal fun MicChip(on: Boolean, held: (Boolean) -> Unit = {}, press: () -> Unit) {
+internal fun MicChip(on: Boolean, held: (Boolean) -> Unit = {}, bare: Boolean = false, press: () -> Unit) {
     // a tap starts or stops; held (0.4 s), it is hold-to-talk: `held(true)` when the hold begins, `held(false)` when it is let go
     // The gesture is never keyed on what the chip shows: dictation starting flips `on` while the finger is still down, and a new key cancels the
     // gesture. The callbacks are read when a press begins and kept to its end, so a tap or a hold stays in the thread it began in.
@@ -57,7 +57,11 @@ internal fun MicChip(on: Boolean, held: (Boolean) -> Unit = {}, press: () -> Uni
             onPress = { tapped = pressNow; mine = heldNow; letGo(mine) { tryAwaitRelease() } },
         )
     }
-    Box(Modifier.size(40.dp).clip(dShape).background(if (on) dcs.error else dcs.surfaceVariant).border(BorderStroke(1.dp, if (on) dcs.error else dcs.outlineVariant), dShape).then(hold).testTag("thread.mic"), contentAlignment = Alignment.Center) {
+    if (bare) Box(Modifier.size(48.dp).then(hold).testTag("thread.mic"), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(36.dp).clip(androidx.compose.foundation.shape.CircleShape).background(if (on) dcs.error else androidx.compose.ui.graphics.Color.Transparent), contentAlignment = Alignment.Center) {
+            Icon(if (on) Icons.Default.Stop else Icons.Default.Mic, Msg.android_dictate, tint = if (on) dcs.onError else dcs.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        }
+    } else Box(Modifier.size(40.dp).clip(dShape).background(if (on) dcs.error else dcs.surfaceVariant).border(BorderStroke(1.dp, if (on) dcs.error else dcs.outlineVariant), dShape).then(hold).testTag("thread.mic"), contentAlignment = Alignment.Center) {
         Icon(if (on) Icons.Default.Stop else Icons.Default.Mic, Msg.android_dictate, tint = if (on) dcs.onError else dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
 }

@@ -21,12 +21,12 @@ $A "am start -W -n $PKG/dev.backplane.mobile.DataActivity -d 'bpgpui://pair?url=
 if $UI has "Pair with this hub?" 2>/dev/null; then set -- $($UI bounds "Pair" exact $(( $($UI count "Pair" exact) - 1 ))); $A input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); sleep 4; fi
 want "demo"; $A "am start -n $PKG/dev.backplane.mobile.DataActivity --es thread t1" >/dev/null; want "Settle" exact
 was=$(moves)
-set -- $($UI bounds "Plan" exact); $A input tap "$(( $1 / 3 ))" "$(( ($2 + $4) / 2 ))"; want "Effort"; sleep 1; shot open
+set -- $($UI bounds "Attach" exact); $A input tap "$(( $3 + ($3 - $1) / 2 ))" "$(( ($2 + $4) / 2 ))"; want "Effort"; sleep 1; shot open
 tap "Codex"; want "GPT" ; sleep 1; shot a-browsing; same "$was" "looking at another agent"
 tap "Add to favorites"; want "Remove from favorites"; shot c-starred; same "$was" "a star"
 tap "GPT"; want "Next"; sleep 1; shot b-chosen; same "$was" "a model chosen"
 tap "Cancel" exact; gone "Next"; same "$was" "Cancel"
-set -- $($UI bounds "Plan" exact); $A input tap "$(( $1 / 3 ))" "$(( ($2 + $4) / 2 ))"; want "Effort"
+set -- $($UI bounds "Attach" exact); $A input tap "$(( $3 + ($3 - $1) / 2 ))" "$(( ($2 + $4) / 2 ))"; want "Effort"
 tap "Favorites"; want "Sonnet"; sleep 1; shot d-favorites; tap "Sonnet"; want "Next"; tap "Set" exact; gone "Cancel" exact; want "Sonnet"; shot e-set
 [ "$(moves)" -gt "$was" ] && echo "ok   Set switched" || fail "Set did nothing"
 echo "model deck on $N: all passed"

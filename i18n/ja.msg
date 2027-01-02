@@ -889,6 +889,7 @@ home.phone.start = プロジェクトを追加してください。
 home.phone.pick = スレッドを選ぶか、プロジェクト内で作成してください。
 home.pair = ハブとペアリングしてください。
 home.no.results = 一致するプロジェクトはありません
+home.project.open = {project}を開く
 picker.back = プロジェクトに戻る
 terminal.input = ターミナル入力
 terminal.unpin = ピンを外してチャットに戻す
@@ -4424,6 +4425,7 @@ android.diff.commit.ask = このスレッドの変更をタイトルをメッセ
 android.diff.pr.ask = このスレッドの変更をコミットしてプッシュし、プルリクエストを開きますか？
 android.ctx.pct = ctx {pct}%
 android.project.gone = このフォルダーはもうありません。
+android.project.notes = 目標とメモ
 android.hub.setup.thiscomputer.named = このコンピューター: {name}
 android.hub.setup.top.away = プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動き、このコンピューターがスリープしても動き続けます。
 android.hub.setup.top.homeaway = プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動いていますが、現在応答がありません。
@@ -7896,6 +7898,14 @@ routine.zone.unknown = タイムゾーン「{zone}」が見つかりません。
 settings.update.unchecked = まだ更新を確認していません。
 
 settings.restore.skipped = 無効な設定または未対応の設定があったため、{count} 件をスキップしました。
+
+# ---- conversation: the line over the composer (iOS) ----
+conversation.message.model = {model}にメッセージ
+conversation.line.queued = {n, plural, other {待機中 #件}}
+conversation.line.refused = {n, plural, other {#件のメッセージを送信できませんでした}}
+conversation.line.context = コンテキスト使用率 {pct}%
+conversation.line.hint = 待機中のメッセージ、バックグラウンド作業、計画、コンテキストを表示
+conversation.tray.open = 待機中のメッセージとバックグラウンド作業
 
 # ---- splash screen (GPUI) ----
 gpui.splash.splash.screen = スプラッシュ画面

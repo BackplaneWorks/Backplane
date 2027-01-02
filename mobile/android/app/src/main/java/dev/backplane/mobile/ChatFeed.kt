@@ -10,9 +10,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineStart
@@ -61,11 +63,11 @@ internal fun <T> ChatFooter(
                         jumping = false
                     }
                 }
-            }.padding(vertical = 6.dp).background(dcs.surfaceContainerHigh)
-                .border(1.dp, if (unread > 0) ink else dcs.outlineVariant).padding(horizontal = 14.dp),
+            }.padding(vertical = 6.dp).clip(CircleShape).background(dcs.surfaceContainerHigh)
+                .border(1.dp, if (unread > 0) ink else dcs.outlineVariant, CircleShape).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 val label = if (unread > 0) Msg.native_thread_new(unread) else Msg.native_thread_latest
-                DMono("↓ $label", ink, 13)
+                DText("↓ $label", ink, 13, lines = 1)
             }
         }
     }

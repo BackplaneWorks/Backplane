@@ -295,7 +295,7 @@ def locate_thread(rx, unfold_rx, project_rx=None, tap=True):
     # Walk the project page's thread list with overlapping in-list drags instead of a
     # 300 ms full-screen fling (which can skip middle rows on small portrait f1.3 where
     # the list is 356 dp >= H/2 and each row is ~151 dp tall). Reverse only when the
-    # list reaches GOAL & NOTES or stalls at an end, rather than blindly rewinding at k == 4.
+    # list reaches Goal and notes or stalls at an end, rather than blindly rewinding at k == 4.
     unfolded = False
     retried_project = False
     home_seen = 0
@@ -350,7 +350,7 @@ def locate_thread(rx, unfold_rx, project_rx=None, tap=True):
         # the bottom, scroll to see what follows before toggling it. A closed fold
         # in the fixture is immediately followed by the project's notes.
         below = next((m['text'] for m in app_nodes(t) if m['i'] > fold['i'] and m['text']), None) if fold else None
-        if below in ('GOAL & NOTES', 'README'):
+        if below in ('Goal and notes', 'README'):
             tap_node(fold)
             unfolded = True
             back = reversed_once = False
@@ -362,9 +362,9 @@ def locate_thread(rx, unfold_rx, project_rx=None, tap=True):
             continue
         stalls = stalls + 1 if key == prev else 0
         prev = key
-        # GOAL & NOTES is always the last item in ProjectPageScreen; reverse even if
+        # Goal and notes is always the last item in ProjectPageScreen; reverse even if
         # a row's relative age text ticked (e.g. 23m -> 24m) and broke exact page_key equality.
-        at_bottom = not back and bool(find(t, '^GOAL & NOTES$'))
+        at_bottom = not back and bool(find(t, '^Goal and notes$'))
         if at_bottom or stalls >= 2:
             if reversed_once: break
             reversed_once = True
@@ -675,7 +675,7 @@ def walk(sc, pages):
         _, p = capture_page(sc)
         if page_key(p) == page_key(pg):
             # Retry a missed drag before the last section of Home or Project.
-            tail = {'home': '^PROJECTS$', 'project': '^(GOAL & NOTES|README)$'}.get(sc['name'])
+            tail = {'home': '^PROJECTS$', 'project': '^(Goal and notes|README)$'}.get(sc['name'])
             if stalled or not tail or any(find(q, tail) for q in pages): break
             stalled = True
             continue

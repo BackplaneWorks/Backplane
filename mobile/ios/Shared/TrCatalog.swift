@@ -1603,6 +1603,7 @@ home.phone.start	Add a project to start.	プロジェクトを追加してくだ
 home.phone.pick	Pick a thread, or start one in a project.	スレッドを選ぶか、プロジェクト内で作成してください。	Elige un hilo o inicia uno en un proyecto.
 home.pair	Pair with a hub to start.	ハブとペアリングしてください。	Vincula con un hub para empezar.
 home.no.results	No project matches.	一致するプロジェクトはありません	Ningún proyecto coincide.
+home.project.open	Open {project}	{project}を開く	Abrir {project}
 picker.back	Back to projects	プロジェクトに戻る	Volver a proyectos
 terminal.input	Terminal input	ターミナル入力	Entrada de terminal
 terminal.unpin	Unpin it back into the chat	ピンを外してチャットに戻す	Desfijar de vuelta al chat
@@ -4370,7 +4371,7 @@ android.project.remove.ask	Remove “{title}” and its threads from the list? I
 android.searching	searching…	検索中…	buscando…
 android.search.none	nothing matches “{q}”	「{q}」に一致するものはありません	nada coincide con “{q}”
 android.search.project	project · {title}	プロジェクト · {title}	proyecto · {title}
-android.history.head	CHATS WITH NO PROJECT	プロジェクトなしのチャット	CHATS SIN PROYECTO
+android.history.head	Chats with no project	プロジェクトなしのチャット	Chats sin proyecto
 android.done	Done	完了	Listo
 android.you	you	あなた	tú
 android.agent	agent	エージェント	agente
@@ -5004,7 +5005,7 @@ cat.color.bad	Type a colour like #6fb3f2.	#6fb3f2 のように色を入力して
 android.copy.run	Run in terminal	ターミナルで実行	Ejecutar en la terminal
 android.copy.fullscreen	The terminal is running a full-screen program: quit it, then try again.	ターミナルで全画面のプログラムが動いています。終了してからもう一度お試しください。	La terminal está ejecutando un programa a pantalla completa: ciérralo y vuelve a intentarlo.
 android.term.chat.old	This hub has no terminal for chats yet. Update it to use one here.	このハブにはまだチャットのターミナルがありません。使うにはハブを更新してください。	Este hub aún no tiene terminal para los chats. Actualízalo para usarla aquí.
-android.browser.head	BROWSER	ブラウザー	NAVEGADOR
+android.browser.head	Browser	ブラウザー	Navegador
 android.clone.mode.folder	Open folder	フォルダを開く	Abrir carpeta
 android.clone.mode.git	Clone from git	Git からクローン	Clonar desde git
 android.clone.repo.hint	https or ssh URL, or owner/repo	https または ssh の URL、または owner/repo	URL https o ssh, o propietario/repo
@@ -5067,6 +5068,7 @@ android.diff.commit.ask	Commit this thread''s changes with its title as the mess
 android.diff.pr.ask	Commit this thread''s changes, push them and open a pull request?	このスレッドの変更をコミットしてプッシュし、プルリクエストを開きますか？	¿Confirmar los cambios de este hilo, enviarlos y abrir una pull request?
 android.ctx.pct	ctx {pct}%	ctx {pct}%	ctx {pct}%
 android.project.gone	This folder is gone.	このフォルダーはもうありません。	Esta carpeta ya no existe.
+android.project.notes	Goal and notes	目標とメモ	Objetivo y notas
 android.hub.setup.thiscomputer.named	This computer: {name}	このコンピューター: {name}	Este ordenador: {name}
 android.hub.setup.top.away	Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which stays on when this computer sleeps.	プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動き、このコンピューターがスリープしても動き続けます。	Tus proyectos, KiCad y el hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono se ejecutan en {name}, que sigue encendido cuando este ordenador duerme.
 android.hub.setup.top.homeaway	Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which is not answering right now.	プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動いていますが、現在応答がありません。	Tus proyectos, KiCad y hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono funcionan en {name}, que ahora mismo no responde.
@@ -7676,6 +7678,12 @@ viewer.live.watch	Watch	見る	Ver
 routine.zone.unknown	Unknown time zone “{zone}”. Choose a different time zone.	タイムゾーン「{zone}」が見つかりません。別のタイムゾーンを選んでください。	No se reconoce la zona horaria «{zone}». Elige otra zona horaria.
 settings.update.unchecked	No update check yet.	まだ更新を確認していません。	Aún no se han buscado actualizaciones.
 settings.restore.skipped	Some settings were invalid or unsupported. Entries skipped: {count}.	無効な設定または未対応の設定があったため、{count} 件をスキップしました。	Algunos ajustes no eran válidos o compatibles. Se omitieron {count} entradas.
+conversation.message.model	Message {model}	{model}にメッセージ	Mensaje para {model}
+conversation.line.queued	{n, plural, one {# queued} other {# queued}}	{n, plural, other {待機中 #件}}	{n, plural, one {# en cola} other {# en cola}}
+conversation.line.refused	{n, plural, one {# message was not sent} other {# messages were not sent}}	{n, plural, other {#件のメッセージを送信できませんでした}}	{n, plural, one {# mensaje sin enviar} other {# mensajes sin enviar}}
+conversation.line.context	Context {pct}% full	コンテキスト使用率 {pct}%	Contexto al {pct} %
+conversation.line.hint	Shows the queue, background work, plan and context	待機中のメッセージ、バックグラウンド作業、計画、コンテキストを表示	Muestra la cola, el trabajo en segundo plano, el plan y el contexto
+conversation.tray.open	Queue and background work	待機中のメッセージとバックグラウンド作業	Cola y trabajo en segundo plano
 gpui.splash.splash.screen	Splash screen	スプラッシュ画面	Pantalla de inicio
 gpui.splash.when.backplane.starts.in.studio	When Backplane starts in Studio	Studio で Backplane を起動したとき	Al iniciar Backplane en Studio
 gpui.splash.recent.projects	Recent projects	最近のプロジェクト	Proyectos recientes
@@ -8234,6 +8242,9 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
 
     /// google.signout.tip = Sign out {email}
     static func google_signout_tip(email: String) -> String { f("google.signout.tip", ["email": email]) }
+
+    /// home.project.open = Open {project}
+    static func home_project_open(project: String) -> String { f("home.project.open", ["project": project]) }
 
     /// viewer.sch.position = Sheet {at} of {count}
     static func viewer_sch_position(at: String, count: String) -> String { f("viewer.sch.position", ["at": at, "count": count]) }
@@ -12059,6 +12070,18 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
 
     /// settings.restore.skipped = Some settings were invalid or unsupported. Entries skipped: {count}.
     static func settings_restore_skipped(count: String) -> String { f("settings.restore.skipped", ["count": count]) }
+
+    /// conversation.message.model = Message {model}
+    static func conversation_message_model(model: String) -> String { f("conversation.message.model", ["model": model]) }
+
+    /// conversation.line.queued = {n, plural, one {# queued} other {# queued}}
+    static func conversation_line_queued(n: Int) -> String { f("conversation.line.queued", ["n": String(n)]) }
+
+    /// conversation.line.refused = {n, plural, one {# message was not sent} other {# messages were not sent}}
+    static func conversation_line_refused(n: Int) -> String { f("conversation.line.refused", ["n": String(n)]) }
+
+    /// conversation.line.context = Context {pct}% full
+    static func conversation_line_context(pct: String) -> String { f("conversation.line.context", ["pct": pct]) }
 
     /// web.bots.more = {n} more
     static func web_bots_more(n: String) -> String { f("web.bots.more", ["n": n]) }

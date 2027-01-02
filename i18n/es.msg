@@ -869,6 +869,7 @@ home.phone.start = Añade un proyecto para empezar.
 home.phone.pick = Elige un hilo o inicia uno en un proyecto.
 home.pair = Vincula con un hub para empezar.
 home.no.results = Ningún proyecto coincide.
+home.project.open = Abrir {project}
 picker.back = Volver a proyectos
 terminal.input = Entrada de terminal
 terminal.unpin = Desfijar de vuelta al chat
@@ -3702,7 +3703,7 @@ android.project.remove.ask = ¿Quitar “{title}” y sus hilos de la lista? Se 
 android.searching = buscando…
 android.search.none = nada coincide con “{q}”
 android.search.project = proyecto · {title}
-android.history.head = CHATS SIN PROYECTO
+android.history.head = Chats sin proyecto
 android.done = Listo
 android.you = tú
 android.agent = agente
@@ -4339,7 +4340,7 @@ cat.color.bad = Escribe un color como #6fb3f2.
 android.copy.run = Ejecutar en la terminal
 android.copy.fullscreen = La terminal está ejecutando un programa a pantalla completa: ciérralo y vuelve a intentarlo.
 android.term.chat.old = Este hub aún no tiene terminal para los chats. Actualízalo para usarla aquí.
-android.browser.head = NAVEGADOR
+android.browser.head = Navegador
 android.clone.mode.folder = Abrir carpeta
 android.clone.mode.git = Clonar desde git
 android.clone.repo.hint = URL https o ssh, o propietario/repo
@@ -4402,6 +4403,7 @@ android.diff.commit.ask = ¿Confirmar los cambios de este hilo con su título co
 android.diff.pr.ask = ¿Confirmar los cambios de este hilo, enviarlos y abrir una pull request?
 android.ctx.pct = ctx {pct}%
 android.project.gone = Esta carpeta ya no existe.
+android.project.notes = Objetivo y notas
 android.hub.setup.thiscomputer.named = Este ordenador: {name}
 android.hub.setup.top.away = Tus proyectos, KiCad y el hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono se ejecutan en {name}, que sigue encendido cuando este ordenador duerme.
 android.hub.setup.top.homeaway = Tus proyectos, KiCad y hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono funcionan en {name}, que ahora mismo no responde.
@@ -7873,6 +7875,14 @@ routine.zone.unknown = No se reconoce la zona horaria «{zone}». Elige otra zon
 settings.update.unchecked = Aún no se han buscado actualizaciones.
 
 settings.restore.skipped = Algunos ajustes no eran válidos o compatibles. Se omitieron {count} entradas.
+
+# ---- conversation: the line over the composer (iOS) ----
+conversation.message.model = Mensaje para {model}
+conversation.line.queued = {n, plural, one {# en cola} other {# en cola}}
+conversation.line.refused = {n, plural, one {# mensaje sin enviar} other {# mensajes sin enviar}}
+conversation.line.context = Contexto al {pct} %
+conversation.line.hint = Muestra la cola, el trabajo en segundo plano, el plan y el contexto
+conversation.tray.open = Cola y trabajo en segundo plano
 
 # ---- splash screen (GPUI) ----
 gpui.splash.splash.screen = Pantalla de inicio

@@ -468,7 +468,7 @@ impl Backplane {
         super::order::sync(self, cx);
         self.apply_pending_notify_target(selected, cx);
     }
-    /// Leaving `self.selected` for `raw`: flush its draft and remember its place. (The picture itself is the window's `thread_cache`.)
+    /// Leaving `self.selected` for `raw`: flush its draft. Its scroll place is not kept: a thread opens at its newest message. (The picture itself is the window's `thread_cache`.)
     pub(crate) fn thread_switch(&mut self, raw: &str) {
         self.screens.drafts.kick();
         self.screens.pending_draft = None;
@@ -480,9 +480,6 @@ impl Backplane {
         self.screens.paging_cursor = None;
         self.screens.paging_error = None;
         self.screens.paging_slow_armed = false;
-        if !self.selected.is_empty() && self.screens.seeking.is_none() {
-            match self.timeline_place() { Some(p) => { self.screens.offsets.insert(self.selected.clone(), p); } None => { self.screens.offsets.remove(&self.selected); } }
-        }
         self.screens.seeking = None;
         self.screens.attacher.show(raw);
         self.screens.images.retry();
@@ -492,11 +489,12 @@ impl Backplane {
         let top = self.timeline.logical_scroll_top();
         place::kept_place(self.data["thread"]["entries"].as_array().map_or(&[], |r| r.as_slice()), top.item_ix, f32::from(top.offset_in_item))
     }
-    /// The rows on screen are another thread's: the list starts over, at the end or at the place this thread was left.
+    /// The rows on screen are another thread's: the list starts over, at its newest message.
     pub(crate) fn timeline_show(&mut self, raw: &str) {
-        self.timeline_start(raw, self.screens.offsets.get(raw).cloned());
+        self.timeline_start(raw, None);
     }
-    fn timeline_start(&mut self, raw: &str, place: Option<place::RowPlace>) {
+    /// At `place` only within one visit: the window started again over the reader, or this thread's rows were all replaced.
+    pub(crate) fn timeline_start(&mut self, raw: &str, place: Option<place::RowPlace>) {
         let tid = crate::string(&self.data["thread"], "id");
         let thread_key = if tid.is_empty() { raw } else { tid.as_str() };
         if self.data["thread"]["loading"] != true {
@@ -724,8 +722,7 @@ impl Backplane {
                 }
                 Err(fresh) => {
                     // A new window of this thread can have no overlap after a reconnect.
-                    // The saved place belongs to the previous visit. Keep the live row
-                    // (or a return already in progress), including None for Latest.
+                    // Keep the live row (or a return already in progress), including None for Latest.
                     let place = if anchor.was_following {
                         self.screens.seeking.clone()
                     } else {

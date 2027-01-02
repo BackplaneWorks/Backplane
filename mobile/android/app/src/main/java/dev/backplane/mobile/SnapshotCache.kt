@@ -8,15 +8,15 @@ import java.io.File
  * Per-hub, split, atomic local snapshot cache and pure delta-reconciliation helpers.
  *
  * Layout under `<rootDir>/snap-v2/<safeHub>/`:
- * - `shell.json`: compact sidebar/lists/tabs/bots/route/scroll-anchor snapshot (~10–60 KB) for instant cold-launch first paint.
+ * - `shell.json`: compact sidebar/lists/tabs/bots/route snapshot (~10–60 KB) for instant cold-launch first paint.
  * - `threads/<safeTid>.json`: per-thread entry/hash/cursor snapshot loaded synchronously only for the active thread and lazily for others.
  *
  * Every write is atomic (`.tmp` + rename) and bounded. Every read verifies `version` and exact `hub` identity to prevent cross-hub leaks.
  */
+/** A place in a conversation, in memory only: a thread opens at its newest message, whatever was read in it last time. */
 data class ScrollAnchor(
     val entryId: String,
     val offsetPx: Int = 0,
-    val stick: Boolean = true,
 )
 
 data class ActiveRoute(
@@ -45,7 +45,6 @@ data class ShellSnapshot(
     val swarmsJson: JSONArray? = null,
     val shellHashes: Map<String, String> = emptyMap(),
     val activeRoute: ActiveRoute = ActiveRoute(),
-    val scrollAnchors: Map<String, ScrollAnchor> = emptyMap(),
 )
 
 data class ThreadSnapshot(
@@ -70,7 +69,6 @@ class SnapshotCache(private val rootDir: File) {
         const val THREAD_MAX_BYTES = 256 * 1024
         const val MAX_CACHED_THREADS = 24
         const val MAX_THREAD_ENTRIES = 80
-        const val MAX_SCROLL_ANCHORS = 24
 
         internal fun safeName(raw: String): String =
             raw.map { if (it.isLetterOrDigit() || it == '.' || it == '-') it else '_' }.joinToString("").take(120)
@@ -368,11 +366,11 @@ class SnapshotCache(private val rootDir: File) {
         }
 
         /**
-         * Find the LazyColumn item index matching a saved [ScrollAnchor] (by stable entry id, including folded tool runs).
-         * Returns `null` when following the tail (`anchor.stick == true`) or when the anchor entry is not present.
+         * Find the LazyColumn item index matching a [ScrollAnchor] (by stable entry id, including folded tool runs).
+         * Returns `null` at the end of the thread or when the anchor entry is not present.
          */
         fun resolveScrollAnchorIndex(anchor: ScrollAnchor?, rows: List<DRow>): Pair<Int, Int>? {
-            if (anchor == null || anchor.stick || anchor.entryId.isEmpty()) return null
+            if (anchor == null || anchor.entryId.isEmpty()) return null
             val rowIdx = rows.indexOfFirst { r ->
                 when (r) {
                     is DRow.Entry -> r.entry.id == anchor.entryId || r.id == anchor.entryId
@@ -427,14 +425,6 @@ class SnapshotCache(private val rootDir: File) {
         val ar = j.optJSONObject("activeRoute")?.let {
             ActiveRoute(it.optString("kind", "home"), it.optString("threadId", ""), it.optString("homeTab", ""))
         } ?: ActiveRoute()
-        val anchors = HashMap<String, ScrollAnchor>()
-        j.optJSONObject("scrollAnchors")?.let { sa ->
-            sa.keys().forEach { k ->
-                sa.optJSONObject(k)?.let { a ->
-                    anchors[k] = ScrollAnchor(a.optString("entryId"), a.optInt("offsetPx", 0), a.optBoolean("stick", true))
-                }
-            }
-        }
         ShellSnapshot(
             hub = hub,
             epoch = j.optString("epoch", ""),
@@ -455,7 +445,6 @@ class SnapshotCache(private val rootDir: File) {
             swarmsJson = j.optJSONArray("swarms"),
             shellHashes = shellHashes,
             activeRoute = ar,
-            scrollAnchors = anchors,
         )
     }.getOrNull()
 
@@ -490,11 +479,6 @@ class SnapshotCache(private val rootDir: File) {
             }))
             .put("shellHashes", JSONObject().also { o -> s.shellHashes.forEach { (k, v) -> o.put(k, v) } })
             .put("activeRoute", JSONObject().put("kind", s.activeRoute.kind).put("threadId", s.activeRoute.threadId).put("homeTab", s.activeRoute.homeTab))
-            .put("scrollAnchors", JSONObject().also { o ->
-                s.scrollAnchors.entries.take(MAX_SCROLL_ANCHORS).forEach { (k, a) ->
-                    o.put(k, JSONObject().put("entryId", a.entryId).put("offsetPx", a.offsetPx).put("stick", a.stick))
-                }
-            })
 
         var data = j.toString()
         if (data.toByteArray(Charsets.UTF_8).size > SHELL_MAX_BYTES) {
