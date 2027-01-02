@@ -4,7 +4,7 @@
 //! Off, not one pixel of the window is different.
 //!
 //! What KiCad has (its layers, tool, selection) comes from the hub (info `kicad.shell.<digest>`, host kicad/shellui.rs), and every control here
-//! runs one of KiCad's own actions by name, so undo, hotkeys and dialogs are KiCad's as ever. The canvas alone fills the pane: `nc::fit_switch`.
+//! runs one of KiCad's own actions by name, so undo, hotkeys and dialogs are KiCad's as ever. The canvas fills the pane unless a native notice needs the frame: `nc::fit_switch`.
 use super::{ctxmenu::{Item, Menu}, docking::{self, Dock, Placed, Plan, Target, LOW, R}, kit::{self, mix, one_line, Look}};
 use crate::{hub::Command, i18n::{tf, trs}, scale::tpx, screens::{composer::Composer, settings::Secret}, theme, ui::with_rect, viewers::kicad_pane::KicadPane, Backplane};
 use gpui::{prelude::*, *};
@@ -52,6 +52,8 @@ pub struct Shell {
     board: &'static str,
     /// how often in a row the hub would not give this design's interface, and whether that is for good: KiCad then keeps its own chrome here
     tries: u8, pub plain: bool,
+    /// Backplane-eCAD, which is drawn in our own window with menus of its own, is the editor here: there is no KiCad to ask for its chrome
+    own: bool,
     /// the setting as of the last frame, and the design KiCad shows outside the interface (`shown_aside`)
     studio: bool, aside: String,
     /// the hub's digest of every design seen here: one gone back to shows what it last had at once
@@ -236,6 +238,8 @@ pub fn refused(app: &mut Backplane, held: bool) {
     let k = page_key(app); app.screens.shell.viewer.insert(k);
     if held { app.screens.shell.error = trs("KiCad has this design open in another window. Edit takes it over."); }
 }
+/// KiCad, opened here unasked, did not start: this page stays on the viewer, with `why` in the line under it, until the person presses Edit.
+pub fn gave_up(app: &mut Backplane, why: String) { refused(app, false); app.screens.shell.error = why; }
 fn page_key(app: &Backplane) -> String { page_of(&app.data["thread"]) }
 /// A thread's page as the interface remembers it.
 pub fn page_of(t: &Value) -> String { format!("{}|{}", t["id"].as_str().unwrap_or(""), super::viewer::shown_key(&t["viewer"])) }
@@ -273,10 +277,15 @@ impl Lease { pub fn op(self) -> Option<Value> { match self { Lease::Keep => None
 pub fn lease(was: (bool, bool), now: (bool, bool), plain: bool, moved: bool, aside: bool) -> Lease {
     if (was.0 && !now.0) || (was.1 && plain) { Lease::OffAll } else if was.1 && (!now.1 || moved) && !aside { Lease::Park } else { Lease::Keep }
 }
+/// Whether the editor in the interface keeps its own menus (`Shell.plain`): Backplane-eCAD (`own`) always does, and the KiCad that comes after
+/// it is asked anew. Of a KiCad, what the hub said stands while it is there.
+fn plain_in(kicad: bool, own: bool, was_own: bool, plain: bool) -> bool { own || (kicad && !was_own && plain) }
 /// Each frame, before the window is drawn (ui.rs): whether the interface is on, whether a design page is open, and KiCad told so.
 pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut Context<Backplane>) {
-    let (studio, up) = (app.local.editor_shell, kicad && on && page_up); let was = (app.screens.shell.studio, app.screens.shell.kicad);
-    if !kicad { app.screens.shell.plain = false; app.screens.shell.tries = 0; }
+    let native = pane(app).is_some_and(|p| p.read(cx).is_native()); let own = kicad && native;
+    let (studio, up) = (app.local.editor_shell, kicad && !own && on && page_up); let was = (app.screens.shell.studio, app.screens.shell.kicad);
+    if !kicad { app.screens.shell.tries = 0; }
+    app.screens.shell.plain = plain_in(kicad, own, app.screens.shell.own, app.screens.shell.plain); app.screens.shell.own = own;
     app.screens.shell.studio = studio; app.screens.shell.on = on; app.screens.shell.page_up = on && page_up; app.screens.shell.kicad = up && !app.screens.shell.plain;
     #[cfg(target_os = "macos")]
     {
@@ -289,7 +298,7 @@ pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut
     // the pane says the design's folder until it knows its file: the same design, and what KiCad was told stands
     if same_design(&app.screens.shell.project, &project) { app.screens.shell.project = project.clone(); }
     let old = app.screens.shell.project.clone(); let moved = !project.is_empty() && !old.is_empty() && project != old;
-    let aside = if studio && !up { shown_aside(app, cx) } else { String::new() };
+    let aside = if studio && !up && !native { shown_aside(app, cx) } else { String::new() };
     let step = lease(was, (studio, up), app.screens.shell.plain, moved, !aside.is_empty() && (aside == old || same_design(&aside, &old)));
     if let Some(op) = step.op() {
         // (the setting turned off with KiCad out of sight: the last design here, or none; the hub goes by the window)
@@ -311,7 +320,7 @@ pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut
         if kicad { if app.screens.shell.viewer.contains(&k) && app.screens.rail_pending.is_none() {
                 // a page the person put on the viewer, and KiCad here from another page of the design: the viewer it is
                 let me = cx.entity(); cx.defer(move |cx| me.update(cx, |this, cx| { if this.screens.shell.viewer.contains(&page_key(this)) { this.kicad_view(cx); } }));
-            } else if app.screens.shell.live { app.screens.shell.auto.remove(&k); app.screens.shell.up_on = k; app.screens.shell.left_at = None; } }
+            } else if own || app.screens.shell.live { app.screens.shell.auto.remove(&k); app.screens.shell.up_on = k; app.screens.shell.left_at = None; } }
         else if app.screens.shell.up_on == k && matches!(app.data["thread"]["viewer"]["open"].as_str(), Some("board" | "schematic" | "3d")) && app.data["thread"]["diff"].is_null() {
             // (a page on its way to another one lets KiCad go a moment before it changes: only a page that stays was left by an act)
             if app.screens.rail_pending.is_some() { app.screens.shell.left_at = None; }
@@ -689,6 +698,8 @@ pub fn tools(app: &mut Backplane, has_page: bool, cx: &mut Context<Backplane>) -
         if k == "PCB" { row = row.child(button(cx, &l, "update", Some("download"), "Update from schematic", "Bring the schematic's changes onto the board", "F8", false, "pcb:common.Control.updatePcbFromSchematic")).child(button(cx, &l, "refill", Some("zone"), "Refill zones", "", "B", false, "pcb:pcbnew.ZoneFiller.zoneFillAll")); } // i18n-ok: drawn through trs
         if k == "SCH" { row = row.child(button(cx, &l, "annotate", Some("tag"), "Annotate", "Number the parts that have no number yet", "", false, "sch:eeschema.EditorControl.annotate")).child(button(cx, &l, "fields", Some("table"), "Fields", "Every symbol's fields in one table", "", false, "sch:eeschema.EditorControl.editSymbolFields")); } // i18n-ok: drawn through trs
         if has_checks { row = row.child(button(cx, &l, "run-checks", Some("play"), "Run checks", "Run the design's rule checks", "", false, "ui:run-checks")); } // i18n-ok: drawn through trs
+        // what Studio has no button for: KiCad's own window has every menu
+        if runs_in("ui:popout", &k) { row = row.child(button(cx, &l, "kicad-menus", Some("external-link"), "All KiCad menus", "KiCad in its own window", "", false, "ui:popout")); } // i18n-ok: drawn through trs
     } else {
         // No viewer open yet (boot, plain chat, project home, detached viewer): offer the current thread/project's pages right here.
         let t = &app.data["thread"];
@@ -899,7 +910,7 @@ fn actions(cx: &mut Context<Backplane>, l: &Look, k: &str, part: bool) -> Div {
     let mut d = div().flex_none().px(px(12.)).pb(px(10.)).flex().flex_wrap().gap(px(6.));
     d = d.child(if sch { button(cx, l, "rot", Some("rotate-ccw"), "", "Rotate", "R", false, "sch:eeschema.InteractiveEdit.rotateCCW") } else { button(cx, l, "rot", Some("rotate-ccw"), "", "Rotate", "R", false, "pcb:pcbnew.InteractiveEdit.rotateCcw") }); // i18n-ok: drawn through trs
     if !sch && !part { d = d.child(button(cx, l, "flip", Some("flip"), "", "Flip to the other side", "F", false, "pcb:pcbnew.InteractiveEdit.flip")); } // i18n-ok: drawn through trs
-    d = d.child(if sch { button(cx, l, "lock", Some("lock"), "", "Lock or unlock", "L", false, "sch:eeschema.InteractiveEdit.toggleLock") } else { button(cx, l, "lock", Some("lock"), "", "Lock or unlock", "L", false, "pcb:pcbnew.EditorControl.toggleLock") }); // i18n-ok: drawn through trs
+    d = d.child(if sch { button(cx, l, "lock", Some("lock"), "", "Lock or unlock", "Ctrl+Shift+L", false, "sch:eeschema.InteractiveEdit.toggleLock") } else { button(cx, l, "lock", Some("lock"), "", "Lock or unlock", "L", false, "pcb:pcbnew.EditorControl.toggleLock") }); // i18n-ok: drawn through trs
     d = d.child(button(cx, l, "props", Some("sliders"), "Properties…", "KiCad's own window for it", "E", false, if sch { "sch:eeschema.InteractiveEdit.properties" } else { "pcb:pcbnew.InteractiveEdit.properties" })); // i18n-ok: drawn through trs
     if part { d = d.child(button(cx, l, "sheet", Some("file-text"), "", "Datasheet", "D", false, "k:common.Control.showDatasheet")); } // i18n-ok: drawn through trs
     d
@@ -1512,6 +1523,12 @@ mod tests {
         } }
         assert!(menus("PCB").iter().any(|m| m.0 == "Route") && !menus("SCH").iter().any(|m| m.0 == "Route"));
     }
+    #[test] fn a_hotkey_shown_for_an_act_is_the_same_wherever_it_is_shown() {
+        // (a schematic's L places a label: its Lock button said L while the right-click menu said Ctrl+Shift+L)
+        let src = include_str!("shell.rs").split("mod tests").next().unwrap();
+        for r in ON_SELECTION.iter().filter(|r| r.2.contains("toggleLock")) { assert!(src.contains(&format!("\"Lock or unlock\", \"{}\", false, \"{}\"", r.1, r.2)), "{}", r.2); }
+        for k in ["PCB", "SCH"] { assert!(runs_in("ui:popout", k), "All KiCad menus is offered on {k}"); }
+    }
     #[test] fn a_running_tool_lights_its_own_button_and_select_is_the_rest() {
         let on = |t: &str| SHELF_PCB.iter().filter(|x| !x.0.is_empty() && tool_on(x, t)).map(|x| x.1).collect::<Vec<_>>();
         assert_eq!(on("common.InteractiveSelection"), ["Select"]); assert_eq!(on(""), ["Select"]);
@@ -1556,6 +1573,12 @@ mod tests {
         assert_eq!(lease(up, up, true, false, false), Lease::OffAll); assert_eq!(lease(idle, up, true, false, false), Lease::Keep, "said once");
         assert_eq!(lease(up, idle, false, false, true), Lease::Keep, "in a window of its own it is told to have its chrome, not parked");
         assert_eq!(Lease::Park.op(), Some(json!({"op": "park"}))); assert_eq!(Lease::OffAll.op(), Some(json!({"op": "off", "all": true}))); assert_eq!(Lease::Keep.op(), None);
+    }
+    #[test] fn backplane_ecad_keeps_its_own_menus_from_the_first_frame() {
+        assert!(plain_in(true, true, false, false) && plain_in(true, true, true, true));
+        assert!(!plain_in(true, false, true, true), "a KiCad after it is asked for its menus");
+        assert!(plain_in(true, false, false, true), "a KiCad that will not hand them over is not asked again");
+        assert!(!plain_in(false, false, true, true) && !plain_in(false, false, false, true), "no editor here");
     }
     #[test] fn the_shelf_stands_while_the_state_is_on_its_way() {
         let s = Shell { kicad: true, digest: "new".into(), ..Default::default() }; assert!(s.state()["kind"].is_null());
