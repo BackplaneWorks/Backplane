@@ -481,18 +481,34 @@ private struct DeckMore: View {
 }
 
 // MARK: the dock
+/// Where a page draws its model. Asked of the views as the picker opens: what SwiftUI last reported of the composer is off by the room under it.
+@MainActor final class ModelPlace {
+    weak var page: UIView?
+    let chips = NSHashTable<UIView>.weakObjects()
+    /// On the page; null while none is drawn.
+    var rect: CGRect {
+        guard let page, let window = page.window, let chip = chips.allObjects.first(where: { $0.window === window && !$0.bounds.isEmpty }) else { return .null }
+        return chip.convert(chip.bounds, to: page)
+    }
+}
+
+private struct ModelPage: UIViewRepresentable {
+    let place: ModelPlace
+    func makeUIView(context: Context) -> UIView { let v = UIView(); v.isUserInteractionEnabled = false; place.page = v; return v }
+    func updateUIView(_ v: UIView, context: Context) { place.page = v }
+}
+
 /// The picker of a thread's page. On a screen with room for it (an unfolded phone, an iPad) it stands at the composer's model, lower than it is wide, with
 /// the chat still there beside it; elsewhere, and once the phone is folded, it is a sheet.
 struct ModelPicker: ViewModifier {
-    static let space = "data.thread.page"
     let client: DataClient
     let thread: String
     @Binding var open: Bool
     @Binding var choice: DNewThreadChoice
-    /// Where the model is drawn, in `space`; empty while it is not.
-    let at: CGRect
+    let place: ModelPlace
     func body(content: Content) -> some View {
-        content.coordinateSpace(.named(Self.space))
+        let at = open ? place.rect : .null
+        content.background(ModelPage(place: place).accessibilityHidden(true))
             .popover(isPresented: $open, attachmentAnchor: at.isEmpty ? .point(.bottom) : .rect(.rect(at)), arrowEdge: .bottom) {
                 DataPickerSheet(client: client, thread: thread, choice: $choice).frame(idealWidth: 660, idealHeight: 500)
                     .presentationCompactAdaptation(horizontal: .sheet, vertical: .sheet)
