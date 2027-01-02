@@ -118,7 +118,8 @@ lto = "fat"
 panic = "abort"
 codegen-units = 1
 
-# Quick builds for test and dev cuts: cargo build --profile fast. Releases keep fat LTO.
+# Quick builds for test and dev cuts: cargo build --profile fast. Releases keep fat LTO, except on Windows: thin LTO
+# in four parts, measured no slower there (release.yml, build_client).
 [profile.fast]
 inherits = "release"
 opt-level = 1
