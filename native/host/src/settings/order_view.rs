@@ -284,6 +284,8 @@ pub fn card_said(st: &str, pay: bool, tracking: &str, unavail: bool, stale: bool
     if stale && matches!(st, "ready" | "quoted") { return STALE_LINE.into() }
     if unavail && matches!(st, "ready" | "quoted") { return UNAVAILABLE_LINE.into() }
     match st {
+        "cancelling" => "Cancellation pending. Checkout is closed until Enterprise replies.".into(),
+        "cancel_refused" => "Enterprise did not cancel this order. Check its status in Orders.".into(),
         "expired" => "This quote expired. Ask here for a new one.".into(), "failed" => "The quote could not be worked out. Ask here to try again.".into(),
         "pilot" => "Test payment: nothing was charged or ordered.".into(), "refunded" => "Refunded: the money is on its way back to you.".into(),
         _ if card_at(st) >= 4 => status_note(st, tracking),
@@ -316,7 +318,7 @@ pub fn card(name: &str, asked: bool, files: bool, waiting: bool, running: bool, 
         o["requote"] = json!(true);
         o["requote_text"] = json!(requote_text(false));
     }
-    if i < 4 && !is_terminal_state(st) { o["cancellable"] = json!(true); }
+    if i < 4 && st != "cancelling" && !is_terminal_state(st) { o["cancellable"] = json!(true); }
     if i >= 3 && is_terminal_state(st) { o["dismissable"] = json!(true); }
     o
 }

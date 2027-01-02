@@ -77,8 +77,8 @@ fn request(ledger: &Value, id: &str, q: &Value, stage: &str) -> Option<Value> {
     Some(body)
 }
 
-const OFFLINE: &str = "Enterprise is unavailable. Backplane will retry the order update.";
-const SIGN_IN: &str = "Sign in to the original Enterprise account to sync this order.";
+pub(crate) const OFFLINE: &str = "Enterprise is unavailable. Backplane will retry the order update.";
+pub(crate) const SIGN_IN: &str = "Sign in to the original Enterprise account to sync this order.";
 
 /// Queue only commercial terms and tracking. The raw quote includes the
 /// checkout credential and must never enter this queue.
@@ -112,6 +112,7 @@ pub async fn flush(home: &Path, ledger: &mut Value) -> Result<bool, &'static str
         if body["status"] == "quoted" {
             body["files"] = ledger["request"]["files"].clone();
         }
+        let cancelling = body["status"] == "cancelled";
         let home = home.to_owned();
         let url = format!("{}/v1/orders/buy-it", s.url);
         let (code, response) = tokio::task::spawn_blocking(move || {
@@ -131,6 +132,15 @@ pub async fn flush(home: &Path, ledger: &mut Value) -> Result<bool, &'static str
         }
         let result: Value = serde_json::from_str(&response).map_err(|_| OFFLINE)?;
         allowed = result["canPay"].as_bool().ok_or(OFFLINE)?;
+        // A receipt can be acknowledged without changing a paid order.
+        // Never infer cancellation from HTTP success or canPay alone.
+        if cancelling {
+            match result["state"].as_str() {
+                Some("cancelled") => allowed = false,
+                Some(_) => return Err("Enterprise kept this order active. Check its payment status in Orders."),
+                None => return Err(OFFLINE),
+            }
+        }
         ledger["request"]["files"] = json!([]);
         ledger["pending"].as_array_mut().unwrap().remove(0);
     }
