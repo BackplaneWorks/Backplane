@@ -9,6 +9,8 @@ Before it is sent, take out every line whose change is not in the uploaded commi
 -->
 # Backplane 0.18.0, first test build
 
+This is not the public release.
+
 The app has a new look. Every screen was touched, so please use it as you do every day and tell us where it gets in your way.
 
 ## Please try
@@ -34,9 +36,10 @@ The app has a new look. Every screen was touched, so please use it as you do eve
 
 ## Known, no need to report
 
-- At the largest text sizes on a folded iPhone Duo, the title and the message box leave the conversation less than half of the space above the keyboard, and less still while an agent asks for a secret.
-- At the largest text sizes, a long draft opened over the whole screen needs a tap before the keyboard comes.
+- At the largest text size on a folded iPhone Duo, the conversation has too little room while you type: 44.7% of the space above the keyboard with one typed line, 28.1% while an agent asks for a secret, where the letters also touch the edge of the field. It will be repaired before the public 0.18.0.
+- A long draft opened over the whole screen needs a tap before the keyboard comes.
 - Tapping a button in the list of background work while the agent writes may do nothing. Tap it again.
+- Cancel closes the box for a secret, but the agent's request stays open.
 
 ## When something is wrong
 
