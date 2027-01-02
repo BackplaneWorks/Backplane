@@ -933,6 +933,11 @@ pub fn update_reason_os(have: &[&str], version: &str, os: &str, to13: bool) -> O
         [rest @ .., last] => Some(format!("It {}, and {last}.", rest.join(", "))),
     }
 }
+/// The package the update row offers over the installed runtime: of the same line. A Backplane-eCAD (18.x) is newer than every regular pin
+/// (17.x), so against that one nobody who has it was ever offered its next version.
+pub fn line_package(env: &super::ipc::Env) -> Option<&'static Package> {
+    if env.status == "ok" && is_blood_env(env) { blood_package().filter(|_| OFFER_BLOOD) } else { package() }
+}
 /// Info `kicad.update`: `{offer, from, to, reason, mb}` when `p` would update the installed Backplane runtime (`status` ok, `version` an
 /// older build of the same line); None otherwise (stock KiCad, none found, the current one). `caps`: the installed runtime's.
 pub fn update_offer(p: Option<&Package>, status: &str, version: &str, caps: &[String]) -> Option<serde_json::Value> { update_offer_os(p, status, version, caps, this_os()) }
@@ -949,6 +954,8 @@ pub fn update_offer_os(p: Option<&Package>, status: &str, version: &str, caps: &
     // over stock KiCad (which the pane cannot show here): clarify that stock KiCad works for viewing/export and Backplane's patched build installs beside it
     let ver = if version.is_empty() { String::new() } else { format!(" {version}") };
     let reason = if over_stock { format!("Stock KiCad{ver} works for viewing and export. Install Backplane's patched KiCad ({}) alongside it to edit inside Backplane{}, with KiCad's and Backplane's libraries.", p.version, if os == "macos" { " on the Mac" } else { "" }) }
+                 // (the reasons compare regular builds by their capabilities)
+                 else if is_blood_package(p) { format!("Backplane-eCAD {} is available.", p.version) }
                  else { update_reason_os(&have, version, os, to13).unwrap_or_else(|| format!("Backplane KiCad {} is available.", p.version)) };
     let from = if over_stock { format!("stock KiCad {version}").trim().to_string() } else { version.to_string() };
     Some(json!({"offer": true, "stock": over_stock, "from": from, "to": p.version, "reason": reason, "mb": p.size >> 20, "size": size_words(p)}))
@@ -1531,6 +1538,16 @@ mod tests {
         // Strip above the pane NEVER offers 18.0 to a current regular user under either pin
         assert!(update_offer_os(Some(&LINUX), "ok", reg_ver, &[], "linux").is_none());
         assert!(update_offer_os(Some(&LINUX_BLOOD), "ok", reg_ver, &[], "linux").is_none());
+        // Backplane-eCAD 18.6 is offered its own line's pin, which the regular pin never was (17.x is not newer)
+        assert!(update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.18.6", &[], "linux").is_none());
+        let o18 = update_offer_os(Some(&LINUX_BLOOD), "ok", "10.99.0-bp.18.6", &[], "linux").expect("18.6 is offered the pinned eCAD");
+        assert_eq!((o18["to"].as_str(), o18["stock"].as_bool()), (Some(LINUX_BLOOD.version), Some(false)));
+        assert_eq!(o18["reason"], format!("Backplane-eCAD {} is available.", LINUX_BLOOD.version));
+        assert!(update_offer_os(Some(&LINUX_BLOOD), "ok", LINUX_BLOOD.version, &[], "linux").is_none(), "the pinned one is offered nothing");
+        let k186 = Env { cli: parent.join("10.99.0-bp.18.6/bin/blood-kicad-cli").to_string_lossy().into(), status: "ok".into(), version: "10.99.0-bp.18.6".into(), ..Default::default() };
+        assert_eq!(line_package(&k186).map(|p| p.version), blood_package().map(|p| p.version));
+        assert_eq!(line_package(&k17).map(|p| p.version), package().map(|p| p.version));
+        assert!(refusal(&k186.cli, "ok", "10.99.0-bp.18.6", true, false, Some(&LINUX_BLOOD)).is_none(), "and its Update press is taken");
         // Regular 13.6 on regular default offers the pinned regular version in the strip
         assert_eq!(update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.13.6", &[], "linux").unwrap()["to"], reg_ver);
         // A newer regular pin over a runtime that already has every named bp.13 capability still carries a non-empty reason

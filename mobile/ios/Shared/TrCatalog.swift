@@ -3215,9 +3215,9 @@ gpui.kicad.update.missing.admin	KiCad isn't installed. Backplane KiCad {version}
 gpui.kicad.update.install	Install KiCad	KiCad をインストール	Instalar KiCad
 gpui.kicad.update.set.path	Set a path…	パスを設定…	Indicar una ruta…
 gpui.c.kicad.missing.row	Install KiCad above to edit here, or set the path of a KiCad you have.	ここで編集するには上で KiCad をインストールするか、お持ちの KiCad のパスを設定してください。	Instala KiCad arriba para editar aquí, o indica la ruta de un KiCad que tengas.
-gpui.c.kicad.missing.edit	KiCad isn't installed. Press Edit to install it here.	KiCad がインストールされていません。編集を押すとここにインストールできます。	KiCad no está instalado. Pulsa Editar para instalarlo aquí.
+gpui.c.kicad.missing.edit	KiCad isn't installed. Press KiCad above the drawing to install it here.	KiCad がインストールされていません。図の上にある「KiCad」を押すとここにインストールできます。	KiCad no está instalado. Pulsa KiCad encima del dibujo para instalarlo aquí.
 gpui.c.kicad.nowindows	The installed KiCad package works inside Backplane and has no windows of its own. To edit here, press Use Backplane-eCAD in Settings > Labs.	インストール済みの KiCad パッケージは Backplane の中で動作し、独自のウィンドウはありません。ここで編集するには、設定 > Labs で「Backplane-eCAD を使う」を押してください。	El paquete de KiCad instalado funciona dentro de Backplane y no tiene ventanas propias. Para editar aquí, pulsa Usar Backplane-eCAD en Ajustes > Labs.
-gpui.c.kicad.package.other	The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.	インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。上で KiCad を更新してください。更新が表示されない場合は、Backplane を更新してください。	El paquete de KiCad instalado ({version}) no es el que necesita este Backplane. Actualiza KiCad arriba. Si no se ofrece ninguna actualización, actualiza Backplane.
+gpui.c.kicad.package.other	The installed KiCad package ({version}) is not the one this Backplane needs.	インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。	El paquete de KiCad instalado ({version}) no es el que necesita este Backplane.
 gpui.c.gerbers.unread	{file} could not be read: {why}	{file} を読み込めませんでした: {why}	{file} no se pudo leer: {why}
 gpui.c.system.title	System	システム	Sistema
 gpui.c.system.tip	Multi-board system: schematic and 3D assembly	マルチボードシステム：回路図と3Dアセンブリ	Sistema multiplaca: esquema y ensamblaje 3D
@@ -3242,6 +3242,8 @@ gpui.c.system.ondisk	Changed on disk: {file}. Press Cancel, then open the System
 gpui.c.system.newer	{file} has parts that this version of the editor does not know. It is not opened here, because saving would remove them.	{file} には、このバージョンのエディターが対応していない部分があります。保存すると失われるため、ここでは開きません。	{file} tiene partes que esta versión del editor no conoce. No se abre aquí, porque al guardar se perderían.
 gpui.c.system.newer.waiting	{file} was changed by another program and now has parts that this version of the editor does not know. Your unsaved changes are kept, but cannot be saved into it. They come back here once those parts are gone.	{file} は別のプログラムによって変更され、このバージョンのエディターが対応していない部分が含まれるようになりました。未保存の変更は保持されますが、このファイルには保存できません。その部分がなくなると、ここに戻ります。	Otro programa cambió {file}, que ahora tiene partes que esta versión del editor no conoce. Tus cambios sin guardar se conservan, pero no se pueden guardar en él. Vuelven aquí cuando esas partes ya no estén.
 gpui.c.kicad.package.broken	The installed KiCad package could not be loaded: {why}	インストール済みの KiCad パッケージを読み込めませんでした: {why}	No se pudo cargar el paquete de KiCad instalado: {why}
+gpui.c.kicad.package.update	Update KiCad with the button above.	上のボタンで KiCad を更新してください。	Actualiza KiCad con el botón de arriba.
+gpui.c.kicad.package.none	No KiCad update is offered here: update Backplane. Viewer shows the drawing.	ここでは KiCad の更新が提供されていません。Backplane を更新してください。「ビューア」で図を表示できます。	Aquí no se ofrece ninguna actualización de KiCad: actualiza Backplane. Visor muestra el dibujo.
 gpui.c.kicad.package.open	The installed KiCad does not work with this Backplane. Press KiCad above the drawing to see what to do.	インストールされている KiCad はこの Backplane では使えません。図の上にある「KiCad」を押すと対処方法が表示されます。	El KiCad instalado no funciona con este Backplane. Pulsa KiCad encima del dibujo para ver qué hacer.
 gpui.c.kicad.full.screen	Full screen	全画面	Pantalla completa
 gpui.c.kicad.exit.full.screen	Exit full screen	全画面を終了	Salir de pantalla completa
@@ -5401,7 +5403,7 @@ gpui.shell.w.unfold	Unfold	広げる	Desplegar
 gpui.shell.w.fold.to.its.tabs	Fold to its tabs	タブだけにたたむ	Plegar a sus pestañas
 gpui.shell.w.back.among.the.other.panels	Back among the other panels	ほかのパネルの間に戻す	Volver con los demás paneles
 gpui.shell.w.fill.the.window	Fill the window	ウィンドウいっぱいに表示	Llenar la ventana
-gpui.shell.w.kicad.has.this.design.open.in.another	KiCad has this design open in another window. Edit takes it over.	KiCadは別のウィンドウでこの設計を開いています。「編集」でこちらに移せます。	KiCad tiene este diseño abierto en otra ventana. Editar lo trae aquí.
+gpui.shell.w.kicad.has.this.design.open.in.another	KiCad has this design open in another window. Press KiCad to take it over.	KiCadは別のウィンドウでこの設計を開いています。「KiCad」を押すとこちらに移せます。	KiCad tiene este diseño abierto en otra ventana. Pulsa KiCad para traerlo aquí.
 gpui.shell.w.save.all	Save all	すべて保存	Guardar todo
 gpui.shell.w.board.setup.open	Board setup…	基板の設定…	Configuración de la placa…
 gpui.shell.w.schematic.setup.open	Schematic setup…	回路図の設定…	Configuración del esquema…
@@ -9339,7 +9341,7 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
     /// gpui.kicad.update.missing.admin = KiCad isn't installed. Backplane KiCad {version} ({size}) goes into {folder}.
     static func gpui_kicad_update_missing_admin(version: String, size: String, folder: String) -> String { f("gpui.kicad.update.missing.admin", ["version": version, "size": size, "folder": folder]) }
 
-    /// gpui.c.kicad.package.other = The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.
+    /// gpui.c.kicad.package.other = The installed KiCad package ({version}) is not the one this Backplane needs.
     static func gpui_c_kicad_package_other(version: String) -> String { f("gpui.c.kicad.package.other", ["version": version]) }
 
     /// gpui.c.gerbers.unread = {file} could not be read: {why}

@@ -866,6 +866,13 @@ pub fn back_to_viewer(studio: bool, why: ShowBy, info: &Value) -> bool { studio 
 pub fn unasked_trouble(studio: bool, why: ShowBy, trouble: Option<&str>) -> Option<String> {
     (studio && why == ShowBy::Automatic && trouble.is_some()).then(|| crate::i18n::t("gpui.c.kicad.package.open"))
 }
+/// Nothing of KiCad is in the pane, nor coming by itself: its package cannot open the design (`trouble`), or its start failed. Studio then
+/// draws the page as its own, without tools for an editor that is not there, and with Viewer to go back to the drawing. Pure.
+pub fn empty_pane(trouble: bool, info: &Value) -> bool { trouble || try_again(info) }
+/// What the pane says for `trouble`, and what to do: the update above where there is one, else Backplane's own. Pure.
+pub fn trouble_words(trouble: &str, update_above: bool) -> String {
+    format!("{trouble} {}", crate::i18n::t(if update_above { "gpui.c.kicad.package.update" } else { "gpui.c.kicad.package.none" })) // i18n-ok: two sentences of the catalog
+}
 /// Why KiCad did not start, for the line under the viewer (`back_to_viewer`). Pure.
 pub fn failed_words(info: &Value) -> String {
     if no_kicad(info) { no_kicad_words(false) } else if no_windows(info) { crate::i18n::t("gpui.c.kicad.nowindows") } else { waiting_on(info, false, false).unwrap_or_default() }
@@ -922,6 +929,8 @@ pub struct KicadPane {
     pub(super) apart: Vec<&'static str>,
     /// Why the built-in editor could not open this design (`native_trouble`): said in the pane, and KiCad is not asked for.
     pub trouble: Option<String>,
+    /// the KiCad update is offered (or runs) in the row above this pane (ui.rs): `trouble` points there only then
+    pub update_above: bool,
     #[cfg(feature = "kicad-blood")]
     pub(super) blood: Option<Entity<super::kicad_blood_embed::KicadBloodEmbedView>>,
     /// when this pane was made (the first Edit's), its warm hand-over's end (the frame placed + HANDOFF_PAINT), and whether it is over
@@ -1508,7 +1517,7 @@ impl KicadPane {
             let _ = drained_tx.try_send(());
         } }).detach();
         }
-        KicadPane { fit: false, fit_seen: None, fit_looked: None, fit_last: None, fit_run: (None, 0), native, only: None, apart: Vec::new(), trouble: None,
+        KicadPane { fit: false, fit_seen: None, fit_looked: None, fit_last: None, fit_run: (None, 0), native, only: None, apart: Vec::new(), trouble: None, update_above: false,
             #[cfg(feature = "kicad-blood")]
             blood: None,
             born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, pressed: 0, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
@@ -2700,6 +2709,8 @@ impl KicadPane {
         }
     }
     /// Whether this pane holds a container but no KiCad of the project is in it (`adrift`).
+    /// `empty_pane` of this pane.
+    pub fn is_empty(&self) -> bool { empty_pane(self.trouble.is_some(), &self.info) }
     pub fn is_adrift(&self) -> bool { self.only.is_none() && adrift(self.container, &self.info, &crate::hub::cid()) }
     pub fn reattach(&mut self) {
         if self.only.is_some() { return }
@@ -3247,7 +3258,7 @@ impl Render for KicadPane {
         if let Some(words) = self.trouble.clone() {
             let c = |n: &str| crate::theme::color(self.light, n);
             return crate::ui::with_rect(div().id("kicad-pane"), || "kicad:pane".to_string()).size_full().relative().bg(c("panel")).px_6().flex().items_center().justify_center()
-                .child(crate::ui::with_rect(div().id("kicad-trouble"), || "kicad:trouble".to_string()).max_w(px(460.)).text_center().text_color(c("faint")).child(words));
+                .child(crate::ui::with_rect(div().id("kicad-trouble"), || "kicad:trouble".to_string()).max_w(px(460.)).text_center().text_color(c("dim")).child(trouble_words(&words, self.update_above)));
         }
         self.decide(window, cx);
         let light = self.light; let c = |n: &str| crate::theme::color(light, n);
@@ -3931,12 +3942,19 @@ mod tests {
         for i in [json!({"state": "starting"}), json!({"state": "ready"}), json!({"state": "closed_unexpectedly"}), json!({"state": "failed", "lock_ask": {"file": "a", "holder": "b"}}), Value::Null] { assert!(!back_to_viewer(true, Automatic, &i), "{i}"); }
     }
     #[test] fn a_package_that_cannot_open_the_design_leaves_the_drawing_until_edit() {
-        use super::{unasked_trouble, ShowBy::{Automatic, Deliberate}};
+        use super::{empty_pane, trouble_words, unasked_trouble, ShowBy::{Automatic, Deliberate}};
         let other = Some("The installed KiCad package (18.6) is not the one this Backplane needs.");
         assert!(unasked_trouble(true, Automatic, other).is_some_and(|w| !w.is_empty() && w != "gpui.c.kicad.package.open"));
         assert_eq!(unasked_trouble(true, Deliberate, other), None, "the person's Edit has the pane, with the words and the update row");
         assert_eq!(unasked_trouble(false, Automatic, other), None, "Classic is as it was");
         assert_eq!(unasked_trouble(true, Automatic, None), None);
+        let (above, none) = (trouble_words("It is 18.6.", true), trouble_words("It is 18.6.", false));
+        assert!(above.starts_with("It is 18.6. ") && none.starts_with("It is 18.6. ") && above != none && !above.contains("gpui.") && !none.contains("gpui."), "{above} / {none}");
+        assert!(none.contains("Backplane") && !none.contains("above"), "nothing is above: {none}");
+        for (trouble, info, empty) in [(true, Value::Null, true), (false, json!({"state": "failed", "reason": "KiCad was not found"}), true), (false, json!({"state": "starting"}), false),
+            (false, json!({"state": "ready"}), false), (false, Value::Null, false), (false, json!({"state": "failed", "lock_ask": {"file": "a", "holder": "b"}}), false)] {
+            assert_eq!(empty_pane(trouble, &info), empty, "{trouble} {info}");
+        }
     }
     #[test] fn an_early_edit_press_waits_for_the_viewer_then_edits() {
         use std::time::Duration;
