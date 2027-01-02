@@ -30,7 +30,7 @@ on:
         type: boolean
         default: false
       platforms:
-        description: "Targets to build: all (default), linux (linux-x64 + linux-arm64), or linux-x64"
+        description: "Targets to build: all (default), linux (linux-x64 + linux-arm64), linux-x64, or windows-x64 (the package alone: nothing signed or smoked after it)"
         type: choice
         default: all
         options:
@@ -61,7 +61,7 @@ jobs:
       matrix:
         # the Linux runners are ubuntu 22.04 containers, so the archives run on older glibc (2.35).
         # platforms=linux or linux-x64 skips darwin-arm64 and windows-x64 for fast Cloud Hub nightlies.
-        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64"},{"target":"linux-arm64"}]' || '[{"target":"linux-x64"},{"target":"linux-arm64"},{"target":"darwin-arm64"},{"target":"windows-x64"}]') }}
+        include: ${{ fromJSON(inputs.platforms == 'windows-x64' && '[{"target":"windows-x64"}]' || inputs.platforms == 'linux-x64' && '[{"target":"linux-x64"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64"},{"target":"linux-arm64"}]' || '[{"target":"linux-x64"},{"target":"linux-arm64"},{"target":"darwin-arm64"},{"target":"windows-x64"}]') }}
     name: build ${{ matrix.target }}
     # Our machines, for a tag, a nightly and a dry run alike; never GitHub's, and no job falls back to them (docs/release-runners.md). Each label is one
     # always-on release runner, whose guard (scripts/runner-guard.sh, .ps1) refuses every job outside its roles, a pull request first. A RELEASE_*_RUNNER
