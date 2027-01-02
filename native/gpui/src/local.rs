@@ -63,6 +63,10 @@ pub struct Local {
     /// Backplane's own editor interface around KiCad's canvas (screens/shell.rs) instead of the Classic window; the theme it was turned on
     /// over, given back when it is turned off ("": none kept)
     pub editor_shell: bool, pub shell_was: Vec<String>,
+    /// Studio or Classic was chosen in Settings: without that the app opens in Studio (`first_studio`)
+    pub shell_said: bool,
+    /// Studio came by itself and the theme was never chosen: Workbench is put on once the hub has said that it is dark (`first_theme`)
+    #[serde(skip)] pub theme_waits: bool, // i18n-ok: serde
     /// the splash screen when the app starts in Studio (screens/splash.rs)
     pub splash: bool,
     /// what the person changed about a theme in the Theme panel, by the theme's id (theme.rs)
@@ -71,7 +75,7 @@ pub struct Local {
     pub dock: String,
 }
 impl Default for Local {
-    fn default() -> Self { Local { tweaks: BTreeMap::new(), dock: String::new(), editor_shell: false, splash: true, shell_was: Vec::new(), diff_mode: String::new(), mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), accent: String::new(), app_icon: "auto".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), board_3d: "regular".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, editor: String::new(), notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new(), editor_windows: Default::default() } }
+    fn default() -> Self { Local { tweaks: BTreeMap::new(), dock: String::new(), editor_shell: false, shell_said: false, theme_waits: false, splash: true, shell_was: Vec::new(), diff_mode: String::new(), mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), accent: String::new(), app_icon: "auto".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), board_3d: "regular".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, editor: String::new(), notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new(), editor_windows: Default::default() } }
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -127,8 +131,20 @@ impl Local {
         l.shortcuts.retain(|a, k| crate::keys::rebindable(a) && crate::keys::storable(a, k));
         l
     }
+    /// Studio for who never said which interface they want. A theme they chose stays; the plain one gives way in `first_theme`.
+    fn first_studio(mut self) -> Local {
+        if self.shell_said || self.editor_shell { return self }
+        self.editor_shell = true; self.shell_was = vec![self.theme.clone()]; self.theme_waits = self.theme == "hub" && !self.tweaks.contains_key("hub"); self
+    }
+    /// The hub's own light or dark is known: Workbench, which is dark, for the plain theme on a dark hub; who has the hub light keeps it light. True when it changed.
+    pub fn first_theme(&mut self, hub_light: bool) -> bool {
+        if !std::mem::take(&mut self.theme_waits) || hub_light || self.theme != "hub" { return false }
+        self.theme = "cockpit".into(); true
+    }
+    /// A fresh install's settings, which Settings compares this device's with.
+    pub fn fresh() -> Local { let mut l = Local::default().first_studio(); l.first_theme(false); l }
     /// What the app starts with; the language, 3D renderer, and desktop notifications toggle in force are set from it here, once.
-    pub fn load() -> Local { let l = path().map(|p| { let l = Local::read(&p); known().entry(p).or_insert_with(|| fields(&l)); l }).unwrap_or_default(); crate::i18n::set_choice(&l.lang); crate::viewers::solid::set_renderer_choice(&l.solid_renderer); crate::screens::desk::set_enabled(l.notifications); l }
+    pub fn load() -> Local { let l = path().map(|p| { let l = Local::read(&p); known().entry(p).or_insert_with(|| fields(&l)); l }).unwrap_or_default().first_studio(); crate::i18n::set_choice(&l.lang); crate::viewers::solid::set_renderer_choice(&l.solid_renderer); crate::screens::desk::set_enabled(l.notifications); l }
     /// Written soon, off the window's thread (screens/small_files.rs); a failure is said once on stderr and changes nothing else.
     pub fn save(&self) { if let Some(p) = path() { self.save_soon(p); } }
     fn save_soon(&self, p: PathBuf) { let l = self.clone(); crate::screens::small_files::soon(&p.clone(), move || l.save_to(&p)); }
@@ -157,7 +173,7 @@ impl Local {
     pub fn set(&mut self, name: &str, value: &str) -> bool {
         match name {
             "lang" if crate::i18n::CHOICES.iter().any(|(k, _)| *k == value) => self.lang = value.into(),
-            "theme" if crate::theme::known(value) => self.theme = value.into(),
+            "theme" if crate::theme::known(value) => { self.theme = value.into(); self.theme_waits = false; }
             "accent" if crate::theme::known_accent(value) => {
                 self.accent = value.into();
                 // Clear any per-theme accent tweak so the chosen accent takes effect immediately.
@@ -188,7 +204,7 @@ impl Local {
                 let on = value == "on";
                 if on && !self.editor_shell { self.shell_was = vec![self.theme.clone()]; self.theme = "cockpit".into(); }
                 if !on && self.editor_shell { if let Some(t) = self.shell_was.first() { if self.theme == "cockpit" { self.theme = t.clone(); } } self.shell_was.clear(); }
-                self.editor_shell = on;
+                self.editor_shell = on; self.shell_said = true; self.theme_waits = false;
             }
             "sidebar-width" => self.sidebar_px = step(self.sidebar_px, if value == "-" { -1 } else { 1 }, SIDEBAR_PX),
             "sidebar-open" => self.sidebar_open = value == "on",
@@ -247,6 +263,22 @@ pub fn save_before_effect<T>(state: &mut T, mut save: impl FnMut(&T) -> bool, ef
 mod tests {
     use super::*;
     fn tmp(n: &str) -> crate::tmp::TempFile { crate::tmp::file(&format!("local-{n}"), "local.json") }
+    #[test]
+    fn studio_comes_by_itself_only_to_who_never_chose() {
+        let start = |json: &str| serde_json::from_str::<Local>(json).unwrap().first_studio();
+        // never chose anything: Studio, in Workbench on a dark hub and as light as before on a light one
+        let mut a = start("{}"); assert!(a.editor_shell && !a.first_theme(true)); assert_eq!(a.theme, "hub"); assert!(!a.first_theme(false), "asked once");
+        let mut a = start("{}"); assert!(a.first_theme(false)); assert_eq!(a.theme, "cockpit");
+        // back to Classic gives the theme back, and it stays Classic at the next start
+        assert!(a.set("editor-shell", "off")); assert_eq!((a.editor_shell, a.theme.as_str()), (false, "hub"));
+        let again = start(&serde_json::to_string(&a).unwrap()); assert!(!again.editor_shell); assert_eq!(again.theme, "hub");
+        // a theme that was chosen stays, and so does one chosen before the hub was heard from
+        let mut w = start(r#"{"theme":"warm"}"#); assert!(w.editor_shell && !w.first_theme(false)); assert_eq!(w.theme, "warm");
+        let mut h = start("{}"); assert!(h.set("theme", "hub")); assert!(!h.first_theme(false)); assert_eq!(h.theme, "hub");
+        // Studio that was on already is left as it is
+        let s = start(r#"{"editor_shell":true,"theme":"night","shell_was":["dark"]}"#); assert_eq!((s.theme.as_str(), s.shell_was, s.theme_waits), ("night", vec!["dark".to_string()], false));
+        let f = Local::fresh(); assert!(f.editor_shell); assert_eq!(f.theme, "cockpit");
+    }
     #[test]
     fn save_before_effect_counts_and_retries_a_failed_write() {
         let dir = tempfile::tempdir().unwrap();
