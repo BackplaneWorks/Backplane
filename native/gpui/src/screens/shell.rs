@@ -60,6 +60,8 @@ pub struct Shell {
     digests: HashMap<String, String>,
     /// the page `error` was said on: it goes with it
     error_on: String,
+    /// why KiCad is not on a page that stays on the viewer: said there again whenever the person comes back to it
+    why_not: HashMap<String, String>,
     /// where the pointer is on the canvas, the grid and the like, as KiCad says it; "" for nothing. Written from outside, on change only
     pub status_coords: String,
 }
@@ -90,9 +92,13 @@ impl Shell {
         key.ends_with(&self.digest) && !self.digest.is_empty()
     }
     /// The person's own Edit on `page`: KiCad is theirs again there.
-    pub fn edit_asked(&mut self, page: &str) { self.viewer.remove(page); self.auto.remove(page); self.left_at = None; self.error.clear(); }
-    /// The window is on `page` now: what was said of another page is over.
-    fn on_page(&mut self, page: String) { if self.error_on != page { self.error_on = page; self.error.clear(); } }
+    pub fn edit_asked(&mut self, page: &str) { self.viewer.remove(page); self.auto.remove(page); self.why_not.remove(page); self.left_at = None; self.error.clear(); }
+    /// The window is on `page` now: what was said of another page is over, and what stands of this one is said.
+    fn on_page(&mut self, page: String) { if self.error_on != page { self.error = self.why_not.get(&page).cloned().unwrap_or_default(); self.error_on = page; } }
+    /// `page` stays without KiCad, because of `why`.
+    fn without(&mut self, page: String, why: String) { self.why_not.insert(page.clone(), why.clone()); self.error_on = page; self.error = why; }
+    /// The person put the line away.
+    fn hushed(&mut self) { self.error.clear(); self.why_not.remove(&self.error_on); }
     fn wish(&mut self, k: &str, v: Value) { let mut w = self.want.take().map_or(json!({}), |(w, _)| w); w[k] = v; self.want = Some((w, Instant::now())); }
     fn digest_of(&self, project: &str) -> Option<String> { self.digests.get(project).or_else(|| self.digests.iter().find(|(p, _)| same_design(p, project)).map(|(_, d)| d)).cloned() }
     fn parts_of(&self, kind: &str) -> Option<std::rc::Rc<Outline>> { self.parts.get(kind).map(|(_, v)| v.clone()) }
@@ -250,10 +256,10 @@ fn back_to_canvas(app: &mut Backplane, cx: &mut Context<Backplane>) { if app.scr
 pub fn refused(app: &mut Backplane, held: bool) {
     if !app.screens.shell.on { return }
     let k = page_key(app); app.screens.shell.viewer.insert(k);
-    if held { app.screens.shell.error = trs("KiCad has this design open in another window. Press KiCad to take it over."); }
+    if held { let k = page_key(app); app.screens.shell.without(k, trs("KiCad has this design open in another window. Press KiCad to take it over.")); }
 }
 /// KiCad, opened here unasked, did not start: this page stays on the viewer, with `why` in the line under it, until the person presses Edit.
-pub fn gave_up(app: &mut Backplane, why: String) { refused(app, false); app.screens.shell.error = why; }
+pub fn gave_up(app: &mut Backplane, why: String) { refused(app, false); let k = page_key(app); app.screens.shell.without(k, why); }
 fn page_key(app: &Backplane) -> String { page_of(&app.data["thread"]) }
 /// A thread's page as the interface remembers it.
 pub fn page_of(t: &Value) -> String { format!("{}|{}", t["id"].as_str().unwrap_or(""), super::viewer::shown_key(&t["viewer"])) }
@@ -1101,7 +1107,7 @@ fn stage_status(app: &mut Backplane, l: &Look, k: &str, st: &Value, page_w: f32,
     let keys: &[(&str, &str)] = match k { "PCB" => &[("M", "Move"), ("R", "Rotate"), ("X", "Route"), ("F", "Flip"), ("V", "Via"), ("E", "Properties")], "SCH" => &[("M", "Move"), ("R", "Rotate"), ("W", "Wire"), ("A", "Symbol"), ("L", "Label"), ("E", "Properties")], _ => &[] }; // i18n-ok: drawn through trs
     for (key, what) in &keys[..keys.len().min(status_key_count(page_w))] { row = row.child(div().flex_none().flex().items_center().gap(px(5.)).child(div().px(px(5.)).py(px(1.)).bg(l.c("raise")).rounded(l.r(3.)).text_color(l.c("text")).font_weight(FontWeight::BOLD).child(*key)).child(trs(what))); }
     if !app.screens.shell.error.is_empty() { row = row.child(with_rect(div().id("shell-error"), || "shell:error".into()).min_w_0().h(l.h(19.)).px(px(7.)).flex().items_center().gap(px(6.)).rounded(l.r(2.)).bg(l.c("bad").opacity(0.16)).border_1().border_color(l.c("bad").opacity(0.5)).cursor_pointer().text_color(l.c("bad"))
-        .child(one_line(app.screens.shell.error.clone())).child(l.ic("x", 11., "bad")).on_click(cx.listener(|this, _, _, cx| { this.screens.shell.error.clear(); cx.notify(); }))); }
+        .child(one_line(app.screens.shell.error.clone())).child(l.ic("x", 11., "bad")).on_click(cx.listener(|this, _, _, cx| { this.screens.shell.hushed(); cx.notify(); }))); }
     if let Some(p) = pane(app).filter(|_| app.screens.shell.kicad) {
         let job = p.read(cx).jobs.first().and_then(|j| j["title"].as_str().map(str::to_string));
         if let Some(t) = job { row = row.child(one_line(trs(&t)).text_color(l.c("accent"))); }
@@ -1774,6 +1780,11 @@ mod tests {
         let mut s = Shell::default(); s.on_page("t1|board".into()); s.error = "no".into();
         s.on_page("t1|board".into()); assert_eq!(s.error, "no", "the page stays, so does the line");
         s.on_page("t1|3d".into()); assert!(s.error.is_empty(), "another page");
+        // why KiCad is not on a page stands until the person puts it away or asks for KiCad there
+        s.on_page("t1|board".into()); assert!(s.error.is_empty()); s.without("t1|board".into(), "not installed".into());
+        s.on_page("t1|3d".into()); assert!(s.error.is_empty()); s.on_page("t1|board".into()); assert_eq!(s.error, "not installed");
+        s.hushed(); s.on_page("t1|3d".into()); s.on_page("t1|board".into()); assert!(s.error.is_empty(), "put away");
+        s.without("t1|board".into(), "no".into()); s.edit_asked("t1|board"); s.on_page("t1|3d".into()); s.on_page("t1|board".into()); assert!(s.error.is_empty(), "asked for again");
     }
     #[test] fn the_shelf_stands_while_the_state_is_on_its_way() {
         let s = Shell { kicad: true, digest: "new".into(), ..Default::default() }; assert!(s.state()["kind"].is_null());
