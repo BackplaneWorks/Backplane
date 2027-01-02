@@ -3,6 +3,10 @@
 /// Files of a bot, each with its own content.
 fn fill(two: &Two, n: usize, size: usize) { for i in 0..n { put_file(&two.a.home, &format!("bots/b-bub/deep/f{i}.bin"), &vec![i as u8; size]) } }
 fn put_file(home: &Path, rel: &str, b: &[u8]) { let p = home.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, b).unwrap() }
+/// The vault is one for all tests of this process: those that call a receiver under the same link, or look at its secrets, go one after another, each with the
+/// vault of its own receiver (`open_there`).
+fn vault_alone() -> impl Drop { std::env::set_var("BACKPLANE_VAULT_KEYRING", "file"); tokio::task::block_in_place(|| crate::settings::vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())) }
+fn open_there(two: &Two) { crate::settings::vault::open(&two.b.home); }
 /// What the second hub calls the first.
 fn link_there(two: &Two) -> String { two.b.hub.far_machines()[0].0.clone() }
 /// A file as it waits there before the move is finished.
@@ -144,7 +148,7 @@ const BUSY: &str = "relay bridge rate limit exceeded";
 fn b64(x: &[u8]) -> String { use base64::Engine as _; base64::engine::general_purpose::STANDARD.encode(x) }
 async fn bring(h: &Arc<Hub>, rel: &str, b: &[u8]) { let r = serve(h, "L", "home.file", &json!({"root":"home","rel":rel,"off":0,"b64":b64(b)})).await; assert_eq!(r["ok"], true, "{r}") }
 #[tokio::test(flavor = "multi_thread")] async fn what_a_lost_sender_brought_is_not_kept_for_ever() {
-    let two = Two::new("sweep").await; let (b, home) = (&two.b.hub, &two.b.home);
+    let _vault = vault_alone(); let two = Two::new("sweep").await; open_there(&two); let (b, home) = (&two.b.hub, &two.b.home);
     for f in ["mail/x.txt", "secrets/hooks/h1"] { bring(b, f, b"abc").await }
     let has = |f: &str| waits_there(&two, &format!("home/{f}")).is_some();
     homecopy::sweep(b, now_s() + 3600); assert!(has("mail/x.txt") && has("secrets/hooks/h1"));
@@ -158,7 +162,7 @@ async fn bring(h: &Arc<Hub>, rel: &str, b: &[u8]) { let r = serve(h, "L", "home.
 }
 /// A file there with the same name: as it was while the move goes, after a cancel, and after a finish that did not hold; wherever that was cut off.
 #[tokio::test(flavor = "multi_thread")] async fn a_file_that_was_there_before_comes_back_from_every_point_of_a_move() {
-    let two = Two::new("before").await; let (b, home) = (&two.b.hub, &two.b.home); let at = |f: &str| std::fs::read(home.join(f)).ok();
+    let _vault = vault_alone(); let two = Two::new("before").await; open_there(&two); let (b, home) = (&two.b.hub, &two.b.home); let at = |f: &str| std::fs::read(home.join(f)).ok();
     for f in ["mail/a", "mail/b", "secrets/hooks/h"] { put_file(home, f, b"own") }
     let fill = async || { for f in ["mail/a", "mail/b", "secrets/hooks/h", "mail/new/c"] { bring(b, f, b"moved").await } };
     let own = |w: &str| { for f in ["mail/a", "mail/b", "secrets/hooks/h"] { assert_eq!(at(f).as_deref(), Some(&b"own"[..]), "{w}: {f}") } assert!(!home.join("mail/new").exists(), "{w}") };
@@ -201,7 +205,7 @@ async fn bring(h: &Arc<Hub>, rel: &str, b: &[u8]) { let r = serve(h, "L", "home.
 }
 /// A call of this very move whose answer was lost, and that arrives once more after the ones that followed it.
 #[tokio::test(flavor = "multi_thread")] async fn a_late_repeat_within_a_move_changes_nothing() {
-    let two = Two::new("again").await; let (b, home) = (&two.b.hub, &two.b.home); for f in ["mail/a", "mail/b"] { put_file(home, f, b"own") }
+    let _vault = vault_alone(); let two = Two::new("again").await; open_there(&two); let (b, home) = (&two.b.hub, &two.b.home); for f in ["mail/a", "mail/b"] { put_file(home, f, b"own") }
     let say = async |m: &str, mut p: Value| { p["of"] = json!("mv"); let r = serve(b, "L", m, &p).await; assert_eq!(r["ok"], true, "{m}: {r}") };
     let begin = json!({"begin": true, "fresh": true, "seq": 1}); let piece = |seq: u64, rel: &str, off: u64, t: &str| json!({"root":"home","rel":rel,"off":off,"b64":b64(t.as_bytes()),"seq":seq});
     say("home.have", begin.clone()).await;
@@ -248,7 +252,7 @@ async fn bring(h: &Arc<Hub>, rel: &str, b: &[u8]) { let r = serve(h, "L", "home.
 }
 /// A sender from before this names no move and never says that one holds: its next move brings all it has, and a late piece of it is no harm.
 #[tokio::test(flavor = "multi_thread")] async fn two_moves_of_an_older_sender_one_after_the_other() {
-    let two = Two::new("older").await; let (b, home) = (&two.b.hub, &two.b.home); let at = |f: &str| std::fs::read(home.join(f)).unwrap();
+    let _vault = vault_alone(); let two = Two::new("older").await; open_there(&two); let (b, home) = (&two.b.hub, &two.b.home); let at = |f: &str| std::fs::read(home.join(f)).unwrap();
     for (n, t) in [(1, b"one"), (2, b"two")] { for f in ["mail/a", "mail/b"] { bring(b, f, t).await } homecopy::place(b, "L", "", n).unwrap(); assert_eq!((at("mail/a"), at("mail/b")), (t.to_vec(), t.to_vec())); }
     homecopy::take_back(b, "L", 2).unwrap(); assert_eq!(at("mail/a"), b"one", "back to what the move before brought");
     bring(b, "mail/d", b"new").await; homecopy::place(b, "L", "", 3).unwrap(); bring(b, "mail/d", b"new").await; homecopy::take_back(b, "L", 3).unwrap(); assert!(!home.join("mail/d").exists());
@@ -257,7 +261,7 @@ async fn bring(h: &Arc<Hub>, rel: &str, b: &[u8]) { let r = serve(h, "L", "home.
 }
 /// A folder or a link where a file is to go stays what it is, and the move says so at once.
 #[tokio::test(flavor = "multi_thread")] async fn a_folder_in_the_place_of_a_file_is_not_touched() {
-    let two = Two::new("folder").await; let (b, home) = (&two.b.hub, &two.b.home); put_file(home, "mail/box/inside", b"own");
+    let _vault = vault_alone(); let two = Two::new("folder").await; open_there(&two); let (b, home) = (&two.b.hub, &two.b.home); put_file(home, "mail/box/inside", b"own");
     let send = async |rel: &str| serve(b, "L", "home.file", &json!({"root":"home","rel":rel,"off":0,"b64":b64(b"moved")})).await;
     let r = send("mail/box").await; assert_eq!(r["ok"], false, "{r}"); #[cfg(unix)] { std::os::unix::fs::symlink(home.join("mail/box"), home.join("mail/link")).unwrap(); assert_eq!(send("mail/link").await["ok"], false); }
     // and one that comes up after the file went
@@ -284,7 +288,7 @@ async fn bring(h: &Arc<Hub>, rel: &str, b: &[u8]) { let r = serve(h, "L", "home.
 }
 /// A lease term that was taken back is refused, also by a finish that waited for its turn meanwhile.
 #[tokio::test(flavor = "multi_thread")] async fn a_finish_that_waited_while_its_move_was_taken_back_is_refused() {
-    let two = Two::new("turns").await; let b = two.b.hub.clone(); bring(&b, "mail/z", b"moved").await;
+    let _vault = vault_alone(); let two = Two::new("turns").await; open_there(&two); let b = two.b.hub.clone(); bring(&b, "mail/z", b"moved").await;
     let g = b.home_move.ownership.lock().await; let (x, y) = (b.clone(), b.clone());
     let retire = tokio::spawn(async move { serve(&x, "L", "home.retire", &json!({"retire": [], "uid": "u-cut", "leaseTerm": 9, "of": "mv"})).await }); tokio::time::sleep(Duration::from_millis(200)).await;
     let finish = tokio::spawn(async move { serve(&y, "L", "home.finish", &json!({"revive": [{"$":"BotSet","id":"b-bub","name":"Bub","thread":"t-bub","at":9}, {"$":"UberSet","bot":"b-bub","uid":"u-cut","at":9}], "leaseTerm": 9, "reclaimEpoch": 0, "of": "mv"})).await }); tokio::time::sleep(Duration::from_millis(200)).await;
