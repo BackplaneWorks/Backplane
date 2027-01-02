@@ -192,9 +192,12 @@ mod tests {
     }
 
     #[test]
-    fn every_screen_fits_at_every_monitor_and_text_size() {
-        let tmp = crate::tmp::dir("size-matrix");
-        let kids: Vec<_> = (0..SHARDS).map(|i| child("screens::size_matrix::tests::shard", &tmp.join(format!("home-{i}")))
+    fn every_screen_fits_at_every_monitor_and_text_size() { every_screen_fits(false) }
+    #[test]
+    fn every_screen_fits_in_studio() { every_screen_fits(true) }
+    fn every_screen_fits(studio: bool) {
+        let tmp = crate::tmp::dir(if studio { "size-matrix-studio" } else { "size-matrix" });
+        let kids: Vec<_> = (0..SHARDS).map(|i| child_in("screens::size_matrix::tests::shard", &tmp.join(format!("home-{i}")), studio)
             .env("BP_SIZE_SHARD", i.to_string()).env("BP_SIZE_OUT", tmp.join(format!("{i}.jsonl"))).spawn().unwrap()).collect();
         let mut frames = Vec::new();
         for (i, k) in kids.into_iter().enumerate() {
@@ -205,8 +208,8 @@ mod tests {
         }
         let all = tmp.join("frames.jsonl");
         std::fs::write(&all, &frames).unwrap();
-        if let Some(d) = std::env::var_os("BP_SIZE_MATRIX_KEEP") { std::fs::write(Path::new(&d).join("frames.jsonl"), &frames).unwrap(); }
-        let o = Command::new("python3").arg("-I").arg(layout().join("check.py")).arg("--judge").arg(&all).output().expect("python3");
+        if let Some(d) = std::env::var_os("BP_SIZE_MATRIX_KEEP") { std::fs::write(Path::new(&d).join(if studio { "frames-studio.jsonl" } else { "frames.jsonl" }), &frames).unwrap(); }
+        let o = Command::new("python3").arg("-I").arg(layout().join("check.py")).arg(if studio { "--judge-studio" } else { "--judge" }).arg(&all).output().expect("python3");
         assert!(o.status.success(), "layout findings (docs/e2e/SIZES.md):\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     }
 }

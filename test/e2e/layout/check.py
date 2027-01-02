@@ -14,6 +14,7 @@ Rules (a finding is {rule, scenario, text, detail}):
   bubble-w   a message's bubble is wider than its cap (640 px)
 `python3 check.py --judge FRAMES.jsonl` judges frames the merge gate drew without a window (native/gpui/src/screens/size_matrix.rs): a line is
 {"at": "1280x720 at 125%", "name": scenario, "frame": {..}}; the widths a scenario asks for come from scenarios.json. Exit 1 on a finding.
+`--judge-studio` judges the same screens drawn in Studio, where Classic's own boxes (STUDIO) are others and its tool row must always be there.
 """
 import json, os, sys
 
@@ -104,7 +105,9 @@ def split_known(findings, known):
     return new, old
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-def judge(path):
+# Classic's boxes that Studio has not got, and what stands there instead
+STUDIO = {'hist-bar': 'shell-design', 'side-strip': 'shell-design'}
+def judge(path, studio=False):
     """the merge gate's frames: every finding not in known.json, one line for each distinct one with where it was seen"""
     scens = {s['name']: s for s in json.load(open(os.path.join(HERE, 'scenarios.json')))['scenarios']}
     # The headless gate builds these frames from the recorded pictures.
@@ -118,6 +121,7 @@ def judge(path):
         # the e2e's to say, `gate_present` this gate's own
         scen = {k: v for k, v in scens.get(r['name'], {}).items() if k in ('min_w', 'no_hscroll', 'present', 'text')}
         scen['present'] = scen.get('present', []) + scens.get(r['name'], {}).get('gate_present', [])
+        if studio: scen['present'] = [STUDIO.get(p, p) for p in scen['present']] + ['shell-tools']
         if r['name'] not in scens: seen.setdefault(('missing', r['name']), []).append((r['name'], r['at'], 'no scenario of this name'))
         for f in split_known(check(r['frame'], dict(scen, name=r['name'])), known)[0]:
             seen.setdefault((f['rule'], norm(f['text'])), []).append((r['name'], r['at'], f['detail']))
@@ -129,7 +133,7 @@ def judge(path):
     return 1 if seen or not n else 0
 
 if __name__ == '__main__':
-    if sys.argv[1:2] == ['--judge']: sys.exit(judge(sys.argv[2]))
+    if sys.argv[1:2] in (['--judge'], ['--judge-studio']): sys.exit(judge(sys.argv[2], sys.argv[1] == '--judge-studio'))
     T = lambda s, b, mask=None: {'k': 't', 's': s, 'b': b, 'el': b, 'mask': mask or [0, 0, 1000, 700]}
     ok = {'win': [1000, 700], 'recs': [T('AGENT', [10, 10, 50, 14]), T('MODEL', [300, 10, 50, 14]), {'k': 'd', 'id': 'picker', 'b': [5, 5, 900, 300], 'mask': [0, 0, 1000, 700]}]}
     assert not check(ok, {'onscreen': ['picker']})
