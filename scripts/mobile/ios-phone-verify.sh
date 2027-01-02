@@ -214,6 +214,37 @@ if [ "$MODE" = physical ]; then
   . ./signing.env
   : "${TEAM_ID:?signing.env must set TEAM_ID}"
   : "${BUNDLE_ID:=dev.backplane.works}"
+  # Dedicated test bundle ID so a Debug test build never shares the TestFlight bundle ID or its pairings.
+  VERIFY_BUNDLE_ID="$BUNDLE_ID.verify"
+
+  # Ironclad fail-closed app guard: list installed apps via devicectl JSON; refuse if the list
+  # cannot be read or if BUNDLE_ID (TestFlight/existing app) is installed. No override flag; never uninstalls.
+  check_phone_apps_safe() {
+    af=$(mktemp /tmp/bp-apps.XXXXXX.json)
+    if ! xcrun devicectl device info apps --device "$UDID" --json-output "$af" >/dev/null 2>&1; then
+      rm -f "$af"
+      echo "REFUSED: cannot read installed apps on $UDID; refusing physical run to protect existing apps/pairings" >&2
+      exit 4
+    fi
+    python3 - "$af" "$BUNDLE_ID" <<'PY' || { rm -f "$af"; exit 4; }
+import json, sys
+data = json.load(open(sys.argv[1]))
+prod = sys.argv[2]
+apps = data.get("result", {}).get("apps")
+if not isinstance(apps, list):
+    print("REFUSED: devicectl apps JSON missing result.apps list", file=sys.stderr)
+    sys.exit(4)
+for app in apps:
+    bid = app.get("bundleIdentifier") or ""
+    if bid == prod:
+        print(f"REFUSED: {prod} is installed on this phone (existing/TestFlight app); refusing to run", file=sys.stderr)
+        sys.exit(4)
+PY
+    rm -f "$af"
+  }
+
+  # Check 1: before building.
+  check_phone_apps_safe
 
   if [ "$SKIP_BUILD" != 1 ]; then
     if [ "${SKIP_SOLIDCRAFT_WEB_BUNDLE:-0}" != 1 ]; then
@@ -221,10 +252,12 @@ if [ "$MODE" = physical ]; then
     fi
     xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
       -destination "platform=iOS,id=$UDID" -derivedDataPath build/dd -allowProvisioningUpdates \
-      DEVELOPMENT_TEAM="$TEAM_ID" BASE_BUNDLE_ID="$BUNDLE_ID" \
+      DEVELOPMENT_TEAM="$TEAM_ID" BASE_BUNDLE_ID="$VERIFY_BUNDLE_ID" \
       MARKETING_VERSION="${MARKETING_VERSION:-0.18.0}" \
       SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" build \
       > "$OUT/app-build.log" 2>&1 || { tail -40 "$OUT/app-build.log" >&2; exit 1; }
+    # Check 2: again right before installing.
+    check_phone_apps_safe
     xcrun devicectl device install app --device "$UDID" build/dd/Build/Products/Debug-iphoneos/Backplane.app \
       >> "$OUT/app-build.log" 2>&1 || { tail -40 "$OUT/app-build.log" >&2; exit 1; }
   fi
@@ -234,15 +267,15 @@ if [ "$MODE" = physical ]; then
     -project E2E.xcodeproj -scheme BackplaneE2E -sdk iphoneos \
     -destination "platform=iOS,id=$UDID" -derivedDataPath "$DD" \
     CODE_SIGNING_ALLOWED=YES CODE_SIGN_STYLE=Automatic \
-    DEVELOPMENT_TEAM="$TEAM_ID" PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID.e2e" \
+    DEVELOPMENT_TEAM="$TEAM_ID" PRODUCT_BUNDLE_IDENTIFIER="$VERIFY_BUNDLE_ID.e2e" \
     -allowProvisioningUpdates > "$OUT/e2e-build.log" 2>&1 || { tail -40 "$OUT/e2e-build.log" >&2; exit 1; }
 
   rc=0
   for fn in $TESTS; do
-    echo "=== [PHYSICAL] running $fn on $UDID ==="
+    echo "=== [PHYSICAL] running $fn on $UDID ($VERIFY_BUNDLE_ID) ==="
     TEST_RUNNER_TARGET_KIND=physical \
     TEST_RUNNER_TARGET_DEVICE="$DEV_MODEL" \
-    TEST_RUNNER_APP_ID="$BUNDLE_ID" \
+    TEST_RUNNER_APP_ID="$VERIFY_BUNDLE_ID" \
     TEST_RUNNER_HUB_HOST="$HUB_HOST" \
     TEST_RUNNER_HUB_PORT="$HUB_PORT" \
     TEST_RUNNER_HUB_TOKEN_FILE="$HOME/$D/token" \
@@ -253,7 +286,7 @@ if [ "$MODE" = physical ]; then
       -project E2E.xcodeproj -scheme BackplaneE2E -sdk iphoneos \
       -destination "platform=iOS,id=$UDID" -derivedDataPath "$DD" \
       CODE_SIGNING_ALLOWED=YES DEVELOPMENT_TEAM="$TEAM_ID" \
-      PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID.e2e" \
+      PRODUCT_BUNDLE_IDENTIFIER="$VERIFY_BUNDLE_ID.e2e" \
       -parallel-testing-enabled NO \
       -only-testing:"BackplaneE2E/PhoneVerify/$fn" \
       > "$OUT/$fn.xcodebuild.log" 2>&1 || rc=1
