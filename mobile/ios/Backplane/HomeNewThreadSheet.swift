@@ -20,7 +20,8 @@ struct HomeNewThreadSheet: View {
     @State private var choice = DNewThreadChoice()
     @State private var chip = ""
     @State private var approval = ""
-    @State private var picking = false
+    private struct Picking: Identifiable { let id: String }
+    @State private var picking: Picking?
 
     @State private var pending: [Data] = []
     @State private var pendingVideos: [URL] = []
@@ -115,7 +116,7 @@ struct HomeNewThreadSheet: View {
         .presentationDragIndicator(.visible)
         .presentationBackground(Kit.ground)
         .presentationCornerRadius(Kit.Corner.sheet)
-        .sheet(isPresented: $picking) { DataPickerSheet(client: client, thread: nil, choice: $choice) }
+        .sheet(item: $picking) { DataPickerSheet(client: client, thread: nil, choice: $choice, start: $0.id) }
         .fullScreenCover(isPresented: $drawing) { DataPadView { add([$0]) } }
         .photosPicker(isPresented: $photoLibrary, selection: $picked, maxSelectionCount: max(1, remainingSlots), matching: .any(of: [.images, .videos]))
         .fullScreenCover(isPresented: $camera) { DCamera { d in camera = false; if let d { add([d]) } }.ignoresSafeArea() }
@@ -324,7 +325,7 @@ struct HomeNewThreadSheet: View {
     private var actionFooter: some View {
         VStack(alignment: .leading, spacing: Kit.Space.small) {
             if !approval.isEmpty {
-                Button { picking = true } label: {
+                Button { picking = Picking(id: DataPickerSheet.more) } label: {
                     Text(Tr.native_thread_permissions_current(mode: Tr.t(approval)))
                         .font(Kit.TypeRole.meta)
                         .foregroundStyle(Kit.secondary)
@@ -368,7 +369,7 @@ struct HomeNewThreadSheet: View {
         if client.has("picker") {
             let pv = choice.provider.flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
             let label = HomeNewThreadModel.compactModelLabel(chip: chip, hasProviderMark: !pv.isEmpty)
-            Button { picking = true } label: {
+            Button { picking = Picking(id: "") } label: {
                 HStack(spacing: Kit.Space.small - Kit.Space.hair) {
                     if !pv.isEmpty { ProviderMark(provider: pv, size: 15) }
                     Text(verbatim: label.isEmpty ? " " : label)
