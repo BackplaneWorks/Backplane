@@ -141,8 +141,7 @@ enum EnterpriseTeamModel {
     }
 
     static func cleanNoBoat(_ s: String) -> String {
-        if s.lowercased().contains("boat") { return "" }
-        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+        s.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func orgLabel(from view: [String: Any]) -> String? {

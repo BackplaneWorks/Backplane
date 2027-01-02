@@ -32,9 +32,9 @@ check(
     EnterpriseTeamModel.notAllowedLine(org: nil)
 )
 check(
-    EnterpriseTeamModel.notAllowedLine(org: "Acme", detail: "Boat feature denied") == "Not allowed by Acme",
-    "not_allowed strips boat branding",
-    EnterpriseTeamModel.notAllowedLine(org: "Acme", detail: "Boat feature denied")
+    EnterpriseTeamModel.notAllowedLine(org: "Boatworks", detail: "Boat controller") == "Not allowed by Boatworks: Boat controller",
+    "not_allowed preserves names containing boat",
+    EnterpriseTeamModel.notAllowedLine(org: "Boatworks", detail: "Boat controller")
 )
 
 // 2. orgLabel extraction
