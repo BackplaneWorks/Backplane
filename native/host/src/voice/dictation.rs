@@ -1,7 +1,11 @@
-//! A thread's dictation as a client draws it (pure): the state, the fixes that can be undone, the words to clarify, and what each chip does. `view` is the one shape
+//! A thread's dictation as a client draws it (pure): the state, the fixes that can be undone, the words to clarify (off while `CLARIFY_ASK` is false), and what each chip does. `view` is the one shape
 //! every client shows; `Reader` turns the helper's events into edits of the draft and changes of this state.
 use super::{cmds::{Cmd, Cmds}, eot, place::{Edit, Place}, vdict::{self, Settle, VDict, VFix, VFx, VW}, words::{self as v, Unsure}};
 use serde_json::{json, Value};
+
+/// Post-dictation word-clarification prompt ("Heard …" with Fix… / Add to dictionary / Skip).
+/// Off for the time being; clients keep their UI so flipping this back on restores it.
+pub const CLARIFY_ASK: bool = false;
 
 #[derive(Clone, Debug)]
 pub struct Dictation {
@@ -46,6 +50,7 @@ impl Dictation {
         }
     }
     fn ask(&self) -> Value {
+        if !CLARIFY_ASK { return Value::Null }
         let Some(u) = self.unsure.first() else { return Value::Null };
         let n = self.unsure.len();
         if self.fixing {
@@ -58,19 +63,20 @@ impl Dictation {
         b.extend([btn("Fix…", "voice-fix", "0", false), btn("Add to dictionary", "voice-add", "0", false), btn("Skip", "voice-skip", "0", false)]);
         json!({"text": if n > 1 { format!("Heard “{}” (1 of {n})", u.word) } else { format!("Heard “{}”", u.word) }, "word": u.word, "guess": u.guess, "count": n, "fixing": false, "buttons": b})
     }
-    /// What a client shows above the composer: a strip while on, a note when something is wrong, the fixes as chips that undo, the word to clarify.
+    /// What a client shows above the composer: a strip while on, a note when something is wrong, the fixes as chips that undo, and (when `CLARIFY_ASK` is on) the word to clarify.
     pub fn view(&self) -> Value {
         let fixes: Vec<Value> = self.fixes.iter().enumerate().map(|(i, f)| json!({"label": format!("{} ↶", if f.out.is_empty() { format!("{} dropped", f.heard) } else { format!("{} ← {}", f.out, f.heard) }),
             "tip": format!("Put back what was heard ({}), and stop fixing it this way", f.heard), "action": "voice-undo", "value": i.to_string(), "primary": false})).collect();
         json!({"always": {"on": self.always, "paused": self.paused}, "auto_send": self.auto_send, "on": self.on(), "state": self.state, "status": self.status(), "level": self.level, "note": self.note(), "bad": !self.err.is_empty(),
             "mic": "Dictate with this device's microphone", "stop": "Stop dictating", "fixes": fixes, "ask": self.ask()})
     }
-    /// A session begins: a fresh strip, what was left to clarify stays until it is answered.
+    /// A session begins: a fresh strip; when `CLARIFY_ASK` is on, what was left to clarify stays until it is answered.
     pub fn begin(&mut self) { *self = Dictation { state: "starting".into(), unsure: std::mem::take(&mut self.unsure), ignored: std::mem::take(&mut self.ignored), always: self.always, paused: std::mem::take(&mut self.paused), auto_send: self.auto_send, ..Dictation::default() } }
     /// The session ended.
     pub fn idle(&mut self) { self.state.clear(); self.writing = false; self.level = 0; self.hint.clear(); self.loaded = false; }
-    /// New words to clarify, after those still waiting, never one skipped, at most five.
+    /// New words to clarify (no-op while `CLARIFY_ASK` is off), after those still waiting, never one skipped, at most five.
     fn merge(&mut self, us: Vec<Unsure>) {
+        if !CLARIFY_ASK { return }
         for u in us { if self.unsure.len() < v::MAX_UNSURE && !self.unsure.iter().any(|x| x.word == u.word) && !v::has(&self.ignored, &u.word) { self.unsure.push(u) } }
     }
     /// A chip pressed. `draft` is the draft as the client has it, `get` reads a setting. Changes a client must make come back in `Acted`.
@@ -265,12 +271,15 @@ impl Reader {
         let e = if unsay > 0 { self.place.unsay(unsay) } else { self.place.words(first, v::firm(self.d.terms(), &commit), &commit, &tail) };
         self.seq += 1; let m = (!fin).then(|| self.set.mark(self.timed, &x.tail)); self.hist.push_back((self.seq, item.to_string(), m)); if self.hist.len() > HIST { self.hist.pop_front(); }
         for w in &fx.words { self.probs.push(w.p); if w.p < super::mark::DOUBT_P && self.doubt.len() < 12 && !self.doubt.contains(&w.w) { self.doubt.push(w.w.trim_matches(|c: char| !c.is_alphanumeric()).to_string()) } }
-        self.seg.extend(fx.words); self.ask.extend(fx.ask); self.fixes.extend(fx.fixes);
+        self.seg.extend(fx.words);
+        if CLARIFY_ASK { self.ask.extend(fx.ask); }
+        self.fixes.extend(fx.fixes);
         let was = st.writing; st.writing = !tail.trim().is_empty();
         let mut out = vec![Out::Edit(e)];
         if fin {
             let all = VFix { words: std::mem::take(&mut self.seg), fixes: vec![], ask: std::mem::take(&mut self.ask) };
-            st.merge(self.d.asks(&st.ignored, &all)); st.fixes = std::mem::take(&mut self.fixes);
+            if CLARIFY_ASK { st.merge(self.d.asks(&st.ignored, &all)); }
+            st.fixes = std::mem::take(&mut self.fixes);
             self.acc.clear(); self.tail.clear(); out.push(Out::View);
             match cmd.map(|c| c.0) {
                 Some(Cmd::Scratch) => { let e = self.place.scratch(); out.push(self.edit(item, e)) }
@@ -510,5 +519,65 @@ mod tests {
         assert!(r2.eot_fire(gen).is_empty());
         assert!(c2.went.is_empty());
         assert_eq!(c2.text, "Ship it.");
+    }
+    #[test] fn low_confidence_and_guess_words_raise_no_clarify_ask_and_deliver_text_whole() {
+        assert!(!CLARIFY_ASK, "post-dictation clarify ask is off for now");
+        let d = || VDict::of(&["KiCad = key cad", "SPI"], &[("bend", "Bend\t1\t0")] as &[(&str, &str)]);
+
+        // Auto-send off: doubtful word (p=35), technical word (R12), high-confidence sound-alike (spy -> SPI?),
+        // untrusted learned fix (bend -> Bend?), and automatic dictionary fix (key cad -> KiCad).
+        let (mut r_off, mut st_off, mut c_off) = (
+            Reader::new(d(), true, "", 0).with_cmds(cmds(&[])).with_eot(eot_on(true)).with_auto_send(false),
+            Dictation { auto_send: false, ..Dictation::default() },
+            Cl::new(),
+        );
+        let line = segp("l0", &[
+            ("Check", 0, 20, 99), ("the", 20, 30, 99), ("role", 30, 50, 35), ("of", 50, 60, 99),
+            ("R12", 60, 80, 99), ("spy", 80, 100, 99), ("bend", 100, 120, 99), ("in", 120, 130, 99),
+            ("key", 130, 145, 99), ("cad.", 145, 170, 99),
+        ]);
+        let ot = r_off.step(&json!({"event":"turn","item":"l0","p":0.97,"ms":30}).to_string(), &mut st_off, "local");
+        let od = r_off.step(&line.to_string(), &mut st_off, "local");
+        for o in ot.into_iter().chain(od) { assert!(!matches!(o, Out::Countdown(ms, _) if ms > 0)); c_off.take(&r_off, vec![o]); }
+        assert_eq!(c_off.text, "Check the role of R12 spy bend in KiCad.");
+        assert!(c_off.went.is_empty(), "auto-send off keeps text in composer");
+        assert!(st_off.unsure.is_empty(), "no unsure words queued: {:?}", st_off.unsure);
+        assert!(st_off.view()["ask"].is_null(), "view.ask must be null: {}", st_off.view());
+        assert_eq!(st_off.view()["fixes"][0]["label"], "KiCad ← key cad ↶", "automatic dictionary fix stays");
+        let meta_off = r_off.meta("dictated");
+        assert_eq!(meta_off.doubt, vec!["role"], "agent doubt metadata still records low-confidence words");
+        assert!(meta_off.conf.is_some());
+
+        // Even if unsure were somehow populated, view()["ask"] stays null while CLARIFY_ASK is false.
+        st_off.unsure.push(Unsure { word: "role".into(), guess: "roll".into() });
+        assert!(st_off.view()["ask"].is_null());
+
+        // Auto-send on: low-confidence word arrives whole and EOT sends with no clarify ask or wait.
+        let (mut r_on, mut st_on, mut c_on) = (
+            Reader::new(d(), true, "", 0).with_cmds(cmds(&[])).with_eot(eot_on(true)).with_auto_send(true),
+            Dictation::default(),
+            Cl::new(),
+        );
+        let ot = r_on.step(&json!({"event":"turn","item":"l0","p":0.97,"ms":30}).to_string(), &mut st_on, "local");
+        let od = r_on.step(&segp("l0", &[
+            ("Route", 0, 20, 99), ("the", 20, 30, 99), ("blorp", 30, 50, 32), ("to", 50, 60, 99), ("PA0.", 60, 80, 99),
+        ]).to_string(), &mut st_on, "local");
+        let mut counting_on = false;
+        let ask_gen = ot.iter().chain(od.iter()).find_map(|x| if let Out::Ask(a) = x { Some(a.gen) } else { None });
+        for o in ot.into_iter().chain(od) {
+            if matches!(o, Out::Countdown(ms, _) if ms > 0) { counting_on = true; } else { c_on.take(&r_on, vec![o]); }
+        }
+        if let Some(g) = ask_gen { for o in r_on.eot_answer(g, Some(0.9)) { if matches!(o, Out::Countdown(ms, _) if ms > 0) { counting_on = true; } } }
+        assert!(counting_on, "EOT countdown starts without waiting for a clarify prompt");
+        assert!(st_on.unsure.is_empty());
+        assert!(st_on.view()["ask"].is_null());
+        let gen = r_on.eot_counting().unwrap();
+        let fired = r_on.eot_fire(gen);
+        assert!(matches!(fired[..], [Out::AutoSent, Out::Command("send")]));
+        c_on.take(&r_on, fired);
+        assert_eq!(c_on.went, ["send:Route the blorp to PA0."]);
+        let sent_meta = r_on.sent_meta().expect("sent meta present");
+        assert_eq!(sent_meta.doubt, vec!["blorp"], "sent message keeps doubt note for the agent");
+        assert!(sent_meta.conf.is_some());
     }
 }

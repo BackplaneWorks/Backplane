@@ -109,7 +109,7 @@ pub fn rows(p: &Prefs, info: &Value, term: &str, key_err: &str) -> Vec<Value> {
         model_rows(p, info), key_row(info, key_err), mic_row(p, info),
         json!({"label": "Dictionary", "note": "KiCad = key cad (sounds like) · jason -> JSON (replace) · !um (drop)",
             "fields": [{"name": "vterm", "hint": "Add a term", "secret": false, "value": term}], "buttons": dict}),
-        row("Learned fixes", if learned.is_empty() { "None yet. Use Fix on a misheard word." } else { "Each applies by itself once made twice." }, fixes),
+        row("Learned fixes", if learned.is_empty() { "None yet." } else { "Each applies by itself once made twice." }, fixes),
         auto_send_row(p),
     ].into_iter().chain(always_rows(p, info)).chain(eot_rows(p, info)).chain(command_rows(p)).collect()
 }
