@@ -303,7 +303,7 @@ private fun MachineItems(dismiss: () -> Unit) {
 internal fun MarkText(m: DMark?, tag: String = "") { if (m != null) { DMono(m.short + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag(tag)); Spacer(Modifier.width(6.dp)) } }
 
 @Composable
-internal fun ThreadRowPublic(t: DThread, onClick: () -> Unit) = ThreadRow(t, onClick)
+internal fun ThreadRowPublic(t: DThread, onClick: () -> Unit) = ThreadRow(t, onClick, flat = true)
 @Composable
 private fun TreeRow(r: ThreadGroups.Node, openSet: Set<String>, setOpen: (Set<String>) -> Unit, open: (String) -> Unit) {
     val on = r.t.id in openSet
@@ -312,7 +312,7 @@ private fun TreeRow(r: ThreadGroups.Node, openSet: Set<String>, setOpen: (Set<St
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ThreadRow(t: DThread, onClick: () -> Unit, depth: Int = 0, kids: Int = 0, open: Boolean = false, toggle: () -> Unit = {}) {
+private fun ThreadRow(t: DThread, onClick: () -> Unit, depth: Int = 0, kids: Int = 0, open: Boolean = false, flat: Boolean = false, toggle: () -> Unit = {}) {
     var menu by remember { mutableStateOf(false) }
     ThreadMenus(t, menu, { menu = false })
     // a subagent or subthread sits one step in under its parent; a parent's chevron (left of its dot, where the project's is) shows or hides its children
@@ -321,16 +321,17 @@ private fun ThreadRow(t: DThread, onClick: () -> Unit, depth: Int = 0, kids: Int
         // the finger going down reads it again: by the tap's end the thread is usually here (the person: the phone must be fast, 09-26, 11-05)
         .pointerInput(t.id) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); DataClient.prefetch(t.id, touch = true) } }
         .combinedClickable(onClick = onClick, onLongClick = { menu = true }).padding(start = (8 + 16 * depth.coerceAtMost(4)).dp, end = 12.dp).alpha(if (t.mark?.away == true) .5f else if (t.settled) .55f else 1f).testTag("row.${t.id}"), verticalAlignment = Alignment.Top) {
-        Box(Modifier.width(22.dp).height(36.dp).then(if (kids > 0) Modifier.clickable(onClick = toggle).testTag("row.kids.${t.id}") else Modifier), contentAlignment = Alignment.Center) {
+        // a list with no parents and children keeps no room for their chevron
+        Box(Modifier.width(if (flat) 8.dp else 22.dp).height(36.dp).then(if (kids > 0) Modifier.clickable(onClick = toggle).testTag("row.kids.${t.id}") else Modifier), contentAlignment = Alignment.Center) {
             if (kids > 0) Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, if (open) Msg.android_kids_hide(kids) else Msg.android_kids_show(kids), tint = Kit.dim, modifier = Modifier.size(16.dp))
         }
-        Box(Modifier.padding(top = 14.dp)) { StatusDot(t) }
+        Box(Modifier.padding(top = 16.dp)) { StatusDot(t) }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 if (t.pinned) { Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = Kit.accent, modifier = Modifier.size(11.dp)); Spacer(Modifier.width(5.dp)) }
                 if (t.provider.isNotEmpty()) { ProviderMark(t.provider, 12.dp); Spacer(Modifier.width(6.dp)) }
-                Text(streamed(t.title.ifEmpty { Msg.thread_new }), color = Kit.text, fontSize = 16.sp, fontFamily = BpUi, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(streamed(t.title.ifEmpty { Msg.thread_new }), color = Kit.text, fontSize = 16.sp, fontFamily = BpUi, fontWeight = FontWeight.Medium, maxLines = if (flat) 2 else 1, overflow = TextOverflow.Ellipsis)
             }
             if (t.preview.isNotEmpty()) Text(streamed(t.preview.replace("**", "").replace("`", "")), color = Kit.dim, fontSize = 14.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
@@ -585,7 +586,9 @@ private fun HomeNeedCard(r: DSecRow, ask: HomeAsk, door: HomeDoor, answer: suspe
     var problem by remember(ask.id) { mutableStateOf("") }
     // an answered request makes room for the next one under the same finger: its answers wait a moment, so a second tap does not allow something unread
     var ready by remember(ask.id) { mutableStateOf(false) }
-    LaunchedEffect(ask.id) { delay(NEXT_ASK_MS); ready = true }
+    // taps that go on start the wait again: it is over when the finger has stopped, not after a fixed time under it
+    var early by remember(ask.id) { mutableIntStateOf(0) }
+    LaunchedEffect(ask.id, early) { delay(NEXT_ASK_MS); ready = true }
     val hidden = DataClient.streamer
     fun send(allow: Boolean) {
         if (sending != null || !ready) return
@@ -608,7 +611,8 @@ private fun HomeNeedCard(r: DSecRow, ask: HomeAsk, door: HomeDoor, answer: suspe
             if (way != null) Row(Modifier.heightIn(min = Kit.touch), verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Kit.accent); Spacer(Modifier.width(10.dp))
                 Text(if (way) Msg.surface_allowing else Msg.surface_denying, color = Kit.dim, fontFamily = BpUi, fontSize = 14.sp)
-            } else Row(horizontalArrangement = Arrangement.spacedBy(Kit.small)) {
+            } else Row(Modifier.pointerInput(ask.id) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial); if (!ready) early++ } },
+                horizontalArrangement = Arrangement.spacedBy(Kit.small)) {
                 val online = DataClient.conn == DataClient.Conn.ONLINE && ready
                 // words that are hidden cannot be agreed to
                 val one = ask.oneTap && !hidden
