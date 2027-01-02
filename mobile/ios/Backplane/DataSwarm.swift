@@ -355,12 +355,17 @@ struct DataSwarmView: View {
                         .accessibilityLabel(streamed(activeMembers.first(where: { !$0.reachSay.isEmpty })?.reachSay ?? Tr.t("Offline")))
                         .accessibilityIdentifier("data.swarm.unreachable")
                     }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Kit.tertiary)
+                        .accessibilityHidden(true)
                     Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, minHeight: Kit.touch, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityHint(Tr.k("ios.swarm.goal"))
 
             if !typing, let a = primaryAction {
                 Button(streamed(Tr.t(a == "pause" ? "Pause" : "Resume"))) {
@@ -378,16 +383,6 @@ struct DataSwarmView: View {
                 .disabled(busy)
                 .accessibilityIdentifier("data.swarm.act." + a)
             }
-
-            Button { detailsOpen = true } label: {
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Kit.tertiary)
-                    .frame(width: 24, height: Kit.touch)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(Tr.k("ios.swarm.goal"))
         }
         .padding(.horizontal, Kit.Space.gutter)
         .background(Kit.card)
