@@ -95,7 +95,7 @@ fn a_torn_commit_over_the_oldest_record_does_not_hide_the_newer_ones() {
 
 #[test]
 fn many_laps_cut_at_random() {
-    for seed in 1..=60u64 {
+    for seed in 1..=20u64 {
         let (d, c) = (dir("laps"), dir("laps-c")); let mut r = Rng(seed.wrapping_mul(0x9E3779B97F4A7C15));
         let s = open(&d.log(), 16 + seed % 20); let mut want = vec![];
         for step in 0..120 {

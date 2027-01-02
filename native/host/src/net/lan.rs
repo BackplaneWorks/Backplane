@@ -147,8 +147,9 @@ mod tests {
         let mut one = [0u8; 1];
         let n = tokio::time::timeout(std::time::Duration::from_secs(5), held.read(&mut one)).await.expect("the held connection is closed").unwrap_or(0);
         assert_eq!(n, 0);
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(tokio::net::TcpStream::connect((ip.as_str(), port)).await.is_err(), "the listener is closed");
+        let (t, mut open) = (std::time::Instant::now(), true); // (its task lets go of it a moment later, on a busy machine more than that)
+        while open && t.elapsed() < std::time::Duration::from_secs(10) { open = tokio::net::TcpStream::connect((ip.as_str(), port)).await.is_ok(); tokio::time::sleep(std::time::Duration::from_millis(20)).await }
+        assert!(!open, "the listener is closed");
         // kept across a restart; a port let go here may be another test's by the next bind, as above, so a few fresh ones are tried
         let mut again = None;
         for _ in 0..8 {

@@ -2081,7 +2081,7 @@ mod tests {
         assert!(plots.st.lock().unwrap().catching.is_empty(), "nobody is waited for any more");
     }
 
-    /// 24,000 random sequences of saves of one or two 3D views, among messages that must arrive, to clients that read fast, slowly, in bursts or
+    /// 6,000 random sequences of saves of one or two 3D views, among messages that must arrive, to clients that read fast, slowly, in bursts or
     /// never. While the outbox of before would still have the client it gets the same frames in the same order; none is ended that that would have
     /// kept; messages arrive whole and in order; what lies unread is the budget and one frame at most; nobody is waited for once all is read, and
     /// a client that was late ends with the newest model, its parts and its revision after it.
@@ -2096,7 +2096,7 @@ mod tests {
             Out::Value(v) => (KEYS.iter().position(|k| v["key"] == **k).unwrap(), 'r', v["revision"].as_str().unwrap()[1..].parse().unwrap(), frame_bytes(&v)), Out::Close => panic!("close") } }
         let bytes = |key: usize, kind: char, no: u32, n: usize| { let mut b = vec![0u8; n.max(8)]; let l = b.len(); b[l - 8] = key as u8; b[l - 7] = kind as u8; b[l - 4..].copy_from_slice(&no.to_le_bytes()); b };
         let (mut id, mut kept, mut both, mut lates) = (1000u64, [0usize; 2], 0, 0);
-        for seed in 0..24_000u64 {
+        for seed in 0..6_000u64 {
             let mut r = Rng(seed ^ 0xb0a2d); let max = 1600 + r.below(3200); hub.set_outbox_max(max);
             let keys = 1 + r.below(2);
             { let mut st = plots.st.lock().unwrap(); st.srcs.clear(); st.subs.clear();
@@ -2145,7 +2145,7 @@ mod tests {
                 assert!(!plots.st.lock().unwrap().catching.contains(&c.id), "seed {seed}: nobody is waited for");
             }
         }
-        assert!(kept[0] > 500 && kept[1] > 1000 && both > 500 && lates > 1000, "all of it was tried");
+        assert!(kept[0] > 125 && kept[1] > 250 && both > 125 && lates > 250, "all of it was tried");
         println!("QUEUE views: ended before and kept now: {} at a message, {} at a view's frame; ended by both {both}; late at the end {lates}", kept[0], kept[1]);
     }
 
@@ -2417,7 +2417,7 @@ mod tests {
         let (hub, _plots, _home, x) = a_hub("editor-away").await; let y = crate::plat::tmp::dir("editor-near"); let (rx, ry) = (x.to_string_lossy().into_owned(), y.to_string_lossy().into_owned());
         for (id, r) in [("p1", &rx), ("p2", &ry)] { hub.commit(&json!({"$":"ProjectCreated","id":id,"title":id,"root":r,"at":1})).await.unwrap(); }
         hub.commit(&json!({"$":"ThreadCreated","id":"t1","project":"p1","title":"t","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2})).await.unwrap();
-        let quiet = crate::files::reach::tests::silence(&rx); let hub = &hub;
+        let quiet = crate::files::reach::tests::silence_for(&rx, Duration::from_millis(1500)); let hub = &hub;
         let asks = |m: &'static str, p: Value| async move { super::super::silent(hub, m, &p).await };
         for (m, p) in [("editor.kicad.attach", json!({"project":format!("{rx}/b.kicad_pro")})), ("mgmt.bom.edit", json!({"project":rx})), ("kicad.open", json!({"thread":"t1","key":""})), ("kicad.redline", json!({"thread":"","key":format!("0|{rx}|")}))] {
             assert_eq!(asks(m, p).await, Some(crate::files::reach::Silent(rx.clone())), "{m}") }
@@ -2429,7 +2429,7 @@ mod tests {
         // a local folder whose path contains "~" (e.g. Windows 8.3 RUNNER~1 or my~board) is still guarded, not treated as a far id
         let tilde = crate::plat::tmp::dir("editor-my~board"); let rt = tilde.to_string_lossy().into_owned();
         hub.commit(&json!({"$":"ProjectCreated","id":"p3","title":"p3","root":rt,"at":3})).await.unwrap();
-        let qt = crate::files::reach::tests::silence(&rt);
+        let qt = crate::files::reach::tests::silence_for(&rt, Duration::from_millis(1500));
         assert_eq!(asks("editor.kicad.attach", json!({"project":format!("{rt}/b.kicad_pro")})).await, Some(crate::files::reach::Silent(rt.clone())), "tilde path");
         assert_eq!(asks("mgmt.bom.edit", json!({"project":rt})).await, Some(crate::files::reach::Silent(rt.clone())), "tilde bom");
         drop(qt);

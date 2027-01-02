@@ -1637,13 +1637,22 @@ mod tests {
             |label| remote::sync_push(&rig.b_hub, &rig.link, &rig.project_id, label, "test")).await;
         // and where the state is shown
         let st = RemoteStatus { dir: rig.mirror_dir.to_string_lossy().into_owned(), ..Default::default() }.to_json();
-        assert_eq!((st["cut"].clone(), st["here"].clone(), st["found"].is_null()), (json!(true), json!(2048), old), "{st}");
+        assert_eq!((st["cut"].clone(), st["here"].clone(), st["found"].is_null()), (json!(true), json!(mirrorlist::tests::LIMIT), old), "{st}");
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn more_files_than_a_list_holds() { over_the_limit(false).await }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn more_files_than_a_list_holds_at_an_owner_of_before() { over_the_limit(true).await }
+
+    /// The tests above run with a shorter list. One as long as it may be, whose answer is over the 256 KB a request may have, comes whole.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_list_as_long_as_it_may_be_comes_whole() {
+        use mirrorlist::tests::{fill, tree};
+        let rig = TwoHubRig::new("rembed-full", "p-full").await; fill(&rig.proj, &remote::LIST, "kicad_mod", remote::LIST.max);
+        let v = remote::sync_pull(&rig.b_hub, &rig.link, &rig.project_id, remote::Pull::Merge).await.unwrap(); let here = tree(&rig.mirror_dir, &remote::LIST);
+        assert_eq!((here.len(), v["cut"].is_null()), (2048, true), "{:?}", v["note"]); assert_eq!(here, tree(&rig.proj, &remote::LIST));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn small_files_come_together() {

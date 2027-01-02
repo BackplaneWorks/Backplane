@@ -15,8 +15,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot::{self, error::TryRecvError};
 
-pub const QUIET: Duration = Duration::from_secs(15);
-const EVERY: Duration = Duration::from_secs(2);
+pub const QUIET: Duration = Duration::from_secs(if cfg!(test) { 3 } else { 15 });
+const EVERY: Duration = Duration::from_millis(2000);
 /// The most one look reads; a line longer than this is passed over.
 pub const LOOK: usize = 256 * 1024;
 

@@ -84,7 +84,7 @@ pub fn of(home: &Path) -> Option<Arc<Resident>> { ALL.lock().unwrap().as_ref().a
 impl Resident {
     /// The socket to hand a helper for MODEL, spawning the resident server on demand if it is currently idle-unloaded; and the hold that keeps it alive.
     pub fn server(self: &Arc<Self>, home: &Path, model: &str) -> Option<(String, Hold)> {
-        if crate::copy::on() || session::exe().is_none() { return None }
+        if crate::copy::on() || session::exe(home).is_none() { return None }
         sock_path(home)?;
         let want = vdict::model_id(model);
         {
@@ -122,7 +122,7 @@ impl Resident {
     fn stop(&self) { let mut s = self.st.lock().unwrap(); s.stdin = None; s.up = false; } // its stdin's end is its stop; the reader clears the rest when it is gone
 
     async fn wanted(hub: &Hub) -> Option<String> {
-        if crate::copy::on() || session::exe().is_none() || sock_path(&hub.cfg.home).is_none() { return None }
+        if crate::copy::on() || session::exe(&hub.cfg.home).is_none() || sock_path(&hub.cfg.home).is_none() { return None }
         let pr = session::prefs(hub).await; let model = pr.get("voice.model").cloned().unwrap_or_default();
         let ready = session::ready(&hub.cfg.home, &model);
         // every audio feature (dictation, the ring, webhook recordings) goes by voice.engine; none can be switched off by itself
@@ -136,7 +136,7 @@ impl Resident {
         let speaker = super::always::Cfg::of(&session::prefs(hub).await).speaker;
         let missing: Vec<&str> = [("smart-turn-v3.2-cpu.onnx", "local-turn", true), ("nemo_en_titanet_small.onnx", "local-speaker", speaker)].iter().filter(|(f, _, w)| *w && !hub.cfg.home.join("voice/local").join(f).exists()).map(|x| x.1).collect();
         if want.is_some() && !missing.is_empty() && !std::mem::replace(&mut self.st.lock().unwrap().turn_tried, true) {
-            if let Some(bin) = session::exe() {
+            if let Some(bin) = session::exe(&hub.cfg.home) {
                 let (me, dir) = (self.clone(), hub.cfg.home.join("voice/local"));
                 let cmds: Vec<String> = missing.iter().map(|s| s.to_string()).collect();
                 tokio::spawn(async move {
@@ -170,7 +170,7 @@ impl Resident {
     /// Atomically reserves `st.model = Some(model)` under `self.st` before spawning `serve`, preventing double-spawn races between concurrent `server()` / `step()` calls.
     /// Returns `true` when `model` is already reserved/loading/up or was just spawned cleanly.
     fn ensure_spawned(self: &Arc<Self>, hub: &Arc<Hub>, model: &str, replace_other: bool) -> bool {
-        let (Some(bin), Some(sock)) = (session::exe(), sock_path(&hub.cfg.home)) else { return false };
+        let (Some(bin), Some(sock)) = (session::exe(&hub.cfg.home), sock_path(&hub.cfg.home)) else { return false };
         let gen = {
             let mut s = self.st.lock().unwrap();
             if s.model.as_deref() == Some(model) {

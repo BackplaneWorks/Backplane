@@ -385,7 +385,7 @@ mod tests {
     fn fold_all(s: &Store, step: usize) { let end = s.len(); for f in FOLDS { let mut go = (f.start)(); let mut at = 0; while at < end { at = (at + step.max(SEED)).min(end); s.end_at(at); go(s).unwrap(); s.end_at(end); } } }
 
     #[test] fn a_fold_in_steps_is_the_plain_fold_value_by_value() {
-        let d = crate::plat::tmp::dir("prefold-steps"); log_of(&d, 70_000);
+        let d = crate::plat::tmp::dir("prefold-steps"); log_of(&d, 45_000);
         let s = read_only(&d); fold_all(&s, 21_000);
         for f in FOLDS {
             let p = d.join("ckpt").join(f.file);

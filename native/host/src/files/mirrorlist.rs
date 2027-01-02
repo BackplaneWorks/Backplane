@@ -107,10 +107,12 @@ fn hashed(files: Vec<(String, PathBuf, Metadata)>, kind: &Kind) -> (Vec<Entry>, 
 /// All of `root`: what a mirror knows of itself.
 pub fn all(root: &Path, kind: &Kind) -> Vec<Entry> { hashed(walk(root, kind).0, kind).0 }
 
+/// How many files one list of `_root` holds: a test may set fewer, so that going over it does not take thousands of files.
+fn most(_root: &Path, kind: &Kind) -> usize { #[cfg(test)] if let Some(n) = tests::fewer(_root) { return n } kind.max }
 /// The files of `root` one list holds, how many there are, and whether every folder could be read.
 pub fn listed(root: &Path, kind: &Kind) -> (Vec<(String, PathBuf, Metadata)>, usize, bool) {
-    let (mut files, whole) = walk(root, kind); let found = files.len();
-    if found > kind.max { files.sort_by_cached_key(|f| (rank(&f.0), f.0.clone())); files.truncate(kind.max); files.sort_by(|a, b| a.0.cmp(&b.0)); }
+    let (mut files, whole) = walk(root, kind); let (found, max) = (files.len(), most(root, kind));
+    if found > max { files.sort_by_cached_key(|f| (rank(&f.0), f.0.clone())); files.truncate(max); files.sort_by(|a, b| a.0.cmp(&b.0)); }
     (files, found, whole)
 }
 
@@ -129,7 +131,7 @@ pub fn answer(root: &Path, kind: &Kind, p: &Value) -> Result<Value, String> {
         return Ok(json!({"root": root.to_string_lossy(), "files": files, "unsure": lost}))
     }
     let (files, found, whole) = listed(root, kind); let (files, unsure) = hashed(files, kind);
-    Ok(json!({"root": root.to_string_lossy(), "files": files, "cut": found > kind.max || !whole || !unsure.is_empty(), "found": found}))
+    Ok(json!({"root": root.to_string_lossy(), "files": files, "cut": found > most(root, kind) || !whole || !unsure.is_empty(), "found": found}))
 }
 
 /// A mirror that does not have every file: how many are here, and of how many (0: the owner did not say); or `empty`: the owner's folder has none at all.
@@ -184,7 +186,7 @@ const NAMES: usize = 100 << 10;
 pub async fn complete(hub: &Arc<Hub>, link: &str, project: &str, kind: &Kind, first: &Value, bases: &BTreeMap<String, String>, local: &BTreeMap<String, String>, asked: &HashSet<String>, discard: bool) -> Result<Owner, String> {
     let read = |v: &Value| serde_json::from_value::<Vec<Entry>>(v["files"].clone()).map_err(|e| e.to_string());
     let list = read(first)?; let told = first["cut"].as_bool();
-    let mut own = Owner { cut: told.unwrap_or(list.len() >= kind.max), found: first["found"].as_u64().map(|n| n as usize), ..Default::default() };
+    let mut own = Owner { cut: told.unwrap_or(list.len() >= most(Path::new(first["root"].as_str().unwrap_or("")), kind)), found: first["found"].as_u64().map(|n| n as usize), ..Default::default() };
     own.files = list.into_iter().map(|e| (e.rel.clone(), e)).collect();
     if !own.cut {
         if own.files.is_empty() && !bases.is_empty() { own.empty = true; own.unsure = bases.keys().cloned().collect(); }
@@ -244,6 +246,9 @@ pub(crate) mod tests {
         let names = answer(&root, &kind, &json!({"names":["a.kicad_pcb","gone.kicad_pcb"]})).unwrap();
         assert_eq!(names["unsure"], json!(["a.kicad_pcb"]));
     }
+    /// The folders with a limit of their own (`most`).
+    static FEWER: Mutex<Vec<(PathBuf, usize)>> = Mutex::new(Vec::new());
+    pub fn fewer(root: &Path) -> Option<usize> { let real = crate::plat::fs::canonicalize(root).ok(); FEWER.lock().unwrap().iter().find(|(r, _)| r == root || Some(r) == real.as_ref()).map(|(_, n)| *n) }
     /// Project folders whose hub answers as one of before: the last named folders first, cut without a word, and it does not know `names`.
     static BEFORE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
     pub fn is_before(root: &Path) -> bool {
@@ -256,7 +261,7 @@ pub(crate) mod tests {
         let mut files = walk(root, kind).0;
         // in a folder its own files come first, then its folders, the last named first
         let key = |rel: &str| { let mut p: Vec<&str> = rel.split('/').collect(); let name = p.pop().unwrap().to_string(); (p.iter().map(|d| d.bytes().map(|b| 255 - b).chain([255]).collect::<Vec<u8>>()).collect::<Vec<_>>(), name) };
-        files.sort_by_cached_key(|f| key(&f.0)); files.truncate(kind.max); files.sort_by(|a, b| a.0.cmp(&b.0));
+        files.sort_by_cached_key(|f| key(&f.0)); files.truncate(most(root, kind)); files.sort_by(|a, b| a.0.cmp(&b.0));
         Some(json!({"root": root.to_string_lossy(), "files": hashed(files, kind).0}))
     }
     /// Folders whose listing ends with an error after one name.
@@ -265,9 +270,9 @@ pub(crate) mod tests {
         if BREAKS.lock().unwrap().iter().any(|b| b == dir) { Box::new(rd.take(1).chain([Err(std::io::Error::other("the drive went away"))])) } else { Box::new(rd) }
     }
     fn put(root: &Path, rel: &str, text: &str) { let p = root.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, text).unwrap() }
-    fn tree(root: &Path, kind: &Kind) -> BTreeMap<String, String> { all(root, kind).into_iter().map(|e| (e.rel, e.sha256)).collect() }
+    pub fn tree(root: &Path, kind: &Kind) -> BTreeMap<String, String> { all(root, kind).into_iter().map(|e| (e.rel, e.sha256)).collect() }
     /// Exactly `n` files in `root`, by adding or removing `lib/f…`, and the owner's hash of the files.
-    fn fill(root: &Path, kind: &Kind, ext: &str, n: usize) {
+    pub fn fill(root: &Path, kind: &Kind, ext: &str, n: usize) {
         let have = walk(root, kind).0; let mut lib: Vec<_> = have.iter().filter(|f| f.0.starts_with("lib/f")).map(|f| f.0.clone()).collect();
         for _ in n..have.len() { std::fs::remove_file(root.join(lib.pop().unwrap())).unwrap() }
         let next = lib.last().map_or(0, |l| l[5..10].parse::<usize>().unwrap() + 1);
@@ -276,11 +281,15 @@ pub(crate) mod tests {
     }
     fn conflicts(v: &Value) -> Vec<&str> { v["conflicts"].as_array().unwrap().iter().map(|c| c["rel"].as_str().unwrap()).collect() }
 
+    /// What the two editors' lists hold: the test below runs with fewer.
+    #[test] fn the_lists_hold_what_they_held() { assert_eq!((crate::files::kicad::remote::LIST.max, crate::solidcraft::remote::LIST.max), (2048, 1024)) }
+    /// What one list holds in the test below.
+    pub const LIMIT: usize = 200;
     /// A project around and over the limit, for both editors, with an owner of now and one of before. `pull(true)` is "take the owner's version", `push(label)`
     /// sends, with a label as a copy. Whatever a cut list leaves out is neither removed nor forgotten, and an edit of it reaches the owner or stays a conflict.
     pub async fn more_files_than_a_list_holds<P, S>(own: &Path, here: &Path, kind: &Kind, doc: &str, part: &str, old: bool, pull: impl Fn(bool) -> P, push: impl Fn(&'static str) -> S)
     where P: std::future::Future<Output = Result<Value, String>>, S: std::future::Future<Output = Result<Value, String>> {
-        let own = &crate::plat::fs::canonicalize(own).unwrap(); let max = kind.max; let read = |root: &Path, rel: &str| std::fs::read_to_string(root.join(rel)).ok();
+        let own = &crate::plat::fs::canonicalize(own).unwrap(); let max = LIMIT; FEWER.lock().unwrap().push((own.clone(), max)); let read = |root: &Path, rel: &str| std::fs::read_to_string(root.join(rel)).ok();
         if old { before(own) }
         let docs: Vec<String> = ["a", "b", "c", "d"].iter().map(|n| format!("boards/{n}.{doc}")).collect();
         for d in &docs { put(own, d, "document") }
@@ -291,7 +300,7 @@ pub(crate) mod tests {
         // one more, named before the others: none of those here is taken away
         put(own, &format!("lib/0.{part}"), "new"); let before = tree(here, kind); let v = pull(false).await.unwrap();
         assert!(before.iter().all(|(rel, sha)| tree(here, kind).get(rel) == Some(sha)), "{:?}", v["removed"]);
-        if !old { assert_eq!((tree(here, kind), v["cut"].is_null()), (tree(own, kind), true), "2,049 of 2,049") }
+        if !old { assert_eq!((tree(here, kind), v["cut"].is_null()), (tree(own, kind), true), "all of one more than a list holds") }
 
         // more over the limit: the files the list leaves out, of those here
         for i in 1..9 { put(own, &format!("lib/0{i}.{part}"), "new") }
@@ -367,7 +376,7 @@ pub(crate) mod tests {
         let v = pull(false).await.unwrap(); assert_eq!((v["cut"].clone(), v["here"].as_u64()), (json!(true), Some(max as u64)), "{:?}", v["note"]);
         if !old { assert!(docs.iter().all(|d| here.join(d).is_file())); assert_eq!(v["found"].as_u64(), Some(max as u64 + 52)); assert!(v["note"].as_str().unwrap().starts_with(&format!("Only {max} of the {} files", max + 52)), "{v}") } else { assert!(v["found"].is_null()) }
         assert_eq!(short_of(here, || None).map(|s| s.here), Some(max));
-        BEFORE.lock().unwrap().retain(|r| r != own);
+        BEFORE.lock().unwrap().retain(|r| r != own); FEWER.lock().unwrap().retain(|(r, _)| r != own);
     }
     fn tree_one(root: &Path, kind: &Kind, rel: &str) -> Option<String> { let p = root.join(rel); (kind.hash)(&p, &std::fs::metadata(&p).ok()?) }
 

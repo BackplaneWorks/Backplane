@@ -589,7 +589,7 @@ async fn a_press_that_waits_for_a_silent_folder_is_told_so_before_its_answer() {
             let p = json!({"version":1,"hub":"http://x","generation":g["generation"],"epoch":g["epoch"],"requestRevision":1,"target":{"kind":"recent","id":""},"viewId":"v1","session":{}});
             ws.send(Message::Binary(cbor::encode(&json!({"id":first,"m":"view.open","p":p})).into())).await.unwrap(); until!(|v: &Value| v["id"] == first); assert_eq!(frames.last().unwrap()["ok"], true, "{frames:?}");
         }
-        quiet = reach::tests::silence(&d); frames.clear();
+        quiet = reach::tests::silence_for(&d, Duration::from_secs(4)); frames.clear();
         ws.send(Message::Binary(cbor::encode(&json!({"id":7,"m":m,"p":{"thread":"t1"}})).into())).await.unwrap(); until!(|v: &Value| v["t"] == "reply" && v["id"] == 7);
         assert_eq!(frames.last().unwrap()["code"], reach::CODE); let waits: Vec<&Value> = frames.iter().filter(|v| v["t"] == "folder.waits").collect();
         if view {

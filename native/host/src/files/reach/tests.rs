@@ -1,21 +1,25 @@
 //! A folder that does not answer, made here: whoever asks a silenced folder waits until it is let go, as on a drive that is gone.
 use super::*;
 use crate::files::git;
-use std::{collections::HashSet, path::PathBuf, process::Command, sync::atomic::{AtomicBool, Ordering::SeqCst}};
+use std::{path::PathBuf, process::Command, sync::atomic::{AtomicBool, Ordering::SeqCst}};
 
 /// `WAIT` for a silenced folder: well over what a busy computer adds to an answer that does not wait for it.
 pub const WAIT: Duration = Duration::from_secs(8);
-static SILENT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static SILENT: Mutex<Option<HashMap<String, Duration>>> = Mutex::new(None);
 /// The folders a check was started for, one entry a check.
 static ASKED: Mutex<Vec<String>> = Mutex::new(Vec::new());
-fn set<T>(f: impl FnOnce(&mut HashSet<String>) -> T) -> T { f(SILENT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default)) }
-pub fn silent(dir: &str) -> bool { set(|s| s.contains(dir)) }
+fn set<T>(f: impl FnOnce(&mut HashMap<String, Duration>) -> T) -> T { f(SILENT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default)) }
+pub fn silent(dir: &str) -> bool { most(dir).is_some() }
+/// How long a silenced folder is waited for.
+pub fn most(dir: &str) -> Option<Duration> { set(|s| s.get(dir).copied()) }
 /// Where a folder is asked: held while it is silenced.
 pub fn held(dir: &str) { if silent(dir) { ASKED.lock().unwrap().push(dir.into()); while silent(dir) { std::thread::sleep(Duration::from_millis(5)) } } }
 /// `held` for a look at a file or folder in one of the silenced ones: `key` names them, a line each (present/offdisk.rs).
-pub fn held_in(key: &str) { for l in key.lines() { let of = set(|s| s.iter().find(|d| l == d.as_str() || l.starts_with(&format!("{d}/")) || l.starts_with(&format!("{d}\\"))).cloned()); if let Some(d) = of { held(&d) } } }
+pub fn held_in(key: &str) { for l in key.lines() { let of = set(|s| s.keys().find(|d| l == d.as_str() || l.starts_with(&format!("{d}/")) || l.starts_with(&format!("{d}\\"))).cloned()); if let Some(d) = of { held(&d) } } }
 pub struct Silence(String);
-pub fn silence(dir: &str) -> Silence { set(|s| s.insert(dir.into())); Silence(dir.into()) }
+pub fn silence(dir: &str) -> Silence { silence_for(dir, WAIT) }
+/// `silence`, given up after `most`: for a test that waits for that end, and measures nothing against `WAIT`.
+pub fn silence_for(dir: &str, most: Duration) -> Silence { set(|s| s.insert(dir.into(), most)); Silence(dir.into()) }
 impl Drop for Silence { fn drop(&mut self) { set(|s| s.remove(&self.0)); } }
 pub fn asked(dir: &str) -> usize { ASKED.lock().unwrap().iter().filter(|d| *d == dir).count() }
 
@@ -52,7 +56,7 @@ fn repo(dir: &str) { std::fs::create_dir_all(dir).unwrap(); sh(dir, &["init", "-
     let t = crate::plat::tmp::dir("silent-none"); let none = t.join("none").to_string_lossy().into_owned();
     assert_eq!(ask(&none).await, Ok(false)); assert_eq!(git::is_repo(&none).await, Ok(false)); assert_eq!(git::dirs_of(&none).await, Ok(None)); assert_eq!(git::is_repo(&t.to_string_lossy()).await, Ok(false));
     // a silent one is never made a repository, and never walked
-    let s = t.join("s").to_string_lossy().into_owned(); std::fs::create_dir(&s).unwrap(); std::fs::write(format!("{s}/f"), "x").unwrap(); let quiet = silence(&s);
+    let s = t.join("s").to_string_lossy().into_owned(); std::fs::create_dir(&s).unwrap(); std::fs::write(format!("{s}/f"), "x").unwrap(); let quiet = silence_for(&s, Duration::from_millis(1500));
     let (a, b) = tokio::join!(crate::files::snapshot::ensure_repo(&s, None, false), crate::files::filelist::list(&s, ""));
     for e in [a.err().unwrap(), b.err().unwrap()] { assert_eq!(e, Silent(s.clone()).to_string()) } assert!(!Path::new(&s).join(".git").exists()); drop(quiet);
 }

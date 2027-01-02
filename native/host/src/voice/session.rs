@@ -46,7 +46,8 @@ fn text_of(p: &Path) -> String { std::fs::read_to_string(p).unwrap_or_default() 
 fn s<'a>(p: &'a Value, k: &str) -> &'a str { p.get(k).and_then(Value::as_str).unwrap_or("") }
 
 /// Where the helper is: `BACKPLANE_VOICE_BIN`, else beside this program.
-pub fn exe() -> Option<PathBuf> {
+pub fn exe(_home: &Path) -> Option<PathBuf> {
+    #[cfg(test)] { let f = _home.join("helper/backplane-voice"); if f.is_file() { return Some(f) } }
     if let Some(p) = std::env::var_os("BACKPLANE_VOICE_BIN").filter(|p| !p.is_empty()) { return Some(p.into()) }
     crate::plat::helper("backplane-voice")
 }
@@ -195,7 +196,7 @@ impl Voice {
         let pr = prefs(hub).await; let model = pr.get("voice.model").cloned().unwrap_or_default();
         let engine = engine_of(pr.get("voice.engine").map_or("auto", String::as_str), ready(&home, &model));
         if engine == "openai" && text_of(&key_path(&home)).trim().is_empty() { return self.fail(hub, client, &thread, SET_UP) }
-        let Some(bin) = exe() else { return self.fail(hub, client, &thread, NO_HELPER) };
+        let Some(bin) = exe(&home) else { return self.fail(hub, client, &thread, NO_HELPER) };
         let d = dict_of(&pr, &home); write_keywords(&home, &d);
         let device = if upload { String::new() } else { pr.get("voice.device").cloned().unwrap_or_default() };
         // the resident recognizer, when it is up: the session starts with the model already loaded
@@ -424,7 +425,7 @@ impl Voice {
         hub.set_info("voice.eot.key", if super::jev::key().is_some() { "set" } else { "" }).await;
         hub.set_info("voice.print", &super::speaker::Print::load(&home).n.to_string()).await;
         let (mut devs, mut local) = (json!({"default": "", "devices": []}), json!({"error": "The voice helper is not installed beside Backplane."}));
-        if let Some(bin) = exe() {
+        if let Some(bin) = exe(&home) {
             let run = |args: Vec<String>| { let mut c = proc::tokio_cmd(Kind::Local, &bin); c.args(args).stdin(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true); async move { tokio::time::timeout(Duration::from_secs(10), c.output()).await.ok().and_then(|r| r.ok()).map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default() } };
             let event = |t: &str, ev: &str| t.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|o| o["event"] == ev);
             if let Some(mut o) = event(&run(vec!["devices".into()]).await, "devices") { o.as_object_mut().map(|m| m.remove("event")); devs = o }
@@ -438,7 +439,7 @@ impl Voice {
         let busy = format!("{}:{model}", if cmd == "local-remove" { "remove" } else { "install" });
         let mut last = json!({"busy": busy}); hub.set_info("voice.job", &last.to_string()).await; self.page(&hub, client).await;
         let home = hub.cfg.home.clone(); botnet::mkdir(&local_dir(&home)); let mut err = String::new();
-        let child = exe().ok_or("The voice helper could not start. Check that it is installed beside Backplane.").and_then(|bin| { let mut c = proc::tokio_cmd(Kind::Net, bin); c.args([cmd, "--local-dir", &local_dir(&home).to_string_lossy(), "--model", &model]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true); c.spawn().map_err(|_| "The voice helper could not start. Check that it is installed beside Backplane.") });
+        let child = exe(&home).ok_or("The voice helper could not start. Check that it is installed beside Backplane.").and_then(|bin| { let mut c = proc::tokio_cmd(Kind::Net, bin); c.args([cmd, "--local-dir", &local_dir(&home).to_string_lossy(), "--model", &model]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true); c.spawn().map_err(|_| "The voice helper could not start. Check that it is installed beside Backplane.") });
         match child {
             Err(e) => err = e.to_string(),
             Ok(mut c) => {
@@ -658,7 +659,7 @@ pub async fn hear_file(hub: &Hub, path: &Path, ct: &str, want: &str) -> Result<s
     let pr = prefs(hub).await; let (engine, model) = choose(&pr, &home, want);
     if engine == "openai" && text_of(&key_path(&home)).trim().is_empty() { return Err("no OpenAI key in Settings, Voice".into()) }
     if engine == "local" && !ready(&home, &model) { return Err(format!("the local model {model} is not downloaded (Settings, Voice)")) }
-    let Some(bin) = exe() else { return Err(NO_HELPER.into()) };
+    let Some(bin) = exe(&home) else { return Err(NO_HELPER.into()) };
     let d = dict_of(&pr, &home); write_keywords(&home, &d);
     let p = |x: PathBuf| x.to_string_lossy().into_owned();
     let mut args = vec!["file".to_string(), p(path.to_path_buf()), "--content-type".to_string(), ct.to_string()];

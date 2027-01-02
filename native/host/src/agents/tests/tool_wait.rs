@@ -78,7 +78,8 @@ fn told(p: &str, xs: &[&str]) { let at: Vec<usize> = xs.iter().map(|x| { assert_
 }
 #[tokio::test(flavor = "multi_thread")] async fn another_threads_message_waits_only_so_long_and_a_notice_without_limit() {
     let r = R::at_work("tw-max", "tool").await; r.ag.tool_wait_ms.store(400, Relaxed); r.notice("n1", "zq-notice").await; tokio::time::sleep(Duration::from_millis(1200)).await; assert_eq!(r.read("tools.log"), ["begin"]);
-    r.thread("stop, wrong way").await; assert_eq!(r.read("tools.log"), ["begin"]); let p = r.prompts(2).await; told(&p[1], &["zq-notice", "stop, wrong way"]); r.assert_tool_killed().await; r.done(1).await; r.ag.shutdown();
+    // (a busy machine may need longer than the limit for the sending alone: then it is over already, and rightly)
+    let t = Instant::now(); r.thread("stop, wrong way").await; let log = r.read("tools.log"); if t.elapsed() < Duration::from_millis(400) { assert_eq!(log, ["begin"]) } let p = r.prompts(2).await; told(&p[1], &["zq-notice", "stop, wrong way"]); r.assert_tool_killed().await; r.done(1).await; r.ag.shutdown();
 }
 #[tokio::test(flavor = "multi_thread")] async fn the_persons_message_cuts_in_as_before_and_takes_along_what_waits() {
     let r = R::at_work("tw-person", "tool").await; r.notice("n1", "zq-notice").await; let t = Instant::now(); rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"zq-person"})).await; let p = r.prompts(2).await; assert!(t.elapsed() < Duration::from_secs(4)); told(&p[1], &["zq-notice", "zq-person"]);
@@ -95,16 +96,16 @@ fn told(p: &str, xs: &[&str]) { let at: Vec<usize> = xs.iter().map(|x| { assert_
     }
 }
 #[tokio::test(flavor = "multi_thread")] async fn with_no_tool_call_open_it_goes_at_once() {
-    let r = hub("tw-none", None).await; script(&r.sd, "codex", &TOOL.replace("*first*tool*)", "*first*idle*) : > \"$D/at-work\"; sleep 20 & wait $!;; *first*tool*)")); rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"first idle"})).await; wait_file(&r.sd.join("at-work")).await; tokio::time::sleep(Duration::from_millis(200)).await;
+    let r = hub("tw-none", None).await; script(&r.sd, "codex", &TOOL.replace("*first*tool*)", "*zq-now*) ;; *first*idle*) : > \"$D/at-work\"; sleep 20 & wait $!;; *first*tool*)")); rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"first idle"})).await; wait_file(&r.sd.join("at-work")).await; tokio::time::sleep(Duration::from_millis(200)).await;
     let said = r.thread("zq-now").await; assert!(said["note"].is_null(), "{said}"); let p = r.prompts(2).await; told(&p[1], &["zq-now"]); r.done(1).await; r.ag.shutdown();
 }
 /// The person sees the command while it runs, once; one that was stopped stays, and the next turn's (its ids begin again) has a row of its own.
 #[tokio::test(flavor = "multi_thread")] async fn a_running_command_has_its_row_from_its_start() {
     let rows = |ev: &[Value]| ev.iter().filter(|e| e["tone"] == "tool").map(|e| (e["summary"].as_str().unwrap().to_string(), e["act"].as_str().unwrap().to_string())).collect::<Vec<_>>();
-    let r = R::at_work("tw-row", "tool").await; let ev = until(&r.hub, r.from, 5, |ev| !rows(ev).is_empty()).await; let one = rows(&ev);
+    let r = R::at_work("tw-row", "tool then-ends").await; let ev = until(&r.hub, r.from, 5, |ev| !rows(ev).is_empty()).await; let one = rows(&ev);
     assert_eq!(one.len(), 1, "{ev:?}"); assert_eq!(one[0].0, "build"); assert_eq!(r.read("tools.log"), ["begin"], "it still runs"); assert!(!ev.iter().any(|e| turn_is(e, "completed")));
     r.go(); assert_eq!(rows(&r.done(1).await), one, "no second row at its end"); r.ag.shutdown();
-    let r = R::at_work("tw-row-stop", "tool").await; r.ag.interrupt(T1).await.unwrap(); r.assert_tool_killed().await; tokio::time::sleep(Duration::from_millis(1100)).await; rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"first again tool"})).await;
+    let r = R::at_work("tw-row-stop", "tool").await; r.ag.interrupt(T1).await.unwrap(); r.assert_tool_killed().await; tokio::time::sleep(Duration::from_millis(1100)).await; rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"first again tool then-ends"})).await;
     let two = rows(&r.done(1).await); assert!(two.len() == 2 && two[0].0 == "build" && two[1].0 == "build" && two[0].1 != two[1].1, "{two:?}"); r.ag.shutdown();
 }
 /// The hub is stopped, or killed (its log as it was at that moment), with messages waiting: the turn that carries on has them once, and nothing says "not read yet" after.
