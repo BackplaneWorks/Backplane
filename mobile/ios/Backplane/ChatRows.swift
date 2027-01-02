@@ -350,7 +350,7 @@ struct DataEntryRow: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
             if entry.tone == "error" { Image(systemName: "exclamationmark.triangle").font(.system(size: 13)).foregroundStyle(Kit.bad).accessibilityLabel(Tr.t("failed")) }
             VStack(alignment: .leading, spacing: 4) {
-                DataMarkdown(text: entry.text, thread: thread, entry: entry.imageEntry.isEmpty ? entry.id : entry.imageEntry, images: entry.live ? [] : entry.images, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), textColor: entry.tone == "error" ? Kit.bad : Kit.ink, toneKey: entry.tone == "error" ? "bad" : "", baseSize: ChatType.words, allowRelativePaths: dThreadAllowsRelativePaths(client, thread), links: entry.links, selecting: $selecting)
+                DataMarkdown(text: entry.text, thread: thread, entry: entry.imageEntry.isEmpty ? entry.id : entry.imageEntry, images: entry.live ? [] : entry.images, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), textColor: entry.tone == "error" ? Kit.bad : BackplaneDesign.text, toneKey: entry.tone == "error" ? "bad" : "text", baseSize: ChatType.words, allowRelativePaths: dThreadAllowsRelativePaths(client, thread), links: entry.links, selecting: $selecting)
                 // the pictures the reply names (the hub lists them as attachments); tap for the full size
                 ForEach(entry.attachments) { a in DataAttachmentImage(client: client, attachment: a) }
                 ForEach(entry.files.filter { $0.open == "download" || VideoMedia.isVideo(name: $0.name) }, id: \.path) { f in
