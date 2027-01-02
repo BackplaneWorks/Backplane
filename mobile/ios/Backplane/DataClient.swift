@@ -94,6 +94,7 @@ final class DataClient {
     private(set) var hasAttemptedConnect = false
     // the hub's restarts (feature `restarting`, HubRestart): what the connection strip shows, kept current by one timer
     private(set) var restartLine: HubRestart.Line = .usual
+    @ObservationIgnored private var favorites: [String: [DFavorite]] = [:]   // the starred models as last listed, by whose models they are (modelsPlace)
     @ObservationIgnored private var restarting: HubRestart.Note?   // the last hub.restarting since the last hello
     @ObservationIgnored private var hubBack: HubRestart.Note?      // hello.hubBack, as this connection joined
     @ObservationIgnored private var backShown = ""                  // the hubBack `at` already shown: once each
@@ -354,7 +355,7 @@ final class DataClient {
             links = []
             pairingUnavailable = true
         }
-        #if DEBUG || BP_MEASURE
+        #if DEBUG || BP_MEASURE || targetEnvironment(simulator)
         if let l = ProcessInfo.processInfo.environment["BACKPLANE_LINK"] { links = l.split(separator: " ").map(String.init); pairingUnavailable = false; if ProcessInfo.processInfo.environment["BACKPLANE_LINK_KEEP"] == "1" { PairingStore.save(links) } }
         #endif
         restoreStreamerNames()
@@ -948,6 +949,7 @@ final class DataClient {
             if !onHome { downSince = nil }
             Task { await self.synchronise(g) }
             heardOffer(o["hubOffer"] as? String ?? "")
+            heardFavorites(o["favoriteModels"])
             noProvider = DNoProvider.of(o["noProvider"])
             if let s = o["notifySound"] as? Bool { notifySoundEnabled = s }
             if let v = o["notifySoundVolume"] as? Int { notifySoundVolume = max(0, min(100, v)) }
@@ -1647,8 +1649,16 @@ final class DataClient {
     }
     // the thread's screen is up: how long since the touch (or the open call), and whether it had a saved copy to show
     func shown(_ id: String, hadCopy: Bool) {
-        #if DEBUG || BP_MEASURE
+        #if DEBUG || BP_MEASURE || targetEnvironment(simulator)
         let t0 = touched.removeValue(forKey: id) ?? DispatchTime.now().uptimeNanoseconds
+        #if targetEnvironment(simulator)
+        if ProcessInfo.processInfo.environment["BP_STACK_CHECK"] == "1", hadCopy,
+           let saved = entries[id], saved.contains(where: { $0.tool != nil }),
+           saved.contains(where: { !$0.attachments.isEmpty }),
+           saved.contains(where: { $0.text.contains("```swift") && !$0.links.isEmpty }) {
+            NSLog("BP stack rich thread")
+        }
+        #endif
         NSLog("Backplane open cached=%@ ms=%.1f", String(hadCopy), Double(DispatchTime.now().uptimeNanoseconds - t0) / 1e6)
         #endif
     }
@@ -1835,6 +1845,8 @@ final class DataClient {
             }
         case "swarm":
             if let r = o["room"] as? String { swarmMoved[r, default: 0] += 1; swarmsMoved() }
+        case "favorites":
+            heardFavorites(o["favorites"])
         case "notifySound":
             if let s = o["notifySound"] as? Bool { notifySoundEnabled = s }
             if let v = o["notifySoundVolume"] as? Int { notifySoundVolume = max(0, min(100, v)) }
@@ -2438,8 +2450,8 @@ final class DataClient {
     /// `images`: the pictures of the first message (New thread's Attach and Draw), sent with it as a reply's are (`attachments`).
     func createThread(project: String, text: String, choice: DNewThreadChoice = DNewThreadChoice(), images: [Data] = [], box: String = "") async throws -> DThread {
         let (id, samePics) = box.isEmpty ? (UUID().uuidString, true) : BoxDraft.start(box, pics: images.map(\.count), get: { drafts[$0] }, put: { putDraft($0, $1) }, fresh: { UUID().uuidString })
-        var p: [String: Any] = ["project": project, "clientId": id, "permission": "ask"]
-        for (k, v) in choice.params where (v as? String)?.isEmpty == false { p[k] = v }
+        var p: [String: Any] = ["project": project, "clientId": id]
+        for (k, v) in choice.sent { p[k] = v }
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines); if !t.isEmpty { p["text"] = t }
         if !images.isEmpty { p["attachments"] = Self.attachmentsParam(images) }
         if !box.isEmpty { starting.insert(box) }; defer { starting.remove(box) }
@@ -2644,6 +2656,54 @@ final class DataClient {
         let r: DThreadOpt = try await call("thread.pick", ["thread": id, "action": action, "value": value])
         if let t = r.thread { upsert(t) }
     }
+    /// A model and its agent in one request: the same agent takes the model for its next turn, another one is a switch between turns (the hub refuses it
+    /// while a turn runs, and its words are the error). Effort and account stay the hub's to settle, as with the full picker's presses.
+    func switchModel(_ id: String, provider: String, model: String) async throws {
+        let r: DThreadOpt = try await call("thread.model", ["thread": id, "provider": provider, "model": model])
+        if let t = r.thread { upsert(t) }
+    }
+    /// The full picker's answer: every agent with its models, what is in force and the stars (ModelDeck.swift). Asking changes nothing.
+    func modelDeck(thread: String?, _ choice: DNewThreadChoice = DNewThreadChoice()) async throws -> ModelDeck {
+        struct Reply: Decodable { var picker: ModelDeck }
+        var p = choice.params; if let thread { p["thread"] = thread }
+        return (try await call("thread.picker", p) as Reply).picker
+    }
+    /// The picker's Set: agent, model, effort, speed and approvals in one request. An older hub takes the agent and its model in one, and then the rest.
+    func setModel(_ id: String, _ deck: ModelDeck, _ to: DeckPick) async throws {
+        let steps = deck.steps(to)
+        if !steps.isEmpty, has("modelSet") {
+            var p: [String: Any] = deck.request(to); p["thread"] = id
+            let r: DThreadOpt = try await call("thread.model", p)
+            if let t = r.thread { upsert(t) }
+        } else {
+            for s in steps {
+                if s.action == "switch" { try await switchModel(id, provider: to.provider, model: s.value) } else { try await pick(id, action: s.action, value: s.value) }
+            }
+        }
+        if to.provider == deck.now.provider, to.account != deck.now.account { try await pick(id, action: "account", value: to.account) }
+    }
+    // MARK: favorite models
+    /// Whose models a thread runs on: this hub's, or the linked machine's it lives on (`<link>~<id>`).
+    private func modelsPlace(_ id: String) -> String { usingKey + "|" + (id.contains("~") ? String(id.prefix { $0 != "~" }) : "") }
+    /// The favorites for a thread as last listed, the model it is on now marked; nil before the hub has listed any.
+    func favoriteRows(_ id: String) -> [FavoriteRow]? {
+        guard let f = favorites[modelsPlace(id)] else { return nil }
+        let t = threads.first { $0.id == id }
+        return FavoriteRow.list(f, provider: t?.provider ?? "", model: t?.model ?? "")
+    }
+    func loadFavorites(_ id: String) async throws {
+        let place = modelsPlace(id)
+        favorites[place] = try await picker(thread: id).favorites ?? []
+    }
+    /// Starred or not, on every machine and client (`models.favorites`).
+    func star(provider: String, model: String, on: Bool) async throws {
+        let _: DEmpty = try await call("models.favorite", ["provider": provider, "model": model, "on": on])
+    }
+    /// The stars changed, here or on another client: a list with others is asked for again at the next hold.
+    private func heardFavorites(_ keys: Any?) {
+        guard let keys = keys as? [String] else { return }
+        favorites = favorites.filter { $0.value.map(\.key) == keys }
+    }
     func setPlanMode(_ id: String, target: DPlanMode.Target) async throws {
         let cur = threads.first(where: { $0.id == id })?.planMode
         switch target {
@@ -2668,6 +2728,31 @@ final class DataClient {
         }
     }
     #if DEBUG
+    #if targetEnvironment(simulator)
+    @ObservationIgnored weak var gatePosition: DPrependPosition?
+    var gateInterrupted = false
+    private(set) var gateReads = 0
+
+    func previewGate(_ scene: String) {
+        previewWideThread()
+        if scene == "scroll" {
+            entries["preview"] = (1...60).map {
+                DEntry(id: "row-\($0)", kind: "assistant", text: "Message \($0) with enough detail for a second line on a phone.", at: $0)
+            }
+        }
+        guard scene == "room" else { return }
+        projects = [try! JSONDecoder().decode(DProject.self, from: Data(#"{"id":"p1","title":"Orchid"}"#.utf8))]
+        features.insert("replyImages")
+        let size = CGSize(width: 120, height: 64)
+        let png = UIGraphicsImageRenderer(size: size).pngData { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(origin: .zero, size: size))
+        }
+        Self.attachmentCache.setObject(png as NSData, forKey: "mi:post1\n/chart.png" as NSString)
+        conn = .online
+    }
+    #endif
+
     func previewWideThread() {
         features = ["voice", "picker"]
         let memory = try? JSONDecoder().decode(DMemory.self, from: Data(#"{"line":"Memory on · view 40/48 KB","status":"1 message behind","state":"behind"}"#.utf8))
@@ -2810,6 +2895,8 @@ final class DataClient {
             // the chat is re-pointed once its row is in: until then it would draw a thread with no name (Nov 11: "Thread" for two seconds)
             if threads.contains(where: { $0.id == to }) { pushThread = to } else { let g = gen; Task { try? await self.loadThreads(g); self.pushThread = to } } } }
     }
+    /// Who does its long work (`bot.mode`), and the list is read again.
+    func botMode(_ bot: String, own: Bool) async { _ = try? await call("bot.mode", ["bot": bot, "mode": own ? "coordinator" : "worker"]) as DEmpty; await loadBots() }
     /// Delete bot (`bot.delete`; the row asked first): the hub stops its chat, and the list is read again.
     func botDelete(_ bot: String) async { _ = try? await call("bot.delete", ["bot": bot]) as DEmpty; await loadBots() }
     /// Delete room (`room.delete`; the row asked first), and the list is read again.
@@ -2817,6 +2904,15 @@ final class DataClient {
     // A failed read during reconnect tells us nothing about whether the room is empty,
     // whereas an explicit `ROOM_DELETED` reply confirms the room was deleted.
     func roomPosts(_ room: String) async -> RoomRefresh.Outcome<DPost> {
+        #if DEBUG && targetEnvironment(simulator)
+        // Supply only the transport result. Foreground refresh, retention and rendering run normally.
+        if room == "preview-room", ProcessInfo.processInfo.environment["BP_GATE_SCENE"] == "room" {
+            gateReads += 1
+            if gateReads > 1 { return .transientFailure }
+            let post = #"{"id":"post1","from":"bot","text":"Saved reply\n\n/chart.png\n\n%Orchid","images":["/chart.png"]}"#
+            return .posts([try! JSONDecoder().decode(DPost.self, from: Data(post.utf8))])
+        }
+        #endif
         do {
             return .posts(try await call("room.posts", ["room": room, "limit": 60], as: DPosts.self).posts)
         } catch let e as DError where RoomRefresh.isRoomDeleted(code: e.code) {

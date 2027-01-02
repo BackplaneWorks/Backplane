@@ -285,7 +285,7 @@ fn plain(s: &Store, f: &Fold, n: usize, home: &str) -> Result<Vec<u8>> {
         "bots.json" => { let mut w = crate::bots::world::World::default(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
         "commands.json" => { let mut w = crate::commands::fold::Fold::default(); w.sync_to(s, n)?; serde_json::to_vec(&w)? }
         "wakes.json" => { let mut b = crate::agents::wake::Book::default(); b.sync_to(s, n)?; serde_json::to_vec(&b)? }
-        "state.json" => { let mut c = crate::state::fam::policy::Core::new(); s.replay(0, n, |at, lines| for (i, l) in lines.iter().enumerate() { s.fold(at + i, l, |l| c.fold_line(l)) })?; serde_json::to_vec(&c.st)? }
+        "state.json" => { let mut c = crate::state::fam::policy::Core::new(); s.replay(0, n, |at, lines| for (i, l) in lines.iter().enumerate() { s.fold(at + i, l, |l| c.fold_line(at + i, l)) })?; serde_json::to_vec(&c.st)? }
         "model.bin" => { s.end_at(n); let m = crate::model::Model::build(s); s.end_at(usize::MAX); serde_json::to_vec(&m?.digest())? }
         x => return Err(anyhow!("{x}: say how it folds")),
     })

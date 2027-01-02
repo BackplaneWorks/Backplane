@@ -1527,9 +1527,23 @@ fn select_exported_svgs(
     ))
 }
 
+const KILLED: &str = "kicad-cli was killed (signal 9) before it was done";
+const KILLED_FOR_MEMORY: &str = "kicad-cli was killed for lack of memory";
+/// SIGKILL, also as a shell that started the program passes it on.
+fn killed(s: &std::process::ExitStatus) -> bool {
+    #[cfg(unix)] if std::os::unix::process::ExitStatusExt::signal(s) == Some(9) { return true }
+    cfg!(unix) && s.code() == Some(128 + 9)
+}
+
 async fn run_kicad_cli(cli: &str, args: &[String], config: Option<&Path>) -> Result<(), String> {
+    if let Some(why) = super::deeplayers::args_refused(cli, args) { return Err(why) }
+    let before = crate::memscope::own_kills();
     let out = run_local_with_dirs(Path::new(cli), args, false, None, config).await?;
     if !out.status.success() {
+        if killed(&out.status) {
+            let more = before.zip(tokio::task::spawn_blocking(crate::memscope::own_kills).await.ok().flatten()).is_some_and(|(a, b)| b > a);
+            return Err(if more { KILLED_FOR_MEMORY.into() } else { format!("{KILLED}. That most often means that the computer ran out of memory") })
+        }
         let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
         let msg = if msg.is_empty() {
             String::from_utf8_lossy(&out.stdout).trim().to_string()
@@ -2117,6 +2131,14 @@ fn view_mb(board_bytes: u64) -> u64 {
     350 + board_bytes * 115 / (1 << 20)
 }
 
+fn gb(mb: u64) -> String { format!("{:.1} GB", mb as f64 / 1024.0) }
+/// Why a 3D picture that takes `need` MB is not started at all: more than this computer could ever give it (`most`; None: not known). What is
+/// free now does not count: it may be more in a minute, and the kernel can make room.
+fn never_fits(need: u64, most: Option<u64>) -> Option<String> {
+    let most = most.filter(|m| need > *m)?;
+    Some(format!("not enough memory: a 3D picture of this board takes about {} and this computer has {} in all, so it was not started. A 2D picture (kind \"pcb\") takes far less", gb(need), gb(most)))
+}
+
 /// The cores, and the memory (MB) a new program can have; None: this system cannot say.
 fn views_room() -> (usize, Option<u64>) {
     (std::thread::available_parallelism().map_or(1, |n| n.get()), super::mem::room_mb())
@@ -2309,6 +2331,7 @@ async fn render_pcb_3d(
     let kept: Vec<PathBuf> = params.views.iter().map(|v| view_dir(v).join(name(v))).collect();
     let todo: Vec<usize> = (0..kept.len()).filter(|&i| picture_dims(&kept[i]).is_none()).collect();
     let mb = view_mb(std::fs::metadata(path).map_or(0, |m| m.len()));
+    if let Some(why) = never_fits(mb, super::mem::most_mb()).filter(|_| !todo.is_empty()) { return Err(why) }
     side_by_side(todo.len(), mb, seats, room, |n| {
         let (view, png_path) = (&params.views[todo[n]], &kept[todo[n]]);
         async move {
@@ -2317,7 +2340,8 @@ async fn render_pcb_3d(
                     .map_err(|e| format!("could not create cache dir {}: {e}", dir.display()))?;
             }
             let part = PartFile(unique_part_path(png_path, "part.png"));
-            run_kicad_cli(cli, &pcb_3d_args(view, w, h, path, &part.0), None).await?;
+            run_kicad_cli(cli, &pcb_3d_args(view, w, h, path, &part.0), None).await
+                .map_err(|e| if e.starts_with(KILLED) || e == KILLED_FOR_MEMORY { format!("{e}. A 3D picture of this board takes about {}; a 2D picture (kind \"pcb\") takes far less", gb(mb)) } else { e })?;
             let bytes = std::fs::read(&part.0)
                 .map_err(|e| format!("kicad-cli pcb render wrote no image: {e}"))?;
             png_dimensions(&bytes)
@@ -3083,6 +3107,26 @@ printf '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" vie
         }
         assert!(in_order(0, 100, &seats, || (32, Some(1 << 20)), draw).await.is_empty());
         assert_eq!([1, 2, 3, 4, 5, 64].map(drawings_at_once), [2, 2, 2, 3, 4, 4]);
+    }
+
+    #[test]
+    fn a_picture_is_refused_only_when_the_computer_could_never_hold_it() {
+        let need = view_mb(21_700_000); assert!((2500..3000).contains(&need), "{need}");
+        assert_eq!(never_fits(need, None), None, "not known: tried"); assert_eq!(never_fits(need, Some(need)), None);
+        let why = never_fits(need, Some(2048)).unwrap();
+        assert!(why.contains("takes about 2.7 GB and this computer has 2.0 GB in all"), "{why}");
+    }
+
+    /// Killed by the signal, itself or below a shell that passes it on: said as such, with what it needs; another failure keeps its own words.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_killed_kicad_cli_is_said_to_be_killed() {
+        let tmp = crate::plat::tmp::dir("killed"); let cli = tmp.path().join("kicad-cli");
+        for (body, killed) in [("echo Loading... >&2; kill -9 $$", true), ("echo Loading... >&2; sh -c 'kill -9 $$'; exit $?", true), ("echo Loading... >&2; exit 3", false)] {
+            crate::plat::tmp::exe(&cli, &format!("#!/bin/sh\n{body}\n"));
+            let e = run_kicad_cli(&cli.to_string_lossy(), &[], None).await.unwrap_err();
+            if killed { assert!((e.starts_with(KILLED) || e == KILLED_FOR_MEMORY) && e.contains("memory"), "{e}") } else { assert_eq!(e, "kicad-cli exited with 3: Loading...") }
+        }
     }
 
     /// Its seats are its own: another test that draws real views at the same time would take some of the hub's `VIEW_SEATS`. The stand-in kicad-cli writes `+ view pid` when it starts

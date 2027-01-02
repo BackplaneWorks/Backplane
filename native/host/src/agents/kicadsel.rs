@@ -75,9 +75,13 @@ fn sh_exec_text(target: &str) -> String { format!("#!/bin/sh\n# Backplane: the K
 /// The files of program `p`'s shim, (name, text): `target` None is a GUI program's refusal. On Windows a `.cmd` (what cmd and PowerShell
 /// run: an extensionless file matches no PATHEXT entry) and, beside it, an extensionless POSIX sh shim for Git Bash / MSYS2 (#1167).
 fn shim_files(p: &str, target: Option<&Path>, log: &Path, windows: bool) -> Vec<(String, String)> {
-    let sh = match target { Some(t) => sh_exec_text(&sh_path(&t.to_string_lossy(), windows)), None => sh_gui_text(p, &sh_path(&log.to_string_lossy(), windows)) };
+    // (a Backplane-eCAD that leaves out the copper layers past the 32nd is not run on a board that has them)
+    let limited = target.is_some_and(|t| crate::files::kicad::deeplayers::limited(&t.to_string_lossy()));
+    let sh_run = |t: &Path| { let s = sh_exec_text(&sh_path(&t.to_string_lossy(), windows)); if limited { s.replacen("\nexec ", &format!("\n{}exec ", crate::files::kicad::deeplayers::sh_check()), 1) } else { s } };
+    let sh = match target { Some(t) => sh_run(t), None => sh_gui_text(p, &sh_path(&log.to_string_lossy(), windows)) };
     if !windows { return vec![(p.to_string(), sh)] }
-    let cmd = match target { Some(t) => cmd_exec_text(t), None => cmd_gui_text(p, log) };
+    let cmd_run = |t: &Path| { let s = cmd_exec_text(t); match s.rfind("\r\n\"") { Some(i) if limited => format!("{}{}", &s[..i + 2], crate::files::kicad::deeplayers::cmd_checked(&s[i + 2..])), _ => s } };
+    let cmd = match target { Some(t) => cmd_run(t), None => cmd_gui_text(p, log) };
     vec![(format!("{p}.cmd"), cmd), (p.to_string(), sh)]
 }
 /// A shim this hub wrote (now or in an earlier version): its second line is the `rem Backplane:` or `# Backplane:` mark.
@@ -339,5 +343,26 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(&shims).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(left, vec!["notes.txt".to_string()], "no KiCad: every shim of ours goes, sh and .cmd");
         let _ = std::fs::remove_dir_all(&d);
+    }
+    #[cfg(unix)]
+    #[test] fn a_limited_backplane_ecad_is_not_run_on_a_board_with_more_copper_layers() {
+        let d = tmp("deep"); let shims = d.join("shims"); std::fs::create_dir_all(d.join("bin")).unwrap();
+        let cli = d.join("bin/blood-kicad-cli"); crate::plat::tmp::exe(&cli, "#!/bin/sh\necho ran \"$@\"\n");
+        let (deep, flat) = (d.join("a (1).kicad_pcb"), d.join("b.kicad_pcb"));
+        std::fs::write(&deep, "(kicad_pcb (layers\n(0 \"F.Cu\" signal)\n(64 \"In31.Cu\" power)\n").unwrap(); std::fs::write(&flat, "(kicad_pcb (layers\n(62 \"In30.Cu\" signal)\n) (gr_text \"In31.Cu\")").unwrap();
+        let run = |a: &[&str]| { let o = std::process::Command::new(shims.join("kicad-cli")).args(a).output().unwrap(); (o.status.code(), String::from_utf8_lossy(&o.stdout).trim().to_string(), String::from_utf8_lossy(&o.stderr).trim().to_string()) };
+        let (deep, flat) = (deep.to_str().unwrap(), flat.to_str().unwrap());
+        std::fs::write(d.join("manifest.json"), r#"{"capabilities":["gerber"]}"#).unwrap(); write_shims(&shims, &cli).unwrap();
+        let (code, out, err) = run(&["pcb", "drc", deep]); assert_eq!((code, out.as_str()), (Some(2), "")); assert!(err.contains("more than 32 copper layers"), "{err}");
+        assert_eq!(run(&["pcb", "drc", flat]), (Some(0), format!("ran pcb drc {flat}"), String::new()));
+        assert_eq!(run(&["--version"]).1, "ran --version"); assert_eq!(run(&["pcb", "import", deep]).0, Some(0));
+        // however the layer is written; what a text says does not count
+        for layer in ["(64\t\"In31.Cu\"\tpower)", "(64\n\"In31.Cu\"\nsignal)", "( 64 In31.Cu signal)"] {
+            let p = d.join("c.KICAD_PCB"); std::fs::write(&p, format!("(kicad_pcb (layers\n{layer}\n))")).unwrap(); assert_eq!(run(&["pcb", "export", "step", p.to_str().unwrap()]).0, Some(2), "{layer}");
+        }
+        let p = d.join("t.kicad_pcb"); std::fs::write(&p, r#"(kicad_pcb (gr_text "In31.Cu signal") (gr_text "(64 \"In31.Cu\" signal)"))"#).unwrap(); assert_eq!(run(&["pcb", "drc", p.to_str().unwrap()]).0, Some(0));
+        // one that knows them all runs on every board
+        std::fs::write(d.join("manifest.json"), format!(r#"{{"capabilities":["{}"]}}"#, crate::files::kicad::deeplayers::CAP)).unwrap(); write_shims(&shims, &cli).unwrap();
+        assert_eq!(run(&["pcb", "drc", deep]), (Some(0), format!("ran pcb drc {deep}"), String::new()));
     }
 }

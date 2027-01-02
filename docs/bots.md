@@ -15,7 +15,9 @@ machine or across machines, including other people's Backplanes.
   `~/.backplane/bots/<id>/`, its home folder (`bots::relocate::root`; `BACKPLANE_BOTS_DIR`
   overrides it, and a copy run or a home under the temp dir keeps `<home>/bots`). On start the hub copies what older builds kept
   elsewhere (`<home>/bots/<id>`, the folder a `WorktreeSet` named, and the agent's session history and memory keyed by that folder)
-  to the new place: backup in `~/.backplane/backups/bots-move-<time>/`, copy, verify, then `.moved.json`. Old folders are left alone.
+  to the new place: backup in `~/.backplane/backups/bots-move-<time>/`, copy, verify, then `.moved.json`. Old folders are left alone,
+  and a file that is in the new place already is never overwritten. A file that a move of v0.17.5 or older left
+  short, because it was cut off, therefore stays short: the old folder and the backup have it whole.
 - Everything else lives in `M.State.bots : BT.World`,
   folded from additive `Change` variants (`Bot*`, `Room*`, `Hook*`,
   `Routine*`, `Memory*`, `Space*`, `Peer*`).
@@ -44,14 +46,18 @@ Configuring a stopped thread keeps its saved queue and recovery work held,
 including after quota reset, worktree readiness or restart. A new request
 or explicit resume releases that hold; configuration alone never does.
 
-New work gets a visible thread. A bot starts it with `thread_launch` and
-its `project`, and `delegate_task` from a bot needs a `project` too (law
-`bot_delegate_needs_project`): the child runs in that project's folder,
-its first message names the bot, and unlike a thread's delegated child it
-is not hidden under its parent (`Kids.set` in client skips children
-of bot threads, law `kids_bot_child_shown`), so the person sees it in that
-project's sidebar. Its result still comes back to the bot as a message,
-and the delegation depth limit applies as before.
+New work gets a visible thread, started with `thread_launch` or
+`delegate_task`. With a `project` it runs in that project's folder and
+shows in that project's sidebar. Without one it is the bot's own thread
+([BOT-THREADS.md](BOT-THREADS.md)): it runs in the bot's folder and shows
+under the bot. Either way its first message names the bot, and unlike a
+thread's delegated child it is not hidden under its parent (`Kids.set` in
+client skips children of bot threads, law `kids_bot_child_shown`). Its
+result comes back to the bot as a message, and the delegation depth limit
+applies as before.
+
+The uberbot is a coordinator: what takes long is not run in its own chat
+but handed to a thread. Settings, Bots, "Long work" changes that for any bot.
 
 `project_create(path, name?)` adds a project for the person, but only
 once they say yes: every call opens an approval card ("New project ...,
@@ -84,6 +90,10 @@ so. The uberbot hears on the machine that holds its conversation; a
 launcher on another machine is sent its reports in order, again each
 minute until that machine takes them. A bot turn woken only by a report
 sends the person no push: the launched thread alerted for itself.
+
+A report that reaches a bot while it works on the person's message joins that
+turn, and the answer shows in the chat as ever. Only a turn the report itself
+began is private: there the bot reaches the person with `notify_person`.
 
 ## Conversation depth
 

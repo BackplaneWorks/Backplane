@@ -30,7 +30,7 @@ final class LayoutAudit: XCTestCase {
         if let data = try? JSONSerialization.data(withJSONObject: j, options: [.sortedKeys]) { try? data.write(to: URL(fileURLWithPath: "\(out)/layout-\(name).json")) }
         try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(out)/layout-\(name).png"))
     }
-    func back() { let b = d.app.buttons["data.back"]; if b.exists { b.tap(); sleep(1) } }
+    func back() { d.back(); sleep(1) }
 
     func testLayout() {
         d = Driver("layout"); out = d.out
@@ -40,13 +40,18 @@ final class LayoutAudit: XCTestCase {
         d.launch()
         sleep(2)
         record("home")
-        // thread: the first row of the list
-        let row = d.app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'thread.row'")).firstMatch
+        let row = d.threadRows.firstMatch
         if row.waitForExistence(timeout: 10) {
-            row.tap(); sleep(2); record("thread")
-            // composer with the keyboard up
+            row.tap()
             let c = d.el("thread.composer")
-            if c.waitForExistence(timeout: 5) { c.tap(); sleep(1); d.app.typeText("layout check"); record("composer-keyboard"); }
+            if c.waitForExistence(timeout: 10) {
+                record("thread")
+                c.tap()
+                if d.app.keyboards.firstMatch.waitForExistence(timeout: 6) {
+                    d.app.typeText("layout check")
+                    record("composer-keyboard")
+                } else { XCTFail("No software keyboard after tapping the composer") }
+            } else { XCTFail("The seeded thread did not open a composer") }
             // the model picker: the control that shows the model
             let model = d.app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'model' OR identifier CONTAINS 'model'")).firstMatch
             if model.exists { model.tap(); sleep(1); record("picker"); d.app.swipeDown(); sleep(1) } else { d.note("no model control found") }
@@ -55,7 +60,7 @@ final class LayoutAudit: XCTestCase {
             // the viewer
             let v = d.el("data.thread.viewer"); if v.waitForExistence(timeout: 2) { v.tap(); sleep(3); record("viewer"); back() }
             back()
-        } else { d.block("no thread row") }
+        } else { XCTFail("No seeded thread row on Home") }
         // settings and the hub picker, by label (their identifiers are not stable across the app's screens)
         for (name, label) in [("settings", "Settings"), ("hub-picker", "Hubs"), ("accounts", "Accounts")] {
             let b = d.app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", label)).firstMatch

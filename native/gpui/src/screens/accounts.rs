@@ -22,6 +22,7 @@ pub struct Accounts {
     pub focus: Option<FocusHandle>,
     /// The profile whose Delete was pressed once (the second press deletes).
     pub armed: String,
+    pub armed_at: Option<std::time::Instant>,
     /// The last refusal or hint, said where the person is looking.
     pub notice: String,
     /// What a bulk move did (not a refusal: said in the plain colour).
@@ -537,6 +538,7 @@ fn controls(cx: &mut Context<Backplane>, light: bool, st: &Accounts, p: &Value, 
     let epoch = p["epoch"].as_u64().unwrap_or(0);
     let mut row = div().flex().items_center().gap_2().mt_3().flex_wrap();
     let armed = st.armed == id;
+    let logout = super::confirm::label(cx, &format!("logout:{id}"), trs("Sign out"));
     let mut btn = |label: &str, key: &str, primary: bool, danger: bool, on: Box<dyn Fn(&mut Backplane, &mut Context<Backplane>)>| { row = std::mem::replace(&mut row, div()).child(button(cx, light, format!("acct-{key}-{i}"), label, primary, danger, on)); };
     let live = !attempts_of(&st.snap, &id).is_empty() || state == "connecting";
     let pid = id.clone();
@@ -552,7 +554,7 @@ fn controls(cx: &mut Context<Backplane>, light: bool, st: &Accounts, p: &Value, 
             /* i18n-ok: drawn through tr */ { let (prov, pid2) = (string(p, "provider"), pid.clone()); btn(&trs("Move all threads here"), "moveall", false, false, Box::new(move |this, _| { this.screens.acct.notice.clear(); this.screens.acct.info.clear(); if this.tx.try_send(Command::Rpc("accounts.move_all".into(), Secret(json!({"provider": prov, "profile": pid2, "epoch": epoch, "default": true})), "acct-moveall")).is_err() { this.screens.acct.notice = "The hub is not reachable. Try again.".into(); } })); }
             if is_sync(p) { btn(&trs("Renew the sync token"), "renew", false, false, Box::new({ let pid = pid.clone(); move |this, _| ask(this, json!({"op": "login", "profile": pid})) })); }
             else if p["provider"] == "claude" { btn(&trs("Make a sync token"), "synctoken", false, false, Box::new({ let pid = pid.clone(); move |this, _| ask(this, json!({"op": "synctoken", "profile": pid})) })); }
-            btn(&trs("Sign out"), "logout", false, false, Box::new({ let pid = pid.clone(); move |this, _| ask(this, json!({"op": "disconnect", "profile": pid})) }));
+            btn(&logout, "logout", false, false, Box::new({ let pid = pid.clone(); move |this, cx| if super::confirm::accept(cx, format!("logout:{pid}")) { ask(this, json!({"op": "disconnect", "profile": pid})) } }));
         } else if is_sync(p) && state != "unchecked" {
             btn(&if state == "expired" { trs("Renew the sync token") } else { trs("Make the sync token") }, "login", true, false, Box::new({ let pid = pid.clone(); move |this, _| ask(this, json!({"op": "login", "profile": pid})) }));
         } else {
@@ -562,10 +564,10 @@ fn controls(cx: &mut Context<Backplane>, light: bool, st: &Accounts, p: &Value, 
     }
     // Delete is always there: it is the way out of a sign-in that is stuck (the hub ends the attempt first)
     if armed {
-        btn(&trs("Confirm delete"), "remove", false, true, Box::new({ let pid = pid.clone(); move |this, _| { this.screens.acct.armed.clear(); ask(this, json!({"op": "remove", "profile": pid})) } }));
+        btn(&trs("Confirm delete"), "remove", false, true, Box::new({ let pid = pid.clone(); move |this, _| { if this.screens.acct.armed_at.is_some_and(super::confirm::early) { return } this.screens.acct.armed.clear(); ask(this, json!({"op": "remove", "profile": pid})) } }));
         btn(&trs("Keep"), "keep", false, false, Box::new(|this, _| this.screens.acct.armed.clear()));
     } else {
-        btn(&trs("Delete"), "delete", false, true, Box::new({ let pid = pid.clone(); move |this, _| this.screens.acct.armed = pid.clone() }));
+        btn(&trs("Delete"), "delete", false, true, Box::new({ let pid = pid.clone(); move |this, _| { this.screens.acct.armed_at = Some(std::time::Instant::now()); this.screens.acct.armed = pid.clone(); } }));
     }
     let mut out = vec![];
     if !default && stale_default(&st.snap, p) {
@@ -609,9 +611,9 @@ fn default_card(cx: &mut Context<Backplane>, light: bool, st: &Accounts, provide
     for t in &twins {
         let pid = string(t, "id");
         row = row.child(if st.armed == pid {
-            div().flex().gap_2().child(button(cx, light, format!("acct-twin-rm-{pid}"), &format!("{} {}", trs("Confirm delete"), string(t, "label")), false, true, { let pid = pid.clone(); move |this, _| { this.screens.acct.armed.clear(); ask(this, json!({"op": "remove", "profile": pid})) } }))
+            div().flex().gap_2().child(button(cx, light, format!("acct-twin-rm-{pid}"), &format!("{} {}", trs("Confirm delete"), string(t, "label")), false, true, { let pid = pid.clone(); move |this, _| { if this.screens.acct.armed_at.is_some_and(super::confirm::early) { return } this.screens.acct.armed.clear(); ask(this, json!({"op": "remove", "profile": pid})) } }))
                 .child(button(cx, light, format!("acct-twin-keep-{pid}"), &trs("Keep"), false, false, |this, _| this.screens.acct.armed.clear())).into_any_element()
-        } else { button(cx, light, format!("acct-twin-del-{pid}"), &format!("{} {}", trs("Delete"), string(t, "label")), false, true, { let pid = pid.clone(); move |this, _| this.screens.acct.armed = pid.clone() }) });
+        } else { button(cx, light, format!("acct-twin-del-{pid}"), &format!("{} {}", trs("Delete"), string(t, "label")), false, true, { let pid = pid.clone(); move |this, _| { this.screens.acct.armed_at = Some(std::time::Instant::now()); this.screens.acct.armed = pid.clone(); } }) });
     }
     row.into_any_element()
 }

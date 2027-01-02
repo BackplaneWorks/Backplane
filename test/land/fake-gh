@@ -3,6 +3,21 @@
 # `pr merge` does what a GitHub rebase merge ends as: the PR head becomes main of the bare origin ($ORIGIN).
 case "$1 $2" in
   "api user") echo "${FAKE_LOGIN:-i2cjak}" ;;
+  "api repos/"*"/check-runs?"*)
+    if [ "${FAKE_IOS:-}" = churn ]; then
+      if [ -e "$FAKE/ios-wait" ]; then rm "$FAKE/ios-wait"; echo success
+      else touch "$FAKE/ios-wait"; echo pending; fi
+    elif [ "${FAKE_IOS:-}" = rebased ]; then   # the first head: pending, then green, and main moves in that moment; the head rebased on it: pending, then $FAKE_IOS_NEXT
+      sha=${2#*/commits/}; sha=${sha%%/*}; first=$(cat "$FAKE/ios-first" 2>/dev/null) || { first=$sha; echo "$sha" > "$FAKE/ios-first"; }
+      echo x >> "$FAKE/ios.$sha"; seen=$(wc -l < "$FAKE/ios.$sha")
+      if [ "$seen" -le 2 ]; then echo pending
+      elif [ "$sha" != "$first" ]; then echo "$FAKE_IOS_NEXT"
+      else
+        [ -e "$FAKE/ios-moved" ] || { touch "$FAKE/ios-moved"; git --git-dir="$ORIGIN" update-ref refs/heads/main "$(git --git-dir="$ORIGIN" commit-tree -p main -m moved "main^{tree}")"; }
+        echo success
+      fi
+    elif [ -e "$FAKE/ios-pending" ]; then rm "$FAKE/ios-pending"; echo pending
+    else echo "${FAKE_IOS:-success}"; fi ;;
   "api repos/"*) echo "${FAKE_ADMIN:-false}" ;;
   "auth token") [ -z "${FAKE_NOLOGIN:-}" ] && echo fake-token || exit 1 ;;
   "pr list") head=; while [ $# -gt 0 ]; do [ "$1" = --head ] && head=$2; shift; done; n=$(cat "$FAKE/pr.$head" 2>/dev/null) && [ ! -f "$FAKE/merged.$n" ] && echo "$n" ;;

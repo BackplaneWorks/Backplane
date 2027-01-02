@@ -54,6 +54,8 @@ pub struct Unsent {
     pub others: Vec<String>,
     /** the connection has its hub's greeting (requests go out) */
     pub live: bool,
+    /// Answers belong to this hub's connection too. Their words live in the drafts file.
+    pub(super) answers: Vec<super::asks::Pending>,
     /** rooms: the file is written by its own thread */
     writer: Option<mpsc::Sender<Write>>,
     /** rooms: what was asked on this connection and is not answered yet: the tag and the post's id */
@@ -372,6 +374,7 @@ impl Unsent {
     /// The connection went (or the hub announced a restart): what was on its way waits and goes again on reconnect.
     pub fn lost(&mut self) {
         self.live = false;
+        for answer in &mut self.answers { answer.tag = None; }
         self.asked.clear();
         let mut changed = false;
         for i in &mut self.items {
@@ -757,7 +760,7 @@ mod silent_tests {
                 a.receive(picture(&["/a.png"], Value::Null), cx);
                 // The PDF has finished uploading but the view has not listed it yet.
                 let pdf = || crate::screens::image_tokens::Batch {
-                    thread: "t1".into(), at: 0, draft: String::new(), going: Default::default(),
+                    thread: "t1".into(), at: 0, draft: String::new(), going: Default::default(), lost: Default::default(),
                     paths: std::sync::Arc::new(std::sync::Mutex::new(vec!["/file.pdf".into()])),
                 };
                 a.screens.attacher.batches.push(pdf());

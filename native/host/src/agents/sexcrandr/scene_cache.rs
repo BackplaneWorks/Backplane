@@ -16,6 +16,10 @@ struct Entry {
     key: Key,
     files: Vec<(PathBuf, Stamp)>,
     summary: Value,
+    /// A forced preparation began: never used again, and still what the board is compared with (`current`) until the new one is there. One that
+    /// fails or is cancelled is no change of the board.
+    #[serde(skip)]
+    spent: std::sync::atomic::AtomicBool,
 }
 
 static RECENT: Mutex<VecDeque<Arc<Entry>>> = Mutex::new(VecDeque::new());
@@ -77,13 +81,18 @@ impl Key {
         let entry = {
             let mut index = RECENT.lock().ok()?;
             if force {
-                index.retain(|e| e.key != *self);
+                if let Some(e) = index.iter().find(|e| e.key == *self) {
+                    e.spent.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 if let Some(path) = self.index_path() {
                     let _ = std::fs::remove_file(path);
                 }
                 return None;
             }
             if let Some(entry) = index.iter().find(|e| e.key == *self) {
+                if entry.spent.load(std::sync::atomic::Ordering::Relaxed) {
+                    return None;
+                }
                 entry.clone()
             } else {
                 let bytes = std::fs::read(self.index_path()?).ok()?;
@@ -121,6 +130,7 @@ impl Key {
                     key: self,
                     files,
                     summary: summary.clone(),
+                    spent: Default::default(),
                 });
                 if let (Some(path), Ok(bytes)) =
                     (entry.key.index_path(), serde_json::to_vec(&*entry))
@@ -260,6 +270,7 @@ fn index_rejects_changed_models_missing_assets_and_force() {
     }
     assert!(key().lookup(true).is_none());
     assert!(key().lookup(false).is_none());
+    assert_eq!(current(&root, &board).unwrap(), initial, "a refresh is no change of the board");
     key().remember(summary);
     fs::write(&model, b"new").unwrap();
     assert_ne!(current(&root, &board).unwrap(), initial);

@@ -168,6 +168,11 @@ impl Caller<'_> {
                 code: None,
             });
         }
+        // A coordinator's chat stays free (bots/own.rs): long work is refused with the one launch that does it. `rule`: the tool a
+        // permission prompt asks for, so an agent program's own shell or web tool does not pass through the prompt.
+        if let Some(body) = ag.coordinator_refusal(self.thread, rule).await {
+            return Err(Denial { body, code: None });
+        }
         // 6. Re-read policy on every call, even within one evaluation.
         let home = &ag.hub.cfg.home;
         let check = if name == "permission_prompt" {

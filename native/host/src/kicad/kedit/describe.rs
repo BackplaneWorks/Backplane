@@ -270,14 +270,14 @@ pub const LIBRARY: &[OpDoc] = &[
         .ex(&[r#"{"lib_item": {"id": "LOTES:M2"}}"#])
         .notes(&["For a stock or project library, lib_inspect answers the same offline, with courtyard and 3D models."]),
     OpDoc::new("lib_save", "library", On::Both, Mode::Immediate, "Save one symbol or footprint into a project library: a copy of another library's entry, a definition you give, or a footprint as it stands on the board.", "{id, from | definition | footprint_id, overwrite?}")
-        .arg(&[req("id", "\"ProjectLibrary:Name\" to write (the library is in the project's table: lib_table create_lib)"), k("from", "\"Library:Name\" to copy"), k("definition", "KiCad's own Footprint or SchematicSymbol object with an items array (kicad_ipc {describe} shows its fields)"), k("footprint_id", "board: a footprint's id from find"), k("overwrite", "true: replace an entry of that name")], true)
+        .arg(&[req("id", "\"ProjectLibrary:Name\" to write (the library is in the project's table: lib_table create_lib)"), k("from", "\"Library:Name\" to copy"), k("definition", "KiCad's own Footprint or SchematicSymbol object with an items array (kicad_ipc {describe} shows its fields)"), k("footprint_id", "board: a footprint's id from find"), k("overwrite", "true: replace an entry of that name (a board footprint: only one the library lists with exactly that spelling)")], true)
         .ex(&[r#"{"lib_save": {"id": "Drive:M2", "from": "LOTES:M2"}}"#])
-        .notes(&["Exactly one of from, definition, footprint_id.", "Needs a KiCad runtime whose IPC writes libraries; one that cannot answers so, with nothing written."]),
+        .notes(&["Exactly one of from, definition, footprint_id.", "A Backplane-eCAD that does not save a definition, a symbol copy or a board footprint whole refuses it, with nothing written; some save a board footprint only when it has no dimension, barcode or image. Footprint copies without overwrite always work.", "Needs a KiCad runtime whose IPC writes libraries; one that cannot answers so, with nothing written."]),
     OpDoc::new("lib_import", "library", On::Both, Mode::Immediate, "Import a vendor or other-format library (an EasyEDA .json, another tool's library, KiCad text) into a project library, entry by entry.", "{library, source_path | source_text | source_library, ...}")
         .arg(&[req("library", "the project library's nickname to write into"), k("source_path", "a file or folder to read"), k("source_text", "KiCad's own library text"), k("source_library", "the nickname of a library in the tables"),
             k("source_plugin_type", "the source's format when it cannot be told from the path ({lib_table: \"plugin_types\"})"), k("names", "[\"entry\", ...] (all when left out)"), k("rename", "{old: new}"), k("overwrite", "bool"), k("dry_run", "true: say what would be imported, write nothing")], true)
         .ex(&[r#"{"lib_import": {"library": "Drive", "source_path": "vendor/bridge.json", "dry_run": true}}"#])
-        .notes(&["Exactly one of source_path, source_text, source_library.", "Needs a KiCad runtime whose IPC imports libraries; one that cannot answers so, with nothing written."]),
+        .notes(&["Exactly one of source_path, source_text, source_library.", "A Backplane-eCAD that does not save copied symbols whole refuses them, with nothing written. dry_run always works, and footprints without overwrite.", "Needs a KiCad runtime whose IPC imports libraries; one that cannot answers so, with nothing written."]),
 ];
 
 /// `describe` itself.

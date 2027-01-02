@@ -84,18 +84,21 @@ fn parse() -> std::result::Result<Args, i32> {
     match (home, port) { (Some(home), Some(port)) => Ok(Args { window, home, port, host, version, commit, tailscale: tailnet_flags(no_tailscale, https, copy::on()).0, https: tailnet_flags(no_tailscale, https, copy::on()).1 }), _ => { eprint!("{USAGE}"); Err(2) } }
 }
 
-/// One hub per home: an exclusive flock on <home>/hub.lock, which says "<pid> <port> flock".
+/// One hub per home: an exclusive flock on <home>/hub.lock, which says "<pid> <port> flock". The lock is what counts: a disk that is full or read-only keeps the words out, never the hub.
 fn take_lock(home: &std::path::Path, port: u16) -> Result<std::fs::File> {
     let path = home.join("hub.lock");
-    let f = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&path)?;
+    let f = std::fs::OpenOptions::new().create(true).read(true).write(true).truncate(false).open(&path)
+        .or_else(|e| if e.raw_os_error() == Some(plat::errno::EROFS) { std::fs::File::open(&path) } else { Err(e) })?;
     if !plat::hub::lock(&f) {
         let said = std::fs::read_to_string(&path).unwrap_or_default();
         let mut it = said.split_whitespace();
         eprintln!("a hub already serves {} (pid {}, port {})", home.display(), it.next().unwrap_or("?"), it.next().unwrap_or("?"));
         std::process::exit(guard::EXIT_MACHINE);
     }
-    f.set_len(0)?;
-    use std::io::Write; (&f).write_all(format!("{} {} flock\n", std::process::id(), port).as_bytes())?;
+    use std::io::Write;
+    let says = format!("{} {} flock\n", std::process::id(), port);
+    // over the old words, then the length: cut first, the block would be anybody's on a full disk
+    if let Err(e) = (&f).write_all(says.as_bytes()).and_then(|_| f.set_len(says.len() as u64)) { eprintln!("backplane-hub: {} does not name this hub: {e}", path.display()); }
     Ok(f)
 }
 
@@ -243,8 +246,8 @@ async fn hub_main(inherited: Option<String>) {
 
 /// A start that cannot go on: the machine's fault (nothing a build can do: the disk, the port) or not. The guard blames a build only for the second.
 fn exit_code(e: &anyhow::Error) -> i32 {
-    // Rolling back to a build that mistakes an unreadable marker for absence can lose history.
-    if e.is::<store::ArchiveAccess>() && e.is::<std::io::Error>() { return guard::EXIT_MACHINE }
+    // Rolling back to a build that mistakes an unreadable marker, or an unreadable journal, for absence can lose history. (Lines that cannot be written back stop no start: journal.rs `Debt`.)
+    if (e.is::<store::ArchiveAccess>() || e.is::<store::journal::JournalAccess>()) && e.is::<std::io::Error>() { return guard::EXIT_MACHINE }
     let machine = e.chain().any(|c| c.downcast_ref::<std::io::Error>().map_or(false, |io| matches!(io.raw_os_error(), Some(plat::errno::ENOSPC | plat::errno::EDQUOT | plat::errno::EROFS | plat::errno::EACCES | plat::errno::EADDRINUSE | plat::errno::EADDRNOTAVAIL | plat::errno::EMFILE | plat::errno::ENFILE | plat::errno::EIO))));
     if machine { guard::EXIT_MACHINE } else { 1 }
 }
@@ -261,7 +264,18 @@ fn ensure_hub_home_dir(home: &std::path::Path) -> std::io::Result<()> {
         }
         match std::fs::DirBuilder::new().mode(0o700).create(home) {
             Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && home.is_dir() => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && home.is_dir() => {
+                use std::os::unix::fs::{MetadataExt, PermissionsExt};
+                // Only prepare a still-empty directory owned by this account.
+                // Set permissions through the open handle, never a replacement path.
+                let dir = std::fs::File::open(home)?;
+                let meta = dir.metadata()?;
+                if meta.uid() == crate::plat::effective_uid() && meta.mode() & 0o777 != 0o700
+                    && std::fs::read_dir(home)?.next().is_none() {
+                    dir.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+                }
+                Ok(())
+            },
             Err(e) => Err(e),
         }
     }
@@ -278,6 +292,8 @@ async fn run(a: Args) -> Result<()> {
     if let Err(why) = copy::side_by_side_gate(copy::on(), copy::side_by_side_requested()) { eprintln!("{why}"); std::process::exit(guard::EXIT_REFUSED); }
     if copy::on() { eprintln!("{}", copy::NOTE); }
     ensure_hub_home_dir(&a.home)?;
+    #[cfg(unix)]
+    if let Some(warning) = settings::diagnostics::home_warning(&a.home) { eprintln!("backplane-hub: {warning}"); }
     plat::set_hub_home(&a.home);
     guard::begin(&a.home);
     eprintln!("backplane-hub: {}", handoff_line(handoff_wanted()));
@@ -813,3 +829,42 @@ mod alloc;
 mod memory_meter;
 #[cfg(all(test, feature = "memory-bench", target_os = "linux"))]
 mod memory_bench;
+
+#[cfg(unix)]
+#[test]
+fn r152_only_private_empty_homes_are_prepared() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = crate::plat::tmp::dir("fresh-home");
+    let mode = || std::fs::metadata(d.path()).unwrap().permissions().mode() & 0o777;
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    ensure_hub_home_dir(d.path()).unwrap();
+    assert_eq!(mode(), 0o700);
+    std::fs::write(d.join("existing"), "keep").unwrap();
+    std::fs::set_permissions(d.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    ensure_hub_home_dir(d.path()).unwrap();
+    assert_eq!(mode(), 0o755);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn r152_history_and_uploaded_file_are_private_even_in_an_existing_home() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = crate::plat::tmp::dir("home-modes");
+    let d = home.path();
+    std::fs::set_permissions(d, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let log = d.join("events.jsonl");
+    let _store = crate::store::Store::open(&log).unwrap();
+    ensure_hub_home_dir(d).unwrap();
+    assert!(settings::diagnostics::home_warning(d).unwrap().contains("chmod 700"));
+    let mut bytes = &b"demo"[..];
+    let (code, _) = files::attach::receive(d, "t1", "x", "sample", 4, "", 1024, &mut bytes).await;
+    assert_eq!(code, "200 OK");
+    let mode = |p: &std::path::Path| p.metadata().unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(d), 0o755);
+    assert_eq!(mode(&log), 0o600);
+    assert_eq!(mode(&d.join("attachments")), 0o700);
+    assert_eq!(mode(&d.join("attachments/t1")), 0o700);
+    assert_eq!(mode(&d.join("attachments/t1/x-sample")), 0o600);
+    let (_, _, tmp) = crate::store::archive::create_hot_tmp(&log).unwrap();
+    assert_eq!(mode(&tmp), 0o600);
+}

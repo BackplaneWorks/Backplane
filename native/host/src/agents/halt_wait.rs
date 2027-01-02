@@ -116,7 +116,7 @@ impl Actor {
             let id = halt::resume_id(&halt::waits_for(&raw));
             let mut with = vec![set(key.clone(), json!({"done": now}).to_string(), now), set(halt::key(&th, &halt::waits_for(&raw)), halt::took(&card, "auto"), now)];
             if !last.is_empty() { with.push(set(format!("failed.{last}"), String::new(), now)) }
-            if let Err(e) = self.user(false, id, halt::RESUME_TEXT.into(), "user".into(), Some(("backplane".into(), "halt".into(), String::new())), with, Value::Null).await { eprintln!("agents: {th}: not resumed after a memory stop: {e}") }
+            if let Err(e) = self.user(None, false, id, halt::RESUME_TEXT.into(), "user".into(), Some(("backplane".into(), "halt".into(), String::new())), with, Value::Null).await { eprintln!("agents: {th}: not resumed after a memory stop: {e}") }
         }
         // still there: it did not stand, or the turn was refused (a budget). One try: the card is the person's again
         self.halt_drop().await;

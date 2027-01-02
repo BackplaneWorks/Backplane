@@ -538,7 +538,7 @@ ios.machine.also	also on {machines}	{machines}にもあります	también en {ma
 ios.voice.mic.note	A window on the hub's own machine records its default microphone. Phones and windows on other machines record their own.	ハブ本体のマシンのウィンドウは、そのマシンのデフォルトのマイクで録音します。スマートフォンや他のマシンのウィンドウは、それぞれのマイクで録音します。	Una ventana en la propia máquina del hub graba con su micrófono por defecto. Los teléfonos y ventanas en otras máquinas graban con el suyo.
 ios.voice.mic.note.device	A window on the hub's own machine records its default microphone ({device}). Phones and windows on other machines record their own.	ハブ本体のマシンのウィンドウは、そのマシンのデフォルトのマイク（{device}）で録音します。スマートフォンや他のマシンのウィンドウは、それぞれのマイクで録音します。	Una ventana en la propia máquina del hub graba con su micrófono por defecto ({device}). Los teléfonos y ventanas en otras máquinas graban con el suyo.
 ios.voice.dict.empty	No dictionary entries yet. One a line. KiCad = key cad (a term and how it sounds), jason -> JSON (a replacement), !um (a word to drop).	辞書の項目はまだありません。1行に1つ。KiCad = key cad（用語とその発音）、jason -> JSON（置き換え）、!um（削除する語）。	Sin entradas en el diccionario aún. Uno por línea. KiCad = key cad (un término y cómo suena), jason -> JSON (un reemplazo), !um (una palabra a descartar).
-ios.voice.learned.empty	No fixes learned yet. After dictating, use Fix on a misheard word or accept a suggested correction.	学習した修正はまだありません。音声入力の後、聞き間違えた語で「修正」を使うか、提案された修正を受け入れてください。	Sin correcciones aprendidas aún. Tras dictar, usa Corregir en una palabra mal oída o acepta una corrección sugerida.
+ios.voice.learned.empty	No fixes learned yet.	学習した修正はまだありません。	Sin correcciones aprendidas aún.
 ios.voice.pebble	Pebble ring	Pebbleリング	Anillo Pebble
 ios.voice.pebble.note	Set its webhook to send the recording; it is transcribed here with this dictionary.	Webhookで録音を送るように設定すると、この辞書を使ってここで文字起こしされます。	Configura su webhook para enviar la grabación; se transcribe aquí con este diccionario.
 ios.devices.add.note	Makes a link, a QR code and a short code for one new device. Each works once, for ten minutes.	新しいデバイス1台用のリンク、QRコード、短いコードを作成します。いずれも1回限り、10分間有効です。	Crea un enlace, un código QR y un código corto para un nuevo dispositivo. Cada uno funciona una vez, durante diez minutos.
@@ -1197,7 +1197,7 @@ settings.voice	Voice	音声	Voz
 settings.voice.key	OpenAI API key	OpenAI APIキー	Clave API de OpenAI
 settings.voice.microphone	Microphone	マイク	Micrófono
 settings.voice.dictionary	Dictionary	辞書	Diccionario
-settings.voice.dictionary.note	Names and terms to expect. Words you clarify after dictating join it.	名前や専門用語。音声入力後に修正した単語も追加されます。	Nombres y términos esperados. Las palabras que aclares tras dictar se añaden aquí.
+settings.voice.dictionary.note	Names and terms to expect.	名前や専門用語。	Nombres y términos esperados.
 settings.voice.term	Add a term	用語を追加	Añadir un término
 settings.voice.pebble	Pebble ring: set its webhook to send the recording; it is transcribed here with this dictionary.	PebbleリングのWebhookで録音を送ると、この辞書で文字起こしします。	Anillo Pebble: configura su webhook para enviar la grabación; se transcribe aquí con este diccionario.
 settings.restart	Continue after a restart	再起動後に続行	Continuar tras un reinicio
@@ -1572,7 +1572,7 @@ settings.kicad.dismiss	Dismiss KiCad notice	KiCadの通知を閉じる	Descartar
 settings.key.keep	Keep this key	キーを保存	Conservar esta clave
 settings.key.forget	Forget the key	キーを削除	Olvidar la clave
 settings.voice.default.tip	The default microphone	既定のマイク	El micrófono por defecto
-web.settings.voice.dictionary.note	Names and terms to expect. Words you clarify after dictating join it. Pebble ring: set its webhook to send the recording.	認識させたい名前や用語です。音声入力後に修正した語句も追加されます。Pebbleリングでは、録音を送るWebhookを設定してください。	Nombres y términos esperados. Las palabras que aclares tras dictar se añaden aquí. Anillo Pebble: configura su webhook para enviar la grabación.
+web.settings.voice.dictionary.note	Names and terms to expect. Pebble ring: set its webhook to send the recording.	認識させたい名前や用語です。Pebbleリングでは、録音を送るWebhookを設定してください。	Nombres y términos esperados. Anillo Pebble: configura su webhook para enviar la grabación.
 settings.voice.term.add	Add it to the dictionary	辞書に追加	Añadirlo al diccionario
 settings.voice.term.remove	Take it out of the dictionary	辞書から削除	Sacarlo del diccionario
 settings.keys.forget	Forget this key	キーを削除	Olvidar esta clave
@@ -2127,7 +2127,7 @@ settings.voice.learned.note	Fixes you made after dictating. Each applies by itse
 voice.learned.item	{heard} → {out} · {yes}×	{heard} → {out}・{yes}回	{heard} → {out} · {yes}×
 voice.dictate.here	Dictate with this device''s microphone	この端末のマイクで音声入力	Dictar con el micrófono de este dispositivo
 native.permission.microphone	Backplane records your voice while you dictate into a thread, and sends it to your computer to turn into text.	スレッドに音声入力する間だけ声を録音し、文字にするためにコンピューターへ送ります。	Backplane graba tu voz mientras dictas en un hilo y la envía a tu ordenador para convertirla en texto.
-settings.voice.learned.empty	No fixes learned yet. After dictating, use Fix on a misheard word or accept a suggested correction. Fixes appear here; after two confirmations they apply automatically. You can forget any fix here.	まだ学習した修正はありません。音声入力の後、聞き間違えた単語を「修正」で直すか、修正候補を選ぶとここに表示されます。2回確認すると自動で適用されます。ここで削除できます。	Sin correcciones aprendidas aún. Tras dictar, usa Corregir en una palabra mal oída o acepta una sugerencia. Las correcciones aparecen aquí; tras dos confirmaciones se aplican automáticamente. Puedes olvidar cualquiera aquí.
+settings.voice.learned.empty	No fixes learned yet. Saved fixes appear here; after two confirmations they apply automatically. You can forget any fix here.	まだ学習した修正はありません。保存された修正はここに表示されます。2回確認すると自動で適用されます。ここで削除できます。	Sin correcciones aprendidas aún. Las correcciones guardadas aparecen aquí; tras dos confirmaciones se aplican automáticamente. Puedes olvidar cualquiera aquí.
 settings.voice.dictionary.empty	No dictionary entries yet. Add names or technical terms below to help dictation spell them correctly.	辞書はまだ空です。名前や専門用語を追加すると、音声入力で正しく表記しやすくなります。	Sin entradas en el diccionario aún. Añade nombres o términos técnicos abajo para ayudar al dictado a escribirlos bien.
 voice.model.checking	Checking the voice helper on this machine…	このマシンの音声ヘルパーを確認中…	Comprobando el asistente de voz en esta máquina…
 voice.model.check	Check availability	利用可能か確認	Comprobar disponibilidad
@@ -3398,6 +3398,12 @@ gpui.picker.speed.normal.only	{model} runs at Normal speed only	{model}は標準
 gpui.picker.favorites	Favorites	お気に入り	Favoritos
 gpui.picker.favorite.add	Add to favorites	お気に入りに追加	Añadir a favoritos
 gpui.picker.favorite.remove	Remove from favorites	お気に入りから外す	Quitar de favoritos
+model.favorites.none	No favorites yet: star models in the picker	お気に入りはまだありません。モデル一覧で星を付けてください	Aún no hay favoritos: marca modelos en el selector
+model.deck.title	Model	モデル	Modelo
+model.deck.now	Now	現在	Ahora
+model.deck.next	Next	変更後	Después
+model.deck.count	{n, plural, one {# model} other {# models}}	{n, plural, other {# 個のモデル}}	{n, plural, one {# modelo} other {# modelos}}
+model.deck.busy	A turn is running. Stop it first to change the provider.	ターンの実行中です。プロバイダーを変えるには先に停止してください。	Hay un turno en curso. Detenlo antes de cambiar de proveedor.
 gpui.speed.normal	Normal	標準	Normal
 gpui.speed.fast	Fast	高速	Rápido
 gpui.speed.ultrafast	UltraFast	超高速	Ultrarrápido
@@ -4422,7 +4428,7 @@ android.hub.voice.mic.note.default	A window on the hub's own machine records its
 android.hub.voice.mic.note	A window on the hub's own machine records its {device}. Phones and windows on other machines record their own.	ハブ本体のマシンのウィンドウは、そのマシンの{device}で録音します。スマートフォンや他のマシンのウィンドウは、それぞれのマイクで録音します。	Una ventana en la propia máquina del hub graba con su {device}. Los teléfonos y ventanas en otras máquinas graban con el suyo.
 android.hub.voice.engine.pending	On this machine is chosen: it works once the local model below is downloaded. Until then dictation does not start.	「このマシン」が選択されています。下のローカルモデルをダウンロードすると使えます。それまでは音声入力は開始しません。	En esta máquina está elegido: funciona una vez descargado el modelo local de abajo. Hasta entonces el dictado no inicia.
 android.hub.voice.dict.empty	No dictionary entries yet. One a line. KiCad = key cad (a term and how it sounds), jason -> JSON (a replacement), !um (a word to drop).	辞書の項目はまだありません。1行に1つ。KiCad = key cad（用語とその発音）、jason -> JSON（置き換え）、!um（削除する語）。	Sin entradas en el diccionario aún. Uno por línea. KiCad = key cad (un término y cómo suena), jason -> JSON (un reemplazo), !um (una palabra a descartar).
-android.hub.voice.learned.empty	No fixes learned yet. After dictating, use Fix on a misheard word or accept a suggested correction.	学習した修正はまだありません。音声入力の後、聞き間違えた語で「修正」を使うか、提案された修正を受け入れてください。	Sin correcciones aprendidas aún. Tras dictar, usa Corregir en una palabra mal oída o acepta una corrección sugerida.
+android.hub.voice.learned.empty	No fixes learned yet.	学習した修正はまだありません。	Sin correcciones aprendidas aún.
 android.hub.voice.pebble	Pebble ring	Pebbleリング	Anillo Pebble
 android.hub.voice.pebble.note	Set its webhook to send the recording; it is transcribed here with this dictionary.	Webhookで録音を送るように設定すると、この辞書を使ってここで文字起こしされます。	Configura su webhook para enviar la grabación; se transcribe aquí con este diccionario.
 android.hub.voice.noaudio.mic	Nothing received from the microphone yet. Is it plugged in? Pick another in Settings, Voice.	マイクからまだ何も届いていません。接続されていますか？ 設定の音声で別のマイクを選べます。	Nada recibido del micrófono aún. ¿Está conectado? Elige otro en Ajustes, Voz.
@@ -7215,6 +7221,7 @@ cloud.onboard.setup.failed	Cloud Hub setup failed	Cloud Hubセットアップに
 cloud.onboard.setup.incomplete	Cloud Hub setup did not finish.	Cloud Hubセットアップが完了しませんでした。	La configuración de Cloud Hub no se completó.
 cloud.onboard.use.local	Use local instead	ローカルを使用	Usar local en su lugar
 cloud.onboard.move.uberbot	Move Uberbot to Cloud Hub	UberbotをCloud Hubへ移動	Mover Uberbot a Cloud Hub
+sexcrandr.regular	Regular 3D	通常の3D	3D normal
 sexcrandr.realtime	Realtime	リアルタイム	Tiempo real
 sexcrandr.trace	Path trace	パストレース	Trazado de caminos
 sexcrandr.exposure	Exposure	露出	Exposición
@@ -7387,7 +7394,7 @@ settings.row.setup.migration	Setup & migration	セットアップと移行	Confi
 settings.row.agents.adding.scripted.skills	Agents adding scripted skills	エージェントによるスクリプト付きスキルの追加	Agentes que añaden habilidades con scripts
 settings.row.skills.with.scripts.wait.for.your	Skills with scripts wait for your OK unless their project allows them.	スクリプト付きスキルは、プロジェクトが許可していない限り、あなたの承認を待ちます。	Las habilidades con scripts esperan tu aprobación salvo que su proyecto las permita.
 settings.row.auto.uses.the.local.model.else	Auto uses the local model, else OpenAI.	「自動」はローカルモデルを使い、なければOpenAIを使います。	Automático usa el modelo local y, si no, OpenAI.
-settings.row.none.yet.use.fix.on.a	None yet. Use Fix on a misheard word.	まだありません。聞き間違えた語で「修正」を使ってください。	Ninguna todavía. Usa Corregir en una palabra mal entendida.
+settings.row.none.yet.use.fix.on.a	None yet.	まだありません。	Ninguna todavía.
 settings.row.each.applies.by.itself.once.made	Each applies by itself once made twice.	同じ修正を2回すると、自動で適用されます。	Cada una se aplica sola tras hacerla dos veces.
 settings.row.keeps.this.machine.s.microphone.open	Keeps this machine''s microphone open.	このマシンのマイクを開いたままにします。	Mantiene abierto el micrófono de esta máquina.
 settings.row.the.microphone.is.closed.meanwhile	The microphone is closed meanwhile.	その間マイクは閉じます。	Mientras tanto, el micrófono está cerrado.
@@ -7630,10 +7637,28 @@ duo.split.half	Half	半分	Mitad
 duo.viewer.close	Close viewer	ビューアを閉じる	Cerrar visor
 viewer.box	Box select	範囲選択	Selección por recuadro
 viewer.box.attach	Attach selection	選択を添付	Adjuntar selección
+viewer.box.attached	Added to the message	メッセージに追加しました	Añadido al mensaje
 viewer.box.drop	Remove selection	選択を外す	Quitar selección
 viewer.box.ask	What should change here?	ここをどう変更しますか？	¿Qué debe cambiar aquí?
 viewer.box.none	Nothing is selected	何も選択されていません	No hay nada seleccionado
 viewer.box.nopicture	The message has four pictures already, so this one was left out	メッセージにはすでに画像が4枚あるため、この画像は添付されませんでした	El mensaje ya tiene cuatro imágenes, así que esta quedó fuera
+viewer.mode.select	Select	選択	Seleccionar
+viewer.mode.text	Text box	テキストボックス	Cuadro de texto
+viewer.mode.more	More tools	その他のツール	Más herramientas
+viewer.mode.move.hint	One finger moves the view · two fingers zoom	1本指で移動 · 2本指で拡大・縮小	Un dedo mueve la vista · dos dedos amplían
+viewer.mode.turn.hint	One finger turns the model · two fingers move and zoom	1本指で回転 · 2本指で移動と拡大・縮小	Un dedo gira el modelo · dos dedos mueven y amplían
+viewer.mode.select.hint	Drag a box, or tap a part	ドラッグで囲むか、部品をタップ	Arrastra un recuadro o toca una pieza
+viewer.mode.tap.hint	Tap a part to see what it is	部品をタップすると内容が表示されます	Toca una pieza para ver qué es
+viewer.mode.text.hint	Tap where the text goes	テキストを置く場所をタップ	Toca donde va el texto
+viewer.mode.box.hint	Tap or drag to draw a box	タップまたはドラッグで枠を描く	Toca o arrastra para dibujar un recuadro
+viewer.mode.arrow.hint	Tap what the arrow points at, or drag	矢印で指す場所をタップ、またはドラッグ	Toca lo que señala la flecha, o arrastra
+viewer.mode.pin.hint	Tap to drop a pin	タップでピンを置く	Toca para poner un marcador
+viewer.mode.zone.hint	Trace around the area	範囲をなぞって囲む	Traza el contorno de la zona
+viewer.mark.words	Type here	ここに入力	Escribe aquí
+viewer.mark.edit	Edit text	テキストを編集	Editar texto
+viewer.mark.smaller	Smaller text	文字を小さく	Texto más pequeño
+viewer.mark.larger	Larger text	文字を大きく	Texto más grande
+viewer.mark.clear	Remove all marks	すべてのマークを削除	Quitar todas las marcas
 viewer.live.edit	Editing	編集中	Editando
 viewer.live.move	Moving	移動中	Moviendo
 viewer.live.route	Routing	配線中	Trazando
@@ -7652,6 +7677,12 @@ gpui.splash.what.s.new	What's new	新着情報	Novedades
 gpui.splash.documentation	Documentation	ドキュメント	Documentación
 gpui.splash.more	More…	その他…	Más…
 gpui.splash.getting.started	Getting started	はじめに	Primeros pasos
+web.bots.more	{n} more	他{n}件	{n} más
+gpui.bots.mode	Browser, shell, research and CAD work	ブラウザ、シェル、調査、CADの作業	Navegador, terminal, investigación y CAD
+gpui.bots.mode.own	In threads under the bot	ボットのスレッドで	En hilos del bot
+gpui.bots.mode.chat	In this chat	このチャットで	En este chat
+bots.mode.do.own	Do long work in its own threads	長い作業は専用スレッドで行う	Hacer el trabajo largo en sus propios hilos
+bots.mode.do.chat	Do long work in this chat	長い作業はこのチャットで行う	Hacer el trabajo largo en este chat
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -9432,6 +9463,9 @@ gpui.splash.getting.started	Getting started	はじめに	Primeros pasos
 
     /// gpui.picker.speed.normal.only = {model} runs at Normal speed only
     static func gpui_picker_speed_normal_only(model: String) -> String { f("gpui.picker.speed.normal.only", ["model": model]) }
+
+    /// model.deck.count = {n, plural, one {# model} other {# models}}
+    static func model_deck_count(n: Int) -> String { f("model.deck.count", ["n": String(n)]) }
 
     /// gpui.panels.subagents = SUBAGENTS · {word}
     static func gpui_panels_subagents(word: String) -> String { f("gpui.panels.subagents", ["word": word]) }
@@ -12009,4 +12043,7 @@ gpui.splash.getting.started	Getting started	はじめに	Primeros pasos
 
     /// settings.restore.skipped = Some settings were invalid or unsupported. Entries skipped: {count}.
     static func settings_restore_skipped(count: String) -> String { f("settings.restore.skipped", ["count": count]) }
+
+    /// web.bots.more = {n} more
+    static func web_bots_more(n: String) -> String { f("web.bots.more", ["n": n]) }
 }

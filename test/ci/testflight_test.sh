@@ -12,6 +12,34 @@ repo="$tmp/repo"; home="$tmp/home"; bin="$tmp/bin"; mkdir -p "$repo/scripts/mobi
 cp "$ROOT/scripts/ios-archive.sh" "$repo/scripts/"; cp "$ROOT/scripts/mobile/asc_builds.py" "$repo/scripts/mobile/"
 printf '[package]\nname = "backplane-hub"\nversion = "0.17.2"\n' > "$repo/native/host/Cargo.toml"
 echo '{}' > "$repo/i18n/en.json"; echo 'struct App {}' > "$repo/mobile/ios/App.swift"
+# Stage the real gate inputs. Exercise the actual archive entry point with a failing Simulator stand-in.
+mkdir -p "$repo/test/e2e/ios/stack" "$repo/test/mobile" "$repo/test/fixtures" "$repo/native/host/src/present" "$repo/native/gpui/src/screens"
+touch "$repo/test/fixtures/"{voice-edits,skill_pills}.json "$repo/native/host/src/present/badge.rs" "$repo/native/gpui/src/"{part,screens/timeline}.rs
+touch "$repo/scripts/"{i18n-ios,check-ios-stack}.py
+cp "$ROOT/scripts/mobile/ios-ship-gate.sh" "$repo/scripts/mobile/"
+echo 'echo units >> "$HOME/gates"' > "$repo/scripts/mobile/ios-unit-tests.sh"
+cat > "$bin/xcodebuild" <<'SH'
+#!/bin/sh
+while [ "$1" != -configuration ]; do shift; done
+echo "build $2" >> "$HOME/gates"
+[ ! -e "$HOME/fail-$2-build" ] || { echo "broken build"; exit 65; }
+SH
+cat > "$repo/scripts/mobile/ios-stack-check.sh" <<'SH'
+[ "$#" = 2 ] && [ "$LIMIT_KB" = 640 ] && [ "$SECS" = 6 ] || exit 2
+case "$2" in
+  "iPhone 17 Pro") device=phone;;
+  "iPhone Duo") device=duo;;
+  *) exit 2;;
+esac
+case "$1" in
+  */Debug-iphonesimulator/Backplane.app) config=Debug;;
+  */Release-iphonesimulator/Backplane.app) config=Release;;
+  *) exit 2;;
+esac
+echo "stack $config $device" >> "$HOME/gates"
+[ ! -e "$HOME/fail-$config-$device-stack" ] || { echo "stack exceeded"; exit 42; }
+SH
+echo 'echo ui >> "$HOME/gates"; echo "UI failed"; exit 1' > "$repo/scripts/mobile/ios-ui-check.sh"
 # Xcode's part: says what it was asked to build, and leaves an archive with dSYMs (or fails when told to)
 cat > "$repo/mobile/ios/build.sh" <<'SH'
 [ "$1" = archive ] || exit 9
@@ -45,9 +73,49 @@ chmod +x "$bin"/*
 arch() { ( cd "$repo" && env -i PATH="$bin:$PATH" HOME="$home" IOS_ARCHIVE_LOCAL=1 SKIP_SOLIDCRAFT_WEB_BUNDLE=1 "$@" sh scripts/ios-archive.sh "${MODE:-upload}" ${ARGS:-} ); }
 build_of() { sed -n 's/^version [0-9.]*, build number \([0-9]*\)$/\1/p' <<<"$1" | tail -1; }
 
+cp "$repo/mobile/ios/build.sh" "$tmp/fake-build"
+cp "$ROOT/mobile/ios/build.sh" "$repo/mobile/ios/build.sh"
+echo 999912310000 > "$home/asc-max"
+# A gate that prints a failure but continues into signing must fail this test too.
+echo 'touch "$HOME/signing-started"' >> "$home/backplane-ios/signing.env"
+for check in Debug-build Debug-phone-stack Debug-duo-stack Release-build Release-phone-stack Release-duo-stack ui; do
+  : > "$home/gates"; touch "$home/fail-$check"
+  if out=$(arch IOS_ARCHIVE_FORCE=1 2>&1); then fail "forced upload ignored $check"; fi
+  case "$check" in
+    *-build) want="broken build";;
+    *-stack) want="stack exceeded";;
+    ui) want="UI failed";;
+  esac
+  grep -q "$want" <<<"$out" || { echo "$out"; fail "$check failure did not reach caller"; }
+  [ ! -e "$home/bp-gpui-ios/last-upload" ] && [ ! -e "$home/bp-gpui-ios/last-build-number" ] || fail "failed gate recorded an upload"
+  [ ! -e "$home/signing-started" ] || fail "signing started after $check failed"
+  rm "$home/fail-$check"
+done
+[ "$(cat "$home/gates")" = $'units\nbuild Debug\nstack Debug phone\nstack Debug duo\nbuild Release\nstack Release phone\nstack Release duo\nui' ] || fail "missing Simulator coverage"
+# What blocks a merge is the quick part, and only an explicit word asks for it: an archive gives none (build.sh, above), so it can never go out on it.
+: > "$home/gates"; PATH="$bin:$PATH" HOME="$home" sh "$repo/scripts/mobile/ios-ship-gate.sh" "$tmp/dd" merge > /dev/null || fail "the merge part"
+[ "$(cat "$home/gates")" = $'units\nbuild Debug\nstack Debug phone\nstack Debug duo' ] || fail "the merge part ran $(tr '\n' ',' < "$home/gates")"
+for check in Debug-build Debug-phone-stack Debug-duo-stack; do
+  touch "$home/fail-$check"; ! PATH="$bin:$PATH" HOME="$home" sh "$repo/scripts/mobile/ios-ship-gate.sh" "$tmp/dd" merge > /dev/null || fail "the merge part ignored $check"; rm "$home/fail-$check"
+done
+: > "$home/gates"; ! HOME="$home" sh "$repo/scripts/mobile/ios-ship-gate.sh" "$tmp/dd" quick 2> /dev/null && [ ! -s "$home/gates" ] || fail "an unknown part must stop the gate"
+grep -qx '  sh ../../scripts/mobile/ios-ship-gate.sh' "$ROOT/mobile/ios/build.sh" || fail "an archive must run the whole gate"
+mv "$repo/scripts/mobile/ios-ship-gate.sh" "$tmp/gate"
+if out=$(arch IOS_ARCHIVE_FORCE=1 2>&1); then fail "forced upload without a gate"; fi
+grep -q "ios-ship-gate.sh" <<<"$out" || fail "missing gate did not reach archive entry point"
+[ ! -e "$home/signing-started" ] || fail "missing gate allowed signing"
+mv "$tmp/gate" "$repo/scripts/mobile/ios-ship-gate.sh"
+mv "$tmp/fake-build" "$repo/mobile/ios/build.sh"
+
+# Only abandoned private stages are removed.
+stages="$home/bp-gpui-ios"
+mkdir -p "$stages"/archive.{aaaaaaaa,bbbbbbbb,cccccccc}
+touch "$stages"/archive.{aaaaaaaa,bbbbbbbb}/.ios-stage
+touch -d '4 days ago' "$stages"/archive.{aaaaaaaa,cccccccc}
 # 1. the first upload: the build number is above what App Store Connect holds (far in the future here), the dSYMs are kept
 echo 999912310000 > "$home/asc-max"
 out=$(arch) || { echo "$out"; fail "the first upload"; }
+[ ! -e "$stages/archive.aaaaaaaa" ] && [ -d "$stages/archive.bbbbbbbb" ] && [ -d "$stages/archive.cccccccc" ] || fail "archive cleanup"
 n1=$(build_of "$out"); [ "$n1" = 999912310001 ] || { echo "$out"; fail "build number $n1, want one above App Store Connect's 999912310000"; }
 grep -qx "0.17.2 999912310001 MACTEAM" "$home/archived" || fail "build.sh did not get the version, the build number and the Mac's signing.env"
 z="$home/bp-gpui-ios/dsyms/Backplane-0.17.2-$n1.dSYMs.zip"; [ -f "$z" ] || fail "no dSYMs kept at $z"
@@ -142,8 +210,8 @@ git -C "$TESTFLIGHT_WT" rev-parse HEAD >> "$AUTO/uploads"
 if [ -e "$AUTO/during" ]; then mv "$AUTO/during" "$AUTO/during.ran"; . "$AUTO/during.ran"; fi
 echo "version 1.0.0, build number $(wc -l < "$AUTO/uploads" | tr -d ' ')"
 SH
-chmod +x "$a/upload"; : > "$a/uploads"
-auto() { env AUTO="$a" GPUI_DEV_DIR="$a/dev" TESTFLIGHT_WT="$a/wt" TESTFLIGHT_ARCHIVE="$a/upload" timeout 60 "$a/src/scripts/ios-testflight-auto.sh" "$@"; }
+chmod +x "$a/upload"; cp "$a/upload" "$a/src/scripts/ios-archive.sh"; : > "$a/uploads"
+auto() { env AUTO="$a" GPUI_DEV_DIR="$a/dev" TESTFLIGHT_WT="$a/wt" timeout 60 "$a/src/scripts/ios-testflight-auto.sh" "$@"; }
 head_of() { git -C "$a/src" rev-parse HEAD; }
 ups() { wc -l < "$a/uploads" | tr -d ' '; }
 merge mobile/ios/App.swift one
@@ -155,7 +223,7 @@ out=$(auto run) || { echo "$out"; fail "auto: an upload (a wait before it runs i
 [ "$(cat "$a/uploads")" = "$first"$'\n'"$(head_of)" ] || { echo "$out"; fail "auto: want the change, then the three merges during its upload as one"; }
 auto run >/dev/null || fail "auto: run"; [ "$(ups)" = 2 ] || fail "auto: an uploaded tip went up again"
 # a failed tip is not tried again by itself; now tries it, seed skips a change, status says where it stands
-merge mobile/ios/App.swift seven; : > "$a/fail"; auto run >/dev/null; auto run >/dev/null; [ "$(ups)" = 3 ] || fail "auto: a failed tip must be tried once"
+merge mobile/ios/App.swift seven; : > "$a/fail"; if auto run >/dev/null; then fail "auto swallowed gate failure"; fi; auto run >/dev/null; [ "$(ups)" = 3 ] || fail "auto: a failed tip must be tried once"
 rm "$a/fail"; auto now >/dev/null || fail "auto: now"; [ "$(ups)" = 4 ] || fail "auto: now must try a failed tip again"
 merge mobile/ios/App.swift eight; auto seed >/dev/null || fail "auto: seed"; auto run >/dev/null; [ "$(ups)" = 4 ] || fail "auto: a seeded tip uploaded"
 out=$(auto status); grep -qx "not running" <<<"$out" && grep -q "^uploaded: $(head_of | cut -c1-10)" <<<"$out" || { echo "$out"; fail "auto: status"; }
@@ -163,4 +231,22 @@ out=$(auto status); grep -qx "not running" <<<"$out" && grep -q "^uploaded: $(he
 merge mobile/ios/App.swift nine; auto ensure || fail "auto: ensure"
 for _ in $(seq 1 100); do [ "$(cat "$a/dev/.testflight-uploaded")" = "$(head_of)" ] && break; sleep 0.1; done
 [ "$(ups)" = 5 ] || fail "auto: ensure did not upload"; flock "$a/dev/.testflight.lock" true
+# A failing gate must not strand a newer tip that arrived while the lock was held.
+merge mobile/ios/App.swift ten
+echo '"$AUTO/merge" mobile/ios/App.swift eleven; exit 1' > "$a/during"
+if auto run >/dev/null; then fail "lost failure when a newer revision arrived"; fi
+[ "$(ups)" = 7 ] && [ "$(cat "$a/dev/.testflight-uploaded")" = "$(head_of)" ] || fail "failed upload stranded next revision"
+
+# Cancellation must stop the detached test process before the ship gate returns.
+cat > "$repo/scripts/mobile/ios-unit-tests.sh" <<'SH'
+trap 'echo stopped > "$HOME/stopped"; exit 1' TERM
+echo started > "$HOME/started"
+while :; do sleep 1; done
+SH
+HOME="$home" sh "$repo/scripts/mobile/ios-ship-gate.sh" &
+gate_pid=$!
+for _ in $(seq 1 100); do [ ! -f "$home/started" ] || break; sleep 0.05; done
+kill -TERM "$gate_pid"
+if wait "$gate_pid"; then fail "cancelled gate succeeded"; fi
+[ -f "$home/stopped" ] || fail "detached test survived cancellation"
 echo "testflight_test: ok"

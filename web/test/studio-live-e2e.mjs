@@ -21,6 +21,7 @@ assert.ok(
 );
 
 const FIXTURES = new URL('../../test/files/fixtures/', import.meta.url);
+const DIST = new URL('../dist/', import.meta.url);
 const temp = await fs.mkdtemp(path.join(process.env.BP_TMP, 'web-studio-live-'));
 const home = path.join(temp, 'hub');
 const agents = path.join(temp, 'agents');
@@ -195,6 +196,14 @@ try {
           const webAccess = await rpc('devices.page.act', { action: 'device-web-access', value: '1' });
           assert.equal(webAccess.ok, true, 'enable web access');
 
+          // The scripts and styles as built now, also where the hub's program is from before.
+          const types = { js: 'application/javascript', css: 'text/css' };
+          for (const file of (await fs.readdir(new URL('assets/', DIST))).filter((f) => /\.(js|css)$/.test(f))) {
+            const body = await fs.readFile(new URL('assets/' + file, DIST));
+            await context.route((u) => new URL(u).pathname.replace(/\/~[0-9a-f]+(?=\/)/, '') === '/assets/' + file,
+              (route) => route.fulfill({ status: 200, contentType: types[file.split('.').pop()], body }));
+          }
+
           const page = await context.newPage();
           const errors = [];
           page.on('pageerror', (e) => errors.push(e.message));
@@ -239,8 +248,8 @@ try {
           const settled = async () => {
             const handle = await page.waitForFunction(
               (min) => {
-                const none = document.querySelector('.bp-studio-none');
-                if (none) return { failed: none.textContent?.trim() || 'studio unavailable' };
+                const retry = document.querySelector('[data-testid="board3d-retry"]');
+                if (retry && !retry.hidden) return { failed: document.querySelector('.bp-board3d-choice [role="status"]')?.textContent || 'studio unavailable' };
                 const live = document.querySelector('.bp-studio-live');
                 if (!live) {
                   const st = document.querySelector('.bp-studio [role="status"]');
@@ -265,8 +274,38 @@ try {
             await act();
             await settled();
           };
+          // The regular 3D view first, and it stays until the person chooses SexyRendr and that has a picture.
+          const solid = pane.locator('canvas.bp-viewer-canvas'), says = pane.locator('.bp-board3d-choice [role="status"]');
+          const regular = tid('board3d-regular'), sexy = tid('board3d-sexyrendr'), cancel = tid('board3d-cancel');
+          const pressed = async (b) => (await b.getAttribute('aria-pressed')) === 'true';
+          const drawnSolid = () => page.waitForFunction(() => {
+            const c = document.querySelector('canvas.bp-viewer-canvas');
+            if (!c?.width) return false;
+            const s = document.createElement('canvas');
+            s.width = s.height = 64;
+            const g = s.getContext('2d');
+            g.drawImage(c, 0, 0, 64, 64);
+            return new Set(new Uint32Array(g.getImageData(0, 0, 64, 64).data.buffer)).size > 20;
+          }, null, { timeout: 60000 });
+          await regular.waitFor({ timeout: 60000 });
+          await drawnSolid();
+          assert.ok(await pressed(regular) && !await pressed(sexy), 'the regular view until chosen');
+          assert.equal(await studio.count(), 0, 'nothing rendered unasked');
+          await shot(page, 'live-0-regular');
+          await sexy.click();
+          await cancel.waitFor();
+          assert.ok(await pressed(sexy));
+          assert.ok(await solid.isVisible() && !await canvas.isVisible(), 'the regular view while SexyRendr prepares');
+          assert.ok((await says.textContent()).trim(), 'says what it does');
+          await shot(page, 'live-0-rendering');
+          await cancel.click();
+          assert.equal(await studio.count(), 0);
+          assert.ok(await pressed(regular) && await solid.isVisible(), 'cancelled: the regular view');
+          step('regular view first, kept while rendering, cancel');
           const t0 = Date.now();
+          await sexy.click();
           await settled();
+          assert.ok(await canvas.isVisible() && !await cancel.isVisible());
           step('first path-traced picture', { ms: Date.now() - t0 });
           await shot(page, 'live-1-hero');
           const hero = await pixels();
@@ -342,6 +381,89 @@ try {
           await save(text); // its scene is still there, so this one can be too quick to say Updating
           assert.equal(await pixels(), same, 'taking it out again gives the first picture back');
           step('hot reload', { ms });
+
+          // An update is cancelled like a first render: the picture there is stays.
+          await fs.writeFile(pcb + '.new', text.slice(0, text.lastIndexOf(')')) + ring.replace(Number(x) + 9, Number(x) + 5) + '\n)\n');
+          await fs.rename(pcb + '.new', pcb);
+          await cancel.click({ timeout: 15000 });
+          await cancel.waitFor({ state: 'hidden', timeout: 15000 });
+          await Bun.sleep(2000);
+          assert.ok(await canvas.isVisible() && !await cancel.isVisible(), 'the picture stays and the same save is not prepared again');
+          assert.equal(await pixels(), same);
+          await save(text);
+          step('cancel an update');
+
+          // The choice is kept, and the regular view is one press away. (A reload opens the thread without its pane.)
+          const reopen = async () => {
+            await page.reload();
+            await tid('timeline').waitFor();
+            await tid('rail-3d').click();
+          };
+          await reopen();
+          await settled();
+          assert.ok(await pressed(sexy), 'SexyRendr after a reload');
+          await regular.click();
+          assert.equal(await studio.count(), 0);
+          await drawnSolid();
+          await reopen();
+          await regular.waitFor({ timeout: 60000 });
+          await drawnSolid();
+          assert.ok(await pressed(regular) && await studio.count() === 0, 'the regular view after a reload');
+          step('the choice is remembered');
+
+          // The choice speaks the app's language, which may be another than the browser's.
+          await page.evaluate(() => localStorage.setItem('bp.locale', 'ja'));
+          await reopen();
+          await pane.getByRole('button', { name: '通常の3D', exact: true }).waitFor({ timeout: 60000 });
+          await sexy.click();
+          await settled();
+          await studio.getByRole('button', { name: '上', exact: true }).waitFor({ timeout: 5000 });
+          // Changed while the picture is open: its buttons follow, and it is not rendered again.
+          await canvas.evaluate((c) => { c.dataset.same = '1'; });
+          await tid('settings-btn').click();
+          await tid('settings-locale-en').click();
+          await page.keyboard.press('Escape');
+          await studio.getByRole('button', { name: 'Top', exact: true }).waitFor({ timeout: 5000 });
+          assert.equal(await regular.textContent(), 'Regular 3D');
+          assert.equal(await canvas.getAttribute('data-same'), '1');
+          await regular.click();
+          await page.evaluate(() => localStorage.removeItem('bp.locale'));
+          step('the language of the app');
+
+          // On a phone the modes and marks are the regular view's: SexyRendr covers them, and they are back with it.
+          await page.setViewportSize({ width: 390, height: 844 });
+          const cdp = await context.newCDPSession(page);
+          await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+          await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+          await reopen();
+          const modes = tid('viewer-modes'), marks = pane.locator('.bp-hand-layer');
+          await modes.waitFor({ timeout: 60000 });
+          await drawnSolid();
+          const at = await modes.boundingBox(), view = await solid.boundingBox();
+          const touch = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([px, py], id) => ({ x: px, y: py, id })) });
+          const press = async (el) => {
+            const b = await el.boundingBox();
+            await touch('touchStart', [[b.x + b.width / 2, b.y + b.height / 2]]);
+            await touch('touchEnd', []);
+          };
+          await press(tid('mode-arrow'));
+          const from = [view.x + view.width * 0.3, view.y + view.height * 0.3];
+          await touch('touchStart', [from]);
+          for (let i = 1; i <= 8; i++) await touch('touchMove', [[from[0] + i * 12, from[1] + i * 12]]);
+          await Bun.sleep(150); // the finger rests before it lifts: else it is a fling, and the next tap only stops that
+          await touch('touchEnd', []);
+          await Bun.sleep(150);
+          await shot(page, 'live-7-phone-mark');
+          await press(sexy);
+          await page.waitForFunction(() => document.querySelector('[data-testid="board3d-sexyrendr"]')?.getAttribute('aria-pressed') === 'true', null, { timeout: 5000 });
+          await settled();
+          await shot(page, 'live-8-phone-rendered');
+          assert.ok(!await modes.isVisible() && !await marks.isVisible(), 'no marks over the rendered picture');
+          assert.ok(await page.evaluate(([mx, my]) => !!document.elementFromPoint(mx, my)?.closest('.bp-board3d-over'), [at.x + at.width / 2, at.y + at.height / 2]), 'the picture takes the finger where the modes were');
+          await press(regular);
+          await modes.waitFor();
+          assert.ok(await marks.isVisible(), 'the marks are back with the regular view');
+          step('phone: marks stay with the regular view');
 
           assert.deepEqual(errors, [], 'no browser page/CSP errors');
           step('zero page/CSP errors');

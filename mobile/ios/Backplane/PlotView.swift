@@ -714,7 +714,14 @@ final class PlotCanvas: MTKView {
         }
     }
     var viewport: DesignViewport { DesignViewport(size: bounds.size, offset: renderer.off, scale: renderer.scale) }
-    func drawReview(_ draft: DesignDraft?) {
+    // MARK: the marks
+
+    private let marking = MarkTouches()
+    /// The space the page's own controls take at the edges: the mark's bar stays clear of them.
+    var barRoom = UIEdgeInsets(top: 8, left: 0, bottom: 64, right: 0)
+    private var steady: [UIGestureRecognizer] = []
+    /// `tool`: what one finger draws; nil while it moves the view or selects.
+    func drawReview(_ draft: DesignDraft?, tool: DesignMark.Tool? = nil) {
         if ink.draft !== draft || (draft == nil && ink.superview != nil) {
             ink.removeFromSuperview()
             ink.draft = draft
@@ -725,8 +732,88 @@ final class PlotCanvas: MTKView {
                 addSubview(ink)
             }
         }
-        if draft != nil { ink.setNeedsDisplay() }
+        let tool = draft == nil ? nil : tool
+        if ink.tool != tool {
+            ink.tool = tool
+            // a tap, a double tap and a long press are the tool's while it is on
+            for g in steady { g.isEnabled = tool == nil }
+            oneFinger()
+        }
+        marking.isEnabled = draft != nil
+        if draft != nil { ink.redraw() }
     }
+    func redrawMarks() { if ink.draft != nil { ink.redraw() } }
+    private func oneFinger() { panGesture?.minimumNumberOfTouches = boxing || ink.tool != nil ? 2 : 1 }
+
+    /// The view as a mark about `anchor` sees it: of a plot the camera itself; of a model a plane through that place, facing the reader.
+    func lens(_ anchor: SIMD3<Float>?) -> DesignViewport? {
+        guard three else { return viewport }
+        guard let anchor, bounds.width > 0, bounds.height > 0 else { return nil }
+        let o = renderer.orbit, h = Float(bounds.height)
+        let depth = simd_dot(anchor * SIMD3(1, -1, 1) - o.eye, o.f) // (the model's y runs the other way: Orbit.mvp)
+        guard o.ortho || depth > 1 else { return nil }
+        let q = o.mvp(Float(bounds.width) / h) * SIMD4(anchor.x, anchor.y, anchor.z, 1)
+        guard q.w != 0 else { return nil }
+        let unit = o.ortho ? o.unit(h) : o.unit(h) * depth / o.dist
+        return DesignViewport(size: bounds.size, offset: SIMD2((q.x / q.w + 1) / 2 * Float(bounds.width), (1 - q.y / q.w) / 2 * h), scale: 1 / unit)
+    }
+    /// The place on the model under a finger; beside the model, in the plane the camera turns about. Nil on a plot.
+    func place(under p: CGPoint) -> SIMD3<Float>? {
+        guard three, bounds.width > 0, bounds.height > 0 else { return nil }
+        let w = Float(bounds.width), h = Float(bounds.height)
+        let inv = renderer.orbit.mvp(w / h).inverse, n = SIMD2(Float(p.x) / w * 2 - 1, 1 - Float(p.y) / h * 2)
+        func at(_ z: Float) -> SIMD3<Float> { let q = inv * SIMD4(n.x, n.y, z, 1); return SIMD3(q.x, q.y, q.z) / q.w }
+        let a = at(0), d = simd_normalize(at(1) - a)
+        if let m = model, let t = MeshRay.hit(m.verts, from: a, along: d, skip: hiddenRuns(m)) { return a + d * t }
+        let y = SIMD3<Float>(1, -1, 1), f = renderer.orbit.f * y, target = renderer.orbit.target * y, side = simd_dot(d, f)
+        return abs(side) < 1e-6 ? target : a + d * (simd_dot(target - a, f) / side)
+    }
+    private func hiddenRuns(_ m: PlotMesh) -> [Range<Int>] {
+        m.bodies.filter { renderer.hiddenBodies.contains($0.id) }.map { $0.vertexStart..<($0.vertexStart + $0.vertexCount) }
+    }
+    /// A mark put down: on a model it belongs to what is under its point or its middle.
+    func settled(_ m: DesignMark) -> DesignMark {
+        guard three, let old = lens(m.anchor), let at = place(under: MarkTouch.about(m, old)), let new = lens(at) else { return m }
+        return MarkTouch.anchored(m, from: old, to: at, new)
+    }
+    /// Above the keyboard while its words are typed.
+    func reveal(_ r: CGRect) {
+        if kept == nil || kept!.until != nil { kept = (bounds.size, renderer.off, renderer.scale, renderer.orbit, nil) }
+        let low = bounds.height * 0.36, by = r.minY < 12 ? 12 - r.minY : r.midY > low ? max(low - r.midY, 12 - r.minY) : 0
+        slide(by)
+    }
+    /// The words are written: the view goes back to what it was before them, and once more when the keyboard has given back the room it took.
+    func unreveal() {
+        guard kept != nil else { return }
+        kept!.until = Date().addingTimeInterval(2)
+        putBack()
+    }
+    private var kept: (size: CGSize, off: SIMD2<Float>, scale: Float, orbit: Orbit, until: Date?)?
+    private func putBack() {
+        guard let k = kept, let until = k.until else { return }
+        if Date() > until { kept = nil; return }
+        renderer.off = k.off; renderer.scale = k.scale; renderer.orbit = k.orbit
+        if bounds.size == k.size { kept = nil }
+        setNeedsDisplay()
+    }
+    private func slide(_ by: CGFloat) {
+        guard by != 0 else { return }
+        touchedCamera()
+        let d = SIMD2<Float>(0, Float(by))
+        if three { var o = renderer.orbit; o.move(d, o.unit(Float(bounds.height))); renderer.orbit = o } else { renderer.off += d }
+        setNeedsDisplay()
+    }
+    /// The whole view with its marks, as a PNG: what goes with a message where the hub draws no markup.
+    func markedPicture() -> Data? {
+        let k = contentScaleFactor, size = bounds.size
+        guard size.width > 0, size.height > 0, let still = renderer.still(Int(size.width * k), Int(size.height * k), Float(k)) else { return nil }
+        let f = UIGraphicsImageRendererFormat(); f.scale = min(k, 2); f.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: f).image { _ in
+            UIImage(cgImage: still).draw(in: CGRect(origin: .zero, size: size))
+            ink.paint(hands: false)
+        }.pngData()
+    }
+
     // MARK: a box drawn over the plot, and what an agent works on
     private let over = PlotOverlay()
     private var drag: MarqueeDrag!
@@ -736,7 +823,7 @@ final class PlotCanvas: MTKView {
     var boxing = false {
         didSet {
             guard boxing != oldValue else { return }
-            panGesture?.minimumNumberOfTouches = boxing ? 2 : 1
+            oneFinger()
             drag.pan.isEnabled = boxing
         }
     }
@@ -1023,7 +1110,12 @@ final class PlotCanvas: MTKView {
         drag.began = { [weak self] in self?.touchedCamera(); self?.region = nil; self?.modelRegion = nil; self?.showBoxed() }
         drag.moved = { [weak self] r in self?.dragging = r; self?.placeOverlay() }
         drag.done = { [weak self] r in self?.finishBox(r) }
-        for g in [pinch, pan, twice, once, hold] as [UIGestureRecognizer] {
+        steady = [twice, once, hold]
+        marking.addTarget(ink, action: #selector(DesignInk.touched(_:)))
+        marking.takes = { [weak self] p in self?.ink.takes(p) ?? false }
+        marking.isEnabled = false
+        drag.pan.require(toFail: marking)
+        for g in [pinch, pan, twice, once, hold, marking] as [UIGestureRecognizer] {
             g.delegate = self
             addGestureRecognizer(g)
         }
@@ -1048,7 +1140,22 @@ final class PlotCanvas: MTKView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if let s = window?.windowScene?.screen { contentScaleFactor = s.nativeScale }
+        keepPage()
     }
+
+    /// With the system's Back on show a swipe to the right anywhere on a page goes back (iOS 26): a board pulled to the right left the viewer. Off while a canvas is
+    /// on the page; the swipe from the screen's edge stays.
+    private func keepPage() {
+        if window != nil {
+            var r: UIResponder? = self
+            while let now = r, !(now is UINavigationController) { r = now.next }
+            pages = r as? UINavigationController
+            Self.onShow.add(self)
+        } else { Self.onShow.remove(self) }
+        if #available(iOS 26, *), let pages { pages.interactiveContentPopGestureRecognizer?.isEnabled = !Self.onShow.allObjects.contains { $0.pages === pages } }
+    }
+    private weak var pages: UINavigationController?
+    private static let onShow = NSHashTable<PlotCanvas>.weakObjects()
 
     override var canBecomeFirstResponder: Bool { true }
     override var keyCommands: [UIKeyCommand]? {
@@ -1256,6 +1363,8 @@ final class PlotCanvas: MTKView {
             }
             setNeedsDisplay()
         }
+        if sizeChanged { putBack() }
+        if sizeChanged { ink.resized() }
     }
 
     /// the 3D viewers' background; redraws only when it changed
@@ -1624,7 +1733,7 @@ final class PlotCanvas: MTKView {
         guard renderer != nil else { return }
         layoutPins()
         placeOverlay()
-        if ink.draft != nil { ink.setNeedsDisplay() }
+        if ink.draft != nil { ink.redraw() }
         #if DEBUG
         if three {
             let o = renderer.orbit
@@ -1643,6 +1752,7 @@ final class PlotCanvas: MTKView {
 
     // what lies under a point, for to pick from (View.pick)
     func tap(at p: CGPoint) {
+        if ink.tapped(at: p) { return }
         guard let (q, face) = board(p) else { onPick(nil); return }
         // a sheet symbol opens that sheet (the smallest when they nest)
         if !three, let hit = DSheet.pickHit(sheetHits, xUm: q.x, yUm: q.y) {
@@ -1731,6 +1841,8 @@ final class PlotCanvas: MTKView {
 
 extension PlotCanvas: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // a finger on the mark in hand moves the mark, not the view; a second finger there still pinches
+        if gestureRecognizer === panGesture, ink.tool == nil, ink.draft?.writing == nil, ink.takes(touch.location(in: self)) { return false }
         guard let v = touch.view else { return true }
         return v === self || (!v.isDescendant(of: ink) && !(v is UIControl))
     }
@@ -1743,7 +1855,7 @@ extension PlotCanvas: UIGestureRecognizerDelegate {
 
     // Ensure 1-finger orbit/pan inside the 3D canvas always wins over parent drawers, sheets, or edge-pop gestures.
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        if g === panGesture && other.view !== self { return true }
+        if (g === panGesture || g === marking) && other.view !== self { return true }
         return false
     }
 }
@@ -1766,6 +1878,8 @@ struct PlotCanvasView: UIViewRepresentable {
 
     var pins: [ReviewPin] = []
     var draft: DesignDraft?
+    /// What one finger draws; nil while it moves the view or selects.
+    var tool: DesignMark.Tool?
     var highlights: [[Int]] = []
     var focusID: UUID?
     var focusPoint: [Float]?
@@ -1831,8 +1945,9 @@ struct PlotCanvasView: UIViewRepresentable {
         c.boxing = boxing
         if !boxKept && context.coordinator.boxKept { c.clearBox() }
         context.coordinator.boxKept = boxKept
-        c.setPins(draft == nil ? (viewer.comments?.pins ?? pins) : [], lang: lang)
-        c.drawReview(draft)
+        c.setPins(tool == nil ? (viewer.comments?.pins ?? pins) : [], lang: lang)
+        c.barRoom = UIEdgeInsets(top: 56, left: 0, bottom: viewer.open == "3d" || viewer.open == "mech" ? 118 : 64, right: 0) // the view buttons, and Undo and Send
+        c.drawReview(draft, tool: tool)
         c.renderer.top = viewer.top
         c.renderer.bottom = viewer.bottom
         c.renderer.orbit.fov = viewer.fov
@@ -1886,7 +2001,7 @@ struct PlotCanvasView: UIViewRepresentable {
         }
         c.setMarks(marks, frame: frame?.at, model: working)
         let going = context.coordinator
-        let moves = follow?.moves == true && draft == nil
+        let moves = follow?.moves == true && tool == nil && draft?.writing == nil
         if moves, marks != going.marks || frame?.at != going.markedAt || mesh?.at != going.markedMesh || !going.moves {
             c.follow(always: going.wasPaused)
         }

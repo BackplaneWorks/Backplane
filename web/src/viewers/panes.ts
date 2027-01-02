@@ -323,9 +323,10 @@ export function mountReviewPane(
           chk.type = "checkbox";
           chk.checked = !!(task.done ?? task.checked);
           const taskIndex = typeof task.index === "number" ? task.index : idx;
+          chk.dataset.taskIndex = String(taskIndex);
           chk.addEventListener("change", () => {
             const now = chk.checked;
-            void api.hub.rpc("review.tick", { thread: threadId, index: taskIndex }).then(() => void load(), (e) => {
+            void api.hub.rpc("review.tick", { thread: threadId, index: taskIndex, done: now }).then(() => void load(), (e) => {
               if (chk.checked === now) chk.checked = !now; // the hub does not have it
               list.querySelector(".bp-review-err")?.remove();
               list.append(el("div", "bp-review-err", e instanceof Error ? e.message : String(e)));
@@ -351,10 +352,27 @@ export function mountReviewPane(
     }
   }
 
+  const unsubReview = tab === "checks" && typeof api.hub.onFrame === "function"
+    ? api.hub.onFrame((frame) => {
+      if (!alive || frame.t !== "d" || frame.k !== "review" || frame.thread !== threadId || !Array.isArray(frame.tasks)) return;
+      const tasks = frame.tasks as Array<{ done?: boolean; checked?: boolean; index?: number }>;
+      const boxes = body.querySelectorAll<HTMLInputElement>(".bp-review-tasks input[type='checkbox']");
+      if (boxes.length === tasks.length) {
+        boxes.forEach((box, idx) => {
+          const t = tasks[idx];
+          if (t) box.checked = !!(t.done ?? t.checked);
+        });
+      } else {
+        void load();
+      }
+    })
+    : undefined;
+
   void load();
   return {
     destroy() {
       alive = false;
+      unsubReview?.();
     },
   };
 }

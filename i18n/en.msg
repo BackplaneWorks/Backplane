@@ -461,7 +461,7 @@ settings.voice = Voice
 settings.voice.key = OpenAI API key
 settings.voice.microphone = Microphone
 settings.voice.dictionary = Dictionary
-settings.voice.dictionary.note = Names and terms to expect. Words you clarify after dictating join it.
+settings.voice.dictionary.note = Names and terms to expect.
 settings.voice.term = Add a term
 settings.voice.pebble = Pebble ring: set its webhook to send the recording; it is transcribed here with this dictionary.
 settings.restart = Continue after a restart
@@ -838,7 +838,7 @@ settings.kicad.dismiss = Dismiss KiCad notice
 settings.key.keep = Keep this key
 settings.key.forget = Forget the key
 settings.voice.default.tip = The default microphone
-web.settings.voice.dictionary.note = Names and terms to expect. Words you clarify after dictating join it. Pebble ring: set its webhook to send the recording.
+web.settings.voice.dictionary.note = Names and terms to expect. Pebble ring: set its webhook to send the recording.
 settings.voice.term.add = Add it to the dictionary
 settings.voice.term.remove = Take it out of the dictionary
 settings.keys.forget = Forget this key
@@ -1435,7 +1435,7 @@ voice.dictate.here = Dictate with this device''s microphone
 native.permission.microphone = Backplane records your voice while you dictate into a thread, and sends it to your computer to turn into text.
 
 # Settings status and empty states
-settings.voice.learned.empty = No fixes learned yet. After dictating, use Fix on a misheard word or accept a suggested correction. Fixes appear here; after two confirmations they apply automatically. You can forget any fix here.
+settings.voice.learned.empty = No fixes learned yet. Saved fixes appear here; after two confirmations they apply automatically. You can forget any fix here.
 settings.voice.dictionary.empty = No dictionary entries yet. Add names or technical terms below to help dictation spell them correctly.
 voice.model.checking = Checking the voice helper on this machine…
 voice.model.check = Check availability
@@ -2721,6 +2721,12 @@ gpui.picker.speed.normal.only = {model} runs at Normal speed only
 gpui.picker.favorites = Favorites
 gpui.picker.favorite.add = Add to favorites
 gpui.picker.favorite.remove = Remove from favorites
+model.favorites.none = No favorites yet: star models in the picker
+model.deck.title = Model
+model.deck.now = Now
+model.deck.next = Next
+model.deck.count = {n, plural, one {# model} other {# models}}
+model.deck.busy = A turn is running. Stop it first to change the provider.
 gpui.speed.normal = Normal
 gpui.speed.fast = Fast
 gpui.speed.ultrafast = UltraFast
@@ -3755,7 +3761,7 @@ android.hub.voice.mic.note.default = A window on the hub's own machine records i
 android.hub.voice.mic.note = A window on the hub's own machine records its {device}. Phones and windows on other machines record their own.
 android.hub.voice.engine.pending = On this machine is chosen: it works once the local model below is downloaded. Until then dictation does not start.
 android.hub.voice.dict.empty = No dictionary entries yet. One a line. KiCad = key cad (a term and how it sounds), jason -> JSON (a replacement), !um (a word to drop).
-android.hub.voice.learned.empty = No fixes learned yet. After dictating, use Fix on a misheard word or accept a suggested correction.
+android.hub.voice.learned.empty = No fixes learned yet.
 android.hub.voice.pebble = Pebble ring
 android.hub.voice.pebble.note = Set its webhook to send the recording; it is transcribed here with this dictionary.
 android.hub.voice.noaudio.mic = Nothing received from the microphone yet. Is it plugged in? Pick another in Settings, Voice.
@@ -5042,7 +5048,7 @@ ios.machine.also = also on {machines}
 ios.voice.mic.note = A window on the hub's own machine records its default microphone. Phones and windows on other machines record their own.
 ios.voice.mic.note.device = A window on the hub's own machine records its default microphone ({device}). Phones and windows on other machines record their own.
 ios.voice.dict.empty = No dictionary entries yet. One a line. KiCad = key cad (a term and how it sounds), jason -> JSON (a replacement), !um (a word to drop).
-ios.voice.learned.empty = No fixes learned yet. After dictating, use Fix on a misheard word or accept a suggested correction.
+ios.voice.learned.empty = No fixes learned yet.
 ios.voice.pebble = Pebble ring
 ios.voice.pebble.note = Set its webhook to send the recording; it is transcribed here with this dictionary.
 ios.devices.add.note = Makes a link, a QR code and a short code for one new device. Each works once, for ten minutes.
@@ -7388,6 +7394,7 @@ cloud.onboard.use.local = Use local instead
 cloud.onboard.move.uberbot = Move Uberbot to Cloud Hub
 
 # ---- SexyRendr ----
+sexcrandr.regular = Regular 3D
 sexcrandr.realtime = Realtime
 sexcrandr.trace = Path trace
 sexcrandr.exposure = Exposure
@@ -7562,7 +7569,7 @@ settings.row.setup.migration = Setup & migration
 settings.row.agents.adding.scripted.skills = Agents adding scripted skills
 settings.row.skills.with.scripts.wait.for.your = Skills with scripts wait for your OK unless their project allows them.
 settings.row.auto.uses.the.local.model.else = Auto uses the local model, else OpenAI.
-settings.row.none.yet.use.fix.on.a = None yet. Use Fix on a misheard word.
+settings.row.none.yet.use.fix.on.a = None yet.
 settings.row.each.applies.by.itself.once.made = Each applies by itself once made twice.
 settings.row.keeps.this.machine.s.microphone.open = Keeps this machine''s microphone open.
 settings.row.the.microphone.is.closed.meanwhile = The microphone is closed meanwhile.
@@ -7824,10 +7831,28 @@ duo.split.half = Half
 duo.viewer.close = Close viewer
 viewer.box = Box select
 viewer.box.attach = Attach selection
+viewer.box.attached = Added to the message
 viewer.box.drop = Remove selection
 viewer.box.ask = What should change here?
 viewer.box.none = Nothing is selected
 viewer.box.nopicture = The message has four pictures already, so this one was left out
+viewer.mode.select = Select
+viewer.mode.text = Text box
+viewer.mode.more = More tools
+viewer.mode.move.hint = One finger moves the view · two fingers zoom
+viewer.mode.turn.hint = One finger turns the model · two fingers move and zoom
+viewer.mode.select.hint = Drag a box, or tap a part
+viewer.mode.tap.hint = Tap a part to see what it is
+viewer.mode.text.hint = Tap where the text goes
+viewer.mode.box.hint = Tap or drag to draw a box
+viewer.mode.arrow.hint = Tap what the arrow points at, or drag
+viewer.mode.pin.hint = Tap to drop a pin
+viewer.mode.zone.hint = Trace around the area
+viewer.mark.words = Type here
+viewer.mark.edit = Edit text
+viewer.mark.smaller = Smaller text
+viewer.mark.larger = Larger text
+viewer.mark.clear = Remove all marks
 viewer.live.edit = Editing
 viewer.live.move = Moving
 viewer.live.route = Routing
@@ -7851,3 +7876,15 @@ gpui.splash.what.s.new = What's new
 gpui.splash.documentation = Documentation
 gpui.splash.more = More…
 gpui.splash.getting.started = Getting started
+
+web.bots.more = {n} more
+
+gpui.bots.mode = Browser, shell, research and CAD work
+
+gpui.bots.mode.own = In threads under the bot
+
+gpui.bots.mode.chat = In this chat
+
+bots.mode.do.own = Do long work in its own threads
+
+bots.mode.do.chat = Do long work in this chat

@@ -272,10 +272,7 @@ impl Composer {
     pub fn reveal_caret(&mut self, cx: &mut Context<Self>) { self.followed = None; cx.notify(); }
     /// Replace the draft text and place the caret at UTF-8 byte offset `caret` (clamped to a char boundary).
     pub fn set_with_caret(&mut self, text: String, caret: usize, cx: &mut Context<Self>) {
-        self.ed.set(&text); self.pills.live = None;
-        let mut c = caret.min(self.ed.text().len());
-        while c > 0 && !self.ed.text().is_char_boundary(c) { c -= 1; }
-        self.ed.place(c, false);
+        self.ed.pick(&text, caret); self.pills.live = None;
         self.sync(cx);
     }
     pub fn dictate(&mut self, range: std::ops::Range<usize>, with: &str, caret: usize, cx: &mut Context<Self>) { self.ed.dictate(range, with, caret); self.pills.live = None; self.sync(cx); }
@@ -1109,6 +1106,12 @@ mod tests {
             key("ctrl-z", cx); assert_eq!(text(cx), "", "taken back out"); assert!(ed.read(cx).ghost_shown().is_some());
             ed.update(cx, |c, cx| c.set("x".into(), cx));
             key("tab", cx); assert_eq!(text(cx), "x");
+            // letters as the window gives them go back word by word
+            for k in ["space", "o", "n", "e", "space", "t", "w", "o"] { key(k, cx); } assert_eq!(text(cx), "x one two");
+            key("ctrl-z", cx); assert_eq!(text(cx), "x one "); key("ctrl-z", cx); assert_eq!(text(cx), "x "); key("ctrl-shift-z", cx); assert_eq!(text(cx), "x one ");
+            // a picked row of the list over the box is one step, and what was typed before it comes back too
+            ed.update(cx, |c, cx| c.set_with_caret("x one >beta ".into(), 12, cx)); assert_eq!(ed.read(cx).editor().head(), 12);
+            key("ctrl-z", cx); assert_eq!(text(cx), "x one "); key("ctrl-z", cx); assert_eq!(text(cx), "x ");
             let events = events.clone();
             cx.spawn(async move |cx| cx.update(move |cx| { assert!(!events.borrow().contains(&"submit"), "Tab sent it"); cx.quit() })).detach();
         });

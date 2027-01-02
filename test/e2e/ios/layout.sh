@@ -4,7 +4,7 @@
 #   layout.sh [--sims "iPhone 16,iPad (10th generation)"] [--orient portrait,landscape] [--text L,XXXL,AX3]      (on the Mac, under the mac-heavy lock; never on a phone)
 # env: HUB_HOST HUB_PORT HUB_TOKEN_FILE (a fixture hub, serve-fixture.mjs on a remote Linux host), OUT (default ./layout-out), APP (the built Backplane.app), E2E_DD.
 # Writes $OUT/<sim>/<orient>-<text>/layout-<screen>.{json,png}, $OUT/findings.json (ios_check's), $OUT/report.md; exit 1 when a finding is new (ios-known.json).
-# NOT RUN on this branch: written on a Linux desktop; the Mac mini's jobs wait for its owner (see docs/e2e/SIZES.md).
+# A failed XCUITest or a missing chat or keyboard capture also fails the size check.
 set -u
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
 HERE=$(cd "$(dirname "$0")" && pwd); LAYOUT=$HERE/../layout
@@ -21,13 +21,14 @@ cat_of() { case $1 in XS) echo UICTContentSizeCategoryXS;; L) echo UICTContentSi
 sim_of() { case $1 in XS) echo extra-small;; L) echo large;; XXXL) echo extra-extra-extra-large;; AX3) echo accessibility-extra-extra-large;; AX5) echo accessibility-extra-extra-extra-large;; *) echo "$1";; esac; }
 xcodebuild build-for-testing -quiet -project "$HERE/E2E.xcodeproj" -scheme BackplaneE2E -sdk iphonesimulator -destination "generic/platform=iOS Simulator" \
   -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO > "$OUT/build.log" 2>&1 || { tail -30 "$OUT/build.log"; echo "build-for-testing failed"; exit 1; }
-OLDIFS=$IFS; IFS=,
+OLDIFS=$IFS; IFS=,; missed=0
 for sim in $SIMS; do
   IFS=$OLDIFS
   udid=$(xcrun simctl list devices available | grep -F "    $sim (" | head -1 | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
-  [ -n "$udid" ] || { echo "no simulator named $sim"; continue; }
+  # a Mac that has the device type but no such simulator gets one; a size that cannot run is a failure, never a pass with nothing looked at
+  [ -n "$udid" ] || udid=$(xcrun simctl create "$sim" "$sim") || { echo "no simulator named $sim and none could be made"; missed=1; continue; }
   xcrun simctl boot "$udid" 2>/dev/null; xcrun simctl bootstatus "$udid" -b >/dev/null 2>&1
-  xcrun simctl install "$udid" "$APP" || { echo "install on $sim failed"; continue; }
+  xcrun simctl install "$udid" "$APP" || { echo "install on $sim failed"; missed=1; continue; }
   tag=$(echo "$sim" | tr -c 'A-Za-z0-9\n' '-')
   for o in $(echo $ORIENT | tr , ' '); do for t in $(echo $TEXT | tr , ' '); do
     d=$OUT/$tag/$o-$t; mkdir -p "$d"
@@ -36,7 +37,15 @@ for sim in $SIMS; do
     TEST_RUNNER_LAYOUT_ORIENT=$o TEST_RUNNER_LAYOUT_TEXT=$(cat_of $t) \
     xcodebuild test-without-building -resultBundlePath "$d/layout.xcresult" -project "$HERE/E2E.xcodeproj" -scheme BackplaneE2E -sdk iphonesimulator \
       -destination "platform=iOS Simulator,id=$udid" -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO -only-testing:"BackplaneE2E/LayoutAudit/testLayout" > "$d/xcodebuild.log" 2>&1
-    echo "$sim $o $t: xcodebuild exit $?"
+    result=$?
+    echo "$sim $o $t: xcodebuild exit $result"
+    [ "$result" = 0 ] || missed=1
+    for screen in home thread composer-keyboard; do
+      if [ ! -s "$d/layout-$screen.json" ] || [ ! -s "$d/layout-$screen.png" ]; then
+        echo "$sim $o $t: missing $screen capture" >&2
+        missed=1
+      fi
+    done
   done; done
   xcrun simctl shutdown "$udid" 2>/dev/null
   IFS=,
@@ -50,4 +59,5 @@ L = ['## Size matrix on iOS', '', '%d new, %d known' % (len(r['new']), len(r['kn
 L += ['- `%s` %s: %s (%s) [%s]' % (f['rule'], f['scenario'], f['text'][:70], f['detail'], f['file']) for f in r['new']]
 open(o + '/report.md', 'w').write('\n'.join(L) + '\n')
 PY
+[ "$missed" = 0 ] || rc=1
 exit $rc

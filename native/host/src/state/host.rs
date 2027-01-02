@@ -71,7 +71,7 @@ fn fold_tail(store: &crate::store::Store, core: &mut Core, from: usize, len: usi
     let mut at = from;
     while at < len {
         let to = (at + 2000).min(len);
-        match store.range(at, to) { Ok(ls) => for (i, l) in ls.iter().enumerate() { store.fold(at + i, l, |l| { core.fold_line(l); }); }, Err(e) => eprintln!("state policies: reading log lines {at}..{to} failed: {e}") }
+        match store.range(at, to) { Ok(ls) => for (i, l) in ls.iter().enumerate() { store.fold(at + i, l, |l| core.fold_line(at + i, l)); }, Err(e) => eprintln!("state policies: reading log lines {at}..{to} failed: {e}") }
         at = to;
     }
 }
@@ -120,7 +120,7 @@ pub fn preload(store: &crate::store::Store) {
         };
         if end.saturating_sub(from) <= 20_000 { return (from > 0).then_some((core.st, from)); }
         if let Err(e) = s.replay(from, end, |at, lines| {
-            for (i, line) in lines.iter().enumerate() { s.fold(at + i, line, |l| core.fold_line(l)); }
+            for (i, line) in lines.iter().enumerate() { s.fold(at + i, line, |l| core.fold_line(at + i, l)); }
         }) {
             eprintln!("state policies: preload failed: {e}");
             return None;
@@ -339,6 +339,35 @@ mod tests {
         }
         assert!(text.contains(r#""key":"autosettle.delivery.w1\tthread:boss","value":"9""#), "the launch mail became a receipt: {}", text.lines().filter(|l| l.contains("autosettle")).collect::<Vec<_>>().join("\n"));
         assert_eq!(text.matches(r#""key":"autosettle.version""#).count(), 1, "the version is set once, by the upgrade");
+    }
+
+    /// Retry finds the person's message by the line the state names. Opening a thread puts its marks in the state ahead of their lines (`read_now`), and they
+    /// must not count twice: what the state names stays the line the message is on, however often threads are opened.
+    #[tokio::test] async fn the_state_names_the_line_a_message_is_on_after_threads_were_opened() {
+        let dir = crate::plat::tmp::dir("statehost-line");
+        let log = [json!({"$":"ProjectCreated","id":"p","title":"p","root":"/r","at":1}),
+            json!({"$":"ThreadCreated","id":"t1","project":"p","title":"one","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":1}),
+            json!({"$":"MessagePosted","thread":"t1","msg":"u0","role":"user","text":"zero","at":3})];
+        std::fs::write(dir.join("events.jsonl"), log.iter().map(|e| e.to_string() + "\n").collect::<String>()).unwrap();
+        let cfg = Cfg { home: dir.to_path_buf(), version: "0.17.6".into(), commit: "c".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        let hub = Hub::start(cfg, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        let _p = start(hub.clone());
+        let pol = policy_of(&hub).unwrap();
+        for _ in 0..200 { if pol.booted() { break } tokio::time::sleep(std::time::Duration::from_millis(25)).await }
+        assert!(pol.booted());
+        let mut wrong = vec![];
+        for n in 1..=3u64 {
+            let at = 1_800_000_000 + n * 1000;
+            hub.commit_many(&[json!({"$":"MessagePosted","thread":"t1","msg":format!("a{n}"),"role":"assistant","text":"done","at":at}), json!({"$":"TurnChanged","thread":"t1","state":"failed","at":at})]).await.unwrap();
+            assert!(pol.read_now("t1", at + 1, |e| hub.commit_later(e)), "the opened thread had marks to take");
+            hub.commit_many(&[json!({"$":"MessagePosted","thread":"t1","msg":format!("u{n}"),"role":"user","text":format!("typed {n}"),"at":at + 2})]).await.unwrap();
+            let (asked, id, seq) = pol.with_state(|st| { let s = &st.ext.sum["t1"]; (s.last_person_seq as usize, s.person_id.to_string(), st.seq) }).unwrap();
+            let stands = hub.store.get(asked - 1).unwrap_or_else(|e| format!("nothing ({e})"));
+            let is = hub.store.range(0, hub.store.len()).unwrap().iter().position(|l| l.contains(&format!("\"msg\":\"u{n}\""))).unwrap() + 1;
+            let said = format!("{id}: line {asked} asked for, it is on {is}; the state counts {seq} lines, the log has {}; there stands {stands}", hub.store.len());
+            println!("{said}"); if asked != is { wrong.push(said) }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
     #[tokio::test] async fn a_passive_start_commits_nothing_on_a_legacy_home() {

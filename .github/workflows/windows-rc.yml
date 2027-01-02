@@ -1,14 +1,19 @@
-# A release candidate's Windows zip on a windows-latest runner, beside the VM's interactive rows: the hub-side rows on its own backplane-hub.exe
+# A release candidate's Windows zip on our Windows runner, beside the VM's interactive rows: the hub-side rows on its own backplane-hub.exe
 # (test/e2e/linux-f-rows.mjs, s-effects.mjs, settings-walk.mjs), and the install from the zip (backplane-gpui.exe --install, its guard, a restart).
-# Runs on a push to a lane/win-rc* branch (its file needs no landing first) or by dispatch. Every step runs; the last says which failed.
+# By hand from main only (the runner's guard takes nothing else). Every step runs; the last says which failed.
+# `part: smoke` is release.yml's Windows smoke instead: a release or nightly run asks for it and waits (scripts/release-windows-smoke.sh), because a window needs
+# the signed-in session this runner sits in. It reads that run's files and gives back a verdict, nothing else.
 name: windows-rc
+run-name: "${{ inputs.part == 'smoke' && format('windows smoke {0} for {1}', inputs.archive_tag, inputs.asked_by) || 'windows-rc' }}"
 on:
-  push:
-    branches: ['lane/win-rc*']
   workflow_dispatch:
     inputs:
       archive_run: { description: "release dry run whose archive-windows-x64 zip is tested", default: "42509812215" }
       archive_tag: { default: "v0.15.0-rc.2" }
+      part: { description: "rows: the hub rows and the install; smoke: release.yml's smoke of archive_run", type: choice, options: [rows, smoke], default: rows }
+      asked_by: { description: "smoke: the release run and attempt that waits for it", default: "" }
+      first_run: { description: "smoke: an older dry run, updated from", default: "" }
+      broken_run: { description: "smoke: a newer dry run whose hub dies, rolled back from", default: "" }
 permissions:
   contents: read
   actions: read
@@ -18,15 +23,18 @@ env:
   NO_SCOPE: '1'
 jobs:
   rc:
-    runs-on: windows-latest
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && inputs.part != 'smoke'
+    runs-on: [self-hosted, windows, x64, backplane]
     timeout-minutes: 75
     steps:
       - run: git config --global core.autocrlf false
       - name: a git identity (the hub's checkpoint commits use the person's, as on any machine where git was set up)
         run: git config --global user.name 'Backplane E2E'; git config --global user.email 'e2e@example.com'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with: { python-version: '3.13' }
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/python
+        with: { packages: pillow }
       - name: python3 beside python (the stand-ins' #! names python3)
         shell: bash
         run: d=$(dirname "$(command -v python)"); [ -e "$d/python3.exe" ] || cp "$d/python.exe" "$d/python3.exe"; python3 --version
@@ -125,3 +133,56 @@ jobs:
         run: |
           echo "hub rows: ${{ steps.hub.outcome }}; s-effects: ${{ steps.seff.outcome }}; settings walk: ${{ steps.walk.outcome }}; install: ${{ steps.install.outcome }}"
           [ "${{ steps.hub.outcome }}${{ steps.seff.outcome }}${{ steps.walk.outcome }}${{ steps.install.outcome }}" = successsuccesssuccesssuccess ]
+
+  smoke:
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && inputs.part == 'smoke'
+    runs-on: [self-hosted, windows, x64, backplane]
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      BACKPLANE_TELEMETRY: "off"
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Git's find and sort ahead of System32's
+      - run: echo 'C:\Program Files\Git\usr\bin' >> "$GITHUB_PATH"
+      - uses: ./.github/actions/python
+        with: { packages: pillow }
+      - name: python3 beside python (on Windows python3 may be the Store's stub)
+        run: d=$(dirname "$(command -v python)"); [ -e "$d/python3.exe" ] || cp "$d/python.exe" "$d/python3.exe"; python3 --version
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: release-dry-run, path: rel, run-id: "${{ inputs.archive_run }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: inputs.first_run != ''
+        with: { name: release-dry-run, path: first, run-id: "${{ inputs.first_run }}", github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        if: inputs.broken_run != ''
+        with: { name: release-dry-run, path: broken, run-id: "${{ inputs.broken_run }}", github-token: "${{ github.token }}" }
+      - name: these are the files of the tag asked for
+        run: python3 -I -c 'import json, os, sys; t = json.load(open("rel/manifest.json"))["tag"]; sys.exit(0 if t == os.environ["ARCHIVE_TAG"] else "the files are of " + t)'
+      - name: rc-smoke
+        run: |
+          set -o pipefail; mkdir -p logs
+          RC_DIR=$RUNNER_TEMP RC_LOGS=$PWD/logs bash test/update/rc-smoke.sh rel | tee smoke.txt
+      - name: update and rollback
+        # the older dry run installed from its zip, this one taken from a loopback feed, the broken one rolled back from
+        if: always() && hashFiles('first/manifest.json') != '' && hashFiles('broken/manifest.json') != ''
+        run: |
+          set -o pipefail
+          RC_DIR=$RUNNER_TEMP UPD_DIR=$RUNNER_TEMP bash test/update/install-e2e.sh first rel broken | tee update.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: smoke-windows-x64
+          path: |
+            smoke.txt
+            update.txt
+            logs/
+          retention-days: 7
+      - name: the release's files go (gigabytes; the next checkout would clean them only later)
+        if: always()
+        run: rm -rf rel first broken

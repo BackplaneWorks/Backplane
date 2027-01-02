@@ -337,7 +337,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                     .background(splitBg)
                     .semantics {
                         selected = splitToggle.active
-                        stateDescription = Msg.android_viewer_split
+                        contentDescription = Msg.android_viewer_split
                     }
                     .clickable {
                         val out = railState.toggleSplit(tab, lastDesignTab)
@@ -426,6 +426,8 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
             val f = files ?: return@remember emptyList()
             resolveActiveSheets(DataClient.sheetHierarchy, f.root, topSch, rawTargetSch, standaloneRoot)
         }
+        // Hand this down as a lambda, never as `::openSheet`: two references to one local function are equal whatever they captured, so Compose keeps the
+        // first one, made before the hub's sheets came, and a tap then looks its row up in an empty list (issue #3948; LocalFunctionReferenceTest).
         fun openSheet(idOrPath: String, nameHint: String = "") {
             if (idOrPath.isEmpty()) {
                 if (standaloneRoot.isNotEmpty()) {
@@ -458,7 +460,8 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 sheetInstance = matched.id
                 sheetNameHint = matched.name
             } else {
-                sheetPick = resolveProjectSheetPath(idOrPath, "", root) ?: normalizeWatchPath(idOrPath, root)
+                val file = sheetFileOf(idOrPath)
+                sheetPick = resolveProjectSheetPath(file, "", root) ?: normalizeWatchPath(file, root)
                 sheetInstance = ""
                 sheetNameHint = nameHint
             }
@@ -472,7 +475,8 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                     var hasPanels by remember(root) { mutableStateOf(false) }
                     var mgmtOpen by remember(root) { mutableStateOf("") }
                     var mgmtH by remember { mutableIntStateOf(0) }
-                    val gap = with(androidx.compose.ui.platform.LocalDensity.current) { 44.dp.roundToPx() }
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    var gap by remember { mutableIntStateOf(with(density) { 50.dp.roundToPx() }) } // the closed strip's own height
                     Box(Modifier.fillMaxSize()) {
                         Column(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f)) {
@@ -480,9 +484,9 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                                 PlotTab(thread, "board", target?.path?.takeIf { target?.tab == "Board" } ?: board?.pcb.orEmpty(), files == null || files?.pcb.orEmpty().isNotEmpty() || board != null || target != null, Msg.android_viewer_noboard,
                                     cover = if (hasPanels && mgmtOpen.isNotEmpty() && mgmtOpen != "plan") (mgmtH - gap).coerceAtLeast(0) else 0)
                             }
-                            if (hasPanels && mgmtOpen != "plan") Spacer(Modifier.height(44.dp))
+                            if (hasPanels && mgmtOpen != "plan") Spacer(Modifier.height(with(density) { gap.toDp() }))
                         }
-                        MgmtHost(panelsOf, root, Modifier.align(Alignment.BottomCenter).onSizeChanged { mgmtH = it.height }) { has, op ->
+                        MgmtHost(panelsOf, root, Modifier.align(Alignment.BottomCenter).onSizeChanged { mgmtH = it.height; if (mgmtOpen.isEmpty() && it.height > 0) gap = it.height }) { has, op ->
                             hasPanels = has
                             mgmtOpen = op
                         }
@@ -519,6 +523,8 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                     }
                     var hasPanels by remember(root) { mutableStateOf(false) }
                     var mgmtOpen by remember(root) { mutableStateOf("") }
+                    val density = androidx.compose.ui.platform.LocalDensity.current
+                    var gap by remember { mutableIntStateOf(with(density) { 50.dp.roundToPx() }) } // the closed strip's own height
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         Column(Modifier.fillMaxSize()) {
                             Box(Modifier.weight(1f)) {
@@ -534,12 +540,12 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                                     sheetInstance = sheetInstance,
                                     sheetNameHint = sheetNameHint,
                                     root = root,
-                                    onSheet = ::openSheet,
+                                    onSheet = { id, hint -> openSheet(id, hint) },
                                 )
                             }
-                            if (hasPanels && mgmtOpen != "plan") Spacer(Modifier.height(44.dp))
+                            if (hasPanels && mgmtOpen != "plan") Spacer(Modifier.height(with(density) { gap.toDp() }))
                         }
-                        MgmtHost(panelsOf, root, Modifier.align(Alignment.BottomCenter)) { has, op ->
+                        MgmtHost(panelsOf, root, Modifier.align(Alignment.BottomCenter).onSizeChanged { if (mgmtOpen.isEmpty() && it.height > 0) gap = it.height }) { has, op ->
                             hasPanels = has
                             mgmtOpen = op
                         }
@@ -547,7 +553,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 }
                 "3D" -> PlotTab(thread, "3d", board?.pcb.orEmpty(), files == null || files?.pcb.orEmpty().isNotEmpty() || board != null, Msg.android_viewer_noboard)
                 "Gerbers" -> PlotTab(thread, "gerbers", "", true, Msg.gpui_panestate_empty_gerbers)
-                "Split" -> SplitTab(thread, files, board, sheetPick, sheetInstance, sheetNameHint, standaloneRoot, activeSheets, ::openSheet)
+                "Split" -> SplitTab(thread, files, board, sheetPick, sheetInstance, sheetNameHint, standaloneRoot, activeSheets, { id, hint -> openSheet(id, hint) })
                 "Diff" -> DiffTab(thread)
                 "Review" -> ReviewTab(thread)
                 "Mech" -> MechTab(thread, target?.path?.takeIf { target?.tab == "Mech" })
@@ -886,6 +892,10 @@ internal fun resolveProjectSheetPath(rawFile: String, currentFile: String, root:
     return cleaned
 }
 
+/** The file of a sheet row's id (`file|ordinal`), a plain path as it is: an id whose row is gone from the tree still opens its file. */
+internal fun sheetFileOf(idOrPath: String): String =
+    idOrPath.substringBeforeLast('|').takeIf { it.endsWith(".kicad_sch") && idOrPath.drop(it.length + 1).toIntOrNull() != null } ?: idOrPath
+
 internal fun sheetFileMatches(sheetFile: String, path: String, root: String = ""): Boolean {
     if (path.isEmpty() || sheetFile.isEmpty()) return false
     val normSheet = sheetFile.replace('\\', '/')
@@ -1140,6 +1150,7 @@ private fun PlotTab(
     var refs by remember(thread.id, kind, path) { mutableStateOf<List<DataClient.Ref>?>(null) }
     var comparing by remember(thread.id, kind, path) { mutableStateOf("") }
     var menu by remember(thread.id, kind, path) { mutableStateOf(false) }
+    var boxed by remember(thread.id, kind, path) { mutableStateOf<Boxed?>(null) }
     LaunchedEffect(thread.id, kind, path, has, DataClient.conn == DataClient.Conn.ONLINE) {
         if (!has) return@LaunchedEffect
         error = ""; layers = null; refs = null; comparing = ""; info = ""; picked = ""; lit = emptyList()
@@ -1186,14 +1197,30 @@ private fun PlotTab(
     var hiddenBodies by remember(thread.id, kind, path) { mutableStateOf(emptySet<Int>()) }
     var hudCollapsed by remember(thread.id, kind, path) { mutableStateOf(false) }
     var drawnFam by remember(thread.id, kind, path) { mutableStateOf<String?>(null) }
+    if (BuildConfig.DEBUG) LaunchedEffect(drawnFam) { drawnFam?.let { android.util.Log.i("bpview", "$kind drew: $it") } }
     val sheetHits = remember(kind, sheets, currentFile, sheetInstance, sheetNameHint, root, frame?.key, frame?.none) {
         if (kind == "schematic" && frame != null && frame.none.isEmpty()) sheetHitsFor(sheets, currentFile, sheetInstance, root, sheetNameHint) else emptyList()
     }
     val onSheetNow by rememberUpdatedState(onSheet)
-    Box(Modifier.fillMaxSize().background(dcs.background)) {
+    // the modes: what one finger does, and the marks for the thread (MarkLayer.kt)
+    val markable = comparing.isEmpty() && canMark(thread)
+    val markKey = if (!markable) "" else if (three) mesh?.takeIf { it.mesh != null }?.key.orEmpty() else frame?.takeIf { it.none.isEmpty() }?.key.orEmpty()
+    val hand = rememberHand(thread.id, markKey, kind + path)
+    hand.surface = surfaceRef
+    hand.boxes = markable && (kind == "board" || kind == "schematic") && DataClient.has("boxSelect")
+    hand.covered = boxed != null || info.isNotEmpty() || menu || refs != null
+    hand.onBox = { r -> scope.launch { boxPlot(hand, r, kind, markKey, shownFile(path, kind, root), layers)?.let { b -> boxed = b; lit = b.lit; info = ""; picked = "" } } }
+    LaunchedEffect(hand.mode) { if (hand.mode.tool != null) { menu = false; refs = null; info = ""; picked = ""; lit = emptyList() }; if (hand.mode != ViewerMode.SELECT) { boxed = null; hand.marquee = null } }
+    val send: suspend (MarkDraft) -> Unit = { d ->
+        if (kind == "board" || kind == "schematic") sendMarks(hand, d, markKey, thread.id, layers, aeLight)
+        else sendMarkedPicture(hand, d, thread.id, if (three) "3D view" else "Gerber files", path)
+    }
+    val gone = coversLastDrawing(three, frame)
+    LaunchedEffect(gone) { if (gone) { info = ""; picked = ""; lit = emptyList(); boxed = null; hand.marquee = null } } // its card would open a sheet of a drawing that is not there
+    ViewerFrame(hand, if (has && (frame != null || mesh != null)) ViewerMode.main(markable, markKey.isNotEmpty()) else emptyList(), three, send, Modifier.background(dcs.background)) {
         AndroidView(factory = { PlotSurface(it).also { s -> s.defaultBg(bg); surfaceRef = s } }, modifier = Modifier.fillMaxSize().testTag("viewer.surface"), onRelease = { it.releaseGl(); if (surfaceRef === it) surfaceRef = null }, update = { s ->
             surfaceRef = s
-            s.defaultBg(bg)
+            s.defaultBg(bg); s.hand = hand
             s.onDrawn = { fam -> drawnFam = fam }
             s.bindSource(thread.id + "\u0000" + kind + "\u0000" + path)
             s.setThree(three)
@@ -1213,7 +1240,7 @@ private fun PlotTab(
             }
             // The canvas has already resolved overlapping pieces. A miss deselects.
             s.onPick = { p ->
-                if (p == null || frame == null) { info = ""; picked = ""; lit = emptyList(); s.mark("") }
+                if (p == null || frame == null || frame.none.isNotEmpty()) { info = ""; picked = ""; lit = emptyList(); s.mark("") }
                 else {
                     val (at, idx) = p
                     val f = frame
@@ -1240,8 +1267,8 @@ private fun PlotTab(
             if (s.renderer.off != off || s.renderer.dim != dim || s.renderer.lift != lift) { s.renderer.off = off; s.renderer.dim = dim; s.renderer.lift = lift; s.requestRender() }
         })
         val waitingDraw = waitingForFirstDraw(three, frame, drawnFam)
-        if ((!three && (frame == null || waitingDraw)) || (three && mesh?.mesh == null && frame == null)) {
-            Box(Modifier.fillMaxSize().background(dcs.background))
+        if ((!three && (frame == null || waitingDraw)) || gone || (three && mesh?.mesh == null && frame == null)) {
+            DrawingCover()
         }
         val say = when {
             !has -> none
@@ -1252,7 +1279,7 @@ private fun PlotTab(
         }
         if (frame?.badReference == true) PlotRetry(frame, Modifier.align(Alignment.Center))
         else if (say.isNotEmpty() && three && mesh?.mesh != null) DMono(Tr.t(say), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.TopStart).padding(8.dp).background(dcs.surfaceVariant.copy(alpha = 0.85f)).padding(8.dp).testTag("viewer.note"))
-        else if (say.isNotEmpty()) DMono(Tr.t(say), dcs.onSurfaceVariant, 12, Modifier.align(Alignment.Center).padding(24.dp))
+        else if (say.isNotEmpty()) DMono(Tr.t(say), dcs.onSurfaceVariant, 12, Modifier.align(Alignment.Center).padding(24.dp), lines = 4)
         else if (three && (mesh?.mesh == null || mesh.decoding)) Loading(Msg.android_viewer_loading3d, Modifier.align(Alignment.Center))
         else if (!three && (frame == null || waitingDraw)) CircularProgressIndicator(Modifier.align(Alignment.Center))
         val progress = parts?.label.orEmpty()
@@ -1269,7 +1296,9 @@ private fun PlotTab(
             if (menu) LayerMenu(l, layersPresent, act, Modifier.align(Alignment.TopStart).padding(top = 44.dp, start = 8.dp))
             refs?.let { rows -> RefMenu(rows, { c -> refs = null; scope.launch { runCatching { DataClient.compare(thread.id, kind, c, l.bits, path); comparing = c }.onFailure { error = it.message ?: "" } } }, Modifier.align(Alignment.TopStart).padding(top = 44.dp, start = 8.dp)) }
         }
-        if (info.isNotEmpty()) {
+        val typing = (hand.draft?.writing ?: -1) >= 0
+        boxed?.takeIf { !typing }?.let { b -> BoxedCard(b, thread.id, Modifier.align(Alignment.BottomCenter)) { boxed = null; lit = emptyList(); hand.marquee = null } }
+        if (info.isNotEmpty() && !typing) {
             val openTarget = if (kind == "schematic") Probe.sheetTarget(info, sheets, currentFile, sheetInstance, root, sheetNameHint) else null
             ProbeCard(
                 info = info,
@@ -1656,10 +1685,18 @@ private fun MechSolid(thread: DThread, path: String) {
     var hiddenBodies by remember(thread.id, path) { mutableStateOf(emptySet<Int>()) }
     var hudCollapsed by remember(thread.id, path) { mutableStateOf(false) }
     val mechBg = dcs.background.toArgb() and 0xFFFFFF
-    Box(Modifier.fillMaxSize().background(dcs.background)) {
+    val markKey = if (canMark(thread)) mesh?.takeIf { it.mesh != null }?.key.orEmpty() else ""
+    val hand = rememberHand(thread.id, markKey, path); val scope = rememberCoroutineScope()
+    var boxed by remember(thread.id, path) { mutableStateOf<Boxed?>(null) }
+    hand.surface = surfaceRef
+    hand.boxes = markKey.isNotEmpty() && DataClient.has("boxSelect")
+    hand.covered = boxed != null
+    hand.onBox = { r -> scope.launch { boxed = boxModel(hand, r, markKey, path) } }
+    LaunchedEffect(hand.mode) { if (hand.mode != ViewerMode.SELECT) { boxed = null; hand.marquee = null } }
+    ViewerFrame(hand, ViewerMode.main(hand.boxes, markKey.isNotEmpty()), true, { d -> sendMarkedPicture(hand, d, thread.id, "model", path) }, Modifier.background(dcs.background)) {
         AndroidView(factory = { PlotSurface(it).also { s -> s.defaultBg(mechBg); surfaceRef = s } }, modifier = Modifier.fillMaxSize().testTag("mech.surface"), onRelease = { it.releaseGl(); if (surfaceRef === it) surfaceRef = null }, update = { s ->
             surfaceRef = s
-            s.defaultBg(mechBg)
+            s.defaultBg(mechBg); s.hand = hand
             s.bindSource(thread.id + "\u0000mech\u0000" + path); s.setThree(true)
             s.backdrop(vbg)
             s.onOrbitBasisChanged = { o -> orbitHolder.value = o }
@@ -1692,6 +1729,7 @@ private fun MechSolid(thread: DThread, path: String) {
                 onToggleHud = { hudCollapsed = !hudCollapsed },
             )
         }
+        boxed?.let { b -> BoxedCard(b, thread.id, Modifier.align(Alignment.BottomCenter).padding(bottom = 58.dp)) { boxed = null; hand.marquee = null } } // (over the row of views)
     }
 }
 
@@ -2601,6 +2639,8 @@ private fun SplitTab(
         }
     }
     val clear = { pickSeq++; info = ""; lit = emptyMap() }
+    val schGone = coversLastDrawing(three = false, frame = sch)
+    LaunchedEffect(schGone) { if (schGone) clear() }
     val openSheetFromSplit: (String, String) -> Unit = { id, name -> clear(); onSheet(id, name) }
     val showFallbackBar = sheets.size <= 1 && sheetPick.isNotEmpty() &&
         (standaloneRoot.isEmpty() || !sheetFileMatches(sheetPick, standaloneRoot, root))
@@ -2660,6 +2700,15 @@ private fun SplitTab(
         }
     }
 }
+
+/** Over a surface whose drawing is not to be seen: it takes the touches too, or a tap would pick a part or open a sheet under it. */
+@Composable
+private fun DrawingCover() {
+    Box(Modifier.fillMaxSize().background(dcs.background).pointerInput(Unit) {
+        awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } }
+    })
+}
+
 @Composable
 private fun PlotRetry(frame: PlotFrame, modifier: Modifier) {
     Column(modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -2686,14 +2735,15 @@ private fun SplitPane(label: String, source: String, frame: PlotFrame?, mesh: Me
             s.onSheet = { id -> onSheetNow(id) }
             s.onPick = { p ->
                 val f = frameNow
-                if (p == null || f == null) untapNow() else tapNow(f.key, p.first, p.second)
+                if (p == null || f == null || f.none.isNotEmpty()) untapNow() else tapNow(f.key, p.first, p.second)
             }
             s.markAll(lit)
         })
+        if (coversLastDrawing(three, frame)) DrawingCover()
         DMono(tabLabel(label).uppercase(), dcs.onSurfaceVariant, 10, Modifier.align(Alignment.TopStart).padding(6.dp))
         val say = if (none.isNotEmpty()) none else frame?.none.orEmpty()
         if (frame?.badReference == true) PlotRetry(frame, Modifier.align(Alignment.Center))
-        else if (say.isNotEmpty()) DMono(Tr.t(say), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.Center).padding(12.dp))
+        else if (say.isNotEmpty()) DMono(Tr.t(say), dcs.onSurfaceVariant, 11, Modifier.align(Alignment.Center).padding(12.dp), lines = 4)
         else if (frame == null && (!three || mesh == null)) CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp))
         pick?.invoke(Modifier.align(Alignment.TopEnd))
     }

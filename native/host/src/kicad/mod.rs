@@ -83,6 +83,8 @@ pub mod parts;
 pub mod parthist;
 pub mod lifepanel;
 pub mod libtables;
+pub mod libguard;
+pub mod deeplayers;
 pub mod klib;
 
 use crate::hub::Hub;

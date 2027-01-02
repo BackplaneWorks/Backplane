@@ -16,7 +16,7 @@ pub fn sandbox_for(runtime: &str, resume: bool) -> Vec<String> {
         (_, true) => vec!["-c".into(), "sandbox_mode=workspace-write".into()],
     }
 }
-pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, pub runtime: &'a str, pub effort: &'a str, pub think: bool, pub images: &'a [String], pub mcp_url: &'a str, pub pcbparts: &'a str, pub prompt: &'a str, /** the list's servers (mcpx gen::codex) */ pub extra: &'a [String], pub denied: super::providers::Denied }
+pub struct ArgsIn<'a> { pub model: &'a str, pub session: &'a str, /** go on in a copy of `session`, which takes this turn's speed (providers/codex_tier.rs) */ pub fork: bool, pub runtime: &'a str, pub effort: &'a str, pub think: bool, pub images: &'a [String], pub mcp_url: &'a str, pub pcbparts: &'a str, pub prompt: &'a str, /** the list's servers (mcpx gen::codex) */ pub extra: &'a [String], pub denied: super::providers::Denied }
 /// The env var the Codex process carries the thread's MCP key in.
 pub const BEARER_VAR: &str = "BACKPLANE_MCP_BEARER_TOKEN";
 /// `url?k=KEY` as (`url`, `KEY`); no key: (url, "").
@@ -96,13 +96,13 @@ pub fn profile_toml(a: &ArgsIn) -> String {
     if !a.prompt.is_empty() { lines.push(format!("developer_instructions = {}", Value::String(a.prompt.into()))); }
     lines.join("\n") + "\n"
 }
-/// Codex.args: head (fresh or resume), sandbox, model, images, with a profile file (`-p <profile>`, [`profile_toml`]) and the prompt on
+/// Codex.args: head (fresh, resume or fork), sandbox, model, images, with a profile file (`-p <profile>`, [`profile_toml`]) and the prompt on
 /// stdin (`-`): instructions, MCP configs, and the prompt/handoff stay completely off argv. Any non-`-c` extra flags stay on argv.
 pub fn args_with_profile(a: &ArgsIn, profile: &str) -> Vec<String> {
     let mut v: Vec<String> = vec!["exec".into()];
     if !profile.is_empty() { v.push("-p".into()); v.push(profile.into()); }
     if a.session.is_empty() { v.extend(["--json".into(), "--skip-git-repo-check".into()]); }
-    else { v.extend(["resume".into(), a.session.into(), "--json".into(), "--skip-git-repo-check".into()]); }
+    else { v.extend([if a.fork { "fork" } else { "resume" }.into(), a.session.into(), "--json".into(), "--skip-git-repo-check".into()]); }
     v.extend(sandbox_for(if a.denied.write { "approval-required" } else { a.runtime }, !a.session.is_empty()));
     if !a.model.is_empty() { v.push("-m".into()); v.push(a.model.into()) }
     for i in a.images { v.push("--image".into()); v.push(i.clone()) }
@@ -531,7 +531,12 @@ impl Cx {
                 self.commands.clear(); // another process: it counts its items from 0 again
                 let sid = s(o, "thread_id"); let same = self.session == sid;
                 if !same { out.push(json!({"$":"SessionSet","id":th,"session":sid,"at":at})); self.session = sid.to_string(); } // Claude.init.k only; Codex adds no c:0 basis or speed reset
-                if !same { let b = format!("x:{sid}:0/0/0/0/0"); self.tok_basis = b.clone(); out.push(setting(format!("tok.basis.{th}"), b, at)) }
+                // where this process's running totals start: a fork's at its source's (counted from 0, the whole conversation would be this turn's usage), a resumed
+                // one's where the last turn left them. Not counted here (another account's conversation was, since): what its rollout says (providers/codex_tier.rs),
+                // and where that is not known this turn is the baseline
+                let (from, totals) = (s(o, "forked_from"), s(o, "totals")); let was = self.tok_basis.strip_prefix(&format!("x:{}:", if from.is_empty() { sid } else { from }));
+                let start = match was { Some(_) if same => None, Some(w) => Some(w), None if !totals.is_empty() => Some(totals), None if same || !from.is_empty() => None, None => Some("0/0/0/0/0") };
+                if let Some(b) = start.map(|w| format!("x:{sid}:{w}")) { self.tok_basis = b.clone(); out.push(setting(format!("tok.basis.{th}"), b, at)) }
             }
             "item.completed" => {
                 let it = o.get("item").unwrap_or(&Value::Null); self.seq += 1; let seq = self.seq; let id = s(it, "id");
@@ -719,14 +724,14 @@ mod tests {
     fn ev(l: &str) -> Value { serde_json::from_str(l).unwrap() }
     #[test] fn codex_argv_has_no_mcp_key_but_its_env_does() {
         let canary = "CANARY0123456789abcdef"; let url = format!("http://127.0.0.1:9/mcp/t1.2?k={canary}");
-        let a = ArgsIn { model: "m", session: "", runtime: "auto", effort: "", think: false, images: &[], mcp_url: &url, pcbparts: "https://p", prompt: "P", extra: &[], denied: Default::default() };
+        let a = ArgsIn { model: "m", session: "", fork: false, runtime: "auto", effort: "", think: false, images: &[], mcp_url: &url, pcbparts: "https://p", prompt: "P", extra: &[], denied: Default::default() };
         let v = args_with_profile(&a, "bp-1"); assert!(!v.iter().any(|x| x.contains(canary) || x.contains("?k=")), "{v:?}");
         let toml = profile_toml(&a); assert!(!toml.contains(canary) && !toml.contains("?k="), "{toml}");
         assert!(toml.contains("mcp_servers.backplane.url = \"http://127.0.0.1:9/mcp/t1.2\"") && toml.contains(&format!("mcp_servers.backplane.bearer_token_env_var = \"{BEARER_VAR}\"")), "{toml}");
         assert_eq!(bearer_env(&url), vec![(BEARER_VAR.to_string(), canary.to_string())]); assert!(bearer_env("http://u").is_empty());
     }
     #[test] fn resume_never_passes_short_sandbox_flag_and_preserves_sandbox_mode() {
-        let base = ArgsIn { model: "m", session: "S", runtime: "auto-accept-edits", effort: "high", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", extra: &[], denied: Default::default() };
+        let base = ArgsIn { model: "m", session: "S", fork: false, runtime: "auto-accept-edits", effort: "high", think: false, images: &[], mcp_url: "http://u", pcbparts: "", prompt: "P", extra: &[], denied: Default::default() };
         let cases: &[(&str, &[&str], &[&str])] = &[
             ("auto-accept-edits", &["-s", "workspace-write"], &["-c", "sandbox_mode=workspace-write"]),
             ("auto", &["-s", "workspace-write"], &["-c", "sandbox_mode=workspace-write"]),
@@ -784,6 +789,17 @@ mod tests {
         assert_eq!((s1["input"].as_u64(), s1["cread"].as_u64()), (Some(5_000), Some(80_000)));
         let s2 = u(&sep.codex_line(&ev(r#"{"type":"turn.completed","usage":{"input_tokens":7500,"cached_input_tokens":150000,"output_tokens":500,"model":"gemini-4-neon"}}"#), "antigravity", "gemini-4-neon", 32));
         assert_eq!((s2["input"].as_u64(), s2["cread"].as_u64()), (Some(2_500), Some(70_000)));
+    }
+    #[test] fn a_forks_usage_goes_on_from_its_sources_totals() {
+        let run = |c: &mut Cx, start: &str, total: u64| { c.codex_line(&ev(start), "codex", "m", 1); let fx = c.codex_line(&ev(&format!(r#"{{"type":"turn.completed","usage":{{"input_tokens":{total},"cached_input_tokens":0,"output_tokens":0}}}}"#)), "codex", "m", 2);
+            fx.events.iter().find(|e| e["$"] == "TurnUsage").unwrap()["input"].as_u64().unwrap() };
+        let mut c = Cx::new("t"); c.running = true;
+        assert_eq!(run(&mut c, r#"{"type":"thread.started","thread_id":"a"}"#, 100), 100);
+        assert_eq!(run(&mut c, r#"{"type":"thread.started","thread_id":"b","forked_from":"a","totals":"90/0/0/0/0"}"#, 300), 200, "counted here: from there, with what a stopped turn used since");
+        // another account's conversation was counted in between: the rollout's totals, for a resume and for a fork; neither known: the baseline, never the whole conversation
+        for (start, want) in [(r#"{"type":"thread.started","thread_id":"old","totals":"5000/0/0/0/0"}"#, 70), (r#"{"type":"thread.started","thread_id":"new","forked_from":"old","totals":"5000/0/0/0/0"}"#, 70), (r#"{"type":"thread.started","thread_id":"new","forked_from":"old"}"#, 0), (r#"{"type":"thread.started","thread_id":"old"}"#, 0)] {
+            let mut c = Cx::new("t"); c.running = true; c.session = "old".into(); c.tok_basis = "x:other:9/0/0/0/0".into(); assert_eq!(run(&mut c, start, 5070), want, "{start}");
+        }
     }
     #[test] fn resolve_codex_home_matches_spawn_env_on_every_os() {
         use std::path::Path;

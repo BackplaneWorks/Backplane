@@ -242,7 +242,7 @@ const DEAF: &str = "#!/bin/sh\nsleep 600\n";
 }
 #[tokio::test(flavor = "multi_thread")] async fn shutdown_leaves_no_process_behind() {
     // the stand-in writes each pid whole and renames it in: a pid file that exists is complete
-    let sd = dir("s-bin"); script(&sd, "claude", "#!/bin/sh\nsleep 600 &\necho $! > \"$0.kid.tmp\" && mv \"$0.kid.tmp\" \"$0.kid\"\necho $$ > \"$0.pid.tmp\" && mv \"$0.pid.tmp\" \"$0.pid\"\nwait\n");
+    let sd = dir("s-bin"); script(&sd, "claude", "#!/bin/sh\nsleep 600 &\n{ if [ -r /proc/$!/winpid ]; then cat /proc/$!/winpid; else echo $!; fi; } > \"$0.kid.tmp\" && mv \"$0.kid.tmp\" \"$0.kid\"\n{ if [ -r /proc/$$/winpid ]; then cat /proc/$$/winpid; else echo $$; fi; } > \"$0.pid.tmp\" && mv \"$0.pid.tmp\" \"$0.pid\"\nwait\n");
     let (hub, ag, _h, _w) = start("s", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
     rpc(&hub, "turn.start", json!({"thread":T1,"text":"go"})).await;
     // polled until both pids parse, bounded (a fixed wait loses to a loaded machine)
@@ -645,7 +645,14 @@ fn tool_text(r: &Value) -> Value { serde_json::from_str(r["result"]["content"][0
     assert_eq!(spec.choices.len(), 2);
     assert_eq!((spec.choices[0].label.as_str(), spec.choices[0].description.as_str()), ("USB-C", "reversible"));
     assert_eq!(spec.choices[1].label.as_str(), "Micro");
-    rpc(&hub, "ask.answer", json!({"id":ask["id"],"answer":"USB-C"})).await;
+    // The window can lose the line before it hears whether its answer arrived.
+    let p = json!({"id":ask["id"],"answer":"USB-C","receipt":true});
+    let (first, retry) = tokio::join!(rpc(&hub, "ask.answer", p.clone()), rpc(&hub, "ask.answer", p));
+    assert!(first["ok"] == true && retry["ok"] == true);
+    assert_ne!(first["result"]["alreadyClosed"] == true, retry["result"]["alreadyClosed"] == true);
+    assert_eq!(log_from(&hub, from).await.iter().filter(|e| is(e, "AskClosed") && e["id"] == ask["id"]).count(), 1);
+    let other = rpc(&hub, "ask.answer", json!({"id":ask["id"],"answer":"Micro","receipt":true})).await;
+    assert_eq!(other["result"]["alreadyClosed"], true);
     let v: Value = serde_json::from_str(&h.await.unwrap().1).unwrap(); assert_eq!(serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()["updatedInput"]["answers"]["Which port?"], "USB-C");
     assert!(log_from(&hub, from).await.iter().any(|e| is(e, "ActivityLogged") && e["summary"] == "Which port? → USB-C"));
     // ExitPlanMode: denied at once with the note, the plan is an ask the person answers
@@ -1074,7 +1081,7 @@ async fn codex_start(name: &str) -> (Arc<Hub>, Arc<Agents>, crate::plat::tmp::Te
     let Ok(d) = std::env::var("BP_SIGKILL_DIR") else { return };
     let d = PathBuf::from(d); proc::set_owner(&d.to_string_lossy());
     // each pid written whole and renamed in: a pid file that exists is complete
-    let sh = d.join("agent"); script(&d, "agent", "#!/bin/sh\nsleep 300 &\nd=$(dirname \"$0\")\necho $! > \"$d/grandchild.tmp\" && mv \"$d/grandchild.tmp\" \"$d/grandchild\"\necho $$ > \"$d/child.tmp\" && mv \"$d/child.tmp\" \"$d/child\"\nsleep 300\n");
+    let sh = d.join("agent"); script(&d, "agent", "#!/bin/sh\nsleep 300 &\nd=$(dirname \"$0\")\n{ if [ -r /proc/$!/winpid ]; then cat /proc/$!/winpid; else echo $!; fi; } > \"$d/grandchild.tmp\" && mv \"$d/grandchild.tmp\" \"$d/grandchild\"\n{ if [ -r /proc/$$/winpid ]; then cat /proc/$$/winpid; else echo $$; fi; } > \"$d/child.tmp\" && mv \"$d/child.tmp\" \"$d/child\"\nsleep 300\n");
     let p = proc::spawn(&sh, &[], &d, None, &[]).unwrap(); let _keep = p;
     std::fs::write(d.join("ready"), "1").unwrap(); tokio::time::sleep(Duration::from_secs(600)).await;
 }
@@ -1324,6 +1331,22 @@ const TESTCLI: &str = "#!/bin/sh\nread hello\necho '{\"q\":1}'\nread ans\necho \
     tx.send((None, HistJob::Step("/w".into(), "t1".into()))).await.unwrap(); tx.send((None, HistJob::End("/w".into()))).await.unwrap(); tx.send((None, HistJob::Start("/w".into(), "m2".into()))).await.unwrap();
     drop(tx); w.await.unwrap();
     assert_eq!(*done.lock().unwrap(), vec![r#"Step("/w", "t1")"#, r#"End("/w")"#, r#"Start("/w", "m2")"#], "captures finish in the order asked");
+}
+
+/// A turn of many quick calls: the next turn waits for its end capture, and that for no more than the step that runs and one for all the others that wait.
+#[tokio::test] async fn an_end_capture_waits_for_one_step_however_many_calls_ended() {
+    let (tx, rx) = mpsc::channel::<(Option<JobGuard>, HistJob)>(256); let done = Arc::new(StdMutex::new(Vec::<HistJob>::new())); let d2 = done.clone();
+    let (began, mut at_work) = mpsc::channel::<()>(64); let go = Arc::new(tokio::sync::Semaphore::new(0)); let g2 = go.clone();
+    let w = tokio::spawn(hist_worker(rx, Duration::from_secs(60), Duration::from_secs(60), move |j| { let (d, b, g) = (d2.clone(), began.clone(), g2.clone()); async move {
+        b.send(()).await.unwrap(); g.acquire().await.unwrap().forget(); d.lock().unwrap().push(j); } }));
+    let step = |c: &str, n: usize| HistJob::Step(c.into(), format!("c{n}"));
+    tx.send((None, HistJob::Start("/w".into(), "m1".into()))).await.unwrap(); at_work.recv().await.unwrap();       // the first capture is slow, and 120 calls end meanwhile
+    for n in 0..120 { tx.send((None, step("/w", n))).await.unwrap(); }
+    tx.send((None, step("/other", 0))).await.unwrap(); tx.send((None, HistJob::End("/w".into()))).await.unwrap(); tx.send((None, HistJob::Start("/w".into(), "m2".into()))).await.unwrap();
+    go.add_permits(1); at_work.recv().await.unwrap();                                                             // c0 runs: a call that ends from here on is not in it
+    for n in 200..203 { tx.send((None, step("/w", n))).await.unwrap(); }
+    drop(tx); go.add_permits(200); w.await.unwrap();
+    assert_eq!(*done.lock().unwrap(), vec![HistJob::Start("/w".into(), "m1".into()), step("/w", 0), step("/other", 0), HistJob::End("/w".into()), HistJob::Start("/w".into(), "m2".into()), step("/w", 200)]);
 }
 
 // ---- a hub on a copy of a log runs no git that writes and resumes no turn (BACKPLANE_COPY=1; the flag is read once per process, so the probe runs in a child) ----
@@ -2490,6 +2513,17 @@ static HOME_MOVE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     assert!(ev2.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "budget" && e["tone"] == "warn"), "budget warning logged");
     let paused = ag.world().await.setting(&budget::paused_key(T1)).to_string();
     assert!(!paused.is_empty(), "pause state recorded for non-destructive prompt");
+    // stopped by the same pause after a later turn: still paused as of that turn (a restart reads it so), and nothing is said again
+    let mut old: Value = serde_json::from_str(&paused).unwrap(); old["at"] = json!(1); let began = now_s();
+    hub.commit_many(&[set(budget::paused_key(T1), old.to_string(), 1), json!({"$":"TurnChanged","thread":T1,"state":"running","at":began}), json!({"$":"TurnChanged","thread":T1,"state":"interrupted","at":began})]).await.unwrap();
+    let from2b = len(&hub).await; ag.wake_ride(T1, "w-again", "auto wake, paused again").await.unwrap();
+    let ev2b = log_from(&hub, from2b).await; assert!(!ev2b.iter().any(|e| is(e, "ActivityLogged") && e["kind"] == "budget"), "{ev2b:?}");
+    let rec: Value = serde_json::from_str(&ag.world().await.setting(&budget::paused_key(T1))).unwrap(); assert!(rec["at"].as_u64().unwrap() >= began && rec["limit_nano"] == old["limit_nano"], "{rec}");
+    // what a worker of this thread ended with is not lost to the pause: it waits for the next turn (it counts as delivered, so nothing would send it again)
+    for (kind, text) in [("task", "a task's result"), ("launch", "a launched thread's report")] {
+        ag.inbound("system", T1, &format!("t:t9:{kind}-1"), text, ("t9".into(), kind.into(), String::new()), vec![]).await.unwrap();
+        assert!(ag.world().await.setting(&format!("ride.{T1}")).contains(text), "{kind}");
+    }
 
     // 3. Raise budget to $10 via thread.budget RPC: clears pause and lets autonomous turns run again.
     assert_eq!(rpc(&hub, "thread.budget", json!({"thread":T1,"action":"raise","value":"10"})).await["ok"], true);
@@ -2867,12 +2901,15 @@ mod work_over;
 #[cfg(unix)] mod mode_now; mod first;
 mod given_over;
 #[cfg(unix)] mod picked;
+#[cfg(unix)] mod skill_words;
 mod tool_wait;
+mod bot_answer;
 mod wake_gap;
 mod parts;
 mod retry;
 mod compacting;
 mod hung_start;
+mod codex_speed;
 mod agy_held;
 mod not_stored;
 mod stopping;
@@ -2930,3 +2967,64 @@ async fn review_view_mcp_png_and_browser_focus() {
     hub.detach(caller().client);
     ag.shutdown();
 }
+
+/// One question, several clients at once: answered once, and a lasting permission is there only when the answer that gives it came first.
+#[tokio::test(flavor = "multi_thread")]
+async fn several_answers_at_once_decide_once_and_leave_no_grant_after_a_deny() {
+    use crate::present::bot_tasks::{apply_approval, approval_grants_now, ApplyApprovalOutcome, ApprovalScopeKind};
+    let sd = dir("one-answer-bin");
+    perf_standin(&sd, 1);
+    let (hub, ag, _h, _w) = start("one-answer", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
+    for (ask, kind, tool, answer, posted) in [("plan-race", "plan", "ExitPlanMode", "implement", "Implement the proposed plan."), ("order-race", "input", "order_ask", "10 boards", "10 boards")] {
+        let from = len(&hub).await;
+        hub.commit(&json!({"$":"AskOpened","id":ask,"thread":T1,"kind":kind,"tool":tool,"detail":"1. ship","options":"","at":10})).await.unwrap();
+        let all: Vec<_> = (0..8).map(|_| { let hub = hub.clone(); tokio::spawn(async move { rpc(&hub, "ask.answer", json!({"id":ask,"answer":answer,"receipt":true})).await }) }).collect();
+        let mut first = 0;
+        for t in all { let r = t.await.unwrap(); assert_eq!(r["ok"], true, "{ask}: {r}"); first += (r["result"]["alreadyClosed"] != true) as usize; }
+        assert_eq!(first, 1, "{ask}: one of them closed it");
+        let ev = log_from(&hub, from).await;
+        assert_eq!(ev.iter().filter(|e| is(e, "AskClosed") && e["id"] == ask).count(), 1, "{ask}");
+        assert_eq!(ev.iter().filter(|e| is(e, "MessagePosted") && e["role"] == "user" && e["text"] == posted).count(), 1, "{ask}: said once");
+    }
+    for i in 0..8 {
+        let aid = format!("appr-race-{i}");
+        hub.commit(&json!({"$":"AskOpened","id":aid,"thread":T1,"kind":"approval","tool":"Bash","detail":"make","options":"","at":12 + i})).await.unwrap();
+        let now = 1_700_000_000_000;
+        let (until, deny) = (apply_approval(&hub, &aid, ApprovalScopeKind::UntilTime, Some(10_000_000_000_000), false, "Alex", now), apply_approval(&hub, &aid, ApprovalScopeKind::Once, None, true, "Sam", now));
+        let (until, deny) = if i % 2 == 0 { tokio::join!(until, deny) } else { let (d, u) = tokio::join!(deny, until); (u, d) };
+        let won = |o: &ApplyApprovalOutcome| matches!(o, ApplyApprovalOutcome::Decided { .. });
+        let (until, deny) = (until.unwrap(), deny.unwrap());
+        assert_ne!(won(&until), won(&deny), "{aid}: one decided, the other is told it is too late: {until:?} {deny:?}");
+        let kept = approval_grants_now(&hub, now).await.iter().any(|g| g.id == format!("pgr-{aid}"));
+        assert_eq!(kept, won(&until), "{aid}: a permission stays only if it was given");
+    }
+    // the log takes nothing: the person hears so, and neither a permission nor an answer is there
+    hub.commit(&json!({"$":"AskOpened","id":"appr-full","thread":T1,"kind":"approval","tool":"Bash","detail":"make","options":"","at":30})).await.unwrap();
+    hub.fail_writes.store(true, std::sync::atomic::Ordering::Relaxed);
+    let r = apply_approval(&hub, "appr-full", ApprovalScopeKind::ThisProject, None, false, "Alex", 1_700_000_000_000).await;
+    hub.fail_writes.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert!(r.is_err(), "{r:?}");
+    assert!(!approval_grants_now(&hub, 1_700_000_000_000).await.iter().any(|g| g.id == "pgr-appr-full"));
+    ag.shutdown();
+}
+#[tokio::test(flavor="multi_thread", worker_threads=2)]
+async fn r152_foreign_first_snapshot_does_not_block_the_project() {
+    let bin = dir("foreign-bin");
+    script(&bin, "claude", "#!/bin/sh\ncat > /dev/null\n");
+    let other = dir("foreign");
+    std::fs::write(other.join("bot"), "only here").unwrap();
+    let cwd = other.to_string_lossy();
+    let extra = format!("{}\n", json!({"$":"WorktreeSet","id":T1,"worktree":cwd,"branch":"","at":1700000003}));
+    let (hub, ag, _home, work) = start("foreign", |w| base_log(w, 2, &extra), |_| Cli::standin(&bin)).await;
+    ag.take_snapshot(T1, &cwd).await.unwrap();
+    let second = "t1700001001-1";
+    ag.deliver_person(second, "second", "hello", vec![]).await.unwrap();
+    let recorded = |ev: &[Value]| ev.iter().filter(|e| e["key"] == "git.history.p1").count();
+    let ev = until(&hub, 0, 10, |ev| recorded(ev) > 0).await;
+    assert_eq!(recorded(&ev), 1);
+    std::fs::write(work.join("edit"), "next").unwrap();
+    ag.take_snapshot(second, &work.to_string_lossy()).await.unwrap();
+    assert_eq!(recorded(&log_from(&hub, 0).await), 1);
+    ag.shutdown();
+}
+mod shared_checkout;

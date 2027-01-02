@@ -18,6 +18,7 @@ export type Plain =
   | "attachment.get"
   | "bot.create"
   | "bot.delete"
+  | "bot.mode"
   | "bot.memory.conflicts"
   | "bot.tasks.act"
   | "bot.tasks.get"
@@ -92,7 +93,6 @@ export type Plain =
   | "models.favorite"
   | "notify.page.act"
   | "onboard.act"
-  | "onboard.check"
   | "onboard.view"
   | "outbox.remove"
   | "plan.approve"
@@ -107,6 +107,7 @@ export type Plain =
   | "presence.get"
   | "privacy.ids"
   | "project.add"
+  | "project.move"
   | "project.home"
   | "projects.list"
   | "prompt.second_machine.get"
@@ -163,6 +164,7 @@ export type Plain =
   | "threads.list"
   | "turn.interrupt"
   | "unsubscribe"
+  | "viewer.box_select"
   | "viewer.compare"
   | "viewer.diff"
   | "viewer.eda"
@@ -171,6 +173,7 @@ export type Plain =
   | "viewer.hunk"
   | "viewer.info"
   | "viewer.layers"
+  | "viewer.mech_select"
   | "viewer.optimize"
   | "viewer.probe"
   | "viewer.rail"
@@ -194,7 +197,7 @@ export type Judged =
   | ["composer.run", { text: string }]
   | ["kicad.blood.install", { consent: true; version: string }]
   | ["sexcrandr.pane", { action: "status" | "poll" | "revision" | "frame" | "start" | "cancel" | "live" | "input" | "png" }]
-  | ["thread.pick", { action: "interaction" | "effort" | "runtime" }];
+  | ["thread.pick", { action: "interaction" | "effort" | "speed" | "runtime" }];
 
 /** What a judged request must carry, beside its other parameters. */
 export type Sent<M extends Judged[0]> = Extract<Judged, [M, unknown]>[1];

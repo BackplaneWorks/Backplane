@@ -54,11 +54,11 @@
 | --- | --- | --- |
 | **Linux** (`x64`, `arm64`) | glibc Linux | 上のワンライナー、または [`backplane-v*-linux-<arch>-native.tar.gz`](https://github.com/BackplaneWorks/Backplane/releases/latest) をそのまま展開 |
 | **macOS** (`arm64`) | Appleシリコン（M1以降）、macOS 13以降（KiCadは15以降） | [`backplane-v<version>-darwin-arm64.dmg`](https://github.com/BackplaneWorks/Backplane/releases/latest) |
-| **Windows** (`x64`、実験段階) | Windows 10/11 + Git for Windows | [`backplane-v*-windows-x64-native.zip`](https://github.com/BackplaneWorks/Backplane/releases/latest) をすべて展開して `backplane-gpui.exe` を実行 |
+| **Windows** (`x64`、実験段階) | Windows 10/11 + Git for Windows | [`Backplane-Setup.exe`](https://github.com/BackplaneWorks/Backplane/releases/latest) をダウンロードして開く（0.17.5以前：`backplane-v*-windows-x64-native.zip` をすべて展開して `backplane-gpui.exe` を実行） |
 | **Android** | Android端末 | [`backplane-v*-android.apk`](https://github.com/BackplaneWorks/Backplane/releases/latest) をインストールし、**Settings → Devices** からペアリング |
 | **iOS** | Xcode（ソースビルド） | ソースからビルド（[iOSビルドガイド](docs/ios-build.md)）。公開TestFlightはApp Store審査待ち |
 
-**初回起動：** オンボーディングがインストール済みのエージェントCLIを自動検出（未導入の場合はインストール・接続を案内）し、**Backplane KiCad**を自動ダウンロードします。**SolidCraft**（`v0.78.0`）と**FreeCAD**もオンボーディングまたは **Settings → CAD** からワンクリックで導入できます。初回起動時には匿名の利用カウントに関する確認ダイアログが表示されます（既定でオン、**Settings** からいつでもオフにできます。[テレメトリ](docs/telemetry.md)）。
+**初回起動：** オンボーディングがインストール済みのエージェントCLIを自動検出（未導入の場合はインストール・接続を案内）し、**Backplane KiCad**を自動ダウンロードします。**SolidCraft**（`v0.79.0`）と**FreeCAD**もオンボーディングまたは **Settings → Editors** からワンクリックで導入できます。匿名の利用回数の共有は、利用可能な場合は既定でオンです。初期設定中にオフにするには **More options → Share anonymous usage → Off** を選びます。後から **Settings → About → Privacy** でも変更できます（[テレメトリ](docs/telemetry.md)）。
 
 <details>
 <summary>プラットフォーム別の補足：macOS Gatekeeperと権限、Windows導入、ヘッドレスサーバー、アンインストール</summary>
@@ -66,7 +66,7 @@
 - **macOS（Appleシリコン専用・Intel Mac非対応）：**
   - Apple の Developer ID 組織登録の承認を待つ間、ビルドはアドホック署名のみで未公証です。信頼できるダウンロードが Gatekeeper にブロックされた場合は、一度 Backplane を開いてから **システム設定 → プライバシーとセキュリティ → このまま開く** を選択してください。
   - Documents・Desktop・Downloadsに初めてアクセスする際、macOSが**Backplane**への許可を求めます。拒否した場合は **システム設定 → プライバシーとセキュリティ → ファイルとフォルダ** から許可できます。
-- **Windows：** `backplane-gpui.exe`（`backplane.exe` はハブのガード）を初回起動すると、`%LOCALAPPDATA%\Backplane` へのインストールとスタートメニュー登録（自動更新対応）が案内されます。Authenticode未署名のため初回はSmartScreenの警告が出る場合があります。
+- **Windows：** `Backplane-Setup.exe` は管理者権限なしで `%LOCALAPPDATA%\Backplane` にインストールし、スタートメニューに登録（自動更新対応）してBackplaneを開きます。Authenticode未署名のため初回はSmartScreenの警告が出る場合があります（**詳細情報 → 実行**）。アンインストールはWindowsの**設定 → アプリ**から行えます。
 - **ヘッドレス／サーバー導入（Linux・macOS）：** `BACKPLANE_NO_DESKTOP_APP=1` を付けてインストーラーを実行すると、ハブのみをインストールしてガード配下で起動します。
 - **スマートフォン・他ブラウザのペアリング：** **Settings → Devices → Add a device** でペアリングリンク、QRコード、または短いコードを発行します。
 - **詳細・アンインストール：** [docs/install.md](docs/install.md)（[macOS](docs/install.md#macos-apple-silicon)、[Windows](docs/install.md#windows-x64-experimental)、ナイトリービルドを含む）をご覧ください。
@@ -90,7 +90,7 @@
 
 - **Board・Schematic・3D。** 階層回路図、KiCadと同じ順序・名前のレイヤー操作、Splitビューでのクロスプロービング、設計履歴をまたいだネットカラー追跡。
 - **Backplane-eCAD.** 標準では通常版の Backplane KiCad を使います。実験版の内蔵エディター（KiCad の基板・回路図エンジンを Blood に移植した KiCad ファイル互換エディター）を試すには、**Settings → Labs → Backplane-eCAD → Install** を選んで確認します。通常版と並べてインストールされます。同じ画面で **Go back to** を選ぶと通常版に戻せます。
-- **Mech（SolidCraft・FreeCAD）。** デスクトップに埋め込まれた**SolidCraft**パラメトリックCAD（オンボーディングまたは **Settings → CAD** から固定版 `v0.78.0` をワンクリック導入）と、`backplane-step2glb` によるデスクトップ・Web・スマートフォンでのSTEP/GLB表示。エージェントは `solidcraft_*` MCPツールで `.sc`/`.solidcraft` 部品を編集します（`.FCStd` 向けにFreeCADも併用可能）。機械設計のみのフォルダではKiCadプロジェクト不要です（[機械設計クイックスタート](docs/mechanical.md)）。
+- **Mech（SolidCraft・FreeCAD）。** デスクトップに埋め込まれた**SolidCraft**パラメトリックCAD（オンボーディングまたは **Settings → Editors** から固定版 `v0.79.0` をワンクリック導入）と、`backplane-step2glb` によるデスクトップ・Web・スマートフォンでのSTEP/GLB表示。エージェントは `solidcraft_*` MCPツールで `.sc`/`.solidcraft` 部品を編集します（`.FCStd` 向けにFreeCADも併用可能）。機械設計のみのフォルダではKiCadプロジェクト不要です（[機械設計クイックスタート](docs/mechanical.md)）。
 - **履歴とレビュー。** シート・レイヤーごとの版比較、基板や回路図上へのコメント固定、**Review**タブでのBOM・ERC・DRCチェックとガーバー対ネットリスト検証。
 - **スキル。** 回路図、レイアウト、フットプリント、BOM、製造出力向けの[KiStack](https://github.com/BackplaneWorks/kistack) KiCadスキルを同梱。
 - **発注。** 製造仕様ファイルがあれば、**Buy it** で在庫・製造準備状況の確認から見積もり取得まで行うスレッドを開きます（[発注ガイド](docs/order.md)）。

@@ -1,6 +1,6 @@
 //! The few places where the window hands control to the screens: all of Backplane's screen-specific
 //! methods live here so main.rs keeps one call at each seam.
-use super::{asks, attach::{self, DEFAULT_CAP}, composer::ComposerEvent, history, place, timeline};
+use super::{attach::{self, DEFAULT_CAP}, composer::ComposerEvent, history, place, timeline};
 use crate::{hub::Command, Backplane};
 use gpui::*;
 use serde_json::Value;
@@ -106,6 +106,20 @@ impl Backplane {
         if let Err(e) = self.screens.attacher.event(&self.tx, &self.screens.images, to, cap, event, editor.text(), editor.head()) { if self.project_page.is_some() { self.screens.projects.refused = e; } else { self.error = e; } }
         cx.notify();
     }
+    /// Which files did not get to the thread or room on show, and why, on the error line. False: there is nothing to say.
+    pub(crate) fn say_lost(&mut self) -> bool {
+        let on = match attach::room_target(&self.data["bot"]) {
+            Some(room) => room,
+            None if self.project_page.is_some() || self.selected.is_empty() => return false,
+            None => attach::raw_id(&self.selected).to_string(),
+        };
+        let a = &mut self.screens.attacher;
+        let Some(line) = a.take_lost(&on) else { return false };
+        self.error = if !a.said.is_empty() && self.error == a.said { format!("{} \u{b7} {line}", self.error) } else { line }; // i18n-ok: a join
+        a.said = self.error.clone();
+        self.ui_epoch += 1;
+        true
+    }
     pub(super) fn remove_images(&mut self, numbers: &[usize], cx: &mut Context<Self>) {
         if attach::room_target(&self.data["bot"]).is_some() {
             let paths = attach::pictures(&self.data["bot"]);
@@ -208,7 +222,15 @@ impl Backplane {
         }
         removing.retain(|p| listed.contains(p));
     }
+    /// The thread on show is on a linked machine and takes no files: said before a file is looked for or a drawing made.
+    pub(crate) fn files_stay(&mut self, pictures: bool, cx: &mut Context<Self>) -> bool {
+        if self.project_page.is_some() || attach::room_target(&self.data["bot"]).is_some() { return false }
+        let Some(why) = attach::elsewhere(&self.selected, pictures) else { return false };
+        self.error = why; self.ui_epoch += 1; cx.notify();
+        true
+    }
     pub(crate) fn pick_files(&mut self, cx: &mut Context<Self>) {
+        if self.files_stay(false, cx) { return }
         // test hook: BACKPLANE_GPUI_PICK_FILES=<path>:<path> stands in for the system file dialog (a private display has no portal)
         if let Some(v) = std::env::var_os("BACKPLANE_GPUI_PICK_FILES") { let paths: Vec<std::path::PathBuf> = std::env::split_paths(&v).filter(|p| !p.as_os_str().is_empty()).collect(); self.attach_event(&ComposerEvent::Files(paths), cx); return; }
         let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
@@ -378,6 +400,7 @@ impl Backplane {
     pub(crate) fn texts_put_away(&mut self, cx: &App) {
         self.list_words_stay(cx); // (put away already: not a second time)
         self.keep_list_words(cx);
+        super::asks::save_boxes(self, cx);
         self.screens.drafts.flush();
         self.screens.unsent.flush(); self.screens.unsent_rooms.flush();
     }
@@ -395,12 +418,13 @@ impl Backplane {
         let paths = attach::pictures(&self.data["bot"]);
         self.screens.attacher.show(&room);
         self.screens.attacher.previews.reconcile(&room, &paths);
+        self.say_lost();
         for b in self.screens.attacher.batches.iter().filter(|b| b.thread == room) {
             b.paths.lock().unwrap().retain(|p| !paths.contains(p));
         }
         true
     }
-    /// A picture arrived: startup restores its saved draft, and a hub-driven thread/bot switch swaps the composer's draft; open asks get their boxes.
+    /// A picture arrived: startup restores its saved draft, and a hub-driven thread/bot switch swaps the composer's draft.
     pub(crate) fn picture_arrived(&mut self, selected: &str, cx: &mut Context<Self>) {
         // every picture names the thread on screen, so an upload that ends later is reported only if it is still the one shown (a bot's chat is opened by its row, which never goes through thread_switch)
         if !self.room_pictures() && !selected.is_empty() { self.screens.attacher.show(selected); }
@@ -441,7 +465,6 @@ impl Backplane {
         self.place_restore(selected);
         super::viewer::sync_shelf(self);
         super::viewer::sync_asked(self, selected, cx);
-        asks::sync(self, cx);
         super::order::sync(self, cx);
         self.apply_pending_notify_target(selected, cx);
     }

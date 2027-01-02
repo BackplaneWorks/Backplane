@@ -2,8 +2,9 @@
 import { t } from "../i18n";
 import { mediaCopyButton } from "../media-copy";
 import type { HubClient } from "../ws";
-import type { Standins } from "./sexcrandr";
+import type { Standins, Tell } from "./sexcrandr";
 import { kicadIcon, type KicadIconName } from "./kicad-icons";
+import { labels } from "./labels";
 
 export type Move = [string, ...(string | number | boolean)[]];
 
@@ -21,6 +22,8 @@ interface Reply {
   total?: number;
   png?: string;
   updating?: boolean;
+  /** The update under way that can still be cancelled; 0 once the renderer loads its scene. */
+  update?: number;
   missing?: boolean;
   standins?: Standins | null;
 }
@@ -66,17 +69,22 @@ const TOGGLES: [string, string, string][] = [
 
 const bytes = (b64: string) => Uint8Array.from(atob(b64), c => c.charCodeAt(0));
 
-export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, pcb: string, progress: (r: Reply) => string, standins: (s?: Standins | null) => string) {
+export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, pcb: string, progress: (r: Reply) => string, standins: (s?: Standins | null) => string, tell: Tell = () => {}) {
   const box = document.createElement("div");
   box.className = "bp-studio bp-studio-live";
   const bar = document.createElement("div");
   bar.className = "bp-solid-bar";
-  const button = (label: string, icon?: KicadIconName, bare = false) => {
+  const words = labels(() => layout());
+  const button = (label: () => string, icon?: KicadIconName, bare = false) => {
     const el = document.createElement("button");
     el.type = "button";
     el.className = "bp-v-btn";
     if (icon) el.append(kicadIcon(icon));
-    if (bare) { el.title = label; el.setAttribute("aria-label", label); } else el.append(label);
+    const text = new Text();
+    if (!bare) el.append(text);
+    words.set(() => {
+      if (bare) { el.title = label(); el.setAttribute("aria-label", label()); } else text.data = label();
+    });
     return el;
   };
   const stage = document.createElement("div");
@@ -86,7 +94,12 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   status.setAttribute("role", "status");
   stage.append(canvas, status);
 
-  let dead = false, session = "", seen = 0, sending = false, opened = false;
+  let dead = false, session = "", seen = 0, sending = false, opened = false, shown = false, update = 0;
+  // Until the first picture the pane shows something else and says this in its own row.
+  function say(text: string, pending = false) {
+    status.textContent = text;
+    if (!dead) tell({ text, pending, shown });
+  }
   let onUnavailable = () => {};
   const queue: Move[] = [];
   const request = (action: import("../methods").Sent<"sexcrandr.pane">["action"], extra: Record<string, unknown> = {}, wait?: number) =>
@@ -107,7 +120,7 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   }
 
   const fitView = () => move(["fit"]);
-  const fitButton = button(t("viewer.fit", "Fit"), "fit");
+  const fitButton = button(() => t("viewer.fit", "Fit"), "fit");
   fitButton.onclick = fitView;
   bar.append(fitButton);
   const shots = new Map<string, HTMLButtonElement>();
@@ -116,7 +129,7 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   menu.popover = "auto";
   let shot = "hero";
   for (const [id, key, label] of SHOTS) {
-    const el = button(t(key, label));
+    const el = button(() => t(key, label));
     el.setAttribute("aria-pressed", "false");
     el.onclick = () => {
       if (menu.matches(":popover-open")) menu.hidePopover();
@@ -125,16 +138,16 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
     };
     shots.set(id, el);
   }
-  const ortho = button(t("viewer.c.proj.ortho", "Ortho"), "ortho");
+  const ortho = button(() => t("viewer.c.proj.ortho", "Ortho"), "ortho");
   ortho.setAttribute("aria-pressed", "false");
   ortho.onclick = () => move(["set", "ortho", ortho.getAttribute("aria-pressed") !== "true"]);
-  const more = button(t("common.more", "More"), "more", true);
+  const more = button(() => t("common.more", "More"), "more", true);
   more.popoverTargetElement = menu;
   more.setAttribute("aria-expanded", "false");
   menu.ontoggle = () => more.setAttribute("aria-expanded", String(menu.matches(":popover-open")));
   const toggles = new Map<string, HTMLButtonElement>();
   for (const [id, key, label] of TOGGLES) {
-    const el = button(t(key, label), "visible");
+    const el = button(() => t(key, label), "visible");
     el.setAttribute("aria-pressed", "true");
     el.onclick = () => {
       const on = el.getAttribute("aria-pressed") !== "true";
@@ -149,7 +162,7 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   // PNG: a full quality still from this camera, then Save or Copy.
   const files = document.createElement("div");
   files.className = "bp-mp-files";
-  const render = button(t("common.save", "Save") + " PNG", "download");
+  const render = button(() => t("common.save", "Save") + " PNG", "download");
   const save = document.createElement("a");
   let still: Blob | undefined, stillAt = 0, camera = 0;
   let waiting = undefined as ((ok: boolean) => void) | undefined;
@@ -280,7 +293,7 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
       image.close();
       canvas.dataset.samples = String(r.samples ?? 0);
       if (!r.samples) { camera++; copy.hidden = true; }
-      opened = true;
+      opened = shown = true;
       void pump();
     }
     shot = r.shot ?? shot;
@@ -291,11 +304,15 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
     ortho.setAttribute("aria-pressed", String(!!r.ortho));
     ortho.classList.toggle("is-on", !!r.ortho);
     if (r.png) void arrived(r.png);
-    if (!waiting) {
+    update = r.updating ? r.update ?? 0 : 0;
+    const pending = !r.missing && (!opened || update > 0);
+    // a still being saved has the line here to itself
+    if (waiting) { if (!dead) tell({ text: status.textContent ?? "", pending, shown }); }
+    else {
       canvas.hidden = !!r.missing;
-      status.textContent = r.missing ? t("android.viewer.noboard", "No board in this project yet")
+      say(r.missing ? t("android.viewer.noboard", "No board in this project yet")
         : r.updating ? t("fleet.updating", "Updating…")
-        : r.phase === "frame" ? standins(r.standins) : progress(r);
+        : r.phase === "frame" ? standins(r.standins) : progress(r), pending);
     }
   }
 
@@ -305,13 +322,13 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
     while (!dead) {
       try {
         if (!session) {
-          status.textContent = progress({ phase: "prepare" });
+          say(progress({ phase: "prepare" }), true);
           const [width, height] = size();
           const r = await request("live", { width, height, shot });
           if (dead) { if (r.session) void request("cancel", { session: r.session }).catch(() => {}); return; }
           if (r.phase === "unavailable") { onUnavailable(); return; }
           if (!r.session) {
-            status.textContent = r.phase === "board" ? t("android.viewer.noboard", "No board in this project yet") : progress(r);
+            say(r.phase === "board" ? t("android.viewer.noboard", "No board in this project yet") : progress(r), r.phase !== "board");
             await pause(3000);
             continue;
           }
@@ -325,9 +342,10 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
         if (r.phase === "unavailable") { onUnavailable(); return; }
         if (r.phase === "gone" || r.phase === "failed") {
           session = "";
+          opened = false;
           waiting?.(false);
           if (r.phase === "failed" && ++failures > 2) {
-            status.textContent = t("sexcrandr.phone.error", "Render failed");
+            say(t("sexcrandr.phone.error", "Render failed"));
             return;
           }
           continue;
@@ -346,8 +364,15 @@ export function liveStudio(parent: HTMLElement, hub: HubClient, thread: string, 
   return {
     start(unavailable: () => void) { onUnavailable = unavailable; layout(); void follow(); },
     fit: fitView,
+    // After a save the picture there is stays, and its camera works on. A session that has no picture yet, also one opened again, ends.
+    cancel() {
+      if (!shown || !opened || !session) return false;
+      if (update) void request("cancel", { session, update }).catch(() => {});
+      return true;
+    },
     destroy() {
       dead = true;
+      words.stop();
       clearTimeout(sizing);
       resize.disconnect();
       waiting?.(false);

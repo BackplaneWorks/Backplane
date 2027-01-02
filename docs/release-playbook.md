@@ -38,15 +38,15 @@ This page comes from docs/release-retro-0.16.0.md. Times are relative to the pla
 
 ## The full suites: the release-candidate pass
 
-A merge runs only the fast gate (`scripts/land-gate.sh`: `cargo check --all-targets` and the unit tests of the crates a PR touches, for the client also a check with the embedded browser engine, no e2e, on Boat). Everything else runs here, once per candidate, before the rows above sign it off. Each failure goes to the lead who owns its area, with the test name and the candidate's commit.
+A merge runs only the fast gate (`scripts/land-gate.sh`: the tests of the crates a PR touches, a Windows cross-compile check, for the hub also `cargo check --bins`, for the client also a check with the embedded browser engine; no e2e suites; on Boat; less when `scripts/ci-scope.py` is sure less will do). Everything else runs here, once per candidate, before the rows above sign it off. Each failure goes to the lead who owns its area, with the test name and the candidate's commit.
 
 | Suite | How | Where |
 |---|---|---|
-| The hub's Windows tests | `scripts/land-windows.sh` from the candidate's checkout (`ci.yml`'s windows-latest set: `ci-hub-windows-filter.sh`, `--retries 1`; a failure not in `scripts/land-windows-known.txt` blocks) | bp-winbuild (bp-win only while `bp-win-ui` is free) |
+| The hub's Windows tests | `scripts/land-windows.sh` from the candidate's checkout (`ci.yml`'s Windows set: `ci-hub-windows-filter.sh`, `--retries 1`; a failure not in `scripts/land-windows-known.txt` blocks) | bp-winbuild (bp-win only while `bp-win-ui` is free) |
 | macOS builds and tests | `scripts/mac-build.sh`, `scripts/mac-hub-build.sh` | macOS builder, under `mac-heavy` |
 | Linux full gate, e2e suites included | `scripts/dev-build.sh --gate --no-cut` (all crates, e2e and smoke) | a Boat box |
 | The size matrix ([docs/e2e/SIZES.md](e2e/SIZES.md)): every screen at every monitor and tiled size in `sizes.json`, at 80, 100, 125 and 160 % text (every text size at 1280×720 and 1920×1080) | `scripts/e2e-sizes.sh OUT`, no `--quick`; then look at `OUT/contact-*.png` | a Boat box |
-| The screenshot suites | `test/viewers`, the rail scorer; `bun web/test/reply-bubble-e2e.mjs` and `bun web/test/ask-wrap-e2e.mjs` (the web client's chat at narrow, zoomed and wide pages) | a Boat box |
+| The screenshot suites | `test/viewers`, the rail scorer; `bun web/test/reply-bubble-e2e.mjs`, `bun web/test/ask-wrap-e2e.mjs` (the web client's chat at narrow, zoomed and wide pages) and `bun web/test/favorite-models-e2e.mjs` (the favorites under a finger) | a Boat box |
 | The KiCad embed suites | the `kicad-embed-e2e` rows (Linux; Windows on bp-win under `bp-win-ui`; macOS on the mini) | as each row says |
 
 A nightly run of the same list on our machines, reporting failures to the owning lead, is the next step (not yet scripted).
@@ -64,14 +64,14 @@ A nightly run of the same list on our machines, reporting failures to the owning
 
 - [ ] **KiCad (bp.N) only: the last candidate's cache promote has finished before the tag is pushed.** Tag and release/** runs restore the cache on the fork's `main`, which the "Backplane KiCad cache promote" workflow fills from successful eligible candidate and release-line runs. Confirm each platform's promote succeeded and its cache entry exists. Windows compiler caching remains opt-in through `BACKPLANE_WIN_CCACHE`; with it unset, Windows does not produce a compiler-cache artifact.
 - [ ] Main is frozen. The release owner's tag script tags the branch head.
-- [ ] Self-hosted runners only if they're proven green on a nightly for this commit. Otherwise delete `RELEASE_*_RUNNER` before tagging (docs/release-runners.md).
+- [ ] `scripts/release-dispatch.sh check`: every release runner is online (docs/release-runners.md), and a nightly or a dry run of this commit was green on them.
 - [ ] Watch the tag run. Publish fills the draft. Check the 14 assets and the signed `manifest.json`.
 - [ ] iOS goes to TestFlight from the tag on the Mac mini, after the darwin build releases `mac-heavy`.
 
 ## After the tag
 
 - [ ] Smoke one update from the previous release on a machine other than the mini.
-- [ ] Lift the freeze. Re-enable `nightly.yml` if it was disabled. Unset `RELEASE_*` variables. Restore bp-win's shutdown and end its hold (`scripts/winvm/winvm-hold.sh bp-win off`).
+- [ ] Lift the freeze. Re-enable `nightly.yml` if it was disabled. Delete any `RELEASE_*_RUNNER` variable that was set for this release. Restore bp-win's shutdown and end its hold (`scripts/winvm/winvm-hold.sh bp-win off`).
 - [ ] Clean up: delete the e2e run folders, drop worktrees that have landed, prune idle `target/` dirs.
 - [ ] Within 24 h, record in docs/release-retro-X.Y.0.md the run ids, job times, candidates and cache hits.
 

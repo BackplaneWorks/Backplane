@@ -117,6 +117,26 @@ fn under_limit_mb(limit: &str, stat: &str) -> Option<u64> {
     Some(limit.saturating_sub(used) >> 20)
 }
 
+/// The most a new program could ever have, whatever runs now, in MB: the machine's memory and its swap, or less under a cgroup's limit (this
+/// process's or a parent's). Linux only; None elsewhere (macOS and Windows make swap as they need it).
+pub fn most_mb() -> Option<u64> {
+    #[cfg(target_os = "linux")] {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?; let swap = kb_field(&info, "SwapTotal:").unwrap_or(0) / 1024;
+        let all = kb_field(&info, "MemTotal:")? / 1024 + swap;
+        let Some(own) = std::fs::read_to_string("/proc/self/cgroup").ok().and_then(|t| t.lines().find_map(|l| l.strip_prefix("0::/")).map(str::to_string)) else { return Some(all) };
+        let root = std::path::Path::new("/sys/fs/cgroup"); let read = |d: &std::path::Path, f: &str| std::fs::read_to_string(d.join(f)).unwrap_or_default();
+        return Some(root.join(own).ancestors().take_while(|d| d.starts_with(root)).filter_map(|d| most_under(&read(d, "memory.max"), &read(d, "memory.swap.max"), swap)).fold(all, u64::min))
+    }
+    #[allow(unreachable_code)]
+    None
+}
+/// What a cgroup's limits (`memory.max`'s and `memory.swap.max`'s text) allow in all, in MB. None: no limit.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn most_under(max: &str, swap_max: &str, swap: u64) -> Option<u64> {
+    let mb = |t: &str| t.trim().parse::<u64>().ok().map(|b| b >> 20);
+    Some(mb(max)? + mb(swap_max).unwrap_or(swap).min(swap))
+}
+
 /// The machine's physical memory in MB.
 pub fn total_mb() -> Option<u64> {
     #[cfg(target_os = "linux")]
@@ -203,6 +223,11 @@ mod tests {
         put("a/memory.max", "2147483648\n"); assert_eq!(size_under(&root, "a/b", Some(32_000)), Some(2048));
         put("a/b/memory.high", "1073741824\n"); assert_eq!(size_under(&root, "a/b", Some(32_000)), Some(1024)); assert_eq!(size_under(&root, "a/b", Some(512)), Some(512), "the machine is smaller");
         assert_eq!(size_under(&root, "a/b", None), Some(1024)); let _ = std::fs::remove_dir_all(&root);
+    }
+    #[test] fn the_most_a_program_can_have_counts_swap_and_the_tightest_limit() {
+        assert_eq!(most_under("max\n", "max\n", 512), None); assert_eq!(most_under("2147483648\n", "max\n", 512), Some(2048 + 512));
+        assert_eq!(most_under("2147483648\n", "0\n", 512), Some(2048)); assert_eq!(most_under("2147483648\n", "4294967296\n", 512), Some(2560), "no more swap than there is");
+        #[cfg(target_os = "linux")] assert!(most_mb().unwrap() > 0);
     }
     /// On each system the tests run on: a reading of 0 would let any limit through.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]

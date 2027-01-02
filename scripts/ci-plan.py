@@ -7,48 +7,62 @@ ci.yml's `plan` job runs this and every other job reads its outputs; run it by h
 
 Output: key=value lines (the form $GITHUB_OUTPUT takes).
 
-Stacks (true/false): host gpui browser guard android windows ios. A pull request runs the stacks its changed paths name (STACKS below). A push to
+Stacks (true/false): host gpui browser guard voice android windows ios. A pull request runs the stacks its changed paths name (STACKS below). A push to
 main, a run by hand, and a change that cannot be listed (--paths absent) run every stack: main is the backstop for whatever a path rule missed.
 
-Runners (on_linux, on_macos, on_windows): the JSON list of labels of our own machine for that system, or empty for GitHub's. Ours is used only when
-all of these hold:
-  * the run is trusted: a push to main, a run by hand from main, or a pull request whose head branch is in this repository and whose author is a
-    person. A fork's pull request, a bot's (Dependabot: third-party code) and a run from any other branch are never trusted: exactly what the
-    guard's `ci` role takes, so a job is never sent to a runner that would refuse it. This is a courtesy to the fork, so its jobs do not sit in a queue; the wall is
-    the guard on each runner (scripts/runner-guard.sh), which no workflow can change.
-  * the system is named in --runners (the repo variable CI_RUNNERS, e.g. "linux macos windows"; unset: everything on GitHub's);
-  * --prefer is not "hosted" (a run by hand can choose), and for a pull request --pr-runners is not "off" (the variable CI_PR_RUNNERS);
-  * when --online is given (the runners GitHub lists, read with the CI_RUNNER_STATUS_TOKEN secret): a runner with those labels is online. Without it
-    the variable is taken at its word, and a job for a machine that is off waits in the queue.
---prefer self-hosted with a system that is not available is an error (exit 2), never a silent fall back.
+The change itself (scripts/ci-scope.py, --base and --head, in a whole checkout): for a pull request, the hub, the window, the guard and the voice helper are also
+tested when a file outside their directory that they are built from or read changed; a Rust file where only comments changed, and prose, count as not changed; the hub, the window and the guard are tested on Linux, and on macOS and Windows only when code of that system changed; and the hub's tests are
+narrowed when that is safe. compile (a space-separated list, or empty): what a pull request compiles besides, without running it: the crates Windows would not
+test (`host gpui guard`, scripts/windows-check.sh) the hub's programs without their tests (`bins`), and the guard's own tests when only its audit of their sources needs them (`audit`). host_SYSTEM (true/false), window_on and guard_on (the job's matrix), hub_tests and hub_tests_elsewhere (a nextest filter; empty:
+every test). Without --base, or for a file that cannot be judged: every system and every test. main always runs everything.
+
+Runners (on_linux, on_macos, on_windows, on_light, on_ios): the JSON list of labels of our own machine for that work. on_light is the small Linux runner
+that takes only jobs of seconds, so a plan never waits behind a build; on_ios is the Mac when the change touches the app, and on_light when `ios` only has
+to say that it does not. There is no other answer: nothing here sends a job to GitHub's machines. The run stops (exit 2, with the reason) when
+  * it is not trusted. Trusted: a push to main, a run by hand from main, or a pull request whose head branch is in this repository and whose author is a
+    person. A fork's pull request, a bot's (Dependabot: third-party code) and a run from any other branch are never trusted: exactly what the guard's `ci`
+    role takes. The wall is the guard on each runner (scripts/runner-guard.sh), which no workflow can change; this is how the run says why.
+  * --runners (the repo variable CI_RUNNERS, "linux macos windows") does not name every system. A system is taken out of it while none of its machines can
+    work; the run then fails at once and names it, instead of waiting a day in a queue.
+--online (the runners GitHub lists, read with the CI_RUNNER_STATUS_TOKEN secret) adds a warning for a system whose runners are all off; its jobs wait for them.
 """
 import argparse
 import fnmatch
+import importlib.util
 import json
+from pathlib import Path
 import sys
 
 REPO = "BackplaneWorks/Backplane"
 
 # A path here changes what every job does.
-EVERYTHING = [".github/workflows/ci.yml", ".github/workflows/ci-hub.yml", ".github/actions/**", "scripts/ci-plan.py"]
+EVERYTHING = [".github/workflows/ci.yml", ".github/workflows/ci-hub.yml", ".github/actions/**", "scripts/ci-plan.py", "scripts/ci-scope.py", "scripts/ios-keep.py"]
 
 STACKS = {
     "host": ["native/host/**", "skills/**", "assets/**"],
     "gpui": ["native/gpui/**", "native/guard/src/appkeep.rs", "assets/**", "i18n/**"],
     "browser": ["native/gpui/**", "test/cef/**", "scripts/check-linux-archive.sh", "test/ci/check_linux_archive_test.sh"],
     "guard": ["native/guard/**", "native/host/src/update/**", "native/host/vendor/ed25519-compact/**"],
+    "voice": ["native/voice/**", "native/logline.rs"],
     "android": ["mobile/android/**", "test/mobile/**", "i18n/**", "scripts/i18n-android.py", "scripts/check-android-i18n.py", "scripts/i18n-check.py"],
     "windows": ["native/host/**", "native/gpui/**", "skills/**", "assets/**", "test/windows/**"],
-    "ios": ["mobile/ios/**", "scripts/mobile/ios-unit-tests.sh", "scripts/mobile/ios-stack-check.sh", "test/e2e/ios/stack/**", "i18n/**", "scripts/i18n-check.py", "scripts/i18n-ios.py", "scripts/check-ios-i18n.py",
-            "test/mobile/**", "test/fixtures/voice-edits.json"],
+    "ios": ["mobile/ios/**", "mobile/shared/**", "schema/**", "i18n/**", "scripts/i18n-*.py",
+            "scripts/check-ios-*.py", "scripts/mobile/ios-*.sh", "scripts/ios-*.sh", "scripts/mobile/asc_builds.py",
+            ".github/workflows/testflight.yml", "test/e2e/ios/**", "test/mobile/**", "test/fixtures/**",
+            "test/ci/testflight_test.sh", "test/ci/ios_stack_check_test.sh", "native/host/src/data/**", "native/host/src/present/**",
+            "native/host/src/presenter.rs", "native/host/src/wire/**", "native/host/src/wire_dict.rs",
+            "native/gpui/src/part.rs", "native/gpui/src/screens/timeline.rs"],
 }
 
 # Our machines, by the labels their runners register with (scripts/runners/setup-*). `backplane` is the CI fleet; a release or signing runner never has it.
 LABELS = {
+    "light": ["self-hosted", "linux", "x64", "backplane-light"],
     "linux": ["self-hosted", "linux", "x64", "backplane"],
     "macos": ["self-hosted", "macos", "arm64", "backplane"],
+    "ios": ["self-hosted", "macos", "arm64", "backplane-ios"],   # a Mac that takes nothing else of ci.yml: a merge waits for this job, never behind a build
     "windows": ["self-hosted", "windows", "x64", "backplane"],
 }
+SYSTEMS = ("linux", "macos", "windows")
 
 
 def matches(path, pattern):
@@ -62,6 +76,43 @@ def stacks(event, paths):
     if event != "pull_request" or paths is None or any(matches(p, e) for p in paths for e in EVERYTHING):
         return {name: True for name in STACKS}
     return {name: any(matches(p, pat) for p in paths for pat in pats) for name, pats in STACKS.items()}
+
+
+def scope(event, paths, base, head):
+    """What scripts/ci-scope.py says about a pull request's change, or None: everything."""
+    if event != "pull_request" or paths is None or not base or any(matches(p, e) for p in paths for e in EVERYTHING):
+        return None
+    spec = importlib.util.spec_from_file_location("ci_scope", Path(__file__).with_name("ci-scope.py"))
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+        return mod.Change(base, head, paths)
+    except Exception as e:  # noqa: BLE001  the planner never fails for it: more is tested
+        print("::warning::ci-plan: the change could not be read (%s): every system and every test" % e, file=sys.stderr)
+        return None
+
+
+def systems(change):
+    """{stack: the systems it is tested on}, for the stacks that run on more than one."""
+    under = {"host": ["native/host/"], "gpui": ["native/gpui/"], "guard": ["native/guard/", "native/host/src/update/", "native/host/vendor/ed25519-compact/"]}
+    if change is None:
+        return {name: SYSTEMS for name in under}
+    return {name: tuple(s for s in SYSTEMS if s == "linux" or s in change.systems(dirs)) for name, dirs in under.items()}
+
+
+def compiled(todo, on, change):
+    """What a pull request only compiles: Windows' build of each crate Windows does not test, and the hub's programs, which no test builds."""
+    if change is None:
+        return []
+    out = [name for name in ("host", "gpui", "guard") if todo[name] and "windows" not in on[name]]
+    if "host" in out and change.small():
+        out.remove("host")   # the hub is not built with what changed
+    if todo["host"] and not change.hub(True):
+        out.append("bins")
+    # the guard's audit of temporary paths walks the sources of both: half a minute, and no machine of its own for it
+    if not todo["guard"] and any(p.endswith(".rs") and p.startswith(("native/host/src/", "native/gpui/src/")) for p in change.counted):
+        out.append("audit")
+    return out
 
 
 def trusted(event, payload, ref):
@@ -88,25 +139,24 @@ def online(listing):
     return up
 
 
-def route(event, payload, ref, runners, prefer, pr_runners, listing):
+def route(event, payload, ref, runners):
+    """Our labels per system, or a stop with the reason: never GitHub's machines."""
     want = {w.lower() for w in runners.replace(",", " ").split()}
-    unknown = want - set(LABELS)
+    unknown = want - set(SYSTEMS)
     if unknown:
-        raise SystemExit("ci-plan: CI_RUNNERS names %s; it takes: %s" % (", ".join(sorted(unknown)), " ".join(LABELS)))
-    ours = set(want)
-    why = "CI_RUNNERS"
+        stop("CI_RUNNERS names %s; it takes: %s" % (", ".join(sorted(unknown)), " ".join(SYSTEMS)))
     if not trusted(event, payload, ref):
-        ours, why = set(), "not a trusted run (a fork's or a bot's pull request, a branch other than main, or an event that never runs on our machines)"
-    elif prefer == "hosted":
-        ours, why = set(), "asked for GitHub's machines"
-    elif event == "pull_request" and pr_runners == "off":
-        ours, why = set(), "CI_PR_RUNNERS=off"
-    elif listing is not None:
-        ours &= online(listing)
-        why = "CI_RUNNERS, and online"
-    if prefer == "self-hosted" and ours != set(LABELS):
-        raise SystemExit("ci-plan: asked for our machines, but not all are available (%s): have %s" % (why, " ".join(sorted(ours)) or "none"))
-    return {s: (LABELS[s] if s in ours else None) for s in LABELS}, why
+        stop("not a trusted run (a fork's or a bot's pull request, a branch other than main, or an event that never runs on our machines): nothing is tested. "
+             "Somebody here reads the change and pushes it from a branch of this repository (docs/ci.md).")
+    off = [x for x in SYSTEMS if x not in want]
+    if off:
+        stop("no machine for %s: the repo variable CI_RUNNERS does not name it. No job falls back to GitHub's machines: bring one of ours up (docs/ci.md)." % ", ".join(off))
+    return dict(LABELS)
+
+
+def stop(why):
+    print("::error::ci-plan: " + why, file=sys.stderr)
+    raise SystemExit(2)
 
 
 def main():
@@ -115,9 +165,9 @@ def main():
     ap.add_argument("--ref", default="", help="the ref the run is for (GITHUB_REF)")
     ap.add_argument("--event-path", help="GitHub's event payload (GITHUB_EVENT_PATH)")
     ap.add_argument("--paths", help="a file of changed paths, one a line ('-': stdin); absent: not known, every stack runs")
+    ap.add_argument("--base", help="the commit the change is against, and --head the change: read by scripts/ci-scope.py")
+    ap.add_argument("--head", default="HEAD")
     ap.add_argument("--runners", default="", help='the systems our machines take, e.g. "linux macos windows" (CI_RUNNERS)')
-    ap.add_argument("--prefer", default="auto", choices=["auto", "hosted", "self-hosted", ""])
-    ap.add_argument("--pr-runners", default="", help='"off": pull requests stay on GitHub\'s machines (CI_PR_RUNNERS)')
     ap.add_argument("--online", help="GitHub's runner list as JSON (GET repos/OWNER/REPO/actions/runners); absent or unreadable: not checked")
     a = ap.parse_args()
 
@@ -143,13 +193,34 @@ def main():
         except (OSError, ValueError, AttributeError):
             listing = None
 
-    for name, on in stacks(a.event, paths).items():
-        print("%s=%s" % (name, "true" if on else "false"))
-    routes, why = route(a.event, payload, a.ref, a.runners, a.prefer or "auto", a.pr_runners.strip().lower(), listing)
+    routes = route(a.event, payload, a.ref, a.runners)
+    change = scope(a.event, paths, a.base, a.head)
+    todo = stacks(a.event, paths if change is None else change.counted)
+    if change is not None:
+        for name, crate in (("host", "native/host"), ("gpui", "native/gpui"), ("guard", "native/guard"), ("voice", "native/voice")):
+            todo[name] = todo[name] or bool(change.reads(crate))
+    on = systems(change)
+    if change is not None and "windows" not in on["host"] + on["gpui"]:
+        # the smoke test is the hub and the window on Windows: for its own files, and for code that is Windows'
+        todo["windows"] = any(matches(p, "test/windows/**") for p in paths)
+    for name, yes in todo.items():
+        print("%s=%s" % (name, "true" if yes else "false"))
+    for system in ("macos", "windows"):
+        print("host_%s=%s" % (system, "true" if todo["host"] and system in on["host"] else "false"))
+    for job, stack in (("window_on", "gpui"), ("guard_on", "guard")):
+        rows = [{"os": s, "runner": json.dumps(routes[s], separators=(",", ":"))} for s in on[stack]]
+        print("%s=%s" % (job, json.dumps({"include": rows}, separators=(",", ":"))))
+    print("compile=%s" % " ".join(compiled(todo, on, change)))
+    print("hub_tests=%s" % ("" if change is None else change.hub(True)))
+    print("hub_tests_elsewhere=%s" % ("" if change is None else change.hub(False)))
+    if not todo["ios"]:
+        routes["ios"] = routes["light"]
     for system, labels in routes.items():
-        print("on_%s=%s" % (system, json.dumps(labels, separators=(",", ":")) if labels else ""))
-    said = ", ".join("%s: %s" % (s, "ours" if l else "GitHub's") for s, l in routes.items())
-    print("ci-plan: %s (%s)" % (said, why), file=sys.stderr)
+        print("on_%s=%s" % (system, json.dumps(labels, separators=(",", ":"))))
+    if listing is not None:
+        for system in LABELS:
+            if system not in online(listing):
+                print("::warning::ci-plan: every %s runner of ours is off; its jobs wait until one is back" % system, file=sys.stderr)
 
 
 if __name__ == "__main__":

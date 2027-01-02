@@ -6,8 +6,11 @@
 import { bloodLayerIndexAndColor, decodeBloodFfiSceneFrame } from "./cbor";
 import { isImeEvent, shortcutKey } from "../dom";
 export { decodeBloodFfiSceneFrame };
-export { studio } from "./sexcrandr";
-import { t } from "../i18n";
+export { board3d, chooseSexy } from "./board3d";
+import { addWords, t } from "../i18n";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore virtual module injected by web/build.ts: the words of this chunk, in the app's language
+import { CATALOGS } from "virtual:i18n";
 import type { HubClient } from "../ws";
 import { kicadIcon, type KicadIconName } from "./kicad-icons";
 import {
@@ -28,6 +31,8 @@ import {
 } from "./plot2d";
 import css from "./kicad-editor.css" with { type: "text" };
 import { drawReviewCallouts, resolveReviewFocus, type ResolvedReviewFocus, type ReviewFocusSpec } from "./review-focus";
+
+addWords(CATALOGS);
 
 export type KicadDocKind = "pcb" | "schematic";
 
@@ -153,6 +158,10 @@ export interface KicadEditorCallbacks {
   onOpen3D?: () => void;
   onFixViolation?: (v: KicadEditorViolation) => void;
   onSceneReloaded?: (scene: BloodSceneSnapshot, rawFfi?: unknown) => void;
+  /** There is no scene to edit (no Backplane-eCAD on the hub, or it cannot read the file). */
+  onSceneFailed?: (why: string) => void;
+  /** A phone: the side panel (layers, inspector, checks) waits for its button. */
+  narrow?: boolean;
 }
 
 export const GRID_STEPS_MM: ReadonlyArray<number> = [0.05, 0.1, 0.25, 0.5, 1.0, 1.27, 2.54];
@@ -765,6 +774,7 @@ export class KicadWebEditor {
   constructor(cb: KicadEditorCallbacks) {
     adoptStyles();
     this.cb = cb;
+    if (cb.narrow) this.activePanel = null;
 
     this.root = document.createElement("div");
     this.root.className = "bp-ke-shell";
@@ -1052,7 +1062,9 @@ export class KicadWebEditor {
       this.scene = null;
       this.selectedItem = null;
       this.renderPanel();
-      this.setStatus(err instanceof Error ? err.message : "Failed to load Blood scene", "warn");
+      const why = err instanceof Error ? err.message : "Failed to load Blood scene";
+      this.setStatus(why, "warn");
+      this.cb.onSceneFailed?.(why);
     }
     return null;
   }

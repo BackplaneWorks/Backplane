@@ -33,7 +33,14 @@ export class DraftStore<A = unknown> {
   private readStored(): Map<string, string> | null {
     if (!this.storage) return null;
     try {
-      const raw = this.storage.getItem(STORAGE_KEY);
+      return this.parse(this.storage.getItem(STORAGE_KEY));
+    } catch {
+      return null;
+    }
+  }
+
+  private parse(raw: string | null): Map<string, string> | null {
+    try {
       if (raw === null || !raw || raw.length > MAX_BYTES * 2) return null;
       const parsed = JSON.parse(raw) as unknown;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
@@ -82,6 +89,21 @@ export class DraftStore<A = unknown> {
     } catch {
       for (const id of touched) this.unpersisted.add(id);
     }
+  }
+
+  /** Another tab wrote its drafts (a `storage` event): a text this page holds as that tab had it goes on with it. Not those with pictures here, nor `busy`.
+   *  One gone while the store is full was not sent, it had no room: it stays. */
+  follow(e: { key: string | null; oldValue: string | null; newValue: string | null }, busy: string): string[] {
+    if (e.key !== STORAGE_KEY) return [];
+    const was = this.parse(e.oldValue) ?? new Map<string, string>(), now = this.parse(e.newValue) ?? new Map<string, string>();
+    const room = MAX_BYTES - [...now.values()].reduce((n, v) => n + v.length, 0);
+    return [...new Set([...was.keys(), ...now.keys()])].filter((id) => {
+      const old = was.get(id) ?? "", text = now.get(id) ?? "";
+      if (old === text || this.get(id) !== old || id === busy || this.attachments.has(id) || (!text && old.length > room)) return false;
+      if (text) this.drafts.set(id, text);
+      else this.drafts.delete(id);
+      return true;
+    });
   }
 
   /** Whether a text is in this page only, and gone when it is closed or loaded again. */

@@ -14,6 +14,7 @@ pub mod home;
 pub mod seam;
 pub mod clone;
 pub mod worktree;
+mod relocate;
 mod carry;
 pub mod fetch;
 pub mod merge;
@@ -264,6 +265,14 @@ impl RpcHandler for Commands {
                     let quote = get(format!("order.quote.{th}")).await;
                     Ctx { cancel_buy: plan::CancelBuy { src, last, quote }, ..Default::default() } }
                 else { Ctx::default() };
+            let moved;
+            let p = if method == "project.move" {
+                moved = match relocate::target(hub, p).await {
+                    Ok(m) => m,
+                    Err(error) => return vec![json!({"t":"reply","id":id,"ok":false,"error":error})],
+                };
+                &moved
+            } else { p };
             let mine = self.turn_of(p).await;
             // thread.create with a creation key and a base (an Improvements send): the base must be a local branch of the project's repository, else the request is refused and no thread is made
             if method == "thread.create" && p["creationKey"].as_str().map_or(false, |k| !k.is_empty()) { if let Some(base) = p["base"].as_str().filter(|b| !b.is_empty()) {
@@ -371,7 +380,13 @@ impl RpcHandler for Commands {
                 let row = (p["thread"].as_str().unwrap_or("").to_string(), p["msg"].as_str().unwrap_or("").to_string());
                 if self.giving.lock().unwrap_or_else(|e| e.into_inner()).contains(&row) { return vec![json!({"t":"reply","id":id,"ok":false,"error":plan::NOT_WAITING})] }
             }
+            if method == "project.move" {
+                if let Err(error) = relocate::validate(&f,p) { return vec![json!({"t":"reply","id":id,"ok":false,"error":error})] }
+            }
             let Some(mut pl) = plan(&f, now_s(), id, method, p, &cx) else { return vec![json!({"t":"reply","id":id,"ok":false,"error":"unknown method"})] };
+            if method == "project.move" && pl.reply["ok"] == true && p["accepted"].is_object() {
+                pl.events.push(p["accepted"].clone());
+            }
             if method == "thread.create" && who.client == 0 { if let Some(e) = pl.reply["thread"].as_str().filter(|_| !pl.events.is_empty()).and_then(|th| crate::agents::first::asked(p, th, now_s())) { pl.events.push(e) }
                 if let (Some(n), Some(th)) = (p["_move"].as_str(), pl.reply["thread"].as_str().filter(|_| !pl.events.is_empty())) { pl.events.push(crate::net::threadmove::made_ev(n, th, p["project"].as_str().unwrap_or(""))) } } // the hub's own (/give to a project)
             // Retire.archive: a running turn is interrupted first (the stop logged as Stop logs it), then AgentStop every time so an idle
@@ -380,8 +395,13 @@ impl RpcHandler for Commands {
                 let running = f.threads.get(&th).map_or(false, |t| t.turn == "running");
                 if let Some(s) = self.agents() {
                     drop(f); // an agent may take long to stop: only this thread's own requests wait for it (`mine`)
-                    if running { s.interrupt(&th).await }
-                    s.stop(&th).await;
+                    // `_turn`: the driver moves the thread for the turn it stopped (settings/driver.rs `apply`), and not once a message has begun another
+                    if let Some(turn) = p["_turn"].as_u64().filter(|_| who.client == 0) {
+                        if running || !s.stop_turn(&th, turn).await { return vec![json!({"t":"reply","id":id,"ok":false,"error":crate::agents::OVERTAKEN})] }
+                    } else {
+                        if running { s.interrupt(&th).await }
+                        s.stop(&th).await;
+                    }
                     // Stop also retires pending cards on an otherwise idle thread.
                     // Re-read them before planning deletion to avoid a second close.
                     f = self.fold.lock().await;
@@ -398,6 +418,25 @@ impl RpcHandler for Commands {
                     if let Err(e) = f.sync(&hub.store) { return vec![json!({"t":"reply","id":id,"ok":false,"error":format!("{e:#}")})] }
                 }
             } }
+            let mut clear = Vec::new();
+            for event in &pl.events {
+                let Some(owner) = event["id"].as_str() else { continue };
+                let key = match event["$"].as_str() {
+                    Some("ThreadDeleted") => {
+                        let link = format!("git.link.{owner}");
+                        if hub.setting(&link).await.is_some_and(|s| !s.is_empty()) {
+                            clear.push(crate::files::history_guard::setting(&link, ""));
+                        }
+                        format!("git.confirm.{owner}")
+                    },
+                    Some("ProjectRemoved") => crate::files::history_guard::history(owner),
+                    _ => continue,
+                };
+                if hub.setting(&key).await.is_some_and(|s| !s.is_empty()) {
+                    clear.push(crate::files::history_guard::setting(&key, ""));
+                }
+            }
+            pl.events.extend(clear);
             // a queued message leaves the queue in the commit in which its agent takes it: on a full disk, or when the hub ends in between, it would be in neither
             let (mut with, mut giving) = (vec![], None);
             if method == "queue.steer" && pl.act.is_some() {
@@ -420,6 +459,7 @@ impl RpcHandler for Commands {
             let unheld = method == "queue.resume" && !pl.events.is_empty();
             let wtc = pl.wt.clone().map(|(th, root, mode, src, op)| { let (pv, bd) = capture(&f, &th, &pl.events); (th, root, mode, src, pv, bd, op) });
             drop(f); drop(mine); // what follows may wait on an agent or a helper: the next command must not wait with it
+            if method == "project.move" { relocate::repair(hub,p,&pl.events,&mut pl.reply).await; }
             if let Some(note) = mode {
                 let told = match self.agents() { Some(s) => s.tighten(p["thread"].as_str().unwrap_or(""), pl.events[0]["runtime"].as_str().unwrap_or("")).await, None => false };
                 if !told { let _ = hub.commit(&note).await; }

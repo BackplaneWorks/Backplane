@@ -5,6 +5,8 @@ set -eu
 BUN=$(command -v bun)   # before PATH is cut down below
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); MAIN=${MAIN:-$(dirname "$(git -C "$(dirname "$0")" rev-parse --path-format=absolute --git-common-dir)")}
 H=${H:-$ROOT/build/mobile/hub}; PORT=${PORT:-3841}; HOST=${HOST:-127.0.0.1}; HUBBIN=${HUBBIN:-$ROOT/build/mobile/target/fast/backplane-hub}
+# start empties $H/home and $H/proj, unquoted below: never with a blank or a pattern in the path
+case "$H" in *[!A-Za-z0-9/._~+-]*|"") echo "data-hub: H may hold letters, digits and / . _ ~ + - only: $H" >&2; exit 2 ;; esac
 case "${1:-}" in
 start)
   rm -rf $H/home $H/proj; mkdir -p $H/home $H/proj $H/bin
@@ -51,6 +53,9 @@ if os.environ.get("SEARCH") == "1":
     for i in range(1,71):
         ev.append({"$":"MessagePosted","thread":"t4","msg":"m%d"%i,"role":"user" if i%2 else "assistant","text":said.get(i,"Step %d of the layout: routing the next net."%i),"at":N-100+i})
     ev.append({"$":"MessagePosted","thread":"t1","msg":"m3","role":"user","text":"Is the quasar part on this board too?","at":N+2})
+# FAVORITES=1: starred models (one of an agent that is not installed here), for test_favorites and android-favorites.sh
+if os.environ.get("FAVORITES") == "1":
+    ev.append({"$":"SettingSet","key":"models.favorites","value":json.dumps(["claude/opus","claude/sonnet","opencode/glm-5","claude/haiku"]),"at":N})
 open(H+"/home/events.jsonl","w").write("".join(json.dumps(e,separators=(",",":"))+"\n" for e in ev))
 PY
   # EXTRA=<file>: more event lines after the seed

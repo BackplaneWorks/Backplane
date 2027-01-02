@@ -34,8 +34,9 @@ import { kicadLabel } from "./kicad-icons";
 import type { KicadWebEditor } from "./kicad-editor";
 
 import { aeLayerSwatchRgb } from "./ae-theme";
-import type { studio as StudioFn } from "./sexcrandr";
+import type { board3d as Board3dFn } from "./board3d";
 import type { Solid3DViewer } from "./solid3d";
+import type { HandView } from "./mark-hand";
 
 function viewerBoard(selected?: string, project?: string): string {
   return [selected, project].find(path => path && /\.(kicad_pcb|pcbdoc)$/i.test(path)) ?? "";
@@ -52,6 +53,7 @@ import { newMechPickerState, renderMechPicker, renderMechStrip, type MechCatalog
 import {
   HistoryStripState,
   matchesCompareKey,
+  phoneHand,
   plotOffer,
   SOLID_VIEW_PRESETS,
   type ViewerRef,
@@ -71,6 +73,7 @@ function lazyMod<T>(name: string): Promise<T> {
   })) as Promise<T>;
 }
 const loadKicadEditorMod = () => lazyMod<typeof import("./kicad-editor")>("kicad-editor.js");
+const loadHandMod = () => lazyMod<typeof import("./mark-hand")>("mark-hand.js");
 const loadSolid3dMod = () => lazyMod<typeof import("./solid3d")>("solid3d.js");
 
 interface LayerRow {
@@ -642,11 +645,13 @@ export function mountViewerPane(
   let plot2d: Plot2DViewer | null = null;
   let kicadEditor: KicadWebEditor | null = null;
   let kicadEditMode = true;
+  let editAsked = false; // (the person tapped Edit: then it says why it cannot)
   // The drawn frame is the editor's live scene, so a pick indexes its items (a hub plot indexes its own).
   let liveFrame: Plot2DFrame | null = null;
   let sceneReload = 0;
   let activePlotKey = "";
-  let capture: ReturnType<typeof StudioFn> | null = null;
+  /** The choice of 3D renderer over a board's view (board3d.ts), where the hub has one: SexyRendr covers that view from its first picture on. */
+  let choice3d: ReturnType<typeof Board3dFn> | null = null;
   let solid3d: Solid3DViewer | null = null;
   let scWebEmbed: SolidCraftWebEmbed | null = null;
   let scWebStatus: SolidCraftWebStatus | null = null;
@@ -792,73 +797,45 @@ export function mountViewerPane(
   }
 
   function renderSolidBar(): void {
-    const show = ((page === "3d" || page === "split") && !!solid3d) || (page === "mech" && scWebEmbed === null);
+    const show = ((page === "3d" || page === "split") && !!solid3d && !choice3d?.shown) || (page === "mech" && scWebEmbed === null);
     solidBarEl.hidden = !show;
     if (!show) return;
     if (solidBarEl.childElementCount > 0) return;
-    for (const preset of SOLID_VIEW_PRESETS) {
+    const add = (id: string, label: string, act: () => void, title = ""): HTMLButtonElement => {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "bp-v-btn";
-      btn.textContent = preset.label;
-      btn.setAttribute("data-testid", `solid-view-${preset.id}`);
-      btn.addEventListener("click", () => {
-        solid3d?.setView(preset.id);
-      });
+      btn.textContent = label;
+      if (title) btn.title = title;
+      btn.setAttribute("data-testid", "solid-" + id);
+      btn.addEventListener("click", act);
       solidBarEl.append(btn);
-    }
-    const wireBtn = document.createElement("button");
-    wireBtn.type = "button";
-    wireBtn.className = "bp-v-btn";
-    wireBtn.textContent = "Wire";
-    wireBtn.title = "Toggle wireframe (Off / Overlay / Wireframe only)";
-    wireBtn.setAttribute("data-testid", "solid-wire");
-    const syncWireBtn = () => {
-      const m = solid3d?.getWireframe() ?? "off";
-      wireBtn.textContent = m === "off" ? "Wire" : m === "overlay" ? "Wire+" : "Wireframe";
-      wireBtn.classList.toggle("is-active", m !== "off");
+      return btn;
     };
-    wireBtn.addEventListener("click", () => {
+    for (const preset of SOLID_VIEW_PRESETS) add("view-" + preset.id, preset.label, () => solid3d?.setView(preset.id));
+    const sync = () => {
+      const wire = solid3d?.getWireframe() ?? "off";
+      wireBtn.textContent = wire === "off" ? "Wire" : wire === "overlay" ? "Wire+" : "Wireframe";
+      wireBtn.classList.toggle("is-active", wire !== "off");
+      const shade = solid3d?.getShading() ?? "studio";
+      shadeBtn.textContent = shade === "studio" ? "Studio" : shade === "clay" ? "Clay" : "Normals";
+      shadeBtn.classList.toggle("is-active", shade !== "studio");
+    };
+    const wireBtn = add("wire", "Wire", () => {
       solid3d?.cycleWireframe();
-      syncWireBtn();
-    });
-
-    const shadeBtn = document.createElement("button");
-    shadeBtn.type = "button";
-    shadeBtn.className = "bp-v-btn";
-    shadeBtn.textContent = "Studio";
-    shadeBtn.title = "Cycle shading (Studio PBR / Clay / Normals)";
-    shadeBtn.setAttribute("data-testid", "solid-shade");
-    const syncShadeBtn = () => {
-      const m = solid3d?.getShading() ?? "studio";
-      shadeBtn.textContent = m === "studio" ? "Studio" : m === "clay" ? "Clay" : "Normals";
-      shadeBtn.classList.toggle("is-active", m !== "studio");
-    };
-    shadeBtn.addEventListener("click", () => {
+      sync();
+    }, "Toggle wireframe (Off / Overlay / Wireframe only)");
+    const shadeBtn = add("shade", "Studio", () => {
       solid3d?.cycleShading();
-      syncShadeBtn();
-    });
-
-    const resetBtn = document.createElement("button");
-    resetBtn.type = "button";
-    resetBtn.className = "bp-v-btn";
-    resetBtn.textContent = "Reset";
-    resetBtn.title = "Reset view, wireframe, and shading";
-    resetBtn.setAttribute("data-testid", "solid-reset");
-    resetBtn.addEventListener("click", () => {
+      sync();
+    }, "Cycle shading (Studio PBR / Clay / Normals)");
+    add("reset", "Reset", () => {
       solid3d?.setWireframe("off");
       solid3d?.setShading("studio");
       solid3d?.fit();
-      syncWireBtn();
-      syncShadeBtn();
-    });
-
-    const snapBtn = document.createElement("button");
-    snapBtn.type = "button";
-    snapBtn.className = "bp-v-btn";
-    snapBtn.textContent = "Snap view";
-    snapBtn.setAttribute("data-testid", "solid-snap");
-    snapBtn.addEventListener("click", () => {
+      sync();
+    }, "Reset view, wireframe, and shading");
+    add("snap", "Snap view", () => {
       if (!solid3d) return;
       void solid3d.snapPng().then((blob) => {
         if (!blob) return;
@@ -871,7 +848,6 @@ export function mountViewerPane(
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       });
     });
-    solidBarEl.append(wireBtn, shadeBtn, resetBtn, snapBtn);
   }
 
   async function applyHistorySelection(): Promise<void> {
@@ -1159,6 +1135,10 @@ export function mountViewerPane(
 
   // big: a 3D model the hub refused for its size; a browser may not ask for it all the same (webpolicy.rs), so the card says where it can be opened
   function setOverlay(mode: "none" | "loading" | "empty" | "error", text = "", retryable = false, big = false, retry?: () => void): void {
+    if (choice3d?.shown && mode !== "none") {
+      choice3d.missed();
+      return;
+    }
     if (mode === "none") {
       overlayEl.hidden = true;
       overlayEl.replaceChildren();
@@ -1382,13 +1362,14 @@ export function mountViewerPane(
       editBtn.setAttribute("aria-pressed", String(kicadEditMode));
       editBtn.setAttribute("data-testid", "viewer-kicad-edit-btn");
       editBtn.addEventListener("click", () => {
-        kicadEditMode = !kicadEditMode;
+        kicadEditMode = editAsked = !kicadEditMode;
         if (kicadEditMode) {
           mountKicadEditorIfNeeded();
         } else {
           kicadEditor?.destroy();
           kicadEditor = null;
           liveFrame = null;
+          plot2d?.hand?.setEditor(false);
           plot2d?.setToolMode("pan");
           plot2d?.setGhost(null);
           void startWatch(true);
@@ -1445,7 +1426,7 @@ export function mountViewerPane(
       fitBtn.addEventListener("click", () => {
         plot2d?.fit();
         solid3d?.fit();
-        capture?.fit();
+        choice3d?.fit();
         scWebEmbed?.fit();
       });
       controlsEl.append(fitBtn);
@@ -1512,7 +1493,7 @@ export function mountViewerPane(
       const btn = document.createElement("button");
       btn.className = "bp-v-btn";
       kicadLabel(btn, "3d", "SexyRendr");
-      btn.onclick = () => api.openStudio?.(studioBoard(selectedPath, filesInfo.pcb));
+      btn.onclick = () => void openSexy(studioBoard(selectedPath, filesInfo.pcb));
       controlsEl.append(btn);
     }
     // The browser rail omits the desktop's three-pane Split. Our two panes
@@ -1833,6 +1814,10 @@ export function mountViewerPane(
     }
   }
 
+  // The modes and marks of a phone are a chunk of their own (mark-hand.ts); this is what it asks this page.
+  let handMod: typeof import("./mark-hand") | null = null;
+  const hand = (view: HandView | Plot2DViewer) => handMod!.markHand(view, api, () => ({ page, threadId, selectedMech, selectedPath, filesInfo, activePlotKey, activeKeys, watchGen, plot2d, solid3d }), clearProbe, setBanner);
+
   function clearStage(): void {
     activePane?.destroy();
     activePane = null;
@@ -1845,8 +1830,8 @@ export function mountViewerPane(
     clearTimeout(sceneReload);
     plot2d?.destroy();
     plot2d = null;
-    capture?.destroy();
-    capture = null;
+    choice3d?.destroy();
+    choice3d = null;
     solid3d?.destroy();
     solid3d = null;
     scWebEmbed?.destroy();
@@ -1890,7 +1875,9 @@ export function mountViewerPane(
         return out;
       };
       kicadEditor?.destroy();
+      const phone = phoneHand();
       const editor: KicadWebEditor = new Ctor({
+        narrow: phone,
         dockMarkup: bar => targetPlot.dockMarkup(bar),
         hub: api.hub,
         getRoot: () => filesInfo.root || "",
@@ -1913,22 +1900,25 @@ export function mountViewerPane(
           openSheet(resolveSheetPath(activeKicadDocPath(), sheetFile));
         },
         onOpen3D: () => {
-          const pcb = studioBoard(selectedPath, filesInfo.pcb);
-          if (api.openStudio && pcb) {
-            api.openStudio(pcb);
-          } else {
-            page = "3d";
-            void startWatch(false);
-          }
+          void openSexy(studioBoard(selectedPath, filesInfo.pcb));
+        },
+        // a phone has no room for tools that do nothing: without a scene it keeps the plain viewer, with its modes
+        onSceneFailed: (why) => {
+          if (!phone || !editor.root.hidden || kicadEditor !== editor) return;
+          editor.destroy(); kicadEditor = null; kicadEditMode = false;
+          if (editAsked) setBanner(why, true);
+          renderHeader();
         },
         onSceneReloaded: (_scene, rawFfi) => {
           if (gen !== watchGen || plot2d !== targetPlot || kicadEditor !== editor) return;
+          if (editor.root.hidden) { editor.root.hidden = false; targetPlot.setToolMode("select"); }
           if (!rawFfi || typeof rawFfi !== "object") return;
           const payload = rawFfi as BloodFfiScenePayload;
           if (Array.isArray(payload.primitives) && payload.primitives.length > 0) {
             const frame = decodeBloodFfiSceneFrame(payload, `blood:${docPath}`);
             liveFrame = frame;
             plot2d.setFrame(frame);
+            plot2d.hand?.setEditor(true);
             editor.root.dataset.live = "1";
             setOverlay("none");
           }
@@ -1936,7 +1926,7 @@ export function mountViewerPane(
       });
       kicadEditor = editor;
       stage.appendChild(editor.root);
-      plot2d.setToolMode("select");
+      if (phone) editor.root.hidden = true; else plot2d.setToolMode("select");
       void kicadEditor.loadScene();
     }).catch(e => {
       if (gen === watchGen) setBanner(String(e), true);
@@ -1961,7 +1951,39 @@ export function mountViewerPane(
     overflow = false;
   }
 
-  async function startWatch(force: boolean, legacy = false, files?: () => Promise<ViewerFilesReply>): Promise<void> {
+  /** SexyRendr asked for from another page: the choice, also for a board whose render was cancelled. */
+  async function openSexy(pcb: string): Promise<void> {
+    const gen = watchGen;
+    if (pcb) {
+      const mod = await loadKicadEditorMod().catch(e => String(e));
+      if (gen !== watchGen) return;
+      if (typeof mod === "string") return setBanner(mod, true);
+      mod.chooseSexy(threadId, pcb);
+    }
+    if (api.openStudio && pcb) api.openStudio(pcb);
+    else {
+      page = "3d";
+      void startWatch(false);
+    }
+  }
+
+  /** The choice of 3D renderer over a board's view, where the hub has one. */
+  async function offerStudio(view: HTMLElement, pcb: string, gen: number): Promise<void> {
+    const mod = await loadKicadEditorMod().catch(() => null);
+    if (!mod || gen !== watchGen) return;
+    choice3d = mod.board3d({
+      hub: api.hub, thread: threadId, pcb, view,
+      covered: on => {
+        const said = on && !overlayEl.hidden;
+        if (on) setOverlay("none");
+        renderSolidBar();
+        return said;
+      },
+      again: () => void startWatch(false),
+    });
+  }
+
+  async function startWatch(force: boolean, files?: () => Promise<ViewerFilesReply>): Promise<void> {
     if (!threadId || !page) return;
     const gen = ++watchGen;
     recovering.clear();
@@ -2075,6 +2097,8 @@ export function mountViewerPane(
     if (page === "3d" || page === "mech" || page === "split") {
       solidP = startSolid();
     }
+    // (without it, a phone keeps the plain view until the next opening asks again)
+    const handP = phoneHand() && page !== "split" ? loadHandMod().catch(() => null) : null;
 
     // Fetch project viewer metadata once per thread. For board and schematic,
     // viewer.watch does not need filesInfo before starting, so ask for both at once.
@@ -2101,6 +2125,7 @@ export function mountViewerPane(
       }
     }
 
+    handMod = handP && await handP;
     if (gen !== watchGen) return;
     if (page === "gerbers" && filesInfo.hasGerbers === false) {
       setOverlay("empty", "No Gerbers in this project", false);
@@ -2122,6 +2147,7 @@ export function mountViewerPane(
           }
         },
         onUserMove: () => void pauseFollowOnUserMove(),
+        hand: handMod && hand,
       });
       viewer.setTheme(light);
       return viewer;
@@ -2267,32 +2293,22 @@ export function mountViewerPane(
         plot2d.setTheme(light);
       }
       const pcb = studioBoard(selectedPath, filesInfo.pcb);
-      // SexyRendr first. Published packages do not carry it, so a hub without it
-      // comes back here with `legacy` and gets the plain 3D board.
-      if (!legacy && filesInfo.sexcrandr && pcb) {
-        const mod = await loadKicadEditorMod().catch(e => {
-          if (gen === watchGen) setOverlay("error", String(e), true);
-          return null;
-        });
-        if (!mod || gen !== watchGen) return;
-        setOverlay("none");
-        capture = mod.studio(model, api.hub, threadId, pcb);
-        capture.start(() => {
-          if (gen === watchGen) void startWatch(force, true);
-        });
-        if (page === "3d") {
-          void api.hub.rpc("viewer.watch", {thread: threadId, kind: ""}).catch(() => {});
-          return;
-        }
-      } else {
-        const SolidCtor = await solidCtor();
-        if (!SolidCtor || gen !== watchGen) return;
-        solid3d = createSolidViewer(SolidCtor, model);
-        renderSolidBar();
+      if (pcb && filesInfo.sexcrandr) {
+        const box = document.createElement("div");
+        box.className = "bp-board3d";
+        model.append(box);
+        model = document.createElement("div");
+        box.append(model);
+        void offerStudio(model, pcb, gen);
       }
+      const SolidCtor = await solidCtor();
+      if (!SolidCtor || gen !== watchGen) return;
+      solid3d = createSolidViewer(SolidCtor, model);
+      renderSolidBar();
     } else if (page === "board" || page === "schematic" || page === "gerbers") {
       plot2d = new Plot2DViewer(stage, {
         markupKey: () => activePlotKey,
+        hand: handMod && hand,
         onMarkup: page==="gerbers" ? undefined : payload=>api.hub.rpc("viewer.redline",{thread:threadId,...payload}),
         onPick: (hit) => {
           if (hit && liveFrame && kicadEditor?.hasScene()) {
@@ -2326,9 +2342,9 @@ export function mountViewerPane(
       params.kind = "3d";
       params.path = selectedMech;
     } else {
-      params.kind = capture ? "board" : page;
-      if (page === "split" && viewerBoard(selectedPath) && !capture) params.board = selectedPath;
-      if (viewerBoard(selectedPath) && (page === "3d" || capture)) params.path = selectedPath;
+      params.kind = page;
+      if (page === "split" && viewerBoard(selectedPath)) params.board = selectedPath;
+      if (viewerBoard(selectedPath) && page === "3d") params.path = selectedPath;
       if (selectedPath && (page === "board" || page === "schematic")) {
         params.path = selectedPath;
       }
@@ -2340,7 +2356,7 @@ export function mountViewerPane(
         const kept = solid3d.keptToken();
         if (kept) params.kept = kept;
       }
-      const plainBoard = page === "3d" && !capture && !!studioBoard(selectedPath, filesInfo.pcb);
+      const plainBoard = page === "3d" && !!studioBoard(selectedPath, filesInfo.pcb);
       const offer = plotOffer(page, plainBoard, force, api.hub.hasFeature("keptChunks"), chunkCache);
       if (offer) params.keptChunks = offer;
     }
@@ -2464,6 +2480,7 @@ export function mountViewerPane(
     if (map.mesh instanceof Uint8Array || map.parts) {
       if (!map.part && !map.parts) recovering.delete(key);
       solid3d?.handleFrame(map);
+      solid3d?.hand?.shown();
       return;
     }
 
@@ -2619,7 +2636,7 @@ export function mountViewerPane(
       selectedPath = nextPath;
       filesTarget = kind === "files" && target?.path ? { path: target.path, line: target.line } : undefined;
       if (kind === "mech" && selectedPath) selectedMech = selectedPath;
-      void startWatch(false, false, target?.files);
+      void startWatch(false, target?.files);
     },
     reconcileHas(has: RailHas) {
       if (page && !pageHasBacking(page, has)) {

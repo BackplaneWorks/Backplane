@@ -328,6 +328,8 @@ fn standins_note(meta: &Value) -> Option<String> {
 struct Capture<'a> {
     path: &'a Path,
     progress: &'a (dyn Fn(&str, u32, u32) + Sync),
+    /// Told the revision of the scene it draws, once that is prepared.
+    prepared: &'a (dyn Fn(&str) + Sync),
 }
 
 async fn ensure_scene(
@@ -595,6 +597,7 @@ async fn run(
         let mut cmd = photo_cmd(&inst, &scene_json, args);
         cmd.arg("--shot").arg(shot).arg("--out").arg(&out_path);
         if let Some(c) = capture {
+            (c.prepared)(prep_meta["revision"].as_str().unwrap_or_default());
             (c.progress)("render", 0, samples as u32);
             cmd.env("SEXCRANDR_PROGRESS", "1");
         }

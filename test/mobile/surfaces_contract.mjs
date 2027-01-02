@@ -30,7 +30,7 @@ check("device.prefs: and no other", (await wire("glance.get")).streamer === g.st
 await wire("device.prefs", { ...phone, private: false });
 
 const project = g.projects[0]?.id;
-const made = await wire("thread.create", { project, permission: "ask" }); check("thread.create: thread.id", typeof made?.thread?.id === "string", made);
+const made = await wire("thread.create", { project, clientId: crypto.randomUUID() }); check("thread.create: thread.id", typeof made?.thread?.id === "string", made);
 const thread = made.thread.id, clientId = crypto.randomUUID().toUpperCase();
 const send = t => wire("message.send", { thread, text: t, clientId });
 await send("contract check"); await send("contract check");

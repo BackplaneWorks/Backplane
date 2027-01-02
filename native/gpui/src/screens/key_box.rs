@@ -101,7 +101,7 @@ mod tests {
             fill(cx, ["", "", OTHER]); tell(cx, Event::Data(accounts::GATEWAY_TAG, snap("")));
             let (texts, open, _) = boxes(cx); assert!(texts[2] == OTHER && open, "what was pasted since stays");
             // the parent looks through what the window has written: a draft, so there is something
-            window.update(cx, |a, _, _| { a.screens.drafts.set("t1", "words"); a.screens.drafts.flush() }).unwrap();
+            window.update(cx, |a, _, _| { a.screens.drafts.set("t1", "words"); a.screens.drafts.flush_and_wait() }).unwrap();
             std::process::exit(0);
         });
     }

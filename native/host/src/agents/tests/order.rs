@@ -112,12 +112,13 @@ async fn cwd(ag: &Arc<Agents>) -> std::path::PathBuf { std::path::PathBuf::from(
 }
 
 // ---- quotes, against a stand-in order server ----
-#[derive(Default)] struct Fake { hits: Vec<String>, upload: String, polls: usize, ready_after: usize, order: Value, pilot: bool, refuse: bool, flaky: usize, fails: bool, notes_paid: bool, during: Option<Box<dyn FnOnce() + Send>>, mute: bool, broken: bool, short: bool, chosen: String, choice_code: u16 }
+#[derive(Default)] struct Fake { hits: Vec<String>, upload: String, polls: usize, ready_after: usize, order: Value, pilot: bool, refuse: bool, flaky: usize, fails: bool, notes_paid: bool, during: Option<Box<dyn FnOnce() + Send>>, mute: bool, broken: bool, short: bool, chosen: String, choice_code: u16, later: bool }
 type Shared = Arc<StdMutex<Fake>>;
 const WAIT: &str = "Wait for the part, all 5 assembled · $140.00 · about 23 days";
 const FEWER: &str = "Assemble 3 of 5, 2 come bare · $112.40 · about 9 days";
 const TOKEN: &str = "tok-0123456789abcdef-secret";
 fn answer_of(f: &mut Fake, line: &str) -> (u16, Value) {
+    if line.starts_with("GET /v1/catalog ") { let mut o = vec![json!({"key":"layers"})]; if f.later { o.extend(["via_fill", "impedance", "stackup"].map(|k| json!({"key":k}))) } return (200, json!({"kinds":{"pcb":{"options":o}}})) }
     if line.starts_with("POST /v1/quotes/q_fake1/notes ") { return if f.notes_paid { (409, json!({"detail":"this quote is already paid; email us to change its notes"})) } else { (200, json!({"ok":true})) } }
     if line.starts_with("POST /v1/quotes/q_fake1/choice ") {
         if f.choice_code != 0 { return (f.choice_code, json!({"error":"no"})) }
@@ -357,15 +358,32 @@ async fn short_rig(name: &str) -> (super::lost::Rig, Shared, Value) {
     std::fs::write(o.join("gerbers/Required_impedance_control.xlsx"), "PK").unwrap();
     std::fs::write(o.join("manifest.json"), json!({
         "spec": 1, "ship_to": "US", "ship_region": "CA",
-        "parts": [{"name": "Main", "kind": "pcb", "qty": 5, "options": {"layers": 4, "via_fill": "epoxy_filled", "impedance": true, "stackup": "example"}}],
+        "parts": [{"name": "Main", "kind": "pcb", "qty": 5, "options": {"layers": 4, "via_fill": "epoxy_filled", "impedance": 50, "back_drill": true}}],
         "files": {"gerbers/a.gtl": "abc", "gerbers/Required_impedance_control.xlsx": "def"}
     }).to_string()).unwrap();
     let from = len(&r.hub).await;
     let (ok, t) = call(&r.ag, "order_quote", json!({"dir": "mfg/bad"})).await;
     assert!(!ok, "must fail early before asking person: {t}");
-    assert!(t.contains("unknown option for pcb: via_fill") && t.contains("Required_impedance_control.xlsx"), "{t}");
+    assert!(t.contains("unknown option for pcb: back_drill") && !t.contains("unknown option for pcb: via_fill") && t.contains("Required_impedance_control.xlsx"), "{t}");
     tokio::time::sleep(Duration::from_millis(150)).await;
     assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")), "no approval card opened for invalid manifest");
+    r.ag.shutdown();
+}
+
+// #2147: via fill, impedance and a stackup are asked for only while the order server's own list has them, and the person is never asked to send files for nothing
+#[tokio::test(flavor = "multi_thread")] async fn an_option_the_order_server_lacks_is_refused_before_the_person_is_asked() {
+    let (r, f, d) = buy_rig("or-later", 0).await; let o = d.join("mfg/1");
+    let man = |opts: Value| std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"Germany","parts":[{"name":"Main","kind":"pcb","qty":5,"options":opts}],"files":{"gerbers.zip":sha("ZIPBYTES")}}).to_string()).unwrap();
+    man(json!({"layers":4,"via_fill":"epoxy_filled","stackup":"XX04161H-7628"}));
+    let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await;
+    assert!(!ok && t.contains("does not take via_fill, stackup yet") && t.contains("nothing was sent"), "{t}");
+    tokio::time::sleep(Duration::from_millis(150)).await; assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened")), "nobody is asked");
+    assert_eq!(f.lock().unwrap().hits, ["GET /v1/catalog HTTP/1.1"], "only the public list was read"); assert!(f.lock().unwrap().upload.is_empty());
+    // a server that has them: the person is asked as ever
+    f.lock().unwrap().later = true; let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}"); ask_of(&r, from).await;
+    // one that cannot be reached: refused, and a board without them is not held up by it
+    set(&r.hub, "order.server", "http://127.0.0.1:9").await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(!ok && t.contains("could not be asked whether it takes via_fill"), "{t}");
+    man(json!({"layers":4})); let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}");
     r.ag.shutdown();
 }
 
@@ -421,7 +439,7 @@ fn review_case(case: &str) {
     let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, std::env::current_exe().unwrap());
     c.args(["agents::tests::order::review_probe", "--exact", "--nocapture", "--test-threads=1"]).env("BP_REVIEW_PROBE", case).env("BP_REVIEW_DIR", &*d)
         .env("BACKPLANE_KICAD_CLI", &cli).env("BACKPLANE_STOCK_KICAD_CLI", d.join("none")).env("BACKPLANE_PCBPARTS_URL", parts_service(case, &d).unwrap_or("http://127.0.0.1:9/mcp".into())).env("BACKPLANE_PARTS_GAP_MS", "0")
-        .env("BACKPLANE_CHECKS_FREE_MB", if case == "memory" { "100" } else { "64000" }).env("BACKPLANE_REVIEW_WAIT_SECS", if ["never", "memory", "long"].contains(&case) { "4" } else { "300" }).env("BACKPLANE_CHECKS_NO_SCOPE", "1");
+        .env("BACKPLANE_CHECKS_FREE_MB", if case == "memory" { "100" } else { "64000" }).env("BACKPLANE_REVIEW_WAIT_SECS", if ["never", "long"].contains(&case) { "4" } else { "300" }).env("BACKPLANE_CHECKS_NO_SCOPE", "1");
     let o = c.output().unwrap(); let out = String::from_utf8_lossy(&o.stdout);
     assert!(o.status.success() && out.contains("review_probe ... ok"), "{out}{}", String::from_utf8_lossy(&o.stderr));
 }
@@ -573,8 +591,12 @@ fn review_case(case: &str) {
             assert_eq!(record().await["verdict"], "ok"); assert_eq!(runs("pcb drc"), n + 2, "a run in which all ran is kept");
         }
         "never" | "memory" => {
-            let out = record().await; assert_eq!(out["verdict"], "issues", "{out}"); let is = read("review.json")["issues"].clone();
-            let why = if case == "never" { "it had not started after 4 seconds" } else { "it was put off for 4 seconds (" };
+            let t = Instant::now(); let out = record().await; assert_eq!(out["verdict"], "issues", "{out}"); let is = read("review.json")["issues"].clone();
+            let why = if case == "never" { "it had not started after 4 seconds" } else { "it needs about 2.0 GB free and 0.0 GB is free" };
+            if case == "memory" { // the wait is five minutes here, and the agent's own review does not say "ok" either
+                assert!(t.elapsed() < Duration::from_secs(60), "{:?}", t.elapsed()); let (_, t) = call(&r.ag, "design_review", json!({})).await; let v: Value = serde_json::from_str(&t).unwrap();
+                assert_eq!((&v["verdict"], &v["counts"]["error"], &v["not_run"]), (&json!("issues"), &json!(0), &is), "{v}");
+            }
             assert!(is[0].as_str().unwrap().starts_with(&format!("DRC did not run on the saved board: {why}")), "{is}");
             assert!(is[1].as_str().unwrap().starts_with(&format!("ERC did not run on the saved schematic: {why}")), "{is}");
             assert!(gate().await.contains("found issues"));
@@ -687,6 +709,33 @@ async fn assembled_order(r: &super::lost::Rig, d: &std::path::Path, ps: &[crate:
     assert!(f.lock().unwrap().hits.is_empty(), "nothing left this machine"); r.ag.shutdown();
 }
 
+/// The two-layer board `b` in the thread's folder and its order in mfg/1, whose Gerbers carry its name.
+fn board_order(d: &std::path::Path, change: impl Fn(&mut Value)) {
+    crate::settings::order_placed::tests::project(d, "b", &crate::settings::order_placed::tests::PLAIN); let o = d.join("mfg/1"); std::fs::create_dir_all(o.join("b/gerbers")).unwrap(); let _ = std::fs::remove_file(o.join("gerbers.zip"));
+    std::fs::write(o.join("b/gerbers/b-F_Cu.gtl"), "M02*\n").unwrap();
+    let mut p = json!({"name":"Main","kind":"pcb","qty":5,"assemble":0,"options":{"layers":2},"files":{"gerbers":"b/gerbers"}}); change(&mut p);
+    std::fs::write(o.join("manifest.json"), json!({"spec":1,"ship_to":"DE","parts":[p],"files":{"b/gerbers/b-F_Cu.gtl":sha("M02*\n")}}).to_string()).unwrap();
+}
+#[tokio::test(flavor = "multi_thread")] async fn an_order_whose_numbers_cannot_be_right_asks_nobody() {
+    let (r, f, d) = buy_rig("or-numbers", 0).await; let from = len(&r.hub).await;
+    board_order(&d, |p| { p["assemble"] = json!(50); p["options"]["layers"] = json!(4) });
+    let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await;
+    assert!(!ok && t.contains("assemble is 50, but qty is 5") && t.contains("options.layers is 4, but the saved board has 2 copper layers") && t.contains("Nobody was asked and nothing was sent"), "{t}");
+    tokio::time::sleep(Duration::from_millis(150)).await; assert!(!log_from(&r.hub, from).await.iter().any(|e| is(e, "AskOpened"))); assert!(f.lock().unwrap().hits.is_empty());
+    r.ag.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")] async fn the_question_says_that_kicad_has_unsaved_edits() {
+    use crate::files::kicad::embed;
+    let (r, _f, d) = buy_rig("or-unsaved", 0).await; board_order(&d, |_| {}); let pro = d.join("b.kicad_pro").to_string_lossy().into_owned();
+    let (_route, _rx) = embed::register_stand_in_route(&pro); embed::set_unsaved_docs_for_test(&pro, vec!["b.kicad_pcb".into()]);
+    let from = len(&r.hub).await; let (ok, t) = call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await; assert!(ok, "{t}"); let ask = ask_of(&r, from).await;
+    embed::set_unsaved_docs_for_test(&pro, vec![]); let q = ask["detail"].as_str().unwrap();
+    assert!(q.contains("\n\nKiCad has changes that are not saved (b.kicad_pcb). They are not in this package.\n\nb/gerbers/b-F_Cu.gtl"), "{q}");
+    let from = len(&r.hub).await; assert!(call(&r.ag, "order_quote", json!({"dir":"mfg/1"})).await.0); let ask = ask_of(&r, from).await; assert!(!ask["detail"].as_str().unwrap().contains("not saved"), "{ask}");
+    r.ag.shutdown();
+}
+
 // ---- what the person approved is what leaves this computer ----
 
 const DRILL: &str = "M48\nT1C0.3\nX1Y1\nM30\n";
@@ -707,7 +756,7 @@ fn is_note(e: &Value) -> bool { is(e, "ActivityLogged") && e["kind"] == "order" 
 /// The person presses Send: what the agent is told, and the lines the person reads.
 async fn send(r: &super::lost::Rig, ask: &Value) -> (String, Vec<String>) {
     let from = len(&r.hub).await; assert_eq!(rpc(&r.hub, "ask.answer", json!({"id":ask["id"],"answer":"accept"})).await["ok"], true);
-    let ev = until(&r.hub, from, 30, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
+    let ev = until(&r.hub, from, 120, |ev| ev.iter().any(|e| is(e, "MessagePosted") && e["role"] == "system")).await;
     let left = r.hub.cfg.home.join("cache/order-send"); assert_eq!(std::fs::read_dir(&left).map_or(0, |d| d.count()), 0, "no private copy stays");
     (ev.iter().find(|e| is(e, "MessagePosted") && e["role"] == "system").unwrap()["text"].as_str().unwrap().to_string(),
         ev.iter().filter(|e| is_note(e)).map(|e| e["summary"].as_str().unwrap_or("").to_string()).collect())

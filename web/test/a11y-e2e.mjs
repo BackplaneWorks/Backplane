@@ -164,8 +164,9 @@ try {
     document.querySelector(".bp-thread-banners")?.replaceChildren();
     document.querySelector(".bp-attach-rm")?.closest(".bp-attach-strip, .bp-attachments, .bp-composer-attachments")?.replaceChildren();
   });
-  for (const [label, w, h] of [["200%", 640, 360], ["400%", 320, 180]]) {
+  for (const [label, w, h, text] of [["200%", 640, 360, ""], ["400%", 320, 180, ""], ["200%, long draft", 640, 360, "words ".repeat(300)], ["400%, long draft", 320, 180, "words ".repeat(300)]]) {
     await page.setViewportSize({ width: w, height: h });
+    await page.locator("textarea").first().fill(text);
     const box = await page.evaluate(() => {
       const ta = document.querySelector("textarea")?.getBoundingClientRect();
       const send = document.querySelector(".bp-send-btn")?.getBoundingClientRect();

@@ -965,12 +965,7 @@ impl Bots {
         if !link.is_empty() && !self.hub.model().await.threads.contains_key(link) { return fail("Not sent: no such thread to link to.") }
         if !ask.is_empty() && crate::data::ask_thread(&self.hub, ask).filter(|t| link.is_empty() || t == link).is_none() { return fail("Not sent: no such open approval on that thread.") }
         let th = &b.thread; let ((trigger, start), pid) = self.turn_of(th).await;
-        let backend = {
-            let ents_snap = { let m = self.hub.model().await; m.page_ents_snap(th, 0, 48) };
-            let picks = ents_snap.resolve().page_picks(0, 48);
-            let rows = crate::model::Model::hydrate_page(&self.hub.store, picks).map(|p| p.rows).unwrap_or_default();
-            crate::present::thread::last_input_backend(&rows)
-        };
+        let backend = crate::data::bot_turn_before(&self.hub, th, usize::MAX).await.backend;
         let _tx = self.tx_lock().await;
         let rec = self.hub.setting(&format!("alert.{th}")).await.unwrap_or_default();
         let f: Vec<&str> = rec.splitn(5, '\t').collect(); let field = |i: usize| f.get(i).copied().unwrap_or("");

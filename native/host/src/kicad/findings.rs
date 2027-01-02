@@ -397,12 +397,19 @@ pub const MAX_AT_ONCE: usize = 2;
 pub fn admit(free_mb: u64, running: &[u64], need: u64) -> bool {
     running.len() < MAX_AT_ONCE && (free_mb == 0 || free_mb >= running.iter().sum::<u64>() + need + MEM_MARGIN_MB)
 }
+/// How the reason of a run put off for memory begins; what it needs and what is free follow in brackets.
+pub const LOW_MEMORY: &str = "low memory";
+/// What must be free and what is (MB), in the person's words. Rounded apart, so the two never read the same.
+fn short_say(need: u64, free: u64) -> String {
+    let gb = |tenths: u64| format!("{}.{} GB", tenths / 10, tenths % 10);
+    format!("it needs about {} free and {} is free", gb((need * 10).div_ceil(1024)), gb(free * 10 / 1024))
+}
 /// Why a run must wait for the machine ("" when it may go): too little memory free for its expected peak, a heavy job in the open KiCad,
 /// or, for a run nobody asked for, another kicad-cli. One asked for (`demand`) goes beside that: it could be anybody's, and never end.
 pub fn machine_guard(s: &Sched) -> String {
     if !s.heavy.is_empty() { return format!("deferred: {} is running", s.heavy) }
     if s.other_cli && !s.demand { return "deferred: another kicad-cli is running".into() }
-    if s.free_mb > 0 && s.free_mb < s.need_mb + MEM_MARGIN_MB { return format!("deferred: low memory ({} MB free, needs about {} MB)", s.free_mb, s.need_mb) }
+    if s.free_mb > 0 && s.free_mb < s.need_mb + MEM_MARGIN_MB { return format!("deferred: {LOW_MEMORY} ({})", short_say(s.need_mb + MEM_MARGIN_MB, s.free_mb)) }
     String::new()
 }
 
@@ -473,6 +480,8 @@ mod tests {
             assert!(put_off(&s(demand, false, "", 500 + MEM_MARGIN_MB - 1)).starts_with("deferred: low memory"));
         }
         assert!(put_off(&s(true, true, "", 500 + MEM_MARGIN_MB - 1)).starts_with("deferred: low memory"));
+        assert_eq!(put_off(&s(true, false, "", 614)), "deferred: low memory (it needs about 2.0 GB free and 0.5 GB is free)");
+        assert_eq!(put_off(&s(true, false, "", 500 + MEM_MARGIN_MB - 1)), "deferred: low memory (it needs about 2.0 GB free and 1.9 GB is free)", "never the same number twice");
         assert!(!admit(0, &[500; MAX_AT_ONCE], 500), "and no more at once than the hub's own limit");
     }
     const DRC: &str = r#"{"coordinate_units":"mm","violations":[

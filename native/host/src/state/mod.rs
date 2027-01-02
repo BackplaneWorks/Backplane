@@ -39,6 +39,8 @@ impl Hasher for Fnv1aHasher {
 pub type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<Fnv1aHasher>>;
 pub type FastSet<K> = HashSet<K, BuildHasherDefault<Fnv1aHasher>>;
 
+/// where a bot's own threads live
+pub mod botplace;
 pub mod pebble;
 // the digest-skipped families (UberOp, wakes, locks, TurnUsage, deploys, todos by tools/person/agent, Reminded): the state lane's
 pub mod fam;
@@ -847,7 +849,7 @@ fn liveness_sidebar_fields(raw: &str) -> (bool, std::borrow::Cow<'_, str>) {
 /// Skips `scratch`, `chats`, and `is_mail_run_id` threads which `merged_projects_core` always excludes.
 #[inline]
 fn is_hidden_join_project(proj: &str) -> bool {
-    proj == "scratch" || proj == "chats" || proj.ends_with("~chats") || proj.ends_with("~scratch")
+    proj == "scratch" || proj == "chats" || crate::state::botplace::owned(proj) || proj.ends_with("~chats") || proj.ends_with("~scratch")
 }
 
 #[inline]
@@ -1952,7 +1954,7 @@ impl State {
         if t.deleted {
             return false;
         }
-        if t.project == "chats" {
+        if t.project == "chats" || crate::state::botplace::owned(&t.project) {
             return !t.archived && (t.pebble_bits & PB_SWARM_MEMBER) == 0;
         }
         if t.project.is_empty()

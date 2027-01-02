@@ -1,4 +1,5 @@
 """Check the archive's baked credentials offline, then exercise its real sender on loopback."""
+import contextlib
 import datetime
 import hashlib
 import hmac
@@ -9,6 +10,7 @@ from pathlib import Path
 import re
 import runpy
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -145,9 +147,30 @@ def exercise(hub, home, env, server, upgrade):
             child.wait()
 
 
+@contextlib.contextmanager
+def scratch():
+    """A temporary folder. The hub is ended hard, and a git it had just started in the probe's project may still write there for a moment: on Windows
+    that failed the deletion, and with it a check that had passed. So deletion is tried for 15 s, and what is left then is named, not fatal."""
+    tmp = tempfile.mkdtemp()
+    try:
+        yield tmp
+    finally:
+        for wait in (0, 0.5, 1.5, 3, 10):
+            time.sleep(wait)
+            for folder, _, files in os.walk(tmp):   # git's objects are read-only, and Windows deletes no such file
+                for name in files:
+                    with contextlib.suppress(OSError):
+                        os.chmod(os.path.join(folder, name), 0o600)
+            shutil.rmtree(tmp, ignore_errors=True)
+            if not os.path.lexists(tmp):
+                break
+        else:
+            print(f"::warning::left behind: {tmp}", flush=True)
+
+
 def verify_hub(binary, target, version):
     probe = Probe(target, version)
-    with tempfile.TemporaryDirectory() as tmp, http.server.HTTPServer(("127.0.0.1", 0), Receiver) as server:
+    with scratch() as tmp, http.server.HTTPServer(("127.0.0.1", 0), Receiver) as server:
         root = Path(tmp).resolve()
         home = root / "home"
         home.mkdir()

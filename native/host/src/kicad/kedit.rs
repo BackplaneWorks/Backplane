@@ -3800,6 +3800,8 @@ pub async fn run_with_timeouts_err(
                 results.push(v);
             }
             Err(e) => {
+                // (one that is whole sentences has its full stop; the texts below add theirs)
+                let e = e.strip_suffix('.').map(String::from).unwrap_or(e);
                 let rollback = tokio::time::timeout(timeouts.cleanup, r.end("CMA_DROP", "")).await;
                 let kept = kept_outside(&ops, &applied, path);
                 let ran = if kept.is_empty() { String::new() } else { format!(" (already applied, not undone: {})", kept.join(", ")) };
@@ -4255,6 +4257,7 @@ mod tests {
     impl Call for Fake {
         fn call<'a>(&'a self, ty: &'a str, msg: Value) -> Fut<'a> { Box::pin(async move {
             self.log.lock().unwrap().push((ty.rsplit('.').next().unwrap_or("").to_string(), msg.clone()));
+            if self.fail == Some("PlaceFootprintFromLibrary") { if let Some(why) = super::super::libguard::place_refused(true, &[], ty, &msg) { return Err(why) } }
             if self.fail.is_some_and(|f| ty.ends_with(f)) { return Err("KiCad answered AS_BAD_REQUEST: no".to_string()) }
             if ty.ends_with("UpdateItems") { let mut b = self.busy.lock().unwrap(); if *b > 0 { *b -= 1; return Err("KiCad answered AS_BUSY: a task is running: DRC (token 7)".into()) } }
             if ty.ends_with("SaveDocument") { return Ok(self.save.clone()) }
@@ -5176,6 +5179,14 @@ mod tests {
 
         // place_footprint refused on schematic
         assert!(go_on(&fake(None), "/p/b.kicad_sch", json!({"ops": [{"place_footprint": {"lib": "A:X", "at": [1, 2]}}]})).unwrap_err().contains("board (.kicad_pcb)"));
+        // a refused part: what came before it is saved, and the refusal does not say that nothing was changed
+        let text = json!({"add": [{"text": {"text": "T", "at": [1, 2], "layer": "F.SilkS"}}]});
+        let part = json!({"place_footprint": {"lib": "A:X", "at": [1, 2], "ref": "U9"}});
+        for ops in [json!([text, part]), json!([part])] {
+            let e = go(&fake(Some("PlaceFootprintFromLibrary")), json!({"ops": ops})).unwrap_err();
+            assert!(e.contains("The part was not placed.") && !e.contains("Nothing was changed") && !e.contains(".."), "{e}");
+            assert_eq!(e.contains("committed and are saved"), ops.as_array().unwrap().len() == 2, "{e}");
+        }
     }
     #[test] fn per_step_and_overall_timeouts_fail_fast_with_actionable_errors() {
         struct SlowCall {

@@ -31,7 +31,7 @@ pub struct Local {
     pub lang: String,
     /// Per-machine, per-project overrides. Hiding a model never touches the design.
     pub mech_shelf: BTreeMap<String, BTreeMap<String,bool>>,
-    pub theme: String, pub viewer_bg: String, pub viewer_bg_rgb: u32, pub solid_renderer: String, pub text_pct: u32, pub font: String, pub sidebar_px: u32, pub viewer_px: u32, pub sidebar_open: bool,
+    pub theme: String, pub viewer_bg: String, pub viewer_bg_rgb: u32, pub solid_renderer: String, /** who draws a board on the 3D page: "regular", or "sexyrendr" once the person chose it (viewers/studio.rs) */ pub board_3d: String, pub text_pct: u32, pub font: String, pub sidebar_px: u32, pub viewer_px: u32, pub sidebar_open: bool,
     /// The Diff page in one column or two ("split"): this device's choice, kept across restarts ("": not chosen, the hub's).
     pub diff_mode: String,
     pub editor: String, pub notifications: bool, pub default_view: String, pub shortcuts: BTreeMap<String, String>,
@@ -66,7 +66,7 @@ pub struct Local {
     pub dock: String,
 }
 impl Default for Local {
-    fn default() -> Self { Local { tweaks: BTreeMap::new(), dock: String::new(), editor_shell: false, splash: true, shell_was: Vec::new(), diff_mode: String::new(), mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, editor: String::new(), notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new(), editor_windows: Default::default() } }
+    fn default() -> Self { Local { tweaks: BTreeMap::new(), dock: String::new(), editor_shell: false, splash: true, shell_was: Vec::new(), diff_mode: String::new(), mech_shelf: Default::default(), lang: "auto".into(), theme: "hub".into(), viewer_bg: "auto".into(), viewer_bg_rgb: VIEWER_BG_SWATCHES[0].1, solid_renderer: "auto".into(), board_3d: "regular".into(), text_pct: 100, font: FONTS[0].0.into(), sidebar_px: 264, viewer_px: 0, sidebar_open: true, editor: String::new(), notifications: true, default_view: "last".into(), favs: vec![], shortcuts: BTreeMap::new(), split_hide: String::new(), split_main: 0., split_side: 0., streamer: false, streamer_share: true, streamer_apps: false, kicad_update_later: String::new(), app_channel: String::new(), side_tab: String::new(), viewer_detached: false, viewer_window: Vec::new(), editor_windows: Default::default() } }
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -107,6 +107,7 @@ impl Local {
         if !VIEWER_BGS.iter().any(|(k, _)| *k == l.viewer_bg) { l.viewer_bg = "auto".into() }
         l.viewer_bg_rgb &= 0xff_ffff;
         if !SOLID_RENDERERS.iter().any(|(k, _)| *k == l.solid_renderer) { l.solid_renderer = "auto".into() }
+        if l.board_3d != "sexyrendr" { l.board_3d = "regular".into() }
         if !VIEWS.iter().any(|(k, _)| *k == l.default_view) { l.default_view = "last".into() }
         if l.font.is_empty() { l.font = FONTS[0].0.into() }
         for r in [&mut l.split_main, &mut l.split_side] { if !(r.is_finite() && *r > 0. && *r < 1.) { *r = 0. } }
@@ -236,6 +237,12 @@ mod tests {
             assert_eq!(attempts, if fail { 2 } else { 1 });
             assert_eq!(Local::read(&file), settings);
         }
+    }
+    #[test] fn a_board_is_drawn_by_the_regular_3d_view_until_the_person_chooses() {
+        let dir = tempfile::tempdir().unwrap(); let file = dir.path().join("local.json");
+        assert_eq!(Local::default().board_3d, "regular"); assert_eq!(Local::read(&file).board_3d, "regular");
+        let l = Local { board_3d: "sexyrendr".into(), ..Default::default() }; assert!(l.save_to(&file)); assert_eq!(Local::read(&file).board_3d, "sexyrendr");
+        std::fs::write(&file, r#"{"board_3d":"other"}"#).unwrap(); assert_eq!(Local::read(&file).board_3d, "regular");
     }
     #[test] fn the_window_writes_no_file_itself_and_the_last_change_is_kept() {
         use crate::screens::small_files::{flush, HERE};

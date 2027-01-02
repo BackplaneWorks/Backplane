@@ -105,6 +105,11 @@ impl Pty {
     }
     /// Keys, a paste. False when the queue is full (the program is not reading) or the pty is gone: the bytes are dropped.
     pub fn write(&self, bytes: Vec<u8>) -> bool { match self.input.try_send(bytes) { Ok(()) => true, Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => false } }
+    // An interactive shell gives the terminal to the foreground job's process group.
+    pub fn foreground_job(&self) -> bool {
+        let group = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        group > 0 && group != self.pid
+    }
     pub fn resize(&self, cols: u16, rows: u16) { let ws = winsize(cols, rows); unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &ws); } }
     /// A hang-up for the whole process group (the leader's pid negated): the command the shell runs goes too.
     pub fn hangup(&self) { if self.pid > 1 && !self.gone.load(std::sync::atomic::Ordering::SeqCst) { unsafe { libc::kill(-self.pid, libc::SIGHUP); } } }

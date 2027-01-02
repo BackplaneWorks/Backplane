@@ -141,6 +141,12 @@ impl Agents {
         let short = ty.rsplit('.').next().unwrap_or(""); let run_key = |id: &Value| format!("{}|{}", ipc::pro_of(&routed), id.as_str().map(String::from).unwrap_or_else(|| id.to_string()));
         if short == "StopSimulation" && sim_runs().lock().unwrap().get(&run_key(&msg["run_id"])).map(String::as_str) != Some(thread) {
             return Err("StopSimulation stops a run this thread started (its run_id, from RunSimulation): this one is not this thread's. The person stops any run in KiCad's Simulator".into()) }
+        // a library write this KiCad would save broken (every way an agent sends one comes through here)
+        let to = &routed;
+        crate::files::kicad::libguard::refused(|ty, msg| async move {
+            let v = if beside { ipc::kicad_ipc_beside(&self.hub, Some(thread), to, ty, msg).await? } else { ipc::kicad_ipc_in(&self.hub, Some(thread), to, ty, msg).await? };
+            Ok(edit_message(v))
+        }, ty, &msg).await?;
         let v = if beside { ipc::kicad_ipc_beside(&self.hub, Some(thread), &routed, ty, msg).await? } else { ipc::kicad_ipc_in(&self.hub, Some(thread), &routed, ty, msg).await? };
         if short == "RunSimulation" && !v["message"]["run_id"].is_null() { let mut m = sim_runs().lock().unwrap(); if m.len() > 512 { m.clear() } m.insert(run_key(&v["message"]["run_id"]), thread.to_string()); }
         // a saved document is committed straight to main
@@ -552,6 +558,7 @@ impl Agents {
         if a["check"].as_bool().unwrap_or(true) {
             for (k, doc) in [("erc", v["schematic"].as_str().map(str::to_string)), ("drc", v["board"].as_str().map(str::to_string))] {
                 let Some(doc) = doc else { continue };
+                if let Some(why) = crate::files::kicad::checkrun::refused(&self.hub, &doc).await { v[k] = json!(why); continue }
                 v[k] = match crate::files::kicad::checkrun::report_of(&self.hub, &doc).await { Some(r) => kimport::check_counts(&r), None => json!("not run (no kicad-cli, or it took longer than 90 s)") };
             }
         }
@@ -768,10 +775,12 @@ impl Agents {
     pub async fn doc_gate(&self, thread: &str, doc: &str) -> Result<(), String> {
         if crate::copy::on() || !kc::is_document(doc) { return Ok(()) }
         let pro = crate::files::kicad::ipc::known_pro(doc).await?;
-        if !pro.is_empty() && crate::files::kicad::embed::gui_route(&pro).is_some() {
-            if let Some(why) = crate::files::kicad::embed::file_edit_refused(&pro, doc) {
-                return Err(why);
-            }
+        if !pro.is_empty() {
+            let why = match crate::files::kicad::embed::gui_route(&pro) {
+                Some(_) => crate::files::kicad::embed::file_edit_refused(&pro, doc),
+                None => crate::files::kicad::embed::cannot_ask(&pro),
+            };
+            if let Some(why) = why { return Err(why) }
         }
         let name = kc::doc_lock(doc);
         match kc::write_blocked(&self.lock_get(&name).await, thread, &name, doc) { None => Ok(()), Some(why) => Err(why) }
@@ -829,7 +838,7 @@ impl Agents {
         // the documents of the project whose lock another thread holds
         let skip: Vec<String> = docs.into_iter().filter(|(_, l)| held.contains(l)).map(|(d, _)| d).collect();
         // #1188: the subject says what changed (kc::describe); the thread it came from is the body, never the subject
-        let body = design_body(th, &title, why, note);
+        let body = crate::files::others::design(&self.hub, th, &root, why, design_body(th, &title, why, note)).await;
         let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
         let me = self.clone();
         let th_s = th.to_string();

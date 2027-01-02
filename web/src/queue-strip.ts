@@ -38,6 +38,18 @@ export function queueEditText(b: QueueButton, reply: unknown): string {
   return reply && typeof reply === "object" ? str((reply as Record<string, unknown>).text) : "";
 }
 
+/** Press a row's button; the text an Edit gives back. An Edit whose answer was lost with the line (`cut`) may have taken the message out: when the
+ *  line is back (`again` reads the queue) and it does not wait there any more, its words are those the button held. */
+export async function pressQueue(b: QueueButton, press: () => Promise<unknown>, cut: (e: unknown) => boolean, again: () => Promise<unknown>): Promise<string> {
+  try {
+    return queueEditText(b, await press());
+  } catch (e) {
+    const [msg, text] = b.value.split(/\x1f([^]*)/);
+    if (!cut(e) || !queueEditText(b, { text }) || parseQueue(await again())?.rows.some((r) => r.msg === msg)) throw e;
+    return text;
+  }
+}
+
 /** A draft with an edited message put back: after what is being typed, as the desktop does (session/composer.rs q-edit). */
 export function draftWithEdit(draft: string, text: string): string {
   return draft.trim() ? `${draft}\n\n${text}` : text;

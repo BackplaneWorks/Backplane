@@ -245,7 +245,6 @@ pub(super) async fn run(
     hub: &Arc<Hub>,
     c: &mut Conn,
     p: &Value,
-    runtime: Option<&str>,
 ) -> Result<Value, Value> {
     let (text, source, pictures) = (s(p, "text"), s(p, "thread"), &p["attachments"]);
     let pics = pictures.as_array().map_or(&[][..], Vec::as_slice);
@@ -268,7 +267,7 @@ pub(super) async fn run(
     let all = catalog(hub, p);
     let m = model(&all, a.tokens[1].value).map_err(err)?;
     if !far::link(&p.id).is_empty() && !(pics.is_empty() && files.is_empty()) {
-        return Err(err("Images go to threads on this machine only."));
+        return Err(err(crate::files::attach::IMAGES_HERE));
     }
     // Refuse what can be refused before there is a thread.
     super::attachments_ok(hub, source, pics)?;
@@ -283,15 +282,10 @@ pub(super) async fn run(
     if th.is_empty() || far::link(th) != far::link(&p.id) {
         return Err(err("No thread was created."));
     }
-    // Match thread.create on data/1. Never start a turn if setting its policy failed.
-    if let Some(runtime) = runtime {
-        rpc(
-            hub,
-            c,
-            "thread.modes",
-            json!({"thread":th,"runtime":runtime}),
-        )
-        .await?;
+    // a phone's or the desktop's: the level of any new thread that names none; a turn never starts when it could not be set
+    let runtime = super::new_thread_runtime(hub);
+    if !runtime.is_empty() {
+        rpc(hub, c, "thread.modes", json!({"thread":th,"runtime":runtime})).await?;
     }
     let moved = {
         let (home, from, to, named) = (
@@ -376,7 +370,7 @@ pub(crate) fn desktop(hub: Arc<Hub>, who: &crate::api::Caller, id: Value, p: Val
     let who = c.client;
     tokio::spawn(async move {
         let out = crate::wire::beside::answered(id.clone(), async {
-            vec![match run(&hub, &mut c, &p, None).await {
+            vec![match run(&hub, &mut c, &p).await {
                 Ok(r) => json!({"t":"reply","id":id,"ok":true,"result":r}),
                 Err(e) => super::err_reply(id, e),
             }]

@@ -36,6 +36,12 @@ final class Driver {
         return "http://\(host):\(port)/#token=\(tok)"
     }
 
+    // A seeded thread can be in the Unread section or under its project.
+    var threadRows: XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format:
+            "identifier BEGINSWITH 'data.section.thread.' OR identifier BEGINSWITH 'data.thread.row.'"))
+    }
+
     func el(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
     func label(_ contains: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", contains)).firstMatch
@@ -76,6 +82,11 @@ final class Driver {
     }
     // a tap that cannot crash the test: a missing element leaves the step to fail with its screenshot and tree
     func tap(_ e: XCUIElement) { if e.waitForExistence(timeout: 4) { e.tap() } }
+    /// The page before this one: the app's own button, or the system's where the bar stands at the side (iPhone Duo).
+    func back() {
+        let own = el("data.back")
+        if own.waitForExistence(timeout: 2) { own.tap() } else { tap(app.buttons["BackButton"].firstMatch) }
+    }
 
     func type(_ e: XCUIElement, _ text: String) {
         guard e.waitForExistence(timeout: 4) else { return }

@@ -55,7 +55,7 @@ It does not see what only a running client has: the pages' own data (a board's d
 
 - Here: `scripts/e2e-sizes.sh [--quick] [--sizes ..] [--text ..] [--only ..] [--jobs N] [OUT]` (headless sway + grim here; Xvfb + i3 + lavapipe where there is no sway, as in CI). `scripts/e2e-linux.sh` runs it as its `sizes` driver (`E2E_SHORT=1` is the quick set; `NO_SIZES=1` skips it).
 - Windows, macOS: `python3 test/e2e/layout/matrix.py --platform windows|mac --client .. --hub .. --assets .. --out ..` inside the desktop session.
-- CI: `.github/workflows/e2e-sizes.yml`.
+- CI: `.github/workflows/e2e-sizes.yml`, on main every night and by hand, not for pull requests.
 - Output: `OUT/<size>-t<pct>/{shots/*.png,findings.json,audit.jsonl,client.log}`, `OUT/report.md`, `OUT/contact-<size>.png` (one sheet per size).
 
 ## The seeded bug
@@ -96,4 +96,4 @@ Output: `OUT/<size>-<orient>-f<font>/{shots,trees,findings.json}`, `OUT/report.m
 
 ### iOS
 
-`test/e2e/ios/UITests/LayoutTests.swift` (`LayoutAudit.testLayout`: home, thread, composer with the keyboard, model picker, a streaming turn, viewer, Settings, hubs, Accounts, pairing; each screen's element frames from the accessibility snapshot and a screenshot), `test/e2e/ios/layout.sh` (per simulator, orientation and Dynamic Type size: `simctl ui content_size`, the launch argument `UIPreferredContentSizeCategoryName`, `XCUIDevice.orientation`) and `layout/ios_check.py` (the judge). On the Mac, under the `mac-heavy` lock: `HUB_HOST=.. HUB_PORT=.. HUB_TOKEN_FILE=.. test/e2e/ios/layout.sh [--sims ..] [--orient ..] [--text L,XXXL,AX3]`. CI: job `ios`, one shard per simulator.
+`test/e2e/ios/UITests/LayoutTests.swift` (`LayoutAudit.testLayout`: home, thread, composer with the keyboard, model picker, a streaming turn, viewer, Settings, hubs, Accounts, pairing; each screen's element frames from the accessibility snapshot and a screenshot), `test/e2e/ios/layout.sh` (per simulator, orientation and Dynamic Type size: `simctl ui content_size`, the launch argument `UIPreferredContentSizeCategoryName`, `XCUIDevice.orientation`) and `layout/ios_check.py` (the judge). On the Mac, under the `mac-heavy` lock: `HUB_HOST=.. HUB_PORT=.. HUB_TOKEN_FILE=.. test/e2e/ios/layout.sh [--sims ..] [--orient ..] [--text L,XXXL,AX3]`. CI runs one `ios` shard per simulator. A failed XCUITest or missing Home, thread or keyboard-open composer capture fails the shard even if the remaining frames have no findings. The app controls above the keyboard are checked. Controls inside the iOS software keyboard are excluded.

@@ -41,6 +41,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "models.favorite"
         | "project.act"
         | "project.add"
+        | "project.move"
         | "push.ack"
         | "push.ack_all"
         | "push.clear"
@@ -129,6 +130,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "badge.list"
         | "bot.cat"
         | "bot.delete"
+        | "bot.mode"
         | "bots.list"
         | "presence.get"
         | "bot.tasks.get"
@@ -575,4 +577,8 @@ mod tests {
         );
     }
 
+}
+
+#[test] fn r153_move_is_an_explicit_local_activity() {
+    assert_eq!(classify("project.move", &serde_json::json!({"project":"p7","path":"/projects/new"})), Some(Policy::Activity));
 }

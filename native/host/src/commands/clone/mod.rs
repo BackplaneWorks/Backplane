@@ -436,6 +436,10 @@ fn git_cmd(url: &str) -> tokio::process::Command {
     #[cfg(test)] if let Some(s) = TEST_SSH.lock().unwrap().as_ref() { c.env("GIT_SSH_COMMAND", s); }
     if std::env::var_os("SSH_AUTH_SOCK").is_none() { if let Some(sock) = agent_socket() { c.env("SSH_AUTH_SOCK", sock); } }
     if let Some(helper) = gh::credential_helper(url) { c.arg("-c").arg(helper); }
+    // The test servers deliberately refuse requests. Even noninteractive Git Credential Manager
+    // records a provider in the user's global config on a 401, invalidating other tests' caches.
+    // The command setting also reaches every git that submodule update starts.
+    #[cfg(test)] c.args(["-c", "credential.helper="]);
     c
 }
 /// An SSH agent this hub was started without (a hub started by a service manager has no SSH_AUTH_SOCK): the desktop's usual sockets.

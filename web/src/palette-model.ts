@@ -5,7 +5,7 @@ import type { RailEntry } from "./rail";
 import type { BotItem, ProjectItem, ThreadItem } from "./sidebar";
 
 export type PaletteAction =
-  | { type: "thread"; id: string }
+  | { type: "thread"; id: string; /** the message to open it at */ msg?: string }
   | { type: "project"; id: string }
   | { type: "rail"; id: string }
   | { type: "thread-act"; action: string }
@@ -146,7 +146,8 @@ function dotClassFor(th: ThreadItem): string {
 }
 
 export function markRange(label: string, q: string): [number, number] | null {
-  const firstWord = q.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  // a phrase in quotes: its first word, without them, as the hub finds it
+  const firstWord = q.trim().replace(/^["\u201c\u201d\u201e]+|["\u201c\u201d]+$/g, "").trim().split(/\s+/)[0]?.toLowerCase() ?? "";
   if (!firstWord) return null;
   const low = label.toLowerCase();
   if (low.length !== label.length) return null;
@@ -334,7 +335,7 @@ export function buildPaletteItems(state: PaletteState, labels: PaletteLabels = D
     const { urgency, want } = urgencyOf(th);
     out.push({
       label: th.title || "Untitled thread",
-      place: th.project === "chats" ? t("chats.title", "Chats") : th.project ? (projById.get(th.project) ?? "") : "",
+      place: th.project === "chats" ? t("chats.title", "Chats") : th.bot ? (state.bots.find((b) => b.id === th.bot)?.name ?? "") : th.project ? (projById.get(th.project) ?? "") : "",
       kind: "thread",
       urgency,
       want,
@@ -366,7 +367,7 @@ export function filterPaletteItems(
   search: PaletteSearchResult | null,
   projects: ProjectItem[] = [],
   maxLocal = 10,
-  maxTotal = 14,
+  maxTotal = 30, // the ten rows and every message the hub sends (20)
 ): PaletteItem[] {
   const trimmed = q.trim();
   const empty = trimmed.length === 0;
@@ -429,6 +430,7 @@ export function filterPaletteItems(
     }
   }
 
+  const hubThreads = new Set((search?.threads ?? []).map((th) => th.id));
   const queryLow = trimmed.toLowerCase();
   const alnumQuery = !empty && isPureAsciiAlnum(queryLow);
   const kindOrder = (k: string, sc: number): number => {
@@ -447,6 +449,7 @@ export function filterPaletteItems(
       : (() => {
           const labelRank = rankLabelNorm(it.label, queryLow, alnumQuery);
           if (labelRank >= 1) return labelRank;
+          if (it.action.type === "thread" && hubThreads.has(it.action.id)) return 1; // its words stand apart in the title
           return it.place ? Math.min(1, rankLabelNorm(it.place, queryLow, alnumQuery)) : 0;
         })();
     if (score === 0) continue;
@@ -482,7 +485,7 @@ export function filterPaletteItems(
         label: m.text,
         place,
         kind: m.role === "user" ? "you said" : "agent said",
-        action: { type: "thread", id: m.thread },
+        action: { type: "thread", id: m.thread, ...(m.msg ? { msg: m.msg } : {}) },
       });
     }
   }

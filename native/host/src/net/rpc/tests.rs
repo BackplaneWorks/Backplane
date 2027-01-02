@@ -297,6 +297,12 @@ impl crate::api::FarMcp for Srv {
     let th = format!("{l}~t");
     let call = |id: u64, text: &str, msg: &str| { let (rb, hub, th) = (rb.clone(), b.hub.clone(), th.clone()); let p = json!({"thread": th, "text": text, "msg": msg}); async move { rb.call(&hub, 1, &json!(id), "turn.start", &p).await } };
     let r = call(1, "one", "m1").await; assert_eq!((r[0]["ok"].as_bool(), r[0]["result"]["held"].as_bool()), (Some(true), Some(true)), "answered at once: {r:?}");
+    // with a picture it was answered "queued" too, and arrived without it: no client may lose one that way
+    for p in [json!({"thread": th, "text": "see", "msg": "m9", "attachments": [{"id": "a1", "name": "a.png"}]}), json!({"thread": th, "text": "see", "agentText": "see\n[image: /x/a.png]", "attachments": [{"id": "a1"}]})] {
+        let r = rb.call(&b.hub, 1, &json!(9), "turn.start", &p).await; assert_eq!((r[0]["ok"].as_bool(), r[0]["error"].as_str()), (Some(false), Some("Images go to threads on this machine only.")), "{r:?}");
+        let r = rb.ask(&b.hub, 1, &json!(9), "turn.start", &p).await.unwrap(); assert_eq!(r["ok"], false, "{r}");
+    }
+    assert_eq!(out.items().len(), 1, "nothing of it is held: {:?}", out.items());
     call(2, "two", "m2").await;
     // the phones' path (data/1 asks and waits): held the same way, answered at once
     let r = rb.ask(&b.hub, 1, &json!(3), "turn.start", &json!({"thread": th, "text": "three", "msg": "m3"})).await.expect("a thread elsewhere is the router's");

@@ -2159,6 +2159,7 @@ impl Recent {
     }
     fn draw(&self, params: &Value, defer_snap: bool) -> Option<crate::presenter::Presented> {
         prof!("present.recent");
+        prof_phase!(let phase); prof_phase!(phase, "present.recent.setup");
         let plain = |v: Value| crate::presenter::Presented { value: v, snap: None, snap_bots_in_body: false, picker_agents: None, thread_entries: None, viewer_mech: None, project_page: None, usage: None };
         if params["target"]["kind"]=="bot" && params["nativeSidebar"]==json!(1) && !params["botPage"].is_object() && !text(&params["target"],"id").contains('~') { return Some(plain(json!({"stale":true}))) } // an unknown bot: STALE_VIEW
         if params["target"]["kind"]=="room" && params["nativeSidebar"]==json!(1) && !params["roomPage"].is_object() { return Some(plain(json!({"stale":true}))) } // an unknown room: STALE_VIEW
@@ -2243,7 +2244,9 @@ impl Recent {
         // on a concurrent `Mirrors::fold` write lock never extends `lock.hold.state.read` (and never stalls
         // `commit.transforms` on `state.write`). Also prepare `reg`, `here`, `reg_fp`, `marks`, and
         // `FAR_ORIGINS` outside `state.read`.
+        prof_phase!(phase, "present.recent.mirrors");
         let lock_res = m.shown(|far| {
+            prof_phase!(phase, "present.recent.marks");
             let reg = crate::net::registry::cached_arc();
             let here = m.here();
             let reg_fp = crate::net::registry::remote_fingerprint(&here);
@@ -2253,6 +2256,7 @@ impl Recent {
             SECTION_HUB.with(|h| *h.borrow_mut() = Arc::downgrade(&_hub));
             let marks: HashMap<String, Value> = far.iter().map(|(n, _)| n).chain([&here]).map(|n| (n.clone(), m.mark(n))).collect();
             policies.with_state(|st| {
+                prof_phase!(phase, "present.recent.scan");
                 let roots_key = (st.state_id.0, st.join_rev, st.projects.len());
                 let need_missing_scan = roots_due || hw_due
                     || self.cache.lock().ok().map_or(true, |c| c.warmed_roots_key != Some(roots_key));
@@ -2289,6 +2293,7 @@ impl Recent {
                     });
                 let warm_plan = (missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root);
                 let world_key = WorldKey::of(st, far, m, reg_fp);
+                prof_phase!(phase);
                 let (j_arc, cached_merged_arc, pre_merged_opt) = shared_join_and_merged(st, far, m, &reg);
                 let cached_merged_arc = Some(cached_merged_arc);
                 let env = ViewEnv {
@@ -2303,12 +2308,14 @@ impl Recent {
                     ..env
                 };
                 let res = recent_unified_with_merged_env_presented_inner(st, far, &Unified { far: &j_arc.far, marks: &marks, here: &here, rows: &j_arc.rows }, pre_merged_opt.as_deref(), params, env);
+                prof_phase!(phase, "present.recent.release");
                 drop(pre_merged_opt);
                 (res, warm_plan, (j_arc, cached_merged_arc, reg))
             })
         });
         match lock_res {
             Some((presented_opt, (missing_roots, missing_hw, all_roots, missing_skill_cwd, missing_viewer_root), (j_arc, cached_merged_arc, reg))) => {
+                prof_phase!(phase, "present.recent.warm");
                 if let Some(root) = missing_viewer_root {
                     super::viewer::warm_root_scan_async_then(root, bump_on_warm.clone());
                 }
@@ -2331,9 +2338,11 @@ impl Recent {
                         super::sections::warm_hardware_cache_async_then(all_roots, bump_on_warm.clone());
                     }
                 }
+                prof_phase!(phase, "present.recent.drop");
                 drop_arc_off_thread(Some(j_arc));
                 drop_arc_off_thread(cached_merged_arc);
                 drop_arc_off_thread(Some(reg));
+                prof_phase!(phase);
                 match presented_opt {
                     Some((mut pr, pack_plan)) => {
                         if let Some(plan) = pack_plan {
@@ -2404,10 +2413,11 @@ pub fn home_is_cloud(home_at: &str, boat: &str) -> bool {
 }
 /// The sidebar's bots: this hub's, then each shown linked machine's (`<link>~<id>`, with its machine's `mark`). The uberbot leads: this hub's own, or with
 /// none a linked machine's (`bots::api::uber_shown`, the rule `bots.list` follows), drawn in Bub's place.
-fn bots(st: &State, far: &[(String,&State)], un: &Unified, hub: &str, now: u64) -> Vec<Value> {
+fn bots(st: &State, far: &[(String,&State)], un: &Unified, c: &super::sections::Ctx) -> Vec<Value> {
+    let (hub,now)=(c.hub,c.now);
     let uber=crate::bots::api::uber_shown(&uber_in(st),&far.iter().map(|(_,f)|uber_in(f)).collect::<Vec<_>>());
-    let mut rows=bot_rows(st,hub,now,&uber,&Value::Null);
-    for (m,f) in far { rows.extend(bot_rows(f,hub,now,&uber,&un.mark(m))); }
+    let mut rows=bot_rows(st,st,c,&uber,&Value::Null);
+    for (m,f) in far { rows.extend(bot_rows(st,f,c,&uber,&un.mark(m))); }
     rows.sort_by_key(|r| !r["uber"].as_bool().unwrap_or(false)); // (stable: each machine's own order kept)
     // a home move (net/homemove.rs, the setting `home.moving`): the uberbot's own row says where it is going while it goes, and once that it did not
     // while it moves the row says working; a move that did not happen leaves the row as it was (the bot is well and where it was: the presence line
@@ -2422,7 +2432,9 @@ fn bots(st: &State, far: &[(String,&State)], un: &Unified, hub: &str, now: u64) 
     rows
 }
 /// One state's bots as sidebar rows (its own only: a mirror's bots are `<link>~<id>`, never re-listed by this hub's state)
-fn bot_rows(st: &State, hub: &str, now: u64, uber: &str, mark: &Value) -> Vec<Value> {
+/// `work`: the bot's own threads, listed under it (botwork.rs; `here` keeps the folds).
+fn bot_rows(here: &State, st: &State, c: &super::sections::Ctx, uber: &str, mark: &Value) -> Vec<Value> {
+    let (hub,now)=(c.hub,c.now);
     let far=!mark.is_null();
     let mut bots: Vec<_>=st.bots_nav.iter().filter(|(id,_)|id.contains('~')==far).collect();
     bots.sort_by(|(ia,a),(ib,b)| (**ib==uber).cmp(&(**ia==uber)).then(a.created.cmp(&b.created)).then(ia.cmp(ib))); // the uberbot leads
@@ -2438,7 +2450,7 @@ fn bot_rows(st: &State, hub: &str, now: u64, uber: &str, mark: &Value) -> Vec<Va
             else if now>t.map_or(0,|t|t.activity).saturating_add(900) { ("sleep","resting") }else{("idle","ready")};
         json!({"id":format!("{hub}|{id}"),"name":name,"title":name,"act":if b.thread.is_empty(){"remote"}else{"bot"},
             "look":b.look,"color":b.color,"mood":mood,"note":note,"about":b.about,"uber":!uber.is_empty()&&**id==uber,"sel":false,"remote":false,"peer":"","cat":format!("{}:{mood}",b.look),"key":id,"link":"",
-            "nav":if b.thread.is_empty(){format!("@remote:{id}")}else{format!("{hub}|{}",b.thread)},"mark":mark,"menu":bot_menu(id,&b.name,!far && **id!=uber)})
+            "nav":if b.thread.is_empty(){format!("@remote:{id}")}else{format!("{hub}|{}",b.thread)},"mark":mark,"menu":bot_menu(id,&b.name,!far && **id!=uber),"work":super::botwork::work(here,st,c,id,&name,mark)})
     }).collect()
 }
 /// The sidebar's rooms (permanent ones only: a bots' exchange, `RoomNav.ephemeral`, is never listed): this hub's, then each shown linked machine's (with its `mark`); a room kept on both machines (a room shared across them) is listed once, as this hub's.
@@ -2930,8 +2942,9 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
     // Skip all action dispatchers (including `onboard::act`, `swarmform::act`, `botforms::act`, `settings::act`)
     // on idle `view.update` calls (`action.is_empty()`).
     if !action.is_empty() {
-    let store_opt=SECTION_HUB.with(|h|h.borrow().upgrade().map(|hub|hub.store.clone()));
-    let dispatched=crate::session::dispatch::dispatch_with_session(&crate::session::dispatch::StoreStateFacts(st,store_opt.as_ref()),p,&session);
+    let (store_opt,far_view)=SECTION_HUB.with(|h|h.borrow().upgrade().map_or((None,None),|hub|(Some(hub.store.clone()),hub.far())));
+    let far_at=far_view.and_then(|v|far.iter().find(|(_,f)|f.threads.contains_key(thread)).map(|(_,f)|(&**f,v)));
+    let dispatched=crate::session::dispatch::dispatch_with_session(&crate::session::dispatch::StoreStateFacts{st,store:store_opt.as_ref(),far:far_at},p,&session);
     if let Some(out)=dispatched {
         session=out.session; cmds=[read_cmds.clone(),out.cmds].concat();
         if action=="select" && session["drafts"].is_object() { session["drafts"]["@ppage"]=json!(""); } // a thread opened: the project page it came from shuts
@@ -3207,12 +3220,14 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             cmds.push(json!({"type":"send","hub":hub,"text":json!({"id":rid,"m":"bots.task","p":q}).to_string()}));
             session["rid"]=json!(rid+1);
         },
-        "mem-forget"|"recall-toggle"|"routine-toggle"|"routine-run"|"routine-again"|"routine-delete" if bot_page.is_object() => {
+        "mem-forget"|"recall-toggle"|"bot-mode"|"routine-toggle"|"routine-run"|"routine-again"|"routine-delete" if bot_page.is_object() => {
             let bot=text(&p["target"],"id"); let rid=session["rid"].as_u64().unwrap_or(0);
             let row=bot_page["routines"].as_array().and_then(|rs|rs.iter().find(|r|text(r,"id")==value));
             let (m,q)=match (action,row) {
                 ("mem-forget",_)=>("bots.forget",json!({"bot":bot,"key":value})),
                 // Settings' infinite context switch (bots/recall): "on" or "off"
+                // Settings' Long work: "coordinator" (threads of its own) or "worker" (its chat), bots/own.rs
+                ("bot-mode",_)=>("bots.edit",json!({"bot":bot,"mode":if value=="worker" {"worker"} else {"coordinator"}})),
                 ("recall-toggle",_)=>("bots.edit",json!({"bot":bot,"recall":if value=="off" {"off"} else {"on"}})),
                 ("routine-toggle",Some(r))=>("bots.routine",json!({"bot":bot,"routine":value,"name":text(r,"name"),"prompt":text(r,"prompt"),"on":r["on"]!=json!(true),"keep":true})),
                 ("routine-again",_) if bot_page["routines"].as_array().is_some_and(|rs|rs.iter().any(|r|r["again"]==value))=>{
@@ -3392,7 +3407,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             crate::session::pages::dv_sync(&crate::session::dispatch::StateFacts(tst), hub, &mut session, &mut cmds);
         }
         // Fab.sync & Gerbers sync for non-chat threads
-        let is_chat = st.threads.get(thread).is_some_and(|t| t.project == sidebar::CHATS);
+        let is_chat = st.threads.get(thread).is_some_and(|t| t.project == sidebar::CHATS || crate::bots::own::owned(&t.project));
         if !is_chat {
             crate::session::dispatch::fab_tail(&crate::session::dispatch::StateFacts(st), hub, &mut session, &mut cmds);
             super::viewer::sync_gerbers(tst, hub, &mut session, &mut cmds);
@@ -3449,6 +3464,13 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
     if shown_thread.is_object() {
         if p["client"]["kind"] == "desktop" && !thread.contains('~') && !thread.is_empty() {
             shown_thread["dragRoot"] = json!(super::viewer::root_of(tst, thread));
+        }
+        if !thread.contains('~') {
+            let pid = text(&shown_thread["project"], "id");
+            if !matches!(pid, "" | "scratch" | "chats") && !crate::copy::on()
+                && st.projects.get(pid).is_some_and(|p| !p.removed && crate::data::folder_gone_cached(&p.root, true)) {
+                shown_thread["project"]["gone"] = json!(true);
+            }
         }
         if let Some(m)=header_mark(far,tst,un) { shown_thread["mark"]=m; }
         // the switch in Settings is this machine's: a linked one's mirror has none
@@ -4425,7 +4447,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
             sm.insert("legacy".into(), Value::Array(vec![]));
             sm.insert("thread".into(), shown_thread);
             sm.insert("rooms".into(), rooms_shown);
-            sm.insert("bots".into(), Value::Array({ prof!("present.unified.bots"); bots(st, far, un, hub, opts.now) }));
+            sm.insert("bots".into(), Value::Array({ prof!("present.unified.bots"); { let open=super::sections::opened(&session); bots(st, far, un, &super::sections::Ctx{ hub,now:opts.now,query:&query,open:&open,selected:side_sel }) } }));
             sm.insert("theme".into(), Value::String(setting(st, "ui.theme").into()));
             sm.insert("notifySound".into(), Value::Bool(crate::push::sound_on(st.settings.get(crate::push::SOUND).map(String::as_str))));
         sm.insert("notifySoundVolume".into(), Value::from(crate::push::sound_volume(st.settings.get(crate::push::SOUND_VOLUME).map(String::as_str))));
@@ -4476,7 +4498,7 @@ fn recent_unified_with_merged_env_presented_inner<'a>(st: &'a State,far: &[(Stri
           if !query.is_empty() {
               let ql = query.to_lowercase();
               if let Some(arr) = shown["bots"].as_array_mut() {
-                  arr.retain(|r| r["name"].as_str().unwrap_or("").to_lowercase().contains(&ql) || r["note"].as_str().unwrap_or("").to_lowercase().contains(&ql));
+                  arr.retain(|r| !r["work"].is_null() || r["name"].as_str().unwrap_or("").to_lowercase().contains(&ql) || r["note"].as_str().unwrap_or("").to_lowercase().contains(&ql));
               }
           }
           let chats_key = if query.is_empty() && env.cache.is_some() {
@@ -5546,7 +5568,7 @@ mod selected_thread_tests {
                     projs_v1.push(v);
                 }
             }
-            let bots_v = Value::Array(bots(&st, &far_vec, &un, "h1", now_s));
+            let bots_v = Value::Array(bots(&st, &far_vec, &un, &sc));
             let side_tabs_v = super::super::sections::tabs_for(&st, &sec0, 0);
             let older_v = json!({"count": plan.older_count(), "open": false});
             let pages_v = json!([{"version":1,"hub":"h1","projects":{"offset":0,"total":106},"active":null,"legacy":null}]);

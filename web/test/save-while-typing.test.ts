@@ -279,6 +279,7 @@ describe("files-explorer saveDoc while typing, switching tabs, double Ctrl+S, re
         }
         if (m === "files.load") {
           const f = disk.get(p.path)!;
+          if (!f) throw new Error("no such file");
           if (p.sha && p.sha === f.sha) return { unchanged: true, sha: f.sha };
           return { sha: f.sha, text: f.text, size: f.text.length, binary: false, truncated: false };
         }
@@ -323,6 +324,51 @@ describe("files-explorer saveDoc while typing, switching tabs, double Ctrl+S, re
     };
     return { dom, stage, disk, pendingSaves, fakeEd, commitNextSave, cleanup };
   }
+
+  test("a save after deletion offers to recreate the file and checks again before writing", async () => {
+    const env = setup({ "a.ts": { text: "first", sha: "old" } });
+    try {
+      await flush();
+      const ed = env.fakeEd.latest();
+      ed.type("mine");
+      ed.triggerSave();
+      env.disk.delete("a.ts");
+      env.pendingSaves.shift()!.resolve({ conflict: true, sha: "" });
+      await flush();
+      const bar = env.stage.querySelector(".bp-fx-conflict")!;
+      expect(bar.hidden).toBe(false);
+      expect(bar.querySelector(".bp-fx-cfmsg")!.textContent).toContain("a.ts");
+      expect(ed.handle.dirty()).toBe(true);
+      expect(env.pendingSaves).toHaveLength(0);
+      bar.querySelector("button")!.click();
+      expect(env.pendingSaves[0].base).toBe("");
+      expect(env.pendingSaves[0].text).toBe("mine");
+      env.pendingSaves.shift()!.resolve({ conflict: true, sha: "returned" });
+      await flush();
+      expect(bar.querySelectorAll("button").map(b => b.textContent)).toContain("Compare");
+      expect(ed.handle.dirty()).toBe(true);
+    } finally { env.cleanup(); }
+  });
+
+  test("a failed Reload explains why the old edits are still there", async () => {
+    const env = setup({ "a.ts": { text: "first", sha: "old" } });
+    try {
+      await flush();
+      const ed = env.fakeEd.latest();
+      ed.type("mine");
+      ed.triggerSave();
+      env.commitNextSave("conflict");
+      await flush();
+      env.disk.delete("a.ts");
+      const bar = env.stage.querySelector(".bp-fx-conflict")!;
+      bar.querySelectorAll("button").find(b => b.textContent === "Reload")!.click();
+      await flush();
+      expect(env.stage.querySelector(".bp-fx-toast")!.textContent).toContain("no such file");
+      expect(bar.hidden).toBe(false);
+      expect(ed.handle.text()).toBe("mine");
+      expect(ed.handle.dirty()).toBe(true);
+    } finally { env.cleanup(); }
+  });
 
   test("typing during an in-flight save keeps dirty=true, Save enabled, beforeunload active, and blocks 3s poller overwrite", async () => {
     const env = setup({ "a.ts": { text: "v0", sha: "sha-0" } });

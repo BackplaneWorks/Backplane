@@ -652,10 +652,22 @@ async fn a_file_that_changed_or_went_while_the_program_was_closed_is_named() {
     let (ok, v) = r.call("execute", json!({"command":"solid.box"})).await; assert!(ok && bp(&v)["saved"] == f, "{v}");
 }
 
+#[test]
+fn both_mcp_modes_require_explicit_folders() {
+    for mode in [client::Mode::Headless, client::Mode::Bridged { port: 5000, token: "test".into() }] {
+        let mut spawn = client::Spawn { program: "solidcraft-cli".into(), mode, allow: vec![], env: vec![] };
+        assert!(client::args(&spawn).contains(&"--require-allow-path".to_string()));
+        spawn.allow = vec!["project".into(), "session".into()];
+        let args = client::args(&spawn);
+        assert!(args.ends_with(&["--require-allow-path".into(), "--allow-path".into(), "project".into(), "--allow-path".into(), "session".into()]));
+        assert!(!args.iter().any(|arg| arg == "--allow-any-path"));
+    }
+}
+
 #[tokio::test]
 async fn a_program_that_does_not_end_by_itself_is_killed() {
     let r = rig(); std::fs::write(r.state.join("stay"), "").unwrap();
-    let c = client::Client::start(&client::Spawn { program: (r.seam.cli)().unwrap(), mode: client::Mode::Headless, allow: vec![], env: vec![] }, Duration::from_secs(10)).await.unwrap();
+    let c = client::Client::start(&client::Spawn { program: (r.seam.cli)().unwrap(), mode: client::Mode::Headless, allow: vec![r.root.clone()], env: vec![] }, Duration::from_secs(10)).await.unwrap();
     let t = Instant::now(); c.close(Duration::from_millis(300)).await; assert!(t.elapsed() < Duration::from_secs(5)); assert!(!c.alive() && r.log().ends_with("ended\n"));
 }
 

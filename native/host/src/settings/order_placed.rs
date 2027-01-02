@@ -37,7 +37,7 @@ pub fn applies(m: &Value) -> bool { !assembled(m).is_empty() }
 
 /// The board file a part of the manifest is made from: the project's only one; else the one its Gerbers are named after (KiCad puts the
 /// board's name first), and of several of that name the one beside the part's fab file. None: the project has no KiCad board.
-fn board_of(root: &Path, order: &Path, p: &Value) -> Result<Option<PathBuf>, String> {
+pub(super) fn board_of(root: &Path, order: &Path, p: &Value) -> Result<Option<PathBuf>, String> {
     let all: Vec<String> = crate::files::kicad::boards::pick(&crate::files::kicad::boards::find(root), "").into_iter().filter(|b| b.ends_with(".kicad_pcb")).collect();
     if all.len() < 2 { return Ok(all.first().map(|b| root.join(b))) }
     let split = |b: &str| { let (d, f) = b.rsplit_once('/').unwrap_or(("", b)); (d.to_string(), f.trim_end_matches(".kicad_pcb").to_string()) };
@@ -164,6 +164,7 @@ pub fn check_with(cli: &str, limit: Duration, home: &Path, root: &Path, order: &
     let said = check(root, order, m, &mut |args, file| {
         if let Some(e) = &late { return Err(e.clone()) }
         if cli.is_empty() { return Err("there is no kicad-cli to export with".into()) }
+        if let Some(why) = crate::files::kicad::deeplayers::args_refused(cli, &[file]) { return Err(why) }
         std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
         let out = tmp.join("out.csv"); let _ = std::fs::remove_file(&out);
         let mut c = crate::proc::std_cmd(crate::proc::Kind::Local, cli); c.args(args).arg("-o").arg(&out).arg(file);

@@ -6,6 +6,8 @@ The GPUI viewers (Board, Schematic, 3D, Mech) stay for quick looks, for remote h
 
 The experimental Backplane-eCAD editor runs inside the desktop process. Closing Backplane with unsaved KiCad edits lists the affected files and offers **Save all**, **Discard** or **Cancel**. Automatic restarts wait until the edits are saved or discarded.
 
+Desktop and hub reach the open editor over sockets in `backplane-blood`, a folder of this user alone (`native/ecad_socket.rs`): in `$XDG_RUNTIME_DIR` on Linux, in the system's folder for the user (`getconf DARWIN_USER_DIR`) on macOS, where `XDG_RUNTIME_DIR` is not read. Windows has no such socket yet. When macOS has no usable folder, or something else is at the socket's place, agents' edits are refused with the reason, because nobody can tell whether the person has unsaved edits.
+
 Status: built for Linux (X11 and XWayland), KiCad 10.0 and Backplane KiCad 10.99.0-bp.8; tested by test/kicad_embed (docs/kicad-embed-e2e.md). Windows and macOS are not yet built (see the platform table); FreeCAD is not yet built.
 
 ## What the person sees
@@ -302,7 +304,7 @@ What did not come for free, and so is the fork's job:
 
 ## SolidCraft (desktop CAD pane)
 
-Backplane embeds **SolidCraft** (`v0.78.0`, pure-Rust parametric CAD, Apache-2.0/MIT) for all desktop `mech` / CAD viewing and parametric editing (`.sc`, `.solidcraft`, `.step`, `.stp`, `.stpz`, `.stepz`, `.step.gz`, `.stp.gz`, `.stpx`, `.osd`, `.iges`, `.igs`, `.stl`, `.3mf`, `.obj`, `.glb`). Mobile (iOS/Android) and Web keep their existing 3D mesh/STEP viewers (with `.sc` designs optionally converted via `solidcraft-cli` when available).
+Backplane embeds **SolidCraft** (`v0.79.0`, pure-Rust parametric CAD, Apache-2.0/MIT) for all desktop `mech` / CAD viewing and parametric editing (`.sc`, `.solidcraft`, `.step`, `.stp`, `.stpz`, `.stepz`, `.step.gz`, `.stp.gz`, `.stpx`, `.osd`, `.iges`, `.igs`, `.stl`, `.3mf`, `.obj`, `.glb`). Mobile (iOS/Android) and Web keep their existing 3D mesh/STEP viewers (with `.sc` designs optionally converted via `solidcraft-cli` when available).
 
 - **Hub session (`native/host/src/solidcraft/embed.rs`):** One GUI process per project root (`editor.solidcraft.<digest(root)>`), launched via `proc.rs` with `--control <port> --new-instance` and hub-owned token (`SOLIDCRAFT_CONTROL_TOKEN`), isolated `SOLIDCRAFT_CONTROL_DIR`, `SOLIDCRAFT_SETTINGS_DIR`, `XDG_DATA_HOME`, `SOLIDCRAFT_NO_TELEMETRY=1`, and `SOLIDCRAFT_UPDATE_CHECK=0`. First launch seeds `app.ron` (`ask_import_options: false`, telemetry/update/promo UI off) so STEP/CAD files open directly without blocking modals. SolidCraft's Flatpak is started through `solidcraft/flatpak.rs`, as is every other start of SolidCraft: `flatpak run` on X11 with the folders it needs, the token in the environment only, and its whole process group signalled and waited for. Its window says pid 2 (its number in the sandbox), so the client asks the X server for the real one (`viewers/native_child/sandbox.rs`).
 - **Desktop adoption (`native/gpui/src/viewers/solidcraft_pane.rs`):** GPUI adopts the X11 toplevel by `_NET_WM_PID` into a 24-bit `native_child` container (matching `kicad_pane.rs`), keeping up to 3 containers across tab switches (`detach {keep: true}` parks the session and reclaims after 10 minutes idle) with zero respawn on file switches (`engine.execute {command: "doc.open"}`) and SHAPE cutouts for overlays.

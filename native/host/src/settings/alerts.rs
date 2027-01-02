@@ -75,8 +75,8 @@ pub fn phone_body(kind: &str, text: &str, last: &str) -> String {
     let line: String = last.trim().lines().next().unwrap_or("").trim().chars().take(180).collect();
     if line.is_empty() { "Finished".into() } else { line }
 }
-/// Desk.lead: the desk used last.
-pub fn lead(desks: &[(u64, Look)]) -> Option<u64> { desks.iter().fold(None::<(u64, u64)>, |best, (c, l)| match best { Some((_, at)) if l.at <= at => best, _ => Some((*c, l.at)) }).map(|(c, _)| c) }
+/// Desk.lead: the desk used last (ignoring mobile clients so a phone never steals desktop notifications).
+pub fn lead(desks: &[(u64, Look)]) -> Option<u64> { desks.iter().filter(|(_, l)| l.is_desk()).fold(None::<(u64, u64)>, |best, (c, l)| match best { Some((_, at)) if l.at <= at => best, _ => Some((*c, l.at)) }).map(|(c, _)| c) }
 /// Alert.holds: kinds a watching desk holds.
 pub fn holds(kind: &str) -> bool { matches!(kind, "ask" | "done" | "fail" | "merged") }
 /// Full parse of `kind\tkey\tsettled\tstamp\ttext`, preserving `stamp` so distinct turns on the same thread get distinct deterministic IDs while replays share the same ID.
@@ -291,8 +291,8 @@ impl RpcHandler for DeskRpc {
 
 struct Alerts(Arc<Desks>);
 impl Observer for Alerts {
-    fn committed(&self, hub: &Arc<Hub>, events: &[Value], _first: u32) {
-        for e in events {
+    fn committed(&self, hub: &Arc<Hub>, events: &[Value], first: u32) {
+        for (e, line) in events.iter().zip(first as usize..) {
             // a need answered: the desk that was told about it closes its notification
             if e["$"] == "AskOpened" { if let (Some(id), Some(th)) = (e["id"].as_str(), e["thread"].as_str()) { self.0.needs.lock().unwrap().opened(id, th); } continue }
             if e["$"] == "AskClosed" { if let Some((th, c, key)) = e["id"].as_str().and_then(|id| self.0.needs.lock().unwrap().closed(id)) { hub.push(c, clear_frame(&th, &key)); } continue }
@@ -348,7 +348,7 @@ impl Observer for Alerts {
                 let title = if title.is_empty() { "Backplane".to_string() } else { title };
                 // Bot.backend: a bot's turn that was not the person's (a restart's wake, a report, another bot, a routine, a webhook) alerts no one by its end; the bot
                 // tells the person through notify_person, which orders its own push
-                if kind == "done" && crate::data::bot_chat(&thread) { if crate::present::thread::last_input_backend(&hub.tail(&thread, 48).await) { return } }
+                if kind == "done" && crate::data::bot_chat(&thread) { if crate::data::bot_turn_before(&hub, &thread, line).await.backend { return } }
                 let text_body = body(&kind, &text);
                 let ask = if kind == "ask" { desks.needs.lock().unwrap().ask_of(&thread) } else { String::new() };
                 let now = now_ms() / 1000;
@@ -450,5 +450,12 @@ mod tests {
             assert_eq!(hub.setting("autosettle.read.t1").await.unwrap_or_default() == format!("a{i}-4"), read, "{what}");
             assert_eq!(marks(), before + read as usize, "{what}: one line for the turn at most");
         }
+    }
+
+    #[test] fn lead_ignores_mobile_clients_so_a_phone_cannot_steal_desktop_notices() {
+        let desk = Look { thread: "t1".into(), focused: true, at: 100, active_at: 100, kind: "desktop".into() };
+        let phone = Look { thread: "t2".into(), focused: true, at: 200, active_at: 200, kind: "mobile".into() };
+        assert_eq!(lead(&[(1, desk.clone()), (2, phone.clone())]), Some(1));
+        assert_eq!(lead(&[(2, phone)]), None);
     }
 }

@@ -4,7 +4,7 @@
 //! | provider | modes | mechanism | cost |
 //! |---|---|---|---|
 //! | claude   | fast on Fable 5.2, Mythos 5.2, Opus 5.5, Opus 5, Opus 4.8 (Claude Code's fast mode, code.claude.com/docs/en/fast-mode) | `--settings {"fastMode":true}`; its result says `fast_mode_state` | ×2 (usage credits) |
-//! | codex    | the tiers its account's catalog lists per model (`~/.codex/models_cache.json` `additional_speed_tiers`: fast; ultrafast on GPT-6 Astra and GPT-6.1 Sol where the plan has it) | `-c service_tier="fast"` / `"ultrafast"` | fast ×2.5, ultrafast ×8 of the plan's limits |
+//! | codex    | the tiers its account's catalog lists per model (`~/.codex/models_cache.json` `additional_speed_tiers`: fast; ultrafast on GPT-6 Astra and GPT-6.1 Sol where the plan has it) | `-c service_tier=fast` / `ultrafast` / `default`; a resumed conversation keeps the tier it has, so one whose speed changed is forked (providers/codex_tier.rs) | fast ×2.5, ultrafast ×8 of the plan's limits |
 //! | grok     | fast where `grok models` lists `<model>-build-fast` (Grok 4.7 Fast: "the same model served on faster infrastructure") | that model | ×2 |
 //! | opencode | fast where `opencode models` lists `<model>-fast` (models.dev's Fast mode, OpenAI's priority tier) | that model | priority rate |
 //! | omp      | fast on anthropic/ models Claude runs fast and on openai/ and openai-codex/ models; ultrafast on their GPT-6 Astra and GPT-6.1 Sol | `--service-tier priority` / `ultrafast` | as Claude / Codex |
@@ -51,8 +51,11 @@ pub fn variant(info: &Value, provider: &str, model: &str) -> Option<String> {
     let tries: &[&str] = match provider { "grok" => &["-build-fast", "-fast"], "opencode" => &["-fast"], _ => &[] };
     tries.iter().map(|t| format!("{model}{t}")).find(|v| has(v))
 }
+/// A model with both modes for tests of a whole turn: the models info in force is the process's, and other tests read it.
+#[cfg(test)] pub const TEST_MODEL: &str = "gpt-speed-3930";
 /// The modes past Normal one model takes, before the default's rule.
 fn own(info: &Value, provider: &str, model: &str) -> Vec<&'static str> {
+    #[cfg(test)] if model == TEST_MODEL { return MODES.to_vec() }
     match provider {
         "claude" => if claude_fast(resolved(info, provider, model)) { vec!["fast"] } else { vec![] },
         "codex" => { let got = &info["about"]["codex"]["speeds"][model];
@@ -104,10 +107,12 @@ pub fn detents(info: &Value, provider: &str, model: &str, want: &str) -> Vec<Val
 #[derive(Debug, Default, PartialEq)]
 pub struct How { pub model: Option<String>, pub args: Vec<String> }
 pub fn how(info: &Value, provider: &str, model: &str, mode: &str) -> How {
+    // said every time, as Claude's is: Codex's own saved `/fast` never makes a Normal thread fast
+    if mode.is_empty() && provider == "codex" && !takes(info, provider, model).is_empty() { return How { model: None, args: vec!["-c".into(), "service_tier=default".into()] } }
     if mode.is_empty() { return How::default() }
     match provider {
         // the tier and its feature flag ("Set service_tier = \"fast\" and [features].fast_mode = true"; ultrafast_mode is UltraFast's)
-        "codex" => How { model: None, args: vec!["-c".into(), format!("features.{mode}_mode=true"), "-c".into(), format!("service_tier=\"{mode}\"")] },
+        "codex" => How { model: None, args: vec!["-c".into(), format!("features.{mode}_mode=true"), "-c".into(), format!("service_tier={mode}")] },
         "grok" | "opencode" => How { model: variant(info, provider, model), args: vec![] },
         "omp" => How { model: None, args: vec!["--service-tier".into(), if mode == "fast" { "priority".into() } else { mode.into() }] },
         _ => How::default(), // claude: rules::claude_args writes its fastMode setting
@@ -156,11 +161,12 @@ mod tests {
     }
     #[test] fn each_provider_gets_the_mode_its_own_way() {
         let i = info();
-        assert_eq!(how(&i, "codex", "gpt-6.1-sol", "ultrafast").args, ["-c", "features.ultrafast_mode=true", "-c", "service_tier=\"ultrafast\""]);
+        assert_eq!(how(&i, "codex", "gpt-6.1-sol", "ultrafast").args, ["-c", "features.ultrafast_mode=true", "-c", "service_tier=ultrafast"]);
         assert_eq!(how(&i, "grok", "grok-4.7", "fast").model.as_deref(), Some("grok-4.7-build-fast"));
         assert_eq!(how(&i, "opencode", "openai/gpt-5", "fast").model.as_deref(), Some("openai/gpt-5-fast"));
         assert_eq!(how(&i, "omp", "openai/gpt-6.1-sol", "fast").args, ["--service-tier", "priority"]);
-        assert_eq!(how(&i, "codex", "gpt-6.1-sol", ""), How::default(), "Normal adds nothing");
+        assert_eq!(how(&i, "codex", "gpt-6.1-sol", "").args, ["-c", "service_tier=default"]); assert_eq!(how(&i, "codex", "gpt-unlisted", ""), How::default(), "no dial, nothing said");
+        assert_eq!(how(&i, "omp", "openai/gpt-6.1-sol", ""), How::default(), "Normal adds nothing");
         assert_eq!(claude_settings("fast"), r#"{"fastMode":true}"#); assert_eq!(claude_settings(""), r#"{"fastMode":false}"#);
     }
     #[test] fn claude_opus_5_6_versioned_labels_resolve_fast_mode() {

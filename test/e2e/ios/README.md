@@ -2,7 +2,7 @@
 
 The 12 gate journeys (`../journeys.json`, same ids) on the iOS simulator with **real taps, typing and a real pasteboard paste**: an XCUITest
 bundle (`E2E.xcodeproj`, `UITests/`) drives the installed app (`dev.backplane.gpui`) by bundle id through accessibility identifiers
-(`thread.row.*`, `thread.composer`, `thread.send`, `viewer.open`, `viewer.choice.*`, `pair.address`, ...). Screen recording is `simctl io recordVideo`.
+(`data.section.thread.*`, `data.thread.row.*`, `thread.composer`, `thread.send`, `viewer.open`, `viewer.choice.*`, `pair.address`, ...). Screen recording is `simctl io recordVideo`.
 
 - `run.sh JOURNEY...|all` (Mac, under the `mac-heavy` lock): env `HUB_HOST HUB_PORT HUB_TOKEN_FILE SIM_UDID OUT`, optional `HUB_CTL LONG_SECS APP`.
   Writes `$OUT/<journey>.{json,mp4}`, per-step screenshots, `<journey>.xcresult`, `<journey>.assert.txt` (the XCTest failure text),
@@ -11,7 +11,7 @@ bundle (`E2E.xcodeproj`, `UITests/`) drives the installed app (`dev.backplane.gp
   token to the Mac, runs `run.sh`, brings the results back to `build/gpui/results/ios/e2e/`, stops the fixture by its pid and deletes its folder.
   Start it with `work_run {lock: "mac-heavy"}`.
 - `scripts/mobile/ios-stack-check.sh <Backplane.app>` (Mac, and the `ios` job of ci.yml): no hub and no taps. It launches the app fresh and with the made-up
-  thread of `stack/open-thread.json` open from last time, and fails when the app dies or uses more than 640 of the main thread's 1024 KB. Simulator builds are
+  thread of `stack/open-thread.json` open from last time, then backgrounds and resumes that process. Missing main-actor heartbeats, a failed restore, a crash or more than 640 KB of the main thread’s 1024 KB fails the check. Simulator builds are
   linked with that size (a phone's; the simulator's own is 8 MB), so every journey here runs on a phone's stack too.
 - A step in the result json: `{do, tap_epoch_ms, tap_ms, result_ms, ok}`; `metrics.video_start_epoch_ms` is taken right before recording starts, so
   `lib/video-frames.mjs` can find the first changed frame after each tap in the mp4.

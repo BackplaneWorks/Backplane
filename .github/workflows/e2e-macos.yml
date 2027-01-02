@@ -50,10 +50,12 @@ permissions:
   actions: read
 jobs:
   probe:
-    if: inputs.jobs == 'probe' || inputs.jobs == 'all'
-    runs-on: macos-latest
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'probe' || inputs.jobs == 'all')
+    runs-on: [self-hosted, macos, arm64, backplane]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: what the runner allows
         run: |
           set +e
@@ -62,7 +64,7 @@ jobs:
           mkdir -p out; screencapture -x out/probe.png; ls -l out/probe.png; sips -g pixelWidth -g pixelHeight out/probe.png
           osascript -e 'tell application "System Events" to get name of every process whose background only is false' 
           osascript -e 'tell application "System Events" to keystroke "a"' ; echo "keystroke rc=$?"
-          brew list --versions cliclick || brew install cliclick; cliclick p; echo "cliclick rc=$?"
+          command -v cliclick; cliclick p; echo "cliclick rc=$?"
           cliclick m:200,200 w:200 p; echo "cliclick move rc=$?"
           osascript -e 'tell application "Finder" to get bounds of window of desktop'
           python3 -c "import Quartz; print('quartz ok')" 2>&1 | tail -1
@@ -75,21 +77,19 @@ jobs:
   kicad-pane:
     # KiCad in the pane on macOS, the whole path: hub and client from this checkout, a Backplane KiCad with embed-macos from a fork CI
     # run (test/kicad_embed/mac_pane_e2e.py). Not in all.
-    if: inputs.jobs == 'kicad-pane'
-    runs-on: macos-15
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'kicad-pane')
+    runs-on: [self-hosted, macos, arm64, backplane]
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
         with:
           workspaces: |
             native/host
             native/gpui
-          shared-key: e2e-macos
-          save-if: ${{ github.ref == 'refs/heads/main' }}   # only main writes (branches read main's): the repo's 10 GB cache was evicting the release's (docs/release-retro-0.16.0.md)
+          nextest: false
       - name: the runtime, from the fork's macOS CI run
         env:
           GH_TOKEN: ${{ github.token }}
@@ -142,15 +142,14 @@ jobs:
           (cd native/host && cargo build --release --bin backplane-hub) & a=$!
           (cd native/gpui && cargo build --release) & b=$!
           wait $a; ra=$?; wait $b; rb=$?; [ $ra = 0 ] && [ $rb = 0 ]
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with: { python-version: '3.12' }
+      - uses: ./.github/actions/python
+        with: { packages: pyobjc-framework-Quartz pyobjc-framework-Cocoa }
       - name: KiCad in the pane
         env:
           MAC_MODE: ${{ inputs.mac_mode }}
           BS_PROBE: ${{ inputs.bs_probe }}
         run: |
           set -o pipefail; mkdir -p out
-          python -m pip install --quiet pyobjc-framework-Quartz pyobjc-framework-Cocoa
           for kv in ${{ inputs.pane_env }}; do export "$kv"; done
           [ "$MAC_MODE" != front ] || export ZTRACE=1
           python test/kicad_embed/mac_pane_e2e.py "$PWD/native/gpui/target/release/backplane-gpui" "$PWD/native/host/target/release/backplane-hub" "$PWD/assets" "$RT" "$PWD/out/pane" 2>&1 | tee out/pane.txt
@@ -163,11 +162,13 @@ jobs:
     # install does (SHA256SUMS, plain tar, no quarantine, minOs), an agent's kicad_ipc through a hub built from this checkout, Open in KiCad
     # as its own window and the detached-KiCad warning (test/e2e/mac-kicad-runtime.mjs), and checks and exports through its kicad-cli
     # (test/e2e/cad-rows.mjs). Not in all.
-    if: inputs.jobs == 'kicad-runtime'
-    runs-on: macos-15
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'kicad-runtime')
+    runs-on: [self-hosted, macos, arm64, backplane]
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24 }
       - name: the release package, fetched and checked as the hub's install does
@@ -195,12 +196,11 @@ jobs:
           node test/e2e/mac-kicad-install.mjs "$HUB" "$RUNNER_TEMP/ki" 2>&1 | tee out/install.txt
           R=$(grep '^RT=' out/install.txt | tail -1 | cut -d= -f2-); [ -n "$R" ]
           echo "RT=$R" >> "$GITHUB_ENV"; echo "KV=$(basename "$R")" >> "$GITHUB_ENV"
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with: { python-version: '3.12' }
+      - uses: ./.github/actions/python
+        with: { packages: pyobjc-framework-Quartz pyobjc-framework-Cocoa }
       - name: agent edits, Open in KiCad, the detached-KiCad warning; checks and exports
         run: |
           set -o pipefail
-          python -m pip install --quiet pyobjc-framework-Quartz
           ok=0
           EXPECT_VERSION="$KV" node test/e2e/mac-kicad-runtime.mjs "$HUB" "$RT" 3890 "$RUNNER_TEMP/kr" 2>&1 | tee out/kicad-runtime.txt || ok=1
           KICAD_CLI="$RT/bin/kicad-cli" node test/e2e/cad-rows.mjs "$HUB" "$PWD/out/cad" 3870 2>&1 | tee out/cad-rows.txt || ok=1
@@ -212,15 +212,17 @@ jobs:
 
   kicad-proto:
     # KiCad in the pane on macOS, option (b) measured before it is built: test/kicad_embed/mac/proto/run.sh
-    if: inputs.jobs == 'kicad-proto'
-    runs-on: macos-15
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'kicad-proto')
+    runs-on: [self-hosted, macos, arm64, backplane]
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: tracking lag and stacking, timer and display link
         run: |
           sw_vers; system_profiler SPDisplaysDataType | grep -iE "resolution|refresh|display type" | head
-          brew list --versions cliclick || brew install cliclick
+          command -v cliclick
           sh test/kicad_embed/mac/proto/run.sh "$RUNNER_TEMP/proto"
           python3 test/kicad_embed/mac/proto/analyze.py "$RUNNER_TEMP"/proto/samples.*.csv | tee "$RUNNER_TEMP/proto/summary.txt"
           head -5 "$RUNNER_TEMP"/proto/*.err || true
@@ -229,20 +231,18 @@ jobs:
         with: { name: kicad-proto, path: "${{ runner.temp }}/proto/*.[ctope][sxunr][vtgr]" }
 
   build:
-    if: inputs.jobs == 'build'
-    runs-on: macos-latest
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'build')
+    runs-on: [self-hosted, macos, arm64, backplane]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
         with:
           workspaces: |
             native/host
             native/gpui
-          shared-key: e2e-macos
-          save-if: ${{ github.ref == 'refs/heads/main' }}   # only main writes (branches read main's): the repo's 10 GB cache was evicting the release's (docs/release-retro-0.16.0.md)
+          nextest: false
       - name: build the darwin-arm64 hub and client
         run: |
           export BACKPLANE_COMMIT=$(git rev-parse --short HEAD)
@@ -256,10 +256,12 @@ jobs:
 
   hub:
     # the macOS hub rows against the hub of the installed release archive
-    if: inputs.jobs == 'hub' || inputs.jobs == 'all'
-    runs-on: macos-latest
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'hub' || inputs.jobs == 'all')
+    runs-on: [self-hosted, macos, arm64, backplane]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with: { node-version: 24 }
       - name: install the release archive with its own installer
@@ -268,8 +270,8 @@ jobs:
         run: test/e2e/mac-install-archive.sh ${{ inputs.archive_run }} ${{ inputs.archive_tag }}
       - name: FreeCAD and KiCad
         run: |
-          brew install --cask freecad || echo "FreeCAD did not install (a download error)"
-          brew install --cask kicad || echo "KiCad did not install (a download error)"
+          [ -d /Applications/FreeCAD.app ] || echo "no FreeCAD on this machine"
+          [ -e /opt/homebrew/bin/kicad-cli ] || [ -d /Applications/KiCad ] || echo "no KiCad on this machine"
       - name: macOS hub rows
         run: |
           set -o pipefail; mkdir -p out
@@ -289,18 +291,20 @@ jobs:
         with: { name: hub-rows, path: out, include-hidden-files: true }
 
   client:
-    if: inputs.jobs == 'client' || inputs.jobs == 'all'
-    runs-on: macos-latest
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'client' || inputs.jobs == 'all')
+    runs-on: [self-hosted, macos, arm64, backplane]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: install the release archive with its own installer
         env:
           GH_TOKEN: ${{ github.token }}
         run: test/e2e/mac-install-archive.sh ${{ inputs.archive_run }} ${{ inputs.archive_tag }}
       - name: input and screenshot tools, FreeCAD
         run: |
-          brew install cliclick
-          brew install --cask freecad || echo "FreeCAD did not install (a download error): the Mech viewer row will say so"   # the Mech viewer asks the hub for FreeCAD
+          command -v cliclick   # the machine has it (docs/ci.md): a job installs nothing outside its checkout
+          [ -d /Applications/FreeCAD.app ] || echo "no FreeCAD on this machine: the Mech viewer row will say so"   # the Mech viewer asks the hub for FreeCAD
           python3 -m venv .venv && .venv/bin/pip install -q pillow pyobjc-framework-Quartz cbor2
       - name: client rows, from the installed archive
         run: |
@@ -316,10 +320,12 @@ jobs:
 
   browser:
     # the embedded Chromium in the installed archive's client: the Browser tab shows the page inside the window and the agent's preview_* tools drive it
-    if: inputs.jobs == 'browser' || inputs.jobs == 'all'
-    runs-on: macos-latest
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'browser' || inputs.jobs == 'all')
+    runs-on: [self-hosted, macos, arm64, backplane]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: install the release archive with its own installer
         env:
           GH_TOKEN: ${{ github.token }}
@@ -336,23 +342,22 @@ jobs:
   browser-src:
     # the same proof with the client built from this checkout (hub and browser helper from the archive_run's darwin archive): Chromium's log and the
     # helper processes seen while it runs are kept
-    if: inputs.jobs == 'browser-src'
-    runs-on: macos-latest
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'browser-src')
+    runs-on: [self-hosted, macos, arm64, backplane]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
         with:
-          workspaces: native/gpui
-          shared-key: e2e-macos-cef
-          save-if: ${{ github.ref == 'refs/heads/main' }}   # only main writes (branches read main's): the repo's 10 GB cache was evicting the release's (docs/release-retro-0.16.0.md)
+          workspaces: |
+            native/gpui
+          nextest: false
       - name: build the client with cef, its framework and helper apps
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          command -v ninja >/dev/null || brew install ninja
+          command -v ninja
           (cd native/gpui && cargo build --release --features cef)
           mkdir -p dist; cp native/gpui/target/release/backplane-gpui dist/
           fw=$(find native/gpui/target/release/build -path '*cef-dll-sys*' -type d -name 'Chromium Embedded Framework.framework' -prune | head -1)
@@ -376,20 +381,18 @@ jobs:
 
   client-src:
     # the same client rows, from a build of this checkout (hub, client and the browser helper from source), for a tree newer than the last release archive
-    if: inputs.jobs == 'client-src'
-    runs-on: macos-latest
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'client-src')
+    runs-on: [self-hosted, macos, arm64, backplane]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
         with:
           workspaces: |
             native/host
             native/gpui
-          shared-key: e2e-macos
-          save-if: ${{ github.ref == 'refs/heads/main' }}   # only main writes (branches read main's): the repo's 10 GB cache was evicting the release's (docs/release-retro-0.16.0.md)
+          nextest: false
       - name: build the hub and the client, take the browser helper from the archive
         env:
           GH_TOKEN: ${{ github.token }}
@@ -404,8 +407,8 @@ jobs:
           scripts/stage-assets.sh assets dist; echo "$BACKPLANE_COMMIT" > dist/COMMIT; ls -l dist
       - name: input and screenshot tools, FreeCAD
         run: |
-          brew install cliclick
-          brew install --cask freecad || echo "FreeCAD did not install (a download error): the Mech viewer row will say so"
+          command -v cliclick   # the machine has it (docs/ci.md): a job installs nothing outside its checkout
+          [ -d /Applications/FreeCAD.app ] || echo "no FreeCAD on this machine: the Mech viewer row will say so"
           python3 -m venv .venv && .venv/bin/pip install -q pillow pyobjc-framework-Quartz cbor2
       - name: client rows, from this checkout's build
         run: |
@@ -422,10 +425,12 @@ jobs:
 
   pairing:
     # the pairing lane's gpui.sh with the hub of the installed archive and the GPUI client on the same runner, over loopback: one machine, no network crossed
-    if: inputs.jobs == 'pairing' || inputs.jobs == 'all'
-    runs-on: macos-latest
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'pairing' || inputs.jobs == 'all')
+    runs-on: [self-hosted, macos, arm64, backplane]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: install the release archive with its own installer
         env:
           GH_TOKEN: ${{ github.token }}
@@ -451,20 +456,18 @@ jobs:
         with: { name: pairing, path: out }
   pairing-src:
     # the pairing lane's gpui.sh with the hub of the installed archive and the GPUI client on the same runner, over loopback: one machine, no network crossed
-    if: inputs.jobs == 'pairing-src'
-    runs-on: macos-latest
+    if: github.repository == 'BackplaneWorks/Backplane' && github.ref == 'refs/heads/main' && (inputs.jobs == 'pairing-src')
+    runs-on: [self-hosted, macos, arm64, backplane]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          toolchain: stable
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
         with:
           workspaces: |
             native/host
             native/gpui
-          shared-key: e2e-macos
-          save-if: ${{ github.ref == 'refs/heads/main' }}   # only main writes (branches read main's): the repo's 10 GB cache was evicting the release's (docs/release-retro-0.16.0.md)
+          nextest: false
       - name: build the hub and the client from this checkout (no release archive to install)
         run: |
           export BACKPLANE_COMMIT=$(git rev-parse --short HEAD)

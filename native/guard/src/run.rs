@@ -377,6 +377,7 @@ impl Guard {
         self.stable = false; self.hub_pid = 0; self.set("starting");
         let mut child = match self.spawn() { Ok(c) => c, Err(e) => return e };
         self.hub_pid = child.id(); self.pin(); self.publish();
+        let mut warned_current = false;
         let (t0, mut ready_at, mut misses, mut last_probe, mut last_said) = (Instant::now(), None::<u64>, 0u32, Instant::now(), String::new());
         let start_awake = sys::awake_s();
         // the start's progress on the suspend-excluding awake clock (`sys::awake_s`): both the phase file's age by the wall clock
@@ -442,10 +443,26 @@ impl Guard {
                         let body = serde_json::from_str::<Value>(&said).unwrap_or(Value::Null);
                         let busy = plan::holds_proof(&body);
                         if busy { ready_at = Some(now_awake); }
+                        let was_stable = self.stable;
                         if plan::proven(well, &body, self.stable, now_awake.saturating_sub(at), self.tm.stable) { self.stable = true; self.hist.retain(|f| f.kind != plan::FailKind::External); self.d.add_good(&self.build); self.pin(); say(&format!("{} started cleanly", Self::short(&self.build))); let tried = self.probation.take().is_some();
                             // CURRENT is the build whose app opens, and the window moves to it: after a way back it named the build left for good
                             if tried { self.drop_kept(); if let Some(b) = &self.b { b.refresh_guard(&self.build); } }
-                            if std::mem::take(&mut self.moved) || tried { if let Some(b) = &self.b { b.publish(&self.build); } } self.publish(); }
+                            self.moved |= tried;
+                        }
+                        // A scanner may briefly hold CURRENT. Retry only on healthy probes of a proven build.
+                        if self.stable && well && self.moved {
+                            if let Some(b) = &self.b {
+                                match b.publish(&self.build) {
+                                    Ok(()) => self.moved = false,
+                                    Err(e) if !warned_current => {
+                                        say(&format!("could not update CURRENT to {}: {e}. Will retry.", self.build));
+                                        warned_current = true;
+                                    }
+                                    Err(_) => {}
+                                }
+                            }
+                        }
+                        if !was_stable && self.stable { self.publish(); }
                     }
                 }
             }

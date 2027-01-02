@@ -12,7 +12,7 @@ pub mod search;
 pub mod slash_args;
 pub mod msgdel;
 pub mod index;
-#[allow(dead_code)] pub mod composer;
+#[allow(dead_code)] pub mod composer; pub mod resend;
 #[allow(dead_code)] pub mod dispatch;
 #[allow(dead_code)] pub mod patch;
 #[allow(dead_code)] pub mod select;
@@ -1902,15 +1902,17 @@ impl Hub {
 
     /// Whether the newest input older than `page` started a backend turn (`thread::input_backend`): a page that begins inside such a turn hides its replies too.
     pub(crate) async fn backend_before(&self, far: Option<&std::sync::Arc<dyn crate::api::FarView>>, thread: &str, page: &crate::model::Page) -> bool {
-        let Some(oldest) = page.rows.iter().map(|r| r.ord).min() else { return false };
-        let older = match far {
-            Some(f) => f.page(thread, oldest, 32).map(|p| p.rows),
-            None => self.page(thread, oldest, 32).await.ok().map(|p| p.rows),
+        let Some(from) = page.rows.iter().min_by_key(|r| r.ord).map(|r| crate::model::Ent { seq: r.seq as u32, ord: r.ord as u32 }) else { return false };
+        let turn = match far {
+            Some(f) => crate::present::thread::turn_of(&crate::present::thread::back_to_input(thread, from, |e| f.page(thread, e.ord as u64, 32).map(|p| p.rows).unwrap_or_default())),
+            None => crate::data::bot_turn_before(self, thread, (from.seq as usize).saturating_sub(1)).await,
         };
-        let mut rows = older.unwrap_or_default();
-        rows.retain(|r| r.thread == thread);
-        rows.sort_by(|a, b| b.seq.cmp(&a.seq));
-        crate::present::thread::last_input_backend(&rows)
+        crate::present::thread::backend_at(turn, thread, &page.rows)
+    }
+    /// The page a desktop is given before `before`, and whether it begins in a backend turn
+    #[cfg(test)]
+    pub(crate) async fn bot_page(&self, thread: &str, before: u64) -> Option<(Arc<Value>, bool)> {
+        self.window_for(&json!({"target":{"kind":"thread","id":thread}}), before, Some(thread)).await.map(|w| (w.page_source.load(), w.bb))
     }
     async fn window_for(&self, p: &Value, before: u64, thread: Option<&str>) -> Option<WindowForOut> {
         let t = p.get("target")?;
@@ -2130,10 +2132,12 @@ impl Hub {
         let mut req_map = Map::with_capacity(3);
         req_map.insert("target".into(), t.clone());
         if let Some(a) = p.get("anchor") { req_map.insert("anchor".into(), a.clone()); }
+        let (hub, rt) = (self.arc(), tokio::runtime::Handle::current());
         let win_fut = tokio::task::spawn_blocking(prof_carry!(move || {
             let (resolved, picks) = ents_snap.pick(32);
+            let oldest = picks.picks.iter().min_by_key(|e| e.ord).copied();
             let older_p = if bot {
-                picks.picks.iter().min_by_key(|e| e.ord).copied().map(|oldest| resolved.page_picks_before_ent(oldest, 32))
+                oldest.map(|oldest| resolved.page_picks_before_ent(oldest, 32))
             } else {
                 None
             };
@@ -2156,12 +2160,18 @@ impl Hub {
                     };
                     older_rows.retain(|r| r.thread == thread_owned);
                     older_rows.sort_by(|a, b| b.seq.cmp(&a.seq));
-                    let bb = crate::present::thread::last_input_backend(&older_rows);
+                    let bb = match oldest.filter(|_| !crate::present::thread::names_turn(&older_rows)) {
+                        // the turn began above these: as far back as it takes (this thread is one that may block)
+                        Some(from) => rt.block_on(crate::data::bot_turn_before(&hub, &thread_owned, (from.seq as usize).saturating_sub(1))),
+                        None => crate::present::thread::turn_of(&older_rows),
+                    };
+                    let bb = crate::present::thread::backend_at(bb, &thread_owned, &page.rows);
                     (page, bb)
                 }
                 _ => {
                     let page = crate::model::Model::hydrate_page(&store, picks).ok()?;
-                    (page, false)
+                    let bb = bot && crate::present::thread::backend_at(crate::present::thread::turn_of(&[]), &thread_owned, &page.rows); // the thread begins here
+                    (page, bb)
                 }
             };
             req_map.insert("backendBefore".into(), json!(bb));

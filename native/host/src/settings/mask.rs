@@ -37,6 +37,10 @@ pub fn retire(v: &str) { push_retired(&RETIRED, v); }
 /// A hub-owned token (e.g. MCP OAuth access/refresh token) was rotated or removed: kept in its own ring so it never evicts a person's retired secrets.
 pub fn retire_hub(v: &str) { push_retired(&RETIRED_HUB, v); }
 
+/// For tests: a secret of the vault that is gone, with the masks already on.
+#[cfg(test)]
+pub(crate) fn retire_now(v: &str) { retire(v); rebuild(); }
+
 /// For tests: as in a new process.
 #[cfg(test)]
 pub(crate) fn forget_retired() {

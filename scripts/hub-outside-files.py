@@ -88,7 +88,8 @@ def outside_files(ROOT, crate="native/host"):
         for p in built: keep(p, f, True)
         for p in joins: keep(p, f, False)
     try:
-        for p in PATH_DEP.findall(open(os.path.join(HOST, "Cargo.toml")).read()): keep(os.path.normpath(os.path.join(HOST, p)), os.path.join(HOST, "Cargo.toml"), True)
+        with open(os.path.join(HOST, "Cargo.toml"), encoding="utf-8") as f: manifest = f.read()
+        for p in PATH_DEP.findall(manifest): keep(os.path.normpath(os.path.join(HOST, p)), os.path.join(HOST, "Cargo.toml"), True)
     except OSError: pass
     return sorted(outside), sorted(missing)
 

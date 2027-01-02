@@ -1,4 +1,4 @@
-import { isImeEvent, pathIcon, trapDialog } from "./dom";
+import { isImeEvent, isMac, pathIcon, shortcutKey, trapDialog } from "./dom";
 import { mediaCopyButton } from "./media-copy";
 import { preparePicture } from "./image-upload";
 import { pictureKey, type PictureUpload } from "./picture-uploads";
@@ -6,6 +6,7 @@ import { sameParts, sameWords } from "./sent-once";
 import {matchesKey} from "./keybinds";
 import type { DraftStore } from "./drafts";
 import { draftWithEdit } from "./queue-strip";
+import { BoxUndo } from "./box-undo";
 import { imageTokens, discardImages, insertImage } from "./image-tokens";
 // Composer matching GPUI native-chat.png:
 // Tall bordered input box ("Ask anything: @bot, >thread, ~machine, %project, #room, $skill, /btw"),
@@ -22,6 +23,7 @@ import {
   applyFavoriteKeysToSnapshot,
   applyRuntimeToSnapshot,
   buildPickerViewModel,
+  matchesModelQuery,
   normalizeFavKey,
   normalizeFavKeys,
   parsePickerResponse,
@@ -29,13 +31,13 @@ import {
   type PickerSnapshot,
 } from "./model-picker-model";
 import type { PlanModeInfo } from "./sidebar";
-import {
-  renderUsagePopover,
-  type UsageActId,
-  type UsageCombo,
-  type UsagePayload,
-} from "./usage-popover";
+import { chunk, chunkFailed } from "./lazy-chunk";
+import type { renderUsagePopover, UsageActId, UsageCombo, UsagePayload } from "./usage-popover";
+import { LazyFavoriteMenu } from "./favorite-models-lazy";
 import { makeProviderMarkSvg, providerBadge } from "./provider-mark";
+import { deckFits, fetchDeck } from "./model-deck-lazy";
+import type { DeckPick, ModelDeck } from "./model-deck";
+import type { DeckSheet } from "./model-deck-sheet";
 
 /** Local time until the hub-selected allowance window resets, rounded up to the minute. */
 export function chipResetTime(at: number, now: number): string {
@@ -105,6 +107,8 @@ export interface ComposerCallbacks {
   ) => void;
   /** A picture is in the box, or was taken out of it. */
   onPicture?: (picture: PendingAttachment, here: boolean) => void;
+  /** What is attached to the draft now. */
+  onAttachments?: (all: readonly PendingAttachment[]) => void;
   onRunCommand: (
     text: string,
     attachments: PendingAttachment[],
@@ -124,6 +128,10 @@ export interface ComposerCallbacks {
   reconcilePickerSnapshot?: (snap: PickerSnapshot) => PickerSnapshot;
   onSelectModel?: (provider: string, model: string) => Promise<void> | void;
   onSelectEffort?: (effort: string) => Promise<void> | void;
+  /** The phone's picker: one agent's list of an older hub, and a whole draft set at once (rejects when the hub refuses it). */
+  onLoadAgentModels?: (provider: string) => Promise<unknown>;
+  onSetModel?: (deck: ModelDeck, to: DeckPick) => Promise<void>;
+  isRunning?: () => boolean;
   onSelectPermission?: (runtime: string) => Promise<void> | void;
   onToggleFavorite?: (provider: string, model: string, on: boolean) => Promise<string[] | null | void> | void;
   getFavoriteModels?: () => string[];
@@ -132,6 +140,32 @@ export interface ComposerCallbacks {
   onBudgetAction?: (action: string, value: string) => void;
   onQuotaAction?: (action: string) => void;
   onDraftChange?: (text: string) => void;
+  /** The open thread is on a linked machine: files stay on this one. */
+  filesStay?: () => boolean;
+}
+
+/** "High": a level's word in the page's language. "" is the model's own: auto, or default where the model has an "auto" of its own. */
+function effortWord(value: string, fallback: string, hasExplicitAuto = false): string {
+  const key = value === "" ? (hasExplicitAuto ? "default" : "auto") : value.toLowerCase();
+  let text: string;
+  switch (key) {
+    case "default": text = t("model.level.default", "default"); break;
+    case "auto": text = t("model.level.auto", "auto"); break;
+    case "off": text = t("model.level.off", "off"); break;
+    case "none": text = t("model.level.none", "none"); break;
+    case "minimal": text = t("model.level.minimal", "minimal"); break;
+    case "low": text = t("model.level.low", "low"); break;
+    case "medium": text = t("model.level.medium", "medium"); break;
+    case "high": text = t("model.level.high", "high"); break;
+    case "xhigh":
+      text = getLocale() === "en" ? t("ios.effort.xhigh", "Extra high") : t("model.level.xhigh", "xhigh");
+      break;
+    case "max": text = t("model.level.max", "max"); break;
+    case "ultra": text = t("model.level.ultra", "ultra"); break;
+    case "persistent": text = t("model.level.persistent", "persistent"); break;
+    default: text = (fallback || key).replace(/[_-]+/g, " "); break;
+  }
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -186,6 +220,7 @@ export class ComposerView {
   private planBarEl: HTMLElement;
   private fileInput: HTMLInputElement;
   private textarea: HTMLTextAreaElement;
+  private undo = new BoxUndo();
   private composing = false;
   private afterCompose: (() => void)[] = [];
   private composeTimer: number | null = null;
@@ -194,6 +229,7 @@ export class ComposerView {
   private memoryFill: HTMLElement;
   private memoryText: HTMLElement;
   private modelBtn: HTMLButtonElement;
+  private favoriteMenu: LazyFavoriteMenu;
   private providerMarkEl: HTMLElement;
   private modelTextEl: HTMLElement;
   private modelChip = "default";
@@ -211,6 +247,9 @@ export class ComposerView {
   private modelPickerSnap: PickerSnapshot | null = null;
   private modelPickerContext = "";
   private modelPickerGen = 0;
+  /** The phone's picker while it is open. */
+  private deck: DeckSheet | null = null;
+  private deckGen = 0;
   private modelPickerQuery = "";
   private modelPickerFocusIdx = -1;
   private usageBtn: HTMLButtonElement;
@@ -327,6 +366,22 @@ export class ComposerView {
     modelChevron.textContent = "▾";
     modelWrap.append(this.providerMarkEl, this.modelTextEl, modelChevron);
     modelWrap.addEventListener("click", () => { void this.toggleModelPicker(); });
+    // held instead of tapped: the favorites, under the same finger
+    this.favoriteMenu = new LazyFavoriteMenu(modelWrap, {
+      listed: () => this.modelPickerSnap,
+      load: () => this.reloadModelPicker(true),
+      opening: () => { this.closeModelPicker(); this.closePopup(); },
+      pick: (provider, model) => { void this.cb.onSelectModel?.(provider, model); },
+      full: () => { if (!this.modelPickerOpen) void this.toggleModelPicker(); },
+      failed: (why) => this.showError(why || t("gpui.no.models", "No models")),
+      mark: (provider) => this.renderProviderGlyph(provider),
+      star: () => makeStarIcon(false),
+      trs,
+      words: {
+        get title() { return t("gpui.picker.favorites", "Favorites"); },
+        get none() { return t("model.favorites.none", "No favorites yet: star models in the picker"); },
+      },
+    });
 
     this.modelPickerEl = document.createElement("div");
     this.modelPickerEl.className = "bp-model-picker bp-hidden";
@@ -529,12 +584,24 @@ export class ComposerView {
     this.textarea.addEventListener("paste", (e) => {
       const data = e.clipboardData, files = Array.from(data?.files ?? []);
       // text with a file this box cannot take (another program's own format of it) is pasted as text
-      if (!files.length || (data?.getData("text/plain") && !files.some(canAttach))) return;
+      if (!files.length || (data?.getData("text/plain") && (this.cb.filesStay?.() || !files.some(canAttach)))) return;
       e.preventDefault();
       this.addFiles(files);
     });
 
-    this.textarea.addEventListener("input", () => {
+    this.textarea.addEventListener("beforeinput", (e) => {
+      const { selectionStart, selectionEnd } = this.textarea;
+      this.undo.at = /Backward$/.test(e.inputType) ? selectionEnd : selectionStart;
+      // the browser's own Undo and Redo (its menu, a phone's shake)
+      if (/^history/.test(e.inputType) && e.cancelable) {
+        e.preventDefault();
+        this.stepBack(e.inputType === "historyRedo");
+      }
+    });
+
+    this.textarea.addEventListener("input", (e) => {
+      const { inputType, isComposing } = e as InputEvent;
+      if (!isComposing) this.undo.note(this.textarea.value, this.textarea.selectionStart, inputType === "insertText" ? "type" : /^deleteContent/.test(inputType) ? "delete" : "");
       this.autoGrow();
       this.clearError();
       this.updatePopups();
@@ -563,7 +630,10 @@ export class ComposerView {
       this.composing = false;
       this.flushAfterComposition();
     };
-    this.textarea.addEventListener("compositionend", endCompose);
+    this.textarea.addEventListener("compositionend", () => {
+      this.undo.note(this.textarea.value, this.textarea.selectionStart);
+      endCompose();
+    });
     this.textarea.addEventListener("blur", endCompose);
 
     this.textarea.addEventListener("keydown", (e) => this.onKey(e));
@@ -571,6 +641,12 @@ export class ComposerView {
 
   private onKey(e: KeyboardEvent): void {
     if (isImeEvent(e)) return;
+    const key = shortcutKey(e);
+    if ((isMac ? e.metaKey : e.ctrlKey) && !e.altKey && (key === "z" || (key === "y" && !isMac && !e.shiftKey))) {
+      e.preventDefault();
+      this.stepBack(key === "y" || e.shiftKey);
+      return;
+    }
     if (e.key === "Escape" && (this.mentionItems.length || findTriggerAtCaret(this.textarea.value, this.textarea.selectionStart))) {
       e.preventDefault();
       this.dismissPopup();
@@ -609,6 +685,14 @@ export class ComposerView {
       e.preventDefault();
       this.submit();
     }
+  }
+
+  private stepBack(redo: boolean): void {
+    const to = this.enabled && this.undo.step(redo);
+    if (!to) return;
+    this.closePopup();
+    this.textarea.blur(); // focused anew it scrolls to the caret
+    this.writeEdit(to);
   }
 
   public setCommands(cmds: SlashCommand[]): void {
@@ -720,6 +804,13 @@ export class ComposerView {
     }
   }
 
+  /** The panel's own code (usage-popover.ts), a chunk: fetched once the page is idle, or by the first press. */
+  private loadUsage = chunk<{ renderUsagePopover: typeof renderUsagePopover }>("usage-popover.js");
+
+  public prefetchUsage(): void {
+    void this.loadUsage().catch(() => {});
+  }
+
   private async toggleUsagePopover(): Promise<void> {
     if (this.usagePopoverOpen) {
       this.closeUsagePopover();
@@ -731,6 +822,10 @@ export class ComposerView {
     this.usagePopoverEl.classList.remove("bp-hidden");
     this.releaseUsageTrap?.();
     this.releaseUsageTrap = trapDialog(this.usagePopoverEl, { modal: false, label: t("usage.title", "Usage"), onEscape: () => this.closeUsagePopover() });
+    await this.fillUsagePopover();
+  }
+
+  private async fillUsagePopover(): Promise<void> {
     this.usagePopoverEl.replaceChildren();
     const loading = document.createElement("div");
     loading.className = "bp-usage-sect bp-usage-empty";
@@ -738,14 +833,18 @@ export class ComposerView {
     this.usagePopoverEl.appendChild(loading);
 
     const seq = ++this.usageReqSeq;
-    let res: { usage?: UsagePayload | null; combo?: UsageCombo | null } | null = null;
-    try {
-      res = (await this.cb.onFetchUsage?.()) ?? null;
-    } catch {
-      res = null;
-    }
+    let wrong: unknown;
+    const [res, mod] = await Promise.all([
+      Promise.resolve(this.cb.onFetchUsage?.()).catch(() => null) as Promise<{ usage?: UsagePayload | null; combo?: UsageCombo | null } | null | undefined>,
+      this.loadUsage().catch((e: unknown) => { wrong = e; return null; }),
+    ]);
     if (seq !== this.usageReqSeq || !this.usagePopoverOpen) return;
-    renderUsagePopover(this.usagePopoverEl, res?.usage ?? null, res?.combo ?? null, {
+    if (!mod) {
+      // the hub answered and still the code did not come: only a fresh page has it
+      chunkFailed(this.usagePopoverEl, Boolean(res) || wrong instanceof SyntaxError, () => { void this.fillUsagePopover(); });
+      return;
+    }
+    mod.renderUsagePopover(this.usagePopoverEl, res?.usage ?? null, res?.combo ?? null, {
       onClose: () => this.closeUsagePopover(),
       onAction: (act) => {
         if (act === "model") {
@@ -907,6 +1006,7 @@ export class ComposerView {
     }
     this.planChipBtn.disabled = !enabled;
     this.planBarEl.querySelectorAll<HTMLButtonElement>(".bp-plan-scope-btn").forEach((b) => { b.disabled = !enabled; });
+    if (this.deck && this.stopBtn.classList.contains("bp-hidden") === running) this.deck.refresh(); // a turn began or ended: whether another agent can be set
     this.stopBtn.classList.toggle("bp-hidden", !running);
   }
 
@@ -956,10 +1056,14 @@ export class ComposerView {
   public setPickerContext(contextKey: string): void {
     if (contextKey === this.modelPickerContext) return;
     this.modelPickerContext = contextKey;
+    this.deckGen++;
+    this.deck?.close(); // its draft was for the thread before
+    this.favoriteMenu.close();
     this.invalidateModelPicker();
   }
 
   public invalidateModelPicker(): void {
+    this.deck?.refresh();
     this.modelPickerSnap = null;
     this.modelPickerGen++;
     if (this.modelPickerOpen) {
@@ -985,6 +1089,7 @@ export class ComposerView {
 
   /** Re-fetch authoritative picker state in the background without flashing a loading placeholder. */
   public refreshModelPicker(): void {
+    this.deck?.refresh();
     if (!this.modelPickerOpen) return;
     void this.reloadModelPicker();
   }
@@ -996,6 +1101,7 @@ export class ComposerView {
       return;
     }
     this.closePopup();
+    if (this.cb.onSetModel && this.modelPickerContext && deckFits() && await this.openDeck()) return;
     this.modelPickerOpen = true;
     this.modelPickerQuery = "";
     this.modelPickerFocusIdx = -1;
@@ -1012,13 +1118,36 @@ export class ComposerView {
     await this.reloadModelPicker();
   }
 
+  /** The sheet for a phone (model-deck-sheet.ts); false when its chunk did not come: the list at the composer then. */
+  private async openDeck(): Promise<boolean> {
+    if (this.deck) return true;
+    const gen = ++this.deckGen;
+    const mod = await fetchDeck().catch(() => null);
+    if (gen !== this.deckGen) return true; // pressed again, or another thread meanwhile
+    if (!mod) return false;
+    this.modelBtn.setAttribute("aria-expanded", "true");
+    this.deck = new mod.DeckSheet({
+      load: async (provider) => (provider ? this.cb.onLoadAgentModels?.(provider) : this.cb.onLoadModelPicker?.()),
+      set: async (deck, to) => { await this.cb.onSetModel!(deck, to); },
+      star: async (provider, model, on) => { await this.cb.onToggleFavorite?.(provider, model, on); },
+      running: () => this.cb.isRunning?.() ?? false,
+      closed: () => { this.deck = null; this.modelBtn.setAttribute("aria-expanded", "false"); },
+      t, trs, level: effortWord, starIcon: makeStarIcon,
+      mark: (provider) => this.renderProviderGlyph(provider),
+      agentName: (provider) => providerBadge(provider).title,
+      matches: matchesModelQuery, trap: trapDialog,
+    }, null);
+    return true;
+  }
+
   /** The picker grows upwards from the composer: no higher than the room under the top bar, or its search box is cut off in a low window. */
   private fitModelPicker(): void {
     const from = this.modelPickerEl.parentElement?.getBoundingClientRect().top ?? 0;
     this.modelPickerEl.style.maxHeight = `min(440px, 68vh, ${Math.max(150, Math.floor(from) - 48)}px)`;
   }
 
-  private async reloadModelPicker(): Promise<void> {
+  /** `tell`: a list that could not be had is an error for the caller too; without it the one before is kept in silence. */
+  private async reloadModelPicker(tell = false): Promise<void> {
     if (!this.cb.onLoadModelPicker) {
       this.modelPickerLoading = false;
       this.renderModelPicker(true);
@@ -1032,8 +1161,9 @@ export class ComposerView {
       if (gen !== this.modelPickerGen || ctx !== this.modelPickerContext) return;
       const parsed = parsePickerResponse(raw, this.cb.getFavoriteModels?.() ?? []);
       this.modelPickerSnap = this.cb.reconcilePickerSnapshot ? this.cb.reconcilePickerSnapshot(parsed) : parsed;
-    } catch {
+    } catch (err) {
       // keep prior snapshot if reload failed
+      if (tell) throw err;
     } finally {
       if (gen === this.modelPickerGen) {
         this.modelPickerLoading = false;
@@ -1270,34 +1400,12 @@ export class ComposerView {
       lbl.textContent = t("model.col.effort", "Effort");
       effFrag.appendChild(lbl);
       const hasExplicitAuto = vm.efforts.some((e) => e.value === "auto");
-      const labelForEffort = (value: string, fallback: string): string => {
-        const key = value === "" ? (hasExplicitAuto ? "default" : "auto") : value.toLowerCase();
-        let text: string;
-        switch (key) {
-          case "default": text = t("model.level.default", "default"); break;
-          case "auto": text = t("model.level.auto", "auto"); break;
-          case "off": text = t("model.level.off", "off"); break;
-          case "none": text = t("model.level.none", "none"); break;
-          case "minimal": text = t("model.level.minimal", "minimal"); break;
-          case "low": text = t("model.level.low", "low"); break;
-          case "medium": text = t("model.level.medium", "medium"); break;
-          case "high": text = t("model.level.high", "high"); break;
-          case "xhigh":
-            text = getLocale() === "en" ? t("ios.effort.xhigh", "Extra high") : t("model.level.xhigh", "xhigh");
-            break;
-          case "max": text = t("model.level.max", "max"); break;
-          case "ultra": text = t("model.level.ultra", "ultra"); break;
-          case "persistent": text = t("model.level.persistent", "persistent"); break;
-          default: text = (fallback || key).replace(/[_-]+/g, " "); break;
-        }
-        return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
-      };
       for (const ef of vm.efforts) {
         const b = document.createElement("button");
         b.type = "button";
         b.className = "bp-mp-effort" + (ef.on ? " active" : "");
         b.disabled = !ef.ok;
-        b.textContent = labelForEffort(ef.value, ef.label);
+        b.textContent = effortWord(ef.value, ef.label, hasExplicitAuto);
         const tip = !ef.ok && ef.why ? trs(ef.why) : (ef.note ? trs(ef.note) : "");
         if (tip) b.title = tip;
         b.addEventListener("click", () => {
@@ -1377,6 +1485,9 @@ export class ComposerView {
     }
   }
 
+  /** Being worked on in a way another tab's text must not touch. */
+  public busy(): boolean { return this.isComposingActive() || this.attachments.length > 0; }
+
   private isComposingActive(): boolean {
     if (!this.composing || this.textarea.disabled || this.textarea.hidden) return false;
     if (typeof this.textarea.closest === "function" && this.textarea.closest(".bp-hidden")) return false;
@@ -1408,11 +1519,24 @@ export class ComposerView {
   public setDraft(text: string, focus = true, notify = true): void {
     this.composing = false;
     this.closePopup();
+    this.undo.at = this.textarea.selectionStart;
     this.textarea.value = text;
+    // put in for the person at work here it can be undone; a thread opened or a message sent begins anew
+    if (focus) this.undo.note(text, text.length);
+    else this.undo.clear(text);
     this.autoGrow();
     if (notify) this.cb.onDraftChange?.(this.textarea.value);
     if (focus) this.textarea.focus();
     this.flushAfterComposition();
+  }
+
+  /** The draft with the words said so far: one step to undo, the caret after them. */
+  public dictate(text: string, caret: number): void {
+    this.undo.at = this.textarea.selectionStart;
+    this.undo.note(text, caret, "say");
+    this.setDraft(text);
+    this.textarea.setSelectionRange(caret, caret);
+    this.undo.at = caret;
   }
 
   public applyIntentEdit(text: string): void { this.restoreDraftIfEmpty(text); }
@@ -1442,6 +1566,7 @@ export class ComposerView {
     if (here) {
       this.setAttachments([...current, ...held]);
       this.setDraft(next, focus);
+      this.undo.clear(next); // its pictures came back with it
     } else {
       drafts.set(thread, next);
       drafts.setAttachments(thread, [...current, ...held]);
@@ -1501,7 +1626,9 @@ export class ComposerView {
 
   public prependDraft(prefix: string): void {
     const cur = this.textarea.value;
+    this.undo.at = this.textarea.selectionStart;
     this.textarea.value = cur ? `${prefix}\n${cur}` : prefix;
+    this.undo.note(this.textarea.value, this.textarea.value.length);
     this.autoGrow();
     this.cb.onDraftChange?.(this.textarea.value);
     this.textarea.focus();
@@ -1706,8 +1833,10 @@ export class ComposerView {
   }
 
   private writeEdit(edit: { text: string; caret: number }): void {
+    this.undo.at = this.textarea.selectionStart;
     this.textarea.value = edit.text;
     this.textarea.selectionStart = this.textarea.selectionEnd = edit.caret;
+    this.undo.note(edit.text, edit.caret);
     this.autoGrow();
     this.cb.onDraftChange?.(edit.text);
     this.textarea.focus();
@@ -1723,18 +1852,25 @@ export class ComposerView {
     });
     this.closePopup();
     this.writeEdit(discardImages(this.getDraft(), this.getCaret(), count, removed));
+    this.undo.clear(this.getDraft()); // a mark never comes back without its picture
     this.renderAttachments();
   }
 
   private addFiles(files: File[]): void {
     if (!this.enabled) return;
     this.clearError();
+    if (files.length && this.cb.filesStay?.()) {
+      this.showError(files.every((f) => f.type.startsWith("image/")) ? "Images go to threads on this machine only." : "Files go to threads on this machine only.");
+      return;
+    }
     const refused = files.filter((f) => !canAttach(f)).map((f) => f.type && f.name ? `${f.name} (${f.type})` : f.name || f.type).join(", ");
     const said = refused ? [t("web.composer.unsupported", "Unsupported media type: {type}", { type: refused })] : [];
+    const empty: string[] = [];
     for (const file of files) {
       const isVid = isAllowedVideo(file);
       const isPdf = !isVid && isAllowedPdfFile(file);
       if (!canAttach(file)) continue;
+      if (!file.size) { empty.push(file.name); continue; }
       if (this.attachments.length >= MAX_ATTACHMENTS) {
         const limit = document.createElement("div");
         limit.className = "bp-editor-notice bp-limit-notice";
@@ -1780,10 +1916,12 @@ export class ComposerView {
       this.attachments.push(image);
       this.closePopup();
       this.writeEdit(insertImage(this.getDraft(), this.getCaret(), n));
+      this.undo.clear(this.getDraft());
       image.ready = this.prepareImage(image, file);
       this.cb.onPicture?.(image, true);
     }
     // after the others are in: every file that is not, by its name
+    if (empty.length) said.push(`${empty.join(", ")}: ${trs("this file is empty")}`);
     if (said.length) this.showError(said.join(" "));
     this.renderAttachments();
   }
@@ -1809,6 +1947,7 @@ export class ComposerView {
   }
 
   private renderAttachments(): void {
+    this.cb.onAttachments?.(this.attachments);
     this.trayObserver?.disconnect();
     this.pills.setImages(this.attachments.filter((a) => !a.file).length);
     let number = 0;
@@ -2047,6 +2186,7 @@ export class ComposerView {
         this.renderAttachments();
       }
       this.textarea.value = "";
+      this.undo.clear("");
       this.autoGrow();
       this.cb.onRunCommand(text, outAtts, outVideos);
       return;
@@ -2055,6 +2195,7 @@ export class ComposerView {
     this.renderAttachments();
     this.suggestion.messageSent();
     this.textarea.value = "";
+    this.undo.clear("");
     this.autoGrow();
     // as written, pasted code keeps its indentation; a slash command (an agent has its own too) starts with its slash
     this.cb.onSend(/^(\/[\w:.-]+(\s|$)|$)/.test(text) ? text : written, outAtts, outVideos);

@@ -9,9 +9,8 @@ import SwiftUI
     fileprivate(set) var layout = DuoLayout()
     /// Two or more parts fit. Kept apart from `layout`: a page that only asks this is not drawn again at every new size.
     fileprivate(set) var wide = false
-    /// `layout.landscape` and `layout.sideStrip`, kept apart as `wide` is.
+    /// `layout.landscape`, kept apart as `wide` is.
     fileprivate(set) var landscape = false
-    fileprivate(set) var sideStrip = false
     /// The open page: a thread's or a room's id, or a page's name with "@" before it (`@focus`, `@settings`); "" on the welcome page.
     private(set) var selected = ""
     /// How many pages are open on the column's stack.
@@ -101,7 +100,6 @@ import SwiftUI
         if !l.overlays(pane: paneShown) { drawer = false }
         layout = l
         if landscape != l.landscape { landscape = l.landscape }
-        if sideStrip != l.sideStrip { sideStrip = l.sideStrip }
         if wide != l.wide { wide = l.wide; if !wide { drawer = false } }
     }
 }

@@ -127,7 +127,7 @@ fn local_action(c: &Cli, action: &str, build: &str) -> i32 {
     let d = Dir::of(&home);
     if !guard_up(&d) {
         if action == "stop" { println!("no guard runs for {}", home.display()); return 0 }
-        return match start_guard(&d, action == "safe") { Ok(()) => { println!("no guard was running: started one"); wait_up(&d) } Err(e) => { eprintln!("{e}"); 1 } };
+        return match start_guard(&d, action == "safe") { Ok(()) => { println!("no guard was running: started one"); wait_up(&d, build, None) } Err(e) => { eprintln!("{e}"); 1 } };
     }
     let st = d.json("status.json");
     if !c.now && matches!(action, "restart" | "normal" | "safe" | "rollback" | "use" | "update") {
@@ -136,24 +136,43 @@ fn local_action(c: &Cli, action: &str, build: &str) -> i32 {
             if bg > 0 { eprintln!("{bg} thread(s) wait on background work (a shell or a subagent) that a restart would stop (their agents are told after it, unless restart.continue is off). Again with --now to go ahead."); return 4 }
         }
     }
+    let previous = st["hubPid"].as_u64().filter(|&pid| pid != 0);
     let id = format!("c{}-{}", now(), std::process::id());
     if let Err(e) = d.ask(action, build, "local", &id) { eprintln!("cannot reach the guard: {e}"); return 1 }
     for _ in 0..100 {
         let lr = d.json("status.json")["lastRequest"].clone();
-        if lr["id"] == id.as_str() { println!("{}", lr["text"].as_str().unwrap_or("")); if lr["ok"] != true { return 1 } return if action == "stop" { 0 } else { wait_up(&d) } }
+        if lr["id"] == id.as_str() { println!("{}", lr["text"].as_str().unwrap_or("")); if lr["ok"] != true { return 1 } return if action == "stop" { 0 } else { wait_up(&d, build, previous) } }
         std::thread::sleep(Duration::from_millis(100));
     }
     eprintln!("the guard did not answer: is it stuck? `backplane hub status`"); 1
 }
 
+// The request changes the build name before the previous hub stops.
+fn still_stopping(s: &Value, previous: Option<u64>) -> bool {
+    matches!(s["state"].as_str(), Some("running" | "safe")) && previous.is_some_and(|old| {
+        let pid = s["hubPid"].as_u64().unwrap_or(0);
+        pid == 0 || pid == old
+    })
+}
+
 /// Say how it came out: the guard's own word, once it settles.
-fn wait_up(d: &Dir) -> i32 {
+fn wait_up(d: &Dir, requested: &str, previous: Option<u64>) -> i32 {
     let (t0, mut last) = (now(), String::new());
     std::thread::sleep(Duration::from_millis(1500));
     while now() - t0 < 180 {
         let s = d.json("status.json"); let t = s["text"].as_str().unwrap_or("").to_string();
+        if still_stopping(&s, previous) {
+            std::thread::sleep(Duration::from_millis(300));
+            continue
+        }
         if t != last { println!("{t}"); last = t; }
-        if matches!(s["state"].as_str(), Some("running" | "safe")) { return 0 }
+        if matches!(s["state"].as_str(), Some("running" | "safe")) {
+            if !requested.is_empty() && s["build"] != requested {
+                eprintln!("The hub is running {}, but {requested} was requested.", s["build"].as_str().unwrap_or("an unknown build"));
+                return 1
+            }
+            return 0
+        }
         if s["state"] == "rescue" { return 1 }
         std::thread::sleep(Duration::from_millis(300));
     }
@@ -311,7 +330,7 @@ fn headless(a: &[String]) -> i32 {
     if let Err(e) = started { eprintln!("{e}"); return 1 }
     // the guard writes its status once it has started the hub
     for _ in 0..100 { if guard_up(&d) { break } std::thread::sleep(Duration::from_millis(100)); }
-    let code = wait_up(&d);
+    let code = wait_up(&d, "", None);
     if code == 0 { println!("Backplane's hub runs in the background for {} (port {}). Pair a phone: backplane pair. Stop it: backplane hub stop.", home.display(), d.json("status.json")["port"]); }
     code
 }
@@ -337,6 +356,26 @@ fn main() {
 #[cfg(test)]
 mod main_tests {
     use super::*;
+
+    #[test]
+    fn the_new_name_on_the_old_process_is_not_a_start() {
+        for state in ["running", "safe"] {
+            let status = json!({"state":state, "build":"v2", "hubPid":42});
+            assert!(still_stopping(&status, Some(42)));
+            assert!(!still_stopping(&status, Some(41)));
+            assert!(!still_stopping(&status, None));
+        }
+    }
+
+    #[test]
+    fn a_different_running_build_does_not_confirm_an_update() {
+        let home = crate::tmp::dir("wrong-version");
+        let d = Dir::of(&home);
+        std::fs::create_dir_all(&d.0).unwrap();
+        d.put("status.json", r#"{"state":"running","build":"v1"}"#).unwrap();
+        assert_eq!(wait_up(&d, "v2", None), 1);
+        assert_eq!(wait_up(&d, "v1", None), 0);
+    }
 
     #[test]
     fn saved_prefix_acts_only_as_fallback_on_guard_restart() {

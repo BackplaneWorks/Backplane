@@ -50,7 +50,18 @@ struct RowEv<'a> {
     #[serde(borrow)] text: Option<Cow<'a, str>>,
     #[serde(borrow)] summary: Option<Cow<'a, str>>,
     #[serde(default)] push: Option<Value>,
+    #[serde(rename = "personTurn")] person_turn: Option<bool>,
     at: Option<u64>,
+}
+
+/// `personTurn` on an input of a bot's conversation, or on the act that says a turn began with what waited: whose the replies after it are, said by who knew
+/// (the actor: `agents::Actor::audience`). A row carries it in its kind: `turn:person`, `ride:backend`.
+fn with_audience(kind: String, on: &str, person: Option<bool>) -> String {
+    match person { Some(p) if matches!(on, "turn" | "ride") => format!("{on}:{}", if p { "person" } else { "backend" }), _ => kind }
+}
+/// What `with_audience` put there.
+pub fn audience(akind: &str) -> Option<bool> {
+    match akind { "turn:person" | "ride:person" => Some(true), "turn:backend" | "ride:backend" => Some(false), _ => None }
 }
 
 fn parse_row(ent: Ent, line: &str, cut: bool) -> Result<Row> {
@@ -60,9 +71,9 @@ fn parse_row(ent: Ent, line: &str, cut: bool) -> Result<Row> {
         let (id, kind, role, akind, text) = match &*e.t {
             "MessagePosted" => {
                 let p = e.push.filter(|v| v.is_object()).map(|v| format!("push{v}")).unwrap_or_default();
-                (s(e.msg), "msg", s(e.role), p, s(e.text))
+                (s(e.msg), "msg", s(e.role), with_audience(p, "turn", e.person_turn), s(e.text))
             }
-            "ActivityLogged" => (s(e.act), "act", s(e.tone), s(e.kind), s(e.summary)),
+            "ActivityLogged" => { let k = s(e.kind); let on = k.clone(); (s(e.act), "act", s(e.tone), with_audience(k, &on, e.person_turn), s(e.summary)) }
             _ => (format!("remind:{}:{}", s(e.id), at), "act", "remind".into(), "reminder".into(), s(e.text)),
         };
         let text = if cut && kind == "act" && role != "handoff" { text.chars().take(513).collect() } else { text };
@@ -77,9 +88,9 @@ fn parse_row(ent: Ent, line: &str, cut: bool) -> Result<Row> {
     let (id, kind, role, akind, text) = match v["$"].as_str().unwrap_or("") {
         "MessagePosted" => {
             let p = v.get("push").filter(|x| x.is_object()).map(|x| format!("push{x}")).unwrap_or_default();
-            (s("msg"), "msg", s("role"), p, s("text"))
+            (s("msg"), "msg", s("role"), with_audience(p, "turn", v["personTurn"].as_bool()), s("text"))
         }
-        "ActivityLogged" => (s("act"), "act", s("tone"), s("kind"), s("summary")),
+        "ActivityLogged" => (s("act"), "act", s("tone"), with_audience(s("kind"), &s("kind"), v["personTurn"].as_bool()), s("summary")),
         _ => (format!("remind:{}:{}", s("id"), at), "act", "remind".into(), "reminder".into(), s("text")),
     };
     let text = if cut && kind == "act" && role != "handoff" /* a handoff's card is its text, whole */ { text.chars().take(513).collect() } else { text };

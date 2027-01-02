@@ -125,6 +125,22 @@ async fn say(h: &Arc<Hub>, th: &str, role: &str, text: &str, n: u32) { h.commit(
     let (e, _) = ask(&h, "thread.provider", json!({"thread":"t1","provider":"grok"})).await; assert!(!e.iter().any(|v| v["$"] == "TurnQueued"), "grok missed only the switch notes: {e:?}");
     assert_eq!(e.iter().find(|v| v["$"] == "ActivityLogged").unwrap()["summary"], "Now on grok");
 }
+// a picker's Set: the model, its effort, its speed and the approvals in one commit, for the same agent and for another one; what is not named stays
+#[tokio::test] async fn a_model_is_set_with_its_effort_speed_and_approvals_in_one_commit() {
+    let h = hub("modelset").await;
+    let set = |k: &str, v: &str| json!({"$":"SettingSet","key":format!("{k}.t1"),"value":v,"at":0});
+    let (e, r) = ask(&h, "thread.modes", json!({"thread":"t1","model":"haiku","effort":"low","speed":"fast","runtime":"auto"})).await; assert_eq!(r, ok());
+    assert_eq!((&e[0]["$"], &e[0]["model"], &e[0]["runtime"]), (&json!("ModesSet"), &json!("haiku"), &json!("auto")));
+    assert!(e.contains(&set("effort", "low")) && e.contains(&set("speed", "fast")), "{e:?}");
+    let (e, _) = ask(&h, "thread.modes", json!({"thread":"t1","model":"opus"})).await;
+    assert!(!e.iter().any(|v| v["key"] == "effort.t1" || v["key"] == "speed.t1"), "not named, not touched: {e:?}");
+    let (e, r) = ask(&h, "thread.provider", json!({"thread":"t1","provider":"grok","model":"grok-4.5","effort":"high","speed":"warp","runtime":"approval-required"})).await; assert_eq!(r, ok());
+    assert_eq!((&e[0]["$"], &e[0]["provider"], &e[0]["model"]), (&json!("ProviderSet"), &json!("grok"), &json!("grok-4.5")));
+    assert!(e.contains(&set("effort", "high")) && e.contains(&set("speed", "")), "a speed nobody knows is Normal: {e:?}");
+    let m = e.iter().find(|v| v["$"] == "ModesSet").unwrap(); assert_eq!((&m["runtime"], &m["model"]), (&json!("approval-required"), &json!("grok-4.5")));
+    let (e, _) = ask(&h, "thread.provider", json!({"thread":"t1","provider":"codex"})).await;
+    assert!(!e.iter().any(|v| v["$"] == "ModesSet" || v["key"] == "speed.t1"), "{e:?}");
+}
 // Hub.fork / Hub.back: a fork records its source and carries the conversation as handed-over context
 #[tokio::test] async fn a_fork_carries_the_conversation_and_comes_back_into_its_source() {
     let h = hub("fork").await;
@@ -604,4 +620,84 @@ impl super::seam::Seam for Slow {
     let (e, _) = ask(&h, "thread.modes", json!({"thread":"md1","interaction":"plan"})).await; assert_eq!(said(&e), one, "plan mode changes nothing");
     let (e, _) = ask(&h, "thread.modes", json!({"thread":"md1","interaction":"default"})).await; assert!(said(&e).is_empty());
     let (e, _) = ask(&h, "thread.modes", json!({"thread":"md1","model":"sonnet"})).await; assert!(said(&e).is_empty(), "another model is no mode");
+}
+
+#[tokio::test]
+async fn r152_move_refuses_missing_target_without_changing_the_project() {
+    let h = hub("move-missing").await;
+    let d = crate::plat::tmp::dir("move-empty");
+    let (events, reply) = ask(&h, "project.move", json!({"project":"p1","path":d.join("missing")})).await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].as_str().is_some_and(|s| !s.is_empty()));
+    assert!(!events.iter().any(|e| e["$"] == "ProjectCreated" || e["$"] == "WorktreeSet"));
+}
+
+#[tokio::test]
+async fn r152_move_repairs_a_link_and_names_only_the_unrepaired_thread() {
+    let h = hub("move-links").await;
+    let d = crate::plat::tmp::dir("move-links");
+    let old = d.join("before");
+    let new = d.join("after");
+    std::fs::create_dir(&old).unwrap();
+    let git = |root: &std::path::Path, args: &[&str]| {
+        let r = std::process::Command::new("git").current_dir(root)
+            .args(["-c","user.name=Test","-c","user.email=test@example.com","-c","commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    };
+    git(&old, &["init","-q"]);
+    git(&old, &["commit","--allow-empty","-qm","first"]);
+    git(&old, &["worktree","add","--detach",".backplane/worktrees/w2"]);
+    let shown = |p: &std::path::Path| p.to_string_lossy().replace('\\',"/");
+    h.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"P","root":shown(&old),"at":5}),
+        json!({"$":"WorktreeSet","id":"t2","branch":"","worktree":shown(&old.join(".backplane/worktrees/w2")),"at":6}),
+        json!({"$":"WorktreeSet","id":"t1","branch":"","worktree":shown(&old.join(".backplane/worktrees/lost")),"at":7}),
+    ]).await.unwrap();
+    std::fs::rename(&old,&new).unwrap();
+    let (_, reply) = ask(&h,"project.move",json!({"project":"p1","path":shown(&new)})).await;
+    assert_eq!(reply["ok"],true,"{reply}");
+    assert_eq!(reply["result"]["unrepaired"],json!(["t1"]),"{reply}");
+    git(&new.join(".backplane/worktrees/w2"), &["rev-parse","--verify","HEAD"]);
+    let calls = crate::files::git::started(&shown(&new));
+    assert_eq!(calls.iter().filter(|a| a.iter().any(|x| x=="repair")).count(), 1);
+    std::fs::rename(&new,&old).unwrap();
+    let (_, back) = ask(&h,"project.move",json!({"project":"p1","path":shown(&old)})).await;
+    assert_eq!(back["ok"],true,"{back}");
+    assert_eq!(back["result"]["unrepaired"],json!(["t1"]),"{back}");
+    git(&old.join(".backplane/worktrees/w2"), &["rev-parse","--verify","HEAD"]);
+    std::fs::remove_dir_all(old.join(".git/worktrees/w2")).unwrap();
+    let from = h.store.len();
+    for _ in 0..2 { crate::files::history_guard::check(&h, "t2", None).await.unwrap(); }
+    assert_eq!(h.store.range(from, usize::MAX).unwrap().iter().filter(|l| l.contains("worktree link for")).count(), 1);
+}
+
+#[tokio::test]
+async fn r152_move_without_history_requires_the_same_choice_again() {
+    let h = hub("move-confirm").await;
+    let a = crate::plat::tmp::dir("move-a");
+    let b = crate::plat::tmp::dir("move-b");
+    h.commit(&crate::files::history_guard::setting("git.history.p1", &"1".repeat(40))).await.unwrap();
+    for d in [&a,&b,&a] {
+        let (ev, reply) = ask(&h,"project.move",json!({"project":"p1","path":d.path()})).await;
+        assert_eq!(reply["ok"],false,"{reply}");
+        assert!(reply["error"].as_str().unwrap().contains("five minutes"));
+        assert!(ev.is_empty());
+    }
+    let (_, reply) = ask(&h,"project.move",json!({"project":"p1","path":a.path()})).await;
+    assert_eq!(reply["ok"],true,"{reply}");
+    assert!(h.setting("git.history.p1").await.unwrap_or_default().is_empty());
+}
+
+#[tokio::test]
+async fn r153_running_turn_keeps_its_folder() {
+    let h = hub("moving-running").await;
+    let dir = crate::plat::tmp::dir("other-root");
+    let p = json!({"project":"p1","path":dir.path()});
+    h.commit(&json!({"$":"TurnChanged","thread":"t2","state":"running","at":6})).await.unwrap();
+    let (events, reply) = ask(&h, "project.move", p.clone()).await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert!(reply["error"].as_str().unwrap().contains("turn"));
+    assert!(events.is_empty());
+    h.commit(&json!({"$":"TurnChanged","thread":"t2","state":"completed","at":7})).await.unwrap();
+    assert_eq!(ask(&h, "project.move", p).await.1["ok"], true);
 }

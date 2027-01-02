@@ -10,6 +10,8 @@ fi
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); S=$ROOT/mobile/ios/Backplane; T=$ROOT/mobile/ios/Tests
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 
+python3 -I "$ROOT/scripts/check-ios-stack.py"
+
 # Run the 3 independent i18n checks concurrently.
 python3 "$ROOT/scripts/i18n-check.py" >"$W/i18n-1.log" 2>&1 & p1=$!
 python3 "$ROOT/scripts/i18n-ios.py" --check >"$W/i18n-2.log" 2>&1 & p2=$!
@@ -74,7 +76,7 @@ run_outbox() {
 
 # Start outbox (swift test) early since it is the longest single test.
 run_outbox
-run wire-json WireJSONTests.swift "" WireJSON.swift DataModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
+run wire-json WireJSONTests.swift "" WireJSON.swift DataModels.swift DataRows.swift HomeModel.swift SectionMenu.swift SwarmModel.swift FavoriteModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
 run surface SurfaceTests.swift "" ../Shared/Glance.swift ../Shared/WidgetBlueprint.swift ../Shared/HubWire.swift ../Shared/SurfaceVault.swift ../Shared/SurfaceRoute.swift ../Shared/FocusFilter.swift ../Shared/HomeActions.swift ../Shared/ShareJob.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run hub-list HubListTests.swift "$ROOT/test/mobile/hubs_cases.json" HubList.swift
 run hub-alerts HubAlertsTests.swift "" Hub.swift AppIdentity.swift HubList.swift EnterpriseLogic.swift
@@ -83,7 +85,6 @@ run enterprise EnterpriseLogicTests.swift "$ROOT/test/mobile/enterprise_cases.js
 run thread-groups ThreadGroupsTests.swift "" ThreadGroups.swift
 run badge-symbols BadgeSymbolsTests.swift "$ROOT/native/host/src/present/badge.rs" BadgeSymbols.swift
 run voice-edit VoiceEditTests.swift "$ROOT/test/fixtures/voice-edits.json" VoiceEdit.swift
-run voice-upload VoiceUploadTests.swift "" VoiceUpload.swift
 run picture-uploads PictureUploadsTests.swift "" PictureUploads.swift
 run sent-photos SentPhotosTests.swift "" SentPhotos.swift
 run plot-parts PlotPartsTests.swift "" Plot.swift PlotParts.swift BytePatch.swift
@@ -113,6 +114,7 @@ run file-fetch FileFetchTests.swift "" FileFetch.swift DataLinkGrammar.swift
 run render-board RenderBoardTests.swift "" RenderBoard.swift
 run diff-model DiffModelTests.swift "" DiffModel.swift
 run design-review DesignReviewTests.swift "" DesignReview.swift
+run design-marks DesignMarksTests.swift "" DesignMarks.swift DesignReview.swift
 run review-model ReviewModelTests.swift "" ReviewModel.swift
 run picture-tries PictureTriesTests.swift "" PictureTries.swift
 run room-refresh RoomRefreshTests.swift "" RoomRefresh.swift
@@ -121,6 +123,8 @@ run solidcraft-web-policy SolidCraftWebPolicyTests.swift "" SolidCraftWebPolicy.
 run thread-scroll-logic ThreadScrollLogicTests.swift "$ROOT/mobile/ios/Backplane/DataViews.swift" ThreadScrollLogic.swift
 run duo-layout DuoLayoutTests.swift "" DuoLayout.swift DuoSplit.swift
 run composer-shape ComposerShapeTests.swift "" ComposerShape.swift
+run favorite-models FavoriteModelsTests.swift "$ROOT/test/mobile/favorite_models_cases.json" FavoriteModels.swift
+run model-deck ModelDeckTests.swift "$ROOT/test/mobile/model_deck_cases.json" ModelDeck.swift
 run duo-split DuoSplitTests.swift "" DuoSplit.swift
 run box-select BoxSelectTests.swift "" BoxSelect.swift
 run connect-lifecycle ConnectLifecycleTests.swift "" ConnectLifecycle.swift
@@ -128,8 +132,11 @@ run settings-model SettingsModelTests.swift "" SettingsModel.swift
 run live-paras LiveParasTests.swift "" LiveParas.swift
 run spoken-answer SpokenAnswerTests.swift "" SpokenAnswer.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
 run spoken-turn SpokenTurnTests.swift "" SpokenTurn.swift SpokenAnswer.swift ../Shared/Glance.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift
-run snapshot-store SnapshotStoreTests.swift "" SnapshotStore.swift DataModels.swift HomeModel.swift WireJSON.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
+run snapshot-store SnapshotStoreTests.swift "" SnapshotStore.swift DataModels.swift DataRows.swift SectionMenu.swift SwarmModel.swift HomeModel.swift WireJSON.swift FavoriteModels.swift FileFetch.swift ThreadGroups.swift TermModels.swift Outbox.swift Copyable.swift ../Shared/Tr.swift ../Shared/TrCatalog.swift RefLinks.swift DataLinkGrammar.swift
 
+wait
+# alone, after the others: it runs on a clock ten times as fast as life, so a Mac busy compiling beside it is a line that stalls for seconds
+run voice-upload VoiceUploadTests.swift "" VoiceUpload.swift
 wait
 
 rc=0

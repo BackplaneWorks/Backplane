@@ -3,8 +3,11 @@
 //! session history and memory (`<home>/providers/accounts-v1/*/*/projects/<folder with / and . as ->`), which is keyed by the working
 //! folder and would be orphaned by a plain switch.
 //!
-//! The move is: back up, copy, verify, then mark. Nothing is deleted; the old folders stay as they were. A bot whose marker exists is skipped.
+//! The move is: back up, copy, verify, then mark. Nothing is deleted or overwritten; the old folders stay as they were. A bot whose marker exists is skipped.
 use std::path::{Path, PathBuf};
+
+/// The file in a bot's folder that says it was moved.
+pub const MARKER: &str = ".moved.json";
 
 /// The bots' folder. `BACKPLANE_BOTS_DIR` wins; a copy of a real log (BACKPLANE_COPY=1) and a home under the temp dir (tests) keep
 /// `<home>/bots`, so only a real hub writes `~/.backplane`.
@@ -18,25 +21,32 @@ pub fn root(home: &Path) -> PathBuf {
 /// The agent CLI's name for a working folder's history: every character outside [A-Za-z0-9] becomes '-'.
 pub fn munge(p: &str) -> String { p.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect() }
 
-/// Copies `src` into `dst` (files and folders; symlinks are skipped), never overwriting a file already there with the same size.
+/// What a file is called in its new folder until it is whole: a start that was cut in a copy leaves this, never a short file under the real name.
+const PART: &str = ".move.bp-tmp-0-0";
+fn there(p: &Path) -> bool { std::fs::symlink_metadata(p).is_ok() }
+/// Copies what `dst` does not have of `src` into it (files and folders; symlinks are skipped). What is there stays as it is, whatever it holds: a bot that
+/// lost its marker has worked on in `dst`, and the old folder has only what it was before the move.
 fn copy_tree(src: &Path, dst: &Path) -> std::io::Result<usize> {
     let mut n = 0; std::fs::create_dir_all(dst)?;
     for e in std::fs::read_dir(src)? {
         let e = e?; let ty = e.file_type()?; let (s, d) = (e.path(), dst.join(e.file_name()));
         if ty.is_symlink() { continue }
-        if ty.is_dir() { n += copy_tree(&s, &d)?; continue }
-        let sl = e.metadata()?.len(); if std::fs::metadata(&d).map_or(false, |m| m.len() == sl) { continue }
-        std::fs::copy(&s, &d)?; n += 1;
+        if ty.is_dir() { if d.is_dir() || !there(&d) { n += copy_tree(&s, &d)?; } continue }
+        if there(&d) { continue }
+        let part = dst.join(PART); if there(&part) { std::fs::remove_file(&part)?; }
+        let len = std::fs::copy(&s, &part)?;
+        if std::fs::metadata(&part)?.len() != len { return Err(std::io::Error::other(format!("{} was not copied whole", s.display()))) }
+        crate::plat::fs::rename(&part, &d)?; n += 1;
     }
     Ok(n)
 }
-/// Every file of `src` is in `dst` with the same size.
+/// `dst` has something by the name of every file of `src` (`copy_tree` gives a file its name once it is whole).
 fn verify_tree(src: &Path, dst: &Path) -> bool {
     let Ok(rd) = std::fs::read_dir(src) else { return false };
     for e in rd.flatten() {
         let Ok(ty) = e.file_type() else { return false }; let d = dst.join(e.file_name());
         if ty.is_symlink() { continue }
-        if ty.is_dir() { if !verify_tree(&e.path(), &d) { return false } } else if std::fs::metadata(&d).map(|m| m.len()).ok() != e.metadata().ok().map(|m| m.len()) { return false }
+        if !there(&d) || ty.is_dir() && d.is_dir() && !verify_tree(&e.path(), &d) { return false }
     }
     true
 }
@@ -50,7 +60,7 @@ fn project_dirs(home: &Path) -> Vec<PathBuf> {
 
 /// Moves one bot. `old_cwd` is where its thread worked until now ("" if unknown). Returns a line for the log.
 pub fn move_bot(home: &Path, root: &Path, bot: &str, old_cwd: &str, stamp: u64) -> String {
-    let dest = root.join(bot); let marker = dest.join(".moved.json");
+    let dest = root.join(bot); let marker = dest.join(MARKER);
     if marker.exists() { return format!("bots: {bot} already at {}", dest.display()) }
     let old_home = home.join("bots").join(bot);
     let mut from: Vec<PathBuf> = vec![]; // folders whose files come over
@@ -61,20 +71,22 @@ pub fn move_bot(home: &Path, root: &Path, bot: &str, old_cwd: &str, stamp: u64) 
     let hist: Vec<(PathBuf, PathBuf)> = project_dirs(home).into_iter().flat_map(|p| cwds.iter().map(|c| (p.join(munge(c)), p.join(&dest_key))).collect::<Vec<_>>()).filter(|(s, _)| s.is_dir()).collect();
     let backup = root.parent().unwrap_or(root).join("backups").join(format!("bots-move-{stamp}")).join(bot);
     let mut copied = 0usize;
+    let all_there = || from.iter().all(|f| verify_tree(f, &dest)) && hist.iter().all(|(s, d)| verify_tree(s, d));
     let step = (|| -> std::io::Result<bool> {
-        if !from.is_empty() || !hist.is_empty() {
+        // (nothing to bring over: no backup either, or a bot whose marker cannot be written would get one at every start)
+        if !all_there() {
             for (i, f) in from.iter().enumerate() { copy_tree(f, &backup.join(format!("folder{i}")))?; }
             for (i, (s, _)) in hist.iter().enumerate() { copy_tree(s, &backup.join(format!("history{i}")))?; }
         }
         std::fs::create_dir_all(&dest)?;
         for f in &from { copied += copy_tree(f, &dest)?; }
         for (s, d) in &hist { copied += copy_tree(s, d)?; }
-        Ok(from.iter().all(|f| verify_tree(f, &dest)) && hist.iter().all(|(s, d)| verify_tree(s, d)))
+        Ok(all_there())
     })();
     match step {
         Ok(true) => {
             let m = serde_json::json!({"bot":bot,"from":from.iter().map(|p| p.to_string_lossy()).collect::<Vec<_>>(),"oldCwd":old_cwd,"history":hist.iter().map(|(s, _)| s.to_string_lossy()).collect::<Vec<_>>(),"files":copied,"backup":backup.to_string_lossy(),"at":stamp});
-            let _ = std::fs::write(&marker, m.to_string());
+            if let Err(e) = std::fs::write(&marker, m.to_string()) { return format!("bots: {bot}: every file is at {}, but {} could not be written: {e}", dest.display(), marker.display()) }
             format!("bots: {bot} moved to {} ({copied} files; backup {})", dest.display(), backup.display())
         }
         Ok(false) => format!("bots: {bot}: copy did not verify; left unmarked, old folders untouched (backup {})", backup.display()),
@@ -112,4 +124,34 @@ mod tests {
         assert!(!t.join("dot/backups/bots-move-8").exists());
     }
 
+    /// The marker is an ordinary file of the bot's folder, and it has been lost (a Discard in the bot's chat): the start after that moves again.
+    #[test] fn a_bot_that_lost_its_marker_keeps_every_file_it_has_and_gets_only_what_it_lacks() {
+        let t = crate::plat::tmp::dir("relocate-again"); let (home, root) = (t.join("hub"), t.join("dot/bots")); let (old, new) = (home.join("bots/b1"), root.join("b1"));
+        let pj = home.join("providers/accounts-v1/acc/prof/projects"); let (was, is) = (pj.join(munge(&old.to_string_lossy())), pj.join(munge(&new.to_string_lossy())));
+        w(&old.join("notes.md"), "old"); w(&old.join("tasks/a.json"), "{}"); w(&old.join("plan"), "a file then"); w(&old.join("log/1"), "a folder then"); w(&was.join("s1.jsonl"), "old session"); w(&was.join("memory/m.md"), "old");
+        assert!(move_bot(&home, &root, "b1", "", 1).contains(" moved to "));
+        w(&new.join("notes.md"), "newer and longer"); w(&is.join("s1.jsonl"), "old session, and what was said since"); w(&is.join("memory/m.md"), "");
+        std::fs::remove_file(new.join("plan")).unwrap(); w(&new.join("plan/b"), "a folder now"); std::fs::remove_dir_all(new.join("log")).unwrap(); w(&new.join("log"), "a file now");
+        std::fs::remove_file(new.join("tasks/a.json")).unwrap(); std::fs::remove_file(new.join(MARKER)).unwrap();
+        let a = move_bot(&home, &root, "b1", "", 2); assert!(a.contains(" moved to ") && a.contains("(1 files"), "marked again, or every start does this: {a}");
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap();
+        assert_eq!((read(&new.join("notes.md")), read(&is.join("s1.jsonl")), read(&is.join("memory/m.md"))), ("newer and longer".into(), "old session, and what was said since".into(), String::new()));
+        assert_eq!((read(&new.join("plan/b")), read(&new.join("log")), read(&new.join("tasks/a.json"))), ("a folder now".into(), "a file now".into(), "{}".into()), "only what it lacks comes over");
+        assert!(move_bot(&home, &root, "b1", "", 3).contains("already"));
+        // unmarked once more with nothing missing, start after start: nothing changes, and no backup is made
+        for n in [4, 5] {
+            std::fs::remove_file(new.join(MARKER)).unwrap(); assert!(move_bot(&home, &root, "b1", "", n).contains("(0 files"));
+            assert_eq!((read(&new.join("notes.md")), read(&is.join("s1.jsonl"))), ("newer and longer".into(), "old session, and what was said since".into())); assert!(!t.join(format!("dot/backups/bots-move-{n}")).exists());
+        }
+    }
+
+    #[test] fn a_move_that_was_cut_in_a_file_is_finished_at_the_next_start() {
+        let t = crate::plat::tmp::dir("relocate-cut"); let (home, root) = (t.join("hub"), t.join("dot/bots")); let (old, new) = (home.join("bots/b1"), root.join("b1"));
+        for n in ["a.md", "b.md", "deep/c.md"] { w(&old.join(n), &format!("all of {n}")) }
+        // as the cut left it: one file over, the next one begun, the rest not
+        w(&new.join("a.md"), "all of a.md"); w(&new.join(PART), "all o"); w(&new.join("deep").join(PART), "");
+        assert!(move_bot(&home, &root, "b1", "", 1).contains(" moved to "));
+        for n in ["a.md", "b.md", "deep/c.md"] { assert_eq!(std::fs::read_to_string(new.join(n)).unwrap(), format!("all of {n}")) }
+        assert!(!new.join(PART).exists() && !new.join("deep").join(PART).exists() && new.join(MARKER).exists());
+    }
 }

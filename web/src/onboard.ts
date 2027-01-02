@@ -203,7 +203,7 @@ export interface OnboardTour {
   /** Inline KiCad path picker opened by "Use a KiCad I already have", shown directly under Tools. */
   kicad_locate?: OnboardRow | null;
   agents?: OnboardAgent[];
-  /** Rows behind "More options". Step 1: usage, data folder, Git, the 0.14 import, Enterprise. Step 3: where the assistant lives, Pair a phone. */
+  /** Rows behind "More options". Step 1: usage, data folder, the 0.14 import, Enterprise. Step 3: where the assistant lives, Pair a phone. */
   extras?: OnboardRow[];
   project?: OnboardProject | null;
   bots?: OnboardBotCard[];
@@ -244,7 +244,7 @@ export interface OnboardCallbacks {
   onFieldChange: (name: string, text: string) => void;
   onOpenUrl?: (url: string) => void;
   onOpenAccounts?: () => void;
-  mountConnectPanel?: (host: HTMLElement, provider: string) => void;
+  mountConnectPanel?: (host: HTMLElement, provider: string, pressed?: boolean) => void;
 }
 
 // Keep all shared onboarding + rail i18n keys in the Web bundle so dynamic hub `trs(...)` strings translate 100% in es/ja.
@@ -1175,8 +1175,17 @@ export function renderOnboardTour(
   host.append(root);
 }
 
+export interface OnboardOptions {
+  rpc: (method: Family<"onboard">, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  onOpen?: () => void;
+  onClose: (land: OnboardLandTarget | null) => void;
+  onOpenAccounts: () => void;
+  onResumeChange?: (resume: OnboardResumeBanner | null) => void;
+  mountConnectPanel?: (host: HTMLElement, provider: string, pressed?: boolean) => void;
+}
+
 /**
- * Live controller mounted inside Backplane Web UI (`app.ts`).
+ * Live controller mounted inside Backplane Web UI (`app.ts`, through `onboard-lazy.ts`).
  */
 export class OnboardOverlay {
   private host: HTMLElement;
@@ -1185,6 +1194,8 @@ export class OnboardOverlay {
   private tour: OnboardTour | null = null;
   private resumeBanner: OnboardResumeBanner | null = null;
   private wantOpen = false;
+  /** An agent's Sign in was pressed: the accounts box that is drawn next starts it. */
+  private wantSignIn = false;
   /** Presses so far: an answer to a view asked before the last one is old, and is dropped. */
   private presses = 0;
   private drawn = "";
@@ -1197,17 +1208,10 @@ export class OnboardOverlay {
   private onClose: (land: OnboardLandTarget | null) => void;
   private onOpenAccounts: () => void;
   private onResumeChange?: (resume: OnboardResumeBanner | null) => void;
-  private mountConnectPanel?: (host: HTMLElement, provider: string) => void;
+  private mountConnectPanel?: (host: HTMLElement, provider: string, pressed?: boolean) => void;
   private keyHandler: (ev: KeyboardEvent) => void;
 
-  constructor(opts: {
-    rpc: (method: Family<"onboard">, params: Record<string, unknown>) => Promise<Record<string, unknown>>;
-    onOpen?: () => void;
-    onClose: (land: OnboardLandTarget | null) => void;
-    onOpenAccounts: () => void;
-    onResumeChange?: (resume: OnboardResumeBanner | null) => void;
-    mountConnectPanel?: (host: HTMLElement, provider: string) => void;
-  }) {
+  constructor(opts: OnboardOptions) {
     this.rpc = opts.rpc;
     this.onOpen = opts.onOpen;
     this.onClose = opts.onClose;
@@ -1222,8 +1226,13 @@ export class OnboardOverlay {
     window.addEventListener("keydown", this.keyHandler);
     // back in this tab while setup shows its agents: one installed or signed in somewhere else (a terminal, another tab) is found now
     window.addEventListener("focus", () => {
-      if (recheckOnReturn(this.tour)) void this.rpc("onboard.check", {}).catch(() => {});
+      this.recheck();
     });
+  }
+
+  /** The hub looks at the agents and tools again. The same press as Check again, but its answer is dropped: what is being typed stays, and the next poll draws what was found. */
+  public recheck(): void {
+    if (recheckOnReturn(this.tour)) void this.rpc("onboard.act", { web: true, action: "ob-check", value: "", drafts: {} }).catch(() => {});
   }
 
   public isOpen(): boolean {
@@ -1236,6 +1245,12 @@ export class OnboardOverlay {
 
   public async open(mode: "start" | "resume" = "resume"): Promise<void> {
     await this.act("ob-open", mode);
+  }
+
+  /** Draws what the hub answered while this chunk was still on its way. */
+  public show(tour: OnboardTour, resume: OnboardResumeBanner | null): void {
+    this.setResume(resume);
+    this.applyTour(tour);
   }
 
   public async refresh(force = false): Promise<void> {
@@ -1340,7 +1355,11 @@ export class OnboardOverlay {
         this.close();
         this.onOpenAccounts();
       },
-      mountConnectPanel: this.mountConnectPanel,
+      mountConnectPanel: this.mountConnectPanel && ((host, provider) => {
+        const pressed = this.wantSignIn;
+        this.wantSignIn = false;
+        this.mountConnectPanel!(host, provider, pressed);
+      }),
     });
     if (keep) this.putBack(keep);
   }
@@ -1375,6 +1394,8 @@ export class OnboardOverlay {
   private async act(action: string, value: string): Promise<void> {
     this.presses++;
     if (action === "ob-cloud-signin") this.wantOpen = true;
+    // drawn again even where nothing changed: a second press brings the sign-in back into view
+    if (action === "ob-connect") { this.wantSignIn = true; this.drawn = ""; }
     if (action === "ob-cloud-cancel" || action === "ob-cloud-local") this.wantOpen = false;
     try {
       const res = await this.rpc("onboard.act", {

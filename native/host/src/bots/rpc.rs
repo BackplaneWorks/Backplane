@@ -303,7 +303,7 @@ pub(crate) fn cold_checkpoint_off_lock(store: &crate::store::Store, target: usiz
 impl Bots {
     /// Folds the log once, off the runtime's workers, then registers the `bots.*` requests.
     pub async fn start(hub: Arc<Hub>, agents: Arc<Agents>) -> Arc<Bots> {
-        let b = Bots::start_with(hub.clone(), Arc::new(agents.clone())).await; b.start_ticker();
+        let b = Bots::start_with(hub.clone(), Arc::new(agents.clone())).await; b.homes_left().await; b.start_ticker();
         super::ubsync::start(&hub);
         agents.add_tools(Arc::new(super::tools::BotToolSet(b.clone()))); // the bots' own MCP tools join Backplane's in a bot's thread
         agents.add_tools(Arc::new(super::focus_tools::FocusTools(Arc::downgrade(&b)))); // Executive Focus tools (Uberbot only, opt-in)
@@ -315,7 +315,7 @@ impl Bots {
         agents.set_recall(Arc::new(super::recall::Seam(rc.clone()))); agents.add_tools(Arc::new(super::recall::Tools(rc.clone()))); rc.start();
         let cut = agents.cut_at_start(); { let b = b.clone(); tokio::spawn(async move { b.left_deletes().await }); } b.run_recover(&cut).await; b.owner_legacy().await;
         b.file_owed().await; b.launch_owed().await; agents.first_words().await; // what the last run owed, now that the agents have their tools
-        { let b = b.clone(); tokio::spawn(async move { b.homes_left().await }); }
+        { let b = b.clone(); tokio::spawn(async move { b.marks_left().await }); }
         b.wake_missed();
         b
     }
@@ -647,20 +647,31 @@ impl Bots {
         let ran = tokio::task::spawn_blocking(move || {
             if !home.exists() { return false }
             let _ = std::fs::create_dir_all(&p2);
-            let _ = crate::proc::std_cmd(crate::proc::Kind::Local, "git").args(["init", "-q"]).current_dir(&p2).output();
+            if let Err(e) = super::own::repo(&p2) { eprintln!("bots: {e}") }
             true
         }).await.unwrap_or(false);
         if ran { let _ = self.hub.commit(&json!({"$":"WorktreeSet","id":thread,"branch":"","worktree":path.to_string_lossy(),"at":now_s()})).await; }
     }
 
     /// At start: a bot whose folder has no repository (the hub ended while it was being made) gets it now; its files are kept as they are.
+    /// And each repository leaves the folders of the bot's threads alone (own.rs `repo`), before anything in the bot's chat can be pressed.
+    /// (One with no threads yet gets that line with its first: each is a file written to the disk, and the hub waits for this.)
     pub(super) async fn homes_left(&self) {
-        if crate::copy::on() || !self.hub.setting("home.at").await.unwrap_or_default().is_empty() { return } // (the bots are on another machine)
-        let root = super::relocate::root(&self.hub.cfg.home);
-        let dirs: Vec<std::path::PathBuf> = { let w = self.world_read().await; w.bots.iter().filter(|(id, b)| !b.deleted && safe_id(id)).map(|(id, _)| root.join(id)).collect() };
+        let dirs = self.homes_here().await;
         let _ = tokio::task::spawn_blocking(move || for d in dirs {
-            if d.is_dir() && !d.join(".git").exists() { let _ = crate::proc::std_cmd(crate::proc::Kind::Local, "git").args(["init", "-q"]).current_dir(&d).output(); }
+            if !d.join(".git").exists() || d.join("threads").exists() { if let Err(e) = super::own::repo(&d) { eprintln!("bots: {e}") } }
         }).await;
+    }
+    /// At start, while the hub serves already (a file written for each bot, once): the move's marker leaves the bots' Changes (own.rs `leave_marker`).
+    pub(super) async fn marks_left(&self) {
+        let dirs = self.homes_here().await;
+        let _ = tokio::task::spawn_blocking(move || for d in dirs { super::own::leave_marker(&d) }).await;
+    }
+    /// The folders of the bots that live on this machine, those that are there.
+    async fn homes_here(&self) -> Vec<std::path::PathBuf> {
+        if crate::copy::on() || !self.hub.setting("home.at").await.unwrap_or_default().is_empty() { return vec![] } // (the bots are on another machine)
+        let root = super::relocate::root(&self.hub.cfg.home);
+        let w = self.world_read().await; w.bots.iter().filter(|(id, b)| !b.deleted && safe_id(id)).map(|(id, _)| root.join(id)).filter(|d| d.is_dir()).collect()
     }
 
     async fn edit(&self, id: &Value, p: &Value) -> Vec<Value> {
@@ -671,6 +682,11 @@ impl Bots {
             if !w.live(bot) { return vec![err(id, "no such bot")] }
             let b = w.bot(bot).cloned().unwrap();
             let now = now_s();
+            // who does its long work (bots/own.rs): "coordinator" hands it to threads of its own, "worker" does it in its chat
+            if let Some(m) = p.get("mode").and_then(Value::as_str) {
+                if !matches!(m, "coordinator" | "worker") { return vec![err(id, "a bot is a coordinator or a worker")] }
+                return self.commit_reply(id, vec![json!({"$":"SettingSet","key":super::own::mode_key(bot),"value":m,"at":now})]).await
+            }
             // Settings' infinite-context switch: the bot's own setting, nothing else changes
             if let Some(r) = p.get("recall").and_then(Value::as_str) {
                 let v = if r == "off" { "off" } else { "on" };
@@ -701,11 +717,14 @@ impl Bots {
     async fn delete(&self, id: &Value, p: &Value) -> Vec<Value> {
         let bot = gs(p, "bot");
         let _tx = self.tx_lock().await;
+        // its own work goes with it (bots/own.rs): the threads whose place is the bot
+        let place = super::own::place(bot);
+        let mut work: Vec<String> = self.hub.model().await.threads.iter().filter(|(_, t)| !t.deleted && t.project == place).map(|(i, _)| i.clone()).collect(); work.sort();
         let (threads, evs) = {
             let w = self.world_read().await;
             if !w.live(bot) { return vec![err(id, "no such bot")] }
             if w.uber_is(bot) { return vec![err(id, "the uberbot cannot be deleted")] }
-            let threads = owned_threads(&w, bot);
+            let mut threads = owned_threads(&w, bot); threads.extend(work);
             let now = now_s();
             let mut evs = vec![json!({"$":"BotDeleted","id":bot,"at":now})];
             let mut rs: Vec<&String> = w.routines.values().filter(|r| r.bot == bot && !r.deleted).map(|r| &r.id).collect(); rs.sort();

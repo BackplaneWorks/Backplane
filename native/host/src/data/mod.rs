@@ -15,20 +15,24 @@ pub mod webpolicy;
 pub mod layout;
 pub mod machines;
 mod previews;
+mod previewtext;
+pub(crate) mod previewfile;
 pub(crate) use asks::AskIndex;
+pub(crate) use previewtext::{reply_body, shown_text};
+use previewtext::{clip, message_preview};
 use crate::hub::{Conn, Hub, Out};
 use crate::wire;
 use anyhow::Result;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
-use std::{borrow::Cow, collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex}, time::Duration};
+use std::{collections::{HashMap, HashSet, VecDeque}, sync::{Arc, Mutex}, time::Duration};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms", "boxSelect", "agentActivity"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms", "boxSelect", "agentActivity", "textMarks", "modelSet"];
 /// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
 /// none: no bot, or no machine waiting for the person's yes or not-now.
 async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
@@ -64,13 +68,11 @@ fn memory_conflicts_snapshot(
     });
     json!({"memoryConflictUid": uid, "memoryConflicts": cards})
 }
-const PREVIEW: usize = 140;
 const ASK_SCAN: usize = 4000;
 
 fn now_ms() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) }
 /// Event times are seconds (older logs) or milliseconds.
 pub(super) fn ms(at: u64) -> u64 { if at < 100_000_000_000 { at * 1000 } else { at } }
-fn clip(s: &str, n: usize) -> String { let t: String = s.chars().take(n).collect(); t.replace('\n', " ") }
 fn s<'a>(v: &'a Value, k: &str) -> &'a str { v.get(k).and_then(Value::as_str).unwrap_or("") }
 fn changed_fleet_update(info: &Value, sent: &mut String) -> Option<Value> {
     let raw = s(info, "fleet.update");
@@ -328,11 +330,6 @@ impl ThreadSnap {
         Self::capture_many_with_previews(m, id_list, &cached)
     }
 }
-/// Search also returns thread rows. A reply there previews its own body.
-fn message_preview(r: &crate::model::Row) -> String {
-    let body = reply_body(r.role == "user", &r.text).unwrap_or(&r.text);
-    clip(&shown_text(body), PREVIEW)
-}
 fn preview_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap) -> String {
     if let Some(p) = &snap.preview { return p.clone() }
     let Some(s) = &snap.preview_snap else { return String::new() };
@@ -473,7 +470,7 @@ pub(super) fn thread_json_batched_from_snap(hub: &Hub, id: &str, snap: &ThreadSn
     let runtime = st.map_or("", |s| s.runtime.as_str());
     let chip = st.map(|s| s.combo_short.as_str()).filter(|c| !c.is_empty()).map(str::to_string).unwrap_or_else(|| ext::chip(&t.provider, &model, effort));
     let mut row = json!({"id":id,"project":t.project,"title":t.title,"state":state,"updatedAt":ms(t.activity.max(t.created)),"pinned":pinned,"pinOrder":st.map_or(0, |s| s.pin_order),"settled":settled,"settledAt":settled_at,"archived":t.archived,
-        "provider":t.provider,"model":model,"effort":effort,"speed":st.map_or("", |s| s.speed.as_str()),"runtime":runtime,"chip":chip,"preview":preview,"waiting":waiting,"status":st.map_or("", |s| s.status.as_str()),"parent":st.map_or("", |s| s.parent.as_str()),"history":t.project == crate::sidebar::SCRATCH,"chat":t.project == crate::sidebar::CHATS,"swarm":st.map_or("", |s| s.swarm.as_str()),
+        "provider":t.provider,"model":model,"effort":effort,"speed":st.map_or("", |s| s.speed.as_str()),"runtime":runtime,"chip":chip,"preview":preview,"waiting":waiting,"status":st.map_or("", |s| s.status.as_str()),"parent":st.map_or("", |s| s.parent.as_str()),"history":t.project == crate::sidebar::SCRATCH,"bot":crate::bots::own::owner(&t.project).unwrap_or_default(),"chat":t.project == crate::sidebar::CHATS,"swarm":st.map_or("", |s| s.swarm.as_str()),
         "memory":crate::bots::recall::progress::shown(&hub.cfg.home, id).unwrap_or(Value::Null)});
     if let Some(at) = st.and_then(|s| s.chip_reset_at) { row["chipResetAt"] = json!(at) }
     if let Some(pm) = st.map(|s| &s.plan_mode) {
@@ -526,7 +523,7 @@ pub(super) fn thread_json_from_snap(hub: &Hub, id: &str, snap: &ThreadSnap, asks
     // the picker's title says it all)
     let chip = if !s.combo_short.is_empty() { s.combo_short } else { ext::chip(&t.provider, &model, &s.effort) };
     let mut row = json!({"id":id,"project":t.project,"title":t.title,"state":state,"updatedAt":ms(t.activity.max(t.created)),"pinned":s.pinned,"pinOrder":s.pin_order,"settled":s.settled,"settledAt":s.settled_at,"archived":t.archived,
-        "provider":t.provider,"model":model,"effort":s.effort,"speed":s.speed,"runtime":s.runtime,"chip":chip,"preview":preview,"waiting":waiting,"status":s.status,"parent":s.parent,"history":t.project == crate::sidebar::SCRATCH,"chat":t.project == crate::sidebar::CHATS,"swarm":s.swarm,
+        "provider":t.provider,"model":model,"effort":s.effort,"speed":s.speed,"runtime":s.runtime,"chip":chip,"preview":preview,"waiting":waiting,"status":s.status,"parent":s.parent,"history":t.project == crate::sidebar::SCRATCH,"bot":crate::bots::own::owner(&t.project).unwrap_or_default(),"chat":t.project == crate::sidebar::CHATS,"swarm":s.swarm,
         // infinite context (bots/recall/progress.rs): how far its memory is written, the composer's bar; null for a thread without it
         "memory":crate::bots::recall::progress::shown(&hub.cfg.home, id).unwrap_or(Value::Null)});
     if let Some(at) = s.chip_reset_at { row["chipResetAt"] = json!(at) }
@@ -1238,22 +1235,32 @@ fn far_entries(hub: &Hub, f: &Arc<dyn crate::api::FarView>, th: &str, p: &Value,
     let ids: HashSet<u64> = page.ids.iter().take(limit).copied().collect();
     let mut rows: Vec<&crate::model::Row> = page.rows.iter().filter(|r| ids.contains(&r.ord) && r.thread == th).collect();
     rows.sort_by_key(|r| r.ord);
-    let backend = if bot { let o = oldest_ord(&page.rows); backend_of(th, &page.rows, if o > 1 { f.page(th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] }) } else { HashSet::new() };
+    let backend = if bot { backend_of(th, &page.rows, far_older(f, th, &page.rows)) } else { HashSet::new() };
     let mut noise = crate::present::thread::Noise::default();
     let models_cat = std::cell::OnceCell::new();
     let mut out: Vec<Value> = rows.iter().filter(|r| noise.shown(r.kind == "msg", &r.role, &r.akind, &r.text)).filter_map(|r| row_entry_hid_with(r, bot, &backend, &models_cat)).collect();
     enrich_launched_far(hub, th, &mut out);
     let more = page.below > 0 || page.rows.iter().map(|r| r.ord).collect::<HashSet<_>>().len() > ids.len();
-    let next = if more { rows.first().map(|r| json!(r.ord.to_string())).unwrap_or(Value::Null) } else { Value::Null };
+    // (the oldest the page read, shown or not: what this thread sent into another takes a place on it too)
+    let next = if more { ids.iter().min().map(|o| json!(o.to_string())).unwrap_or(Value::Null) } else { Value::Null };
     let title = rows.iter().find(|r| r.kind == "msg" && r.role == "user").map(|r| clip(&shown_text(&r.text), 60)).unwrap_or_default();
     let thread = json!({"id":th,"project":"","title":title,"state":"idle","updatedAt":rows.last().map_or(0, |r| ms(r.at)),"pinned":false,"settled":false,"settledAt":0,"archived":false,"provider":"","model":"","effort":"","runtime":"","chip":"","preview":"","waiting":0,"parent":"","history":false});
     Ok(entries_response(thread, out, next))
 }
+/// The rows of a mirrored bot's conversation before a page, back to the input its turn began with
+fn far_older(f: &Arc<dyn crate::api::FarView>, th: &str, page: &[crate::model::Row]) -> Vec<crate::model::Row> {
+    let Some(from) = oldest_ent(page).filter(|e| e.ord > 1) else { return vec![] };
+    crate::present::thread::back_to_input(th, from, |e| f.page(th, e.ord as u64, 32).map(|p| p.rows).unwrap_or_default())
+}
+fn oldest_ent(rows: &[crate::model::Row]) -> Option<crate::model::Ent> { rows.iter().min_by_key(|r| r.ord).map(|r| crate::model::Ent { seq: r.seq as u32, ord: r.ord as u32 }) }
 /// Bot.backend over a page: its rows oldest first, and `older` (the rows before it, any order) for the turn the first one was written in.
 fn backend_of(thread: &str, rows: &[crate::model::Row], older: Vec<crate::model::Row>) -> HashSet<String> {
-    let mut old = older; old.retain(|r| r.thread == thread); old.sort_by(|a, b| b.seq.cmp(&a.seq)); let before = crate::present::thread::last_input_backend(&old);
+    let mut old = older; old.retain(|r| r.thread == thread); old.sort_by(|a, b| b.seq.cmp(&a.seq));
+    backend_from(thread, rows, crate::present::thread::turn_of(&old))
+}
+fn backend_from(thread: &str, rows: &[crate::model::Row], before: crate::present::thread::Turnk) -> HashSet<String> {
     let mut rs: Vec<&crate::model::Row> = rows.iter().filter(|r| r.thread == thread).collect(); rs.sort_by_key(|r| r.seq);
-    crate::present::thread::backend_replies(rs.into_iter().map(|r| (r.id.as_str(), r.kind == "msg", r.role.as_str(), r.text.as_str())), before)
+    crate::present::thread::backend_replies(rs.into_iter().map(crate::present::thread::turn_row), before)
 }
 /// The backend replies on the newest page of a local thread (what its chat leaves out: `present::thread::backend_replies`)
 #[cfg(test)]
@@ -1266,9 +1273,8 @@ pub async fn backend_now(hub: &Hub, th: &str) -> HashSet<String> {
     let older = older_picks.and_then(|op| crate::model::Model::hydrate_page(&hub.store, op).ok()).map(|p| p.rows).unwrap_or_default();
     backend_of(th, &page.rows, older)
 }
-fn oldest_ord(rows: &[crate::model::Row]) -> u64 { rows.iter().map(|r| r.ord).min().unwrap_or(0) }
 /// Whether `thread` is a bot's conversation (the uberbot's chat among them), from the hub's state; false before the state is up
-pub fn bot_chat(thread: &str) -> bool { crate::statehost::policies().and_then(|p| p.with_state(|st| st.bot_threads_has(thread))).unwrap_or(false) }
+pub fn bot_chat(thread: &str) -> bool { #[cfg(test)] if tests::BOTS.lock().unwrap().contains(thread) { return true } crate::statehost::policies().and_then(|p| p.with_state(|st| st.bot_threads_has(thread))).unwrap_or(false) }
 /// a linked machine's thread is a bot's conversation there (its mirror's state says)
 pub(crate) fn far_bot(hub: &Hub, th: &str) -> bool { hub.mirrors().shown(|far| machines::holder(far, th).map_or(false, |(_, st)| st.bot_threads_has(th))) }
 /// A person's message on a page, in a push and in the send result. Split one whole leading block
@@ -1324,7 +1330,7 @@ fn row_entry_hid_with(r: &crate::model::Row, bot: bool, backend: &HashSet<String
         }
         return Some(en);
     }
-    act_entry(&r.thread, &r.id, &r.role, &r.akind, &r.text, at)
+    act_entry(&r.thread, &r.id, &r.role, &r.akind, if bot { crate::present::thread::steer_said(&r.role, &r.akind, &r.text) } else { &r.text }, at)
 }
 /// An activity as the phones see it, in the desktop's words (present/thread.rs): a tool call by its shown name, a design step by what changed, anything else a note
 /// with its name and tone. A phone folds a run of `tool` and `step` entries (docs/PHONE-DATA.md); the design as it was before an edit is no entry at all.
@@ -1413,7 +1419,6 @@ pub(crate) fn with_copy(en: &mut Value) {
 }
 /// The paths of attached images are told to the agent in the message's text (`[attachment: <path>]` lines, the ones agents/inputs.rs reads as image
 /// blocks; messages from before said `[Attached image: <path>]`, which the agent got as words only); the phone shows the pictures instead.
-fn is_attachment_line(l: &str) -> bool { (l.starts_with("[attachment: ") || l.starts_with("[Attached image: ")) && l.ends_with(']') }
 /// File chips in display order. Search needs just the names, without constructing the wire objects.
 pub(crate) fn file_chips(t: &str) -> impl Iterator<Item = (&str, &str)> {
     let text = if t.contains("[attachment: ") { t } else { "" };
@@ -1433,16 +1438,6 @@ pub(crate) fn attached_files(t: &str) -> Vec<Value> {
     file_chips(t).map(|(name, path)| json!({"name":name,"path":path})).collect()
 }
 fn with_attached(en: &mut Value, raw: &str) { let a = attached_files(raw); if !a.is_empty() { en["attached"] = json!(a) } }
-pub(crate) fn shown_text(t: &str) -> Cow<'_, str> {
-    if !t.contains("[attachment: ") && !t.contains("[Attached image: ") { return Cow::Borrowed(t) }
-    Cow::Owned(t.lines().filter(|l| !is_attachment_line(l.trim())).collect::<Vec<_>>().join("\n").trim_end().to_string())
-}
-/// Only a person's whole leading reply block is transport. Split it before hiding attachment lines, as in user_entry.
-pub(crate) fn reply_body(user: bool, text: &str) -> Option<&str> {
-    if !user { return None }
-    crate::bots::reply::parts(text).map(|(_, _, body)| body)
-}
-
 /// Pages and live updates share the same per-item lookup as desktop.
 fn push_projects(hub: &Hub, entries: &mut [Value]) {
     if !entries.iter().any(|e| e.get("push").is_some()) { return }
@@ -1459,6 +1454,25 @@ fn push_projects(hub: &Hub, entries: &mut [Value]) {
     });
 }
 
+/// Pages one answer holds at most when it reads back to a message.
+const PAGES_BACK: usize = 32;
+/// `thread.entries {before, until}`: the pages before the cursor up to the one that holds the message `until`, as one, so a client that goes to a message
+/// far back does not ask once for every 32 rows. Not there after `PAGES_BACK` pages: these, and the client goes on from `next`.
+async fn entries_back(hub: &Hub, p: &Value) -> Result<Value, Value> {
+    let mut page = entries(hub, p).await?;
+    let until = s(p, "until");
+    if until.is_empty() || s(p, "before").is_empty() { return Ok(page) }
+    let rows = |page: &mut Value| page["entries"].as_array_mut().map(std::mem::take).unwrap_or_default();
+    let mut read = vec![rows(&mut page)];
+    while read.len() < PAGES_BACK && !read[read.len() - 1].iter().any(|e| e["id"] == until) {
+        let Some(next) = page["next"].as_str() else { break };
+        let mut q = p.clone(); q["before"] = json!(next);
+        page = entries(hub, &q).await?;
+        read.push(rows(&mut page));
+    }
+    page["entries"] = json!(read.into_iter().rev().flatten().collect::<Vec<_>>());
+    Ok(page)
+}
 async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let th = s(p, "thread");
     // a thread of a linked machine, as this hub mirrors it: its page from the mirror (no asks or live text here)
@@ -1490,8 +1504,12 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
     let mut rows: Vec<&crate::model::Row> = page.rows.iter().filter(|r| ids.contains(&r.ord) && r.thread == th).collect();
     rows.sort_by_key(|r| r.ord);
     let backend = if bot {
-        let older_rows = older_picks.and_then(|op| crate::model::Model::hydrate_page(&hub.store, op).ok()).map(|p| p.rows).unwrap_or_default();
-        backend_of(th, &page.rows, older_rows)
+        let mut older_rows = older_picks.and_then(|op| crate::model::Model::hydrate_page(&hub.store, op).ok()).map(|p| p.rows).unwrap_or_default();
+        older_rows.retain(|r| r.thread == th);
+        match oldest_ent(&page.rows).filter(|e| e.seq > 1 && !crate::present::thread::names_turn(&older_rows)) {
+            Some(e) => backend_from(th, &page.rows, bot_turn_before(hub, th, e.seq as usize - 1).await),
+            None => backend_of(th, &page.rows, older_rows),
+        }
     } else { HashSet::new() };
     // routine bookkeeping and a warning said again are no entries; the person's message carries its turn's snapshot (`present::thread::Noise`, `restore_points`)
     let mut all: Vec<&crate::model::Row> = page.rows.iter().filter(|r| r.thread == th).collect(); all.sort_by_key(|r| r.ord);
@@ -1508,7 +1526,8 @@ async fn entries(hub: &Hub, p: &Value) -> Result<Value, Value> {
         Some(e) }).collect();
     // older entries exist when the page read more ordinals than it returns (its lookahead) or has rows below it
     let more = page.below > 0 || page.rows.iter().map(|r| r.ord).collect::<HashSet<_>>().len() > ids.len();
-    let next = if more { rows.first().map(|r| json!(r.ord.to_string())).unwrap_or(Value::Null) } else { Value::Null };
+    // (the oldest the page read, shown or not: what this thread sent into another takes a place on it too)
+    let next = if more { ids.iter().min().map(|o| json!(o.to_string())).unwrap_or(Value::Null) } else { Value::Null };
     if before == 0 {
         out.extend(open_asks_for(hub, th).await);
     }
@@ -1686,8 +1705,8 @@ async fn launched_push(hub: &Hub, th: &str, msg_id: &str, raw_val: &str) -> Opti
         rows = tail_of(hub, th).await;
     }
     let r = rows.iter().rev().find(|r| r.thread == th && r.kind == "msg" && r.id == msg_id)?;
-    let backend = if bot {
-        backend_of(th, &rows, Vec::new())
+    let backend = if bot && r.role == "assistant" && !crate::present::thread::told_row(&r.id) && bot_turn_before(hub, th, r.seq as usize - 1).await.backend {
+        HashSet::from([r.id.clone()])
     } else {
         HashSet::new()
     };
@@ -1820,6 +1839,12 @@ fn recalled(hub: &Hub, thread: &str, id: &str) -> Option<Value> {
 
 /// What a restart does to `SENT`, for this hub alone.
 #[cfg(test)] fn forget_sent(hub: &Hub) { if let Some((m, _)) = SENT.lock().unwrap().as_mut() { m.retain(|k, _| k.0 != hub.store.path()) } }
+/// Two clients can answer the same question before either sees it close.
+/// Use the send guard in a separate namespace (a thread id contains no NUL).
+pub(crate) async fn answering(hub: &Hub, ask: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    alone(sent_key(hub, "\0ask", ask)).await
+}
+
 /// One send of an id at a time: the same message asked again while the first is still on its way (a new line, an impatient retry) waits here and finds it posted.
 async fn alone(key: SentKey) -> tokio::sync::OwnedMutexGuard<()> {
     static AT_WORK: Mutex<Option<HashMap<SentKey, std::sync::Weak<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
@@ -1910,7 +1935,7 @@ async fn send_message(hub: &Arc<Hub>, c: &mut Conn, thread: &str, text: &str, cl
     let _alone = if client_id.is_empty() { None } else { Some(alone(sent_key(hub, thread, client_id)).await) };
     if !client_id.is_empty() { if let Some(e) = recalled(hub, thread, client_id) { return Ok(e) } }
     let far = machines::is_far(thread);
-    if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err("Images go to threads on this machine only.")) } }
+    if far { if !hub.far().map_or(false, |f| f.has(thread)) { return Err(err("unknown thread")) } if has { return Err(err(crate::files::attach::IMAGES_HERE)) } }
     else if !hub.model().await.threads.get(thread).map_or(false, |t| !t.deleted) { return Err(err("unknown thread")) }
     if !far && !client_id.is_empty() { if let Some(e) = stored_entry(hub, thread, client_id).await { remember(hub, thread, client_id, &e); return Ok(e) } }
     let (meta, paths, taken) = store_attachments(hub, thread, attachments)?;
@@ -2589,6 +2614,14 @@ pub(super) fn sidebar_sections_cached_at(hub: &Arc<Hub>, p: &Value, now: u64) ->
     Ok(arc_v)
 }
 
+/// The approval level of a new thread whose request from a phone or a browser names none. "": none is set, so it keeps what the hub's own `thread.create`
+/// leaves every thread, the desktop's too (no ModesSet: full access). Approvals stay on for someone whose organization does not let them run a shell or
+/// change files on this hub.
+fn new_thread_runtime(hub: &Hub) -> &'static str {
+    use crate::enterprise::policy::{state_for, Capability::*};
+    let org = state_for(&hub.cfg.home);
+    if [ToolsShellExec, ToolsFilesWrite, ToolsFilesDelete].into_iter().any(|c| org.check_capability(c).is_err()) { "approval-required" } else { "" }
+}
 async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: bool) -> Result<Value, Value> {
     match m {
         "projects.list" => {
@@ -2734,7 +2767,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             for (at, i) in &keyed { if let Some(v) = built.remove(i) { items.push((*at, i.clone(), v)) } }
             let next = if more { keyed.last().map(|x| json!(format!("{}:{}", x.0, x.1))).unwrap_or(Value::Null) } else { Value::Null };
             Ok(json!({"threads":items.into_iter().map(|x| x.2).collect::<Vec<_>>(),"next":next,"machines":chips})) }
-        "thread.entries" => entries(hub, p).await,
+        "thread.entries" => entries_back(hub, p).await,
         "link.resolve" => link::resolve(hub, p).await,
         // a buy thread's Order card (present/thread.rs `order_json`, what the desktop draws), null for any other thread; the app asks again on each push for the thread
         "thread.order" => { let th = s(p, "thread"); if th.is_empty() { return Err(err("thread")) }
@@ -2749,6 +2782,12 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
         "dirs.list" => dirs(p),
         // Clone from git (commands/clone): the clone runs on this hub's machine; its progress comes as `{"t":"d","k":"clone"}`
         m if m.starts_with("clone.") => crate::commands::clone::call(hub, m, p).await.map_err(err),
+        "project.move" => {
+            let project = s(p, "project");
+            if matches!(project, "" | "scratch" | "chats") || project.contains('~') { return Err(err("Choose an existing project.")) }
+            let r = rpc(hub, c, "project.move", json!({"project":project, "path":s(p, "path")})).await?;
+            Ok(r.get("result").cloned().unwrap_or_else(|| json!({})))
+        }
         "project.add" => {
             let path = s(p, "path"); if path.is_empty() { return Err(err("path")) }
             let clean = crate::commands::fs::win_path(path);
@@ -2775,17 +2814,20 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             let atts = p.get("attachments").filter(|a| a.as_array().map_or(false, |x| !x.is_empty())).cloned().unwrap_or(Value::Null);
             let has_text = !s(p, "text").trim().is_empty() || !atts.is_null();
             let far_proj = machines::is_far(project);
-            if far_proj && !atts.is_null() { return Err(err("Images go to threads on this machine only.")) }
+            if far_proj && !atts.is_null() { return Err(err(crate::files::attach::IMAGES_HERE)) }
             if has_text && !far_proj {
                 if let Some(why) = crate::settings::provider_notice::send_guard(hub).await {
                     return Err(no_provider_err(why));
                 }
             }
+            // before there is a thread: a word `thread.modes` does not know would be full access
+            if !matches!(s(p, "runtime"), "" | "approval-required" | "auto-accept-edits" | "auto" | "full-access") { return Err(err("runtime: approval-required, auto-accept-edits, auto or full-access")) }
             // like the desktop's +: the env follows the thread.env setting (auto: a worktree in a git project) unless the phone names one
             let mut q = json!({"project":project});
             if has_text && far_proj { q["preflightSend"] = json!(true); }
             if !s(p, "env").is_empty() { if !matches!(s(p, "env"), "auto" | "worktree" | "local") { return Err(err("env: auto, worktree or local")) } q["env"] = p["env"].clone() }
-            for k in ["title", "provider", "model"] { if !s(p, k).is_empty() { q[k] = p[k].clone() } }
+            for k in ["title", "provider"] { if !s(p, k).is_empty() { q[k] = p[k].clone() } }
+            if p["model"].is_string() { q["model"] = p["model"].clone() } // "" is the picker's own "default", not the model set in Settings
             if project == crate::sidebar::CHATS && s(p, "title").is_empty() { q["title"] = json!("New chat"); }
             // the same clientId again (the answer was lost and Start pressed once more) is the thread already made, whatever else changed; its first
             // message has that id too. One at a time, as a message's is.
@@ -2800,7 +2842,9 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
             let r = rpc(hub, c, "thread.create", q).await?;
             let id = r["thread"].as_str().unwrap_or("").to_string(); if id.is_empty() { return Err(err("no thread was made")) }
             let far = machines::is_far(&id);
-            let runtime = if !s(p, "runtime").is_empty() { s(p, "runtime") } else if s(p, "permission") == "auto" { "full-access" } else { "approval-required" };
+            // the approval level: the one named (`runtime`), else `new_thread_runtime`. `permission` chooses nothing: every phone app before Jan 2027 sent
+            // "ask", whatever its person wanted
+            let runtime = if s(p, "runtime").is_empty() { new_thread_runtime(hub) } else { s(p, "runtime") };
             // known: the answer says the text its first message has (`text`), so the phone can keep words changed since. Of a thread on another machine
             // that is not known here: nothing is sent and `text` is empty, so the words stay with the person.
             let again = r["again"] == true;
@@ -2814,7 +2858,7 @@ async fn call_core(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser:
                 e["thread"] = json!(id); e
             };
             if !began {
-                rpc(hub, c, "thread.modes", json!({"thread":id,"runtime":runtime})).await.map_err(made)?;
+                if !runtime.is_empty() { rpc(hub, c, "thread.modes", json!({"thread":id,"runtime":runtime})).await.map_err(made)?; }
                 if !s(p, "effort").is_empty() { rpc(hub, c, "thread.effort", json!({"thread":id,"effort":s(p, "effort")})).await.map_err(made)?; }
                 if !s(p, "speed").is_empty() { rpc(hub, c, "thread.speed", json!({"thread":id,"speed":s(p, "speed")})).await.map_err(made)?; }
             }
@@ -3086,17 +3130,27 @@ async fn post_before(hub: &Hub, th: &str, id: &str, start: usize) -> Option<Valu
 
 /// A bot reply belongs to the turn at the subscriber's cursor. Later entries
 /// can fill the entire tail while this socket is catching up.
-async fn bot_turn_before(hub: &Hub, th: &str, start: usize) -> crate::present::thread::Turnk {
-    let snap = {
-        let model = hub.model().await;
-        let ahead = (model.lines as usize).saturating_sub(start);
-        model.tail_ents_snap(th, ahead.saturating_add(48))
-    };
-    let ents = snap.resolve(); // newest first, one-based seq
-    let first = ents.partition_point(|e| e.seq as usize > start);
-    let before = &ents[first..];
-    let rows = crate::model::Model::hydrate_tail(&hub.store, &before[..before.len().min(48)]);
-    crate::present::thread::turn_of(&rows)
+pub(crate) async fn bot_turn_before(hub: &Hub, th: &str, start: usize) -> crate::present::thread::Turnk {
+    let known = { hub.turns.lock().unwrap().get(th).copied() }.filter(|k| k.0 <= start);
+    let mut n = 48;
+    loop {
+        let (snap, lines) = {
+            let model = hub.model().await;
+            let ahead = (model.lines as usize).saturating_sub(start);
+            (model.tail_ents_snap(th, ahead.saturating_add(n)), model.lines as usize)
+        };
+        let ents = snap.resolve(); // newest first, one-based seq
+        let first = ents.partition_point(|e| e.seq as usize > start);
+        let since = first + ents[first..].partition_point(|e| known.is_none_or(|k| e.seq as usize > k.0));
+        let whole = since < ents.len() || ents.len() < n.saturating_add(lines.saturating_sub(start)); // back to what is known, or to the thread's beginning
+        let rows = crate::model::Model::hydrate_tail(&hub.store, &ents[first..since.min(first + n)]);
+        let whole = whole && since <= first + n;
+        if !whole && !crate::present::thread::names_turn(&rows) { n = n.saturating_mul(8); continue }
+        let turn = match known.filter(|_| whole) { Some(k) => crate::present::thread::turn_from(k.1, &rows), None => crate::present::thread::turn_of(&rows) };
+        let mut kept = hub.turns.lock().unwrap(); let at = start.min(lines);
+        if kept.get(th).is_none_or(|k| k.0 <= at) { kept.insert(th.into(), (at, turn)); }
+        return turn;
+    }
 }
 
 // A connection-wide privacy change must precede content in the same batch,
@@ -3115,14 +3169,23 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
     // Bot.backend: per bot conversation, whether the turn now being written is the person's (the lines before this batch come from the model)
     let mut last_in: HashMap<String, crate::present::thread::Turnk> = HashMap::new();
     let mut viewed: Vec<(u64, String, String)> = vec![];
+    let mut rowed: HashSet<String> = HashSet::new();
     let mut allowances = HashSet::new();
     for (l, seq) in lines.iter().zip(start + 1..) {
         let Ok(e) = serde_json::from_str::<Value>(l) else { continue };
         let opened = if s(&e, "$") == "AskClosed" { ask_opened(hub, s(&e, "id")) } else { None };
         let th = if matches!(s(&e, "$"), "ThreadCreated" | "ThreadRenamed" | "ThreadSettled" | "ThreadUnsettled" | "ThreadWoke" | "ThreadMerged" | "ThreadArchived" | "ThreadPinned" | "ThreadForked" | "ThreadProjectSet" | "ProviderSet" | "ModesSet" | "SessionSet" | "ThreadDeleted") { s(&e, "id") } else if let Some(o) = &opened { s(o, "thread") } else { s(&e, "thread") }.to_string();
         let mut entry: Option<Value> = None;
+        if matches!(s(&e, "$"), "ThreadCreated" | "ThreadRenamed" | "ThreadSettled" | "ThreadUnsettled" | "ThreadWoke" | "ThreadSnoozed" | "ThreadArchived" | "ThreadPinned" | "ThreadDeleted" | "ThreadProjectSet" | "TurnChanged" | "PendingChanged" | "AskOpened" | "AskClosed") { rowed.insert(if th.is_empty() { s(&e, "id").to_string() } else { th.clone() }); }
         // a subagent's view moves with its own log line, and with its thread's background rows and turn
         if s(&e, "$") == "ActivityLogged" { if let Some(of) = th.strip_prefix("@sub:") { for (sub, k) in subs.sub_views(of, Some(s(&e, "tone"))) { if !viewed.contains(&(sub, of.to_string(), k.clone())) { viewed.push((sub, of.to_string(), k)) } } } }
+        // what waited began a turn of its own: whose it is stands on that row, which no client shows
+        if let Some(person) = e["personTurn"].as_bool().filter(|_| s(&e, "$") == "ActivityLogged" && subs.watches(&th)) { last_in.insert(th.clone(), crate::present::thread::Turnk { backend: !person, ..Default::default() }); }
+        else if s(&e, "$") == "ActivityLogged" && (last_in.contains_key(&th) || (s(&e, "kind") == "steer" && subs.watches(&th) && bot_chat(&th))) {
+            // (a steer's row ahead of the batch's first message belongs to an input of the batch before)
+            if !last_in.contains_key(&th) { let t = bot_turn_before(hub, &th, start).await; last_in.insert(th.clone(), t); }
+            if let Some(t) = last_in.get_mut(&th) { t.step("", false, s(&e, "tone"), s(&e, "kind"), ""); }
+        }
         if matches!(s(&e, "$"), "WorkSet" | "TurnChanged") { for (sub, k) in subs.sub_views(&th, None) { if !viewed.contains(&(sub, th.clone(), k.clone())) { viewed.push((sub, th.clone(), k)) } } }
         match s(&e, "$") {
             "ThreadDeleted" => gone.push(th.clone()),
@@ -3130,6 +3193,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             "LockChanged" => locks_moved = true,
             // the bots, the uberbot or where the home is changed (a home move): the phones read bots.list again, and an open chat of the uberbot follows it
             "BotSet" | "BotDeleted" | "UberSet" => bots_moved = true,
+            "SettingSet" if s(&e, "key").strip_prefix("sidebar.fold.").is_some_and(crate::bots::own::owned) || s(&e, "key").starts_with("bot.mode.") => bots_moved = true,
             "SettingSet" if matches!(s(&e, "key"), "home.moving" | "home.at" | crate::present::sections::SIDE_TABS | crate::present::sections::PANE_SHUT | crate::present::sections::PANE_SIZE) => bots_moved = true,
             // Usage polls have no thread id. Refresh only open composers, including an idle
             // thread whose provider just reported a new window after the previous one expired.
@@ -3186,12 +3250,12 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 let bot = bot_chat(&th);
                 let backend = bot && {
                     use std::collections::hash_map::Entry;
-                    let text = s(&e, "text");
+                    let (text, kind) = (s(&e, "text"), match e["personTurn"].as_bool() { Some(true) => "turn:person", Some(false) => "turn:backend", None => "" });
                     let backend = match last_in.entry(th.clone()) {
-                        Entry::Occupied(t) => t.into_mut().step(id, role, text),
+                        Entry::Occupied(t) => t.into_mut().step(id, true, role, kind, text),
                         Entry::Vacant(t) => {
                             let history = bot_turn_before(hub, &th, start);
-                            let turn = crate::present::thread::Turnk::first_step(id, role, text, history).await;
+                            let turn = crate::present::thread::Turnk::first_step(id, role, kind, text, history).await;
                             t.insert(turn).backend
                         }
                     };
@@ -3225,7 +3289,7 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
                 let (tone, kind, sum) = (s(&e, "tone"), s(&e, "kind"), s(&e, "summary"));
                 if crate::present::thread::snap_line(sum).is_some() { restore_push(hub, &th, s(&e, "act")).await } // the turn's snapshot: no row; its message gains Restore to before this
                 else if tone == "warn" && !noise_shows(hub, &th, s(&e, "act")).await { None } // the same warning again
-                else { act_entry(&th, s(&e, "act"), tone, kind, sum, ms(e["at"].as_u64().unwrap_or(0))) }
+                else { act_entry(&th, s(&e, "act"), tone, kind, if bot_chat(&th) { crate::present::thread::steer_said(tone, kind, sum) } else { sum }, ms(e["at"].as_u64().unwrap_or(0))) }
             },
             "AskOpened" if subs.watches(&th) => entry = Some(ask_entry_for(hub, &e, None).await),
             // the only alert a phone hears on its socket: what the uberbot's gate let through (push), and its clear
@@ -3256,6 +3320,9 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
             "RoomPostDeleted" => { for &sub in &lists { out.push(d(sub, "room.post.removed", json!({"room":s(&e, "room"),"id":s(&e, "id")}))) } }
             "TurnChanged" => { for sub in subs.threads(&th) { out.push(d(sub, "turn", json!({"thread":th,"state":turn_word(s(&e, "state"))}))) }
                 if let Some(r) = swarm_of(&th) { if !swarms.contains(&r) { swarms.push(r) } } },
+            "TurnQueued" | "QueueEdited" | "QueueRemoved" | "QueueMoved" | "QueueTaken" | "QueueTakenOne" => {
+                for sub in subs.threads(&th) { out.push(d(sub, "queue", json!({"thread":th}))) }
+            }
             // a swarm's board or members moved (docs/SWARM.md): the phone reads `swarm.get {since}` again
             // a plain room made, changed or deleted: the lists read bots.list again (its row is under its project or in the Crew list)
             "RoomDeleted" => bots_moved = true,
@@ -3285,6 +3352,8 @@ async fn deltas(hub: &Hub, start: usize, lines: &[String], subs: &mut Subs) -> V
         let subs_now = ext::work_now(hub, th).await;
         for sub in targets { out.push(d(sub, "work", json!({"thread":th,"subs":subs_now}))) }
     }
+    // a bot's own thread began, moved on, asked or left: the bot's row lists it (present/botwork.rs)
+    if !bots_moved && !lists.is_empty() && !rowed.is_empty() { let g = hub.model().await; bots_moved = rowed.iter().any(|t| g.threads.get(t).is_some_and(|x| crate::bots::own::owned(&x.project))) }
     if bots_moved { for &sub in &lists { out.push(d(sub, "bots", json!({}))) } }
     if locks_moved && !lists.is_empty() { let l = ext::locks_now(hub).await; for &sub in &lists { out.push(d(sub, "locks", json!({"locks":l}))) } }
     for r in &swarms { for &sub in &lists { out.push(d(sub, "swarm", json!({"room":r}))) } }
@@ -3582,9 +3651,7 @@ async fn far_pushes(hub: &Hub, subs: &mut Subs) -> Vec<Value> {
             if !known.0.insert(r.id.clone()) || !shows { continue }
             let hidden = backend.get_or_init(|| {
                 if !bot { return HashSet::new() }
-                let o = oldest_ord(&page.rows);
-                let older = if o > 1 { f.page(&th, o, 32).map(|p| p.rows).unwrap_or_default() } else { vec![] };
-                backend_of(&th, &page.rows, older)
+                backend_of(&th, &page.rows, far_older(&f, &th, &page.rows))
             });
             if let Some(mut en) = row_entry_hid(r, bot, hidden) {
                 enrich_launched_far(hub, &th, std::slice::from_mut(&mut en));
@@ -3787,6 +3854,22 @@ fn is_tick(m: &str, p: &Value) -> bool { m == "review.tick" && !machines::is_far
 fn is_post(m: &str) -> bool { matches!(m, "swarm.post" | "room.post") }
 /// What must not overtake a post, as for the window (wire/beside.rs `of_rooms`): a stop, a room or a post that goes, words to a bot. The loop waits for the posts first.
 fn behind_posts(m: &str) -> bool { matches!(m, "swarm.act" | "swarm.create" | "room.keep" | "room.delete" | "room.post.delete" | "bot.say" | "bot.create" | "bot.delete") }
+/// The Diff page and a turn's diff are git's reading of the thread's folder: a second and more in a large one. They run beside the loop, one after the other in the order
+/// they came, so the message sent or thread opened behind one does not wait; those still queued when the phone or page leaves are dropped. (Another machine's: `waits_far`.)
+fn is_diff(m: &str, p: &Value) -> bool { matches!(m, "viewer.diff" | "viewer.review") && !machines::is_far(s(p, "thread")) }
+/// What writes the repository or what the Diff page shows: git may hold the index while it reads (a commit beside it would fail), and two threads may share one
+/// folder. The loop waits for every unfinished diff first, as it did when they ran in it (wire/beside.rs `Repo` and `Write`). A new request that writes a project's
+/// files belongs here. Not keys in a terminal nor a message: they never wait for git, as for the window; and not another machine's, whose files are there.
+fn behind_diffs(m: &str, p: &Value) -> bool {
+    use crate::session::composer::{word_of, Word};
+    !machines::is_far(s(p, "thread")) && match m {
+        "viewer.hunk" | "viewer.git" | "review.code" | "review.tick" | "files.act" | "thread.restore" => true,
+        "viewer.optimize" | "kicad.blood.edit" | "mgmt.bom.edit" | "plan.approve" | "plan.update" | "plan.seed" | "plan.stop" => true, // the design's files and the routing plan beside the board
+        "fab.profile" => !matches!(s(p, "action"), "" | "get"),
+        "composer.run" => matches!(word_of(s(p, "text")), Some(Word::Intent(b)) if !b.is_empty()),
+        _ => false,
+    }
+}
 /// The unfinished posts that request `m` goes behind; words to a thread wait for the posts it hears: it reads them in the order they were sent.
 async fn posts_before(hub: &Arc<Hub>, posts: &mut Reviews, m: &str, thread: &str) -> After {
     posts.0.retain(|(_, e)| e.has_changed().is_ok());
@@ -3800,7 +3883,7 @@ async fn posts_before(hub: &Arc<Hub>, posts: &mut Reviews, m: &str, thread: &str
     }
     After { before, _end: None }
 }
-/// The checks and ticks (or the posts, by room) of a connection that are not finished, each with its thread; one ends when its `watch::Sender` is dropped, however that happens.
+/// The checks and ticks (or the posts, by room, or the diffs) of a connection that are not finished, each with its thread; one ends when its `watch::Sender` is dropped, however that happens.
 #[derive(Default)] struct Reviews(Vec<(String, tokio::sync::watch::Receiver<()>)>);
 impl Reviews {
     /// What a request about `thread` asked now waits for, and what to drop when it has ended.
@@ -3810,6 +3893,8 @@ impl Reviews {
         let (end, e) = tokio::sync::watch::channel(()); self.0.push((thread.to_string(), e));
         After { before, _end: Some(end) }
     }
+    /// Every one that is not finished.
+    fn all(&self) -> After { After { before: self.0.iter().map(|(_, e)| e.clone()).collect(), _end: None } }
 }
 #[derive(Default)] struct After { before: Vec<tokio::sync::watch::Receiver<()>>, _end: Option<tokio::sync::watch::Sender<()>> }
 impl After { async fn turn(&mut self) { for mut e in std::mem::take(&mut self.before) { while e.changed().await.is_ok() {} } } }
@@ -4012,7 +4097,8 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     let mut press_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
     let mut checks_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
     let mut post_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
-    let (mut reviews, mut posts) = (Reviews::default(), Reviews::default());
+    let mut diff_tx: Option<tokio::sync::mpsc::Sender<Press>> = None;
+    let (mut reviews, mut posts, mut diffs) = (Reviews::default(), Reviews::default(), Reviews::default());
     let mut sizes = Sizes::default();
     let mut subs = Subs::default(); subs.live.seen = seen;
     let mut grew = hub.paras.grew.subscribe();
@@ -4086,17 +4172,18 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                 }
                 let watch = matches!(method, "viewer.watch" | "viewer.resync" | "viewer.compare");
                 let checks = is_checks(method, params);
-                let post = is_post(method);
-                if watch || checks || post || is_press(method, params) {
-                    let lane = if watch { &mut watch_tx } else if checks { &mut checks_tx } else if post { &mut post_tx } else { &mut press_tx };
+                let (post, diff) = (is_post(method), is_diff(method, params));
+                if watch || checks || post || diff || is_press(method, params) {
+                    let lane = if watch { &mut watch_tx } else if checks { &mut checks_tx } else if post { &mut post_tx } else if diff { &mut diff_tx } else { &mut press_tx };
                     let q = lane.get_or_insert_with(|| {
                         let (q, rx) = tokio::sync::mpsc::channel(PRESSES);
                         tokio::spawn(ordered_calls(hub.clone(), conn.asker(), browser.is_some(), rx, late_tx.clone())); q
                     });
-                    let after = if checks { reviews.next(s(params, "thread")) } else if post { posts.next(s(params, "room")) } else { After::default() };
+                    let after = if checks { reviews.next(s(params, "thread")) } else if post { posts.next(s(params, "room")) } else if diff { diffs.next(s(params, "thread")) } else { After::default() };
                     if q.send((v["id"].clone(), method.to_string(), params.clone(), after)).await.is_ok() { continue }
                 }
                 posts_before(&hub, &mut posts, method, s(params, "thread")).await.turn().await;
+                if behind_diffs(method, params) { diffs.all().turn().await }
                 if is_tick(method, params) {
                     let after = reviews.next(s(params, "thread"));
                     if !after.before.is_empty() {
@@ -4290,7 +4377,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     },
                     Out::Value(v) => if ext::wants_value(&v, wants_sheets) {
                         // a plot's "none" is binary like the plots (one decoder in the app); a browser frame's announcement is JSON
-                        let frame = if v["t"] == "plot" { let mut b = Vec::new(); cbor_plain(&v, &mut b); Message::Binary(b.into()) } else { pack(&v, json_mode) };
+                        let frame = if v["t"] == "plot" { Message::Binary(ext::plot_none(&v, browser.is_some()).into()) } else { pack(&v, json_mode) };
                         if !send_frame(&mut tx, &hub, browser.as_ref(), conn.client, frame).await? { return Ok(()) }
                     } } }
             _ = far_beat.tick() => { if !subs.lists().is_empty() {
@@ -4337,4 +4424,6 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::{bot_said, bot_streams, test_bot};
 

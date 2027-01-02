@@ -73,7 +73,7 @@ pub(crate) fn crumb_project_target(data: &Value, page: Option<&str>, head_thread
         let pid = crate::screens::projects::resolve_pid(data, &string(&data["newSwarm"], "project"));
         return (!pid.is_empty()).then_some(pid);
     }
-    if bot_crumb(&data["bot"]).is_some() || !head_thread { return None }
+    if bot_crumb(&data["bot"]).is_some() || !head_thread || data["thread"]["project"]["bot"].is_string() { return None }
     let pid = crate::screens::projects::resolve_pid(data, &string(&data["thread"]["project"], "id"));
     (!pid.is_empty()).then_some(pid)
 }
@@ -618,6 +618,10 @@ impl Backplane {
                 // only a project's tree unfolds: an Active-view or Conversation-history row with subthreads has no rows to show under it, so no chevron
                 // a row under its project row (`under`, the sections) is one of its few fixed rows: no tree of its own either
                 let under = t["under"] == true;
+                // a bot's own thread: it lights when open (it has no L), and once finished its green dot is enough: the title takes the word's and the age's place
+                let owned = t["owned"] == true;
+                let at_rest = owned && t["word"] == "done";
+                let lit = selected && (!under || owned);
                 let in_folder = t["inFolder"] == true;
                 let folder_indent = if in_folder { 14. } else { 0. };
                 let tree = sub.is_empty() && !pid.is_empty() && !under;
@@ -646,8 +650,8 @@ impl Backplane {
                 { let (action, value) = crate::screens::siderow::pin_press(t); ctl.push(CtlEntry { id: format!("pin:{raw}"), label: action.into(), ctl: Ctl::Node(action.into(), value) }); }
                 with_rect(div().id(SharedString::from(format!("thread-{row_scope}-{id}"))), || format!("thread:{raw}")).group(pin_group.clone()).relative().flex().items_center().gap_2().pr_3().h(crate::scale::tpx(if inbox { crate::screens::siderow::inbox_height(t) } else { crate::screens::sidetabs::ROW })).when(faded || t["off"] == true, |d| d.opacity(0.55))
                     // a row under its project: no bar and no block when open (the person, 2026-11-15); its L says where it is
-                    .border_l_2().border_color(if selected && !under { c("accent") } else { transparent_black().into() })
-                    .bg(if selected && !under { c("raise") } else { transparent_black().into() }).hover(|s| s.bg(c("raise"))).cursor_pointer()
+                    .border_l_2().border_color(if lit { c("accent") } else { transparent_black().into() })
+                    .bg(if lit { c("raise") } else { transparent_black().into() }).hover(|s| s.bg(c("raise"))).cursor_pointer()
                     // what a finished row did (the hub's `tip`), under the pointer rather than as a third line
                     .when(!string(t, "tip").is_empty(), |d| d.tooltip(crate::keys::tip_raw(&crate::streamer::shown(&string(t, "tip")), "", light)))
                     .when(t["off"] != true && !sub.is_empty(), |d| d.on_mouse_down(gpui::MouseButton::Left, cx.listener({ let sid = id.clone(); move |this, _, window, cx| this.select(sid.clone(), window, cx) })))
@@ -720,9 +724,9 @@ impl Backplane {
                         else { crate::screens::siderow::always_drawn(t).map(|a| crate::screens::siderow::actions_of(cx, light, t, g.clone(), &[a]).flex_shrink_0()).into_iter().collect() } }))
                     .children(crate::screens::badge::machine_mark(light, &t["mark"], false, &id)) // (another machine's thread: its name, dim; none for this machine's)
                     // under its project: the label before its age (both give their place to the hover actions under the pointer)
-                    .children((labelled && !inbox).then(|| pill_el(&pill)).flatten().map(|p| { let g = pin_group.clone(); div().flex_shrink_0().group_hover(g, |s| s.invisible()).child(p) }))
+                    .children((labelled && !inbox && !at_rest).then(|| pill_el(&pill)).flatten().map(|p| { let g = pin_group.clone(); div().flex_shrink_0().group_hover(g, |s| s.invisible()).child(p) }))
                     // (no room for all three in a narrow sidebar: the title keeps the age's place beside a machine's name)
-                    .children((!inbox && (t["mark"].is_null() || !string(t, "want").is_empty() || !crate::screens::machines::narrow(self.local.sidebar_px, crate::scale::s()))).then(|| { let g = pin_group.clone(); let want = if labelled { String::new() } else { string(t, "want") }; // a red row says what it wants where its age goes (0.14 Side.want, r01); the label says it now
+                    .children((!inbox && !at_rest && (t["mark"].is_null() || !string(t, "want").is_empty() || !crate::screens::machines::narrow(self.local.sidebar_px, crate::scale::s()))).then(|| { let g = pin_group.clone(); let want = if labelled { String::new() } else { string(t, "want") }; // a red row says what it wants where its age goes (0.14 Side.want, r01); the label says it now
                         if want.is_empty() { div().group_hover(g, |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(if kids > 0 && !under && string(t, "agents").is_empty() { format!("{kids}") } else { trs(&string(t, "ago")) }) }
                         else { div().group_hover(g, |s| s.invisible()).text_size(crate::scale::tpx(11.)).text_color(c(if want == "failed" { "dim" } else { "bad" })).child(trs(&want)) } }))
                     // (last, so it is drawn over the label and age it lies on)
@@ -1472,16 +1476,15 @@ impl Backplane {
         } else {
             let thread = &self.data["thread"];
             let editor = self.kicad_for(thread, cx);
-            let studio = if editor.is_none() && !thread["diff"].is_object() { self.studio_view(None,window,cx) } else { None };
-            let fallback = self.screens.studio.trouble();
+            let studio = if editor.is_none() && !thread["diff"].is_object() { self.studio_view(None,window,cx) } else { Default::default() };
             let thread = &self.data["thread"];
             let solidcraft = self.solidcraft_for(thread, cx);
             let solid = self.screens.active_solid().cloned();
-            if studio.is_some() && let Some(page) = &solid {
+            if studio.picture.is_some() && let Some(page) = &solid {
                 page.update(cx, |page, _| page.put_away());
             }
             let (pv, split) = self.screens.plots.views();
-            crate::screens::viewer::page(cx, &reg, &mut self.screens.parsed, light, &self.screens.files, &self.screens.media_copy, &self.screens.images, self.screens.attacher.target.as_ref(), thread, &self.screens.plot, pv, split, studio, fallback, solid.as_ref(), self.screens.browser.as_ref().map(|(_, b)| b), editor.as_ref(), solidcraft.as_ref(), update, review_panel, &self.screens.mgmt.checks, &self.screens.tile_menu)
+            crate::screens::viewer::page(cx, &reg, &mut self.screens.parsed, light, &self.screens.files, &self.screens.media_copy, &self.screens.images, self.screens.attacher.target.as_ref(), thread, &self.screens.plot, pv, split, studio, solid.as_ref(), self.screens.browser.as_ref().map(|(_, b)| b), editor.as_ref(), solidcraft.as_ref(), update, review_panel, &self.screens.mgmt.checks, &self.screens.tile_menu)
         };
         let el = if protected {
             div().size_full().flex().flex_col().child(div().id("streamer-hide-viewer").cursor_pointer()
@@ -1583,7 +1586,7 @@ impl Render for Backplane {
         if !self.data["folders"].is_object()
             && self.screens.projects.folder.as_ref().is_some_and(|e| e.focus_handle(cx).is_focused(window))
         {
-            self.screens.root_focus.focus(window);
+            self.want_focus = true; // (the message box has the keys again, as after every other dialog)
         }
         let mut focused_backplane = false;
         let lost_card = self.screens.ask_keys.lost_focus(window, cx);
@@ -1637,6 +1640,7 @@ impl Render for Backplane {
             }
         }
         if let Some(w) = self.screens.projects.focus.take() { let e = if w == "folder" { self.screens.projects.folder.clone() } else { self.screens.projects.search.clone() }; if let Some(e) = e { window.focus(&e.focus_handle(cx)); focused_backplane = true; } }
+        if crate::screens::filesui::find_focus(self, window, cx) { focused_backplane = true; }
         // a rename's title box (a row's Rename, F2) opens with the whole title selected: typing replaces it, as in every file manager
         if let Some(n) = self.screens.focus_field.take() { if let Some(s) = self.screens.fields.get(&n) { let input = s.input.clone(); window.focus(&input.focus_handle(cx)); if n == crate::screens::tools::focus_target(&self.data) && n == "title" { input.update(cx, |c, cx| c.select_everything(cx)); } focused_backplane = true; } }
         // a click elsewhere ends a rename (the box had the keys and lost them, no menu open): a changed title is saved, else it is dropped
@@ -1663,7 +1667,7 @@ impl Render for Backplane {
             if export10_open { window.focus(&self.screens.export10_focus); focused_backplane = true; } else { self.want_focus = true; }
         }
         // whoever gave the message box the keys: not while something else is drawn over it (screens/shown.rs)
-        if self.screens.pad.is_none() && self.keys_go() != crate::screens::shown::Keys::Message && self.input.focus_handle(cx).is_focused(window) { self.shown_focus(cx).focus(window); focused_backplane = true; }
+        if self.screens.pad.is_none() && (self.keys_go() != crate::screens::shown::Keys::Message || self.over_focus(cx).is_some()) && self.input.focus_handle(cx).is_focused(window) { self.shown_focus(cx).focus(window); focused_backplane = true; }
         if lost_card && self.input.focus_handle(cx).is_focused(window) {
             self.screens.ask_keys.returned_at = Some(std::time::Instant::now());
         }
@@ -1952,6 +1956,10 @@ impl Render for Backplane {
         let crumb = match form_title.or_else(|| page.as_ref().and_then(|p| crate::screens::projects::find(&self.data, p)).map(|p| string(p, "title")).filter(|t| !t.is_empty())) {
             Some(t) => Some(crate::streamer::project_shown(&t)),
             None => match bot_crumb(&self.data["bot"]) { Some(c) => c, None if head_thread => { let t = string(&thread["project"], "title"); Some(if t.is_empty() { trs("Project") } else { crate::streamer::project_shown(&t) }) } None => Some(trs("Projects")) } };
+        // a bot's own thread: the crumb is the bot, by name, and opens it
+        let crumb_bot = (page.is_none() && head_thread && !swarm_form && self.data["bot"].is_null()).then(|| string(&thread["project"], "bot")).filter(|b| !b.is_empty());
+        let crumb = if crumb_bot.is_some() { Some(string(&thread["project"], "title")) } else { crumb };
+        /* i18n-ok: a ctl id */ if let (Some(label), Some(bot)) = (crumb.as_ref(), crumb_bot.as_ref()) { ctl.push(CtlEntry { id: "crumb:bot".into(), label: label.clone(), ctl: Ctl::Node("bot".into(), bot.clone()) }); }
         let crumb_target = crumb_project_target(&self.data, page.as_deref(), head_thread, swarm_form);
         if let (Some(label), Some(pid)) = (crumb.as_ref(), crumb_target.as_ref()) {
             if !swarm_form { ctl.push(CtlEntry { id: "crumb:project".into(), label: label.clone(), ctl: Ctl::Home(pid.clone()) }); }
@@ -2333,6 +2341,12 @@ impl Render for Backplane {
                                     this.open_project(pid.clone(), cx);
                                 }))
                                 .child(crumb))
+                        } else if let Some(bot) = crumb_bot {
+                            d.child(with_rect(icon_label().id("crumb-bot"), || "ui:Bot breadcrumb".to_string()) /* i18n-ok: ui: id */
+                                .flex_none().px_1().py(px(2.)).text_color(c("dim")).whitespace_nowrap().cursor_pointer()
+                                .hover(|s| s.bg(c("raise")).text_color(c("text")))
+                                .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bot.clone(), cx)))
+                                .child(crumb))
                         } else {
                             d.child(icon_label().text_color(c("dim")).child(crumb))
                         }
@@ -2423,6 +2437,7 @@ impl Render for Backplane {
                     // (in the composer's column: their left edge is the box's)
                     .when(!self.error.is_empty() && (!(loading || quiet) || self.error != crate::hub::disconnected_text()), |d| d.child(error_notice(cx, light, &self.error, self.screens.elsewhere.as_ref().map(|e| e.0.as_str()))))
                     .when(!self.note.is_empty(), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::trs(&self.note)))))
+                    .children(crate::screens::projects::locate(self, light, cx))
                     .when(self.screens.folder_waits.on(&self.selected, self.project_page.as_deref().unwrap_or("")), |d| d.child(div().flex().justify_center().child(div().w_full().max_w(px(930.)).px_4().py_2().text_color(c("dim")).child(crate::i18n::t("project.folder.waiting")))))
                     .children(editor_notice.map(|notice| div().flex_none().flex().justify_center().px_3().py_1().child(notice)))
                     .child(composer_dock().child(art::probe("composer")).children(crate::perf::mark("composer")).border_color(c("rule")).child(composer_column()
@@ -2537,11 +2552,11 @@ impl Render for Backplane {
             .children(crate::screens::focus::view(cx, light, &self.screens.focus))
             .children(crate::screens::improvements::indicator(cx, light, &self.screens.imp))
             .children(crate::screens::padview::view(cx, window, light, &self.local, &mut self.screens.pad, &mut ctl))
-            .children({ let reg = self.screens.reg.clone(); crate::screens::settings::with_sel(&reg, "setup", || crate::screens::onboard::view(cx, light, &self.screens.fields, &self.data["tour"], &self.screens.acct, &self.screens.term, &self.screens.setup_focus, &self.screens.setup.scroll, self.screens.setup.more, f32::from(window.viewport_size().width), &self.error)) })
+            .children({ let reg = self.screens.reg.clone(); crate::screens::settings::with_sel(&reg, "setup", || crate::screens::onboard::view(cx, light, &self.screens.fields, &self.data["tour"], &self.screens.acct, &self.screens.term, &self.screens.setup_focus, &self.screens.setup.scroll, &self.screens.setup.show_signin, self.screens.setup.more, f32::from(window.viewport_size().width), &self.error)) })
             .children({ let title = crate::screens::badge::from_machine(&self.data["thread"]["mark"], &string(&self.data["thread"], "title")); if shell_page_up && !self.screens.term.is_remote() { None } else { crate::screens::term::view(cx, window, light, &self.local, &title, &self.screens.term, if shell { shell_side.map_or(0., |r| r.x + r.w + theme::style().gap) } else if self.screens.side_shown { self.local.sidebar_px as f32 } else { crate::screens::viewer::STRIP_W }) } })
             // a 0.14 home coming across: over setup and everything else of the window
             // the keys sheet, over setup too (? and F1 work there)
-            .children(crate::screens::keysheet::view(cx, light, self.screens.keysheet, &self.local))
+            .children(crate::screens::keysheet::view(cx, light, self.screens.keysheet, &self.local, &self.screens.keysheet_focus, &self.screens.keysheet_scroll))
             .children(crate::screens::splash::view(self, window, cx))
             // the comment window over the KiCad pane (Ctrl+;)
             .children(crate::screens::kcomment::view(self, cx, light, window))

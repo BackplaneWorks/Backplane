@@ -30,6 +30,18 @@ unverified, needs a real iOS build). `mobile/ios/build.sh` has three modes:
   holds one its provisioning profile does not. `DRY_RUN=1` does all of this,
   exports to `build/export` and uploads nothing.
 
+Every archive, including a forced upload, runs `scripts/mobile/ios-ship-gate.sh`
+from the same source tree before signing. Run that script on a Mac to test
+without archiving. A merge needs only its quick part (`docs/ci.md`). It requires Xcode with iPhone 17 Pro,
+iPhone Duo and iPad Pro 13-inch (M4) simulators and the software keyboard.
+It runs the SwiftUI policy, catalog and unit tests, checks both Debug and
+optimized Release launches with a 640 KB stack ceiling, and drives the Debug
+app with XCUITest. The large tablet provides a canvas for the three exact
+Duo frames. Their top edge stays fixed as the keyboard covers the bottom.
+Both phones also run at their native size. Missing devices,
+missing results and skipped tests fail the gate. The uploaded device archive
+uses the same staged sources, compiled separately for the device SDK.
+
 From a Linux checkout, with the macOS build host (`MAC_HOST` / `~/.config/bp-ci/runners.env`) reachable through
 `build/gpui/mac-ssh`:
 

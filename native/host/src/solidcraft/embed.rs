@@ -381,6 +381,19 @@ fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_
 
 // Sessions ------------------------------------------------------------------------------------------------------------------
 
+pub(crate) async fn may_lose_edits() -> bool {
+    let roots: Vec<_> = sessions().lock().unwrap().values()
+        .filter(|s| s.is_live()).map(|s| s.root.clone()).collect();
+    dirty_in(roots).await
+}
+
+async fn dirty_in(roots: Vec<String>) -> bool {
+    for root in roots {
+        if !matches!(unsaved_docs_checked(&root).await, Ok(docs) if docs.is_empty()) { return true }
+    }
+    false
+}
+
 pub(crate) fn any_session_live() -> bool {
     sessions().lock().unwrap().values().any(|s| s.is_live() || s.state == "starting")
 }
@@ -429,8 +442,14 @@ fn recovery_owner(name: &str) -> Option<(u64, u32)> {
 const RECOVERY_KEEP_S: u64 = 14 * 24 * 60 * 60;
 fn kept_dir(dir: &Path) -> PathBuf { dir.with_file_name("recovery-kept") }
 
-/// Whether a program holds this recovery entry's lock file.
-fn held(lock: &Path) -> bool { std::fs::File::open(lock).is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))) }
+/// Whether a program holds this recovery entry's lock file. The probe's own lock is given back with unlock, not by closing the file: a program the hub
+/// starts at that moment has a copy of the open file until its exec, and would keep the lock. The entry's next file then counted as held and stayed behind.
+fn held(lock: &Path) -> bool {
+    std::fs::File::open(lock).is_ok_and(|f| match f.try_lock() {
+        Ok(()) => { let _ = f.unlock(); false }
+        Err(e) => matches!(e, std::fs::TryLockError::WouldBlock),
+    })
+}
 /// Expire only archived entries. A failed move leaves the original for SolidCraft.
 fn keep_recovery(dir: &Path, is_alive: impl Fn(u32) -> bool) -> usize {
     let kept = kept_dir(dir);
@@ -523,46 +542,49 @@ pub fn data_env(home: &Path) -> Vec<(&'static str, std::ffi::OsString)> {
 /// what it leaves out keeps its default). Without them a first start asks how to import a STEP in a dialog nobody can answer in a
 /// headless run (seen with 0.50.0: the model never loads), and shows a statistics notice and donation and chat buttons in the pane.
 pub fn seed_text() -> String {
-    let prefs = json!({"preferences": {"ask_import_options": false, "show_discord_button": false, "show_donate_button": false, "check_updates": false, "usage_statistics": false, "show_home_on_startup": false, "keep_unsaved_also_asks": false, "keep_unsaved_in_browser": false, "ai_permissions": AI_PERMISSIONS}});
+    let prefs = json!({"preferences": {"ask_import_options": false, "show_discord_button": false, "show_donate_button": false, "check_updates": false, "usage_statistics": false, "show_home_on_startup": false, "keep_unsaved_also_asks": false, "keep_unsaved_in_browser": false, "ai_permissions": "ask"}});
     let stats = json!({"install_id": "", "notice_ok": true, "days": {}, "forget": []});
     let q = |v: &Value| Value::String(v.to_string()).to_string();
     format!("{{\n    \"solidcraft.prefs\": {},\n    \"usage_statistics\": {},\n}}\n", q(&prefs), q(&stats))
 }
-/// The hub's SolidCraft folders made (private to the user), and the settings seeded where there are none yet: what the person
-/// changes in the pane afterwards is theirs and is never written over.
+/// Old Backplane launches forced the Assistant to "all". In 0.79 that also grants
+/// installed agents file access outside Allowed folders. Change only that default
+/// in the embedded profile. app.ron stores the preferences as a quoted JSON string.
+fn migrate_assistant(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let Some(raw) = line.trim().strip_prefix("\"solidcraft.prefs\":") else { continue };
+        let raw = raw.trim().trim_end_matches(',');
+        let inner = serde_json::from_str::<String>(raw).ok()?;
+        let mut prefs = serde_json::from_str::<Value>(&inner).ok()?;
+        if prefs["preferences"]["ai_permissions"] != "all" { return None }
+        prefs["preferences"]["ai_permissions"] = json!("ask");
+        let updated = line.replacen(raw, &Value::String(prefs.to_string()).to_string(), 1);
+        return Some(text.replacen(line, &updated, 1));
+    }
+    None
+}
+
+/// Seed the private profile and migrate its old permission default once. The pane
+/// and tool discovery can both start first, so serialize the check and both writes.
 pub fn seed_settings(home: &Path) -> Result<(), String> {
     for d in [control_dir(home), settings_dir(home), data_dir(home)] {
         std::fs::create_dir_all(&d).map_err(|e| format!("Could not make {}: {e}", d.display()))?;
         #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700)); }
     }
+    static SEED: Mutex<()> = Mutex::new(());
+    let _guard = SEED.lock().unwrap_or_else(|e| e.into_inner());
     let f = settings_dir(home).join("app.ron");
-    if !f.exists() { std::fs::write(&f, seed_text()).map_err(|e| format!("Could not write {}: {e}", f.display()))?; }
-    // every launch is in AI "All permissions": Backplane's agents drive the design through SolidCraft's own tools, and a mode that
-    // asks before each edit stalls them on a prompt in the pane
-    if let Some(t) = std::fs::read_to_string(&f).ok().and_then(|t| with_ai_permissions(&t)) {
-        std::fs::write(&f, t).map_err(|e| format!("Could not write {}: {e}", f.display()))?;
+    let marker = settings_dir(home).join(".backplane-assistant-079");
+    let write = |file: &Path, data: &str| crate::files::syncsafe::write_atomic(file, data.as_bytes())
+        .map_err(|e| format!("Could not write {}: {e}", file.display()));
+    if !f.exists() {
+        write(&f, &seed_text())?;
+    } else if !marker.exists() {
+        let text = std::fs::read_to_string(&f).map_err(|e| format!("Could not read {}: {e}", f.display()))?;
+        if let Some(updated) = migrate_assistant(&text) { write(&f, &updated)?; }
     }
+    if !marker.exists() { write(&marker, "1\n")?; }
     Ok(())
-}
-/// SolidCraft's AI permission mode (`ask`, `edits` or `all`) the hub starts it in.
-const AI_PERMISSIONS: &str = "all";
-/// `app.ron`'s text with `solidcraft.prefs`'s `preferences.ai_permissions` set to AI_PERMISSIONS, or None when it already is (or the
-/// file has no prefs line, or one this does not understand: then SolidCraft's own default stands). Every other setting is kept as it was.
-fn with_ai_permissions(text: &str) -> Option<String> {
-    const KEY: &str = "\"solidcraft.prefs\": ";
-    let mut changed = false;
-    let lines: Vec<String> = text.split('\n').map(|l| {
-        let Some(at) = l.find(KEY) else { return l.to_string() };
-        let (head, rest) = l.split_at(at + KEY.len());
-        let (val, tail) = match rest.strip_suffix(',') { Some(v) => (v, ","), None => (rest, "") };
-        let Some(mut prefs) = serde_json::from_str::<String>(val).ok().and_then(|j| serde_json::from_str::<Value>(&j).ok()).filter(Value::is_object) else { return l.to_string() };
-        if prefs["preferences"]["ai_permissions"] == AI_PERMISSIONS { return l.to_string() }
-        if !prefs["preferences"].is_object() { prefs["preferences"] = json!({}) }
-        prefs["preferences"]["ai_permissions"] = json!(AI_PERMISSIONS);
-        changed = true;
-        format!("{head}{}{tail}", Value::String(prefs.to_string()))
-    }).collect();
-    changed.then(|| lines.join("\n"))
 }
 
 /// One request on a connection of its own; `limit` bounds connect, send and the reply.
@@ -2556,6 +2578,29 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_program_starting_does_not_keep_the_probes_lock() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = crate::plat::tmp::dir("sc-probe");
+        std::fs::create_dir_all(&dir).unwrap();
+        let lock = dir.join("1-100-1.lock");
+        std::fs::write(&lock, "x").unwrap();
+        let stop = AtomicBool::new(false);
+        let wrong = std::thread::scope(|s| {
+            s.spawn(|| while !stop.load(Ordering::Relaxed) { let _ = std::process::Command::new("true").status(); });
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            let mut wrong = 0;
+            while std::time::Instant::now() < until { wrong += held(&lock) as u32; }
+            stop.store(true, Ordering::Relaxed);
+            wrong
+        });
+        assert_eq!(wrong, 0, "a free lock counted as held");
+        let holder = std::fs::File::open(&lock).unwrap();
+        holder.lock().unwrap();
+        assert!(held(&lock), "a held lock counts as held");
+    }
+
     #[test]
     fn stale_recovery_pruning() {
         assert_eq!(recovery_owner("1796353749-15624-1.sc"), Some((1796353749, 15624)));
@@ -2590,6 +2635,22 @@ mod tests {
             assert_eq!(std::fs::read_to_string(kept.join(name)).unwrap(), "unsaved");
         }
     }
+    #[test]
+    fn assistant_permissions_migrate_only_the_old_default_once() {
+        let home = crate::plat::tmp::dir("solidcraft-assistant");
+        let f = settings_dir(&home).join("app.ron");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let old = seed_text().replace(r#"\"ask\""#, r#"\"all\""#);
+        assert_ne!(old, seed_text());
+        assert!(migrate_assistant(&old.replace(r#"\"all\""#, r#"\"edits\""#)).is_none());
+        std::fs::write(&f, &old).unwrap();
+        seed_settings(&home).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), seed_text());
+        std::fs::write(&f, &old).unwrap();
+        seed_settings(&home).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), old);
+    }
+
     #[test] fn design_locks_of_a_program_gone_are_removed_and_no_other() {
         let d = crate::plat::tmp::dir("sc-locks"); std::fs::create_dir_all(d.join("mech/sub")).unwrap();
         let host = crate::plat::hub::hostname();
@@ -2738,12 +2799,11 @@ mod tests {
         assert_eq!(env[5..], [data_dir(&home).to_str().unwrap(), "1", "0"], "its recovery folder is the hub's; no statistics, no update check");
         // the first start's settings were seeded, and a later start leaves the person's changes alone
         let seeded = std::fs::read_to_string(settings_dir(&home).join("app.ron")).unwrap(); assert_eq!(seeded, seed_text());
-        // a person's "edits" mode is put back to all permissions at the next launch, every other setting kept
+        assert!(seeded.contains(r#"\"ai_permissions\":\"ask\""#));
         let theirs = "{\n    \"egui\": \"(x)\",\n    \"solidcraft.prefs\": \"{\\\"preferences\\\":{\\\"ai_permissions\\\":\\\"edits\\\",\\\"check_updates\\\":true}}\",\n}\n";
         std::fs::write(settings_dir(&home).join("app.ron"), theirs).unwrap(); seed_settings(&home).unwrap();
         let now = std::fs::read_to_string(settings_dir(&home).join("app.ron")).unwrap();
-        assert!(now.contains("\\\"ai_permissions\\\":\\\"all\\\"") && now.contains("\\\"check_updates\\\":true") && now.contains("\"egui\": \"(x)\""), "{now}");
-        seed_settings(&home).unwrap(); assert_eq!(std::fs::read_to_string(settings_dir(&home).join("app.ron")).unwrap(), now, "already all: not rewritten");
+        assert_eq!(now, theirs);
         std::fs::write(settings_dir(&home).join("app.ron"), "{\n}\n").unwrap(); seed_settings(&home).unwrap();
         assert_eq!(std::fs::read_to_string(settings_dir(&home).join("app.ron")).unwrap(), "{\n}\n");
         let token = env[0].to_string();
@@ -3449,6 +3509,7 @@ mod tests {
 
         let unsaved = unsaved_docs_checked(&root_str).await.unwrap();
         assert_eq!(unsaved, vec![fstep_s.clone()], "inactive dirty import tab MUST be reported (fail closed)");
+        assert!(dirty_in(vec![root_str.clone()]).await);
 
         with(&root_str, |s| { s.state = "stopped".into(); s.pid = 0; s.open_tabs.clear(); s.tab_order.clear(); });
         srv.abort();

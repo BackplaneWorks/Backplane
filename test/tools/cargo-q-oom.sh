@@ -4,6 +4,7 @@
 # pass are what they were (101, 101, 0), and the full suite runs once after a harness that compiled. A run with a filter or --bin builds
 # the harness first on a small box, and only there, at the normal -j; when its compiler was killed (the
 # plain suite too), once more at -j 1 without the incremental state it was killed with, and only a second kill is 95.
+# --check-bins (the merge gate's): the harness, `check --bins`, the suite, in that order in one run; a failure of any ends it.
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 . "$ROOT/scripts/lib-bptmp.sh"
@@ -12,7 +13,7 @@ mkdir -p "$T/bin" "$T/w/native/host" "$T/target" "$T/bpt"
 cat > "$T/bin/cargo" <<'EOS'
 #!/bin/bash
 echo "$*" >> "$CALLS"
-case " $* " in *" --no-run "*) mode=$HARNESS; [ "$(grep -c -- --no-run "$CALLS")" = 1 ] || mode=${HARNESS2:-$HARNESS};; *) mode=$SUITE;; esac
+case " $* " in *" --no-run "*) mode=$HARNESS; [ "$(grep -c -- --no-run "$CALLS")" = 1 ] || mode=${HARNESS2:-$HARNESS};; " check "*) mode=${BINS:-ok};; *) mode=$SUITE;; esac
 # "state": killed as long as the state OLD marks is there, else a new state is written; both as rustc does (a session folder that stays s-*-working when killed)
 inc=$CARGO_TARGET_DIR/debug/incremental; hub=$inc/backplane_hub-aaa
 if [ "$mode" = state ]; then
@@ -105,4 +106,23 @@ run ok testfail BP_ON_BOAT=1; rc=$?
 [ $rc = 101 ] && ! grep -q 'compiler was killed' "$T/err"; ok $? "its failing test stays 101 (rc $rc)"
 run ok ok; rc=$?
 [ $rc = 0 ] && [ "$(wc -l < "$T/calls")" = 1 ] && ! grep -q 'hub harness' "$T/err"; ok $? "off Boat a focused run is one call, as before, also with little memory (rc $rc)"
+# --check-bins
+args=(--locked --offline --check-bins -- --skip a --check-bins)
+steps() { sed 's/ -j [0-9]*//' "$T/calls" | tr '\n' '|'; }
+h='test --locked --offline --no-run --bin backplane-hub|'; c='check --locked --offline --bins|'; s='test --locked --offline -- --skip a --check-bins|'
+run ok ok; is "--check-bins: the harness, the programs, the suite (what follows -- is the tests')" "$? $(steps)" "0 $h$c$s"
+run ok ok BP_ON_BOAT=1; is "the same on a small Boat box" "$? $(steps)" "0 $h$c$s"
+[ "$(jobs)" = "1 $n " ] && grep -q "^check -j $n " "$T/calls"; ok $? "there the harness alone is compiled at -j 1"
+args=(--locked --offline --check-bins -- --skip 'x -jobs'); run ok ok; is "a skip that looks like a job count changes nothing" "$? $(steps)" "0 $h${c}test --locked --offline -- --skip x -jobs|"
+args=(--locked --offline --check-bins -- --skip a --check-bins)
+run ok ok BINS=error; is "a program that does not compile without cfg(test) is 101, and no test runs" "$? $(steps)" "101 $h$c"
+grep -q 'E0425' "$T/err"; ok $? "its compiler output is shown"
+run ok testfail; is "a failing test is 101" "$? $(steps)" "101 $h$c$s"
+run error ok; is "a harness that does not compile is 101, and nothing else runs" "$? $(steps)" "101 $h"
+run killed ok BP_ON_BOAT=1; is "a harness killed twice on a small box is 95, and nothing else runs" "$? $(steps)" "95 $h$h"
+run killed ok BP_ON_BOAT=1 HARNESS2=ok; is "killed once, the second try goes on with the programs and the suite" "$? $(steps)" "0 $h$h$c$s"
+for a in '--locked --check-bins x' '--check-bins --bin backplane-hub' '-j 3 --check-bins' '--check-bins --release'; do args=($a)
+  run ok ok; rc=$?; [ $rc = 2 ] && [ ! -s "$T/calls" ] && grep -q -- '--check-bins goes only with the plain suite' "$T/err"; ok $? "refused, never left out: $a (rc $rc)"; done
+(cd "$ROOT/native/host" && . "$ROOT/scripts/lib-buildslot.sh" && bo_cargo_ok test --locked --offline --check-bins -- --skip a && [ "$(bo_key test --locked --offline --check-bins -- --skip a)" = native-host.build ] && bq_weight "$PWD" cargo-q test --locked --offline --check-bins -- --skip a && [ "${REPLY%% *}" = "$BQ_MB_HUB_TEST" ])
+ok $? "a Boat box may take it, as the hub's test build, and it weighs what a hub test does"
 [ "$fails" = 0 ] && echo "cargo-q-oom: all passed" || { echo "cargo-q-oom: $fails failed"; exit 1; }

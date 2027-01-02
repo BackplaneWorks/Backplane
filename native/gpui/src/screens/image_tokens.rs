@@ -16,6 +16,8 @@ pub struct Batch {
     pub draft: String,
     pub paths: Receipts,
     pub going: Arc<Mutex<Vec<Going>>>,
+    /// One of its files did not get to the hub.
+    pub lost: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Batch {
@@ -123,7 +125,7 @@ mod tests {
         let mut batches = vec![];
         for (at, path) in [(4, "first"), (draft.len(), "second")] {
             batches.push(Batch { thread: "t".into(), at, draft: draft.into(),
-                going: Default::default(), paths: Arc::new(Mutex::new(vec![path.to_owned()])) });
+                going: Default::default(), lost: Default::default(), paths: Arc::new(Mutex::new(vec![path.to_owned()])) });
         }
         let thread = serde_json::json!({"attaching":[{"path":"note.pdf","image":false},
             {"path":"second","image":true},{"path":"first","image":true}]});

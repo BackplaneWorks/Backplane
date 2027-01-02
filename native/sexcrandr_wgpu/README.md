@@ -15,7 +15,11 @@ scripts/build-sexcrandr.sh --dev-cache                        # source-matched L
 
 ## PCB panes
 
-Choose **3D** or **Split** for a PCB. On X11 and Windows the desktop launches the local companion with `BACKPLANE_SEXCRANDR_EMBED=1`. It starts hidden and borderless. Once the pane adopts the window, the desktop writes `1` on stdin to show the scene and `0` to suspend it. Pop out and Dock back move the same child between viewer windows.
+Choose **3D** or **Split** for a PCB. The regular interactive 3D view opens. Where the hub has the renderer, a row above it offers **Regular 3D** and **SexyRendr**; the choice is kept on the device (`board_3d` in the desktop's local settings, `bp.board3d` in the browser). While SexyRendr prepares a board or renders, the regular view or the previous picture stays and the row shows the progress with **Cancel**. Cancelling the desktop's scene preparation ends its processes on the hub.
+
+The desktop and the hub look for the program and its assets by one rule (`native/host/crates/bp-plat/src/sexcrandr.rs`): `BACKPLANE_SEXCRANDR`, beside the running program, `<hub home>/sexcrandr`, then `PATH`.
+
+On X11 and Windows the desktop launches the local companion with `BACKPLANE_SEXCRANDR_EMBED=1`. It starts hidden and borderless. Once the pane adopts the window, the desktop writes `1` on stdin to show the scene and `0` to suspend it. Pop out and Dock back move the same child between viewer windows.
 
 Web, remote hub connections and desktops without native embedding use the hub’s headless capture API. Use the camera control to change views, then save the PNG. On Web, scroll to zoom, drag to pan and double-click to fit. **Render PNG** on desktop requests a high-resolution capture. STEP files keep their mechanical viewer.
 
@@ -128,7 +132,7 @@ The host exposes three MCP tools:
 | `sexcrandr_render` | Prepares the board if needed and renders a PNG, optionally watermarked | `BoardsWrite` |
 | `sexcrandr_open` | Opens the interactive window on the active PCB | `ToolsShellExec` |
 
-The **SexyRendr** button in the Board / 3D / Split viewer header calls `sexcrandr.open` and shows prep progress in a modal until the window launches. Agents get usage instructions from [`deploy/skills/sexcrandr/SKILL.md`](../../deploy/skills/sexcrandr/SKILL.md).
+Agents get usage instructions from [`deploy/skills/sexcrandr/SKILL.md`](../../deploy/skills/sexcrandr/SKILL.md).
 
 ## Layout
 

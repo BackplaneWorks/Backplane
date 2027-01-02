@@ -200,10 +200,16 @@ impl Writer {
     /// The list's words: put away before what the file has under `LIST` (another window's stay), and taken out of it again.
     pub fn list_put(&self, words: &str) { let _ = self.tx.send(Msg::List(true, words.to_string())); }
     pub fn list_taken(&self, words: &str) { let _ = self.tx.send(Msg::List(false, words.to_string())); }
+    /// The writer acknowledges one save attempt, including a failure queued for retry.
+    fn request_flush(&self) -> mpsc::Receiver<()> {
+        let (ack, done) = mpsc::channel();
+        let _ = self.tx.send(Msg::Flush(ack));
+        done
+    }
     /// Write what is pending now, without waiting.
-    pub fn kick(&self) { let (a, _r) = mpsc::channel(); let _ = self.tx.send(Msg::Flush(a)); }
-    /// Block (up to a second) until everything sent so far is on disk.
-    pub fn flush(&self) { let (a, r) = mpsc::channel(); if self.tx.send(Msg::Flush(a)).is_ok() { let _ = r.recv_timeout(Duration::from_secs(1)); } }
+    pub fn kick(&self) { drop(self.request_flush()); }
+    /// Give the writer up to a second to finish before returning to the window.
+    pub fn flush(&self) { let _ = self.request_flush().recv_timeout(Duration::from_secs(1)); }
     /// Switch to another hub's drafts file (flushing the current hub's pending writes first).
     pub fn retarget(&self, next_path: PathBuf) {
         let (a, r) = mpsc::channel();
@@ -222,6 +228,11 @@ mod tests {
         assert_eq!((m.get("t1").map(String::as_str), shown.as_str()), (Some("half a thought"), ""));
     }
     use super::*;
+    impl Writer {
+        // A disk assertion or the other window's edit depends on the writer's reply.
+        // The UI can return before that reply when the disk is slow.
+        pub(crate) fn flush_and_wait(&self) { self.request_flush().recv().expect("draft writer stopped before replying"); }
+    }
     fn dir(n: &str) -> crate::tmp::TempDir { crate::tmp::dir(&format!("gpui-drafts-{n}")) }
     #[cfg(target_os = "linux")]
     #[test] fn on_the_list_after_a_refused_thread_nothing_is_selected_and_the_words_stay() {
@@ -283,6 +294,7 @@ mod tests {
                 assert_eq!(a.input.read(cx).content.to_string(), "see here"); // i18n-ok: test
                 a.screens.pending_draft = Some(("old".into(), 3)); // i18n-ok: test
                 hubpick::act(a, hubpick::Act::Use(key.clone()), cx);
+                a.screens.drafts.flush_and_wait();
                 assert_eq!(a.hubs[0].key, key);
                 assert!(a.input.read(cx).content.is_empty(), "carried text crossed hubs");
                 assert!(a.screens.pending_draft.is_none());
@@ -296,6 +308,7 @@ mod tests {
                 // Return through the cached screen, taken on the list before its own picture came. The untouched box restores this hub's draft.
                 a.to_list("new", cx);
                 hubpick::act(a, hubpick::Act::Use(hubs::LOCAL.into()), cx);
+                a.screens.drafts.flush_and_wait();
                 assert!(a.data.is_object() && a.data["thread"]["id"].is_null() && a.selected.is_empty(), "the refused thread came back with the cached list");
                 assert!(a.input.read(cx).content.is_empty());
                 a.receive(Event::Using(None), cx);
@@ -308,12 +321,14 @@ mod tests {
                 let back = |a: &mut crate::Backplane, cx: &mut gpui::Context<crate::Backplane>| a.receive(Event::Moved(None, crate::pairing::ws_of("http://127.0.0.1:3891"), source.join("token"), false), cx);
                 a.to_list("t2", cx);
                 failover(a, cx);
+                a.screens.drafts.flush_and_wait();
                 assert!(a.input.read(cx).content.is_empty());
                 a.receive(picture("blank"), cx);
                 assert!(a.input.read(cx).content.is_empty());
                 a.input.update(cx, |i, cx| i.set("away".into(), cx)); // i18n-ok: test
                 a.to_list("blank", cx);
                 back(a, cx);
+                a.screens.drafts.flush_and_wait();
                 assert!(a.input.read(cx).content.is_empty());
                 assert_eq!((&load(&here)["t2"][..], &load(&there)["blank"][..]), ("other draft", "away")); // i18n-ok: test
                 assert!(!load(&here).contains_key("blank") && !load(&there).contains_key("t2"));
@@ -335,19 +350,19 @@ mod tests {
                 let field = |a: &crate::Backplane, cx: &gpui::Context<crate::Backplane>| a.input.read(cx).content.to_string();
                 let file = source.join("gpui-drafts.json");
                 let kept = |a: &crate::Backplane, id: &str, text: &str| {
-                    a.screens.drafts.flush();
+                    a.screens.drafts.flush_and_wait();
                     a.drafts.get(id).is_some_and(|d| d == text) && load(&file).get(id).is_some_and(|d| d == text)
                 };
                 // Over a hub change the edited words are the list's, on the hub they were typed on, and the refused thread has its original again.
                 let list = |a: &mut crate::Backplane, cx: &mut gpui::Context<crate::Backplane>| a.receive(Event::Picture(serde_json::json!({"shown": {"projects": []}}), Default::default()), cx);
                 let passed = |a: &crate::Backplane, id: &str, words: &str, on: &Path, other: &Path| {
-                    a.screens.drafts.flush();
+                    a.screens.drafts.flush_and_wait();
                     let (on, other) = (load(on), load(other));
                     assert!(!other.contains_key(id) && !other.values().any(|t| t.contains(words)), "edited list text in the other hub's file");
                     on.get(LIST).is_some_and(|t| t == words) && on.get(id).is_some_and(|t| t == marked)
                 };
                 let returned = |a: &mut crate::Backplane, words: &str, on: &Path, cx: &mut gpui::Context<crate::Backplane>| {
-                    list(a, cx); a.screens.drafts.flush();
+                    list(a, cx); a.screens.drafts.flush_and_wait();
                     field(a, cx) == words && !a.drafts.contains_key(LIST) && !load(on).contains_key(LIST)
                 };
                 let (before_over, before_back, before_pick) = ("see here, before the failover", "see here, before the return", "see here, before the picker"); // i18n-ok: test
@@ -355,11 +370,13 @@ mod tests {
 
                 refuse(a, "e-failover", before_over, cx);
                 failover(a, cx);
+                a.screens.drafts.flush_and_wait();
                 // also once threads of the other hub are on show
                 a.receive(picture("next"), cx); a.receive(picture("after"), cx);
                 if !passed(a, "e-failover", before_over, &here, &there) { lost.push("failover"); } // i18n-ok: test
                 refuse(a, "e-return", before_back, cx);
                 back(a, cx);
+                a.screens.drafts.flush_and_wait();
                 if !passed(a, "e-return", before_back, &there, &here) { lost.push("return"); } // i18n-ok: test
                 if !returned(a, before_over, &here, cx) { lost.push("failover, back in the box"); } // i18n-ok: test
 
@@ -379,10 +396,12 @@ mod tests {
 
                 refuse(a, "e-picker", before_pick, cx);
                 hubpick::act(a, hubpick::Act::Use(key.clone()), cx);
+                a.screens.drafts.flush_and_wait();
                 a.receive(Event::Using(None), cx);
                 if !passed(a, "e-picker", before_pick, &here, &there) { lost.push("picker"); } // i18n-ok: test
                 if !returned(a, before_back, &there, cx) { lost.push("return, back in the box"); } // i18n-ok: test
                 hubpick::act(a, hubpick::Act::Use(hubs::LOCAL.into()), cx);
+                a.screens.drafts.flush_and_wait();
                 a.receive(Event::Using(None), cx);
                 if !returned(a, before_pick, &here, cx) { lost.push("picker, back in the box"); } // i18n-ok: test
 
@@ -556,35 +575,35 @@ mod tests {
         let w = Writer::start(f.clone());
         for i in 0..50 { w.set("t1", &format!("draft {i}")); }
         assert!(!f.exists(), "written before the debounce");
-        w.flush(); assert_eq!(load(&f)["t1"], "draft 49");
-        w.set("t1", ""); w.flush(); assert!(load(&f).is_empty());
+        w.flush_and_wait(); assert_eq!(load(&f)["t1"], "draft 49");
+        w.set("t1", ""); w.flush_and_wait(); assert!(load(&f).is_empty());
         let _ = std::fs::remove_dir_all(d);
     }
     #[test] fn two_windows_keep_each_others_words() {
         let d = dir("two"); let f = d.join("drafts.json"); let long = "g".repeat(MAX_ONE + 1); save(&f, &HashMap::from([("t0".to_string(), "before".to_string())]));
         let (a, b) = (Writer::start(f.clone()), Writer::start(f.clone()));
-        a.set("h:1|t1", "in the first"); a.set("t3", &long); a.flush(); b.set("t2", "in the second"); b.flush();
+        a.set("h:1|t1", "in the first"); a.set("t3", &long); a.flush_and_wait(); b.set("t2", "in the second"); b.flush_and_wait();
         assert_eq!(load(&f), HashMap::from([("t0", "before"), ("t1", "in the first"), ("t2", "in the second"), ("t3", long.as_str())].map(|(k, v)| (k.to_string(), v.to_string()))));
         // sent in one, it does not come back with the other's next word
-        a.set("t1", ""); a.set("t3", ""); a.flush(); b.set("t2", "more"); b.flush();
+        a.set("t1", ""); a.set("t3", ""); a.flush_and_wait(); b.set("t2", "more"); b.flush_and_wait();
         assert_eq!(load(&f), HashMap::from([("t0", "before"), ("t2", "more")].map(|(k, v)| (k.to_string(), v.to_string())))); assert!(!long_path(&f).exists());
     }
     #[test] fn two_windows_keep_each_others_list_words() {
         let d = dir("two-lists"); let f = d.join("drafts.json"); let (a, b) = (Writer::start(f.clone()), Writer::start(f.clone())); let list = || load(&f).remove(LIST);
-        a.list_put("one"); a.flush(); b.list_put("two"); b.flush(); assert_eq!(list().as_deref(), Some("two\n\none"));
-        b.list_put("two"); b.flush(); assert_eq!(list().as_deref(), Some("two\n\none"), "a save done again adds nothing");
-        a.list_put("three"); a.flush(); b.list_taken("two"); b.flush(); assert_eq!(list().as_deref(), Some("three\n\none"), "from the middle");
-        b.list_taken("two"); b.flush(); assert_eq!(list().as_deref(), Some("three\n\none"), "not there: nothing goes");
-        a.list_taken("one"); a.flush(); assert_eq!(list().as_deref(), Some("three")); a.list_taken("three"); a.flush(); assert_eq!(list(), None);
+        a.list_put("one"); a.flush_and_wait(); b.list_put("two"); b.flush_and_wait(); assert_eq!(list().as_deref(), Some("two\n\none"));
+        b.list_put("two"); b.flush_and_wait(); assert_eq!(list().as_deref(), Some("two\n\none"), "a save done again adds nothing");
+        a.list_put("three"); a.flush_and_wait(); b.list_taken("two"); b.flush_and_wait(); assert_eq!(list().as_deref(), Some("three\n\none"), "from the middle");
+        b.list_taken("two"); b.flush_and_wait(); assert_eq!(list().as_deref(), Some("three\n\none"), "not there: nothing goes");
+        a.list_taken("one"); a.flush_and_wait(); assert_eq!(list().as_deref(), Some("three")); a.list_taken("three"); a.flush_and_wait(); assert_eq!(list(), None);
     }
     #[test] fn what_cannot_be_taken_in_is_not_written_over() {
         let d = dir("kept"); let f = d.join("drafts.json"); let bad = "{\"t1\":\"half a th";
         std::fs::write(&f, bad).unwrap(); assert!(load(&f).is_empty());
-        let w = Writer::start(f.clone()); w.set("t2", "new"); w.flush();
+        let w = Writer::start(f.clone()); w.set("t2", "new"); w.flush_and_wait();
         assert_eq!(load(&f)["t2"], "new"); assert_eq!(std::fs::read_to_string(crate::keepfile::kept_as(&f)).unwrap(), bad);
         // not readable (a folder is not, on any system): nothing is written; once it is, both are there, without another key
         let g = d.join("held.json"); std::fs::create_dir(&g).unwrap(); assert!(load(&g).is_empty());
-        let w = Writer::start(g.clone()); w.set("t2", "new"); w.flush(); assert!(g.is_dir());
+        let w = Writer::start(g.clone()); w.set("t2", "new"); w.flush_and_wait(); assert!(g.is_dir());
         let good = d.join("good.json"); save(&good, &HashMap::from([("t1".to_string(), "there".to_string())])); std::fs::remove_dir(&g).unwrap(); std::fs::rename(&good, &g).unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(30); while load(&g).len() < 2 && std::time::Instant::now() < until { std::thread::sleep(Duration::from_millis(50)); }
         assert_eq!((load(&g)["t1"].as_str(), load(&g)["t2"].as_str()), ("there", "new"));
@@ -596,9 +615,10 @@ mod tests {
         let w = Writer::start(fa.clone());
         w.set("tA", "draft on hub A");
         w.retarget(fb.clone());
+        w.flush_and_wait();
         assert_eq!(load(&fa).get("tA").map(String::as_str), Some("draft on hub A"), "old hub flushed before retarget");
         w.set("tB", "draft on hub B");
-        w.flush();
+        w.flush_and_wait();
         assert_eq!(load(&fa).get("tB"), None, "hub B draft never leaks into hub A file");
         assert_eq!(load(&fb).get("tB").map(String::as_str), Some("draft on hub B"));
         let _ = std::fs::remove_dir_all(d);

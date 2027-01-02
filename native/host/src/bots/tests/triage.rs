@@ -194,7 +194,7 @@ fn rand_n() -> u64 { static N: std::sync::atomic::AtomicU64 = std::sync::atomic:
 /// the assistant lines the person's Bub chat shows: in the uberbot's conversation, not left out as a backend turn's reply
 fn shown_lines(hub: &Arc<Hub>, chat: &str) -> Vec<String> {
     let rows: Vec<Value> = log(hub).into_iter().filter(|e| e["$"] == "MessagePosted" && e["thread"] == chat).collect();
-    let hid = crate::present::thread::backend_replies(rows.iter().map(|e| (e["msg"].as_str().unwrap(), true, e["role"].as_str().unwrap(), e["text"].as_str().unwrap())), true);
+    let hid = crate::present::thread::backend_replies(rows.iter().map(|e| (e["msg"].as_str().unwrap(), true, e["role"].as_str().unwrap(), match e["personTurn"].as_bool() { Some(true) => "turn:person", Some(false) => "turn:backend", None => "" }, e["text"].as_str().unwrap())), crate::present::thread::Turnk { backend: true, ..Default::default() });
     rows.iter().filter(|e| e["role"] == "assistant" && !hid.contains(e["msg"].as_str().unwrap()) && !crate::present::thread::hidden(true, e["msg"].as_str().unwrap(), "assistant", e["text"].as_str().unwrap())).map(|e| e["text"].as_str().unwrap().to_string()).collect()
 }
 /// the collected updates go out: the tick a while after the hold, `after` seconds from now
@@ -242,6 +242,47 @@ async fn open_escalation_lane(hub: &Arc<Hub>, bots: &Arc<Bots>, bub: &str, name:
     hub.commit(&json!({"$":"AskOpened","id":"q-worker","thread":"worker","kind":"question","tool":"ask_user","detail":"Which connector?","options":"","at":now_s()})).await.unwrap();
     settle(&bots).await;
     assert!(log(&hub).iter().any(|e| e["$"] == "MailPosted" && e["id"] == "triage-ask:q-worker"));
+}
+
+/// A triage run's own question is nobody's to answer once its turn is over: it is closed unanswered, and no later brief quotes it. A source worker's stays open and quoted.
+#[tokio::test] async fn a_triage_runs_own_question_ends_with_its_turn_and_is_in_no_later_brief() {
+    let (hub, bots, rec, bub, _) = uber("run-ask").await;
+    hub.commit_many(&[
+        json!({"$":"ProjectCreated","id":"p1","title":"Board","root":"/w","at":1}),
+        json!({"$":"ThreadCreated","id":"worker","project":"p1","title":"Worker","provider":"claude","model":"","at":1}),
+        json!({"$":"AskOpened","id":"q-worker","thread":"worker","kind":"input","tool":"ask_user","detail":"Which connector?","options":"","at":now_s(),"wake":true}),
+    ]).await.unwrap();
+    settle(&bots).await;
+    let run = runs(&hub)[0]["thread"].as_str().unwrap().to_string(); running(&hub, &run).await;
+    hub.commit_many(&[json!({"$":"AskOpened","id":"q-run","thread":run,"kind":"input","tool":"ask_user","detail":"The $tidy skill was invoked with no text","options":"","at":now_s(),"wake":true}), json!({"$":"PendingChanged","thread":run,"count":1,"at":now_s()})]).await.unwrap();
+    settle(&bots).await;
+    let closed = |id: &str| log(&hub).iter().filter(|e| e["$"] == "AskClosed" && e["id"] == id).cloned().collect::<Vec<_>>();
+    assert!(closed("q-run").is_empty(), "its turn still runs");
+    let (before, had) = (rec.got.lock().unwrap().len(), runs(&hub).iter().filter(|r| r["thread"].as_str().unwrap().starts_with("run")).count());
+    routine(&hub, &bub, "r1").await; until(&hub, |l| l.iter().filter(|e| e["$"] == "RunSet" && e["thread"].as_str().unwrap().starts_with("run")).count() > had).await; settle(&bots).await;
+    let briefs: Vec<String> = rec.got.lock().unwrap()[before..].iter().filter(|g| g.2.contains("<live_state>")).map(|g| g.2.clone()).collect();
+    assert!(!briefs.is_empty() && briefs.iter().all(|b| b.contains("worker needs you: ask_user Which connector?") && !b.contains("$tidy")), "{briefs:?}");
+    end(&hub, &run, "completed").await; settle(&bots).await;
+    let c = closed("q-run"); assert_eq!(c.len(), 1); assert_eq!(c[0]["answer"], "", "closed, not answered");
+    assert_eq!(log(&hub).iter().rev().find(|e| e["$"] == "PendingChanged" && e["thread"] == run.as_str()).unwrap()["count"], 0);
+    assert!(closed("q-worker").is_empty(), "a worker's question is the person's");
+}
+/// Questions that runs of an earlier hub left open are closed at the next start, and nobody else's: not a worker's, not a private lane's, not a run's whose turn goes on.
+#[tokio::test] async fn questions_of_runs_that_are_over_are_closed_at_the_next_start() {
+    let (hub, bots, _, bub, _) = uber("run-ask-old").await;
+    let lane = format!("mailcoord-{bub}-turn1");
+    let mut evs = vec![json!({"$":"ProjectCreated","id":"p1","title":"Board","root":"/w","at":1})];
+    for (th, st) in [("run1-1", "completed"), ("run1-2", "failed"), ("run1-3", "running"), (lane.as_str(), "completed"), ("worker", "completed")] {
+        evs.push(json!({"$":"ThreadCreated","id":th,"project":"","title":th,"provider":"claude","model":"","at":1}));
+        if th != "worker" { evs.push(json!({"$":"RunSet","thread":th,"bot":bub,"conv":format!("c-{th}"),"mail":"m1","at":1})) }
+        evs.push(json!({"$":"TurnChanged","thread":th,"state":st,"at":2}));
+    }
+    hub.commit_many(&evs).await.unwrap(); settle(&bots).await;
+    let asks: Vec<Value> = ["run1-1", "run1-2", "run1-3", lane.as_str(), "worker"].iter().map(|th| json!({"$":"AskOpened","id":format!("q-{th}"),"thread":th,"kind":"input","tool":"ask_user","detail":"what?","options":"","at":3,"wake":true})).collect();
+    hub.commit_many(&asks).await.unwrap(); settle(&bots).await;
+    bots.run_recover(&[]).await; settle(&bots).await;
+    let mut closed: Vec<String> = log(&hub).iter().filter(|e| e["$"] == "AskClosed").map(|e| { assert_eq!(e["answer"], ""); e["id"].as_str().unwrap().to_string() }).collect(); closed.sort();
+    assert_eq!(closed, ["q-run1-1", "q-run1-2"]);
 }
 
 #[tokio::test] async fn swarm_peer_turns_stay_private_but_the_room_synthesis_and_real_asks_get_through() {
@@ -900,6 +941,26 @@ async fn facts_from_extra_and_turn_context_batch_and_cache_recent_messages() {
     assert!(!f4.recent.iter().any(|s| s == "coord msg 3 fresh"), "deleted msg must not stay cached: {:?}", f4.recent);
 }
 
+#[test] fn a_completion_card_is_never_cut_at_the_line_before_a_list() {
+    use crate::{bots::mail::{brief, done}, present::mailpush};
+    let lead = "The viewer modes are on the test channel: **build 7**. The code is on main in [PR #12](https://github.com/o/r/pull/12).";
+    let report = |pad: usize| format!("{lead}\n\n## What you get\nEvery viewer now has buttons, and the active one is highlighted:\n- **Move:** the finger moves the view.\n- **Select:** tap a part.\n- **Box:** tap to place a mark.\n\n{}\n\n## Before you try it\n- **Hub:** it needs an update to draw text boxes.\n\n## Testing\nNo real phone was used.", "Two fingers pan and zoom. ".repeat(pad));
+    let card = |r: &str| done::synthesize("t9", "Viewer modes", "completed", r, "", "done").unwrap();
+    // it fits: the person gets all of it
+    let c = card(&report(2)); assert!(c.text.starts_with(lead), "{}", c.text);
+    for w in ["highlighted:\n\n- **Move:** the finger moves the view.\n- **Select:** tap a part.\n- **Box:** tap to place a mark.", "**Before you try it**\n\n- **Hub:** it needs an update", "No real phone was used."] { assert!(c.text.contains(w), "{w}\n{}", c.text) }
+    assert!(!c.text.contains("full report"), "{}", c.text);
+    // it does not: whole blocks, and the rest by name with a link
+    let c = card(&report(60)); assert!(c.text.contains("- **Box:** tap to place a mark.") && c.text.ends_with("Also in the [full report](backplane://thread/t9): Before you try it, Testing."), "{}", c.text);
+    let push = mailpush::from_batch(&[json!({"kind":c.kind,"ref":c.ref_key,"text":c.text,"at":100})], |_| String::new(), 100);
+    let shown = mailpush::card("tell:1", &format!("push{push}"), &c.text, 100).unwrap(); let body = shown["items"][0]["bodyMd"].as_str().unwrap_or("");
+    assert!(body.contains("- **Box:** tap to place a mark.") && body.contains("Before you try it"), "what the apps draw: {shown}");
+    // a report that opens on such a line, a failure and the plain fallback
+    let c = card("Two things changed in the viewer today:\n- the modes\n- the bar"); assert!(c.text.ends_with("- the modes\n- the bar"), "{}", c.text);
+    let c = card("Here is how every viewer looks now:\n\n/data/one.png"); assert!(c.text.contains("see the report.") && c.text.contains("(backplane://thread/t9)"), "{}", c.text);
+    for t in [done::synthesize("t9", "V", "failed", "", "The build stopped:\n- no space left\n- nothing was written", "").unwrap().text, done::fallback_text("V", "The build is out:\n- a\n- b\n- c\n- d\n- e", "t9")] { assert!(!t.lines().last().unwrap().ends_with(':') && (t.contains("- nothing was written") || t.contains("- e")), "{t}") }
+    assert!(brief::BODY > brief::SHORT);
+}
 #[tokio::test]
 async fn mailroom_completion_card_preserves_20_turn_launch_report_stop_warning() {
     use crate::agents::launch;

@@ -332,12 +332,16 @@ pub struct Big { pub name: String, pub pid: u32, pub mb: u64 }
 /// Why the kernel killed it: the scope's own cap (`MemoryMax`), the cap every agent shares (the slice's), or the whole machine out of memory.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Why { Cap, #[cfg_attr(not(target_os = "linux"), allow(dead_code))] Shared, #[cfg_attr(not(target_os = "linux"), allow(dead_code))] Machine }
-impl Why { pub fn key(self) -> &'static str { match self { Why::Cap => "cap", Why::Shared => "shared", Why::Machine => "machine" } } }
+impl Why {
+    /// Why in the words of a sentence about what was killed, but for a cap: whose it was is the caller's to say. None: the cap.
+    pub fn say(self) -> Option<&'static str> { match self { Why::Cap => None, Why::Shared => Some("and the agents together reached the memory limit they share"), Why::Machine => Some("when the computer ran out of memory") } }
+    pub fn key(self) -> &'static str { match self { Why::Cap => "cap", Why::Shared => "shared", Why::Machine => "machine" } }
+}
 /// A kill seen in a watched scope: the process (the largest at the last look), the scope's cap ("400 MB"; its bytes), why, and whether the
 /// watched process itself died (`whole`: the agent, not something it started).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kill { pub big: Option<Big>, pub cap: String, pub cap_bytes: u64, pub why: Why, pub whole: bool }
-impl Kill { pub fn told(&self) -> String { told(self.big.as_ref(), &self.cap) } }
+impl Kill { pub fn told(&self) -> String { told_as(None, self.big.as_ref(), self.why, &self.cap) } }
 /// The kills of watched processes that died themselves, by pid, until the process's end asks (`kill_of`).
 static KILLS: std::sync::Mutex<Vec<(u32, Kill)>> = std::sync::Mutex::new(Vec::new());
 pub fn note_kill(pid: u32, k: Kill) { if let Ok(mut v) = KILLS.lock() { v.retain(|(p, _)| *p != pid); v.push((pid, k)); let n = v.len(); if n > 64 { v.drain(..n - 64); } } }
@@ -349,11 +353,19 @@ pub fn ooms(events: &str) -> Option<u64> { events.lines().find_map(|l| l.strip_p
 /// Why, from the scope's and the slice's `oom` counts before and after.
 #[cfg(target_os = "linux")]
 pub fn why(scope: (u64, u64), slice: (u64, u64)) -> Why { if scope.1 > scope.0 { Why::Cap } else if slice.1 > slice.0 { Why::Shared } else { Why::Machine } }
-/// The words for the thread: what was killed, the cap it hit, and that nothing else was.
-pub fn told(big: Option<&Big>, cap: &str) -> String { told_as(None, big, cap) }
-/// The same for a helper of the hub's (`helper`: "KiCad", "the browser helper"): what it was, its cap, that the hub goes on.
-pub fn told_as(helper: Option<&str>, big: Option<&Big>, cap: &str) -> String {
+/// The words for the thread: what was killed, the limit that was reached, and that nothing else was. `helper`: one of the hub's own ("KiCad",
+/// "the browser helper"), said as such.
+pub fn told_as(helper: Option<&str>, big: Option<&Big>, why: Why, cap: &str) -> String {
     let what = match big { Some(b) => format!("{} (pid {}, about {} MB)", b.name, b.pid, b.mb), None => "a process".into() };
+    // full was what the agents share, or the computer: this one was picked, and the cap of its own was not what it reached
+    if let Some(why) = why.say() {
+        let size = big.map_or(" was running".into(), |b| format!(" was using about {}", human(b.mb << 20))); let what = match big { Some(b) => format!("{} (pid {})", b.name, b.pid), None => "a process".into() };
+        return match helper {
+            Some(h) => format!("{h} killed for memory: {what}{size} {why}, and the kernel killed it. The hub goes on."),
+            None => format!("Killed for memory: {what}, started by this thread,{size} {why}, and the kernel killed it. This thread's agent and the hub go on. \
+                             Other work held part of that memory: run it again when less runs beside it, or so that it takes less."),
+        }
+    }
     if let Some(h) = helper { return format!("{h} killed for memory: {what} reached {h}'s memory cap ({cap}) and the kernel killed it. Only {h} was killed: the hub and every thread go on.") }
     format!("Killed for memory: {what}, started by this thread, reached the memory cap of this thread's commands ({cap}) and the kernel killed it. \
              Only that process was killed: this thread's agent, the hub and other threads go on. Look for a leak or an unbounded queue in it before running it again.")
@@ -361,6 +373,15 @@ pub fn told_as(helper: Option<&str>, big: Option<&Big>, cap: &str) -> String {
 /// `oom_kill N` from a cgroup's memory.events.
 #[cfg(target_os = "linux")]
 pub fn kills(events: &str) -> Option<u64> { events.lines().find_map(|l| l.strip_prefix("oom_kill ")).and_then(|n| n.trim().parse().ok()) }
+
+/// How many processes the kernel has killed for memory in this process's own cgroup, where what it starts without a scope runs. None: not known here.
+pub fn own_kills() -> Option<u64> {
+    #[cfg(target_os = "linux")] {
+        let cg = std::fs::read_to_string("/proc/self/cgroup").ok()?; let own = cg.lines().find_map(|l| l.strip_prefix("0::/"))?;
+        return kills(&std::fs::read_to_string(std::path::Path::new("/sys/fs/cgroup").join(own).join("memory.events")).ok()?)
+    }
+    #[cfg(not(target_os = "linux"))] None
+}
 
 /// The slice's cgroup folder, known once the first scope in it was found (`watch_k`).
 static SLICE_DIR: OnceLock<std::path::PathBuf> = OnceLock::new();
@@ -408,7 +429,7 @@ pub fn load_of(stat: &str, max: &str) -> Option<u64> {
 
 /// Watches the scope `pid` runs in: each time the kernel kills a process there for memory, `tell` gets the words (`told`). Ends with the scope.
 pub fn watch(pid: u32, tell: impl Fn(Kill) + Send + 'static) { watch_k(pid, tell) }
-fn watch_as(pid: u32, helper: Option<&'static str>, tell: impl Fn(String) + Send + 'static) { watch_k(pid, move |k| tell(told_as(helper, k.big.as_ref(), &k.cap))) }
+fn watch_as(pid: u32, helper: Option<&'static str>, tell: impl Fn(String) + Send + 'static) { watch_k(pid, move |k| tell(told_as(helper, k.big.as_ref(), k.why, &k.cap))) }
 fn watch_k(pid: u32, tell: impl Fn(Kill) + Send + 'static) {
     if !on() || pid == 0 { return }
     // a scope this hub made (bp-<what>-<hub pid>-<n>): until systemd-run has moved itself, the process is still in its parent's cgroup, which
@@ -453,6 +474,17 @@ mod tests {
         assert_eq!(load_of("anon 10000\nfile 20000\nshmem 4000\nactive_file 15000\nslab_unreclaimable 800\n", "30428"), Some(48));
         assert_eq!(load_of(stat, "max"), None, "no cap, no load");
         assert_eq!(load_of("", "31906070528"), None);
+    }
+    #[test] fn the_limit_that_was_reached_is_the_one_named() {
+        let k = |why, big: bool| Kill { big: big.then(|| Big { name: "cc1plus".into(), pid: 7, mb: 512 }), cap: "819 MB".into(), cap_bytes: 819 << 20, why, whole: false };
+        let cap = k(Why::Cap, true).told(); assert!(cap.contains("cc1plus (pid 7, about 512 MB)") && cap.contains("reached the memory cap of this thread's commands (819 MB)"), "{cap}");
+        for (why, say) in [(Why::Shared, "and the agents together reached the memory limit they share"), (Why::Machine, "when the computer ran out of memory")] {
+            let t = k(why, true).told(); assert!(t.starts_with(&format!("Killed for memory: cc1plus (pid 7), started by this thread, was using about 512 MB {say}, and the kernel killed it.")), "{t}"); assert!(!t.contains("819"), "{t}");
+            let t = k(why, false).told(); assert!(t.contains(&format!("a process, started by this thread, was running {say}, ")), "{t}");
+            // the card of an agent that was killed itself says the same
+            let c = crate::agents::halt::memory_say("claude", Some(&k(why, true))); assert!(c.contains(&format!("cc1plus was using about 512 MB {say}.")), "{c}");
+            let t = told_as(Some("KiCad"), k(why, true).big.as_ref(), why, "12G"); assert!(t.starts_with("KiCad killed for memory: ") && t.contains(say) && !t.contains("12G"), "{t}");
+        }
     }
     #[test] fn a_scope_is_capped_and_outlives_a_kill_inside_it() {
         let a = args("work", 7, 3, "40%", "bpagent.slice");

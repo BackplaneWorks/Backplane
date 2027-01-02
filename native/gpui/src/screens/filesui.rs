@@ -95,6 +95,8 @@ pub enum Text { Loading, Ready(String), Failed(String) }
 #[derive(Default)]
 pub struct FilesUi {
     pub filter: Option<Entity<Composer>>, pub name: Option<Entity<Composer>>, pub focus: Option<FocusHandle>,
+    /// Commands' Find file was asked for: the search box takes the keys once Files is on show (not long after: the person may be typing again).
+    find_want: Option<std::time::Instant>,
     /// The selected row, as an index into the *visible* rows (after the filter).
     pub sel: Option<usize>,
     owner: String,
@@ -421,7 +423,10 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         f.update(cx, |i, _| i.set_placeholder(&trs("Search files")));
         // typed text searches the whole project: its file list is asked for at the first letter (sync runs only when the hub's data
         // comes, so asking there waited for the next update)
-        cx.observe(&f, |this, f, cx| { this.screens.files.sel = None; let q = f.read(cx).content.trim().to_string(); if !q.is_empty() { ask_found(this); ask_hits(this, q, cx); } cx.notify(); }).detach();
+        // (the box also tells of a caret that blinks or goes: the picked row stays then, else Down lost it as soon as it had gone into the list)
+        let mut was = String::new();
+        cx.observe(&f, move |this, f, cx| { let q = f.read(cx).content.trim().to_string(); if q == was { return } was = q.clone(); this.screens.files.sel = None; if !q.is_empty() { ask_found(this); ask_hits(this, q, cx); } cx.notify(); }).detach();
+        cx.subscribe(&f, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { open_first(this, cx); }).detach();
         let n = cx.new(|cx| { let mut c = Composer::with_context(cx, "AskInput"); c.max_lines = 1.0; c });
         cx.subscribe(&n, |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { commit_name(this, cx); }).detach();
         this.screens.files.filter = Some(f); this.screens.files.name = Some(n); this.screens.files.focus = Some(cx.focus_handle());
@@ -627,6 +632,44 @@ fn commit_name(this: &mut Backplane, cx: &mut Context<Backplane>) {
     this.screens.files.mode = Mode::Browse; cx.notify();
 }
 
+/// Enter in the search box: the best match opens. A file's page takes the list's place, so the message box has the keys then.
+fn open_first(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    if filter_text(this, cx).trim().is_empty() { return }
+    let Some(folder) = rows_now(this, cx).0.first().map(|r| r.kind == "folder") else { return };
+    act(this, Do::Open(0), None, cx);
+    if !folder { this.want_focus = true; }
+}
+/// Down in the search box: into the list, on its first row. (The box has Down as its own action, so no key listener hears it.)
+fn into_list(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) -> bool {
+    if !this.screens.files.filter.as_ref().is_some_and(|f| f.focus_handle(cx).is_focused(window)) { return false }
+    let Some(list) = this.screens.files.focus.clone() else { return false };
+    window.focus(&list);
+    act(this, Do::Key("down".into()), Some(window), cx);
+    true
+}
+/// Commands' Find file: Files, with the keyboard in its search box.
+pub fn find_file(this: &mut Backplane, cx: &mut Context<Backplane>) {
+    let viewer = &this.data["thread"]["viewer"];
+    if viewer["open"] != "files" {
+        // a file is open in Files: back to the list, as its own "Files" button goes (a press on the rail shuts the pane then)
+        if viewer["open"].as_str().is_some_and(|o| !o.is_empty()) && super::viewer::active_kind(viewer, None) == "files" { let _ = this.tx.try_send(Command::Action("fm".into(), String::new())); }
+        else { this.rail_press("view-kind", "files", cx); }
+    }
+    this.screens.files.video = None; this.screens.files.inspect.binary = None; // (these two are drawn in the list's place)
+    this.screens.files.find_want = Some(std::time::Instant::now());
+    cx.notify();
+}
+/// While drawing: the search box takes the keys `find_file` asked for. True when it did.
+pub fn find_focus(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) -> bool {
+    let Some(at) = this.screens.files.find_want else { return false };
+    if at.elapsed() > std::time::Duration::from_secs(3) || this.screens.detach.out() { this.screens.files.find_want = None; return false }
+    if this.data["thread"]["viewer"]["open"] != "files" { return false }
+    let Some(f) = this.screens.files.filter.clone() else { return false };
+    this.screens.files.find_want = None;
+    window.focus(&f.focus_handle(cx));
+    true
+}
+
 /// Escape (the window's ClosePopup action runs before any key listener): while the Files page has the keys (its list, filter or name field focused) it clears the
 /// filter, cancels a rename or a delete, or goes up a folder, and nothing else sees the key. True when it took it.
 pub fn escape(this: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) -> bool {
@@ -715,7 +758,8 @@ pub fn act(this: &mut Backplane, d: Do, window: Option<&mut Window>, cx: &mut Co
             let sel = this.screens.files.sel;
             match k.as_str() {
                 "up" | "down" | "home" | "end" | "pageup" | "pagedown" => { let n = step(sel, vis.len(), &k); this.screens.files.sel = n; if let Some(i) = n { this.screens.files.scroll.scroll_to_item(i); } }
-                "enter" => if let Some(i) = sel { return act(this, Do::Open(i), window, cx) },
+                // (a file's page takes the list's place: with the keys left on the list every key was dead until a click)
+                "enter" => if let Some(i) = sel { if row(i).is_some_and(|r| r.kind != "folder") { this.want_focus = true; } return act(this, Do::Open(i), window, cx) },
                 // left closes the open folder picked (or goes to the one it is in, in the tree), else up a folder; right opens a folder in place
                 "left" => if let Some(i) = sel {
                     let r = row(i);
@@ -830,10 +874,11 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
     let focus = ui.focus.clone();
     let mut col = div().size_full().flex().flex_col().relative();
     if let Some(f) = focus.clone() { col = col.track_focus(&f); }
+    col = col.capture_action(cx.listener(|this, _: &super::composer::Down, w, cx| if into_list(this, w, cx) { cx.stop_propagation(); }));
     col = col.key_context("FilesPage").on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| {
         let k = e.keystroke.key.as_str();
         let typing = |this: &Backplane| this.screens.files.filter.as_ref().map_or(false, |f| f.read(cx).focus_handle(cx).is_focused(w)) || this.screens.files.name.as_ref().map_or(false, |f| f.read(cx).focus_handle(cx).is_focused(w));
-        if typing(this) { if k == "escape" { act(this, Do::Cancel, Some(w), cx); if let Some(f) = &this.screens.files.focus { w.focus(f); } } else if k == "down" { if let Some(f) = &this.screens.files.focus { w.focus(f); } act(this, Do::Key("down".into()), Some(w), cx); } return; }
+        if typing(this) { if k == "escape" { act(this, Do::Cancel, Some(w), cx); if let Some(f) = &this.screens.files.focus { w.focus(f); } } return; }
         let m = &e.keystroke.modifiers;
         let key = if (m.control || m.platform) && k == "f" { "find".to_string() } else if m.control || m.alt || m.platform { return } else { k.to_string() };
         act(this, Do::Key(key), Some(w), cx);
@@ -841,7 +886,7 @@ pub(super) fn files_body(cx: &mut Context<Backplane>, light: bool, files: &Value
     col = col.children(bar);
     // filter + status line
     let filt = div().flex().items_center().gap_2().px_3().py_1().border_b_1().border_color(c("line")).child(crate::art::icon("search", 13., c("dim")))
-        .child(div().flex_1().min_w_0().px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).children(ui.filter.clone()))
+        .child(div().flex_1().min_w_0().px_2().py_1().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).key_context("FilesSearch").children(ui.filter.clone()))
         .child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(if q.trim().is_empty() { tf("gpui.b.files.items", &[("n", rows.len().into())]) } else { tf("gpui.b.files.of", &[("shown", vis.len().into()), ("n", rows.len().into())]) }));
     let filt = filt.when(!q.is_empty(), |d| d.child(div().id("files-clear").flex().size(px(24.)).justify_center().items_center()
         .cursor_pointer().hover(|s|s.bg(c("raise"))).tooltip(crate::keys::tip(&t("gpui.preview.clearsearch"),"",light))
@@ -1021,8 +1066,7 @@ pub fn preview_page(cx: &mut Context<Backplane>, reg: &super::timeline::Reg, par
     if let Some(rel) = viewer["file"]["rel"].as_str().filter(|s|!s.is_empty()) {
         let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
         bar = bar.child(super::media_copy::actions(cx, light, media, format!("preview-{rel}"), rel.to_owned(), name.to_owned(), true));
-        bar = bar.child(super::copyable::button(light,format!("preview-path-{rel}"),rel.to_owned(),
-            super::copyable::Opts{word:false,always:true},cx).tooltip(crate::keys::tip(&t("gpui.preview.copypath"),"",light)));
+        bar = bar.child(super::copyable::hinted_button(light,format!("preview-path-{rel}"),rel.to_owned(),t("gpui.preview.copypath"),cx));
     }
     let raster = match open {
         "image" if !url.is_empty() => Some((url.as_str(), images.get(target, &url))),

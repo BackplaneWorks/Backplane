@@ -254,7 +254,7 @@ fn shipped() -> Value { serde_json::from_str(include_str!("../../mcpx/pcbparts.j
     assert_eq!(local(own).as_deref(), Some(at)); assert_eq!(local("http://127.0.0.1:4000/mcp/t1.9").as_deref(), Some("http://127.0.0.1:4000/mcp/t1.9/parts")); assert_eq!(local(""), None);
     assert_eq!((address(true, false, own), address(true, true, own), address(true, false, ""), address(false, false, own)), (at.into(), gen::PCBPARTS.to_string(), gen::PCBPARTS.to_string(), String::new()));
     for k in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "NODE_EXTRA_CA_CERTS"] { assert!(own_way(&|x| (x == k).then(|| "v".into())), "{k}") } assert!(!own_way(&|_| None) && !own_way(&|_| Some(" ".into())));
-    let a = codex::ArgsIn { model: "m", session: "", runtime: "auto", effort: "", think: false, images: &[], mcp_url: own, pcbparts: at, prompt: "P", extra: &[], denied: Default::default() };
+    let a = codex::ArgsIn { model: "m", session: "", fork: false, runtime: "auto", effort: "", think: false, images: &[], mcp_url: own, pcbparts: at, prompt: "P", extra: &[], denied: Default::default() };
     let t = codex::profile_toml(&a); assert!(t.contains("mcp_servers.pcbparts.url = \"http://127.0.0.1:4000/mcp/t1.9/parts\"\nmcp_servers.pcbparts.bearer_token_env_var = \"BACKPLANE_MCP_BEARER_TOKEN\"\n") && !t.contains("KEY"), "{t}");
     let t = codex::profile_toml(&codex::ArgsIn { pcbparts: gen::PCBPARTS, ..a }); assert!(t.contains("mcp_servers.pcbparts.url = \"https://pcbparts.dev/mcp\"\nmcp_servers.pcbparts.default_tools"), "the hub's key is never sent to the service: {t}");
 }
@@ -303,7 +303,7 @@ console.log('all good');
 #[test] fn every_variable_that_carries_the_threads_key_is_kept_from_a_persons_server() {
     use crate::mcpx::{gen, model::Server, run::server_cmd}; use providers::Driver;
     const KEY: &str = "0123456789abcdefCANARY"; let own = format!("http://127.0.0.1:4000/mcp/t1.9?k={KEY}"); let at = crate::mcpx::parts::local(&own).unwrap();
-    let c = gen::Ctx { exe: "/bp/hub".into(), url: own.clone(), parts: at.clone() };
+    let c = gen::Ctx { exe: "/bp/hub".into(), url: own.clone(), parts: at.clone(), coordinates: false };
     let s: Vec<Server> = ["mine", "project-mine"].iter().map(|id| serde_json::from_value(json!({"id":id,"transport":"stdio","command":"x"})).unwrap()).collect(); let refs: Vec<&Server> = s.iter().collect();
     let (codex_args, codex_env) = gen::codex(&refs, &c, &|_| None);
     let a = providers::TurnIn { thread: T1.into(), gen: "9".into(), mcp_url: own, pcbparts_url: at, mcp: crate::mcpx::svc::Launch { acp: gen::acp(&refs, &c, &|_| None), codex_args, codex_env, ..Default::default() }, ..Default::default() };
@@ -325,7 +325,7 @@ console.log('all good');
     if std::env::var("BP_PARTS_COPY_PROBE").is_err() { return }
     let up = Service::start(How::Json).await;
     let r = crate::mcpx::remote::Remote::new(&format!("http://127.0.0.1:{}/mcp", up.port)).unwrap().ask("tools/call", json!({"name":"jlc_search"})).await;
-    let given = crate::mcpx::svc::launch(T1, "claude", "http://127.0.0.1:4000/mcp/t1.9?k=K", "").await.parts;
+    let given = crate::mcpx::svc::launch(T1, "claude", "http://127.0.0.1:4000/mcp/t1.9?k=K", "", false).await.parts;
     if crate::copy::on() { assert!(r.as_ref().is_err_and(|e| e.to_string().contains("BACKPLANE_COPY")), "{r:?}"); assert_eq!(up.conns.load(SeqCst), 0); assert_eq!(given, crate::mcpx::gen::PCBPARTS) }
     else { assert!(r.is_ok(), "{r:?}"); assert_eq!(up.conns.load(SeqCst), 1); assert_eq!(given, "http://127.0.0.1:4000/mcp/t1.9/parts?k=K") }
 }

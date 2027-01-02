@@ -16,12 +16,33 @@ fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x3040..=0x30FF | 0x3130..=0x318F | 0x3400..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF)
 }
 
-/// The words of a query, lower case; none for a query shorter than two characters (except a single CJK/Kana/Hangul character).
+/// The words of a query, lower case; none for a query shorter than two characters (except a single CJK/Kana/Hangul character). Words in quotes are one: the
+/// phrase as it stands, to the end while its second quote is not typed yet. A quote inside a word is a character of it (`"a":"b"`, 5"x7").
 pub fn words(q: &str) -> Vec<String> {
-    let q = q.trim().to_lowercase();
-    let n = q.chars().count();
-    if n == 0 || (n < 2 && !q.chars().any(is_cjk)) { return vec![] }
-    q.split_whitespace().map(str::to_string).collect()
+    let q = q.trim().to_lowercase().replace(['\u{2018}', '\u{2019}'], "'").replace(['\u{201c}', '\u{201d}', '\u{201e}'], "\"");
+    let (mut out, mut rest) = (Vec::new(), q.as_str());
+    while !rest.is_empty() {
+        let quoted = rest.strip_prefix('"');
+        let end = match quoted {
+            Some(r) => r.char_indices().find(|(i, c)| *c == '"' && r[i + 1..].chars().next().is_none_or(char::is_whitespace)).map_or(rest.len(), |(i, _)| i + 1),
+            None => rest.find(char::is_whitespace).unwrap_or(rest.len()),
+        };
+        let word = rest[quoted.is_some() as usize..end].split_whitespace().collect::<Vec<_>>().join(" ");
+        if !word.is_empty() { out.push(word) }
+        rest = rest[end..].strip_prefix('"').filter(|_| quoted.is_some()).unwrap_or(&rest[end..]).trim_start();
+    }
+    let mut said = out.iter().flat_map(|w| w.chars());
+    match (said.next(), said.next()) { (Some(c), None) if !is_cjk(c) => vec![], _ => out }
+}
+/// Where a word stands in a text on one line, in characters: as `index::has_all` finds it.
+fn place_of_word(low: &str, word: &str) -> Option<usize> {
+    if let Some(b) = low.find(word) { return Some(low[..b].chars().count()) }
+    let (mut plain, mut at) = (String::new(), vec![]);
+    for (i, c) in low.chars().enumerate() {
+        if matches!(c, '\u{2018}' | '\u{2019}') { plain.push('\'') } else if word.is_ascii() { super::index::plain_letter(c, &mut plain) } else { plain.push(c) }
+        at.resize(plain.len(), i);
+    }
+    plain.find(word).map(|b| at[b])
 }
 
 /// A line around the first word: up to 16 characters before it and 110 after (the word stays in view when the line is cut short), on one line, with … where it was cut.
@@ -30,7 +51,7 @@ pub fn snippet(text: &str, first: &str) -> String {
     let low = flat.to_lowercase();
     let chars: Vec<char> = flat.chars().collect();
     // the word's place in characters (lower-casing can change byte lengths, so count in the lowered text up to the hit)
-    let at = low.find(first).map(|b| low[..b].chars().count()).unwrap_or(0).min(chars.len());
+    let at = place_of_word(&low, first).unwrap_or(0).min(chars.len());
     let (a, b) = (at.saturating_sub(16), (at + 110).min(chars.len()));
     format!("{}{}{}", if a > 0 { "…" } else { "" }, chars[a..b].iter().collect::<String>(), if b < chars.len() { "…" } else { "" })
 }
@@ -63,6 +84,7 @@ fn place(projects: &HashMap<String, String>, pid: &str) -> String { if pid == cr
 fn place_of(st: &crate::state::State, pid: &str) -> String {
     if pid == crate::sidebar::SCRATCH { crate::sidebar::NO_PROJECT.to_string() }
     else if pid == crate::sidebar::CHATS { crate::sidebar::CHATS_TITLE.to_string() }
+    else if let Some(bot) = crate::state::botplace::place_name([st], pid) { bot }
     else { st.projects.get(pid).map(|p| p.title.clone()).unwrap_or_default() }
 }
 
@@ -175,6 +197,20 @@ mod r124_search_tests {
         assert_eq!(words("가"), vec!["가"]);
         assert!(words("a").is_empty());
         assert_eq!(words("ab"), vec!["ab"]);
+    }
+    #[test]
+    fn words_in_quotes_are_one_and_a_quote_inside_a_word_is_its_own() {
+        for q in ["\"Purple  lattice\"", "\u{201c}purple lattice\u{201d}", "\"purple lattice"] { assert_eq!(words(q), ["purple lattice"], "{q}"); }
+        assert_eq!(words("net \"purple lattice\" board"), ["net", "purple lattice", "board"]);
+        assert_eq!(words("\"a\":\"bc\" x"), ["a\":\"bc", "x"]); assert_eq!(words("5\"x7\" it\u{2019}s"), ["5\"x7\"", "it's"]);
+        for q in ["\"", "\"\"", "\" \"", "\"a", "\"a\""] { assert!(words(q).is_empty(), "{q}"); }
+        assert_eq!(words("\"電"), ["電"]);
+    }
+    #[test]
+    fn a_line_stands_around_the_word_as_it_was_found() {
+        let text = format!("{} la R\u{e9}sistance d\u{e9}passe", "mot ".repeat(20));
+        assert!(super::snippet(&text, "resistance").ends_with("la R\u{e9}sistance d\u{e9}passe")); assert!(super::snippet(&text, "resistance").chars().count() < 45);
+        assert!(super::snippet(&format!("{} it doesn\u{2019}t", "so ".repeat(30)), "doesn't").ends_with("doesn\u{2019}t"));
     }
 }
 

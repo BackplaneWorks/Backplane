@@ -6,7 +6,7 @@
 //! `bots.list` → `{bots:[{id,name,thread,uber}], rooms:[{id,name,members}]}` · `bot.say {bot, text, clientId?}` → `{}` · `room.posts {room, limit?}` → `{posts}` · `room.post {room, text, clientId?}` → `{}`.
 //! Viewers (feature "viewers", "files", "browser"; the hub's own kicad.watch, files, mech and bots.browser requests, run for the thread's folder):
 //! `viewer.files {thread}` → `{root, pro, pcb, sch}` (the project's canonical KiCad files) · `viewer.watch {thread, kind: board|schematic|3d|3d-bare|3d-full|split|"" (stop), path?, tree?}` → `{root}`:
-//! the plot frames then arrive on this socket as binary CBOR (`{t:"plot", key, fam, cs, box, edge, thick}`, a 3D model `{key, box3, n, mesh}`: kicad/plot.rs), `{t:"plot", key, none}` as JSON ·
+//! the plot frames then arrive on this socket as binary CBOR (`{t:"plot", key, fam, cs, box, edge, thick}`, a 3D model `{key, box3, n, mesh}`: kicad/plot.rs), `{t:"plot", key, none}` the same way ·
 //! `viewer.layers {kind, present, off, focus, action?, value?}` → the menu and masks (present/viewer.rs `layer_reply`) · `viewer.refs {thread}` → `{refs:[{kind,label,commit}]}` · `viewer.compare {thread, kind, commit, bits?, path?}` → `{root}` ·
 //! `viewer.probe {key,name,value}` → `{matches}`, `viewer.info {key,at,idx}` → `{info}` · `files.entries {thread, path?}` → `{dir, entries:[{dir,size,name}]}` ·
 //! `mech.list {thread}` → the hub's listing · bytes of a file: GET /files/get?thread=&path=&token= · `browser {thread, op, ...}` → `{}` (bots.browser for the thread's page: takeover, handback, click {x,y 0..1000},
@@ -25,6 +25,8 @@
 //! through (never for a turn's end or an ask by themselves: native/host/src/push), and `{"k":"clear","keys","badge"}` when one is dealt with.
 use super::*;
 
+/// The approval levels a request may name.
+const RUNTIMES: &[&str] = &["approval-required", "auto-accept-edits", "auto", "full-access"];
 const THREAD_ACTS: &[&str] = &["pin", "unpin", "settle", "unsettle", "archive", "unarchive", "delete", "detach", "back"];
 
 /// The composer's chip as the desktop draws it: "claude / opus / high".
@@ -86,7 +88,7 @@ async fn picker(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let now = if th.is_empty() { Value::Null } else { thread_now(hub, th).await? };
     let far_link = far_link_of(p);
     let is_far = !far_link.is_empty();
-    // a new thread: what the phone has chosen so far, else the hub's default agent, and approvals on (the phones' default)
+    // a new thread: what the phone has chosen so far, else what `thread.create` gives one that names nothing: the hub's default agent and model, and `new_thread_runtime`
     let setting = |k: &str| crate::statehost::policies().and_then(|x| x.with_state(|st| st.settings.get(k).cloned())).flatten().unwrap_or_default();
     let pick = |k: &str, dflt: String| if p.get(k).is_some() { s(p, k).to_string() } else if th.is_empty() { dflt } else { s(&now, k).to_string() };
     let info = models_info_for(hub, &far_link);
@@ -103,7 +105,7 @@ async fn picker(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let info = if !is_far && !th.is_empty() && p.get("provider").is_none() { crate::statehost::policies().and_then(|x| x.with_state(|st| crate::present::keys::info_for_thread(st, th, &info))).unwrap_or(info) } else { info };
     let model = crate::settings::models::sanitize_model(&provider, &raw_model, info.is_object().then_some(&info));
     let models = crate::settings::models::all_value_of(&info);
-    let mut out = picker_sections_of(&info, &models, &provider, &model, &pick("effort", String::new()), &pick("speed", String::new()), &pick("runtime", "approval-required".into()));
+    let mut out = picker_sections_of(&info, &models, &provider, &model, &pick("effort", String::new()), &pick("speed", String::new()), &pick("runtime", new_thread_runtime(hub).into()));
     let ent_pol = crate::enterprise::policy::state_for(&hub.cfg.home);
     if ent_pol.is_enforced() {
         if let Some(sections) = out["sections"].as_array_mut() {
@@ -132,6 +134,15 @@ async fn picker(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     out["favorites"] = json!(crate::settings::models::favorite_rows(&info, &raw_favs, &provider, &model));
     out["favoriteKeys"] = json!(crate::settings::models::parse_favorite_keys(&raw_favs));
     out["agents"] = crate::present::keys::picker_agents(info.is_object().then_some(&info));
+    // what the organization does not allow is listed and off for every agent, as in the sections: a phone browses them all before it sets one
+    if ent_pol.is_enforced() {
+        for (agent, a) in out["agents"].as_object_mut().into_iter().flatten() {
+            for m in a["models"].as_array_mut().into_iter().flatten() {
+                let denied = ent_pol.check_llm(agent, m["value"].as_str().unwrap_or(""), None, "").err();
+                if let Some(d) = denied { m["ok"] = json!(false); m["why"] = json!(d.message) }
+            }
+        }
+    }
     // a local thread's: its account and what that has left, the one chip's words as the desktop draws it (a new thread has no account yet)
     if !is_far && !th.is_empty() && p.get("provider").is_none() {
         let (extra, combo) = crate::statehost::policies().and_then(|x| x.with_state(|st| { let n = crate::hub::now_ms() / 1000; (crate::present::keys::account_sections(st, th, n), crate::present::keys::combo_of(st, th, n)) })).unwrap_or_default();
@@ -154,6 +165,12 @@ pub fn queue_now(thread: &str) -> Value {
         let (rows, more) = crate::session::composer::queue_json(st.queue.get(thread).map(Vec::as_slice).unwrap_or(&[]), running);
         json!({"rows":rows,"more":more})
     })).map(|mut q| { with_unsent(&mut q, thread); q }).unwrap_or_else(|| { let mut q = json!({"rows":[],"more":""}); with_unsent(&mut q, thread); q })
+}
+/// Authoritative text of a queued message from policy state (so `q-edit` never returns stale caller text).
+fn queued_text(hub: &Hub, thread: &str, msg: &str) -> Option<String> {
+    crate::statehost::policy_of(hub)
+        .and_then(|p| p.with_state(|st| st.queue.get(thread).and_then(|q| q.iter().find(|(m, _)| m == msg).map(|(_, t)| t.clone()))).flatten())
+        .or_else(|| crate::statehost::policies().and_then(|p| p.with_state(|st| st.queue.get(thread).and_then(|q| q.iter().find(|(m, _)| m == msg).map(|(_, t)| t.clone()))).flatten()))
 }
 /// A thread elsewhere's messages that have not reached its machine go first (net/farsend.rs rows: Sending, Unsent, Refused; Edit and Remove are o-edit, o-remove).
 fn with_unsent(q: &mut Value, thread: &str) {
@@ -193,6 +210,19 @@ fn pick_request(action: &str, th: &str, value: &str) -> (&'static str, Value) {
         "interaction" => ("thread.modes", json!({"thread":th,"interaction":value})),
         _ => ("thread.modes", json!({"thread":th,"model":value})),
     }
+}
+/// `thread.model`'s one request: the same agent takes it all as `thread.modes`, another one as `thread.provider`. Effort, speed and approvals go along when they
+/// are named, "" (the model's own) too; what is not named stays as it is.
+fn set_request(p: &Value, same: bool) -> (&'static str, Value) {
+    let mut q = json!({"thread":p["thread"],"model":s(p, "model")});
+    if !same { q["provider"] = p["provider"].clone() }
+    for k in ["effort", "speed"] { if p[k].is_string() { q[k] = p[k].clone() } }
+    if !s(p, "runtime").is_empty() { q["runtime"] = p["runtime"].clone() }
+    (if same { "thread.modes" } else { "thread.provider" }, q)
+}
+fn set_again(p: &Value, same: bool) -> Vec<(&'static str, Value)> {
+    ["effort", "speed", "runtime"].into_iter().filter(|k| p[*k].is_string() && !(*k == "runtime" && (same || s(p, k).is_empty())))
+        .map(|k| pick_request(k, s(p, "thread"), s(p, k))).collect()
 }
 /// A thread of this hub, or one of a linked machine this hub mirrors.
 pub(super) fn known_any(hub: &Hub, m: &crate::model::Model, id: &str) -> bool { known_thread(m, id) || (machines::is_far(id) && hub.far().map_or(false, |f| f.has(id))) }
@@ -430,12 +460,17 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "thread.model" => {
             // a linked machine's thread (`<link>~<id>`) too: the request keeps its id and `rpc` sends it there (net/far.rs METHODS)
             let th = s(p, "thread"); if !known_any(hub, &*hub.model().await, th) { return Some(Err(err("unknown thread"))) }
-            let mut q = json!({"thread":th,"provider":s(p, "provider"),"model":s(p, "model")});
-            if !s(p, "effort").is_empty() { q["effort"] = p["effort"].clone() }
             if s(p, "provider").is_empty() { return Some(Err(err("provider"))) }
+            let runtime = s(p, "runtime");
+            if !runtime.is_empty() && !RUNTIMES.contains(&runtime) { return Some(Err(err("runtime: approval-required, auto-accept-edits, auto or full-access"))) }
             // the same provider: only the model changes (thread.modes); another provider is a switch (thread.provider, a handoff between turns)
             let same = provider_now(hub, &*hub.model().await, th) == s(p, "provider");
-            let r = if same { rpc(hub, c, "thread.modes", json!({"thread":th,"model":s(p, "model")})).await } else { rpc(hub, c, "thread.provider", q).await };
+            let (m, mut q) = set_request(p, same);
+            // the model it is on already, with an effort, a speed or approvals to change: only those, so nothing that waits is held for it
+            if same && q.as_object().is_some_and(|o| o.len() > 2) && thread_now(hub, th).await.is_ok_and(|t| t["model"] == q["model"]) { if let Some(o) = q.as_object_mut() { o.remove("model"); } }
+            let mut r = rpc(hub, c, m, q).await;
+            // a linked machine's hub may be from before effort, speed and approvals went along: each is said again by itself, the same value where it took them
+            if machines::is_far(th) { for (m, q) in set_again(p, same) { if r.is_ok() { r = rpc(hub, c, m, q).await } } }
             match r { Ok(_) => thread_now(hub, th).await.map(|t| json!({"thread":t})), Err(e) => Err(e) }
         }
         "thread.picker" => Box::pin(picker(hub, p)).await,
@@ -619,7 +654,10 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "queue.act" => { let (th, v) = (s(p, "thread"), s(p, "value")); let (msg, rest) = v.split_once('\u{1f}').unwrap_or((v, "")); match s(p, "action") {
             "q-steer" => rpc(hub, c, "queue.steer", json!({"thread":th,"msg":msg})).await.map(|_| json!({})),
             "q-remove" => rpc(hub, c, "queue.remove", json!({"thread":th,"msg":msg})).await.map(|_| json!({})),
-            "q-edit" => rpc(hub, c, "queue.remove", json!({"thread":th,"msg":msg})).await.map(|_| json!({"text":rest})),
+            "q-edit" => {
+                let text = queued_text(hub, th, msg).unwrap_or_else(|| rest.to_string());
+                rpc(hub, c, "queue.remove", json!({"thread":th,"msg":msg})).await.map(|_| json!({"text":text}))
+            }
             "q-up" => match rest.parse::<u64>() { Ok(to) => rpc(hub, c, "queue.move", json!({"thread":th,"msg":msg,"to":to})).await.map(|_| json!({})), Err(_) => Err(err("q-up: <msg>\u{1f}<place>")) },
             "q-resume" => rpc(hub, c, "queue.resume", json!({"thread":th})).await.map(|_| json!({})),
             // a message that has not reached the thread's machine: out of the hub's outbox (o-edit answers its text for the draft)
@@ -644,8 +682,12 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 let root = { let m = hub.model().await; m.projects.get(pr).filter(|x| !x.removed).map(|x| x.root.clone()).unwrap_or_default() };
                 if root.is_empty() { return Some(Err(err("Choose an existing project."))) }
                 // the files only: the page draws no git rows, so no `git log` or `gh pr list` runs for it
-                // (a folder that cannot be read answers an empty page, as the desktop's does: the error is inside the snapshot)
+                // (an unreadable folder puts its error inside the snapshot)
                 crate::commands::home::read_plain(&root, &json!({"project":pr})).await };
+            // Phones read only the goal and board list. Preserve their empty page when the folder is gone.
+            if is_browser {
+                if let Some(why) = snap["error"].as_str().filter(|s| !s.is_empty()) { return Some(Err(err(why))) }
+            }
             let card = rpc(hub, c, "fab.look", json!({"project":pr})).await.map(|r| r["result"].clone()).unwrap_or(Value::Null);
             Ok(project_home(pr, &snap, &card)) }
         "thread.buy" if s(p, "thread").is_empty() && !s(p, "project").is_empty() => {
@@ -755,6 +797,9 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let mut q = json!({"bot":bot,"text":text}); if safe_id(s(p, "clientId")) && !s(p, "clientId").is_empty() { q["msg"] = p["clientId"].clone() }
             rpc(hub, c, "bots.say", q).await.map(|_| json!({}))
         }
+        // who does a bot's long work (a `bots.list` row with `mode`): "coordinator" hands it to threads of its own, "worker" does it in its chat
+        "bot.mode" => { let bot = s(p, "bot"); if bot.is_empty() || bot.contains('~') { return Some(Err(err("bot (one of this hub)"))) }
+            rpc(hub, c, "bots.edit", json!({"bot":bot,"mode":s(p, "mode")})).await.map(|_| json!({})) }
         // Delete bot (a `bots.list` row with `delete`: a bot of this hub that is not the uberbot); the app asks first. Its chat stops (`bots.delete`)
         "bot.delete" => { let bot = s(p, "bot"); if bot.is_empty() || bot.contains('~') { return Some(Err(err("bot (one of this hub)"))) }
             rpc(hub, c, "bots.delete", json!({"bot":bot})).await.map(|_| json!({})) }
@@ -849,11 +894,15 @@ async fn search(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     let q = s(p, "q").trim().to_lowercase(); let lim = limit_of(p, 30, 100); let arch = p["archived"] == true;
     if q.is_empty() { return Ok(json!({"threads":[],"projects":[]})) }
     let asks = open_ask_counts(hub);
+    let words = crate::session::search::words(&q);
     // Fast path: query PebbleIndex in policy State (zero 7,500-thread scan under hub.model().await)
     // Rank threads identically to GPUI's `present::sections::jump` (needs/running first, then newest activity).
     let indexed = crate::statehost::policies().and_then(|pol| pol.with_state(|st| {
+        // the words as they stand together, then the titles that have every one of them somewhere, as the desktop's search does
+        let mut held = std::collections::HashSet::new();
+        let apart = if words.iter().any(|w| *w != q) { st.pebble.search_titles(&words, arch, usize::MAX) } else { vec![] };
         let mut ranked: Vec<(u8, u8, u64, String)> = st.pebble.search_threads_with_project(&q, arch, usize::MAX)
-            .into_iter()
+            .into_iter().chain(apart).filter(|t| held.insert(t.id.as_str()))
             .filter_map(|t| {
                 let id = t.id.as_str();
                 if crate::state::visible::swarm_member(st, id) || st.pebble.is_bot_thread(id) { return None }
@@ -876,7 +925,7 @@ async fn search(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
             Some((tids, pids)) => (tids, pids),
             None => {
                 let mut ts: Vec<(u64, String)> = g.threads.iter()
-                    .filter(|(i, t)| !t.deleted && !crate::state::is_mail_run_id(i) && (arch || !t.archived) && (contains(&t.title, &q) || (t.project != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(&t.project) && g.projects.get(&t.project).map_or(false, |x| contains(&x.title, &q)))))
+                    .filter(|(i, t)| !t.deleted && !crate::state::is_mail_run_id(i) && (arch || !t.archived) && (contains(&t.title, &q) || { let l = t.title.to_lowercase(); words.iter().all(|w| l.contains(w.as_str())) } || (t.project != crate::sidebar::SCRATCH && !crate::sidebar::is_chats(&t.project) && g.projects.get(&t.project).map_or(false, |x| contains(&x.title, &q)))))
                     .map(|(i, t)| (ms(t.activity.max(t.created)), i.clone())).collect();
                 ts.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
                 let tids: Vec<String> = ts.into_iter().map(|(_, i)| i).collect();
@@ -1503,11 +1552,33 @@ pub(crate) fn browser_requests(th: &str, p: &Value) -> Result<Vec<Value>, String
     input["op"] = json!(cmd);
     Ok(vec![json!({"bot":th,"op":"takeover"}), input])
 }
-/// Frames the hub pushes to this connection that a phone's viewer reads: a plot (binary CBOR, or JSON for "none") and a browser frame's announcement.
+/// Frames the hub pushes to this connection that a phone's viewer reads: a plot (binary CBOR, its "none" too: `plot_none`) and a browser frame's announcement.
 pub fn wants_raw(b: &[u8]) -> bool { b.len() > 7 && (0xA0..=0xB7).contains(&b[0]) && b[1] == 1 && b[2..7] == [0x64, b'p', b'l', b'o', b't'] }
+/// A JSON plot frame (why a view has nothing to draw) for this connection. The two codes the desktop has words for go as the catalog's English, which the
+/// clients translate. A phone app tells a plot by the head `wants_raw` names and threw one with text keys alone away, so a file that was not there loaded
+/// forever (issue #3948); iOS's decoder also stops at a boolean, so its flags go as 0 and 1. A browser reads the plain form.
+pub fn plot_none(v: &Value, browser: bool) -> Vec<u8> {
+    let (mut v, mut b) = (v.clone(), Vec::new());
+    let words = match v["none"].as_str().map(|w| (w, w.strip_prefix("@bp.file-missing:"))) {
+        Some((_, Some(name))) => Some(format!("The file is no longer in the folder: {name}")),
+        Some(("@bp.file-unread", _)) => Some("This version of the file cannot be read.".to_string()),
+        _ => None,
+    };
+    if let Some(w) = words { v["none"] = json!(w) }
+    let rest: Vec<_> = v.as_object().into_iter().flatten().filter(|(k, _)| *k != "t").collect();
+    // (a machine gone offline is told as a `plot` too, with no `none`: the apps would take that for an empty picture)
+    if browser || !v["none"].is_string() || rest.len() > 22 { super::cbor_plain(&v, &mut b); return b }
+    b.extend([0xA0 | (rest.len() as u8 + 1), 1]);
+    super::cbor_plain(&v["t"], &mut b);
+    for (k, x) in rest {
+        super::cbor_plain(&json!(k), &mut b);
+        super::cbor_plain(&x.as_bool().map_or_else(|| x.clone(), |y| json!(y as u8)), &mut b);
+    }
+    b
+}
 pub fn wants_value(v: &Value, sheets: bool) -> bool {
     if s(v, "t") == "sheets" { return sheets }
-    matches!(s(v, "t"), "plot" | "shot" | "voice" | "star" | "migrating" | "hub.restarting" | "layout" | "link.open") || (s(v, "t") == "d" && matches!(s(v, "k"), "btw" | "kicad.review.focus"))
+    matches!(s(v, "t"), "plot" | "shot" | "voice" | "star" | "migrating" | "hub.restarting" | "layout" | "link.open") || (s(v, "t") == "d" && matches!(s(v, "k"), "btw" | "kicad.review.focus" | "review"))
 }
 
 /// `composer.run {thread, text, attachments?}` (`attachments`: /spawn's pictures, positional.rs): the draft is one of `hello.commands`, run the way the desktop runs it (session/composer.rs). The answer's `kind` says what became of it: `btw` (a side
@@ -1548,7 +1619,7 @@ async fn composer_run(hub: &Arc<Hub>, c: &mut Conn, p: &Value) -> Result<Value, 
             });
             Ok(json!({"kind":"btw","q":q}))
         }
-        Some(Word::Spawn) => super::positional::run(hub, c, p, Some("approval-required")).await,
+        Some(Word::Spawn) => super::positional::run(hub, c, p).await,
         Some(Word::Give) => rpc(hub, c, "bots.give", json!({"thread":th,"text":text.trim()})).await.map(|_| json!({"kind":"give"})),
         Some(Word::Secret(name)) => Ok(json!({"kind":"secret","name":name})),
         Some(Word::Settle) => rpc(hub, c, "thread.settle", json!({"thread":th})).await.map(|_| json!({"kind":"settle"})),
@@ -1643,7 +1714,11 @@ async fn review(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value) -> Option<Resu
                     _ => Err(err("page: bom or checks")),
                 }
             }
-            "review.tick" => rpc(hub, c, "review.tick", json!({"thread":th,"index":p["index"]})).await.map(result),
+            "review.tick" => {
+                let mut req = json!({"thread":th,"index":p["index"]});
+                if let Some(done) = p.get("done").and_then(Value::as_bool) { req["done"] = json!(done); }
+                rpc(hub, c, "review.tick", req).await.map(result)
+            }
             "review.comment" => {
                 let mut q = p.clone(); if let Some(o) = q.as_object_mut() { o.insert("thread".into(), json!(th)); }
                 rpc(hub, c, "review.comment", q).await.map(|_| json!({}))

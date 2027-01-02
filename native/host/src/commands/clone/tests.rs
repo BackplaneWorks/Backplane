@@ -212,6 +212,18 @@ async fn a_submodule_server_that_never_answers_ends_by_itself_and_cancel_there_l
     assert!(j["notes"].to_string().contains("a (no connection to 127.0.0.1); c (no connection to 127.0.0.1)"), "{j}");
 }
 
+#[tokio::test]
+async fn test_clones_reset_inherited_credential_helpers() {
+    let d = crate::plat::tmp::dir("clone-helper");
+    let config = d.join("global");
+    std::fs::write(&config, "[credential]\n\thelper = inherited\n").unwrap();
+    let out = git_cmd("http://127.0.0.1/example.git").current_dir(&d)
+        .env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", config)
+        .args(["config", "-z", "--get-all", "credential.helper"]).output().await.unwrap();
+    assert!(out.status.success());
+    assert_eq!(out.stdout, b"inherited\0\0", "the empty last entry resets the helper list");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_main_repository_that_is_refused_fails_as_before() {
     let _turn = parent_turn(); let h = hub("subs-main").await; let fx = crate::plat::tmp::dir("clone-subs-main"); let (port, _) = web(&fx).await;

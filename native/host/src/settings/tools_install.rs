@@ -873,9 +873,18 @@ fn snapshot() -> String {
     let m = STATE.lock().unwrap();
     Value::Object(m.iter().map(|(k, (s, n, b))| { let mut v = json!({"state": s, "note": n}); if let Some(b) = b { v["progress"] = json!(b); } (k.clone(), v) }).collect()).to_string()
 }
+static MOVED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// Waits for the end of the install of `tool` that runs now: whether it failed (false when none runs).
+pub async fn failed(tool: &str) -> bool {
+    loop {
+        let moved = MOVED.notified(); tokio::pin!(moved); moved.as_mut().enable();
+        match STATE.lock().unwrap().get(tool).map(|x| x.0.clone()).as_deref() { Some("running") => {} s => return s == Some("failed") }
+        moved.await
+    }
+}
 async fn say(hub: &Arc<Hub>, tool: &str, state: &str, note: &str) { say_bar(hub, tool, state, note, None).await }
 async fn say_bar(hub: &Arc<Hub>, tool: &str, state: &str, note: &str, bar: Option<f64>) {
-    STATE.lock().unwrap().insert(tool.into(), (state.into(), note.into(), bar));
+    STATE.lock().unwrap().insert(tool.into(), (state.into(), note.into(), bar)); MOVED.notify_waiters();
     hub.set_info("onboard.installs", &snapshot()).await; hub.bump_views();
 }
 /// The last line a program wrote ("" for none).
@@ -1169,6 +1178,16 @@ async fn run(hub: &Arc<Hub>, tool: &str, prog: &str, args: &[String], cli_path: 
 
 #[cfg(test)]
 mod tests {
+    /// What brings the thread's Install Git button back: the end of the install that runs, and whether it failed.
+    #[tokio::test] async fn a_failed_install_is_told_to_who_waits_for_it() {
+        let set = |s: &str| { super::STATE.lock().unwrap().insert("r168-tool".into(), (s.into(), String::new(), None)); super::MOVED.notify_waiters(); };
+        assert!(!super::failed("r168-none").await, "nothing runs");
+        for (end, want) in [("failed", true), ("done", false)] {
+            set("running"); let w = tokio::spawn(super::failed("r168-tool"));
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await; set("running"); tokio::time::sleep(std::time::Duration::from_millis(30)).await; assert!(!w.is_finished());
+            set(end); assert_eq!(tokio::time::timeout(std::time::Duration::from_secs(5), w).await.unwrap().unwrap(), want);
+        }
+    }
     use super::*;
 
     #[cfg(unix)] fn exe(p: &Path, body: &str) { crate::plat::tmp::exe(p, body) }

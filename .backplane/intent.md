@@ -1,7 +1,11 @@
 # Goal
+Resume a waiting Codex thread once its original CLI login recovers after failover, with the same account and model and no manual hold (#3929).
+
 Reach full feature parity with today's Backplane on a Rust hub and native apps (GPUI desktop, SwiftUI, Compose), keeping for small pure rules and today's layout and theme.
 
 Keep Claude defaults across refreshes and repeat sign-ins only when the account and organization match. Recover provable stale selections and refuse changed identities before failover.
+
+Keep Strict reads confined on macOS and make the Windows Git and Linux draft tests deterministic without retries or longer waits. Keep runner configuration unchanged.
 
 # Parts
 GPUI experiment — native/gpui/ — Rust desktop client; software, nothing to order.

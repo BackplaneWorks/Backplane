@@ -20,6 +20,14 @@ Clipper2 (Copyright Angus Johnson, Boost Software License 1.0)
 FreeType (The FreeType Project, FreeType License or GPL-2.0)
     pkg/kicad_plot/src/font_*.blood fit letters to the pixel grid as FreeType does.
 
+Picture readers in pkg/kicad_plot/src that draw a picture as these libraries do, or carry their tables:
+    libjpeg-turbo (Independent JPEG Group License and BSD 3-Clause). This software is based in part on
+    the work of the Independent JPEG Group. jpeg.blood, jpeg_arith.blood
+    libtiff (Copyright Sam Leffler and Silicon Graphics, Inc., libtiff License). picture_tiff*.blood
+    libwebp (Copyright 2010 Google Inc., BSD 3-Clause). webp*.blood
+    JBIG-KIT (Copyright Markus Kuhn, GPL-2.0-or-later). jbig.blood
+    LERC (Copyright Esri, Apache License 2.0). lerc.blood
+
 Adobe Glyph List (Copyright 2002-2019 Adobe, BSD 3-Clause)
     pkg/kicad_plot/src/font_names_data.blood. https://github.com/adobe-type-tools/agl-aglfn
 

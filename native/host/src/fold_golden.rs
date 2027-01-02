@@ -243,7 +243,7 @@ mod tests {
         assert!(n > LINES * 99 / 100, "the shapes make JSON: {n} of {LINES}");
         let mut out: Vec<(&str, u64, Value)> = vec![];
         out.push(("MODEL", stamps::MODEL, crate::model::Model::build(&s).unwrap().digest()));
-        let mut c = crate::state::fam::policy::Core::new(); for (i, l) in lines.iter().enumerate() { s.fold(i, l, |l| c.fold_line(l)) } out.push(("STATE", stamps::STATE, json(&c.st)));
+        let mut c = crate::state::fam::policy::Core::new(); for (i, l) in lines.iter().enumerate() { s.fold(i, l, |l| c.fold_line(i, l)) } out.push(("STATE", stamps::STATE, json(&c.st)));
         let mut w = crate::commands::fold::Fold::default(); w.sync(&s).unwrap(); out.push(("COMMANDS", stamps::COMMANDS, json(&w)));
         let mut w = crate::agents::world::World::default(); w.sync(&s).unwrap(); out.push(("AGENTS", stamps::AGENTS, json(&w)));
         let mut w = crate::bots::world::World::default(); w.sync(&s).unwrap(); out.push(("BOTS", stamps::BOTS, json(&w)));
@@ -252,6 +252,7 @@ mod tests {
         let mut w = crate::net::peers::Peers::default(); for l in &lines { crate::net::peers::fold_line(&mut w, l) } out.push(("PEERS", stamps::PEERS, json(&w)));
         let mut w = crate::term::tasks_fold::TaskFold::default(); w.sync_to(&s, n).unwrap(); out.push(("TERM_TASKS", stamps::TERM_TASKS, json(&w)));
         let mut w = crate::data::asks::AskIndex::default(); w.fold_batch(0, &lines); out.push(("ASKS", stamps::ASKS, json(&w)));
+        let rows = crate::data::previewfile::all(&s); assert!(rows.iter().filter(|r| !r.2.is_empty()).count() > 3, "the log has messages to preview: {rows:?}"); out.push(("PREVIEWS", stamps::PREVIEWS, json(&rows)));
         assert!(s.save_index().unwrap() > 0); out.push(("INDEX", crate::ckpt::VERSION, bytes(&ck.join("index.bin"))));
         let mut w = crate::session::index::Index::default(); w.sync(&s); assert!(w.flush_to_disk(&s)); out.push(("SEARCH", crate::session::index::FORMAT_VERSION, search(&ck.join("search.bin"))));
         for (name, _, _) in crate::fold_inputs::FOLDS { assert!(out.iter().any(|o| o.0 == *name), "{name} has no row here") }

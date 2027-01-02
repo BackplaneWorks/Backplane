@@ -64,16 +64,21 @@ pub struct Opts {
 
 /// The copy button `id` for `text`. Its rectangle is reported as `copy:<id>` for the window tests.
 pub fn button(light: bool, id: impl Into<SharedString>, text: impl Into<SharedString>, opts: Opts, cx: &mut App) -> Stateful<Div> {
-    button_impl(light, id, text, opts, false, cx)
+    button_impl(light, id, text, opts, false, None, cx)
+}
+
+/// `button` as an icon alone, whose hint says what it copies. (An element has one hint: a `.tooltip` on `button` would be its second.)
+pub fn hinted_button(light: bool, id: impl Into<SharedString>, text: impl Into<SharedString>, hint: String, cx: &mut App) -> Stateful<Div> {
+    button_impl(light, id, text, Opts { word: false, always: true }, false, Some(hint), cx)
 }
 
 /// An inline copy button. A click leaves focus in the chat, and the check
 /// appears in the same space without a tooltip over the next line.
 pub fn inline_button(light: bool, id: impl Into<SharedString>, text: impl Into<SharedString>, cx: &mut App) -> Stateful<Div> {
-    button_impl(light, id, text, Opts { word: false, always: true }, true, cx)
+    button_impl(light, id, text, Opts { word: false, always: true }, true, None, cx)
 }
 
-fn button_impl(light: bool, id: impl Into<SharedString>, text: impl Into<SharedString>, opts: Opts, inline: bool, cx: &mut App) -> Stateful<Div> {
+fn button_impl(light: bool, id: impl Into<SharedString>, text: impl Into<SharedString>, opts: Opts, inline: bool, hint: Option<String>, cx: &mut App) -> Stateful<Div> {
     let (id, text): (SharedString, SharedString) = (id.into(), text.into());
     let c = |n: &str| theme::color(light, n);
     let done = just_copied(&id);
@@ -87,7 +92,7 @@ fn button_impl(light: bool, id: impl Into<SharedString>, text: impl Into<SharedS
         // hidden until the pointer is over what it copies (`value`'s group) or it has the keyboard; shown while its check is
         .when(!opts.always && !done, |d| d.invisible().focus(|s| s.visible().border_1().border_color(c("accent"))))
         .when(opts.always || done, |d| d.focus(|s| s.border_1().border_color(c("accent"))))
-        .when(!opts.word && !inline, |d| d.tooltip(crate::keys::tip(&label, "", light)))
+        .when(!opts.word && !inline, |d| d.tooltip(crate::keys::tip(hint.as_ref().filter(|_| !done).unwrap_or(&label), "", light)))
         .child(art::icon(if done { "check" } else { "copy" }, 13., c(if done { "ok" } else { "dim" })))
         .when(opts.word, |d| d.child(crate::ui::icon_label().child(label.clone())))
         .child(probe)

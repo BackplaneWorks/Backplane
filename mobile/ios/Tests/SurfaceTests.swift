@@ -219,6 +219,7 @@ for (i, ok) in [false, false, true].enumerated() {
 }
 check(!job.differs(into, words: "Check this") && !job.differs(into, words: "Other"), "once it is there, nothing is in doubt")
 check(fake.sent("thread.create").count == 1 && fake.sent("thread.create")[0]["model"] as? String == "opus", "one new thread for all tries")
+check(Set(fake.sent("thread.create")[0].keys) == ["project", "clientId", "model"], "what the sheet does not ask about is the hub's default, as on the desktop", fake.sent("thread.create")[0])
 check(fake.uploads == 2, "a file the hub has is not uploaded again", fake.uploads)
 let sends = fake.sent("message.send")
 check(sends.count == 2 && Set(sends.map { $0["clientId"] as! String }).count == 1, "a retry is the same message")

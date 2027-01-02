@@ -427,6 +427,8 @@ impl Backplane {
             },
             Do::Export10 => super::export10::open(self, cx),
             Do::Action(a, _) if a=="studio-open" || a=="studio-png" => self.studio_action(if a=="studio-open" {"open"} else {"png"},cx),
+            // the hub answers this one for the phones' own file picker, which this window does not have
+            Do::Action(a, _) if a == "find-open" => super::filesui::find_file(self, cx),
             Do::Action(a, v) => {
                 if super::tools::makes_thread(&a) { self.arm_new(cx); }
                 // a project from the jump list: its page opens here too (the hub fills its lists)

@@ -9,7 +9,7 @@
   z-index: 6;
 }
 .bp-ke-topbar > .bp-mark-launch { position: static; max-height: none; }
-.bp-mark-active > .bp-ke-shell { display: none; }
+.bp-mark-active > .bp-ke-shell, .bp-ke-shell[hidden] { display: none; }
 .bp-ke-topbar {
   grid-column: 1 / -1;
   grid-row: 1;

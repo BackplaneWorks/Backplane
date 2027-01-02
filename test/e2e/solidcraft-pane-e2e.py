@@ -267,7 +267,7 @@ def main():
             {"solidcraft": {"report": True, "tag": "while_starting"}},
             # Follow through the viewer so its selected file agrees with the embedded tab on the next sync.
             {"viewshow": ["mech", P("proj/mech/box.sc")]},
-            {"solidcraft": {"wait_ready": 45000, "min_painted": 5, "tag": "ready_after_race"}},
+            {"solidcraft": {"wait_ready": 45000, "min_painted": 5, "wait_file": P("proj/mech/box.sc"), "tag": "ready_after_race"}},
             {"wait": 1500},
             {"solidcraft": {"report": True, "tag": "post_race_file"}},
             {"wait": 300000},
@@ -297,14 +297,14 @@ def main():
         ev_start = next((m for m in sc_events if m.get("event") == "solidcraft" and m.get("tag") == "while_starting"), {})
         ev_ready = next((m for m in sc_events if m.get("event") == "solidcraft" and m.get("tag") == "ready_after_race"), {})
         ev_post = next((m for m in sc_events if m.get("event") == "solidcraft" and m.get("tag") == "post_race_file"), {})
-        final_file = ev_post.get("hub_file") or ev_post.get("file") or ""
+        final_file = ev_post.get("hub_file") or ""
         same_proc = (
             ev_post.get("state") == "ready"
             and ev_start.get("pid", 0) > 0
             and ev_post.get("gen", 0) > 0
             and ev_start.get("pid") == ev_post.get("pid")
             and ev_start.get("gen") == ev_post.get("gen")
-            and final_file.endswith("box.sc")
+            and ev_ready.get("hub_file") == final_file == P("proj/mech/box.sc")
         )
         log("open_while_starting_no_respawn", same_proc, f"start={ev_start.get('pid')}/{ev_start.get('gen')} ready={ev_ready.get('state')} post={ev_post.get('pid')}/{ev_post.get('gen')} file={final_file}")
 

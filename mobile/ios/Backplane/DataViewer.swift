@@ -205,6 +205,22 @@ private struct DShortPane: ViewModifier {
     }
 }
 
+/// The viewer's bar. At the side it holds Back or Close and what the page on show adds; the title would bring a row at the top back, and the tabs say where one is.
+private struct ViewerBar: ViewModifier {
+    let title: String
+    let hidden: Bool
+    @Environment(\.barEdge) private var barEdge
+    @Environment(\.duoClose) private var close
+    func body(content: Content) -> some View {
+        if barEdge != nil {
+            content.navigationBarTitleDisplayMode(.inline).navigationBarBackButtonHidden(close != nil)
+                .toolbar { if let close { BarClose(act: close) } }
+        } else {
+            content.dataBar(title).toolbar(hidden ? .hidden : .visible, for: .navigationBar)
+        }
+    }
+}
+
 struct DataViewerView: View {
     @Environment(\.duoClose) private var paneClose
     @Environment(\.dismiss) private var dismiss
@@ -212,6 +228,8 @@ struct DataViewerView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     /// One row for the title bar and the strip under it: beside a thread, and on a short screen. The large text sizes keep both.
     private var oneBar: Bool { (paneClose != nil || duoDense) && !typeSize.isAccessibilitySize }
+    /// The system's bar stands at the side and takes no height: Back (or a pane's Close) and the page's actions are in it, not in rows of ours.
+    @Environment(\.barEdge) private var barEdge
     private let session: DesignSession?
     @Environment(\.verticalSizeClass) private var windowVertical
     /// The viewer's own height is short: a phone on its side, or the upper half of a half-folded one. The window's size class knows only the first.
@@ -452,7 +470,7 @@ struct DataViewerView: View {
         VStack(spacing: 0) {
             // the strip scrolls on a phone: the tab on show is brought into view (on open, on a change), and a fade at the end says there is more
             HStack(spacing: 0) {
-                if oneBar, paneClose == nil {
+                if oneBar, paneClose == nil, barEdge == nil {
                     Button { dismiss() } label: { DuoBarIcon(name: "chevron.left", color: BackplaneDesign.text) }
                         .buttonStyle(.plain).accessibilityLabel(Tr.t("Back")).accessibilityIdentifier("data.back")
                 }
@@ -516,13 +534,14 @@ struct DataViewerView: View {
                     if ViewerRail.isSplitDesignTab(t) { lastDesignTab = t }
                     withAnimation { proxy.scrollTo(t, anchor: .center) }
                 }
+                .clipped() // (a list runs on under a bar at the side: no tabs behind its buttons)
                 }
                 .overlay(alignment: .trailing) {
                     LinearGradient(colors: [BackplaneDesign.panel.opacity(0), BackplaneDesign.panel], startPoint: .leading, endPoint: .trailing).frame(width: 12).allowsHitTesting(false)
                 }
                 if !oneBar { boardTools(gerbersToggle, splitToggle) }
                 if oneBar, client.streamer { StreamerBadge(compact: true) }
-                if oneBar, let paneClose {
+                if oneBar, barEdge == nil, let paneClose {
                     Rectangle().fill(BackplaneDesign.line).frame(width: 1, height: 22)
                     Button(action: paneClose) { DuoBarIcon(name: "xmark", color: BackplaneDesign.text) }
                         .buttonStyle(.plain).accessibilityLabel(Tr.k("duo.viewer.close")).accessibilityIdentifier("duo.pane.close")
@@ -641,7 +660,7 @@ struct DataViewerView: View {
                 case "Terminal": DuoTerminal(client: client, thread: thread).id(thread.id)
                 case "Diff": DataDiffTab(client: client, thread: thread)
                 case "Review": DataReviewTab(client: client, thread: thread)
-                case "Mech": DataMechTab(client: client, thread: thread, open: target?.tab == "Mech" ? target!.path : nil, go: goLive)
+                case "Mech": DataMechTab(client: client, thread: thread, open: target?.tab == "Mech" ? target!.path : nil, go: goLive, drafts: $drafts)
                 case "System": DataSystemTab(systems: files?.systems, openAssembly: { rel in target = ("Mech", rel); tab = "Mech"; railState = railState.onLocalSelect() }) { rel in target = ("Board", rel); tab = "Board"; railState = railState.onLocalSelect() }
                 case "Files": DataFilesTab(
                     client: client,
@@ -666,8 +685,7 @@ struct DataViewerView: View {
         }
         .background(BackplaneDesign.background)
         // (beside its thread the title is already there)
-        .dataBar(paneClose != nil ? Tr.t("Viewer") : thread.title.isEmpty ? Tr.t("New thread") : thread.title)
-        .toolbar(oneBar ? .hidden : .visible, for: .navigationBar)
+        .modifier(ViewerBar(title: paneClose != nil ? Tr.t("Viewer") : thread.title.isEmpty ? Tr.t("New thread") : thread.title, hidden: oneBar))
         .onChange(of: hasRail) { _, now in
             railState = railState.onFeatureChanged(hasRail: now)
         }
@@ -1054,7 +1072,11 @@ struct DataPlotTab: View {
     @State private var cameraController = PlotCameraController()
     @State private var watch = DesignWatch()
     @Environment(DuoDeck.self) private var deck: DuoDeck?
+    @State private var mode = ViewerMode.move
+    @Environment(\.barEdge) private var barEdge
     private var three: Bool { kind == "3d" }
+    /// There is a thread to send marks to.
+    private var markable: Bool { comparing.isEmpty && !thread.id.hasPrefix("project-home-") && client.threads.contains { $0.id == thread.id } }
     private var boxes: Bool { (kind == "board" || kind == "schematic") && comparing.isEmpty && client.boxSelects(thread) }
     /// The file on show, from the project's folder
     private var shownFile: String { relative.isEmpty ? (path.isEmpty ? file : path) : relative }
@@ -1072,7 +1094,9 @@ struct DataPlotTab: View {
             return plot
         }
         let mesh = three ? client.plots.mesh.flatMap { $0.key.hasPrefix("2|") ? $0 : nil } : nil
-        let draft = reviewing ? frame.flatMap { drafts[$0.key] } : nil
+        let markKey = !markable ? "" : three ? (mesh?.mesh == nil ? "" : mesh!.key) : (frame?.none.isEmpty == true ? frame!.key : "")
+        let draft = drafts[markKey]
+        let drawing = mode.tool != nil && draft != nil
         let parts = mesh.flatMap { client.plots.parts.parts($0.key) }
         let live: LiveSteps = kind == "gerbers" || !comparing.isEmpty ? ([], []) : client.agentLive.steps(kind: three ? "board" : kind, file: three ? path : shownFile, root: root, thread: thread.id)
         let present = Set(frame?.chunks.map { $0.layer } ?? [])
@@ -1108,12 +1132,9 @@ struct DataPlotTab: View {
             else if !say.isEmpty { Text(Tr.t(say)).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity) }
             else if three && (mesh?.mesh == nil || mesh?.decoding == true) { DLoading(text: Tr.t("Loading 3D model…")) }
             else if frame == nil && !three { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-            if let draft {
-                DesignMarkupBar(client: client, thread: thread.id, camera: cameraController, layers: layers, draft: draft) {
-                    drafts[draft.key] = nil
-                }
-            } else if !three, let frame, !present.isEmpty {
-                controls(frame, bits: bits, present: present)
+            if !three, !present.isEmpty {
+                if barEdge == nil { controls() }
+                menus(bits: bits, present: present)
             }
             if kind == "schematic", let focus, focus.name == "ref", hits.isEmpty, !info.isEmpty,
                let other = sheets.first(where: { $0.refs.contains(focus.value) }), other.file != file {
@@ -1122,7 +1143,7 @@ struct DataPlotTab: View {
                         .padding(.horizontal, 12).frame(minHeight: 44).background(BackplaneDesign.panel)
                 }.padding(.top, 54)
             }
-            if !info.isEmpty && draft == nil && !menu && refs == nil {
+            if !info.isEmpty && !drawing && draft?.writing == nil && !menu && refs == nil {
                 let openTarget = kind == "schematic" ? DSheet.sheetTarget(info: info, sheets: sheets, currentFile: path.isEmpty ? (sheets.first?.file ?? file) : path, instanceId: sheetInstance, root: root) : nil
                 GeometryReader { geo in
                     DesignInspector(
@@ -1139,9 +1160,19 @@ struct DataPlotTab: View {
             }
         }
         .overlay(alignment: .topLeading) {
-            if draft == nil && !menu && refs == nil { DesignCorner(live: live, watch: watch, top: three ? 84 : 62, go: go) }
+            if !drawing && !menu && refs == nil { DesignCorner(live: live, watch: watch, top: three ? 84 : barEdge == nil ? 62 : 8, go: go) }
         }
-        .overlay(alignment: .bottom) { if boxes && draft == nil { SelectionPrompt(client: client, thread: thread.id) } }
+        .overlay(alignment: .bottom) { if boxes && !drawing && draft?.writing == nil { SelectionPrompt(client: client, thread: thread.id) } }
+        .modifier(ViewerModes(client: client, thread: thread.id, modes: has && (frame != nil || mesh != nil) ? ViewerMode.main(selects: markable, marks: !markKey.isEmpty) : [],
+                              mode: $mode, draft: draft, model: three, boxes: boxes, covered: menu || refs != nil || (!info.isEmpty && !drawing) || (boxes && !drawing && SelectionPrompt.shows(client, thread.id, deck)), actions: !three && !present.isEmpty ? actions : [], camera: cameraController, send: send, sent: {
+            drafts[markKey] = nil
+            mode = .move
+        }))
+        .onChange(of: markKey + "|" + mode.id, initial: true) {
+            if mode.tool != nil, !markKey.isEmpty, drafts[markKey] == nil { drafts[markKey] = DesignDraft(key: markKey) }
+            watch.boxing = mode == .select && boxes
+            if mode.tool != nil { menu = false; refs = nil; clearPick() }
+        }
         .onAppear { cameraController.onUserCamera = { [watch] in watch.touched() } }
         .task(id: DesignWatch.Key(live.here, at: three ? nil : frame?.at)) { await watch.resolve(live.here, frame: three ? nil : frame, client: client) }
         .sheet(isPresented: $searching) {
@@ -1165,8 +1196,8 @@ struct DataPlotTab: View {
         .onChange(of: frame?.at) { _, _ in
             if focus == nil { clearPick() }
         }
-        .task(id: ProbeRequest(at: frame?.at, focus: focus, drawing: draft != nil, awaiting: awaitingSheet)) {
-            guard let frame, !three, frame.none.isEmpty, draft == nil else { return }
+        .task(id: ProbeRequest(at: frame?.at, focus: focus, drawing: drawing, awaiting: awaitingSheet)) {
+            guard let frame, !three, frame.none.isEmpty, !drawing else { return }
             if focus == nil {
                 if jump != nil { hits = []; info = ""; jump = nil; point = nil }
                 return
@@ -1197,9 +1228,9 @@ struct DataPlotTab: View {
             Task { let t = await client.info(f.key, at: at, idx: idx); if client.plots.frame?.at == f.at && picked == "\(at),\(idx)" { info = t.isEmpty ? "piece \(at),\(idx)" : t } }
         }, sheet: openSheet, onNote: { x, y in
             if reviewing { note = DesignNote(x: x, y: y) }
-        }, onPin: { note = DesignNote(parent: $0) }, pins: reviewing ? pins : [], draft: draft,
+        }, onPin: { note = DesignNote(parent: $0) }, pins: reviewing ? pins : [], draft: draft, tool: mode.tool,
             highlights: hits, focusID: jump, focusPoint: point, childSheets: kids,
-            boxing: watch.boxing && boxes && draft == nil, onBox: { boxed($0, frame) }, boxKept: watch.kept(client, thread.id),
+            boxing: mode == .select && boxes, onBox: { boxed($0, frame) }, boxKept: watch.kept(client, thread.id),
             marks: live.here.isEmpty ? [] : watch.marks, follow: live.here.isEmpty ? nil : watch.follow)
     }
     private struct ProbeRequest: Equatable { var at: Date?; var focus: DesignFocus?; var drawing: Bool; var awaiting: String? }
@@ -1236,7 +1267,36 @@ struct DataPlotTab: View {
         } catch { if !Task.isCancelled { info = error.localizedDescription } }
     }
 
-    @ViewBuilder private func controls(_ frame: PlotFrame, bits: UInt32, present: Set<Int>) -> some View {
+    /// To the thread: the hub draws the marks of a board or a schematic on the design itself; of anything else the view goes as a picture.
+    private func send(_ draft: DesignDraft) async throws {
+        guard let canvas = cameraController.canvas else { return }
+        if reviewing && (kind == "board" || kind == "schematic") {
+            try await client.sendMarks(draft, on: canvas, to: thread.id, layers: layers, light: scheme == .light)
+        } else {
+            try client.sendPicture(draft, on: canvas, to: thread.id, view: three ? "3D view" : kind == "gerbers" ? "Gerber files" : kind, file: three ? path : shownFile)
+        }
+    }
+    private func search() { menu = false; refs = nil; searching = true }
+    private func comment() {
+        guard let c = cameraController.canvas else { return }
+        let m = c.viewport.mm(CGPoint(x: c.bounds.midX, y: c.bounds.midY))
+        note = DesignNote(x: Double(m[0]), y: Double(m[1]))
+    }
+    private func compare() {
+        menu = false
+        if !comparing.isEmpty { close() } else if refs != nil { refs = nil } else { Task { refs = await client.refs(thread.id) } }
+    }
+    /// The same as the row over the plot, for the bar at the side: the ones used most first, the system puts the last ones in its menu.
+    private var actions: [ViewerAction] {
+        var out = [ViewerAction(id: "design.fit", title: Tr.k("viewer.fit"), icon: "arrow.up.left.and.arrow.down.right") { cameraController.fit() }]
+        if let l = layers { out.append(ViewerAction(id: "data.viewer.layers", title: Tr.t(l.layerHead), icon: "square.3.layers.3d", on: l.layerMode > 0 || menu) { refs = nil; menu.toggle() }) }
+        guard kind != "gerbers" else { return out }
+        out.append(ViewerAction(id: "design.search", title: Tr.k("common.search"), icon: "magnifyingglass", act: search))
+        if reviewing { out.append(ViewerAction(id: "design.comment", title: Tr.k("native.review.comment"), icon: "bubble.left", act: comment)) }
+        out.append(ViewerAction(id: comparing.isEmpty ? "data.viewer.compare" : "data.viewer.compare.close", title: Tr.t(comparing.isEmpty ? "Compare" : "Close compare"), icon: "rectangle.on.rectangle", on: refs != nil || !comparing.isEmpty, act: compare))
+        return out
+    }
+    private func controls() -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
                 if let l = layers {
@@ -1244,41 +1304,25 @@ struct DataPlotTab: View {
                 }
                 Button { cameraController.fit() } label: { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44).contentShape(Rectangle()) }
                     .accessibilityLabel(Tr.k("viewer.fit")).accessibilityIdentifier("design.fit")
-                if boxes {
-                    Button { menu = false; refs = nil; clearPick(); watch.boxing.toggle(); Haptics.impact(.light) } label: {
-                        Image(systemName: "rectangle.dashed").foregroundStyle(watch.boxing ? BackplaneDesign.onAccent : BackplaneDesign.text)
-                            .frame(width: 36, height: 36).background(watch.boxing ? BackplaneDesign.accent : Color.clear, in: RoundedRectangle(cornerRadius: DRadius.control))
-                            .frame(width: 44, height: 44).contentShape(Rectangle())
-                    }.accessibilityLabel(Tr.k("viewer.box")).accessibilityAddTraits(watch.boxing ? .isSelected : []).accessibilityIdentifier("data.viewer.box")
-                }
                 if kind != "gerbers" {
-                    Button { menu = false; refs = nil; searching = true } label: { Image(systemName: "magnifyingglass").frame(width: 44, height: 44).contentShape(Rectangle()) }
+                    Button(action: search) { Image(systemName: "magnifyingglass").frame(width: 44, height: 44).contentShape(Rectangle()) }
                         .accessibilityLabel(Tr.k("common.search")).accessibilityIdentifier("design.search")
                     if reviewing {
-                        Button { menu = false; refs = nil; clearPick(); drafts[frame.key] = DesignDraft(key: frame.key) } label: {
-                            Image(systemName: "pencil.and.scribble").frame(width: 44, height: 44).contentShape(Rectangle())
-                        }.accessibilityLabel(Tr.k("gpui.redline.open")).accessibilityIdentifier("design.markup")
-                        Button {
-                            if let c = cameraController.canvas {
-                                let m = c.viewport.mm(CGPoint(x: c.bounds.midX, y: c.bounds.midY))
-                                note = DesignNote(x: Double(m[0]), y: Double(m[1]))
-                            }
-                        } label: { Image(systemName: "bubble.left").frame(width: 44, height: 44).contentShape(Rectangle()) }
+                        Button(action: comment) { Image(systemName: "bubble.left").frame(width: 44, height: 44).contentShape(Rectangle()) }
                             .accessibilityLabel(Tr.k("native.review.comment")).accessibilityIdentifier("design.comment")
                     }
-                    if comparing.isEmpty {
-                        chip(Tr.t("Compare"), id: "data.viewer.compare", on: refs != nil) { menu = false; if refs != nil { refs = nil } else { Task { refs = await client.refs(thread.id) } } }
-                    } else {
-                        chip(Tr.t("Close compare"), id: "data.viewer.compare.close", on: true) { close() }
-                    }
+                    chip(Tr.t(comparing.isEmpty ? "Compare" : "Close compare"), id: comparing.isEmpty ? "data.viewer.compare" : "data.viewer.compare.close", on: refs != nil || !comparing.isEmpty, compare)
                 }
             }
             .padding(.horizontal, 4)
             .background(BackplaneDesign.panel.opacity(0.94), in: RoundedRectangle(cornerRadius: DRadius.control))
             .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(BackplaneDesign.line, lineWidth: 1))
         }.fixedSize(horizontal: false, vertical: true).padding(8).dChromeCap()
-        if menu, let layers { DataLayerMenu(layers: layers, present: present) { a, v in act(a, v, bits) }.padding(.top, 58).padding(.horizontal, 8) }
-        if let rows = refs { DataRefMenu(rows: rows) { c in refs = nil; open(c) }.padding(.top, 58).padding(.horizontal, 8) }
+    }
+    @ViewBuilder private func menus(bits: UInt32, present: Set<Int>) -> some View {
+        let top: CGFloat = barEdge == nil ? 58 : 8
+        if menu, let layers { DataLayerMenu(layers: layers, present: present) { a, v in act(a, v, bits) }.padding(.top, top).padding(.horizontal, 8) }
+        if let rows = refs { DataRefMenu(rows: rows) { c in refs = nil; open(c) }.padding(.top, top).padding(.horizontal, 8) }
     }
     private func chip(_ label: String, id: String, on: Bool, _ tap: @escaping () -> Void) -> some View {
         Button(action: tap) { Text(label).dui(13, weight: .medium).foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.text).padding(.horizontal, 12).frame(minHeight: 36).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1)).contentShape(Rectangle()) }
@@ -1383,6 +1427,7 @@ struct DataMechTab: View {
     let thread: DThread
     let open: String?
     var go: (AgentActivity) -> Void = { _ in }
+    @Binding var drafts: [String: DesignDraft]
     @State private var parts: [String]?
     @State private var part: String?
     @State private var solidCraftTarget: DSolidCraftTarget?
@@ -1425,7 +1470,7 @@ struct DataMechTab: View {
                     }.background(BackplaneDesign.panel).dChromeCap()
                     DLine()
                     if let p = active {
-                        DataMechSolid(client: client, thread: thread, path: p, go: go)
+                        DataMechSolid(client: client, thread: thread, path: p, go: go, drafts: $drafts)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
@@ -1448,15 +1493,19 @@ struct DataMechSolid: View {
     @State private var cameraController = PlotCameraController()
     @State private var watch = DesignWatch()
     @Environment(DuoDeck.self) private var deck: DuoDeck?
+    @State private var mode = ViewerMode.move
+    @Binding var drafts: [String: DesignDraft]
     var body: some View {
         let mesh = client.plots.mesh.flatMap { $0.key.hasSuffix("/" + path) ? $0 : nil } // the part asked for, never the board's model of the 3D tab
         let bodies = mesh?.mesh?.bodies ?? []
         let live = client.agentLive.steps(kind: "mech", file: path, root: "", thread: thread.id)
         let boxes = client.boxSelects(thread) && mesh?.mesh != nil
+        let markKey = mesh?.mesh != nil && !thread.id.hasPrefix("project-home-") && client.threads.contains { $0.id == thread.id } ? mesh!.key : ""
+        let draft = drafts[markKey]
         ZStack {
             if let v = plainViewer(open: "mech", source: "mech|" + path, picked: "", off: 0, dim: 0, lift: 255) {
                 PlotCanvasView(frame: nil, mesh: mesh, scope: thread.id, viewer: v, cameraController: cameraController, pick: { _ in },
-                               boxing: watch.boxing && boxes, onBox: { r in
+                               draft: draft, tool: mode.tool, boxing: mode == .select && boxes, onBox: { r in
                                    guard boxes, let mesh, let canvas = cameraController.canvas else { return }
                                    watch.box(r, on: canvas, mesh: mesh, file: path, client: client, thread: thread.id)
                                }, boxKept: watch.kept(client, thread.id),
@@ -1470,8 +1519,7 @@ struct DataMechSolid: View {
                     controller: cameraController,
                     bodies: bodies,
                     suppressBottomBar: SelectionPrompt.shows(client, thread.id, deck),
-                    resetKey: path,
-                    boxing: boxes ? $watch.boxing : nil
+                    resetKey: path
                 )
             }
             let say = !error.isEmpty ? error : (mesh.map { $0.decoding ? "" : $0.none } ?? "")
@@ -1479,7 +1527,15 @@ struct DataMechSolid: View {
             else if mesh?.mesh == nil || mesh?.decoding == true { DLoading(text: Tr.t("Loading 3D model…")) }
         }
         .overlay(alignment: .topLeading) { DesignCorner(live: live, watch: watch, top: 84, go: go) }
-        .overlay(alignment: .bottom) { if boxes { SelectionPrompt(client: client, thread: thread.id) } }
+        .overlay(alignment: .bottom) { if boxes && mode.tool == nil && draft?.writing == nil { SelectionPrompt(client: client, thread: thread.id) } }
+        .modifier(ViewerModes(client: client, thread: thread.id, modes: ViewerMode.main(selects: boxes, marks: !markKey.isEmpty), mode: $mode, draft: draft, model: true, boxes: boxes, covered: boxes && mode.tool == nil && SelectionPrompt.shows(client, thread.id, deck), camera: cameraController, send: { d in
+            guard let canvas = cameraController.canvas else { return }
+            try client.sendPicture(d, on: canvas, to: thread.id, view: "model", file: path)
+        }, sent: { drafts[markKey] = nil; mode = .move }))
+        .onChange(of: markKey + "|" + mode.id, initial: true) {
+            if mode.tool != nil, !markKey.isEmpty, drafts[markKey] == nil { drafts[markKey] = DesignDraft(key: markKey) }
+            watch.boxing = mode == .select && boxes
+        }
         .onAppear { cameraController.onUserCamera = { [watch] in watch.touched() } }
         .task(id: DesignWatch.Key(live.here, at: nil)) { await watch.resolve(live.here, frame: nil, client: client) }
         .task(id: path + "|\(client.conn == .online)") { error = ""; do { try await client.watch(thread.id, kind: "3d", path: path) } catch { self.error = error.localizedDescription } }
@@ -1602,8 +1658,6 @@ private struct CADViewerHUD: View {
     let bodies: [MeshBody]
     let suppressBottomBar: Bool
     let resetKey: String
-    /// One finger draws a box instead of turning the model; nil where that is not offered
-    var boxing: Binding<Bool>?
 
     @Environment(\.verticalSizeClass) private var vSizeClass
     @State private var activePreset: CameraPreset? = .iso
@@ -1711,22 +1765,6 @@ private struct CADViewerHUD: View {
 
     private var utilityBar: some View {
         HStack(spacing: 2) {
-            if let boxing {
-                Button {
-                    openPopover = nil
-                    boxing.wrappedValue.toggle()
-                    Haptics.impact()
-                } label: {
-                    Image(systemName: "rectangle.dashed").font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(boxing.wrappedValue ? BackplaneDesign.onAccent : BackplaneDesign.text)
-                        .frame(width: 44, height: 44)
-                        .background(boxing.wrappedValue ? BackplaneDesign.accent : Color.clear, in: RoundedRectangle(cornerRadius: DRadius.pill))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(Tr.k("viewer.box")).accessibilityAddTraits(boxing.wrappedValue ? .isSelected : []).accessibilityIdentifier("cad.hud.box")
-                Divider().frame(height: 20).overlay(BackplaneDesign.line)
-            }
             Button {
                 openPopover = nil
                 ortho.toggle()

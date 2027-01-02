@@ -671,20 +671,22 @@ impl Mcpx {
 
 /// What an agent process is started with: each provider's form of the thread's servers.
 #[derive(Clone, Debug, Default)]
-pub struct Launch { /** the list's server ids (Codex approves their tools in full access) */ pub ids: Vec<String>, pub claude: String, pub disallowed: Vec<String>, pub acp: Value, pub codex_args: Vec<String>, pub codex_env: Vec<(String, String)>, /** each server's id, name and source: where Codex's driver looks for the person's own limit */ pub codex_from: Vec<[String; 3]>, /** the parts server's address for this process; empty: it is off */ pub parts: String }
+pub struct Launch { /** the list's server ids (Codex approves their tools in full access) */ pub ids: Vec<String>, pub claude: String, pub disallowed: Vec<String>, pub acp: Value, pub codex_args: Vec<String>, pub codex_env: Vec<(String, String)>, /** each server's id, name and source: where Codex's driver looks for the person's own limit */ pub codex_from: Vec<[String; 3]>, /** the parts server's address for this process; empty: it is off */ pub parts: String, /** for a coordinator's chat (gen::Ctx) */ pub coordinates: bool }
 /// The hub's own program, for the wrapper (a replaced binary's " (deleted)" is dropped: the new one is at the same path).
 pub fn hub_exe() -> String { std::env::current_exe().map(|p| p.to_string_lossy().trim_end_matches(" (deleted)").to_string()).unwrap_or_default() }
+/// `coordinates`: for a coordinator's chat (bots/own.rs), which goes without the parts-search server and calls every other through the wrapper.
 /// The servers of `thread` (a `provider` agent) as its launch needs them. No hub MCP list (tests, a hub without it): Backplane's own and pcbparts only.
-pub async fn launch(thread: &str, provider: &str, url: &str, cwd: &str) -> Launch {
+pub async fn launch(thread: &str, provider: &str, url: &str, cwd: &str, coordinates: bool) -> Launch {
     let (servers, pcb) = match get() { Some(m) => { (m.launch_servers(thread, provider, cwd).await, m.pcbparts().await) } None => (vec![], true) };
+    let pcb = pcb && !coordinates;
     let refs: Vec<&Server> = servers.iter().collect();
     // a hub on a copy asks no one outside itself: its agents (a person's own turns) go there as they always did
     let direct = crate::copy::on() || super::parts::own_way(&|k| std::env::var(k).ok()) || match get() { Some(m) => m.hub.setting(super::parts::DIRECT_KEY).await.as_deref() == Some("on"), None => false };
     let parts = super::parts::address(pcb, direct, url);
-    let c = gen::Ctx { exe: hub_exe(), url: url.to_string(), parts: parts.clone() };
+    let c = gen::Ctx { exe: hub_exe(), url: url.to_string(), parts: parts.clone(), coordinates };
     let vault_get = |n: &str| vault::person_get(n);
     let (codex_args, codex_env) = gen::codex(&refs, &c, &vault_get);
-    Launch { ids: refs.iter().map(|s| s.id.clone()).collect(), claude: gen::claude(&refs, &c, &vault_get).to_string(), disallowed: gen::claude_disallowed(&refs), acp: gen::acp(&refs, &c, &vault_get), codex_args, codex_env, codex_from: refs.iter().map(|s| [s.id.clone(), s.name.clone(), s.source.clone()]).collect(), parts }
+    Launch { ids: refs.iter().map(|s| s.id.clone()).collect(), claude: gen::claude(&refs, &c, &vault_get).to_string(), disallowed: gen::claude_disallowed(&refs), acp: gen::acp(&refs, &c, &vault_get), codex_args, codex_env, codex_from: refs.iter().map(|s| [s.id.clone(), s.name.clone(), s.source.clone()]).collect(), parts, coordinates }
 }
 /// The launch's fingerprint alone (what decides whether a live Claude is started again).
 pub async fn fingerprint(thread: &str, provider: &str, cwd: &str) -> String {

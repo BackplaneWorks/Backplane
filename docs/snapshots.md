@@ -77,6 +77,7 @@ In review mode:
 - The restore ask (kind input, tool `snapshot_restore`): **Restore to before this turn** or **Keep this turn's changes**. It shows on
   every client, as asks do, and the next turn closes it as kept.
 - `/restore` (the thread's last turn) or `/restore <n>` sent as a message. The hub restores, no agent turn starts.
+- `/restore revert-<n>` (or `/restore revert` for the last one) puts the project back as it was before one of the thread's reverts, see below.
 - **Restore to before this** on the person's message (hover on the desktop, long-press on the phones). The hub puts `restore: {turn, commit, info}`
   on the message that started the turn (`present::thread::restore_points`: each snapshot line goes to the newest message of the person's since
   the snapshot before it). The confirm shows `info` (`Turn 12 · 0bac077 · on its own ref; your branch is untouched`), and Restore sends
@@ -112,15 +113,31 @@ blob and the file as it is now is held the same way. Otherwise nothing is restor
 before this line existed is refused in the same way when such a file changed.
 
 Each step is written down in `<git dir>/backplane-undo` before it is done. When Backplane is killed on the way, the next start says so once in
-the thread and does nothing else. `/restore` alone then only puts the files back as they were before the cut restore; `/restore <turn>` and the
-Restore button do that first and go on. When one of those files was changed since, nothing is touched: the message names it
+the thread and does nothing else. That holds for the main checkout and for a thread's own worktree; when the restore's
+thread does not work in that folder, a thread that does is told. `/restore` alone then only puts the files back as they were before the cut restore; `/restore <turn>` and the
+Restore button do that first and go on. When it cannot be seen whether there is a cut one (another Backplane is at
+work there, its record cannot be read, or git cannot open the thread's worktree), `/restore` alone restores nothing and says so. When one of those files was changed since, nothing is touched: the message names it
 and the folder with the old files, and the next try goes on without them. After a power cut the last steps may be missing from that record.
+
+When a thread's own worktree has lost its `.git`, git takes the folder for a part of the main checkout. Revert, Discard, Stage, Commit, Push and
+`/restore` are then refused and name the folder and the command that mends it, `git -C '<project>' worktree repair`.
 
 "Revert to turn" puts a turn's checkpoint back by the same steps and the same rule; the checkpoint's own message has the line. After a cut
 restore or revert it puts the files back first, too. It writes only what
 differs and has no limit of 50 MB. A file a sparse checkout leaves out is written or removed too when it differs, unless it was changed on disk:
 then nothing is reverted, and the message names it. The same when something else is in the place of a submodule left out, unless the turn has
 nothing there: then it stays.
+
+A revert can take away what nobody else has: a file made or edited after the turn is in no checkpoint and in no commit. So before the first
+file changes, the state is kept as `refs/backplane/snapshots/<thread>/revert-<n>`, each revert under its own number, and the note in the thread
+says how many files that is and which command brings them back. When the ref cannot be written, or a file is saved while the revert is under way, nothing is reverted. When everything that changes is in HEAD,
+and git would write it out byte for byte as it is on disk, there is no ref and no note. The commit has the whole state; its parent has the changed files byte for byte, because
+git's own tree may hold another text (mixed line ends, `$Id$`), and `/restore revert-<n>` writes those. A file neither the revert nor anybody since
+changed is left alone. It works in the folder the revert changed: for a hardware project's thread its own worktree, while `/restore <n>` puts back the
+main checkout. When the thread has another folder now, or that worktree is gone, it writes nothing and says which ref has the files. A worktree
+only moved is the same one, once the thread has its new path. The ref stays, like the
+thread's other restore points: the hub deletes none of them. Files over 50 MB are kept too, but `/restore` does not write over one that is there: `git cat-file blob <ref>^:<file>` has it. An ignored file is neither
+kept nor touched, but for one in the way of a file the turn had, of which git already has the text: that one is replaced, and kept with its own bytes.
 
 A file over 50 MB is in no snapshot as it is on disk, so a restore never replaces or removes one. It is named: `Left as they are, over 50 MB
 each: ...`. The rest is restored.

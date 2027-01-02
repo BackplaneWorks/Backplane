@@ -34,6 +34,7 @@ pub struct Enterprise {
     pub show_token: bool,
     /// Two-step confirmation for Sign out.
     pub armed_signout: bool,
+    pub armed_at: Option<std::time::Instant>,
     /// Stops the local loopback listener when sign-in finishes or is cancelled.
     pub stop: Option<Arc<AtomicBool>>,
     pub url_input: Option<Entity<Composer>>,
@@ -705,11 +706,13 @@ fn autolink_unlink(this: &mut Backplane) {
 
 fn press_signout(this: &mut Backplane) {
     if this.screens.acct.enterprise.armed_signout {
+        if this.screens.acct.enterprise.armed_at.is_some_and(super::confirm::early) { return }
         this.screens.acct.enterprise.armed_signout = false;
         this.screens.acct.enterprise.error.clear();
         this.screens.acct.enterprise.info.clear();
         ask(this, json!({"op": "sign_out"}));
     } else {
+        this.screens.acct.enterprise.armed_at = Some(std::time::Instant::now());
         this.screens.acct.enterprise.armed_signout = true;
     }
 }

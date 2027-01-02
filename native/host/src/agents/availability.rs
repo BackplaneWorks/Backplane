@@ -218,8 +218,9 @@ impl Agents {
         true
     }
 
-    /// This replaces the ordinary end report for a provider failure. A wait or switch is
-    /// progress information only. The task still owes its eventual result.
+    /// This replaces the ordinary end report for a provider failure. A wait or a
+    /// pause is progress information only: the task still owes its eventual result. A switch
+    /// that works is not reported at all (#3928).
     pub(crate) async fn provider_notice(self: &Arc<Self>, child: &str, failure: &Value, status: &str, terminal: bool) {
         let (by, task) = {
             let w = self.world().await;

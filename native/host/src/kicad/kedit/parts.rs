@@ -415,16 +415,19 @@ async fn author(c: &dyn Call, ty: &str, msg: Value) -> Result<Value, String> {
     let rows = result["items"]
         .as_array()
         .ok_or_else(|| format!("{ty} returned no item outcomes: {result}"))?;
-    let count = rows.iter().filter(|it| it["status"] == expected).count();
-    if rows.is_empty() || count != rows.len() {
+    let (count, total) = (rows.iter().filter(|it| it["status"] == expected).count(), rows.len());
+    if total == 0 || count != total {
         let hint = if rows.iter().any(|it| it["status"] == "LIS_EXISTS") {
             " Set overwrite:true only to replace existing entries."
         } else {
             ""
         };
+        // what was not done comes first: a long answer may be cut at its end
+        if let Some(rows) = result["items"].as_array_mut() {
+            rows.sort_by_key(|it| it["status"] == expected);
+        }
         return Err(format!(
-            "{ty}: {count}/{} {expected}.{hint} {result}",
-            rows.len()
+            "{ty}: {count}/{total} {expected}.{hint} {result}"
         ));
     }
     result[if dry { "would_save" } else { "saved" }] = json!(count);
@@ -485,6 +488,26 @@ mod tests {
         assert_eq!(calls[1].1["footprint_id"], json!({"value":"abc"}));
         assert_eq!(calls[1].1["relink_board_footprint"], false);
         assert_eq!(calls[1].1["overwrite"], false);
+    }
+    /// Some of the symbols asked for are refused: the call is an error that gives every one of them with its reason.
+    #[tokio::test]
+    async fn a_partly_refused_copy_is_an_error_that_names_each_refused_part() {
+        let c = Mock::new(vec![
+            json!({"rows":[{"nickname":"Local"}]}),
+            json!({"items":[
+                {"id":{"library_nickname":"Local","entry_name":"R"},"source_name":"R","status":"LIS_SAVED"},
+                {"id":{"library_nickname":"Local","entry_name":"E"},"source_name":"E","status":"LIS_FAILED","message":"has an ellipse"},
+                {"id":{"library_nickname":"Local","entry_name":"T"},"source_name":"T","status":"LIS_FAILED","message":"has a table"},
+            ]}),
+        ]);
+        let err = run(&c, &Value::Null, false, "lib_import", &json!({"library":"Local","source_library":"Vendor","names":["R","E","T"]}))
+            .await
+            .unwrap_err();
+        assert!(err.contains("1/3 LIS_SAVED"), "{err}");
+        for (name, why) in [("E", "has an ellipse"), ("T", "has a table")] {
+            let (name, why) = (err.find(&format!("\"source_name\":\"{name}\"")), err.find(why));
+            assert!(name.is_some() && why.is_some() && name.max(why) < err.find("\"source_name\":\"R\""), "{err}");
+        }
     }
     #[tokio::test]
     async fn missing_project_library_or_missing_rpc_stops_before_writing() {

@@ -2,7 +2,7 @@
 # as a Windows service (NETWORK SERVICE) with its work dir on the data disk. Run as an administrator on the VM; it is safe to run again:
 # whatever is already in place at its pinned version is kept. scripts/winvm/release-runner-push.sh copies it over and runs it.
 #   -TokenFile: a file holding a runner registration token (removed after); without it the runner is not (re)registered.
-# Everything is under -Root (D:\bp-rel): rustup, cargo, node, 7-Zip, sccache, the runner, its work dir and sccache's cache, so KiCad's
+# Everything is under -Root (D:\bp-rel): rustup, cargo, node, 7-Zip, NSIS, sccache, the runner, its work dir and sccache's cache, so KiCad's
 # build folders (D:\bpk) and the runner's never meet. Every download is checked against a pinned sha256.
 param(
   [string]$Root = 'D:\bp-rel',
@@ -16,10 +16,11 @@ $ProgressPreference = 'SilentlyContinue'
 
 $pins = @{
   runner  = @{ v = '2.338.2'; sha = 'a1f17aa987fc8158bc7521d284912267a0d01b7c2c4684b33c86783b5e8221cc' }
-  rustup  = @{ sha = '38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db' }
+  rustup  = @{ sha = '0dc87b5146cae6cc2f7dd73ba0c44d5937cdbb50b3937d6a5bb3b9a8f303876b' }
   node    = @{ v = '22.23.5'; sha = '4a191082e9706866830379d577d2cc8a50c776fcd9436a8d061b063ed0d9a0e3' }
   sevenz  = @{ v = '25.01'; sha = 'e7eb0b7ed5efa4e087b7b17f191797f7af5b7f442d1290c66f3a21777005ef57' }
   sccache = @{ v = '0.19.0'; sha = '130e4f8eb672e76590e9993c2ab890c4763b88238577bb11d8062158c7698353' }
+  nsis    = @{ v = '3.11'; sha = '38d49f8fe09b1c332b01d0940e57b7258f4447733643273a01c59959ad9d3b0a' }
 }
 $tools = "$Root\tools"; $dl = "$Root\dl"; $runner = "$Root\runner"
 New-Item -ItemType Directory -Force $Root, $tools, $dl, "$tools\bin", "$Root\sccache", "$Root\_work", "$Root\home" | Out-Null
@@ -35,7 +36,7 @@ function Get-Pinned([string]$url, [string]$sha, [string]$out) {
 # Rust: rustup in $Root, stable with the MSVC target (release.yml's dtolnay/rust-toolchain then picks stable through it)
 $env:RUSTUP_HOME = "$Root\rustup"; $env:CARGO_HOME = "$Root\cargo"
 if (-not (Test-Path "$Root\cargo\bin\rustup.exe")) {
-  $ri = Get-Pinned 'https://static.rust-lang.org/rustup/dist/x86_64-pc-windows-msvc/rustup-init.exe' $pins.rustup.sha "$dl\rustup-init.exe"
+  $ri = Get-Pinned 'https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-pc-windows-msvc/rustup-init.exe' $pins.rustup.sha "$dl\rustup-init.exe"
   & $ri -y --no-modify-path --profile minimal --default-toolchain stable --default-host x86_64-pc-windows-msvc
   if ($LASTEXITCODE) { throw "rustup-init failed ($LASTEXITCODE)" }
 }
@@ -54,6 +55,13 @@ if (-not (Test-Path "$sz\Files\7-Zip\7z.exe")) {
   $m = Get-Pinned "https://github.com/ip7z/7zip/releases/download/$($pins.sevenz.v)/7z$($pins.sevenz.v -replace '\.','')-x64.msi" $pins.sevenz.sha "$dl\7z.msi"
   $p = Start-Process msiexec.exe -Wait -PassThru -ArgumentList '/a', "`"$m`"", '/qn', "TARGETDIR=`"$sz`""
   if ($p.ExitCode) { throw "msiexec /a 7z.msi: $($p.ExitCode)" }
+}
+
+# NSIS 3 (scripts/windows-setup.sh makes Backplane-Setup.exe with it; GitHub's image gets it from Chocolatey)
+if (-not (Test-Path "$tools\nsis\makensis.exe")) {
+  $n = Get-Pinned "https://prdownloads.sourceforge.net/nsis/nsis-$($pins.nsis.v)-setup.exe?download" $pins.nsis.sha "$dl\nsis-setup.exe"
+  $p = Start-Process $n -Wait -PassThru -ArgumentList '/S', "/D=$tools\nsis"
+  if ($p.ExitCode -or -not (Test-Path "$tools\nsis\makensis.exe")) { throw "NSIS setup: $($p.ExitCode)" }
 }
 
 # sccache (RUSTC_WRAPPER on self-hosted runners; its cache in $Root\sccache)
@@ -83,7 +91,7 @@ if (-not (Test-Path "$runner\config.cmd")) {
 Copy-Item -Force "$PSScriptRoot\runner-guard.ps1" "$runner\runner-guard.ps1"
 Set-Content -Encoding ascii "$runner\runner-guard.release-only" 'bp-winbuild takes release.yml only (tags, dry runs by hand), never a nightly'
 # The job's environment (the service's own environment is NETWORK SERVICE's). Git's bin first for bash, Git's usr\bin for find/sort is added by release.yml.
-$path = @("$Root\cargo\bin", "$tools\bin", $nodeDir, "$sz\Files\7-Zip", 'C:\Program Files\Git\bin', 'C:\Program Files\Git\cmd', (Split-Path $py),
+$path = @("$Root\cargo\bin", "$tools\bin", $nodeDir, "$sz\Files\7-Zip", "$tools\nsis", 'C:\Program Files\Git\bin', 'C:\Program Files\Git\cmd', (Split-Path $py),
   (Join-Path (Split-Path $py) 'Scripts'), 'C:\Windows\System32', 'C:\Windows', 'C:\Windows\System32\WindowsPowerShell\v1.0', 'C:\Program Files\PowerShell\7') -join ';'
 @(
   "PATH=$path",
@@ -97,7 +105,7 @@ $path = @("$Root\cargo\bin", "$tools\bin", $nodeDir, "$sz\Files\7-Zip", 'C:\Prog
   'LANG=en_US.UTF-8'
 ) | Set-Content -Encoding ascii "$runner\.env"
 
-# NETWORK SERVICE writes everything under $Root, nothing else
+# NETWORK SERVICE writes nothing outside $Root
 # ... and may make symbolic links (setup-bun links bunx.exe to bun.exe; without the right its two tries fail and npm installs bun): the one user right
 $inf = "$dl\symlink.inf"; $db = "$dl\symlink.sdb"
 secedit /export /cfg $inf /areas USER_RIGHTS | Out-Null
@@ -110,6 +118,15 @@ if (-not $line -or $line -notmatch 'S-1-5-20') {
 }
 Remove-Item -Force -ErrorAction SilentlyContinue $inf, $db
 icacls $Root /grant '*S-1-5-20:(OI)(CI)M' /T /Q | Out-Null
+if ($LASTEXITCODE) { throw "icacls /grant: $LASTEXITCODE" }
+# ... and no other account of this machine opens $Root. A folder made at a drive's top lets every signed-in user read and change it: a CI account
+# here could take the runner's login or swap a tool of a signed build. SYSTEM and the administrators keep theirs.
+icacls $Root /inheritance:d /Q | Out-Null
+if ($LASTEXITCODE) { throw "icacls /inheritance: $LASTEXITCODE" }
+icacls $Root /remove:g '*S-1-5-11' '*S-1-5-32-545' /Q | Out-Null   # Authenticated Users, Users
+if ($LASTEXITCODE) { throw "icacls /remove: $LASTEXITCODE" }
+$open = (Get-Acl $Root, "$runner\.env").Access | Where-Object { $_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value -in 'S-1-5-11', 'S-1-5-32-545', 'S-1-1-0' }
+if ($open) { throw "$Root is still open to every user of this machine" }
 
 if ($TokenFile) {
   $tok = (Get-Content -Raw $TokenFile).Trim(); Remove-Item -Force $TokenFile

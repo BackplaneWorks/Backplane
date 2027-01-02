@@ -82,7 +82,7 @@ pub fn owner<'a>(st: &'a State, path: &str) -> Option<(&'a str, String)> {
 pub fn root_of(st: &State, sel: &str) -> String {
     if st.bot_threads_has(sel) || st.runs.contains_key(sel) { return String::new() }
     let Some(t) = st.threads.get(sel) else { return String::new() };
-    if t.deleted || t.project.is_empty() || t.project == crate::sidebar::CHATS || t.project == crate::sidebar::SCRATCH {
+    if t.deleted || t.project.is_empty() || t.project == crate::sidebar::CHATS || crate::bots::own::owned(&t.project) || t.project == crate::sidebar::SCRATCH {
         return String::new();
     }
     let Some(p) = st.projects.get(&t.project).filter(|p| !p.removed && !p.root.is_empty()) else {

@@ -1,0 +1,36 @@
+{
+  "features": [
+    {
+      "body_names": [
+        "Body1"
+      ],
+      "corner": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "height": "3",
+      "id": 1,
+      "length": "11",
+      "name": "Box1",
+      "operation": "new_body",
+      "param_names": [
+        "d1",
+        "d2",
+        "d3"
+      ],
+      "suppressed": false,
+      "type": "box",
+      "width": "22"
+    }
+  ],
+  "format": "solidcraft/108",
+  "name": "box108",
+  "next_component_color_index": 0,
+  "next_id": 2,
+  "params": [],
+  "reserved_body_names": [
+    "Body1"
+  ],
+  "units": "mm"
+}

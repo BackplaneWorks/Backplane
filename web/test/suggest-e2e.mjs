@@ -74,6 +74,10 @@ try {
   const over = await page.evaluate(() => { const i = document.querySelector("[data-testid=composer-input]"); return i.scrollHeight - i.clientHeight; });
   assert.ok(over <= 2, `a long one fits its box (over by ${over})`); // (the borders, as for a draft)
   if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT.replace(".png", "-long.png") });
+  await input.fill(long);
+  const typed = await input.evaluate((i) => i.scrollHeight - i.clientHeight);
+  assert.ok(typed <= 2, `so does the same text typed (over by ${typed})`);
+  await input.fill("");
   await page.keyboard.press("Enter");
   assert.deepEqual(await page.evaluate(() => window.sent), [], "Enter on an empty box sends nothing");
   console.log("suggest-e2e: PASS");

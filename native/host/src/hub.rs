@@ -56,6 +56,7 @@ pub struct Hub {
     pub(crate) reviews: std::sync::Mutex<crate::files::kicad::review_focus::Reviews>,
     pub cfg: Cfg, pub auth: Auth, pub epoch: String, pub presenter: Arc<dyn Presenter>,
     pub(crate) ask_index: std::sync::Mutex<crate::data::AskIndex>,
+    pub(crate) previews_kept: std::sync::Mutex<crate::data::previewfile::Kept>,
     pub store: Store, pub model: RwLock<Model>, gen: AtomicU64, pub changed: broadcast::Sender<u64>, pub frames: broadcast::Sender<Value>, pub native_key: String,
     commits: tokio::sync::mpsc::UnboundedSender<Commit>,
     rpc: std::sync::RwLock<std::collections::HashMap<&'static str, Arc<dyn RpcHandler>>>, http: std::sync::RwLock<Vec<(&'static str, Arc<dyn HttpHandler>)>>,
@@ -64,6 +65,8 @@ pub struct Hub {
     live: std::sync::Mutex<std::collections::HashMap<String, String>>,
     /// The finished paragraphs of the replies being written, for the views and subscriptions that ask (paras.rs).
     pub(crate) paras: crate::paras::Paras,
+    /// Whose turn each bot's conversation is in, as far as it was read (data/mod.rs `bot_turn_before`): only what came since is read again.
+    pub(crate) turns: std::sync::Mutex<std::collections::HashMap<String, (usize, crate::present::thread::Turnk)>>,
     /// The person's messages on their way into a thread (agents/mod.rs `deliver_k`): taken by the hub, not yet logged by the thread's agent, which
     /// logs a message only when it takes it (after an account check, behind a turn). Shown at the end of the thread meanwhile (present/thread.rs).
     incoming: std::sync::Mutex<std::collections::HashMap<String, Vec<(String, String, u64)>>>,
@@ -329,7 +332,7 @@ impl Hub {
     pub async fn start(cfg: Cfg, presenter: Arc<dyn Presenter>) -> Result<Arc<Hub>> {
         #[cfg(test)]
         crate::proc::enable_test_mode();
-        let store = Store::open(&cfg.home.join("events.jsonl"))?;
+        let store = Store::open_journaled(&cfg.home.join("events.jsonl"))?;
         let found = Found::of(&store); // before this start writes anything of its own
         crate::startup::mark("store indexed");
         crate::prefold::take(&store);
@@ -354,9 +357,9 @@ impl Hub {
             crate::mirror::warm_project_roots_async(warm_roots.clone());
             crate::present::sections::warm_hardware_cache_async(warm_roots);
         }
-        let hub = Arc::new(Hub { found, cfg, auth, epoch, presenter, ask_index: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
+        let hub = Arc::new(Hub { found, cfg, auth, epoch, presenter, ask_index: Default::default(), previews_kept: Default::default(), store: store.clone(), commits: ctx, model: RwLock::new(model), gen: AtomicU64::new(1), changed: tx, frames: ftx, native_key: { let mut b = [0u8; 16]; let _ = crate::plat::fs::random(&mut b); hex::encode(b) },
             write_us: AtomicU64::new(0), posted: crate::data::posted::Posted::new(store.len()), #[cfg(test)] fail_writes: Default::default(),
-            paras: Default::default(), news: Default::default(),
+            paras: Default::default(), turns: Default::default(), news: Default::default(),
             compacts: Default::default(), schedule_changed: Default::default(),
             start_gate: Default::default(), quiet: Default::default(), agents: Default::default(), rpc: Default::default(), mirrors: Default::default(), http: Default::default(), observers: Default::default(), transforms: Default::default(), far: Default::default(), far_router: Default::default(), far_mcp: Default::default(), mirror_feed: Default::default(), mirror_gate: Default::default(), rebuild_run: Default::default(), rebuild_again: Default::default(), pairing: Default::default(), auth_route: Default::default(), outbox_max: std::sync::atomic::AtomicUsize::new(OUTBOX_MAX), signal_seq: AtomicU64::new(store.len() as u64), id_alloc: AtomicU64::new(0), view_bump: AtomicU64::new(0), need_resync: Default::default(), tailnet: Default::default(), extra_info: Default::default(), info_gen: AtomicU64::new(0), enrich_info_gen: AtomicU64::new(0), info_cache: Default::default(), enrich_info_cache: Default::default(), setting_cache: Default::default(), returns_memo: Default::default(), claude_stream_allowance: Default::default(), live: Default::default(), incoming: Default::default(), window_bin: Default::default(), accounts: Default::default(), usage_history: Default::default(), voice_service: Default::default(), desks: crate::settings::alerts::Desks::new(), home_move: Default::default(), me: Default::default(), outboxes: Default::default(), reviews: Default::default() });
         let _ = hub.me.set(Arc::downgrade(&hub)); crate::data::posted::Posted::open(&hub);

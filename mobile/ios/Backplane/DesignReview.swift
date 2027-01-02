@@ -34,42 +34,6 @@ struct DesignViewport {
     }
 }
 
-struct DesignMark {
-    enum Tool: String, CaseIterable {
-        case pen = "Pen", arrow = "Arrow", pin = "Pin", box = "Box", zone = "Polygon"
-    }
-    let tool: Tool
-    var points: [[Float]]
-    var label = ""
-
-    /// Drag a diagonal for a rectangular keepout, or trace the boundary for a freeform one.
-    func completed() -> DesignMark? {
-        guard let a = points.first, let b = points.last else { return nil }
-        switch tool {
-        case .arrow: return a == b ? nil : self
-        case .box: return a[0] == b[0] || a[1] == b[1] ? nil : self
-        case .zone:
-            let dx = b[0] - a[0], dy = b[1] - a[1]
-            let tolerance = (dx * dx + dy * dy) * 0.04
-            let traced = points.contains { q in
-                abs((q[0] - a[0]) * dy - (q[1] - a[1]) * dx) > tolerance
-            }
-            if traced || (a == b && points.count > 3) { return self }
-            guard dx != 0, dy != 0 else { return nil }
-            var rectangle = self
-            rectangle.points = [a, [b[0], a[1]], b, [a[0], b[1]]]
-            return rectangle
-        case .pin, .pen: return self
-        }
-    }
-
-    var intent: String { tool == .zone ? "Keepout" : "Issue" }
-    var color: Int { tool == .zone ? 0xffaa22 : 0xff465a }
-    var fields: [String: Any] {
-        ["tool": tool.rawValue, "points": points, "intent": intent, "color": color, "stroke_px": 2.6]
-    }
-}
-
 struct DesignFocus: Equatable, Identifiable {
     let id = UUID()
     var name = "ref"

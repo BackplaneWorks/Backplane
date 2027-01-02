@@ -25,6 +25,7 @@ pub struct KComment {
     pub project: String, pub frame: &'static str, pub thread: String, pub input: Entity<Composer>,
     /// the capture (null until it comes), why it could not be made, and whether Enter is waiting on it (`ask`: which request a timeout belongs to)
     pub cap: Value, pub err: String, pub post_on_capture: bool, pub ask: u32,
+    pub posting: Option<(u64, String)>,
     pub opened: Instant, painted: Arc<AtomicBool>,
     /// The window that focused the field. A native pane event has no GPUI
     /// window, so the pane's host takes focus on its first frame.
@@ -88,7 +89,7 @@ impl Win {
         p.update(cx, |p, cx| { p.hold_keys(true); cx.notify(); });
         let _ = self.tx.try_send(Command::Rpc("editor.kicad.capture".into(), Secret(json!({"project": project, "frame": frame})), "kicad"));
         eprintln!("GPUI_LOG {}", json!({"kcomment": "open", "frame": frame, "at_ms": epoch_ms() as u64}));
-        self.screens.kcomment = Some(KComment { project, frame, thread, input, cap: Value::Null, err: String::new(), post_on_capture: false, ask: 0, opened: Instant::now(), painted: Arc::default(), focused_in: focused_in.into() });
+        self.screens.kcomment = Some(KComment { project, frame, thread, input, cap: Value::Null, err: String::new(), post_on_capture: false, ask: 0, posting: None, opened: Instant::now(), painted: Arc::default(), focused_in: focused_in.into() });
         cx.notify();
         eprintln!("GPUI_LOG {}", json!({"kcomment": "opened", "at_ms": epoch_ms() as u64}));
         true
@@ -97,6 +98,13 @@ impl Win {
     pub fn kcomment_reply(&mut self, method: &str, reply: Value, cx: &mut Context<Self>) {
         let why = if reply["ok"] == true { String::new() } else { crate::hub::rpc_error(&reply) };
         if method == "kicad.comment.post" {
+            if let Some(k) = self.screens.kcomment.as_mut() {
+                if let Some((_, sent)) = k.posting.take() {
+                    if reply["ok"] == true && k.input.read(cx).content.as_ref() == sent {
+                        return self.kcomment_close(cx)
+                    }
+                }
+            }
             if !why.is_empty() { self.note = crate::i18n::tf("gpui.kcomment.not.posted", &[("why", trs(&why).into())]); }
             return cx.notify()
         }
@@ -108,9 +116,10 @@ impl Win {
         if k.post_on_capture && !k.cap.is_null() { self.kcomment_post(cx) }
         cx.notify();
     }
-    /// Enter: posted into the thread, the window shut, the keyboard back to KiCad. Before the capture is in, it waits for it (a moment at most).
+    /// Enter: after the hub takes these words the window shuts, the keyboard back to KiCad. Before the capture is in, it waits for it (a moment at most).
     pub fn kcomment_post(&mut self, cx: &mut Context<Self>) {
         let Some(k) = self.screens.kcomment.as_mut() else { return };
+        if k.posting.is_some() { return }
         let note = k.input.read(cx).content.to_string();
         if k.cap.is_null() {
             if k.post_on_capture { return } // already waiting: the capture posts it
@@ -131,8 +140,12 @@ impl Win {
         let Some(p) = post_params(&k.cap, &note, &k.thread) else { return };
         if k.thread.is_empty() { self.note = trs("A comment from KiCad needs an open thread."); return cx.notify() }
         eprintln!("GPUI_LOG {}", json!({"kcomment": "post", "ms": ms(k.opened), "note_chars": note.chars().count(), "references": p["names"]["references"], "image": p["image"]}));
-        let _ = self.tx.try_send(Command::Rpc("kicad.comment.post".into(), Secret(p), "kicad"));
-        self.kcomment_close(cx);
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x6b63 << 48);
+        let tag = NEXT.fetch_add(1, Ordering::Relaxed);
+        if self.tx.try_send(Command::Ask("kicad.comment.post".into(), p, tag)).is_ok() {
+            k.posting = Some((tag, note));
+        } else { self.note = trs("The hub is not reachable. Try again."); }
+        cx.notify();
     }
     /// Shut (Esc, or after a post): the keyboard back to the editor.
     pub fn kcomment_close(&mut self, cx: &mut Context<Self>) {
@@ -214,3 +227,26 @@ mod tests {
         assert!(post_params(&json!({"names": {}}), "", "t1").is_none(), "nothing to say");
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(r154_comment, |a, cx, rx| {
+    let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
+    input.update(cx, |i,cx| i.set("mine".into(),cx));
+    a.screens.kcomment = Some(KComment {
+        project: "p".into(), frame: "board", thread: "t1".into(), input,
+        cap: json!({}), err: String::new(), post_on_capture: false, ask: 0, posting: None,
+        opened: Instant::now(), painted: Arc::default(), focused_in: None.into(),
+    });
+    a.kcomment_post(cx);
+    assert!(rx.try_recv().is_ok());
+    a.kcomment_reply("kicad.comment.post", json!({"ok":false,"error":"busy"}), cx);
+    assert_eq!(a.screens.kcomment.as_ref().unwrap().input.read(cx).content.as_ref(), "mine");
+    a.kcomment_post(cx);
+    let field = a.screens.kcomment.as_ref().unwrap().input.clone();
+    field.update(cx, |i,cx| i.set("later".into(),cx));
+    a.kcomment_reply("kicad.comment.post", json!({"ok":true}), cx);
+    assert_eq!(a.screens.kcomment.as_ref().unwrap().input.read(cx).content.as_ref(), "later");
+    a.kcomment_post(cx);
+    a.kcomment_reply("kicad.comment.post", json!({"ok":true}), cx);
+    assert!(a.screens.kcomment.is_none());
+});

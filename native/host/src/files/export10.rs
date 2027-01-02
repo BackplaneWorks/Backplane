@@ -39,7 +39,7 @@ impl Asks<'_> {
 }
 /// The board and schematic files of the project with edits that are not on disk, where the copy is made from. A KiCad that does not answer
 /// counts as unsaved, by the project's name.
-async fn unsaved(hub: &Arc<Hub>, pro: &str) -> Vec<String> {
+pub(crate) async fn unsaved(hub: &Arc<Hub>, pro: &str) -> Vec<String> {
     use super::kicad::{blood, embed};
     let dir = std::path::Path::new(pro).parent().unwrap_or(std::path::Path::new(""));
     let mut all = embed::agent_unsaved(pro);

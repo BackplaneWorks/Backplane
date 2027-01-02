@@ -58,8 +58,6 @@ pub fn form_fields(data: &Value) -> Vec<Field> {
 
 /// A task's run-form field for one of its parameters.
 pub fn task_field(slug: &str, param: &str) -> String { format!("tk.{slug}.{param}") }
-/// The task whose Delete was pressed once (a second press deletes; any other press of this page clears it): Teach's `asking`.
-static ASKING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 fn run_task(this: &mut Backplane, slug: &str, params: &[String], cx: &mut Context<Backplane>) {
     let mut o = serde_json::Map::new();
     for p in params { let v = this.screens.fields.get(&task_field(slug, p)).map(|s| s.input.read(cx).content.to_string()).unwrap_or_default(); o.insert(p.clone(), json!(v)); }
@@ -67,16 +65,16 @@ fn run_task(this: &mut Backplane, slug: &str, params: &[String], cx: &mut Contex
     cx.notify();
 }
 fn delete_task(this: &mut Backplane, slug: &str, cx: &mut Context<Backplane>) {
-    let again = { let mut a = ASKING.lock().unwrap(); if *a == slug { a.clear(); true } else { *a = slug.to_string(); false } };
-    if again { let _ = this.tx.try_send(act("task-del", slug)); }
-    cx.notify();
+    if super::confirm::accept(cx, format!("task:{}:{slug}", string(&this.data["bot"], "id"))) {
+        let _ = this.tx.try_send(act("task-del", slug));
+    }
 }
 /// The Tasks tab (MBots.tasks.tab): a card per task with its run form, Run and Delete (which asks first), then the newest runs.
 fn tasks_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, bot: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let items: Vec<&Value> = arr(bot, "tasks").collect();
     if items.is_empty() { return div().p_3().text_color(c("dim")).child(trs("No tasks yet. Tasks this bot learns in its Browser tab are listed here.")).into_any_element(); }
-    let asking = ASKING.lock().unwrap().clone();
+    let owner = string(bot, "id");
     let mut col = div().flex().flex_col();
     for (i, t) in items.into_iter().enumerate() {
         let slug = string(t, "slug"); let names: Vec<String> = arr(t, "params").map(|p| string(p, "name")).collect();
@@ -87,7 +85,7 @@ fn tasks_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String,
         let (s1, s2, n2) = (slug.clone(), slug.clone(), names.clone());
         card = card.child(div().flex().gap_2()
             .child(div().id(SharedString::from(format!("task-run-{i}"))).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::call(light, d)).child(trs("Run")).on_click(cx.listener(move |this, _, _, cx| run_task(this, &s1, &n2, cx))))
-            .child(div().id(SharedString::from(format!("task-del-{i}"))).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).child(if asking == slug { trs("Delete this task?") } else { trs("Delete") }).on_click(cx.listener(move |this, _, _, cx| delete_task(this, &s2, cx)))));
+            .child(div().id(SharedString::from(format!("task-del-{i}"))).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).child(if super::confirm::since(cx, &format!("task:{owner}:{slug}")).is_some() { trs("Delete this task?") } else { trs("Delete") }).on_click(cx.listener(move |this, _, _, cx| delete_task(this, &s2, cx)))));
         col = col.child(card);
     }
     let runs: Vec<&Value> = arr(bot, "taskRuns").collect();
@@ -120,7 +118,14 @@ pub fn act(a: &str, v: &str) -> Command { Command::Action(a.into(), v.into()) }
 fn btn(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: bool, cmd: fn(&str) -> Command, arg: String) -> AnyElement {
     let d = div().id(SharedString::from(id)).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
     let d = super::kit::choice(light, d, on);
-    d.child(label).on_click(cx.listener(move |this, _, _, cx| { super::settings::flush_fields(this); let _ = this.tx.try_send(cmd(&arg)); cx.notify(); })).into_any_element()
+    let key = match cmd(&arg) {
+        Command::Action(op, _) if matches!(op.as_str(), "mem-forget" | "hook-revoke" | "routine-delete") => Some(format!("{op}:{arg}")),
+        _ => None,
+    };
+    let label = if let Some(k) = &key { super::confirm::label(cx, k, label) } else { label };
+    d.child(label).on_click(cx.listener(move |this, _, _, cx| {
+        if let Some(k) = &key { if !super::confirm::accept(cx, k.clone()) { return } }
+        super::settings::flush_fields(this); let _ = this.tx.try_send(cmd(&arg)); cx.notify(); })).into_any_element()
 }
 fn tab_cmd(id: &str) -> Command { act("bot-tab", id) }
 fn memory_cmd(from: &str) -> Command { act("bot-memory", from) }
@@ -190,6 +195,8 @@ pub fn send_post(this: &mut Backplane, field: &str, action: &str, cx: &mut Conte
     let bot = &this.data["bot"];
     if !can_post(bot, &trimmed) { return; }
     if trimmed.len() > crate::wire::TEXT_MAX { this.error = crate::i18n::t("gpui.hub.text.long"); cx.notify(); return }
+    if this.say_lost() { cx.notify(); return }
+    let bot = &this.data["bot"];
     if let Some(room) = super::attach::room_target(bot) {
         if super::attach::pictures(bot).len() > super::attach::MAX_FILES {
             this.error = crate::i18n::t("upload.failed");
@@ -505,13 +512,14 @@ fn settings_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
         .child(div().flex().gap_2().child(div().id("bot-save").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::call(light, d)).child(trs("Save"))
             .on_click(cx.listener(move |this, _, _, cx| save_persona(this, &id, cx)))))
         .children(crate::approval_cards_view::refusal_line(light, &format!("persona:{}", string(bot, "id"))))
+        .children(bot["mode"].is_string().then(|| mode_row(cx, light, bot["mode"] == "coordinator")))
         .children(bot["recall"].is_object().then(|| recall_row(cx, light, &bot["recall"]))) // only with the flag on (Settings > Agents)
         .child(row(&trs("Created"), string(bot, "created")))
         .children(delete_button(cx, light, bot))
         .child(super::catlounge::paw(cx, light, &string(bot, "id"))).into_any_element()
 }
 /// The bot whose Delete bot was clicked: its confirm is open (Delete bot or Cancel) until one is pressed or another bot's page arms its own.
-static BOT_DEL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static BOT_DEL: std::sync::Mutex<Option<(String, std::time::Instant)>> = std::sync::Mutex::new(None);
 /// Delete bot's confirm, as the hub words it (`delete.ask`: the bot by name and what goes with it; bots/api.rs `delete_ask`) and what its yes sends.
 #[derive(Debug, PartialEq)]
 pub struct DeleteAsk { pub label: String, pub title: String, pub body: String, pub yes: String, pub action: String, pub value: String }
@@ -534,10 +542,12 @@ pub fn delete_press(armed: Option<&str>, bot: &str, what: &str) -> (Option<Strin
 fn delete_button(cx: &mut Context<Backplane>, light: bool, bot: &Value) -> Option<AnyElement> {
     let c = |n: &str| theme::color(light, n);
     let ask = delete_ask(bot)?;
-    let armed = BOT_DEL.lock().map_or(false, |g| g.as_deref() == Some(ask.value.as_str()));
+    let armed = BOT_DEL.lock().map_or(false, |g| g.as_ref().is_some_and(|(v, _)| v == &ask.value));
     fn press(what: &'static str, value: String, action: String) -> impl Fn(&mut Backplane, &ClickEvent, &mut Window, &mut Context<Backplane>) + 'static {
         move |this, _, _, cx| {
-            let go = BOT_DEL.lock().map_or(false, |mut g| { let (next, go) = delete_press(g.as_deref(), &value, what); *g = next; go });
+            let go = BOT_DEL.lock().map_or(false, |mut g| { if what == "yes" && g.as_ref().is_some_and(|(_, t)| super::confirm::early(*t)) { return false }
+                let (next, go) = delete_press(g.as_ref().map(|x| x.0.as_str()), &value, what);
+                *g = next.map(|v| (v, std::time::Instant::now())); go });
             if go { let _ = this.tx.try_send(act(&action, &value)); }
             cx.notify();
         }
@@ -555,6 +565,15 @@ fn delete_button(cx: &mut Context<Backplane>, light: bool, bot: &Value) -> Optio
             /* i18n-ok: a ctl id */ .child(btn("bot-delete-no", "ui:Delete bot cancel", crate::i18n::t("common.cancel"), false).on_click(cx.listener(press("no", ask.value.clone(), ask.action.clone())))))
         .into_any_element())
 }
+/// Settings' long work (the hub's bots/own.rs): in threads of the bot's own, so its chat stays free, or in its chat.
+fn mode_row(cx: &mut Context<Backplane>, light: bool, own: bool) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    div().flex().flex_col().gap_1().child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(t("gpui.bots.mode")))
+        .child(div().flex().gap_2().items_center()
+            .child(btn(cx, light, "bot-mode-own".into(), t("gpui.bots.mode.own"), own, mode_cmd, "coordinator".to_string()))
+            .child(btn(cx, light, "bot-mode-chat".into(), t("gpui.bots.mode.chat"), !own, mode_cmd, "worker".to_string()))).into_any_element()
+}
+fn mode_cmd(v: &str) -> Command { act("bot-mode", v) }
 /// Settings' infinite context (the hub's bots/recall): the switch, and how far the memory tree is written.
 fn recall_row(cx: &mut Context<Backplane>, light: bool, r: &Value) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
@@ -642,6 +661,7 @@ fn new_hook(this: &mut Backplane, bot: &str, cx: &mut Context<Backplane>) {
     let _ = this.tx.try_send(Command::Rpc("bots.hook".into(), super::settings::Secret(json!({"bot": bot, "name": if name.is_empty() { "webhook".to_string() } else { name }})), "hook-new")); cx.notify();
 }
 fn hook_token(this: &mut Backplane, hook: &str, op: &str, cx: &mut Context<Backplane>) {
+    if op != "show" && !super::confirm::accept(cx, format!("token:{op}:{hook}")) { return }
     let bot = string(&this.data["bot"], "id"); // (for the answer: whose page it goes on)
     let _ = this.tx.try_send(Command::Rpc("bots.hook_token".into(), super::settings::Secret(json!({"hook": hook, "op": op, "bot": bot})), "hook-token")); cx.notify();
 }
@@ -709,8 +729,8 @@ fn hooks_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String,
             .child(div().font_weight(FontWeight::BOLD).child(string(h, "name"))).child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(string(h, "path")))
             .child(div().flex_1()).child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(tf("gpui.bots.hook.calls", &[("n", h["count"].as_u64().unwrap_or(0).into())])))
             .child(chip(cx, light, format!("hook-tok-{i}"), &trs("Token"), false, move |t, cx| hook_token(t, &a, "show", cx)))
-            .child(chip(cx, light, format!("hook-new-tok-{i}"), &trs("New token"), false, move |t, cx| hook_token(t, &b, "new", cx)))
-            .child(chip(cx, light, format!("hook-no-tok-{i}"), &trs("No token"), false, move |t, cx| hook_token(t, &d, "off", cx)))
+            .child(chip(cx, light, format!("hook-new-tok-{i}"), &super::confirm::label(cx, &format!("token:new:{b}"), trs("New token")), false, move |t, cx| hook_token(t, &b, "new", cx)))
+            .child(chip(cx, light, format!("hook-no-tok-{i}"), &super::confirm::label(cx, &format!("token:off:{d}"), trs("No token")), false, move |t, cx| hook_token(t, &d, "off", cx)))
             .child(btn(cx, light, format!("hook-{i}"), trs("Revoke"), false, hook_revoke, string(h, "id"))).into_any_element()
     }).collect::<Vec<_>>()).into_any_element()
 }
@@ -974,3 +994,30 @@ mod tests {
         assert_eq!(delete_press(None, "b1", "yes"), (None, false), "nothing armed: nothing deleted");
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(r154_token, |a, cx, rx| {
+    hook_token(a, "hook", "new", cx);
+    assert!(rx.try_recv().is_err());
+});
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(r154_settings_task, |a, cx, rx| {
+    delete_task(a, "one", cx);
+    delete_task(a, "one", cx);
+    assert!(rx.try_recv().is_err());
+});
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(r154_bot_tabs, |a, cx, _| {
+    a.data = json!({"bot":{"kind":"bot","id":"b","tab":"hooks"}});
+    crate::screens::settings::sync(a, cx);
+    a.screens.fields["hk.name"].input.clone().update(cx, |i,cx| i.set("mine".into(),cx));
+    for tab in ["settings", "hooks"] {
+        a.data["bot"]["tab"] = json!(tab);
+        crate::screens::settings::sync(a, cx);
+    }
+    assert_eq!(a.screens.fields["hk.name"].input.read(cx).content.as_ref(), "mine");
+    a.data["bot"]["id"] = json!("other");
+    crate::screens::settings::sync(a, cx);
+    assert!(a.screens.fields["hk.name"].input.read(cx).content.is_empty());
+});

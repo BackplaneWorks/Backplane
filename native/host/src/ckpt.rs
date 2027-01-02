@@ -34,11 +34,15 @@ pub fn fnv_parts(parts: &[&[u8]]) -> u64 {
 }
 
 /// Written whole beside and renamed over: a reader never sees a half file.
-pub fn write_atomic(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> {
-    use std::io::Write;
+pub fn write_atomic(path: &Path, parts: &[&[u8]]) -> std::io::Result<()> { write_beside(path, parts, false) }
+/// `private`: for the owner only (0600), from the first byte on.
+fn write_beside(path: &Path, parts: &[&[u8]], private: bool) -> std::io::Result<()> {
+    use crate::plat::fs::OpenOptionsExt;
     if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
     let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    let r = (|| { let mut f = std::fs::File::create(&tmp)?; for p in parts { f.write_all(p)?; } drop(f); crate::plat::fs::rename(&tmp, path) })();
+    let r = (|| { let mut o = std::fs::OpenOptions::new(); o.write(true).create(true).truncate(true);
+        if private { let _ = std::fs::remove_file(&tmp); o.create_new(true).mode(0o600); }
+        let mut f = o.open(&tmp)?; for p in parts { f.write_all(p)?; } drop(f); crate::plat::fs::rename(&tmp, path) })();
     if r.is_err() { let _ = std::fs::remove_file(&tmp); } // a full disk must not fill further with half files
     r
 }
@@ -96,7 +100,8 @@ fn sum(bytes: &[u8]) -> u64 {
     h
 }
 /// A JSON checkpoint (an object) on its way to disk: a sum of all of it goes first, as a field, so a build that knows no sum reads the file as before.
-pub fn write_summed(path: &Path, json: &[u8]) -> std::io::Result<()> { let rest = json.get(1..).unwrap_or_default(); write_atomic(path, &[format!("{{\"sum\":{},", sum(rest)).as_bytes(), rest]) }
+pub fn write_summed(path: &Path, json: &[u8]) -> std::io::Result<()> { write_summed_as(path, json, false) }
+fn write_summed_as(path: &Path, json: &[u8], private: bool) -> std::io::Result<()> { let rest = json.get(1..).unwrap_or_default(); write_beside(path, &[format!("{{\"sum\":{},", sum(rest)).as_bytes(), rest], private) }
 /// `write_summed`'s file, when every byte is as it was written. One without a sum is not trusted: every stamp is newer than the sums.
 pub fn read_summed(path: &Path) -> Option<Vec<u8>> {
     let b = std::fs::read(path).ok()?;
@@ -107,9 +112,12 @@ pub fn read_summed(path: &Path) -> Option<Vec<u8>> {
 }
 
 /// A fold saved as JSON with the number of log lines it covers and the log's fingerprint there.
-pub fn save_json<T: serde::Serialize>(path: &Path, store: &Store, lines: usize, stamp: u64, v: &T) {
+pub fn save_json<T: serde::Serialize>(path: &Path, store: &Store, lines: usize, stamp: u64, v: &T) { save_json_as(path, store, lines, stamp, v, false) }
+/// `save_json` for the owner only.
+pub fn save_json_private<T: serde::Serialize>(path: &Path, store: &Store, lines: usize, stamp: u64, v: &T) { save_json_as(path, store, lines, stamp, v, true) }
+fn save_json_as<T: serde::Serialize>(path: &Path, store: &Store, lines: usize, stamp: u64, v: &T, private: bool) {
     #[derive(serde::Serialize)] struct Snap<'a, T> { v: u64, stamp: u64, lines: usize, fp: u64, data: &'a T }
-    let r = serde_json::to_vec(&Snap { v: VERSION, stamp, lines, fp: fingerprint(store, lines), data: v }).map_err(std::io::Error::from).and_then(|b| write_summed(path, &b));
+    let r = serde_json::to_vec(&Snap { v: VERSION, stamp, lines, fp: fingerprint(store, lines), data: v }).map_err(std::io::Error::from).and_then(|b| write_summed_as(path, &b, private));
     if let Err(e) = r { eprintln!("checkpoint: {} not saved: {e}", path.display()) }
 }
 /// `save_json`'s file, when it is of this log: the value, which `lines_of` says covers that many lines.

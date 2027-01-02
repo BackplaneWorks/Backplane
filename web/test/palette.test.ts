@@ -64,6 +64,13 @@ describe("palette-model: rankLabel without split", () => {
     expect(splitCalls).toBe(0);
   });
 
+  test("a thread the hub found by words that stand apart, and every message it sent, are listed", () => {
+    const messages = Array.from({ length: 20 }, (_, i) => ({ thread: `m${i}`, title: "x", text: `bench ${i}`, role: "user" }));
+    const rows = filterPaletteItems([], "bench charger", { threads: [{ id: "t1", title: "Charger board for the bench" }], messages } as any);
+    expect(rows.length).toBe(21);
+    expect(rows[0].action).toEqual({ type: "thread", id: "t1" });
+  });
+
   test("filterPaletteItems matches reference sort order on empty and non-empty queries with duplicates", () => {
     const projects = [
       { id: "p1", title: "Alpha Board" },
@@ -90,7 +97,7 @@ describe("palette-model: rankLabel without split", () => {
 });
 
 describe("CommandPalette: ArrowDown/ArrowUp move active mark without rebuilding", () => {
-  test("arrows move .active, scroll into view, keep mouse mark working, and redraw when list changes on input", () => {
+  test("arrows move .active, scroll into view, keep mouse mark working, and redraw when list changes on input", async () => {
     const scrolled: unknown[] = [];
     class MiniEl {
       tagName: string;
@@ -208,6 +215,46 @@ describe("CommandPalette: ArrowDown/ArrowUp move active mark without rebuilding"
       expect(stateCalls).toBe(2);
       expect(list.children.some((r) => r.children.some((c) => c.textContent === "ZebraNew"))).toBe(true);
       pal.close();
+
+      // The rows stay while the hub looks for the next letters; Enter waits for its answer.
+      const answers = new Map<string, (r: any) => void>();
+      const ran: any[] = [];
+      const found = new CommandPalette(root as any, {
+        getState: () => ({ selectedThreadId: "", threads: [{ id: "z1", title: "Zebra crossing", project: "", status: "idle", state: "idle" }] as any, projects: [], bots: [], railItems: [], commands: [] }),
+        onSearch: (q) => new Promise((ok) => { answers.set(q, ok); }),
+        onExecute: (a) => { ran.push(a); },
+      });
+      found.open();
+      const box2 = root.children[root.children.length - 1].children[0];
+      const input2 = box2.children[0].children[0], list2 = box2.children[1];
+      const type = (v: string) => { input2.value = v; input2.dispatch("input"); };
+      const wait = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
+      const texts = () => list2.children.map((r) => r.textContent || r.children.map((c) => c.textContent).join(" "));
+      type("Z");
+      const before = list2.children.slice();
+      expect(texts().join()).toContain("Zebra crossing");
+      type("Ze");
+      expect(list2.children).toEqual(before);
+      expect(input2.getAttribute("aria-activedescendant")).toBe(null);
+      input2.dispatch("keydown", { key: "Enter" });
+      expect(ran).toEqual([]);
+      await wait(60);
+      type("Zeb"); // another letter: the Enter before it is forgotten
+      await wait(60);
+      answers.get("Ze")!({ threads: [], projects: [], messages: [] });
+      answers.get("Zeb")!({ threads: [], projects: [], messages: [] });
+      await wait(0);
+      expect(ran).toEqual([]);
+      expect(texts().join()).toContain("Zebra crossing");
+      type("Zebr");
+      input2.dispatch("keydown", { key: "Enter" });
+      await wait(450);
+      expect(list2.children.length).toBe(1);
+      expect(list2.children[0].className).toBe("bp-palette-empty");
+      answers.get("Zebr")!({ threads: [{ id: "z2", title: "Zebra far away" }], projects: [], messages: [] });
+      await wait(0);
+      expect(ran).toEqual([{ type: "thread", id: "z2" }]);
+      expect(found.isOpen()).toBe(false);
     } finally {
       (globalThis as any).document = origDoc;
       (globalThis as any).window = origWin;

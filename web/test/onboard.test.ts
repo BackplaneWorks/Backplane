@@ -193,6 +193,30 @@ describe("Web onboarding 3-step parity", () => {
     overlay.close();
   });
 
+  test("back in the tab on the agents' step asks for a check by a request the hub answers, and keeps what was typed", async () => {
+    let tour: unknown = pages.configured;
+    const sent: unknown[] = [];
+    const overlay = new OnboardOverlay({
+      rpc: async (m, p) => { if (m !== "onboard.view") sent.push([m, p.web, p.action]); return { tour, resume: null, drafts: { "@f.x": "old" } }; },
+      onClose: () => {}, onOpenAccounts: () => {},
+    });
+    const back = () => winListeners.focus.forEach((f) => f({} as never));
+    back();
+    expect(sent).toEqual([]);
+    await overlay.refresh();
+    const own = overlay as unknown as { drafts: Record<string, string> };
+    own.drafts = { "@f.x": "typed" };
+    back();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(sent).toEqual([["onboard.act", true, "ob-check"]]);
+    expect(own.drafts).toEqual({ "@f.x": "typed" });
+    tour = pages.project;
+    await overlay.refresh();
+    back();
+    expect(sent.length).toBe(1);
+    overlay.close();
+  });
+
   test("each agent shows installed, working and set up, its models and every account; the star picks the default", () => {
     const { host, actions } = draw(pages.configured);
     const facts = (id: string) => host.byTestId(`ob-agent-${id}`)!.findAll((n) => "data-fact" in n.attrs).map((n) => n.attrs["data-ok"]).join("");

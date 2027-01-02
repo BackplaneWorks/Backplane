@@ -1247,11 +1247,12 @@ impl View {
     }
     /// A window on a stand-in hub that looks far away, with nothing unanswered.
     async fn far_window(name: &str) -> (TempToken, tokio::net::TcpListener, String, mpsc::Sender<Command>, Ws) {
-        let tok = TempToken::new(name); let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // i18n-ok: test
-        // (127.1 is this computer by a name the window takes for another machine's: beside its own hub it opens none)
-        let mut cfg = test_config(); cfg.hub = format!("ws://127.1:{}", listener.local_addr().unwrap().port()); cfg.token_file = tok.0.clone(); // i18n-ok: test
+        // (this computer by a name the window takes for another machine's: beside its own hub it opens none. Windows does not resolve 127.1; a Mac has no 127.0.0.2)
+        let (own, far) = if cfg!(windows) { ("127.0.0.2:0", "127.0.0.2") } else { ("127.0.0.1:0", "127.1") };
+        let tok = TempToken::new(name); let listener = tokio::net::TcpListener::bind(own).await.unwrap(); // i18n-ok: test
+        let mut cfg = test_config(); cfg.hub = format!("ws://{far}:{}", listener.local_addr().unwrap().port()); cfg.token_file = tok.0.clone(); // i18n-ok: test
         let srv_hub = cfg.hub.replacen("ws", "http", 1); let (tx, rx) = connect(cfg); tokio::spawn(async move { while rx.recv().await.is_ok() {} });
-        let (tcp, _) = listener.accept().await.unwrap(); let mut old = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let (tcp, _) = tokio::time::timeout(Duration::from_secs(20), listener.accept()).await.expect("the window does not connect").unwrap(); let mut old = tokio_tungstenite::accept_async(tcp).await.unwrap();
         old.send(hello()).await.unwrap(); settle(&mut old, &srv_hub).await;
         (tok, listener, srv_hub, tx, old)
     }
@@ -2237,7 +2238,7 @@ async fn session(config:&Config,commands:&mut mpsc::Receiver<Command>,queued:&mu
                 Command::History(cursor)=>{if v.view_id.is_empty()||!v.pending.is_empty()||v.paging.is_some(){v.queue_page(cursor);continue;}v.page(&cursor)},
                 Command::Page(value)=>{if v.view_id.is_empty(){presses::wait(&mut v.waits,events,Command::Page(value)).await;continue;}v.request("view.action",json!({"action":"native-sidebar-page","value":value}))},
                 Command::For(of,action,value)=>{if v.strays(&of){let _=events.send(Event::Note(crate::i18n::t("gpui.press.elsewhere"))).await;continue;}if v.view_id.is_empty(){presses::wait(&mut v.waits,events,Command::For(of,action,value)).await;continue;}v.request("view.action",json!({"action":action,"value":value,"of":of}))},
-                Command::Action(action,value)=>{let end=action=="attach-end";if v.view_id.is_empty(){if end {v.ends.waits(&value,v.waits.len()<presses::MOST);}presses::wait(&mut v.waits,events,Command::Action(action,value)).await;continue;}if end {v.ends.sent(&value,v.next+1);}if action.starts_with("row-")||action.starts_with("delete")||action.starts_with("rename")||action=="link-open"{eprintln!("GPUI_LOG {{\"action\":{},\"value\":{}}}",Value::String(action.clone()),Value::String(value.chars().take(80).collect()));}let detach=action=="detach";let req=v.request("view.action",json!({"action":action,"value":&value}));if detach {let was=crate::screens::attach_ends::taken_off(&mut v.session,&value);v.ends.detached(value,was);}req},
+                Command::Action(action,value)=>{let end=action=="attach-end";if end&&crate::screens::attach_ends::named(&value).is_none(){let _=events.send(Event::Data("attach-failed",Value::Null)).await;}if v.view_id.is_empty(){if end {v.ends.waits(&value,v.waits.len()<presses::MOST);}presses::wait(&mut v.waits,events,Command::Action(action,value)).await;continue;}if end {v.ends.sent(&value,v.next+1);}if action.starts_with("row-")||action.starts_with("delete")||action.starts_with("rename")||action=="link-open"{eprintln!("GPUI_LOG {{\"action\":{},\"value\":{}}}",Value::String(action.clone()),Value::String(value.chars().take(80).collect()));}let detach=action=="detach";let req=v.request("view.action",json!({"action":action,"value":&value}));if detach {let was=crate::screens::attach_ends::taken_off(&mut v.session,&value);v.ends.detached(value,was);}req},
             };
             with_places(&mut request);
             sink.send(Message::Binary(wire::encode(&request).into())).await?;

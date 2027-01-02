@@ -373,7 +373,8 @@ pub(super) fn stop(d: Stateful<Div>, light: bool, deny: bool) -> Stateful<Div> {
     d.tab_index(if deny { -1 } else { 0 })
         .capture_any_mouse_down(|_, w, _| w.prevent_default())
         .focus(|mut s| {
-            s.box_shadow = Some(vec![BoxShadow { color: theme::color(light, "text").into(), offset: Point::default(), blur_radius: px(0.), spread_radius: px(2.) }]);
+            // Not 0: the Linux and Windows shaders sample over the blur's width and draw nothing without one, so the ring was there on a Mac only.
+            s.box_shadow = Some(vec![BoxShadow { color: theme::color(light, "text").into(), offset: Point::default(), blur_radius: px(0.5), spread_radius: px(2.) }]);
             s
         })
 }
@@ -397,7 +398,8 @@ fn card(frame: Stateful<Div>, cx: &mut Context<Backplane>, reg: &Reg, light: boo
     if let Some(skip) = &ask.skip {
         let v = skip.value.clone();
         head = head.child(crate::ui::dismiss_x(light, format!("ask-{i}-skip"), format!("ask:{i}:skip"), &skip.label)
-            .map(|d| stop(d, light, false))
+            // last, though drawn first: the first answer looks chosen, and Tab, Enter must not throw the question away
+            .map(|d| stop(d, light, false).tab_index(1))
             .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(answer(&v)); cx.notify(); })));
     }
     col = col.child(head);
@@ -623,6 +625,95 @@ fn framed(frame: Stateful<Div>, light: bool, rail: &str, col: Div) -> AnyElement
         .into_any_element()
 }
 
+// The drafts writer already separates hubs. Ask ids are unique on their hub.
+fn draft_key(thread: &str, id: &str) -> String { format!("@ask:{thread}:{id}") }
+
+fn keep(this: &mut Backplane, key: &str, text: &str) {
+    if this.drafts.get(key).map_or(text.is_empty(), |old| old == text) { return }
+    if text.is_empty() { this.drafts.remove(key); } else { this.drafts.insert(key.into(), text.into()); }
+    this.screens.drafts.set(key, text);
+}
+
+/// Include the last edit even when the observer has not run yet.
+pub fn save_boxes(this: &mut Backplane, cx: &App) {
+    for (id, field) in this.screens.ask_inputs.clone() {
+        let key = draft_key(&this.screens.ask_owner, &id);
+        keep(this, &key, &field.read(cx).content.to_string());
+    }
+}
+
+const TAG: u64 = 0x6173 << 48;
+pub(super) struct Pending {
+    thread: String, id: String, text: String, answer: String, pub(super) tag: Option<u64>,
+}
+
+fn retry(this: &mut Backplane, cx: &App) {
+    if !this.screens.unsent.live { return }
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(TAG);
+    let owner = &this.screens.ask_owner;
+    let inputs = &this.screens.ask_inputs;
+    this.screens.unsent.answers.retain_mut(|p| {
+        if p.tag.is_some() || &p.thread != owner { return true }
+        let Some(input) = inputs.get(&p.id) else { return false };
+        if input.read(cx).content.as_ref() != p.text { return false }
+        let tag = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let params = serde_json::json!({"id":p.id, "answer":p.answer, "receipt":true});
+        if this.tx.try_send(Command::Ask("ask.answer".into(), params, tag)).is_err() {
+            this.error = trs("The hub is not reachable. Try again.");
+            return false
+        }
+        p.tag = Some(tag);
+        on_its_way(&p.id, &p.text);
+        true
+    });
+}
+
+/// "Not sent: …" with the start of the words, which are back in the thread's message box.
+fn not_sent(text: &str) -> String {
+    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let why = if line.chars().count() > 60 { line.chars().take(59).chain(['…']).collect() } else { line };
+    crate::i18n::tf("send.failed.why", &[("why", why.into())])
+}
+
+/// A different answer closed the question. Put the words behind any newer
+/// message in that thread. Never send them as a chat message automatically.
+fn recover(this: &mut Backplane, thread: &str, open: &HashSet<String>, cx: &mut Context<Backplane>) {
+    let prefix = draft_key(thread, "");
+    let gone: Vec<_> = this.drafts.keys().filter(|key| key.strip_prefix(&prefix).is_some_and(|id| {
+        !open.contains(id) && !this.screens.unsent.answers.iter().any(|p| p.id == id && p.tag.is_some())
+    })).cloned().collect();
+    for key in gone {
+        let text = this.drafts[&key].clone();
+        super::queue::words_back(this, thread.into(), &text, cx);
+        keep(this, &key, "");
+        this.note = not_sent(&text);
+    }
+}
+
+pub fn answered(this: &mut Backplane, tag: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
+    if tag >> 48 != TAG >> 48 { return false }
+    let Some(i) = this.screens.unsent.answers.iter().position(|p| p.tag == Some(tag)) else { return true };
+    let p = this.screens.unsent.answers.remove(i);
+    SENT.with(|s| s.borrow_mut().remove(&p.id));
+    let key = draft_key(&p.thread, &p.id);
+    let field = this.screens.ask_inputs.get(&p.id).filter(|_| p.thread == this.screens.ask_owner).cloned();
+    if let Some(f) = &field { keep(this, &key, &f.read(cx).content.to_string()); }
+    if reply["ok"] == true && reply["result"]["alreadyClosed"] != true {
+        if this.drafts.get(&key) == Some(&p.text) {
+            keep(this, &key, "");
+            if let Some(f) = &field { f.update(cx, |i,cx| i.set(String::new(),cx)); }
+        }
+    } else if reply["ok"] != true {
+        this.error = crate::i18n::tf("gpui.hub.refused.it", &[("why", trs(&crate::hub::rpc_error(reply)).into())]);
+    }
+    if field.is_none() && p.thread == this.screens.ask_owner {
+        let open = this.screens.ask_inputs.keys().cloned().collect();
+        recover(this, &p.thread, &open, cx);
+    }
+    cx.notify();
+    true
+}
+
 /// The typed answer of an ask: its box's text, sent as `pre + text`. The words stay in the box, which goes with its card once the hub has them: an answer it
 /// refuses (a full disk) is still there to send again. Until the hub answers, the same words are not sent twice (`waits`) and the button is grey.
 pub fn submit(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
@@ -653,9 +744,16 @@ pub fn submit(this: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     let (Some(ask), Some(input)) = (asks.iter().find(|a| a.id == id), this.screens.ask_inputs.get(id).cloned()) else { return };
     let text = input.read(cx).content.to_string();
     if waits(id, &text) { return }
-    if let Some(cmd) = typed_answer(ask, &text) {
-        if this.tx.try_send(cmd).is_ok() { on_its_way(id, &text); }
-    }
+    let Some(Command::Action(_, value)) = typed_answer(ask, &text) else { return };
+    let Some((_, answer)) = value.split_once('|') else { return };
+    let pending = &mut this.screens.unsent.answers;
+    // The existing waits() guard expires if a reply never comes. An explicit
+    // retry replaces the old attempt so that its late reply has no effect.
+    pending.retain(|p| p.id != id);
+    let thread = this.screens.ask_owner.clone();
+    keep(this, &draft_key(&thread, id), &text);
+    this.screens.unsent.answers.push(Pending { thread, id: id.into(), text, answer: answer.into(), tag: None });
+    retry(this, cx);
     cx.notify();
 }
 
@@ -715,6 +813,24 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     this.screens.proposals.prune(&open_ids);
     let needs_box = |a: &Ask| ((a.needs || a.inline_input) && !a.pre.is_empty()) || (a.revise && !a.revise_pre.is_empty());
     SENT.with(|s| s.borrow_mut().retain(|id, _| open_ids.contains(id)));
+    let thread = super::attach::raw_id(&string(&this.data["thread"], "id")).to_string();
+    // A loading picture can name a thread without its open questions.
+    // Leave the last full picture alone until we know which boxes still exist.
+    if thread.is_empty() || this.data["thread"]["loading"] == true || !this.data["thread"]["asks"].is_array() {
+        save_boxes(this, cx);
+        this.screens.ask_inputs.clear();
+        this.screens.ask_owner.clear();
+        return
+    }
+    let entering = thread != this.screens.ask_owner;
+    let closing = this.screens.ask_inputs.keys().any(|id| !open_ids.contains(id));
+    if entering || closing { save_boxes(this, cx); }
+    if entering {
+        this.screens.ask_inputs.clear();
+        this.screens.ask_owner = thread.clone();
+    }
+    let interrupted = this.screens.unsent.answers.iter().any(|p| p.thread == thread && p.tag.is_none());
+    if entering || closing || interrupted { recover(this, &thread, &open_ids, cx); }
     this.screens.ask_inputs.retain(|id, _| asks.iter().any(|a| needs_box(a) && a.id == *id));
     this.screens.plan_expanded.retain(|id| asks.iter().any(|a| a.id == *id));
     if let Some(ref rev) = this.screens.plan_revising {
@@ -725,11 +841,23 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
         let input = cx.new(|cx| Composer::with_context(cx, "AskInput"));
         let placeholder = if a.revise { trs("What should change in the plan?") } else { trs(&a.placeholder) };
         input.update(cx, |i, _| i.set_placeholder(&placeholder));
+        let key = draft_key(&thread, &a.id);
+        if let Some(text) = this.drafts.get(&key).cloned() {
+            input.update(cx, |i, cx| i.set(text, cx));
+            if a.revise { this.screens.plan_revising = Some(a.id.clone()); }
+        }
         let id = a.id.clone();
         cx.subscribe(&input, move |this, _, ev: &ComposerEvent, cx| if matches!(ev, ComposerEvent::Submit) { submit(this, &id, cx); }).detach();
-        if a.revise { cx.observe(&input, |_, _, cx| cx.notify()).detach(); }
+        let revise = a.revise;
+        let aid = a.id.clone();
+        cx.observe(&input, move |this, field, cx| {
+            if this.screens.ask_inputs.get(&aid) != Some(&field) { return }
+            keep(this, &key, &field.read(cx).content.to_string());
+            if revise { cx.notify(); }
+        }).detach();
         this.screens.ask_inputs.insert(a.id.clone(), input);
     }
+    retry(this, cx);
 }
 
 /// A bot thread's remote tasks, above the message box; none when it has none.
@@ -1013,6 +1141,13 @@ mod tests {
             assert_eq!(answers(), ["q|red"]);
             press(cx, "tab");
             assert!(message(cx), "Tab must also leave the last card");
+            // the dismiss x is drawn first and comes last
+            show(cx, json!([{"id":"x","kind":"input","head":"Which?","skip":{"label":"Dismiss","value":"x|"},
+                "buttons":[{"label":"Red","value":"x|red","primary":true},{"label":"Blue","value":"x|blue"}]}]));
+            press(cx, "tab"); press(cx, "enter"); assert_eq!(answers(), ["x|red"]);
+            press(cx, "tab"); press(cx, "enter"); assert_eq!(answers(), ["x|blue"]);
+            press(cx, "tab"); press(cx, "enter"); assert_eq!(answers(), ["x|"]);
+            press(cx, "tab"); assert!(message(cx), "after the dismiss x, the message");
             show(cx, json!([request("same")]));
             press(cx, "tab");
             press(cx, "tab");
@@ -1025,3 +1160,121 @@ mod tests {
         });
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(r154_answer, |a, cx, _| {
+    a.data = serde_json::json!({"thread":{"id":"one","asks":[{"id":"q","needs":true,"pre":"q|text:"}]}});
+    sync(a, cx);
+    a.screens.ask_inputs["q"].clone().update(cx, |i,cx| i.set("mine".into(),cx));
+    let saved = a.data.clone();
+    a.data = serde_json::json!({"thread":{"id":"two","asks":[]}});
+    sync(a, cx);
+    a.data = saved;
+    sync(a, cx);
+    assert_eq!(a.screens.ask_inputs["q"].read(cx).content.as_ref(), "mine");
+});
+
+#[cfg(all(test, target_os = "linux"))]
+fn type_answer(a: &mut Backplane, cx: &mut Context<Backplane>) {
+    a.selected = "t1".into();
+    a.data = serde_json::json!({"thread":{"id":"t1","asks":[{"id":"q1","needs":true,"pre":"q1|"}]}});
+    sync(a, cx);
+    a.screens.ask_inputs["q1"].clone().update(cx, |i,cx| i.set("one | two".into(),cx));
+}
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(answer_kept_close, |a, cx, _| {
+    let home = crate::tmp::dir("question");
+    let file = home.join("gpui-drafts.json");
+    a.screens.drafts.retarget(file.clone());
+    type_answer(a, cx);
+    a.texts_put_away(cx);
+    a.screens.ask_inputs.clear();
+    a.screens.ask_owner.clear();
+    a.drafts = crate::screens::drafts::load(&file);
+    sync(a, cx);
+    assert_eq!(a.screens.ask_inputs["q1"].read(cx).content.as_ref(), "one | two");
+});
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(answer_kept_drop, |a, cx, rx| {
+    use crate::hub::Event;
+    use serde_json::json;
+    type_answer(a, cx);
+    a.screens.unsent.live = true;
+    submit(a, "q1", cx);
+    submit(a, "q1", cx);
+    let first: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert_eq!(first.len(), 1);
+    a.receive(Event::Error("gone".into()), cx);
+    a.screens.unsent.live = true;
+    sync(a, cx);
+    sync(a, cx);
+    let mut sent = std::iter::from_fn(|| rx.try_recv().ok()).filter_map(|c| match c {
+        Command::Ask(m, p, tag) if m == "ask.answer" => Some((p, tag)),
+        _ => None,
+    });
+    let (p, tag) = sent.next().expect("the unanswered press goes again");
+    assert_eq!(p["id"], "q1");
+    assert_eq!(p["answer"], "one | two");
+    assert!(sent.next().is_none());
+    a.receive(Event::Answer(tag, json!({"ok":true})), cx);
+    a.data["thread"]["asks"] = json!([]);
+    sync(a, cx);
+    assert!(a.input.read(cx).content.is_empty());
+});
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(answer_kept_closed_elsewhere, |a, cx, _| {
+    type_answer(a, cx);
+    a.input.update(cx, |i,cx| i.set("newer words".into(),cx));
+    a.data["thread"]["asks"] = serde_json::json!([]);
+    sync(a, cx);
+    sync(a, cx);
+    assert_eq!(a.input.read(cx).content.as_ref(), "newer words\n\none | two");
+    assert_eq!(a.note, not_sent("one | two"));
+    assert!(a.note.contains("one | two"), "{}", a.note);
+    let long = not_sent(&"word\n".repeat(40)); assert!(long.ends_with('…') && !long.contains('\n') && long.chars().count() < 90, "{long}");
+});
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(answer_kept_race, |a, cx, rx| {
+    use serde_json::json;
+    type_answer(a, cx);
+    a.screens.unsent.live = true;
+    submit(a, "q1", cx);
+    let Command::Ask(_, _, tag) = rx.try_recv().unwrap() else { panic!() };
+    a.data["thread"]["asks"] = json!([]);
+    sync(a, cx);
+    assert!(a.input.read(cx).content.is_empty());
+    a.receive(crate::hub::Event::Answer(tag, json!({"ok":true,"result":{"alreadyClosed":true}})), cx);
+    assert_eq!(a.input.read(cx).content.as_ref(), "one | two");
+});
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(answer_kept_loading, |a, cx, _| {
+    use serde_json::json;
+    type_answer(a, cx);
+    let page = |thread| crate::hub::Event::Picture(json!({"shown":{"thread":thread}}), Default::default());
+    a.receive(page(json!({"id":"t2","entries":[],"asks":[]})), cx);
+    a.input.update(cx, |i,cx| i.set("another thread".into(),cx));
+    a.receive(page(json!({"id":"t1","loading":true,"entries":[],"asks":[]})), cx);
+    assert!(a.input.read(cx).content.is_empty());
+    a.receive(page(json!({"id":"t1","entries":[],"asks":[]})), cx);
+    assert_eq!(a.input.read(cx).content.as_ref(), "one | two");
+    assert_eq!(a.drafts["t2"], "another thread");
+});
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(answer_kept_later_typing, |a, cx, rx| {
+    use serde_json::json;
+    type_answer(a, cx);
+    a.screens.unsent.live = true;
+    submit(a, "q1", cx);
+    let Command::Ask(_, _, tag) = rx.try_recv().unwrap() else { panic!() };
+    a.screens.ask_inputs["q1"].clone().update(cx, |i,cx| i.set("later".into(),cx));
+    a.receive(crate::hub::Event::Answer(tag, json!({"ok":true})), cx);
+    a.data["thread"]["asks"] = json!([]);
+    sync(a, cx);
+    assert_eq!(a.input.read(cx).content.as_ref(), "later");
+});

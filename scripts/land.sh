@@ -4,8 +4,10 @@
 #   1-3, OUTSIDE any lock (many lanes gate at once): git fetch origin main; git rebase origin/main (a conflict stops here: rebase by hand, then land
 #      again); the authors (scripts/check-author.sh, and i2cjak <231940135+i2cjak@users.noreply.github.com> for the lane's own commits); free space (LAND_MIN_FREE_GB, 10); the gate:
 #      scripts/land-gate.sh (LAND_TEST overrides the command), the PR's crates compiled and their touched unit tests, on a Boat box; skipped when this
-#      exact tree passed it already (<git-dir>/land-tested). No Windows, macOS, e2e, screenshot or KiCad embed suite runs at a merge: they are the
+#      exact tree passed it already (<git-dir>/land-tested). Desktop platform, e2e, screenshot and KiCad embed suites stay in the
 #      release-candidate pass (docs/release-playbook.md).
+#   The GitHub ios result must pass, including an explicit plan result for unrelated changes. A pending check releases the lock for the wait.
+#   Nobody waits for the rest of ci.yml: run this as soon as the local gate can be green. The whole run follows on main (docs/ci.md).
 #   4-5, INSIDE the land lock, which land.sh takes itself (scripts/bp-lock.sh land) once the gate is green and holds for seconds: git fetch origin
 #      main; git rebase origin/main, with no gate again (the PR's own changes passed it, and main is main); a conflict releases the lock and stops with
 #      a line (resolve, then land again: the gate runs again outside the lock). Then the branch goes to origin (--force-with-lease), its pull request is
@@ -28,7 +30,7 @@ if [ -z "${LAND_COPY:-}" ]; then
   copy=$(mktemp "${TMPDIR:-/tmp}/land-run.XXXXXX") && cp "$0" "$copy" || { echo "land: FAILED: could not copy $0 to a temporary file" >&2; exit 1; }
   LAND_COPY=$copy LAND_HERE=$real exec sh "$copy" "$@"
 fi
-trap 'rm -f "$LAND_COPY"' EXIT
+if [ "${LAND_PHASE:-gate}" = gate ]; then trap 'rm -f "$LAND_COPY" "$LAND_COPY.ios"' EXIT; fi
 cd "$(git rev-parse --show-toplevel)"
 here=$LAND_HERE
 die() { echo "land: FAILED: $*" >&2; exit 1; }
@@ -79,6 +81,12 @@ if mine=$(git hash-object "$LAND_COPY") && cur=$(git rev-parse -q --verify origi
   done
 fi
 if [ "$resume" = 1 ]; then [ -n "$(pr_number)" ] || die "--resume: no open pull request for $br on $repo (run scripts/land.sh)"; fi
+# The review override may never override a pending or failed iOS check. Query the
+# GitHub Actions app on precisely the pushed head, including after a late rebase.
+ios_result() {
+  ghi api "repos/$repo/commits/$1/check-runs?check_name=ios&filter=latest" \
+    --jq '[.check_runs[] | select(.app.id == 15368 and .name == "ios")] | max_by(.id) | .conclusion // "pending"'
+}
 phase=${LAND_PHASE:-gate}
 # 1-3 the gate, outside any lock (lanes gate side by side): rebased on main as it is now, checked, gated
 # catalogs_only WHEN: the rebase stopped; when every conflicted file is a catalog the i18n generators write (Msg.kt, TrCatalog.swift, the
@@ -146,7 +154,23 @@ if [ "$phase" = gate ]; then
   else
     say "gate green: taking the land lock for the rebase, push and merge (seconds once it is ours)"
     l0=$(date +%s); export LAND_PHASE=merge LAND_GATED=$gated LAND_L0=$l0
-    "$here/bp-lock.sh" land -- sh "$LAND_COPY" "$@"; exit $?   # a child, not exec: this shell's trap still removes the private copy
+    waits=0
+    while :; do
+      rc=0
+      "$here/bp-lock.sh" land -- sh "$LAND_COPY" "$@" || rc=$?
+      [ "$rc" = 75 ] && [ -s "$LAND_COPY.ios" ] || exit "$rc"
+      read -r LAND_GATED < "$LAND_COPY.ios"
+      rm -f "$LAND_COPY.ios"
+      [ "$waits" -lt "$tries" ] || die "main moved after $waits iOS waits. Resume when $LAND_GATED is green"
+      waits=$((waits + 1))
+      say "waiting for GitHub ios on $LAND_GATED outside the land lock (attempt $waits of $tries)"
+      until_time=$(( $(date +%s) + 10800 ))
+      while [ "$(ios_result "$LAND_GATED")" = pending ]; do
+        [ "$(date +%s)" -lt "$until_time" ] || die "ios did not finish in three hours; resume once green"
+        sleep "${LAND_POLL_S:-10}"
+      done
+      LAND_L0=$(date +%s)
+    done
   fi
 fi
 [ -z "${LAND_L0:-}" ] || say "the land lock is ours (waited $(( $(date +%s) - LAND_L0 ))s)"
@@ -202,7 +226,7 @@ while :; do
       if [ "$merge_st" = BLOCKED ] && [ "$mergeable" = MERGEABLE ] && [ "$review" != CHANGES_REQUESTED ] \
         && [ "$(ghi api "repos/$repo" --jq .permissions.admin 2>/dev/null || true)" = true ]; then
         admin_flag=--admin
-        say "PR #$num is BLOCKED ($review) and mergeable; merging with --admin bypass"
+        say "PR #$num is BLOCKED ($review) and mergeable; review override available after iOS checks"
       else
         case "$review" in
           REVIEW_REQUIRED) say "PR #$num open, gate green on $(git rev-parse --short "$sha"), waiting for an approving review"; exit 3;;
@@ -213,6 +237,22 @@ while :; do
       fi;;
   esac
   if [ "$dry" = 1 ]; then say "dry run: PR #$num is mergeable ($merge_st) at $(git rev-parse --short "$sha"); would run: gh pr merge $num --rebase${admin_flag:+ $admin_flag} --match-head-commit $sha, wait for MERGED, then fast-forward local main"; exit 0; fi
+  ios=$(ios_result "$sha") || die "cannot read the ios check for $sha"
+  case "$ios" in
+    success) ;;
+    pending)
+      # A rebase that changes nothing for the app keeps its green result: ci.yml says so within a minute (scripts/ios-keep.py). Wait for that with the
+      # lock held, or the next merge makes this one rebase again, and the next. Longer than that means it is being tested: the lock goes, as before.
+      if [ "$phase" = merge ] && [ -n "${LAND_GATED:-}" ] && [ "$LAND_GATED" != "$sha" ] && [ "$(ios_result "$LAND_GATED")" = success ]; then
+        say "ios was green on $(git rev-parse --short "$LAND_GATED"): waiting up to ${LAND_KEEP_S:-150}s, in the lock, for it to be kept"
+        keep_until=$(( $(date +%s) + ${LAND_KEEP_S:-150} ))
+        while [ "$ios" = pending ] && [ "$(date +%s)" -lt "$keep_until" ]; do sleep "${LAND_POLL_S:-5}"; ios=$(ios_result "$sha") || ios=pending; done
+      fi
+      case "$ios" in success|pending) ;; *) die "PR #$num ios check on $sha ended with ${ios:-no result}; nothing merged";; esac
+      [ "$ios" = success ] || [ "$phase" = merge ] || die "ios pending; rerun land.sh outside the land lock"
+      [ "$ios" = success ] || { printf '%s\n' "$sha" > "$LAND_COPY.ios"; exit 75; };;
+    *) die "PR #$num ios check on $sha ended with ${ios:-no result}; nothing merged";;
+  esac
   # the merged tree is the rebased head pushed above: --match-head-commit; main moved in the instant between (GitHub refuses): rebase again, in the lock
   if ! ghi pr merge "$num" -R "$repo" --rebase ${admin_flag:+"$admin_flag"} --match-head-commit "$sha"; then
     [ "$n" -lt "$tries" ] || die "GitHub refused the merge of PR #$num after $n tries (see above); left open"

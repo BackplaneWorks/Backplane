@@ -1125,7 +1125,7 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
         let body: Option<AnyElement> = if g.folded { None } else { match g.on.as_str() {
             PAGE | "thread" | "projects" => None, // i18n-ok: ids
             "theme" => Some(super::themes::panel(app, &l, cx)), "layers" => Some(layers(app, &l, cx)), "outline" => Some(outline(app, &l, cx)), "inspector" => Some(inspector(app, cx)),
-            "render" => Some(app.studio_view(Some(crate::viewers::studio::DOCK), window, cx).unwrap_or_else(|| crate::viewers::studio::retry(cx))), // i18n-ok: an id
+            "render" => Some(app.studio_docked(window, cx)), // i18n-ok: an id
             "terminal" => { let t = crate::screens::badge::from_machine(&app.data["thread"]["mark"], &crate::string(&app.data["thread"], "title")); app.screens.term.open.then(|| super::term::docked_view(cx, window, l.light, &app.local, &t, &app.screens.term)) }
             id => { let id = id.to_string(); Some(super::mgmt::panel_body(app, &id, l.light, cx)) }
         } };

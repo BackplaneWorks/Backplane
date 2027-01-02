@@ -1,0 +1,43 @@
+# The Linux CI runner's image (docs/ci.md, scripts/ci-linux/up-ci.sh): what ci.yml and the e2e workflows install with apt on GitHub's image, baked in, because
+# a job has no root here: the account below has no sudo and the container no capability. One runner a container. Nothing in it is a secret.
+# The release runner is another image (Dockerfile: ubuntu 22.04, for its glibc) and another container: a CI job and a signed build share nothing.
+FROM ubuntu:24.04
+ARG UID=1700
+ENV DEBIAN_FRONTEND=noninteractive LANG=C.UTF-8
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+      ca-certificates curl wget git git-lfs python3 python3-venv python3-pip python3-pil python3-yaml build-essential pkg-config clang libclang-dev lld mold perl make \
+      cmake ninja-build file binutils patchelf xz-utils zstd unzip zip jq tzdata openssh-client rsync gnupg shellcheck procps psmisc iproute2 lsof bubblewrap \
+      locales sqlite3 libicu74 openjdk-17-jdk-headless nodejs npm \
+      libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libasound2-dev libwayland-dev libvulkan-dev libsdl2-dev \
+      xvfb i3 imagemagick mesa-vulkan-drivers libvulkan1 libnss3 libatk-bridge2.0-0t64 libgbm1 libxkbcommon-x11-0 libxkbcommon0 libxtst6 libx11-6 \
+      x11-utils x11-apps x11-xserver-utils xclip fonts-dejavu-core fonts-liberation dbus-x11 libgtk-3-0t64 libcups2t64 libpulse0 \
+    && rm -rf /var/lib/apt/lists/*
+# mold is the system linker, as rui314/setup-mold makes it on GitHub's image
+RUN ln -sf "$(command -v mold)" "$(realpath /usr/bin/ld)"
+# PowerShell runs the Windows half of test/runner-guard.sh; Chrome is what the hub's browser helper drives. Both are on GitHub's image.
+RUN set -eu; cd /tmp; \
+    curl -sSfLo c.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb; apt-get update -qq; apt-get install -y -qq --no-install-recommends ./c.deb > /dev/null; \
+    curl -sSfLo m.deb https://packages.microsoft.com/config/ubuntu/24.04/packages-microsoft-prod.deb; dpkg -i m.deb > /dev/null; \
+    apt-get update -qq; apt-get install -y -qq --no-install-recommends powershell gh > /dev/null; rm -rf ./*.deb /var/lib/apt/lists/*
+# sccache by pinned sha256 (setup-linux.sh pins the same)
+RUN set -eu; cd /tmp; \
+    curl -sSfLo s.tgz https://github.com/mozilla/sccache/releases/download/v0.19.0/sccache-v0.19.0-x86_64-unknown-linux-musl.tar.gz; \
+    echo "aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd  s.tgz" | sha256sum -c -; \
+    tar -xzf s.tgz; install -m755 sccache-*/sccache /usr/local/bin/sccache; rm -rf s.tgz sccache-*
+# the Android SDK: compileSdk and build tools for the app, and the emulator with the API 34 image of e2e-sizes.yml
+ENV ANDROID_HOME=/opt/android-sdk ANDROID_SDK_ROOT=/opt/android-sdk JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+RUN set -eu; mkdir -p $ANDROID_HOME/cmdline-tools; cd /tmp; \
+    curl -sSfLo t.zip https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip; unzip -q t.zip; rm t.zip; \
+    mv cmdline-tools $ANDROID_HOME/cmdline-tools/latest; S=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager; \
+    yes | $S --licenses > /dev/null; \
+    $S --install platform-tools "platforms;android-36" "platforms;android-34" "build-tools;36.0.0" "build-tools;35.0.0" emulator "system-images;android-34;google_apis;x86_64" > /dev/null
+ENV PATH=/opt/android-sdk/platform-tools:/opt/android-sdk/emulator:/opt/android-sdk/cmdline-tools/latest/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# Node by pinned sha256: Ubuntu's own is older than Playwright and the e2e scripts take
+RUN set -eu; cd /tmp; curl -sSfLo n.txz https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz; \
+    echo "e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17  n.txz" | sha256sum -c -; tar -xJf n.txz -C /usr/local --strip-components=1 --no-same-owner --exclude='*.md' --exclude=LICENSE; rm n.txz; node --version
+# the SDK stays root's: a job reads it and cannot change it for the next one
+RUN useradd -m -u $UID -s /bin/bash bp-ci && rm -rf /tmp/* /tmp/.[!.]*
+COPY entrypoint-ci.sh /opt/bp/entrypoint-ci.sh
+USER bp-ci
+WORKDIR /ci
+ENTRYPOINT ["/opt/bp/entrypoint-ci.sh"]

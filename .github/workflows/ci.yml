@@ -1,26 +1,19 @@
 name: ci
-# What runs for a pull request and for every push to main (docs/ci.md). `plan` decides two things, and every other job reads them: which stacks the
-# change touches (a pull request runs those; main runs everything), and whose machines the heavy jobs use (ours when the run is trusted and the
-# repo variable CI_RUNNERS names the system, GitHub's otherwise). `check` is the one result to wait for.
+# What runs for a pull request and for every push to main (docs/ci.md). Every job of a trusted run is on our own machines: main, a run by hand from main,
+# and a pull request from a branch of this repository by a person. Nothing waits for a GitHub-hosted runner, and no job falls back to one. `plan` decides
+# which stacks the change touches (a pull request runs those; main runs everything) and hands out our runners' labels.
+# A fork's or a bot's pull request gets none of our machines and no tests: `plan`, `ios` and `check` fail within seconds on GitHub's image, saying so. Somebody
+# here reads the change and pushes it from a branch of this repository. `check` is the one result to wait for.
 on:
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, closed, edited]   # edited: only a changed base runs anything, in a group of its own otherwise
   push:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      runners:
-        description: "Whose machines: auto (ours where CI_RUNNERS says, GitHub's otherwise), hosted (GitHub's only), self-hosted (ours only, or fail)"
-        type: choice
-        default: auto
-        options:
-          - auto
-          - hosted
-          - self-hosted
 # One run per pull request (a new push or close cancels the old one). On main, one active and one pending run per ref:
 # an in-progress run finishes and saves caches while superseded queued pushes collapse to the latest tip.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && '-edit' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_INCREMENTAL: 0
@@ -31,46 +24,53 @@ env:
 permissions:
   contents: read
 jobs:
-  # Always on GitHub's machine: it runs for every pull request, a fork's too, and it is what keeps a fork's jobs off our labels. (That is a courtesy:
-  # a fork can rewrite this file. The wall is on each runner, scripts/runner-guard.sh, which reads GitHub's own event payload and refuses a fork.)
+  # Seconds. On our light runner when the run is trusted. The expression is a courtesy to a fork, whose run would sit in a queue nobody serves: a fork can
+  # rewrite this file. The wall is on each runner, scripts/runner-guard.sh, which reads GitHub's own event payload and refuses a fork.
   plan:
-    if: github.event.action != 'closed'
-    runs-on: ubuntu-latest
+    if: github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base)
+    runs-on: ${{ github.repository == 'BackplaneWorks/Backplane' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'User')) && fromJSON('["self-hosted","linux","x64","backplane-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
+    permissions: { contents: read, actions: read, checks: read }   # actions, checks: this branch's earlier `ios` results (scripts/ios-keep.py)
     outputs:
       host: ${{ steps.p.outputs.host }}
       gpui: ${{ steps.p.outputs.gpui }}
       browser: ${{ steps.p.outputs.browser }}
       guard: ${{ steps.p.outputs.guard }}
+      voice: ${{ steps.p.outputs.voice }}
       android: ${{ steps.p.outputs.android }}
       windows: ${{ steps.p.outputs.windows }}
-      ios: ${{ steps.p.outputs.ios }}
+      host_macos: ${{ steps.p.outputs.host_macos }}
+      host_windows: ${{ steps.p.outputs.host_windows }}
+      window_on: ${{ steps.p.outputs.window_on }}
+      guard_on: ${{ steps.p.outputs.guard_on }}
+      compile: ${{ steps.p.outputs.compile }}
+      hub_tests: ${{ steps.p.outputs.hub_tests }}
+      hub_tests_elsewhere: ${{ steps.p.outputs.hub_tests_elsewhere }}
+      ios: ${{ steps.keep.outputs.ios || steps.p.outputs.ios }}
+      ios_from: ${{ steps.keep.outputs.ios_from }}
+      on_light: ${{ steps.p.outputs.on_light }}
       on_linux: ${{ steps.p.outputs.on_linux }}
       on_macos: ${{ steps.p.outputs.on_macos }}
       on_windows: ${{ steps.p.outputs.on_windows }}
+      on_ios: ${{ steps.keep.outputs.on_ios || steps.p.outputs.on_ios }}
     steps:
-      # only the planner, and one commit back: a pull request's merge commit has the base as its first parent, so the diff is the change
+      # one commit back: a pull request's merge commit has the base as its first parent, so the diff is the change. All files: what a crate reads outside its
+      # directory is found in the sources (scripts/hub-outside-files.py)
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
-          sparse-checkout: |
-            scripts/ci-plan.py
-          sparse-checkout-cone-mode: false
       - id: p
         env:
           RUNNERS: ${{ vars.CI_RUNNERS }}
-          PR_RUNNERS: ${{ vars.CI_PR_RUNNERS }}
-          PREFER: ${{ inputs.runners }}
-          # optional (a fine-grained token, Administration: read): with it a machine that is off sends its jobs to GitHub's instead of a queue.
-          # A fork's run never has it, and never needs it.
+          # optional (a fine-grained token, Administration: read): with it the log names a system whose machines are all off. Its jobs wait for them.
           STATUS_TOKEN: ${{ secrets.CI_RUNNER_STATUS_TOKEN }}
         run: |
           set -uo pipefail
-          args=(--event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --event-path "$GITHUB_EVENT_PATH" --runners "$RUNNERS" --pr-runners "$PR_RUNNERS" --prefer "$PREFER")
+          args=(--event "$GITHUB_EVENT_NAME" --ref "$GITHUB_REF" --event-path "$GITHUB_EVENT_PATH" --runners "$RUNNERS")
           # the change, from git (no API quota); when it cannot be listed every stack runs
           if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/paths"; then
-            args+=(--paths "$RUNNER_TEMP/paths")
+            args+=(--paths "$RUNNER_TEMP/paths" --base HEAD^1 --head HEAD)
           fi
           if [ -n "$STATUS_TOKEN" ] && [ -n "$RUNNERS" ]; then
             if GH_TOKEN=$STATUS_TOKEN gh api "repos/$GITHUB_REPOSITORY/actions/runners?per_page=100" > "$RUNNER_TEMP/runners.json" 2>/dev/null; then
@@ -81,11 +81,20 @@ jobs:
           fi
           python3 scripts/ci-plan.py "${args[@]}" | tee -a "$GITHUB_OUTPUT"
           exit "${PIPESTATUS[0]}"
+      # a rebase that leaves the change and everything about the app as they were keeps its green ios; no answer means it runs again
+      - id: keep
+        if: github.event_name == 'pull_request' && steps.p.outputs.ios == 'true'
+        timeout-minutes: 2
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref }}
+        run: python3 scripts/ios-keep.py --branch "$BRANCH" | tee -a "$GITHUB_OUTPUT"
 
-  # No paths filter: every pull request and push. Light, so always on GitHub's machine.
+  # No paths filter: every pull request and push.
   author:
-    if: github.event.action != 'closed'
-    runs-on: ubuntu-latest
+    needs: plan
+    runs-on: ${{ fromJSON(needs.plan.outputs.on_light) }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -101,8 +110,12 @@ jobs:
       - name: Workflow hygiene, CI security guardrails, and the runner guards (sh and PowerShell)
         # The mutation suite checks the real workflows and both runner guards first.
         run: bash test/ci/check_workflows_mutation_test.sh
+      - name: What a change reaches, the watchdog, and where the machines come from
+        run: for t in test/ci/ci_*_test.py; do echo "== $t"; python3 "$t"; done; python3 scripts/hub-outside-files.py --self-test
+      - name: The generated catalogs are what i18n/*.msg makes, and the phone app's SwiftUI rules
+        run: bash scripts/i18n-gate.sh && python3 -I test/mobile/test_ios_stack.py
       - name: The CI plan, the runner setup scripts, the TestFlight upload, the nightly's tag ruleset check
-        run: bash test/ci/ci_plan_test.sh && bash test/ci/runner_setup_test.sh && bash test/ci/testflight_test.sh && bash test/ci/check_tag_ruleset_test.sh
+        run: bash test/ci/ci_plan_test.sh && python3 test/ci/ios_keep_test.py && bash test/ci/runner_setup_test.sh && bash test/ci/ios_stack_check_test.sh && bash test/ci/testflight_test.sh && bash test/ci/check_tag_ruleset_test.sh
       - name: actionlint and shellcheck on the CI, TestFlight and nightly workflows
         run: sh scripts/lint-workflows.sh
       - name: Release telemetry gates
@@ -111,8 +124,6 @@ jobs:
         run: python3 test/ci/release_sexcrandr_test.py
       - name: Linux archive check regression tests
         run: sh test/ci/check_linux_archive_test.sh
-      - name: CI queue watchdog regression tests
-        run: python3 test/ci/ci_watchdog_test.py
       - name: macOS DMG smoke helper regression tests
         run: python3 test/update/mac_dmg_test.py
       - name: Every commit has an approved author and committer
@@ -128,16 +139,14 @@ jobs:
           scripts/check-author.sh $range
 
   # `backplane`, the guard: it has to work where the hub is restarted from, so it runs on all three systems (docs/HUB-RESILIENCE.md).
-  # A small crate: GitHub's machines, three at once.
   guard:
     needs: plan
     if: needs.plan.outputs.guard == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+      matrix: ${{ fromJSON(needs.plan.outputs.guard_on) }}
     name: guard ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,55 +155,90 @@ jobs:
       - uses: ./.github/actions/rust-env
         with:
           workspaces: native/guard
-          cache-key: guard-${{ matrix.os }}
           nextest: false
-          mold: false
       - name: guard tests
         working-directory: native/guard
         run: cargo test --locked
 
-  # The hub's tests, one call per system (ci-hub.yml): the suite built once into a nextest archive, then its shards from that archive.
+  # Dictation's helper, a program of its own beside the hub.
+  voice:
+    needs: plan
+    if: needs.plan.outputs.voice == 'true'
+    name: voice
+    runs-on: ${{ fromJSON(needs.plan.outputs.on_linux) }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
+        with:
+          workspaces: native/voice
+          nextest: false
+      - name: voice tests
+        working-directory: native/voice
+        run: cargo test --all-targets --locked
+
+  # What a pull request only compiles (scripts/ci-plan.py, `compile`): for Windows each crate whose tests do not run there before the merge, so an error in
+  # code that is Windows' alone is seen here, and the hub's programs without cfg(test), which its tests do not build. main builds all of it for real.
+  compile:
+    needs: plan
+    if: needs.plan.outputs.compile != ''
+    name: compile
+    runs-on: ${{ fromJSON(needs.plan.outputs.on_linux) }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
+        with:
+          workspaces: |
+            native/host
+            native/gpui
+            native/guard
+          nextest: false
+      - name: for Windows, and the hub's programs
+        env:
+          WHAT: ${{ needs.plan.outputs.compile }}
+        run: |
+          # shellcheck disable=SC2086  # words on purpose
+          bash scripts/ci-compile.sh $WHAT
+
+  # The hub's tests, one call per system (ci-hub.yml): one job that builds and runs the whole suite in place.
   hub-linux:
     needs: plan
     if: needs.plan.outputs.host == 'true'
     uses: ./.github/workflows/ci-hub.yml
     with:
-      os: ubuntu-latest
+      os: linux
       runner: ${{ needs.plan.outputs.on_linux }}
+      tests: ${{ needs.plan.outputs.hub_tests }}
   hub-windows:
     needs: plan
-    if: needs.plan.outputs.host == 'true'
+    if: needs.plan.outputs.host_windows == 'true'
     uses: ./.github/workflows/ci-hub.yml
     with:
-      os: windows-latest
+      os: windows
       runner: ${{ needs.plan.outputs.on_windows }}
-      shards: "[1, 2, 3, 4, 5, 6]"
+      tests: ${{ needs.plan.outputs.hub_tests_elsewhere }}
   hub-macos:
     needs: plan
-    if: needs.plan.outputs.host == 'true'
+    if: needs.plan.outputs.host_macos == 'true'
     uses: ./.github/workflows/ci-hub.yml
     with:
-      os: macos-latest
+      os: macos
       runner: ${{ needs.plan.outputs.on_macos }}
-      # Two hosted shards keep macOS runner fan-out within GitHub's hosted macOS concurrency cap
-      # (each shard runs in ~10m, well under the 45m timeout) instead of queuing 4 tail shards.
-      shards: "[1, 2]"
+      tests: ${{ needs.plan.outputs.hub_tests_elsewhere }}
 
   window:
     needs: plan
     if: needs.plan.outputs.gpui == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-            runner: ${{ needs.plan.outputs.on_linux }}
-          - os: macos-latest
-            runner: ${{ needs.plan.outputs.on_macos }}
-          - os: windows-latest
-            runner: ${{ needs.plan.outputs.on_windows }}
+      matrix: ${{ fromJSON(needs.plan.outputs.window_on) }}
     name: window ${{ matrix.os }}
-    runs-on: ${{ fromJSON(matrix.runner || format('"{0}"', matrix.os)) }}
+    runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false
@@ -205,13 +249,10 @@ jobs:
       - uses: ./.github/actions/rust-env
         with:
           workspaces: native/gpui
-          cache-key: gpui-${{ matrix.os }}
-          apt: libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libasound2-dev libwayland-dev libvulkan-dev
       - name: tests
         working-directory: native/gpui
         shell: bash
-        run: |
-          ${BP_HEAVY:-} cargo nextest run --locked --no-fail-fast
+        run: ../../scripts/ci-nextest.sh --locked
 
   # The embedded Chromium on Linux (test/cef/lifecycle_e2e.sh): the client built with feature cef, a hub, a private Xvfb with i3 and lavapipe, real X input.
   # An https page and a file:// page load, navigation and back, typing and wheel scrolling, the Browser tab closed and reopened and its page dropped and
@@ -219,8 +260,8 @@ jobs:
   browser-linux:
     needs: plan
     if: needs.plan.outputs.browser == 'true'
-    name: browser ubuntu-22.04
-    runs-on: ${{ fromJSON(needs.plan.outputs.on_linux || '"ubuntu-22.04"') }}
+    name: browser linux
+    runs-on: ${{ fromJSON(needs.plan.outputs.on_linux) }}
     timeout-minutes: 75
     defaults:
       run:
@@ -236,11 +277,7 @@ jobs:
           workspaces: |
             native/host
             native/gpui
-          cache-key: browser-linux-debug
           nextest: false
-          apt: >-
-            libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libasound2-dev libwayland-dev libvulkan-dev
-            xvfb i3 mesa-vulkan-drivers libvulkan1 libnss3 libatk-bridge2.0-0 libgbm1 libxkbcommon-x11-0 libxtst6 libx11-6 binutils
       - name: build
         run: |
           # debug profile with CARGO_PROFILE_DEV_DEBUG=0 (~100s vs ~316s for --profile fast which compiles deps at opt-level=3/"s")
@@ -271,12 +308,11 @@ jobs:
           retention-days: 5
 
   # A hub on a temp home and the GPUI client connected to it, on the runner's desktop (WARP, no GPU): test/windows/smoke.sh.
-  # GitHub's machine: it needs a desktop session, and our Windows runner is a service without one.
   windows-smoke:
     needs: plan
     if: needs.plan.outputs.windows == 'true'
     name: windows smoke
-    runs-on: windows-latest
+    runs-on: ${{ fromJSON(needs.plan.outputs.on_windows) }}
     timeout-minutes: 60
     steps:
       - run: git config --global core.autocrlf false
@@ -288,7 +324,6 @@ jobs:
           workspaces: |
             native/host
             native/gpui
-          cache-key: windows-smoke
           nextest: false
       - name: build
         shell: bash
@@ -300,19 +335,16 @@ jobs:
         shell: bash
         run: HUB=native/host/target/debug/backplane-hub.exe GPUI=native/gpui/target/debug/backplane-gpui.exe test/windows/smoke.sh
 
-  # GitHub's machine: a few minutes with Gradle's own cache, and our Linux runner carries no Android SDK.
+  # The runner's image carries the JDK and the Android SDK, and Gradle's home stays on the machine's disk.
   android:
     needs: plan
     if: needs.plan.outputs.android == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(needs.plan.outputs.on_linux) }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
-        with: { distribution: temurin, java-version: 17 }
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4.4.3
       - name: catalog and copy checks
         run: python3 scripts/i18n-check.py && python3 scripts/i18n-android.py --check && python3 scripts/check-android-i18n.py
       - name: unit tests and debug build
@@ -320,57 +352,54 @@ jobs:
         run: ./gradlew --no-daemon --build-cache --parallel testDebugUnitTest assembleDebug
 
   # The phone app: Xcode builds it for the simulator (no signing), then the Swift unit tests (swiftc, no app) run.
-  # On GitHub's: the Xcode 27 image (iOS 27 SDK), the SDK TestFlight uploads are built with; macos-latest still carries Xcode 26. On our Mac: its
-  # Xcode, and DerivedData stays on its disk (BP_CI_CACHE), so nothing is restored or saved.
+  # On our Mac: its Xcode (the iOS 27 SDK TestFlight uploads are built with), DerivedData on its disk (BP_CI_CACHE), nothing restored or saved.
+  # `ios` is the check the ruleset on main requires, and GitHub counts a skipped check as passed. So this job is never skipped for a pull request into main: when
+  # the change does not touch the app it says so and passes, and when `plan` failed or handed out no Mac (a fork, a bot) it fails. A pull request into another branch
+  # and a closed one report under another name, so they never leave an `ios` result on a commit main could take.
   ios:
     needs: plan
-    if: needs.plan.outputs.ios == 'true'
-    runs-on: ${{ fromJSON(needs.plan.outputs.on_macos || '"xcode-27"') }}
-    timeout-minutes: 45
+    if: ${{ !cancelled() && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base) }}
+    name: ${{ (github.event.action == 'closed' || (github.event.action == 'edited' && !github.event.changes.base) || (github.event_name == 'pull_request' && github.base_ref != 'main')) && 'ios-other' || 'ios' }}
+    runs-on: ${{ fromJSON(needs.plan.outputs.on_ios || '"ubuntu-latest"') }}
+    timeout-minutes: 90
     steps:
+      - name: the plan said what to do
+        env:
+          RESULT: ${{ needs.plan.result }}
+          IOS: ${{ needs.plan.outputs.ios }}
+          ON: ${{ needs.plan.outputs.on_ios }}
+          FROM: ${{ needs.plan.outputs.ios_from }}
+        run: |
+          if ! { [ "$RESULT" = success ] && [ -n "$ON" ]; }; then echo "::error::no iOS result: plan ended with $RESULT"; exit 1; fi
+          case "$IOS" in
+            true) ;;
+            false) echo "this change does not touch the iOS app" ;;
+            kept) [ -n "$FROM" ] || { echo "::error::a kept iOS result without the commit it is from"; exit 1; }
+                  echo "the same change was green on $FROM, and main has gained nothing that touches the app or its checks" ;;
+            *) echo "::error::plan gave no answer for iOS: '$IOS'"; exit 1 ;;
+          esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.plan.outputs.ios == 'true'
         with:
           persist-credentials: false
-      - id: ios-dd-cache
-        if: runner.environment == 'github-hosted'
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: mobile/ios/build/dd
-          # Key on project.pbxproj only (not **/*.swift) so Swift edits don't churn the 10 GB repo cache budget (docs/release-retro-0.16.0.md).
-          key: ios-dd-xcode27-${{ hashFiles('mobile/ios/Backplane.xcodeproj/project.pbxproj') }}
-          restore-keys: |
-            ios-dd-xcode27-
-      - name: simulator build
-        working-directory: mobile/ios
+      # What blocks a merge, about 8 minutes. The Release build, the Duo's sizes, the UI journeys and the keyboard run before every TestFlight upload,
+      # on the sources that are uploaded (mobile/ios/build.sh archive runs the whole gate before it signs).
+      - name: unit tests, Simulator build, launch and stack check
+        if: needs.plan.outputs.ios == 'true'
         run: |
-          dd=build/dd; heavy=
-          if [ -n "${BP_CI_CACHE:-}" ]; then dd="$BP_CI_CACHE/ios-dd/$RUNNER_NAME"; mkdir -p "$dd"; heavy="lockf -k /tmp/bp-mac-heavy.lockf"; fi
-          $heavy xcodebuild -quiet -project Backplane.xcodeproj -scheme Backplane -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$dd" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
-            COMPILER_INDEX_STORE_ENABLE=NO \
-            SWIFT_ACTIVE_COMPILATION_CONDITIONS="DEBUG GPUI_NATIVE DATA_APP" build
-          rm -rf "$dd/Logs" "$dd/Index.noindex"
-      - if: runner.environment == 'github-hosted' && github.ref == 'refs/heads/main' && steps.ios-dd-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: mobile/ios/build/dd
-          key: ${{ steps.ios-dd-cache.outputs.cache-primary-key }}
-      - name: unit tests
-        run: scripts/mobile/ios-unit-tests.sh
-      # the simulator gives the main thread 8 MB and a phone 1: a screen too deep for a phone passed every test and crashed at launch
-      - name: a thread opened at launch fits a phone's stack
-        run: |
-          dd=mobile/ios/build/dd; heavy=
-          if [ -n "${BP_CI_CACHE:-}" ]; then dd="$BP_CI_CACHE/ios-dd/$RUNNER_NAME"; heavy="lockf -k /tmp/bp-mac-heavy.lockf"; fi
-          $heavy scripts/mobile/ios-stack-check.sh "$dd/Build/Products/Debug-iphonesimulator/Backplane.app"
+          set -eu
+          export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
+          dd="${BP_CI_CACHE:?Mac CI cache required}/ios-dd/${RUNNER_NAME:?}"
+          # Only the module and SDK caches need to survive a job. Each runner owns its directory.
+          trap 'rm -rf "$dd/Build" "$dd/Logs" "$dd/Index.noindex" "$dd/TestResults"' EXIT
+          lockf -k /tmp/bp-mac-heavy.lockf sh scripts/mobile/ios-ship-gate.sh "$dd" merge
 
-  # The one result to wait for (and the one name a ruleset needs): green only when every job passed, or was skipped because `plan` said the change
+  # The one result to wait for (scripts/land.sh waits for it before a merge): green only when every job passed, or was skipped because `plan` said the change
   # does not touch it. always(): a cancelled or failed job must still give a failing check, and a skipped job reports success to a ruleset.
   check:
-    if: always() && github.event.action != 'closed'
-    needs: [plan, author, guard, hub-linux, hub-windows, hub-macos, window, browser-linux, windows-smoke, android, ios]
-    runs-on: ubuntu-latest
+    if: always() && github.event.action != 'closed' && (github.event.action != 'edited' || github.event.changes.base)
+    needs: [plan, author, guard, voice, compile, hub-linux, hub-windows, hub-macos, window, browser-linux, windows-smoke, android, ios]
+    runs-on: ${{ github.repository == 'BackplaneWorks/Backplane' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type == 'User')) && fromJSON('["self-hosted","linux","x64","backplane-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: every job passed, or was skipped for a reason
@@ -378,9 +407,11 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          # the stack whose flag lets each job skip; plan and author never skip
+          # the stack whose flag lets each job skip; plan, author and ios never skip
+          # compile is a list, and with nothing to compile it is empty: GitHub leaves an empty output out of `needs`. Any other output that is missing fails.
           echo "$NEEDS" | jq -e '.plan.outputs as $stack
-            | {guard: "guard", "hub-linux": "host", "hub-windows": "host", "hub-macos": "host", window: "gpui", "browser-linux": "browser",
-               "windows-smoke": "windows", android: "android", ios: "ios"} as $gate
+            | {guard: "guard", voice: "voice", compile: "compile", "hub-linux": "host", "hub-windows": "host_windows", "hub-macos": "host_macos", window: "gpui", "browser-linux": "browser",
+               "windows-smoke": "windows", android: "android"} as $gate
             | all(to_entries[]; .value.result == "success"
-                or (.value.result == "skipped" and ($gate[.key] != null) and $stack[$gate[.key]] == "false"))' > /dev/null
+                or (.value.result == "skipped" and ($gate[.key] != null)
+                  and ($stack[$gate[.key]] == "false" or (.key == "compile" and ($stack.compile // "") == ""))))' > /dev/null

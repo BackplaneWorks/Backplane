@@ -475,7 +475,7 @@ settings.voice = 音声
 settings.voice.key = OpenAI APIキー
 settings.voice.microphone = マイク
 settings.voice.dictionary = 辞書
-settings.voice.dictionary.note = 名前や専門用語。音声入力後に修正した単語も追加されます。
+settings.voice.dictionary.note = 名前や専門用語。
 settings.voice.term = 用語を追加
 settings.voice.pebble = PebbleリングのWebhookで録音を送ると、この辞書で文字起こしします。
 settings.restart = 再起動後に続行
@@ -858,7 +858,7 @@ settings.kicad.dismiss = KiCadの通知を閉じる
 settings.key.keep = キーを保存
 settings.key.forget = キーを削除
 settings.voice.default.tip = 既定のマイク
-web.settings.voice.dictionary.note = 認識させたい名前や用語です。音声入力後に修正した語句も追加されます。Pebbleリングでは、録音を送るWebhookを設定してください。
+web.settings.voice.dictionary.note = 認識させたい名前や用語です。Pebbleリングでは、録音を送るWebhookを設定してください。
 settings.voice.term.add = 辞書に追加
 settings.voice.term.remove = 辞書から削除
 settings.keys.forget = キーを削除
@@ -1458,7 +1458,7 @@ voice.dictate.here = この端末のマイクで音声入力
 native.permission.microphone = スレッドに音声入力する間だけ声を録音し、文字にするためにコンピューターへ送ります。
 
 # Settings status and empty states
-settings.voice.learned.empty = まだ学習した修正はありません。音声入力の後、聞き間違えた単語を「修正」で直すか、修正候補を選ぶとここに表示されます。2回確認すると自動で適用されます。ここで削除できます。
+settings.voice.learned.empty = まだ学習した修正はありません。保存された修正はここに表示されます。2回確認すると自動で適用されます。ここで削除できます。
 settings.voice.dictionary.empty = 辞書はまだ空です。名前や専門用語を追加すると、音声入力で正しく表記しやすくなります。
 voice.model.checking = このマシンの音声ヘルパーを確認中…
 voice.model.check = 利用可能か確認
@@ -2744,6 +2744,12 @@ gpui.picker.speed.normal.only = {model}は標準の速度でのみ動きます
 gpui.picker.favorites = お気に入り
 gpui.picker.favorite.add = お気に入りに追加
 gpui.picker.favorite.remove = お気に入りから外す
+model.favorites.none = お気に入りはまだありません。モデル一覧で星を付けてください
+model.deck.title = モデル
+model.deck.now = 現在
+model.deck.next = 変更後
+model.deck.count = {n, plural, other {# 個のモデル}}
+model.deck.busy = ターンの実行中です。プロバイダーを変えるには先に停止してください。
 gpui.speed.normal = 標準
 gpui.speed.fast = 高速
 gpui.speed.ultrafast = 超高速
@@ -3778,7 +3784,7 @@ android.hub.voice.mic.note.default = ハブ本体のマシンのウィンドウ�
 android.hub.voice.mic.note = ハブ本体のマシンのウィンドウは、そのマシンの{device}で録音します。スマートフォンや他のマシンのウィンドウは、それぞれのマイクで録音します。
 android.hub.voice.engine.pending = 「このマシン」が選択されています。下のローカルモデルをダウンロードすると使えます。それまでは音声入力は開始しません。
 android.hub.voice.dict.empty = 辞書の項目はまだありません。1行に1つ。KiCad = key cad（用語とその発音）、jason -> JSON（置き換え）、!um（削除する語）。
-android.hub.voice.learned.empty = 学習した修正はまだありません。音声入力の後、聞き間違えた語で「修正」を使うか、提案された修正を受け入れてください。
+android.hub.voice.learned.empty = 学習した修正はまだありません。
 android.hub.voice.pebble = Pebbleリング
 android.hub.voice.pebble.note = Webhookで録音を送るように設定すると、この辞書を使ってここで文字起こしされます。
 android.hub.voice.noaudio.mic = マイクからまだ何も届いていません。接続されていますか？ 設定の音声で別のマイクを選べます。
@@ -5065,7 +5071,7 @@ ios.machine.also = {machines}にもあります
 ios.voice.mic.note = ハブ本体のマシンのウィンドウは、そのマシンのデフォルトのマイクで録音します。スマートフォンや他のマシンのウィンドウは、それぞれのマイクで録音します。
 ios.voice.mic.note.device = ハブ本体のマシンのウィンドウは、そのマシンのデフォルトのマイク（{device}）で録音します。スマートフォンや他のマシンのウィンドウは、それぞれのマイクで録音します。
 ios.voice.dict.empty = 辞書の項目はまだありません。1行に1つ。KiCad = key cad（用語とその発音）、jason -> JSON（置き換え）、!um（削除する語）。
-ios.voice.learned.empty = 学習した修正はまだありません。音声入力の後、聞き間違えた語で「修正」を使うか、提案された修正を受け入れてください。
+ios.voice.learned.empty = 学習した修正はまだありません。
 ios.voice.pebble = Pebbleリング
 ios.voice.pebble.note = Webhookで録音を送るように設定すると、この辞書を使ってここで文字起こしされます。
 ios.devices.add.note = 新しいデバイス1台用のリンク、QRコード、短いコードを作成します。いずれも1回限り、10分間有効です。
@@ -7411,6 +7417,7 @@ cloud.onboard.use.local = ローカルを使用
 cloud.onboard.move.uberbot = UberbotをCloud Hubへ移動
 
 # ---- SexyRendr ----
+sexcrandr.regular = 通常の3D
 sexcrandr.realtime = リアルタイム
 sexcrandr.trace = パストレース
 sexcrandr.exposure = 露出
@@ -7585,7 +7592,7 @@ settings.row.setup.migration = セットアップと移行
 settings.row.agents.adding.scripted.skills = エージェントによるスクリプト付きスキルの追加
 settings.row.skills.with.scripts.wait.for.your = スクリプト付きスキルは、プロジェクトが許可していない限り、あなたの承認を待ちます。
 settings.row.auto.uses.the.local.model.else = 「自動」はローカルモデルを使い、なければOpenAIを使います。
-settings.row.none.yet.use.fix.on.a = まだありません。聞き間違えた語で「修正」を使ってください。
+settings.row.none.yet.use.fix.on.a = まだありません。
 settings.row.each.applies.by.itself.once.made = 同じ修正を2回すると、自動で適用されます。
 settings.row.keeps.this.machine.s.microphone.open = このマシンのマイクを開いたままにします。
 settings.row.the.microphone.is.closed.meanwhile = その間マイクは閉じます。
@@ -7847,10 +7854,28 @@ duo.split.half = 半分
 duo.viewer.close = ビューアを閉じる
 viewer.box = 範囲選択
 viewer.box.attach = 選択を添付
+viewer.box.attached = メッセージに追加しました
 viewer.box.drop = 選択を外す
 viewer.box.ask = ここをどう変更しますか？
 viewer.box.none = 何も選択されていません
 viewer.box.nopicture = メッセージにはすでに画像が4枚あるため、この画像は添付されませんでした
+viewer.mode.select = 選択
+viewer.mode.text = テキストボックス
+viewer.mode.more = その他のツール
+viewer.mode.move.hint = 1本指で移動 · 2本指で拡大・縮小
+viewer.mode.turn.hint = 1本指で回転 · 2本指で移動と拡大・縮小
+viewer.mode.select.hint = ドラッグで囲むか、部品をタップ
+viewer.mode.tap.hint = 部品をタップすると内容が表示されます
+viewer.mode.text.hint = テキストを置く場所をタップ
+viewer.mode.box.hint = タップまたはドラッグで枠を描く
+viewer.mode.arrow.hint = 矢印で指す場所をタップ、またはドラッグ
+viewer.mode.pin.hint = タップでピンを置く
+viewer.mode.zone.hint = 範囲をなぞって囲む
+viewer.mark.words = ここに入力
+viewer.mark.edit = テキストを編集
+viewer.mark.smaller = 文字を小さく
+viewer.mark.larger = 文字を大きく
+viewer.mark.clear = すべてのマークを削除
 viewer.live.edit = 編集中
 viewer.live.move = 移動中
 viewer.live.route = 配線中
@@ -7874,3 +7899,15 @@ gpui.splash.what.s.new = 新着情報
 gpui.splash.documentation = ドキュメント
 gpui.splash.more = その他…
 gpui.splash.getting.started = はじめに
+
+web.bots.more = 他{n}件
+
+gpui.bots.mode = ブラウザ、シェル、調査、CADの作業
+
+gpui.bots.mode.own = ボットのスレッドで
+
+gpui.bots.mode.chat = このチャットで
+
+bots.mode.do.own = 長い作業は専用スレッドで行う
+
+bots.mode.do.chat = 長い作業はこのチャットで行う

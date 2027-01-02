@@ -229,7 +229,9 @@ impl ActionPending {
 
 /// The settings dialog's own state (the hub keeps the page; this keeps the list the left nav shows and what is typed in its search).
 #[derive(Default)]
-pub struct SettingsUi { pub binds:keybinds::Panel, pub accounts: bool, pub nav: Vec<(String, String)>, /** page -> its group's name (the hub's `group`) */ pub groups: HashMap<String, String>, /** page -> each of its rows' label, note and search words (the hub's `words`, `notes` and `also`): what the search finds besides titles */ pub finds: HashMap<String, Vec<Find>>,
+pub struct SettingsUi {
+    last_remove: Option<(String, String, std::time::Instant)>,
+    pub binds:keybinds::Panel, pub accounts: bool, pub nav: Vec<(String, String)>, /** page -> its group's name (the hub's `group`) */ pub groups: HashMap<String, String>, /** page -> each of its rows' label, note and search words (the hub's `words`, `notes` and `also`): what the search finds besides titles */ pub finds: HashMap<String, Vec<Find>>,
     /** page -> its other names (the hub's `aka`, one a line): found by the search as its title is */ pub akas: HashMap<String, Vec<String>>, pub page: String, pub q: String, pub search: Option<Entity<Composer>>, pub auto: bool, pub open_local: bool,
     /** the Keyboard page of this device */ pub keys: bool, /** the Hubs page of this device */ pub hubs: bool, /** the Permissions grants page */ pub permissions: bool, /** the pages whose Advanced fold is open (while the app runs) */ pub adv: HashSet<String>,
     /** the rows' scroll: a page opens at its top */ pub scroll: ScrollHandle, /** the hub page last shown (its title), to tell when it changes */ pub shown: String,
@@ -823,7 +825,16 @@ pub fn sync(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let mut want: Vec<Field> = rows.into_iter().flat_map(|r| r.fields).collect();
     if is_open(this) { want.push(editor_field(&this.local)); }
     want.extend(super::bots::form_fields(&this.data)); want.extend(super::swarm::form_fields(&this.data)); want.extend(super::panels::form_fields(&this.data)); want.extend(super::tools::form_fields(&this.data)); want.extend(super::onboard::form_fields(&this.data)); want.extend(super::sidebox::form_fields(&this.data));
-    this.screens.fields.retain(|n, _| want.iter().any(|f| f.name == *n));
+    let owner = (this.hubs.first().map(|h| h.key.clone()).unwrap_or_default(), string(&this.data["bot"], "id"));
+    let same_bot = !owner.1.is_empty() && this.screens.bot_owner == owner;
+    this.screens.bot_owner = owner;
+    this.screens.fields.retain(|n, slot| {
+        // These local fields send only on an explicit press. Generic names such as
+        // hk.name must never carry over to another bot, even on the same tab.
+        if slot.vault && ["bp.", "hk.", "tk.", "sp."].iter().any(|p| n.starts_with(p)) {
+            same_bot && (want.iter().any(|f| f.name == *n) || slot.input.read(cx).content.as_ref() != slot.hub)
+        } else { want.iter().any(|f| f.name == *n) }
+    });
     for f in want {
         if let Some(slot) = this.screens.fields.get_mut(&f.name) {
             if slot.vault || slot.hub == f.value { continue; }
@@ -1549,7 +1560,7 @@ fn row_el_styled(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
             let b2 = b.clone();
             let d = div().id(SharedString::from(format!("set-{i}-{j}"))).px_3().py(px(4.)).text_size(crate::scale::tpx(12.)).border_1().cursor_pointer();
             let d = super::kit::choice(light, d, b.on);
-            d.child(trs(&b.label)).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
+            d.child(super::confirm::label(cx, &b.action, trs(&b.label))).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
         })));
     } else if let Some((is_on, target, extra)) = toggle {
         right = right.child(div().flex().items_center().when(!stack, |d| d.justify_end()).gap_2()
@@ -1724,7 +1735,7 @@ fn chip_el(cx: &mut Context<Backplane>, light: bool, i: usize, j: usize, b: &Btn
     let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(crate::art::probe_rect(n.clone())).child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
     // a copy press is the copy button (screens/copyable.rs): its check, its keyboard, the exact text
     if b.action == "copy" { return super::copyable::chip(d, light, trs(&b.label), format!("set-copy-{i}-{j}"), b.value.clone(), cx).into_any_element() }
-    d.child(trs(&b.label)).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
+    d.child(super::confirm::label(cx, &b.action, trs(&b.label))).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
 }
 
 /// Track MCP OAuth sign-in clicks on this desktop window so 1 click on Sign in / Re-authenticate opens the browser automatically once.
@@ -1751,6 +1762,13 @@ pub fn mcp_oauth_take_open(server_id: &str, attempt_id: &str, auth_url: &str) ->
 
 /// A row's button pressed: the client's own actions here, a vault Save straight to the hub, anything else the view action it names.
 pub fn on_press(this: &mut Backplane, b2: &Btn, cx: &mut Context<Backplane>) {
+    // The hub arms these rows. A second press may arrive even before
+    // the hub has sent the new label back to the window.
+    if matches!(b2.action.as_str(), "key-del" | "mcp-remove") {
+        let last = &mut this.screens.settings_ui.last_remove;
+        if last.as_ref().is_some_and(|(op, id, at)| op == &b2.action && id == &b2.value && super::confirm::early(*at)) { return }
+        *last = Some((b2.action.clone(), b2.value.clone(), std::time::Instant::now()));
+    }
     if b2.action == "mcp-oauth-start" || b2.action == "mcp-oauth-reauth" {
         mcp_oauth_mark_want(&b2.value);
     }
@@ -1807,6 +1825,7 @@ pub fn close(this: &mut Backplane, cx: &mut Context<Backplane>) {
     let hub = this.data["settings"].is_object(); let left = current(this);
     let ui = &mut this.screens.settings_ui; ui.left = left; ui.refused = None; ui.open_local = false; ui.keys = false; ui.accounts = false; ui.hubs = false; ui.permissions = false; ui.pending = None; ui.lit = None; ui.in_flight.clear(); super::dropdown::close(&mut ui.select); end_recording(ui);
     this.screens.acct.menu = false;
+    this.want_focus = true; // (also when the hub never answered: then no picture tells that it is shut)
     if hub { let _ = this.tx.try_send(Command::Action("flag".into(), "settings".into())); }
     cx.notify();
 }
@@ -2557,3 +2576,18 @@ mod tests {    use super::*;
         assert_eq!(slider_at(&sl, SLIDER_W, 0., SLIDER_W), 100);
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+crate::screens::text_bounds::isolated_window!(r154_settings_double, |a, cx, rx| {
+    for op in ["key-del", "mcp-remove"] {
+        let mut b = Btn { label: String::new(), action: op.into(), value: "item".into(), on: false };
+        on_press(a, &b, cx);
+        b.on = true;
+        on_press(a, &b, cx);
+        let mut sent = 0;
+        while let Ok(c) = rx.try_recv() {
+            if matches!(c, Command::Action(ref name, _) if name == op) { sent += 1; }
+        }
+        assert_eq!(sent, 1, "{op}");
+    }
+});

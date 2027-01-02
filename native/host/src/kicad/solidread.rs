@@ -257,6 +257,7 @@ pub fn stage_name(path: &str) -> String {
 fn export(step: bool, bare: bool, full: bool, path: &str, out: &str, cli: &str, tools: &[Mesher], detail: stepglb::Detail, on: Option<&mut dyn FnMut(Streamed)>) -> Ran {
     if is_assembly(path) && cli.is_empty() { return Ran { code: 127, out: "a multi-board assembly needs Backplane-eCAD on this machine: install it in Settings, KiCad".into() } }
     if !step && cli.is_empty() { return Ran { code: 127, out: "KiCad is not installed on this machine (no kicad-cli): get it from kicad.org/download or its package manager".into() } }
+    if let Some(why) = super::deeplayers::args_refused(cli, &[path]) { return Ran { code: 2, out: why } }
     if let Some(d) = std::path::Path::new(out).parent() { let _ = std::fs::create_dir_all(d); }
     let Ok(dir) = stepglb::stage(out, "export-") else { return Ran { code: 3, out: "Unable to create model staging directory".into() } };
     let stage = dir.join(stage_name(path)); let at = stage.to_string_lossy().into_owned();
@@ -436,7 +437,7 @@ mod tests {
         let d = work("mbasm"); std::fs::create_dir(d.join("a")).unwrap();
         std::fs::write(d.join("a/a.kicad_pcb"), "one").unwrap(); std::fs::write(d.join("b.kicad_pcb"), "one").unwrap();
         let p = assembly(&d, &["a/a.kicad_pcb", "b.kicad_pcb", "a\\\\a.kicad_pcb"]);
-        assert_eq!(assembly_boards(&p).len(), if cfg!(windows) { 3 } else { 2 }, "a board placed twice counts once");
+        assert_eq!(assembly_boards(&p).len(), 2, "a board placed twice counts once");
         let was = glb_of(2, &p);
         assert_eq!(was, glb_of(2, &p));
         std::fs::write(d.join("b.kicad_pcb"), "changed").unwrap();

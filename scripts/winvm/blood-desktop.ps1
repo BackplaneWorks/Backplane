@@ -37,6 +37,9 @@ if ($Document -eq 'studio') {
     # Studio creates the pointer targets only when rectangle probes are enabled.
     $env:BACKPLANE_GPUI_RECTS = '1'
     $env:BACKPLANE_STUDIO_TIMING = '1'
+    # The regular 3D view is the default.
+    $env:BACKPLANE_GPUI_LOCAL = "$dir\local.json"
+    '{"board_3d":"sexyrendr"}' | Set-Content -Encoding Ascii $env:BACKPLANE_GPUI_LOCAL
     $env:BACKPLANE_SEXCRANDR_PYTHON = "$PSScriptRoot\python\python.exe"
     if (Test-Path "$PSScriptRoot\models") { $env:KICAD10_3DMODEL_DIR = "$PSScriptRoot\models" }
     if (Test-Path "$PSScriptRoot\vk_swiftshader_icd.json") {

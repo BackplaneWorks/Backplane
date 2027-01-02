@@ -267,6 +267,7 @@ data class DThread(
     val forkOf: String = "", // a fork: the thread it forked from (data/1 `forkOf`); its menu offers Back to the original
     val chipResetAt: Long = 0, // epoch seconds for the percentage in chip
     val ctxPct: Int = -1, // how full its context is, 0..100 (data/1 `ctxPct`, the desktop composer's "ctx N%"); -1 not known
+    val bot: String = "", // the bot whose own thread it is (docs/BOT-THREADS.md); "" for a project's, a chat or a bot's chat
     val suggest: String = "", // the next prompt its agent predicted (data/1 `suggest`), for the empty message box; "" for none
 )
 /** The predicted prompts this phone no longer offers: `by` thread those put away with × or by a message sent (while the hub still says those very words), and
@@ -303,13 +304,18 @@ fun parseMemory(o: JSONObject?) = o?.takeIf { it.has("total") }?.let { DMemory(i
 // the picker under the composer (`thread.picker`): sections the hub lists, drawn in order; a press is `thread.pick`
 data class DChoice(val label: String, val value: String, val on: Boolean, val ok: Boolean, val why: String, val cost: String = "", val note: String = "") // cost: a speed detent's against Normal; note: CLI description (e.g. Codex effort note)
 data class DPickerSection(val title: String, val action: String, val choices: List<DChoice>, val dial: Boolean = false) // dial: the speed dial (issue #1166)
-data class DPicker(val chip: String, val sections: List<DPickerSection>)
+/** favorites: the starred models (`models.favorites`, the same on every machine and client); null from a hub that keeps none */
+data class DPicker(val chip: String, val sections: List<DPickerSection>, val favorites: List<DFavorite>? = null) {
+    /** The approval level in force, in the hub's words ("Full access"); "" when the hub lists none. */
+    val approval: String get() = sections.firstOrNull { it.action == "runtime" }?.choices?.firstOrNull { it.on }?.label ?: ""
+}
 /** What a new thread will run with, chosen before it exists. */
 data class DNewThreadChoice(val provider: String? = null, val model: String? = null, val effort: String? = null, val runtime: String? = null, val speed: String? = null) {
     fun set(action: String, value: String) = when (action) { "provider" -> copy(provider = value, model = "", effort = "", speed = ""); "model" -> copy(model = value); "effort" -> copy(effort = value); "speed" -> copy(speed = value); else -> copy(runtime = value) }
-    fun into(p: JSONObject, skipEmpty: Boolean = false): JSONObject { listOf("provider" to provider, "model" to model, "effort" to effort, "runtime" to runtime, "speed" to speed).forEach { (k, v) -> if (v != null && (v.isNotEmpty() || !skipEmpty)) p.put(k, v) }; return p }
+    /** `skipEmpty` (`thread.create`): what was not picked is not sent and is then the hub's default, as on the desktop. An empty model is a pick too: the picker's "default". */
+    fun into(p: JSONObject, skipEmpty: Boolean = false): JSONObject { listOf("provider" to provider, "model" to model, "effort" to effort, "runtime" to runtime, "speed" to speed).forEach { (k, v) -> if (v != null && (v.isNotEmpty() || !skipEmpty || k == "model")) p.put(k, v) }; return p }
 }
-fun parsePicker(o: JSONObject) = DPicker(o.str("chip"), o.optJSONArray("sections").list { s -> DPickerSection(s.str("title"), s.str("action"), s.optJSONArray("choices").list { c -> DChoice(c.str("label").ifEmpty { c.str("value") }, c.str("value"), c.optBoolean("on"), c.optBoolean("ok", true), c.str("why"), c.str("cost"), c.str("note")) }, s.optBoolean("dial")) })
+fun parsePicker(o: JSONObject) = DPicker(o.str("chip"), o.optJSONArray("sections").list { s -> DPickerSection(s.str("title"), s.str("action"), s.optJSONArray("choices").list { c -> DChoice(c.str("label").ifEmpty { c.str("value") }, c.str("value"), c.optBoolean("on"), c.optBoolean("ok", true), c.str("why"), c.str("cost"), c.str("note")) }, s.optBoolean("dial")) }, o.optJSONArray("favorites")?.let { a -> (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map(::parseFavorite) })
 /** Multi-word case-insensitive filter shared by composer and swarm model pickers (never truncates; normalizes version hyphens and dots with digit boundaries). */
 object ModelFilter {
     private fun isAsciiDigit(c: Char): Boolean = c in '0'..'9'
@@ -410,7 +416,7 @@ fun parseProject(o: JSONObject) = DProject(o.str("id"), o.str("title"), o.str("r
     parseMark(o.optJSONObject("mark")), o.str("also"), o.optJSONArray("newOn").list { DNewOn(it.str("value"), it.str("label"), it.optBoolean("away")) }, o.str("runsOn"), o.str("key"), o.optBoolean("gone"))
 fun parseThread(o: JSONObject) = DThread(
     o.str("id"), o.str("project"), o.str("title"), o.str("state"), o.lng("updatedAt"), o.optBoolean("pinned"), o.optBoolean("settled"), o.optBoolean("archived"),
-    o.str("provider"), o.str("model"), o.str("preview"), o.optInt("waiting", 0), o.str("parent"), o.str("effort"), o.str("runtime"), o.str("chip"), o.lng("settledAt"), o.optBoolean("history"), parseMark(o.optJSONObject("mark")), o.optInt("pinOrder", 0), o.str("status"), o.str("swarm"), parseMemory(o.optJSONObject("memory")), parsePlanMode(o.optJSONObject("planMode")), forkOf = o.str("forkOf"), chipResetAt = o.lng("chipResetAt"), ctxPct = o.optInt("ctxPct", -1), suggest = o.str("suggest"),
+    o.str("provider"), o.str("model"), o.str("preview"), o.optInt("waiting", 0), o.str("parent"), o.str("effort"), o.str("runtime"), o.str("chip"), o.lng("settledAt"), o.optBoolean("history"), parseMark(o.optJSONObject("mark")), o.optInt("pinOrder", 0), o.str("status"), o.str("swarm"), parseMemory(o.optJSONObject("memory")), parsePlanMode(o.optJSONObject("planMode")), forkOf = o.str("forkOf"), chipResetAt = o.lng("chipResetAt"), ctxPct = o.optInt("ctxPct", -1), suggest = o.str("suggest"), bot = o.str("bot"),
 )
 fun parseProjects(a: JSONArray?) = a.list(::parseProject)
 fun parseThreads(a: JSONArray?) = a.list(::parseThread)

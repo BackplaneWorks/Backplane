@@ -577,14 +577,15 @@ fun NoteSectionRow(s: DSection) {
  *  and native Material 3 swipe actions (trailing swipe = Snooze sheet, leading swipe = Settle or Wake). */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, faded: Boolean = false, sectionId: String = "", openThread: (String) -> Unit = {}, onOpenProject: (() -> Unit)? = null, open: (String) -> Unit) {
+fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, faded: Boolean = false, sectionId: String = "", owned: Boolean = false, openThread: (String) -> Unit = {}, onOpenProject: (() -> Unit)? = null, open: (String) -> Unit) {
+    val atRest = owned && r.word == "done"
     var menu by remember { mutableStateOf(false) }
     var snoozeSheet by remember { mutableStateOf(false) }
     var moveSheet by remember { mutableStateOf<DMenuItem?>(null) }
     val acts = if (r.key.isEmpty() && r.swarmRoom == null) DMenuItem.thread(r.menu) else emptyList()
     val need = r.need?.takeIf { r.kind == "swarm" }
-    val pill = remember(r.label, r.tone, r.word, r.want, r.wake, sectionId) {
-        if (r.wake.isNotEmpty()) StatusPillModel(PillKind.SNOOZED, "Snoozed", PillTone.DIM)
+    val pill = remember(r.label, r.tone, r.word, r.want, r.wake, sectionId, atRest) {
+        if (atRest) null else if (r.wake.isNotEmpty()) StatusPillModel(PillKind.SNOOZED, "Snoozed", PillTone.DIM)
         else {
             val base = statusPillOf(r)
             if (base != null && sectionId == "running") base.copy(tone = PillTone.RUN) else base
@@ -595,7 +596,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
     val hasMenu = r.hide.isNotEmpty() || acts.isNotEmpty() || canSwipeEnd || r.wake.isNotEmpty()
 
     val uriHandler = LocalUriHandler.current
-    val timeText = if (r.ago.isNotEmpty()) (if (r.wake.isNotEmpty()) Msg.mobile_snooze_wakes(r.ago) else r.ago) else ""
+    val timeText = if (atRest) "" else if (r.ago.isNotEmpty()) (if (r.wake.isNotEmpty()) Msg.mobile_snooze_wakes(r.ago) else r.ago) else ""
     val showProjLink = showProject && r.kind != "wait" && r.project.isNotEmpty() && onOpenProject != null
     val meta = buildList {
         if (r.kind == "wait") {
@@ -619,15 +620,15 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                             onClick = { if (!r.off) open(if (r.kind == "wait" && r.page.isNotEmpty()) r.page else r.nav) },
                             onLongClick = if (hasMenu) ({ menu = true }) else null,
                         )
-                        .padding(start = indent.dp, end = 12.dp, top = 7.dp, bottom = if (showProjLink) 4.dp else 7.dp)
+                        .padding(start = indent.dp, end = 12.dp, top = if (owned) 10.dp else 7.dp, bottom = if (showProjLink) 4.dp else if (owned) 10.dp else 7.dp)
                         .testTag("home.section.thread.${r.id}"),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = if (owned) Alignment.Top else Alignment.CenterVertically,
                 ) {
                     // On Focus rows, the project's larger badge (or chat icon for Chats) leads; elsewhere, the status glyph leads.
                     val hasProjBadge = r.icon.isNotEmpty() || r.css.isNotEmpty()
                     val hasChatBadge = !hasProjBadge && r.chat && showProject
                     val glyph = r.glyph.ifEmpty { if (r.wake.isNotEmpty() || r.kind == "wait") "clock" else "" }
-                    val hasLeadingMark = hasProjBadge || hasChatBadge || glyph.isNotEmpty()
+                    val hasLeadingMark = hasProjBadge || hasChatBadge || owned || glyph.isNotEmpty()
                     if (hasProjBadge) {
                         if (r.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (dcs.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), r.project.ifEmpty { null }, Modifier.size(20.dp).testTag("home.section.badge.${r.id}"))
                         else Icon(badgeGlyph(r.icon), r.project.ifEmpty { null }, tint = runCatching { Color(android.graphics.Color.parseColor(r.css)) }.getOrDefault(dok), modifier = Modifier.size(20.dp).testTag("home.section.badge.${r.id}"))
@@ -637,8 +638,10 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                         Spacer(Modifier.width(10.dp))
                     } else if (glyph.isNotEmpty()) {
                         val tone = if (r.kind == "wait") "wait" else if (r.wake.isNotEmpty()) "" else if (sectionId == "running") "run" else r.tone
-                        Icon(glyphIcon(glyph), r.tip.ifEmpty { null }, tint = glyphColor(tone), modifier = Modifier.size(16.dp).testTag("home.section.glyph.${r.id}"))
+                        Icon(glyphIcon(glyph), r.tip.ifEmpty { null }, tint = glyphColor(tone), modifier = Modifier.padding(top = if (owned) 3.dp else 0.dp).size(16.dp).testTag("home.section.glyph.${r.id}"))
                         Spacer(Modifier.width(10.dp))
+                    } else if (owned) {
+                        Box(Modifier.padding(top = 3.dp, end = 10.dp).size(16.dp), contentAlignment = Alignment.Center) { if (atRest) Box(Modifier.size(6.dp).background(dok, CircleShape)) }
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         // Line 1: title flush at gutter + right-aligned muted age
@@ -724,7 +727,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                 }
                             }
                         }
-                        if (r.kind != "wait" && sectionId != "running" && r.wake.isEmpty() && r.detail.isNotEmpty()) {
+                        if (!atRest && r.kind != "wait" && sectionId != "running" && r.wake.isEmpty() && r.detail.isNotEmpty()) {
                             Text(
                                 streamed(remember(r.detail) { r.detail.replace(Regex("""\[([^\]\n]+)]\(file://[^)\n]*\)?"""), "$1") }),
                                 color = if (r.word == "needs" || r.word == "failed") dcs.onSurface else dcs.onSurfaceVariant,

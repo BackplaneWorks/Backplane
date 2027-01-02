@@ -911,8 +911,7 @@ struct DataSettingsPageView: View {
             }
         }
 
-        let deletableBots = client.bots.filter { $0.delete }
-        if !deletableBots.isEmpty {
+        if client.bots.contains(where: { $0.delete || !$0.mode.isEmpty }) {
             DSettingsCard(Tr.k("bots.settings.head")) {
                 DSettingsBlockRow(title: nil, highlighted: isLit("bots")) {
                     DataBotsSection(client: client)
@@ -1356,15 +1355,22 @@ struct DataBotsSection: View {
     @Bindable var client: DataClient
     @State private var ask: DBot?
     var body: some View {
-        let bots = client.bots.filter { $0.delete }
+        let bots = client.bots.filter { $0.delete || !$0.mode.isEmpty }
         VStack(alignment: .leading, spacing: 10) {
             ForEach(bots) { b in
                 HStack(spacing: 8) {
                     Text(b.name).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).lineLimit(2)
                     Spacer()
-                    Button(Tr.t("Delete bot"), role: .destructive) { ask = b }
-                        .buttonStyle(DButton(danger: true))
-                        .accessibilityIdentifier("settings.bot.delete.\(b.id)")
+                    if b.delete {
+                        Button(Tr.t("Delete bot"), role: .destructive) { ask = b }
+                            .buttonStyle(DButton(danger: true))
+                            .accessibilityIdentifier("settings.bot.delete.\(b.id)")
+                    }
+                }
+                if !b.mode.isEmpty {
+                    Toggle(isOn: Binding(get: { b.mode == "coordinator" }, set: { on in Task { await client.botMode(b.id, own: on) } })) {
+                        Text(Tr.k("bots.mode.do.own")).dui(13).foregroundStyle(BackplaneDesign.dim)
+                    }.accessibilityIdentifier("settings.bot.mode.\(b.id)")
                 }
                 if b.id != bots.last?.id { DLine() }
             }

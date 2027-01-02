@@ -286,6 +286,7 @@ pub async fn bot_view_from(hub: &Arc<Hub>, bot: &str, tab: &str, now: u64, from:
         let settings = w.settings.clone();
         drop(w);
         v["persona"] = json!(me.persona);
+        v["mode"] = json!(if super::own::coordinates(settings.get(&super::own::mode_key(bot)).as_deref().unwrap_or(""), uber) { "coordinator" } else { "worker" }); // who does its long work (bots/own.rs)
         v["created"] = json!(ago(now, me.created));
         if settings.get("recall.bots").as_deref() == Some("on") {
             let bot_on = settings.get(&format!("recall.bot.{bot}")).as_deref() != Some("off");
@@ -546,7 +547,18 @@ pub async fn directory(hub: &Arc<Hub>) -> serde_json::Value {
         b["mood"] = serde_json::json!(mood); b["note"] = serde_json::json!(note);
     }
     room_projects(hub, &mut rooms);
+    bot_work(hub, &mut bots);
     serde_json::json!({"bots":bots,"rooms":rooms})
+}
+/// Each bot's `work`: its own threads as rows under it, the same the desktop's sidebar lists (present/botwork.rs); null for a bot with none.
+fn bot_work(hub: &Arc<Hub>, bots: &mut [Value]) {
+    let Some(pol) = crate::statehost::policy_for(hub) else { return };
+    let now = crate::hub::now_ms() / 1000;
+    hub.mirrors().shown(|far| pol.with_state(|st| for b in bots.iter_mut() {
+        let (id, name, mark) = (b["id"].as_str().unwrap_or("").to_string(), b["name"].as_str().unwrap_or("").to_string(), b["mark"].clone());
+        let of = if crate::net::far::is(&id) { far.iter().map(|(_, f)| *f).find(|f| f.bots_nav.contains_key(&id)) } else { Some(st) };
+        b["work"] = of.map_or(Value::Null, |s| crate::present::botwork::listed(st, s, now, &id, &name, &mark));
+    }));
 }
 /// Each room's `project`: the one project it belongs to (`State::room_project`), whose sidebar row lists it, "" for a room of no one project.
 /// This hub's state says it of this hub's rooms, a linked machine's mirror of that machine's (the presenter's Crew list reads the same: present/screen.rs `room_rows`).
@@ -566,6 +578,8 @@ pub fn far_rooms(rows: Vec<Value>, here: &std::collections::HashSet<String>) -> 
 /// `delete` says the row offers Delete bot (`bot.delete`): this machine's bots but the uberbot, `ask` its confirm (`delete_ask`); on a room, Delete room (`room.delete`): this machine's rooms
 pub fn rows_of(w: &super::world::World, uber: &str, mark: &Value) -> (Vec<Value>, Vec<Value>) {
     let mut bots: Vec<_> = w.bots.values().filter(|x| !x.deleted).map(|x| (x.created, x.id.clone(), json!({"id":x.id,"name":x.name,"thread":x.thread,"look":x.look,"color":x.color,"uber":!uber.is_empty() && x.id == uber,"mark":mark,"delete":mark.is_null() && x.id != uber}))).collect();
+    // who does its long work (bots/own.rs), for a client that can change it (`bot.mode`): this machine's bots
+    if mark.is_null() { for b in bots.iter_mut() { let c = super::own::coordinates(&w.setting(&super::own::mode_key(&b.1), ""), b.2["uber"] == true); b.2["mode"] = json!(if c { "coordinator" } else { "worker" }); } }
     for b in bots.iter_mut().filter(|b| b.2["delete"] == true) { let n = b.2["name"].as_str().unwrap_or("").to_string(); b.2["ask"] = delete_ask(&n); }
     bots.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut rooms: Vec<_> = w.rooms.values().filter(|x| x.listed() && !x.swarm() && !crate::net::far::local(&x.id).starts_with("dm:")).map(|x| (x.created, x.id.clone(), json!({"id":x.id,"name":x.name,"members":x.members,"mark":mark,"delete":mark.is_null()}))).collect();

@@ -88,13 +88,13 @@ impl TermDir {
                 if valid - off < rec_len { break }
             }
             let term = &buf[off + 1..off + 1 + tlen];
-            if term.len() >= 3 {
-                for w in term.windows(3) {
-                    let tri = [w[0], w[1], w[2]];
-                    let v = tri_blocks.entry(tri).or_default();
-                    if v.last().copied() != Some(block_id) {
-                        v.push(block_id);
-                    }
+            // also as it is typed without accents: the file holds the term itself
+            let bare = if term.is_ascii() { None } else { std::str::from_utf8(term).ok().and_then(|t| match plain(t) { Cow::Owned(p) => Some(p), _ => None }) };
+            for w in term.windows(3).chain(bare.as_deref().unwrap_or("").as_bytes().windows(3)) {
+                let tri = [w[0], w[1], w[2]];
+                let v = tri_blocks.entry(tri).or_default();
+                if v.last().copied() != Some(block_id) {
+                    v.push(block_id);
                 }
             }
             off += rec_len;
@@ -280,8 +280,40 @@ pub fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()).map(|t| t.chars().flat_map(char::to_lowercase).take(TOKEN_MAX).collect())
 }
 
-/// What a query asks of a message: every word in its text, any case.
-pub fn has_all(text_lower: &str, words: &[String]) -> bool { words.iter().all(|w| text_lower.contains(w.as_str())) }
+/// What a query asks of a message: every word in its text, any case. A word typed without accents is also found with them (`resistance`, `résistance`), a
+/// straight apostrophe also as a curly one, and the words of a phrase also over a line's end. A word typed with an accent is only found with it.
+pub fn has_all(text_lower: &str, words: &[String]) -> bool {
+    let mut loose = None;
+    words.iter().all(|w| text_lower.contains(w.as_str()) || {
+        // plain text is what it was; only a phrase can still stand over a line's end in it
+        (!text_lower.is_ascii() || w.contains(' ')) && {
+            let (even, plain) = loose.get_or_insert_with(|| { let e = even(text_lower); let p = plain(&e).into_owned(); (e, p) });
+            even.contains(w.as_str()) || w.is_ascii() && plain.contains(w.as_str())
+        }
+    })
+}
+/// One space for every gap, and straight apostrophes.
+fn even(text: &str) -> String { text.split_whitespace().collect::<Vec<_>>().join(" ").replace(['\u{2018}', '\u{2019}'], "'") }
+/// Whether a letter may be a Latin one with an accent (Latin-1, Latin Extended, and Vietnamese's).
+fn accented(c: char) -> bool { matches!(c, '\u{c0}'..='\u{24f}' | '\u{1e00}'..='\u{1eff}') }
+/// A lower-case letter without its accent, as it is typed on a keyboard that has none.
+pub(crate) fn plain_letter(c: char, to: &mut String) {
+    use unicode_normalization::UnicodeNormalization;
+    if !accented(c) { to.push(c); return }
+    match c { 'ß' => to.push_str("ss"), 'æ' => to.push_str("ae"), 'œ' => to.push_str("oe"), 'ø' => to.push('o'), 'ł' => to.push('l'), 'đ' | 'ð' => to.push('d'), 'þ' => to.push_str("th"), 'ı' => to.push('i'),
+        _ => to.extend(std::iter::once(c).nfd().filter(|c| !matches!(c, '\u{300}'..='\u{36f}'))) }
+}
+/// Lower-case text without accents (itself when it has none).
+fn plain(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() || !text.chars().any(accented) { return Cow::Borrowed(text) }
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() { plain_letter(c, &mut out) }
+    Cow::Owned(out)
+}
+/// Whether an index term holds this part of a query: as it is, or without its accents when the part has none.
+fn term_holds(term: &str, part: &str) -> bool {
+    term.contains(part) || part.is_ascii() && !term.is_ascii() && matches!(plain(term), Cow::Owned(p) if p.contains(part))
+}
 
 fn msg_hash(msg: &str) -> u64 { crate::ckpt::fnv(msg.as_bytes()) }
 
@@ -768,7 +800,7 @@ impl Index {
         for p in parts {
             let mut s = vec![0u64; n.div_ceil(64)];
             for (term, docs) in &self.delta_terms {
-                if term.contains(p.as_str()) {
+                if term_holds(term, &p) {
                     for d in docs { s[*d as usize >> 6] |= 1 << (d & 63) }
                 }
             }
@@ -778,6 +810,7 @@ impl Index {
                 let first = nb[0];
                 let nlen = nb.len();
                 let term_matches = |term: &[u8]| -> bool {
+                    if !term.is_ascii() && p.is_ascii() { return std::str::from_utf8(term).is_ok_and(|t| term_holds(t, &p)) }
                     if term.len() < nlen { return false }
                     let end = term.len() - nlen;
                     let mut pos = 0usize;
@@ -1100,6 +1133,23 @@ mod tests {
         assert_eq!(j.delta_term_count(), 0);
         assert_eq!(ids(&j.query(&s, &w("pinecone"), None, &all, None, 10, true).0), [("t1", "m4"), ("t1", "m1")]);
         assert_eq!(ids(&j.query(&s, &w("rev2"), None, &all, None, 10, true).0), [("t1", "m4")]);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    /// As a person types it from memory, from the lines just said and from the file: no accents, a straight apostrophe, a phrase over a line's end.
+    #[test] fn a_word_without_its_accents_and_a_phrase_are_found() {
+        let (d, s) = rig("plain", &[line("t1", "m1", "user", "Der Überspannungsschutz sitzt hier.", 10), line("t1", "m2", "assistant", "La RÉSISTANCE dépasse; Größe Ångström", 11),
+            line("t2", "m3", "assistant", "It doesn\u{2019}t hold the exact\npurple lattice.", 12), line("t2", "m4", "user", "a uber board, purple and lattice", 13), line("t3", "m5", "user", "日本語のクエリ が", 14)]);
+        let mut i = Index::default(); i.sync(&s); let all = |_: &str| true;
+        for from in ["the lines", "the file"] {
+            let got = |q: &str| { let ws = crate::session::search::words(q); let (hits, _) = i.query(&s, &ws, None, &all, None, 10, true);
+                let (v, _) = verify_candidates(&s, &i.candidate_docs(&ws, None, true), &ws, None, 10); assert_eq!(v, hits, "both ways, {q}"); hits.into_iter().map(|h| h.msg).collect::<Vec<_>>() };
+            assert_eq!(got("uberspannung"), ["m1"], "{from}"); assert_eq!(got("uber"), ["m4", "m1"]); assert_eq!(got("über"), ["m1"], "typed with it, only with it");
+            assert_eq!(got("resistance depasse"), ["m2"]); assert_eq!(got("re depa"), ["m2"]); assert_eq!(got("grosse angstrom"), ["m2"]); assert_eq!(got("groesse"), Vec::<String>::new());
+            assert_eq!(got("doesn't"), ["m3"]); assert_eq!(got("\"exact purple lattice\""), ["m3"]); assert_eq!(got("\"purple lattice\""), ["m3"]); assert_eq!(got("purple lattice"), ["m4", "m3"]);
+            assert_eq!(got("か"), Vec::<String>::new(), "another letter than が"); assert_eq!(got("クエリ"), ["m5"]);
+            if from == "the lines" { assert!(i.flush_to_disk(&s)); i = Index::default(); i.sync(&s); assert!(i.has_disk_base()); }
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

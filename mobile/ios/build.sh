@@ -199,6 +199,9 @@ device)
   echo "iPhone $dev: $app"
   ;;
 archive)
+  # The last common path for direct, automatic, forced, tag and manual uploads.
+  # A partial source staging without the gate must also fail here.
+  sh ../../scripts/mobile/ios-ship-gate.sh
   signing
   auth="-allowProvisioningUpdates -authenticationKeyPath $ASC_KEY_PATH -authenticationKeyID $ASC_KEY_ID -authenticationKeyIssuerID $ASC_ISSUER_ID"
   n=${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}

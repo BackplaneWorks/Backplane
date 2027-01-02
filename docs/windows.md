@@ -1,11 +1,12 @@
 # Windows
 
-The hub (`native/host`, `backplane-hub.exe`) and the GPUI client (`native/gpui`, `backplane-gpui.exe`) build and run on Windows x64. They are proven on GitHub's hosted `windows-latest` runners, not yet on a machine of our own. What has run there is in `docs/e2e/MATRIX.md` (Windows).
+The hub (`native/host`, `backplane-hub.exe`) and the GPUI client (`native/gpui`, `backplane-gpui.exe`) build and run on Windows x64. CI runs them on our own Windows machine (`docs/ci.md`). What has run there is in `docs/e2e/MATRIX.md` (Windows).
 
 ## What runs where
 
-- CI (`.github/workflows/ci.yml`), blocking: `hub windows-latest 1/2` and `2/2` (the hub's tests, less the named skips in `scripts/ci-hub-windows-filter.sh`), `window windows-latest` (the client's tests), `guard windows-latest`, and `windows smoke` (`test/windows/smoke.sh`: a hub on a temp home, the client connected to it on the runner's desktop over WARP, the hub's data drawn, both end cleanly).
+- CI (`.github/workflows/ci.yml`), blocking: `hub windows` (the hub's tests, less the named skips in `scripts/ci-hub-windows-filter.sh`), `window windows` (the client's tests), `guard windows`, and `windows smoke` (`test/windows/smoke.sh`: a hub on a temp home, the client connected to it on the runner's desktop over WARP, the hub's data drawn, both end cleanly).
 - Release (`.github/workflows/release.yml`): `windows-x64` builds on `windows-latest` and ships `backplane-<tag>-windows-x64.zip` (the hub, the client, the guard `backplane.exe`, `bp-sh.exe`, `assets/`, `COMMIT`). Its sha256 is in the signed `manifest.json` with the other archives. The client is a release build: gpui's HLSL shaders are compiled there by the Windows SDK's `fxc.exe`, its manifest by `rc.exe`.
+- `Backplane-Setup.exe` (`deploy/windows/setup.nsi`, NSIS, built by `scripts/windows-setup.sh PKG VERSION OUT` on Windows or Linux) carries the same files as the zip and runs `backplane-gpui.exe --install`, so both installs are the same afterwards. It is in `SHA256SUMS`, not in the signed manifest: the updater takes the zip. The release build installs and uninstalls it on GitHub's runner (`test/windows/setup-smoke.ps1`).
 - `windows-debug` (by hand): chosen hub or client tests on a Windows runner with their output.
 
 ## Needs on the Windows machine

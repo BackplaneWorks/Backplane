@@ -247,6 +247,10 @@ fn tool(e: &Ent) -> bool { !e.msg && crate::model::fold_member(&e.role, &e.akind
 /// A steer's own row (agents/rules.rs `steer_summary`: "Steered: <the message that cut in>"). It is the turn's bookkeeping, not what was said, so it sits in
 /// the run of tool calls around it (or a run of its own), shut until the person opens it (Nov 30: two of them stood whole in Bub's chat and ran off its edge).
 pub(crate) fn is_steer(e: &Ent) -> bool { !e.msg && e.role == "info" && e.akind == "steer" }
+/// A steer's row of a log from before the hub left a private message's words out of it, in a bot's chat: what it says instead.
+pub(crate) fn steer_said<'a>(role: &str, akind: &str, text: &'a str) -> &'a str {
+    if role == "info" && akind == "steer" && text.strip_prefix("Steered: ").is_some_and(|t| bot_private("", "user", t)) { "Steered: the turn starts again" } else { text }
+}
 /// Run.detail: the most of one call's text an open run shows. The log keeps a call's summary (a command, a path, a steer's words), short by its writers'
 /// own cuts; an older or another provider's row may be any size, and a row is laid out whole, so what is past this is counted, not drawn.
 pub const DETAIL_MAX: usize = 4000;
@@ -449,7 +453,7 @@ pub fn bot_private(id: &str, role: &str, text: &str) -> bool {
 /// error is never quiet, nor a commit line that says its push failed. Also the delivery bookkeeping of waiting messages (agents/codex.rs `ride_done`: "Delivered
 /// with a new turn: N waiting message(s)", "Delivered with the steer: …"; Nov 20, a "ride Delivered with a new turn: 41 waiting message(s)" row in Bub's chat).
 pub fn quiet_act(role: &str, akind: &str, text: &str) -> bool {
-    if akind == "ride" && role == "info" { return text.starts_with("Delivered ") }
+    if akind.starts_with("ride") && role == "info" { return text.starts_with("Delivered ") }
     if akind != "git" || role != "info" { return false }
     if snap_line(text).is_some() || text.starts_with("Made this folder a git repository") || text.starts_with("The snapshot of this project is taking more than") { return true }
     (text.starts_with("Committed ") || text.starts_with("Recorded ")) && text.contains(" design file") && !text.contains("not pushed")
@@ -522,55 +526,69 @@ pub fn input_backend(id: &str, role: &str, text: &str) -> bool {
 /// Bot.told: a message the bot speaks to the person from a backend turn: notify_person's (`tell:<id>`) and the private mailroom's tell_person (`tell:<id>`, and
 /// before Nov 11 `tell<digits>`, which the backend filter hid: those tells reached no one's screen). It always shows.
 pub fn told_row(id: &str) -> bool { id.strip_prefix("tell").map_or(false, |r| r.starts_with(':') || r.starts_with(|c: char| c.is_ascii_digit())) }
-/// The backend replies among `rows` (oldest first: (id, is a message, role, text)); `before`: the turn running when the first row was written was a backend one.
-/// A turn is the person's when any of the inputs that started or steered it since the last reply is (several can run as one turn); a reply of `tell:` always shows.
-pub fn backend_replies<'a>(rows: impl IntoIterator<Item = (&'a str, bool, &'a str, &'a str)>, before: bool) -> std::collections::HashSet<String> {
-    let mut out = std::collections::HashSet::new(); let mut t = Turnk { backend: before, fresh: false };
-    for (id, msg, role, text) in rows { if msg && t.step(id, role, text) && role == "assistant" && !told_row(id) { out.insert(id.to_string()); } }
+/// The backend replies among `rows` (oldest first: (id, is a message, role, kind, text)); `before`: the turn running when the first row was written.
+/// Whose a turn is: what the hub wrote on the input (`model::audience`). An older log has only the rows, and there a turn is the person's when any of the inputs that
+/// started or steered it since the last reply is (several can run as one turn). A reply of `tell:` always shows.
+pub fn backend_replies<'a>(rows: impl IntoIterator<Item = (&'a str, bool, &'a str, &'a str, &'a str)>, before: Turnk) -> std::collections::HashSet<String> {
+    let (mut out, mut t) = (std::collections::HashSet::new(), before);
+    for (id, msg, role, akind, text) in rows { if t.step(id, msg, role, akind, text) && msg && role == "assistant" && !told_row(id) { out.insert(id.to_string()); } }
     out
 }
+/// A row as the walk takes it.
+pub fn turn_row(r: &crate::model::Row) -> (&str, bool, &str, &str, &str) { (&r.id, r.kind == "msg", &r.role, &r.akind, &r.text) }
 /// The backend replies among `es` (oldest first, with disambiguated ids),
 /// advancing `Turnk` across the page's lookahead rows (newest first) first so a user or
 /// system message in the 17-row lookahead is never in a blind spot between `backendBefore` and `es`.
 /// Answers also whether the turn after the last of them is a backend one, whose reply will be hidden too.
 fn backend_replies_for_page(rows: &[Value], thread: &str, es: &[Ent], before: bool) -> (std::collections::HashSet<String>, bool) {
-    let mut t = Turnk { backend: before, fresh: false };
+    let mut t = Turnk { backend: before, ..Default::default() };
     for r in rows.iter().rev() {
         if r.get(3).and_then(Value::as_str) != Some(thread) { continue }
-        if r.get(5).and_then(Value::as_str) != Some("msg") { continue }
-        let id = r.get(2).and_then(Value::as_str).unwrap_or("");
-        let role = r.get(6).and_then(Value::as_str).unwrap_or("");
-        let text = r.get(8).and_then(Value::as_str).unwrap_or("");
-        t.step(id, role, text);
+        let cell = |i: usize| r.get(i).and_then(Value::as_str).unwrap_or("");
+        t.step(cell(2), cell(5) == "msg", cell(6), cell(7), cell(8));
     }
     let mut out = std::collections::HashSet::new();
     for e in es {
-        if e.msg && t.step(&e.id, &e.role, &e.text) && e.role == "assistant" && !told_row(&e.id) {
+        if t.step(&e.id, e.msg, &e.role, &e.akind, &e.text) && e.msg && e.role == "assistant" && !told_row(&e.id) {
             out.insert(e.id.clone());
         }
     }
     (out, t.backend)
 }
+/// The bot's replies on a desktop's page, and whether each shows
+#[cfg(test)]
+pub(crate) fn page_shows(page: &Value, thread: &str, before: bool) -> Vec<(String, bool)> {
+    let rows = page["rows"].as_array().unwrap(); let n = (page["pageSize"].as_u64().unwrap() as usize).min(rows.len());
+    let es = page_ents(&rows[..n], thread).unwrap(); let (hidden, _) = backend_replies_for_page(&rows[n..], thread, &es, before);
+    es.iter().filter(|e| e.msg && e.role == "assistant").map(|e| (e.id.clone(), !hidden.contains(&e.id))).collect()
+}
 /// The state of that walk: whether the turn being written is a backend one, and whether a reply came since its last input.
-pub struct Turnk { pub backend: bool, pub fresh: bool }
+/// `join`, right after an unmarked input of Backplane's: whether the turn that ran before it was a backend one. A steer's row behind it says that it joined that turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Turnk { pub backend: bool, pub fresh: bool, pub join: Option<bool> }
 impl Turnk {
     /// Only poll the history read if the first message needs the prior state.
-    pub(crate) async fn first_step(id: &str, role: &str, text: &str, history: impl std::future::Future<Output = Self>) -> Self {
+    pub(crate) async fn first_step(id: &str, role: &str, akind: &str, text: &str, history: impl std::future::Future<Output = Self>) -> Self {
+        if let Some(person) = crate::model::audience(akind) { return Self { backend: !person, ..Self::default() } }
         // A person's input makes both branches of step's backend assignment false.
         if role == "user" && !text.starts_with(CARRY) && !input_backend(id, role, text) {
-            return Self { backend: false, fresh: false };
+            return Self::default();
         }
         let mut prior = history.await;
-        prior.step(id, role, text);
+        prior.step(id, true, role, akind, text);
         prior
     }
 
-    /// one message; answers whether the turn is a backend one after it. The restart's carry (agents::carry_on) starts no turn of its own: it goes on
+    /// one row; answers whether the turn is a backend one after it. What the hub wrote on it goes first: a worker's report that joined the person's turn after the
+    /// bot had said something looks the same here as one that began a turn, and the answer to the person was hidden with it (#3950). The restart's carry (agents::carry_on) starts no turn of its own: it goes on
     /// with the turn the restart cut, so that turn stays whose it was (Dec 2: a person's turn that had already replied once was cut by a restart, and
     /// the carried turn's reply was hidden from Bub's chat as a backend one).
-    pub fn step(&mut self, id: &str, role: &str, text: &str) -> bool {
-        if role == "user" && text.starts_with(CARRY) { self.fresh = false }
-        else if role == "user" || role == "system" { let b = input_backend(id, role, text); self.backend = if self.fresh { b } else { self.backend && b }; self.fresh = false }
+    pub fn step(&mut self, id: &str, msg: bool, role: &str, akind: &str, text: &str) -> bool {
+        let join = self.join.take();
+        if let Some(person) = crate::model::audience(akind) { self.backend = !person; self.fresh = false }
+        else if !msg { if let Some(was) = join.filter(|_| role == "info" && akind == "steer") { self.backend = was } }
+        else if role == "user" && text.starts_with(CARRY) { self.fresh = false }
+        else if role == "user" || role == "system" { let b = input_backend(id, role, text); self.join = b.then_some(self.backend); self.backend = if self.fresh { b } else { self.backend && b }; self.fresh = false }
         else if role == "assistant" { self.fresh = true }
         self.backend
     }
@@ -594,15 +612,15 @@ async fn bot_batch_first_message_matches_step_from_every_state() {
     for (id, role, text, skip) in cases {
         for backend in [false, true] {
             for fresh in [false, true] {
-                let mut old = async { before += 1; Turnk { backend, fresh } }.await;
-                old.step(id, role, text);
+                let mut old = async { before += 1; Turnk { backend, fresh, join: None } }.await;
+                old.step(id, true, role, "", text);
                 let count = after;
-                let history = async { after += 1; Turnk { backend, fresh } };
-                let mut new = Turnk::first_step(id, role, text, history).await;
+                let history = async { after += 1; Turnk { backend, fresh, join: None } };
+                let mut new = Turnk::first_step(id, role, "", text, history).await;
                 assert_eq!(after - count, if skip { 0 } else { 1 }, "{id} {role} {text}");
                 assert_eq!((new.backend, new.fresh), (old.backend, old.fresh));
                 for (id, role, text, _) in cases.into_iter().rev() {
-                    assert_eq!(new.step(id, role, text), old.step(id, role, text));
+                    assert_eq!(new.step(id, true, role, "", text), old.step(id, true, role, "", text));
                     assert_eq!(new.fresh, old.fresh);
                 }
             }
@@ -615,9 +633,49 @@ async fn bot_batch_first_message_matches_step_from_every_state() {
 pub fn last_input_backend(rows: &[crate::model::Row]) -> bool { turn_of(rows).backend }
 /// The walk's state after the newest rows (newest first).
 pub fn turn_of(rows: &[crate::model::Row]) -> Turnk {
-    let mut t = Turnk { backend: false, fresh: true };
-    for r in rows.iter().rev().filter(|r| r.kind == "msg") { t.step(&r.id, &r.role, &r.text); }
+    turn_from(Turnk { fresh: true, ..Default::default() }, rows)
+}
+/// The walk goes on from `t` over the rows since (newest first).
+pub fn turn_from(mut t: Turnk, rows: &[crate::model::Row]) -> Turnk {
+    for (id, msg, role, akind, text) in rows.iter().rev().map(turn_row) { t.step(id, msg, role, akind, text); }
     t
+}
+/// Whether `rows` (newest first) say whose turn follows them, whatever came before: one has it written on it, or is the person's own message, or is another input after a
+/// reply. (An unmarked report with no reply before it may have joined the person's turn.) A restart's carry goes on with what was before it.
+pub fn names_turn(rows: &[crate::model::Row]) -> bool {
+    let (mut said, mut began) = (false, false); // a reply since the last input; an input after one, which began a turn unless a steer's row follows it
+    rows.iter().rev().map(turn_row).any(|(id, msg, role, akind, text)| {
+        if crate::model::audience(akind).is_some() || (std::mem::take(&mut began) && (msg || akind != "steer")) { return true }
+        if !msg { return false } if role == "assistant" { said = true; return false } if role != "user" && role != "system" { return false }
+        let had = std::mem::take(&mut said); if role == "user" && text.starts_with(CARRY) { return false }
+        began = had; !input_backend(id, role, text)
+    })
+}
+/// `turn` at the start of a page, in the one word a desktop gets of it: whether its replies there are backend ones. What the word leaves out (a reply since the last input,
+/// an input just before) counts for the page's first input alone, so with no reply ahead of that, the word is the state after it; the page's own walk then agrees.
+pub fn backend_at(turn: Turnk, thread: &str, page: &[crate::model::Row]) -> bool {
+    let mut rows: Vec<&crate::model::Row> = page.iter().filter(|r| r.thread == thread).collect(); rows.sort_by_key(|r| r.seq);
+    let (mut t, mut input) = (turn, false);
+    for (id, msg, role, akind, text) in rows.into_iter().map(turn_row) {
+        if input && (msg || akind != "steer") { break }
+        if msg && role == "assistant" { break }
+        t.step(id, msg, role, akind, text); if input { break }
+        input = msg || crate::model::audience(akind).is_some();
+    }
+    t.backend
+}
+/// The rows of `thread` older than `from`, newest first, as far back as they name the turn: a turn of a few dozen tool calls is longer than any page, and its reply must
+/// not show for want of the report it began with. `read`: the rows before one, a page of them.
+pub fn back_to_input(thread: &str, mut from: crate::model::Ent, mut read: impl FnMut(crate::model::Ent) -> Vec<crate::model::Row>) -> Vec<crate::model::Row> {
+    let mut out: Vec<crate::model::Row> = vec![];
+    while from.ord > 1 {
+        let mut got = read(from); got.retain(|r| r.seq < from.seq as u64);
+        let Some(oldest) = got.iter().min_by_key(|r| r.seq) else { break };
+        from = crate::model::Ent { seq: oldest.seq as u32, ord: oldest.ord as u32 };
+        got.retain(|r| r.thread == thread); got.sort_by(|a, b| b.seq.cmp(&a.seq)); let named = names_turn(&got); out.append(&mut got);
+        if named { break }
+    }
+    out.sort_by(|a, b| b.seq.cmp(&a.seq)); out
 }
 /// `agent_only`, and in a bot's conversation `bot_private` too
 pub fn hidden(bot: bool, id: &str, role: &str, text: &str) -> bool { agent_only(role, text) || (bot && bot_private(id, role, text)) }
@@ -861,6 +919,21 @@ pub fn term_summary(s: &str) -> (String, u32, u32, String) {
     let (c, r) = (clamp(num(xy.next().unwrap_or("")), 20, 200, 80), clamp(num(xy.next().unwrap_or("")), 3, 60, 24));
     (title, c, r, it.collect::<Vec<_>>().join("\n"))
 }
+// Keep the provider's detail, and leave the event used by retry and account selection alone.
+fn error_hint(kind: &str, text: &str) -> Option<&'static str> {
+    match kind {
+        "exit" if text == "agent exited with code 1" => Some("The agent stopped without giving a reason. Retry after checking that the agent runs in a terminal."),
+        "exit" if text.starts_with("agent exited with code 1: error: unknown option") => Some("The agent rejected a launch option. Check its version and update it if needed."),
+        "result" | "api" if text.starts_with("API Error: 401 OAuth token has expired") => Some("Sign in again under Settings → Accounts on the computer running the agent, then retry."),
+        "result" | "api" if text.starts_with("Invalid API key · Please run /login") => Some("Check the selected account in Settings → Accounts on the computer running the agent."),
+        "result" | "api" if text.starts_with("API Error: 403 Your account is not authorized to use this model")
+            || (text.starts_with("API Error: 404 ") && text.contains("not_found_error") && text.contains("model: ")) =>
+            Some("This model is unavailable to this account. Choose another in the model picker."),
+        "result" | "api" if text.starts_with("API Error: getaddrinfo ENOTFOUND") || text.starts_with("API Error: Connection error. connect ENETUNREACH") =>
+            Some("Check your network connection and the provider address, then retry."),
+        _ => None,
+    }
+}
 /// Mob.act.k for an activity that does not fold: its tone, its name and what it says
 pub(crate) fn plain_act(e: &Ent) -> Value {
     plain_act_with_blocks(e, &|t, _| md_blocks(t))
@@ -877,6 +950,10 @@ fn plain_act_with_blocks(e: &Ent, render_blocks: &dyn Fn(&str, bool) -> Vec<Valu
         }
         return out } }
     let text = if e.akind == "result" && e.text.trim().is_empty() { "The turn ended with an error; the agent gave no reason.".to_string() } else if e.role != THINK && e.text == e.akind { String::new() } else { e.text.clone() };
+    let text = match (e.role.as_str(), error_hint(&e.akind, &text)) {
+        ("error", Some(hint)) => format!("{hint}\n\n{text}"),
+        _ => text,
+    };
     let tone = if e.akind == "restart" { "info restart".to_string() } else { e.role.clone() };
     // a review act's summary is JSON for the fold (files/rv.rs): the row says it in words ("Comment", "src/a.rs:12-14: why?")
     let rv = e.role == crate::files::kicad::review::TONE;
@@ -2363,7 +2440,9 @@ pub(super) fn thread_with_projects(
     let ack_all_at: u64 = st.settings.get(kbuf.as_str()).and_then(|v| v.parse().ok()).unwrap_or(0);
     // `#123` and `OWNER/REPO#123` in the messages' text link to GitHub's issues, in the project's repository on GitHub, or the default one for a project with none and a bot's conversation (md/issues.rs)
     let repo = if bot || is_chat { String::new() } else { st.projects.get(&t.project).and_then(|p| md::issues::repo_of(&crate::mirror::origin_of_root(&p.root))).unwrap_or_default() };
-    let unbound = bot || is_chat || t.project == crate::sidebar::SCRATCH || t.project.is_empty() || st.runs.contains_key(thread);
+    let owner = crate::state::botplace::place_name([st], &t.project); // the bot whose own thread this is (bots/own.rs)
+    let owned = crate::state::botplace::owned(&t.project);
+    let unbound = bot || is_chat || owned || t.project == crate::sidebar::SCRATCH || t.project.is_empty() || st.runs.contains_key(thread);
     let proj_root = if unbound { "" } else { st.projects.get(&t.project).filter(|p| !p.removed).map(|p| p.root.as_str()).unwrap_or("") };
     let mut rel_roots: Vec<&str> = Vec::new();
     if !t.worktree.is_empty() { rel_roots.push(t.worktree.as_str()); }
@@ -2548,6 +2627,7 @@ pub(super) fn thread_with_projects(
         }
         let mut backend = false;
         if bot {
+            for e in es.iter_mut().filter(|e| is_steer(e)) { let said = steer_said(&e.role, &e.akind, &e.text); if said != e.text { e.text = said.into(); } }
             let (hidden, after) = backend_replies_for_page(&rows_slice[page_size..], thread, &es, page["backendBefore"] == true);
             backend = after;
             es.retain(|e| !(e.msg && (bot_private(&e.id, &e.role, &e.text) || hidden.contains(&e.id))));
@@ -2957,7 +3037,7 @@ pub(super) fn thread_with_projects(
     if let Some(ps) = push_summary { o.insert("pushSummary".into(), ps); }
     o.insert("title".into(), json!(t.title));
     // the header's crumb names the project (and opens its page): its raw id and title
-    o.insert("project".into(), json!({"id": t.project, "title": if is_chat { crate::sidebar::CHATS_TITLE } else { st.projects.get(&t.project).map(|p| p.title.as_str()).unwrap_or("") }}));
+    o.insert("project".into(), if let Some(name) = &owner { json!({"id": t.project, "title": name, "bot": crate::state::botplace::owner(&t.project)}) } else { json!({"id": t.project, "title": if is_chat { crate::sidebar::CHATS_TITLE } else { st.projects.get(&t.project).map(|p| p.title.as_str()).unwrap_or("") }}) });
     o.insert("branch".into(), json!(if is_chat { "" } else { t.branch.as_str() }));
     if is_chat {
         o.insert("chat".into(), json!(true));
@@ -3122,6 +3202,27 @@ pub(super) fn thread_with_projects(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_agent_error_points_to_the_next_step_only_on_display() {
+        for (kind, raw, hint) in [
+            ("result", "API Error: getaddrinfo ENOTFOUND api.anthropic.com", "network"),
+            ("result", "API Error: Connection error. connect ENETUNREACH", "network"),
+            ("result", "API Error: 401 OAuth token has expired.", "Settings"),
+            ("result", "Invalid API key · Please run /login", "Settings"),
+            ("result", "API Error: 403 Your account is not authorized to use this model.", "model picker"),
+            ("result", r#"API Error: 404 {"error":{"type":"not_found_error","message":"model: old-v1"}}"#, "model picker"),
+            ("exit", "agent exited with code 1", "Retry"),
+            ("exit", "agent exited with code 1: error: unknown option '--input-format'", "version"),
+        ] {
+            let mut e = Ent { role: "error".into(), akind: kind.into(), id: "e1".into(), msg: false, text: raw.into(), at: 1 };
+            let row = plain_act(&e);
+            let text = row["text"].as_str().unwrap();
+            assert!(text.contains(hint) && text.contains(raw), "{text}");
+            e.role = "info".into();
+            assert_eq!(plain_act(&e)["text"], raw);
+        }
+    }
+
     #[test]
     fn multi_select_redraws_from_the_desktop_lean_state() {
         let mut st = State::new();

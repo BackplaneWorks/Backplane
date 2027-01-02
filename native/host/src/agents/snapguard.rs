@@ -10,7 +10,7 @@
 //!   (`restore_turn`); the state before the restore is kept as a commit too.
 use super::{lines::hub_id, now_s, Agents};
 use crate::files::kicad::canonical as kc;
-use crate::files::{reach, snapshot as sn};
+use crate::files::{others::{self, Back}, reach, snapshot as sn};
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ pub const GIT_MISSING: &str = "Not started: git is not installed on this compute
 #[cfg(test)]
 pub fn is_guard_event(e: &Value) -> bool {
     (e["$"] == "ActivityLogged" && e["kind"] == "git" && e["act"].as_str().is_some_and(|a| a.starts_with("sg")))
-        || (e["$"] == "SettingSet" && e["key"].as_str().is_some_and(|k| k.starts_with("review.ro.") || k.starts_with("restore.ask.")))
+        || (e["$"] == "SettingSet" && e["key"].as_str().is_some_and(|k| k.starts_with("review.ro.") || k.starts_with("restore.ask.") || k.starts_with("git.history.") || k.starts_with("git.confirm.")))
 }
 /// Timeout for the git availability probe before write_guard / turn_guard_start.
 pub const GIT_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -89,6 +89,8 @@ pub struct TurnGuard {
     /// the repository's top and the turn's snapshot ("" when there is none)
     pub top: String, pub turn: u64, pub reference: String,
     pub review: bool, pub wrote: bool,
+    // Only a live turn in this project's own repository can accept a reset.
+    pub(super) history: Option<(String, String, String)>,
 }
 
 /// Whether the next turn is a review: a request for one starts it, and it lasts through the follow-ups until a message asks for a change.
@@ -115,6 +117,12 @@ pub fn restore_command(text: &str) -> Option<u64> {
     if rest.is_empty() { return Some(0) }
     if !rest.starts_with(' ') { return None }
     rest.trim().parse().ok()
+}
+/// `/restore revert-<n>` from the person, also `/restore revert` (Some(0): the last one): the state before one of the thread's reverts.
+pub fn revert_command(text: &str) -> Option<u64> {
+    let rest = text.trim().strip_prefix("/restore ")?.trim().strip_prefix("revert")?;
+    if rest.is_empty() { return Some(0) }
+    rest.strip_prefix(['-', ' '])?.trim().parse().ok().filter(|n| *n > 0)
 }
 
 impl Agents {
@@ -163,7 +171,7 @@ impl Agents {
     ) -> Result<bool, String> {
         if crate::copy::on() || cwd.is_empty() { return Ok(true) }
         // a bot's own thread or a project-free Quick Chat works in its own folder, never blocked for git, never snapshotted
-        { let w = self.world().await; if w.bot_of.contains_key(th) || w.threads.get(th).is_some_and(|t| t.project == crate::sidebar::CHATS) { return Ok(true) } }
+        { let w = self.world().await; if w.bot_of.contains_key(th) || w.threads.get(th).is_some_and(|t| t.project == crate::sidebar::CHATS || crate::bots::own::owned(&t.project)) { return Ok(true) } }
         let git = tokio::select! {
             biased;
             _ = ends.stopped_since(stop_gen) => return Ok(false),
@@ -257,13 +265,17 @@ impl Agents {
         } else { AbortOnDrop(None) };
         let r = self.take_snapshot(th, &root).await;
         drop(_say);
-        if let Some((top, turn, reference)) = r { g = TurnGuard { top, turn, reference, ..g } }
+        if let Some(mut snap) = r {
+            snap.review = review;
+            if !new_turn { snap.history = None }
+            g = snap;
+        }
         g
     }
 
-    /// The folder `root` made a repository if it is in none, and its work tree snapshotted for `th`'s next turn: (top, turn, reference), None when
+    /// The folder `root` made a repository if it is in none, and its work tree snapshotted for `th`'s next turn: a turn guard, None when
     /// there is no repository or no snapshot (said in the thread).
-    async fn take_snapshot(self: &Arc<Self>, th: &str, root: &str) -> Option<(String, u64, String)> {
+    pub(super) async fn take_snapshot(self: &Arc<Self>, th: &str, root: &str) -> Option<TurnGuard> {
         let uh = std::path::PathBuf::from(&self.host.user_home);
         let off = self.off_branch().await;
         let r = root.to_string();
@@ -277,7 +289,33 @@ impl Agents {
         let (t, h) = (top.clone(), th.to_string());
         match reach::apart(&top, move || async move { sn::snapshot_next(&t, &h, |turn| sn::snap_msg(&h, turn, &title, ""), off).await }).await.unwrap_or_else(|s| Err(s.into())) {
             // every turn's snapshot is logged, a quiet line (present::thread::quiet_act): the person's message offers Restore to before this from it
-            Ok(s) => { self.guard_say(th, "info", s.line()).await; Some((top, s.turn, s.reference)) }
+            Ok(s) => {
+                // A bot or reparented thread can work in an unrelated repository.
+                let project = {
+                    let m = self.hub.model().await;
+                    m.threads.get(th).filter(|t| !t.deleted).and_then(|t| m.projects.get(&t.project)
+                        .filter(|p| !p.removed).map(|p| (t.project.clone(), p.root.clone())))
+                };
+                let now = now_s();
+                let mut events = vec![json!({"$":"ActivityLogged","thread":th,"act":hub_id("sg", now, self.seq_n()),"tone":"info","kind":"git","summary":s.line(),"at":now})];
+                let mut guard = TurnGuard { top, turn: s.turn, reference: s.reference, ..Default::default() };
+                if let Some((p, dir)) = project {
+                    use crate::files::{git::dirs_of, history_guard};
+                    if let (Ok(Some(actual)), Ok(Some(owner))) = (dirs_of(&guard.top).await, dirs_of(&dir).await) {
+                        if actual.common == owner.common {
+                            let key = history_guard::history(&p);
+                            let mut known = self.hub.setting(&key).await.unwrap_or_default();
+                            if known.is_empty() {
+                                known = history_guard::remember(&s.history, "");
+                                events.push(history_guard::setting(&key, &known));
+                            }
+                            guard.history = Some((p, dir, known));
+                        }
+                    }
+                }
+                self.commit_events(events).await;
+                Some(guard)
+            }
             Err(e) => { self.guard_say(th, "warn", format!("No snapshot before this turn: {e}")).await; None }
         }
     }
@@ -446,13 +484,18 @@ impl Agents {
         let open: Vec<String> = { let w = self.world().await; w.asks.iter().filter(|(_, a)| a.thread == th && a.tool == tool).map(|(i, _)| i.clone()).collect() };
         for id in open { let now = now_s(); let pend = self.pending_ev(th, 0, &id, now).await; self.commit_events(vec![json!({"$":"AskClosed","id":id,"answer":answer,"at":now}), pend]).await }
     }
+    /// The install did not go through (the password prompt was closed, say): the ask comes back, and its button with it, unless the thread works by now.
+    fn git_again_when_failed(self: &Arc<Self>, th: &str) {
+        let (me, th) = (self.clone(), th.to_string());
+        tokio::spawn(async move { if crate::settings::tools_install::failed("git").await && !me.is_stopped() && !me.world().await.running(&th) { me.git_missing(&th).await } });
+    }
     /// The person answered the Install Git ask.
     pub async fn git_answer(self: &Arc<Self>, ask: &str, th: &str, answer: &str) -> Result<(), String> {
         let now = now_s(); let pend = self.pending_ev(th, 0, ask, now).await;
         self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now}), pend]).await;
         if answer != GIT_YES { return Ok(()) }
         match crate::settings::onboard::install_tool(&self.hub, "git").await {
-            Ok(_) => self.guard_say(th, "info", "Installing Git. Setup's Design tools step shows how it goes; send your message again once it is done.".into()).await,
+            Ok(_) => { self.git_again_when_failed(th); self.guard_say(th, "info", "Installing Git. Setup's Design tools step shows how it goes; send your message again once it is done.".into()).await }
             Err(e) => self.guard_say(th, "error", format!("Git did not start installing: {e}. Install it from https://git-scm.com/downloads, then send your message again.")).await,
         }
         Ok(())
@@ -464,32 +507,86 @@ impl Agents {
         let pend = self.pending_ev(th, 0, ask, now).await;
         self.commit_events(vec![json!({"$":"AskClosed","id":ask,"answer":answer,"at":now}), pend]).await;
         if answer != RESTORE_YES { self.guard_say(th, "info", "Kept this turn's changes. The snapshot from before it stays: /restore brings it back.".into()).await; return Ok(()) }
+        crate::files::history_guard::check(&self.hub, th, None).await?;
         let (top, turn) = at.split_once('\n').map(|(a, b)| (a.to_string(), b.parse().unwrap_or(0))).unwrap_or_default();
         self.restore_turn(th, &top, turn).await.map(|_| ())
     }
     /// `/restore [turn]`: the thread's project back to before that turn (0: its last), said in the thread.
     pub async fn restore_command(self: &Arc<Self>, th: &str, turn: u64) -> Result<(), String> {
+        crate::files::history_guard::check(&self.hub, th, None).await?;
         let cwd = self.world().await.cwd(th);
-        let top = match reach::design_root(&cwd).await { Ok(r) => sn::top_of(&r).await, Err(s) => Err(s) };
+        let root = match reach::design_root(&cwd).await { Ok(r) => r, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
+        let top = match sn::top_of(&root).await { Ok(t) => t, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
+        let Some(top) = top else { self.guard_say(th, "warn", "Nothing to restore: this project is not a git repository yet (its next turn makes it one).".into()).await; return Ok(()) };
+        if let Some(why) = crate::files::strayed(&self.hub, th, &root, &top).await { self.guard_say(th, "warn", format!("Not restored: {why}")).await; return Ok(()) }
         // after a restore that was cut, `/restore` alone only repairs: the last turn's work is not taken away with it
-        let top = match top { Ok(Some(t)) if turn == 0 => { let d = t.clone(); reach::apart(&t, move || async move { sn::is_cut(&d) }).await.map(|cut| Some((t, cut))) } o => o.map(|t| t.map(|t| (t, false))) };
-        let top = match top { Ok(t) => t, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
-        let Some((top, cut)) = top else { self.guard_say(th, "warn", "Nothing to restore: this project is not a git repository yet (its next turn makes it one).".into()).await; return Ok(()) };
-        if cut && !self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") {
-            match sn::put_cut_back(&top).await {
-                Ok(n) => self.guard_say(th, "info", format!("Put back {n} file{} of the restore that was cut in the middle: the project is as it was before it.", if n == 1 { "" } else { "s" })).await,
-                Err(e) => self.guard_say(th, "error", format!("Not put back: {e}.")).await,
+        if turn == 0 && !self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") {
+            let mut cut = vec![];
+            let tops = match self.tops_of(th).await { Ok(t) => t, Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } };
+            for t in tops { let d = t.clone(); match reach::apart(&t, move || async move { sn::is_cut(&d).await }).await {
+                Ok(Ok(true)) => cut.push(t), Ok(Ok(false)) => {}
+                // not known: another folder's last turn is not what the person asks for then
+                Ok(Err(e)) => { self.guard_say(th, "warn", not_seen(&t, &e)).await; return Ok(()) }
+                Err(s) => { self.guard_say(th, "warn", s.to_string()).await; return Ok(()) } } }
+            for t in &cut {
+                match sn::put_cut_back(t).await {
+                    Ok(n) => self.guard_say(th, "info", format!("Put back {n} file{} of the restore that was cut in the middle: {} is as it was before it.", if n == 1 { "" } else { "s" }, if *t == top { "the project" } else { "this thread's worktree" })).await,
+                    Err(e) => self.guard_say(th, "error", format!("Not put back: {e}.")).await,
+                }
             }
-            return Ok(())
+            if !cut.is_empty() { return Ok(()) }
         }
         let turn = if turn == 0 { sn::snaps(&top, th).await.last().map_or(0, |x| x.0) } else { turn };
         if turn == 0 { self.guard_say(th, "warn", "Nothing to restore: this thread has no snapshot yet.".into()).await; return Ok(()) }
         self.restore_turn(th, &top, turn).await.map(|_| ())
     }
+    /// The checkouts a restore or a revert of this thread changes: the one its design is in, and its own folder (a hardware thread's worktree).
+    async fn tops_of(&self, th: &str) -> Result<Vec<String>, String> {
+        let cwd = self.world().await.cwd(th); let mut all = vec![reach::design_root(&cwd).await?]; all.extend(crate::files::root_of(&self.hub, th).await.map(|r| r.to_string_lossy().into_owned()));
+        let mut tops = vec![]; for d in all { match sn::top_of(&d).await? {
+            Some(t) if crate::files::strayed(&self.hub, th, &d, &t).await.is_some() => return Err(not_seen(&d, STRAYED)),
+            Some(t) => if !tops.contains(&t) { tops.push(t) },
+            // a folder that is gone has nothing to put back; one that is there and that git cannot open may have
+            None => match std::fs::symlink_metadata(&d) { Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {} _ => return Err(not_seen(&d, "git cannot open it")) },
+        } }
+        Ok(tops)
+    }
+    /// `/restore revert-<n>` (0: the last): the project as it was before that revert, in the folder the revert changed (files/mod.rs `git.revert`): a
+    /// hardware thread's own worktree, not the main checkout its snapshots are of. When the thread has another folder now, or that one is gone,
+    /// nothing is written anywhere and the thread is told where the state is.
+    pub async fn restore_revert(self: &Arc<Self>, th: &str, n: u64) -> Result<(), String> {
+        crate::files::history_guard::check(&self.hub, th, None).await?;
+        let warn = |m: String| self.guard_say(th, "warn", m);
+        let Some(root) = crate::files::root_of(&self.hub, th).await else { warn(format!("Nothing to restore: {}", crate::files::threadpath::NO_FOLDER)).await; return Ok(()) };
+        let here = match sn::top_of(&root.to_string_lossy()).await { Ok(t) => t, Err(s) => { warn(s.to_string()).await; return Ok(()) } };
+        // (the refs are the repository's: with the thread's folder gone, the project's own has them)
+        let top = if here.is_some() { here.clone() } else {
+            let project = self.world().await.threads.get(th).map(|t| t.project.clone()).unwrap_or_default();
+            match crate::files::root_of(&self.hub, &format!("project-home-{project}")).await { None => None, Some(r) => match sn::top_of(&r.to_string_lossy()).await { Ok(t) => t, Err(s) => { warn(s.to_string()).await; return Ok(()) } } }
+        };
+        let none = || warn(if n == 0 { "Nothing to restore: no revert of this thread has kept anything.".into() } else { format!("Nothing to restore: this thread has no revert-{n}.") });
+        let Some(top) = top else { none().await; return Ok(()) };
+        let last = match sn::last_revert(&top, th).await { Ok(l) => l, Err(e) => { self.guard_say(th, "error", format!("Not restored: {e}")).await; return Ok(()) } };
+        let n = if n == 0 { last } else { n }; if n == 0 || n > last { none().await; return Ok(()) }
+        let r = sn::revert_ref(th, n);
+        let was = match sn::revert_in(&top, &r).await { Ok(w) => w, Err(e) => { self.guard_say(th, "error", format!("Not restored: {e}")).await; return Ok(()) } };
+        let now = match here { None => None, Some(t) => match reach::apart(&t.clone(), move || async move { sn::worktree_name(&t) }).await { Ok(Ok(w)) => Some(w), Ok(Err(e)) => { warn(format!("Not restored: {e}. No file was changed.")).await; return Ok(()) } Err(s) => { warn(s.to_string()).await; return Ok(()) } } };
+        if now.as_ref() != Some(&was) {
+            let name = |w: &str| if w.is_empty() { "the project's main folder".to_string() } else { format!("the worktree {w}") };
+            let now = now.map_or("this thread's folder is not there any more".to_string(), |w| format!("this thread now works in {}", name(&w)));
+            warn(format!("Not restored: revert {n} was in {}, and {now}. No file was changed. What it kept is in git as {r}: `git ls-tree -r --name-only {r}^` lists the files, `git cat-file blob {r}^:<file>` gives one.", name(&was))).await; return Ok(())
+        }
+        // (a revert of main, and the thread's worktree is taken for a part of it)
+        if let Some(why) = crate::files::strayed(&self.hub, th, &root.to_string_lossy(), &top).await { warn(format!("Not restored: {why}")).await; return Ok(()) }
+        let done = self.restore_to(th, &top, Back::Undo(n)).await?;
+        if !done.left.is_empty() { self.guard_say(th, "info", format!("As they were before that revert, the big ones are kept in git: `git cat-file blob {r}^:<file>`.")).await }
+        Ok(())
+    }
     /// `thread.restore {thread, turn, commit}`: a user message's Restore to before this. `turn` 0 (a snapshot line from before it named its turn):
     /// the thread's snapshot whose commit is `commit`.
     pub async fn restore_pressed(self: &Arc<Self>, th: &str, turn: u64, commit: &str) -> Result<(), String> {
         if turn > 0 { return self.restore_command(th, turn).await }
+        crate::files::history_guard::check(&self.hub, th, None).await?;
         let cwd = self.world().await.cwd(th);
         let top = sn::top_of(&reach::design_root(&cwd).await?).await?.ok_or("this project is not a git repository")?;
         let c = commit.trim();
@@ -500,32 +597,45 @@ impl Agents {
     /// Each different folder is asked for itself, so one that does not answer keeps no other's from being said; a few are read at a time.
     pub async fn say_cut_restores(self: &Arc<Self>) {
         if crate::copy::on() { return }
-        let folders: std::collections::HashSet<String> = { let w = self.world().await; w.threads.iter().filter(|(_, t)| !t.archived && !t.deleted).map(|(id, _)| w.cwd(id)).collect() };
+        // each with the threads that work there: a hardware thread has its own worktree beside the main checkout
+        let folders = { let w = self.world().await; let mut f = std::collections::BTreeMap::<String, std::collections::BTreeSet<String>>::new();
+            for (id, t) in w.threads.iter().filter(|(_, t)| !t.archived && !t.deleted) { for d in [w.cwd(id), t.worktree.clone()] { if !d.is_empty() { f.entry(d).or_default().insert(id.clone()); } } } f };
         let (few, mut all) = (Arc::new(tokio::sync::Semaphore::new(8)), tokio::task::JoinSet::new());
-        for dir in folders { let (me, few) = (self.clone(), few.clone()); all.spawn(async move {
+        for (dir, there) in folders { let (me, few) = (self.clone(), few.clone()); all.spawn(async move {
             if reach::ask(&dir).await.is_err() { return }
             let _one = few.acquire_owned().await;
-            let cut = reach::blocking(move || sn::cut_restores(&[kc::design_root(&dir)].into())).await;
-            for (th, n) in cut {
-                if !me.world().await.threads.contains_key(&th) { continue }
+            let cut = reach::blocking(move || sn::cut_restores(&[kc::design_root(&dir), dir].into())).await;
+            for (th, n, top) in cut {
+                // its thread, when `/restore` there reaches this folder; else one that works in it (a worktree made for a fork of that thread)
+                let reaches = match me.tops_of(&th).await { Ok(tops) => reach::blocking(move || tops.iter().any(|t| crate::files::same_folder(t, &top))).await, Err(_) => false };
+                let told = if reaches { Some(th) } else { there.iter().next().cloned() };
+                let Some(th) = told else { continue };
                 me.guard_say(&th, "warn", format!("Backplane was stopped in the middle of a restore: {n} file{} half way. /restore puts {} back as before it.", if n == 1 { " is" } else { "s are" }, if n == 1 { "it" } else { "them" })).await
             }
         }); }
         while all.join_next().await.is_some() {}
     }
-    async fn restore_turn(self: &Arc<Self>, th: &str, top: &str, turn: u64) -> Result<sn::Restored, String> {
+    async fn restore_turn(self: &Arc<Self>, th: &str, top: &str, turn: u64) -> Result<sn::Restored, String> { self.restore_to(th, top, Back::Restore(turn)).await }
+    async fn restore_to(self: &Arc<Self>, th: &str, top: &str, back: Back) -> Result<sn::Restored, String> {
+        let (reference, when) = match back { Back::Undo(n) => (sn::revert_ref(th, n), format!("before revert {n}")), Back::Restore(n) | Back::Revert(n) => (sn::snap_ref(th, n), format!("before turn {n}")) };
         if self.world().await.threads.get(th).is_some_and(|t| t.turn == "running") { let m = "Not restored: the thread's turn is still running. Stop it first, then restore.".to_string(); self.guard_say(th, "warn", m.clone()).await; return Err(m) }
-        let (t, h, off) = (top.to_string(), th.to_string(), self.off_branch().await);
-        let r = reach::apart(top, move || async move { sn::restore(&t, &h, &sn::snap_ref(&h, turn), &format!("{h} to before turn {turn}"), off).await }).await.unwrap_or_else(|s| Err(s.into()));
+        others::before(&self.hub, th, top, back, others::PERSON.try_with(|v| *v).unwrap_or(false)).await?;
+        let (t, h, off, to, what) = (top.to_string(), th.to_string(), self.off_branch().await, reference, format!("{th} to {when}"));
+        let r = reach::apart(top, move || async move { sn::restore(&t, &h, &to, &what, off).await }).await.unwrap_or_else(|s| Err(s.into()));
+        if let Ok(x) = &r { others::after(&self.hub, th, top, back, Some(&x.saved), None); }
         // the next prompt its agent predicted was about the project as it was
         if r.is_ok() { self.restored.lock().unwrap().insert(th.to_string()); self.commit_events(vec![json!({"$":"SettingSet","key":crate::present::suggest::key(th),"value":"","at":now_s()})]).await }
         match &r {
-            Ok(x) => self.guard_say(th, "info", format!("Restored the project to before turn {turn} (snapshot {}){}. The state before the restore is kept as {}.{}", x.to, if x.unsaved.is_empty() { format!(" as {}", x.commit) } else { format!(", but the result could not be snapshotted ({})", x.unsaved) }, x.saved, if x.removed > 0 { format!(" Removed {} file{} added since.", x.removed, if x.removed == 1 { "" } else { "s" }) } else { String::new() } + &x.left_note())).await,
+            Ok(x) => self.guard_say(th, "info", format!("Restored the project to {when} (snapshot {}){}. The state before the restore is kept as {}.{}", x.to, if x.unsaved.is_empty() { format!(" as {}", x.commit) } else { format!(", but the result could not be snapshotted ({})", x.unsaved) }, x.saved, if x.removed > 0 { format!(" Removed {} file{} added since.", x.removed, if x.removed == 1 { "" } else { "s" }) } else { String::new() } + &x.left_note())).await,
             Err(e) => self.guard_say(th, "error", format!("Not restored: {e}")).await,
         }
         r
     }
 }
+
+const STRAYED: &str = "its own .git is gone, and git takes it for a part of another folder";
+/// `/restore` alone stops there: another folder's last turn is not what the person asks for then.
+fn not_seen(at: &str, why: &str) -> String { format!("Not restored: whether a restore was cut in the middle in {at} cannot be seen now ({why}). No file was changed. Send /restore again in a moment, or /restore <turn> for the project before that turn.") }
 
 // A snapshot comparison sees all writers, including KiCad local history restores.
 /// Keep the loss warning and recovery option without attributing the write to a turn.
@@ -541,7 +651,7 @@ pub async fn design_losses(top: &str, reference: &str) -> Vec<String> {
     use crate::files::git;
     let r = git::run_ro(top, &["ls-tree", "-r", "-z", "--name-only", reference]).await;
     let docs: Vec<String> = r.raw().split('\0').filter(|p| kc::is_document(p) && kc::is_design(p)).map(str::to_string).collect();
-    let gd = git::run_ro(top, &["rev-parse", "--absolute-git-dir"]).await.answer().to_string();
+    let gd = git::own_git_dir(top).await.unwrap_or_default();
     let mut out = vec![];
     for d in docs {
         let Some(old) = git::show(&gd, &format!("{reference}:{d}")).await else { continue };

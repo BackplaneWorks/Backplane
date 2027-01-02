@@ -495,9 +495,10 @@ struct DThread: Codable, Equatable, Identifiable, NestedThread {
     var memory: DMemory? // infinite context: how far its memory is written (the hub's bots/recall/progress.rs); nil for a thread without it
     var planMode: DPlanMode? = nil
     var forkOf = ""      // a fork: the thread it forked from (data/1 `forkOf`); its actions offer Back to the original
+    var bot = ""         // the bot whose own thread it is (docs/BOT-THREADS.md); "" for a project's, a chat or a bot's chat
     var ctxPct: Int? = nil   // how full its context is, 0...100 (data/1 `ctxPct`, the desktop composer's "ctx N%"); nil while not known
     var suggest = ""     // the next prompt its agent predicted (data/1 `suggest`), for the empty message box; "" for none
-    enum CodingKeys: String, CodingKey { case id, project, title, state, updatedAt, pinned, pinOrder, settled, settledAt, archived, provider, model, effort, runtime, chip, chipResetAt, preview, waiting, parent, history, status, mark, swarm, memory, planMode, forkOf, ctxPct, suggest }
+    enum CodingKeys: String, CodingKey { case id, project, title, state, updatedAt, pinned, pinOrder, settled, settledAt, archived, provider, model, effort, runtime, chip, chipResetAt, preview, waiting, parent, history, status, mark, swarm, memory, planMode, forkOf, bot, ctxPct, suggest }
     init(id: String, project: String = "", title: String = "", state: String = "idle", updatedAt: Int = 0, pinned: Bool = false, pinOrder: Int = 0, settled: Bool = false, settledAt: Int = 0, archived: Bool = false, provider: String = "", model: String = "", effort: String = "", runtime: String = "", chip: String = "", preview: String = "", waiting: Int = 0, parent: String = "", history: Bool = false, status: String = "", mark: DMark? = nil, swarm: String = "", memory: DMemory? = nil, planMode: DPlanMode? = nil) {
         self.id = id; self.project = project; self.title = title; self.state = state; self.updatedAt = updatedAt
         self.pinned = pinned; self.pinOrder = pinOrder; self.settled = settled; self.settledAt = settledAt; self.archived = archived
@@ -513,7 +514,7 @@ struct DThread: Codable, Equatable, Identifiable, NestedThread {
         provider = c.str(.provider); model = c.str(.model); effort = c.str(.effort); runtime = c.str(.runtime); chip = c.str(.chip); preview = c.str(.preview); waiting = c.int(.waiting); parent = c.str(.parent); history = c.bool(.history); status = c.str(.status); mark = try? c.decode(DMark.self, forKey: .mark); swarm = c.str(.swarm)
         memory = try? c.decode(DMemory.self, forKey: .memory)
         planMode = try? c.decode(DPlanMode.self, forKey: .planMode)
-        forkOf = c.str(.forkOf)
+        forkOf = c.str(.forkOf); bot = c.str(.bot)
         chipResetAt = try? c.decode(Int.self, forKey: .chipResetAt)
         ctxPct = try? c.decode(Int.self, forKey: .ctxPct)
         suggest = c.str(.suggest)
@@ -607,6 +608,14 @@ struct DBotAsk: Codable, Equatable {
                 a.map { $0.body.isEmpty ? "" : Tr.t($0.body) } ?? "", a.map { $0.yes.isEmpty ? nil : Tr.t($0.yes) }.flatMap { $0 } ?? Tr.t("Delete bot"))
     }
 }
+/// The threads a bot owns, as the hub lists them under it (`bots.list` `work`, docs/BOT-THREADS.md): `few` show, `more` on a press; `key` is what its fold is kept by.
+struct DBotWork: Codable, Equatable {
+    var rows: [DSecRow]; var few: Int; var more: Int; var key: String; var folded: Bool; var running: Int; var needs: Int; var failed: Int
+    enum CodingKeys: String, CodingKey { case rows, few, more, key, folded, running, needs, failed }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); rows = (try? c.decode([DSecRow].self, forKey: .rows)) ?? []; few = c.int(.few); more = c.int(.more); key = c.str(.key); folded = c.bool(.folded); running = c.int(.running); needs = c.int(.needs); failed = c.int(.failed) }
+    /// The rows to draw; `all`: "n more" was pressed.
+    func shown(all: Bool) -> [DSecRow] { all ? rows : Array(rows.prefix(few)) }
+}
 struct DBot: Codable, Equatable, Identifiable {
     var id: String; var name: String; var thread: String; var uber: Bool
     var mark: DMark?     // a bot of a linked machine: where it is; nil for this hub's own
@@ -614,9 +623,11 @@ struct DBot: Codable, Equatable, Identifiable {
     var delete: Bool = false // the hub offers Delete bot for it (a bot of this hub that is not the uberbot)
     var look: Int = 0     // its cat (feature cats): the look, 0..72
     var color: String = "" // and its fur, "#rrggbb" or "" for the coat's own
+    var work: DBotWork? // the threads it owns; nil when it has none (or an older hub)
     var ask: DBotAsk? // Delete bot's confirm as the hub words it (the bot by name, what goes with it); nil from an older hub
-    enum CodingKeys: String, CodingKey { case id, name, thread, uber, mark, note, delete, look, color, ask }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); name = c.str(.name); thread = c.str(.thread); uber = c.bool(.uber); mark = try? c.decode(DMark.self, forKey: .mark); note = c.str(.note); delete = c.bool(.delete); look = c.int(.look); color = c.str(.color); ask = try? c.decode(DBotAsk.self, forKey: .ask) }
+    var mode: String = "" // who does its long work: "coordinator" hands it to threads of its own; "" for a linked machine's bot or an older hub
+    enum CodingKeys: String, CodingKey { case id, name, thread, uber, mark, note, delete, look, color, ask, work, mode }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); id = c.str(.id); name = c.str(.name); thread = c.str(.thread); uber = c.bool(.uber); mark = try? c.decode(DMark.self, forKey: .mark); note = c.str(.note); delete = c.bool(.delete); look = c.int(.look); color = c.str(.color); ask = try? c.decode(DBotAsk.self, forKey: .ask); work = try? c.decode(DBotWork.self, forKey: .work); mode = c.str(.mode) }
     /// The open chat `open` after a home move: the same bot's thread on its new home (`<link>~<id>` there, or the plain id back here); nil when it did not move.
     /// `known`: the bot that chat was last seen to be (a move lists it gone for a moment between the old home letting go and the new one showing it).
     static func followed(_ open: String, _ known: DBot?, _ now: [DBot]) -> String? {
@@ -674,8 +685,11 @@ struct DPickerSection: Decodable, Identifiable {
     init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); title = c.str(.title); action = c.str(.action); choices = (try? c.decode([DChoice].self, forKey: .choices)) ?? []; dial = c.bool(.dial) }
 }
 struct DPicker: Decodable { var chip: String; var sections: [DPickerSection]
-    enum CodingKeys: String, CodingKey { case chip, sections }
-    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); chip = c.str(.chip); sections = (try? c.decode([DPickerSection].self, forKey: .sections)) ?? [] } }
+    /// The approval level in force, in the hub's words ("Full access"); "" when the hub lists none.
+    var approval: String { sections.first { $0.action == "runtime" }?.choices.first { $0.on }?.label ?? "" }
+    var favorites: [DFavorite]? // the starred models (`models.favorites`, the same on every machine and client); nil from a hub that keeps none
+    enum CodingKeys: String, CodingKey { case chip, sections, favorites }
+    init(from d: Decoder) throws { let c = try d.container(keyedBy: CodingKeys.self); chip = c.str(.chip); sections = (try? c.decode([DPickerSection].self, forKey: .sections)) ?? []; favorites = try? c.decode([DFavorite].self, forKey: .favorites) } }
 struct DPickerReply: Decodable { var picker: DPicker }
 /// Buy it (feature buy, `thread.buy`): the desktop header's button for a thread, in the hub's words; `order.buy` answers the buy thread made.
 struct DBuy: Decodable, Equatable { var label = ""; var tip = ""
@@ -766,6 +780,8 @@ struct DReviewReply: Decodable { var review: DReviewBar? }
 struct DNewThreadChoice: Equatable {
     var provider: String?; var model: String?; var effort: String?; var runtime: String?; var speed: String?
     var params: [String: Any] { var p: [String: Any] = [:]; if let provider { p["provider"] = provider }; if let model { p["model"] = model }; if let effort { p["effort"] = effort }; if let runtime { p["runtime"] = runtime }; if let speed { p["speed"] = speed }; return p }
+    /// What `thread.create` is told: what was picked, and nothing for the rest, which is then the hub's default as on the desktop. An empty model is a pick too: the picker's "default".
+    var sent: [String: Any] { params.filter { $0.key == "model" || ($0.value as? String)?.isEmpty == false } }
     init() {}
     init(kept p: [String: String]) { provider = p["provider"]; model = p["model"]; effort = p["effort"]; runtime = p["runtime"]; speed = p["speed"] }
     mutating func set(_ action: String, _ value: String) {

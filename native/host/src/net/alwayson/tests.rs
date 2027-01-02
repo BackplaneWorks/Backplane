@@ -260,11 +260,12 @@ async fn a_loopback_only_hub_links_to_a_public_door_and_is_reached_over_its_own_
         p.routes.machines(json!({"self": {"name": "me", "url": format!("http://{host}:{port}"), "domain": ""}, "peers": []}), vec![]);
         p
     }
-    // B: the always-on hub, its door on its loopback; it names itself by an address that is not loopback (0.0.0.0 reaches the door here)
+    // B advertises a test name for the local door. Windows cannot connect to the wildcard address.
+    let door_host = if cfg!(windows) { "localhost." } else { "0.0.0.0" };
     let (b, _hb) = hub_of("ow-b").await;
     let lb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let door = lb.local_addr().unwrap().port();
     tokio::spawn(public::accept(b.clone(), lb));
-    let pb = wire(&b, "0.0.0.0", door).await;
+    let pb = wire(&b, door_host, door).await;
     // A: this computer's hub, on its loopback only
     let (a, _ha) = hub_of("ow-a").await;
     let la = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); let pa_port = la.local_addr().unwrap().port();
@@ -279,7 +280,7 @@ async fn a_loopback_only_hub_links_to_a_public_door_and_is_reached_over_its_own_
     a.register_http(Arc::new(Echo));
     // B makes a code; A pairs through B's door; B approves A's request (its check code matches)
     let code = pb.make_code().await.unwrap()["code"].as_str().unwrap().to_string();
-    let (attempt, check) = pa.pair_with(&a, &format!("http://0.0.0.0:{door}"), &code).await.expect("a loopback-only hub pairs with a hub that takes the reverse link");
+    let (attempt, check) = pa.pair_with(&a, &format!("http://{door_host}:{door}"), &code).await.expect("a loopback-only hub pairs with a hub that takes the reverse link");
     let asked = || pb.page_data()["requests"].as_array().and_then(|rs| rs.iter().find(|r| r["check"] == check.as_str()).and_then(|r| r["id"].as_str().map(str::to_string)));
     assert!(until(|| asked().is_some()).await, "B sees A's request"); let req = asked().unwrap();
     pb.approve(&b, &req).await.unwrap();
@@ -288,7 +289,7 @@ async fn a_loopback_only_hub_links_to_a_public_door_and_is_reached_over_its_own_
     // B keeps A as "over its reverse link", never a loopback address
     let link = pb.table.with(|t| t.live().into_iter().next().map(|x| (x.id, x.url))).expect("B holds the link");
     assert_eq!(link.1, TUNNEL_URL);
-    assert!(pa.table.with(|t| t.live().iter().any(|x| x.url == format!("http://0.0.0.0:{door}"))), "A holds B by its door");
+    assert!(pa.table.with(|t| t.live().iter().any(|x| x.url == format!("http://{door_host}:{door}"))), "A holds B by its door");
     // A polls B; B's signed call to A goes over it
     assert!(until(|| tunnel::ends().live(&link.0)).await, "A polls B over the link it just made");
     let secret = crate::net::botnet::peer_secret(&b.cfg.home, &link.0);

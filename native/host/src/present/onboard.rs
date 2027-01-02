@@ -147,12 +147,11 @@ impl<'a> Ask<'a> {
 
 // ---- the steps ----
 
-/// What setup offers beside its gate, behind "More options": anonymous usage, the data folder, Git where it is missing, tools installed
+/// What setup offers beside its gate, behind "More options": anonymous usage, the data folder, tools installed
 /// somewhere unusual, the 0.14 import, and the organization sign-in.
 fn setup_extras(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud::OrgConfigured) -> Vec<Value> {
     let mut rows = vec![];
     if oc.seat_tier != "bot_only" {
-        if let Some(g) = git_row(f) { rows.push(g); }
         if f.checked && draft(session, "@ob.kicadlocate") != "1" && s(f.info, "kicad.status") != "ok" && !kicad_installing(f.info) {
             rows.push(locate(f.st, session, "obkicad", "Locate KiCad", if f.os == "windows" { "kicad-cli.exe" } else { "kicad-cli" }, "kicad.path", "ob-kicad"));
         }
@@ -642,7 +641,7 @@ fn git_tool_row(f: &Facts) -> (Value, bool) {
     if f.installs["git"]["state"] == "running" { if let Some(p) = f.installs["git"]["progress"].as_f64() { r["progress"] = json!(p); } }
     (r, false)
 }
-/// Git missing (the checks say so) under More options.
+/// Git missing (the checks say so): the first of the tools (onboarding_tools.rs), as no agent starts in a project without it.
 fn git_row(f: &Facts) -> Option<Value> {
     if !f.checked || f.checks["git"] == true || f.checks["git"].is_null() { return None }
     Some(git_tool_row(f).0)

@@ -6,8 +6,15 @@
 #               knows no weights) is weighed by its command line, read from the process that holds the lock, or as the heaviest when that cannot be read.
 #   $d/passed   the one job at work that went before older ones (bq_may_pass)
 #   $d/fit      held while a newcomer looks and takes its slot: two never count the same free memory.
-# A job with nothing beside it always starts. An older cargo-q that comes later does not look: it still starts beside a heavy job.
-# Env: BQ_JOB_MB, BQ_JOB_NAME (what a job says of itself), BQ_FIT_MB (the limit; default the slice's MemoryHigh; 0: do not look), BQ_FILE_MB, BQ_SLICE_DIR.
+# Under that limit a job with nothing beside it always starts. An older cargo-q that comes later does not look: it still starts beside a heavy job.
+# The rest of the machine (bq_machine): a job as heavy as a hub compile (BQ_MB_HUB and up) also waits until MemAvailable covers its weight, what the jobs in the
+# slots have yet to take (their weights less the slice's anon), and BQ_FILE_MB. Never for good: with no job in a slot it starts anyway once BQ_AVAIL_WAIT seconds (600) have passed
+# since it was first held back so, and says it; while it is first in line no later job goes before it. The main builder does not look (everybody waits behind it),
+# nor does a lighter job. It is looked at as a job starts, not after: what other programs take later is not seen. (Jan 1: the machine ran out of memory, the hub stood
+# still for 13 s and the kernel killed a release build of the hub's tests. That one had started 32 minutes before, with about 33 GB available: this rule would have let
+# it start. What was wrong there was its weight, 14,000, which let other builds run beside it.)
+# Env: BQ_JOB_MB, BQ_JOB_NAME (what a job says of itself), BQ_FIT_MB (the limit; default the slice's MemoryHigh; 0: do not look), BQ_FILE_MB, BQ_SLICE_DIR,
+# BQ_AVAIL_WAIT, BQ_MEMINFO (a file to read in place of /proc/meminfo: the tests).
 # Linux with the slice only: elsewhere (the Mac, a Boat box, BQ_NO_SCOPE=1) nothing is weighed.
 #
 # The weights: the most the compilers of one job held (VmHWM), MB, Dec 26, rustc 1.97.1 and 1.100.0, on a desktop with -j 6 to 12.
@@ -15,10 +22,14 @@
 # one). VmHWM counts mapped files too, which the kernel can drop; what it cannot drop (the slice's anon) was 13,542 (empty), 15,182 (main's), 17,010 (older).
 # So 14,000 is the ordinary case, not the worst: two hub compiles never fit, a check, a viewer test or a window build beside one does.
 BQ_MB_HUB_TEST=14000    # native/host, its tests
+# --release, test or not (opt-level 3, thin LTO, 4 codegen units), Jan 1, rustc's VmHWM: 21,637 (killed by the kernel while it still compiled) and 21,618. It may want
+# more: both stood at the MemoryHigh of a build's own scope (35%: 21,299), which slows a compiler down there (9 min of work in 32), so it holds little more than this.
+# Only the tests were measured; the hub itself is taken to need the same. A before/after comparison needs no release build: --profile fast (docs/DEV-PROFILE.md).
+BQ_MB_HUB_RELEASE=22100
 BQ_MB_HUB=13300         # the hub itself: 12,152 and 13,076 (the fast build)
 BQ_MB_HUB_CHECK=6600    # 5,786 to 6,503
 BQ_MB_HUB_CHECK_ALL=16300   # with --all-targets or --tests cargo checks the hub and its tests at once: 6,503 and 9,757
-BQ_MB_WINDOW=3600       # native/gpui: tests 3,230, the fast build 3,518
+BQ_MB_WINDOW=3600       # native/gpui: tests 3,230, the fast build 3,518 (--release, fat LTO: not measured on this desktop, nor the viewer's; they weigh as any other)
 BQ_MB_WINDOW_CHECK=2000 # 1,598
 BQ_MB_VIEWER=6400       # gpui-app, the KiCad viewer: tests 2,555 to 6,322
 BQ_MB_VIEWER_CHECK=2400 # 2,019 to 2,387
@@ -27,7 +38,7 @@ BQ_MB_OTHER=3000        # any other crate (not measured)
 BQ_MB_TESTS=2000        # the compile is over, the tests run (scripts/cargo-q says so)
 # bq_weight DIR COMMAND...: REPLY = "MB words" of a command started in DIR (a cargo-q, a dev-build.sh, or what holds a slot: flock ... cargo-q ...)
 bq_weight() {
-  local dir=$1 a kind= sub= want= crate= all= wt; shift
+  local dir=$1 a kind= sub= want= crate= all= prof= wt; shift
   case "$dir" in */.backplane/worktrees/*) wt=${dir#*/.backplane/worktrees/}; wt=${wt%%/*};; *) wt=${dir##*/};; esac
   case "$dir/" in */native/host/*) crate=hub;; */native/gpui/*) crate=window;; */gpui-app/*) crate=viewer;; esac
   for a in "$@"; do
@@ -35,19 +46,22 @@ bq_weight() {
     case "$want" in
       package) case "$a" in backplane-hub) crate=hub;; backplane-gpui) crate=window;; *) crate=;; esac; want=; continue;;
       manifest) case "$a" in */*) ;; *) a=./$a;; esac; case "$a" in ./Cargo.toml) ;; *host/Cargo.toml) crate=hub;; *gpui/Cargo.toml) crate=window;; *) crate=;; esac; want=; continue;;
+      profile) prof=$a; want=; continue;;
       skip) want=; continue;;
     esac
     case "$a" in
       --) break;;
       -p|--package) want=package;; --package=*) case "$a" in *=backplane-hub) crate=hub;; *=backplane-gpui) crate=window;; *) crate=;; esac;;
       --manifest-path) want=manifest;;
-      -j|--jobs|--features|-F|--target|--target-dir|--profile|--bin|--test|--example|--bench|--config|--color|--message-format) want=skip;;
+      -j|--jobs|--features|-F|--target|--target-dir|--bin|--test|--example|--bench|--config|--color|--message-format) want=skip;;
       --all-targets|--tests) all=1;;
+      --release|-r) prof=release;; --profile) want=profile;; --profile=*) prof=${a#*=};;
       -*|+*|xwin) ;;
       *) [ -n "$sub" ] || sub=$a;;
     esac
   done
   case "$sub" in clippy|doc) kind=${kind:+check};; check) kind=check;; esac
+  case "$sub:$prof" in bench:|*:bench) prof=release;; esac   # (cargo bench takes the release profile's settings)
   case "$kind:$crate:$sub" in
     full:*) REPLY="$BQ_MB_FULL a full build of $wt";;
     check:hub:*) if [ -n "$all" ]; then REPLY=$BQ_MB_HUB_CHECK_ALL; else REPLY=$BQ_MB_HUB_CHECK; fi; REPLY="$REPLY a hub $sub of $wt";;
@@ -55,8 +69,8 @@ bq_weight() {
     check:viewer:*) REPLY="$BQ_MB_VIEWER_CHECK a viewer $sub of $wt";;
     check:*) REPLY="$BQ_MB_OTHER a cargo $sub of $wt";;
     cargo:*:fmt|cargo:*:fetch|cargo:*:metadata|cargo:*:tree|cargo:*:clean) REPLY="500 cargo $sub of $wt";;
-    cargo:hub:test|cargo:hub:bench) REPLY="$BQ_MB_HUB_TEST a hub $sub of $wt";;
-    cargo:hub:*) REPLY="$BQ_MB_HUB a hub $sub of $wt";;
+    cargo:hub:*) if [ "$prof" = release ]; then REPLY="$BQ_MB_HUB_RELEASE a release hub $sub of $wt"
+      else case "$sub" in test|bench) REPLY=$BQ_MB_HUB_TEST;; *) REPLY=$BQ_MB_HUB;; esac; REPLY="$REPLY a hub $sub of $wt"; fi;;
     cargo:window:*) REPLY="$BQ_MB_WINDOW a window $sub of $wt";;
     cargo:viewer:*) REPLY="$BQ_MB_VIEWER a viewer $sub of $wt";;
     cargo:*) REPLY="$BQ_MB_OTHER a cargo $sub of $wt";;
@@ -76,11 +90,11 @@ bq_mem_init() {
   [ "$bw_fit" -gt 0 ] 2> /dev/null || { bw_fit=; return 0; }
   bw_id=$$.$(bq_start $$); bq_weight "$PWD" "$@"; bw_mb=${BQ_JOB_MB:-${REPLY%% *}}; bw_name=${BQ_JOB_NAME:-${REPLY#* }}
 }
-# bq_beside DIR: what runs in the slots: bw_n jobs, bw_used MB (at least what the slice holds now), bw_names, bw_ids (PID.START), bw_out (bq_outside). First what each job wrote down; a slot without
+# bq_beside DIR: what runs in the slots: bw_n jobs, bw_used MB (at least what the slice holds now), bw_more MB they have yet to take, bw_names, bw_ids (PID.START), bw_out (bq_outside). First what each job wrote down; a slot without
 # that is tried, and who holds it is looked up in /proc/locks (which is not read in one step: an entry can be missed while others come and go, so it only names).
 bq_beside() {
   local d=$1 f mb id rest k v REPLY
-  bw_n=0; bw_used=0; bw_names=; bw_ids=; bw_out=
+  bw_n=0; bw_used=0; bw_more=0; bw_names=; bw_ids=; bw_out=
   for f in "$d"/slot.[0-9]*; do
     [ -e "$f" ] || continue
     mb=; if read -r mb id rest 2> /dev/null < "$d/job.${f##*/slot.}"; then
@@ -89,7 +103,8 @@ bq_beside() {
     if [ -z "$mb" ]; then bq_holder "$f" || continue; mb=${REPLY%% *}; rest=${REPLY#* }; else bw_ids="$bw_ids $id"; fi
     bw_n=$((bw_n + 1)); bw_used=$((bw_used + mb)); bq_gb "$mb"; bw_names="${bw_names:+$bw_names and }$rest ($REPLY)"
   done
-  while read -r k v; do [ "$k" = anon ] || continue; v=$((v / 1048576)); [ "$v" -le "$bw_used" ] || bw_used=$v; break; done 2> /dev/null < "$(bq_slice_dir)/memory.stat"
+  bw_more=$bw_used
+  while read -r k v; do [ "$k" = anon ] || continue; v=$((v / 1048576)); bw_more=$((v < bw_used ? bw_used - v : 0)); [ "$v" -le "$bw_used" ] || bw_used=$v; break; done 2> /dev/null < "$(bq_slice_dir)/memory.stat"
 }
 # bq_holder SLOTFILE: REPLY = the weight of a job that wrote none down, by the command line of the process that holds the lock; 1 when the slot is free, or
 # somebody only looks whether it is (flock ... true)
@@ -111,6 +126,17 @@ bq_holder() {
 # bq_fits MB: beside what bq_beside saw
 bq_fits() { [ "$bw_n" = 0 ] || [ $((bw_used + $1 + ${BQ_FILE_MB:-2048})) -le "$bw_fit" ]; }
 bq_short() { local REPLY a; bq_gb "$bw_mb"; a=$REPLY; bq_gb "$bw_fit"; echo "the memory is not free: $bw_name (up to $a) does not fit beside $bw_names under the builds' limit of $REPLY"; }
+# bq_machine: after bq_beside: the machine has the memory too (the rule is in the header). 1: wait (short: why, in words)
+bq_machine() {
+  local k v avail= need REPLY a; [ -z "${BQ_MAIN:-}" ] && [ "$bw_mb" -ge "$BQ_MB_HUB" ] || return 0
+  while read -r k v _; do [ "$k" = MemAvailable: ] && { avail=$((v / 1024)); break; }; done 2> /dev/null < "${BQ_MEMINFO:-/proc/meminfo}"
+  need=$((bw_mb + bw_more + ${BQ_FILE_MB:-2048})); [ -n "$avail" ] && [ "$avail" -lt "$need" ] || return 0
+  bq_gb "$need"; a=$REPLY; bq_gb "$avail"; short="this machine is short of memory: $bw_name needs $a available${bw_names:+ beside $bw_names}, and $REPLY is"
+  [ "$bw_n" = 0 ] || return 1
+  bw_since=${bw_since:-$SECONDS}; [ $((SECONDS - bw_since)) -ge "${BQ_AVAIL_WAIT:-600}" ] || return 1
+  [ -n "$bw_forced" ] || echo "cargo-q: $short: starting all the same after ${BQ_AVAIL_WAIT:-600} s, nothing else builds here" >&2
+  bw_forced=1; short=
+}
 # bq_may_pass DIR NS: this job may go before older ones. The first in line waits for memory only; a later job goes when it fits now AND will fit beside the first
 # too: so the first starts the moment what it waits for ends, whether or not the later one is done. The oldest such job goes, and one at a time ($d/passed: its
 # PID.START): the first never finds both slots taken by later ones. bw_over: it does go before somebody. Decided once more with `fit` held (bq_pass).

@@ -125,7 +125,7 @@ pub fn copy(old: &Path, home: &Path, bots: &[(String, String)], hooks: &[String]
         moved.push((s.to_string_lossy().into_owned(), d.to_string_lossy().into_owned()));
     }
     // account profiles: their folders (stores, session history), then the registry entries for `adopt_accounts`
-    let reg = old.join("providers/accounts-v1");
+    let reg = old.join("providers").join("accounts-v1");
     let index = reg.join("profiles.json");
     let list = match std::fs::read(&index) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
@@ -136,7 +136,7 @@ pub fn copy(old: &Path, home: &Path, bots: &[(String, String)], hooks: &[String]
         r.notes.push(json!({"k":"copy-failed","path":index.to_string_lossy(),"why":why}));
         vec![]
     });
-    let dest = home.join("providers/accounts-v1");
+    let dest = home.join("providers").join("accounts-v1");
     for p in list {
         let id = p["id"].as_str().unwrap_or("").to_string();
         // a profile here already (an earlier import without keys) still gets its missing files when keys come now: its login
@@ -248,7 +248,7 @@ fn a_broken_account_list_is_reported_but_an_absent_one_is_optional() {
     let home = crate::plat::tmp::dir("new-account-list");
     let import = || copy(&old, &home, &[], &[], false, &[]);
     assert!(import().notes.is_empty());
-    let index = old.join("providers/accounts-v1/profiles.json");
+    let index = old.join("providers").join("accounts-v1").join("profiles.json"); // joined as the import does: on Windows that is a backslash
     std::fs::create_dir_all(index.parent().unwrap()).unwrap();
     for broken in [r#"{"profiles":["#, "{}"] {
         std::fs::write(&index, broken).unwrap();

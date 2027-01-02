@@ -35,7 +35,7 @@ impl Agents {
             }
             None => String::new(),
         };
-        (machines, tasks)
+        (machines, crate::files::others::context(&self.hub, th, tasks).await)
     }
 
     pub(super) async fn recall_turn(&self, th: &str, text: &str) -> String {

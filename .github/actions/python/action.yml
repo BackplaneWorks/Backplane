@@ -1,0 +1,24 @@
+name: Python with packages
+description: >-
+  A virtual environment of this job's own on PATH, from the machine's Python, with the packages it needs. Our runners have no writable system Python,
+  and the next job must find nothing this one installed.
+inputs:
+  packages:
+    description: What pip installs, space separated
+    required: true
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        set -euo pipefail
+        py=python3; "$py" -c 1 > /dev/null 2>&1 || py=python   # Windows: python3 may be the Store's stub
+        v="$RUNNER_TEMP/py-$RANDOM"; "$py" -m venv "$v"
+        bin="$v/bin"; [ -d "$bin" ] || bin="$v/Scripts"
+        # shellcheck disable=SC2086  # a list of packages
+        "$bin/python" -m pip install --quiet --disable-pip-version-check $PACKAGES
+        if [ "$RUNNER_OS" = Windows ]; then bin=$(cygpath -w "$bin"); fi
+        echo "$bin" >> "$GITHUB_PATH"
+        "$bin/python" --version

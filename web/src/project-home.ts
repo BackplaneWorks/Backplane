@@ -23,6 +23,7 @@ export interface ProjectHomeCallbacks {
   onOpenThread: (threadId: string) => void;
   /** A board or model row: opens its viewer pane right alongside Project Home. */
   onOpenViewer: (kind: "board" | "mech") => void;
+  onMove?: (project: string) => void;
   onRetry: (projectId: string) => void;
 }
 
@@ -59,6 +60,8 @@ export class ProjectHomeView {
   private topKindEl: HTMLElement;
   private titleEl: HTMLElement;
   private newBtn: HTMLButtonElement;
+  private warning = "";
+  private moveBtn: HTMLButtonElement;
   private newLbl: HTMLElement;
   private threadsEl: HTMLElement;
   private bodyEl: HTMLElement;
@@ -101,7 +104,10 @@ export class ProjectHomeView {
     });
     titleRow.append(this.titleEl);
     if (this.cb.onEditor) titleRow.append(editorButton(() => this.cb.onEditor?.(this.projectId)));
-    titleRow.append(this.newBtn);
+    this.moveBtn = el("button", "bp-btn-ghost", t("web.clone.change.folder", "Change folder"));
+    this.moveBtn.type = "button";
+    this.moveBtn.onclick = () => this.cb.onMove?.(this.projectId);
+    titleRow.append(this.moveBtn, this.newBtn);
     head.append(titleRow);
 
     this.threadsEl = el("div", "bp-home-threads");
@@ -126,7 +132,9 @@ export class ProjectHomeView {
       if (scroller) scroller.scrollTop = 0;
     }
     this.error = "";
+    this.warning = "";
     this.projectId = project.id;
+    this.moveBtn.hidden = !this.cb.onMove || !project.id || project.id.includes("~") || ["scratch", "chats"].includes(project.id);
     this.titleEl.textContent = project.title || project.id;
     this.root.classList.remove("bp-hidden");
     this.render();
@@ -152,12 +160,18 @@ export class ProjectHomeView {
     this.render();
   }
 
+  public showWarning(message: string): void {
+    this.warning = message;
+    this.render();
+  }
+
   public setError(message: string): void {
     this.error = message;
     this.render();
   }
 
   public refreshLocale(): void {
+    this.moveBtn.textContent = t("web.clone.change.folder", "Change folder");
     this.newLbl.textContent = t("thread.new", "New thread");
     if (this.isOpen()) this.render();
   }
@@ -242,6 +256,7 @@ export class ProjectHomeView {
     const frag = document.createDocumentFragment();
     const d = this.data;
 
+    if (this.warning) frag.appendChild(el("div", "bp-home-error", this.warning));
     if (this.error) {
       const box = el("div", "bp-home-error");
       box.setAttribute("data-testid", "project-home-error");

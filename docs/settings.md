@@ -78,7 +78,7 @@ Settings → General → Resume after a memory stop (`halt.resume`, off by defau
 
 Settings → Labs offers **Install** for experimental Backplane-eCAD. Confirm to download it alongside regular Backplane KiCad, the default. When both are installed, **Go back to** the regular version and **Use Backplane-eCAD** switch between them without downloading again. The `kicad.engine` options are `auto` (use Backplane-eCAD when installed), `blood` and `legacy` (regular KiCad).
 
-Backplane-eCAD 18.4 packages target Linux x86_64, Apple Silicon and Windows x86_64 and include ngspice. The install prompt says where results can still differ from KiCad's.
+Backplane-eCAD 18.6 packages target Linux x86_64, Apple Silicon and Windows x86_64 and include ngspice. The install prompt says where results can still differ from KiCad's.
 
 ## Suggest the next prompt
 
@@ -145,10 +145,11 @@ text with a left rule instead of another setting card. On iOS they do not
 create an empty boxed section; both phone clients dim their labels. Existing
 buttons and fields keep their normal treatment throughout Settings.
 
-Voice explains how an empty dictionary and Learned fixes become populated.
-Learned fixes are available now: choosing a suggested correction or using Fix
-after dictation adds one, and confirming the same correction twice lets it
-apply automatically. Existing fixes retain their forget controls.
+Voice shows Dictionary and Learned fixes under Advanced. Dictionary entries are
+added in Settings or via `voice_dictionary_add`. Post-dictation clarification
+prompts ("Fix…" / suggested corrections) are currently disabled in the hub
+(`dictation::CLARIFY_ASK = false`); existing learned fixes still apply
+automatically once confirmed twice and retain their forget controls.
 
 Local model setup shows starting, bytes received (and a percentage when the
 size is known), verification/unpacking, readiness, and errors with a retry.

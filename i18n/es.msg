@@ -461,7 +461,7 @@ settings.voice = Voz
 settings.voice.key = Clave API de OpenAI
 settings.voice.microphone = Micrófono
 settings.voice.dictionary = Diccionario
-settings.voice.dictionary.note = Nombres y términos esperados. Las palabras que aclares tras dictar se añaden aquí.
+settings.voice.dictionary.note = Nombres y términos esperados.
 settings.voice.term = Añadir un término
 settings.voice.pebble = Anillo Pebble: configura su webhook para enviar la grabación; se transcribe aquí con este diccionario.
 settings.restart = Continuar tras un reinicio
@@ -838,7 +838,7 @@ settings.kicad.dismiss = Descartar aviso de KiCad
 settings.key.keep = Conservar esta clave
 settings.key.forget = Olvidar la clave
 settings.voice.default.tip = El micrófono por defecto
-web.settings.voice.dictionary.note = Nombres y términos esperados. Las palabras que aclares tras dictar se añaden aquí. Anillo Pebble: configura su webhook para enviar la grabación.
+web.settings.voice.dictionary.note = Nombres y términos esperados. Anillo Pebble: configura su webhook para enviar la grabación.
 settings.voice.term.add = Añadirlo al diccionario
 settings.voice.term.remove = Sacarlo del diccionario
 settings.keys.forget = Olvidar esta clave
@@ -1435,7 +1435,7 @@ voice.dictate.here = Dictar con el micrófono de este dispositivo
 native.permission.microphone = Backplane graba tu voz mientras dictas en un hilo y la envía a tu ordenador para convertirla en texto.
 
 # Settings status and empty states
-settings.voice.learned.empty = Sin correcciones aprendidas aún. Tras dictar, usa Corregir en una palabra mal oída o acepta una sugerencia. Las correcciones aparecen aquí; tras dos confirmaciones se aplican automáticamente. Puedes olvidar cualquiera aquí.
+settings.voice.learned.empty = Sin correcciones aprendidas aún. Las correcciones guardadas aparecen aquí; tras dos confirmaciones se aplican automáticamente. Puedes olvidar cualquiera aquí.
 settings.voice.dictionary.empty = Sin entradas en el diccionario aún. Añade nombres o términos técnicos abajo para ayudar al dictado a escribirlos bien.
 voice.model.checking = Comprobando el asistente de voz en esta máquina…
 voice.model.check = Comprobar disponibilidad
@@ -2722,6 +2722,12 @@ gpui.picker.speed.normal.only = {model} solo funciona a velocidad Normal
 gpui.picker.favorites = Favoritos
 gpui.picker.favorite.add = Añadir a favoritos
 gpui.picker.favorite.remove = Quitar de favoritos
+model.favorites.none = Aún no hay favoritos: marca modelos en el selector
+model.deck.title = Modelo
+model.deck.now = Ahora
+model.deck.next = Después
+model.deck.count = {n, plural, one {# modelo} other {# modelos}}
+model.deck.busy = Hay un turno en curso. Detenlo antes de cambiar de proveedor.
 gpui.speed.normal = Normal
 gpui.speed.fast = Rápido
 gpui.speed.ultrafast = Ultrarrápido
@@ -3756,7 +3762,7 @@ android.hub.voice.mic.note.default = Una ventana en la propia máquina del hub g
 android.hub.voice.mic.note = Una ventana en la propia máquina del hub graba con su {device}. Los teléfonos y ventanas en otras máquinas graban con el suyo.
 android.hub.voice.engine.pending = En esta máquina está elegido: funciona una vez descargado el modelo local de abajo. Hasta entonces el dictado no inicia.
 android.hub.voice.dict.empty = Sin entradas en el diccionario aún. Uno por línea. KiCad = key cad (un término y cómo suena), jason -> JSON (un reemplazo), !um (una palabra a descartar).
-android.hub.voice.learned.empty = Sin correcciones aprendidas aún. Tras dictar, usa Corregir en una palabra mal oída o acepta una corrección sugerida.
+android.hub.voice.learned.empty = Sin correcciones aprendidas aún.
 android.hub.voice.pebble = Anillo Pebble
 android.hub.voice.pebble.note = Configura su webhook para enviar la grabación; se transcribe aquí con este diccionario.
 android.hub.voice.noaudio.mic = Nada recibido del micrófono aún. ¿Está conectado? Elige otro en Ajustes, Voz.
@@ -5044,7 +5050,7 @@ ios.machine.also = también en {machines}
 ios.voice.mic.note = Una ventana en la propia máquina del hub graba con su micrófono por defecto. Los teléfonos y ventanas en otras máquinas graban con el suyo.
 ios.voice.mic.note.device = Una ventana en la propia máquina del hub graba con su micrófono por defecto ({device}). Los teléfonos y ventanas en otras máquinas graban con el suyo.
 ios.voice.dict.empty = Sin entradas en el diccionario aún. Uno por línea. KiCad = key cad (un término y cómo suena), jason -> JSON (un reemplazo), !um (una palabra a descartar).
-ios.voice.learned.empty = Sin correcciones aprendidas aún. Tras dictar, usa Corregir en una palabra mal oída o acepta una corrección sugerida.
+ios.voice.learned.empty = Sin correcciones aprendidas aún.
 ios.voice.pebble = Anillo Pebble
 ios.voice.pebble.note = Configura su webhook para enviar la grabación; se transcribe aquí con este diccionario.
 ios.devices.add.note = Crea un enlace, un código QR y un código corto para un nuevo dispositivo. Cada uno funciona una vez, durante diez minutos.
@@ -7388,6 +7394,7 @@ cloud.onboard.use.local = Usar local en su lugar
 cloud.onboard.move.uberbot = Mover Uberbot a Cloud Hub
 
 # ---- SexyRendr ----
+sexcrandr.regular = 3D normal
 sexcrandr.realtime = Tiempo real
 sexcrandr.trace = Trazado de caminos
 sexcrandr.exposure = Exposición
@@ -7562,7 +7569,7 @@ settings.row.setup.migration = Configuración y migración
 settings.row.agents.adding.scripted.skills = Agentes que añaden habilidades con scripts
 settings.row.skills.with.scripts.wait.for.your = Las habilidades con scripts esperan tu aprobación salvo que su proyecto las permita.
 settings.row.auto.uses.the.local.model.else = Automático usa el modelo local y, si no, OpenAI.
-settings.row.none.yet.use.fix.on.a = Ninguna todavía. Usa Corregir en una palabra mal entendida.
+settings.row.none.yet.use.fix.on.a = Ninguna todavía.
 settings.row.each.applies.by.itself.once.made = Cada una se aplica sola tras hacerla dos veces.
 settings.row.keeps.this.machine.s.microphone.open = Mantiene abierto el micrófono de esta máquina.
 settings.row.the.microphone.is.closed.meanwhile = Mientras tanto, el micrófono está cerrado.
@@ -7824,10 +7831,28 @@ duo.split.half = Mitad
 duo.viewer.close = Cerrar visor
 viewer.box = Selección por recuadro
 viewer.box.attach = Adjuntar selección
+viewer.box.attached = Añadido al mensaje
 viewer.box.drop = Quitar selección
 viewer.box.ask = ¿Qué debe cambiar aquí?
 viewer.box.none = No hay nada seleccionado
 viewer.box.nopicture = El mensaje ya tiene cuatro imágenes, así que esta quedó fuera
+viewer.mode.select = Seleccionar
+viewer.mode.text = Cuadro de texto
+viewer.mode.more = Más herramientas
+viewer.mode.move.hint = Un dedo mueve la vista · dos dedos amplían
+viewer.mode.turn.hint = Un dedo gira el modelo · dos dedos mueven y amplían
+viewer.mode.select.hint = Arrastra un recuadro o toca una pieza
+viewer.mode.tap.hint = Toca una pieza para ver qué es
+viewer.mode.text.hint = Toca donde va el texto
+viewer.mode.box.hint = Toca o arrastra para dibujar un recuadro
+viewer.mode.arrow.hint = Toca lo que señala la flecha, o arrastra
+viewer.mode.pin.hint = Toca para poner un marcador
+viewer.mode.zone.hint = Traza el contorno de la zona
+viewer.mark.words = Escribe aquí
+viewer.mark.edit = Editar texto
+viewer.mark.smaller = Texto más pequeño
+viewer.mark.larger = Texto más grande
+viewer.mark.clear = Quitar todas las marcas
 viewer.live.edit = Editando
 viewer.live.move = Moviendo
 viewer.live.route = Trazando
@@ -7851,3 +7876,15 @@ gpui.splash.what.s.new = Novedades
 gpui.splash.documentation = Documentación
 gpui.splash.more = Más…
 gpui.splash.getting.started = Primeros pasos
+
+web.bots.more = {n} más
+
+gpui.bots.mode = Navegador, terminal, investigación y CAD
+
+gpui.bots.mode.own = En hilos del bot
+
+gpui.bots.mode.chat = En este chat
+
+bots.mode.do.own = Hacer el trabajo largo en sus propios hilos
+
+bots.mode.do.chat = Hacer el trabajo largo en este chat

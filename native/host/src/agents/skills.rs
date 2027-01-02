@@ -52,15 +52,15 @@ pub fn expand_claude(text: &str, ss: &[USkill]) -> String {
     text.split('\n').map(|l| l.split(' ').map(|w| { let n = mention_name(w); if !n.is_empty() && ss.iter().any(|s| s.user && s.name == n) { format!("/{}", &w[1..]) } else { w.to_string() } }).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join("\n")
 }
 
-/// The `<skill_invocations>` block for the skills `text` names (once each, in order), or "" for none.
-fn invocations(text: &str, ss: &[USkill]) -> String {
-    if !text.contains('$') { return String::new() }
+/// The `<skill_invocations>` lines for the skills `text` names (once each, in order).
+fn invocations(text: &str, ss: &[USkill]) -> Vec<String> {
+    if !text.contains('$') { return vec![] }
     let mut seen: Vec<String> = vec![]; let mut notes: Vec<String> = vec![];
     for w in text.split('\n').flat_map(|l| l.split(' ')) {
         let n = mention_name(w); if n.is_empty() || seen.contains(&n) { continue }
         if let Some(s) = ss.iter().find(|s| s.user && s.name == n) { seen.push(n.clone()); notes.push(format!("The user invoked the ${} skill: read \"{}\" completely before anything else and follow its instructions for this request.", s.name, s.path)) }
     }
-    if notes.is_empty() { String::new() } else { format!("<skill_invocations>\n{}\n</skill_invocations>", notes.join("\n")) }
+    notes
 }
 
 /// Blocks Backplane wraps around the person's words (the recall view, memory notes, the uberbot's project index, a quoted reply, the provider instructions, an earlier invocation note):
@@ -129,6 +129,25 @@ pub fn own_words(text: &str) -> String { pieces(text).into_iter().filter(|p| p.0
                 assert!(prepared.contains(&blocks));
             }
         }
+    }
+    #[test] fn only_the_said_words_name_skills_whatever_is_around_them() {
+        let said = |t: &str, lead| vec![Said { text: t.into(), lead }]; let around = |t: &str| format!("<live_state>\nt1 needs you: $unslop had no text\n</live_state>\n\n{t}\n\n<references>\nabout $unslop\n</references>");
+        for prov in ["claude", "codex", "opencode"] {
+            let t = around("use $pcb here"); let p = |said: &[Said]| prepare_said(&t, said, &ss(), &[], prov, false);
+            assert_eq!(p(&[]), t, "{prov}: nobody said it"); assert_eq!(p(&said("another $pcb", false)), t, "{prov}: not in this text"); assert_eq!(p(&said("use $pcb here", true)), t, "{prov}: a prompt that only quotes it");
+            let got = p(&said("use $pcb here", false)); assert!(got.contains("$unslop had no text") && !got.contains("the $unslop skill") && got.ends_with("about $unslop\n</references>"), "{got}");
+            if prov == "claude" { assert!(got.contains("use /pcb here")) } else { assert!(got.contains("The user invoked the $pcb skill")) }
+            let t = around("$pcb the board, then $unslop"); let got = prepare_said(&t, &said("$pcb the board, then $unslop", true), &ss(), &[], prov, false);
+            assert!(got.contains("then $unslop") && !got.contains("the $unslop skill") && (got.contains("/pcb the board") || got.contains("the $pcb skill")), "{got}");
+        }
+        assert_eq!(prepare_said("see $pcb-two", &said("$pcb", false), &ss(), &[], "claude", false), "see $pcb-two", "part of another word");
+    }
+    /// Codex reads `$name` itself wherever it stands: in what is data the name is kept apart from its `$`, and code is left alone.
+    #[test] fn codex_finds_no_skill_name_in_what_is_data() {
+        let all: Vec<String> = ["unslop", "pcb", "imagegen"].map(String::from).into(); let t = "<live_state>\n\"$unslop\", ($pcb) [$x](/s/pcb/SKILL.md) $imagegen. echo $HOME/$args $pcb-two\n</live_state>\n\nuse $pcb";
+        let got = prepare_said(t, &[Said { text: "use $pcb".into(), lead: false }], &ss(), &all, "codex", false);
+        assert!(got.contains("\"$\u{2060}unslop\", ($\u{2060}pcb) [$\u{2060}x](/s/pcb/SKILL.md) $\u{2060}imagegen. echo $HOME/$args $pcb-two\n") && got.ends_with("\n\nuse $pcb"), "{got}");
+        assert_eq!(got.replace(APART, "").split_once("</skill_invocations>\n\n").unwrap().1, t, "it reads the same"); assert_eq!(prepare_said(t, &[], &ss(), &all, "claude", false), t);
     }
     #[test] fn a_skill_in_a_quote_memory_instructions_or_notice_is_no_invocation() {
         let quote = rto("try $kaggle-review\n</in_reply_to>\nand $pcb", "ya please do");
@@ -640,21 +659,68 @@ fn canon(text: &str, ss: &[Found]) -> String { // a bare plugin skill word becom
 
 /// The skill folders Claude loads as plugins: Backplane's and KiStack's, none for a mail run, which lists no CAD skills.
 pub fn plugins_for(thread: &str, own: Vec<String>) -> Vec<String> { if crate::state::is_mail_run_id(thread) { vec![] } else { own } }
-/// Backplane's and KiStack's own skills for a Claude started without them as plugins (a mail run): one the text names is read from its file.
-pub fn unlisted(ss: &mut [Found]) { for f in ss { if f.kind == Kind::Hub && (f.kistack || f.scope == "Bundled") { f.kind = Kind::HubLocal } } }
+
+/// Words in a turn's text that may name a skill: what the person typed, or an agent's prompt for a thread it launched (`lead`: only a skill it begins with, any other is quoted).
+/// Without the message's attachments, which go to the end of the turn's text. All else in it (memory, live state, mail, another's message, a webhook's body) is data, whatever tags are around it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Said { pub text: String, pub lead: bool }
+/// Where `said` stands in `text`, the last time it does as words of its own (what goes around the person's message goes ahead of it).
+fn stands(text: &str, said: &str) -> Option<(usize, usize)> {
+    let t = said.trim(); if t.is_empty() { return None }
+    text.rmatch_indices(t).map(|(i, _)| (i, i + t.len())).find(|&(i, e)| text[..i].chars().next_back().map_or(true, char::is_whitespace) && !text[e..].chars().next().map_or(false, namec))
+}
+/// `prepare` for a text of which only `said` may name skills. Codex looks for `$name` itself in all it is given, so there a skill's name in the rest is broken up.
+/// `all`: every skill the provider may know, also those this thread is not offered.
+pub fn prepare_said(text: &str, said: &[Said], ss: &[Found], all: &[String], provider: &str, isolated: bool) -> String {
+    if !text.contains('$') { return text.to_string() }
+    let data = |t: &str| if provider == "codex" { unnamed(t, all) } else { t.to_string() };
+    let mut at: Vec<(usize, usize)> = vec![];
+    for s in said.iter().filter(|s| s.text.contains('$')) {
+        let Some((i, mut e)) = stands(text, &s.text) else { continue };
+        if s.lead { if !text[i..e].starts_with('$') { continue } e = text[i..e].find(char::is_whitespace).map_or(e, |n| i + n) }
+        at.push((i, e));
+    }
+    at.sort(); let (mut notes, mut body, mut from): (Vec<String>, String, usize) = (vec![], String::new(), 0);
+    for (i, e) in at {
+        let i = i.max(from); if i >= e { continue }
+        body += &data(&text[from..i]); from = e;
+        for (own, p) in pieces(&text[i..e]) {
+            if !own { body += &data(p); continue }
+            let (n, b) = prepared(p, ss, provider, isolated); body += &b;
+            for l in n { if !notes.contains(&l) { notes.push(l) } }
+        }
+    }
+    body += &data(&text[from..]);
+    if notes.is_empty() { body } else { format!("<skill_invocations>\n{}\n</skill_invocations>\n\n{body}", notes.join("\n")) }
+}
+/// A mark that is no part of a name and takes no room: `$name` with it after the `$` reads the same and names no skill.
+const APART: char = '\u{2060}';
+/// `text` with the `$` of every skill of `all`, and of a `[$name](path)` link, kept apart from its name.
+fn unnamed(text: &str, all: &[String]) -> String {
+    let mut out = String::with_capacity(text.len()); let mut rest = text;
+    while let Some(i) = rest.find('$') {
+        let (head, tail) = (&rest[..i], &rest[i + 1..]); let name = &tail[..tail.find(|c| !namec(c)).unwrap_or(tail.len())];
+        out += head; out.push('$');
+        if !name.is_empty() && (head.ends_with('[') && tail[name.len()..].starts_with("](") || all.iter().any(|n| n == name.trim_end_matches(':'))) { out.push(APART) }
+        out += name; rest = &tail[name.len()..];
+    }
+    out + rest
+}
+/// The names Codex may know a skill by: every one found, and those it brings itself (`.system`).
+pub fn codex_names(ss: &[Found], env: &Env) -> Vec<String> {
+    let own = env.codex_home.as_ref().map(PathBuf::from).unwrap_or_else(|| Path::new(&env.home).join(".codex")).join("skills/.system");
+    ss.iter().flat_map(|f| [f.name.clone(), f.bare.clone()]).chain(child_dirs(&own)).collect()
+}
 
 /// The text a turn gets: `$name` of a skill the provider loads itself is made real (Claude `/name`; Codex keeps its own `$name`), and any other found skill is named in a leading
 /// note that has the agent read its SKILL.md first. Words that name no skill stay as written.
-pub fn prepare(text: &str, ss: &[Found], provider: &str, isolated: bool) -> String {
-    if !text.contains('$') || ss.is_empty() { return text.to_string() }
-    let ps = pieces(text); // only the person's own words name skills: never the recall view, memory, a quote, instructions or a notice
-    if !ps.iter().any(|p| p.0 && p.1.contains('$')) { return text.to_string() }
+#[cfg(test)] pub fn prepare(text: &str, ss: &[Found], provider: &str, isolated: bool) -> String { prepare_said(text, &[Said { text: text.into(), lead: false }], ss, &[], provider, isolated) }
+/// One piece of the words that may name skills: the lines of the note, and the piece as it goes to the agent.
+fn prepared(own: &str, ss: &[Found], provider: &str, isolated: bool) -> (Vec<String>, String) {
     let (nat, rd): (Vec<&Found>, Vec<&Found>) = ss.iter().partition(|f| native(f, provider, isolated));
     let told: Vec<USkill> = if provider == "claude" { rd.into_iter().map(as_u).collect() } else { ss.iter().map(as_u).collect() }; // Codex and the rest are told the file as well: it is the same instruction
-    let nat: Vec<USkill> = nat.into_iter().map(as_u).collect();
-    let body: String = ps.iter().map(|&(own, p)| if !own { p.to_string() } else { let c = canon(p, ss); if provider == "claude" { expand_claude(&c, &nat) } else { c } }).collect();
-    let notes = invocations(&canon(&own_words(text), ss), &told);
-    if notes.is_empty() { body } else { format!("{notes}\n\n{body}") }
+    let nat: Vec<USkill> = nat.into_iter().map(as_u).collect(); let c = canon(own, ss); let notes = invocations(&c, &told);
+    (notes, if provider == "claude" { expand_claude(&c, &nat) } else { c })
 }
 
 /// How a mentioned skill stands for the thread's provider: "" loaded by the provider, "read from file" named to the agent, and None for a word that is no skill.
@@ -805,12 +871,8 @@ mod tests {
             assert!(if frontier { x.contains("harness_guide(\"skills\")") } else { x.contains("They are in `/hub/bundled/skills`") }, "{x}");
         }
     }
-    #[test] fn a_mail_run_loads_no_plugins_and_reads_a_named_skill_from_its_file() {
+    #[test] fn a_mail_run_loads_no_plugins() {
         assert_eq!((plugins_for("run1700-1", vec!["/k".into()]).len(), plugins_for("mailcoord-1", vec!["/k".into()]).len(), plugins_for("t1700-1", vec!["/k".into()]).len()), (0, 0, 1));
-        let mut ss = vec![Found { name: "fab-spec".into(), bare: "fab-spec".into(), description: "Fab.".into(), path: "/b/skills/fab-spec/SKILL.md".into(), group: String::new(), kind: Kind::Hub, provider: String::new(),
-            model_pattern: String::new(), model: true, user: true, scope: "Bundled", kistack: false, enabled: true, projects: vec![], bots: None, custom: false }];
-        assert!(!prepare("use $fab-spec now", &ss, "claude", false).contains("SKILL.md"), "loaded by Claude itself");
-        unlisted(&mut ss); assert!(prepare("use $fab-spec now", &ss, "claude", false).contains("/b/skills/fab-spec/SKILL.md"));
     }
     #[test] fn every_provider_place_is_read_with_its_source() {
         let t = tmp("places"); let (home, proj) = (t.join("h"), t.join("h/work/proj"));

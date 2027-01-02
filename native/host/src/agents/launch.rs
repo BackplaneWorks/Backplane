@@ -89,8 +89,12 @@ impl Agents {
             let proj = if !asked.is_empty() { w.project_find(asked).or_else(|| crate::net::registry::local_id(asked)) } else { c.as_ref().map(|c| c.project.clone()) };
             let proj_name = proj.as_deref().and_then(|p| w.projects.get(p)).map(|p| p.0.clone()).unwrap_or_default();
             (c, proj, proj_name, w.setting("agent.provider").to_string(), w.setting("agent.model").to_string(), asked.trim().eq_ignore_ascii_case("scratch")) };
+        // a bot that names no project (or itself) starts a thread of its own: its place is the bot, its folder the bot's (bots/own.rs)
+        let own = if crate::net::far::is(thread) { None } else { self.own_place(thread, s(a, "project")).await };
+        let (proj, proj_name) = match &own { Some((id, name)) => (Some(crate::bots::own::place(id)), name.clone()), None => (proj, proj_name) };
         if scratch_ok { return fail("Scratch is retired: name a project (machine_list), or ask the uberbot") }
         let Some(proj) = proj.filter(|p| !p.is_empty()) else { return fail("name an existing project (project_list shows them)") };
+        let own_bot = crate::bots::own::owner(&proj);
         // Mcp.launch.parent: a bot works across the person's projects and has no local parent; it hears from what it launched all the same
         let far_by = crate::net::far::is(thread); // a launcher on another machine has no thread here; it hears from what it launched through launch_report
         let as_bot = match self.mailroom() { Some(m) if !far_by => m.reach(thread, "").await == Some(true), _ => false };
@@ -117,10 +121,11 @@ impl Agents {
         let read_only = a.get("read_only").and_then(Value::as_bool).unwrap_or(false);
         let seq = self.seq_n();
         // `_id`: a swarm names its member threads before they start (the room lists them first, so the agent's first tools/list has the room's tools)
-        let given = s(a, "_id"); let th = if !given.is_empty() && given.len() <= 64 && given.starts_with('t') && given[1..].chars().all(|c| c.is_ascii_digit() || c == '-') && !self.world().await.threads.contains_key(given) { given.to_string() } else { hub_id("t", now, seq) };
+        let given = s(a, "_id"); let th = if (2..=64).contains(&given.len()) && given.starts_with('t') && given[1..].chars().all(|c| c.is_ascii_digit() || c == '-') && !self.world().await.threads.contains_key(given) { given.to_string() } else { hub_id("t", now, seq) };
         let title = if s(a, "title").is_empty() { rules::title_of(&prompt) } else { s(a, "title").to_string() };
+        let worktree = match &own_bot { Some(b) => match self.own_folder(b, &th).await { Ok(d) => d, Err(e) => return fail(&e) }, None => String::new() };
         let by = if caller.is_some() || far_by { thread.to_string() } else { String::new() }; // Mcp.launch.go: the launcher, parent or not
-        let mut ev = vec![json!({"$":"ThreadCreated","id":th,"project":proj,"title":title,"env":"local","branch":"","worktree":"","provider":provider,"model":model,"at":now})];
+        let mut ev = vec![json!({"$":"ThreadCreated","id":th,"project":proj,"title":title,"env":"local","branch":"","worktree":worktree,"provider":provider,"model":model,"at":now})];
         ev.extend(self.thread_account(thread, &th, &provider, chosen.as_ref(), now).await);
         if !effort.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort,"at":now})) }
         if !speed.is_empty() { ev.push(json!({"$":"SettingSet","key":format!("speed.{th}"),"value":speed,"at":now})) }
@@ -140,7 +145,26 @@ impl Agents {
         if !effort.is_empty() || model != s(a, "model") && !s(a, "model").is_empty() { v["model"] = json!(model); v["effort"] = json!(effort) } // a loose name: what it was taken as
         if !speed.is_empty() { v["speed"] = json!(speed) }
         if read_only { v["readOnly"] = json!(true) }
+        // a bot's own thread has no project to name: it says whose it is, and its link
+        if let Some(b) = own_bot { v["project"] = json!(""); v["projectName"] = json!(""); v["bot"] = json!(b); v["link"] = json!(format!("backplane://thread/{th}")) }
         (true, v)
+    }
+    /// The bot `thread` works for: its chat, a run of its mail or routines, its back office (id, name).
+    pub(super) async fn bot_for(&self, thread: &str) -> Option<(String, String)> {
+        match self.mailroom() { Some(m) => m.bot_of(thread).await, None => None }
+            .or({ let w = self.world().await; let b = w.bot(thread).to_string(); (!b.is_empty()).then(|| { let n = w.bots.get(&b).map(|x| x.0.clone()).unwrap_or_default(); (b, n) }) })
+    }
+    /// The bot whose own thread a launch by `thread` makes: (id, name). None when it is no bot's, or names something else.
+    pub(super) async fn own_place(&self, thread: &str, asked: &str) -> Option<(String, String)> {
+        let (id, name) = self.bot_for(thread).await?;
+        // a project of the bot's name is that project
+        let is_project = !asked.trim().is_empty() && self.world().await.project_find(asked).is_some();
+        (!is_project && crate::bots::own::means_self(asked, &id, &name)).then_some((id, name))
+    }
+    /// The folder of a bot's own thread, made (bots/own.rs `make`).
+    pub(super) async fn own_folder(&self, bot: &str, th: &str) -> Result<String, String> {
+        let (home, bot, th) = (self.hub.cfg.home.clone(), bot.to_string(), th.to_string());
+        tokio::task::spawn_blocking(move || crate::bots::own::make(&home, &bot, &th)).await.map_err(|e| e.to_string())?.map(|d| d.to_string_lossy().into_owned())
     }
 }
 

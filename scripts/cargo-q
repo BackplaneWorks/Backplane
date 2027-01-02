@@ -1,6 +1,7 @@
 #!/bin/bash
 # cargo-q ARGS...: `cargo ARGS...` queued behind the machine-wide build slots (scripts/lib-buildslot.sh), through the shared compiler cache, with -j sized from free memory.
 #   scripts/cargo-q test --offline          from native/host or native/gpui, in your own worktree, instead of bare cargo
+#   scripts/cargo-q test --locked --offline --check-bins [-- ...]   in native/host, the merge gate's: also `cargo check --bins`, in the same slot (below)
 # Every lane runs its tests and builds this way, so a few heavy builds run at once; when every slot is taken it queues locally, and a test/build/check/clippy/doc goes to a Boat box when main has a reserved slot, after 15 s in the queue or with memory low (scripts/lib-boat.sh, BP_NO_BOAT=1 forces local); the queue is said on stderr. An explicit -j/--jobs is kept.
 HERE=$(cd "$(dirname "$0")" && pwd); . "$HERE/lib-buildslot.sh"
 # a Windows-target command on a Boat box (scripts/windows-check.sh's, offloaded): the box's own llvm-mingw and target (scripts/lib-winmingw.sh)
@@ -30,10 +31,17 @@ if [ "${BP_TEST_REPORT_COMPILER:-}" = 1 ]; then
   . "$HERE/lib-gate-cache.sh"
   if signature=$(gate_compiler); then echo "gate-compiler: $signature" >&2; fi
 fi
+# --check-bins (cargo-q's own, never cargo's): the hub's plain suite, and `cargo check --bins` with the same lock flags: the programs without cfg(test),
+# which no test builds. One job in the line instead of two. Only for that suite: with anything else it is refused, never left out.
+check_bins=; args=("$@")
+for a in "${!args[@]}"; do case "${args[a]}" in --) break;; --check-bins) check_bins=1; unset "args[a]";; esac; done
+if [ -n "$check_bins" ]; then set -- "${args[@]}"; plain=; [[ "$PWD" = */native/host ]] && [ "$1" = test ] && plain=1
+  for a in "${@:2}"; do case "$a" in --) break;; --locked|--offline|--frozen) ;; *) plain=;; esac; done
+  [ -n "$plain" ] || { echo "cargo-q: --check-bins goes only with the plain suite of native/host: test [--locked] [--offline] [--frozen] --check-bins [-- ...]" >&2; exit 2; }; fi
 bq_cc
 [ -n "${CARGO_TARGET_DIR:-}" ] || bp_target_link "$PWD"   # a new worktree's target/ on the data drive (lib-bptmp.sh)
 bp_notmp_target "${CARGO_TARGET_DIR:-}" || exit 1
-j=(); case " $* " in *" -j"*|*" --jobs"*) ;; *) j=(-j "$(bq_jobs)");; esac
+j=(); case "${check_bins:-" $* "}" in *" -j"*|*" --jobs"*) ;; *) j=(-j "$(bq_jobs)");; esac   # (--check-bins has none before --, and what follows is the tests')
 # The slot lock is fd 9 of THIS shell, which stays and waits: cargo and everything it starts (a test's stand-in `sleep`) run with fd 9 closed, so no orphan keeps a slot after the build ends.
 # `test` also gets its own TMPDIR (the tests leak temp dirs made with std::env::temp_dir()), removed when it ends; kept, bounded, when it failed (lib-buildslot.sh bpt_new).
 # `cargo xwin build ...` (the Windows -msvc cross-build, scripts/windows-check.sh): -j goes after the second word
@@ -62,10 +70,13 @@ compiler_killed() { local log=$1 was=($2) now why total
   elif [ "${now[1]:-0}" -gt "${was[1]:-0}" ]; then why="likely out of memory (the kernel's OOM killer ran on this machine during the compile)"
   else why="possibly out of memory (no OOM kill counted)"; fi
   echo "cargo-q: the compiler was killed (SIGKILL), $why, on ${BP_ON_BOAT:+a Boat box with }${total:-?} GiB: this is not a result for the change (no compiler error, no test ran)" >&2; }
-# The hub's integration tests require the normal executable too. Two rustc
-# processes for main.rs at once can exhaust a 16 GiB worker or the shared
-# desktop slice. For a plain suite, build the harness first, as dev-build
-# does. Cargo reuses it in the full invocation, which runs every test once.
+# Two rustc processes for main.rs at once can exhaust a 16 GiB worker or the
+# shared desktop slice. For a plain suite, build the harness first, alone, as
+# dev-build does. Cargo reuses it in the full invocation, which runs every
+# test once. With --check-bins the check of the programs comes between the two:
+# after the harness, so the two compiles never overlap, and before a test runs,
+# while this job still counts with a hub test's whole weight
+# (scripts/lib-buildmem.sh; bq_tests_run lowers it once the tests run).
 # On a small Boat box a run with a filter or `--bin backplane-hub` builds it first
 # too, at the normal -j (a compile with nothing to reuse takes 230-270 s that way,
 # 400-550 s at -j 1). When the compiler was killed there, the harness is compiled
@@ -117,7 +128,7 @@ if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
     # codegen there. Keep the normal job budget for the rest of the suite.
     harness_jobs=${j[1]}; again=
     if [ -n "$small" ]; then again=1; [ "$plain" != 1 ] || harness_jobs=1; fi
-    echo "cargo-q: compiling the hub harness before the integration executable (-j $harness_jobs)" >&2
+    echo "cargo-q: compiling the hub harness first, alone (-j $harness_jobs)" >&2; harness_s=$SECONDS
     while :; do
       oom0=$(oom_counts); rc=0; : > "$t/harness.start"
       run_cargo test -j "$harness_jobs" "${flags[@]}" --no-run --bin backplane-hub > "$t/harness.log" 2>&1 || rc=$?
@@ -134,6 +145,10 @@ if [ "$1" = test ] && [[ "$PWD" = */native/host ]] && [ "${#j[@]}" -gt 0 ]; then
       break
     done
   fi
+fi
+if [ "$rc" = 0 ] && [ -n "$check_bins" ]; then
+  echo "cargo-q: the hub harness took $((SECONDS - harness_s))s; checking the hub's programs without cfg(test) before the tests run" >&2
+  BQ_JOB_FILE= run_cargo check "${j[@]}" "${flags[@]}" --bins || rc=$?   # (no BQ_JOB_FILE: nothing may lower this job's weight yet)
 fi
 [ "$rc" != 0 ] || run_cargo "${@:1:n}" "${j[@]}" "${@:n+1}" || rc=$?
 trap - EXIT INT TERM HUP; bpt_end "$t" "$rc"; exit "$rc"

@@ -334,6 +334,7 @@ impl Proj {
                 let going = x.sched.running_since > 0 && !x.sched.running_editor && x.sched.running_rev == x.sched.disk_rev;
                 if saved && (going || (state_word(x) == "fresh" && !(x.in_editor && x.unsaved))) { continue }
                 x.sched.demand = true;
+                x.deferred.clear(); // why an earlier run waits says nothing of this one: the loop looks at the machine again
                 x.full_next = full;
                 x.saved_next |= saved;
             }
@@ -759,7 +760,9 @@ async fn run(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &'static str, rev
     if waited { publish(hub, pro).await }
     let t0 = now_ms();
     let mut editor = None;
+    let deep = if s == "drc" { refused(hub, &f.pcb).await } else { None };
     let (o, peak) = match &host {
+        _ if deep.is_some() => (deep.map(Err), 0),
         Some(r) => (run_remote(hub, r, pro, f, s, &cancel, full).await, 0),
         None if in_editor => match run_editor(hub, pro, f, s, &cancel, full).await {
             Some((o, unsaved)) => { editor = Some(unsaved); (o, 0) }
@@ -866,10 +869,16 @@ async fn run_cli(hub: &Arc<Hub>, pro: &str, f: &project::Files, s: &str, cancel:
 #[cfg(unix)] fn killed(st: &std::process::ExitStatus) -> bool { use std::os::unix::process::ExitStatusExt; st.signal() == Some(9) }
 #[cfg(not(unix))] fn killed(_: &std::process::ExitStatus) -> bool { false }
 
+/// Why the KiCad here does not check the board at `path` (a board with more copper layers than it knows); None for any other document.
+pub async fn refused(hub: &Arc<Hub>, path: &str) -> Option<String> {
+    if !super::deeplayers::is_board(path) { return None }
+    let (cli, path) = (ipc::runtime(hub).await.cli.clone(), PathBuf::from(path));
+    tokio::task::spawn_blocking(move || super::deeplayers::board_refused(&cli, &path)).await.ok().flatten()
+}
 /// KiCad's check of one saved document as kicad-cli reports it (JSON): DRC of a board, ERC of a schematic. For `kicad_edit`, which says
 /// what an edit added to it (kedit::check_delta). None: no kicad-cli, or no report within 90 s.
 pub async fn report_of(hub: &Arc<Hub>, path: &str) -> Option<Value> {
-    let rt = ipc::runtime(hub).await; if rt.cli.is_empty() { return None }
+    let rt = ipc::runtime(hub).await; if rt.cli.is_empty() || refused(hub, path).await.is_some() { return None }
     let board = path.ends_with(".kicad_pcb"); let dir = made_cache_dir(hub).await;
     let out = dir.join(format!("edit-{}-{}.json", std::process::id(), ks::digest(&format!("{path}{:?}", std::time::Instant::now()))));
     let target = if board { path.to_string() } else { root_sch(path) };

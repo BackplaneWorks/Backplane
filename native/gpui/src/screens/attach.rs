@@ -6,7 +6,7 @@ use super::{composer::ComposerEvent, image_tokens::{Batch, Going, Receipts}, ima
 use crate::{hub::Command, string, theme, Backplane};
 use gpui::{prelude::*, *};
 use serde_json::{json, Value};
-use std::{collections::VecDeque, io::{Read, Write}, path::{Path, PathBuf}, sync::{atomic::{AtomicU64, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::Duration};
+use std::{collections::VecDeque, io::{Read, Write}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}, mpsc, Arc, Mutex}, time::Duration};
 use tokio::sync::mpsc::Sender;
 
 #[derive(Clone)]
@@ -85,8 +85,25 @@ const PREVIEW_MAX: u64 = 64 << 20;
 /// Only report failures on the originating thread.
 pub type Current = Arc<Mutex<String>>;
 
+/// Files that did not get to the hub, each as a line for the person, under its thread: said once that thread is on show (glue.rs `say_lost`).
+pub type Lost = Arc<Mutex<Vec<(String, String)>>>;
+/// The hub's own sentences (host files/attach.rs): in English, as it answers them, until the catalog has them.
+const IMAGES_HERE: &str = "Images go to threads on this machine only."; // i18n-ok: drawn through trs by `elsewhere`
+const FILES_HERE: &str = "Files go to threads on this machine only."; // i18n-ok: drawn through trs by `elsewhere`
+/// Why `thread` takes no files: it is on a linked machine, and they stay on this one. (A room's pictures are carried there.)
+pub fn elsewhere(thread: &str, pictures: bool) -> Option<String> {
+    let thread = raw_id(thread);
+    (thread.contains('~') && !thread.starts_with("room:"))
+        .then(|| crate::i18n::trs(if pictures { IMAGES_HERE } else { FILES_HERE }))
+}
+/// The hub's reason, in the person's language where it has a name.
+fn why(answer: &Value) -> String {
+    let named = answer["uiError"].as_str().filter(|id| id.starts_with("upload.")).map(|id| (id, crate::i18n::tf(id, &[("mb", answer["uiDetail"].as_str().unwrap_or("").into())])));
+    match named { Some((id, text)) if text != id => text, _ => answer["text"].as_str().filter(|t| !t.is_empty()).map_or_else(|| crate::i18n::t("upload.failed"), crate::i18n::trs) }
+}
+
 /// One paste's, drop's or drawing's uploads.
-struct Uploads { tx: Sender<Command>, t: Target, thread: String, cap: u64, current: Current, paths: Receipts, going: Arc<Mutex<Vec<Going>>>, previews: Previews, images: Images }
+struct Uploads { tx: Sender<Command>, t: Target, thread: String, cap: u64, current: Current, lost: Lost, failed: Arc<AtomicBool>, paths: Receipts, going: Arc<Mutex<Vec<Going>>>, previews: Previews, images: Images }
 /// A file of it. `held`: its picture, sent once the preview is there.
 struct Up { id: String, name: String, body: Body, held: Option<mpsc::Receiver<Held>> }
 
@@ -97,7 +114,7 @@ impl Uploads {
         let mut todo = Vec::new();
         let ups: Vec<Up> = files.into_iter().map(|(name, body)| {
             let id = format!("up:{}", SERIAL.fetch_add(1, Relaxed));
-            let size = size_of(&body);
+            let size = size_of(&body).unwrap_or(0);
             let held = (is_image(&name) && size > 0 && size <= PREVIEW_MAX.min(self.cap)).then(|| {
                 let (tx, rx) = mpsc::channel();
                 let from = match &body { Body::Bytes(i) => Body::Bytes(i.clone()), Body::File(p) => Body::File(p.clone()) };
@@ -124,18 +141,17 @@ impl Uploads {
 
     /// Runs on a thread of its own, never the UI's: announce, upload, report. Like the phones: `attach-up` first,
     /// A successful upload is keyed by the originating thread even after a switch.
-    /// A failure only appears while that thread is visible. Blocking sends: a full queue waits, it does not lose the end.
+    /// A file that does not get there is named with its reason (`lose`). Blocking sends: a full queue waits, it does not lose the end.
     fn upload(&self, up: Up) {
         let Self { tx, t, thread, cap, current, .. } = self;
         let Up { id, name, body, held } = up;
-        let size = size_of(&body);
-        if size == 0 { return; }
-        if thread.starts_with("room:") && size > *cap {
-            let _ = tx.blocking_send(Command::Action("attach-end".into(), json!({"thread":thread,"upload":true,"text":crate::i18n::tf("upload.cap", &[("mb", (cap >> 20).into())])}).to_string()));
-            return;
-        }
+        let size = match size_of(&body) {
+            None => return self.lose(&id, &name, &crate::i18n::trs("This file could not be read.")),
+            Some(0) => return self.lose(&id, &name, &crate::i18n::trs("empty")),
+            Some(n) if n > *cap => return self.lose(&id, &name, &crate::i18n::tf("upload.cap", &[("mb", (cap >> 20).into())])),
+            Some(n) => n,
+        };
         let _ = tx.blocking_send(Command::Action("attach-up".into(), json!({"name": name, "size": size}).to_string()));
-        if size > *cap { return; }
         let key = format!("{:08x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u32));
         let run = || -> std::io::Result<String> {
             let mut s = t.stream()?; s.set_timeouts(Duration::from_secs(120))?;
@@ -166,15 +182,28 @@ impl Uploads {
                 if !thread.starts_with("room:") || is_image(path) { self.paths.lock().unwrap().push(path.to_owned()); }
                 for g in self.going.lock().unwrap().iter_mut().filter(|g| g.id == id) { g.path = Some(path.to_owned()); }
             }
-            None => { self.previews.detach(&id); self.going.lock().unwrap().retain(|g| g.id != id); }
+            None => self.lose(&id, &name, &why(&reply)),
         }
-        let sent = (on_screen || success) && tx.blocking_send(Command::Action("attach-end".into(), answer.clone())).is_ok();
+        let sent = path.is_some() && tx.blocking_send(Command::Action("attach-end".into(), answer.clone())).is_ok();
         if let Some(held) = unused { self.images.not_uploaded(held); }
         // what happened to the upload's end, without the path's directory (a diagnostic line for the harness)
         eprintln!("GPUI_LOG {{\"attach_end\":{{\"sent\":{sent},\"thread_current\":{on_screen},\"answer_bytes\":{},\"ok\":{}}}}}", answer.len(), serde_json::from_str::<Value>(&answer).map_or(false, |v| v["attached"].is_string()));
     }
+
+    /// The file is on its way no longer, and the person reads which and why. The end without a path takes the hub's "Uploading" away.
+    fn lose(&self, id: &str, name: &str, why: &str) {
+        self.previews.detach(id);
+        self.going.lock().unwrap().retain(|g| g.id != id);
+        self.lose_line(format!("{name}: {why}")); // i18n-ok: a join
+    }
+    fn lose_line(&self, line: String) {
+        self.lost.lock().unwrap().push((self.thread.clone(), line));
+        self.failed.store(true, Relaxed);
+        let _ = self.tx.blocking_send(Command::Action("attach-end".into(), json!({"thread": self.thread}).to_string()));
+    }
 }
-fn size_of(body: &Body) -> u64 { match body { Body::Bytes(i) => i.bytes.len() as u64, Body::File(p) => std::fs::metadata(p).map_or(0, |m| m.len()) } }
+/// None: there is no such file (or it is a folder).
+fn size_of(body: &Body) -> Option<u64> { match body { Body::Bytes(i) => Some(i.bytes.len() as u64), Body::File(p) => std::fs::metadata(p).ok().filter(|m| m.is_file()).map(|m| m.len()) } }
 fn original(ext: &str, from: Body) -> Option<Arc<Image>> {
     match from { Body::Bytes(i) => Some(i), Body::File(p) => { let format = format_of(ext)?; Some(Arc::new(Image::from_bytes(format, std::fs::read(p).ok()?))) } }
 }
@@ -281,12 +310,12 @@ pub fn is_video_ext(ext: &str) -> bool { matches!(ext, "mp4" | "mov" | "m4v" | "
 pub struct Attacher {
     scroll: ScrollHandle,
     visible_count: std::cell::Cell<usize>,
-    pub target: Option<Target>, pub previews: Previews, pub current: Current, pub batches: Vec<Batch>, pub removing: Vec<String>,
+    pub target: Option<Target>, pub previews: Previews, pub current: Current, pub lost: Lost, /** the line last said of lost files: the next goes after it */ pub said: String, pub batches: Vec<Batch>, pub removing: Vec<String>,
     /** the message the last one sent from here answers: the hub shows it over the box until it was told */ pub replied: String,
     /// What waits above every box, by thread (attach_ends.rs `above`), and the files told to a hub again, which may be gone from it by now.
     pub waiting: Value, pub again: Vec<String> }
 impl Attacher {
-    pub fn new(target: Option<Target>) -> Self { Self { scroll: ScrollHandle::new(), visible_count: Default::default(), target, previews: Previews::default(), current: Arc::default(), batches: vec![], removing: vec![], replied: String::new(), waiting: Value::Null, again: vec![] } }
+    pub fn new(target: Option<Target>) -> Self { Self { scroll: ScrollHandle::new(), visible_count: Default::default(), target, previews: Previews::default(), current: Arc::default(), lost: Lost::default(), said: String::new(), batches: vec![], removing: vec![], replied: String::new(), waiting: Value::Null, again: vec![] } }
     pub fn show(&self, thread: &str) { if let Ok(mut c) = self.current.lock() { *c = raw_id(thread).to_string(); } }
     /// The hub will not list the uploaded file `path`: nothing waits for it any longer.
     pub fn give_up(&mut self, path: &str) {
@@ -302,6 +331,13 @@ impl Attacher {
     pub fn went(&mut self, files: &[String]) {
         for paths in self.waiting.as_object_mut().into_iter().flat_map(|m| m.values_mut()).filter_map(Value::as_array_mut) { paths.retain(|p| !files.iter().any(|f| p == f.as_str())); }
     }
+    /// What is to be said of files that did not get to `thread`; it is said once.
+    pub fn take_lost(&self, thread: &str) -> Option<String> {
+        let mut lost = self.lost.lock().unwrap();
+        let (here, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut *lost).into_iter().partition(|(t, _)| t == thread);
+        *lost = rest;
+        (!here.is_empty()).then(|| here.into_iter().map(|(_, line)| line).collect::<Vec<_>>().join(" \u{b7} "))
+    }
     /// Whether something can be attached to `thread` now; Err is a sentence for the error line.
     pub fn ready(&self, thread: &str) -> Result<(), String> {
         if self.target.is_none() { return Err(crate::i18n::trs("Attachments need a hub on plain http://; this one is not.")); }
@@ -311,24 +347,28 @@ impl Attacher {
     /// Start the upload(s) for a composer event. Err is a sentence for the error line; the UI thread reads no file.
     pub fn event(&mut self, tx: &Sender<Command>, images: &Images, thread: &str, cap: u64, ev: &ComposerEvent, draft: &str, at: usize) -> Result<(), String> {
         self.ready(thread)?;
+        let pictures = match ev { ComposerEvent::Files(paths) => paths.iter().all(|p| is_image(&p.to_string_lossy())), _ => true };
+        if let Some(why) = elsewhere(thread, pictures) { return Err(why); }
         let Some(t) = self.target.clone() else { return Ok(()) };
         // the hub's own id: a screen over several hubs names a thread "<hub>|<id>", and the hub (and `show`) know only the id
         let thread = raw_id(thread).to_string();
         self.batches.retain(Batch::pending);
-        let up = Uploads { tx: tx.clone(), t, thread: thread.clone(), cap, current: self.current.clone(), paths: Default::default(), going: Default::default(), previews: self.previews.clone(), images: images.clone() };
-        self.batches.push(Batch { thread, at, draft: draft.to_owned(), paths: up.paths.clone(), going: up.going.clone() });
+        let up = Uploads { tx: tx.clone(), t, thread: thread.clone(), cap, current: self.current.clone(), lost: self.lost.clone(), failed: Default::default(), paths: Default::default(), going: Default::default(), previews: self.previews.clone(), images: images.clone() };
+        self.batches.push(Batch { thread, at, draft: draft.to_owned(), paths: up.paths.clone(), going: up.going.clone(), lost: up.failed.clone() });
         match ev {
             ComposerEvent::Image { bytes, ext } => {
                 let (bytes, ext, making) = (bytes.clone(), *ext, images.making());
                 std::thread::spawn(move || {
-                    let (bytes, ext) = if matches!(ext, "bmp" | "tiff") {
-                        let Ok(reader) = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format() else { return };
-                        let Ok((w,h)) = reader.into_dimensions() else { return };
-                        if u64::from(w)*u64::from(h) > 40_000_000 { return }
-                        let Ok(pic) = image::load_from_memory(&bytes) else { return };
+                    let png = || {
+                        let (w,h) = image::ImageReader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?.into_dimensions().ok()?;
+                        if u64::from(w)*u64::from(h) > 40_000_000 { return None }
                         let mut out = std::io::Cursor::new(Vec::new());
-                        if pic.write_to(&mut out, image::ImageFormat::Png).is_err() { return }
-                        (out.into_inner(), "png")
+                        image::load_from_memory(&bytes).ok()?.write_to(&mut out, image::ImageFormat::Png).ok()?;
+                        Some(out.into_inner())
+                    };
+                    let (bytes, ext) = if matches!(ext, "bmp" | "tiff") {
+                        let Some(png) = png() else { return up.lose_line(crate::i18n::trs("That picture could not be read.")) };
+                        (png, "png")
                     } else { (bytes,ext) };
                     static SERIAL: AtomicU64 = AtomicU64::new(0);
                     let name = format!("pasted-{}-{}.{ext}", SERIAL.fetch_add(1, Relaxed), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()));
@@ -350,7 +390,7 @@ impl Attacher {
                 let skipped = paths.len().saturating_sub(MAX_FILES);
                 let paths: Vec<PathBuf> = paths.iter().take(MAX_FILES).cloned().collect();
                 let making = images.making();
-                std::thread::spawn(move || up.run(paths.into_iter().filter(|p| p.is_file())
+                std::thread::spawn(move || up.run(paths.into_iter()
                     .map(|p| (p.file_name().map_or("file".into(), |n| n.to_string_lossy().to_string()), Body::File(p))).collect(), making));
                 if skipped > 0 { Err(crate::i18n::tf("gpui.attach.first", &[("max", MAX_FILES.into()), ("skipped", skipped.into())])) } else { Ok(()) }
             }
@@ -508,7 +548,7 @@ mod tests {
     }
     use core::prelude::v1::test; // gpui::* also exports a `test` macro
     fn uploads(tx: Sender<Command>, t: Target, cap: u64, current: Current) -> Uploads {
-        Uploads { tx, t, thread: "t1".into(), cap, current, paths: Default::default(), going: Default::default(), previews: Default::default(), images: Default::default() }
+        Uploads { tx, t, thread: "t1".into(), cap, current, lost: Default::default(), failed: Default::default(), paths: Default::default(), going: Default::default(), previews: Default::default(), images: Default::default() }
     }
     fn bytes(b: &[u8]) -> Body { Body::Bytes(Arc::new(Image::from_bytes(ImageFormat::Png, b.to_vec()))) }
     /// A picture of `w` x `h` with content no two pixels of which are alike, as a PNG.
@@ -534,7 +574,7 @@ mod tests {
         let t = Target { addr, token: "t".into(), tls: false };
         let up = uploads(tx, t.clone(), DEFAULT_CAP, Arc::new(Mutex::new("t1".into())));
         let (previews, images, going, paths) = (up.previews.clone(), up.images.clone(), up.going.clone(), up.paths.clone());
-        let batch = Batch { thread: "t1".into(), at: 0, draft: String::new(), paths, going };
+        let batch = Batch { thread: "t1".into(), at: 0, draft: String::new(), paths, going, lost: Default::default() };
         let png = noise(1200, 900); let sent = png.clone();
         let done = images.done(); let making = images.making();
         assert!(images.loading(), "the poll that draws it runs");
@@ -558,7 +598,7 @@ mod tests {
     }
     #[test] fn a_file_the_hub_will_not_list_does_not_hold_up_the_box() {
         let mut a = Attacher::new(None);
-        for p in ["/a.png", "/b.png"] { a.batches.push(Batch { thread: "t1".into(), at: 0, draft: String::new(), paths: Arc::new(Mutex::new(vec![p.into()])), going: Default::default() }); }
+        for p in ["/a.png", "/b.png"] { a.batches.push(Batch { thread: "t1".into(), at: 0, draft: String::new(), paths: Arc::new(Mutex::new(vec![p.into()])), going: Default::default(), lost: Default::default() }); }
         a.give_up("/a.png"); assert_eq!(a.batches.len(), 1); assert!(a.batches[0].active());
         a.give_up("/b.png"); assert!(a.batches.is_empty());
     }
@@ -591,7 +631,7 @@ mod tests {
                 };
                 page(a, json!([]), cx);
                 a.screens.fields["rpost"].input.clone().update(cx, |i, cx| i.set("look".into(), cx));
-                a.screens.attacher.batches.push(Batch { thread: "room:r1".into(), at: 0, draft: String::new(), paths: Arc::new(Mutex::new(vec!["abc.png".into()])), going: Default::default() });
+                a.screens.attacher.batches.push(Batch { thread: "room:r1".into(), at: 0, draft: String::new(), paths: Arc::new(Mutex::new(vec!["abc.png".into()])), going: Default::default(), lost: Default::default() });
                 assert_eq!(press(a, cx), "look", "the hub does not list the picture yet: the post waits in the box");
                 page(a, json!([{"path": "abc.png", "name": "abc.png", "image": true}]), cx);
                 assert_eq!(press(a, cx), "", "it does: the post goes");
@@ -606,15 +646,107 @@ mod tests {
         up.run(vec![("a.png".into(), Body::Bytes(Arc::new(Image::from_bytes(ImageFormat::Png, noise(400, 300)))))], up.images.making());
         assert!(up.going.lock().unwrap().is_empty() && up.previews.entries.lock().unwrap().is_empty() && up.paths.lock().unwrap().is_empty());
     }
+    /// The next command ends an upload without a file: the hub takes its "Uploading" away.
+    fn ended(rx: &mut tokio::sync::mpsc::Receiver<Command>) -> bool {
+        matches!(rx.try_recv(), Ok(Command::Action(a, v)) if a == "attach-end" && serde_json::from_str::<Value>(&v).unwrap() == json!({"thread": "t1"}))
+    }
+    /// An empty one, one that is gone, a folder and one that is too big each used to be left out without a word.
+    #[test] fn a_file_that_does_not_go_up_is_named_with_its_reason() {
+        let d = crate::tmp::dir("att-lost"); let at = |n: &str| d.join(n);
+        std::fs::write(at("empty.txt"), b"").unwrap(); std::fs::create_dir(at("parts")).unwrap(); std::fs::write(at("big.step"), b"123456").unwrap(); // i18n-ok: test
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let up = uploads(tx, Target { addr: "127.0.0.1:1".into(), token: "t".into(), tls: false }, 5, Arc::new(Mutex::new("t1".into())));
+        let lost = up.lost.clone(); let failed = up.failed.clone();
+        up.run(["empty.txt", "gone.pdf", "parts", "big.step"].map(|n| (n.to_string(), Body::File(at(n)))).into(), up.images.making());
+        let lines: Vec<String> = lost.lock().unwrap().iter().map(|(t, l)| { assert_eq!(t, "t1"); l.clone() }).collect();
+        assert_eq!(lines, ["empty.txt: empty", "gone.pdf: This file could not be read.", "parts: This file could not be read.", "big.step: attachments are limited to 0 MB"]); // i18n-ok: test
+        assert!(failed.load(Relaxed));
+        for _ in 0..4 { assert!(ended(&mut rx)); } assert!(rx.try_recv().is_err(), "none was announced"); // i18n-ok: test
+        let mut a = Attacher::new(None); a.lost = lost;
+        assert_eq!(a.take_lost("t2"), None); assert_eq!(a.take_lost("t1").unwrap(), lines.join(" \u{b7} ")); assert_eq!(a.take_lost("t1"), None, "said once"); // i18n-ok: test
+    }
+    #[test] fn the_hubs_reason_is_said_in_words() {
+        let hub = |v: Value| why(&v);
+        assert_eq!(hub(json!({"uiError": "upload.cap", "uiDetail": "512", "text": "x"})), "attachments are limited to 512 MB"); // i18n-ok: test
+        assert_eq!(hub(json!({"uiError": "upload.network"})), "the upload did not reach the hub"); // i18n-ok: test
+        assert_eq!(hub(json!({"text": "No space left on device", "uiError": "upload.new"})), "No space left on device"); // i18n-ok: test
+        assert_eq!(hub(json!({})), "the upload failed"); // i18n-ok: test
+    }
+    /// A linked machine's thread: the hub has no folder for it, and the file was gone without a word while the words went out.
+    #[test] fn a_linked_machines_thread_refuses_a_file_at_once() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8); let images = Images::default();
+        let mut a = Attacher::new(Some(Target { addr: "127.0.0.1:1".into(), token: "t".into(), tls: false }));
+        let picture = ComposerEvent::Image { bytes: noise(8, 8), ext: "png" };
+        let mut put = |thread: &str, ev: &ComposerEvent| a.event(&tx, &images, thread, DEFAULT_CAP, ev, "see", 3).map(|()| a.batches.len());
+        for th in ["lap~t1", "hub|lap~t1"] {
+            assert_eq!(put(th, &picture).unwrap_err(), "Images go to threads on this machine only."); // i18n-ok: test
+            assert_eq!(put(th, &ComposerEvent::Files(vec!["/x/a.png".into(), "/x/b.jpg".into()])).unwrap_err(), "Images go to threads on this machine only."); // i18n-ok: test
+            assert_eq!(put(th, &ComposerEvent::Files(vec!["/x/a.png".into(), "/x/b.step".into()])).unwrap_err(), "Files go to threads on this machine only."); // i18n-ok: test
+        }
+        assert!(rx.try_recv().is_err(), "nothing is on its way"); // i18n-ok: test
+        assert_eq!(put("room:lap~r1", &picture), Ok(1), "a room's pictures are carried there"); // i18n-ok: test
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_message_stays_when_its_file_did_not_go_up() {
+        let o = crate::screens::size_matrix::child("screens::attach::tests::a_lost_file_in_a_window", &crate::tmp::dir("lost-file-child")).output().unwrap();
+        assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ALL SAID"), "{}\n{}", o.status, String::from_utf8_lossy(&o.stderr));
+    }
+    /// Send pressed the moment the upload failed, and a spoken "send" that waited for it: the words stay in the box, and the line names the file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "opens a window: a_message_stays_when_its_file_did_not_go_up runs it in a home of its own"]
+    fn a_lost_file_in_a_window() {
+        gpui::enable_headless_windows();
+        let token_file = crate::tmp::dir("lost-file").join("unused");
+        Application::headless().run(move |cx| {
+            let window = cx.open_window(WindowOptions::default(), move |w, cx| cx.new(|cx| {
+                let mut a = crate::screens::text_bounds::test_app(w, cx, token_file); (a.pair, a.usable) = (None, true); a
+            })).unwrap();
+            let going = window.update(cx, |a, _, cx| {
+                let (tx, _rx) = tokio::sync::mpsc::channel(256); a.tx = tx; a.status = "Connected".into(); // i18n-ok: test
+                let shown = json!({"thread": {"id": "t1", "entries": [], "attaching": []}});
+                a.receive(crate::hub::Event::Picture(json!({"shown": shown}), Default::default()), cx);
+                let sent = a.screens.unsent.items.len();
+                a.input.update(cx, |i, cx| i.set("see the sheet".into(), cx));
+                a.screens.attacher.lost.lock().unwrap().push(("t2".into(), "other.pdf: the upload failed".into())); // i18n-ok: test
+                a.screens.attacher.lost.lock().unwrap().push(("t1".into(), "a.pdf: the upload failed".into())); // i18n-ok: test
+                a.do_send(cx);
+                assert_eq!((a.input.read(cx).content.as_str(), a.error.as_str()), ("see the sheet", "a.pdf: the upload failed"));
+                a.screens.attacher.lost.lock().unwrap().push(("t1".into(), "b.pdf: the upload failed".into())); // i18n-ok: test
+                a.receive(crate::hub::Event::Data("attach-failed", Value::Null), cx);
+                assert_eq!(a.error, "a.pdf: the upload failed \u{b7} b.pdf: the upload failed", "both are named"); // i18n-ok: test
+                // spoken, while a file is on its way
+                let paths = Arc::new(Mutex::new(Vec::new())); let lost = Arc::new(AtomicBool::new(false));
+                a.screens.attacher.batches.push(Batch { thread: "t1".into(), at: 0, draft: String::new(), paths: paths.clone(), going: Default::default(), lost: lost.clone() });
+                a.voice_command("t1", &json!({"cmd": "send", "cut": 0}), cx);
+                assert_eq!(a.input.read(cx).content.as_str(), "", "it waits for the file"); // i18n-ok: test
+                assert_eq!(a.screens.unsent.items.len(), sent);
+                a.screens.attacher.lost.lock().unwrap().push(("t1".into(), "c.pdf: the upload failed".into())); lost.store(true, Relaxed); // i18n-ok: test
+                drop(paths); sent
+            }).unwrap();
+            cx.spawn(async move |cx| {
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+                window.update(cx, |a, _, cx| {
+                    assert_eq!(a.input.read(cx).content.as_str(), "see the sheet"); // i18n-ok: test
+                    assert!(a.error.ends_with("c.pdf: the upload failed"), "{}", a.error); // i18n-ok: test
+                    assert_eq!(a.screens.unsent.items.len(), going, "nothing went out without its file"); // i18n-ok: test
+                    println!("ALL SAID");
+                }).unwrap();
+                cx.update(|cx| cx.quit())
+            }).detach();
+        });
+    }
     /// Its preview was asked for while it was there; it was empty when its turn to upload came.
     #[test] fn a_file_gone_before_its_turn_is_not_on_its_way() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let up = uploads(tx, Target { addr: "127.0.0.1:1".into(), token: "t".into(), tls: false }, DEFAULT_CAP, Arc::new(Mutex::new("t1".into())));
-        let batch = Batch { thread: "t1".into(), at: 0, draft: String::new(), paths: up.paths.clone(), going: up.going.clone() };
+        let batch = Batch { thread: "t1".into(), at: 0, draft: String::new(), paths: up.paths.clone(), going: up.going.clone(), lost: up.failed.clone() };
         up.going.lock().unwrap().push(Going { id: "up:x".into(), name: "a.png".into(), path: None });
         assert_eq!(batch.going().len(), 1, "on its way while the uploads run");
         up.upload(Up { id: "up:x".into(), name: "a.png".into(), body: bytes(b""), held: None });
-        drop(up); assert!(rx.try_recv().is_err(), "nothing was sent");
+        assert_eq!(*up.lost.lock().unwrap(), [("t1".to_string(), "a.png: empty".to_string())]); // i18n-ok: test
+        drop(up); assert!(ended(&mut rx) && rx.try_recv().is_err(), "nothing was announced or sent"); // i18n-ok: test
         assert!(!batch.active() && batch.going().is_empty());
     }
     #[test] fn preview_fifo_expires_only_confirmed_drafts() {
@@ -663,7 +795,7 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let current: Current = Arc::new(Mutex::new("t1".into()));
         let up = uploads(tx, Target { addr, token: "t".into(), tls: false }, DEFAULT_CAP, current);
-        let batch = Batch { thread: "t1".into(), at: 0, draft: String::new(), paths: up.paths.clone(), going: up.going.clone() };
+        let batch = Batch { thread: "t1".into(), at: 0, draft: String::new(), paths: up.paths.clone(), going: up.going.clone(), lost: up.failed.clone() };
         let worker = std::thread::spawn(move || up.run(vec![("b.pdf".into(), bytes(b"hello"))], up.images.making()));
         let wait = |rx: &mut tokio::sync::mpsc::Receiver<Command>| { for _ in 0..200 { if let Ok(c) = rx.try_recv() { return c; } std::thread::sleep(Duration::from_millis(25)); } panic!("no command") };
         match wait(&mut rx) { Command::Action(a, v) => { assert_eq!(a, "attach-up"); assert!(v.contains("\"size\":5")); } c => panic!("{c:?}") }
@@ -676,13 +808,14 @@ mod tests {
         a.give_up("/a/b.pdf");
         assert!(a.batches.is_empty());
     }
-    #[test] fn over_the_cap_announces_but_never_uploads_and_a_switch_drops_the_end() {
+    #[test] fn over_the_cap_never_uploads_and_a_switch_keeps_the_reason() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         let t = Target { addr: "127.0.0.1:1".into(), token: "t".into(), tls: false }; let cur: Current = Arc::new(Mutex::new("t1".into()));
         let up = uploads(tx.clone(), t.clone(), 5, cur.clone()); up.run(vec![("big.bin".into(), bytes(&[1; 10]))], up.images.making());
-        assert!(matches!(rx.try_recv(), Ok(Command::Action(a, _)) if a == "attach-up")); assert!(rx.try_recv().is_err(), "uploaded past the cap");
-        *cur.lock().unwrap() = "t2".into();   // the person switched threads; the connection refuses, so it is the network error, but it is not delivered to t2
-        let up = uploads(tx, t, 100, cur.clone()); up.run(vec![("a.bin".into(), bytes(&[1; 3]))], up.images.making());
-        assert!(matches!(rx.try_recv(), Ok(Command::Action(a, _)) if a == "attach-up")); assert!(rx.try_recv().is_err(), "attach-end leaked into another thread");
+        assert!(ended(&mut rx)); assert!(rx.try_recv().is_err(), "uploaded past the cap");
+        *cur.lock().unwrap() = "t2".into();   // the person switched threads; the connection refuses, so it is the network error, which waits for t1
+        let up = uploads(tx, t, 100, cur.clone()); let lost = up.lost.clone(); up.run(vec![("a.bin".into(), bytes(&[1; 3]))], up.images.making());
+        assert!(matches!(rx.try_recv(), Ok(Command::Action(a, _)) if a == "attach-up")); assert!(ended(&mut rx) && rx.try_recv().is_err());
+        assert_eq!(*lost.lock().unwrap(), [("t1".to_string(), "a.bin: the upload did not reach the hub".to_string())]); // i18n-ok: test
     }
 }

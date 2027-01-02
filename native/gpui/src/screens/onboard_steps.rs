@@ -230,8 +230,18 @@ fn agent_tile(cx: &mut Context<Backplane>, light: bool, a: &Value, w: f32) -> An
 fn grid(items: Vec<AnyElement>) -> Div { div().w_full().flex().flex_wrap().gap(px(GAP)).children(items) }
 fn cell(col: f32, n: usize) -> f32 { ((col - GAP * (n as f32 - 1.)) / n as f32).floor() }
 
+/// Nothing to see: where the box it fills ends up on the page, moved into view once when `want` is set.
+fn seen(want: &std::rc::Rc<std::cell::Cell<bool>>, scroll: &ScrollHandle) -> AnyElement {
+    let (want, scroll) = (want.clone(), scroll.clone());
+    canvas(|_, _, _| (), move |b: Bounds<Pixels>, _, window: &mut Window, _| {
+        if !want.take() { return }
+        let (v, o) = (scroll.bounds(), scroll.offset());
+        if let Some(y) = super::onboard::into_view((f32::from(v.top()), f32::from(v.bottom())), f32::from(o.y), f32::from(b.top()), f32::from(b.bottom())) { scroll.set_offset(point(o.x, px(y))); window.on_next_frame(|w, _| w.refresh()); }
+    }).absolute().top_0().left_0().size_full().into_any_element()
+}
+
 /// Step 1: what is on this computer, and which agent does the work.
-pub fn setup(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, tour: &Value, acct: &super::accounts::Accounts, term: &super::term::Term, w: f32) -> Div {
+pub fn setup(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, tour: &Value, acct: &super::accounts::Accounts, term: &super::term::Term, signin: (std::rc::Rc<std::cell::Cell<bool>>, ScrollHandle), w: f32) -> Div {
     let c = |n: &str| theme::color(light, n);
     let (col, cards, tiles) = columns(w);
     let refresh = string(tour, "refresh_action");
@@ -263,7 +273,7 @@ pub fn setup(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
     // a sign-in under way, from an agent's Sign in
     let panel = string(tour, "panel");
     let rows = if panel.is_empty() { vec![] } else { super::accounts::panel(cx, light, acct, &panel) };
-    if !rows.is_empty() { agents = agents.child(div().id("setup-signin").w_full().p_3().flex().flex_col().gap_3().border_1().border_color(c("line")).bg(c("panel")).children(rows)); }
+    if !rows.is_empty() { agents = agents.child(div().id("setup-signin").relative().child(seen(&signin.0, &signin.1)).w_full().p_3().flex().flex_col().gap_3().border_1().border_color(c("line")).bg(c("panel")).children(rows)); }
     div().w(px(col)).flex().flex_col().gap_6()
         .child(div().w_full().flex().items_start().gap_4().child(hero(light, tour).flex_1().min_w_0())
             .when(!refresh.is_empty(), |d| d.child(button(cx, light, "setup-header-refresh".into(), &serde_json::json!({"label": trs("Refresh"), "action": refresh, "value": ""})))))

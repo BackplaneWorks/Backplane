@@ -327,7 +327,7 @@ struct Rec { id: String, token: String, thread: String, server: String, boards: 
 /// Returns `None` for an unrecognized kind so callers do not false-positive on future kinds.
 pub fn allowed_fab_options(kind: &str) -> Option<&'static [&'static str]> {
     Some(match kind {
-        "pcb" => &["layers", "thickness_mm", "color", "finish", "copper_oz", "castellated", "gold_fingers", "panelized"],
+        "pcb" => &["layers", "thickness_mm", "color", "finish", "copper_oz", "castellated", "gold_fingers", "panelized", "via_fill", "impedance", "impedance_tolerance_pct", "stackup"],
         "flex" => &["layers", "thickness_mm", "coverlay", "stiffener", "emi_shield", "gold_uin", "gold_fingers"],
         "hdi" => &["layers", "thickness_mm", "steps", "laminate", "color", "finish", "via_fill", "castellated", "gold_fingers", "edge_plating"],
         "aluminum" => &["thickness_mm", "color", "finish"],
@@ -348,6 +348,36 @@ pub fn unknown_fab_options(kind: &str, options: &Value) -> Vec<String> {
     let mut bad: Vec<String> = obj.keys().filter(|k| !allowed.contains(&k.as_str())).cloned().collect();
     bad.sort();
     bad
+}
+
+/// Rigid-board options the order server learned after the others (#2147). One that does not know them yet refuses the whole order, and only once the
+/// person has approved the files: so they are ordered only while the server's own list has them (`offered`).
+const LATER_PCB: &[&str] = &["via_fill", "impedance", "impedance_tolerance_pct", "stackup"];
+/// Which of those a part asks for. Nearly always none, and the server is then not asked.
+pub fn later_options(kind: &str, options: &Value) -> Vec<&'static str> {
+    if kind != "pcb" { return vec![] }
+    LATER_PCB.iter().copied().filter(|k| !options[*k].is_null()).collect()
+}
+/// The option keys of a rigid board the order server takes now, from its public list (`GET /v1/catalog`). Nothing of the order is sent. Blocking.
+pub fn offered(home: &Path, server: &str) -> Result<Vec<String>, String> {
+    if crate::settings::fab::server_host(server).is_none() { return Err("there is no order server to ask".into()) }
+    let (code, body) = crate::settings::fab::curl(home, &format!("{server}/v1/catalog"), &["Accept: application/json".into(), crate::settings::fab::version_header()], None);
+    let got = crate::settings::fab::est_got(&code, &body);
+    if let Some(e) = got["error"].as_str() { return Err(e.to_string()) }
+    let list = got["kinds"]["pcb"]["options"].as_array().ok_or("its list of options could not be read")?;
+    Ok(list.iter().filter_map(|o| o["key"].as_str().map(str::to_string)).collect())
+}
+/// What of the manifest's parts the order server does not take yet, as problems. Blocking.
+fn not_offered(home: &Path, server: &str, m: &Value) -> Vec<String> {
+    let asks: Vec<(&str, Vec<&str>)> = m["parts"].as_array().into_iter().flatten().map(|p| (sv(p, "name"), later_options(sv(p, "kind"), &p["options"]))).filter(|(_, k)| !k.is_empty()).collect();
+    if asks.is_empty() { return vec![] }
+    match offered(home, server) {
+        Err(why) => vec![format!("the order server could not be asked whether it takes {} ({why}): nothing was sent. Try again later", asks[0].1.join(", "))],
+        Ok(has) => asks.into_iter().filter_map(|(name, keys)| {
+            let no: Vec<&str> = keys.into_iter().filter(|k| !has.iter().any(|h| h == k)).collect();
+            (!no.is_empty()).then(|| format!("{name}: the order server does not take {} yet, so nothing was sent. Keep the requirement and contact the fab directly", no.join(", ")))
+        }).collect(),
+    }
 }
 
 /// Whether the order server takes a file of this name. It is the server's own list, kept the same here so the answer comes before the person is asked
@@ -449,12 +479,7 @@ pub fn validate_manifest(m: &Value, files: &[String]) -> Vec<String> {
         if !bad.is_empty() {
             let allowed = allowed_fab_options(kind).unwrap_or(&[]).join(", ");
             let list = bad.iter().map(|k| format!("unknown option for {kind}: {k}")).collect::<Vec<_>>().join("; ");
-            let hint = if kind == "pcb" && bad.iter().any(|k| matches!(k.as_str(), "via_fill" | "impedance" | "impedance_tolerance_pct" | "stackup")) {
-                "  Keep required specifications and contact the fab directly if the order cannot express them."
-            } else {
-                ""
-            };
-            problems.push(format!("{list} (allowed for {kind}: {allowed}).{hint}"));
+            problems.push(format!("{list} (allowed for {kind}: {allowed})."));
         }
     }
     for f in files {
@@ -501,14 +526,16 @@ pub(super) fn linked(cwd: &Path, dir: &str) -> bool {
 }
 fn sha(b: &[u8]) -> String { hex::encode(Sha256::digest(b)) }
 /// Order.ask.detail: what the person approves before anything is sent: how many files, from where, to where they ship, and each file (the first 40).
-pub fn ask_detail(dir: &str, m: &Value, ps: &[String], server: &str) -> String {
+/// `says`: what the person should know of this package first, a line each.
+pub fn ask_detail(dir: &str, m: &Value, ps: &[String], server: &str, says: &[String]) -> String {
     let parts: Vec<String> = m["parts"].as_array().into_iter().flatten().map(|p| {
         let qty = match &p["qty"] { Value::Null => "1".to_string(), Value::String(s) => s.clone(), v => v.to_string() };
         let name = p["name"].as_str().unwrap_or("?"); let asm = match &p["assemble"] { Value::Null => String::new(), Value::String(s) => s.clone(), v => v.to_string() };
         if asm.is_empty() || asm == "0" { format!("{name} ×{qty}") } else { format!("{name} ×{qty} ({asm} assembled)") } }).collect();
     let n = ps.len(); let mut list: String = ps.iter().take(40).map(|p| format!("\n{p}")).collect(); if n > 40 { list.push_str("\n…") }
     let to = match (m["ship_to"].as_str().unwrap_or("?"), m["ship_region"].as_str().map(str::trim).filter(|r| !r.is_empty())) { (c, Some(r)) => format!("{c} ({r})"), (c, None) => c.to_string() };
-    format!("Send {n} {} from {dir} to Backplane's quote service ({})? They are kept only to make what you order.\nShips to {to} · {}\n{list}", if n == 1 { "file" } else { "files" }, crate::settings::fab::server_label(server), parts.join(", "))
+    let says: String = says.iter().map(|l| format!("\n{l}\n")).collect();
+    format!("Send {n} {} from {dir} to Backplane's quote service ({})? They are kept only to make what you order.\nShips to {to} · {}\n{says}{list}", if n == 1 { "file" } else { "files" }, crate::settings::fab::server_label(server), parts.join(", "))
 }
 /// The manifest's files (`"files": {path: sha256}`), when the folder may be sent.
 fn sendable(cwd: &Path, dir: &str) -> Option<(Value, Vec<String>, String)> {
@@ -612,13 +639,13 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     if crate::copy::on() { return fail(COPY_SENDS_NOTHING) }
     let dir = sv(a, "dir").trim().to_string(); let root = PathBuf::from(cwd);
     let (d2, r2) = (dir.clone(), root.clone());
-    let design = PathBuf::from(crate::files::kicad::canonical::design_root(cwd));
+    let design = PathBuf::from(crate::files::kicad::canonical::design_root(cwd)); let d3 = design.clone();
     let got = tokio::task::spawn_blocking(move || {
         sendable(&r2, &d2)?; fill_finish(&r2, &d2);
         let (m, ps, h) = sendable(&r2, &d2)?;
         // noted before anything else looks at the files: what is checked and shown from here on is what these hashes say, or it is not sent
         let sums = super::order_files::sums(&r2.join(&d2), &m, &ps);
-        let fp = if design.is_dir() { let fp = design_print(&design); seed_fingerprint(&design, &fp); fp } else { String::new() };
+        let fp = if d3.is_dir() { let fp = design_print(&d3); seed_fingerprint(&d3, &fp); fp } else { String::new() };
         Some((m, ps, h, sums, fp))
     }).await.ok().flatten();
     let Some((m, files, manifest, sums, fp)) = got else { return fail(&format!("no manifest.json with files to send in {dir} (paths must stay inside the folder, plain characters only, and the folder must hold plain files, no links)")) };
@@ -627,15 +654,32 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     if !problems.is_empty() { return fail(&problems.join(" | ")) }
     let server = crate::settings::fab::server_of(&ag.hub.setting("order.server").await.unwrap_or_default());
     if server.is_empty() { return fail("the order server setting is not a usable address (https, or http to this machine only): nothing was sent") }
+    let (d2, o2, m2) = (design.clone(), root.join(&dir), m.clone());
+    let wrong = tokio::task::spawn_blocking(move || super::order_package::numbers(&d2, &o2, &m2)).await.unwrap_or_default();
+    if !wrong.is_empty() { return fail(&format!("{}. Nobody was asked and nothing was sent. Correct manifest.json and call order_quote again", wrong.join(" | "))) }
+    let (h2, s2, m2) = (ag.hub.cfg.home.clone(), server.clone(), m.clone());
+    let lacks = tokio::task::spawn_blocking(move || not_offered(&h2, &s2, &m2)).await.unwrap_or_else(|_| vec!["the board options could not be checked: nothing was sent".into()]);
+    if !lacks.is_empty() { return fail(&lacks.join(" | ")) }
     let placed = placed(ag, &root, &root.join(&dir), &m).await;
     if !placed.stops.is_empty() { return fail(&placed.stops.join(" | ")) }
-    let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let detail = ask_detail(&dir, &m, &files, &server);
+    let says: Vec<String> = [unsaved(ag, &design, &root.join(&dir), &m).await].into_iter().filter(|l| !l.is_empty()).collect();
+    let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let detail = ask_detail(&dir, &m, &files, &server, &says);
     let open: Vec<String> = ag.world().await.asks.keys().cloned().collect();
     let asked = Asked { thread: thread.into(), cwd: root, dir, files, manifest, sums, server, fingerprint: fp }; let _ = asked_keep(&ag.hub.cfg.home, &ask, &asked);
     { let mut q = ag.order_asks.lock().unwrap(); q.retain(|k, v| v.is_none() || open.contains(k)); /* (a taken one stays marked for this run) */ q.insert(ask.clone(), Some(asked)); }
     let pend = ag.pending_ev(thread, 1, "", now).await;
     ag.commit_events(vec![json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"approval","tool":"order_quote","detail":detail,"options":"","at":now}), pend]).await;
     (true, if placed.notes.is_empty() { json!(QUOTE_ASKED) } else { json!(format!("{QUOTE_ASKED} Tell the person in a line: {}.", placed.notes.join("; "))) })
+}
+/// The question's line about edits that KiCad holds and has not saved, of the projects this order is made from.
+async fn unsaved(ag: &Arc<Agents>, design: &Path, order: &Path, m: &Value) -> String {
+    let (d, o, m) = (design.to_path_buf(), order.to_path_buf(), m.clone()); let mut docs = vec![];
+    for pro in tokio::task::spawn_blocking(move || super::order_package::projects(&d, &o, &m)).await.unwrap_or_default() {
+        let pro = pro.to_string_lossy().into_owned();
+        // (a KiCad that does not answer is named by its project, as one that says it has edits)
+        docs.extend(tokio::time::timeout(Duration::from_secs(5), crate::files::export10::unsaved(&ag.hub, &pro)).await.unwrap_or_else(|_| vec![Path::new(&pro).file_name().map_or(pro.clone(), |n| n.to_string_lossy().into_owned())]));
+    }
+    super::order_package::unsaved_line(&docs)
 }
 /// The placement files and parts lists of the order in `order` against the design's do-not-populate parts (settings/order_placed.rs).
 async fn placed(ag: &Arc<Agents>, cwd: &Path, order: &Path, m: &Value) -> super::order_placed::Said {
@@ -998,6 +1042,14 @@ mod tests {
         let d = tmp("fin-agent"); man(&d, json!([{"name":"Main","kind":"pcb","qty":5,"options":{"finish":"hasl"},"files":{"gerbers":"a/gerbers"}}])); put(d.join("mfg/1/a/gerbers/a-job.gbrjob"), JOB);
         fill_finish(&d, "mfg/1"); assert_eq!(finish_of(&d, 0), "hasl_lead_free", "an agent's plain hasl is lead-free unless KiCad says leaded");
     }
+    // #2147: via fill, impedance control and the stackup are shown before paying; the standard build shows none of them
+    #[test] fn a_rigid_boards_vias_impedance_and_stackup_are_on_the_card() {
+        let rows = |o: Value| { let sp = specs_of(&json!({"parts":[{"name":"RF","kind":"pcb","qty":5,"options":o}]}), &|_| String::new());
+            sp[0]["rows"].as_array().unwrap().iter().map(|r| format!("{}={}", r["label"].as_str().unwrap(), r["value"].as_str().unwrap())).collect::<Vec<_>>().join("; ") };
+        let rf = rows(json!({"layers":4,"via_fill":"epoxy_filled","impedance":50,"stackup":"XX04161H-7628"}));
+        assert!(rf.contains("Vias=Epoxy filled and capped") && rf.contains("Impedance control=50 Ω ±10%") && rf.contains("Stackup=04161H-7628"), "{rf}");
+        let plain = rows(json!({"layers":4})); assert!(!plain.contains("Vias") && !plain.contains("Impedance") && !plain.contains("Stackup"), "{plain}");
+    }
     #[test] fn a_paid_board_order_counts_once_and_nothing_else_does() {
         assert!(counts_order("quoted", "paid", true) && counts_order("quoted", "shipped", true), "first seen paid, or later when polling missed paid");
         assert!(!counts_order("paid", "placed", true) && !counts_order("quoted", "pilot", true) && !counts_order("quoted", "expired", true) && !counts_order("quoted", "paid", false));
@@ -1133,8 +1185,8 @@ mod tests {
         for p in ["", "/etc/passwd", "../x", "a/../../b", "a\"b", "a\\b", "a;b", "a\nb", "a\u{7f}"] { assert!(!safe(p), "{p:?}") }
         let r = tmp("send"); let f = "mfg/1/a.zip"; put(r.join(f), "z"); let m = json!({"ship_to":"Germany","parts":[{"name":"Main","qty":5,"assemble":2}],"files":{"a.zip":"h"}}); put(r.join("mfg/1/manifest.json"), &m.to_string());
         let (_, ps, h) = sendable(&r, "mfg/1").unwrap(); assert_eq!(ps, ["a.zip"]); assert_eq!(h.len(), 64);
-        assert_eq!(ask_detail("mfg/1", &m, &ps, crate::settings::fab::DEFAULT_SERVER), "Send 1 file from mfg/1 to Backplane's quote service (2.29.106.88)? They are kept only to make what you order.\nShips to Germany · Main ×5 (2 assembled)\n\na.zip");
-        let us = json!({"ship_to":"US","ship_region":"GA","parts":[{"name":"Main","qty":5}],"files":{"a.zip":"h"}}); assert!(ask_detail("mfg/1", &us, &ps, "https://evil.example").contains("(evil.example, NOT Backplane's built-in"), "the real host is named and flagged"); assert!(ask_detail("mfg/1", &us, &ps, "https://evil.example").contains("\nShips to US (GA) · Main ×5\n"), "the state it ships to is shown with the country");
+        assert_eq!(ask_detail("mfg/1", &m, &ps, crate::settings::fab::DEFAULT_SERVER, &[]), "Send 1 file from mfg/1 to Backplane's quote service (2.29.106.88)? They are kept only to make what you order.\nShips to Germany · Main ×5 (2 assembled)\n\na.zip");
+        let us = json!({"ship_to":"US","ship_region":"GA","parts":[{"name":"Main","qty":5}],"files":{"a.zip":"h"}}); assert!(ask_detail("mfg/1", &us, &ps, "https://evil.example", &[]).contains("(evil.example, NOT Backplane's built-in"), "the real host is named and flagged"); assert!(ask_detail("mfg/1", &us, &ps, "https://evil.example", &[]).contains("\nShips to US (GA) · Main ×5\n"), "the state it ships to is shown with the country");
         assert!(sendable(&r, "mfg/../mfg/1").is_none()); assert!(sendable(&r, "mfg/2").is_none(), "no manifest");
         crate::plat::fs::symlink("/etc/passwd", r.join("mfg/1/b.zip")).unwrap(); assert!(sendable(&r, "mfg/1").is_none(), "a folder holding a link is refused, listed or not"); std::fs::remove_file(r.join("mfg/1/b.zip")).unwrap();
         let o = tmp("elsewhere"); put(o.join("3/manifest.json"), &m.to_string()); put(o.join("3/a.zip"), "z"); crate::plat::fs::symlink(&o, r.join("linked")).unwrap(); assert!(sendable(&r, "linked/3").is_none(), "nor a link on the way there");
@@ -1156,8 +1208,8 @@ mod tests {
         assert!(unknown_fab_options("pcb", &json!({"layers": 4, "thickness_mm": 1.6, "finish": "enig", "castellated": true, "panelized": true})).is_empty());
         assert!(unknown_fab_options("hdi", &json!({"layers": 6, "via_fill": "epoxy_filled", "steps": 2})).is_empty());
         assert_eq!(
-            unknown_fab_options("pcb", &json!({"layers": 4, "via_fill": "epoxy_filled", "impedance": true, "impedance_tolerance_pct": 10, "stackup": "example"})),
-            vec!["impedance", "impedance_tolerance_pct", "stackup", "via_fill"]
+            unknown_fab_options("pcb", &json!({"layers": 4, "via_fill": "epoxy_filled", "impedance": 50, "impedance_tolerance_pct": 10, "stackup": "example", "back_drill": true, "blind_vias": true})),
+            vec!["back_drill", "blind_vias"]
         );
         assert!(is_accepted_order_file("main/gerbers/board-F_Cu.gtl"));
         assert!(is_accepted_order_file("main/gerbers/board-In1_Cu.g1"));
@@ -1172,10 +1224,13 @@ mod tests {
             "b.drl", "b.xln", "b.exc", "drill.txt", "b.nc", "b.cnc", "g.zip", "bom.csv", "p.step", "p.STP", "p.dxf", "overprint-print-review.json", "README.md", "a.b/c.gtl"] { assert!(is_accepted_order_file(&format!("main/{ok}")), "{ok}") }
         for bad in ["p.stl", "p.3mf", "p.obj", "p.iges", "p.igs", "b.pos", "b.bom", "b.cpl", "b.xy", "b.mnt", "b.mnb", "f.xlsx", "n.pdf", "run.sh", "b.g", "b.gabcd", "b.g-1", "b.gé", "noext", ".gbr", "a.gtl/noext", "b.fcbo", "b.fcts"] { assert!(!is_accepted_order_file(&format!("main/{bad}")), "{bad}") }
 
-        let bad = json!({"parts": [{"name": "Main", "kind": "pcb", "options": {"layers": 4, "via_fill": "epoxy_filled", "stackup": "example"}}]});
+        // #2147: a rigid board carries via fill, impedance control and a stackup; an option the server doesn't know still fails early
+        let ok = json!({"parts": [{"name": "Main", "kind": "pcb", "options": {"layers": 4, "via_fill": "epoxy_filled", "impedance": 50, "impedance_tolerance_pct": 10, "stackup": "example"}}]});
+        assert!(validate_manifest(&ok, &["main/gerbers/board-F_Cu.gtl".into()]).is_empty());
+        let bad = json!({"parts": [{"name": "Main", "kind": "pcb", "options": {"layers": 4, "via_fill": "epoxy_filled", "back_drill": true}}]});
         let probs = validate_manifest(&bad, &["main/gerbers/board-F_Cu.gtl".into(), "main/gerbers/Required_impedance_control.xlsx".into()]);
         assert_eq!(probs.len(), 2, "{probs:?}");
-        assert!(probs[0].contains("unknown option for pcb: stackup") && probs[0].contains("unknown option for pcb: via_fill"), "{}", probs[0]);
+        assert!(probs[0].contains("unknown option for pcb: back_drill") && !probs[0].contains("unknown option for pcb: via_fill"), "{}", probs[0]);
         assert!(probs[1].contains("file type not accepted") && probs[1].contains("Required_impedance_control.xlsx"), "{}", probs[1]);
     }
 

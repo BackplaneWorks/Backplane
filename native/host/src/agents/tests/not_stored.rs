@@ -8,7 +8,8 @@ fn full(hub: &Hub, on: bool) { hub.fail_writes.store(on, Relaxed) }
 fn mine(ev: &[Value], msg: &str) -> usize { ev.iter().filter(|e| is(e, "MessagePosted") && e["msg"] == msg).count() }
 async fn send(hub: &Arc<Hub>, msg: &str, text: &str) -> Value { rpc(hub, "turn.start", json!({"thread":T1,"text":text,"msg":msg})).await }
 fn refused(r: &Value) { assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some(NOT_STORED)), "{r}") }
-async fn streamed(ag: &Agents, n: u64) { let end = Instant::now() + Duration::from_secs(60); while ag.stats.deltas.load(Relaxed) < n { assert!(Instant::now() < end, "no text streamed"); tokio::time::sleep(Duration::from_millis(10)).await } }
+/// The agent streamed `n` pieces and the screen has them (a piece is counted just before the hub gets it).
+async fn streamed(hub: &Hub, ag: &Agents, n: u64) { let end = Instant::now() + Duration::from_secs(60); while ag.stats.deltas.load(Relaxed) < n || hub.live_snapshot().is_empty() { assert!(Instant::now() < end, "no text streamed"); tokio::time::sleep(Duration::from_millis(10)).await } }
 
 #[tokio::test(flavor = "multi_thread")] async fn a_message_the_log_did_not_take_starts_nothing_and_goes_once_when_sent_again() {
     let sd = dir("ns-idle-bin"); script(&sd, "claude", RECORDS);
@@ -28,7 +29,7 @@ async fn streamed(ag: &Agents, n: u64) { let end = Instant::now() + Duration::fr
 #[tokio::test(flavor = "multi_thread")] async fn a_message_into_a_running_claude_turn_the_log_did_not_take_leaves_the_turn_alone() {
     let sd = dir("ns-mid-bin"); script(&sd, "claude", HALF);
     let (hub, ag, _h, _w) = start("ns-mid", |w| base_log(w, 1, ""), |_| Cli::standin(&sd)).await;
-    assert_eq!(send(&hub, "m-1", "zq first").await["ok"], true); streamed(&ag, 1).await; let from = len(&hub).await; let live = hub.live_snapshot(); assert_eq!(live[0].1, "one line\nand a half");
+    assert_eq!(send(&hub, "m-1", "zq first").await["ok"], true); streamed(&hub, &ag, 1).await; let from = len(&hub).await; let live = hub.live_snapshot(); assert_eq!(live[0].1, "one line\nand a half");
     full(&hub, true); refused(&send(&hub, "m-2", "zq second").await); full(&hub, false);
     assert_eq!(hub.live_snapshot(), live, "what had streamed is on the screen as before");
     tokio::time::sleep(Duration::from_millis(300)).await; assert_eq!(user_lines(&sd).len(), 1, "the agent got nothing of it"); assert!(ag.world().await.running(T1));
@@ -39,7 +40,7 @@ async fn streamed(ag: &Agents, n: u64) { let end = Instant::now() + Duration::fr
 }
 #[tokio::test(flavor = "multi_thread")] async fn a_steer_of_a_codex_turn_the_log_did_not_take_does_not_stop_it() {
     let (hub, ag, sd) = codex_start("ns-cx").await;
-    assert_eq!(send(&hub, "m-1", "slow first").await["ok"], true); streamed(&ag, 1).await; let from = len(&hub).await; let live = hub.live_snapshot(); assert_eq!(live[0].1, "par");
+    assert_eq!(send(&hub, "m-1", "slow first").await["ok"], true); streamed(&hub, &ag, 1).await; let from = len(&hub).await; let live = hub.live_snapshot(); assert_eq!(live[0].1, "par");
     full(&hub, true); refused(&send(&hub, "m-2", "zq second").await); let after = hub.live_snapshot(); full(&hub, false);
     assert_eq!(after, live); assert_eq!((ag.stats.procs_spawned.load(Relaxed), ag.stats.procs_exited.load(Relaxed)), (1, 0), "the running turn was not cut");
     assert_eq!(send(&hub, "m-2", "zq second").await["ok"], true);
@@ -105,7 +106,7 @@ fn hub_queue(hub: &Hub, msg: &str) -> bool { hub.store.all().iter().filter_map(|
     for (cx, how) in [(false, "press"), (true, "press"), (false, "alone"), (false, "message")] {
         let claude = dir("ns-stop-bin"); script(&claude, "claude", HALF);
         let (hub, ag, _a, _b) = if cx { let (h, a, sd) = codex_start("ns-stop-cx").await; (h, a, Some(sd), None) } else { let (h, a, x, y) = start("ns-stop", |w| base_log(w, 1, ""), |_| Cli::standin(&claude)).await; (h, a, Some(x), Some(y)) };
-        let who = format!("codex {cx}, {how}"); assert_eq!(send(&hub, "m-1", "slow first").await["ok"], true); streamed(&ag, 1).await; let from = len(&hub).await;
+        let who = format!("codex {cx}, {how}"); assert_eq!(send(&hub, "m-1", "slow first").await["ok"], true); streamed(&hub, &ag, 1).await; let from = len(&hub).await;
         full(&hub, true); let r = rpc(&hub, "turn.interrupt", json!({"thread":T1})).await; assert_eq!((r["ok"].as_bool(), r["error"].as_str()), (Some(false), Some(STOP_NOT_STORED)), "{who}");
         assert!(hub.live_snapshot().is_empty(), "{who}: the agent is stopped");
         // (what the turn's own start still writes meanwhile, as the agent's session, is none of this)

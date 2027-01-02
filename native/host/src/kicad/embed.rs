@@ -1170,6 +1170,17 @@ pub fn is_session_live(pro: &str) -> bool {
         .and_then(|e| e.session.as_ref())
         .is_some_and(|s| matches!(s.session, "live" | "starting"))
 }
+pub(crate) fn any_unsaved() -> bool {
+    // An edit notification can arrive before the next frame snapshot.
+    let live = {
+        let r = rt().lock().unwrap();
+        if r.unsaved.values().any(|docs| !docs.is_empty()) { return true }
+        r.unsaved.keys().cloned().collect::<Vec<_>>()
+    };
+    let edits = unsaved().lock().unwrap();
+    live.iter().any(|k| edits.get(k).is_some_and(|u| u.modified))
+}
+
 /// Documents with unsaved in-memory edits in a live embedded KiCad session (plus agent-unsaved docs).
 pub fn unsaved_docs_for(pro: &str) -> Vec<String> {
     let k = norm_pro_key(pro);
@@ -1712,6 +1723,14 @@ pub fn gui_route(pro: &str) -> Option<GuiRoute> {
     })
 }
 
+/// Why an agent may not write `pro`'s files although no editor of it is known: one may be open that cannot be asked about unsaved edits.
+pub fn cannot_ask(pro: &str) -> Option<String> {
+    if pro.is_empty() || gui_route(pro).is_some() { None } else { super::blood::cannot_ask(pro) }
+}
+
+#[cfg(all(test, unix))]
+pub fn editor_socket_for_test(pro: &str) -> Option<PathBuf> { super::blood::socket_for_test(pro) }
+
 /// If the project's GUI KiCad process has already exited before the actor recorded it, notify the embed actor at once.
 pub fn check_exited(pro: &str) {
     if let Some(r) = gui_route(pro) {
@@ -2220,7 +2239,18 @@ async fn send_gui_raw(route: &GuiRoute, ty: &str, msg: Value, client: &str, time
         Err(_) => json!({"ok":false,"error":format!("KiCad did not answer in {} s", timeout_ms as f64 / 1000.0),"why":"timeout"}),
     }
 }
+/// `libguard::place_refused` for the open editor. The route of a Backplane-eCAD does not carry what its server can do, so the server is asked
+/// before such a command is refused; no answer refuses it.
+pub(super) async fn place_refused(route: &GuiRoute, ty: &str, msg: &Value) -> Option<String> {
+    super::libguard::place_refused(route.mode == "blood", &route.caps, ty, msg)?;
+    let got = send_gui_raw(route, "kiapi.backplane.GetCapabilities", json!({}), "", 10_000).await;
+    let caps: Vec<String> = got["message"]["capabilities"].as_array().into_iter().flatten().filter_map(|c| c.as_str().map(String::from)).collect();
+    super::libguard::place_refused(true, &caps, ty, msg)
+}
 async fn gui_call_in(route: &GuiRoute, ty: &str, msg: Value, client: &str, patient: Option<Duration>) -> Value {
+    // (a caller that knows the file has asked already, ipc.rs; here the message alone says whether it is the board)
+    if let Some(why) = super::deeplayers::ipc_refused(route.mode == "blood", &route.caps, &route.pro, "", ty, &msg) { return json!({"ok": false, "error": why}) }
+    if let Some(why) = place_refused(route, ty, &msg).await { return json!({"ok": false, "error": why}) }
     // every request but the checks' own is counted, so an in-editor check never starts while another client waits (kicad/checkrun.rs)
     // a named client's (an agent, the person's edit from a panel or a phone) also holds checks a moment after it ends; the hub's own
     // unnamed reads (the live BOM's poll, every second) only while in flight
@@ -6831,6 +6861,15 @@ mod unsaved_tests {
         // a co-editing KiCad's attributed edit of the person's counts on its own
         assert!(!a.person_edited().refuse_save("d").is_empty() && clean.person_edited().modified);
     }
+    #[test] fn update_sees_an_edit_before_the_next_frame_snapshot() {
+        let pro = "/p/update-edit.kicad_pro";
+        let key = super::norm_pro_key(pro);
+        super::rt().lock().unwrap().unsaved.insert(key.clone(), vec![]);
+        super::note_person_edited(pro);
+        assert!(super::any_unsaved());
+        super::clear_unsaved(pro);
+        super::rt().lock().unwrap().unsaved.remove(&key);
+    }
     #[test] fn stale_frame_snapshot_after_person_edit_preserves_unsaved_and_refuses_file_edit() {
         let pro = "/p/race-guard.kicad_pro";
         let pcb = "/p/race-guard.kicad_pcb";
@@ -6927,6 +6966,30 @@ mod geom_guard_tests {
         assert_eq!(sanitize_host_geometry_params(&json!({"y": 50, "width": 1200, "height": 800, "visible": true, "raise": true})), (0, 0, 0, 0, false, false, true));
         assert_eq!(sanitize_host_geometry_params(&json!({"x": 100, "y": 50, "width": 1200, "height": 800, "visible": "yes", "raise": true})), (0, 0, 0, 0, false, false, true));
         assert_eq!(sanitize_host_geometry_params(&json!({"x": 100, "y": 50, "width": 1200, "height": 800, "visible": true, "raise": "yes"})), (0, 0, 0, 0, false, false, true));
+    }
+
+    /// The open Backplane-eCAD is asked what it can do before a part is refused; another KiCad is asked nothing.
+    #[tokio::test]
+    async fn the_open_editor_places_parts_once_its_server_says_it_can() {
+        use super::{gui_call, mock_gui_route_for_test};
+        use serde_json::Value;
+        use std::sync::Mutex;
+        let sent = |mode: &'static str, answer: Value| async move {
+            let asked = std::sync::Arc::new(Mutex::new(vec![])); let log = asked.clone();
+            let mut route = mock_gui_route_for_test("/p/a.kicad_pro", move |ty, _, reply| {
+                let caps = ty.ends_with("GetCapabilities"); log.lock().unwrap().push(ty);
+                let _ = reply.send(if caps { answer.clone() } else { json!({"ok": true, "message": {}}) });
+            });
+            route.mode = mode.into();
+            let o = gui_call(&route, "kiapi.board.commands.PlaceFootprintFromLibrary", json!({})).await;
+            let names: Vec<String> = asked.lock().unwrap().iter().map(|t| t.rsplit('.').next().unwrap().to_string()).collect();
+            (o["ok"] == true, names.join(" "))
+        };
+        let lists = |c: &str| json!({"ok": true, "message": {"capabilities": ["library-authoring", c]}});
+        assert_eq!(sent("blood", lists("footprint-place-from-library")).await, (true, "GetCapabilities PlaceFootprintFromLibrary".into()));
+        assert_eq!(sent("blood", lists("other")).await, (false, "GetCapabilities".into()));
+        assert_eq!(sent("blood", json!({"ok": false, "error": "busy"})).await, (false, "GetCapabilities".into()));
+        assert_eq!(sent("fork", json!(null)).await, (true, "PlaceFootprintFromLibrary".into()));
     }
 
     #[test]

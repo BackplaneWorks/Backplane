@@ -83,20 +83,28 @@ fn boxed(line: &str) -> u8 {
     let t = bj::trim_start(line);
     if t.starts_with("- [ ]") || t.starts_with("* [ ]") { 1 } else if ["- [x]", "- [X]", "* [x]", "* [X]"].iter().any(|p| t.starts_with(p)) { 2 } else { 0 }
 }
-/// Cl.flip: a task line with its box flipped, every other byte as it was
-fn flip(line: &str) -> String {
+/// Cl.set_box: a task line with its box set to `want` (or flipped when `None`), every other byte as it was
+fn set_box(line: &str, want: Option<bool>) -> String {
     let Some((p, r)) = line.split_once('[') else { return line.to_string() };
     let mut cs = r.chars();
-    match cs.next() { Some(c) => format!("{p}[{}{}", if c == ' ' { 'x' } else { ' ' }, cs.as_str()), None => format!("{p}[") }
+    match cs.next() {
+        Some(c) => {
+            let next = match want { Some(true) => 'x', Some(false) => ' ', None => if c == ' ' { 'x' } else { ' ' } };
+            format!("{p}[{next}{}", cs.as_str())
+        }
+        None => format!("{p}["),
+    }
 }
-/// Checklist.toggle: the text with the index-th box flipped, everything else byte for byte; an index past the last box changes nothing
-pub fn toggle(text: &str, index: u64) -> String {
+/// Checklist.set_done: set the index-th box to `want` (or toggle when `None`), everything else byte for byte; an index past the last box changes nothing
+pub fn set_done(text: &str, index: u64, want: Option<bool>) -> String {
     let (mut n, mut done, mut out) = (index, false, Vec::new());
     for l in text.split('\n') {
-        if boxed(l) == 0 || done { out.push(l.to_string()) } else if n == 0 { done = true; out.push(flip(l)) } else { n -= 1; out.push(l.to_string()) }
+        if boxed(l) == 0 || done { out.push(l.to_string()) } else if n == 0 { done = true; out.push(set_box(l, want)) } else { n -= 1; out.push(l.to_string()) }
     }
     out.join("\n")
 }
+/// Checklist.toggle: the text with the index-th box flipped, everything else byte for byte; an index past the last box changes nothing
+pub fn toggle(text: &str, index: u64) -> String { set_done(text, index, None) }
 /// Checklist.parse: the boxes of a checklist file, in order, each with its heading
 pub fn parse(text: &str) -> Vec<Task> {
     let (mut g, mut o) = (String::new(), vec![]);

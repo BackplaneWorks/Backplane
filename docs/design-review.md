@@ -14,7 +14,8 @@ the tool's answer: "must change", "should", "note".
 
 - `drc`, `erc`: E's runs (kicad/checkrun.rs). A full or order review asks for them fresh and waits (5 minutes at most). They are of the
   saved files: a check KiCad ran on unsaved edits does not count, and the review's own run is always kicad-cli's (the open document is not
-  touched). What did not run is listed as not checked, with why, and in `not_run`. Fresh is asked of the files themselves (`checkrun::watch_now`): the check loop sees a save seconds
+  touched). What did not run is listed as not checked, with why, and in `not_run`,
+  and the verdict is then "issues", never "ok". A check put off for lack of memory ends the wait at once ("it needs about 2.0 GB free and 0.6 GB is free"). Fresh is asked of the files themselves (`checkrun::watch_now`): the check loop sees a save seconds
   later, and until then its last result is of the design before it.
 - `fab`: the DRC rules' fab section missing or stale (fix: `fab_profile {action: "drc"}`); the person's rules that allow less than the
   fab (a conflict) or only what costs more (a note); board setup minimums under the fab's (notes: the person applies them from the Fab

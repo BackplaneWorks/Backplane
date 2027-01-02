@@ -26,6 +26,7 @@ Status: **done** (built and driven on the emulator), **built** (iOS: compiled on
 | Project rename / remove | done | **built** (long-press menu; not driven) | built | `project.act` |
 | Search projects and threads | partial | **done** (driven) | built | `search` |
 | Picker under the composer (model, effort, provider, permissions), also for a new thread | done | **done** (driven) | **done** (run on a simulator) | `thread.picker`, `thread.pick` |
+| Favorite models: starred in the picker, switched to by holding the composer's model and sliding onto one | done (starred in the picker) | **done** (driven) | **done** (run on a simulator) | `picker.favorites`, `models.favorite`, `thread.model` |
 | Mention popup (@ > % # &) | done | **done** (driven: `@a` → `@ada`) | built | `mentions.list`; slash commands: gap |
 | Bots and rooms: list, a bot's thread, a room's posts and post | done | **done** (driven) | built | uberbot Status tab, routines, spaces: gap |
 | Alerts: a turn ended, failed, an ask opened (app in the background) | done | **done** (driven: notification in the shade, tap opens the thread) | built | hub `notify` push |

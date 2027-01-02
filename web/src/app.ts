@@ -12,7 +12,9 @@ import {connectKeys,isAltGr,matchesKey,refreshKeys,shortcut,shortcutKey} from ".
 // sidebar (This computer, ACTIVE/BOTS/ROOMS, bottom-left Connected status),
 // bottom-anchored chat timeline, tall composer + toolbar row, hub-driven right rail
 // with PR #1367 `has` reconciliation + `railGen` staleness guard, and Settings › Devices modal.
+import { AlertCoordinator, alertClaimKey } from "./alert-coord";
 import { HeldReply } from "./held-reply";
+import { HiddenDefer } from "./hidden-defer";
 import type { AccountsPanel } from "./accounts";
 import { LazyAddProjectDialog } from "./addproject-lazy";
 import { DEV_PROFILE, devStart } from "./dev-profile";
@@ -20,11 +22,14 @@ import { workspacePhase } from "./workspace";
 import { SnapshotCache } from "./snapshot-cache";
 import { parseIds, parseParas } from "./live-paras";
 import { FocusView } from "./focus";
+import { goToEntry as wayToEntry } from "./go-to-entry";
 import { PicturePending } from "./picture-state";
 import { ChatView, pushLinkTarget, type EntryItem, type ReviewBar, type UnansweredNotice } from "./chat";
 import type { MessageRef } from "./user-refs";
 import { ComposerView, holdsParts, tooMuch, type Completion, type MentionItem, type PendingAttachment, type SlashCommand } from "./composer";
 import { DraftStore } from "./drafts";
+import { DraftPictures } from "./draft-pictures";
+import { imageTokens } from "./image-tokens";
 import { AskWords } from "./ask-words";
 import { DESK_LOOK_BEAT_MS, DeskPresenceTracker } from "./desk-presence";
 import type { DeliveryView } from "./delivery-ladder";
@@ -44,14 +49,14 @@ import { FileUploads } from "./file-uploads";
 import { browserLine, pictureKey, PictureUpload, PictureUploads } from "./picture-uploads";
 import { parseWork, WorkStrip, type Work } from "./work-strip";
 import { SubViewPane } from "./sub-view";
-import { draftWithEdit, parseQueue, queueActParams, queueEditText, QueueRefreshGate, QueueStrip, restoreQueueEdit } from "./queue-strip";
+import { draftWithEdit, parseQueue, queueActParams, pressQueue, QueueRefreshGate, QueueStrip, restoreQueueEdit } from "./queue-strip";
 import { signOut } from "./logout";
 import { RUN_IN_TERMINAL_EVENT, parseShareRoute } from "./md";
 import { BrowserReveal, browserOffered } from "./browser-reveal";
 import { LazyMgmtStrip } from "./mgmt-lazy";
 import { NotifySoundPlayer } from "./notify-sound";
 import { WebNotifier, type WebNotifyTarget } from "./web-notify";
-import { OnboardOverlay, renderOnboardTour } from "./onboard";
+import { LazyOnboardOverlay } from "./onboard-lazy";
 import { CommandPalette, type PaletteAction, type PaletteSearchResult } from "./palette";
 import { ProjectHomeView, type HomeThreadRow } from "./project-home";
 import { parseProjectHome, projectCrumbTarget, rawProjectId } from "./project-home-model";
@@ -63,6 +68,7 @@ import { SidebarSaver } from "./sidebar-save";
 import {
   buildProjectRailParams,
   frameAffectsRail,
+  stepAffectsRail,
   projectRailNeedsEnsure,
   RailView,
   railLayoutEntry,
@@ -124,6 +130,8 @@ import { outsideLink } from "./ref-links";
 
 // What the viewer pane and lazy chunks take from this one instead of a second copy (build.ts VIEWER_SHARED / SETTINGS_SHARED)
 export { addWords, folderSilent, getLocale, onLocaleChange, refusedLine, t, trs } from "./i18n";
+export { assetUrl } from "./asset-url";
+export { copyText } from "./copy-text";
 export { renderMarkdown } from "./md";
 export { editorButton, editorTarget, openEditor, opensProgram } from "./editor";
 export { mediaCopyButton } from "./media-copy";
@@ -140,9 +148,10 @@ export { mountMediaPlayer } from "./viewers/media-player";
 export { kicadIcon, kicadLabel } from "./viewers/kicad-icons";
 export { loadTerminalChunk } from "./viewers/viewer-lazy";
 export { canPopOut } from "./viewer-popout-model";
+export { isFilePage } from "./rail";
 export { keybindPage } from "./keybinds";
 export { machineToolsLine, machineToolsLines } from "./machines-tools";
-export { renderCloudCostCard } from "./cloud-cost-card";
+export { catPicker } from "./cat-picker";
 export { CHANGE_EVENT, isStreamerOn, setStreamer } from "./streamer";
 export { clampNotifyVolume } from "./notify-sound";
 export { formatArgValue } from "./bot-tasks";
@@ -179,6 +188,10 @@ export interface ViewerHostApi {
   onPageChange?: (kind: string, label: string, file: string, path: string) => void;
   /** Surface a late refusal (e.g. a file operation that failed after switching threads). */
   onError?: (msg: string) => void;
+  /** Puts lines into the thread's message (what a box in the viewer holds). */
+  insertDraft?: (text: string) => void;
+  /** Sends a picture of the view with words, as a message of the thread on show. */
+  sendPicture?: (text: string, png: Blob) => Promise<void>;
 }
 
 export type ViewerMountFn = (el: HTMLElement, api: ViewerHostApi) => {
@@ -302,6 +315,8 @@ function mountApp(): void {
   projCrumb.disabled = true;
   let projCrumbTargetId = "";
   projCrumb.addEventListener("click", () => {
+    const bot = botCrumb(threads.find((x) => x.id === selectedThreadId));
+    if (bot && !projCrumbTargetId) { void openThread(bot.thread); return; }
     if (projCrumbTargetId) openProjectHome(projCrumbTargetId);
   });
   // another machine's thread: "ci-fleet · on cloud-hub", as the desktop's bar says it
@@ -380,14 +395,14 @@ function mountApp(): void {
 
   const pinBtn = document.createElement("button");
   pinBtn.type = "button";
-  pinBtn.className = "bp-btn-ghost bp-top-act";
+  pinBtn.className = "bp-btn-ghost bp-top-act bp-hide-phone";
   const pinLbl = document.createElement("span");
   pinLbl.textContent = t("menu.pin", "Pin");
   pinBtn.append(makeMiniIcon(["M12 17v5", "M9 3h6l1 7 3 3H5l3-3 1-7z"]), pinLbl);
 
   const settleBtn = document.createElement("button");
   settleBtn.type = "button";
-  settleBtn.className = "bp-btn-ghost bp-top-act";
+  settleBtn.className = "bp-btn-ghost bp-top-act bp-hide-phone";
   const settleLbl = document.createElement("span");
   settleLbl.textContent = t("menu.settle", "Settle");
   settleBtn.append(makeMiniIcon(["M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20z", "M9 12l2 2 4-4"]), settleLbl);
@@ -538,8 +553,18 @@ function mountApp(): void {
   const hub = new HubClient();
   hub.words = (english) => english === NOT_FOR_BROWSER ? refusedLine() : folderSilent(english) ?? english;
   let sections: SidebarSection[] | null = null;
-  const notifySound = new NotifySoundPlayer();
+  const alertCoord = new AlertCoordinator();
+  const notifySound = new NotifySoundPlayer(alertCoord);
   notifySound.installUnlockListeners();
+  /** One notification of the browser's, from one of its tabs. The sound is settled apart (NotifySoundPlayer): another tab may be the one that can play. */
+  function popUp(f: Record<string, unknown>): void {
+    alertCoord.run(alertClaimKey(f), () => { webNotifier.onNotify(f); });
+  }
+  function clearPopUp(f: Record<string, unknown>): void {
+    if (f.all === true) alertCoord.cancelAll();
+    for (const k of [f.key, ...(Array.isArray(f.keys) ? f.keys : [])]) if (typeof k === "string") alertCoord.cancel(k);
+    webNotifier.onClearFrame(f);
+  }
   async function navigateNotifyTarget(target: WebNotifyTarget): Promise<void> {
     if (!target.account && !target.settings) {
       settings.close();
@@ -679,6 +704,25 @@ function mountApp(): void {
   let secondaryDestination: PaneDestination | undefined;
   const draftStore = new DraftStore<PendingAttachment>();
   const askWords = new AskWords(draftStore);
+  const pictures = new DraftPictures(window.indexedDB);
+  const attachedTo = (thread: string) => thread === selectedThreadId ? composer.getAttachments() : draftStore.getAttachments(thread);
+  /** The pictures and files a draft had when the page was closed, if its text still has all their marks and nothing else is attached. */
+  async function bringPictures(thread: string): Promise<void> {
+    const kept = await pictures.read(thread);
+    if (!kept.length) return;
+    const here = thread === selectedThreadId, count = kept.filter((k) => k.key).length;
+    const marks = new Set(imageTokens(here ? composer.getDraft() : draftStore.get(thread), count).map(({ n }) => n));
+    if (marks.size === count && !attachedTo(thread).length) {
+      const list = kept.map(({ name, mime, blob, key }): PendingAttachment => ({
+        name, mime, key, bytes: blob.size, data: "", previewUrl: mime === "application/pdf" ? "" : URL.createObjectURL(blob),
+        ...(key ? { blob, ready: Promise.resolve() } : { file: new File([blob], name, { type: mime }) }),
+      }));
+      if (here) composer.setAttachments(list);
+      else draftStore.setAttachments(thread, list);
+      for (const a of list) sendUp(thread, a);
+    }
+    void pictures.keep(thread, attachedTo(thread));
+  }
   /** Words typed at a question that was closed without them go into the message field when it is empty. */
   function wordsBack(entries: readonly EntryItem[]): void {
     for (const { ask } of entries) {
@@ -708,6 +752,7 @@ function mountApp(): void {
     onNewThread: (projectId) => { void createThread(projectId); },
     onOpenThread: (id) => { void openThread(id); },
     onOpenViewer: (kind) => { void openRailAction(kind, false); },
+    onMove: project => addProject.open({ project }),
     onRetry: (projectId) => { void openProjectHome(projectId); },
   });
 
@@ -936,7 +981,7 @@ function mountApp(): void {
       })
       .catch((e) => {
         if (gen !== homeGen || homeProjectId !== projectId) return;
-        projectHome.setError(e instanceof Error && e.message ? e.message : t("web.home.error", "Could not load this project."));
+        projectHome.setError(e instanceof Error && e.message ? (e.message === "Project folder is unavailable." ? t("android.hub.err.project.unavailable", e.message) : e.message) : t("web.home.error", "Could not load this project."));
       });
     return true;
   }
@@ -1055,6 +1100,7 @@ function mountApp(): void {
         .catch(() => {});
     },
     onSidebarAct: (action, value) => {
+      if (action === "picker-move") { addProject.open({ project: value }); return; }
       void hub.rpc("sidebar.act", { action, value })
         .then(() => refreshSections())
         .catch(() => {});
@@ -1401,7 +1447,11 @@ function mountApp(): void {
   }
   const queueStrip = new QueueStrip(centerEl, async (thread, b) => {
     try {
-      const text = queueEditText(b, await hub.rpc("queue.act", queueActParams(thread, b)));
+      const text = await pressQueue(b, () => hub.rpc("queue.act", queueActParams(thread, b)), isTransientSendError, async () => {
+        await new Promise((ok) => window.setTimeout(ok, 1_000)); // the page does not know yet that the line is gone
+        await online(new AbortController().signal);
+        return hub.rpc("thread.queue", { thread });
+      });
       if (text) restoreQueueEdit(thread, text, selectedThreadId, composer, draftStore);
     } finally {
       await refreshQueue(thread);
@@ -1429,6 +1479,32 @@ function mountApp(): void {
       }
     }, MIRROR_PENDING_TTL_MS + 50);
   }
+  const setPermission = async (tid: string, runtime: string): Promise<void> => {
+    const gen = threadGen;
+    const prevRuntime = threads.find((x) => x.id === tid)?.runtime;
+    await permissionMode.select<ThreadItem>({
+      threadId: tid,
+      runtime,
+      previousRuntime: prevRuntime,
+      rpc: (params) => hub.rpc<{ thread?: ThreadItem }>("thread.pick", params),
+      isCurrent: () => gen === threadGen && selectedThreadId === tid,
+      onApplied: (thread, applied) => {
+        if (thread) {
+          const idx = threads.findIndex((x) => x.id === thread.id);
+          if (idx >= 0) threads[idx] = thread;
+          else threads.unshift(thread);
+          sidebar.setData(projects, threads, bots, rooms);
+          chat.updateThreadMeta(thread);
+          updateHeader();
+        }
+        composer.syncPickerRuntime(applied);
+        scheduleMirrorRefresh(tid);
+      },
+      onError: (e) => {
+        composer.showError(e instanceof Error ? e.message : "Could not set permissions");
+      },
+    });
+  };
   const composer = new ComposerView(centerEl, {
     onSend: (text, attachments, videos) => {
       if (selectedThreadId) draftStore.clear(selectedThreadId);
@@ -1437,8 +1513,13 @@ function mountApp(): void {
     onPicture: (a, here) => {
       if (!here) { dropPicture(a); return; }
       const thread = selectedThreadId;
-      if (thread) void a.ready?.then(() => { if (!takenOut.has(a)) sendUp(thread, a); });
+      if (thread) void a.ready?.then(() => {
+        if (takenOut.has(a)) return;
+        sendUp(thread, a);
+        void pictures.keep(thread, attachedTo(thread));
+      });
     },
+    onAttachments: (all) => { if (selectedThreadId) void pictures.keep(selectedThreadId, all); },
     onRunCommand: (text, attachments, videos) => {
       if (selectedThreadId) draftStore.clear(selectedThreadId);
       void runSlashCommand(text, attachments, videos);
@@ -1447,6 +1528,7 @@ function mountApp(): void {
     onDraftChange: (text) => {
       if (selectedThreadId) draftStore.set(selectedThreadId, text);
     },
+    filesStay: () => selectedThreadId.includes("~"),
     onInterrupt: () => {
       stopTurn(selectedThreadId);
     },
@@ -1520,6 +1602,30 @@ function mountApp(): void {
         }
       }
     },
+    onLoadAgentModels: (provider) => hub.rpc("thread.picker", { thread: selectedThreadId, provider }),
+    isRunning: () => threads.find((x) => x.id === selectedThreadId)?.state === "working",
+    onSetModel: async (deck, to) => {
+      const tid = selectedThreadId;
+      if (!tid) return;
+      const took = (res: { thread?: ThreadItem }): void => {
+        if (!res.thread) return;
+        const idx = threads.findIndex((x) => x.id === tid);
+        if (idx >= 0) threads[idx] = res.thread;
+        sidebar.setData(projects, threads, bots, rooms);
+        if (selectedThreadId !== tid) return;
+        chat.updateThreadMeta(res.thread);
+        updateHeader();
+        composer.setState(true, res.thread.state === "working");
+      };
+      const { runtime, ...rest } = deck.request(to);
+      const steps = deck.steps(to).filter(([a]) => a !== "runtime");
+      if (steps.length && hub.hasFeature("modelSet")) took(await hub.rpc("thread.model", { thread: tid, ...rest }));
+      // an older hub: agent and model in one, then the rest
+      else for (const [action, value] of steps) {
+        took(await (action === "switch" ? hub.rpc("thread.model", { thread: tid, provider: to.provider, model: value }) : hub.rpc("thread.pick", { thread: tid, action: action as "effort" | "speed", value })));
+      }
+      if (runtime !== undefined) await setPermission(tid, runtime);
+    },
     onSelectEffort: async (effort) => {
       if (!selectedThreadId) return;
       const gen = threadGen;
@@ -1541,34 +1647,7 @@ function mountApp(): void {
         }
       }
     },
-    onSelectPermission: async (runtime) => {
-      if (!selectedThreadId) return;
-      const gen = threadGen;
-      const tid = selectedThreadId;
-      const prevRuntime = threads.find((x) => x.id === tid)?.runtime;
-      await permissionMode.select<ThreadItem>({
-        threadId: tid,
-        runtime,
-        previousRuntime: prevRuntime,
-        rpc: (params) => hub.rpc<{ thread?: ThreadItem }>("thread.pick", params),
-        isCurrent: () => gen === threadGen && selectedThreadId === tid,
-        onApplied: (thread, applied) => {
-          if (thread) {
-            const idx = threads.findIndex((x) => x.id === thread.id);
-            if (idx >= 0) threads[idx] = thread;
-            else threads.unshift(thread);
-            sidebar.setData(projects, threads, bots, rooms);
-            chat.updateThreadMeta(thread);
-            updateHeader();
-          }
-          composer.syncPickerRuntime(applied);
-          scheduleMirrorRefresh(tid);
-        },
-        onError: (e) => {
-          composer.showError(e instanceof Error ? e.message : "Could not set permissions");
-        },
-      });
-    },
+    onSelectPermission: async (runtime) => { if (selectedThreadId) await setPermission(selectedThreadId, runtime); },
     onToggleFavorite: async (provider, model, on) => {
       const res = await hub.rpc<{ favorites?: string[] }>("models.favorite", { provider, model, on });
       if (Array.isArray(res.favorites)) {
@@ -1619,7 +1698,7 @@ function mountApp(): void {
     getThreadId: () => selectedThreadId,
     getDraft: () => composer.getDraft(),
     getCaret: () => composer.getCaret(),
-    setDraft: (text) => composer.setDraft(text),
+    setDraft: (text, caret) => composer.dictate(text, caret),
     setRecording: (active) => composer.setVoiceRecording(active),
     setLevel: (level) => composer.setVoiceLevel(level),
     showError: (msg) => composer.showError(msg),
@@ -1705,16 +1784,23 @@ function mountApp(): void {
     getThreadId: () => selectedThreadId,
     getThreadGen: () => threadGen,
     onSendText: (text) => { void sendMessage(text); },
-    onInsertDraft: (text) => {
-      const body = text.trim();
-      if (!body) return;
-      const cur = composer.getDraft();
-      const prefix = !cur || cur.endsWith("\n\n") ? "" : cur.endsWith("\n") ? "\n" : "\n\n";
-      composer.setDraft(`${cur}${prefix}${body}\n\n`);
-      composer.focus();
-    },
+    onInsertDraft: (text) => { putInDraft(text); composer.focus(); },
     onOpenChange: () => syncRightArea(),
   });
+
+  function putInDraft(text: string): void {
+    const body = text.trim();
+    if (!body) return;
+    const cur = composer.getDraft();
+    const prefix = !cur || cur.endsWith("\n\n") ? "" : cur.endsWith("\n") ? "\n" : "\n\n";
+    composer.setDraft(`${cur}${prefix}${body}\n\n`);
+  }
+  /** A picture of a viewer with its words: a message like one the composer sends. */
+  async function sendViewPicture(text: string, png: Blob): Promise<void> {
+    if (!selectedThreadId || activeViewerThread() !== selectedThreadId) throw new Error(t("gpui.redline.error", "Could not send the markup"));
+    if (!hub.hasFeature("images")) throw new Error(t("gpui.redline.error", "Could not send the markup"));
+    await sendMessage(text, [{ name: "markup.png", mime: "image/png", bytes: png.size, data: "", previewUrl: URL.createObjectURL(png), key: pictureKey(), blob: png, ready: Promise.resolve() }]);
+  }
 
   function renameThread(th: ThreadItem): void {
     const next = window.prompt("Rename thread", th.title || "");
@@ -1739,7 +1825,8 @@ function mountApp(): void {
         openProjectHome(act.id);
         break;
       case "thread":
-        void openThread(act.id);
+        if (act.msg) void openThreadAt(act.id, act.msg);
+        else void openThread(act.id);
         break;
       case "rail":
         if (!selectedThreadId && act.id !== "terminal") break;
@@ -1853,6 +1940,14 @@ function mountApp(): void {
   window.addEventListener("bp-keybinds-changed", refreshCreate);
   const addProject = new LazyAddProjectDialog(root, {
     hub,
+    onMoved: (project, warning) => {
+      void refreshSections();
+      void focusView.refresh();
+      if (homeProjectId === project) {
+        openProjectHome(project, true);
+        projectHome.showWarning(warning);
+      } else if (warning) window.alert(warning);
+    },
     onProjectAdded: (project) => {
       // as a phone does after project.add (no starter thread from the hub): its first thread, opened
       void refreshSections();
@@ -2055,7 +2150,8 @@ function mountApp(): void {
       if (!open) composer.invalidateModelPicker();
       sendDeskLook();
     },
-    onLogout: () => signOut(() => {
+    onLogout: () => signOut(async () => {
+      await pictures.forget(); // the computer may be somebody else's
       sidebarSaver.stop();
       try { clearSidebarCache(window.localStorage); } catch { /* ignore */ }
       clearMirrorRefreshTimer();
@@ -2076,7 +2172,7 @@ function mountApp(): void {
   function scheduleIdlePrefetch(): void {
     if (prefetched) return;
     prefetched = true;
-    const run = () => { settings.prefetch(); mgmt.prefetch(); swarmView.prefetch(); addProject.prefetch(); viewerPrefetchGate.markBasePrefetched(); };
+    const run = () => { settings.prefetch(); mgmt.prefetch(); swarmView.prefetch(); addProject.prefetch(); composer.prefetchUsage(); viewerPrefetchGate.markBasePrefetched(); };
     requestAnimationFrame(() => {
       const ric = (window as unknown as { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number }).requestIdleCallback;
       if (ric) ric(run, { timeout: 1500 });
@@ -2092,13 +2188,18 @@ function mountApp(): void {
 
   let onboardAccountsPanel: AccountsPanel | null = null;
   let onboardAccountsGen = 0;
-  const onboard = new OnboardOverlay({
+  let onboardAccountsOf = "";
+  /** the press that waits for the accounts chunk */
+  let onboardSignIn = false;
+  const onboard = new LazyOnboardOverlay({
     rpc: (method, params) => hub.rpc(method, params),
     onOpen: () => { settings.prefetch(); },
     onClose: (land) => {
       onboardAccountsGen++;
       onboardAccountsPanel?.dispose();
       onboardAccountsPanel = null;
+      onboardAccountsOf = "";
+      onboardSignIn = false;
       sendDeskLook();
       void loadLists().then(() => {
         if (!land) return;
@@ -2119,7 +2220,15 @@ function mountApp(): void {
         onboardResumeEl.classList.add("bp-hidden");
       }
     },
-    mountConnectPanel: (host) => {
+    mountConnectPanel: (host, provider, pressed) => {
+      // setup draws itself again after every check: the box, its sign-in and what is typed in it stay
+      if (onboardAccountsPanel && onboardAccountsOf === provider) {
+        host.replaceChildren(onboardAccountsPanel.root);
+        if (pressed) void onboardAccountsPanel.begin(provider);
+        return;
+      }
+      if (pressed) onboardSignIn = true;
+      if (onboardAccountsOf !== provider) { onboardAccountsOf = provider; onboardSignIn = !!pressed; }
       const gen = ++onboardAccountsGen;
       onboardAccountsPanel?.dispose();
       onboardAccountsPanel = null;
@@ -2130,17 +2239,19 @@ function mountApp(): void {
           view: (profile) => hub.rpc("account.view", { profile }),
           act: async (params) => {
             const res = await hub.rpc("account.act", params);
-            if (onboard.isOpen()) void hub.rpc("onboard.check", {}).catch(() => {});
+            onboard.recheck();
             return res;
           },
           hubName: () => hostDisplayName,
         },
         () => gen === onboardAccountsGen && onboard.isOpen(),
-        (panel) => { onboardAccountsPanel = panel; },
+        (panel) => {
+          onboardAccountsPanel = panel;
+          if (onboardSignIn) { onboardSignIn = false; void panel.begin(provider); }
+        },
       );
     },
-  });
-  (window as unknown as Record<string, unknown>).__bpRenderOnboard = renderOnboardTour;
+  }, () => hub.getState() === "connected");
   const deskPresence = new DeskPresenceTracker();
 
   function activeViewedThread(): string {
@@ -2166,7 +2277,42 @@ function mountApp(): void {
     void hub.rpc("desk.look", { ...payload }).catch(() => {});
   }
 
-  document.addEventListener("visibilitychange", () => sendDeskLook());
+  const hiddenDefer = new HiddenDefer(() => typeof document !== "undefined" && document.hidden, {
+    onHiddenSections: () => { void refreshSections(); },
+  });
+  function refreshQueueOnPush(thread: string): void {
+    if (hiddenDefer.defer("queue")) return;
+    void refreshQueue(thread);
+  }
+  function refreshBots(): void {
+    void hub.rpc<{ bots?: BotItem[]; rooms?: RoomItem[] }>("bots.list", {}).then((res) => {
+      bots = res.bots ?? [];
+      rooms = res.rooms ?? [];
+      sidebar.setData(projects, threads, bots, rooms);
+    }).catch(() => undefined);
+  }
+  document.addEventListener("visibilitychange", () => {
+    sendDeskLook();
+    if (document.hidden) return;
+    const stale = hiddenDefer.flush();
+    for (const kind of stale) {
+      if (kind === "sections") {
+        notifySound.rebase();
+        void refreshSections();
+        focusView.refreshSoon();
+        if (m7LiveEl.childElementCount > 0 && Date.now() - m7AskedAt >= M7_AGAIN_MS) void refreshM7Live();
+      } else if (kind === "rail") {
+        const target = currentRailTarget();
+        if (target) void refreshRail(target, threadGen);
+      } else if (kind === "queue") {
+        if (selectedThreadId) void refreshQueue(selectedThreadId);
+      } else if (kind === "sandbox") {
+        if (selectedThreadId) sandboxBadge.soon(0);
+      } else if (kind === "bots") {
+        refreshBots();
+      }
+    }
+  });
   window.addEventListener("focus", () => sendDeskLook());
   window.addEventListener("blur", () => sendDeskLook());
   window.addEventListener("keydown", () => noteDeskInteraction(), { passive: true });
@@ -2271,6 +2417,15 @@ function mountApp(): void {
         },
       },
     ];
+    const me = bots.find((b) => b.thread === th.id && b.mode);
+    if (me) {
+      const mode = me.mode === "worker" ? "coordinator" : "worker";
+      items.unshift({
+        label: mode === "worker" ? t("bots.mode.do.chat", "Do long work in this chat") : t("bots.mode.do.own", "Do long work in its own threads"),
+        testId: "bot-mode",
+        run: () => { void hub.rpc("bot.mode", { bot: me.id, mode }).then(() => { me.mode = mode; }).catch(sayFailed(th.id)); },
+      });
+    }
     if (hub.hasFeature("threadContext")) items.unshift({ label: t("thread.context.title", "Context & Prompt"), run: () => threadContext.open(th.id) });
     const frag = document.createDocumentFragment();
     for (const it of items) {
@@ -2510,6 +2665,11 @@ function mountApp(): void {
   sidebarEl.addEventListener("pointerdown", (e) => { dimPress = onDim(e); });
   sidebarEl.addEventListener("click", (e) => { if (dimPress && onDim(e)) sidebarEl.classList.remove("bp-sidebar-open"); });
 
+  /** The bot whose own thread `th` is, when the bots are known. */
+  function botCrumb(th: ThreadItem | null | undefined): BotItem | undefined {
+    return th?.bot ? bots.find((b) => b.id === th.bot) : undefined;
+  }
+
   function updateHeader(): void {
     // a project's home or swarm board is on show: the bar names it and offers nothing of a thread
     const sw = !homeProjectId && selectedSwarmId ? swarmView.currentRoom() : null;
@@ -2530,10 +2690,16 @@ function mountApp(): void {
       projects,
       hasProjectHome: hub.hasFeature("projecthome"),
     });
-    projCrumb.textContent = chat ? t("chats.title", "Chats") : (proj?.title ?? "");
-    projCrumb.classList.toggle("bp-hidden", !proj && !chat);
-    projCrumb.classList.toggle("is-clickable", Boolean(projCrumbTargetId));
-    projCrumb.disabled = !projCrumbTargetId;
+    // a bot's own thread: the bot, by name, where a project would be; a press opens it
+    const owner = homeProjectId || selectedSwarmId ? undefined : botCrumb(th);
+    projCrumb.textContent = owner ? owner.name : chat ? t("chats.title", "Chats") : (proj?.title ?? "");
+    projCrumb.classList.toggle("bp-hidden", !proj && !chat && !owner);
+    projCrumb.classList.toggle("is-clickable", Boolean(projCrumbTargetId || owner));
+    // on a phone's width a project's name gives way; the bot a thread belongs to stays
+    for (const e of [projCrumb, sep2]) e.classList.toggle("bp-hide-phone", !owner);
+    // and a bot's chat keeps its menu, which has the bot's long-work mode
+    topActs.classList.toggle("bp-hide-phone", !bots.some((b) => b.mode && b.thread === th?.id));
+    projCrumb.disabled = !projCrumbTargetId && !owner;
     if (projCrumbTargetId) {
       const tip = t("web.home.open", "Open project home");
       projCrumb.title = tip;
@@ -2545,7 +2711,7 @@ function mountApp(): void {
     placeCrumb.textContent = th?.mark?.label ? `· ${th.mark.label}` : "";
     placeCrumb.title = th?.mark?.name ?? "";
     placeCrumb.classList.toggle("bp-hidden", !th?.mark?.label);
-    sep1.classList.toggle("bp-hidden", !proj && !chat);
+    sep1.classList.toggle("bp-hidden", !proj && !chat && !owner);
     sep2.classList.toggle("bp-hidden", !th && !selectedSwarmId);
     threadCrumb.textContent = selectedSwarmId
       ? (sw?.name || selectedSwarmId)
@@ -2672,6 +2838,7 @@ function mountApp(): void {
       const res = await hub.rpc<{
         kind?: string;
         thread?: string;
+        msg?: string;
         project?: string;
         room?: string;
         swarm?: boolean;
@@ -2687,7 +2854,7 @@ function mountApp(): void {
       });
       switch (res.kind) {
         case "thread":
-          if (res.thread) void openThread(res.thread);
+          if (res.thread) void openThreadAt(res.thread, res.msg ?? "");
           break;
         case "project":
           if (res.project) openProjectHome(res.project);
@@ -2784,6 +2951,8 @@ function mountApp(): void {
         },
         getHostThread: () => activeHostThreadInfo(),
         onOpenThread: (id) => { void openThread(id); },
+        insertDraft: putInDraft,
+        sendPicture: sendViewPicture,
         ...(popout.supported ? { popOut: (k: string, tg?: { path?: string }) => popOutViewer(k, tg, false) } : {}),
       });
     }
@@ -2819,6 +2988,8 @@ function mountApp(): void {
         openLink: (href, project) => { void handleMessageLink(href, project); },
         getHostThread: () => activeHostThreadInfo(),
         onOpenThread: (id) => { void openThread(id); },
+        insertDraft: putInDraft,
+        sendPicture: sendViewPicture,
         ...(popout.supported ? { popOut: (k: string, tg?: { path?: string }) => popOutViewer(k, tg, true) } : {}),
       });
     }
@@ -2838,10 +3009,15 @@ function mountApp(): void {
   function scheduleRailRefresh(): void {
     const target = currentRailTarget();
     if (!target || !hub.hasFeature("rail")) return;
+    if (hiddenDefer.defer("rail")) {
+      if (railRefreshTimer) { window.clearTimeout(railRefreshTimer); railRefreshTimer = 0; }
+      return;
+    }
     if (railRefreshTimer) window.clearTimeout(railRefreshTimer);
     const gen = threadGen;
     railRefreshTimer = window.setTimeout(() => {
       railRefreshTimer = 0;
+      if (hiddenDefer.defer("rail")) return;
       const cur = currentRailTarget();
       if (cur === target && gen === threadGen) {
         void refreshRail(target, gen);
@@ -2970,7 +3146,7 @@ function mountApp(): void {
   document.addEventListener("visibilitychange", () => { if (document.hidden) sidebarSaver.flush(); });
   // Files on their way, and a draft the browser's store had no room for, are in this page only: closed or loaded again, it takes them along. The file viewer asks for its own unsaved edits; the browser puts one question for all.
   window.addEventListener("beforeunload", (e) => {
-    if (hub.restarting || hub.over || opensProgram() || !(outgoing.carries() || uploads.going() || draftStore.onlyHere())) return;
+    if (hub.restarting || hub.over || opensProgram() || !(outgoing.carries() || uploads.going() || draftStore.onlyHere() || pictures.onlyHere())) return;
     e.preventDefault();
     e.returnValue = "";
   });
@@ -3043,9 +3219,14 @@ function mountApp(): void {
 
   function scheduleSectionsRefresh(): void {
     if (!hub.hasFeature("sections")) return;
+    if (hiddenDefer.defer("sections")) {
+      if (sectionsRefreshTimer !== null) { window.clearTimeout(sectionsRefreshTimer); sectionsRefreshTimer = null; }
+      return;
+    }
     if (sectionsRefreshTimer !== null) window.clearTimeout(sectionsRefreshTimer);
     sectionsRefreshTimer = window.setTimeout(() => {
       sectionsRefreshTimer = null;
+      if (hiddenDefer.defer("sections")) return;
       void refreshSections();
       focusView.refreshSoon();
       if (m7LiveEl.childElementCount > 0 && Date.now() - m7AskedAt >= M7_AGAIN_MS) void refreshM7Live();
@@ -3416,12 +3597,14 @@ function mountApp(): void {
       }
       composer.dismissPopup();
       composer.resetSkillPills();
+      void bringPictures(threadId);
     }
     if (!byPage) composer.closeModelPicker();
     composer.setPickerContext(threadId);
     const cached = threadCache.get(threadId);
     olderCursor = cached?.olderCursor ?? null;
     olderInFlightCursor = null;
+    olderInFlight = null;
     seenOlderCursors.clear();
     try { localStorage.setItem("bp.lastThread", threadId); } catch { /* ignore */ }
     sidebar.setSelected(threadId);
@@ -3647,19 +3830,33 @@ function mountApp(): void {
     else mgmt.clear();
   }
 
-  /** Go to a message (a reply's quote or strip): older pages are read until it is loaded (at most 25), for this thread only. */
+  let goings = 0;
+  /** Go to a message of the thread on show (go-to-entry.ts); another one asked for, or another thread, ends it. */
   async function goToEntry(id: string): Promise<void> {
-    const gen = threadGen;
-    for (let i = 0; i < 25 && gen === threadGen; i++) {
-      if (chat.goTo(id)) return;
-      if (!olderCursor) return;
-      const before = olderCursor;
-      await loadOlderEntries();
-      if (olderCursor === before) return; // nothing more came
-    }
+    const gen = threadGen, going = ++goings;
+    await wayToEntry(id, {
+      wanted: () => gen === threadGen && going === goings,
+      show: (m) => chat.goTo(m),
+      cursor: () => olderCursor,
+      older: loadOlderEntries,
+      gone: () => composer.showError(t("android.message.gone", "That message is no longer in this thread.")),
+    });
+  }
+  /** Open a thread at one of its messages (a search result, a link to a message). */
+  async function openThreadAt(threadId: string, msg: string): Promise<void> {
+    const opened = openThread(threadId), gen = threadGen;
+    await opened;
+    if (msg && gen === threadGen && selectedThreadId === threadId) await goToEntry(msg);
   }
 
-  async function loadOlderEntries(): Promise<void> {
+  let olderInFlight: Promise<void> | null = null;
+  /** The next older page, one at a time: who asks while one is on its way waits for that one. */
+  function loadOlderEntries(until = ""): Promise<void> {
+    if (olderInFlight) return olderInFlight;
+    const read = readOlderEntries(until).finally(() => { if (olderInFlight === read) olderInFlight = null; });
+    return (olderInFlight = read);
+  }
+  async function readOlderEntries(until: string): Promise<void> {
     if (!selectedThreadId || !olderCursor) {
       chat.clearLoadingOlder();
       return;
@@ -3679,6 +3876,7 @@ function mountApp(): void {
         thread: threadId,
         limit: 40,
         before: cursor,
+        ...(until ? { until } : {}),
       });
       if (gen !== threadGen || selectedThreadId !== threadId) return;
       seenOlderCursors.add(cursor);
@@ -4199,6 +4397,7 @@ function mountApp(): void {
           window.setTimeout(sync, 3000);
         });
       };
+      hiddenDefer.clear();
       sync();
       // a clone's pushes may have been missed while the socket was down
       addProject.reconcile();
@@ -4232,8 +4431,9 @@ function mountApp(): void {
           if (p.thread === selectedThreadId) {
             chat.upsertEntry(entry, parseIds(p.paras));
             wordsBack([entry]);
+            if (!homeProjectId && !selectedSwarmId && stepAffectsRail(entry, railItems)) scheduleRailRefresh();
             // a message of the person's (from here or another client) joins or leaves the queue
-            if (entry.kind === "user") void refreshQueue(selectedThreadId);
+            if (entry.kind === "user") refreshQueueOnPush(selectedThreadId);
           }
         }
         return true;
@@ -4243,7 +4443,7 @@ function mountApp(): void {
         return true;
       }
       case "queue": {
-        if (typeof p.thread === "string" && p.thread === selectedThreadId) void refreshQueue(p.thread);
+        if (typeof p.thread === "string" && p.thread === selectedThreadId) refreshQueueOnPush(p.thread);
         return true;
       }
       case "work": {
@@ -4265,8 +4465,8 @@ function mountApp(): void {
           const st = String(p.state ?? "idle");
           composer.setState(true, st === "working");
           if (st === "working") composer.setSuggestion(selectedThreadId, "", true); // (its row comes a moment later)
-          void refreshRail(selectedThreadId, threadGen);
-          void refreshQueue(selectedThreadId);
+          if (!hiddenDefer.defer("rail")) void refreshRail(selectedThreadId, threadGen);
+          refreshQueueOnPush(selectedThreadId);
         }
         scheduleSectionsRefresh();
         return true;
@@ -4292,11 +4492,11 @@ function mountApp(): void {
     }
     if (frame.t === "notify") {
       notifySound.onNotifyFrame(frame);
-      webNotifier.onNotify(frame as Record<string, unknown>);
+      popUp(frame as Record<string, unknown>);
       return;
     }
     if (frame.t === "notify.clear") {
-      webNotifier.onClearFrame(frame as Record<string, unknown>);
+      clearPopUp(frame as Record<string, unknown>);
       return;
     }
     if (frame.t === "link.open") { // an agent opened a link for the person (the hub's files/openlink.rs)
@@ -4322,7 +4522,7 @@ function mountApp(): void {
         applyNoProvider(parseNoProvider(info["provider.notice"]));
       }
       if(info["keybinds.changed"]) refreshKeys();
-      if (Object.prototype.hasOwnProperty.call(info, "sandbox.caps")) sandboxBadge.soon();
+      if (Object.prototype.hasOwnProperty.call(info, "sandbox.caps") && !hiddenDefer.defer("sandbox")) sandboxBadge.soon();
       mgmt.handleInfo(info);
       const tabs = browserWatch ? info[`browser.tabs.${browserWatch.thread}`] : undefined;
       if (typeof tabs === "string" && browserWatch?.thread === selectedThreadId) {
@@ -4343,7 +4543,7 @@ function mountApp(): void {
     }
     if (frame.t !== "d") return;
     // a start, a stop or a settings change may have changed the thread's sandbox; many deltas make one question
-    if (selectedThreadId) sandboxBadge.soon(900);
+    if (selectedThreadId && !hiddenDefer.defer("sandbox")) sandboxBadge.soon(900);
     const p = frame as DataPush;
     if (p.k === "info") {
       settings.refreshMcpIfOpen();
@@ -4359,12 +4559,12 @@ function mountApp(): void {
     }
     if (p.k === "notify") {
       notifySound.onNotifyFrame(p);
-      webNotifier.onNotify(p as unknown as Record<string, unknown>);
+      popUp(p as unknown as Record<string, unknown>);
       scheduleSectionsRefresh();
       return;
     }
     if (p.k === "clear" || p.k === "notify.clear") {
-      webNotifier.onClearFrame(p as unknown as Record<string, unknown>);
+      clearPopUp(p as unknown as Record<string, unknown>);
       scheduleSectionsRefresh(); // the Unread head and its count follow the notifications too
       return;
     }
@@ -4375,11 +4575,7 @@ function mountApp(): void {
     switch (p.k) {
       // the bots or the plain rooms moved: the Crew list is read again, and the projects' rows with their rooms
       case "bots": {
-        void hub.rpc<{ bots?: BotItem[]; rooms?: RoomItem[] }>("bots.list", {}).then((res) => {
-          bots = res.bots ?? [];
-          rooms = res.rooms ?? [];
-          sidebar.setData(projects, threads, bots, rooms);
-        }).catch(() => undefined);
+        if (!hiddenDefer.defer("bots")) refreshBots();
         scheduleSectionsRefresh();
         break;
       }
@@ -4414,6 +4610,22 @@ function mountApp(): void {
         const id = String(p.id ?? "");
         threads = threads.filter((x) => x.id !== id);
         sidebar.setData(projects, threads, bots, rooms);
+        if (id && selectedThreadId === id) {
+          const hasDraft = Boolean(composer.getDraft().trim()) || composer.getAttachments().length > 0;
+          if (hasDraft) {
+            composer.showError(t("web.error.unknown_thread", "This thread is no longer available. Your draft is still here."));
+          } else {
+            selectedThreadId = ""; watchThreadBrowser(""); void sandboxBadge.refresh();
+            composer.setState(false, false);
+            composer.setDraft("", false, false);
+            composer.setAttachments([]);
+            chat.setThread(null, [], false, null, null);
+            queueStrip.set("", null);
+            workStrip.set("", null);
+            subView.close();
+            updateHeader();
+          }
+        }
         scheduleSectionsRefresh();
         break;
       }
@@ -4623,6 +4835,9 @@ function mountApp(): void {
     void refreshStreamerIds();
   });
   window.addEventListener("storage", (e) => {
+    const id = selectedThreadId ?? "";
+    if (draftStore.follow(e, composer.busy() ? id : "").includes(id)) composer.setDraft(draftStore.get(id), false, false);
+    if (e.key === "bp.outbox.v1" && outbox.syncFromStorage()) syncOutboxBubbles(selectedThreadId);
     if (e.key === "bp.streamer") {
       applyStreamer();
       void refreshStreamerIds();

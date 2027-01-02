@@ -1,0 +1,53 @@
+{
+  "about": "The favorite models a long press on the composer's model shows: what its rows say, where it stands and what one touch does. Read by the iOS, Android and web tests (FavoriteModels.swift, FavoriteModels.kt, web/src/favorite-models.ts), so the three behave the same.",
+  "rows": [
+    {
+      "name": "the hub's order, the model's name from its note, the current one marked",
+      "provider": "claude", "model": "opus",
+      "favorites": [
+        {"provider": "claude", "model": "opus", "label": "opus", "note": "Opus 5.5 · claude-opus-5-5", "ok": true, "why": ""},
+        {"provider": "codex", "model": "gpt-6.1-sol", "label": "gpt-6.1-sol", "note": "GPT-6.1-Sol", "ok": true, "why": ""},
+        {"provider": "grok", "model": "grok-4.5", "label": "grok-4.5", "note": "", "ok": false, "why": "not installed on this machine"}
+      ],
+      "want": [["Opus 5.5", "", true, true], ["GPT-6.1-Sol", "", false, true], ["grok-4.5", "not installed on this machine", false, false]]
+    },
+    {
+      "name": "the same model at another provider is not the current one",
+      "provider": "codex", "model": "opus",
+      "favorites": [{"provider": "claude", "model": "opus", "label": "opus", "note": "", "ok": true, "why": ""}],
+      "want": [["opus", "", false, true]]
+    },
+    {
+      "name": "two rows with one name say their ids",
+      "provider": "claude", "model": "",
+      "favorites": [
+        {"provider": "claude", "model": "opus", "label": "opus", "note": "Opus 5.5 · claude-opus-5-5", "ok": true, "why": ""},
+        {"provider": "claude", "model": "claude-opus-5-5", "label": "claude-opus-5-5", "note": "Opus 5.5 · claude-opus-5-5", "ok": true, "why": ""}
+      ],
+      "want": [["Opus 5.5", "opus", false, true], ["Opus 5.5", "claude-opus-5-5", false, true]]
+    },
+    {"name": "none", "provider": "claude", "model": "opus", "favorites": [], "want": []}
+  ],
+  "places": [
+    {"name": "the folded Duo", "box": [0, 50, 466, 594], "anchor": [56, 600, 40, 40], "rows": 3, "row": 44, "want": {"frame": [56, 450, 260, 140], "above": true, "scroll": 0}},
+    {"name": "the folded Duo, keyboard up", "box": [0, 50, 466, 594], "anchor": [56, 320, 40, 40], "rows": 12, "row": 44, "want": {"frame": [56, 58, 260, 252], "above": true, "scroll": 284}},
+    {"name": "many rows show half of the next one", "box": [0, 50, 626, 806], "anchor": [56, 800, 150, 40], "rows": 20, "row": 44, "want": {"frame": [56, 408, 260, 382], "above": true, "scroll": 506}},
+    {"name": "near the right edge it moves left", "box": [0, 50, 390, 760], "anchor": [300, 760, 40, 40], "rows": 1, "row": 44, "want": {"frame": [122, 698, 260, 52], "above": true, "scroll": 0}},
+    {"name": "a narrow window narrows it", "box": [0, 0, 240, 600], "anchor": [8, 500, 40, 40], "rows": 1, "row": 44, "want": {"frame": [8, 438, 224, 52], "above": true, "scroll": 0}},
+    {"name": "no room above: it opens below", "box": [0, 20, 400, 600], "anchor": [20, 30, 40, 40], "rows": 2, "row": 44, "want": {"frame": [20, 80, 260, 96], "above": false, "scroll": 0}}
+  ],
+  "touches": [
+    {"name": "slide to a row and let go", "ok": [true, true, true], "touch": [[76, 620], [76, 560], [80, 520]], "hover": [null, 0, 1], "ticks": 2, "end": "pick:1"},
+    {"name": "the first favorite is the nearest", "ok": [true, true, true], "touch": [[76, 620], [76, 580]], "hover": [null, 0], "ticks": 1, "end": "pick:0"},
+    {"name": "moving inside a row ticks once", "ok": [true, true, true], "touch": [[76, 620], [76, 580], [90, 575], [120, 570]], "hover": [null, 0, 0, 0], "ticks": 1, "end": "pick:0"},
+    {"name": "back out and let go: nothing changes", "ok": [true, true, true], "touch": [[76, 620], [76, 560], [30, 560]], "hover": [null, 0, null], "ticks": 1, "end": "cancel"},
+    {"name": "out over the top", "ok": [true, true, true], "touch": [[76, 620], [76, 470], [76, 440]], "hover": [null, 2, null], "ticks": 1, "end": "cancel"},
+    {"name": "slid away from the chip, never on a row", "ok": [true, true, true], "touch": [[76, 620], [200, 620]], "hover": [null, null], "ticks": 0, "end": "cancel"},
+    {"name": "let go without moving: it stays open", "ok": [true, true, true], "touch": [[76, 620]], "hover": [null], "ticks": 0, "end": "stay"},
+    {"name": "a finger's tremble is not a move", "ok": [true, true, true], "touch": [[76, 620], [80, 615]], "hover": [null, null], "ticks": 0, "end": "stay"},
+    {"name": "an unavailable row is neither lit nor picked", "ok": [true, false, true], "touch": [[76, 620], [76, 580], [76, 520]], "hover": [null, 0, null], "ticks": 1, "end": "cancel"},
+    {"name": "no favorites: the line opens the full picker", "ok": [], "touch": [[76, 620], [76, 560]], "hover": [null, 0], "ticks": 1, "end": "full"},
+    {"name": "no favorites: let go elsewhere", "ok": [], "touch": [[76, 620], [76, 400]], "hover": [null, null], "ticks": 0, "end": "cancel"},
+    {"name": "not loaded: letting go over it keeps it open", "ok": null, "touch": [[76, 620], [76, 580]], "hover": [null, null], "ticks": 0, "end": "stay"}
+  ]
+}
