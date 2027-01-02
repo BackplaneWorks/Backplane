@@ -102,6 +102,12 @@ async fn the_library_is_here_offline_and_goes_with_the_access() {
     f.code.store(200, Ordering::SeqCst);
     assert!(op(&ent, "sync", &json!({})).await.is_ok());
     assert!(sym.is_file());
+    // another account whose organization is not known yet sees none of it
+    super::super::write_secrets(&ent.hub.cfg.home, &Secrets { url: f.url.clone(), token: "new".into(), ..Default::default() }).unwrap();
+    let a = op(&ent, "sync", &json!({})).await;
+    assert_eq!((a.state, a.data.is_null(), dir.exists()), (State::Error, true, false));
+    sign_in(&ent, &f.url);
+    assert!(op(&ent, "sync", &json!({})).await.is_ok() && sym.is_file());
     super::super::remove_secrets(&ent.hub.cfg.home).unwrap();
     tick(&ent).await;
     assert!(!dir.exists(), "signed out here");

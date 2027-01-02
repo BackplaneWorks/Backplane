@@ -174,7 +174,11 @@ async fn sync(ent: &Arc<Enterprise>, again: bool) -> Answer {
         // the client's own words for it
         return client::get(ent, "/v1/librarian/parts").await;
     };
-    if s.org_slug.is_empty() { return Answer::error("Backplane does not know your organization yet. It tries again in a few minutes.") }
+    if s.org_slug.is_empty() {
+        // whose library this account may see is not known, so an earlier account's does not stay
+        remove_others(ent, None).await;
+        return Answer::error("Backplane does not know your organization yet. It tries again in a few minutes.");
+    }
     let dir = dir_of(&home, &s);
     remove_others(ent, Some(&dir)).await;
     if let Some(no) = refused(&home) { remove(ent, &dir).await; return no }
@@ -188,8 +192,9 @@ async fn sync(ent: &Arc<Enterprise>, again: bool) -> Answer {
         }
     };
     let (mut parts, saved) = match fetch_all(ent, &s, &dir, &list, &old).await { Ok(v) => v, Err(a) => return a };
-    // the sign-in changed while files were on their way: they are the other account's
-    if read_secrets(&home).map(|n| (n.url, n.org_slug)) != Some((s.url.clone(), s.org_slug.clone())) { return Answer::of(State::Error, "The account changed during the sync.") }
+    // the sign-in changed while files were on their way: they are the other account's, also within one organization
+    if read_secrets(&home).map(|n| (n.url, n.token)) != Some((s.url.clone(), s.token.clone())) { return Answer::error("The account changed during the sync. Sync again.") }
+    if let Some(no) = refused(&home) { remove(ent, &dir).await; return no }
     let tables = tables(ent);
     let org = if s.org_name.is_empty() { s.org_slug.clone() } else { s.org_name.clone() };
     let mut l = Saved { url: s.url.clone(), slug: s.org_slug.clone(), nick: remote_libs::nickname(&s.org_slug), org, synced_at: now_ms(), partial, in_tables: old.in_tables, parts: saved };
