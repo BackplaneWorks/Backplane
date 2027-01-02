@@ -2499,7 +2499,7 @@ struct DataThreadView: View {
     /// The software keyboard is up, whichever field has it.
     @State private var typing = false
     @Environment(\.barEdge) private var barEdge
-    private var shape: ComposerShape { ComposerShape(room: room, typing: typing) }
+    private var shape: ComposerShape { ComposerShape(room: room, typing: typing, running: running) }
     /// The system's bar stands at the side, where it costs no height: Back, the viewer and the thread's menu are in it, and only the title is on the page.
     private var barAtSide: Bool { barEdge != nil }
     /// The page draws its own head: none while typing on a screen held on its side, where the keyboard leaves about 300 pt to read in.

@@ -14,6 +14,9 @@ for (w, room) in [(300, .narrow), (339, .narrow), (375, .medium), (382, .medium)
 for (room, rest, typing) in [(.narrow, .mark, .menu), (.medium, .mark, .mark), (.wide, .chip, .chip)] as [(S.Room, S.Model, S.Model)] {
     check(S(room: room, typing: false).model == rest && S(room: room, typing: true).model == typing, "the model: \(room)")
 }
+// Stop beside Send while typing: the mark gives it its place, and comes back with the turn's end or the keyboard's
+check(S(room: .medium, typing: true, running: true).model == .menu && S(room: .medium, typing: false, running: true).model == .mark, "the model while a turn runs")
+check(S(room: .wide, typing: true, running: true).model == .chip, "a wide row has room for both")
 check(S(room: .medium, typing: false).swaps && !S(room: .wide, typing: true).swaps, "the mic gives Send its place only where it is narrow")
 // a row is 44 pt with its padding, and no press area is smaller
 // keyboard up on the cover: a 44 pt head, the line and the composer leave the conversation over 60% of the 374 pt over the keyboard

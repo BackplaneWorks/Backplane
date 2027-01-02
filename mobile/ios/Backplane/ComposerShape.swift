@@ -25,9 +25,11 @@ struct ComposerShape: Equatable {
     /// The mic and Send share one place: the mic while there is nothing to send.
     let swaps: Bool
 
-    init(room: Room, typing: Bool) {
-        // half an open Duo while typing: the words have the room
-        model = room == .wide ? .chip : room == .narrow && typing ? .menu : .mark
+    /// `running`: a turn runs, so Stop stands beside Send.
+    init(room: Room, typing: Bool, running: Bool = false) {
+        // While typing the words have the room: in half an open Duo always, on a phone when Stop takes a place too (a short draft wrapped there, and the
+        // second line cost the conversation 22 pt). Stop keeps its place: with the keyboard up a bar at the side has it in the overflow menu.
+        model = room == .wide ? .chip : typing && (room == .narrow || running) ? .menu : .mark
         swaps = room != .wide
     }
 
