@@ -49,7 +49,6 @@ let shellA = ShellSnapshot<StubSection, StubGroup, StubSwarm>(
     home: homeA,
     shellHashes: ["@sections": "abc123", "@open": "def456"],
     activeThreadId: "t-active",
-    scrollAnchors: ["t-active": ScrollAnchor(entryId: "m-25", atEnd: false)],
     chips: try JSONDecoder().decode([DChip].self, from: Data(#"[{"value":"","label":"All","on":true},{"value":"alex-cloud-hub-2","label":"cloud-hub-2","away":true}]"#.utf8))
 )
 store.saveShellAsync(shellA)
@@ -68,7 +67,7 @@ store.saveThreadsAsync(hubKey: hubA, snapshots: [snapA], keepIds: ["t-active", "
 store.flushForTesting()
 
 let loadedA = store.loadShell(hubKey: hubA, as: ShellSnapshot<StubSection, StubGroup, StubSwarm>.self)
-expect(loadedA == shellA, "shell snapshot round-trip matches exactly (including sideTabs, home, activeThreadId, scrollAnchors, epoch, seq)")
+expect(loadedA == shellA, "shell snapshot round-trip matches exactly (including sideTabs, home, activeThreadId, epoch, seq)")
 expect(loadedA?.chips?.map(\.label) == ["All", "cloud-hub-2"] && loadedA?.chips?.last?.away == true, "the machine switcher keeps its rows: a hub that says unchanged sends none")
 var olderShell = try JSONSerialization.jsonObject(with: JSONEncoder().encode(shellA)) as! [String: Any]
 olderShell["chips"] = nil
@@ -193,7 +192,7 @@ let advancedShell = ShellSnapshot<StubSection, StubGroup, StubSwarm>(
     sideTabs: [sideTab], bots: [bot], rooms: [], swarms: [],
     features: ["shell", "open", "seqDelta", "sections"], home: homeA,
     shellHashes: ["@sections": "abc999", "@open": "def456"],
-    activeThreadId: "t-active", scrollAnchors: ["t-active": ScrollAnchor(entryId: "m-25", atEnd: false)]
+    activeThreadId: "t-active"
 )
 store.saveShellAsync(advancedShell)
 store.flushForTesting()
@@ -278,20 +277,21 @@ expect(writes.count == 6 && zip(writes, writes.dropFirst()).allSatisfy { $1 - $0
 expect(hold.wait(now: writes.last! + 4) == 6, "a change in between waits for the rest of the ten")
 expect(hold.wait(now: writes.last! + 3600) == 0 && ShellHold().wait(now: 9) == 0, "after a quiet hour, or with another hub, at once")
 
-// while the list waits, the open thread and the places read to are on disk at once, and an older list never brings back an older place
+// while the list waits, the open thread is on disk at once, and an older list never brings back an older one
 typealias StubShell = ShellSnapshot<StubSection, StubGroup, StubSwarm>
-func places() -> (String?, [String: ScrollAnchor])? { store.flushForTesting(); return store.loadShell(hubKey: hubA, as: StubShell.self).map { ($0.activeThreadId, $0.scrollAnchors) } }
-var listed = shellA; listed.activeThreadId = "t-list"; listed.scrollAnchors = [:]
+func opened() -> String?? { store.flushForTesting(); return store.loadShell(hubKey: hubA, as: StubShell.self).map(\.activeThreadId) }
+var listed = shellA; listed.activeThreadId = "t-list"
 store.saveShellAsync(listed)
-expect(places()?.0 == "t-list", "the list alone")
-let there = ["t-new": ScrollAnchor(entryId: "m-9", atEnd: false)]
-store.savePlaceAsync(SavedPlace(hub: hubA, activeThreadId: "t-new", scrollAnchors: there))
-expect(places()?.0 == "t-new" && places()?.1 == there, "a place saved after the list wins")
-store.savePlaceAsync(SavedPlace(hub: hubA, activeThreadId: nil, scrollAnchors: there))
-expect(places() != nil && places()?.0 == nil, "also when no thread is open any more")
+expect(opened() == .some("t-list"), "the list alone")
+store.savePlaceAsync(SavedPlace(hub: hubA, activeThreadId: "t-new"))
+expect(opened() == .some("t-new"), "a place saved after the list wins")
+store.savePlaceAsync(SavedPlace(hub: hubA, activeThreadId: nil))
+expect(opened() == .some(nil), "also when no thread is open any more")
 listed.activeThreadId = "t-later"; store.saveShellAsync(listed)
-expect(places()?.0 == "t-later" && places()?.1 == [:], "the next list has the newer place, and the file beside it is gone")
+expect(opened() == .some("t-later"), "the next list has the newer place, and the file beside it is gone")
 expect(store.loadShell(hubKey: hubB, as: StubShell.self) == nil, "and no other hub sees it")
+let olderPlace = try JSONDecoder().decode(SavedPlace.self, from: Data(#"{"hub":"h","activeThreadId":"t","scrollAnchors":{"t":{"entryId":"m-9","atEnd":false}}}"#.utf8))
+expect(olderPlace == SavedPlace(hub: "h", activeThreadId: "t"), "a file that still has the places read to loads without them")
 
 // MARK: the predicted next prompt (data/1 `suggest`): kept with its thread's row, and put away until the hub says another
 do {

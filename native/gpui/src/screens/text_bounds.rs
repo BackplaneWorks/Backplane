@@ -126,7 +126,9 @@ mod tests {
         let skip = rect("ask-0-skip");
         let stack = rect("asks");
         let (timeline, composer) = (rect("timeline"), rect("composer-box"));
-        assert_eq!(rect("send").bottom(), px(height - 12.), "trailing space at {width}");
+        // (Studio's docks stand a pixel in from the window's edge)
+        let edge = if std::env::var_os("BP_TEST_STUDIO").is_some_and(|v| !v.is_empty()) { crate::theme::style().gap } else { 0. };
+        assert_eq!(rect("send").bottom(), px(height - 12. - edge), "trailing space at {width}");
         // in the thread, in the messages' column, over nothing: the whole of the message box stays under it
         assert!(stack.bottom() <= timeline.bottom() && timeline.bottom() < composer.top(), "the question leaves the thread at {width}");
         assert_eq!((card.left(), card.right()), (composer.left(), composer.right()));
@@ -192,7 +194,7 @@ mod tests {
     #[core::prelude::v1::test]
     fn panes_hold_their_text_at_every_text_size() {
         let tmp = crate::tmp::dir("text-bounds-home");
-        let kids: Vec<_> = TEXT.iter().map(|pct| (pct, crate::screens::size_matrix::child("screens::text_bounds::tests::split_pane_paint_bounds", &tmp.join(pct.to_string()))
+        let kids: Vec<_> = TEXT.iter().flat_map(|pct| [("Classic", pct), ("Studio", pct)]).map(|(look, pct)| (format!("{look}, {pct}"), crate::screens::size_matrix::child_in("screens::text_bounds::tests::split_pane_paint_bounds", &tmp.join(format!("{look}-{pct}")), look == "Studio")
             .env("BACKPLANE_BOUNDS_TEST", pct.to_string()).spawn().unwrap())).collect();
         let bad: Vec<String> = kids.into_iter().filter_map(|(pct, k)| {
             let o = k.wait_with_output().unwrap();

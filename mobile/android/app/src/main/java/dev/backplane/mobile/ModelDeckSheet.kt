@@ -32,6 +32,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -110,10 +112,13 @@ fun PickerSheet(thread: String?, choice: DNewThreadChoice, choose: (DNewThreadCh
         }
     }
 
-    ModalBottomSheet(onDismissRequest = close, shape = dShapeSheet, containerColor = dcs.surfaceVariant, dragHandle = null, sheetMaxWidth = 860.dp, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    // Set is on its way: nothing closes the sheet, as a message written then could run before the approval level chosen with it
+    val leave = { if (!busy) close() }; val stays = remember { { to: SheetValue -> to != SheetValue.Hidden || !busy } }
+    ModalBottomSheet(onDismissRequest = leave, shape = dShapeSheet, containerColor = dcs.surfaceVariant, dragHandle = null, sheetMaxWidth = 860.dp,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = stays), properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !busy)) {
         // one height from the first frame: a sheet that opens empty and grows when the list arrives stays where it opened; short of the whole screen, it clears the status bar
         Column(Modifier.fillMaxWidth().fillMaxHeight(.92f)) {
-            DeckHead(searching, query, { query = it }, { searching = it; if (!it) query = "" }, close)
+            DeckHead(searching, query, { query = it }, { searching = it; if (!it) query = "" }, held = busy, leave)
             val d = deck; val to = draft ?: d?.now ?: DeckPick()
             if (d == null) Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                 if (err.isEmpty()) CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp) else DText(Tr.t(err), dcs.error, 14, Modifier.padding(24.dp).testTag("picker.error"))
@@ -154,13 +159,13 @@ private object DeckWords {
 }
 @Composable private fun tint(agent: String): Color = ProviderMarks.spec(agent)?.let { Color(0xFF000000L or it.color) } ?: dcs.primary
 
-@Composable private fun DeckHead(searching: Boolean, query: String, type: (String) -> Unit, search: (Boolean) -> Unit, close: () -> Unit) {
+@Composable private fun DeckHead(searching: Boolean, query: String, type: (String) -> Unit, search: (Boolean) -> Unit, held: Boolean, close: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).padding(start = 14.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         if (searching) {
             DField(query, type, Msg.gpui_search_models, Modifier.weight(1f).testTag("picker.search"), single = true)
             IconButton({ search(false) }, Modifier.size(48.dp).testTag("picker.search.close")) { Icon(Icons.Default.Close, Msg.common_close, tint = dcs.onSurface) }
         } else {
-            DText(Msg.common_cancel, dcs.primary, 16, Modifier.clip(dShape).clickable(role = Role.Button, onClick = close).padding(vertical = 12.dp, horizontal = 2.dp).testTag("picker.cancel"), lines = 1)
+            DText(Msg.common_cancel, if (held) dcs.primary.copy(alpha = .4f) else dcs.primary, 16, Modifier.clip(dShape).clickable(enabled = !held, role = Role.Button, onClick = close).padding(vertical = 12.dp, horizontal = 2.dp).testTag("picker.cancel"), lines = 1)
             DText(Msg.model_deck_title, dcs.onSurface, 16, Modifier.weight(1f).wrapContentWidth().semantics { heading() }.testTag("picker.chip"), bold = true, lines = 1)
             IconButton({ search(true) }, Modifier.size(48.dp).testTag("picker.find")) { Icon(Icons.Default.Search, Msg.gpui_search_models, tint = dcs.onSurface) }
         }

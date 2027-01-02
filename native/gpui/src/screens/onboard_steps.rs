@@ -280,6 +280,7 @@ pub fn setup(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, 
     div().w(px(col)).flex().flex_col().gap_6()
         .child(div().w_full().flex().items_start().gap_4().child(hero(light, tour).flex_1().min_w_0())
             .when(!refresh.is_empty(), |d| d.child(button(cx, light, "setup-header-refresh".into(), &serde_json::json!({"label": trs("Refresh"), "action": refresh, "value": ""})))))
+        .children(org_row(tour).map(|r| org_line(cx, light, r)))
         .child(grid(tools)).children(locate).child(div().w_full().flex().flex_col().child(head).child(agents))
 }
 
@@ -334,6 +335,25 @@ fn example_card(cx: &mut Context<Backplane>, light: bool, e: &Value, w: f32) -> 
     go(super::first::report_rect(d, id), cx, string(e, "action"), string(e, "value")).into_any_element()
 }
 
+/// The hub's row that opens the organization sign-in, among the step's other rows. It stands at the top of the first step: someone invited to a
+/// team has nothing to install before they have seen it.
+fn org_row(tour: &Value) -> Option<&Value> { if tour["id"] == "setup" { list(&tour["extras"]).find(|r| is_org(r)) } else { None } }
+fn is_org(row: &Value) -> bool { list(&row["buttons"]).any(|b| b["action"] == "ob-cloud-mode" && b["value"] == "enterprise") }
+/// One quiet line and not a box: whoever works alone answers no and reads on. Signed in, it says as whom.
+fn org_line(cx: &mut Context<Backplane>, light: bool, row: &Value) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let link = |(i, b): (usize, &Value)| go(div().id(SharedString::from(format!("setup-org-b{i}"))), cx, string(b, "action"), string(b, "value"))
+        .flex_shrink_0().py_1().text_size(crate::scale::tpx(12.)).font_weight(FontWeight::SEMIBOLD).text_color(c("accent")).hover(|s| s.underline()).child(trs(&string(b, "label")));
+    let links: Vec<_> = list(&row["buttons"]).enumerate().map(link).collect();
+    super::first::report_rect(div().id("setup-org"), "setup-org").w_full().flex().items_center().gap_2()
+        .child(small(light, "dim").min_w_0().child(org_words(row))).children(links).into_any_element()
+}
+/// The hub's row signed in names the person and the organization, and its button is Show; before that it is the question.
+fn org_words(row: &Value) -> String {
+    if list(&row["buttons"]).any(|b| b["label"] == "Sign in") { return t("onboard.step.enterprise.ask") } // i18n-ok: the hub's own word, compared
+    [string(row, "label"), string(row, "note")].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" \u{b7} ")
+}
+
 /// Step 2: what to build, examples of it, a name and a place.
 pub fn project(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, tour: &Value, w: f32) -> Div {
     let c = |n: &str| theme::color(light, n);
@@ -365,7 +385,9 @@ pub fn project(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String
 /// The hub's other rows for this step (usage, data folder, Git...), folded behind one line.
 pub fn extras(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, tour: &Value, term: &super::term::Term, more: bool, w: f32) -> Option<Div> {
     let rows = settings::parse(&serde_json::json!({"rows": tour["extras"]}));
-    if rows.is_empty() { return None }
+    // the organization's sign-in is at the top of the step (`org_line`), not here as well
+    let shown_above = |i: usize| org_row(tour).is_some() && is_org(&tour["extras"][i]);
+    if (0..rows.len()).all(shown_above) { return None }
     let c = |n: &str| theme::color(light, n);
     let col = (w - 48.).clamp(120., match tour["id"].as_str() { Some("bots") => 760., _ => COLUMN });
     let line = div().id("setup-more").flex().items_center().gap_2().py_1().text_size(crate::scale::tpx(12.)).text_color(c("dim")).hover(|s| s.text_color(c("text")))
@@ -374,7 +396,7 @@ pub fn extras(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String,
     if more {
         // what a cloud computer costs is said before the press that makes one: over "Make it" where there is one, else under the row that names it
         let make = rows.iter().any(|r| r.label == "Make it");
-        for (i, r) in rows.iter().enumerate() {
+        for (i, r) in rows.iter().enumerate().filter(|(i, _)| !shown_above(*i)) {
             let cost = Some(&tour["extras"][i]["costCard"]).filter(|v| v.is_object());
             if let Some(cc) = cost.filter(|_| make && r.label == "Make it") { d = d.children(super::cloud_cost_card::card_el(cx, light, cc, i, false)); }
             d = d.child(settings::row_el(cx, light, fields, None, None, term, r, 1000 + i, col));
@@ -430,6 +452,17 @@ mod tests {
         let (here, missing) = split_agents(&t);
         assert_eq!(here.iter().map(|a| string(a, "id")).collect::<Vec<_>>(), ["claude", "codex"]);
         assert_eq!(missing.iter().map(|a| string(a, "id")).collect::<Vec<_>>(), ["grok"]);
+    }
+    #[test] fn the_organization_sign_in_is_found_on_the_first_step_only() {
+        let org = json!({"label": "Backplane Enterprise", "buttons": [{"label": "Sign in", "action": "ob-cloud-mode", "value": "enterprise"}]});
+        let t = |id: &str| json!({"id": id, "extras": [{"label": "Data folder", "buttons": []}, org.clone()]});
+        assert_eq!(org_row(&t("setup")), Some(&org)); assert_eq!(org_row(&t("project")), None, "elsewhere it stays where the hub put it");
+        assert_eq!(org_row(&json!({"id": "setup", "extras": [{"label": "Data folder"}]})), None, "a hub without it");
+        assert!(!is_org(&json!({"buttons": [{"action": "ob-cloud-mode", "value": "choose"}]})));
+        let asks = org_words(&org);
+        assert!(asks.contains("Backplane Enterprise") && asks.ends_with('?') && !asks.contains("onboard."), "{asks}");
+        let inside = json!({"label": "Backplane Enterprise", "note": "ada@example.com \u{b7} Example", "buttons": [{"label": "Show", "action": "ob-cloud-mode", "value": "enterprise"}]});
+        assert_eq!(org_words(&inside), "Backplane Enterprise \u{b7} ada@example.com \u{b7} Example", "signed in, it asks nothing");
     }
     #[test] fn a_found_tool_says_installed_once() {
         assert_eq!(tool_note(&json!({"state": "ready", "note": "Installed", "desc": "Boards"})), "Boards");

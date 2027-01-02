@@ -127,7 +127,7 @@ pub(crate) fn begin_return<T: Clone>(read: &mut HashSet<String>, offset: Option<
 
 /// Keep the newest page for instant paint on return. The last removed row names the
 /// first page to request again. Only discard a contiguous prefix with known cursors.
-/// The reader's row id lives separately in offsets and drives timeline_seek on return.
+/// A place to go back to (`seeking`) names a row and drives timeline_seek.
 pub(crate) fn release_pages(thread: &mut Value) {
     let Some(rows) = thread.get_mut("entries").and_then(Value::as_array_mut) else { return };
     let n = rows.iter().take_while(|r| r[PAGE_KEY].as_str().is_some_and(|s| !s.is_empty())).count();

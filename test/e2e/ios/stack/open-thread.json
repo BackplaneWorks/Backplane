@@ -136,7 +136,8 @@
   "rooms": [],
   "scrollAnchors": {
    "t10": {
-    "atEnd": true
+    "atEnd": false,
+    "entryId": "old20"
    }
   },
   "sections": [],

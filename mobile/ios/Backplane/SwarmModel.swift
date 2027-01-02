@@ -240,6 +240,94 @@ enum Swarm {
         let live = !ended(state); return (live && count < maxMembers, live && count > 1)
     }
 
+    /// Count of members that have not been removed.
+    static func activeMemberCount(_ members: [DSwarmMember]) -> Int {
+        members.filter { $0.state != "removed" }.count
+    }
+    /// Count of members currently working.
+    static func workingMemberCount(_ members: [DSwarmMember]) -> Int {
+        members.filter { $0.state == "working" }.count
+    }
+    /// Hide the horizontal member pill strip while the software keyboard is up so the board keeps >= 60% chat height on narrow screens.
+    static func showMemberStrip(keyboardUp: Bool, memberCount: Int) -> Bool {
+        !keyboardUp && memberCount > 0
+    }
+    /// Show the cross-machine sync strip inline when keyboard is down or whenever sync is degraded/warning.
+    static func showSyncInline(_ sync: DSwarmSync?, keyboardUp: Bool) -> Bool {
+        guard let sync else { return false }
+        if sync.state != "live" || sync.tone == "warn" { return true }
+        return !keyboardUp
+    }
+    /// Cap composer growth tighter while the keyboard is up so a long draft scrolls internally instead of letterboxing the feed.
+    static func composerLineLimit(keyboardUp: Bool) -> ClosedRange<Int> {
+        keyboardUp ? 1...4 : 1...6
+    }
+    /// Semantic tone for a swarm post tag pill (no wireframe borders).
+    enum TagTone: Equatable { case claim, done, idea, critique, question, plain }
+    static func tagTone(_ tag: String) -> TagTone {
+        switch tag {
+        case "claim": .claim
+        case "done": .done
+        case "idea": .idea
+        case "critique": .critique
+        case "question": .question
+        default: .plain
+        }
+    }
+    /// Whether the swarm header needs attention (paused or cross-machine sync degraded).
+    static func needsAttention(state: String, sync: DSwarmSync?) -> Bool {
+        if state == "paused" { return true }
+        if let sync, sync.state != "live" || sync.tone == "warn" { return true }
+        return false
+    }
+    /// Whether a string looks like an internal raw thread/member id that must never reach the screen.
+    static func isRawId(_ s: String) -> Bool {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.hasPrefix("thread:") || t.hasPrefix("bot:")
+    }
+    /// Count of active (non-removed) members whose machine currently reports a reachability warning.
+    static func unreachableMemberCount(_ members: [DSwarmMember]) -> Int {
+        members.filter { $0.state != "removed" && !$0.reachSay.isEmpty }.count
+    }
+    /// Human-readable display name for a swarm member: avoids raw ids (`thread:sw1`, bare `m.thread`/`m.member`) and generic `"peer"` when role, title, model or provider is available.
+    static func memberDisplayName(_ m: DSwarmMember) -> String {
+        let name = m.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isMemberRaw = isRawId(name) || (!m.thread.isEmpty && name == m.thread) || (!m.member.isEmpty && name == m.member)
+        if !name.isEmpty, !isMemberRaw, name.lowercased() != "peer" { return name }
+        for candidate in [m.role, m.title, m.model, m.provider] {
+            let c = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cRaw = isRawId(c) || (!m.thread.isEmpty && c == m.thread) || (!m.member.isEmpty && c == m.member)
+            if !c.isEmpty, !cRaw, c.lowercased() != "peer" { return c }
+        }
+        return (!name.isEmpty && !isMemberRaw) ? name : "Member"
+    }
+    /// Human-readable author name for a swarm post; returns `""` for the person's own posts (caller renders localized "you"), and never falls back to a raw id (`thread:sw1` or bare `post.thread`).
+    static func authorDisplayName(_ post: DSwarmPost, members: [DSwarmMember]) -> String {
+        let raw = post.from.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty || (raw == "you" && post.thread.isEmpty) { return "" }
+        let rawId = isRawId(raw) || (!post.thread.isEmpty && raw == post.thread)
+        let needsLookup = rawId || raw.lowercased() == "peer"
+        if needsLookup {
+            if let m = members.first(where: { (!post.thread.isEmpty && $0.thread == post.thread) || $0.member == raw }) {
+                return memberDisplayName(m)
+            }
+            return rawId ? "Member" : raw
+        }
+        return raw
+    }
+    /// Author bar colour CSS string: prefers `post.color`, else falls back to the matching member's colour (by thread, member id, or name).
+    static func authorColor(_ post: DSwarmPost, members: [DSwarmMember]) -> String {
+        if !post.color.isEmpty { return post.color }
+        return members.first(where: {
+            (!post.thread.isEmpty && $0.thread == post.thread)
+                || (!post.from.isEmpty && ($0.member == post.from || $0.name == post.from))
+        })?.color ?? ""
+    }
+    /// On folded Duo while typing (at standard text sizes), fold swarm state into the title row so chat keeps ~68% height instead of sitting at ~60.2%.
+    static func foldStatusIntoTitle(barAtSide: Bool, typing: Bool, accessibility: Bool) -> Bool {
+        barAtSide && typing && !accessibility
+    }
+
     /// The providers a member may run on: those with a model the hub can run now, in name order (`models.list` is a map).
     static func providers(_ models: [String: [DModelRow]]) -> [String] { models.filter { $0.value.contains { $0.ok } }.keys.sorted() }
     /// Normalize short hyphenated version numbers (`5-6`, `4-5-1`) to dotted form (`5.6`, `4.5.1`) without touching dates (`-20251001`, `2025-08-07`).

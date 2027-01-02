@@ -105,12 +105,12 @@ mod tests {
 mod window_tests {
     use super::{*, tests::ALL};
     use core::prelude::v1::test;
-    use crate::{Backplane, art, hub, scale, screens::{size_matrix::child, text_bounds::test_app}, theme};
+    use crate::{Backplane, art, hub, scale, screens::{size_matrix::{child, child_in}, text_bounds::test_app}, theme};
     use serde_json::{Value, json};
     const TEXT: [u32; 4] = [80, 100, 125, 160];
     #[test] fn the_focus_pane_looks_and_scrolls_as_with_every_row_built() {
         let tmp = crate::tmp::dir("focus-rows-home");
-        let kids: Vec<_> = TEXT.iter().map(|pct| (pct, child("screens::rows_in_view::window_tests::focus_pane_in_a_window", &tmp.join(pct.to_string())).env("BACKPLANE_ROWS_TEST", pct.to_string()).spawn().unwrap())).collect();
+        let kids: Vec<_> = TEXT.iter().flat_map(|pct| [("Classic", pct), ("Studio", pct)]).map(|(look, pct)| (format!("{look}, {pct}"), child_in("screens::rows_in_view::window_tests::focus_pane_in_a_window", &tmp.join(format!("{look}-{pct}")), look == "Studio").env("BACKPLANE_ROWS_TEST", pct.to_string()).spawn().unwrap())).collect();
         let bad: Vec<String> = kids.into_iter().filter_map(|(pct, k)| { let o = k.wait_with_output().unwrap(); (!o.status.success()).then(|| format!("at {pct}%:\n{}", String::from_utf8_lossy(&o.stderr))) }).collect();
         assert!(bad.is_empty(), "{}", bad.join("\n"));
     }

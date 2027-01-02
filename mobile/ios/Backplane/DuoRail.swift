@@ -18,6 +18,8 @@ struct DuoRail<NewMenu: View>: View {
     let openFocus: () -> Void
     let openThread: (String) -> Void
     let openSettings: () -> Void
+    /// One press on +; nil where + only opens its menu
+    var newThread: (() -> Void)?
     @ViewBuilder var newMenu: () -> NewMenu
     @State private var order: [String] = []
 
@@ -40,8 +42,12 @@ struct DuoRail<NewMenu: View>: View {
             Button(action: expand) { symbol("sidebar.leading") }
                 .accessibilityLabel(Tr.k("duo.sidebar.show")).accessibilityIdentifier("duo.rail.expand")
                 .keyboardShortcut("s", modifiers: [.command, .control])
-            Menu { newMenu() } label: { symbol("plus", tint: BackplaneDesign.onAccent, fill: BackplaneDesign.accent) }
-                .accessibilityLabel(Tr.t("New")).accessibilityIdentifier("duo.rail.new")
+            if let newThread {
+                NewPlus(start: newThread) { newMenu() } face: { symbol("plus", tint: BackplaneDesign.onAccent, fill: BackplaneDesign.accent) }.accessibilityIdentifier("duo.rail.new")
+            } else {
+                Menu { newMenu() } label: { symbol("plus", tint: BackplaneDesign.onAccent, fill: BackplaneDesign.accent) }
+                    .accessibilityLabel(Tr.t("New")).accessibilityIdentifier("duo.rail.new")
+            }
             if let b = bub {
                 Button(action: openBub) {
                     cell(open: selected == b.thread) {

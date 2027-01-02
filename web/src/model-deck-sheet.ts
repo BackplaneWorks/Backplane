@@ -158,19 +158,21 @@ export class DeckSheet {
     this.wheel.setAttribute("role", "tablist");
     this.wheel.setAttribute("aria-label", title);
     this.veil.append(this.box);
-    this.veil.addEventListener("click", (e) => { if (e.target === this.veil) this.close(); });
+    this.veil.addEventListener("click", (e) => { if (e.target === this.veil) this.leave(); });
     for (const strip of [this.wheel, this.pages]) {
       for (const on of ["pointerdown", "touchstart", "wheel"]) strip.addEventListener(on, () => { this.lead = strip; }, { passive: true });
       strip.addEventListener("scroll", () => this.turned(strip), { passive: true });
     }
     document.body.append(this.veil);
-    this.release = host.trap(this.box, { onEscape: () => this.close(), label: title });
+    this.release = host.trap(this.box, { onEscape: () => this.leave(), label: title });
     window.addEventListener("resize", this.resized);
     if (first) this.take(first);
     this.layout();
     void this.load();
   }
 
+  /** The person closes it. Not while Set is on its way: a message written then could run before the approval level chosen with it. */
+  private leave(): void { if (!this.busy) this.close(); }
   close(): void {
     if (this.gone) return;
     this.gone = true;
@@ -260,7 +262,7 @@ export class DeckSheet {
     const find = button("bp-deck-find", "deck-find", () => { if (this.deck) { this.searching = true; this.layout(); } });
     find.append(line(GLASS, 20));
     find.setAttribute("aria-label", label);
-    this.head.replaceChildren(button("bp-deck-cancel", "deck-cancel", () => this.close(), t("common.cancel", "Cancel")), el("h2", "", t("model.deck.title", "Model")), find);
+    this.head.replaceChildren(button("bp-deck-cancel", "deck-cancel", () => this.leave(), t("common.cancel", "Cancel")), el("h2", "", t("model.deck.title", "Model")), find);
   }
 
   // ---- the wheel and the pages under it: one turns the other

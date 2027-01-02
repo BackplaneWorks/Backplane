@@ -85,6 +85,8 @@ final class DataClient {
     #if DEBUG
     /// the link the last tap handed on (the UI tests read it: a system handler cannot be observed from the app)
     var lastLink = ""
+    @ObservationIgnored private var fixtureActive = false
+    @ObservationIgnored private var fixtureDataset: HomePreviewFixtures.Dataset?
     #endif
     static let shared = DataClient()
     enum Conn: String { case offline, connecting, online }
@@ -250,6 +252,9 @@ final class DataClient {
     // a tapped notification: the thread to open and the approval to land on. The views follow these
     var pushThread = ""
     var pushTarget: PushTarget?
+    /// A notification's thread, for a screen that shows it already and may be scrolled up: it goes to the newest message, as Latest does. "": whichever is open.
+    private(set) var newest = (thread: "", asks: 0)
+    func showNewest(_ thread: String) { newest = (thread, newest.asks + 1) }
     /// Mailroom push cards marked read or unread on this phone (by entry id), shown at once; the hub keeps it (`push.ack`, `push.ack_all`) and
     /// says the same in the entries it sends next.
     var pushAcks: [String: Bool] = [:]
@@ -301,8 +306,6 @@ final class DataClient {
     private(set) var restoredThreadId: String?
     /// Set when the currently open thread is discovered deleted on reconnect so DataRoot pops it cleanly.
     var deletedOpenThread: String = ""
-    /// Per-thread preserved scroll anchors (entry ID + atEnd), persisted in ShellSnapshot.
-    @ObservationIgnored private(set) var scrollAnchors: [String: ScrollAnchor] = [:]
     #if DEBUG || BP_MEASURE
     @ObservationIgnored let launchStartNs: UInt64 = DispatchTime.now().uptimeNanoseconds
     @ObservationIgnored private var wakeStartNs: UInt64 = 0
@@ -359,9 +362,7 @@ final class DataClient {
         if let l = ProcessInfo.processInfo.environment["BACKPLANE_LINK"] { links = l.split(separator: " ").map(String.init); pairingUnavailable = false; if ProcessInfo.processInfo.environment["BACKPLANE_LINK_KEEP"] == "1" { PairingStore.save(links) } }
         #endif
         restoreStreamerNames()
-        loadCache()
         voice.client = self
-        watchIslands()
         machines.client = self
         notify.client = self
         browserStart.client = self
@@ -369,6 +370,14 @@ final class DataClient {
         devices.client = self
         terms.client = self
         cats.client = self
+        #if DEBUG
+        if let fixtureMode = ProcessInfo.processInfo.environment["BACKPLANE_FIXTURE"], !fixtureMode.isEmpty {
+            applyPreviewFixture(fixtureMode)
+            return
+        }
+        #endif
+        loadCache()
+        watchIslands()
         protectedDataObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.protectedDataDidBecomeAvailableNotification,
             object: nil,
@@ -467,13 +476,6 @@ final class DataClient {
         #endif
     }
 
-    func updateScrollAnchor(_ tid: String, entryId: String?, atEnd: Bool) {
-        let next = ScrollAnchor(entryId: entryId, atEnd: atEnd)
-        guard scrollAnchors[tid] != next else { return }
-        scrollAnchors[tid] = next
-        scheduleSave()
-    }
-
     func consumeRestoredThread() -> String? {
         let id = restoredThreadId
         restoredThreadId = nil
@@ -552,6 +554,9 @@ final class DataClient {
     }
     /// Switch to another paired hub: it goes first, its disk cache paints at once, and the socket moves.
     func useHub(_ key: String) {
+        #if DEBUG
+        if fixtureActive { return }
+        #endif
         guard Pairing.key(link ?? "") != key else { return }
         let next = HubList.use(links, key, key: Pairing.key)
         guard next != links else { return }
@@ -561,6 +566,9 @@ final class DataClient {
     }
     /// Forget one hub; when it was the one in use, the next paired hub is used (none left: the pairing screen).
     func forgetHub(_ key: String) {
+        #if DEBUG
+        if fixtureActive { return }
+        #endif
         let current = Pairing.key(link ?? "") == key
         uploads.forget(key); sentPhotos.forget(key)
         for b in BoxDraft.of(key, roomPostings.keys) { roomPostings[b] = nil }
@@ -582,7 +590,7 @@ final class DataClient {
         if let hub = shellOwed { snapshotStore.saveShellAsync(shellSnapshot(hub)) } // another hub is next: what was held of this one goes to disk now
         shellOwed = nil; shellHold = ShellHold(); placeSaved = nil
         hubEpoch = ""; shellSeq = 0; threadSeqs = [:]; dirtyThreads = []; deletedThreadsThisSync = []
-        activeThreadId = nil; restoredThreadId = nil; deletedOpenThread = ""; scrollAnchors = [:]
+        activeThreadId = nil; restoredThreadId = nil; deletedOpenThread = ""
         shellHashes = [:]; threadHashes = [:]; threadIds = [:]; subEntriesById = [:]; subEntryIds = []
         restarting = nil; hubBack = nil; restartStrip()
         home = nil; secondPrompt = nil; memoryConflicts = nil
@@ -611,6 +619,9 @@ final class DataClient {
 
     // MARK: connection
     func connect() {
+        #if DEBUG
+        if fixtureActive { return }
+        #endif
         hasAttemptedConnect = true
         guard let link, let base = Pairing.socket(link), var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return }
         c.queryItems = (c.queryItems ?? []) + [URLQueryItem(name: "data", value: "1"), URLQueryItem(name: "enc", value: "json"), URLQueryItem(name: "z", value: "deflate")]
@@ -1166,7 +1177,7 @@ final class DataClient {
         entries[id] = nil; older[id] = nil; olderRequests[id] = nil; olderFailed.remove(id)
         olderUnknown.remove(id); pageBoundaries[id] = nil; emptyPages[id] = nil
         threadHashes[id] = nil; threadIds[id] = nil; threadSeqs[id] = nil
-        scrollAnchors[id] = nil; loadedThreads.remove(id); dirtyThreads.remove(id)
+        loadedThreads.remove(id); dirtyThreads.remove(id)
         if let hub = link.flatMap({ Pairing.key($0) }) { snapshotStore.removeThreadAsync(hubKey: hub, threadId: id) }
         scheduleSave()
     }
@@ -1257,7 +1268,7 @@ final class DataClient {
             NotifySound.play(volume: notifySoundVolume)
         }
     }
-    private(set) var sectionsOpen = Set(UserDefaults.standard.stringArray(forKey: "data.sections.open") ?? [])
+    private(set) var sectionsOpen = OpenLists.kept(UserDefaults.standard.stringArray(forKey: "data.sections.open") ?? [])
     func loadSections() async {
         let asked = machine
         guard has("sections"),
@@ -1271,7 +1282,7 @@ final class DataClient {
         if changed { scheduleSave() }
     }
     func toggleSection(_ toggle: String) {
-        if sectionsOpen.contains(toggle) { sectionsOpen.remove(toggle) } else { sectionsOpen.insert(toggle) }
+        sectionsOpen = OpenLists.pressed(toggle, in: sectionsOpen)
         UserDefaults.standard.set(Array(sectionsOpen), forKey: "data.sections.open"); Task { await loadSections() }
     }
     func sidebarAct(_ action: String, _ value: String) async { _ = try? await call("sidebar.act", ["action": action, "value": value]) as DEmpty; await loadSections() }
@@ -1596,6 +1607,8 @@ final class DataClient {
             scheduleSave()
         } else {
             loadedThreads.insert(id)
+            // "unchanged" answers for the entries on disk; the queue and the background work are not kept there, so after a start they are asked for
+            if work[id] == nil { Task { await loadQueue(id); await loadWork(id) } }
             if cur.seq > prevSeq {
                 dirtyThreads.insert(id)
                 scheduleSave()
@@ -2623,7 +2636,12 @@ final class DataClient {
             if action == "remove" { projects.removeAll { $0.id == id }; threads.removeAll { $0.project == id }; scheduleSave(); await loadSections() } else { await refresh() }
         } catch { if let shown { shown(why(error)) } else { refused(error) } }
     }
-    func search(_ q: String) async -> DSearch? { try? await call("search", ["q": q]) }
+    func search(_ q: String) async -> DSearch? {
+        #if DEBUG
+        if fixtureActive { return HomePreviewFixtures.search(query: q, in: fixtureDataset) }
+        #endif
+        return try? await call("search", ["q": q])
+    }
     func buyOf(_ thread: String) async -> DBuy? { guard has("buy") else { return nil }; return (try? await call("thread.buy", ["thread": thread], as: DBuyReply.self))?.buy }
     /// Buy it on a project's page: the hub's button for the project, naming the thread it buys from (`thread.buy {project}`); nil when there is nothing to buy.
     /// A project's goal and notes as written (`.backplane/intent.md`, feature `projecthome`'s `project.home`); "" when there are none.
@@ -2738,6 +2756,81 @@ final class DataClient {
     var gateInterrupted = false
     private(set) var gateReads = 0
 
+    /// Three long threads whose agents write all the time: a message grows by a few words ten times a second, and every two seconds the next one begins.
+    private func previewWriting() {
+        let table = "\n\n| Net | Width |\n|---|---|\n| GND | 0.5 mm |\n| VCC | 0.3 mm |", code = "\n\n```\n" + String(repeating: "check(via, clearance: 0.2)\n", count: 9) + "```"
+        let ids = ["open0", "open1", "open2"]
+        threads = ids.map { DThread(id: $0, title: Tr.t("Thread"), state: "working") }
+        for id in ids {
+            entries[id] = (1...300).map { n in
+                let words = String(repeating: "Routed the next net and checked its clearance. ", count: n % 6)
+                return DEntry(id: "\(id)-\(n)", kind: n % 4 == 0 ? "user" : "assistant", text: "Message \(n). \(words)" + (n % 9 == 2 ? table : n % 9 == 6 ? code : ""), at: n)
+            }
+        }
+        Task { @MainActor in
+            for tick in 1... {
+                guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
+                for id in ids {
+                    guard var list = entries[id], let last = list.last else { continue }
+                    if tick % 20 == 0 { list.append(DEntry(id: "\(id)-\(300 + tick)", kind: "assistant", text: "Next.", at: 300 + tick)) }
+                    else { list[list.count - 1] = DEntry(id: last.id, kind: last.kind, text: last.text + " and on to the next net", at: last.at) }
+                    entries[id] = list
+                }
+            }
+        }
+    }
+
+    // Drive the real conversation and tray on the Simulator. Feed completed
+    // paragraphs through the same live subscription as a data/1 push.
+    func streamGateLinks() async {
+        let env = ProcessInfo.processInfo.environment
+        let hub = env["BP_LINK_HUB"] == "1" && env["BACKPLANE_LINK"] != nil
+        let idle = env["BP_LINK_IDLE"] == "1"
+        if hub {
+            openThread("preview")
+            if conn == .offline { connect() }
+            while paras("preview").isEmpty {
+                guard !Task.isCancelled else { return }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        } else {
+            features = ["reply", "skillrefs"]
+            threads = [DThread(id: "preview", title: "Preview", state: idle ? "done" : "working")]
+        }
+        var skill = DEntry(id: "skill", kind: "user", text: "$pdf", at: 1)
+        skill.refs = [DWordRef(word: "$pdf", kind: "skill", name: "pdf", state: "ok")]
+        var fetch = DEntry(id: "fetch", kind: "tool", text: "https://tool.example.org", at: 2)
+        fetch.tool = DTool(name: "Fetch", summary: fetch.text, state: "done")
+        entries["preview"] = [
+            DEntry(id: "old", kind: "assistant", text: "Select these words.\n\n[Older reply](https://example.org)\n\n[Other thread](backplane://thread/other)", at: 1),
+            skill, fetch,
+            DEntry(id: "note", kind: "note", text: "https://note.example.org", at: 3),
+            DEntry(id: "mail", kind: "user", text: "person@example.org", at: 4),
+        ]
+        if !hub {
+            let ask = live.ask("preview")
+            live.answer(ask, sub: 1, rows: [LivePara(id: "reply", pieces: [
+                "[Live file](file:///src/main.swift)", String(repeating: "More text in the reply. ", count: 80),
+            ])])
+        }
+        var tick = 0
+        while !Task.isCancelled {
+            if idle && tick > 0 {
+                try? await Task.sleep(for: .seconds(10))
+                continue
+            }
+            tick += 1
+            LinkGate.active?.tick = tick
+            let row = DWorkRow(title: Tr.t("Working…"), kind: "task", state: "working", doing: "Step \(tick)",
+                               act: "open-thread", value: "child", label: Tr.t("Open"))
+            work["preview"] = DWork(word: "working", live: 1, rows: [row])
+            if !hub && !idle && tick.isMultiple(of: 5) {
+                live.push(["thread": "preview", "sub": 1, "id": "reply", "append": "Next paragraph \(tick)."])
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
     func previewGate(_ scene: String) {
         previewWideThread()
         if scene == "scroll" {
@@ -2745,6 +2838,7 @@ final class DataClient {
                 DEntry(id: "row-\($0)", kind: "assistant", text: "Message \($0) with enough detail for a second line on a phone.", at: $0)
             }
         }
+        if scene == "open" { previewWriting() }
         guard scene == "room" else { return }
         projects = [try! JSONDecoder().decode(DProject.self, from: Data(#"{"id":"p1","title":"Orchid"}"#.utf8))]
         features.insert("replyImages")
@@ -2774,6 +2868,40 @@ final class DataClient {
         c.mgmtProject = "/proj/ecc83-pp.kicad_pro"
         c.mgmt["mgmt.plan.preview"] = raw
         return c
+    }
+
+    /// Populate `DataClient` from `HomePreviewFixtures` for hub-free UI captures (`BACKPLANE_FIXTURE=stress300|compact`).
+    func applyPreviewFixture(_ mode: String) {
+        let ds = (mode.lowercased() == "compact") ? HomePreviewFixtures.compact : HomePreviewFixtures.stress300
+        fixtureActive = true
+        fixtureDataset = ds
+        // Use the pairing parser just like a real switch. Neither fixture has a listening port.
+        links = ["http://127.0.0.1:0", "http://127.0.0.2:0"]
+        let keys = links.compactMap(Pairing.key)
+        precondition(keys.count == 2 && keys[0] == usingKey && keys[0] != keys[1])
+        pairingUnavailable = false
+        needsRepair = false
+        conn = .online
+        hasAttemptedConnect = true
+        listsLoaded = true
+        failure = ""
+        features = ["sections", "search", "models", "mentions", "bots", "cats", "swarm", "settled", "history", "picker", "fork", "find"]
+        projects = ds.projects
+        threads = ds.threads
+        bots = ds.bots
+        rooms = ds.rooms
+        if let sec = try? JSONDecoder().decode(DSections.self, from: ds.sectionsJSON) {
+            sections = sec.sections
+            groupsTo = sec.groupsTo
+            sideTabs = sec.tabs
+            if let m = sec.machines { chips = m }
+        }
+        for tid in ["t-need-approval", "t-run-1"] {
+            entries[tid] = HomePreviewFixtures.sampleEntries(for: tid, nowMs: ds.nowMs)
+            loadedThreads.insert(tid)
+        }
+        cats.seedFixture(HomePreviewCatRigs.rigs())
+        SurfaceCenter.shared.applyPreviewFixture(ds, hubKey: keys[0], labKey: keys[1])
     }
     #endif
 
@@ -3176,7 +3304,6 @@ final class DataClient {
             // the pick is not kept: every machine again. A snapshot from before the machines were kept asks for the sections once more
             if let saved = s.chips { chips = saved.map { var c = $0; c.on = c.value.isEmpty; return c } } else { shellHashes.removeValue(forKey: "@sections") }
             activeThreadId = s.activeThreadId
-            scrollAnchors = s.scrollAnchors
             if let active = s.activeThreadId, !active.isEmpty {
                 restoredThreadId = active
                 open = active
@@ -3206,8 +3333,11 @@ final class DataClient {
     }
     /// Something kept on disk changed. Open threads are saved in a moment; the list is one file, rewritten whole whatever changed in it, so it is
     /// held back (ShellHold): what waits is written when the app leaves the front or another hub is used. What the hub cannot send again (the open
-    /// thread and the places read to) does not wait: SavedPlace.
+    /// thread) does not wait: SavedPlace.
     private func scheduleSave() {
+        #if DEBUG
+        if fixtureActive { return }
+        #endif
         shellOwed = link.flatMap { Pairing.key($0) }
         saveTask?.cancel()
         saveTask = Task { [weak self] in
@@ -3240,7 +3370,6 @@ final class DataClient {
             home: home,
             shellHashes: shellHashes,
             activeThreadId: activeThreadId,
-            scrollAnchors: scrollAnchors,
             chips: chips
         )
     }
@@ -3293,7 +3422,7 @@ final class DataClient {
             ))
         }
         let snapsToWrite = threadSnaps
-        let place = SavedPlace(hub: hub, activeThreadId: activeThreadId, scrollAnchors: scrollAnchors), moved = place != placeSaved
+        let place = SavedPlace(hub: hub, activeThreadId: activeThreadId), moved = place != placeSaved
         placeSaved = place
         guard shell || moved || !snapsToWrite.isEmpty else { return }
         let pinnedIds: Set<String> = Set([activeThreadId].compactMap { $0 })

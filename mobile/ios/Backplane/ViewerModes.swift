@@ -35,6 +35,48 @@ extension ToolbarItemPlacement {
     }
 }
 
+/// The ground of a page's bar. Lying at the top it is the system's bar in the panel colour. Standing at the side it is one surface: the title row, the
+/// corner with the camera and the clock, and the column of buttons, with one line along the page. Before, the title row's fill ended at the column and the
+/// system's own bar background lay across it: blocks of different shades around the camera.
+struct BarGround: ViewModifier {
+    /// The system shows a title over the page; else the page draws its own head (`barHead`), or has none.
+    var title = true
+    /// The colour of the page's own head: the camera corner and the strip behind the bar go on in it.
+    var side = BackplaneDesign.panel
+    @Environment(\.barEdge) private var barEdge
+    @Environment(DuoDeck.self) private var deck: DuoDeck?
+    func body(content: Content) -> some View {
+        if let barEdge {
+            content.toolbarBackground(.hidden, for: .navigationBar)
+                .overlayPreferenceValue(BarHeadKey.self) { head in
+                    GeometryReader { g in
+                        let i = g.safeAreaInsets, left = barEdge == .leading, span = left ? i.leading : i.trailing
+                        let wide = g.size.width + span, x = left ? -span : 0
+                        let from = head.map { g[$0].maxY } ?? (title ? 0 : -i.top)
+                        if span > 0 {
+                            side.frame(width: span, height: g.size.height + i.top + i.bottom).offset(x: left ? -span : g.size.width, y: -i.top)
+                            if title || head != nil { side.frame(width: wide, height: i.top).offset(x: x, y: -i.top) }
+                            if title && head == nil { BackplaneDesign.line.frame(width: g.size.width, height: 1) }
+                            BackplaneDesign.line.frame(width: 1, height: max(0, g.size.height + i.bottom - from)).offset(x: left ? -1 : g.size.width, y: from)
+                        }
+                        Color.clear.onChange(of: i.top, initial: true) { _, top in if span > 0, !title { deck?.sideTop = top } }
+                    }.allowsHitTesting(false).accessibilityHidden(true)
+                }
+        } else {
+            content.toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
+        }
+    }
+}
+private struct BarHeadKey: PreferenceKey {
+    static let defaultValue: Anchor<CGRect>? = nil
+    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) { value = value ?? nextValue() }
+}
+extension View {
+    func barGround(title: Bool = true, side: Color = BackplaneDesign.panel) -> some View { modifier(BarGround(title: title, side: side)) }
+    /// The page's own head: the bar's ground goes on from it at the side.
+    func barHead() -> some View { anchorPreference(key: BarHeadKey.self, value: .bounds) { $0 } }
+}
+
 /// A pane's Close, where the system looks for it: never in the overflow menu. (A page's Back is the system's own there: one of ours in this place was
 /// left out of the bar as soon as a prominent button came, measured on iOS 27.2.)
 struct BarClose: ToolbarContent {
@@ -49,8 +91,8 @@ struct BarClose: ToolbarContent {
 /// The sidebar's button at the head of a page's bar at the side, where there is a sidebar to bring back.
 struct BarLeading: ToolbarContent {
     let deck: DuoDeck?
-    /// The first page beside the sidebar: nothing is behind it, and it shows no Back.
-    static func first(_ deck: DuoDeck?) -> Bool { deck?.wide == true && (deck?.depth ?? 0) <= 1 }
+    /// Hide system Back only when there is no home overview or previous page.
+    static func first(_ deck: DuoDeck?) -> Bool { deck?.showsBack == false }
     var body: some ToolbarContent {
         if let deck, deck.wide, !deck.sidebarShown, !deck.railShown {
             ToolbarItem(placement: .topBarLeading) {

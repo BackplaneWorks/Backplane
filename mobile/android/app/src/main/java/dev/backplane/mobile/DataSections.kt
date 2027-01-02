@@ -490,47 +490,16 @@ fun StatusPill(pill: StatusPillModel, modifier: Modifier = Modifier, dot: Boolea
 }
 
 @Composable
+@OptIn(ExperimentalFoundationApi::class)
 fun SectionHead(s: DSection, onLong: (() -> Unit)?) {
-    @OptIn(ExperimentalFoundationApi::class)
-    Column(Modifier.fillMaxWidth().combinedClickable(onClick = { if (s.fold) DataClient.toggleSection(s.toggle) }, onLongClick = onLong).padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 4.dp).testTag("home.section.${s.id}")) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (s.glyph.isNotEmpty()) { Icon(glyphIcon(s.glyph), null, tint = glyphColor(headGlyphTone(s.id)), modifier = Modifier.size(14.dp).testTag("home.section.glyph.${s.id}")); Spacer(Modifier.width(8.dp)) }
-            DMono(SidebarText.section(s.title, s.id).uppercase(), if (s.id == "needs") dcs.error else dcs.onSurfaceVariant, 11, bold = s.id == "needs")
-            if (s.fold || s.kind == "threads" || s.kind == "agenda" || s.kind == "waiting") { Spacer(Modifier.width(6.dp)); DMono("${s.count}", dfaint, 11) }
-            if (s.summary.isNotEmpty()) {
-                Spacer(Modifier.width(6.dp))
-                val sColor = when (s.summaryTone) { "wait" -> dwarn; "ok" -> dok; else -> dfaint }
-                Text(
-                    streamed("· " + s.summary.split(" · ").joinToString(" · ") { Tr.t(it) }),
-                    color = sColor,
-                    fontFamily = BpMono,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            } else {
-                Spacer(Modifier.weight(1f))
-            }
-            s.headAction?.let { act ->
-                Box(
-                    Modifier
-                        .heightIn(min = 32.dp)
-                        .clickable { DataClient.rowAct(act.action, act.value) }
-                        .padding(horizontal = 4.dp, vertical = 4.dp)
-                        .testTag("home.section.headact.${s.id}"),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(streamed(Tr.t(act.label)), color = dcs.primary, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
-                }
-            }
-            if (s.fold) {
-                Spacer(Modifier.width(4.dp))
-                Icon(if (s.open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp))
-            }
-        }
-        if (s.hint.isNotEmpty() && s.open) DMono(Tr.t(s.hint), dfaint, 10, Modifier.padding(top = 2.dp))
-    }
+    val counted = s.fold || s.kind == "threads" || s.kind == "agenda" || s.kind == "waiting"
+    val note = if (s.summary.isNotEmpty()) s.summary.split(" · ").joinToString(" · ") { Tr.t(it) } else if (s.open) Tr.t(s.hint) else ""
+    KitHead(
+        SidebarText.section(s.title, s.id),
+        Modifier.clip(dShape).then(if (s.fold || onLong != null) Modifier.combinedClickable(onClick = { if (s.fold) DataClient.toggleSection(s.toggle) }, onLongClick = onLong) else Modifier).testTag("home.section.${s.id}"),
+        count = if (counted) s.count else null, note = note, noteColor = when (s.summaryTone) { "wait" -> dwarn; "ok" -> dok; else -> dcs.onSurfaceVariant },
+        open = if (s.fold) s.open else null, action = s.headAction?.let { Tr.t(it.label) } ?: "", actionTag = "home.section.headact.${s.id}",
+    ) { s.headAction?.let { DataClient.rowAct(it.action, it.value) } }
 }
 
 /** Inline note section (e.g. `stale` / Idle): names idle projects + borderless 1-tap Settle button right in Focus. */
@@ -573,11 +542,11 @@ fun NoteSectionRow(s: DSection) {
     }
 }
 
-/** A mobile-native thread row (min 56dp): two-line title + project/meta subtitle, explicit right-aligned StatusPill,
- *  and native Material 3 swipe actions (trailing swipe = Snooze sheet, leading swipe = Settle or Wake). */
+/** A thread: its state as a symbol, its name in up to two lines, and one line under it: the state as a word, what it does, where. Its long press is the menu (the
+ *  project too); swiped left it is snoozed, right settled or woken. `plain`: without the line, for a card that says it itself below. */
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, faded: Boolean = false, sectionId: String = "", owned: Boolean = false, openThread: (String) -> Unit = {}, onOpenProject: (() -> Unit)? = null, open: (String) -> Unit) {
+fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, faded: Boolean = false, sectionId: String = "", owned: Boolean = false, plain: Boolean = false, openThread: (String) -> Unit = {}, onOpenProject: (() -> Unit)? = null, open: (String) -> Unit) {
     val atRest = owned && r.word == "done"
     var menu by remember { mutableStateOf(false) }
     var snoozeSheet by remember { mutableStateOf(false) }
@@ -593,20 +562,31 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
     }
     val canSwipeStart = r.wake.isNotEmpty() || r.settle.isNotEmpty()
     val canSwipeEnd = r.snooze.isNotEmpty()
-    val hasMenu = r.hide.isNotEmpty() || acts.isNotEmpty() || canSwipeEnd || r.wake.isNotEmpty()
+    val showProjLink = showProject && r.kind != "wait" && r.project.isNotEmpty() && onOpenProject != null
+    val hasMenu = showProjLink || r.hide.isNotEmpty() || acts.isNotEmpty() || canSwipeEnd || r.wake.isNotEmpty()
 
     val uriHandler = LocalUriHandler.current
     val timeText = if (atRest) "" else if (r.ago.isNotEmpty()) (if (r.wake.isNotEmpty()) Msg.mobile_snooze_wakes(r.ago) else r.ago) else ""
-    val showProjLink = showProject && r.kind != "wait" && r.project.isNotEmpty() && onOpenProject != null
     val meta = buildList {
         if (r.kind == "wait") {
             if (r.detail.isNotEmpty()) add(r.detail)
         } else {
-            if (showProject && r.project.isNotEmpty() && !showProjLink) add(r.project)
+            if (showProject && r.project.isNotEmpty()) add(r.project)
             if (r.kind == "swarm" && r.members > 0) add(if (r.working > 0) "${r.working}/${r.members}" else "${r.members}")
         }
         r.mark?.let { add(it.short + if (it.away) " · " + Msg.android_away else "") }
     }.joinToString(" · ")
+
+    // "Working · checks the clearance · PowerBoard": the state never by colour alone, then the newest thing worth reading, then where
+    val detail = if (atRest || r.kind == "wait") "" else remember(r.detail, r.next) { (if (r.word == "needs") r.next.ifEmpty { r.detail } else r.detail.ifEmpty { r.next }).replace(Regex("""\[([^\]\n]+)]\(file://[^)\n]*\)?"""), "$1").replace('\n', ' ') }
+    val wordColor = when (pill?.tone) { PillTone.BAD, PillTone.BAD_OUTLINE -> Kit.bad; PillTone.RUN -> Kit.accent; PillTone.WAIT -> Kit.warn; PillTone.OK -> Kit.ok; else -> Kit.dim }
+    val word = if (pill != null && need == null) Tr.t(pill.label) else ""
+    val asksMe = r.word == "needs" || r.word == "failed"
+    val under = androidx.compose.ui.text.buildAnnotatedString {
+        if (word.isNotEmpty()) { pushStyle(androidx.compose.ui.text.SpanStyle(color = wordColor, fontWeight = FontWeight.Medium)); append(streamed(word)); pop() }
+        val rest = listOf(if (plain) "" else detail, meta).filter { it.isNotEmpty() }.joinToString(" · ")
+        if (rest.isNotEmpty()) { if (word.isNotEmpty()) append(" · "); append(streamed(rest)) }
+    }
 
     val rowContent: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant)) {
@@ -614,163 +594,58 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .alpha(if (r.off || faded) .55f else 1f)
+                        .heightIn(min = 52.dp)
+                        .alpha(if (r.off) .55f else if (faded) .75f else 1f)
                         .combinedClickable(
                             onClick = { if (!r.off) open(if (r.kind == "wait" && r.page.isNotEmpty()) r.page else r.nav) },
                             onLongClick = if (hasMenu) ({ menu = true }) else null,
                         )
-                        .padding(start = indent.dp, end = 12.dp, top = if (owned) 10.dp else 7.dp, bottom = if (showProjLink) 4.dp else if (owned) 10.dp else 7.dp)
+                        .padding(start = (indent + 4).dp, end = Kit.gutter, top = 10.dp, bottom = 10.dp)
                         .testTag("home.section.thread.${r.id}"),
-                    verticalAlignment = if (owned) Alignment.Top else Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    // On Focus rows, the project's larger badge (or chat icon for Chats) leads; elsewhere, the status glyph leads.
-                    val hasProjBadge = r.icon.isNotEmpty() || r.css.isNotEmpty()
-                    val hasChatBadge = !hasProjBadge && r.chat && showProject
                     val glyph = r.glyph.ifEmpty { if (r.wake.isNotEmpty() || r.kind == "wait") "clock" else "" }
-                    val hasLeadingMark = hasProjBadge || hasChatBadge || owned || glyph.isNotEmpty()
-                    if (hasProjBadge) {
-                        if (r.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (dcs.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), r.project.ifEmpty { null }, Modifier.size(20.dp).testTag("home.section.badge.${r.id}"))
-                        else Icon(badgeGlyph(r.icon), r.project.ifEmpty { null }, tint = runCatching { Color(android.graphics.Color.parseColor(r.css)) }.getOrDefault(dok), modifier = Modifier.size(20.dp).testTag("home.section.badge.${r.id}"))
-                        Spacer(Modifier.width(10.dp))
-                    } else if (hasChatBadge) {
-                        Icon(Icons.Outlined.GlyphMessage, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp).testTag("home.section.badge.${r.id}"))
-                        Spacer(Modifier.width(10.dp))
-                    } else if (glyph.isNotEmpty()) {
-                        val tone = if (r.kind == "wait") "wait" else if (r.wake.isNotEmpty()) "" else if (sectionId == "running") "run" else r.tone
-                        Icon(glyphIcon(glyph), r.tip.ifEmpty { null }, tint = glyphColor(tone), modifier = Modifier.padding(top = if (owned) 3.dp else 0.dp).size(16.dp).testTag("home.section.glyph.${r.id}"))
-                        Spacer(Modifier.width(10.dp))
-                    } else if (owned) {
-                        Box(Modifier.padding(top = 3.dp, end = 10.dp).size(16.dp), contentAlignment = Alignment.Center) { if (atRest) Box(Modifier.size(6.dp).background(dok, CircleShape)) }
+                    Box(Modifier.padding(top = 1.dp).size(20.dp), contentAlignment = Alignment.Center) {
+                        when {
+                            atRest -> Box(Modifier.size(8.dp).background(dok, CircleShape))
+                            glyph.isNotEmpty() -> {
+                                val tone = if (r.kind == "wait") "wait" else if (r.wake.isNotEmpty()) "" else if (sectionId == "running") "run" else r.tone
+                                Icon(glyphIcon(glyph), r.tip.ifEmpty { null }, tint = glyphColor(tone), modifier = Modifier.size(18.dp).testTag("home.section.glyph.${r.id}"))
+                            }
+                            r.unread -> Box(Modifier.size(9.dp).background(Kit.ok, CircleShape))
+                            pill?.tone == PillTone.RUN -> Box(Modifier.size(9.dp).background(Kit.accent, CircleShape))
+                            else -> Box(Modifier.size(9.dp).border(1.5.dp, Kit.faint, CircleShape))
+                        }
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        // Line 1: title flush at gutter + right-aligned muted age
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(verticalAlignment = Alignment.Top) {
-                            if (r.unread && !hasLeadingMark) {
-                                Box(Modifier.padding(top = 6.dp, end = 6.dp).size(6.dp).background(dok, CircleShape))
-                            }
                             Text(
-                                streamed(r.title),
-                                color = dcs.onSurface,
-                                fontFamily = BpUi,
-                                fontSize = 15.sp,
-                                fontWeight = if (r.word == "needs" || r.unread) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 2,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
+                                streamed(r.title), Modifier.weight(1f), color = Kit.text, fontFamily = BpUi, fontSize = 16.sp, lineHeight = 21.sp,
+                                fontWeight = if (asksMe || r.unread) FontWeight.SemiBold else FontWeight.Normal,
+                                maxLines = if (plain) 3 else 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                             )
-                            if (r.pinned) {
-                                Spacer(Modifier.width(6.dp))
-                                Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = dcs.primary, modifier = Modifier.padding(top = 4.dp).size(12.dp).testTag("home.section.pinned.${r.id}"))
-                            }
-                            if (timeText.isNotEmpty()) {
-                                Spacer(Modifier.width(8.dp))
-                                DMono(timeText, dfaint, 11, Modifier.padding(top = 3.dp))
-                            }
+                            if (r.pinned) Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = Kit.dim, modifier = Modifier.padding(start = 6.dp, top = 4.dp).size(13.dp).testTag("home.section.pinned.${r.id}"))
+                            if (timeText.isNotEmpty()) Text(timeText, Modifier.padding(start = 10.dp, top = 2.dp), color = Kit.dim, fontFamily = BpUi, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1)
                         }
-                        // Line 2: plain coloured status word + clickable project link + muted metadata + due-wait actions
-                        if ((pill != null && need == null) || showProjLink || meta.isNotEmpty() || (r.kind == "wait" && r.actions.isNotEmpty())) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                if (pill != null && need == null) StatusPill(pill, dot = !hasLeadingMark)
-                                if (showProjLink && onOpenProject != null) {
-                                    if (pill != null && need == null) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)
-                                    Box(
-                                        Modifier
-                                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                            .clickable { onOpenProject() }
-                                            .testTag("home.section.projlink.${r.id}"),
-                                        contentAlignment = Alignment.CenterStart,
-                                    ) {
-                                        Text(
-                                            streamed(r.project),
-                                            color = dcs.primary,
-                                            fontFamily = BpUi,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                                if ((pill != null && need == null || showProjLink) && meta.isNotEmpty()) Text("·", color = dfaint, fontFamily = BpUi, fontSize = 12.sp)
-                                if (meta.isNotEmpty()) {
-                                    Text(
-                                        streamed(meta),
-                                        color = dcs.onSurfaceVariant,
-                                        fontFamily = BpUi,
-                                        fontSize = 12.sp,
-                                        maxLines = 1,
-                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                } else {
-                                    Spacer(Modifier.weight(1f))
-                                }
-                                if (r.kind == "wait" && r.actions.isNotEmpty()) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        r.actions.forEachIndexed { idx, a ->
-                                            val primary = idx == 0 || a.label == "Resume"
-                                            Text(
-                                                streamed(Tr.t(a.label)),
-                                                color = if (primary) dcs.primary else dcs.onSurfaceVariant,
-                                                fontFamily = BpUi,
-                                                fontSize = 12.sp,
-                                                fontWeight = if (primary) FontWeight.SemiBold else FontWeight.Normal,
-                                                maxLines = 1,
-                                                modifier = Modifier
-                                                    .clickable { DataClient.rowAct(a.action, a.value) }
-                                                    .padding(vertical = 2.dp)
-                                                    .testTag("home.section.waitact.${r.id}.${a.label}"),
-                                            )
-                                        }
-                                    }
+                        if (under.isNotEmpty()) Text(under, Modifier.testTag("home.section.detail.${r.id}"), color = Kit.dim, fontFamily = BpUi, fontSize = 14.sp, lineHeight = 19.sp,
+                            maxLines = if (asksMe) 2 else 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                        if (!plain && r.refs.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            r.refs.take(3).forEach { ref ->
+                                val link = ref.url.isNotEmpty()
+                                Box((if (link) Modifier.clickable { runCatching { uriHandler.openUri(ref.url) } } else Modifier).heightIn(min = if (link) 32.dp else 0.dp), contentAlignment = Alignment.CenterStart) {
+                                    Text(streamed(ref.label), color = if (link) Kit.accent else Kit.dim, fontFamily = BpUi, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                                 }
                             }
                         }
-                        if (!atRest && r.kind != "wait" && sectionId != "running" && r.wake.isEmpty() && r.detail.isNotEmpty()) {
-                            Text(
-                                streamed(remember(r.detail) { r.detail.replace(Regex("""\[([^\]\n]+)]\(file://[^)\n]*\)?"""), "$1") }),
-                                color = if (r.word == "needs" || r.word == "failed") dcs.onSurface else dcs.onSurfaceVariant,
-                                fontFamily = BpUi,
-                                fontSize = 13.sp,
-                                maxLines = 2,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("home.section.detail.${r.id}"),
-                            )
-                        }
-                        if (r.refs.isNotEmpty()) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                r.refs.take(3).forEach { ref ->
-                                    val clickableMod = if (ref.url.isNotEmpty()) Modifier.clickable { runCatching { uriHandler.openUri(ref.url) } } else Modifier
-                                    val tint = if (ref.url.isNotEmpty()) dcs.primary else dcs.onSurfaceVariant
-                                    Box(clickableMod) {
-                                        DMono(ref.label, tint, 11, bold = true)
-                                    }
-                                }
-                            }
-                        }
-                        if (r.next.isNotEmpty()) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.Top) {
-                                DMono("${Msg.android_find_next}:", dwarn, 11, bold = true)
-                                Text(
-                                    streamed(r.next),
-                                    color = dcs.onSurface,
-                                    fontFamily = BpUi,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 2,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false).testTag("home.section.next.${r.id}"),
-                                )
-                            }
+                        if (r.kind == "wait" && r.actions.isNotEmpty()) Row(horizontalArrangement = Arrangement.spacedBy(Kit.small)) {
+                            r.actions.forEach { a -> KitButton(Tr.t(a.label), KitKey.Plain, Modifier.testTag("home.section.waitact.${r.id}.${a.label}")) { DataClient.rowAct(a.action, a.value) } }
                         }
                     }
                 }
                 // opens at the row's text inset, not flush with the screen's edge
                 DropdownMenu(menu, { menu = false }, offset = DpOffset(indent.dp, 0.dp)) {
+                    if (showProjLink) DropdownMenuItem(text = { Text(streamed(Msg.home_project_open(r.project)), fontFamily = BpUi, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) }, onClick = { menu = false; onOpenProject?.invoke() }, modifier = Modifier.testTag("home.section.projlink.${r.id}"))
                     if (r.wake.isNotEmpty()) {
                         DropdownMenuItem(text = { Text(Msg.menu_wake, fontFamily = BpUi) }, onClick = { menu = false; DataClient.snoozeRow(r.wake) }, modifier = Modifier.testTag("home.section.wake.${r.id}"))
                     }
@@ -820,7 +695,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                 val fg = when {
                     isStart && r.wake.isNotEmpty() -> dcs.onPrimary
                     light -> Color.White
-                    else -> Color(0xFF06121F)
+                    else -> bpDark.onAccent
                 }
                 val align = if (isStart) Alignment.CenterStart else Alignment.CenterEnd
                 val icon = when {
@@ -836,7 +711,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                 Box(Modifier.fillMaxSize().background(bg).padding(horizontal = 18.dp), contentAlignment = align) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(icon, text, tint = fg, modifier = Modifier.size(18.dp))
-                        DMono(text.uppercase(), fg, 12, bold = true)
+                        Text(text, color = fg, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             },
@@ -877,15 +752,15 @@ private fun SwarmNeedLine(r: DSecRow, n: DNeed, indent: Int, board: () -> Unit, 
             scope.launch { try { go(NeedUi.after(DataClient.call(g.method, g.params))); Swarms.load() } catch (e: Exception) { err = e.message ?: "" } finally { busy = false } } }
         null -> {}
     } }
-    Column(Modifier.fillMaxWidth().alpha(if (r.off) .55f else 1f).padding(start = indent.dp, end = 12.dp, bottom = 10.dp).testTag("home.section.need.${r.id}")) {
-        DMono(Tr.t(n.line), dcs.error, 11, Modifier.testTag("home.section.need.line.${r.id}"), lines = 2)
+    Column(Modifier.fillMaxWidth().alpha(if (r.off) .55f else 1f).padding(start = (indent + 36).dp, end = Kit.gutter, bottom = 8.dp).testTag("home.section.need.${r.id}")) {
+        DText(Tr.t(n.line), dcs.error, 14, Modifier.testTag("home.section.need.line.${r.id}"), lines = 2)
         if (n.actions.isNotEmpty()) {
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                n.actions.forEach { a -> DBtn(Tr.t(a.label), false, !busy && NeedUi.press(a) != null, Modifier.testTag("home.section.need.${a.act}.${r.id}"), small = true) { go(NeedUi.press(a)) } }
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Kit.small)) {
+                n.actions.forEach { a -> KitButton(Tr.t(a.label), KitKey.Plain, Modifier.testTag("home.section.need.${a.act}.${r.id}"), !busy && NeedUi.press(a) != null) { go(NeedUi.press(a)) } }
             }
         }
-        if (err.isNotEmpty()) DMono(Tr.t(err), dcs.error, 11, Modifier.padding(top = 4.dp), lines = 3)
+        if (err.isNotEmpty()) DText(Tr.t(err), dcs.error, 13, Modifier.padding(top = 4.dp), lines = 3)
     }
 }
 
@@ -900,13 +775,13 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
                 .heightIn(min = 56.dp)
                 .alpha(if (faded) .55f else 1f)
                 .combinedClickable(onClick = onClick, onLongClick = onLong)
-                .padding(start = if (r.canFold) 4.dp else 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp)
+                .padding(start = if (r.canFold) 2.dp else Kit.gutter, end = Kit.medium, top = 4.dp, bottom = 4.dp)
                 .testTag("home.section.project.${r.key}"),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (r.canFold) {
-                Box(Modifier.size(width = 36.dp, height = 40.dp).clickable { DataClient.rowAct(r.fold, r.key) }.testTag("home.section.fold.${r.key}"), contentAlignment = Alignment.Center) {
-                    Icon(if (r.folded) Icons.Default.ChevronRight else Icons.Default.ExpandMore, if (r.folded) Msg.common_show else Msg.common_hide, tint = dfaint, modifier = Modifier.size(16.dp))
+                Box(Modifier.size(width = 44.dp, height = 48.dp).clickable { DataClient.rowAct(r.fold, r.key) }.testTag("home.section.fold.${r.key}"), contentAlignment = Alignment.Center) {
+                    Icon(if (r.folded) Icons.Default.ChevronRight else Icons.Default.ExpandMore, if (r.folded) Msg.common_show else Msg.common_hide, tint = Kit.dim, modifier = Modifier.size(20.dp))
                 }
             }
             if (r.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (dcs.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), null, Modifier.size(18.dp).testTag("home.section.logo.${r.key}"))
@@ -914,7 +789,7 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(streamed(r.title), Modifier.weight(1f, fill = false), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = if (r.pinned || r.needsCount > 0) FontWeight.Bold else FontWeight.Medium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Text(streamed(r.title), Modifier.weight(1f, fill = false), color = dcs.onSurface, fontFamily = BpUi, fontSize = 16.sp, fontWeight = if (r.needsCount > 0) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     if (r.pinned) Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = dcs.primary, modifier = Modifier.size(12.dp))
                 }
                 if (r.dots.size > 1) {
@@ -924,26 +799,26 @@ fun SectionProject(r: DSecRow, faded: Boolean, onClick: () -> Unit, onLong: () -
                 }
             }
             // the other machine it lives on, by the hub's mark (none when its threads below say it)
-            r.mark?.let { m -> Spacer(Modifier.width(8.dp)); DMono(m.short + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag("home.section.machine.${r.key}")) }
+            r.mark?.let { m -> Spacer(Modifier.width(8.dp)); DText(m.short + if (m.away) " · " + Msg.android_away else "", Kit.dim, 13, Modifier.testTag("home.section.machine.${r.key}"), lines = 1) }
             if (r.needsCount > 0) {
                 Spacer(Modifier.width(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Box(Modifier.size(6.dp).background(dcs.error, CircleShape))
-                    Text(Msg.sidebar_needs, color = dcs.error, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(Msg.sidebar_needs, color = dcs.error, fontFamily = BpUi, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             } else if (r.running > 0) {
                 Spacer(Modifier.width(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Box(Modifier.size(6.dp).background(dcs.primary, CircleShape))
-                    Text(streamed(Msg.gpui_sections_running(r.running)), color = dcs.primary, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    Text(streamed(Msg.gpui_sections_running(r.running)), color = dcs.primary, fontFamily = BpUi, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
                 }
             }
             if (r.age.isNotEmpty()) {
                 Spacer(Modifier.width(6.dp))
-                DMono(r.age, dfaint, 11)
+                DText(r.age, Kit.dim, 13, lines = 1)
             }
             Spacer(Modifier.width(4.dp))
-            Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(16.dp))
+            Icon(Icons.Default.ChevronRight, null, tint = Kit.dim, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -956,20 +831,20 @@ fun WaitingProjectRow(r: DSecRow, onClick: () -> Unit, onLong: () -> Unit) {
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 44.dp)
+                .heightIn(min = 52.dp)
                 .alpha(if (r.off) .55f else 1f)
                 .combinedClickable(onClick = onClick, onLongClick = onLong)
-                .padding(horizontal = 12.dp, vertical = 6.dp)
+                .padding(horizontal = Kit.gutter, vertical = 6.dp)
                 .testTag("home.section.waiting.${r.key}"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(Kit.medium),
         ) {
-            if (r.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (dcs.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), null, Modifier.size(16.dp))
-            else Icon(badgeGlyph(r.icon), null, tint = runCatching { Color(android.graphics.Color.parseColor(r.css)) }.getOrDefault(dcs.onSurfaceVariant), modifier = Modifier.size(16.dp))
-            Text(streamed(r.title), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (r.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (dcs.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), null, Modifier.size(20.dp))
+            else Icon(badgeGlyph(r.icon), null, tint = runCatching { Color(android.graphics.Color.parseColor(r.css)) }.getOrDefault(dcs.onSurfaceVariant), modifier = Modifier.size(20.dp))
+            Text(streamed(r.title), Modifier.weight(1f), color = dcs.onSurface, fontFamily = BpUi, fontSize = 16.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             if (r.waitTag.isNotEmpty() || r.waitWhen.isNotEmpty()) {
                 val waitText = listOf(r.waitTag, r.waitWhen).filter { it.isNotEmpty() }.joinToString(" · ") { Tr.t(it) }
-                Text(streamed(waitText), color = if (r.waitOver) dcs.error else dwarn, fontFamily = BpUi, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                Text(streamed(waitText), color = if (r.waitOver) dcs.error else dwarn, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1)
             }
         }
     }
@@ -992,79 +867,30 @@ fun AgendaRow(r: DSecRow, open: (String) -> Unit, openSwarm: (String) -> Unit = 
                 .fillMaxWidth()
                 .heightIn(min = 50.dp)
                 .then(if (r.nav.isNotEmpty()) Modifier.clickable(onClick = onClick) else Modifier)
-                .padding(horizontal = 12.dp, vertical = 8.dp)
+                .padding(horizontal = Kit.gutter, vertical = 8.dp)
                 .testTag("home.section.agenda.${r.id}"),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(Kit.medium),
         ) {
             Icon(
                 if (isReminder) Icons.Default.Notifications else Icons.Default.Checklist,
                 null,
                 tint = if (isReminder) dwarn else dcs.primary,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(20.dp),
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     streamed(r.title),
                     color = dcs.onSurface,
                     fontFamily = BpUi,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Medium,
+                    fontSize = 16.sp,
                     maxLines = 2,
                     overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 )
-                if (meta.isNotEmpty()) DMono(meta, dcs.onSurfaceVariant, 11)
+                if (meta.isNotEmpty()) DText(meta, Kit.dim, 14, lines = 1)
             }
             if (r.whenText.isNotEmpty()) {
-                DMono(r.whenText, dcs.onSurfaceVariant, 11)
-            }
-        }
-    }
-}
-
-/** Inbox tab items: Needs you → Running → Recently finished → Reminders & tasks → Chats → Waiting (collapsible). */
-fun LazyListScope.inboxItems(
-    inbox: List<DSection>,
-    open: (String) -> Unit,
-    openSwarm: (String) -> Unit = {},
-    openProject: (DSecRow) -> Unit = {},
-    menu: (DSecRow) -> Unit = {},
-    asks: FocusAsks = FocusAsks(null, emptyList()),
-) {
-    if (asks.count > 0 && inbox.none { it.id == "needs" }) {
-        item("sec:needs") { SectionHead(DSection.needsHead(Msg.sidebar_sections_needs, asks.count), null) }
-        askItems(asks)
-    }
-    for (s in inbox) {
-        if (s.kind == "note") {
-            item("sec:${s.id}") { NoteSectionRow(s) }
-            continue
-        }
-        val extra = if (s.id == "needs") asks.count else 0
-        if (extra == 0 && s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
-        item("sec:${s.id}") { SectionHead(s.copy(count = maxOf(s.count, s.rows.size) + extra), null) }
-        if (extra > 0) askItems(asks)
-        items(s.rows, key = { "sn:${s.id}:${it.id}" }) { r ->
-            if (s.kind == "agenda") {
-                AgendaRow(r, open = open, openSwarm = openSwarm)
-            } else if (s.kind == "waiting" && (r.kind == "project" || r.key.isNotEmpty())) {
-                WaitingProjectRow(r, onClick = { openProject(r) }, onLong = { menu(r) })
-            } else {
-                val faded = s.id == "recent" && !r.unread
-                val room = r.swarmRoom
-                val openProj: (() -> Unit)? = if (r.projectKey.isNotEmpty()) ({ openProject(r.copy(key = r.projectKey, title = r.project)) }) else null
-                if (room != null) SectionThread(r, showProject = true, faded = faded, sectionId = s.id, openThread = open, onOpenProject = openProj) { openSwarm(room) }
-                else if (r.kind == "wait") SectionThread(r, showProject = true, faded = faded, sectionId = s.id) {
-                    if (r.page.isNotEmpty()) openProject(r.copy(key = r.page))
-                }
-                else SectionThread(r, showProject = true, faded = faded, sectionId = s.id, onOpenProject = openProj, open = open)
-            }
-        }
-        if (s.more > 0 && s.toggle.isNotEmpty()) {
-            item("sec-more:${s.id}") {
-                Row(Modifier.fillMaxWidth().clickable { DataClient.toggleSection(s.toggle) }.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                    DMono(Msg.gpui_mgmt_checks_more(s.more), dfaint, 11)
-                }
+                DText(r.whenText, Kit.dim, 13, lines = 1)
             }
         }
     }
@@ -1076,9 +902,9 @@ class FocusAsks(prompt: DSecondMachinePrompt?, conflicts: List<DMemConflict>) {
     val count = this.conflicts.size + if (this.prompt == null) 0 else 1
 }
 
-private fun LazyListScope.askItems(asks: FocusAsks) {
-    asks.prompt?.let { prompt -> item("ask:second-machine") { SecondMachinePromptCard(prompt) } }
-    items(asks.conflicts, key = { "ask:memory:${it.key}" }) { MemoryConflictCard(it) }
+fun KitRows.askRows(asks: FocusAsks) {
+    asks.prompt?.let { prompt -> row("ask:second-machine") { SecondMachinePromptCard(prompt) } }
+    asks.conflicts.forEach { c -> row("ask:memory:${c.key}") { MemoryConflictCard(c) } }
 }
 
 @Composable
@@ -1132,18 +958,18 @@ fun SecondMachinePromptCard(p: DSecondMachinePrompt) {
 @Composable
 fun InboxAllClearRow(bub: DataClient.Bot?, openBub: (String) -> Unit) {
     FlowRow(
-        Modifier.fillMaxWidth().testTag("inbox.all_clear").padding(horizontal = 14.dp),
+        Modifier.fillMaxWidth().testTag("inbox.all_clear").padding(horizontal = Kit.gutter, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(Modifier.heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Check, null, tint = dok, modifier = Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            DText(Msg.mobile_inbox_clear, dcs.onSurfaceVariant, 13)
+        Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Check, null, tint = dok, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            DText(Msg.mobile_inbox_clear, dcs.onSurfaceVariant, 15)
         }
         if (bub != null && bub.thread.isNotEmpty()) {
             Box(Modifier.clip(dShape).clickable { openBub(bub.thread) }.testTag("inbox.clear.bub")
                 .heightIn(min = 48.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                DText(Msg.mobile_inbox_talk_bub, dcs.primary, 14, bold = true)
+                DText(Msg.mobile_inbox_talk_bub, dcs.primary, 15, bold = true)
             }
         }
     }
@@ -1153,50 +979,50 @@ fun InboxAllClearRow(bub: DataClient.Bot?, openBub: (String) -> Unit) {
 fun benchShows(bench: List<DSection>): Boolean = bench.any { it.rows.isNotEmpty() || (it.fold && it.count > 0) }
 
 /** Bench tab items: Pinned, Recent (`active`, ≤8), Groups, All projects, Quiet. */
-fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page: (DSecRow) -> Unit, menu: (DSecRow) -> Unit, rename: (DSection) -> Unit, openSwarm: (String) -> Unit = {}, roomMenu: (DataClient.Room) -> Unit = {}, openRoom: (DataClient.Room) -> Unit = {}) {
+fun KitFeed.benchRows(bench: List<DSection>, open: (String) -> Unit, page: (DSecRow) -> Unit, menu: (DSecRow) -> Unit, rename: (DSection) -> Unit, openSwarm: (String) -> Unit = {}, roomMenu: (DataClient.Room) -> Unit = {}, openRoom: (DataClient.Room) -> Unit = {}) {
     val asking = DataClient.sections.firstOrNull { it.id == "needs" }?.rows?.mapNotNull { it.swarmRoom }?.toSet() ?: emptySet()
     for (s in bench) {
         if (s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
-        item("sec:${s.id}") { SectionHead(s, if (s.rename) ({ rename(s) }) else null) }
-        for (p in s.rows) {
-            item("sp:${s.id}:${p.key}") { SectionProject(p, s.id == "quiet" || s.id == "archived" || (p.off && p.key.isNotEmpty()), { page(p) }, { menu(p) }) }
-            if (Swarms.on() && !p.folded) items(SwarmUi.live(Swarms.all, p.id).filter { it.id !in asking }, key = { "ss:${s.id}:${it.id}" }) { x -> SwarmRow(x) { openSwarm(x.id) } }
+        item("sec:${s.id}") { Box(Modifier.padding(horizontal = Kit.side).padding(top = Kit.small)) { SectionHead(s, if (s.rename) ({ rename(s) }) else null) } }
+        group { for (p in s.rows) {
+            row("sp:${s.id}:${p.key}") { SectionProject(p, s.id == "quiet" || s.id == "archived" || (p.off && p.key.isNotEmpty()), { page(p) }, { menu(p) }) }
+            if (Swarms.on() && !p.folded) SwarmUi.live(Swarms.all, p.id).filter { it.id !in asking }.forEach { x -> row("ss:${s.id}:${x.id}", 48.dp) { SwarmRow(x) { openSwarm(x.id) } } }
             // its plain rooms, as its swarms: gone while it is folded
-            items(p.shownRooms, key = { "sr:${s.id}:${it.id}" }) { r -> SectionRoom(r, 28, if (r.delete) ({ roomMenu(r) }) else null) { openRoom(r) } }
-            items(p.threads, key = { "st:${s.id}:${it.id}" }) { t -> SectionThread(t, indent = 28, open = open) }
+            p.shownRooms.forEach { r -> row("sr:${s.id}:${r.id}", 48.dp) { SectionRoom(r, 28, if (r.delete) ({ roomMenu(r) }) else null) { openRoom(r) } } }
+            p.threads.forEach { t -> row("st:${s.id}:${t.id}", 48.dp) { SectionThread(t, indent = 28, open = open) } }
             for (f in p.shownFolders) {
                 // open or shut for every device, as a project's own fold
-                item("sf-tog:${s.id}:${f.id}") {
+                row("sf-tog:${s.id}:${f.id}") {
                     Row(
-                        Modifier.fillMaxWidth().clickable { DataClient.rowAct("folder-fold", f.id) }.heightIn(min = 40.dp).padding(start = 28.dp, end = 12.dp).testTag("home.section.folder.${f.id}"),
+                        Modifier.fillMaxWidth().clickable { DataClient.rowAct("folder-fold", f.id) }.heightIn(min = 48.dp).padding(start = 32.dp, end = Kit.gutter).testTag("home.section.folder.${f.id}"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(if (f.open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Icon(Icons.Outlined.GlyphFolder, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(6.dp))
-                        DText(f.title, dcs.onSurfaceVariant, 13, Modifier.weight(1f, fill = false), lines = 1)
-                        if (f.count > 0) { Spacer(Modifier.width(6.dp)); DMono("${f.count}", dfaint, 11) }
+                        Icon(if (f.open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = Kit.dim, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Icon(Icons.Outlined.GlyphFolder, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        DText(f.title, dcs.onSurface, 15, Modifier.weight(1f, fill = false), lines = 1)
+                        if (f.count > 0) { Spacer(Modifier.width(8.dp)); DText("${f.count}", Kit.dim, 14) }
                     }
                 }
-                items(f.threads, key = { "sf:${s.id}:${f.id}:${it.id}" }) { t -> SectionThread(t, indent = 40, faded = t.faded, open = open) }
+                f.threads.forEach { t -> row("sf:${s.id}:${f.id}:${t.id}", 48.dp) { SectionThread(t, indent = 40, faded = t.faded, open = open) } }
             }
             if (!p.folded && (p.doneCount > 0 || p.doneOpen) && p.doneToggle.isNotEmpty()) {
-                item("sd-tog:${s.id}:${p.key}") {
+                row("sd-tog:${s.id}:${p.key}") {
                     Row(
-                        Modifier.fillMaxWidth().clickable { DataClient.toggleSection(p.doneToggle) }.padding(start = 28.dp, end = 12.dp, top = 6.dp, bottom = 6.dp).testTag("home.section.done.${p.key}"),
+                        Modifier.fillMaxWidth().clickable { DataClient.toggleSection(p.doneToggle) }.heightIn(min = 48.dp).padding(start = 32.dp, end = Kit.gutter).testTag("home.section.done.${p.key}"),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(if (p.doneOpen) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(14.dp))
-                        Spacer(Modifier.width(4.dp))
-                        DMono(Msg.gpui_sections_done(p.doneCount), dfaint, 11)
+                        Icon(if (p.doneOpen) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = Kit.dim, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        DText(Msg.gpui_sections_done(p.doneCount), Kit.dim, 15, lines = 1)
                     }
                 }
                 if (p.doneOpen) {
-                    items(p.done, key = { "sd:${s.id}:${it.id}" }) { t -> SectionThread(t, indent = 28, open = open) }
+                    p.done.forEach { t -> row("sd:${s.id}:${t.id}", 48.dp) { SectionThread(t, indent = 28, open = open) } }
                 }
             }
-        }
+        } }
     }
 }
 
@@ -1204,11 +1030,11 @@ fun LazyListScope.benchItems(bench: List<DSection>, open: (String) -> Unit, page
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun SectionRoom(r: DataClient.Room, indent: Int = 12, onLong: (() -> Unit)? = null, open: () -> Unit) {
-    Row(Modifier.fillMaxWidth().combinedClickable(onClick = open, onLongClick = onLong).heightIn(min = 40.dp).padding(start = indent.dp, end = 12.dp).testTag("home.section.room.${r.id}"),
+    Row(Modifier.fillMaxWidth().combinedClickable(onClick = open, onLongClick = onLong).heightIn(min = 48.dp).padding(start = (indent + 4).dp, end = Kit.gutter).testTag("home.section.room.${r.id}"),
         verticalAlignment = Alignment.CenterVertically) {
-        DMono("#", dcs.onSurfaceVariant, 13); Spacer(Modifier.width(8.dp))
-        DText(r.name, dcs.onSurface, 14, Modifier.weight(1f), lines = 1)
-        if (r.mark.isNotEmpty()) DMono(r.mark, dfaint, 11)
+        Box(Modifier.width(20.dp), contentAlignment = Alignment.Center) { DText("#", dcs.onSurfaceVariant, 16, bold = true) }; Spacer(Modifier.width(12.dp))
+        DText(r.name, dcs.onSurface, 16, Modifier.weight(1f), lines = 1)
+        if (r.mark.isNotEmpty()) DText(r.mark, Kit.dim, 13, lines = 1)
     }
 }
 
@@ -1293,10 +1119,7 @@ private fun ProjectNote(title: String, tag: String, empty: String, project: Stri
         }
     }
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().height(36.dp).clickable { open = !open }.padding(start = 12.dp, top = 6.dp).testTag("project.page.$tag"), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-            DMono(title, dcs.onSurfaceVariant, 11)
-        }
+        KitHead(title, Modifier.clickable { open = !open }.testTag("project.page.$tag"), open = open)
         if (open && error.isNotEmpty()) DMono(Tr.t(error), dcs.error, 12, Modifier.padding(14.dp), lines = 3)
         else if (open) when (val t = text) {
             null -> DMono(Msg.viewer_loading, dfaint, 12, Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
@@ -1327,8 +1150,8 @@ data class DProjectUsage(val chip: String, val tokens: String, val cost: String,
 @Composable
 fun ProjectUsageLine(u: DProjectUsage) {
     var open by remember(u) { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = 12.dp).padding(bottom = 8.dp).testTag("project.page.usage")) {
-        DMono(u.chip, if (u.complete) dcs.onSurfaceVariant else dwarn, 11)
+    Column(Modifier.fillMaxWidth().clickable { open = !open }.padding(horizontal = Kit.gutter, vertical = Kit.medium).testTag("project.page.usage")) {
+        DText(u.chip, if (u.complete) Kit.dim else Kit.warn, 14)
         if (open) {
             DMono(u.tip, dfaint, 10, Modifier.padding(top = 4.dp), lines = 2)
             u.models.forEach { (m, t, c) -> Row(Modifier.fillMaxWidth().padding(top = 2.dp)) { DMono(Tr.t(m), dcs.onSurface, 11, Modifier.weight(1f)); DMono("$t · $c", dcs.onSurfaceVariant, 11) } }
@@ -1342,86 +1165,82 @@ fun ProjectUsageLine(u: DProjectUsage) {
 /** Each project page's open folds ("<key>/done", "<key>/older") for this app run: the page comes back as it was left after a thread opened from it. */
 private val pageFolds = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
 
-/** A project's page: running, then needs you, then recent, then Done (n) folded; every machine's threads. */
+/** What a project's page opens with: what it is, what can be started, and its board, 3D and files. What it keeps lives with the page, not with the
+ *  drawn head, so the head can scroll away and come back as it was. */
 @Composable
-fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) -> Unit, openSwarm: (String) -> Unit = {}, openViewer: (String, String) -> Unit = { _, _ -> }, openRoom: (DataClient.Room) -> Unit = {}, back: () -> Unit) {
-    val done = pageFolds[p.key + "/done"] == true
-    // a long Done list: its newest rows, the rest behind the hub's "Older (m)" (`page-older`)
-    val older = pageFolds[p.key + "/older"] == true
-    var lists by remember { mutableStateOf<List<DSection>?>(null) }
-    // record this visit on the hub so the Recent bench order follows this phone too
-    LaunchedEffect(p.key) { DataClient.visitProject(p.key) }
-    LaunchedEffect(p.key, done, older, DataClient.sections) { lists = DataClient.projectPage(p.key, done, older) }
-    Column(Modifier.fillMaxSize().background(dcs.surfaceVariant)) {
-        DBar(p.title, back)
-        // New thread in this project: its New thread screen says where it runs and has the machine picker (projects.list's row of the same key)
-        DataClient.projects.firstOrNull { it.key.isNotEmpty() && it.key == p.key }?.let { pr ->
-            // Buy it beside New thread, as a thread's header has it: the hub's button for this project. It sits at the end of the New thread row, where a
-            // thumb lands, and a buy thread starts an agent's turn at once: a press asks first, and only its answer makes the buy thread and opens it
-            var buy by remember(pr.id) { mutableStateOf<DataClient.Buy?>(null) }; var buying by remember(pr.id) { mutableStateOf(false) }; var failed by remember(pr.id) { mutableStateOf("") }
-            var asking by remember(pr.id) { mutableStateOf(false) }
-            val scope = rememberCoroutineScope()
-            LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.buyOfProject(pr.id) }.onSuccess { buy = it } }
-            // both 48 dp tall at least: 14 sp text and its padding alone make 45 dp
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f).heightIn(min = 48.dp).clickable { newThread(pr.id) }.testTag("project.page.new"), contentAlignment = Alignment.CenterStart) { DText("+ " + Msg.android_thread_new_in(pr.title), dcs.primary, 14, Modifier.padding(horizontal = 12.dp, vertical = 12.dp), lines = 1) }
-                buy?.let { b ->
-                    Box(Modifier.heightIn(min = 48.dp).clickable(enabled = !buying) { asking = true }.testTag("project.page.buy"), contentAlignment = Alignment.Center) { DText(Tr.t(b.label), dcs.primary, 14, Modifier.padding(horizontal = 12.dp, vertical = 12.dp), bold = true, lines = 1) }
-                    if (asking) AlertDialog(onDismissRequest = { asking = false }, shape = dShapeDialog,
-                        title = { Text(streamed(Msg.android_buy_ask(pr.title)), fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-                        text = if (b.tip.isEmpty()) null else { { Text(streamed(Tr.t(b.tip)), fontFamily = BpUi, fontSize = 14.sp) } },
-                        confirmButton = { DBtn(Msg.android_buy_it, true, modifier = Modifier.testTag("project.page.buy.confirm")) { asking = false; buying = true; failed = ""
-                            scope.launch { try { val t = DataClient.buy(b.thread); if (t.isNotEmpty()) open(t) } catch (e: Exception) { failed = e.message ?: Msg.android_buy_failed } finally { buying = false } } } },
-                        dismissButton = { DBtn(Msg.common_cancel, false, modifier = Modifier.testTag("project.page.buy.cancel")) { asking = false } })
+private fun projectHead(p: DSecRow, pr: DProject, open: (String) -> Unit, newThread: (String) -> Unit, openViewer: (String, String) -> Unit): @Composable () -> Unit {
+    // Buy it beside New thread, as a thread's header has it: the hub's button for this project. It sits at the end of the New thread row, where a
+    // thumb lands, and a buy thread starts an agent's turn at once: a press asks first, and only its answer makes the buy thread and opens it
+    var buy by remember(pr.id) { mutableStateOf<DataClient.Buy?>(null) }; var buying by remember(pr.id) { mutableStateOf(false) }; var failed by remember(pr.id) { mutableStateOf("") }
+    var asking by remember(pr.id) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.buyOfProject(pr.id) }.onSuccess { buy = it } }
+    // what the project is, as the desktop's project page opens: its goal (a tap shows it whole) and its boards
+    var card by remember(pr.id) { mutableStateOf<DataClient.ProjectCard?>(null) }
+    var whole by remember(pr.id) { mutableStateOf(false) }
+    LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.projectCard(pr.id) }.onSuccess { card = it } }
+    val hasProjectRail = DataClient.has("rail") && DataClient.has("rail.project")
+    val hasGerbers = DataClient.has("gerbers")
+    var projectRail by remember(pr.id) { mutableStateOf(ProjectRailState(projectId = pr.id)) }
+    var hostError by remember(pr.id) { mutableStateOf("") }
+    var ensuringTab by remember(pr.id) { mutableStateOf("") }
+    LaunchedEffect(pr.id, DataClient.conn, hasProjectRail, DataClient.sections) {
+        val (nextState, req) = projectRail.beginRequest(pr.id, hasRail = hasProjectRail)
+        projectRail = nextState
+        if (DataClient.conn != DataClient.Conn.ONLINE || !hasProjectRail || !ViewerRail.canUseProjectRail(pr.id)) return@LaunchedEffect
+        runCatching { DataClient.viewerRailProject(pr.id, prefer = req.prefer) }
+            .onSuccess { got -> projectRail = projectRail.onReply(req, got, hasRail = DataClient.has("rail") && DataClient.has("rail.project")) }
+            .onFailure { projectRail = projectRail.onFailure(req, hasRail = DataClient.has("rail") && DataClient.has("rail.project")) }
+    }
+    val railStrip = remember(projectRail, hasProjectRail, hasGerbers, card) {
+        projectRail.strip(hasRail = hasProjectRail, gerbersSupported = hasGerbers, hasBoards = card?.boards?.isNotEmpty() == true)
+    }
+    // more than one board: each opens on its own, as the desktop's project page lists them (one board: Board above is it)
+    var boards by remember(pr.id) { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.projectBoards(pr.id) }.onSuccess { boards = it } }
+    buy?.let { b -> if (asking) AlertDialog(onDismissRequest = { asking = false }, shape = dShapeDialog,
+        title = { Text(streamed(Msg.android_buy_ask(pr.title)), fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
+        text = if (b.tip.isEmpty()) null else { { Text(streamed(Tr.t(b.tip)), fontFamily = BpUi, fontSize = 14.sp) } },
+        confirmButton = { DBtn(Msg.android_buy_it, true, modifier = Modifier.testTag("project.page.buy.confirm")) { asking = false; buying = true; failed = ""
+            scope.launch { try { val t = DataClient.buy(b.thread); if (t.isNotEmpty()) open(t) } catch (e: Exception) { failed = e.message ?: Msg.android_buy_failed } finally { buying = false } } } },
+        dismissButton = { DBtn(Msg.common_cancel, false, modifier = Modifier.testTag("project.page.buy.cancel")) { asking = false } }) }
+    return {
+        Column(Modifier.fillMaxWidth().padding(top = Kit.medium), verticalArrangement = Arrangement.spacedBy(Kit.medium)) {
+            KitCardPart {
+                Column(Modifier.fillMaxWidth().clickable(enabled = card?.goal?.isNotEmpty() == true) { whole = !whole }.padding(horizontal = Kit.gutter, vertical = Kit.medium).testTag("project.page.card"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    card?.let { c ->
+                        if (c.goal.isNotEmpty()) DText(c.goal, Kit.text, 15, lines = if (whole) 20 else 2)
+                        if (c.boards.isNotEmpty()) DText(Msg.android_viewer_boards + "  " + c.boards.joinToString(" · "), Kit.dim, 14, lines = 2)
+                        if (c.leadDays > 0) DText(Msg.order_lead_days(c.leadDays), Kit.dim, 14, Modifier.testTag("project.page.lead"))
+                        if (c.estimateWarnings.isNotEmpty()) DText(Msg.order_estimate_warnings(c.estimateWarnings), Kit.warn, 14, Modifier.testTag("project.page.warnings"), lines = 4)
+                    }
+                    // the folder can be selected, so it can be copied, as on the desktop's project page
+                    if (pr.root.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { DMono(pr.root, Kit.dim, 12, Modifier.fillMaxWidth().testTag("project.page.path"), lines = 2) }
+                    // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
+                    if (pr.gone) DText(Msg.android_project_gone, Kit.bad, 14, Modifier.fillMaxWidth().testTag("project.page.gone"))
                 }
             }
-            if (failed.isNotEmpty()) DMono(failed, dcs.error, 11, Modifier.padding(horizontal = 12.dp, vertical = 4.dp), lines = 3)
-            // what the project is, as the desktop's project page opens: its goal (a tap shows it whole) and its boards
-            var card by remember(pr.id) { mutableStateOf<DataClient.ProjectCard?>(null) }
-            var whole by remember(pr.id) { mutableStateOf(false) }
-            LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.projectCard(pr.id) }.onSuccess { card = it } }
-            // as the desktop's project page: the folder (selectable, so it can be copied), and the viewer on the project itself without a thread
-            // (`project-home-<id>`, the hub's own folder of a project): Board, Schematic and 3D when it has a board, Files always
-            if (pr.root.isNotEmpty()) androidx.compose.foundation.text.selection.SelectionContainer { DMono(pr.root, dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).testTag("project.page.path"), lines = 2) }
-            // the folder is not there any more (the hub's `gone`): said under the path, as the desktop's page does
-            if (pr.gone) DMono(Msg.android_project_gone, dcs.error, 12, Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(bottom = 6.dp).testTag("project.page.gone"))
-            // what every thread of the project cost (tokens, estimated cost, and what it leaves out), as the desktop's page says it
-            DataClient.pageUsage[p.key]?.let { ProjectUsageLine(it) }
-            val hasProjectRail = DataClient.has("rail") && DataClient.has("rail.project")
-            val hasGerbers = DataClient.has("gerbers")
-            var projectRail by remember(pr.id) { mutableStateOf(ProjectRailState(projectId = pr.id)) }
-            var hostError by remember(pr.id) { mutableStateOf("") }
-            if (hostError.isNotEmpty()) DMono(Tr.t(hostError), dcs.error, 12, Modifier.padding(12.dp), lines = 3)
-            var ensuringTab by remember(pr.id) { mutableStateOf("") }
-            LaunchedEffect(pr.id, DataClient.conn, hasProjectRail, DataClient.sections) {
-                val (nextState, req) = projectRail.beginRequest(pr.id, hasRail = hasProjectRail)
-                projectRail = nextState
-                if (DataClient.conn != DataClient.Conn.ONLINE || !hasProjectRail || !ViewerRail.canUseProjectRail(pr.id)) return@LaunchedEffect
-                runCatching { DataClient.viewerRailProject(pr.id, prefer = req.prefer) }
-                    .onSuccess { got -> projectRail = projectRail.onReply(req, got, hasRail = DataClient.has("rail") && DataClient.has("rail.project")) }
-                    .onFailure { projectRail = projectRail.onFailure(req, hasRail = DataClient.has("rail") && DataClient.has("rail.project")) }
+            Row(Modifier.fillMaxWidth().padding(horizontal = Kit.side), horizontalArrangement = Arrangement.spacedBy(Kit.small)) {
+                KitButton(Msg.android_thread_new_in(pr.title), KitKey.Fill, Modifier.weight(1f).testTag("project.page.new")) { newThread(pr.id) }
+                buy?.let { b -> KitButton(Tr.t(b.label), KitKey.Plain, Modifier.testTag("project.page.buy"), enabled = !buying) { asking = true } }
             }
-            val railStrip = remember(projectRail, hasProjectRail, hasGerbers, card) {
-                projectRail.strip(hasRail = hasProjectRail, gerbersSupported = hasGerbers, hasBoards = card?.boards?.isNotEmpty() == true)
-            }
+            if (failed.isNotEmpty()) DText(failed, Kit.bad, 14, Modifier.padding(horizontal = Kit.side + Kit.gutter), lines = 3)
+            // the viewer on the project itself without a thread (`project-home-<id>`, the hub's own folder of a project): Board, Schematic and 3D when it has a board, Files always
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 10.dp).testTag("project.page.tools"),
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Kit.side).testTag("project.page.tools"),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (!pr.gone) EditorMenu("project-home-" + pr.id, "")
                 railStrip.forEachIndexed { idx, item ->
                     if (idx > 0 && item.group.isNotEmpty() && railStrip[idx - 1].group.isNotEmpty() && item.group != railStrip[idx - 1].group) {
-                        Box(Modifier.width(1.dp).height(18.dp).background(dcs.outlineVariant))
+                        Box(Modifier.width(1.dp).height(18.dp).background(Kit.line))
                     }
                     val label = Tr.t(item.label.ifEmpty { item.tab })
                     val enabled = !item.disabled && ensuringTab.isEmpty()
                     Row(
                         Modifier
-                            .heightIn(min = 34.dp)
-                            .clip(dShape)
-                            .background(dcs.surface)
-                            .border(BorderStroke(1.dp, dcs.outlineVariant), dShape)
+                            .heightIn(min = Kit.touch)
+                            .clip(CircleShape)
                             .alpha(if (item.disabled) .45f else 1f)
                             .clickable(enabled = enabled) {
                                 val target = projectRail.targetForTap(item) ?: return@clickable
@@ -1460,62 +1279,76 @@ fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) ->
                                     openViewer(target.threadId, "")
                                 }
                             }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .padding(vertical = 3.dp).clip(CircleShape).background(Kit.card).heightIn(min = 42.dp)
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
                             .testTag("project.page.tool.${item.tab}"),
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        DText(label, if (item.disabled) dfaint else dcs.onSurface, 12, bold = true, lines = 1)
+                        DText(label, if (item.disabled) Kit.dim else Kit.text, 15, lines = 1)
                         item.badge?.let { ViewerRailBadgeChip(it, activeTab = false) }
                     }
                 }
+                if (!pr.gone) EditorMenu("project-home-" + pr.id, "")
             }
-            // more than one board: each opens on its own, as the desktop's project page lists them (one board: Board above is it)
-            var boards by remember(pr.id) { mutableStateOf<List<String>>(emptyList()) }
-            LaunchedEffect(pr.id, DataClient.conn) { if (DataClient.conn == DataClient.Conn.ONLINE) runCatching { DataClient.projectBoards(pr.id) }.onSuccess { boards = it } }
-            if (boards.size > 1) Column(Modifier.fillMaxWidth().padding(bottom = 6.dp).testTag("project.page.boards")) {
-                boards.forEach { b -> Row(Modifier.fillMaxWidth().clickable { openViewer("project-home-" + pr.id, b) }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.DeveloperBoard, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
-                    DMono(b, dcs.onSurface, 12, Modifier.weight(1f), lines = 2); Icon(Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(16.dp))
+            if (hostError.isNotEmpty()) DText(Tr.t(hostError), Kit.bad, 14, Modifier.padding(horizontal = Kit.side + Kit.gutter), lines = 3)
+            if (boards.size > 1) Column(Modifier.testTag("project.page.boards")) {
+                boards.forEachIndexed { i, b -> KitCardPart(i == 0, i == boards.lastIndex, 44.dp) {
+                    Row(Modifier.fillMaxWidth().clickable { openViewer("project-home-" + pr.id, b) }.heightIn(min = Kit.touch).padding(horizontal = Kit.gutter, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.DeveloperBoard, null, tint = Kit.dim, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(10.dp))
+                        DText(b, Kit.text, 15, Modifier.weight(1f), lines = 2); Icon(Icons.Default.ChevronRight, null, tint = Kit.dim, modifier = Modifier.size(20.dp))
+                    }
                 } }
             }
-            card?.takeIf { it.goal.isNotEmpty() || it.boards.isNotEmpty() || it.leadDays > 0 || it.estimateWarnings.isNotEmpty() }?.let { c ->
-                Column(Modifier.fillMaxWidth().background(dcs.surface).clickable(enabled = c.goal.isNotEmpty()) { whole = !whole }.padding(horizontal = 12.dp, vertical = 8.dp).testTag("project.page.card")) {
-                    if (c.goal.isNotEmpty()) DText(c.goal, dcs.onSurface, 13, lines = if (whole) 20 else 2)
-                    if (c.boards.isNotEmpty()) DMono(Msg.android_viewer_boards.uppercase() + "  " + c.boards.joinToString(" · "), dcs.onSurfaceVariant, 10, Modifier.padding(top = if (c.goal.isNotEmpty()) 4.dp else 0.dp), lines = 2)
-                    if (c.leadDays > 0) DMono(Msg.order_lead_days(c.leadDays), dcs.onSurfaceVariant, 11, Modifier.padding(top = 4.dp).testTag("project.page.lead"))
-                    if (c.estimateWarnings.isNotEmpty()) DMono(Msg.order_estimate_warnings(c.estimateWarnings), dwarn, 11, Modifier.padding(top = 4.dp).testTag("project.page.warnings"), lines = 4)
-                }
-                DLine()
-            }
+            // what every thread of the project cost (tokens, estimated cost, and what it leaves out), as the desktop's page says it
+            DataClient.pageUsage[p.key]?.let { u -> KitCardPart { ProjectUsageLine(u) } }
         }
+    }
+}
+
+/** A project's page: running, then needs you, then recent, then Done (n) folded; every machine's threads. */
+@Composable
+fun ProjectPageScreen(p: DSecRow, open: (String) -> Unit, newThread: (String) -> Unit, openSwarm: (String) -> Unit = {}, openViewer: (String, String) -> Unit = { _, _ -> }, openRoom: (DataClient.Room) -> Unit = {}, back: () -> Unit) = KitPage {
+    val done = pageFolds[p.key + "/done"] == true
+    // a long Done list: its newest rows, the rest behind the hub's "Older (m)" (`page-older`)
+    val older = pageFolds[p.key + "/older"] == true
+    var lists by remember { mutableStateOf<List<DSection>?>(null) }
+    // record this visit on the hub so the Recent bench order follows this phone too
+    LaunchedEffect(p.key) { DataClient.visitProject(p.key) }
+    LaunchedEffect(p.key, done, older, DataClient.sections) { lists = DataClient.projectPage(p.key, done, older) }
+    Column(Modifier.fillMaxSize().background(Kit.ground)) {
+        DBar(p.title, back)
+        val head = DataClient.projects.firstOrNull { it.key.isNotEmpty() && it.key == p.key }?.let { pr -> key(pr.id) { projectHead(p, pr, open, newThread, openViewer) } }
         val ls = lists
         val notesOf = DataClient.projects.firstOrNull { it.key.isNotEmpty() && it.key == p.key }
         var readme by remember(notesOf?.id) { mutableStateOf<String?>(null) }
         LaunchedEffect(notesOf?.id, DataClient.conn) { if (notesOf != null && DataClient.conn == DataClient.Conn.ONLINE) readme = DataClient.fileBytes("project-home-" + notesOf.id, "README.md")?.toString(Charsets.UTF_8) }
-        if (ls == null) { DMono(Msg.viewer_loading, dfaint, 12, Modifier.padding(16.dp)); return@Column }
         val rooms = DataClient.pageRooms[p.key].orEmpty()
-        LazyColumn(Modifier.fillMaxSize().testTag("project.page")) {
+        val feed = KitFeed()
+        if (head != null) feed.item("pg:head", head)
+        if (ls == null) feed.item("pg:load") { DText(Msg.viewer_loading, Kit.dim, 15, Modifier.padding(horizontal = Kit.side + Kit.gutter, vertical = Kit.gutter)) }
+        else {
             if (rooms.isNotEmpty()) {
-                item("pg:rooms") { DMono(Msg.plane_heading_rooms.uppercase(), dcs.onSurfaceVariant, 11, Modifier.padding(start = 12.dp, top = 12.dp, bottom = 4.dp)) }
-                items(rooms, key = { "pgr:${it.id}" }) { r -> SectionRoom(r) { openRoom(r) } }
+                feed.item("pg:rooms") { KitHead(Msg.sidebar_crew_rooms, Modifier.padding(horizontal = Kit.side).padding(top = Kit.small), count = rooms.size) }
+                feed.group { rooms.forEach { r -> row("pgr:${r.id}", 48.dp) { SectionRoom(r) { openRoom(r) } } } }
             }
             for (s in ls) {
                 if (s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
-                item("pg:${s.id}") {
-                    Row(Modifier.fillMaxWidth().height(36.dp).clickable(enabled = s.fold) { if (s.toggle == "page-older") pageFolds[p.key + "/older"] = !older else pageFolds[p.key + "/done"] = !done }.padding(start = 12.dp, top = 6.dp).testTag("project.page.${s.id}"), verticalAlignment = Alignment.CenterVertically) {
-                        if (s.fold) { Icon(if (s.open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)) }
-                        DMono(Tr.t(s.title).uppercase(), dcs.onSurfaceVariant, 11)
-                    }
+                feed.item("pg:${s.id}") {
+                    KitHead(Tr.t(s.title), Modifier.padding(horizontal = Kit.side).padding(top = Kit.small).clip(dShape).clickable(enabled = s.fold) { if (s.toggle == "page-older") pageFolds[p.key + "/older"] = !older else pageFolds[p.key + "/done"] = !done }.testTag("project.page.${s.id}"), open = if (s.fold) s.open else null)
                 }
-                items(s.rows, key = { "pgt:${s.id}:${it.id}" }) { r -> val room = r.swarmRoom; SectionThread(r, openThread = open) { if (room != null) openSwarm(room) else open(it) } }
+                feed.group { s.rows.forEach { r -> row("pgt:${s.id}:${r.id}", 48.dp) { val room = r.swarmRoom; SectionThread(r, openThread = open) { if (room != null) openSwarm(room) else open(it) } } } }
             }
-            if (ls.all { it.rows.isEmpty() && it.count == 0 }) item("pg:none") { DMono(Msg.android_threads_none, dfaint, 12, Modifier.padding(16.dp)) }
+            if (ls.all { it.rows.isEmpty() && it.count == 0 }) feed.item("pg:none") { DText(Msg.android_threads_none, Kit.dim, 15, Modifier.padding(horizontal = Kit.side + Kit.gutter, vertical = Kit.gutter)) }
             // under the threads, as the desktop's project page: its README (when it has one) and its goal and notes, folded, read-only
             notesOf?.let { pr ->
-                if (readme != null) item("pg:readme") { ProjectNote(Msg.gpui_readme.uppercase(), "readme", "", project = pr.id) { readme } }
-                if (DataClient.has("projecthome")) item("pg:goal") { ProjectNote(Msg.gpui_goal_notes, "goal", Msg.gpui_no_goal_yet_ask_an, project = pr.id) { DataClient.projectIntent(pr.id) } }
+                feed.item("pg:notes.gap") { Spacer(Modifier.height(Kit.gutter)) }
+                feed.group {
+                    if (readme != null) row("pg:readme") { ProjectNote(Msg.gpui_readme, "readme", "", project = pr.id) { readme } }
+                    if (DataClient.has("projecthome")) row("pg:goal") { ProjectNote(Msg.android_project_notes, "goal", Msg.gpui_no_goal_yet_ask_an, project = pr.id) { DataClient.projectIntent(pr.id) } }
+                }
             }
         }
+        LazyColumn(Modifier.fillMaxSize().testTag("project.page"), contentPadding = PaddingValues(bottom = Kit.large)) { kitFeed(feed) }
     }
 }

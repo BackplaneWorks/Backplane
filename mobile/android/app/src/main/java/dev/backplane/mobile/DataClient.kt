@@ -155,7 +155,6 @@ object DataClient {
     var closedDeletedThread by mutableStateOf<String?>(null)
     var threadBuys by mutableStateOf<Map<String, Buy>>(emptyMap()); private set
     var activeRoute by mutableStateOf(ActiveRoute()); private set
-    private val scrollAnchors = HashMap<String, ScrollAnchor>()
     private val loadedThreadsFromDisk = HashSet<String>()
     private var shellHashes = HashMap<String, String>()
     private var threadHashes = HashMap<String, Map<String, String>>()
@@ -212,13 +211,9 @@ object DataClient {
         activeRoute = next
         save()
     }
-    fun scrollAnchor(threadId: String): ScrollAnchor? = scrollAnchors[threadId]
-    fun updateScrollAnchor(threadId: String, entryId: String, offsetPx: Int, stick: Boolean) {
-        val next = ScrollAnchor(entryId, offsetPx.coerceAtLeast(0), stick)
-        if (scrollAnchors[threadId] == next) return
-        scrollAnchors[threadId] = next
-        save()
-    }
+    internal val readingPlace = ReadingPlace()
+    /** Counted up when a notification or a link opens the thread on screen: it goes to its newest message, as Latest does. */
+    var newest by mutableStateOf(0)
 
     private var deferredPostFrame: (() -> Unit)? = null
     private var postFrameDone = false
@@ -346,7 +341,7 @@ object DataClient {
     private fun reset(clearDisk: Boolean = false) {
         saveJob?.cancel(); saveThreadJob?.cancel()
         hubEpoch = ""; shellSeq = 0L; shellSyncedThisGen = false; threadSeqs.clear(); deletedThreads.clear(); closedDeletedThread = null
-        threadBuys = emptyMap(); activeRoute = ActiveRoute(); scrollAnchors.clear(); loadedThreadsFromDisk.clear()
+        threadBuys = emptyMap(); activeRoute = ActiveRoute(); loadedThreadsFromDisk.clear()
         shellHashes.clear(); threadHashes.clear(); threadIds.clear(); subEntriesById.clear(); subEntryIds = emptyList()
         secondMachinePrompt = null; secondMachineBusy = false; memConflicts = emptyList(); memConflictBusy = ""; memConflictError = ""
         Swarms.reset(); restarting = null; hubBack = null; notice = HubNotice(); star = null; telemetryNotice = null; noProvider = null; migrating = null; migrateOpen = false
@@ -753,7 +748,7 @@ object DataClient {
                         launch { runCatching { loadTelemetryNotice() } }
                         launch { loadHistory() }
                         launch { Swarms.load() }
-                        launch { syncPush() }
+                        launch { syncPush(recover = true) }
                         launch { loadMemConflicts() }
                     }
                 }
@@ -778,7 +773,7 @@ object DataClient {
                         launch { loadHistory() }
                         launch { Swarms.load() }
                         launch { loadSections() }
-                        launch { syncPush() }
+                        launch { syncPush(recover = true) }
                         launch { loadMemConflicts() }
                     }
                 }
@@ -1226,7 +1221,6 @@ object DataClient {
         olderFailed = olderFailed - id
         threadHashes.remove(id); threadIds.remove(id); threadSeqs.remove(id)
         olderUnknown.remove(id); pageStarts.remove(id); emptyPages.remove(id)
-        scrollAnchors.remove(id)
         hubKey()?.let { h -> scope.launch(Dispatchers.IO) { if (this@DataClient::snapCache.isInitialized) snapCache.deleteThread(h, id) } }
         save()
     }
@@ -2240,7 +2234,8 @@ object DataClient {
         return parseDeck(call("thread.picker", p).getJSONObject("picker"))
     }
     /** The picker's Set: agent, model, effort, speed and approvals in one request. An older hub takes the agent and its model in one, and then the rest. */
-    suspend fun setModel(tid: String, deck: ModelDeck, to: DeckPick) {
+    // (all of it or up to a refusal: a screen that goes away meanwhile leaves no approval level unsent)
+    suspend fun setModel(tid: String, deck: ModelDeck, to: DeckPick) = withContext(NonCancellable) {
         val steps = deck.steps(to)
         if (steps.isNotEmpty() && has("modelSet")) {
             val p = JSONObject().put("thread", tid); deck.request(to).forEach { (k, v) -> p.put(k, v) }
@@ -2445,14 +2440,22 @@ object DataClient {
     var quiet by mutableStateOf(""); private set
     var quietUrgent by mutableStateOf(false); private set
     // what is waiting, on connect and on coming to the front: whatever was dealt with while this phone slept leaves it
-    private suspend fun syncPush() {
+    private suspend fun syncPush(recover: Boolean = false) {
         if (!has("push")) return
-        PhonePush.register(app)?.let { runCatching { call("device.register", it.put("hubKey", usingKey)) } }
-        val r = runCatching { call("push.state") }.getOrNull() ?: return
+        val g = gen
+        val hub = usingKey
+        PhonePush.register(app)?.let { runCatching { call("device.register", it.put("hubKey", hub)) } }
+        if (g != gen || hub != usingKey) return
+        // A background socket can miss alerts while offline even without a push distributor.
+        val pending = recover && !foreground && !streamer
+        val r = runCatching { call("push.state", JSONObject().put("pending", pending)) }.getOrNull() ?: return
+        if (g != gen || hub != usingKey) return
         quiet = r.optString("quiet"); quietUrgent = r.optBoolean("urgent")
-        val keys = r.optJSONArray("keys")?.let { a -> (0 until a.length()).map { a.getString(it).hashCode() }.toSet() } ?: emptySet()
+        val keys = r.optJSONArray("keys") ?: return
+        val active = (0 until keys.length()).map { keys.optString(it).hashCode() }.toSet()
         val nm = app.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
-        nm.activeNotifications.filter { it.tag == alertTag && it.id !in keys }.forEach { nm.cancel(alertTag, it.id) }
+        nm.activeNotifications.filter { it.tag == alertTag && it.id !in active }.forEach { nm.cancel(it.tag, it.id) }
+        if (pending && !foreground && !streamer) PhonePush.replay(r) { notify(it) }
     }
     fun putQuiet(spec: String) { quiet = spec; scope.launch { runCatching { call("push.prefs", JSONObject().put("notify.quiet", spec)) } } }
     fun putQuietUrgent(on: Boolean) { quietUrgent = on; scope.launch { runCatching { call("push.prefs", JSONObject().put("notify.quiet.urgent", if (on) "on" else "off")) } } }
@@ -2956,7 +2959,6 @@ object DataClient {
             machinesJson = snap.machinesJson
             if (snap.machinesJson != null) chips = parseChips(snap.machinesJson).map { it.copy(on = it.value.isEmpty()) } else shellHashes.remove("@sections")
             activeRoute = snap.activeRoute
-            scrollAnchors.clear(); scrollAnchors.putAll(snap.scrollAnchors)
             listsLoaded = threads.isNotEmpty() || projects.isNotEmpty() || sectionsJson != null || bots.isNotEmpty()
 
             // Load ONLY the active thread synchronously for 0-flash frame 0; defer Home-only section/swarm parsing when launching straight into a thread.
@@ -3063,7 +3065,6 @@ object DataClient {
         swarmsJson = Swarms.rawJson,
         shellHashes = HashMap(shellHashes),
         activeRoute = activeRoute,
-        scrollAnchors = HashMap(scrollAnchors),
     )
 
     private fun buildThreadSnapshot(hub: String, tid: String): ThreadSnapshot? {

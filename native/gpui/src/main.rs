@@ -738,7 +738,8 @@ impl Backplane {
         if !target.thread.is_empty() {
             let cur_raw = screens::attach::raw_id(&self.selected);
             let same_thread = !cur_raw.is_empty() && (cur_raw == target.thread || self.selected == target.thread);
-            if !target.sub.is_empty() {
+            let to_sub = !target.sub.is_empty();
+            if to_sub {
                 if same_thread {
                     self.screens.pending_notify_sub = None;
                     self.sub_open(target.sub, cx);
@@ -761,6 +762,11 @@ impl Backplane {
                 }
             } else {
                 self.screens.pending_notify_ask = None;
+                // the thread on screen, perhaps scrolled up: a notification shows its newest message
+                if same_thread && !to_sub {
+                    self.screens.seeking = None;
+                    self.timeline_to_end();
+                }
             }
             if !same_thread {
                 let _ = self.tx.try_send(Command::Action("link-open".into(), format!("backplane://thread/{}", target.thread))); // i18n-ok: protocol scheme

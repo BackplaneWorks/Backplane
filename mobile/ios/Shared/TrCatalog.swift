@@ -790,6 +790,11 @@ mobile.enterprise.err.wake	The Cloud Hub could not be woken	Cloud Hub を起動�
 mobile.enterprise.err.notyours	That Cloud Hub is not assigned to you	その Cloud Hub はあなたに割り当てられていません	Ese Cloud Hub no está asignado a ti
 mobile.enterprise.push.note	Alerts for this phone are registered with this account.	この電話の通知はこのアカウントに登録されます。	Las alertas de este teléfono se registran con esta cuenta.
 mobile.enterprise.cloud	Cloud Hub	Cloud Hub	Cloud Hub
+ios.diff.line	Line {n, number}	{n, number}行目	Línea {n, number}
+ios.diff.line.added	added line	追加された行	línea añadida
+ios.diff.line.removed	removed line	削除された行	línea eliminada
+ios.diff.pick.up	Move the pick up one line	選択を1行上へ	Mover la selección una línea arriba
+ios.diff.pick.down	Move the pick down one line	選択を1行下へ	Mover la selección una línea abajo
 common.cancel	Cancel	キャンセル	Cancelar
 common.delete	Delete	削除	Eliminar
 common.save	Save	保存	Guardar
@@ -946,6 +951,7 @@ ask.event.create	Create this event?	この予定を作成しますか？	¿Crear
 ask.event.change	Change this event?	この予定を変更しますか？	¿Cambiar este evento?
 ask.event.delete	Delete this event?	この予定を削除しますか？	¿Eliminar este evento?
 ask.allow	Allow {tool}?	{tool}を許可しますか？	¿Permitir {tool}?
+ask.allow.on	Allow {tool} on {machine}?	{machine} で {tool} を許可しますか？	¿Permitir {tool} en {machine}?
 ask.plan	Proposed plan	提案されたプラン	Plan propuesto
 ask.input	The agent asks	エージェントからの質問	El agente pregunta
 ask.dismissed	Dismissed	閉じました	Descartada
@@ -1262,6 +1268,7 @@ viewer.mech	Mech	Mech	Mech
 viewer.diff	Diff	差分	Diff
 viewer.files	Files	ファイル	Archivos
 viewer.review	Review	レビュー	Revisión
+ask.review	Review	レビュー	Revisar
 viewer.layers.all	All	すべて	Todas
 viewer.layers.dim	Dim	薄く	Atenuar
 viewer.layers.only	Only	選択のみ	Solo
@@ -1603,6 +1610,7 @@ home.phone.start	Add a project to start.	プロジェクトを追加してくだ
 home.phone.pick	Pick a thread, or start one in a project.	スレッドを選ぶか、プロジェクト内で作成してください。	Elige un hilo o inicia uno en un proyecto.
 home.pair	Pair with a hub to start.	ハブとペアリングしてください。	Vincula con un hub para empezar.
 home.no.results	No project matches.	一致するプロジェクトはありません	Ningún proyecto coincide.
+home.project.open	Open {project}	{project}を開く	Abrir {project}
 picker.back	Back to projects	プロジェクトに戻る	Volver a proyectos
 terminal.input	Terminal input	ターミナル入力	Entrada de terminal
 terminal.unpin	Unpin it back into the chat	ピンを外してチャットに戻す	Desfijar de vuelta al chat
@@ -3215,9 +3223,9 @@ gpui.kicad.update.missing.admin	KiCad isn't installed. Backplane KiCad {version}
 gpui.kicad.update.install	Install KiCad	KiCad をインストール	Instalar KiCad
 gpui.kicad.update.set.path	Set a path…	パスを設定…	Indicar una ruta…
 gpui.c.kicad.missing.row	Install KiCad above to edit here, or set the path of a KiCad you have.	ここで編集するには上で KiCad をインストールするか、お持ちの KiCad のパスを設定してください。	Instala KiCad arriba para editar aquí, o indica la ruta de un KiCad que tengas.
-gpui.c.kicad.missing.edit	KiCad isn't installed. Press Edit to install it here.	KiCad がインストールされていません。編集を押すとここにインストールできます。	KiCad no está instalado. Pulsa Editar para instalarlo aquí.
+gpui.c.kicad.missing.edit	KiCad isn't installed. Press KiCad above the drawing to install it here.	KiCad がインストールされていません。図の上にある「KiCad」を押すとここにインストールできます。	KiCad no está instalado. Pulsa KiCad encima del dibujo para instalarlo aquí.
 gpui.c.kicad.nowindows	The installed KiCad package works inside Backplane and has no windows of its own. To edit here, press Use Backplane-eCAD in Settings > Labs.	インストール済みの KiCad パッケージは Backplane の中で動作し、独自のウィンドウはありません。ここで編集するには、設定 > Labs で「Backplane-eCAD を使う」を押してください。	El paquete de KiCad instalado funciona dentro de Backplane y no tiene ventanas propias. Para editar aquí, pulsa Usar Backplane-eCAD en Ajustes > Labs.
-gpui.c.kicad.package.other	The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.	インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。上で KiCad を更新してください。更新が表示されない場合は、Backplane を更新してください。	El paquete de KiCad instalado ({version}) no es el que necesita este Backplane. Actualiza KiCad arriba. Si no se ofrece ninguna actualización, actualiza Backplane.
+gpui.c.kicad.package.other	The installed KiCad package ({version}) is not the one this Backplane needs.	インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。	El paquete de KiCad instalado ({version}) no es el que necesita este Backplane.
 gpui.c.gerbers.unread	{file} could not be read: {why}	{file} を読み込めませんでした: {why}	{file} no se pudo leer: {why}
 gpui.c.system.title	System	システム	Sistema
 gpui.c.system.tip	Multi-board system: schematic and 3D assembly	マルチボードシステム：回路図と3Dアセンブリ	Sistema multiplaca: esquema y ensamblaje 3D
@@ -3242,6 +3250,8 @@ gpui.c.system.ondisk	Changed on disk: {file}. Press Cancel, then open the System
 gpui.c.system.newer	{file} has parts that this version of the editor does not know. It is not opened here, because saving would remove them.	{file} には、このバージョンのエディターが対応していない部分があります。保存すると失われるため、ここでは開きません。	{file} tiene partes que esta versión del editor no conoce. No se abre aquí, porque al guardar se perderían.
 gpui.c.system.newer.waiting	{file} was changed by another program and now has parts that this version of the editor does not know. Your unsaved changes are kept, but cannot be saved into it. They come back here once those parts are gone.	{file} は別のプログラムによって変更され、このバージョンのエディターが対応していない部分が含まれるようになりました。未保存の変更は保持されますが、このファイルには保存できません。その部分がなくなると、ここに戻ります。	Otro programa cambió {file}, que ahora tiene partes que esta versión del editor no conoce. Tus cambios sin guardar se conservan, pero no se pueden guardar en él. Vuelven aquí cuando esas partes ya no estén.
 gpui.c.kicad.package.broken	The installed KiCad package could not be loaded: {why}	インストール済みの KiCad パッケージを読み込めませんでした: {why}	No se pudo cargar el paquete de KiCad instalado: {why}
+gpui.c.kicad.package.update	Update KiCad with the button above.	上のボタンで KiCad を更新してください。	Actualiza KiCad con el botón de arriba.
+gpui.c.kicad.package.none	No KiCad update is offered here: update Backplane. Viewer shows the drawing.	ここでは KiCad の更新が提供されていません。Backplane を更新してください。「ビューア」で図を表示できます。	Aquí no se ofrece ninguna actualización de KiCad: actualiza Backplane. Visor muestra el dibujo.
 gpui.c.kicad.package.open	The installed KiCad does not work with this Backplane. Press KiCad above the drawing to see what to do.	インストールされている KiCad はこの Backplane では使えません。図の上にある「KiCad」を押すと対処方法が表示されます。	El KiCad instalado no funciona con este Backplane. Pulsa KiCad encima del dibujo para ver qué hacer.
 gpui.c.kicad.full.screen	Full screen	全画面	Pantalla completa
 gpui.c.kicad.exit.full.screen	Exit full screen	全画面を終了	Salir de pantalla completa
@@ -4370,7 +4380,7 @@ android.project.remove.ask	Remove “{title}” and its threads from the list? I
 android.searching	searching…	検索中…	buscando…
 android.search.none	nothing matches “{q}”	「{q}」に一致するものはありません	nada coincide con “{q}”
 android.search.project	project · {title}	プロジェクト · {title}	proyecto · {title}
-android.history.head	CHATS WITH NO PROJECT	プロジェクトなしのチャット	CHATS SIN PROYECTO
+android.history.head	Chats with no project	プロジェクトなしのチャット	Chats sin proyecto
 android.done	Done	完了	Listo
 android.you	you	あなた	tú
 android.agent	agent	エージェント	agente
@@ -5011,7 +5021,7 @@ cat.color.bad	Type a colour like #6fb3f2.	#6fb3f2 のように色を入力して
 android.copy.run	Run in terminal	ターミナルで実行	Ejecutar en la terminal
 android.copy.fullscreen	The terminal is running a full-screen program: quit it, then try again.	ターミナルで全画面のプログラムが動いています。終了してからもう一度お試しください。	La terminal está ejecutando un programa a pantalla completa: ciérralo y vuelve a intentarlo.
 android.term.chat.old	This hub has no terminal for chats yet. Update it to use one here.	このハブにはまだチャットのターミナルがありません。使うにはハブを更新してください。	Este hub aún no tiene terminal para los chats. Actualízalo para usarla aquí.
-android.browser.head	BROWSER	ブラウザー	NAVEGADOR
+android.browser.head	Browser	ブラウザー	Navegador
 android.clone.mode.folder	Open folder	フォルダを開く	Abrir carpeta
 android.clone.mode.git	Clone from git	Git からクローン	Clonar desde git
 android.clone.repo.hint	https or ssh URL, or owner/repo	https または ssh の URL、または owner/repo	URL https o ssh, o propietario/repo
@@ -5074,6 +5084,7 @@ android.diff.commit.ask	Commit this thread''s changes with its title as the mess
 android.diff.pr.ask	Commit this thread''s changes, push them and open a pull request?	このスレッドの変更をコミットしてプッシュし、プルリクエストを開きますか？	¿Confirmar los cambios de este hilo, enviarlos y abrir una pull request?
 android.ctx.pct	ctx {pct}%	ctx {pct}%	ctx {pct}%
 android.project.gone	This folder is gone.	このフォルダーはもうありません。	Esta carpeta ya no existe.
+android.project.notes	Goal and notes	目標とメモ	Objetivo y notas
 android.hub.setup.thiscomputer.named	This computer: {name}	このコンピューター: {name}	Este ordenador: {name}
 android.hub.setup.top.away	Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which stays on when this computer sleeps.	プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動き、このコンピューターがスリープしても動き続けます。	Tus proyectos, KiCad y el hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono se ejecutan en {name}, que sigue encendido cuando este ordenador duerme.
 android.hub.setup.top.homeaway	Your projects, KiCad and hardware stay on this computer. Uberbot, bots, reminders and phone alerts run on {name}, which is not answering right now.	プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動いていますが、現在応答がありません。	Tus proyectos, KiCad y hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono funcionan en {name}, que ahora mismo no responde.
@@ -5408,7 +5419,7 @@ gpui.shell.w.unfold	Unfold	広げる	Desplegar
 gpui.shell.w.fold.to.its.tabs	Fold to its tabs	タブだけにたたむ	Plegar a sus pestañas
 gpui.shell.w.back.among.the.other.panels	Back among the other panels	ほかのパネルの間に戻す	Volver con los demás paneles
 gpui.shell.w.fill.the.window	Fill the window	ウィンドウいっぱいに表示	Llenar la ventana
-gpui.shell.w.kicad.has.this.design.open.in.another	KiCad has this design open in another window. Edit takes it over.	KiCadは別のウィンドウでこの設計を開いています。「編集」でこちらに移せます。	KiCad tiene este diseño abierto en otra ventana. Editar lo trae aquí.
+gpui.shell.w.kicad.has.this.design.open.in.another	KiCad has this design open in another window. Press KiCad to take it over.	KiCadは別のウィンドウでこの設計を開いています。「KiCad」を押すとこちらに移せます。	KiCad tiene este diseño abierto en otra ventana. Pulsa KiCad para traerlo aquí.
 gpui.shell.w.save.all	Save all	すべて保存	Guardar todo
 gpui.shell.w.board.setup.open	Board setup…	基板の設定…	Configuración de la placa…
 gpui.shell.w.schematic.setup.open	Schematic setup…	回路図の設定…	Configuración del esquema…
@@ -7558,6 +7569,7 @@ onboard.step.enterprise.waiting.skip	You're not signed in to Enterprise yet. You
 onboard.step.gate.signin	Sign in to at least one agent to continue.	続けるには、エージェントに1つ以上サインインしてください。	Inicia sesión en al menos un agente para continuar.
 onboard.step.gate.first	Set up an agent first.	先にエージェントをセットアップしてください。	Configura primero un agente.
 onboard.step.more	More options	その他の設定	Más opciones
+onboard.step.enterprise.ask	Does your organization use Backplane Enterprise?	組織で Backplane Enterprise をお使いですか？	¿Tu organización usa Backplane Enterprise?
 onboard.step.enterprise.note	Use your organization's policy and settings.	組織のポリシーと設定を使います。	Usa la política y los ajustes de tu organización.
 onboard.step.project.title	Create your first project	最初のプロジェクトを作成	Crea tu primer proyecto
 onboard.step.project.sub	A project is a folder for your boards, parts and code. An existing folder works too.	プロジェクトは、基板、部品、コードを入れるフォルダです。既存のフォルダも使えます。	Un proyecto es una carpeta para tus placas, piezas y código. También sirve una carpeta existente.
@@ -7686,6 +7698,12 @@ viewer.live.watch	Watch	見る	Ver
 routine.zone.unknown	Unknown time zone “{zone}”. Choose a different time zone.	タイムゾーン「{zone}」が見つかりません。別のタイムゾーンを選んでください。	No se reconoce la zona horaria «{zone}». Elige otra zona horaria.
 settings.update.unchecked	No update check yet.	まだ更新を確認していません。	Aún no se han buscado actualizaciones.
 settings.restore.skipped	Some settings were invalid or unsupported. Entries skipped: {count}.	無効な設定または未対応の設定があったため、{count} 件をスキップしました。	Algunos ajustes no eran válidos o compatibles. Se omitieron {count} entradas.
+conversation.message.model	Message {model}	{model}にメッセージ	Mensaje para {model}
+conversation.line.queued	{n, plural, one {# queued} other {# queued}}	{n, plural, other {待機中 #件}}	{n, plural, one {# en cola} other {# en cola}}
+conversation.line.refused	{n, plural, one {# message was not sent} other {# messages were not sent}}	{n, plural, other {#件のメッセージを送信できませんでした}}	{n, plural, one {# mensaje sin enviar} other {# mensajes sin enviar}}
+conversation.line.context	Context {pct}% full	コンテキスト使用率 {pct}%	Contexto al {pct} %
+conversation.line.hint	Shows the queue, background work, plan and context	待機中のメッセージ、バックグラウンド作業、計画、コンテキストを表示	Muestra la cola, el trabajo en segundo plano, el plan y el contexto
+conversation.tray.open	Queue and background work	待機中のメッセージとバックグラウンド作業	Cola y trabajo en segundo plano
 gpui.splash.splash.screen	Splash screen	スプラッシュ画面	Pantalla de inicio
 gpui.splash.when.backplane.starts.in.studio	When Backplane starts in Studio	Studio で Backplane を起動したとき	Al iniciar Backplane en Studio
 gpui.splash.recent.projects	Recent projects	最近のプロジェクト	Proyectos recientes
@@ -7699,6 +7717,8 @@ gpui.bots.mode.own	In threads under the bot	ボットのスレッドで	En hilos
 gpui.bots.mode.chat	In this chat	このチャットで	En este chat
 bots.mode.do.own	Do long work in its own threads	長い作業は専用スレッドで行う	Hacer el trabajo largo en sus propios hilos
 bots.mode.do.chat	Do long work in this chat	長い作業はこのチャットで行う	Hacer el trabajo largo en este chat
+conversation.code.wrap	Wrap code lines	コードを折り返す	Ajustar líneas de código
+conversation.code.scroll	Scroll code horizontally	コードを横にスクロール	Desplazar código horizontalmente
 gpui.appicon.app.icon	App icon	アプリアイコン	Icono de la app
 gpui.appicon.note	Dock and title-bar icon. Auto uses the accented Studio icon in Studio mode.	Dockとタイトルバーのアイコン。自動ではStudioモード時にアクセント色のStudioアイコンを使います。	Icono del Dock y la barra superior. Automático usa el icono de Studio con tu acento en el modo Studio.
 gpui.appicon.blueprint	Blueprint	ブループリント	Plano
@@ -7855,6 +7875,9 @@ team.home.limit	Off: monthly limit	オフ: 月間上限	Apagada: límite mensual
 
     /// ask.allow = Allow {tool}?
     static func ask_allow(tool: String) -> String { f("ask.allow", ["tool": tool]) }
+
+    /// ask.allow.on = Allow {tool} on {machine}?
+    static func ask_allow_on(tool: String, machine: String) -> String { f("ask.allow.on", ["tool": tool, "machine": machine]) }
 
     /// apikeys.kept = Agents use these without ever reading them: {n} kept.
     static func apikeys_kept(n: String) -> String { f("apikeys.kept", ["n": n]) }
@@ -8326,6 +8349,9 @@ team.home.limit	Off: monthly limit	オフ: 月間上限	Apagada: límite mensual
 
     /// google.signout.tip = Sign out {email}
     static func google_signout_tip(email: String) -> String { f("google.signout.tip", ["email": email]) }
+
+    /// home.project.open = Open {project}
+    static func home_project_open(project: String) -> String { f("home.project.open", ["project": project]) }
 
     /// viewer.sch.position = Sheet {at} of {count}
     static func viewer_sch_position(at: String, count: String) -> String { f("viewer.sch.position", ["at": at, "count": count]) }
@@ -9431,7 +9457,7 @@ team.home.limit	Off: monthly limit	オフ: 月間上限	Apagada: límite mensual
     /// gpui.kicad.update.missing.admin = KiCad isn't installed. Backplane KiCad {version} ({size}) goes into {folder}.
     static func gpui_kicad_update_missing_admin(version: String, size: String, folder: String) -> String { f("gpui.kicad.update.missing.admin", ["version": version, "size": size, "folder": folder]) }
 
-    /// gpui.c.kicad.package.other = The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.
+    /// gpui.c.kicad.package.other = The installed KiCad package ({version}) is not the one this Backplane needs.
     static func gpui_c_kicad_package_other(version: String) -> String { f("gpui.c.kicad.package.other", ["version": version]) }
 
     /// gpui.c.gerbers.unread = {file} could not be read: {why}
@@ -11201,6 +11227,9 @@ team.home.limit	Off: monthly limit	オフ: 月間上限	Apagada: límite mensual
     /// mobile.snooze.wakes = Wakes in {time}
     static func mobile_snooze_wakes(time: String) -> String { f("mobile.snooze.wakes", ["time": time]) }
 
+    /// ios.diff.line = Line {n, number}
+    static func ios_diff_line(n: Int) -> String { f("ios.diff.line", ["n": String(n)]) }
+
     /// gpui.sections.move.to = Move to {group}
     static func gpui_sections_move_to(group: String) -> String { f("gpui.sections.move.to", ["group": group]) }
 
@@ -12151,6 +12180,18 @@ team.home.limit	Off: monthly limit	オフ: 月間上限	Apagada: límite mensual
 
     /// settings.restore.skipped = Some settings were invalid or unsupported. Entries skipped: {count}.
     static func settings_restore_skipped(count: String) -> String { f("settings.restore.skipped", ["count": count]) }
+
+    /// conversation.message.model = Message {model}
+    static func conversation_message_model(model: String) -> String { f("conversation.message.model", ["model": model]) }
+
+    /// conversation.line.queued = {n, plural, one {# queued} other {# queued}}
+    static func conversation_line_queued(n: Int) -> String { f("conversation.line.queued", ["n": String(n)]) }
+
+    /// conversation.line.refused = {n, plural, one {# message was not sent} other {# messages were not sent}}
+    static func conversation_line_refused(n: Int) -> String { f("conversation.line.refused", ["n": String(n)]) }
+
+    /// conversation.line.context = Context {pct}% full
+    static func conversation_line_context(pct: String) -> String { f("conversation.line.context", ["pct": pct]) }
 
     /// web.bots.more = {n} more
     static func web_bots_more(n: String) -> String { f("web.bots.more", ["n": n]) }

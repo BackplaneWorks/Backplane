@@ -172,6 +172,7 @@ ask.event.create = ¿Crear este evento?
 ask.event.change = ¿Cambiar este evento?
 ask.event.delete = ¿Eliminar este evento?
 ask.allow = ¿Permitir {tool}?
+ask.allow.on = ¿Permitir {tool} en {machine}?
 ask.plan = Plan propuesto
 ask.input = El agente pregunta
 ask.dismissed = Descartada
@@ -526,6 +527,7 @@ viewer.mech = Mech
 viewer.diff = Diff
 viewer.files = Archivos
 viewer.review = Revisión
+ask.review = Revisar
 viewer.layers.all = Todas
 viewer.layers.dim = Atenuar
 viewer.layers.only = Solo
@@ -869,6 +871,7 @@ home.phone.start = Añade un proyecto para empezar.
 home.phone.pick = Elige un hilo o inicia uno en un proyecto.
 home.pair = Vincula con un hub para empezar.
 home.no.results = Ningún proyecto coincide.
+home.project.open = Abrir {project}
 picker.back = Volver a proyectos
 terminal.input = Entrada de terminal
 terminal.unpin = Desfijar de vuelta al chat
@@ -2537,9 +2540,9 @@ gpui.kicad.update.missing.admin = KiCad no está instalado. Backplane KiCad {ver
 gpui.kicad.update.install = Instalar KiCad
 gpui.kicad.update.set.path = Indicar una ruta…
 gpui.c.kicad.missing.row = Instala KiCad arriba para editar aquí, o indica la ruta de un KiCad que tengas.
-gpui.c.kicad.missing.edit = KiCad no está instalado. Pulsa Editar para instalarlo aquí.
+gpui.c.kicad.missing.edit = KiCad no está instalado. Pulsa KiCad encima del dibujo para instalarlo aquí.
 gpui.c.kicad.nowindows = El paquete de KiCad instalado funciona dentro de Backplane y no tiene ventanas propias. Para editar aquí, pulsa Usar Backplane-eCAD en Ajustes > Labs.
-gpui.c.kicad.package.other = El paquete de KiCad instalado ({version}) no es el que necesita este Backplane. Actualiza KiCad arriba. Si no se ofrece ninguna actualización, actualiza Backplane.
+gpui.c.kicad.package.other = El paquete de KiCad instalado ({version}) no es el que necesita este Backplane.
 gpui.c.gerbers.unread = {file} no se pudo leer: {why}
 gpui.c.system.title = Sistema
 gpui.c.system.tip = Sistema multiplaca: esquema y ensamblaje 3D
@@ -2564,6 +2567,8 @@ gpui.c.system.ondisk = Cambió en el disco: {file}. Pulsa Cancelar, abre la pág
 gpui.c.system.newer = {file} tiene partes que esta versión del editor no conoce. No se abre aquí, porque al guardar se perderían.
 gpui.c.system.newer.waiting = Otro programa cambió {file}, que ahora tiene partes que esta versión del editor no conoce. Tus cambios sin guardar se conservan, pero no se pueden guardar en él. Vuelven aquí cuando esas partes ya no estén.
 gpui.c.kicad.package.broken = No se pudo cargar el paquete de KiCad instalado: {why}
+gpui.c.kicad.package.update = Actualiza KiCad con el botón de arriba.
+gpui.c.kicad.package.none = Aquí no se ofrece ninguna actualización de KiCad: actualiza Backplane. Visor muestra el dibujo.
 gpui.c.kicad.package.open = El KiCad instalado no funciona con este Backplane. Pulsa KiCad encima del dibujo para ver qué hacer.
 gpui.c.kicad.full.screen = Pantalla completa
 gpui.c.kicad.exit.full.screen = Salir de pantalla completa
@@ -3702,7 +3707,7 @@ android.project.remove.ask = ¿Quitar “{title}” y sus hilos de la lista? Se 
 android.searching = buscando…
 android.search.none = nada coincide con “{q}”
 android.search.project = proyecto · {title}
-android.history.head = CHATS SIN PROYECTO
+android.history.head = Chats sin proyecto
 android.done = Listo
 android.you = tú
 android.agent = agente
@@ -4346,7 +4351,7 @@ cat.color.bad = Escribe un color como #6fb3f2.
 android.copy.run = Ejecutar en la terminal
 android.copy.fullscreen = La terminal está ejecutando un programa a pantalla completa: ciérralo y vuelve a intentarlo.
 android.term.chat.old = Este hub aún no tiene terminal para los chats. Actualízalo para usarla aquí.
-android.browser.head = NAVEGADOR
+android.browser.head = Navegador
 android.clone.mode.folder = Abrir carpeta
 android.clone.mode.git = Clonar desde git
 android.clone.repo.hint = URL https o ssh, o propietario/repo
@@ -4409,6 +4414,7 @@ android.diff.commit.ask = ¿Confirmar los cambios de este hilo con su título co
 android.diff.pr.ask = ¿Confirmar los cambios de este hilo, enviarlos y abrir una pull request?
 android.ctx.pct = ctx {pct}%
 android.project.gone = Esta carpeta ya no existe.
+android.project.notes = Objetivo y notas
 android.hub.setup.thiscomputer.named = Este ordenador: {name}
 android.hub.setup.top.away = Tus proyectos, KiCad y el hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono se ejecutan en {name}, que sigue encendido cuando este ordenador duerme.
 android.hub.setup.top.homeaway = Tus proyectos, KiCad y hardware se quedan en este ordenador. Uberbot, los bots, los recordatorios y las alertas del teléfono funcionan en {name}, que ahora mismo no responde.
@@ -5313,6 +5319,11 @@ mobile.enterprise.err.wake = No se pudo activar el Cloud Hub
 mobile.enterprise.err.notyours = Ese Cloud Hub no está asignado a ti
 mobile.enterprise.push.note = Las alertas de este teléfono se registran con esta cuenta.
 mobile.enterprise.cloud = Cloud Hub
+ios.diff.line = Línea {n, number}
+ios.diff.line.added = línea añadida
+ios.diff.line.removed = línea eliminada
+ios.diff.pick.up = Mover la selección una línea arriba
+ios.diff.pick.down = Mover la selección una línea abajo
 # ---- end ----
 # the sidebar's sections (docs/ALWAYS-ON.md section 8): the hub's words, and the window's
 sidebar.sections.needs = Te necesita
@@ -5537,7 +5548,7 @@ gpui.shell.w.unfold = Desplegar
 gpui.shell.w.fold.to.its.tabs = Plegar a sus pestañas
 gpui.shell.w.back.among.the.other.panels = Volver con los demás paneles
 gpui.shell.w.fill.the.window = Llenar la ventana
-gpui.shell.w.kicad.has.this.design.open.in.another = KiCad tiene este diseño abierto en otra ventana. Editar lo trae aquí.
+gpui.shell.w.kicad.has.this.design.open.in.another = KiCad tiene este diseño abierto en otra ventana. Pulsa KiCad para traerlo aquí.
 gpui.shell.w.save.all = Guardar todo
 gpui.shell.w.board.setup.open = Configuración de la placa…
 gpui.shell.w.schematic.setup.open = Configuración del esquema…
@@ -7745,6 +7756,7 @@ onboard.step.enterprise.waiting.skip = Aún no has iniciado sesión en Enterpris
 onboard.step.gate.signin = Inicia sesión en al menos un agente para continuar.
 onboard.step.gate.first = Configura primero un agente.
 onboard.step.more = Más opciones
+onboard.step.enterprise.ask = ¿Tu organización usa Backplane Enterprise?
 onboard.step.enterprise.note = Usa la política y los ajustes de tu organización.
 onboard.step.project.title = Crea tu primer proyecto
 onboard.step.project.sub = Un proyecto es una carpeta para tus placas, piezas y código. También sirve una carpeta existente.
@@ -7884,6 +7896,14 @@ settings.update.unchecked = Aún no se han buscado actualizaciones.
 
 settings.restore.skipped = Algunos ajustes no eran válidos o compatibles. Se omitieron {count} entradas.
 
+# ---- conversation: the line over the composer (iOS) ----
+conversation.message.model = Mensaje para {model}
+conversation.line.queued = {n, plural, one {# en cola} other {# en cola}}
+conversation.line.refused = {n, plural, one {# mensaje sin enviar} other {# mensajes sin enviar}}
+conversation.line.context = Contexto al {pct} %
+conversation.line.hint = Muestra la cola, el trabajo en segundo plano, el plan y el contexto
+conversation.tray.open = Cola y trabajo en segundo plano
+
 # ---- splash screen (GPUI) ----
 gpui.splash.splash.screen = Pantalla de inicio
 gpui.splash.when.backplane.starts.in.studio = Al iniciar Backplane en Studio
@@ -7904,6 +7924,10 @@ gpui.bots.mode.chat = En este chat
 bots.mode.do.own = Hacer el trabajo largo en sus propios hilos
 
 bots.mode.do.chat = Hacer el trabajo largo en este chat
+
+# ---- conversation: code blocks (iOS) ----
+conversation.code.wrap = Ajustar líneas de código
+conversation.code.scroll = Desplazar código horizontalmente
 
 # ---- customizable app icon (GPUI) ----
 gpui.appicon.app.icon = Icono de la app

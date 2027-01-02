@@ -11,12 +11,19 @@ import SwiftUI
     fileprivate(set) var wide = false
     /// `layout.landscape`, kept apart as `wide` is.
     fileprivate(set) var landscape = false
+    var showsBack: Bool { layout.showsBack(depth: depth) }
+    /// The redesigned home stands as a page of its own on the wide side, so its first page has a Back.
+    private static let homeOverview = ["inbox", "bench"].contains(DataThreadsView.design)
     /// The open page: a thread's or a room's id, or a page's name with "@" before it (`@focus`, `@settings`); "" on the welcome page.
     private(set) var selected = ""
     /// How many pages are open on the column's stack.
     var depth = 0 { didSet { if depth == 0 { selected = "" } } }
     private(set) var pane: DViewerRoute?
     var sideAsk: String?
+    /// Search results replace the inbox without closing the sidebar or changing its selected tab.
+    var sidebarListsRuns = false
+    /// The sidebar shows the home with its own New and Bub, not search results. True at first, so the open half does not flash its own.
+    var sidebarShowsInbox = true
     private var sidebar: Bool
     /// The sidebar slid over two open parts. It is never kept: a choice in it, or a press beside it, puts it away.
     private var drawer = false
@@ -37,6 +44,11 @@ import SwiftUI
     var paneShown: Bool { wide && depth > 0 && pane != nil && pane?.id == selected }
     var drawerShown: Bool { drawer && layout.overlays(pane: paneShown) }
     var sidebarShown: Bool { wide && (layout.overlays(pane: paneShown) ? drawer : sidebar) }
+
+    /// What the system keeps free over a page whose bar stands at the side, and takes the presses of (BarGround measures it): nothing to press goes up there.
+    var sideTop: CGFloat = 0
+    /// A chat beside its viewer has no bar at the side: its head begins where the viewer's does.
+    var headTop: CGFloat { paneShown && landscape && !layout.stacked ? sideTop : 0 }
 
     var railShown: Bool { layout.railShown(sidebar: sidebarShown, pane: paneShown) }
     func openSidebar(_ ask: String?) {
@@ -75,7 +87,7 @@ import SwiftUI
     func resetSession(_ thread: String) { sessions[thread] = nil }
 
     /// The container as it is now. The view compares this whole value, so a hinge that moves without a new size is heard too.
-    fileprivate func read(_ geo: GeometryProxy) -> DuoLayout {
+    fileprivate func read(_ geo: GeometryProxy, accessibilityText: Bool) -> DuoLayout {
         let i = geo.safeAreaInsets
         var l = DuoLayout(size: geo.size, leading: i.leading, trailing: i.trailing, top: i.top, bottom: i.bottom)
         // the fold as the system gives it; its strip is active while the phone is half folded
@@ -86,6 +98,8 @@ import SwiftUI
             l.division = r.isActive ? CGRect(x: f.minX - m.leading, y: f.minY - m.top, width: f.width + m.leading + m.trailing, height: f.height + m.top + m.bottom) : f
         }
         #endif
+        l.homeOverview = Self.homeOverview
+        l.accessibilityText = accessibilityText
         #if DEBUG
         if asked.contains("tabletop"), l.division == nil {
             let mid = l.crease.from
@@ -111,6 +125,7 @@ struct DuoWorkspace<Side: View, Main: View, Rail: View>: View {
     @ViewBuilder let main: () -> Main
     @ViewBuilder let rail: () -> Rail
     @State private var split: CGFloat?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var geometry: DuoLayout {
         var result = deck.layout
@@ -168,7 +183,7 @@ struct DuoWorkspace<Side: View, Main: View, Rail: View>: View {
         .background {
             GeometryReader { geo in
                 Color.clear
-                    .onChange(of: deck.read(geo), initial: true) { _, l in deck.measured(l) }
+                    .onChange(of: deck.read(geo, accessibilityText: typeSize.isAccessibilitySize), initial: true) { _, l in deck.measured(l) }
             }.ignoresSafeArea(.keyboard)
         }
         .environment(deck)
@@ -205,8 +220,19 @@ private struct DuoPane: View {
             DViewerPage(client: client, route: route, session: deck.session(route.id)).id(route)
                 .environment(\.duoClose) { deck.closePane() }
         }
-        .clipped()
+        .clipShape(DuoPaneEdge(stacked: deck.layout.stacked))
         .accessibilityElement(children: .contain).accessibilityIdentifier("duo.pane")
+    }
+}
+
+/// The pane is cut off where another part begins, and nowhere else: the system stands the pane's own bar past its frame, in the column with the clock, and a
+/// plain `clipped()` cut that off, its Close with it.
+private struct DuoPaneEdge: Shape {
+    /// The thread is under the pane, not at its left.
+    let stacked: Bool
+    func path(in r: CGRect) -> Path {
+        let far: CGFloat = 400
+        return Path(CGRect(x: r.minX, y: r.minY - far, width: r.width + far, height: r.height + (stacked ? far : 2 * far)))
     }
 }
 
@@ -243,8 +269,8 @@ private struct DuoPageMark: ViewModifier {
     func body(content: Content) -> some View { content.onAppear { deck?.appeared(id, thread: thread) } }
 }
 
-/// A title bar's first buttons: back; the sidebar's button while the sidebar is away (it has its own in its head); or the pane's close. The first page of a wide
-/// workspace has nothing behind it.
+/// A title bar's first buttons: back; the sidebar's button while the sidebar is away (it has its own in its head); or the pane's close. An overview stays
+/// reachable behind the first page opened from the sidebar.
 struct DuoLeading: View {
     let back: () -> Void
     @Environment(DuoDeck.self) private var deck: DuoDeck?
@@ -255,7 +281,7 @@ struct DuoLeading: View {
         } else {
             HStack(spacing: 4) {
                 if deck?.wide == true, deck?.sidebarShown == false, deck?.railShown != true { DuoSidebarToggle() }
-                if deck?.wide != true || (deck?.depth ?? 0) > 1 { button("chevron.left", Tr.t("Back"), "data.back", back) }
+                if deck?.showsBack != false { button("chevron.left", Tr.t("Back"), "data.back", back) }
             }
         }
     }

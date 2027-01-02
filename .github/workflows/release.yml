@@ -37,6 +37,7 @@ on:
           - all
           - linux
           - linux-x64
+          - windows-x64
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false

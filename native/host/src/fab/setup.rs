@@ -76,9 +76,12 @@ pub async fn apply(hub: &Arc<Hub>, root: &Path, key: &str) -> Result<Value, Stri
             let why = format!("{}; saving now would write that too. The setting is set in KiCad: save the board there to keep both, or close it without saving", crate::files::kicad::coedit::load_migration_words(fp, zones));
             return Ok(json!({"applied": key, "was_mm": was, "now_mm": mm, "in": "kicad", "saved": false, "not_saved": why, "load_migration": {"footprints": fp, "teardrop_zones": zones}, "note": format!("set in KiCad's Board Setup; not saved: {why} (it was {was} mm)")}))
         }
-        let upgrade = if clean { crate::files::kicad::savegate::upgrade_of(&r, &pcb).await } else { None };
+        let formats = if clean { crate::files::kicad::savegate::formats(&pcb).await } else { vec![] };
         let save_error = if clean { match call("kiapi.common.commands.SaveDocument", json!({"document": board})).await {
-            Ok(_) => return Ok(json!({"applied": key, "was_mm": was, "now_mm": mm, "in": "kicad", "saved": true, "format_upgrade": upgrade, "note": format!("set in the board setup (it was {was} mm){}", upgrade.as_ref().map(|u| format!(". {u}")).unwrap_or_default())})),
+            Ok(_) => {
+                let upgrade = crate::files::kicad::savegate::upgraded(formats).await;
+                return Ok(json!({"applied": key, "was_mm": was, "now_mm": mm, "in": "kicad", "saved": true, "format_upgrade": upgrade, "note": format!("set in the board setup (it was {was} mm){}", upgrade.as_ref().map(|u| format!(". {u}")).unwrap_or_default())}))
+            }
             Err(e) => crate::files::kicad::savegate::explain_save_error(&e, true) } } else { "you have unsaved edits in KiCad".to_string() };
         return Ok(json!({"applied": key, "was_mm": was, "now_mm": mm, "in": "kicad", "saved": false, "not_saved": save_error, "note": format!("set in KiCad's Board Setup; save the board to keep it (it was {was} mm)")}))
     }

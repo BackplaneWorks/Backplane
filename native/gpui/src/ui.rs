@@ -1468,6 +1468,8 @@ impl Backplane {
         let reg = self.screens.reg.clone(); reg.borrow_mut().begin_outside(); reg.borrow_mut().app = Some(cx.entity().downgrade());
         // the Backplane KiCad update at Edit: a row of its own above the pane (screens/kicad_update.rs), only while an editor is up
         let update = if self.screens.kicad.is_some() { crate::screens::kicad_update::view(self, cx) } else { None };
+        let above = update.is_some();
+        if let Some(p) = self.screens.kicad.clone().filter(|p| p.read(cx).update_above != above) { p.update(cx, |p, cx| { p.update_above = above; cx.notify(); }); }
         self.screens.plots[0].loading.begin_frame(self.data["thread"]["id"].as_str().unwrap_or(""));
         crate::screens::diffview::room(window.viewport_size().height, window.scale_factor());
         let review_panel = crate::screens::mgmt::review_panel(self, window, cx);

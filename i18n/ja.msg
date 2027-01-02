@@ -176,6 +176,7 @@ ask.event.create = この予定を作成しますか？
 ask.event.change = この予定を変更しますか？
 ask.event.delete = この予定を削除しますか？
 ask.allow = {tool}を許可しますか？
+ask.allow.on = {machine} で {tool} を許可しますか？
 ask.plan = 提案されたプラン
 ask.input = エージェントからの質問
 ask.dismissed = 閉じました
@@ -540,6 +541,7 @@ viewer.mech = Mech
 viewer.diff = 差分
 viewer.files = ファイル
 viewer.review = レビュー
+ask.review = レビュー
 viewer.layers.all = すべて
 viewer.layers.dim = 薄く
 viewer.layers.only = 選択のみ
@@ -889,6 +891,7 @@ home.phone.start = プロジェクトを追加してください。
 home.phone.pick = スレッドを選ぶか、プロジェクト内で作成してください。
 home.pair = ハブとペアリングしてください。
 home.no.results = 一致するプロジェクトはありません
+home.project.open = {project}を開く
 picker.back = プロジェクトに戻る
 terminal.input = ターミナル入力
 terminal.unpin = ピンを外してチャットに戻す
@@ -2559,9 +2562,9 @@ gpui.kicad.update.missing.admin = KiCad がインストールされていませ�
 gpui.kicad.update.install = KiCad をインストール
 gpui.kicad.update.set.path = パスを設定…
 gpui.c.kicad.missing.row = ここで編集するには上で KiCad をインストールするか、お持ちの KiCad のパスを設定してください。
-gpui.c.kicad.missing.edit = KiCad がインストールされていません。編集を押すとここにインストールできます。
+gpui.c.kicad.missing.edit = KiCad がインストールされていません。図の上にある「KiCad」を押すとここにインストールできます。
 gpui.c.kicad.nowindows = インストール済みの KiCad パッケージは Backplane の中で動作し、独自のウィンドウはありません。ここで編集するには、設定 > Labs で「Backplane-eCAD を使う」を押してください。
-gpui.c.kicad.package.other = インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。上で KiCad を更新してください。更新が表示されない場合は、Backplane を更新してください。
+gpui.c.kicad.package.other = インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。
 gpui.c.gerbers.unread = {file} を読み込めませんでした: {why}
 gpui.c.system.title = システム
 gpui.c.system.tip = マルチボードシステム：回路図と3Dアセンブリ
@@ -2586,6 +2589,8 @@ gpui.c.system.ondisk = ディスク上で変更されました：{file}。「キ
 gpui.c.system.newer = {file} には、このバージョンのエディターが対応していない部分があります。保存すると失われるため、ここでは開きません。
 gpui.c.system.newer.waiting = {file} は別のプログラムによって変更され、このバージョンのエディターが対応していない部分が含まれるようになりました。未保存の変更は保持されますが、このファイルには保存できません。その部分がなくなると、ここに戻ります。
 gpui.c.kicad.package.broken = インストール済みの KiCad パッケージを読み込めませんでした: {why}
+gpui.c.kicad.package.update = 上のボタンで KiCad を更新してください。
+gpui.c.kicad.package.none = ここでは KiCad の更新が提供されていません。Backplane を更新してください。「ビューア」で図を表示できます。
 gpui.c.kicad.package.open = インストールされている KiCad はこの Backplane では使えません。図の上にある「KiCad」を押すと対処方法が表示されます。
 gpui.c.kicad.full.screen = 全画面
 gpui.c.kicad.exit.full.screen = 全画面を終了
@@ -4431,6 +4436,7 @@ android.diff.commit.ask = このスレッドの変更をタイトルをメッセ
 android.diff.pr.ask = このスレッドの変更をコミットしてプッシュし、プルリクエストを開きますか？
 android.ctx.pct = ctx {pct}%
 android.project.gone = このフォルダーはもうありません。
+android.project.notes = 目標とメモ
 android.hub.setup.thiscomputer.named = このコンピューター: {name}
 android.hub.setup.top.away = プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動き、このコンピューターがスリープしても動き続けます。
 android.hub.setup.top.homeaway = プロジェクト、KiCad、ハードウェアはこのコンピューターに残ります。Uberbot、ボット、リマインダー、スマホへの通知は {name} で動いていますが、現在応答がありません。
@@ -5334,6 +5340,11 @@ mobile.enterprise.err.wake = Cloud Hub を起動できませんでした
 mobile.enterprise.err.notyours = その Cloud Hub はあなたに割り当てられていません
 mobile.enterprise.push.note = この電話の通知はこのアカウントに登録されます。
 mobile.enterprise.cloud = Cloud Hub
+ios.diff.line = {n, number}行目
+ios.diff.line.added = 追加された行
+ios.diff.line.removed = 削除された行
+ios.diff.pick.up = 選択を1行上へ
+ios.diff.pick.down = 選択を1行下へ
 # ---- end ----
 # the sidebar's sections (docs/ALWAYS-ON.md section 8): the hub's words, and the window's
 sidebar.sections.needs = 要対応
@@ -5558,7 +5569,7 @@ gpui.shell.w.unfold = 広げる
 gpui.shell.w.fold.to.its.tabs = タブだけにたたむ
 gpui.shell.w.back.among.the.other.panels = ほかのパネルの間に戻す
 gpui.shell.w.fill.the.window = ウィンドウいっぱいに表示
-gpui.shell.w.kicad.has.this.design.open.in.another = KiCadは別のウィンドウでこの設計を開いています。「編集」でこちらに移せます。
+gpui.shell.w.kicad.has.this.design.open.in.another = KiCadは別のウィンドウでこの設計を開いています。「KiCad」を押すとこちらに移せます。
 gpui.shell.w.save.all = すべて保存
 gpui.shell.w.board.setup.open = 基板の設定…
 gpui.shell.w.schematic.setup.open = 回路図の設定…
@@ -7768,6 +7779,7 @@ onboard.step.enterprise.waiting.skip = まだ Enterprise にサインインし�
 onboard.step.gate.signin = 続けるには、エージェントに1つ以上サインインしてください。
 onboard.step.gate.first = 先にエージェントをセットアップしてください。
 onboard.step.more = その他の設定
+onboard.step.enterprise.ask = 組織で Backplane Enterprise をお使いですか？
 onboard.step.enterprise.note = 組織のポリシーと設定を使います。
 onboard.step.project.title = 最初のプロジェクトを作成
 onboard.step.project.sub = プロジェクトは、基板、部品、コードを入れるフォルダです。既存のフォルダも使えます。
@@ -7907,6 +7919,14 @@ settings.update.unchecked = まだ更新を確認していません。
 
 settings.restore.skipped = 無効な設定または未対応の設定があったため、{count} 件をスキップしました。
 
+# ---- conversation: the line over the composer (iOS) ----
+conversation.message.model = {model}にメッセージ
+conversation.line.queued = {n, plural, other {待機中 #件}}
+conversation.line.refused = {n, plural, other {#件のメッセージを送信できませんでした}}
+conversation.line.context = コンテキスト使用率 {pct}%
+conversation.line.hint = 待機中のメッセージ、バックグラウンド作業、計画、コンテキストを表示
+conversation.tray.open = 待機中のメッセージとバックグラウンド作業
+
 # ---- splash screen (GPUI) ----
 gpui.splash.splash.screen = スプラッシュ画面
 gpui.splash.when.backplane.starts.in.studio = Studio で Backplane を起動したとき
@@ -7927,6 +7947,10 @@ gpui.bots.mode.chat = このチャットで
 bots.mode.do.own = 長い作業は専用スレッドで行う
 
 bots.mode.do.chat = 長い作業はこのチャットで行う
+
+# ---- conversation: code blocks (iOS) ----
+conversation.code.wrap = コードを折り返す
+conversation.code.scroll = コードを横にスクロール
 
 # ---- customizable app icon (GPUI) ----
 gpui.appicon.app.icon = アプリアイコン

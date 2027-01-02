@@ -158,9 +158,10 @@ struct DuoSidebarFoot: View {
 struct DuoOpenRow: ViewModifier {
     let open: Bool
     let fill: Color
+    @Environment(\.rowGround) private var ground
     func body(content: Content) -> some View {
         content.listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
-            .listRowBackground(fill.overlay(open ? BackplaneDesign.accent.opacity(0.16) : .clear)
+            .listRowBackground((ground ?? fill).overlay(open ? BackplaneDesign.accent.opacity(0.16) : .clear)
                 .overlay(alignment: .leading) { if open { Rectangle().fill(BackplaneDesign.accent).frame(width: 3) } })
             .accessibilityAddTraits(open ? .isSelected : [])
     }

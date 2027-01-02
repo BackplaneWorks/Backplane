@@ -18,20 +18,32 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 
-// The web client's surfaces and semantic colours (src/web/style.css).
+// The colours and their names are the desktop's (native/gpui/src/themes, src/web/style.css): one table, read by the Material scheme and by Kit.
+internal class BpTokens(
+    val bg: Color, val panel: Color, val raise: Color, val line: Color,
+    val text: Color, val dim: Color, val faint: Color,
+    val accent: Color, val onAccent: Color, val ok: Color, val warn: Color, val bad: Color,
+)
+internal val bpLight = BpTokens(
+    bg = Color(0xFFFAFAF8), panel = Color(0xFFF1F0EC), raise = Color(0xFFE8E7E2), line = Color(0xFFD3D1CA),
+    text = Color(0xFF1B1D21), dim = Color(0xFF5B6068), faint = Color(0xFF72777F),
+    accent = Color(0xFF1F6FD1), onAccent = Color(0xFFFFFFFF), ok = Color(0xFF1C8550), warn = Color(0xFF9A6700), bad = Color(0xFFC93434),
+)
+// Dark is the desktop's Workbench (themes/cockpit.json), its look when no theme is chosen.
+internal val bpDark = BpTokens(
+    bg = Color(0xFF000000), panel = Color(0xFF0D0E10), raise = Color(0xFF181A1D), line = Color(0xFF25272C),
+    text = Color(0xFFECEDEE), dim = Color(0xFFA6AAB0), faint = Color(0xFF8A8F98),
+    accent = Color(0xFFFF6A00), onAccent = Color(0xFF190800), ok = Color(0xFF58C28A), warn = Color(0xFFE3B341), bad = Color(0xFFF06A6A),
+)
+
 // Wallpaper colours must not make ordinary thread controls look like errors.
 private fun backplaneScheme(light: Boolean): ColorScheme {
-    val bg = Color(if (light) 0xFFFAFAF8 else 0xFF0D0F12)
-    val panel = Color(if (light) 0xFFF1F0EC else 0xFF13161B)
-    val raised = Color(if (light) 0xFFE8E7E2 else 0xFF1A1E25)
-    val line = Color(if (light) 0xFFD3D1CA else 0xFF262B34)
-    val text = Color(if (light) 0xFF1B1D21 else 0xFFD9DDE4)
-    val dim = Color(if (light) 0xFF5B6068 else 0xFF8A93A3)
-    val accent = Color(if (light) 0xFF1F6FD1 else 0xFF5FB3FF)
-    val onAccent = Color(if (light) 0xFFFFFFFF else 0xFF06121F)
-    val bad = Color(if (light) 0xFFC93434 else 0xFFF06A6A)
+    val t = if (light) bpLight else bpDark
+    val bg = t.bg; val panel = t.panel; val raised = t.raise; val line = t.line
+    val text = t.text; val dim = t.dim; val accent = t.accent; val onAccent = t.onAccent; val bad = t.bad
     val scheme = if (light) lightColorScheme() else darkColorScheme()
     return scheme.copy(
         primary = accent, onPrimary = onAccent,
@@ -75,13 +87,12 @@ val dShapeSheet = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp)
 // JetBrains Mono (SIL OFL 1.1, res/font) for code and mono labels, ligatures off; body text stays the system face.
 val BpMono = FontFamily(Font(R.font.jetbrains_mono_regular, FontWeight.Normal), Font(R.font.jetbrains_mono_bold, FontWeight.Bold))
 const val NO_LIGATURES = "calt 0"
-private val typography = Typography().let { t ->
-    fun mono(s: TextStyle) = s.copy(fontFamily = BpMono, fontFeatureSettings = NO_LIGATURES)
-    t.copy(
-        labelLarge = mono(t.labelLarge),
-        labelMedium = mono(t.labelMedium),
-        labelSmall = mono(t.labelSmall),
-    )
+// Words are in the system face, those on buttons and tabs too; mono is asked for by name where there is code, a path or an id.
+// No extra space between letters: Material's default (0.5 sp on body text, which every plain Text takes) reads loose, and the iPhone and the desktop have none.
+private val typography = Typography().run {
+    fun TextStyle.close() = copy(letterSpacing = 0.sp)
+    Typography(displayLarge.close(), displayMedium.close(), displaySmall.close(), headlineLarge.close(), headlineMedium.close(), headlineSmall.close(), titleLarge.close(), titleMedium.close(), titleSmall.close(),
+        bodyLarge.close(), bodyMedium.close(), bodySmall.close(), labelLarge.close(), labelMedium.close(), labelSmall.close())
 }
 
 // This device's appearance: light, dark, or the system's. Both explicit

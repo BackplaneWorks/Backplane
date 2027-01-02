@@ -13,6 +13,7 @@ enum DRow: Equatable, Identifiable {
     case entry(DEntry)
     case fold(DFold)
     var id: String { switch self { case .entry(let e): e.id; case .fold(let f): "fold:" + f.id } }
+    var at: Int { switch self { case .entry(let e): e.at; case .fold(let f): f.items.first?.at ?? 0 } }
 }
 
 enum DataFold {

@@ -5,6 +5,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PhonePushTest {
+    @Test fun reconnectSkipsInvalidRowsAndKeepsTheOriginalApprovalRoute() {
+        val result = JSONObject("""{"pending":[null,{},{"key":"old"},{"key":"new","thread":"t","ask":"q","subKey":"s"}]}""")
+        var seen = setOf("old")
+        val shown = mutableListOf<PushTarget>()
+        repeat(2) {
+            PhonePush.replay(result) { row ->
+                seen = PhonePush.remember(seen, row.getString("key")) ?: return@replay
+                shown += PhonePush.target(row)
+            }
+        }
+        assertEquals(listOf(PushTarget(thread = "t", ask = "q", sub = "s")), shown)
+    }
+
     @Test fun clearedKeysRejectLateDeliveries() {
         val keys = PhonePush.cleared(JSONObject("""{"clear":["old","","other"]}"""))!!
         assertEquals(listOf("old", "other"), keys)

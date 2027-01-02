@@ -1,6 +1,7 @@
 package dev.backplane.mobile
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.ui.composed
 import androidx.compose.ui.input.key.*
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.foundation.BorderStroke
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.text.TextRange
@@ -72,9 +74,9 @@ import kotlinx.coroutines.launch
 // Screens for the data/1 app, in the desktop client's language (native/gpui): flat panels on the same tokens, a state dot per thread; on a phone the controls are rounded (dShape, dShapeCard) and interface text is the system face (DText), mono stays for code, paths and small labels (DMono).
 internal val dcs @Composable get() = MaterialTheme.colorScheme
 private val dlight @Composable get() = dcs.background.luminance() > .5f
-internal val dok @Composable get() = Color(if (dlight) 0xFF1C8550 else 0xFF58C28A)
-internal val dwarn @Composable get() = Color(if (dlight) 0xFF9A6700 else 0xFFE3B341)
-internal val dfaint @Composable get() = Color(if (dlight) 0xFF72777F else 0xFF5C6473)
+internal val dok @Composable get() = Kit.ok
+internal val dwarn @Composable get() = Kit.warn
+internal val dfaint @Composable get() = Kit.faint
 internal val dview @Composable get() = Color(if (dlight) 0xFFF5F4EF else 0xFF08090B)
 internal val dinput @Composable get() = Color(if (dlight) 0xFF7446D0 else 0xFFB48CFF)
 // a thread's activity, one colour each (native/gpui/src/ui.rs `side_thread`): green working; red wanting the person or failed; grey otherwise
@@ -109,7 +111,10 @@ internal fun dAgo(ms: Long): String {
 }
 @Composable internal fun DMono(t: String, c: Color = dcs.onSurfaceVariant, size: Int = 11, modifier: Modifier = Modifier, bold: Boolean = false, lines: Int = 1) =
     Text(streamed(t), modifier, color = c, fontFamily = BpMono, fontSize = size.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis)
-/** Interface text (titles, sentences, labels of controls) in the system face; [DMono] stays for code, paths, ids, meta lines and the small uppercase labels. */
+/** A short quiet line of interface words (a state, a hint, an error, a time): [DMono]'s defaults in the system face. */
+@Composable internal fun DNote(t: String, c: Color = dcs.onSurfaceVariant, size: Int = 11, modifier: Modifier = Modifier, bold: Boolean = false, lines: Int = 1) =
+    Text(streamed(t), modifier, color = c, fontFamily = BpUi, fontSize = size.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis)
+/** Interface text (titles, sentences, labels of controls) in the system face; [DMono] stays for code, paths and ids. */
 @Composable internal fun DText(t: String, c: Color = dcs.onSurface, size: Int = 14, modifier: Modifier = Modifier, bold: Boolean = false, lines: Int = Int.MAX_VALUE) =
     // one line keeps the theme's line height (rows stay as tall as they were); a paragraph reads closer, as the settings' notes do
     Text(streamed(t), modifier, color = c, fontFamily = BpUi, fontSize = size.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal, maxLines = lines, overflow = TextOverflow.Ellipsis,
@@ -118,6 +123,17 @@ internal fun dAgo(ms: Long): String {
 @Composable internal fun DLine() = Box(Modifier.fillMaxWidth().height(1.dp).background(dcs.outlineVariant))
 
 private sealed interface Page { object Improve : Page; object Focus : Page; data class Room(val room: DataClient.Room) : Page; data class Viewer(val id: String, val file: String = "", val line: Int = 0, val from: Page? = null) : Page; object Home : Page; data class Hub(val from: Page) : Page; data class Thread(val id: String, val from: Page? = null) : Page; data class Swarm(val room: String) : Page; data class Sub(val id: String, val key: String) : Page; object Settings : Page; data class SettingsSub(val section: SettingsSectionId, val highlightRow: String? = null) : Page; data class Folders(val clone: CloneAsk? = null) : Page; data class New(val project: String) : Page; object Accounts : Page; object Mcp : Page; data class Term(val key: String, val from: Page) : Page; data class Terms(val project: String?, val from: Page) : Page; data class Account(val id: String, val start: Boolean, val n: Long = System.nanoTime()) : Page }
+
+/** The thread a page was opened over, which Back returns to; none for a page of its own. */
+private fun Page.over(): String? = when (this) {
+    is Page.Thread -> id
+    is Page.Viewer -> from?.over() ?: id
+    is Page.Sub -> id
+    is Page.Hub -> from.over()
+    is Page.Term -> from.over()
+    is Page.Terms -> from.over()
+    else -> null
+}
 
 @Composable
 fun DataRoot() {
@@ -128,6 +144,8 @@ fun DataRoot() {
                 ?: Page.Home,
         )
     }
+    // The reader's place is kept under a page opened over the thread (the viewer, a terminal), for Back. Any other way in opens at the newest message.
+    LaunchedEffect(page) { DataClient.readingPlace.keepFor(page.over()) }
     // Persist active top-level route (Home vs Thread) so cold launch restores the last open conversation with zero flash.
     LaunchedEffect(page) {
         when (val p = page) {
@@ -175,6 +193,8 @@ fun DataRoot() {
     }
     LaunchedEffect(DataClient.openFromIntent, DataClient.pushNavSeq) {
         DataClient.openFromIntent?.let {
+            DataClient.readingPlace.keepFor(null)
+            if ((page as? Page.Thread)?.id == it && DataClient.pendingAsk.isEmpty() && DataClient.pendingMsg.isEmpty()) DataClient.newest++
             page = if (DataClient.openViewerTab != null) Page.Viewer(it) else Page.Thread(it)
             DataClient.openFromIntent = null
         }
@@ -187,7 +207,11 @@ fun DataRoot() {
         val t = DataClient.linkTarget ?: return@LaunchedEffect
         DataClient.linkTarget = null
         when (t.kind) {
-            LinkTarget.Kind.THREAD -> page = Page.Thread(t.id)
+            LinkTarget.Kind.THREAD -> {
+                DataClient.readingPlace.keepFor(null)
+                if ((page as? Page.Thread)?.id == t.id && DataClient.pendingMsg.isEmpty()) DataClient.newest++
+                page = Page.Thread(t.id)
+            }
             LinkTarget.Kind.FILE -> page = Page.Viewer(t.id, t.path, t.line, from = page)
             // (a project's page left open over the list would stay in front of the project the link names: the list shows, that project lit)
             LinkTarget.Kind.PROJECT -> { DataClient.focusProject = t.id; homeSecPage = null; page = Page.Home }
@@ -213,7 +237,9 @@ fun DataRoot() {
     }
     ShareOrigin { page }
     ShareOrigin { DataClient.usingKey to (DataClient.needsRepair || DataClient.adding) }
-    Box(Modifier.fillMaxSize().background(dcs.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    // behind the system's bars: the ground of the page on show
+    val onGround = page == Page.Home || page == Page.Settings || page is Page.SettingsSub
+    Box(Modifier.fillMaxSize().background(if (onGround) Kit.ground else dcs.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (demoMode && (DataClient.link == null || DataClient.needsRepair) && !DataClient.adding) {
             DemoWorkspaceScreen { demoMode = false }
         } else if (DataClient.link == null || DataClient.needsRepair || DataClient.adding) {
@@ -276,39 +302,43 @@ internal fun DBar(
     onSubtitleClick: (() -> Unit)? = null,
     subtitleTag: String = "",
     showDivider: Boolean = true,
+    status: (@Composable RowScope.() -> Unit)? = null, // after the subtitle, on its line
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     // Stay above scrolling siblings (LazyColumn/ScrollView) so clipped list items
     // never occlude top bar buttons in draw or Compose accessibility bounds.
     Column(Modifier.zIndex(1f).background(dcs.surfaceVariant)) {
         // The project link needs its own full line at larger font scales.
-        val barHeight = if (subtitle.isNullOrEmpty()) Modifier.height(48.dp) else Modifier.heightIn(min = 48.dp)
+        val barHeight = if (subtitle.isNullOrEmpty() && status == null) Modifier.height(48.dp) else Modifier.heightIn(min = 48.dp)
         Row(Modifier.fillMaxWidth().then(barHeight).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             if (back != null) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, Msg.tour_back, tint = dcs.onSurfaceVariant) } else { Spacer(Modifier.width(10.dp)); BrandMark(DataClient.conn == DataClient.Conn.ONLINE); Spacer(Modifier.width(8.dp)) }
             if (titleMenu == null) {
-                if (!subtitle.isNullOrEmpty()) {
+                if (!subtitle.isNullOrEmpty() || status != null) {
                     Column(Modifier.weight(1f).padding(vertical = 2.dp), verticalArrangement = Arrangement.Center) {
                         Text(streamed(title.ifEmpty { Msg.thread_new }), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Row(
-                            Modifier
-                                .let { m -> if (onSubtitleClick != null) m.clickable(onClick = onSubtitleClick) else m }
-                                .let { m -> if (subtitleTag.isNotEmpty()) m.testTag(subtitleTag) else m },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                streamed(subtitle),
-                                color = if (onSubtitleClick != null) dcs.primary else dcs.onSurfaceVariant,
-                                fontFamily = BpUi,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = if (onSubtitleClick != null) FontWeight.Medium else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false),
-                            )
-                            if (onSubtitleClick != null) {
-                                Icon(Icons.Default.ChevronRight, Msg.web_home_open, tint = dcs.primary, modifier = Modifier.size(12.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (!subtitle.isNullOrEmpty()) Row(
+                                Modifier.weight(1f, fill = false)
+                                    .let { m -> if (onSubtitleClick != null) m.clickable(onClick = onSubtitleClick) else m }
+                                    .let { m -> if (subtitleTag.isNotEmpty()) m.testTag(subtitleTag) else m },
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    streamed(subtitle),
+                                    color = if (onSubtitleClick != null) dcs.primary else dcs.onSurfaceVariant,
+                                    fontFamily = BpUi,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    fontWeight = if (onSubtitleClick != null) FontWeight.Medium else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                if (onSubtitleClick != null) {
+                                    Icon(Icons.Default.ChevronRight, Msg.web_home_open, tint = dcs.primary, modifier = Modifier.size(12.dp))
+                                }
                             }
+                            status?.invoke(this)
                         }
                     }
                 } else {
@@ -333,7 +363,7 @@ internal fun DBar(
 }
 
 @Composable
-private fun BoxScope.ConnOverlayPill(hub: () -> Unit) {
+internal fun BoxScope.ConnOverlayPill(hub: () -> Unit) {
     val hasCached = DataClient.listsLoaded || DataClient.sections.isNotEmpty() || DataClient.projects.isNotEmpty() || DataClient.threads.isNotEmpty()
     if (!hasCached || DataClient.conn == DataClient.Conn.ONLINE || DataClient.restartText != null) return
     val connecting = DataClient.conn == DataClient.Conn.CONNECTING
@@ -348,7 +378,7 @@ private fun BoxScope.ConnOverlayPill(hub: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         DDot(if (connecting) dwarn else dcs.error, 6); Spacer(Modifier.width(6.dp))
-        DMono(
+        DNote(
             if (connecting) Msg.mobile_conn_reconnecting else Msg.android_conn_offline,
             dcs.onSurfaceVariant,
             11,
@@ -356,13 +386,13 @@ private fun BoxScope.ConnOverlayPill(hub: () -> Unit) {
         )
         if (!connecting) {
             Spacer(Modifier.width(8.dp))
-            DMono(Msg.android_hub, dcs.primary, 11, Modifier.testTag("conn.hub").clickable(onClick = hub).padding(horizontal = 2.dp), bold = true)
+            DNote(Msg.android_hub, dcs.primary, 11, Modifier.testTag("conn.hub").clickable(onClick = hub).padding(horizontal = 2.dp), bold = true)
         }
     }
 }
 
 @Composable
-private fun ConnBanner(hub: () -> Unit, settings: () -> Unit, showOffers: Boolean = true) {
+internal fun ConnBanner(hub: () -> Unit, settings: () -> Unit, showOffers: Boolean = true) {
     MigrateBanner()
     HubBanner(hub)
     (DataClient.presence?.let { it.line() } ?: DataClient.home?.takeIf { DataClient.presence == null }?.awayLine())?.let { (line, isErr) ->
@@ -370,7 +400,7 @@ private fun ConnBanner(hub: () -> Unit, settings: () -> Unit, showOffers: Boolea
         Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("home.away")) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 // the whole sentence, wrapped: a move that failed says why and what to do, and that is the part an ellipsis would cut
-                DMono(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 8)
+                DNote(line, if (isErr) dcs.error else dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 8)
                 // the hub offers it on a line that can be put away (a move that failed): pressed, the hub clears it for every client
                 if (DataClient.presence?.offers("dismiss") == true) Box(Modifier.size(40.dp).clickable { DataClient.presenceAct("dismiss") }.testTag("home.away.dismiss"), contentAlignment = Alignment.Center) {
                     Icon(Icons.Default.Close, Msg.presence_act_dismiss, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp))
@@ -398,10 +428,10 @@ private fun ConnBanner(hub: () -> Unit, settings: () -> Unit, showOffers: Boolea
     if (!online && restart == null && hasCached) return
     Row(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("conn.strip"), verticalAlignment = Alignment.CenterVertically) {
         DDot(if (online) dcs.primary else if (restart != null || DataClient.conn == DataClient.Conn.CONNECTING) dwarn else dcs.error, 8); Spacer(Modifier.width(8.dp))
-        DMono(restart?.let { Tr.t(it) } ?: if (DataClient.conn == DataClient.Conn.CONNECTING) Msg.android_conn_connecting(DataClient.hubName) else Msg.android_conn_offline, dcs.onSurface, 12, Modifier.weight(1f))
+        DNote(restart?.let { Tr.t(it) } ?: if (DataClient.conn == DataClient.Conn.CONNECTING) Msg.android_conn_connecting(DataClient.hubName) else Msg.android_conn_offline, dcs.onSurface, 12, Modifier.weight(1f))
         if (!online) {
             Spacer(Modifier.width(8.dp))
-            DMono(Msg.android_hub, dcs.primary, 12, Modifier.testTag("conn.hub").clickable(onClick = hub).padding(horizontal = 4.dp, vertical = 4.dp), bold = true)
+            DNote(Msg.android_hub, dcs.primary, 12, Modifier.testTag("conn.hub").clickable(onClick = hub).padding(horizontal = 4.dp, vertical = 4.dp), bold = true)
         }
     }
 }
@@ -477,7 +507,7 @@ private fun AskPair(link: String) {
     Column(Modifier.fillMaxSize().background(dcs.background).padding(24.dp), verticalArrangement = Arrangement.Center) {
         Text(Msg.android_pair_ask, color = dcs.onSurface, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
         Spacer(Modifier.height(8.dp))
-        DMono(hub, dcs.onSurface, 14)
+        DNote(hub, dcs.onSurface, 14)
         Spacer(Modifier.height(8.dp))
         Text(Msg.android_pair_ask_note, color = dcs.onSurfaceVariant, fontSize = 14.sp)
         Spacer(Modifier.height(16.dp))
@@ -697,7 +727,7 @@ internal fun PendingPics(pending: androidx.compose.runtime.snapshots.SnapshotSta
 internal fun FileChip(name: String, modifier: Modifier = Modifier, remove: (() -> Unit)? = null) {
     Row(modifier.clip(dShape).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(start = 8.dp, end = if (remove == null) 10.dp else 2.dp).heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.Description, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-        DMono(name, dcs.onSurface, 12, Modifier.widthIn(max = 220.dp))
+        DNote(name, dcs.onSurface, 12, Modifier.widthIn(max = 220.dp))
         if (remove != null) Box(Modifier.size(32.dp).clickable(onClick = remove).testTag("thread.pending.file.remove"), contentAlignment = Alignment.Center) { Icon(Icons.Default.Close, Msg.common_remove, tint = dcs.onSurfaceVariant, modifier = Modifier.size(14.dp)) }
     }
 }
@@ -739,620 +769,21 @@ internal fun ModelChip(text: String, tag: String, modifier: Modifier = Modifier,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-            } else DMono(Tr.t(text), dcs.onSurface, 12)
+            } else DNote(Tr.t(text), dcs.onSurface, 12)
         }
     }
 }
 
-private enum class HomeTab { INBOX, CREW, BENCH }
-
-// ---- home: mobile-native Inbox | Crew | Bench tabs (with persistent top-bar Bub + global Search)
-/** The project page open over the home list, with the hub it belongs to (DataClient.usingKey): it outlives HomeScreen while a thread opened from it
- *  is in front, so Back lands on the page again; a page of another hub is not shown. The row only gives the page its key and title. */
-private var homeSecPage by mutableStateOf<Pair<String, DSecRow>?>(null)
-/** The home tab on show, kept the same way: Back from a thread or a project page lands on the tab it was opened from. */
-private val homeTab = mutableStateOf(HomeTab.INBOX)
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun HomeScreen(open: (String) -> Unit, settings: () -> Unit, hub: () -> Unit, addProject: () -> Unit, newThread: (String) -> Unit, openSwarm: (String) -> Unit, openViewer: (String, String) -> Unit = { _, _ -> }, onFocus: () -> Unit = {}, openRoom: (DataClient.Room) -> Unit) {
-    var q by remember { mutableStateOf("") }
-    var searchOpen by remember { mutableStateOf(false) }
-    var crewOpen by remember { mutableStateOf(false) }
-    var tab by homeTab
-    ShareOrigin { tab to homeSecPage }
-    var projMenu by remember { mutableStateOf<DProject?>(null) }
-    var botDelete by remember { mutableStateOf<DataClient.Bot?>(null) }
-    var roomDelete by remember { mutableStateOf<DataClient.Room?>(null) }
-    // the project the long press was on stays after its sheet closes: Rename, Badge and Remove open their own box after it (the sheet alone closes)
-    var projSheet by remember { mutableStateOf(false) }
-    var pickNew by remember { mutableStateOf<DProject?>(null) }
-    var newSwarm by remember { mutableStateOf<DProject?>(null) }   // New swarm's sheet, from a project's menu   // a project on more than one machine: where the new thread starts
-    // a project's page (sections), over the list until Back; kept outside the screen (homeSecPage) so Back from a thread it opened comes back to it,
-    // and from a New thread or swarm started on it (left open under them, so Back from those lands on it, then the Bench)
-    val secPage = homeSecPage?.takeIf { it.first == DataClient.usingKey }?.second
-    fun showSec(r: DSecRow?) { homeSecPage = r?.let { DataClient.usingKey to it } }
-    var secMenu by remember { mutableStateOf<DSecRow?>(null) }
-    var secRename by remember { mutableStateOf<DSection?>(null) }
-    var secNewSwarm by remember { mutableStateOf<String?>(null) }   // New swarm from a section project's menu (a project id)
-    secPage?.let { p -> androidx.activity.compose.BackHandler { showSec(null) }; ProjectPageScreen(p, open, newThread, openSwarm, openViewer, openRoom) { showSec(null) }; return }
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val prefs = remember { ctx.getSharedPreferences("data.ui", android.content.Context.MODE_PRIVATE) }
-    var shut by remember { mutableStateOf(prefs.getStringSet("projects.shut", emptySet())!!.toSet()) }
-    var workAll by remember { mutableStateOf(emptySet<String>()) } // the bots whose "n more" was pressed
-    var treeOpen by remember { mutableStateOf(prefs.getStringSet("tree.open", emptySet())!!.toSet()) } // parents whose subthreads show
-    val termsOpen = LocalTermsOpen.current
-    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    var flash by remember { mutableStateOf("") }
-    val rowOf = remember { mutableMapOf<String, Int>() }   // a project's header row in the list
-    val sectioned = DataClient.has("sections") && DataClient.sections.isNotEmpty()
-    val asks = FocusAsks(DataClient.secondMachinePrompt, DataClient.memConflicts)
-    val partition = remember(DataClient.sections, asks.count) { partitionSections(DataClient.sections, asks.count) }
-    val uberBot = DataClient.bots.firstOrNull { it.uber && it.thread.isNotEmpty() }
-    val needsRowIds = remember(DataClient.sections) { DataClient.sections.firstOrNull { it.id == "needs" }?.rows?.map { it.id }?.toSet() ?: emptySet() }
-    fun botNeeds(b: DataClient.Bot): Boolean {
-        val th = DataClient.threads.firstOrNull { it.id == b.thread }
-        return botNeedsAttention(b.thread, th?.state, th?.waiting ?: 0, th?.status ?: "", needsRowIds)
-    }
-    fun botStatus(b: DataClient.Bot): BotStatusLine {
-        val th = DataClient.threads.firstOrNull { it.id == b.thread }
-        return botStatusLine(b.note, b.thread, th?.state, th?.waiting ?: 0, th?.status ?: "", needsRowIds, b.uber)
-    }
-    @Composable fun botToneColor(tone: String) = when (tone) {
-        "bad" -> dcs.error
-        "run" -> dcs.primary
-        else -> dcs.onSurfaceVariant
-    }
-    // a project link: switch to Bench (or open its group on older hubs)
-    LaunchedEffect(DataClient.focusProject, DataClient.projects.size) {
-        val id = DataClient.focusProject; if (id.isEmpty() || DataClient.projects.none { it.id == id }) return@LaunchedEffect
-        if (sectioned) { tab = HomeTab.BENCH }
-        shut = shut - id; prefs.edit().putStringSet("projects.shut", shut).apply(); flash = id; DataClient.focusProject = ""
-        kotlinx.coroutines.delay(150)
-        rowOf[id]?.let { listState.animateScrollToItem(it) }
-        kotlinx.coroutines.delay(2500); if (flash == id) flash = ""
-    }
-    if (DataClient.listsLoaded || DataClient.sections.isNotEmpty() || DataClient.projects.isNotEmpty() || DataClient.threads.isNotEmpty()) {
-        SideEffect {
-            DataClient.markFirstCachedPaint("home", DataClient.sections.size + DataClient.threads.size + DataClient.projects.size)
-        }
-    }
-    Column(Modifier.fillMaxSize().background(dcs.surfaceVariant)) {
-        // the title is the one machine and hub switcher: it says what the lists show, and its menu changes that, moves to another hub or adds one
-        DBar(DataClient.chips.firstOrNull { it.on }?.displayLabel ?: DataClient.hubName.ifEmpty { "Backplane" }, null, { dismiss ->
-            MachineItems(dismiss)
-            if (DataClient.links.size > 1) MenuHead(Msg.machines_switch_hub)
-            DataClient.links.drop(1).mapNotNull { Pairing.key(it) }.forEach { k -> DropdownMenuItem({ Text(streamed(DataClient.hubLabel(k)), fontFamily = BpMono) }, { dismiss(); DataClient.useHub(k) }, Modifier.testTag("home.hub.use.$k")) }
-            DropdownMenuItem({ Text(Msg.machines_switch_add, fontFamily = BpUi) }, { dismiss(); DataClient.pairingError = ""; DataClient.adding = true }, Modifier.testTag("home.hub.add"))
-            if (termsOn()) DropdownMenuItem({ Text(Msg.android_terminals, fontFamily = BpUi) }, { dismiss(); termsOpen(null) }, Modifier.testTag("home.hub.terms"))
-        }) {
-            // the crew in the top bar, from every tab (matches the desktop's and the web's pill): Bub one press away, and the switcher beside it
-            val crewBots = DataClient.bots.filter { it.thread.isNotEmpty() }.let { all -> all.filter { it.uber } + all.filter { !it.uber } }
-            if (sectioned && crewBots.isNotEmpty()) {
-                if (uberBot != null) {
-                    IconButton(onClick = { open(uberBot.thread) }, modifier = Modifier.testTag("home.bub.quick")) {
-                        if (DataClient.has("cats")) BouncingBotCat(uberBot.look, uberBot.color, 26.dp, botNeeds(uberBot))
-                        else DMono("@", dcs.primary, 15, bold = true)
-                    }
-                }
-                val crewOthers = crewBots.filter { !it.uber }
-                val crewMood = { b: DataClient.Bot -> if (botNeeds(b)) "wait" else if (botStatus(b).tone == "run") "work" else "idle" }
-                val plan = crewTopPlan(crewOthers.map(crewMood), 1)
-                Box {
-                    Row(
-                        Modifier.clickable { crewOpen = true }.padding(horizontal = 4.dp, vertical = 10.dp).testTag("home.crew.switch"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        plan.faces.forEach { i -> if (DataClient.has("cats")) BouncingBotCat(crewOthers[i].look, crewOthers[i].color, 20.dp, botNeeds(crewOthers[i])) }
-                        if (plan.more > 0) DMono("+${plan.more}", if (plan.hiddenAsks) dcs.error else dcs.onSurfaceVariant, 11)
-                        Icon(Icons.Default.KeyboardArrowDown, Msg.sidebar_crew_dock_expand, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp))
-                    }
-                    // the switcher: every bot on a line of its own with its cat (hopping while it needs the person), its name and its status
-                    DropdownMenu(crewOpen, { crewOpen = false }, Modifier.widthIn(min = 260.dp).testTag("home.crew.menu")) {
-                        Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp).height(32.dp), verticalAlignment = Alignment.CenterVertically) {
-                            DMono("${Msg.sidebar_tab_crew.uppercase()} ${crewBots.size}", dcs.onSurfaceVariant, 11, Modifier.weight(1f), bold = true)
-                            DMono("+ ${Msg.bots_new}", dcs.onSurfaceVariant, 11, Modifier.clickable { crewOpen = false; newThread(DataClient.CHATS) }.padding(horizontal = 6.dp, vertical = 4.dp).testTag("home.crew.new"))
-                            DMono("${Msg.sidebar_tab_crew} ›", dcs.onSurfaceVariant, 11, Modifier.clickable { crewOpen = false; tab = HomeTab.CREW; searchOpen = false; q = "" }.padding(horizontal = 6.dp, vertical = 4.dp).testTag("home.crew.tab"))
-                        }
-                        DLine()
-                        crewBots.forEach { b ->
-                            val st = botStatus(b)
-                            DropdownMenuItem(
-                                { DMono(b.name, dcs.onSurface, 13, bold = b.uber) },
-                                { crewOpen = false; open(b.thread) },
-                                Modifier.testTag("home.crew.bot.${b.id}"),
-                                leadingIcon = { if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, if (b.uber) 26.dp else 22.dp, botNeeds(b)) else DMono("@", dcs.primary, 13, bold = true) },
-                                trailingIcon = { DMono(statusLabel(st.word), botToneColor(st.tone), 11) },
-                            )
-                        }
-                    }
-                }
-            }
-            if (sectioned && DataClient.has("search")) {
-                IconButton(onClick = { searchOpen = !searchOpen; if (!searchOpen) q = "" }, modifier = Modifier.testTag("home.search.toggle")) {
-                    Icon(if (searchOpen) Icons.Default.Close else Icons.Default.Search, if (searchOpen) Msg.common_close else Msg.common_search, tint = if (searchOpen) dcs.primary else dcs.onSurfaceVariant)
-                }
-            }
-            // the one create control, from every tab
-            Box {
-                var creating by remember { mutableStateOf(false) }
-                IconButton(onClick = { creating = true }, modifier = Modifier.testTag("home.new")) { Icon(Icons.Default.Add, Msg.project_create_group, tint = dcs.primary) }
-                DropdownMenu(creating, { creating = false }, Modifier.testTag("home.new.menu")) {
-                    DataClient.projects.firstOrNull { it.id != DataClient.CHATS }?.let { p -> DropdownMenuItem({ Text(Msg.thread_new, fontFamily = BpUi) }, { creating = false; newThread(p.id) }, Modifier.testTag("home.new.thread")) }
-                    DropdownMenuItem({ Text(Msg.project_create_menu, fontFamily = BpUi) }, { creating = false; addProject() }, Modifier.testTag("home.new.project"))
-                    DropdownMenuItem({ Text(Msg.chats_new_noproject, fontFamily = BpUi) }, { creating = false; newThread(DataClient.CHATS) }, Modifier.testTag("home.new.chat"))
-                }
-            }
-            FocusToolbarButton(onOpen = onFocus)
-            IconButton(onClick = settings, modifier = Modifier.testTag("home.settings")) { Icon(Icons.Default.Settings, Msg.palette_settings, tint = dcs.onSurfaceVariant) }
-        }
-        var execFocusEnabled by remember { mutableStateOf(false) }
-        var execFocusPending by remember { mutableStateOf(0) }
-        LaunchedEffect(DataClient.conn) {
-            runCatching {
-                val reply = DataClient.call("focus.get")
-                val obj = reply.optJSONObject("result") ?: reply
-                execFocusEnabled = obj.optBoolean("enabled", false)
-                execFocusPending = obj.optInt("pendingCount", 0)
-            }
-        }
-        ConnBanner(hub, settings)
-        NoProviderBanner { DataClient.openAccounts = true }
-        if (sectioned) {
-            val searchFocus = remember { androidx.compose.ui.focus.FocusRequester() }
-            LaunchedEffect(searchOpen) { if (searchOpen) runCatching { searchFocus.requestFocus() } }
-            if (searchOpen && DataClient.has("search")) {
-                Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { DField(q, { q = it }, Msg.android_search_hint, Modifier.focusRequester(searchFocus).testTag("home.searchfield")) }
-                    IconButton(onClick = { q = ""; searchOpen = false }, modifier = Modifier.testTag("home.search.close")) { Icon(Icons.Default.Close, Msg.common_close, tint = dcs.onSurfaceVariant) }
-                }
-                DLine()
-                if (q.isNotBlank()) {
-                    Box(Modifier.weight(1f)) { SearchResults(q, open) }
-                }
-            }
-            if (!searchOpen || q.isBlank()) {
-                val sideTabOf = { id: String -> DataClient.sideTabs.firstOrNull { it.id == id } }
-                val focusTitle = sideTabOf("focus")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_focus
-                val projectsTitle = sideTabOf("projects")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_projects
-                val crewTitle = sideTabOf("crew")?.title?.takeIf { it.isNotEmpty() }?.let { Tr.t(it) } ?: Msg.mobile_tab_crew
-                val focusBadge = partition.focusBadge(sideTabOf("focus")?.takeIf { it.tone == "bad" }?.count)
-                val localCrewAsks = DataClient.bots.count { b -> b.thread.isNotEmpty() && (DataClient.threads.firstOrNull { it.id == b.thread }?.waiting ?: 0) > 0 }
-                val crewBadge = maxOf(sideTabOf("crew")?.count ?: 0, localCrewAsks)
-                val validTabs = listOf("crew", "focus", "projects")
-                val orderedTabs = buildList {
-                    DataClient.sideTabs.map { it.id }.filter { it in validTabs }.forEach { if (it !in this) add(it) }
-                    validTabs.forEach { if (it !in this) add(it) }
-                }
-                val paneOpenLocal = remember { mutableStateMapOf<String, Boolean>() }
-                LaunchedEffect(DataClient.sideTabs) { paneOpenLocal.clear() }
-                fun isPaneOpen(id: String): Boolean = paneOpenLocal[id] ?: sideTabOf(id)?.open ?: true
-                fun togglePane(id: String) {
-                    paneOpenLocal[id] = !isPaneOpen(id)
-                    DataClient.rowAct("pane-fold", id)
-                }
-                val bots = DataClient.bots.filter { !it.uber && it.thread.isNotEmpty() }
-                val rooms = DataClient.Room.crew(DataClient.rooms)
-                val hist = DataClient.history
-
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    LazyColumn(Modifier.fillMaxSize().testTag("home.list"), state = listState) {
-                        for ((idx, tabId) in orderedTabs.withIndex()) {
-                            val openNow = isPaneOpen(tabId)
-                            val title = when (tabId) {
-                                "crew" -> crewTitle
-                                "projects" -> projectsTitle
-                                else -> focusTitle
-                            }
-                            val count = when (tabId) {
-                                "crew" -> crewBadge
-                                "focus" -> focusBadge
-                                else -> sideTabOf("projects")?.count ?: 0
-                            }
-                            val tone = when (tabId) {
-                                "crew" -> if (crewBadge > 0) (sideTabOf("crew")?.tone?.ifEmpty { "bad" } ?: "bad") else ""
-                                "focus" -> if (focusBadge > 0) (if (asks.count > 0) "bad" else sideTabOf("focus")?.tone?.ifEmpty { "bad" } ?: "bad") else ""
-                                else -> sideTabOf("projects")?.tone ?: ""
-                            }
-                            item("pane.head.$tabId") {
-                                val dragMod = Modifier.pointerInput(orderedTabs, tabId) {
-                                    var dy = 0f
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { dy = 0f },
-                                        onDragCancel = { dy = 0f },
-                                        onDragEnd = {
-                                            val target = when {
-                                                dy > 40f && idx + 1 < orderedTabs.size -> idx + 1
-                                                dy < -40f && idx > 0 -> idx - 1
-                                                else -> -1
-                                            }
-                                            dy = 0f
-                                            if (target >= 0) {
-                                                val next = orderedTabs.toMutableList()
-                                                val moved = next.removeAt(idx)
-                                                next.add(target, moved)
-                                                DataClient.sidebarAct("tabs-order", next.joinToString(","))
-                                            }
-                                        },
-                                        onDrag = { _, dragAmount -> dy += dragAmount.y },
-                                    )
-                                }
-                                Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant)) {
-                                    DLine()
-                                    Row(
-                                        dragMod
-                                            .fillMaxWidth()
-                                            .heightIn(min = 40.dp)
-                                            .clickable { togglePane(tabId) }
-                                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                                            .testTag("home.pane.$tabId"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Icon(
-                                            if (openNow) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
-                                            null,
-                                            tint = dcs.onSurfaceVariant,
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                        DMono(streamed(title).uppercase(), dcs.onSurface, 12, bold = true)
-                                        if (count > 0) {
-                                            val badgeColor = when (tone) {
-                                                "bad" -> dcs.error
-                                                "run" -> dcs.primary
-                                                "wait" -> dwarn
-                                                "ok" -> dok
-                                                else -> dcs.onSurfaceVariant
-                                            }
-                                            DMono("$count", badgeColor, 11, bold = tone == "bad")
-                                        }
-                                        Spacer(Modifier.weight(1f))
-                                    }
-                                    DLine()
-                                }
-                            }
-                            if (!openNow) continue
-                            when (tabId) {
-                                "crew" -> {
-                                    uberBot?.let { b ->
-                                        item("crew.bub") {
-                                            Row(
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 50.dp)
-                                                    .clickable { open(b.thread) }
-                                                    .padding(horizontal = 14.dp, vertical = 8.dp)
-                                                    .testTag("crew.bub"),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 36.dp, botNeeds(b))
-                                                else DMono("@", dcs.primary, 15, bold = true)
-                                                Spacer(Modifier.width(10.dp))
-                                                // the name keeps its width; a long note (a move that failed) takes what is left and is cut with an ellipsis, never the name
-                                                Text(streamed(b.name), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                                Spacer(Modifier.width(10.dp))
-                                                BotSays(b, Modifier.weight(1f))
-                                                BotFold(b.work)
-                                            }
-                                        }
-                                    }
-                                    uberBot?.let { b -> botWork(b, workAll, { workAll = it }, open) }
-                                    if (bots.isNotEmpty()) {
-                                        item("crew.bots.head") { DMono(Msg.plane_heading_bots.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 14.dp, top = 10.dp, bottom = 4.dp), bold = true) }
-                                        for (b in bots) { item(key = "cb:${b.id}") {
-                                            Row(
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 46.dp)
-                                                    .combinedClickable(onClick = { open(b.thread) }, onLongClick = if (b.delete) ({ botDelete = b }) else null)
-                                                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                                                    .testTag("side.@${b.name}"),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                if (DataClient.has("cats")) BouncingBotCat(b.look, b.color, 26.dp, botNeeds(b))
-                                                else DMono("@", dcs.primary, 14, bold = true)
-                                                Spacer(Modifier.width(10.dp))
-                                                Text(streamed(b.name), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
-                                                BotSays(b)
-                                                BotFold(b.work)
-                                            }
-                                        }; botWork(b, workAll, { workAll = it }, open) }
-                                    }
-                                    if (rooms.isNotEmpty()) {
-                                        item("crew.rooms.head") { DMono(Msg.plane_heading_rooms.uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().padding(start = 14.dp, top = 12.dp, bottom = 4.dp), bold = true) }
-                                        items(rooms, key = { "cr:${it.id}" }) { r ->
-                                            Row(
-                                                Modifier
-                                                    .fillMaxWidth()
-                                                    .heightIn(min = 46.dp)
-                                                    .combinedClickable(onClick = { openRoom(r) }, onLongClick = if (r.delete) ({ roomDelete = r }) else null)
-                                                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                                                    .testTag("side.#${r.name}"),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Box(Modifier.width(26.dp), contentAlignment = Alignment.Center) {
-                                                    DMono("#", dcs.primary, 14, bold = true)
-                                                }
-                                                Spacer(Modifier.width(10.dp))
-                                                Text(streamed(r.name), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.weight(1f))
-                                                if (r.mark.isNotEmpty()) Text(streamed(r.mark), color = dfaint, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1)
-                                            }
-                                        }
-                                    }
-                                    if (uberBot == null && bots.isEmpty() && rooms.isEmpty()) {
-                                        item("crew.empty") {
-                                            Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 14.dp).testTag("crew.empty")) {
-                                                Text(streamed(if (DataClient.listsLoaded) Msg.mobile_crew_empty else Msg.viewer_loading), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 14.sp)
-                                            }
-                                        }
-                                    }
-                                }
-                                "focus" -> {
-                                    if (execFocusEnabled && execFocusPending > 0) {
-                                        item("focus.exec") {
-                                            FocusHomeCard(pending = execFocusPending, onOpen = onFocus)
-                                        }
-                                    }
-                                    if (partition.inboxEmpty) {
-                                        if (!(execFocusEnabled && execFocusPending > 0)) {
-                                            item("inbox.clear") {
-                                                InboxAllClearRow(uberBot, open)
-                                            }
-                                        }
-                                        inboxItems(quietInbox(partition.inbox), open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it })
-                                    } else {
-                                        inboxItems(partition.inbox, open, openSwarm, openProject = { showSec(it) }, menu = { secMenu = it }, asks = asks)
-                                    }
-                                }
-                                else -> {
-                                    if (!benchShows(partition.bench)) {
-                                        val none = DataClient.projects.isEmpty()
-                                        item("bench.empty") {
-                                            if (!none) LaunchedEffect(DataClient.projects.size) { DataClient.loadSections() }
-                                            Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Text(streamed(if (DataClient.listsLoaded && none) Msg.android_projects_none else Msg.viewer_loading), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
-                                                if (DataClient.listsLoaded && none) { Spacer(Modifier.height(12.dp)); DBtn(Msg.project_create, true, true, Modifier.testTag("home.add"), onClick = addProject) }
-                                            }
-                                        }
-                                    } else {
-                                        benchItems(partition.bench, open, { showSec(it) }, { secMenu = it }, { secRename = it }, openSwarm, { roomDelete = it }, openRoom)
-                                    }
-                                    if (hist.count > 0) {
-                                        item("history") {
-                                            Row(Modifier.fillMaxWidth().height(44.dp).clickable { DataClient.showHistory(!DataClient.historyOpen) }.padding(start = 12.dp).testTag("home.history"), verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(if (DataClient.historyOpen) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                                                DMono(streamed(hist.title).uppercase(), dcs.onSurfaceVariant, 11, Modifier.weight(1f))
-                                            }
-                                        }
-                                        items(hist.shown(DataClient.historyOpen), key = { "h:${it.id}" }) { t -> ThreadRow(t, { open(t.id) }) }
-                                        if (DataClient.historyOpen && hist.next != null) item("history.more") {
-                                            val more = rememberCoroutineScope()
-                                            Row(Modifier.fillMaxWidth().height(36.dp).clickable { more.launch { DataClient.loadHistory(more = true) } }.padding(start = 34.dp).testTag("home.history.more"), verticalAlignment = Alignment.CenterVertically) { DMono(Msg.common_more, dfaint, 11) }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ConnOverlayPill(hub)
-                }
-            }
-        } else {
-        if (DataClient.has("search")) Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp)) { DField(q, { q = it }, Msg.android_search_hint, Modifier.testTag("home.searchfield")) }
-        DLine()
-        if (DataClient.locks.isNotEmpty()) LocksStrip(open)
-        if (q.isNotBlank() && DataClient.has("search")) { SearchResults(q, open); return@Column }
-        val botThreads = DataClient.bots.map { it.thread }.toSet()
-        val projects = DataClient.projects; val swarmsOn = Swarms.on()
-        // a swarm's members are left out of their project's list: the project shows the swarm once (feature swarm)
-        val threads = DataClient.threads.filter { !it.archived && it.id !in botThreads && !it.history && !(swarmsOn && it.swarm.isNotEmpty()) }
-        val hist = DataClient.history
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-        if (projects.isEmpty() && threads.isEmpty() && hist.count == 0) {
-            // no project yet: Bub still leads the list; the empty state and Add a project come under it
-            LazyColumn(Modifier.fillMaxSize().testTag("home.list")) {
-                items(DataClient.bots.filter { it.uber && it.thread.isNotEmpty() }, key = { "u:${it.id}" }) { b -> SidebarRow("@", b.name, onMachine(Msg.android_kind_uberbot, b.mark), lead = botCat(b)) { open(b.thread) } }
-                item("empty") {
-                    Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(streamed(if (DataClient.listsLoaded) Msg.android_projects_none else Msg.viewer_loading), color = dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp)
-                        if (DataClient.listsLoaded) { Spacer(Modifier.height(12.dp)); DBtn(Msg.project_create, true, true, onClick = addProject) }
-                    }
-                }
-            }
-        } else LazyColumn(Modifier.fillMaxSize().testTag("home.list"), state = listState) {
-            val uber = DataClient.bots.filter { it.uber && it.thread.isNotEmpty() }
-            items(uber, key = { "u:${it.id}" }) { b -> SidebarRow("@", b.name, onMachine(Tr.t(b.note).ifEmpty { Msg.android_kind_uberbot }, b.mark), lead = botCat(b)) { open(b.thread) } }
-            var at = uber.size; rowOf.clear()
-            for (p in projects) {
-                val closed = p.id in shut
-                rowOf[p.id] = at; at += 1
-                val sw = if (swarmsOn) SwarmUi.live(Swarms.all, p.id) else emptyList()
-                if (!closed) { at += sw.size }
-                if (!closed) { val g0 = ThreadGroups.split(threads, p.id); val n0 = ThreadGroups.count(p.settledCount, g0.settled.size); at += ThreadGroups.tree(g0.active, g0.all, treeOpen).size + (if (g0.active.isEmpty() && n0 == 0 && sw.isEmpty()) 1 else 0) + (if (n0 > 0) 1 else 0)
-                    if (n0 > 0 && p.id in DataClient.settledOpen) at += ThreadGroups.tree(g0.settled, g0.all, treeOpen).size + (if (p.id in DataClient.settledMore) 1 else 0) }
-                item(key = "p:${p.id}") {
-                    Row(Modifier.fillMaxWidth().height(40.dp).background(if (flash == p.id) dcs.primary.copy(alpha = .18f) else Color.Transparent).combinedClickable(onClick = {
-                        shut = if (closed) shut - p.id else shut + p.id; prefs.edit().putStringSet("projects.shut", shut).apply()
-                    }, onLongClick = { projMenu = p; projSheet = true }).padding(start = 10.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (closed) Icons.Default.ChevronRight else Icons.Default.ExpandMore, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                        // a project named Backplane: the app's own logo (the hub's `backplane`, which no badge sheet offers)
-                        if (p.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (dcs.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), null, Modifier.size(15.dp).testTag("proj.logo.${p.id}"))
-                        // the project's icon in its colour (the hub's; an unknown name is the folder)
-                        else Icon(badgeGlyph(p.icon), null, tint = runCatching { androidx.compose.ui.graphics.Color(android.graphics.Color.parseColor(p.css)) }.getOrDefault(dok), modifier = Modifier.size(15.dp).testTag("proj.badge.${p.id}"))
-                        Spacer(Modifier.width(8.dp))
-                        DMono(streamed(p.title).uppercase(), dcs.onSurfaceVariant, 12)
-                        // another machine's project says where it is ("on desktop"); one that is also on a linked machine says so ("also on desktop")
-                        val where = p.mark?.let { Msg.android_machine_on(it.short) + if (it.away) " · " + Msg.android_away else "" } ?: SidebarText.machineLine(p.also)
-                        if (where.isNotEmpty()) { Spacer(Modifier.width(8.dp)); DMono(where, dfaint, 11, Modifier.testTag("proj.where.${p.id}")) }
-                        Spacer(Modifier.weight(1f))
-                        if (p.waiting > 0) { DMono("${p.waiting}", dcs.error, 11, bold = true); Spacer(Modifier.width(6.dp)) }
-                        IconButton(onClick = { if (p.newOn.size > 1) pickNew = p else newThread(p.id) }, modifier = Modifier.size(40.dp).testTag("proj.new.${p.id}")) { Icon(Icons.Default.Add, Msg.android_thread_new_in(p.title), tint = dcs.onSurfaceVariant, modifier = Modifier.size(18.dp)) }
-                    }
-                }
-                if (!closed) {
-                    items(sw, key = { "s:${it.id}" }) { x -> SwarmRow(x) { openSwarm(x.id) } }
-                    val g = ThreadGroups.split(threads, p.id)
-                    val n = ThreadGroups.count(p.settledCount, g.settled.size)
-                    items(ThreadGroups.tree(g.active, g.all, treeOpen), key = { "t:${it.t.id}" }) { r -> TreeRow(r, treeOpen, { treeOpen = it; prefs.edit().putStringSet("tree.open", it).apply() }, open) }
-                    if (g.active.isEmpty() && n == 0 && sw.isEmpty()) item("none:${p.id}") { DMono(Msg.android_threads_none, dfaint, 12, Modifier.padding(start = 34.dp, top = 6.dp, bottom = 8.dp)) }
-                    if (n > 0) {
-                        val on = p.id in DataClient.settledOpen
-                        item("settled:${p.id}") {
-                            Row(Modifier.fillMaxWidth().height(32.dp).clickable { DataClient.setSettledOpen(p.id, !on) }.padding(start = 28.dp).testTag("home.settled.${p.id}"), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(if (on) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dfaint, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(6.dp)); DMono(ThreadGroups.title(n), dfaint, 11)
-                            }
-                        }
-                        if (on) {
-                            items(ThreadGroups.tree(g.settled, g.all, treeOpen), key = { "t:${it.t.id}" }) { r -> TreeRow(r, treeOpen, { treeOpen = it; prefs.edit().putStringSet("tree.open", it).apply() }, open) }
-                            if (p.id in DataClient.settledMore) item("settled.more:${p.id}") {
-                                val more = rememberCoroutineScope()
-                                Row(Modifier.fillMaxWidth().height(32.dp).clickable { more.launch { DataClient.loadSettled(p.id, more = true) } }.padding(start = 34.dp).testTag("home.settled.more.${p.id}"), verticalAlignment = Alignment.CenterVertically) { DMono(Msg.common_more, dfaint, 11) }
-                            }
-                        }
-                    }
-                }
-            }
-            val known = projects.map { it.id }.toSet()
-            items(threads.filter { it.project !in known }, key = { "t:${it.id}" }) { t -> ThreadRow(t, { open(t.id) }) }
-            // Conversation history: the old Scratch chats. Its row opens or shuts the list; a chat that wants attention always has its row; nothing starts here
-            if (hist.count > 0) {
-                item("history") {
-                    Row(Modifier.fillMaxWidth().height(40.dp).clickable { DataClient.showHistory(!DataClient.historyOpen) }.padding(start = 10.dp).testTag("home.history"), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(if (DataClient.historyOpen) Icons.Default.ExpandMore else Icons.Default.ChevronRight, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
-                        DMono(streamed(hist.title).uppercase(), dcs.onSurfaceVariant, 12, Modifier.weight(1f))
-                    }
-                }
-                items(hist.shown(DataClient.historyOpen), key = { "h:${it.id}" }) { t -> ThreadRow(t, { open(t.id) }) }
-                if (DataClient.historyOpen && hist.next != null) item("history.more") {
-                    val more = rememberCoroutineScope()
-                    Row(Modifier.fillMaxWidth().height(32.dp).clickable { more.launch { DataClient.loadHistory(more = true) } }.padding(start = 34.dp).testTag("home.history.more"), verticalAlignment = Alignment.CenterVertically) { DMono(Msg.common_more, dfaint, 11) }
-                }
-            }
-            val bots = DataClient.bots.filter { !it.uber }
-            if (bots.isNotEmpty()) { item("bots") { DMono(Msg.plane_heading_bots, dfaint, 11, Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, bottom = 4.dp)) }
-                items(bots, key = { "b:${it.id}" }) { b -> SidebarRow("@", b.name, onMachine(Msg.android_kind_bot, b.mark), onLong = if (b.delete) ({ botDelete = b }) else null, lead = botCat(b)) { if (b.thread.isNotEmpty()) open(b.thread) } } }
-            if (DataClient.rooms.isNotEmpty()) { item("rooms") { DMono(Msg.plane_heading_rooms, dfaint, 11, Modifier.fillMaxWidth().padding(start = 12.dp, top = 12.dp, bottom = 4.dp)) }
-                items(DataClient.rooms, key = { "r:${it.id}" }) { r -> SidebarRow("#", r.name, onMachine(Msg.android_kind_room, r.mark), onLong = if (r.delete) ({ roomDelete = r }) else null) { openRoom(r) } } }
-        }
-        ConnOverlayPill(hub)
-        }
-        } // end !sectioned
-        // Delete bot (a long press on a bot the hub offers it for): asked first, then `bot.delete`
-        botDelete?.let { b -> BotDeleteDialog(b) { botDelete = null } }
-        // Delete room (a long press on a room the hub offers it for): asked first, then `room.delete`
-        roomDelete?.let { r ->
-            val del = rememberCoroutineScope()
-            AlertDialog(shape = dShapeDialog, onDismissRequest = { roomDelete = null }, title = { Text(streamed(Msg.native_bot_delete_ask(r.name))) },
-                confirmButton = { TextButton({ roomDelete = null; del.launch { runCatching { DataClient.roomDelete(r.id) } } }, Modifier.testTag("room.delete.yes")) { Text(Msg.rooms_delete, color = dcs.error) } },
-                dismissButton = { TextButton({ roomDelete = null }) { Text(Msg.common_cancel) } })
-        }
-        projMenu?.let { ProjectMenus(it, projSheet, { newSwarm = it }) { projSheet = false } }
-        newSwarm?.let { pr -> NewSwarmSheet(pr.id, { newSwarm = null }) { openSwarm(it) } }
-        secMenu?.let { SectionProjectMenu(it, { pid -> secNewSwarm = pid }) { secMenu = null } }
-        secNewSwarm?.let { pid -> NewSwarmSheet(pid, { secNewSwarm = null }) { openSwarm(it) } }
-        secRename?.let { SectionRename(it) { secRename = null } }
-        pickNew?.let { p -> ActionSheet(p.title, p.newOn, { it.label }, { it.displayLabel }, { pickNew = null }) { newThread(it.value) } }
-    }
-}
-
-@Composable
-private fun MenuHead(text: String) = DMono(text, dfaint, 11, Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 4.dp))
-/** The title menu's machines: which one's work the lists show, in the hub's own labels (none with no linked machine). */
-@Composable
-private fun MachineItems(dismiss: () -> Unit) {
-    val chips = DataClient.chips; if (chips.isEmpty()) return
-    MenuHead(Msg.machines_switch_show)
-    chips.forEach { c ->
-        DropdownMenuItem(
-            { Text(streamed(c.displayLabel), fontFamily = BpUi, color = if (c.away) dcs.onSurfaceVariant else dcs.onSurface, fontWeight = if (c.on) FontWeight.Medium else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            { dismiss(); DataClient.pickMachine(c.value) },
-            Modifier.testTag("home.machine.${c.value.ifEmpty { "all" }}"),
-            leadingIcon = { if (c.on) Icon(Icons.Default.Check, null, tint = dcs.primary, modifier = Modifier.size(16.dp)) else Spacer(Modifier.size(16.dp)) },
-            trailingIcon = {
-                // a hollow square with the word: not told by colour alone
-                if (c.away) Row(verticalAlignment = Alignment.CenterVertically) { Box(Modifier.size(7.dp).border(1.dp, dwarn)); Spacer(Modifier.width(6.dp)); DMono(Msg.fleet_offline, dwarn, 11) }
-                else if (c.value == "@here") DMono(Msg.machines_switch_this, dfaint, 11)
-            },
-        )
-    }
-    DLine()
-}
-/** The machine mark of a row: its short name, quiet; dimmer with "away" when that machine did not answer. */
-@Composable
-private fun MarkText(m: DMark?, tag: String = "") { if (m != null) { DMono(m.short + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag(tag)); Spacer(Modifier.width(6.dp)) } }
-
-@Composable
-internal fun ThreadRowPublic(t: DThread, onClick: () -> Unit) = ThreadRow(t, onClick)
-@Composable
-private fun TreeRow(r: ThreadGroups.Node, openSet: Set<String>, setOpen: (Set<String>) -> Unit, open: (String) -> Unit) {
-    val on = r.t.id in openSet
-    ThreadRow(r.t, { open(r.t.id) }, r.depth, r.kids, on) { setOpen(if (on) openSet - r.t.id else openSet + r.t.id) }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun ThreadRow(t: DThread, onClick: () -> Unit, depth: Int = 0, kids: Int = 0, open: Boolean = false, toggle: () -> Unit = {}) {
-    var menu by remember { mutableStateOf(false) }
-    ThreadMenus(t, menu, { menu = false })
-    // a subagent or subthread sits one step in under its parent; a parent's chevron (left of its dot, where the project's is) shows or hides its children
-    LaunchedEffect(t.id) { DataClient.prefetch(t.id) } // read ahead while it shows (the iOS app's onAppear)
-    Row(Modifier.fillMaxWidth()
-        // the finger going down reads it again: by the tap's end the thread is usually here (the person: the phone must be fast, 09-26, 11-05)
-        .pointerInput(t.id) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); DataClient.prefetch(t.id, touch = true) } }
-        .combinedClickable(onClick = onClick, onLongClick = { menu = true }).padding(start = (8 + 16 * depth.coerceAtMost(4)).dp, end = 12.dp).alpha(if (t.mark?.away == true) .5f else if (t.settled) .55f else 1f).testTag("row.${t.id}"), verticalAlignment = Alignment.Top) {
-        Box(Modifier.width(22.dp).height(36.dp).then(if (kids > 0) Modifier.clickable(onClick = toggle).testTag("row.kids.${t.id}") else Modifier), contentAlignment = Alignment.Center) {
-            if (kids > 0) Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, if (open) Msg.android_kids_hide(kids) else Msg.android_kids_show(kids), tint = dfaint, modifier = Modifier.size(16.dp))
-        }
-        Box(Modifier.padding(top = 14.dp)) { StatusDot(t) }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (t.pinned) { Icon(Icons.Default.PushPin, Msg.tools_pinned, tint = dcs.primary, modifier = Modifier.size(11.dp)); Spacer(Modifier.width(5.dp)) }
-                if (t.provider.isNotEmpty()) { ProviderMark(t.provider, 12.dp); Spacer(Modifier.width(6.dp)) }
-                Text(streamed(t.title.ifEmpty { Msg.thread_new }), color = dcs.onSurface, fontSize = 15.sp, fontFamily = BpUi, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            if (t.preview.isNotEmpty()) Text(streamed(t.preview.replace("**", "").replace("`", "")), color = dfaint, fontSize = 13.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        Spacer(Modifier.width(8.dp))
-        Row(Modifier.padding(top = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (kids > 0 && !open) { DMono("$kids", dfaint, 11, Modifier.testTag("row.kidcount.${t.id}")); Spacer(Modifier.width(6.dp)) }
-            if (t.waiting > 0) { DMono("${t.waiting}", dcs.error, 11, bold = true); Spacer(Modifier.width(6.dp)) }
-            MarkText(t.mark, "row.mark.${t.id}")
-            DMono(dAgo(t.updatedAt), dfaint)
-        }
-    }
-}
 
 // ---- thread
-// The thread's background work: a head that folds, its rows, and the Release, Cancel or Stop a row offers. Open while any is at work.
-@Composable
-private fun WorkPanel(id: String, w: DWork) {
-    var chosen by remember(id) { mutableStateOf<Boolean?>(null) }
-    val open = chosen ?: (w.live > 0)
-    Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("thread.work")) {
-        DMono(Msg.android_work_head(Tr.t(w.word)).uppercase(), dcs.onSurfaceVariant, 11, Modifier.fillMaxWidth().clickable { chosen = !open }.testTag("thread.work.head"))
-        val openSub = LocalOpenSub.current
-        if (open) w.rows.forEach { r ->
-            // a subagent's row opens its own view (feature subview)
-            val sub = r.key.isNotEmpty() && DataClient.has("subview")
-            Row(Modifier.fillMaxWidth().clickable(enabled = sub) { openSub(r.key) }.padding(top = 4.dp).testTag(if (sub) "thread.work.sub.${r.key}" else "thread.work.row"), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) { DMono(r.title, dcs.onSurface, 12); if (r.meta.isNotEmpty()) DMono(Tr.t(r.meta), dfaint, 11); DMono(Tr.t(r.doing.ifEmpty { "${r.kind} · ${r.state}" }), dfaint, 11) }
-                if (sub) { Icon(Icons.Default.ChevronRight, Msg.android_open, tint = dcs.primary, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)) }
-                if (r.label.isNotEmpty()) DBtn(Tr.t(r.label), false, modifier = Modifier.testTag("thread.work.${r.act}.${r.value}")) { if (r.act == "open-thread") DataClient.openLink("backplane://thread/${r.value}", id) else DataClient.workAct(id, r) }
-            }
-        }
-    }
-}
-
 // Who holds each lock, on the home list; a tap opens the holder's thread.
 @Composable
-private fun LocksStrip(open: (String) -> Unit) {
+internal fun LocksStrip(open: (String) -> Unit) {
     Column(Modifier.fillMaxWidth().background(dcs.surfaceContainerHigh).padding(horizontal = 12.dp, vertical = 6.dp).testTag("home.locks")) {
-        DMono(Msg.plane_heading_locks, dcs.onSurfaceVariant, 11)
+        DNote(Msg.plane_heading_locks, dcs.onSurfaceVariant, 11)
         DataClient.locks.forEach { l ->
             Row(Modifier.fillMaxWidth().clickable(enabled = l.thread.isNotEmpty()) { open(l.thread) }.padding(top = 3.dp).testTag("home.lock.${l.name}"), verticalAlignment = Alignment.CenterVertically) {
-                DMono(l.name, dcs.onSurface, 12); Spacer(Modifier.width(8.dp)); DMono(Tr.t(l.line), dfaint, 11, Modifier.weight(1f)); if (l.waiting > 0) DMono(Msg.android_lock_waiting(l.waiting), dfaint, 11)
+                DMono(l.name, dcs.onSurface, 12); Spacer(Modifier.width(8.dp)); DNote(Tr.t(l.line), dfaint, 11, Modifier.weight(1f)); if (l.waiting > 0) DNote(Msg.android_lock_waiting(l.waiting), dfaint, 11)
             }
         }
     }
@@ -1382,66 +813,13 @@ private fun planModeTint(pm: DPlanMode?): Color = when (pm?.phase) {
 }
 
 @Composable
-private fun StateStrip(t: DThread, hub: () -> Unit = {}) {
-    val pm = effectivePlanMode(t)
-    val offline = DataClient.conn == DataClient.Conn.OFFLINE && DataClient.restartText == null
-    val connecting = DataClient.conn == DataClient.Conn.CONNECTING && DataClient.restartText == null
-    Column(Modifier.background(dcs.surfaceVariant)) {
-        Row(Modifier.fillMaxWidth().height(32.dp).padding(start = 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            DMono(Msg.android_state_head, dfaint); Spacer(Modifier.width(8.dp)); StatusDot(t, 6); Spacer(Modifier.width(6.dp)); DMono(statusLabel(dStatusWord(t)), dcs.onSurface, modifier = Modifier.testTag("thread.state"))
-            if (pm != null && pm.isActive) {
-                val ptint = planModeTint(pm)
-                Spacer(Modifier.width(8.dp))
-                DMono(
-                    planPhaseLabel(pm),
-                    ptint,
-                    10,
-                    Modifier.border(BorderStroke(1.dp, ptint), CircleShape).padding(horizontal = 7.dp, vertical = 1.dp).testTag("thread.planmode"),
-                    bold = true,
-                )
-            }
-            Spacer(Modifier.weight(1f))
-            if (offline || connecting) {
-                Row(
-                    Modifier
-                        .padding(end = if (DataClient.has("actions")) 6.dp else 0.dp)
-                        .testTag(if (connecting) "conn.reconnecting" else "conn.strip"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    DDot(if (connecting) dwarn else dcs.error, 6)
-                    Spacer(Modifier.width(5.dp))
-                    DMono(
-                        if (connecting) Msg.mobile_conn_reconnecting else Msg.android_offline_word,
-                        dcs.onSurfaceVariant,
-                        10,
-                    )
-                    if (offline) {
-                        Spacer(Modifier.width(6.dp))
-                        DMono(Msg.android_hub, dcs.primary, 10, Modifier.testTag("conn.hub").clickable(onClick = hub).padding(horizontal = 4.dp, vertical = 4.dp), bold = true)
-                    }
-                }
-            }
-            if (DataClient.has("actions")) {
-                StripCell(if (t.pinned) Msg.menu_unpin else Msg.menu_pin, t.pinned) { DataClient.threadAct(t.id, if (t.pinned) "unpin" else "pin") }
-                StripCell(if (t.settled) Msg.android_unsettle else Msg.menu_settle, t.settled) { DataClient.threadAct(t.id, if (t.settled) "unsettle" else "settle") }
-            }
-        }
-        DLine()
-    }
-}
-@Composable private fun StripCell(label: String, on: Boolean, run: () -> Unit) {
-    Box(Modifier.width(1.dp).fillMaxHeight().background(dcs.outlineVariant))
-    Box(Modifier.fillMaxHeight().clickable(onClick = run).padding(horizontal = 10.dp), contentAlignment = Alignment.Center) { DMono(label, if (on) dcs.primary else dcs.onSurfaceVariant) }
-}
-
-@Composable
 private fun ThreadScreen(id: String, viewer: () -> Unit, hub: () -> Unit, go: (String) -> Unit, settings: () -> Unit, openProject: (DSecRow) -> Unit = {}, back: () -> Unit) {
     // the chat's own terminal (feature termChat): a project thread's in its folder, a bot's chat (the uberbot's too) in the home folder
     val ct = rememberChatTerm(RunInTerminal.threadKey(id))
     var browsing by rememberSaveable(id, DataClient.usingKey) { mutableStateOf(false) }
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
     // Keep the list and draft mounted. The activity already applies safe and keyboard insets.
-    Box(Modifier.fillMaxSize()) {
+    KitPage { Box(Modifier.fillMaxSize().background(Kit.ground)) {
         Box(if (browsing) Modifier.clearAndSetSemantics {} else Modifier) {
             CompositionLocalProvider(LocalChatTerm provides ct) {
                 ThreadBody(id, viewer, hub, go, settings, openProject, back, ct) {
@@ -1454,7 +832,16 @@ private fun ThreadScreen(id: String, viewer: () -> Unit, hub: () -> Unit, go: (S
             BackHandler { browsing = false }
             Surface(Modifier.fillMaxSize()) { BrowserTab(thread, { browsing = false }, true) }
         }
-    }
+    } }
+}
+
+/** Where the reader was in one thread, scrolled up, while a page opened over it is on screen. In memory only: leaving the thread forgets it. */
+internal class ReadingPlace {
+    private var thread = ""
+    private var at: ScrollAnchor? = null
+    fun leave(id: String, place: ScrollAnchor?) { thread = id; at = place }
+    fun keepFor(id: String?) { if (id != thread) { thread = ""; at = null } }
+    fun of(id: String): ScrollAnchor? = at.takeIf { id == thread }
 }
 
 internal object ThreadScroll {
@@ -1501,6 +888,39 @@ private class OlderPlaced(val keys: List<Any>, val extra: Int, val cursor: Strin
 
 private data class OlderRunway(val settled: Boolean, val inside: Boolean, val underfilled: Boolean, val ready: Boolean, val cursor: String?, val drag: Int)
 
+/** The room changed (a fold, a rotation, the keyboard): a reader at the end is at it in the same frame. A list by itself keeps its top row where it was. */
+private fun Modifier.keepsEnd(state: androidx.compose.foundation.lazy.LazyListState, following: () -> Boolean, items: () -> Int): Modifier = composed {
+    val room = remember(state) { longArrayOf(-1) }
+    layout { list, space ->
+        val now = space.maxWidth.toLong() shl 32 or space.maxHeight.toLong()
+        if (room[0] != now) {
+            androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                if (room[0] >= 0 && items() > 0 && ThreadScroll.canFollowTail(following(), state.isScrollInProgress)) state.requestScrollToItem(items() - 1, Int.MAX_VALUE)
+            }
+            room[0] = now
+        }
+        val placed = list.measure(space)
+        layout(placed.width, placed.height) { placed.place(0, 0) }
+    }
+}
+
+/** Debug builds say how far from its end a thread opened, for scripts/mobile/android-open-at-end.py. [from] counts from the thread's first frame. */
+private suspend fun logDistanceFromEnd(id: String, state: androidx.compose.foundation.lazy.LazyListState) {
+    val from = withFrameMillis { it }; var worst = 0; var first = -1; var next = 0
+    val marks = longArrayOf(500, 1000, 3000, 10000)
+    while (next < marks.size) {
+        val t = withFrameMillis { it } - from
+        val info = state.layoutInfo; val last = info.visibleItemsInfo.lastOrNull()
+        if (last != null) {
+            // items under the last one on screen have no measured height: each counts as a screen
+            val gap = (last.offset + last.size - info.viewportEndOffset + info.afterContentPadding).coerceAtLeast(0) + (info.totalItemsCount - 1 - last.index) * info.viewportSize.height
+            if (first < 0) first = gap
+            worst = maxOf(worst, gap)
+            if (t >= marks[next]) { android.util.Log.i("bp-end", "thread=$id t=${marks[next]} gap=$gap first=$first worst=$worst items=${info.totalItemsCount}"); next++ }
+        } else if (t >= marks[next]) next++
+    }
+}
+
 /** Older pages load unseen. This says so only when one is slow, and offers Retry only when one failed. Over the rows, not one of them, so it moves nothing. */
 @Composable
 private fun OlderNotice(id: String, modifier: Modifier) {
@@ -1539,23 +959,32 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     val shownFolds = remember(id) { HashSet<String>() }
     val rowKeys = remember(rows) { DataFold.keys(rows, shownFolds) }
     val paras = DataClient.paras(id) // the reply being written, as far as it is
-    val initialAnchor = remember(id) { DataClient.scrollAnchor(id) }
-    val initialPos = remember(id) {
-        SnapshotCache.resolveScrollAnchorIndex(initialAnchor, rows)
-            ?: ((rows.size - 1).coerceAtLeast(0) to 0)
+    val itemCount = rowKeys.size + paras.size + (if (list.isEmpty() && paras.isEmpty() && DataClient.listsLoaded) 1 else 0) + (if (thread?.state == "working") 1 else 0)
+    // Opens at the end of the newest item, in its first frame. Only Back from a page over this thread finds the reader where they were.
+    val place = remember(id) { DataClient.readingPlace.of(id) }
+    val returning = remember(id) { SnapshotCache.resolveScrollAnchorIndex(place, rows) }
+    val state = remember(id) {
+        val (index, offset) = returning ?: ((itemCount - 1).coerceAtLeast(0) to Int.MAX_VALUE)
+        androidx.compose.foundation.lazy.LazyListState(index, offset)
     }
-    val state = rememberLazyListState(
-        initialFirstVisibleItemIndex = initialPos.first.coerceAtLeast(0),
-        initialFirstVisibleItemScrollOffset = initialPos.second.coerceAtLeast(0),
-    )
     if (rows.isNotEmpty()) {
         SideEffect { DataClient.markFirstCachedPaint("thread:$id", rows.size) }
     }
     // the reader's place: the list follows the newest row only while they are at the end of it
-    val follow = remember(id) { mutableStateOf(initialAnchor?.stick ?: true) }
+    val follow = remember(id) { mutableStateOf(returning == null) }
     var stick by follow
-    var anchoredEntryId by remember(id) { mutableStateOf(initialAnchor?.entryId ?: "") }
-    var anchoredOffsetPx by remember(id) { mutableStateOf(initialAnchor?.offsetPx ?: 0) }
+    val opened = remember(id) { DataClient.newest }
+    LaunchedEffect(state, DataClient.newest) { if (DataClient.newest != opened) { state.jumpToLatest { state.chatEnd() }; stick = true } }
+    // what comes in shows in the frame it comes in, the first rows too: the list is at its end before it is measured, not a frame later
+    val laidOut = remember(id) { arrayOf<Any?>(rows, paras, itemCount) }
+    SideEffect {
+        if (laidOut[0] !== rows || laidOut[1] != paras || laidOut[2] != itemCount) {
+            laidOut[0] = rows; laidOut[1] = paras; laidOut[2] = itemCount
+            if (itemCount > 0 && ThreadScroll.canFollowTail(stick, state.isScrollInProgress)) state.requestScrollToItem(itemCount - 1, Int.MAX_VALUE)
+        }
+    }
+    var anchoredEntryId by remember(id) { mutableStateOf(place?.entryId ?: "") }
+    var anchoredOffsetPx by remember(id) { mutableStateOf(place?.offsetPx ?: 0) }
     val latestRows by rememberUpdatedState(rows)
     LaunchedEffect(state, id) {
         // During motion observe only edge transitions. Reading the pixel
@@ -1569,7 +998,6 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     if (entryId.isNotEmpty()) {
                         anchoredEntryId = entryId
                         anchoredOffsetPx = state.firstVisibleItemScrollOffset
-                        DataClient.updateScrollAnchor(id, entryId, anchoredOffsetPx, stick)
                     } else anchoredEntryId = "" // reading the unfinished reply: its message takes its place in the list, nothing to go back to
                 }
             }
@@ -1577,9 +1005,11 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     DisposableEffect(id) {
         onDispose {
             val entryId = SnapshotCache.captureAnchorEntryId(state.firstVisibleItemIndex, latestRows).ifEmpty { anchoredEntryId }
-            if (entryId.isNotEmpty()) DataClient.updateScrollAnchor(id, entryId, state.firstVisibleItemScrollOffset, stick)
+            DataClient.readingPlace.leave(id, if (stick || entryId.isEmpty()) null else ScrollAnchor(entryId, state.firstVisibleItemScrollOffset))
         }
     }
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    if (BuildConfig.DEBUG) LaunchedEffect(state, id, owner) { owner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) { logDistanceFromEnd(id, state) } }
     // older pages load as the reader nears the top (matching Web & GPUI); each drag may load on
     var drags by remember(id) { mutableIntStateOf(0) }
     LaunchedEffect(state, id) {
@@ -1588,7 +1018,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         // TalkBack and a keyboard scroll with no finger down; the app's own moves (scrollToItem) are jumps, not scrolls back
         snapshotFlow { state.isScrollInProgress && state.lastScrolledBackward }.collect { if (it && !held) drags++ }
     }
-    val placed by rememberUpdatedState(OlderPlaced(rowKeys, paras.size + (if (list.isEmpty() && paras.isEmpty() && DataClient.listsLoaded) 1 else 0) + (if (thread?.state == "working") 1 else 0), DataClient.older[id]))
+    val placed by rememberUpdatedState(OlderPlaced(rowKeys, itemCount - rowKeys.size, DataClient.older[id]))
     LaunchedEffect(state, id) {
         val gate = OlderGate(); val fill = OlderGate(maxChain = 5)
         fun look(): OlderRunway {
@@ -1615,7 +1045,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     // preserve scroll anchor by stable entry ID + pixel offset whenever rows change (older prepend OR reconnect delta) while scrolled up
     LaunchedEffect(rows.firstOrNull()?.id, rows.size) {
         if (ThreadScroll.canRestore(stick, state.isScrollInProgress, anchoredEntryId)) {
-            val resolved = SnapshotCache.resolveScrollAnchorIndex(ScrollAnchor(anchoredEntryId, anchoredOffsetPx, stick = false), rows)
+            val resolved = SnapshotCache.resolveScrollAnchorIndex(ScrollAnchor(anchoredEntryId, anchoredOffsetPx), rows)
             if (resolved != null && (state.firstVisibleItemIndex != resolved.first || state.firstVisibleItemScrollOffset != resolved.second)) {
                 state.scrollToItem(resolved.first, resolved.second)
             }
@@ -1693,6 +1123,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         }
     }
     var usageOpen by remember(id) { mutableStateOf(false) }
+    val sandboxOpen = remember(id) { mutableStateOf(false) }
     thread?.let { t ->
         ThreadMenus(
             t,
@@ -1703,6 +1134,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             buy?.label?.let { it to startBuy },
             opened = { go(it) },
             onUsage = { usageOpen = true },
+            terminal = chatTerm?.let { c -> { c.open() } },
+            sandbox = if (DataClient.has("sandbox")) ({ sandboxOpen.value = true }) else null,
         )
         if (models) PickerSheet(t.id, DNewThreadChoice(), {}) { models = false }
     }
@@ -1880,8 +1313,18 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
     val planActive = planMode?.isActive == true
     val planTint = planModeTint(planMode)
     val planPrimary = planMode?.phase in setOf("armed", "planning", "pending")
-    var planMenu by remember { mutableStateOf(false) }
     val findActive = finding && DataClient.has("find")
+    fun setPlan(to: PlanModeTarget) { scope.launch { runCatching { DataClient.setPlanMode(id, to) } } }
+    val work = DataClient.work[id]?.takeIf { it.rows.isNotEmpty() }
+    val trayLine = TrayLine.of(queue, work)
+    var trayOpen by remember(id) { mutableStateOf(false) }
+    // Opened from the plus with nothing in it, it says so.
+    if (trayOpen) TraySheet({ trayOpen = false }) {
+        // A remote send may label the recipient with the machine's name. The bot directory identifies the bot by this exact thread.
+        if (queue.isNotEmpty()) QueueStrip(id, queue, DataClient.bots.firstOrNull { it.thread == id }?.name)
+        work?.let { TrayWork(id, it) }
+        if (queue.isEmpty() && work == null) DText(Msg.native_plane_waiting, dcs.onSurfaceVariant, 14, Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+    }
     Column(Modifier.fillMaxSize()) {
         DBar(
             thread?.title ?: "",
@@ -1890,11 +1333,12 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             onSubtitleClick = ofBot?.let { b -> { go(b.thread) } } ?: projTarget?.let { target -> { openProject(target.toSecRow()) } },
             subtitleTag = "thread.project",
             showDivider = chrome.showBarDivider,
+            status = if (chrome.tightIme) null else thread?.let { t -> { ThreadHeadStatus(t, if (planActive && planMode != null) planPhaseLabel(planMode) else "", planTint, hub) } },
         ) {
-            // Buy it when there is something to buy; the thread's menu; the viewers in the corner (the person's order, 11-04)
-            ChatTermButton(chatTerm)
+            // Buy it when there is something to buy; the thread's menu; the viewers in the corner (the person's order, 11-04).
+            // The terminal is in the menu: five buttons left a title 14 letters.
             buy?.let { b -> IconButton(onClick = startBuy, enabled = !buying, modifier = Modifier.testTag("thread.buy")) { Icon(Icons.Default.ShoppingCart, Tr.t(b.label), tint = dcs.primary) } }
-            thread?.let { SandboxBadge(it.id, it.status) }
+            thread?.let { SandboxBadge(it.id, it.status, sandboxOpen) }
             if (thread != null && DataClient.has("actions")) IconButton(onClick = { menu = true }, modifier = Modifier.testTag("thread.more")) { Icon(Icons.Default.MoreVert, Msg.native_thread_menu, tint = dcs.onSurfaceVariant) }
             if (thread != null && DataClient.has("viewers")) IconButton(onClick = viewer, modifier = Modifier.testTag("thread.viewer")) { Icon(Icons.Default.Dashboard, Msg.thread_viewer, tint = dcs.onSurfaceVariant) }
         }
@@ -1904,10 +1348,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         Column(Modifier.weight(1f).fillMaxWidth()) {
             // Defer optional prompts on short landscape viewports and while typing so the composer stays reachable; fold the state strip and usage meter while the keyboard is up.
             ConnBanner(hub, settings, showOffers = chrome.showOffers)
-            if (!chrome.compactIme) thread?.let { StateStrip(it, hub) }
-            thread?.mark?.let { m -> DMono(Msg.android_machine_on(m.name) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp).testTag("thread.machine")) }
-            if (!chrome.compactIme) {
-                DataClient.work[id]?.takeIf { it.rows.isNotEmpty() }?.let { WorkPanel(id, it) }
+            // With the keyboard up the chat has the room: what is not about the message being written waits until it is away.
+            if (!imeUp) {
                 if (DataClient.has("tasks")) DataClient.bots.firstOrNull { it.thread == id }?.let { bot ->
                     key(DataClient.usingKey, bot.id) { BotTasksPanel(bot.id, thread?.state) }
                 }
@@ -1917,7 +1359,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             // Keep a pending question near the composer when the conversation is shorter than the pane.
             val openQuestion = list.lastOrNull()?.ask?.let { it.open && it.kind == "input" } == true
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                LazyColumn(Modifier.fillMaxSize().testTag("thread.list"), state = state,
+                LazyColumn(Modifier.fillMaxSize().keepsEnd(state, { stick }, { itemCount }).testTag("thread.list"), state = state,
                     contentPadding = PaddingValues(vertical = 8.dp),
                     verticalArrangement = if (openQuestion) Arrangement.Bottom else Arrangement.Top) {
                     items(rows.size, key = { rowKeys[it] }, contentType = { rows[it] is DRow.Fold }) { i ->
@@ -1939,19 +1381,12 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                         }
                     }
                     items(paras.size, key = { "para:" + paras[it].id }, contentType = { "para" }) { ParaRow(id, paras[it]) }
-                    if (list.isEmpty() && paras.isEmpty() && DataClient.listsLoaded) item("empty") { DMono(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
+                    if (list.isEmpty() && paras.isEmpty() && DataClient.listsLoaded) item("empty") { DNote(Msg.android_thread_empty, dcs.onSurfaceVariant, 13, Modifier.padding(14.dp)) }
                     if (thread?.state == "working") item("working") { WorkingRow() }
                 }
                 OlderNotice(id, Modifier.align(Alignment.TopCenter))
-            }
-            if (!chrome.compactIme) ChatFooter(id, state, list, "thread", follow) { it.id }
-            // No meter has a row: with the keyboard away the context fills this line. The words are in the menu's Usage & Models.
-            if (!chrome.tightIme) Box {
-                DLine()
-                thread?.ctxPct?.takeIf { it >= 0 && !imeUp }?.let { pct ->
-                    val tone = if (pct >= 85) dcs.error else if (pct >= 60 || thread.memory?.state == "held") dwarn else dcs.primary
-                    Box(Modifier.fillMaxWidth(pct.coerceIn(0, 100) / 100f).height(1.dp).background(tone).testTag("thread.ctx"))
-                }
+                // over the rows, not under them: it takes no room from the chat
+                Box(Modifier.align(Alignment.BottomCenter)) { ChatFooter(id, state, list, "thread", follow) { it.id } }
             }
             if (chrome.showSecondaryComposerChrome) {
                 if (!id.contains('~')) NoProviderBanner { DataClient.openAccounts = true }
@@ -1965,11 +1400,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 if (showCommandMenu) commandMenu?.let { CommandBar(it, selectedCommand) { i -> pickCommand(i) } }
                 if (showCommandMenu && commandMenu?.mentions != false) MentionPopup(field, id) { DataClient.setField(id, it, typed = false) }
                 DataClient.btw[id]?.let { b -> BtwCard(b) { DataClient.closeBtw(id) } }
-                if (queue.isNotEmpty()) {
-                    // A remote send may label the recipient with the machine's name. The bot directory identifies the bot by this exact thread.
-                    val recipient = DataClient.bots.firstOrNull { it.thread == id }?.name
-                    QueueStrip(id, queue, recipient)
-                }
+                trayLine?.let { TrayLineRow(id, it, queue) { trayOpen = true } }
             }
             if ((box != null || asked != null) && !chrome.modalSecretEditor) {
                 SecretBox(id, box ?: asked?.name ?: "", asked?.takeIf { box == null || it.name == box }, { box = null })
@@ -1977,22 +1408,21 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             if (chrome.showSecondaryComposerChrome) {
                 if (chrome.modalSecretEditor && asked != null && dismissedAsk && box == null) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DMono(Msg.android_secret_named(asked.name), dcs.onSurface, 12, Modifier.weight(1f), lines = 1)
+                        DNote(Msg.android_secret_named(asked.name), dcs.onSurface, 12, Modifier.weight(1f), lines = 1)
                         DBtn(Msg.android_open, true, true, Modifier.testTag("thread.secret.reopen"), small = true) { dismissedAsk = false }
                     }
                 }
-                val hasSecondary = notice.isNotEmpty() || existing != null || thread?.mark != null ||
+                val hasSecondary = notice.isNotEmpty() || existing != null ||
                     DataClient.sendError[id] != null || (!DataClient.streamer && LocalEditorNotices.current.currentSnackbarData != null) ||
                     pending.isNotEmpty() || pendingFiles.isNotEmpty() || uploading.isNotEmpty() ||
                     (dictate && !voiceFixDialogOpen) ||
                     DataClient.replying[id] != null || (planMode != null && planActive) || showSuggestion
                 if (hasSecondary) {
                     Column(Modifier.fillMaxWidth().padding(start = 12.dp, top = 8.dp, end = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (notice.isNotEmpty()) DMono(Tr.t(notice), dwarn, 12)
+                        if (notice.isNotEmpty()) DNote(Tr.t(notice), dwarn, 12)
                         existing?.let { (dir, original) -> DBtn(Msg.android_hub_cmd_project_existing, false, true, Modifier.testTag("thread.project.existing")) { scope.launch { try { DataClient.addProject(dir); existing = null; notice = ""; if (DataClient.field(id).text == original) put("") } catch (e: Exception) { notice = e.message ?: Msg.android_failed_generic } } } }
-                        thread?.mark?.let { m -> DMono(SidebarText.machineLine(m.runs) + if (m.away) " · " + Msg.android_away else "", dfaint, 11, Modifier.testTag("thread.runs")) }
                         DataClient.sendError[id]?.let {
-                            DMono(Tr.t(it), dcs.error, 12, Modifier.testTag("thread.refused"))
+                            DNote(Tr.t(it), dcs.error, 12, Modifier.testTag("thread.refused"))
                             if (DNoProvider.isSendError(it)) DBtn(Msg.provider_notice_button, false, true, Modifier.testTag("thread.refused.accounts")) { DataClient.openAccounts = true }
                         }
                         val messages = LocalEditorNotices.current
@@ -2003,11 +1433,11 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                                 if (VideoMedia.isVideoName(f.name)) VideoChip(f, Modifier.testTag("thread.pending.video")) { pendingFiles.remove(f) }
                                 else FileChip(f.name, Modifier.testTag("thread.pending.file")) { pendingFiles.remove(f) }
                             }
-                            if (uploading.isNotEmpty()) DMono(Msg.gpui_attach_uploading(uploading), dfaint, 12, Modifier.testTag("thread.pending.uploading"))
+                            if (uploading.isNotEmpty()) DNote(Msg.gpui_attach_uploading(uploading), dfaint, 12, Modifier.testTag("thread.pending.uploading"))
                         }
                         if (dictate && chrome.modalSecretEditor && voiceFixing && dismissedVoiceFix) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                DMono(Tr.t(voiceAskKey), dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 1)
+                                DNote(Tr.t(voiceAskKey), dcs.onSurfaceVariant, 12, Modifier.weight(1f), lines = 1)
                                 DBtn(Msg.android_open, true, true, Modifier.testTag("voice.fix.reopen"), small = true) { dismissedVoiceFix = false }
                             }
                         } else if (dictate && !voiceFixDialogOpen) VoiceStrip(id)
@@ -2020,10 +1450,10 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Box(Modifier.width(2.dp).height(14.dp).background(planTint))
-                                DMono(planBannerText(planMode), planTint, 10, Modifier.weight(1f), lines = 2)
+                                DNote(planBannerText(planMode), planTint, 10, Modifier.weight(1f), lines = 2)
                                 if (planMode.phase == "armed" || planMode.phase == "planning") {
                                     val isOnce = planMode.scope == "once"
-                                    DMono(
+                                    DNote(
                                         if (isOnce) Msg.gpui_planmode_scope_always else Msg.gpui_planmode_scope_once,
                                         planTint,
                                         10,
@@ -2032,7 +1462,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                                         }.padding(horizontal = 6.dp, vertical = 2.dp),
                                         bold = true,
                                     )
-                                    DMono(
+                                    DNote(
                                         Msg.settings_lang_off,
                                         dcs.onSurfaceVariant,
                                         10,
@@ -2057,9 +1487,9 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                 verticalArrangement = Arrangement.spacedBy(if (chrome.compactIme) 4.dp else 8.dp),
             ) {
                 val blank = draft.isBlank() && pending.isEmpty() && pendingFiles.isEmpty()
-            val sendOrStop: @Composable (Modifier) -> Unit = { btnMod ->
-                if (running && blank) DBtn(Msg.composer_stop, false, modifier = btnMod.testTag("thread.stop"), danger = true) { DataClient.interrupt(id) }
-                else DBtn(word?.label?.let(Tr::t) ?: (if (planPrimary) Msg.gpui_mgmt_plan_tab else Msg.composer_send), true, !blank && uploading.isEmpty() && !DataClient.hasActiveUploads(id), btnMod.testTag("thread.send")) {
+            val sendButton: @Composable () -> Unit = {
+                val ready = uploading.isEmpty() && !DataClient.hasActiveUploads(id)
+                val press: () -> Unit = {
                     notice = ""; existing = null
                     // sent: the keyboard goes away, so the reply has the screen (a tap on the box brings it back)
                     // (focus first: the keyboard's word in progress is committed before the box empties, never after it)
@@ -2079,74 +1509,55 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
                     }
                     else runCommand()
                 }
+                // a command and a plan say what the press does; a message needs only the arrow
+                val says = word?.label?.let(Tr::t) ?: if (planPrimary) Msg.gpui_mgmt_plan_tab else ""
+                if (says.isNotEmpty()) DBtn(says, true, ready, Modifier.padding(vertical = 2.dp).testTag("thread.send"), onClick = press)
+                else ComposerDot(Icons.Default.ArrowUpward, Msg.composer_send, "thread.send", fill = if (ready) dcs.primary else dcs.surfaceContainerHigh, tint = if (ready) dcs.onPrimary else dfaint, enabled = ready, press = press)
             }
-            // Keep ComposerField at one composition site across IME transitions so focus never drops when compact landscape inlines Send/Stop.
+            // One composition site for ComposerField in every state (keyboard, landscape, a turn running), so focus never drops.
             // Focusing the composer closes FindBar so reopening the keyboard never unmounts the newly focused composer.
             val voiceView = if (dictate) DataVoice.views[id] else null
             val voiceCounting = dictate && DataVoice.countdown == id
             val voicePending = if (dictate) DataVoice.pending?.takeIf { it.tid == id } else null
             val voiceRecording = dictate && voiceView?.optBoolean("on") == true
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            val favorites = rememberFavoriteMenu(id, { models = true }, { notice = it })
+            val press48 = Modifier.padding(vertical = 2.dp).sizeIn(minWidth = 48.dp, minHeight = 44.dp)
+            if (!chrome.compactIme && dictate && (DataVoice.always || DataVoice.alwaysWanted)) AlwaysPill()
+            // the limit is used up: the whole chip, which says when it comes back
+            if (!chrome.compactIme && thread != null && thread.chipResetAt > 0) ModelChip(thread.chip, "thread.model.reset", Modifier.fillMaxWidth(), provider = thread.provider, resetAt = thread.chipResetAt) { models = true }
+            var typing by remember(id) { mutableStateOf(false) }
+            ComposerShell(if (planActive) planTint else Color.Unspecified, typing) {
+                ComposerPlus(photoTools, { pickFile.launch(arrayOf("*/*")) }, planMode.takeIf { DataClient.has("plan") }, { to -> setPlan(to) }) { focus.clearFocus(); trayOpen = true }
+                if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) ModelRing(thread, favorites) { models = true }
+                val model = if (id.contains('~')) "" else chipModelName(thread?.chip.orEmpty(), thread?.model.orEmpty())
                 ComposerField(
                     id,
                     field,
                     { DataClient.setField(id, it) },
-                    if (id.contains('~')) Msg.native_bot_message else Msg.android_composer_hint,
+                    if (model.isEmpty()) Msg.native_bot_message else Msg.conversation_message_model(model),
                     Modifier.weight(1f).then(commandKeys).focusRequester(replyBox).onFocusChanged {
+                        typing = it.isFocused
                         if (it.isFocused && finding) { finding = false; jumping?.cancel(); found = "" }
                     }.testTag("thread.composer"),
                     chrome.threadComposerMaxLines,
-                    if (planActive) planTint else dcs.primary,
+                    bare = true,
                 )
-                if (chrome.inlineComposer) {
-                    if (voiceCounting) {
-                        DBtn(Msg.voice_eot_hold, true, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).height(48.dp).testTag("voice.hold")) { DataVoice.hold() }
-                    } else if (voicePending != null) {
-                        DBtn(Msg.voice_cmd_undo, true, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).height(48.dp).testTag("voice.undo")) { DataVoice.undo() }
-                    }
+                if (chrome.compactIme) {
+                    // the voice strip has no room here: its buttons stand beside the draft
+                    if (voiceCounting) DBtn(Msg.voice_eot_hold, true, modifier = press48.testTag("voice.hold")) { DataVoice.hold() }
+                    else if (voicePending != null) DBtn(Msg.voice_cmd_undo, true, modifier = press48.testTag("voice.undo")) { DataVoice.undo() }
                     if (voiceRecording) {
                         val stopLabel = voiceView?.optString("stop")?.takeIf { it.isNotEmpty() }?.let(Tr::t) ?: Msg.composer_stop
-                        DBtn(stopLabel, false, modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).height(48.dp).testTag("voice.stop"), danger = true) { DataVoice.stop(id) }
+                        DBtn(stopLabel, false, modifier = press48.testTag("voice.stop"), danger = true) { DataVoice.stop(id) }
                     }
-                    sendOrStop(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).height(48.dp))
                 }
-            }
-            if (!chrome.inlineComposer) {
-                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (thread != null && (DataClient.has("picker") || thread.chip.isNotEmpty())) ModelChip(thread.chip.ifEmpty { "${thread.provider} / ${thread.model.ifEmpty { Msg.common_default }}" }, "thread.model", Modifier.weight(1f), provider = thread.provider, resetAt = thread.chipResetAt, favorites = rememberFavoriteMenu(id, { models = true }, { notice = it })) { models = true } else Spacer(Modifier.weight(1f))
-                    if (DataClient.has("plan") && planMode != null) {
-                        val pcol = if (planActive) planTint else dcs.onSurfaceVariant
-                        Box(
-                            Modifier.height(40.dp).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, if (planActive) planTint else dcs.outlineVariant), dShape)
-                                .combinedClickable(
-                                    onClick = {
-                                        val nxt = nextPlanModeCycle(planMode)
-                                        scope.launch { runCatching { DataClient.setPlanMode(id, nxt) } }
-                                    },
-                                    onLongClick = { planMenu = true },
-                                )
-                                .padding(horizontal = 8.dp).testTag("thread.plan.toggle"),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Icon(Icons.Default.Checklist, Msg.gpui_planmode_tip, tint = pcol, modifier = Modifier.size(16.dp))
-                                DMono(if (planActive) planPhaseLabel(planMode) else Msg.gpui_mgmt_plan_tab, pcol, 10, bold = planActive)
-                            }
-                            DropdownMenu(planMenu, { planMenu = false }) {
-                                DropdownMenuItem({ Text(Msg.settings_lang_off, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.OFF) } } })
-                                DropdownMenuItem({ Text(Msg.gpui_planmode_scope_once, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.ONCE) } } })
-                                DropdownMenuItem({ Text(Msg.gpui_planmode_scope_always, fontFamily = BpUi) }, { planMenu = false; scope.launch { runCatching { DataClient.setPlanMode(id, PlanModeTarget.ALWAYS) } } })
-                            }
-                        }
-                    }
-                    PhotoToolsButtons(photoTools) { close -> DropdownMenuItem({ Text(Msg.android_attach_file, fontFamily = BpUi) }, { close(); pickFile.launch(arrayOf("*/*")) }, Modifier.testTag("thread.attach.file"), leadingIcon = { Icon(Icons.Default.Description, null) }) }
-                    if (dictate && (DataVoice.always || DataVoice.alwaysWanted)) AlwaysPill()
-                    if (dictate) MicChip(DataVoice.on(id), held = { begins -> DataVoice.held(id, begins) { if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id) else micAsk.launch(android.Manifest.permission.RECORD_AUDIO) } }) {
-                        if (DataVoice.on(id) || androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id)
-                        else micAsk.launch(android.Manifest.permission.RECORD_AUDIO)
-                    }
-                    sendOrStop(Modifier.height(40.dp))
+                // the mic gives its place to Send once there is a draft, but not while it listens: a second tap is how it stops
+                if (dictate && (blank || DataVoice.on(id)) && !(chrome.compactIme && voiceRecording)) MicChip(DataVoice.on(id), held = { begins -> DataVoice.held(id, begins) { if (androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id) else micAsk.launch(android.Manifest.permission.RECORD_AUDIO) } }, bare = true) {
+                    if (DataVoice.on(id) || androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) DataVoice.press(id)
+                    else micAsk.launch(android.Manifest.permission.RECORD_AUDIO)
                 }
+                if (running) ComposerDot(Icons.Default.Stop, Msg.composer_stop, "thread.stop", fill = dcs.surfaceContainerHigh, tint = dcs.error) { DataClient.interrupt(id) }
+                if (!blank) sendButton()
             }
             }
         }
@@ -2159,7 +1570,7 @@ private fun FoldCollapse(target: String, close: () -> Unit) {
         .testTag("collapse.$target"), verticalAlignment = Alignment.CenterVertically) {
         Icon(Icons.Default.ExpandLess, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(15.dp))
         Spacer(Modifier.width(8.dp))
-        DMono(Msg.gpui_c_term_collapse, dcs.onSurfaceVariant, 12)
+        DNote(Msg.gpui_c_term_collapse, dcs.onSurfaceVariant, 12)
     }
 }
 
@@ -2168,9 +1579,10 @@ private fun FoldCollapse(target: String, close: () -> Unit) {
 private fun FoldRow(tid: String, f: DFold, openRuns: Set<String>, reveal: (Int) -> Unit, toggle: (String) -> Unit) {
     val open = f.id in openRuns
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 3.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 36.dp).clip(dShapeCard).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).clickable { toggle(f.id) }.padding(horizontal = 8.dp).testTag("fold.${f.id}"), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, if (open) Msg.common_hide else Msg.common_show, tint = dcs.onSurfaceVariant, modifier = Modifier.size(15.dp)); Spacer(Modifier.width(8.dp))
-            DMono(Tr.t(f.label), dcs.onSurfaceVariant, 12)
+        Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(dShape).clickable { toggle(f.id) }.padding(horizontal = 4.dp).testTag("fold.${f.id}"), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Layers, null, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(8.dp))
+            Text(streamed(Tr.t(f.label)), Modifier.weight(1f, fill = false), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis); Spacer(Modifier.width(4.dp))
+            Icon(if (open) Icons.Default.ExpandMore else Icons.Default.ChevronRight, if (open) Msg.common_hide else Msg.common_show, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp))
         }
         if (open) {
             f.items.forEach { e ->
@@ -2230,7 +1642,7 @@ private fun ToolRow(e: DEntry, reveal: () -> Unit) {
             if (LocalEditorThread.current.isNotEmpty() && name.lowercase() in setOf("edit","read","write","read_file","write_file") && what.isNotBlank() && !what.contains('\n')) {
                 EditorMenu(LocalEditorThread.current, what, link = true)
             }
-            if (sub != null) { Spacer(Modifier.width(8.dp)); DMono(Msg.android_open, dcs.primary, 12); Icon(Icons.Default.ChevronRight, null, tint = dcs.primary, modifier = Modifier.size(14.dp)) }
+            if (sub != null) { Spacer(Modifier.width(8.dp)); DNote(Msg.android_open, dcs.primary, 12); Icon(Icons.Default.ChevronRight, null, tint = dcs.primary, modifier = Modifier.size(14.dp)) }
         }
         if (whole && DataFold.detailLines(what) >= 8) {
             Box(Modifier.padding(start = 14.dp)) { FoldCollapse("tool:${e.id}") { whole = false; reveal() } }
@@ -2281,7 +1693,7 @@ private fun WorkingRow() {
 private fun BtwCard(b: DataClient.Btw, close: () -> Unit) {
     Column(Modifier.fillMaxWidth().background(dcs.surfaceVariant).padding(horizontal = 12.dp, vertical = 8.dp).testTag("thread.btw")) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            DMono(Msg.native_composer_btw(b.q), modifier = Modifier.weight(1f))
+            DNote(Msg.native_composer_btw(b.q), modifier = Modifier.weight(1f))
             IconButton(onClick = close, modifier = Modifier.testTag("thread.btw.close")) { Icon(Icons.Default.Close, Msg.common_close, tint = dcs.onSurfaceVariant) }
         }
         Text(streamed(b.a), color = dcs.onSurface, fontSize = 13.sp, modifier = Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState()))
@@ -2299,14 +1711,14 @@ private fun SecretBox(tid: String, name0: String, asked: DataClient.SecretAsk?, 
             // an agent's request: × says no to it (its agent goes on without), Cancel only shuts the box
             if (asked != null) DismissX(Msg.android_secret_notneeded, "thread.secret.dismiss") { scope.launch { runCatching { DataClient.dismissSecret(tid, asked.name) }; value = ""; shut() } }
         }
-        asked?.purpose?.takeIf { it.isNotEmpty() }?.let { DMono(it) }
+        asked?.purpose?.takeIf { it.isNotEmpty() }?.let { DNote(it) }
         if (name0.isEmpty()) DField(name, { name = it }, Msg.bots_name, Modifier.testTag("thread.secret.name"), mono = true)
         Box(Modifier.fillMaxWidth().clip(dShape).background(dcs.surface).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).padding(12.dp)) {
             if (value.isEmpty()) Text(Msg.android_secret_paste, color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 13.sp)
             BasicTextField(value, { value = it }, textStyle = TextStyle(color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp), cursorBrush = SolidColor(dcs.primary), maxLines = 1,
                 visualTransformation = PasswordVisualTransformation(), keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false), modifier = Modifier.fillMaxWidth().testTag("thread.secret.value"))
         }
-        if (err.isNotEmpty()) DMono(Tr.t(err), dcs.error, 12)
+        if (err.isNotEmpty()) DNote(Tr.t(err), dcs.error, 12)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             DBtn(Msg.common_save, true, name.isNotBlank() && value.isNotBlank(), Modifier.testTag("thread.secret.save")) { scope.launch { try { DataClient.saveSecret(tid, name.trim(), value, asked?.purpose ?: ""); value = ""; shut() } catch (e: Exception) { err = e.message ?: Msg.android_secret_refused } } }
             DBtn(Msg.common_cancel, false, true, Modifier.testTag("thread.secret.cancel")) { value = ""; shut() }
@@ -2320,8 +1732,8 @@ private fun ReplyStrip(r: DReplyRef, go: () -> Unit, drop: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).clip(dShape).background(dcs.surfaceVariant).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).testTag("thread.reply.strip"), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(2.dp).fillMaxHeight().background(dcs.primary))
         Column(Modifier.weight(1f).clickable(onClick = go).padding(horizontal = 8.dp, vertical = 4.dp)) {
-            DMono(if (ReplyDraft.mine(r)) Msg.secret_you else Msg.model_col_agent, dcs.primary, 11, bold = true)
-            DMono(Msg.gpui_b_replying_to(ReplyDraft.firstLine(r.text)), dcs.onSurfaceVariant, 11, lines = 1)
+            DNote(if (ReplyDraft.mine(r)) Msg.secret_you else Msg.model_col_agent, dcs.primary, 11, bold = true)
+            DNote(Msg.gpui_b_replying_to(ReplyDraft.firstLine(r.text)), dcs.onSurfaceVariant, 11, lines = 1)
         }
         IconButton(onClick = drop, modifier = Modifier.size(36.dp).testTag("thread.reply.drop")) { Icon(Icons.Default.Close, Msg.reply_cancel, tint = dcs.onSurfaceVariant, modifier = Modifier.size(16.dp)) }
     }
@@ -2371,7 +1783,8 @@ private fun DeleteMessageDialog(title: String, dismiss: () -> Unit, go: () -> Un
 @Composable
 private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (String) -> Unit = {}, reply: (DReplyRef) -> Unit = {}) {
     val rr = if (DataClient.has("reply")) ReplyDraft.of(e.id, e.kind, e.text, e.live) else null
-    val replyLink: @Composable () -> Unit = { rr?.let { DMono(Msg.reply_action, dfaint, 11, Modifier.clickable { reply(it) }.testTag("thread.entry.reply")) } }
+    val replyLink: @Composable () -> Unit = { rr?.let { Text(Msg.reply_action, Modifier.clip(dShape).clickable { reply(it) }.padding(horizontal = 4.dp, vertical = 3.dp).testTag("thread.entry.reply"), color = Kit.dim, fontFamily = BpUi, fontSize = 12.sp) } }
+    val stamp: @Composable () -> Unit = { Text(dStamp(e.at), color = Kit.dim, fontFamily = BpUi, fontSize = 12.sp) }
     // Delete message (feature `delete`): in the long-press menu of the person's and the agent's messages; the hub deletes it everywhere
     val canDel = DataClient.has("delete") && MessageDelete.of(e.id, e.kind, e.live, e.sending)
     var deleting by remember(e.id) { mutableStateOf(false) }
@@ -2380,7 +1793,7 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
     when (e.kind) {
         "user" -> Column(Modifier.fillMaxWidth().replySwipe(rr, reply).padding(start = 32.dp, end = 12.dp, top = 6.dp, bottom = 6.dp), horizontalAlignment = Alignment.End) {
             // a reply: what it answers, a tap goes there
-            e.replyTo?.let { r -> DMono(Msg.gpui_b_in_reply_to(r.quote), dfaint, modifier = Modifier.clickable { goTo(r.id) }.padding(bottom = 3.dp).testTag("thread.entry.replyto")) }
+            e.replyTo?.let { r -> DNote(Msg.gpui_b_in_reply_to(r.quote), dfaint, modifier = Modifier.clickable { goTo(r.id) }.padding(bottom = 3.dp).testTag("thread.entry.replyto")) }
             e.localImages.forEach { PicZoomable(it, 160, zoom = true); Spacer(Modifier.height(4.dp)) }
             e.attachments.filter { e.localImages.isEmpty() }.forEach { PicById(it.id, 160, zoom = true); Spacer(Modifier.height(4.dp)) }
             e.attached.forEach {
@@ -2388,9 +1801,9 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
             }
             // long-press: Reply, Copy, and Restore to before this when the hub has the snapshot before the turn this message started (asked first, with the snapshot's info)
             var menu by remember { mutableStateOf(false) }; var asking by remember { mutableStateOf(false) }
-            val press = if (e.restore != null || rr != null || canDel) Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true }) else Modifier
-            if (e.text.isNotEmpty()) Box(Modifier.clip(dShapeCard).then(press).background(dcs.surfaceContainerHigh).border(BorderStroke(1.dp, dcs.outlineVariant), dShapeCard).padding(horizontal = 10.dp, vertical = 8.dp)) {
-                LinkText(e.text, tid, color = dcs.onSurface, size = 14, lineHeight = 20, mono = false, refs = e.refs, links = e.links)
+            val press = Modifier.combinedClickable(onClick = {}, onLongClickLabel = Msg.native_thread_menu, onLongClick = { menu = true })
+            if (e.text.isNotEmpty()) Box(Modifier.clip(RoundedCornerShape(18.dp)).then(press).background(dcs.surfaceContainerHigh).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                LinkText(e.text, tid, color = dcs.onSurface, size = 15, lineHeight = 21, mono = false, refs = e.refs, links = e.links)
                 DropdownMenu(menu, { menu = false }) {
                     ReplyMenuItems(e, rr, { menu = false }, reply, del)
                     if (e.restore != null) DropdownMenuItem({ Text(Msg.thread_restore_action, fontFamily = BpUi) }, { menu = false; asking = true }, Modifier.testTag("thread.entry.restore"))
@@ -2407,18 +1820,18 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
                 // spoken: the mic, and how sure the engine was (edited when typed in); just sent by voice: Undo, for a moment
                 e.voice?.let { v ->
                     Icon(Icons.Default.Mic, Msg.voice_mark_tip(v.stt, ((v.conf ?: 0.0) * 100).toInt().toString()), tint = dfaint, modifier = Modifier.size(12.dp).testTag("thread.entry.voice"))
-                    v.conf?.let { c -> DMono("${(c * 100).toInt()}%" + if (v.edited) " · " + Msg.voice_mark_edited else "", dfaint) }
+                    v.conf?.let { c -> DNote("${(c * 100).toInt()}%" + if (v.edited) " · " + Msg.voice_mark_edited else "", dfaint) }
                 }
                 DataVoice.recent?.takeIf { it.tid == tid && (e.clientId == it.cid || e.id == it.cid || e.id == "local:" + it.cid) }?.let {
-                    DMono(Msg.voice_cmd_undo, dcs.primary, modifier = Modifier.clickable { DataVoice.unsend() }.testTag("thread.entry.undo"))
+                    DNote(Msg.voice_cmd_undo, dcs.primary, modifier = Modifier.clickable { DataVoice.unsend() }.testTag("thread.entry.undo"))
                 }
-                if (e.sending) DMono(Msg.thread_sending, dfaint)
-                else if (!e.failed) { if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "thread.entry.copy", size = 12); replyLink(); DMono(dStamp(e.at), dfaint) }
+                if (e.sending) DNote(Msg.thread_sending, dfaint)
+                else if (!e.failed) stamp() // Copy and Reply are on the bubble, held; a swipe replies too
             }
             // a line of their own: beside a dictated one's mark the second is cut off on a narrow phone. And apart: one of the two cannot be undone
             if (e.failed) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                DMono(Msg.android_send_retry, dcs.error, modifier = Modifier.clickable { DataClient.retry(tid, e) }.padding(vertical = 6.dp).testTag("thread.entry.retry"))
-                DMono(Msg.queue_remove, modifier = Modifier.clickable { DataClient.removeNotSent(tid, e) }.padding(vertical = 6.dp).testTag("thread.entry.remove"))
+                DNote(Msg.android_send_retry, dcs.error, modifier = Modifier.clickable { DataClient.retry(tid, e) }.padding(vertical = 6.dp).testTag("thread.entry.retry"))
+                DNote(Msg.queue_remove, modifier = Modifier.clickable { DataClient.removeNotSent(tid, e) }.padding(vertical = 6.dp).testTag("thread.entry.remove"))
             }
         }
         "assistant" -> if (e.push != null && e.push.items.isNotEmpty()) {
@@ -2436,7 +1849,7 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
             if (!e.live) { var menu by remember { mutableStateOf(false) }
                 Row(Modifier.padding(top = 4.dp).combinedClickable(onClick = {}, onLongClick = { if (rr != null || canDel) menu = true }), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Copy the whole message (its Markdown, as the desktop's Copy), beside Reply
-                    DMono(dStamp(e.at), dfaint); replyLink(); if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "thread.entry.copy", size = 12)
+                    stamp(); replyLink(); if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "thread.entry.copy", size = 12)
                     DropdownMenu(menu, { menu = false }) { ReplyMenuItems(e, rr, { menu = false }, reply, del) }
                 } }
         }
@@ -2478,7 +1891,7 @@ private fun ReviewSentCard(tid: String, e: DEntry) {
         Row(Modifier.fillMaxWidth().testTag("thread.review.card.head"), verticalAlignment = Alignment.CenterVertically) {
             Text(what, color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             if (count.isNotEmpty()) Text(" · $count", Modifier.weight(1f), color = dfaint, fontFamily = BpUi, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) else Spacer(Modifier.weight(1f))
-            DMono(dStamp(e.at), dfaint)
+            DNote(dStamp(e.at), dfaint)
         }
         if (e.text.isNotBlank()) MdText(e.text, thread = tid, links = e.links, copy = CopyLookup.of(e.copy, DataClient.has("copy")), allowRelativePaths = threadAllowsRelativePaths(tid))
     }
@@ -2505,10 +1918,10 @@ private fun PushBar(tid: String, list: List<DEntry>) {
     Column(Modifier.fillMaxWidth().testTag("push.bar")) {
         Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Box(Modifier.size(6.dp).clip(RoundedCornerShape(1.5.dp)).background(if (needs > 0) dwarn else dcs.primary))
-            DMono(Msg.push_card_unread(count), dcs.onSurface, 11)
-            if (needs > 0) DMono("· " + Msg.push_card_needyou(needs), dwarn, 11)
+            DNote(Msg.push_card_unread(count), dcs.onSurface, 11)
+            if (needs > 0) DNote("· " + Msg.push_card_needyou(needs), dwarn, 11)
             Spacer(Modifier.weight(1f))
-            DMono(Msg.push_card_markallread, dcs.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { DataClient.pushAckAll(tid, list) }.padding(horizontal = 8.dp, vertical = 9.dp).testTag("push.ackall"))
+            DNote(Msg.push_card_markallread, dcs.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { DataClient.pushAckAll(tid, list) }.padding(horizontal = 8.dp, vertical = 9.dp).testTag("push.ackall"))
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(dcs.outlineVariant))
     }
@@ -2538,8 +1951,8 @@ private fun LaunchedThreadPills(tid: String, items: List<DLaunchedThread>, align
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                DMono(item.displayLabel(), dcs.onSurface, 11)
-                DMono("↗", dcs.onSurface.copy(alpha = .7f), 10)
+                DNote(item.displayLabel(), dcs.onSurface, 11)
+                DNote("↗", dcs.onSurface.copy(alpha = .7f), 10)
             }
         }
     }
@@ -2562,7 +1975,7 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             if (p.icon == "backplane") androidx.compose.foundation.Image(androidx.compose.ui.res.painterResource(if (scheme.background.luminance() > 0.5f) R.drawable.brand_light else R.drawable.brand_dark), null, Modifier.size(14.dp))
             else Icon(badgeGlyph(p.icon), null, tint = runCatching { Color(android.graphics.Color.parseColor(p.css)) }.getOrDefault(ok), modifier = Modifier.size(14.dp))
-            DMono(p.title, scheme.onSurface, 11, Modifier.weight(1f), bold = true)
+            DNote(p.title, scheme.onSurface, 11, Modifier.weight(1f), bold = true)
         }
     }
 
@@ -2575,12 +1988,12 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Icon(Icons.Default.Check, null, tint = faint, modifier = Modifier.size(12.dp))
-            DMono(if (push.items.size == 1) first.badge else Msg.push_card_updates(push.items.size), faint, 10, bold = true)
+            DNote(if (push.items.size == 1) first.badge else Msg.push_card_updates(push.items.size), faint, 10, bold = true)
             Column(Modifier.weight(1f)) {
                 first.project?.let { Project(it) }
                 Text(streamed(first.title), color = scheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            DMono(dStamp(e.at), faint, 10)
+            DNote(dStamp(e.at), faint, 10)
         }
         return
     }
@@ -2590,12 +2003,12 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
         val c = if (acked) faint else toneColor(tone)
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Box(Modifier.size(6.dp).clip(RoundedCornerShape(1.5.dp)).then(if (acked) Modifier.border(BorderStroke(1.dp, c), RoundedCornerShape(1.5.dp)) else Modifier.background(c)))
-            DMono(label, c, 10, bold = true)
+            DNote(label, c, 10, bold = true)
         }
     }
     @Composable fun Ack() {
         Box(Modifier.clip(dShape).clickable { toggleAck() }.defaultMinSize(minWidth = 36.dp, minHeight = 32.dp).testTag("push.ack"), contentAlignment = Alignment.Center) {
-            if (acked) DMono(Msg.push_card_markunread, scheme.onSurfaceVariant, 11, Modifier.padding(horizontal = 6.dp))
+            if (acked) DNote(Msg.push_card_markunread, scheme.onSurfaceVariant, 11, Modifier.padding(horizontal = 6.dp))
             else Icon(Icons.Default.Check, Msg.push_card_markread, tint = scheme.onSurfaceVariant, modifier = Modifier.size(15.dp))
         }
     }
@@ -2610,8 +2023,8 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
                 }.padding(horizontal = 10.dp, vertical = 5.dp).testTag("push.link"),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            DMono(l.label, c, 11)
-            DMono("↗", c.copy(alpha = .7f), 10)
+            DNote(l.label, c, 11)
+            DNote("↗", c.copy(alpha = .7f), 10)
         }
     }
     /** The body (its preview while folded), the next step, the links and the checks of one item. */
@@ -2619,11 +2032,11 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
         if (item.bodyText.isNotEmpty()) {
             if (folds && !open && item.previewMd.isNotEmpty()) PushInline(item.previewMd, tid, 13, lines = 4)
             else MdText(item.bodyText, thread = tid, fontSize = 12, allowRelativePaths = false)
-            if (folds && item.previewMd.isNotEmpty()) DMono(if (open) Msg.push_card_less else Msg.push_card_more, scheme.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { toggle() }.padding(vertical = 4.dp).testTag("push.more"))
+            if (folds && item.previewMd.isNotEmpty()) DNote(if (open) Msg.push_card_less else Msg.push_card_more, scheme.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { toggle() }.padding(vertical = 4.dp).testTag("push.more"))
         }
         if (item.nextText.isNotEmpty()) {
             Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                DMono(Msg.push_card_next, scheme.primary, 10, Modifier.alignByBaseline(), bold = true)
+                DNote(Msg.push_card_next, scheme.primary, 10, Modifier.alignByBaseline(), bold = true)
                 PushInline(item.nextText, tid, 13, Modifier.weight(1f).alignByBaseline())
             }
         }
@@ -2631,8 +2044,8 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
         if (links.isNotEmpty() || item.checks == "passed" || item.checks == "failed") {
             FlowRow(Modifier.fillMaxWidth().padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 links.forEachIndexed { i, l -> Pill(l, item.kind == "needs_you" && i == 0) }
-                if (item.checks == "passed") DMono("✓ " + Msg.push_card_checks_passed, ok, 11, Modifier.align(Alignment.CenterVertically).padding(start = 2.dp))
-                else if (item.checks == "failed") DMono("✕ " + Msg.push_card_checks_failed, scheme.error, 11, Modifier.align(Alignment.CenterVertically).padding(start = 2.dp))
+                if (item.checks == "passed") DNote("✓ " + Msg.push_card_checks_passed, ok, 11, Modifier.align(Alignment.CenterVertically).padding(start = 2.dp))
+                else if (item.checks == "failed") DNote("✕ " + Msg.push_card_checks_failed, scheme.error, 11, Modifier.align(Alignment.CenterVertically).padding(start = 2.dp))
             }
         }
     }
@@ -2650,9 +2063,9 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
                     Kind(item.tone, item.badge)
                     Column(Modifier.weight(1f)) {
                         item.project?.let { Project(it) }
-                        if (item.source.isNotEmpty()) DMono(item.source, scheme.onSurfaceVariant, 11)
+                        if (item.source.isNotEmpty()) DNote(item.source, scheme.onSurfaceVariant, 11)
                     }
-                    DMono(dStamp(e.at), faint, 11)
+                    DNote(dStamp(e.at), faint, 11)
                     Ack()
                 }
                 PushInline(item.titleText, tid, 15, bold = true)
@@ -2662,10 +2075,10 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
             val needs = push.items.count { it.kind == "needs_you" }
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 Kind(if (push.urgent) "warn" else push.items.first().tone, Msg.push_card_updates(push.items.size))
-                if (needs > 0) DMono("· " + Msg.push_card_needyou_caps(needs), warn, 10, bold = true)
+                if (needs > 0) DNote("· " + Msg.push_card_needyou_caps(needs), warn, 10, bold = true)
                 Spacer(Modifier.weight(1f))
-                DMono(if (expanded) Msg.push_card_collapse else Msg.push_card_expand, scheme.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { expanded = !expanded }.padding(horizontal = 4.dp, vertical = 9.dp).testTag("push.expand"))
-                DMono(dStamp(e.at), faint, 11)
+                DNote(if (expanded) Msg.push_card_collapse else Msg.push_card_expand, scheme.onSurfaceVariant, 11, Modifier.clip(dShape).clickable { expanded = !expanded }.padding(horizontal = 4.dp, vertical = 9.dp).testTag("push.expand"))
+                DNote(dStamp(e.at), faint, 11)
                 Ack()
             }
             push.items.forEachIndexed { idx, item ->
@@ -2684,7 +2097,7 @@ private fun PushCard(tid: String, e: DEntry, push: DPush, rr: DReplyRef?, reply:
                         Box(Modifier.alignByBaseline()) { Kind(item.tone, item.badge) }
                         if (open) PushInline(item.titleText, tid, 14, Modifier.weight(1f).alignByBaseline(), bold = true)
                         else Text(streamed(item.title), color = scheme.onSurface, fontSize = 14.sp, fontFamily = BpUi, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).alignByBaseline())
-                        if (opens) DMono(if (open) "⌄" else "›", faint, 13, Modifier.alignByBaseline())
+                        if (opens) DNote(if (open) "⌄" else "›", faint, 13, Modifier.alignByBaseline())
                     }
                     if (open) Detail(item, folds = false, open = true) {}
                 }
@@ -2701,7 +2114,7 @@ private fun HandoffCard(tid: String, e: DEntry) {
         val from = "backplane://thread/${h.from}"
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             val backLabel = if (h.fromMachine.isEmpty()) Msg.android_handoff_from(h.title) else "‹ Moved from ${h.fromMachine} · ${h.title}"
-            DMono(backLabel, dcs.primary, 11, Modifier.weight(1f).clickable { DataClient.openLink(from, tid) }.testTag("handoff.back"))
+            DNote(backLabel, dcs.primary, 11, Modifier.weight(1f).clickable { DataClient.openLink(from, tid) }.testTag("handoff.back"))
             val gitStatus = when (h.gitStatus) { "applied" -> "patch applied"; "saved_patch" -> "patch saved"; "clean", "" -> ""; else -> h.gitStatus }
             val gitBadge = listOf(h.gitBranch, gitStatus).filter { it.isNotEmpty() }.joinToString(" · ")
             if (gitBadge.isNotEmpty()) {
@@ -2709,11 +2122,11 @@ private fun HandoffCard(tid: String, e: DEntry) {
             }
         }
         Text(streamed(h.summary), color = dcs.onSurface, fontSize = 14.sp, fontFamily = BpUi, modifier = Modifier.padding(top = 6.dp).testTag("handoff.summary"))
-        if (h.note.isNotEmpty()) DMono(Msg.android_handoff_note(h.note), dcs.onSurfaceVariant, 12, Modifier.padding(top = 4.dp), lines = 4)
+        if (h.note.isNotEmpty()) DNote(Msg.android_handoff_note(h.note), dcs.onSurfaceVariant, 12, Modifier.padding(top = 4.dp), lines = 4)
         h.refs.forEachIndexed { i, r ->
             val mark = when (r.kind) { "thread" -> "▸"; "message" -> "“"; "board" -> "▦"; else -> "·" }
             Row(Modifier.fillMaxWidth().padding(top = 6.dp).clip(dShape).border(BorderStroke(1.dp, dcs.outlineVariant), dShape).clickable { DataClient.openLink(if (r.kind == "file" || r.kind == "board") PATH_SCHEME + r.url else r.url, r.thread) }.padding(horizontal = 8.dp, vertical = 6.dp).testTag("handoff.ref.$i")) {
-                DMono(mark, dcs.primary, 12, bold = true); Spacer(Modifier.width(8.dp)); DMono(r.label, dcs.onSurface, 12, Modifier.weight(1f))
+                DNote(mark, dcs.primary, 12, bold = true); Spacer(Modifier.width(8.dp)); DNote(r.label, dcs.onSurface, 12, Modifier.weight(1f))
             }
         }
     }
@@ -2892,7 +2305,7 @@ private fun ProjectedApproval(card: org.json.JSONObject, summary: String, open: 
 /** What was typed for a question that was closed without an answer. */
 @Composable private fun Stayed(words: String) {
     if (words.isEmpty()) return
-    DMono(Msg.surface_not_sent, dcs.error, 11)
+    DNote(Msg.surface_not_sent, dcs.error, 11)
     androidx.compose.foundation.text.selection.SelectionContainer { Text(streamed(words), color = dcs.onSurface, fontFamily = BpMono, fontSize = 13.sp, modifier = Modifier.testTag("ask.stayed")) }
 }
 
@@ -2950,9 +2363,9 @@ private fun AskCard(tid: String, e: DEntry) {
             if (a.open) Box(Modifier.width(3.dp).fillMaxHeight().background(dinput))
             Column(Modifier.weight(1f).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DMono(if (a.head.isNotEmpty()) Tr.t(a.head) else Msg.ask_plan, dcs.onSurface, 12, bold = true)
+                    DNote(if (a.head.isNotEmpty()) Tr.t(a.head) else Msg.ask_plan, dcs.onSurface, 12, bold = true)
                     if (a.open) {
-                        DMono(
+                        DNote(
                             Msg.gpui_ask_plan_ready,
                             dinput,
                             10,
@@ -3010,7 +2423,7 @@ private fun AskCard(tid: String, e: DEntry) {
                         }
                     }
                 } else if (a.answered != null) {
-                    DMono(answeredLine(a, a.answered))
+                    DNote(answeredLine(a, a.answered))
                 }
                 Stayed(stayed)
             }
@@ -3021,7 +2434,7 @@ private fun AskCard(tid: String, e: DEntry) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(dShapeCard).background(dcs.surfaceVariant).border(BorderStroke(1.dp, border), dShapeCard).padding(12.dp).testTag("ask.card")) {
         val heading = if (a != null && a.head.isNotEmpty()) Tr.t(a.head) else if (a?.open == true) Msg.android_ask_open else Msg.android_ask_done
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            DMono(heading, dfaint, 11, Modifier.weight(1f), lines = Int.MAX_VALUE)
+            DNote(heading, dfaint, 11, Modifier.weight(1f), lines = Int.MAX_VALUE)
             // a sign-in card has its own Cancel; an approval's Deny is its way out
             if (a != null && a.dismissable) DismissX(Msg.approval_dismiss, "ask.dismiss") { DataClient.answer(tid, a.id, "") }
         }
@@ -3064,38 +2477,13 @@ private fun AskCard(tid: String, e: DEntry) {
                     }
                 }
             }
-        } else if (a?.answered != null) DMono(answeredLine(a, a.answered))
+        } else if (a?.answered != null) DNote(answeredLine(a, a.answered))
         Stayed(stayed)
     }
 }
 
-/** How a bot is, in words, at the end of its row. */
-@Composable
-private fun BotSays(b: DataClient.Bot, modifier: Modifier = Modifier) {
-    // folded away, its threads still say that one asks, failed or works
-    val w = b.work; val asks = w.folded && w.needs > 0; val failed = w.folded && w.failed > 0; val works = w.folded && w.running > 0
-    Text(streamed(if (asks) Msg.sidebar_needs else if (failed) Msg.notify_failed else if (works) Msg.gpui_sections_running(w.running) else onMachine(Tr.t(b.note).ifEmpty { Msg.bots_mood_sleep }, b.mark)),
-        color = if (asks || failed) dcs.error else if (works) dcs.primary else dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = modifier)
-}
-/** The chevron that folds a bot's threads away or back; the hub keeps it, as a project's. Nothing for a bot that has none. */
-@Composable
-private fun BotFold(w: DataClient.Work) {
-    if (w.key.isEmpty()) return
-    Box(Modifier.size(48.dp).clickable { DataClient.rowAct("project-fold", w.key) }.testTag("home.bot.fold.${w.key}"), contentAlignment = Alignment.Center) {
-        Icon(if (w.folded) Icons.Default.ChevronRight else Icons.Default.ExpandMore, if (w.folded) Msg.common_show else Msg.common_hide, tint = dfaint, modifier = Modifier.size(16.dp))
-    }
-}
-/** The threads a bot owns, under its row: a project's thread rows, one step in. `all`: the bots whose "n more" was pressed. */
-private fun androidx.compose.foundation.lazy.LazyListScope.botWork(b: DataClient.Bot, all: Set<String>, setAll: (Set<String>) -> Unit, open: (String) -> Unit) {
-    val on = b.id in all
-    items(b.work.shown(on), key = { "bw:${b.id}:${it.id}" }) { r -> SectionThread(r, indent = 35, owned = true, open = open) }
-    if (b.work.more > 0) item(key = "bw.more:${b.id}") {
-        Row(Modifier.fillMaxWidth().height(36.dp).clickable { setAll(if (on) all - b.id else all + b.id) }.padding(start = 61.dp).testTag("home.bot.more.${b.id}"), verticalAlignment = Alignment.CenterVertically) { DMono(if (on) Msg.todos_fewer else Msg.web_bots_more(b.work.more), dfaint, 11) }
-    }
-}
 /** A bot row's cat (feature cats; the uberbot's larger, as the desktop's sidebar has it), or null: the row keeps its @. */
-private fun botCat(b: DataClient.Bot): (@Composable () -> Unit)? =
+internal fun botCat(b: DataClient.Bot): (@Composable () -> Unit)? =
     if (!DataClient.has("cats")) null else ({ BotCat(b.look, b.color, if (b.uber) 56.dp else 28.dp) })
 
 /** Delete bot's confirm (a long press on a bot row, or Settings' Bots): the hub's words (`ask`: the bot by name, what goes with it), then `bot.delete`. */
@@ -3252,7 +2640,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
             ),
             verticalArrangement = Arrangement.spacedBy(if (chrome.compactIme) 4.dp else 8.dp),
         ) {
-            if (!chrome.compactIme && where.isNotEmpty()) DMono(where + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
+            if (!chrome.compactIme && where.isNotEmpty()) DNote(where + if ((owner?.newOn?.size ?: 0) > 1) " ▾" else "", dfaint, 11, Modifier.testTag("new.where").clickable(enabled = (owner?.newOn?.size ?: 0) > 1) { pickRun = true })
             // Keep DField at one composition site across IME transitions so auto-focus never drops when compact landscape inlines Start.
             Row(
                 Modifier.fillMaxWidth().let { m -> if (chrome.inlineComposer) m else m.weight(1f, fill = false) },
@@ -3282,7 +2670,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
             }
             if (chrome.showSecondaryComposerChrome) {
                 if (err.isNotEmpty()) Text(streamed(Tr.t(err)), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
-                else if (wait != null && !starting) DMono(if (goes) Msg.action_state_reserved else Msg.surface_not_sent, if (goes) dcs.onSurfaceVariant else dcs.error, 12, Modifier.testTag("new.wait"))
+                else if (wait != null && !starting) DNote(if (goes) Msg.action_state_reserved else Msg.surface_not_sent, if (goes) dcs.onSurfaceVariant else dcs.error, 12, Modifier.testTag("new.wait"))
             }
             if (!chrome.inlineComposer) {
                 PendingPics(pending, "new")
@@ -3294,7 +2682,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
                     PhotoToolsButtons(photoTools)
                     startOrEdit(Modifier)
                 }
-                if (approval.isNotEmpty()) DMono(Msg.native_thread_permissions_current(Tr.t(approval)), dfaint, 11, Modifier.testTag("new.approval").clickable { pickAt = DECK_MORE; picking = true })
+                if (approval.isNotEmpty()) DNote(Msg.native_thread_permissions_current(Tr.t(approval)), dfaint, 11, Modifier.testTag("new.approval").clickable { pickAt = DECK_MORE; picking = true })
             }
         }
     }
@@ -3344,7 +2732,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     val p = picture
     when {
         p != null -> Column {
-            if (p.live) DMono(Msg.history_file_tip, dcs.onSurfaceVariant, 12)
+            if (p.live) DNote(Msg.history_file_tip, dcs.onSurfaceVariant, 12)
             PicZoomable(p.bytes, size, zoom = true)
         }
         waiting -> Column(Modifier.widthIn(min = 220.dp).heightIn(min = 72.dp).border(1.dp, dcs.outlineVariant).background(dcs.surfaceVariant).padding(12.dp).testTag("picture.waiting"), verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)) {
@@ -3375,8 +2763,8 @@ private fun ImproveScreen(back: () -> Unit) {
     Column(Modifier.fillMaxSize()) {
         DBar(Msg.android_improve, back)
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (sent.isNotEmpty()) DMono(Tr.t(sent), dcs.primary, 12, Modifier.testTag("improve.sent"))
-            DMono(Msg.android_improve_ask)
+            if (sent.isNotEmpty()) DNote(Tr.t(sent), dcs.primary, 12, Modifier.testTag("improve.sent"))
+            DNote(Msg.android_improve_ask)
             DField(text, { text = it; DataClient.setDraft(box, it) }, "", Modifier.testTag("improve.text"), 8)
             DText(Msg.android_improve_note, dcs.onSurfaceVariant, 12)
             DBtn(Msg.android_improve_github, false, text.isNotBlank(), Modifier.testTag("improve.github")) {
@@ -3386,11 +2774,11 @@ private fun ImproveScreen(back: () -> Unit) {
                 ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, u))
             }
             if (DataClient.projects.isNotEmpty() || rows.isNotEmpty()) {
-                DLine(); DMono(Msg.android_project_head)
+                DLine(); DNote(Msg.android_project_head)
                 DField(q, { q = it }, Msg.android_improve_search, Modifier.testTag("improve.search"), 1)
-                if (rows.isEmpty()) DMono(Msg.android_improve_nomatch, dcs.onSurfaceVariant, 12)
+                if (rows.isEmpty()) DNote(Msg.android_improve_nomatch, dcs.onSurfaceVariant, 12)
                 rows.take(12).forEach { p -> val id = p.optString("id"); val short = p.optString("short")
-                    DMono((if (id == project) "● " else "○ ") + p.optString("title") + (if (short.isEmpty()) "" else " · $short"), dcs.onSurface, 13,
+                    DNote((if (id == project) "● " else "○ ") + p.optString("title") + (if (short.isEmpty()) "" else " · $short"), dcs.onSurface, 13,
                         Modifier.fillMaxWidth().testTag("improve.project.$id").clickable {
                             project = id
                             scope.launch { runCatching { DataClient.call("improvements.project", org.json.JSONObject().put("project", id)) } }
@@ -3409,7 +2797,7 @@ private fun ImproveScreen(back: () -> Unit) {
 internal fun ReviewBar(r: DReviewBar, enabled: Boolean, press: () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).clip(dShapeCard).border(BorderStroke(1.dp, if (r.on) dwarn else dcs.outlineVariant), dShapeCard).background(dcs.surfaceVariant).padding(horizontal = 10.dp, vertical = 6.dp).testTag("thread.review"),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        DMono(Tr.t(r.text), if (r.on) dcs.onSurface else dcs.onSurfaceVariant, 12, Modifier.weight(1f).testTag("thread.review.text"), lines = 3)
+        DNote(Tr.t(r.text), if (r.on) dcs.onSurface else dcs.onSurfaceVariant, 12, Modifier.weight(1f).testTag("thread.review.text"), lines = 3)
         DBtn(Tr.t(r.button), false, enabled, Modifier.testTag("thread.review.button")) { press() }
     }
 }
@@ -3447,11 +2835,11 @@ private fun OrderCard(thread: String, o: DataClient.Order, cancelling: Boolean, 
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.weight(1f).clickable { folded = !folded }.padding(vertical = 6.dp).testTag("thread.order.fold"), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(streamed(if (o.name.isEmpty()) Msg.android_order_head else Msg.android_order_named(o.name)), Modifier.weight(1f), maxLines = 1, color = dcs.onSurface)
-                if (folded && o.total.isNotEmpty()) DMono(o.total, dcs.onSurface, 12, bold = true)
-                DMono(if (folded) Msg.gpui_c_term_expand else Msg.gpui_c_term_collapse, dcs.primary, 12)
+                if (folded && o.total.isNotEmpty()) DNote(o.total, dcs.onSurface, 12, bold = true)
+                DNote(if (folded) Msg.gpui_c_term_expand else Msg.gpui_c_term_collapse, dcs.primary, 12)
             }
             if (!folded && DataClient.has("orderCancel") && o.canCancelOrDismiss) {
-                DMono(
+                DNote(
                     if (o.cancellable) Msg.common_cancel else Msg.approval_dismiss,
                     if (cancelling) dfaint else dcs.onSurfaceVariant,
                     11,
@@ -3462,20 +2850,20 @@ private fun OrderCard(thread: String, o: DataClient.Order, cancelling: Boolean, 
         if (!folded) Column(Modifier.fillMaxWidth().heightIn(max = 220.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 o.steps.forEachIndexed { i, s ->
-                    if (i > 0) DMono("›", dcs.outlineVariant, 11)
-                    val sl = Tr.t(s.label); when (s.mark) { "done" -> DMono("✓ $sl", dcs.onSurfaceVariant, 11); "on" -> DMono(sl, dcs.primary, 11, bold = true); else -> DMono(sl, dcs.outlineVariant, 11) }
+                    if (i > 0) DNote("›", dcs.outlineVariant, 11)
+                    val sl = Tr.t(s.label); when (s.mark) { "done" -> DNote("✓ $sl", dcs.onSurfaceVariant, 11); "on" -> DNote(sl, dcs.primary, 11, bold = true); else -> DNote(sl, dcs.outlineVariant, 11) }
                 }
             }
-            DMono(Tr.t(o.line), if (o.stale && !o.waiting) dwarn else if (o.waiting) dcs.onSurfaceVariant else dcs.onSurface, 12, lines = 4) // the card's words wrap, as on iOS and in the window
-            if (o.total.isNotEmpty()) DMono(o.total, dcs.onSurface, 14, bold = true)
-            if (o.customs.isNotEmpty()) DMono(Tr.t(o.customs), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.customs"), lines = 4)
-            if (o.leadDays > 0) DMono(Msg.order_lead_days(o.leadDays), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.lead"))
-            if (o.estimateWarnings.isNotEmpty()) DMono(Msg.order_estimate_warnings(o.estimateWarnings), dwarn, 11, Modifier.testTag("thread.order.warnings"), lines = 4)
+            DNote(Tr.t(o.line), if (o.stale && !o.waiting) dwarn else if (o.waiting) dcs.onSurfaceVariant else dcs.onSurface, 12, lines = 4) // the card's words wrap, as on iOS and in the window
+            if (o.total.isNotEmpty()) DNote(o.total, dcs.onSurface, 14, bold = true)
+            if (o.customs.isNotEmpty()) DNote(Tr.t(o.customs), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.customs"), lines = 4)
+            if (o.leadDays > 0) DNote(Msg.order_lead_days(o.leadDays), dcs.onSurfaceVariant, 11, Modifier.testTag("thread.order.lead"))
+            if (o.estimateWarnings.isNotEmpty()) DNote(Msg.order_estimate_warnings(o.estimateWarnings), dwarn, 11, Modifier.testTag("thread.order.warnings"), lines = 4)
             // every board's specs before Buy now (the hub's words: layers, finish in words, quantity, assembly)
             o.specs.forEach { b ->
                 Column(Modifier.fillMaxWidth().testTag("thread.order.specs"), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    if (b.name.isNotEmpty()) DMono(b.name, dcs.onSurface, 12, bold = true)
-                    b.rows.forEach { (l, v) -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { DMono(Tr.t(l), dcs.onSurfaceVariant, 11, Modifier.width(120.dp), lines = 2); DMono(Tr.t(v), dcs.onSurface, 11, lines = 2) } }
+                    if (b.name.isNotEmpty()) DNote(b.name, dcs.onSurface, 12, bold = true)
+                    b.rows.forEach { (l, v) -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) { DNote(Tr.t(l), dcs.onSurfaceVariant, 11, Modifier.width(120.dp), lines = 2); DNote(Tr.t(v), dcs.onSurface, 11, lines = 2) } }
                 }
             }
             val acts = o.actions()
@@ -3503,13 +2891,13 @@ fun onMachine(kind: String, mark: String): String = if (mark.isEmpty()) kind els
     val tone = when (m.state) { "held" -> dwarn; "caught" -> dok; else -> dcs.primary }
     Row(Modifier.fillMaxWidth().testTag("thread.memory"), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.width(48.dp).height(4.dp).background(dcs.outlineVariant)) { Box(Modifier.fillMaxHeight().fillMaxWidth(m.fill).background(tone)) }
-        DMono(Tr.t(m.line), dcs.onSurfaceVariant, 11, Modifier.weight(1f, fill = false))
-        DMono(Tr.t(m.status), if (m.state == "held") dwarn else dfaint, 11)
+        DNote(Tr.t(m.line), dcs.onSurfaceVariant, 11, Modifier.weight(1f, fill = false))
+        DNote(Tr.t(m.status), if (m.state == "held") dwarn else dfaint, 11)
     }
 }
 
 @Composable
-private fun StreamerBadge(title: String, busy: Boolean) {
+internal fun StreamerBadge(title: String, busy: Boolean) {
     val density = androidx.compose.ui.platform.LocalDensity.current
     val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
     val measurer = androidx.compose.ui.text.rememberTextMeasurer()
