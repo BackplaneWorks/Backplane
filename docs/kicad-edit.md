@@ -301,7 +301,8 @@ to what an edit in twenty was:
 
 - **The save gate** (`ipc::save_gate`). A save KiCad would not make (the document is unmodified; the board's only
   change is KiCad's own load-time migration) answers `saved: false` with `not_saved`; a real save carries
-  `format_upgrade` and `kicad_load_changes` when it wrote those too. The commit to main follows only a real save.
+  `format_upgrade` and `kicad_load_changes` when it wrote those too. `save_warning` says what the file's older format
+  cannot hold and was left out, such as "Do not place" on a KiCad 7 board. The commit to main follows only a real save.
 - **Refusals.** The plan's approval (`ApprovePlan`, the plan view's actions) is refused before anything is opened or
   locked. An open dialog's `AS_BUSY` is the answer, naming the dialog. KiCad's task gate (`AS_BUSY: a task is
   running`, a check or a refill) is waited out, asked again every 250 ms for at most a minute, so a running check

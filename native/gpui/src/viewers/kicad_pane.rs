@@ -1999,7 +1999,7 @@ impl KicadPane {
         if !theme_sync_needed(self.light, light, self.theme_sent) { return }
         self.light = light; self.theme_sent = true;
         #[cfg(feature = "kicad-blood")]
-        if let Some(editor) = &self.blood { editor.update(cx, |view, cx| view.gerbers_theme(light, cx)); }
+        if let Some(editor) = &self.blood { editor.update(cx, |view, cx| view.dress(light, cx)); }
         if self.attached || !self.project.is_empty() {
             let pid = self.info["pid"].as_u64().unwrap_or(0);
             if should_send_theme_rpc(self.last_theme_sent, pid, light) {
@@ -2665,6 +2665,9 @@ impl KicadPane {
             super::kicad_blood_embed::Told::Notice => cx.notify(),
             super::kicad_blood_embed::Told::Leaves => cx.emit(PaneFrameClosed),
         }).detach();
+        // one kept from before may still wear the theme of then
+        let light = self.light;
+        editor.update(cx, |view, cx| view.dress(light, cx));
         self.blood = Some(editor);
     }
     /// The one frame of KiCad's a pane in a window of its own is for, as the hub names it.
@@ -4661,10 +4664,37 @@ impl crate::Backplane {
         let tid = crate::screens::attach::raw_id(thread["id"].as_str().unwrap_or(""));
         let pid = crate::keys::project_of(&self.data, tid);
         let pr = p.read(cx);
-        // Keep the live documents owned by the pane while Studio occupies the 3D page.
-        if pr.native && thread["viewer"]["open"] == "3d" { return None }
+        // the pane keeps its live documents while the 3D view, or the split with it, has the page
+        if pr.native && away_from_editor(thread["viewer"]["open"].as_str(), self.screens.rail_pending.as_deref()) { return None }
         belongs_to(&pr.project, &pr.root, &pr.project_id, &key, &pid).then(|| p.clone())
     }
+}
+
+/// The pages that draw the 3D view, where the editor is put away: 3D, and the split with 3D in it.
+pub(crate) fn draws_3d(page: &str) -> bool { matches!(page, "3d" | "split") } // i18n-ok: rail page kinds
+/// Whether the page draws the 3D view, or is about to: `pending` is a page the rail was pressed for and the hub has not answered yet. Of those
+/// only the editor's own pages bring it back before the answer: for any other the picture on show stays until then.
+fn away_from_editor(open: Option<&str>, pending: Option<&str>) -> bool {
+    match pending {
+        Some(p) if draws_3d(p) => true,
+        Some("board" | "schematic" | "gerbers" | "simulation") => false, // i18n-ok: rail page kinds
+        _ => open.is_some_and(draws_3d),
+    }
+}
+#[cfg(test)]
+#[test]
+fn kicad_blood_is_put_away_for_3d_and_split_from_the_press_and_is_back_from_the_press() {
+    // Board, Split, Board (with 3D beside it: the page is the board's), 3D, Board: each press, then the hub's answer
+    let mut open = "board";
+    for (press, away) in [("split", true), ("board", false), ("3d", true), ("board", false), ("3d", true), ("split", true), ("schematic", false)] {
+        assert_eq!(away_from_editor(Some(open), Some(press)), away, "{open}, {press} pressed");
+        open = press;
+        assert_eq!(away_from_editor(Some(open), None), away, "{open} on show");
+        assert_eq!(away_from_editor(Some(open), Some("")), away, "{open} pressed again");
+    }
+    // a page without an editor: what is on show stays until the hub answers
+    assert!(away_from_editor(Some("3d"), Some("files")) && away_from_editor(Some("split"), Some("files")));
+    assert!(!away_from_editor(Some("board"), Some("files")) && !away_from_editor(None, None));
 }
 
 /// The parts of the editor's own row that say something the person may have to answer, or should know: drawn in the row (`strip`), and by the Studio

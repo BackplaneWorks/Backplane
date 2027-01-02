@@ -400,6 +400,24 @@ pub(super) fn take_back(main: &Entity<KicadBloodEmbedView>, part: &Entity<KicadB
     let _ = home.update(cx, |_, window, cx| KicadBloodPane::dock(&to, &from, window, cx));
 }
 
+/// The editor's theme under Backplane's: of its two dark ones, the one the person chose in it.
+fn preset_for(light: bool, chosen: ThemePreset) -> ThemePreset {
+    match (light, chosen.is_light()) {
+        (true, _) => ThemePreset::BackplaneLight,
+        (false, true) => ThemePreset::BackplaneDark,
+        (false, false) => chosen,
+    }
+}
+#[cfg(test)]
+#[test]
+fn kicad_blood_wears_backplanes_theme() {
+    use ThemePreset::{BackplaneDark, BackplaneLight, KicadDefaultDark};
+    for chosen in ThemePreset::ALL { assert_eq!(preset_for(true, chosen), BackplaneLight); }
+    for (chosen, worn) in [(BackplaneLight, BackplaneDark), (BackplaneDark, BackplaneDark), (KicadDefaultDark, KicadDefaultDark)] {
+        assert_eq!(preset_for(false, chosen), worn);
+    }
+}
+
 impl KicadBloodEmbedView {
     fn new(pane: Entity<KicadBloodPane>, project: PathBuf, kind: &str, light: bool, cx: &mut Context<Self>) -> Self {
         cx.subscribe(&pane, |_, _, key: &CommentKey, cx| cx.emit(Told::Comment(frame_of(&key.document))))
@@ -519,8 +537,14 @@ impl KicadBloodEmbedView {
         cx.notify();
     }
 
-    /// The editor hears of Backplane's theme from the hub, this viewer from here.
-    pub(super) fn gerbers_theme(&mut self, light: bool, cx: &mut Context<Self>) {
+    /// Backplane's theme, on the editor with all its windows and on the Gerber viewer. The hub tells it only to a KiCad that is a program of its own.
+    pub(super) fn dress(&mut self, light: bool, cx: &mut Context<Self>) {
+        let theme = Theme::from_preset(preset_for(light, Theme::default().preset));
+        self.pane.update(cx, |p, cx| p.set_theme(theme, cx));
+        self.gerbers_theme(light, cx);
+    }
+
+    fn gerbers_theme(&mut self, light: bool, cx: &mut Context<Self>) {
         self.light = light;
         let theme = Theme::from_preset(if light { ThemePreset::BackplaneLight } else { ThemePreset::BackplaneDark });
         if let Some(view) = &self.gerbers {
