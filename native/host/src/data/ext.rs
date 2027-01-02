@@ -612,6 +612,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 "blood": blood,
                 "kicadCodeSupported": crate::agents::mcp::pilot::SUPPORTED,
                 "kicadCode": setting_of(crate::agents::mcp::kicad_code::SETTING) == "on" && crate::agents::mcp::pilot::SUPPORTED,
+                "bloodroute": crate::files::kicad::bloodroute::view(&hub.cfg.home, setting_of(crate::files::kicad::bloodroute::SETTING) == "on", &json!(*hub.info_arc())),
                 "kicadEngine": setting_of("kicad.engine"), "edaBackend": setting_of("eda.backend"), "tscircuitCli": cli,
                 "budgetDefault": budget_default,
                 "quotaFiveHour": quota_five_hour,
@@ -1859,6 +1860,7 @@ fn limits_set_request(key: &str, val: &str) -> Result<(&'static str, Value, Stri
     }
     let clean = match key {
         crate::agents::mcp::kicad_code::SETTING if matches!(val, "on" | "off") => val.to_owned(),
+        crate::files::kicad::bloodroute::SETTING if matches!(val, "on" | "off") => val.to_owned(),
         k if k == crate::voice::AUTO_SEND && matches!(val, "on" | "off" | "") => {
             if val == "off" { "off".to_owned() } else { String::new() }
         }

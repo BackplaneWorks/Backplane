@@ -1597,6 +1597,7 @@ mod tests {
         let home = tmp("cancel-rpc");
         let hub = cancel_hub(&home).await;
         let server = cancel_server(&home, &[("quoted", 503, "")]);
+        crate::enterprise::policy::set_for_test(&home, &[]);
         let r = pending_quote(&home, "q_rpc_cancel");
         keep(&home, &r, "quoted").unwrap();
         let quote = json!({"id":r.id,"state":"quoted","payable":true}).to_string();

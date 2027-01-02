@@ -20,6 +20,10 @@ fn favorites_lock() -> &'static tokio::sync::Mutex<()> {
 pub async fn prepare(hub: &Arc<Hub>, key: &str, value: &str, at: u64, batch: &[Value]) -> Result<Vec<Value>, String> {
     let no = |why: &str| Err(why.to_string());
     if key == kicad_code::SETTING && !kicad_code::SETTING_VALUES.contains(&value) { return no("KiCad Code Mode needs on or off and a supported Linux hub") }
+    if key == crate::files::kicad::bloodroute::SETTING {
+        if !matches!(value, "" | "on" | "off") { return no("Bloodroute is on or off") }
+        if value == "on" && !crate::files::kicad::bloodroute::supported() { return no(crate::files::kicad::bloodroute::UNSUPPORTED) }
+    }
     if (key == "eda.backend" || key.starts_with(crate::files::kicad::project::PROJECT_SETTING_PREFIX)) && !matches!(value, "" | "auto" | "kicad" | "tscircuit") { return no("Choose auto, kicad or tscircuit") }
     if key == "kicad.engine" && !matches!(value, "" | "auto" | "blood" | "legacy") { return no("Choose auto, blood or legacy") }
     if key.starts_with("account.") || key.starts_with("accounts.") { return no(ACCOUNT_GATE) }
@@ -76,6 +80,7 @@ pub async fn applied(hub: &Arc<Hub>, written: &[(String, String)]) {
         if key == "eda.backend" { crate::files::kicad::project::set_backend(value); bump = true; }
         if let Some(root) = key.strip_prefix(crate::files::kicad::project::PROJECT_SETTING_PREFIX) { crate::files::kicad::project::set_project_backend(root, value); bump = true; }
         if key == "kicad.engine" || key.starts_with("sandbox.") { bump = true; }
+        if key == crate::files::kicad::bloodroute::SETTING { bump = true; if value == "on" { crate::files::kicad::bloodroute::ensure(hub) } }
         if key == super::autopush::KEY { super::autopush::changed(hub).await }
         if key == crate::net::alwayson::other::STAYS_ON { crate::net::alwayson::other::load(hub).await }
         if key == super::registry::WEB && value != "1" { crate::net::devicespage::browsers_off(hub) }

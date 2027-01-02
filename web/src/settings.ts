@@ -163,6 +163,7 @@ export interface SkillPageReply {
 
 export type HubLimitKey =
   | "labs.kicad_code"
+  | "labs.bloodroute"
   | "voice.auto_send"
   | "eda.backend"
   | "kicad.engine"
@@ -182,6 +183,8 @@ export interface HubLimitsSnapshot {
   blood?: BloodOffer | null;
   kicadCodeSupported?: boolean;
   kicadCode?: boolean;
+  /** Labs: the second router, as the hub says it stands. */
+  bloodroute?: { supported: boolean; on: boolean; state: string; note: string };
   tscircuitCli?: string;
 }
 
@@ -1154,6 +1157,19 @@ export class SettingsModal {
         const badge = mkEl("span", "bp-settings-beta", "Beta");
         row.querySelector(".bp-settings-row-title")!.append(badge);
         frag.append(row);
+        // the hub says whether it can run there, and how far its setup is
+        const br = this.hubLimits.bloodroute;
+        if (br) {
+          const r = this.makeSwitchRow("Bloodroute", br.note, br.on, "bloodroute", "bloodroute", async next => {
+            b.disabled = true;
+            await this.saveHubLimit("labs.bloodroute", next ? "on" : "off");
+            this.renderPane();
+          });
+          const b = r.querySelector("button")!;
+          b.disabled = !br.supported || !this.cb.onSetLimit;
+          r.querySelector(".bp-settings-row-title")!.append(mkEl("span", "bp-settings-beta", "Beta"));
+          frag.append(r);
+        }
         break;
       }
       case "editors": {
@@ -2083,6 +2099,7 @@ export class SettingsModal {
         this.hubLimits = { ...this.hubLimits, ...updated };
       } else {
         if (key === "labs.kicad_code") this.hubLimits.kicadCode = value === "on";
+        else if (key === "labs.bloodroute" && this.hubLimits.bloodroute) this.hubLimits.bloodroute = { ...this.hubLimits.bloodroute, on: value === "on" };
         else if (key === "voice.auto_send") this.hubLimits.voiceAutoSend = value !== "off";
         else if (key === "eda.backend") this.hubLimits.edaBackend = value;
         else if (key === "person.tz") this.hubLimits.timeZone = value === "auto" ? "" : value;
@@ -2095,7 +2112,7 @@ export class SettingsModal {
       return true;
     } catch (e) {
       const msg = e instanceof Error && e.message ? e.message : "Could not save setting.";
-      if (key === "labs.kicad_code" || key === "voice.auto_send") this.limitsError = msg;
+      if (key === "labs.kicad_code" || key === "labs.bloodroute" || key === "voice.auto_send") this.limitsError = msg;
       else if (key === "task.budget.default_usd") this.budgetError = msg;
       else if (key === "quota.stop.five_hour_pct") this.q5hError = msg;
       else if (key === "quota.stop.weekly_pct") this.qwkError = msg;
