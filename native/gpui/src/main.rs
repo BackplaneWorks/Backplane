@@ -332,6 +332,7 @@ impl Backplane {
             Event::Answer(id,reply) if screens::codeedit::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::queue::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::settings::todo_answered(self,id,&reply,cx)=>{},
+            Event::Answer(id,reply) if screens::team::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::order::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::hubpick::answered(self,id,&reply,cx)=>{},
             Event::Answer(id,reply) if screens::mgmt::answered(self,id,&reply,cx)=>{},
@@ -455,7 +456,7 @@ impl Backplane {
             Event::Data("approval-cards", v) => { approval_cards_view::set_cards_data(&v); cx.notify(); }
             Event::Data("approval-decide", v) => { if approval_cards_view::apply_decide_reply(&v) { screens::asks::not_granted(); } cx.notify(); }
             Event::Data("layout-refusal", v) => screens::tile_menu::refused(self, &v, cx),
-            Event::Data(tag,v)=>if tag=="enterprise-changed" {screens::enterprise::changed(self)} else if tag=="enterprise" {screens::enterprise::got(self,v,cx)} else if tag=="google-changed" {screens::google::changed(self)} else if tag=="link-open" {self.agent_link(v["url"].as_str().unwrap_or(""),cx)} else if tag=="google" {screens::google::got(self,v,cx)} else if tag=="acct-moveall" {screens::accounts::moved(self,&v)} else if tag==screens::accounts::GATEWAY_TAG {screens::accounts::gateway_got(self,v,cx)} else if tag==screens::usage_chart::TAG {screens::usage_chart::got(self,v,cx)} else {screens::accounts::got(self,v,cx)},
+            Event::Data(tag,v)=>if tag=="enterprise-changed" {screens::enterprise::changed(self);screens::team::changed(self)} else if tag=="enterprise" {screens::enterprise::got(self,v,cx);screens::team::session(self)} else if tag=="google-changed" {screens::google::changed(self)} else if tag=="link-open" {self.agent_link(v["url"].as_str().unwrap_or(""),cx)} else if tag=="google" {screens::google::got(self,v,cx)} else if tag=="acct-moveall" {screens::accounts::moved(self,&v)} else if tag==screens::accounts::GATEWAY_TAG {screens::accounts::gateway_got(self,v,cx)} else if tag==screens::usage_chart::TAG {screens::usage_chart::got(self,v,cx)} else {screens::accounts::got(self,v,cx)},
             Event::Voice(f)=>self.voice_frame(f,cx),
             Event::Rpc("voice",ok,why)=>{if !ok{self.error=why;}},
             // the first message of a thread a page's Send made: refused, the text goes back to that thread and the error shows; taken, it is done.

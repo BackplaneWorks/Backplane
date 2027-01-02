@@ -3,7 +3,7 @@
 //! Each area is one file with `op(ent, verb, params) -> Answer`, reached over the `enterprise` RPC as `<area>.<verb>`. Every answer has the same
 //! shape, and the clients (desktop, web, phones) draw `state` and decide nothing:
 //!
-//! `{state, message, fetched_at, http, data}`, state = `ok` | `signed_out` | `offline` | `not_allowed` | `not_offered` | `error`.
+//! `{op, state, message, org, fetched_at, http, data}`, state = `ok` | `signed_out` | `offline` | `not_allowed` | `not_offered` | `error`.
 //!
 //! Lists read with `get` are remembered in memory for the account that read them, so `offline` still shows the last good data with its time. They
 //! are never written to disk, and losing access (401, 403) or changing account drops them.
@@ -74,16 +74,31 @@ impl Answer {
     }
 }
 
-/// `<area>.<verb>` of the `enterprise` RPC.
-pub(super) async fn dispatch(ent: &Arc<Enterprise>, op: &str, p: &Value) -> Value {
+/// `<area>.<verb>` of the `enterprise` RPC, from any socket. The policy is asked here too, so no way in is unchecked.
+pub(crate) async fn dispatch(ent: &Arc<Enterprise>, op: &str, p: &Value) -> Value {
+    let home = &ent.hub.cfg.home;
+    let mut asked = p.clone();
+    asked["op"] = json!(op); // what is checked is what runs
+    if let Err(no) = super::policy::check_rpc(home, "enterprise", &asked) { return denied(home, op, no.message) }
     let (area, verb) = op.split_once('.').unwrap_or((op, ""));
     let a = match area {
-        "teams" => super::teams::op(ent, verb, p).await,
-        "home" => super::home::op(ent, verb, p).await,
-        "orders" => super::orders::op(ent, verb, p).await,
+        "teams" => super::teams::op(ent, verb, &asked).await,
+        "home" => super::home::op(ent, verb, &asked).await,
+        "orders" => super::orders::op(ent, verb, &asked).await,
         _ => Answer::error(format!("unknown enterprise op {op:?}")),
     };
-    a.json()
+    told(home, op, &a)
+}
+
+/// A refusal by the organization's policy, in the shape every other answer has.
+pub(crate) fn denied(home: &Path, op: &str, message: String) -> Value { told(home, op, &Answer::of(State::NotAllowed, message)) }
+
+fn told(home: &Path, op: &str, a: &Answer) -> Value {
+    let mut v = a.json();
+    v["op"] = json!(op);
+    // "Not allowed by <org>" in the same words on every client.
+    v["org"] = json!(read_secrets(home).map(|s| if s.org_name.is_empty() { s.org_slug } else { s.org_name }).unwrap_or_default());
+    v
 }
 
 /// An id from `params`, safe to put in a path: no slash, dot, query or escape can change which route is asked.

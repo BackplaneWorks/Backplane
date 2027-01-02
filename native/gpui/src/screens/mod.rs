@@ -21,6 +21,7 @@ pub mod halt;
 pub mod budget;
 pub mod provider_notice;
 pub mod enterprise;
+pub mod team;
 pub mod google;
 pub mod migrate;
 pub mod export10;
