@@ -290,6 +290,9 @@ pub fn lease(was: (bool, bool), now: (bool, bool), plain: bool, moved: bool, asi
 /// Whether the editor in the interface keeps its own menus (`Shell.plain`): Backplane-eCAD (`own`) always does, a page with no editor in it
 /// (`KicadPane::is_empty`, also `own`) has none to give, and the KiCad that comes after either is asked anew. Of a KiCad, what the hub said stands while it is there.
 fn plain_in(kicad: bool, own: bool, was_own: bool, plain: bool) -> bool { own || (kicad && !was_own && plain) }
+/// Whether KiCad is gone from the page it was last up on (`up_on`; `page`: the one open now, `design`: a page KiCad draws). One that is still
+/// there in another window (`elsewhere`: popped out, or its page is) was not left by anyone: docked again it is there as it was.
+fn gone(up_on: &str, page: &str, design: bool, elsewhere: bool) -> bool { design && !elsewhere && up_on == page }
 /// Each frame, before the window is drawn (ui.rs): whether the interface is on, whether a design page is open, and KiCad told so.
 pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut Context<Backplane>) {
     let (native, empty) = pane(app).map_or((false, false), |p| { let p = p.read(cx); (p.is_native(), p.is_empty()) }); let own = kicad && (native || empty);
@@ -324,20 +327,23 @@ pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut
         app.screens.shell.asked_at = Some(Instant::now());
         cx.spawn(async move |this, cx| { cx.background_executor().timer(LEASE_EVERY + Duration::from_millis(50)).await; let _ = this.update(cx, |_, cx| cx.notify()); }).detach();
     }
+    let elsewhere = app.screens.kicad.is_some() && (app.screens.kicad_window.is_some() || app.screens.detach.out());
     if on {
         // KiCad was up on this page and left it by someone's act (opened as its own app, closed): it is not put back there unasked
         let k = page_key(app);
+        let design = matches!(app.data["thread"]["viewer"]["open"].as_str(), Some("board" | "schematic" | "3d")) && app.data["thread"]["diff"].is_null();
+        if elsewhere { app.screens.shell.left_at = None; }
         if kicad { if app.screens.shell.viewer.contains(&k) && app.screens.rail_pending.is_none() {
                 // a page the person put on the viewer, and KiCad here from another page of the design: the viewer it is
                 let me = cx.entity(); cx.defer(move |cx| me.update(cx, |this, cx| { if this.screens.shell.viewer.contains(&page_key(this)) { this.kicad_view(cx); } }));
             } else if own || app.screens.shell.live { app.screens.shell.auto.remove(&k); app.screens.shell.up_on = k; app.screens.shell.left_at = None; } }
-        else if app.screens.shell.up_on == k && matches!(app.data["thread"]["viewer"]["open"].as_str(), Some("board" | "schematic" | "3d")) && app.data["thread"]["diff"].is_null() {
+        else if gone(&app.screens.shell.up_on, &k, design, elsewhere) {
             // (a page on its way to another one lets KiCad go a moment before it changes: only a page that stays was left by an act)
             if app.screens.rail_pending.is_some() { app.screens.shell.left_at = None; }
             else if app.screens.shell.left_at.get_or_insert_with(Instant::now).elapsed() > Duration::from_millis(1200) { app.screens.shell.viewer.insert(k); app.screens.shell.up_on.clear(); app.screens.shell.left_at = None; }
         } else if app.screens.shell.up_on != k { app.screens.shell.up_on.clear(); app.screens.shell.left_at = None; }
     }
-    if on && !kicad && app.screens.shell.left_at.is_none() { open_kicad(app, cx); }
+    if on && !kicad && !elsewhere && app.screens.shell.left_at.is_none() { open_kicad(app, cx); }
     if project.is_empty() {
         // While Studio stays on with KiCad parked (3D, Files, Diff, another thread), renew the window's lease every LEASE_EVERY
         // so parked KiCads do not expire after 20 s and flash their native chrome back on.
@@ -1591,6 +1597,11 @@ mod tests {
         assert_eq!([(); 4].map(|_| next_go(&mut asked, &busy)), [Some(1), Some(2), Some(3), None]);
         let mut other = Some(("pcbnew.InteractiveRouter.SingleTrack".to_string(), "PCB".to_string(), 0)); assert_eq!(next_go(&mut other, &busy), None, "something else was pressed since");
         assert_eq!(next_go(&mut None, &busy), None);
+    }
+    #[test] fn an_editor_in_a_window_of_its_own_was_not_left() {
+        assert!(!gone("t1|0|a", "t1|0|a", true, true), "popped out: docked again it is the editor, with what is not saved");
+        assert!(gone("t1|0|a", "t1|0|a", true, false), "closed, or opened as its own app: the page stays on the viewer");
+        assert!(!gone("t1|0|a", "t1|1|b", true, false) && !gone("t1|0|a", "t1|0|a", false, false), "another page, or no design page");
     }
     #[test] fn an_error_goes_with_the_next_act_that_ran_and_not_with_the_lease() {
         assert!(acted(&json!({"status": "RAS_OK"})) && acted(&json!({}))); assert!(!acted(&json!({"digest": "d", "state": {}})) && !acted(&json!({"kind": "PCB", "parts": []})));
