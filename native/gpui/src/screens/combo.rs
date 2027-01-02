@@ -171,8 +171,8 @@ pub fn chip(cx: &mut Context<Backplane>, light: bool, thread: &Value, avail: f32
     let tipped = if clickable { tip(combo, keys.0, keys.1) } else { String::new() };
     // where it was drawn: a press on it is the chip's own (it shuts the menu), not a press outside the menu
     let at = this_chip.clone();
-    div().id("model-chip").relative().flex_1().min_w(px(FRAME)).overflow_hidden().whitespace_nowrap().px_3().py_1().border_1().border_color(c("line")).bg(c("panel"))
-        .when(clickable, |d| d.cursor_pointer().hover(|s| s.bg(c("raise"))))
+    super::kit::open(light, div().id("model-chip").flex_1().min_w(px(FRAME)).overflow_hidden().whitespace_nowrap().px_3().py_1(), menu_open)
+        .when(clickable, |d| d.cursor_pointer())
         .text_size(crate::scale::tpx(12.)).font(crate::art::mono_font()).flex().items_center().gap_2()
         .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()).child(crate::art::probe("modelchip"))
         .children(provider.map(super::picker::logo)).when(!mark_only || provider.is_none(), |d| d.child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(c(tone(combo))).child(text)))

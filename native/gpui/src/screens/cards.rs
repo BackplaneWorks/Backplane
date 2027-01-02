@@ -18,31 +18,26 @@ pub fn card_buttons(r: &Row) -> Vec<Btn> {
     r.buttons.iter().filter(|b| !t.as_ref().map_or(false, |t| t.action == b.action) && !p.as_ref().map_or(false, |p| p.action == b.action)).cloned().collect()
 }
 
-fn chip(cx: &mut Context<Backplane>, light: bool, b: &Btn, id: String, small: bool) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
+fn chip(cx: &mut Context<Backplane>, light: bool, b: &Btn, id: String, small: bool, chosen: bool) -> AnyElement {
     let b2 = b.clone();
     let d = crate::ui::flex_label().id(SharedString::from(id)).px(px(if small { 8. } else { 12. })).py(px(if small { 2. } else { 4. })).text_size(crate::scale::tpx(if small { 11. } else { 12. })).cursor_pointer();
-    let d = if b.on { d.bg(c("accent")).text_color(c("on-accent")) } else { d.bg(c("raise")).hover(|s| s.bg(c("line"))) };
+    let d = if chosen { super::kit::choice(light, d, b.on) } else { super::kit::button(light, d, b.on) };
     let d = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); d.relative().child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { d };
     d.child(trs(&b.label)).on_click(cx.listener(move |this, _, _, cx| on_press(this, &b2, cx))).into_any_element()
 }
 fn chips(cx: &mut Context<Backplane>, light: bool, bs: &[Btn], i: usize, small: bool) -> AnyElement { chips_p(cx, light, bs, i, small, None) }
-/// `primary`: the button drawn as the page's main one (outlined in the accent when it is not lit).
+/// `primary`: the button drawn as the page's main one (`kit::call`).
 fn chips_p(cx: &mut Context<Backplane>, light: bool, bs: &[Btn], i: usize, small: bool, primary: Option<usize>) -> AnyElement {
-    let c = theme::color(light, "accent");
-    div().min_w_0().flex().flex_wrap().gap_1().children(bs.iter().enumerate().map(|(j, b)| { let e = chip(cx, light, b, format!("set-{i}-{j}"), small); if primary == Some(j) && !b.on { div().min_w_0().border_1().border_color(c).child(e).into_any_element() } else { e } }).collect::<Vec<_>>()).into_any_element()
+    div().min_w_0().flex().flex_wrap().gap_1().children(bs.iter().enumerate().map(|(j, b)| { let main = Btn { on: b.on || primary == Some(j), ..b.clone() }; chip(cx, light, &main, format!("set-{i}-{j}"), small, super::settings::is_choice(bs, b)) }).collect::<Vec<_>>()).into_any_element()
 }
-/// A switch: a square track, the knob at the end it is set to.
+/// A switch, or a tick for what is picked.
 fn switch(cx: &mut Context<Backplane>, light: bool, t: &Value, id: String) -> Option<AnyElement> {
-    let b = btn_of(t)?; let on = t["on"] == true; let c = |n: &str| theme::color(light, n);
+    let b = btn_of(t)?; let on = t["on"] == true;
     let track = if t["style"] == "check" {
         // a pick (what to add, what to import): a box with a tick
-        div().id(SharedString::from(id)).size(px(18.)).flex().items_center().justify_center().cursor_pointer().bg(if on { c("accent") } else { c("bg") }).border_1().border_color(if on { c("accent") } else { c("dim") })
-            .hover(|s| s.border_color(c("text"))).when(on, |d| d.child(crate::art::icon("circle-check", 14., c("on-accent"))))
+        super::kit::tick(light, on).id(SharedString::from(id)).cursor_pointer()
     } else {
-        let knob = div().size(px(12.)).bg(if on { gpui::rgb(0xffffff) } else { c("dim") });
-        div().id(SharedString::from(id)).w(px(34.)).h(px(20.)).p(px(3.)).flex().items_center().when(on, |d| d.justify_end()).cursor_pointer()
-            .bg(if on { c("accent") } else { c("raise") }).border_1().border_color(if on { c("accent") } else { c("line") }).hover(|s| s.border_color(c("dim"))).child(knob)
+        super::kit::switch(light, on).id(SharedString::from(id))
     };
     let track = if crate::art::rects_on() { let n = format!("btn:{}:{}", b.action, b.value); track.relative().child(canvas(|_, _, _| (), move |r: Bounds<Pixels>, _, w: &mut Window, _| crate::art::report(&n, r, w.scale_factor())).absolute().top_0().left_0().size_full()) } else { track };
     Some(track.on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); on_press(this, &b, cx) })).into_any_element())
@@ -100,8 +95,9 @@ pub fn el(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, Fie
         "paste" => div().py_2().flex().flex_col().gap_2()
             .child(super::settings::words(cx, light, div().text_size(crate::scale::tpx(12.)).text_color(c("dim")), trs(&r.note)))
             .children(r.fields.iter().filter_map(|f| field_box(fields, light, raw, &f.name))).into_any_element(),
-        "actions" => div().py_3().flex().items_center().justify_between().gap_3()
-            .child(super::settings::words(cx, light, crate::ui::flex_label().text_size(crate::scale::tpx(11.)).text_color(c(if r.note.contains("again") { "bad" } else { "dim" })), trs(&r.note)))
+        "actions" => div().py_3().flex().flex_wrap().items_center().justify_between().gap_3()
+            // (words with no room beside the buttons go over them)
+            .child(super::settings::words(cx, light, crate::ui::flex_label().flex_1().min_w(px(avail.min(super::settings::LABEL_MIN))).text_size(crate::scale::tpx(11.)).text_color(c(if r.note.contains("again") { "bad" } else { "dim" })), trs(&r.note)))
             .child(chips(cx, light, &r.buttons, i, false)).into_any_element(),
         "tool" => div().ml(px(48.)).py(px(6.)).flex().items_center().gap_3().border_b_1().border_color(c("line"))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
@@ -268,7 +264,7 @@ fn fleet_update_card(
             buttons
                 .iter()
                 .enumerate()
-                .map(|(j, b)| chip(cx, light, b, format!("set-{i}-{j}"), false))
+                .map(|(j, b)| chip(cx, light, b, format!("set-{i}-{j}"), false, super::settings::is_choice(&buttons, b)))
                 .collect::<Vec<_>>(),
         );
 
@@ -322,7 +318,7 @@ fn fleet_update_card(
             let mut mright = div().flex_none().flex().items_center().gap_1().child(status_pill(light, &ms_lbl, ms_tone));
             if !online && !running {
                 let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: mid.clone(), on: false }; // i18n-ok: chip() translates it
-                mright = mright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-off-retry"), true));
+                mright = mright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-off-retry"), true, false));
             }
             let mhead = div()
                 .flex()
@@ -424,7 +420,7 @@ fn fleet_update_card(
                     let mut aright = div().flex_none().flex().items_center().gap_1().child(status_pill(light, albl, atone));
                     if retryable {
                         let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: mid.clone(), on: false }; // i18n-ok: chip() translates it
-                        aright = aright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-app-retry"), true));
+                        aright = aright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-app-retry"), true, false));
                     }
                     arow = arow.child(aright);
                     mbox = mbox.child(arow);
@@ -472,10 +468,10 @@ fn fleet_update_card(
                     let ppage = string(p, "page");
                     if pstate == "manual" && !ppage.is_empty() {
                         let gb = Btn { label: "Open guide".into(), action: "open-url".into(), value: ppage, on: false }; // i18n-ok: chip() translates it
-                        pright = pright.child(chip(cx, light, &gb, format!("fl-{i}-{mi}-{pi}-guide"), true));
+                        pright = pright.child(chip(cx, light, &gb, format!("fl-{i}-{mi}-{pi}-guide"), true, false));
                     } else if retryable && !running {
                         let rb = Btn { label: "Retry".into(), action: "fleet-update-retry".into(), value: format!("{mid}\u{1f}{pid}"), on: false }; // i18n-ok: chip() translates it
-                        pright = pright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-{pi}-retry"), true));
+                        pright = pright.child(chip(cx, light, &rb, format!("fl-{i}-{mi}-{pi}-retry"), true, false));
                     }
                     prow = prow.child(pright);
                     mbox = mbox.child(prow);

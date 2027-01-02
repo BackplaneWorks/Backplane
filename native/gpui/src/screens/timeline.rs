@@ -1969,8 +1969,8 @@ fn chat_img(cx: &mut Context<Backplane>, light: bool, img: &Img, key: &str, imgs
         }
         Slot::Failed => {
             let fallback_link = img.link.clone().unwrap_or_else(|| Link { href: url.clone(), file: false });
-            div().id(id).max_w_full().min_w_0().px_2().py_1().border_1().border_color(c("line"))
-                .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")))
+            div().id(id).max_w_full().min_w_0().px_2().py_1()
+                .text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("dim"))
                 .child(name)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| { this.open_link(&fallback_link, cx); cx.notify(); }))
@@ -2021,8 +2021,7 @@ const MAX_IMAGES: usize = 12;
 /// The number a picture of several carries in its corner (`n`, from 1): the order it was attached in, the agent's "Image n" (agents/inputs.rs).
 pub fn number_badge(light: bool, n: usize) -> Div {
     let c = |k: &str| theme::color(light, k);
-    div().absolute().top(px(4.)).left(px(4.)).min_w(px(18.)).h(px(18.)).px_1().flex().items_center().justify_center().rounded(px(9.))
-        .bg(c("accent")).text_color(c("on-accent")).text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD).child(n.to_string())
+    div().absolute().top(px(4.)).left(px(4.)).min_w(px(18.)).h(px(18.)).px_1().flex().items_center().justify_center().bg(c("accent")).text_color(c("on-accent")).text_size(crate::scale::tpx(11.)).font_weight(FontWeight::BOLD).child(n.to_string())
 }
 pub fn images(cx: &mut Context<Backplane>, light: bool, list: &Value, key: &str, target: Option<&super::attach::Target>, imgs: &super::images::Images) -> Option<AnyElement> {
     images_n(cx, light, list, key, target, imgs, false)
@@ -2068,7 +2067,7 @@ pub fn images_n(cx: &mut Context<Backplane>, light: bool, list: &Value, key: &st
                 frame.overflow_hidden().cursor_pointer().on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); this.screens.ctx_img = Some(copy.clone()); this.screens.ctx_save = Some(save.clone()); this.ctx_open(e.position, super::ctxmenu::image_items(&ipath), cx); }))
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| { this.lightbox_open(open.clone(), window, cx); }))
                     .child(gpui::img(imgs.decoded(&key_in).map_or(ImageSource::Image(img), ImageSource::Render)).id(SharedString::from(format!("timg-{key}-{i}"))).size_full().object_fit(ObjectFit::Contain)).into_any_element() }
-            Slot::Loading => div().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("gpui.timeline.loading", &[("name", name.as_str().into())])).into_any_element(),
+            Slot::Loading => div().px_2().py_1().border_1().border_color(c("line")).flex().items_center().gap_2().text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(super::kit::squinner(light, &format!("tl-img-{key}-{i}"), 12.)).child(crate::i18n::tf("gpui.timeline.loading", &[("name", name.as_str().into())])).into_any_element(),
             Slot::Pending => pending_card(light, &name),
             Slot::Failed => div().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(crate::i18n::tf("image.missing", &[("name", name.as_str().into())])).into_any_element(),
         };
