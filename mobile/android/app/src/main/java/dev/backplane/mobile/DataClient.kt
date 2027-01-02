@@ -155,7 +155,6 @@ object DataClient {
     var closedDeletedThread by mutableStateOf<String?>(null)
     var threadBuys by mutableStateOf<Map<String, Buy>>(emptyMap()); private set
     var activeRoute by mutableStateOf(ActiveRoute()); private set
-    private val scrollAnchors = HashMap<String, ScrollAnchor>()
     private val loadedThreadsFromDisk = HashSet<String>()
     private var shellHashes = HashMap<String, String>()
     private var threadHashes = HashMap<String, Map<String, String>>()
@@ -212,13 +211,9 @@ object DataClient {
         activeRoute = next
         save()
     }
-    fun scrollAnchor(threadId: String): ScrollAnchor? = scrollAnchors[threadId]
-    fun updateScrollAnchor(threadId: String, entryId: String, offsetPx: Int, stick: Boolean) {
-        val next = ScrollAnchor(entryId, offsetPx.coerceAtLeast(0), stick)
-        if (scrollAnchors[threadId] == next) return
-        scrollAnchors[threadId] = next
-        save()
-    }
+    internal val readingPlace = ReadingPlace()
+    /** Counted up when a notification or a link opens the thread on screen: it goes to its newest message, as Latest does. */
+    var newest by mutableStateOf(0)
 
     private var deferredPostFrame: (() -> Unit)? = null
     private var postFrameDone = false
@@ -346,7 +341,7 @@ object DataClient {
     private fun reset(clearDisk: Boolean = false) {
         saveJob?.cancel(); saveThreadJob?.cancel()
         hubEpoch = ""; shellSeq = 0L; shellSyncedThisGen = false; threadSeqs.clear(); deletedThreads.clear(); closedDeletedThread = null
-        threadBuys = emptyMap(); activeRoute = ActiveRoute(); scrollAnchors.clear(); loadedThreadsFromDisk.clear()
+        threadBuys = emptyMap(); activeRoute = ActiveRoute(); loadedThreadsFromDisk.clear()
         shellHashes.clear(); threadHashes.clear(); threadIds.clear(); subEntriesById.clear(); subEntryIds = emptyList()
         secondMachinePrompt = null; secondMachineBusy = false; memConflicts = emptyList(); memConflictBusy = ""; memConflictError = ""
         Swarms.reset(); restarting = null; hubBack = null; notice = HubNotice(); star = null; telemetryNotice = null; noProvider = null; migrating = null; migrateOpen = false
@@ -1226,7 +1221,6 @@ object DataClient {
         olderFailed = olderFailed - id
         threadHashes.remove(id); threadIds.remove(id); threadSeqs.remove(id)
         olderUnknown.remove(id); pageStarts.remove(id); emptyPages.remove(id)
-        scrollAnchors.remove(id)
         hubKey()?.let { h -> scope.launch(Dispatchers.IO) { if (this@DataClient::snapCache.isInitialized) snapCache.deleteThread(h, id) } }
         save()
     }
@@ -2955,7 +2949,6 @@ object DataClient {
             machinesJson = snap.machinesJson
             if (snap.machinesJson != null) chips = parseChips(snap.machinesJson).map { it.copy(on = it.value.isEmpty()) } else shellHashes.remove("@sections")
             activeRoute = snap.activeRoute
-            scrollAnchors.clear(); scrollAnchors.putAll(snap.scrollAnchors)
             listsLoaded = threads.isNotEmpty() || projects.isNotEmpty() || sectionsJson != null || bots.isNotEmpty()
 
             // Load ONLY the active thread synchronously for 0-flash frame 0; defer Home-only section/swarm parsing when launching straight into a thread.
@@ -3062,7 +3055,6 @@ object DataClient {
         swarmsJson = Swarms.rawJson,
         shellHashes = HashMap(shellHashes),
         activeRoute = activeRoute,
-        scrollAnchors = HashMap(scrollAnchors),
     )
 
     private fun buildThreadSnapshot(hub: String, tid: String): ThreadSnapshot? {

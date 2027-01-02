@@ -44,6 +44,17 @@ class ThreadScrollTest {
         assertFalse(ThreadScroll.canFollowTail(detached, moving = false))
     }
 
+    @Test fun onlyBackFromAPageOverTheThreadFindsTheReadersPlace() {
+        val p = ReadingPlace()
+        p.leave("t1", ScrollAnchor("e5", 12)); p.keepFor("t1")
+        assertEquals("the viewer over it, then Back", ScrollAnchor("e5", 12), p.of("t1"))
+        assertEquals(null, p.of("t2"))
+        p.keepFor(null); p.keepFor("t1")
+        assertEquals("by the list, a notification or a link", null, p.of("t1"))
+        p.leave("t1", null); p.keepFor("t1")
+        assertEquals("left at its end", null, p.of("t1"))
+    }
+
     // A short thread opens inside the runway: that must not use up the first scroll (the "load earlier" tap it used to need).
     @Test fun theFirstScrollUpAsksAndEachPageIsAskedForOnce() {
         val g = OlderGate()
@@ -87,6 +98,6 @@ class ThreadScrollTest {
         val held = SnapshotCache.captureAnchorEntryId(1, before)
         assertEquals("b", held)
         val after = DataFold.rows(listOf(e("x"), e("y"), e("a"), e("b"), e("c")), false)
-        assertEquals(3 to 12, SnapshotCache.resolveScrollAnchorIndex(ScrollAnchor(held, 12, false), after))
+        assertEquals(3 to 12, SnapshotCache.resolveScrollAnchorIndex(ScrollAnchor(held, 12), after))
     }
 }
