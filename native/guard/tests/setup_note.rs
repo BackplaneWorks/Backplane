@@ -129,6 +129,17 @@ fn a_later_setup_s_note_outlives_the_build_being_proven() {
     for f in ["next", "manual"] { assert_eq!(fs::read_to_string(d.join(f)).unwrap().trim(), "v0.18.0-test.3"); }
 }
 #[test]
+fn a_trial_cut_by_a_stop_is_still_a_trial_at_the_next_start() {
+    for (tag, mode) in [("cut", "ok"), ("cut-die", "die")] {
+        let mut r = rig(tag, mode); r.stop(); r.note(true);
+        // what a guard stopped within the trial's minute leaves: its status names the new build, CURRENT the old one
+        let mut s = r.status(); s["build"] = json!(NEW); fs::write(r.home.join("guard/status.json"), s.to_string()).unwrap();
+        assert!(r.cli(&[]).status().unwrap().success());
+        if mode == "ok" { r.moved() } else { r.went_back() }
+        r.data_kept();
+    }
+}
+#[test]
 fn a_build_the_person_chose_is_not_moved_by_an_old_note() {
     let mut r = rig("chosen", "ok"); r.note(true);
     assert!(r.cli(&["hub", "use", OLD]).status().unwrap().success()); assert!(!r.noted());

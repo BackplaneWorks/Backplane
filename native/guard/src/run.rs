@@ -90,12 +90,13 @@ impl Guard {
     }
     fn rollback_to(&self) -> Option<String> { let (bad, good) = (self.bad(), self.d.good()); plan::fallback(&good, &bad, &self.build, &|b| self.exists(b)).cloned() }
     /// A build installed by hand over this one (Windows' Setup, appkeep.rs) while no guard ran: tried as an update is, so one failure goes back. CURRENT
-    /// moves only once it is proven.
+    /// moves only once it is proven. A guard stopped in the middle of that trial is started again with the noted build itself: still a trial.
     fn take_note(&mut self) {
         let Some(p) = self.b.as_ref().map(|b| b.0.clone()) else { return };
         let cur = crate::appkeep::current(&p);
-        if self.mode != Mode::Normal || self.build != cur { return }
+        if self.mode != Mode::Normal { return }
         match crate::appkeep::noted(&p, &cur).filter(|n| self.exists(n)) {
+            Some(n) if self.build != cur && self.build != n => {} // a build asked for by name
             Some(n) => { say(&format!("{n} was installed over {cur}: trying it")); self.keep_checkpoints(); self.probation = Some(cur); self.build = n; }
             None => { let n = crate::appkeep::next(&p); if !crate::appkeep::newer(&n, &cur) { self.forget_note(Some(&n)) } }
         }
