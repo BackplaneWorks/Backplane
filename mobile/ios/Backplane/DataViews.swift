@@ -2539,7 +2539,7 @@ private struct DataSecretBox: View {
     private var secretField: some View {
         SecureField(Tr.t("Paste the value"), text: $value)
             .textFieldStyle(.roundedBorder).submitLabel(.done).onSubmit { save() }
-            .frame(minWidth: 140, idealWidth: 140, maxWidth: .infinity)
+            .frame(minWidth: 100, idealWidth: 100, maxWidth: .infinity)
             .accessibilityIdentifier("thread.secret.value")
     }
 
@@ -2574,6 +2574,7 @@ private struct DataSecretBox: View {
                 HStack(spacing: 8) { secretField; actions.fixedSize() }
                 VStack(alignment: .trailing, spacing: 4) { secretField; actions }
             }
+            .dChromeCap() // Keep both actions visible over the keyboard, even with long labels.
             if !err.isEmpty { Text(Tr.t(err)).font(.caption).foregroundStyle(.red) }
         }
         .padding(12).background(BackplaneDesign.panel).accessibilityElement(children: .contain).accessibilityIdentifier("thread.secret")
