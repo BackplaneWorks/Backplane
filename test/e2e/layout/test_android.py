@@ -291,7 +291,7 @@ class AndroidTest(unittest.TestCase):
                 if 130 <= y < 330:
                     title = 'e2e thread %d' % i
                     rows.append(action(title, y, height, width=200) if i == 5 else node(title, y))
-            if offset == 600: rows.append(node('GOAL &amp; NOTES', 300))
+            if offset == 600: rows.append(node('Goal and notes', 300))
             return page(node('+ New thread in proj', 50), scroller(*rows))
         home = scroller(node('CREW', 150), action('proj', 220))
         folder = home_page(scroller(node('PROJECTS', 150), action('', 230, width=300, kids=node('proj', 240))))
@@ -659,8 +659,8 @@ class AndroidTest(unittest.TestCase):
         )
         loading = page(node('proj', 30), node('Loading…', 150))
         steps = [proj_list(node(f'e2e thread {i}', 340)) for i in (1, 2, 3, 4, 5)]
-        bottom_goal = proj_list(node('e2e thread 5', 340), node('24m', 370), node('GOAL &amp; NOTES', 520))
-        closed_fold = proj_list(node('DONE (6)', 310), node('GOAL &amp; NOTES', 360))
+        bottom_goal = proj_list(node('e2e thread 5', 340), node('24m', 370), node('Goal and notes', 520))
+        closed_fold = proj_list(node('DONE (6)', 310), node('Goal and notes', 360))
         found = proj_list(node('e2e thread 0', 420))
         viewer_top = page(node('Viewer · e2e thread 0', 30), node('Files', 80, 'HorizontalScrollView'),
                           scroller(node('fixtures', 150), node('readme.txt', 250)))
