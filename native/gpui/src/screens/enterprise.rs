@@ -1083,7 +1083,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
                     .flex_col()
                     .gap(px(4.))
                     .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(t("enterprise.url.label")))
-                    .child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("bg")).border_1().border_color(c("line")).child(url_in.clone())),
+                    .child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().map(|d| super::kit::well(light, d)).child(url_in.clone())),
             );
         }
         if let Some(org_in) = &st.org_input {
@@ -1093,7 +1093,7 @@ pub fn section(cx: &mut Context<Backplane>, light: bool, st: &Enterprise) -> Vec
                     .flex_col()
                     .gap(px(4.))
                     .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(t("enterprise.org.optional")))
-                    .child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().bg(c("bg")).border_1().border_color(c("line")).child(org_in.clone())),
+                    .child(div().w_full().h(crate::scale::tpx(32.)).px_3().flex().items_center().map(|d| super::kit::well(light, d)).child(org_in.clone())),
             );
         }
 

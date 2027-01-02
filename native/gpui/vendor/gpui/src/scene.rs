@@ -35,6 +35,9 @@ pub(crate) struct Scene {
     pub(crate) monochrome_sprites: Vec<MonochromeSprite>,
     pub(crate) polychrome_sprites: Vec<PolychromeSprite>,
     pub(crate) surfaces: Vec<PaintSurface>,
+    /// Backplane (PATCH.md): rectangles made transparent again (`Window::paint_clear`), Metal only.
+    #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+    pub(crate) clears: Vec<Quad>,
 }
 
 impl Scene {
@@ -51,6 +54,8 @@ impl Scene {
         self.monochrome_sprites.clear();
         self.polychrome_sprites.clear();
         self.surfaces.clear();
+        #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+        self.clears.clear();
     }
 
     pub fn len(&self) -> usize {
@@ -113,6 +118,11 @@ impl Scene {
             Primitive::Surface(surface) => {
                 surface.order = order;
                 self.surfaces.push(surface.clone());
+            }
+            #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+            Primitive::Clear(quad) => {
+                quad.order = order;
+                self.clears.push(quad.clone());
             }
         }
         self.paint_operations
@@ -188,6 +198,8 @@ impl Scene {
         self.polychrome_sprites
             .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
         self.surfaces.sort_by_key(|surface| surface.order);
+        #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+        self.clears.sort_by_key(|quad| quad.order);
     }
 
     #[cfg_attr(
@@ -220,6 +232,12 @@ impl Scene {
             surfaces: &self.surfaces,
             surfaces_start: 0,
             surfaces_iter: self.surfaces.iter().peekable(),
+            #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+            clears: &self.clears,
+            #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+            clears_start: 0,
+            #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+            clears_iter: self.clears.iter().peekable(),
         }
     }
 }
@@ -241,6 +259,8 @@ pub(crate) enum PrimitiveKind {
     MonochromeSprite,
     PolychromeSprite,
     Surface,
+    #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+    Clear,
 }
 
 pub(crate) enum PaintOperation {
@@ -260,6 +280,9 @@ pub(crate) enum Primitive {
     MonochromeSprite(MonochromeSprite),
     PolychromeSprite(PolychromeSprite),
     Surface(PaintSurface),
+    /// Backplane (PATCH.md): only its bounds and content mask count.
+    #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+    Clear(Quad),
 }
 
 impl Primitive {
@@ -272,6 +295,8 @@ impl Primitive {
             Primitive::MonochromeSprite(sprite) => &sprite.bounds,
             Primitive::PolychromeSprite(sprite) => &sprite.bounds,
             Primitive::Surface(surface) => &surface.bounds,
+            #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+            Primitive::Clear(quad) => &quad.bounds,
         }
     }
 
@@ -284,6 +309,8 @@ impl Primitive {
             Primitive::MonochromeSprite(sprite) => &sprite.content_mask,
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
+            #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+            Primitive::Clear(quad) => &quad.content_mask,
         }
     }
 }
@@ -317,6 +344,12 @@ struct BatchIterator<'a> {
     surfaces: &'a [PaintSurface],
     surfaces_start: usize,
     surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
+    #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+    clears: &'a [Quad],
+    #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+    clears_start: usize,
+    #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+    clears_iter: Peekable<slice::Iter<'a, Quad>>,
 }
 
 impl<'a> Iterator for BatchIterator<'a> {
@@ -345,6 +378,11 @@ impl<'a> Iterator for BatchIterator<'a> {
             (
                 self.surfaces_iter.peek().map(|s| s.order),
                 PrimitiveKind::Surface,
+            ),
+            #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+            (
+                self.clears_iter.peek().map(|q| q.order),
+                PrimitiveKind::Clear,
             ),
         ];
         orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
@@ -476,6 +514,23 @@ impl<'a> Iterator for BatchIterator<'a> {
                     &self.surfaces[surfaces_start..surfaces_end],
                 ))
             }
+            #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+            PrimitiveKind::Clear => {
+                let clears_start = self.clears_start;
+                let mut clears_end = clears_start + 1;
+                self.clears_iter.next();
+                while self
+                    .clears_iter
+                    .next_if(|quad| (quad.order, batch_kind) < max_order_and_kind)
+                    .is_some()
+                {
+                    clears_end += 1;
+                }
+                self.clears_start = clears_end;
+                Some(PrimitiveBatch::Clears(
+                    &self.clears[clears_start..clears_end],
+                ))
+            }
         }
     }
 }
@@ -502,6 +557,9 @@ pub(crate) enum PrimitiveBatch<'a> {
         sprites: &'a [PolychromeSprite],
     },
     Surfaces(&'a [PaintSurface]),
+    /// Backplane (PATCH.md): made transparent, at this place in the order.
+    #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+    Clears(&'a [Quad]),
 }
 
 #[derive(Default, Debug, Clone)]

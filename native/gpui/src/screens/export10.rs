@@ -98,9 +98,7 @@ pub fn on_key(this: &mut Backplane, key: &str, cx: &mut Context<Backplane>) {
 }
 
 fn button(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: String, primary: bool, on: fn(&mut Backplane, &mut Context<Backplane>)) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
-    let d = with_rect(crate::ui::flex_label().id(id), || format!("ui:{id}")).px_4().py(px(6.)).text_size(crate::scale::tpx(12.)).border_1().cursor_pointer().hover(|s| s.opacity(0.9));
-    let d = if primary { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).font_weight(FontWeight::SEMIBOLD) } else { d.bg(c("panel")).border_color(c("line")).text_color(c("text")) };
+    let d = with_rect(crate::ui::flex_label().id(id), || format!("ui:{id}")).px_4().py(px(6.)).text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::button(light, d, primary)).when(primary, |d| d.font_weight(FontWeight::SEMIBOLD));
     d.child(label).on_click(cx.listener(move |this, _, _, cx| on(this, cx))).into_any_element()
 }
 

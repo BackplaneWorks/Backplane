@@ -24,6 +24,37 @@ pub fn sane_rect(r: R) -> Option<R> {
     (r.w > 0 && r.h > 0 && r.w < MAX_COORD && r.h < MAX_COORD && r.x > -MAX_COORD && r.x < MAX_COORD && r.y > -MAX_COORD && r.y < MAX_COORD).then_some(r)
 }
 
+/// What lies around KiCad's drawing canvas inside its frame, px: its panels, message strip, notices and whatever bars it still shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Insets { pub l: i32, pub t: i32, pub r: i32, pub b: i32 }
+impl Insets {
+    /// Believable: the canvas inside its frame, and no side wider than a panel can be (a frame caught between two layouts says anything).
+    pub fn sane(&self) -> bool { [self.l, self.t, self.r, self.b].iter().all(|v| (0..=1600).contains(v)) }
+}
+/// The canvas fit (Backplane's own editor interface, screens/shell.rs): while it is on, a frame is placed larger than its container by these
+/// insets and moved up and left by them, so exactly its canvas fills the pane and KiCad's own panels lie outside it, clipped. None: off,
+/// every frame fills the container as it always did.
+static FIT: std::sync::Mutex<Option<std::collections::HashMap<u64, Insets>>> = std::sync::Mutex::new(None);
+/// Turn the canvas fit on or off; true when that changed something (the frame is then placed again).
+pub fn fit_switch(on: bool) -> bool {
+    let mut f = FIT.lock().unwrap_or_else(|e| e.into_inner());
+    if on == f.is_some() { return false }
+    *f = on.then(Default::default); true
+}
+/// Frame `k`'s insets as measured; true when they differ from those in use.
+pub fn fit_set(k: u64, i: Insets) -> bool {
+    let mut f = FIT.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(m) = f.as_mut() else { return false };
+    if m.len() > 64 { m.clear(); }
+    m.insert(k, i) != Some(i)
+}
+pub fn fit_of(k: u64) -> Insets { FIT.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&k).copied()).unwrap_or_default() }
+/// Where frame `k` goes for a pane at `at` of `size`: over it exactly, or around it by the frame's insets.
+pub fn fitted_at(k: u64, at: (i32, i32), size: (u32, u32)) -> (i32, i32, u32, u32) {
+    let i = fit_of(k);
+    (at.0 - i.l, at.1 - i.t, size.0 + (i.l + i.r) as u32, size.1 + (i.t + i.b) as u32)
+}
+
 /// Convert logical GPUI bounds and scale factor into a validated physical `R`, edge-snapping
 /// right/bottom (`round((x + w) * s) - rx`) to eliminate 1px seams at fractional DPI (125%/150%/175%),
 /// while rejecting NaN, infinity, non-positive scale/size, and out-of-range coordinates.
@@ -1044,7 +1075,7 @@ mod imp {
                 // nothing to map; still told its place if it differs from the one it was told (KiCad mapped this frame itself after
                 // the window moved while another was on show: its popups would open at the old place). TOLD dedupes: usually nothing
                 if let (Some(root), Some((w, h))) = (root(c), size) {
-                    if let Some(t) = c.translate_coordinates(container as u32, root, 0, 0).ok().and_then(|q| q.reply().ok()) { tell(c, k as u32, (t.dst_x as i32, t.dst_y as i32, w, h), "shown"); }
+                    if let Some(t) = c.translate_coordinates(container as u32, root, 0, 0).ok().and_then(|q| q.reply().ok()) { tell(c, k as u32, super::fitted_at(k, (t.dst_x as i32, t.dst_y as i32), (w, h)), "shown"); }
                 }
                 return false
             }
@@ -1052,8 +1083,9 @@ mod imp {
         if let Some(k) = show.filter(|k| mine.contains(k)) {
             // a frame never shown at this size (one shown here for the first time) is sized to the container; one already so is not touched
             if let (Some((w, h)), Some(fg)) = (size, c.get_geometry(k as u32).ok().and_then(|q| q.reply().ok())) {
-                if (fg.x as i32, fg.y as i32, fg.width as u32, fg.height as u32) != (0, 0, w, h) {
-                    let _ = c.configure_window(k as u32, &ConfigureWindowAux::new().x(0).y(0).width(w).height(h).border_width(0));
+                let (fx, fy, fw, fh) = super::fitted_at(k, (0, 0), (w, h));
+                if (fg.x as i32, fg.y as i32, fg.width as u32, fg.height as u32) != (fx, fy, fw, fh) {
+                    let _ = c.configure_window(k as u32, &ConfigureWindowAux::new().x(fx).y(fy).width(fw).height(fh).border_width(0));
                 }
             }
             keep_pixels(c, k as u32, 3);
@@ -1064,7 +1096,7 @@ mod imp {
         let _ = c.flush();
         let (Some(k), Some(root), Some((w, h))) = (show, root(c), size) else { return true };
         let Some(t) = c.translate_coordinates(container as u32, root, 0, 0).ok().and_then(|q| q.reply().ok()) else { return true };
-        tell(c, k as u32, (t.dst_x as i32, t.dst_y as i32, w, h), "shown");
+        tell(c, k as u32, super::fitted_at(k, (t.dst_x as i32, t.dst_y as i32), (w, h)), "shown");
         true
     }
     /// `w` and its windows `depth` levels down keep what is on screen under them until they draw (no X background is painted on map or
@@ -1103,7 +1135,8 @@ mod imp {
         for k in frame_windows(c, container) {
             if managed.map_or(false, |m| !m.contains(&(k as u64))) { continue }
             if Some(k) == show {
-                let _ = c.configure_window(k, &ConfigureWindowAux::new().x(0).y(0).width(w).height(h).border_width(0));
+                let (fx, fy, fw, fh) = super::fitted_at(k as u64, (0, 0), (w, h));
+                let _ = c.configure_window(k, &ConfigureWindowAux::new().x(fx).y(fy).width(fw).height(fh).border_width(0));
                 if managed.is_none() { let _ = c.map_window(k); }
             } else if managed.is_none() {
                 let _ = c.unmap_window(k);
@@ -1113,7 +1146,7 @@ mod imp {
         if let (Some(k), Some(root)) = (show, root(c)) {
             if let Some(t) = c.translate_coordinates(container, root, 0, 0).ok().and_then(|r| r.reply().ok()) {
                 *last_root = (t.dst_x as i32, t.dst_y as i32);
-                tell(c, k, (t.dst_x as i32, t.dst_y as i32, w, h), "placed");
+                tell(c, k, super::fitted_at(k as u64, (t.dst_x as i32, t.dst_y as i32), (w, h)), "placed");
             }
         }
         let _ = c.flush();
@@ -1150,6 +1183,21 @@ mod imp {
         let _ = c.flush();
     }
 
+    /// Where KiCad's drawing canvas is inside its frame `k`, as what lies around it (left, top, right, bottom, px), and the frame's size: the
+    /// canvas is the largest mapped window of the frame itself (KiCad draws every panel, bar and strip into the frame's own window, only the
+    /// OpenGL canvas has one of its own). None while there is none (a frame still loading, a 3D view without its canvas).
+    pub fn canvas_insets(k: u64) -> Option<(super::Insets, (i32, i32))> {
+        let g = conn()?; let c = g.as_ref()?;
+        let f = c.get_geometry(k as u32).ok()?.reply().ok()?;
+        let (fw, fh) = (f.width as i32, f.height as i32);
+        let best = c.query_tree(k as u32).ok()?.reply().ok()?.children.into_iter()
+            .filter(|w| c.get_window_attributes(*w).ok().and_then(|q| q.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE))
+            .filter_map(|w| c.get_geometry(w).ok()?.reply().ok())
+            .max_by_key(|g| g.width as u32 * g.height as u32).filter(|g| g.width > 64 && g.height > 64)?;
+        let (x, y, w, h) = (best.x as i32, best.y as i32, best.width as i32, best.height as i32);
+        Some((super::Insets { l: x, t: y, r: fw - x - w, b: fh - y - h }, (fw, fh)))
+    }
+
     /// Re-check the container's root coordinates and `show`'s geometry (e.g. on a pure WM top-level move, or right after GTK's deferred
     /// `gtk_widget_show` maps `show` at its own default size) and sync `show` to `(0, 0, w, h)` + current root position.
     pub fn sync_root(container: u64, r: R, show: u64, last_root: &mut (i32, i32)) {
@@ -1157,11 +1205,12 @@ mod imp {
         let (container, show) = (container as u32, show as u32);
         let Some(g) = conn() else { return }; let c = g.as_ref().unwrap();
         let (uw, uh) = (r.w.max(1) as u32, r.h.max(1) as u32);
+        let (fx, fy, fw, fh) = super::fitted_at(show as u64, (0, 0), (uw, uh));
         let mut resized = false;
         if c.get_window_attributes(show).ok().and_then(|q| q.reply().ok()).map_or(false, |a| a.map_state == MapState::VIEWABLE) {
             if let Some(geo) = c.get_geometry(show).ok().and_then(|q| q.reply().ok()) {
-                if (geo.x as i32, geo.y as i32, geo.width as u32, geo.height as u32) != (0, 0, uw, uh) {
-                    let _ = c.configure_window(show, &ConfigureWindowAux::new().x(0).y(0).width(uw).height(uh).border_width(0));
+                if (geo.x as i32, geo.y as i32, geo.width as u32, geo.height as u32) != (fx, fy, fw, fh) {
+                    let _ = c.configure_window(show, &ConfigureWindowAux::new().x(fx).y(fy).width(fw).height(fh).border_width(0));
                     resized = true;
                 }
             }
@@ -1171,7 +1220,7 @@ mod imp {
         let at = (t.dst_x as i32, t.dst_y as i32);
         if resized || at != *last_root {
             *last_root = at;
-            if !tell(c, show, (t.dst_x as i32, t.dst_y as i32, uw, uh), if resized { "resized" } else { "moved" }) && resized { let _ = c.flush(); }
+            if !tell(c, show, super::fitted_at(show as u64, (t.dst_x as i32, t.dst_y as i32), (uw, uh)), if resized { "resized" } else { "moved" }) && resized { let _ = c.flush(); }
         }
     }
 
@@ -1401,7 +1450,7 @@ mod imp {
         // hand-off misses it (a runtime without the fork's popup keys, a frame KiCad has not focused)
         let (ctrl, ctrl_shift) = (u16::from(ModMask::CONTROL), u16::from(ModMask::CONTROL) | u16::from(ModMask::SHIFT));
         for (keysym, base) in [(0x60u32, ctrl), (0x62, alt_shift), (0x63, alt_shift), (0x6c, alt_shift), (0x66, alt_shift),
-                               (0x6b, ctrl), (0x6a, ctrl), (0xff09, ctrl), (0xff09, ctrl_shift), (0x3b, ctrl)] {
+                               (0x6b, ctrl), (0x6a, ctrl), (0xff09, ctrl), (0xff09, ctrl_shift), (0x3b, ctrl), (0x2c, ctrl)] {
             let Some(kc) = keycode(c, keysym) else { continue };
             for extra in [0u16, u16::from(ModMask::LOCK), u16::from(ModMask::M2), u16::from(ModMask::LOCK) | u16::from(ModMask::M2)] {
                 let mods = ModMask::from(base | extra);
@@ -1700,6 +1749,8 @@ pub mod focusq {
 
 #[cfg(windows)]
 mod imp {
+    /// The canvas fit is measured on X11 only so far: here KiCad's frame fills the pane.
+    pub fn canvas_insets(_k: u64) -> Option<(super::Insets, (i32, i32))> { None }
     use super::{Ev, Frame, R};
     use std::{collections::{HashMap, HashSet}, ptr::null_mut, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Mutex, OnceLock}};
     use windows_sys::Win32::{
@@ -2180,8 +2231,8 @@ mod imp {
                     hInstance: null_mut(),
                     hIcon: null_mut(),
                     hCursor: LoadCursorW(null_mut(), IDC_ARROW),
-                    // #001023 in Win32 COLORREF (`0x00BBGGRR`)
-                    hbrBackground: CreateSolidBrush(0x0023_1000),
+                    // Matte surface (#0d0e10) in Win32 COLORREF (`0x00BBGGRR`)
+                    hbrBackground: CreateSolidBrush(0x0010_0e0d),
                     lpszMenuName: null_mut(),
                     lpszClassName: n.as_mut_ptr(),
                     hIconSm: null_mut(),
@@ -3502,6 +3553,8 @@ mod imp;
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
 mod imp {
+    /// The canvas fit is measured on X11 only so far: here KiCad's frame fills the pane.
+    pub fn canvas_insets(_k: u64) -> Option<(super::Insets, (i32, i32))> { None }
     use super::{Frame, R};
     pub fn take_frame(_frame: u64, _holder: u64, _container: u64) -> bool { false }
     pub fn give_frame(_frame: u64, _holder: u64) -> bool { false }
@@ -3709,6 +3762,18 @@ mod tests {
         assert_eq!(dialog_owner_action(toplevel, &[fp_props]), DialogOwnerAction::LeaveNested, "nested dialog visited before parent is re-owned");
         assert_eq!(dialog_owner_action(toplevel, &[select_3d, fp_props, top_node]), DialogOwnerAction::LeaveNested, "3-level nested prompt (e.g. Use relative path?)");
         assert_eq!(dialog_owner_action(toplevel, &[hidden_helper, top_node]), DialogOwnerAction::LeaveNested, "dialog owned via hidden helper already under toplevel");
+    }
+    #[test] fn the_canvas_fit_places_the_frame_around_the_pane_and_off_is_exactly_the_pane() {
+        assert_eq!(fitted_at(7, (3, 4), (800, 600)), (3, 4, 800, 600), "off");
+        assert!(fit_switch(true) && !fit_switch(true));
+        assert_eq!(fitted_at(7, (0, 0), (800, 600)), (0, 0, 800, 600), "on, nothing measured yet");
+        let i = Insets { l: 306, t: 1, r: 234, b: 38 };
+        assert!(i.sane() && fit_set(7, i) && !fit_set(7, i));
+        assert_eq!(fitted_at(7, (0, 0), (800, 600)), (-306, -1, 1340, 639));
+        assert_eq!(fitted_at(8, (0, 0), (800, 600)), (0, 0, 800, 600), "another frame is measured by itself");
+        assert!(!Insets { l: -4, ..i }.sane() && !Insets { r: 4000, ..i }.sane());
+        assert!(fit_switch(false)); assert!(!fit_set(7, i), "off: nothing is kept");
+        assert_eq!(fitted_at(7, (0, 0), (800, 600)), (0, 0, 800, 600));
     }
     #[test] fn overlays_cut_holes_and_nothing_else() {
         let pane = R { x: 100, y: 50, w: 400, h: 300 };

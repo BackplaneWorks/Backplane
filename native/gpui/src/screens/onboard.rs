@@ -201,14 +201,13 @@ pub fn press(this: &mut Backplane, b: &settings::Btn, cx: &mut Context<Backplane
 }
 
 fn action_btn(cx: &mut Context<Backplane>, light: bool, id: impl Into<SharedString>, label: String, action: String, value: String, primary: bool, full_width: bool) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let d = div().id(id.into()).min_h(crate::scale::tpx(36.)).px_4().flex().items_center().justify_center()
         .text_size(crate::scale::tpx(13.)).cursor_pointer().text_center();
     let d = if full_width { d.w_full() } else { d.min_w_0() };
     let d = if primary {
-        d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9))
+        super::kit::call(light, d)
     } else {
-        d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).font_weight(FontWeight::MEDIUM).hover(|s| s.bg(c("line")))
+        super::kit::plain(light, d)
     };
     d.child(crate::ui::flex_label().child(label)).on_click(cx.listener(move |this, _, _, cx| {
         settings::flush_fields(this);
@@ -229,10 +228,9 @@ fn action_btn(cx: &mut Context<Backplane>, light: bool, id: impl Into<SharedStri
 /// A footer button; none when the hub sends no label for it.
 fn foot(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: String, action: String, primary: bool) -> Option<AnyElement> {
     if label.trim().is_empty() { return None }
-    let c = |n: &str| theme::color(light, n);
     let d = crate::ui::with_rect(div().id(id), || id.to_string()).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
-    let d = if primary { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)) }
-        else { d.bg(c("raise")).border_1().border_color(c("line")).hover(|s| s.bg(c("line"))) };
+    let d = if primary { super::kit::call(light, d) }
+        else { super::kit::plain(light, d) };
     d.child(label).on_click(cx.listener(move |this, _, _, cx| {
         settings::flush_fields(this);
         this.error.clear();
@@ -244,11 +242,10 @@ fn foot(cx: &mut Context<Backplane>, light: bool, id: &'static str, label: Strin
 
 fn inline_field(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, FieldSlot>, name: &str) -> Option<AnyElement> {
     let slot = fields.get(name)?;
-    let c = |n: &str| theme::color(light, n);
     let h = slot.input.focus_handle(cx);
     Some(div().id(SharedString::from(format!("setup-ef-{name}")))
         .w_full().h(crate::scale::tpx(34.)).px_3().flex().items_center()
-        .bg(c("bg")).border_1().border_color(c("line")).cursor_text()
+        .map(|d| super::kit::well(light, d)).cursor_text()
         .on_mouse_down(MouseButton::Left, move |_, window, cx| { window.focus(&h); cx.stop_propagation(); })
         .child(slot.input.clone())
         .into_any_element())
@@ -260,9 +257,8 @@ fn cloud_stepper(light: bool, cp: &super::enterprise::CloudProgressView) -> AnyE
         .id("setup-cloud-stepper")
         .w_full()
         .p_3()
-        .bg(c("panel"))
-        .border_1()
-        .border_color(c(if cp.is_failed { "bad" } else { "line" }))
+        .map(|d| super::onboard_steps::card(light, d))
+        .when(cp.is_failed, |d| d.border_color(c("bad")))
         .flex()
         .flex_col()
         .gap_2();
@@ -318,7 +314,7 @@ fn error_banner(light: bool, title: &str, detail: &str) -> AnyElement {
         text_col = text_col.child(div().text_size(crate::scale::tpx(13.)).text_color(c(if title.is_empty() { "bad" } else { "text" })).line_height(crate::scale::tpx(19.)).child(trs(detail)));
     }
     div().id("setup-error-banner").w_full().p_3().flex().items_start().gap_2()
-        .bg(c("panel")).border_1().border_color(c("bad"))
+        .map(|d| super::onboard_steps::card(light, d)).border_color(c("bad"))
         .child(div().pt(px(2.)).flex_shrink_0().child(crate::art::icon("circle-alert", 15., c("bad"))))
         .child(text_col)
         .into_any_element()
@@ -391,7 +387,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                         }
                     }
                 }
-                let mut card = div().w_full().p_4().flex().flex_col().gap_2().bg(c("panel")).border_1().border_color(c("line"))
+                let mut card = super::onboard_steps::card(light, div().w_full().p_4().flex().flex_col().gap_2())
                     .child(div().text_size(crate::scale::tpx(14.)).font_weight(FontWeight::SEMIBOLD).child(string(ef, "who")));
                 let seat_line = string(ef, "seat_line");
                 if !seat_line.is_empty() {
@@ -482,9 +478,10 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
         .children(if show_back { foot(cx, light, "setup-back", trs(&string(tour, "back")), "ob-back".into(), false) } else { None })
         .children(foot(cx, light, "setup-later", trs(&string(tour, "skip")), skip_action, false));
     let next = string(tour, "next");
+    // not yet: the shape of a button and nothing that answers the mouse
     let next_btn = if open { foot(cx, light, "setup-next", trs(&next), "ob-next".into(), true) }
         else if next.is_empty() { None }
-        else { Some(div().id("setup-next").h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap()
+        else { Some(theme::heads(div().id("setup-next")).rounded(theme::round(3.)).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::SEMIBOLD).whitespace_nowrap()
             .bg(c("raise")).border_1().border_color(c("line")).text_color(c("faint")).cursor_not_allowed().child(trs(&next)).into_any_element()) };
     let word = if !refused.is_empty() { div().text_color(c("bad")).child(settings::words(cx, light, div(), trs(refused))).into_any_element() }
         else if !gate.is_empty() { div().flex().items_center().justify_end().gap_2().text_color(c("text"))
@@ -532,7 +529,7 @@ pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool
     if has_thread && attaching && !loading { return div().flex_1().into_any_element(); }
     if has_thread && loading {
         return div().flex_1().flex().justify_center().items_end()
-            .child(div().w_full().max_w(px(930.)).px_4().py_6().text_color(c("dim")).child(trs("Loading…")))
+            .child(div().w_full().max_w(px(930.)).px_4().py_6().flex().items_center().gap_2().text_color(c("dim")).child(super::kit::squinner(light, "onboard", 14.)).child(trs("Loading…")))
             .into_any_element();
     }
     if has_thread {
@@ -541,9 +538,8 @@ pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool
             let p_str = (*prompt).to_string();
             chips = chips.child(
                 crate::ui::flex_label().id(SharedString::from(format!("empty-starter-{i}")))
-                    .px_3().py(px(6.)).bg(c("panel")).border_1().border_color(c("line"))
-                    .text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
-                    .hover(|s| s.bg(c("raise")).border_color(c("accent")).text_color(c("text")))
+                    .px_3().py(px(6.))
+                    .text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("dim"))
                     .child(trs(prompt))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.input.update(cx, |inp, cx| inp.set(p_str.clone(), cx));
@@ -575,8 +571,8 @@ pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool
     };
     let mk_btn = |id: &'static str, label: String, primary: bool| {
         let d = div().id(id).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
-        if primary { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)).child(label) }
-        else { d.bg(c("raise")).border_1().border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line"))).child(label) }
+        if primary { super::kit::call(light, d).child(label) }
+        else { super::kit::plain(light, d).child(label) }
     };
     let acts = div().flex().flex_wrap().gap_2().pt_1()
         .child(mk_btn("empty-add-project", trs("New project"), !has_projects).on_click(cx.listener(|this, _, _, cx| {
@@ -590,8 +586,8 @@ pub fn empty_timeline(cx: &mut Context<Backplane>, light: bool, has_thread: bool
             this.keysheet_toggle(cx);
         })));
     div().flex_1().flex().justify_center().items_center()
-        .child(div().w(px(520.)).max_w_full().p_6().bg(c("panel")).border_1().border_color(c("line")).flex().flex_col().gap_3()
-            .child(div().text_size(crate::scale::tpx(18.)).font_weight(FontWeight::BOLD).text_color(c("text")).child(trs(title)))
+        .child(super::onboard_steps::card(light, div().w(px(520.)).max_w_full().p_6().flex().flex_col().gap_3())
+            .child(theme::heads(div().text_size(crate::scale::tpx(18.)).font_weight(FontWeight::BOLD).text_color(c("text"))).child(trs(title)))
             .child(div().text_size(crate::scale::tpx(13.)).text_color(c("dim")).line_height(crate::scale::tpx(19.)).child(trs(sub)))
             .child(acts))
         .into_any_element()

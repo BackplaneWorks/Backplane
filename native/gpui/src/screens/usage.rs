@@ -391,8 +391,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &R
             };
             sec = sec.child(
                 crate::ui::with_rect(
-                    div().id("usage-mr-toggle").mt(z(2.)).px(z(8.)).py(z(4.)).bg(c("raise")).border_1().border_color(c("line"))
-                        .flex().items_center().gap(z(6.)).cursor_pointer().hover(|d| d.border_color(c("rule")))
+                    div().id("usage-mr-toggle").mt(z(2.)).px(z(8.)).py(z(4.)).map(|d| super::kit::plain(light, d))
+                        .flex().items_center().gap(z(6.)).cursor_pointer()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.screens.usage_models_expanded = !this.screens.usage_models_expanded;
                             if this.screens.usage_models_expanded {
@@ -472,8 +472,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &R
                 let label = b["label"].as_str()?.to_string();
                 let action = b["action"].as_str()?.to_string();
                 let value = string(&b, "value");
-                Some(div().id(SharedString::from(format!("usage-budget-{i}"))).px(z(8.)).py(z(2.)).border_1().border_color(c("line")).bg(c("raise")).text_size(z(11.5)).text_color(c("text")).cursor_pointer()
-                    .hover(|d| d.border_color(c("rule"))).child(trs(&label))
+                Some(div().id(SharedString::from(format!("usage-budget-{i}"))).px(z(8.)).py(z(2.)).text_size(z(11.5)).cursor_pointer().map(|d| super::kit::plain(light, d)).child(trs(&label))
                     .on_click(cx.listener(move |this, _, _, cx| { this.screens.ctx_open = false; this.go(&action, value.clone(), cx); })))
             })));
         }
@@ -499,8 +498,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, this: &Backplane, chip: &R
         .children(actions.iter().filter_map(|a| {
             let id = string(a, "id");
             let what = act_of(&id)?;
-            Some(div().id(SharedString::from(format!("usage-act-{id}"))).px(z(9.)).py(z(3.)).border_1().border_color(c("line")).bg(c("raise")).text_size(z(12.)).text_color(c("text")).cursor_pointer()
-                .hover(|d| d.border_color(c("rule"))).tooltip(crate::keys::tip(&string(a, "tip"), "", light)).child(trs(&string(a, "label")))
+            Some(div().id(SharedString::from(format!("usage-act-{id}"))).px(z(9.)).py(z(3.)).text_size(z(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).tooltip(crate::keys::tip(&string(a, "tip"), "", light)).child(trs(&string(a, "label")))
                 .on_click(cx.listener(move |this, _, window, cx| act(this, what, window, cx))))
         }))
         .child(div().flex_1()));

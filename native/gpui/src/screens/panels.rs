@@ -151,7 +151,7 @@ fn sandbox_sheet(cx: &mut Context<Backplane>, light: bool, sb: &Value) -> AnyEle
     let c = |n: &str| theme::color(light, n);
     let col = sandbox_color(light, &string(sb, "tone"));
     let line = |label: String, text: String, tc: Rgba| div().flex().gap_2().py(px(1.)).child(div().w(crate::scale::tpx(96.)).flex_shrink_0().text_color(c("faint")).child(label)).child(div().flex_1().min_w_0().text_color(tc).child(text));
-    let press = |cx: &mut Context<Backplane>, key: String, label: String, action: String, value: String, strong: bool| div().id(SharedString::from(key)).px_2().h(px(22.)).flex().items_center().flex_shrink_0().border_1().border_color(if strong { c("accent") } else { c("line") }).text_color(if strong { c("accent") } else { c("text") }).cursor_pointer().hover(|s| s.bg(c("raise"))).child(label)
+    let press = |cx: &mut Context<Backplane>, key: String, label: String, action: String, value: String, strong: bool| div().id(SharedString::from(key)).px_2().h(px(22.)).flex().items_center().flex_shrink_0().cursor_pointer().map(|d| super::kit::button(light, d, strong)).child(label)
         .on_click(cx.listener(move |this, _, _, cx| {
             // Sandbox settings opens Settings on Agents (the hub opens it on that page in the one action); the others change what the sheet shows
             let _ = this.tx.try_send(Command::Action(action.clone(), value.clone()));

@@ -221,15 +221,15 @@ pub fn retry_btn(cx: &mut Context<Backplane>, light: bool, id: String, enabled: 
     if !enabled {
         return base.text_color(c("faint")).bg(c("panel")).into_any_element();
     }
-    base.text_color(c("text")).bg(c("raise")).cursor_pointer().hover(|s| s.bg(c("panel")))
+    base.cursor_pointer().map(|d| super::kit::plain(light, d))
         .on_click(cx.listener(move |this, _, _, cx| { on_retry(this, cx); cx.notify(); })).into_any_element()
 }
 
-/// Centred pane-body state on the viewer's `view` background (Board, Schematic, Gerbers, Mech empty, Review, Browser, Diff, Opening).
+/// Centred pane-body state on the viewer's `panel` surface (Board, Schematic, Gerbers, Mech empty, Review, Browser, Diff, Opening).
 pub fn view(light: bool, st: &PaneState, retry: Option<AnyElement>) -> AnyElement {
     let c = |n: &str| theme::color(light, n);
     let primary: Hsla = match st.kind { Kind::Error => c("bad").into(), Kind::Empty => c("text").into(), Kind::Loading => c("dim").into() };
-    body_box(primary, c("dim").into(), st, retry).bg(c("view")).into_any_element()
+    body_box(primary, c("dim").into(), c("accent").into(), st, retry).bg(c("panel")).into_any_element()
 }
 
 /// Centred pane-body state on the 3D viewer's backdrop gradient (3D and Mech model loading/empty/error).
@@ -242,12 +242,13 @@ pub fn view_on_backdrop(back: Backdrop, st: &PaneState, retry: Option<AnyElement
         Kind::Loading => if light_bg { rgb(0x4b5563).into() } else { rgb(0xadb5c4).into() },
     };
     let secondary: Hsla = if light_bg { rgb(0x5b6472).into() } else { rgb(0x8a93a3).into() };
-    body_box(primary, secondary, st, retry)
+    let accent: Hsla = theme::color(light_bg, "accent").into();
+    body_box(primary, secondary, accent, st, retry)
         .bg(gpui::linear_gradient(180., gpui::linear_color_stop(hex(back.top), 0.), gpui::linear_color_stop(hex(back.bottom), 1.)))
         .into_any_element()
 }
 
-fn body_box(primary: Hsla, secondary: Hsla, st: &PaneState, retry: Option<AnyElement>) -> Stateful<Div> {
+fn body_box(primary: Hsla, secondary: Hsla, accent: Hsla, st: &PaneState, retry: Option<AnyElement>) -> Stateful<Div> {
     div().id("pane-state-body").size_full().flex_1().min_h_0().overflow_y_scroll().flex().flex_col().px_6().py_4()
         .child(div().flex_1().min_h_0())
         // Center on a horizontal flex row (`w(360).max_w_full().min_w_0()`, matching ui.rs `timeline_center_shell` / `composer_column`)
@@ -255,9 +256,10 @@ fn body_box(primary: Hsla, secondary: Hsla, st: &PaneState, retry: Option<AnyEle
         // `determine_flex_base_size` passes unclamped `child.size.width` (full pane width) while measuring flex-base height,
         // which widened wrapped text to the pane content width and clipped on the right under nested flex columns.
         .child(div().flex_shrink_0().w_full().flex().justify_center().child(
-            div().w(px(360.)).max_w_full().min_w_0().flex().flex_col().gap_2()
-                .child(div().min_w_0().text_center().text_size(crate::scale::tpx(13.)).text_color(primary).child(st.line.clone()))
-                .when(!st.next.is_empty(), |d| d.child(div().min_w_0().text_center().text_size(crate::scale::tpx(12.)).text_color(secondary).child(st.next.clone())))
+            div().w(px(360.)).max_w_full().min_w_0().flex().flex_col().items_center().gap_3()
+                .when(st.kind == Kind::Loading, |d| d.child(super::kit::squinner_colored("pane-state", 24., accent, secondary)))
+                .child(div().w_full().min_w_0().text_center().text_size(crate::scale::tpx(13.)).text_color(primary).child(st.line.clone()))
+                .when(!st.next.is_empty(), |d| d.child(div().w_full().min_w_0().text_center().text_size(crate::scale::tpx(12.)).text_color(secondary).child(st.next.clone())))
                 .when(st.retry, |d| d.child(div().flex().justify_center().children(retry)))))
         .child(div().flex_1().min_h_0())
 }

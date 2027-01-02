@@ -215,13 +215,8 @@ pub fn row_el(
                 .flex_shrink_0()
                 .px_2()
                 .py(px(1.))
-                .border_1()
-                .border_color(c("line"))
-                .bg(c("raise"))
                 .text_size(crate::scale::tpx(11.))
-                .text_color(c("text"))
-                .cursor_pointer()
-                .hover(|s| s.bg(c("line")))
+                .cursor_pointer().map(|d| super::kit::plain(light, d))
                 .child(b.label)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     match bid.as_str() {

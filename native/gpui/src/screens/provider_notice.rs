@@ -33,8 +33,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, v: &Value, hidden: bool) -
         .child(ic(light, "plug", 14., "warn"))
         .child(crate::ui::flex_label().text_size(crate::scale::tpx(13.)).font_weight(FontWeight::SEMIBOLD).text_color(c("text")).child(trs(&n.head)));
     let btn = with_rect(crate::ui::flex_label().id("no-provider-open-accounts"), || "no-provider:accounts".to_string())
-        .px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer()
-        .bg(c("accent")).text_color(c("on-accent")).hover(|s| s.opacity(0.9))
+        .px_3().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::call(light, d))
         .child(trs(&n.button))
         .on_click(cx.listener(|this, _, _, cx| { this.open_accounts(cx); }));
     let acts = div().flex().flex_wrap().items_center().gap_2().mt_1().child(btn);
@@ -51,10 +50,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, v: &Value, hidden: bool) -
 
 pub fn error_action(cx: &mut Context<Backplane>, light: bool, err: &str) -> Option<AnyElement> {
     if !is_send_error(err) { return None }
-    let c = |k: &str| theme::color(light, k);
     Some(with_rect(crate::ui::flex_label().id("no-provider-error-accounts"), || "no-provider:error-accounts".to_string())
-        .px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(c("accent")).cursor_pointer()
-        .hover(|s| s.bg(c("raise")))
+        .px_2().py(px(2.)).text_size(crate::scale::tpx(11.)).cursor_pointer().map(|d| super::kit::plain(light, d))
         .child(t("provider.notice.button"))
         .on_click(cx.listener(|this, _, _, cx| { this.open_accounts(cx); }))
         .into_any_element())

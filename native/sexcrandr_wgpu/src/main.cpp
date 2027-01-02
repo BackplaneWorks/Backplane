@@ -18,6 +18,7 @@
 #include <imgui_impl_sdl2.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -126,7 +127,7 @@ void applyShotPreset(CameraState& cam, Json& s, const Json& schema, std::string 
     };
 }
 
-RenderSettings settingsFromJson(const Json& s, const Json& schema, const SceneManifest& manifest,
+RenderSettings settingsFromJson(const Json& s, const Json& schema,
                                 const std::filesystem::path& assetsDir,
                                 const WgpuContext& ctx, DeferredRenderer& renderer) {
     RenderSettings rs;
@@ -176,7 +177,18 @@ RenderSettings settingsFromJson(const Json& s, const Json& schema, const SceneMa
             rs.hdriIndex = 0;
         }
     }
-    (void)manifest;
+
+    // Sliders are percentages of the board as drawn in KiCad, also when it lies
+    // flipped. KiCad's Y runs along the glTF Z axis, and its height along Y.
+    std::array<bool, 3> cut{};
+    Vec3 lo{0.0f}, hi{1.0f};
+    for (int i = 0; i < 3; ++i) {
+        const std::string axis(1, "XZY"[i]);
+        cut[i] = s.value("clip" + axis, false);
+        lo[i] = s.value("min" + axis, 0.0f) * 0.01f;
+        hi[i] = std::max(lo[i], s.value("max" + axis, 100.0f) * 0.01f);
+    }
+    if (cut[0] || cut[1] || cut[2]) renderer.setCutaway(rs, cut, lo, hi);
     return rs;
 }
 
@@ -207,6 +219,8 @@ void panCamera(CameraState& camera, float aspect, float dx, float dy) {
 // followed by that many bytes of JPEG. The hub relays both to a browser.
 // With --raw (a window on this machine) the header says `raw` and the bytes are
 // the picture's opaque BGRA pixels. A renderer without it goes on with JPEG.
+// Other stdout lines carry no bytes: `loaded`, `png ok|failed`, `meta <json>`,
+// `prog <samples> <target> <denoised>` and `focused <mm>`.
 void writeFrame(std::vector<uint8_t> rgba, uint32_t w, uint32_t h, uint32_t samples,
                 const CameraState& cam, const std::string& shot, bool raw) {
     if (raw) {
@@ -233,6 +247,86 @@ void writeFrame(std::vector<uint8_t> rgba, uint32_t w, uint32_t h, uint32_t samp
     std::cout.flush();
 }
 
+// The open scene for the client's inspector. x and y are the KiCad board
+// coordinates in mm that `focus` takes.
+void writeMeta(const SceneManifest& m, const std::string& adapter) {
+    auto mm = [](float v) { return std::round(static_cast<double>(v) * 1000.0) / 1000.0; };
+    Json parts = Json::array();
+    for (const auto& p : m.components)
+        parts.push_back({{"ref", p.ref}, {"val", p.value}, {"fp", p.footprint}, {"layer", p.layer},
+                         {"mount", p.mount}, {"dnp", p.dnp}, {"x", mm(p.x)}, {"y", mm(p.y)}, {"rot", mm(p.rotation)}});
+    const Json meta{{"board_x_mm", mm(m.boardSizeX_mm)}, {"board_z_mm", mm(m.boardSizeZ_mm)},
+                    {"layers", m.layerCount}, {"adapter", adapter}, {"components", std::move(parts)}};
+    std::cout << "meta " << meta.dump(-1, ' ', false, Json::error_handler_t::replace) << std::endl;
+}
+
+// Every number `val` may set, with the limits of the inspector's sliders.
+struct NumberSetting {
+    const char* key;
+    double min, max;
+    bool whole;
+};
+constexpr NumberSetting kNumbers[] = {
+    {"bg", 0, 3, true}, {"tone", 0, 2, true}, {"body", 0, 2, true}, {"resolution", 0, 2, true},
+    {"samples", 1, 128, true}, {"env", 0, 2.5, false}, {"rotation", -180, 180, false}, {"key", 0, 5, false},
+    {"exposure", -3, 3, false}, {"ao", 0, 2, false}, {"opacity", 0, 100, false}, {"relief", 0, 2.5, false},
+    {"coat", 0, 1.5, false}, {"rough", 0.4, 1.8, false}, {"focal", 24, 135, false}, {"aperture", 1.4, 32, false},
+    {"focusOffset", -15, 15, false}, {"minX", 0, 100, false}, {"maxX", 0, 100, false}, {"minY", 0, 100, false},
+    {"maxY", 0, 100, false}, {"minZ", 0, 100, false}, {"maxZ", 0, 100, false},
+};
+
+void setNumber(Json& s, const Json& schema, const std::string& key, double v) {
+    if (!std::isfinite(v)) return;
+    if (key == "hdri") {
+        s[key] = static_cast<int>(std::clamp(std::round(v), 0.0, static_cast<double>(schema["hdris"].size()) - 1.0));
+        return;
+    }
+    for (const auto& n : kNumbers) {
+        if (key != n.key) continue;
+        v = std::clamp(v, n.min, n.max);
+        if (n.whole) s[key] = static_cast<int>(std::lround(v));
+        else s[key] = v;
+        return;
+    }
+}
+
+// Depth in metres, along the view axis, of the first drawn surface under (u, v),
+// or 0 for none. Focus is a plane, so this is not the length of the ray.
+float depthUnder(const SceneBvh& bvh, const CameraState& cam, const RenderSettings& rs, float aspect, float u, float v) {
+    // The camera of DeferredRenderer::renderSample, without its jitter.
+    const float yaw = cam.yawDeg * kDeg2Rad;
+    const float pitch = std::clamp(cam.pitchDeg, -89.9f, 89.9f) * kDeg2Rad;
+    const float roll = cam.rollDeg * kDeg2Rad;
+    const Vec3 back{std::cos(pitch) * std::sin(yaw), std::sin(pitch), std::cos(pitch) * std::cos(yaw)};
+    const Vec3 baseUp{-std::sin(yaw) * std::sin(pitch), std::cos(pitch), -std::cos(yaw) * std::sin(pitch)};
+    const Vec3 fwd = -back;
+    const Vec3 right = normalize(cross(fwd, baseUp)) * std::cos(roll) + baseUp * std::sin(roll);
+    const Vec3 up = cross(right, fwd);
+    const float tanHalf = 12.0f / std::max(1.0f, cam.focalLengthMm * std::min(1.0f, aspect / 1.5f));
+    const Vec3 across = (right * ((2.0f * u - 1.0f) * aspect) + up * (1.0f - 2.0f * v)) * tanHalf;
+    Vec3 origin = cam.targetOffset + back * cam.distanceM;
+    Vec3 dir = fwd; // one unit along it is one metre of depth, also with `across` added
+    if (cam.ortho) origin += across * cam.distanceM;
+    else dir += across;
+
+    float from = std::max(0.002f, cam.distanceM * 0.02f);
+    // Look through what the cutaway or a hidden layer removed.
+    for (int i = 0; i < 256; ++i) {
+        const RayHit hit = bvh.intersect(origin, dir, from);
+        if (!hit.hit) return 0.0f;
+        const Vec3 p = origin + dir * hit.t;
+        const auto role = static_cast<MeshRole>(bvh.triangles[hit.triIdx].role);
+        bool drawn = role == MeshRole::Component ? rs.showComponents
+                   : role == MeshRole::Solder    ? rs.showSolder
+                                                 : rs.showBoard;
+        for (int k = 0; k < 3; ++k)
+            if (rs.clipMax[k] > rs.clipMin[k] && (p[k] < rs.clipMin[k] || p[k] > rs.clipMax[k])) drawn = false;
+        if (drawn) return hit.t;
+        from = hit.t + 1e-6f;
+    }
+    return 0.0f;
+}
+
 int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, const Json& schema, Json s,
           const std::filesystem::path& assetsDir, const CliOptions& cli, bool raw) {
 #ifdef _WIN32
@@ -241,37 +335,73 @@ int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, 
     using Clock = std::chrono::steady_clock;
     const char* swEnv = std::getenv("SEXCRANDR_SOFTWARE");
     const bool software = swEnv && swEnv[0] != '\0' && std::string_view(swEnv) != "0";
-    const uint32_t kSamples = software ? 4 : 32;
-    const int kPngSamples = software ? 4 : 64;
     uint32_t w = static_cast<uint32_t>(cli.width), h = static_cast<uint32_t>(cli.height);
     auto aspect = [&] { return static_cast<float>(w) / static_cast<float>(std::max(1u, h)); };
     CameraState cam;
     applyShotPreset(cam, s, schema, cli.shot, manifest, aspect());
     renderer.resize(ctx, w, h);
+    writeMeta(manifest, ctx.adapterName);
 
     bool visible = true, moved = true, tracing = false, done = false;
     auto lastInput = Clock::now();
+    auto syncCamera = [&] {
+        cam.focalLengthMm = s.value("focal", 85.0f);
+        cam.fstop = s.value("aperture", 18.0f);
+        cam.focusOffsetMm = s.value("focusOffset", 0.0f);
+        cam.ortho = s.value("ortho", false);
+        cam.dofEnabled = s.value("dof", true) && !cam.ortho;
+    };
     auto act = [&](const std::string& line) {
         std::istringstream in(line);
         std::string op;
         in >> op;
         float x = 0, y = 0, z = 0;
+        // Several commands may arrive before the next picture.
+        syncCamera();
         if (op == "orbit" && in >> x >> y) {
             cam.yawDeg = std::remainder(cam.yawDeg - x * 0.35f, 360.0f);
             cam.pitchDeg = std::clamp(cam.pitchDeg + y * 0.30f, -89.5f, 89.5f);
             s["shot"] = "custom";
+            s["turntable"] = false;
         } else if (op == "roll" && in >> x && std::isfinite(x)) {
             cam.rollDeg = std::remainder(cam.rollDeg + x * 0.35f, 360.0f);
+            s["shot"] = "custom";
+        } else if (op == "cw" || op == "ccw") {
+            cam.yawDeg = std::remainder(cam.yawDeg + (op == "cw" ? 90.0f : -90.0f), 360.0f);
             s["shot"] = "custom";
         } else if (op == "exposure" && in >> x && std::isfinite(x)) {
             s["exposure"] = std::clamp(x, -4.0f, 4.0f);
         } else if (op == "aperture" && in >> x && std::isfinite(x)) {
             s["aperture"] = std::clamp(x, 1.4f, 32.0f);
         } else if (op == "background" && in >> x) {
-            s["bg"] = x == 1 ? 1 : 0;
+            setNumber(s, schema, "bg", x);
+        } else if (op == "val") {
+            std::string key;
+            double number = 0;
+            if (!(in >> key >> number)) return;
+            setNumber(s, schema, key, number);
+        } else if (op == "str") {
+            std::string key, value;
+            in >> key >> value;
+            if (key != "tint" || value.size() != 7 || value[0] != '#' ||
+                value.find_first_not_of("0123456789abcdefABCDEF", 1) != std::string::npos) return;
+            s["tint"] = value;
+            s["finish"] = static_cast<int>(schema["finishes"].size()) - 1;
+        } else if (op == "finish" && in >> x && std::isfinite(x)) {
+            const auto& finishes = schema["finishes"];
+            const int last = static_cast<int>(finishes.size()) - 1;
+            const int i = static_cast<int>(std::clamp(std::round(x), 0.0f, static_cast<float>(last)));
+            s["finish"] = i;
+            // The last one is the custom tint: it keeps the surface as it is.
+            if (i < last) {
+                s["tint"] = finishes[i][1];
+                s["coat"] = finishes[i][2];
+                s["rough"] = finishes[i][3];
+            }
         } else if (op == "pan" && in >> x >> y) {
             panCamera(cam, aspect(), x, y);
             s["shot"] = "custom";
+            s["turntable"] = false;
         } else if (op == "zoom" && in >> z >> x >> y && z > 0.0f) {
             // Zoom by z about (x, y), measured from the centre in view heights.
             const float before = cam.distanceM;
@@ -285,11 +415,40 @@ int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, 
             applyShotPreset(cam, s, schema, name, manifest, aspect());
         } else if (op == "fit") {
             fitBoard(cam, manifest, aspect());
+        } else if (op == "flip") {
+            s["flip"] = !s.value("flip", false);
+            cam.autoFocus = true;
+        } else if (op == "focus" && in >> x >> y && std::isfinite(x) && std::isfinite(y)) {
+            // KiCad board millimetres, on the side that faces up now.
+            const bool flip = s.value("flip", false);
+            cam.targetOffset = renderer.assemblyMatrix(flip).transformPoint(
+                Vec3{x, flip ? manifest.boardYBot_mm : manifest.boardYTop_mm, y} * 0.001f);
+            float reach = 0.06f;
+            for (const auto& p : manifest.components) {
+                // A part too large for the usual distance is shown whole.
+                if (std::hypot(p.x - x, p.y - y) < 0.01f && p.bottom() == flip)
+                    reach = std::max(reach, std::hypot(p.bounds[2] - p.bounds[0], p.bounds[3] - p.bounds[1]) *
+                                              cam.focalLengthMm / 15000.0f);
+            }
+            cam.distanceM = std::min(cam.distanceM, reach);
+            cam.autoFocus = true;
+            s["shot"] = "custom";
+        } else if (op == "clickfocus" && in >> x >> y && std::isfinite(x) && std::isfinite(y)) {
+            const RenderSettings rs = settingsFromJson(s, schema, assetsDir, ctx, renderer);
+            renderer.ensureBvhForFlip(ctx, rs.flipBack);
+            const float depth = depthUnder(renderer.bvh(), cam, rs, aspect(), x, y);
+            cam.autoFocus = depth <= 0.0f;
+            if (depth > 0.0f) {
+                cam.focusDistanceM = depth;
+                std::cout << "focused " << depth * 1000.0f << std::endl;
+            }
         } else if (op == "set") {
             std::string key;
             int on = 0;
             if (!(in >> key >> on) || !s.contains(key) || !s[key].is_boolean()) return;
             s[key] = on != 0;
+            // A clicked focus distance holds for that side of the board only.
+            if (key == "flip" || (key == "clickFocus" && !on)) cam.autoFocus = true;
         } else if (op == "size" && in >> x >> y) {
             w = static_cast<uint32_t>(std::clamp(x, 128.0f, 2560.0f));
             h = static_cast<uint32_t>(std::clamp(y, 128.0f, 1600.0f));
@@ -299,14 +458,21 @@ int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, 
             if (!renderer.loadScene(ctx, next, assetsDir)) throw std::runtime_error("Invalid replacement scene");
             manifest = std::move(next);
             std::cout << "loaded" << std::endl;
+            writeMeta(manifest, ctx.adapterName);
         } else if (op == "png") {
             // Full quality still from the live camera.
-            RenderSettings rs = settingsFromJson(s, schema, manifest, assetsDir, ctx, renderer);
+            RenderSettings rs = settingsFromJson(s, schema, assetsDir, ctx, renderer);
             rs.pathtrace = rs.useOidn = true;
             rs.realtime = false;
-            const float scale = std::max(1.0f, 2560.0f / static_cast<float>(std::max(w, h)));
-            const bool ok = renderer.renderStillToPng(ctx, cam, rs, static_cast<uint32_t>(w * scale),
-                                                      static_cast<uint32_t>(h * scale), kPngSamples, line.substr(4));
+            if (s.value("transparent", false)) rs.bgMode = 3;
+            uint32_t pngW = 2400, pngH = 1600;
+            const size_t resolution = static_cast<size_t>(std::max(0, s.value("resolution", 1)));
+            if (schema.contains("resolutions") && resolution < schema["resolutions"].size()) {
+                pngW = schema["resolutions"][resolution][0].get<uint32_t>();
+                pngH = schema["resolutions"][resolution][1].get<uint32_t>();
+            }
+            const int samples = software ? 4 : std::max(64, s.value("samples", 32));
+            const bool ok = renderer.renderStillToPng(ctx, cam, rs, pngW, pngH, samples, line.substr(4));
             std::cout << "png " << (ok ? "ok" : "failed") << std::endl;
             renderer.resize(ctx, w, h);
         } else {
@@ -316,20 +482,37 @@ int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, 
         lastInput = Clock::now();
     };
 
+    auto realtimeFrame = [&] {
+        RenderSettings rs = settingsFromJson(s, schema, assetsDir, ctx, renderer);
+        rs.realtime = true;
+        renderer.resetAccumulation();
+        renderer.renderSample(ctx, cam, rs, renderer.offscreenView(), true);
+        writeFrame(renderer.readOffscreen(ctx), w, h, 0, cam, s.value("shot", std::string("custom")), raw);
+        moved = tracing = done = false;
+    };
+
     std::string control;
+    bool spinning = false;
+    Clock::time_point lastSpin{}, lastProg{};
     while (readControls(visible, control, act)) {
-        cam.focalLengthMm = s.value("focal", 85.0f);
-        cam.fstop = s.value("aperture", 18.0f);
-        cam.ortho = s.value("ortho", false);
-        cam.dofEnabled = s.value("dof", true) && !cam.ortho;
-        const std::string shot = s.value("shot", std::string("custom"));
+        syncCamera();
+        if (s.value("turntable", false) && visible) {
+            const auto now = Clock::now();
+            const float dt = std::chrono::duration<float>(now - lastSpin).count();
+            if (spinning && dt < 1.0f / 30.0f) {
+                SDL_Delay(2);
+                continue;
+            }
+            // Start from rest, and do not jump after a long picture.
+            if (spinning) cam.yawDeg = std::remainder(cam.yawDeg + 24.0f * std::min(dt, 0.25f), 360.0f);
+            spinning = true;
+            lastSpin = now;
+            realtimeFrame();
+            continue;
+        }
+        spinning = false;
         if (moved) {
-            moved = tracing = done = false;
-            RenderSettings rs = settingsFromJson(s, schema, manifest, assetsDir, ctx, renderer);
-            rs.realtime = true;
-            renderer.resetAccumulation();
-            renderer.renderSample(ctx, cam, rs, renderer.offscreenView(), true);
-            writeFrame(renderer.readOffscreen(ctx), w, h, 0, cam, shot, raw);
+            realtimeFrame();
             done = s.value("realtime", false);
             continue;
         }
@@ -338,7 +521,7 @@ int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, 
             SDL_Delay(done ? 8 : 3);
             continue;
         }
-        RenderSettings rs = settingsFromJson(s, schema, manifest, assetsDir, ctx, renderer);
+        RenderSettings rs = settingsFromJson(s, schema, assetsDir, ctx, renderer);
         rs.pathtrace = rs.useOidn = true;
         if (!tracing) {
             renderer.resetAccumulation();
@@ -348,11 +531,22 @@ int serve(WgpuContext& ctx, DeferredRenderer& renderer, SceneManifest manifest, 
         // Fence each sample so new input never waits behind a queue of them.
         wgpuDevicePoll(ctx.device, true, nullptr);
         const uint32_t n = renderer.sampleCount();
-        if (n >= kSamples) {
-            if (renderer.denoiseAccumulated(ctx)) renderer.presentAccumulated(ctx, renderer.offscreenView());
-            done = true;
-            writeFrame(renderer.readOffscreen(ctx), w, h, n, cam, shot, raw);
+        const uint32_t target = software ? 4u : static_cast<uint32_t>(std::clamp(s.value("samples", 32), 1, 128));
+        const bool picture = n >= target || n == 4 || n % 12 == 0;
+        // Fast samples would only flood the client with counts it cannot show.
+        if (picture || Clock::now() - lastProg > std::chrono::milliseconds(80)) {
+            lastProg = Clock::now();
+            std::cout << "prog " << n << ' ' << target << " 0" << std::endl;
         }
+        if (n >= target) {
+            // Denoising takes a while: the last count is out before it starts.
+            if (renderer.denoiseAccumulated(ctx)) {
+                renderer.presentAccumulated(ctx, renderer.offscreenView());
+                std::cout << "prog " << n << ' ' << target << " 1" << std::endl;
+            }
+            done = true;
+        }
+        if (picture) writeFrame(renderer.readOffscreen(ctx), w, h, n, cam, s.value("shot", std::string("custom")), raw);
     }
     return 0;
 }
@@ -484,7 +678,7 @@ int main(int argc, char** argv) {
                 cam.ortho = cli.ortho;
                 cam.focusOffsetMm = cli.focusOffsetMm;
 
-                RenderSettings rs = settingsFromJson(s, schema, manifest, assetsDir, ctx, renderer);
+                RenderSettings rs = settingsFromJson(s, schema, assetsDir, ctx, renderer);
                 rs.pathtrace = flagPathtrace;
                 rs.rtIndirect = flagRtIndirect;
                 rs.useOidn = flagOidn;
@@ -743,7 +937,7 @@ int main(int argc, char** argv) {
                     ui.pushDebugMessage("Export cancelled", IM_COL32(180, 192, 210, 220), 2.5f, "export");
                 } else {
                     if (embedded) std::cout << "busy" << std::endl;
-                    RenderSettings expRs = settingsFromJson(s, schema, manifest, assetsDir, ctx, renderer);
+                    RenderSettings expRs = settingsFromJson(s, schema, assetsDir, ctx, renderer);
                     expRs.pathtrace = true;
                     expRs.useOidn = true;
                     expRs.realtime = false;
@@ -985,7 +1179,7 @@ int main(int argc, char** argv) {
             cam.focusOffsetMm = s.value("focusOffset", 0.0f);
             cam.ortho = s.value("ortho", false);
             cam.dofEnabled = s.value("dof", true) && !cam.ortho;
-            RenderSettings rs = settingsFromJson(s, schema, manifest, assetsDir, ctx, renderer);
+            RenderSettings rs = settingsFromJson(s, schema, assetsDir, ctx, renderer);
 
             const bool rtMode = s.value("realtime", false);
             if (rtMode != prevRtMode) {

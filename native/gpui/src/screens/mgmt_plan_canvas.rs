@@ -2261,10 +2261,7 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
                         .px(px(5.))
                         .py(px(2.))
                         .cursor_pointer()
-                        .border_1()
-                        .border_color(if is_sel { c("accent") } else { c("line") })
-                        .bg(if is_sel { c("raise") } else { c("bg") })
-                        .hover(|s| s.bg(c("raise")))
+                        .map(|d| super::kit::choice(light, d, is_sel))
                         .child(div().size(px(8.)).bg(rgb(col)))
                         .child(div().text_size(crate::scale::tpx(10.)).font(mono_font()).text_color(c(if is_sel { "text" } else { "dim" })).child(lbl))
                         .when(!sheet.is_empty(), |el| el.child(div().text_size(crate::scale::tpx(9.)).font(mono_font()).text_color(c("faint")).child(sheet)))
@@ -2327,7 +2324,6 @@ pub fn view(app: &mut Backplane, d: &Value, light: bool, cx: &mut Context<Backpl
 }
 
 fn small_btn(cx: &mut Context<Backplane>, light: bool, id: String, label: String, primary: bool, on: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     div()
         .id(SharedString::from(id))
         .h(crate::scale::tpx(18.))
@@ -2337,8 +2333,8 @@ fn small_btn(cx: &mut Context<Backplane>, light: bool, id: String, label: String
         .cursor_pointer()
         .border_1()
         .text_size(crate::scale::tpx(10.))
-        .when(primary, |d| d.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")))
-        .when(!primary, |d| d.bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("line"))))
+        .when(primary, |d| super::kit::call(light, d))
+        .when(!primary, |d| super::kit::plain(light, d))
         .child(label)
         .on_click(cx.listener(move |this, _, _, cx| { on(this, cx); cx.notify(); }))
         .into_any_element()
