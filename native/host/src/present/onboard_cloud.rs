@@ -266,7 +266,11 @@ pub fn form(f: &Facts, session: &Value) -> Value {
 
         if !pending.is_empty() {
             title = "Finish in your browser".into();
-            body = "This screen updates when you're done.".into();
+            body = if super::onboard::has_ready_agent(f) {
+                "You're not signed in to Enterprise yet. You can continue without it."
+            } else {
+                "You're not signed in to Enterprise yet."
+            }.into();
             enterprise_form = json!({
                 "mode": "waiting",
                 "open_url": pending,
