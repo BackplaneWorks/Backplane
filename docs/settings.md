@@ -80,6 +80,8 @@ Settings → Labs offers **Install** for experimental Backplane-eCAD. Confirm to
 
 Backplane-eCAD 18.6 packages target Linux x86_64, Apple Silicon and Windows x86_64 and include ngspice. The install prompt says where results can still differ from KiCad's.
 
+Settings → Labs → **Bloodroute** (`labs.bloodroute`, off by default) gives agents a second PCB autorouter as the `bloodroute` tool. Turning it on downloads and builds it on that computer; see [bloodroute.md](bloodroute.md).
+
 ## Suggest the next prompt
 
 Settings → Agents → Suggest the next prompt (`agent.suggest`, on until turned

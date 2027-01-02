@@ -13,6 +13,7 @@ pub(crate) mod registry;
 pub use registry::Registered;
 #[cfg(not(test))]
 pub use ToolSet as Registered;
+pub(crate) mod bloodroute;
 pub(crate) mod kicad_code;
 pub(crate) mod pilot;
 use super::{lines::{hub_id, s as sv}, now_s, Agents};
@@ -599,6 +600,8 @@ impl Mcp {
             tools.push(kicad_code::definition());
             if !mail { always_load(&mut tools, "kicad_code"); }
         }
+        // Labs: a second router, where a board can be edited and its switch is on
+        if has_ki && bloodroute::enabled(ag).await { tools.push(bloodroute::definition()); }
         if compact { super::discovery::add(&mut tools); }
         if !compact { kicad_code::compact(&mut tools); }
         (tools, compact, kicad_active)
@@ -747,6 +750,9 @@ impl Mcp {
             // (a simulation may run for minutes: when the agent hangs up, its turn interrupted, the call is dropped, and a run that is
             // out is stopped in KiCad by the drop (ksim::Running) instead of running on to its limit with nobody to answer)
             "kicad_sim" => { let run = ag.tool_kicad_sim(thread, &a); tokio::pin!(run); let mut probe = [0u8; 1];
+                loop { tokio::select! { r = &mut run => break r, r = sock.read(&mut probe) => if matches!(r, Ok(0) | Err(_)) { return None } } } }
+            // (as a simulation: when the agent hangs up the call is dropped, and with it the router and its copies)
+            bloodroute::NAME => { let run = bloodroute::call(ag, thread, &a); tokio::pin!(run); let mut probe = [0u8; 1];
                 loop { tokio::select! { r = &mut run => break r, r = sock.read(&mut probe) => if matches!(r, Ok(0) | Err(_)) { return None } } } }
             "kicad_bring_back" => ag.tool_bring_back(thread, &a).await,
             // the person's KiCad (and Backplane's viewers) select what the agent names (kicad/xprobe.rs), as a reference clicked in the chat does

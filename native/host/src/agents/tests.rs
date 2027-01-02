@@ -1521,6 +1521,7 @@ fn copy_turns_child(copy: bool) -> String {
 // ---- the limit fallback driver (settings::driver) is called for every provider line ----
 
 mod first_worktree;
+#[cfg(any(target_os = "linux", all(target_os = "macos", target_arch = "aarch64")))] mod bloodroute; // (where the program can be built)
 mod lock_list;
 mod silent_tools;
 mod adopt;

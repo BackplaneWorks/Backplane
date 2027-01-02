@@ -208,6 +208,7 @@ pub const SPECS: &[Spec] = &[
     choice("kicad.engine", "KiCad version", L, "auto", &[("auto", "Automatic (Backplane-eCAD when installed)"), ("blood", "Backplane-eCAD (Experimental)"), ("legacy", "Regular KiCad")])
         .does(&[("blood", "Opens your boards in an experimental KiCad build.")]),
     spec_of(crate::agents::mcp::kicad_code::SETTING, "KiCad Code Mode", L, "off", Kind::Switch(crate::agents::mcp::pilot::SUPPORTED)).does(&[("on", "Beta: agents edit KiCad designs with sandboxed scripts, from the next new thread.")]),
+    spec_of(crate::files::kicad::bloodroute::SETTING, "Bloodroute", L, "off", Kind::Switch(true)).does(&[("on", "Beta: downloads and builds a second PCB router on this computer. Agents get it from the next new thread.")]),
     // About
     choice("update.channel", "Update channel", AB, "stable", &[("stable", "Stable"), ("beta", "Beta"), ("nightly", "Nightly")]).native(),
     switch("update.silent.app", "Backplane silent auto-update", AB, "on"),
