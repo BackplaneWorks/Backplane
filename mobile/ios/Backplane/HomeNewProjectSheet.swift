@@ -27,15 +27,18 @@ struct HomeNewProjectSheet: View {
         NavigationStack {
             VStack(alignment: .leading, spacing: 0) {
                 if client.has("clone") {
-                    Picker("", selection: $cloning) {
-                        Text(Tr.t("Open folder"))
-                            .tag(false)
-                            .accessibilityIdentifier("data.project.mode.folder")
-                        Text(Tr.t("Clone from git"))
-                            .tag(true)
-                            .accessibilityIdentifier("data.project.mode.clone")
-                    }
-                    .pickerStyle(.segmented)
+                    KitSwitch(
+                        label: Tr.t("New project"),
+                        items: [
+                            (id: "folder", title: Tr.t("Open folder")),
+                            (id: "clone", title: Tr.t("Clone from git")),
+                        ],
+                        chosen: Binding(
+                            get: { cloning ? "clone" : "folder" },
+                            set: { cloning = ($0 == "clone") }
+                        ),
+                        id: "data.project.mode"
+                    )
                     .padding(.horizontal, Kit.Space.gutter)
                     .padding(.top, Kit.Space.medium)
                     .padding(.bottom, Kit.Space.small)
