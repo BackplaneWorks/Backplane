@@ -436,11 +436,13 @@ private struct AwayLine: View {
     let a: Overview.RowAt
     let stop: (Ending) -> Void
     var body: some View {
-        InboxLine(title: a.row.title, word: "", tone: "run", place: [a.hubName, a.row.owner].filter { !$0.isEmpty }.joined(separator: " · "), time: "", detail: a.row.doing, chosen: false) {
+        let visible = SurfaceCenter.shared.overview.homeRun(a, streamer: client.streamer,
+                                                     hiddenTitle: Tr.k("surface.hidden.thread"), running: Tr.t("Running"))
+        InboxLine(title: visible.row.title, word: "", tone: "run", place: [visible.hubName, visible.row.owner].filter { !$0.isEmpty }.joined(separator: " · "), time: "", detail: visible.row.doing, chosen: false) {
             client.openPush(thread: a.row.thread, ask: "", hub: a.hub)
         }
         .accessibilityIdentifier("home.away." + a.id)
-        .contextMenu { Button(Tr.t("Stop"), systemImage: "stop.circle", role: .destructive) { stop(Ending(hub: a.hub, thread: a.row.thread, title: a.row.title)) } }
+        .contextMenu { Button(Tr.t("Stop"), systemImage: "stop.circle", role: .destructive) { stop(Ending(hub: a.hub, thread: a.row.thread, title: visible.row.title)) } }
     }
 }
 

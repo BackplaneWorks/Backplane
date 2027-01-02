@@ -78,4 +78,24 @@ let legacy = HomeFeed(sections: [], threads: threads, bots: [], hasSwarm: false)
 precondition(legacy.recent.contains { $0.id == "t6" })
 precondition(legacy.recent.first?.id == "remote~t1")
 precondition(HomeFeed(sections: [], threads: [], bots: [], hasSwarm: true).recent.isEmpty)
+// Two hubs can have the same thread ID. Redaction must preserve the exact Stop destination.
+for mask in 0..<8 {
+    var first = Glance(), second = Glance()
+    first.streamer = mask & 1 != 0
+    second.streamer = mask & 2 != 0
+    first.threads = [Glance.Row(thread: "same", title: "Local", state: "running")]
+    second.threads = [Glance.Row(thread: "same", title: "Remote", project: "Board", bot: "Tester", state: "running", doing: "Capture trace")]
+    let overview = Overview(hubs: [
+        HubGlance(key: "a", name: "Local", glance: first, live: true),
+        HubGlance(key: "b", name: "Lab", glance: second, live: true)
+    ])
+    let entry = overview.working[1]
+    let shown = overview.homeRun(entry, streamer: mask & 4 != 0, hiddenTitle: "Hidden", running: "Running")
+    precondition(shown.hub == "b" && shown.row.thread == "same" && shown.id == entry.id)
+    if mask == 0 { precondition(shown == entry) }
+    else {
+        precondition(shown.hubName.isEmpty && shown.row.owner.isEmpty && shown.row.project.isEmpty)
+        precondition(shown.row.title == "Hidden" && shown.row.doing == "Running")
+    }
+}
 print("Home feed passed with 300 threads, retained duplicates and a remote thread")

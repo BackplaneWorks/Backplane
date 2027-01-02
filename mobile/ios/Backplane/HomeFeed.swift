@@ -1,5 +1,15 @@
 import Foundation
 
+/// A remote run can outlive a change to Streamer Mode. Retain only its
+/// destination when either the current client or a paired hub hides names.
+extension Overview {
+    func homeRun(_ entry: RowAt, streamer local: Bool, hiddenTitle: String, running: String) -> RowAt {
+        guard local || streamer else { return entry }
+        return RowAt(hub: entry.hub, hubName: "",
+                     row: Glance.Row(thread: entry.row.thread, title: hiddenTitle, state: "running", doing: running))
+    }
+}
+
 /// One projection per home render. Keep the hub's actionable rows intact, including
 /// swipe values and swarm routes. Only the cross-project thread list is ordered here.
 struct HomeFeed {

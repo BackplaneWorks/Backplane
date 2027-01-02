@@ -561,12 +561,13 @@ private struct BenchAway: View {
     let a: Overview.RowAt
     @State private var center = SurfaceCenter.shared
     @State private var asking = false
-    private var hidden: Bool { client.streamer || center.overview.streamer }
-    private var title: String { hidden ? Tr.k("surface.hidden.thread") : a.row.title }
-    private var place: String { hidden ? "" : [a.hubName, a.row.owner].filter { !$0.isEmpty }.joined(separator: " · ") }
     var body: some View {
+        let visible = center.overview.homeRun(a, streamer: client.streamer,
+                                        hiddenTitle: Tr.k("surface.hidden.thread"), running: Tr.t("Running"))
+        let title = visible.row.title
+        let place = [visible.hubName, visible.row.owner].filter { !$0.isEmpty }.joined(separator: " · ")
         HStack(spacing: Kit.Space.small) {
-            BenchRow(title: title, status: .running, word: Tr.t(a.row.doing), detail: place, trailing: "") {
+            BenchRow(title: title, status: .running, word: Tr.t(visible.row.doing), detail: place, trailing: "") {
                 client.openPush(thread: a.row.thread, ask: "", hub: a.hub)
             }.accessibilityIdentifier("home.away." + a.id)
             KitIconButton(symbol: "stop.fill", label: Tr.t("Stop") + " " + title, tint: Kit.bad) { asking = true }
