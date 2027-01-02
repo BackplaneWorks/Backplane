@@ -234,6 +234,23 @@ try {
     const expired = await rpc(cliA, { op: 'teams.overview' });
     assert.equal(expired.state, 'signed_out');
     assert.equal(expired.data, null);
+
+    // The first 401 starts a background refresh. After that refresh the
+    // policy gate answers before any area can ask the server again.
+    const deadline = Date.now() + 5000;
+    let account = await rpc(cliA, { op: 'status' });
+    while (account.policy?.status !== 'revoked' && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 50));
+      account = await rpc(cliA, { op: 'status' });
+    }
+    assert.equal(account.policy?.status, 'revoked');
+    assert.equal(account.connection_status, 'expired');
+    for (const op of ['teams.overview', 'orders.list', 'home.get', 'libraries.get']) {
+      const again = await rpc(cliA, { op });
+      assert.equal(again.state, 'signed_out', op);
+      assert.equal(again.data, null, op);
+      assert.equal(again.op, op);
+    }
   }
 
   console.log('enterprise-teams e2e: PASS');
