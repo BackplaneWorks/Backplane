@@ -145,6 +145,8 @@ pub async fn call(ag: &Arc<Agents>, thread: &str, args: &Value) -> (bool, Value)
                 .map(|p| format!(" (`{p}`)"))
                 .unwrap_or_default();
             let ops_ref = kicad_edit_frontier_description();
+            // Labs: not a word of it while its switch is off
+            let second_router = if super::mcp::bloodroute::enabled(ag).await { super::mcp::bloodroute::GUIDE } else { "" };
             format!(
                 "{runtime_line}\n\
 Mandatory KiCad Workflow:\n\
@@ -155,7 +157,7 @@ Mandatory KiCad Workflow:\n\
 5. `kicad_ipc`, `kicad_ipc_status`, and `kicad_select` are available immediately for live edits. Board-only routing/review tools (`plan_*`, `fab_profile`, `design_review`, `order_review`) are included on hardware threads.\n\
 6. To draw a whole schematic from a known circuit, follow the bundled `kicad-schematic-capture` skill{sch_cap_path}: a block-local plan checked offline with `{{plan_check}}` (ERC pin types, PWR_FLAGs, overlaps, expected netlist), drawn with `{{plan_apply}}`, then `{{audit}}`, `{{nets}}` and `{{render}}`; `{{pins}}` gives any library symbol's pins and `{{localsym}}` a project copy with pin types fixed.\n\
 7. Call `kicad_edit {{ops: [{{describe: true}}]}}` for the op index grouped by stage. Use `{{describe: \"<op>\"}}` in `ops` for details (`fields` inside the op object, `beside` next to it). Use `kicad_ipc {{describe: \"<query>\"}}` (or \"\") to inspect protobuf commands, fields, and enums offline — never run `strings` on KiCad binaries or guess undocumented fields. Use `{{stackup: ...}}` for physical layer stackups/fab presets, `{{lib_table: ...}}` to manage `sym-lib-table`/`fp-lib-table` (never hand-write or `sed` lib-tables), and `{{lib_items}}`/`{{lib_item}}`/`{{lib_save}}`/`{{lib_import}}` for live plugin/stock library inspection, save, and vendor/EasyEDA import.\n\n\
-## Complete `kicad_edit` Op Reference\n{ops_ref}"
+{second_router}## Complete `kicad_edit` Op Reference\n{ops_ref}"
             )
         }
         "cad" => {
