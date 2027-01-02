@@ -314,7 +314,7 @@ pub fn decode_response(s: &Schema, bytes: &[u8]) -> Result<Reply, String> {
     let said = |mut m: Value| { if !words.is_empty() { if let Some(o) = m.as_object_mut() { o.insert("_status".into(), json!(words)); } } m };
     if url.is_empty() { return Ok(Reply::Ok { ty: String::new(), message: said(json!({})), token }) }
     let name = url.rsplit('/').next().unwrap_or("").to_string();
-    let Some(t) = s.message(&name) else { return Ok(Reply::Ok { message: json!({"@type": name, "bytes": base64(&value)}), ty: name, token }) };
+    let Some(t) = s.message(&name) else { return Ok(Reply::Ok { message: said(json!({"@type": name, "bytes": base64(&value)})), ty: name, token }) };
     let message = said(decode_message(&t, &value)?);
     Ok(Reply::Ok { ty: name, message, token })
 }
@@ -586,6 +586,19 @@ pub fn unbase64(s: &str) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_save_response_keeps_the_status_warning() {
+        // eCAD reports older-format omissions in AS_OK alongside an empty message.
+        let ty = "google.protobuf.Empty";
+        let warning = "The file does not have 'Do not place' for R1.";
+        let bytes = ApiResponse {
+            header: None, status: Some(ResStatus { status: 1, error_message: warning.into() }),
+            message: Some(Any { type_url: format!("{PREFIX}{ty}"), value: vec![] }),
+        }.encode_to_vec();
+        let Reply::Ok { message, .. } = decode_response(&builtin(), &bytes).unwrap() else { panic!("save failed") };
+        assert_eq!(message["_status"], warning);
+    }
 
     /// `name` under the repository's test/, from whichever crate compiled this (the hub, or test/files/kipc-probe).
     fn fixture(name: &str) -> String {
