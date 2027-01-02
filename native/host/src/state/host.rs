@@ -63,7 +63,7 @@ fn load_state(store: &crate::store::Store) -> Option<(crate::state::State, usize
 }
 fn save_state(store: &crate::store::Store, st: &crate::state::State, lines: usize) {
     #[derive(serde::Serialize)] struct Snap<'a> { v: u64, stamp: u64, lines: usize, fp: u64, st: &'a crate::state::State }
-    let r = serde_json::to_vec(&Snap { v: crate::ckpt::VERSION, stamp: crate::ckpt::stamps::STATE, lines, fp: crate::ckpt::fingerprint(store, lines), st }).map_err(std::io::Error::from).and_then(|b| crate::ckpt::write_summed(&state_path(store), &b));
+    let r = crate::ckpt::save_summed(&state_path(store), &Snap { v: crate::ckpt::VERSION, stamp: crate::ckpt::stamps::STATE, lines, fp: crate::ckpt::fingerprint(store, lines), st }, false);
     if let Err(e) = r { eprintln!("checkpoint: state not saved: {e}") }
 }
 /// Fold the log lines [from, len) into `core`, `len` read first.
