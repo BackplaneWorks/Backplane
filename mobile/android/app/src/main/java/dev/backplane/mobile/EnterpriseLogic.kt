@@ -18,12 +18,14 @@ object EnterpriseLogic {
         val message: String,
         val fetchedAt: Long,
         val members: List<Pair<String, String>>,
-    )
+    ) {
+        val canRefresh get() = state in setOf("ok", "offline", "error")
+    }
 
-    /** A hub can supply cached data offline. A refusal at either level hides that level's data. */
+    /** A hub can supply cached data offline or after a server error. A refusal at either level hides that level's data. */
     fun teamOverview(reply: JSONObject): TeamOverview {
         val state = reply.optString("state", "error")
-        val allowed = setOf("ok", "offline")
+        val allowed = setOf("ok", "offline", "error")
         val data = reply.optJSONObject("data")?.takeIf { state in allowed }
         val me = data?.optJSONObject("me")
         val group = data?.optJSONObject("members")
@@ -37,13 +39,13 @@ object EnterpriseLogic {
                 if (name.isNotEmpty()) add(name to listOf(member.field("role"), member.field("status")).filter { it.isNotBlank() }.joinToString(" · "))
             }
         }
-        val overall = if (state == "ok") memberState else state
+        val overall = if (state == "ok" || (group != null && memberState !in allowed)) memberState else state
         return TeamOverview(
             data?.optJSONObject("org").field("name").ifBlank { me.field("tenant_name") },
             listOf(me.field("email").ifBlank { me.field("display_name") }, me.field("role")).filter { it.isNotBlank() }.joinToString(" · "),
             overall,
             listOf(reply.field("message"), group.field("message")).filter { it.isNotBlank() }.distinct().joinToString(" · "),
-            if (state == "offline") reply.optLong("fetched_at") else group?.optLong("fetched_at") ?: 0L,
+            if (state == "ok") group?.optLong("fetched_at") ?: 0L else reply.optLong("fetched_at"),
             rows,
         )
     }

@@ -23,9 +23,16 @@ class EnterpriseLogicTest {
         assertEquals("owner", restricted.identity)
         assertEquals("Restricted", restricted.message)
         assertTrue(restricted.members.isEmpty())
+        assertFalse(restricted.canRefresh)
+        assertFalse(EnterpriseLogic.teamOverview(reply.put("state", "offline")).canRefresh)
         members.put("state","ok")
-        for (state in listOf("signed_out","not_allowed","error","not_offered","unknown")) {
+        val stale = EnterpriseLogic.teamOverview(reply.put("state", "error"))
+        assertTrue(stale.canRefresh)
+        assertEquals(42L, stale.fetchedAt)
+        assertEquals(cached.members, stale.members)
+        for (state in listOf("signed_out","not_allowed","not_offered","unknown")) {
             val denied = EnterpriseLogic.teamOverview(reply.put("state",state))
+            assertFalse(denied.canRefresh)
             assertTrue(denied.members.isEmpty())
             assertTrue(denied.organization.isEmpty())
         }

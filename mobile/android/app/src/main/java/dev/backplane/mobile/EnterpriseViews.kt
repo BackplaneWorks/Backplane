@@ -322,9 +322,10 @@ private fun HubTeam() {
     }
     if (team.organization.isNotBlank()) DText(team.organization, Kit.text, 15, bold = true)
     if (team.identity.isNotBlank()) DText(team.identity, Kit.dim, 13)
-    if (team.state == "offline") {
+    if (team.state == "offline" || (team.state == "error" && team.fetchedAt > 0)) {
         val date = if (team.fetchedAt > 0) java.text.DateFormat.getDateTimeInstance().format(java.util.Date(team.fetchedAt)) else ""
-        DText(listOf(Msg.android_offline_cap, date).filter { it.isNotBlank() }.joinToString(" · "), Kit.dim, 12)
+        val label = if (team.state == "offline") Msg.android_offline_cap else ""
+        DText(listOf(label, date).filter { it.isNotBlank() }.joinToString(" · "), Kit.dim, 12)
     }
     if (team.message.isNotBlank()) DText(team.message, Kit.dim, 13)
     else if (team.state !in setOf("ok", "offline")) {
@@ -341,5 +342,7 @@ private fun HubTeam() {
         }
         if (limit < team.members.size) KitButton(Msg.common_more, KitKey.Quiet) { limit += 12 }
     }
-    KitButton(Msg.mobile_enterprise_refresh, KitKey.Quiet, Modifier.testTag("enterprise.team.refresh")) { attempt++ }
+    if (team.canRefresh) {
+        KitButton(Msg.mobile_enterprise_refresh, KitKey.Quiet, Modifier.testTag("enterprise.team.refresh")) { attempt++ }
+    }
 }
