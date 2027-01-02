@@ -174,7 +174,9 @@ fn ask_guard(prefix: &Path, tag: &str, home: &Path) {
     /* i18n-ok: CLI arguments */ c.args(["hub", "update", tag, "--when-idle", "--home"]).arg(home).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     crate::launch::detached(&mut c);
     let Ok(mut child) = c.spawn() else { return };
-    for _ in 0..300 { if !matches!(child.try_wait(), Ok(None)) { return } std::thread::sleep(std::time::Duration::from_millis(100)); }
+    // it stays until the build is proven (a minute); here only until its hub answers, so that the app opens onto a hub that runs
+    let runs = || std::fs::read_to_string(home.join("guard").join("status.json")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).is_some_and(|v| v["build"] == tag && v["state"] == "running" && v["hubPid"].as_u64().is_some_and(|p| p != 0)); // i18n-ok: status file
+    for _ in 0..300 { if !matches!(child.try_wait(), Ok(None)) || runs() { return } std::thread::sleep(std::time::Duration::from_millis(100)); }
 }
 
 #[cfg(any(windows, test))]
