@@ -7937,6 +7937,7 @@ team.tab.account = Account
 team.tab.members = Members
 team.tab.orders = Orders
 team.tab.home = Agent home
+team.tab.libraries = Libraries
 team.loading = Loading…
 team.retry = Try again
 team.signin = Sign in
