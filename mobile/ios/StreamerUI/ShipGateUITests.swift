@@ -101,6 +101,42 @@ final class ShipGateUITests: XCTestCase {
         XCTAssertLessThanOrEqual(end.frame.maxY, element("gate.composer").frame.minY + 1)
     }
 
+    /// Fifty openings of long threads whose agents are writing, every second one left while its reader was further up: each shows its newest message from
+    /// its first half second on. Needs no hub; OpenAtEndUITests takes every real way in.
+    @MainActor func testOpensAtEnd() throws {
+        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        func gaps(_ log: String) throws -> [Int: [Double: Double]] {
+            var out: [Int: [Double: Double]] = [:]
+            for line in (try? String(contentsOfFile: log, encoding: .utf8))?.split(separator: "\n") ?? [] {
+                guard let o = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any], let n = o["open"] as? Int, let t = o["t"] as? Double else { continue }
+                out[n, default: [:]][t] = o["gap"] as? Double
+            }
+            return out
+        }
+        func check(_ log: String, _ n: Int) throws {
+            let end = Date().addingTimeInterval(15)
+            while try gaps(log)[n]?[1] == nil, Date() < end { usleep(100_000) }
+            let g = try gaps(log)[n] ?? [:]
+            for t in [0.5, 1] { XCTAssertLessThanOrEqual(abs(g[t] ?? .infinity), 8, "opening \(n), \(t) s: \(g)") }
+        }
+        // eight by hand, every second one left while its reader is further up
+        var log = NSTemporaryDirectory() + "open-\(UUID().uuidString).jsonl"
+        open(["BP_GATE_SCENE": "open", "BP_END_LOG": log])
+        let next = element("gate.next")
+        XCTAssertTrue(next.waitForExistence(timeout: 15))
+        for n in 1...8 {
+            try check(log, n)
+            if n % 2 == 0 {
+                screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).press(forDuration: 0.02, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)), withVelocity: .fast, thenHoldForDuration: 0)
+            }
+            if n < 8 { next.tap() }
+        }
+        // and 42 that the app opens one after the other (a tap of a test takes longer than an opening)
+        log = NSTemporaryDirectory() + "open-\(UUID().uuidString).jsonl"
+        open(["BP_GATE_SCENE": "open", "BP_END_LOG": log, "BP_GATE_TURNS": "41"])
+        for n in 1...42 { try check(log, n) }
+    }
+
     @MainActor func testRoomResume() {
         open(["BP_GATE_SCENE": "room"])
         let post = app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Saved reply'")).firstMatch

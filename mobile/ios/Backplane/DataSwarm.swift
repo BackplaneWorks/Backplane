@@ -123,19 +123,49 @@ struct DataSwarmView: View {
     private var workingCount: Int { Swarm.workingMemberCount(board.members) }
     private var barAtSide: Bool { barEdge != nil }
     private var ownTitle: Bool { barAtSide && !(typing && deck?.landscape == true) }
-    private var titleHeight: CGFloat { typing && !dynamicTypeSize.isAccessibilitySize ? 30 : Kit.touch }
+    private var foldStatus: Bool { Swarm.foldStatusIntoTitle(barAtSide: barAtSide, typing: typing, accessibility: dynamicTypeSize.isAccessibilitySize) }
+    private var titleHeight: CGFloat { foldStatus ? Kit.touch : (typing && !dynamicTypeSize.isAccessibilitySize ? 30 : Kit.touch) }
     private var displayTitle: String { board.room.name.isEmpty ? route.name : board.room.name }
 
     private var swarmContent: some View {
         VStack(spacing: 0) {
             if ownTitle {
                 HStack(spacing: Kit.Space.small) {
-                    Text(displayTitle)
-                        .font(Kit.TypeRole.section)
-                        .foregroundStyle(Kit.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if foldStatus {
+                        let stateText = board.room.reason.isEmpty ? Tr.t(state) : Tr.t(state) + " · " + Tr.t(board.room.reason)
+                        let unreachable = Swarm.unreachableMemberCount(board.members)
+                        Button { detailsOpen = true } label: {
+                            HStack(spacing: Kit.Space.small) {
+                                Text(displayTitle)
+                                    .font(Kit.TypeRole.section)
+                                    .foregroundStyle(Kit.ink)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                KitStatusLabel(status: dSwarmStatus(state), word: stateText, showsWord: false)
+                                    .accessibilityIdentifier("data.swarm.state")
+                                if unreachable > 0 {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.caption2)
+                                        .foregroundStyle(Kit.warn)
+                                        .accessibilityIdentifier("data.swarm.unreachable")
+                                }
+                                Spacer(minLength: 0)
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Kit.tertiary)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: Kit.touch, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(displayTitle)
+                            .font(Kit.TypeRole.section)
+                            .foregroundStyle(Kit.ink)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     if !typing, let r = projectRoute, let open = onOpenProject {
                         Button { open(r) } label: {
                             Image(systemName: "folder")
@@ -155,7 +185,7 @@ struct DataSwarmView: View {
                 .background(Kit.ground.ignoresSafeArea(edges: [.top, .horizontal]))
                 .dChromeCap().barHead()
             }
-            statusBar
+            if !foldStatus { statusBar }
             if let sync = board.room.sync, Swarm.showSyncInline(sync, keyboardUp: typing) {
                 syncStrip(sync)
             }
@@ -775,7 +805,7 @@ struct DataSwarmPost: View {
     }
     /// The author's colour is on the bar alone (as words some of them are too pale to read); a post without one takes its member's.
     private var authorColor: Color {
-        dSwarmColor(post.color.isEmpty ? members.first { !post.thread.isEmpty && $0.thread == post.thread }?.color ?? "" : post.color)
+        dSwarmColor(Swarm.authorColor(post, members: members))
     }
     private func tagPill(_ t: String) -> some View {
         let colors = dTagColors(t)

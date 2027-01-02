@@ -133,6 +133,7 @@ run composer-sizing ComposerSizingTests.swift "" ComposerSizing.swift
 run thread-chrome ThreadChromeTests.swift "" ThreadChrome.swift
 run conversation-activity ConversationActivityModelTests.swift "" ConversationActivityModel.swift
 run conversation-tray ConversationTrayModelTests.swift "" ConversationTrayModel.swift
+run thread-room ThreadRoomTests.swift "" ThreadRoom.swift
 run favorite-models FavoriteModelsTests.swift "$ROOT/test/mobile/favorite_models_cases.json" FavoriteModels.swift
 run model-deck ModelDeckTests.swift "$ROOT/test/mobile/model_deck_cases.json" ModelDeck.swift
 run duo-split DuoSplitTests.swift "" DuoSplit.swift

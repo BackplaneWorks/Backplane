@@ -133,8 +133,8 @@ enum ThreadScrollLogic {
     /// and taking that for the reader leaving it left a thread opened with the keyboard coming up stuck far above its newest message.
     ///
     /// Past its end it goes back, whoever put it there: `isAtEnd` takes such a list to be at its end, so nothing else would, and the last message
-    /// stays at the top edge over an empty screen. `wanted`: the end is where it was going (a message came in, the room changed, the thread opened) for a
-    /// reader who was there. Short of it for any other reason (a run was opened, a message was gone to) it stays, and `atEnd` says where that is.
+    /// stays at the top edge over an empty screen. `wanted`: a reader who was there is kept there, whatever grew, and however late (a picture, the bars, the
+    /// rest of the thread). Not when they just opened a run or a long row themselves: then it stays, and `atEnd` says where that is.
     static func settled(
         offset: Double, contentHeight: Double, viewportHeight: Double, topInset: Double, bottomInset: Double, atEnd: Bool, wanted: Bool
     ) -> (offset: Double?, atEnd: Bool) {
@@ -151,41 +151,9 @@ enum ThreadScrollLogic {
     static func shouldAutoScrollToBottom(
         atEnd: Bool,
         userScrolling: Bool,
-        restoringAnchor: Bool,
         hasPendingAsk: Bool = false
     ) -> Bool {
-        atEnd && !userScrolling && !restoringAnchor && !hasPendingAsk
-    }
-
-    /// Whether a `list.count` change should re-pin a saved `anchorEntryId`.
-    /// Only allowed during initial mid-scroll restore or the one-shot 10->40 initial window expansion,
-    /// and never once the user has started scrolling (appending at the bottom must never snap back to an old anchor).
-    static func shouldPinRestoredAnchor(
-        atEnd: Bool,
-        anchorEntryId: String?,
-        restoringAnchor: Bool,
-        expandingInitialWindow: Bool,
-        userHasScrolled: Bool,
-        containsAnchor: Bool
-    ) -> Bool {
-        guard !atEnd, !userHasScrolled, let target = anchorEntryId, !target.isEmpty, containsAnchor else {
-            return false
-        }
-        return restoringAnchor || expandingInitialWindow
-    }
-
-    /// Estimates the topmost visible entry ID from scroll geometry once scrolling settles to `.idle`,
-    /// avoiding per-row `.onAppear` inside a non-lazy `VStack` (which only fires on insertion).
-    static func estimateAnchorEntryId(
-        visibleMinY: Double,
-        contentHeight: Double,
-        entryIds: [String]
-    ) -> String? {
-        guard !entryIds.isEmpty else { return nil }
-        guard contentHeight > 1 else { return entryIds.first }
-        let fraction = min(1.0, max(0.0, visibleMinY / contentHeight))
-        let idx = min(entryIds.count - 1, max(0, Int((fraction * Double(entryIds.count)).rounded(.down))))
-        return entryIds[idx]
+        atEnd && !userScrolling && !hasPendingAsk
     }
 
     /// Directional velocity gate for UIKit `UIPanGestureRecognizer` swipe-to-reply.
@@ -221,8 +189,8 @@ enum ThreadScrollLogic {
 
     /// Whether a reader near the top may be given an earlier page: only one who scrolled there by hand (#2427). `atEnd` may still hold at the very
     /// top (`atTop`) of a list hardly taller than the screen, and always does in an under-filled one: there the scroll alone asks.
-    static func shouldLoadOlderAtTop(userHasScrolled: Bool, atEnd: Bool, restoringAnchor: Bool, atTop: Bool = false) -> Bool {
-        userHasScrolled && (!atEnd || atTop) && !restoringAnchor
+    static func shouldLoadOlderAtTop(userHasScrolled: Bool, atEnd: Bool, atTop: Bool = false) -> Bool {
+        userHasScrolled && (!atEnd || atTop)
     }
 
     struct RowPlace: Equatable { let id: String; let minY: Double }

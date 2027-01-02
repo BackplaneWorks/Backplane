@@ -229,6 +229,14 @@ let unreachableRoster = [
 ]
 check(Swarm.unreachableMemberCount(unreachableRoster) == 1, "unreachableMemberCount counts only active unreachable members", Swarm.unreachableMemberCount(unreachableRoster))
 check(Swarm.authorDisplayName(DSwarmPost(id: "sp3", from: "you", text: "hi"), members: []) == "", "authorDisplayName empty for person")
+var coloredMember = DSwarmMember(member: "bot:m1", thread: "", name: "Mochi", state: "bot")
+coloredMember.color = "#f97316"
+let botPost = DSwarmPost(id: "sp5", from: "Mochi", text: "hi")
+check(Swarm.authorColor(botPost, members: [coloredMember]) == "#f97316", "authorColor resolves bot member by name when post.color is empty", Swarm.authorColor(botPost, members: [coloredMember]))
+check(Swarm.foldStatusIntoTitle(barAtSide: true, typing: true, accessibility: false), "foldStatusIntoTitle true on folded Duo typing")
+check(!Swarm.foldStatusIntoTitle(barAtSide: true, typing: false, accessibility: false), "foldStatusIntoTitle false when keyboard down")
+check(!Swarm.foldStatusIntoTitle(barAtSide: true, typing: true, accessibility: true), "foldStatusIntoTitle false at accessibility sizes")
+check(!Swarm.foldStatusIntoTitle(barAtSide: false, typing: true, accessibility: false), "foldStatusIntoTitle false on regular nav bar")
 
 print("swarm-model: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

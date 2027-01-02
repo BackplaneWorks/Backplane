@@ -47,12 +47,13 @@ final class KeyboardGapUITests: XCTestCase {
     }
 
     private var box: XCUIElement { app.textViews["thread.composer"] }
-    @MainActor private func open(_ t: String, _ more: [String: String] = [:]) {
+    @MainActor private func open(_ t: String, _ more: [String: String] = [:], text: String? = nil, draft: String = "") {
         thread = t
         app.terminate()
         app.launchEnvironment = ["BACKPLANE_LINK": env["HISTORY_LINK"]!, "BACKPLANE_LINK_KEEP": "1", "BACKPLANE_SELECT": t].merging(more) { $1 }
         if env["HISTORY_SCROLL17"] == "1" { app.launchEnvironment["BACKPLANE_SCROLL17"] = "1" }   // the scrolling code iOS 17 runs
-        app.launchArguments = ["-BackplaneLang", "en", "-AppleLanguages", "(en)", "-alerts.later.at", "9999999999"]
+        app.launchArguments = ["-BackplaneLang", "en", "-AppleLanguages", "(en)", "-alerts.later.at", "9999999999", "-data.drafts", draft.isEmpty ? "{}" : "{\(t) = \"\(draft)\";}"]
+        if let text { app.launchArguments += ["-UIPreferredContentSizeCategoryName", text] }
         app.launch()
         XCTAssertTrue(box.waitForExistence(timeout: 25), "\(t) did not open")
     }
@@ -84,7 +85,7 @@ final class KeyboardGapUITests: XCTestCase {
     /// Into the box, and the keyboard is there: the composer went up with it.
     @MainActor private func type() {
         let y = box.frame.minY; box.tap()
-        for _ in 0..<20 where box.frame.minY > y - 150 { usleep(100_000) }
+        for _ in 0..<50 where box.frame.minY > y - 150 { usleep(100_000) }
         XCTAssertLessThan(box.frame.minY, y - 150, "the keyboard did not come up")
     }
     private let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
@@ -253,20 +254,149 @@ final class KeyboardGapUITests: XCTestCase {
         try await ctl("mode/"); sleep(3); try atTop("the page")
     }
 
-    /// Opened part-way up, where it was left: a reply and the keyboard leave the reader there; back down at the end, it is followed again.
+    /// Left part-way up and opened again: at its newest message. Gone up once more, a reply and the keyboard leave the reader there; back down at the end, it is followed again.
     @MainActor func testOpenedPartWayUp() async throws {
         open("keys4"); try settled()
         pull(0.3, 0.75, 1500, hold: 0.2); pull(0.3, 0.75, 1500, hold: 0.2); sleep(1)
         let left = try steps(); XCTAssertFalse(left.isEmpty || left.contains(60), "\(left)")
         XCUIDevice.shared.press(.home); sleep(2)
         open("keys4"); sleep(3)
-        let back = try steps(); XCTAssertFalse(back.isDisjoint(with: left), "opened where it was left: \(left) \(back)")
+        XCTAssertTrue(try steps().contains(60), "opened at its newest message, not where it was left"); try atRest("Step 60 ", "opened again")
+        pull(0.3, 0.75, 1500, hold: 0.2); pull(0.3, 0.75, 1500, hold: 0.2); sleep(1)
+        let back = try steps(); XCTAssertFalse(back.isEmpty || back.contains(60), "\(back)")
         try await play(turn("up", lines: 5)); type(); sleep(1)
         XCTAssertFalse(try steps().isDisjoint(with: back), "a reader above the end stays there"); XCTAssertLessThan(try gap("Ending up."), 0)
         XCTAssertTrue(jump.exists)
         jump.tap(); sleep(1); try atRest("Ending up.", "jumped")
         try await play(turn("down", lines: 7)); usleep(1_800_000); try atRest("Ending down.", "down")
         try await play([(0, entry("tall", tall(8))), (300, gone("tall")), (50, state("idle", memory: false))]); usleep(1_300_000); try atRest("Ending down.", "shrunk")
+    }
+
+    // MARK: the whole page over the keyboard. The composer, a panel and a long draft once took more than there was: the title went off the top, Send
+    // under the keyboard, and no chat was left between them.
+
+    private func reply(_ method: String, _ result: Any?) async throws {
+        let d = try result.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self).addingPercentEncoding(withAllowedCharacters: .alphanumerics)! } ?? ""
+        try await ctl("reply/\(method)/\(thread)/\(d)")
+    }
+    private var longDraft: String { "The dictation is fine, but the panel over the box takes the whole page while I type. Let us fold it to a line for now, and keep the conversation in sight. Then look at the title, which goes off the top, and at Send. " }
+    private func work(_ n: Int) -> [String: Any] {
+        ["t": "d", "k": "work", "thread": thread, "subs": ["word": "\(n) at work", "live": n, "rows": (0..<n).map { ["title": "watch: clearance check \($0) every 5 minutes (all boards)", "kind": "watch", "state": "watching", "doing": "", "act": "stop", "value": "w\($0)", "label": "Stop"] }]]
+    }
+    private func working(plan: Bool = false) -> [String: Any] {
+        var t: [String: Any] = ["id": thread, "project": "p1", "title": "Keyboard", "state": "working", "provider": "claude", "chip": "claude / opus / high", "status": "working", "ctxPct": 72]
+        if plan { t["planMode"] = ["phase": "armed", "interaction": "plan", "once": false, "scope": "always", "label": "Plan", "pending": false, "executing": false] }
+        return ["t": "d", "k": "thread", "thread": t]
+    }
+    private var queue: [String: Any] {
+        ["more": "", "rows": (1...3).map { ["msg": "q\($0)", "tag": "Queued", "text": "Then check the silkscreen of board \($0), and the fab notes with it", "buttons": [["label": "Steer", "action": "q-steer", "value": "q\($0)"], ["label": "Edit", "action": "q-edit", "value": "q\($0)"], ["label": "Remove", "action": "q-remove", "value": "q\($0)"]]] }]
+    }
+
+    /// What is on screen: the title, the chat, the composer with its buttons, and the keyboard with the bar of words over its keys.
+    private struct Page: Equatable { var title = CGRect.zero, chat = CGRect.zero, composer = CGRect.zero, send = CGRect.zero, plus = CGRect.zero, field = CGRect.zero, keys: CGFloat = 0, full = CGRect.zero }
+    @MainActor private func page() throws -> Page {
+        var p = Page(), bars: [CGRect] = []; p.full = app.frame; p.keys = p.full.maxY
+        func walk(_ e: XCUIElementSnapshot) {
+            switch e.identifier {
+            case "data.thread.title": p.title = e.frame
+            case "gate.chat": p.chat = e.frame
+            case "gate.composer": p.composer = e.frame
+            case "thread.send": p.send = e.frame
+            case "data.attach": p.plus = e.frame
+            case "thread.composer": p.field = e.frame
+            default: break
+            }
+            // (on its side a phone may name the keyboard's frame as if it stood upright: how high it is, is its width then)
+            if e.elementType == .keyboard, p.full.width > p.full.height, e.frame.height > e.frame.width { p.keys = min(p.keys, p.full.maxY - e.frame.width) }
+            else if e.frame.width > p.full.width / 2, e.frame.minY < p.full.maxY - 20 {
+                if e.elementType == .keyboard { p.keys = min(p.keys, e.frame.minY) } else if ["SystemInputAssistantView", "TypingPredictionView"].contains(e.identifier) { bars.append(e.frame) }
+            }
+            e.children.forEach(walk)
+        }
+        walk(try app.snapshot())
+        // (its own bar only: on its side the system also names one at a place where none is drawn)
+        for b in bars where b.minY < p.keys && abs(b.maxY - p.keys) < 12 { p.keys = b.minY }
+        return p
+    }
+    /// Head, chat and composer whole and over one another. `least`: the chat's share of the height over the keyboard.
+    @MainActor @discardableResult private func whole(_ what: String, least: CGFloat = 0.2, keys: Bool = true, slack: CGFloat = 0.5) throws -> CGFloat {
+        // at rest: a keyboard on its way, or a busy machine, is not what is measured
+        var last = try page()
+        for _ in 0..<12 { usleep(400_000); let now = try page(); if now == last, !keys || now.keys < now.full.maxY - 100 { break }; last = now }
+        // (lying on its side a screen has no title over the keyboard, by choice: DataThreadView.ownBar)
+        let p = last, title = !keys || p.full.height > p.full.width, over = p.keys - p.full.minY, share = p.chat.height / max(1, over)
+        print("ROOM \(Int(p.full.width))x\(Int(p.full.height)) \(what): chat \(Int(p.chat.height)) of \(Int(over)) = \(Int((share * 100).rounded()))% title \(p.title) composer \(p.composer) keys \(p.keys)")
+        if let dir = env["HISTORY_SHOTS"] {
+            for (i, screen) in XCUIScreen.screens.enumerated() { // (a Duo has two)
+                try? screen.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(Int(p.full.width))x\(Int(p.full.height))-\(what.replacingOccurrences(of: " ", with: "-"))\(i == 0 ? "" : "-screen\(i)").png"))
+            }
+        }
+        if keys { XCTAssertLessThan(p.keys, p.full.maxY - 100, "\(what): no keyboard on screen") } else { XCTAssertEqual(p.keys, p.full.maxY, "\(what): a keyboard on screen") }
+        for (name, r) in [("the composer", p.composer), ("Send", p.send), ("+", p.plus), ("the draft", p.field)] {
+            XCTAssertGreaterThanOrEqual(r.height, 20, "\(what): \(name) is not there"); XCTAssertLessThanOrEqual(r.maxY, p.keys + slack, "\(what): \(name) is under the keyboard")
+        }
+        if title {
+            XCTAssertGreaterThanOrEqual(p.title.height, 12, "\(what): no title"); XCTAssertGreaterThanOrEqual(p.title.minY, p.full.minY, "\(what): the title is off the top")
+            XCTAssertLessThanOrEqual(p.title.maxY, p.chat.minY + 0.5, "\(what): the title is over the chat")
+        }
+        XCTAssertLessThanOrEqual(p.chat.maxY, p.composer.minY + 0.5, "\(what): the chat is under the composer")
+        XCTAssertGreaterThanOrEqual(share, least, "\(what): hardly any chat")
+        return share
+    }
+    @MainActor private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
+
+    /// An agent at work with its panel open, a long draft, a second field over the box, messages that wait, a plan and an approval.
+    @MainActor func testTheWholePageOverTheKeyboard() async throws {
+        thread = "keys8"; try await reply("thread.queue", nil); try await reply("secret.asks", nil)
+        open("keys8"); try settled()
+        try await play([(0, working()), (50, work(1))]); sleep(1)
+        try whole("keyboard down", keys: false); room = try gap("Step 60 ") // (with the row that says it works)
+        type(); try whole("one line", least: app.frame.width < 500 && app.frame.height > 600 ? 0.6 : 0.5)
+        try atRest("Step 60 ", "folded")
+        app.typeText(longDraft); try whole("long draft", least: 0.3)
+        app.buttons["data.work.head"].tap(); try whole("work opened")
+        // a second field over the box, and the focus there and back
+        try await reply("secret.asks", ["asks": [["name": "fab-api-key", "purpose": "To ask the fab for a price"]]])
+        try await play([(0, work(6)), (0, ["t": "d", "k": "secret", "thread": thread])])
+        let other = element("thread.secret.value"); XCTAssertTrue(other.waitForExistence(timeout: 15), "no second field"); try whole("a field over the box")
+        other.tap(); app.typeText("abc"); XCTAssertTrue(other.isHittable, "the field being typed in is out of sight"); try whole("typing in the other field")
+        box.tap(); app.typeText("And this. "); try whole("back in the box")
+        // what waits, a plan and an approval, on top of it
+        try await reply("thread.queue", queue)
+        try await play([(0, ["t": "d", "k": "queue", "thread": thread]), (50, working(plan: true)), (50, entry("ask:a1", "", kind: "ask", ["ask": ["id": "a1", "state": "open", "kind": "approval", "head": "Approval", "question": "Run kicad-cli pcb export gerbers on the main board?", "options": [["id": "yes", "label": "Allow"], ["id": "no", "label": "Deny"]]]]))]); sleep(1)
+        try whole("queue plan and approval")
+        // the other keyboard, as tall or taller
+        let emoji = app.keyboards.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'emoji'")).firstMatch
+        if emoji.exists, emoji.isHittable { emoji.tap(); sleep(1); try whole("emoji keyboard") }
+        try await reply("secret.asks", nil); try await reply("thread.queue", nil)
+    }
+
+    /// Dictation writes the draft over the keyboard and ends: its strip comes and goes, and the page stays whole.
+    @MainActor func testDictationEndsOverTheKeyboard() async throws {
+        open("keys8"); try settled(); try await play([(0, working()), (50, work(1))]); type()
+        func voice(_ on: Bool, _ note: String = "") -> [String: Any] { ["t": "voice", "ev": "view", "thread": thread, "view": ["on": on, "status": on ? "Listening" : "", "stop": "Stop", "note": note]] }
+        try await play([(0, voice(true)), (100, ["t": "voice", "ev": "draft", "thread": thread, "text": longDraft])]); sleep(1); try whole("dictating")
+        try await play([(0, voice(false, "Nothing was heard for a while, so dictation ended."))]); sleep(1); try whole("dictation ended")
+        try await play([(0, voice(false))]); sleep(1); try whole("dictation gone", least: 0.3)
+    }
+
+    /// Turned on its side and back while typing.
+    @MainActor func testTurnedWhileTyping() async throws {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        open("keys8"); try settled(); try await play([(0, working()), (50, work(1))]); type(); app.typeText(longDraft)
+        XCUIDevice.shared.orientation = .landscapeLeft; sleep(2); try whole("on its side", least: 0.15)
+        XCUIDevice.shared.orientation = .portrait; sleep(2); try whole("upright again", least: 0.3, slack: 2) // (the system says its keyboard is 2 pt lower after a turn: the row's own padding)
+    }
+
+    @MainActor func testTheLargestText() async throws {
+        open("keys8", text: "UICTContentSizeCategoryAccessibilityXXXL"); sleep(4)
+        try await play([(0, working()), (50, work(3))]); sleep(1); box.tap(); sleep(2); app.typeText(longDraft); try whole("largest text", least: 0.15)
+    }
+
+    /// A long draft and no keyboard on screen: how a page with a hardware keyboard stands (only a keyboard on screen folds a panel or moves the composer).
+    @MainActor func testALongDraftWithNoKeyboardOnScreen() async throws {
+        open("keys8", draft: longDraft + longDraft); try settled(); try await play([(0, working(plan: true)), (50, work(6))]); sleep(1)
+        XCTAssertEqual(box.value as? String, longDraft + longDraft); XCTAssertFalse(app.keyboards.firstMatch.exists); try whole("no keyboard", keys: false)
     }
 }
 #endif
