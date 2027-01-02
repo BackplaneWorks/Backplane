@@ -28,12 +28,33 @@ The always-on push (docs/ALWAYS-ON.md, D1-D10) made the move a single press with
   `BACKPLANE_MOVE_ONE_BY_ONE=1` in the hub's environment on either machine goes back to that. A move whose log fails for a reason of this way
   itself (refused, or the logs differ; not a machine that is away) ends as failed with the home where it was; the next try to that machine uses
   `home.import`, without the comparison, until the sending hub restarts.
+- **The files' way over** (net/homecopy.rs): while the bots still answer, pass after pass, until little has changed since the last one. Only then are
+  messages held, for what changed meanwhile, the log and the secrets. The log does not go earlier: a machine runs the routines its log names.
+  - Through a relay bridge (the other machine at a loopback address, or linked only by the connection it made) the move keeps to 48 MiB a minute
+    as the relay counts them, and 400 requests a minute without the hubs' own socket, so a quarter is left for the person's own use. A 429 is
+    waited out (`Retry-After`, or 2 to 30 s), a lost line too; the move gives up after 10 minutes without one answer (3 while messages are held).
+  - `home-move-sent.json` on the sender keeps what was confirmed, so a later try sends only the rest. A receiver whose `home.state` says `resume: 1`
+    is asked what it holds (`home.have`: paths, sizes, sha256). One from before that cannot say, so each try
+    sends it everything from the start.
+  - On the receiver nothing is in its place before `home.finish`: files wait in `home-move-stage/`, secrets in the vault under names of the hub's own.
+    `home.finish` puts them in place and keeps what was there before (`home-move-before/`, `home-move-placed.json`) until the sender says that the move
+    holds (`home.drop {kept}`), or for a day. `home.retire` with the same lease term puts all of it back. A folder or a link where a file is to go is
+    left alone, and the move fails.
+  - Each move has a name, which all its calls carry (`of`) and `home.have {begin}` announces. Calls of an earlier move that
+    come late change nothing, nor do those of one that was taken back; both are on disk, so a restart forgets neither. Within a move the calls are
+    numbered (`seq`): a piece that arrives once more after later ones of its file is not written. From `home.finish` on
+    nothing that the move still says is taken.
+  - After a failed move the secrets that wait are removed (`home.drop`), after a cancelled one (Cancel in Settings, Machines; `home.move.cancel`) the
+    files too. What the other machine has not confirmed yet stays in `home-move-sent.json` and is asked for again each minute. A sender that is never
+    heard of again: secrets go after a day, files after a week. An older receiver cannot do this: what it was sent stays, and the failure says so.
+  - A secret that is there already is replaced only when a move brought it and nobody changed it since. When its own has another value the move says which.
+  - A picture in a bot's message goes along with the file that names its message and chat (files/mimg.rs). One that cannot be read is counted and ends nothing.
 - **Move it** (`home.move`, net/homemove.rs): as below ("The cutover as run", "Live"), now with Bub in sight the whole time:
   - Bub's row says "Moving to boat-hub" (the setting `home.moving`; data/1 `bots.list` gives it as `note`).
   - What reaches a moving thread is held and delivered once at the new home, or here if the move failed. That covers the person's message
     (`turn.start`) and everything else through agents `deliver_k`: another bot, a routine, a room, a webhook (the ring), mail, a launched
     thread's report. Held items go through the far outbox as `home.deliver`, keyed by message id. The hold is kept in `<home>/home-held.json`
-    from the move's start (as far-sends.json is). A hub restarted mid-move delivers it on its next start, exactly once: to the new home if the
+    from the moment the files are over (as far-sends.json is). A hub restarted mid-move delivers it on its next start, exactly once: to the new home if the
     move had finished, else here. The row then says the move did not happen.
   - After the move, what reaches the old copy of a moved thread goes on to the new home.
   - A window that had Bub open is told `nextTarget` `<link>~<bub>` and opens it there; after a move back it gets the plain id again. The phones

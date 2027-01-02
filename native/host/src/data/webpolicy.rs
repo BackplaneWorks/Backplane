@@ -319,7 +319,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         // Native voice configuration, including model installation and settings writes.
         "voice.page.act" => Denied,
         // Where the bots live is the person's to move from a paired machine or phone: a browser reads the presence and dismisses a notice, no more.
-        "presence.act" | "home.move" => Denied,
+        "presence.act" | "home.move" | "home.move.cancel" => Denied,
         // What a machine may run for a bot, and which of two edits of a bot's memory is kept: the Machines page and the bots' memory are not a
         // browser's to change today (`machines.page.act`), so neither are these; the page shows them read-only and says where to decide.
         "prompt.second_machine.act" | "bot.memory.resolve" => Denied,

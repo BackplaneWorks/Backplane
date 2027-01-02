@@ -26,10 +26,10 @@ fn off(hub: &Hub) -> bool { *hub.home_move.one_by_one.get_or_init(|| off_by(std:
 pub fn offered(hub: &Hub) -> bool { !off(hub) }
 /// Whether this hub sends `home.log` to that machine: not when switched off, nor after it failed there (`failed`).
 pub fn usable(hub: &Hub, link: &str) -> bool { !off(hub) && !hub.home_move.log_failed.lock().unwrap_or_else(|e| e.into_inner()).contains(link) }
-/// A log that did not go over by `home.log`. Unless that machine was only away (then the next try goes on where this one stopped), the next moves
+/// A log that did not go over by `home.log`. Unless that machine was only away, the relay busy or the move cancelled (then the next try goes on where this one stopped), the next moves
 /// to it use `home.import` until this hub restarts, so a fault of this way over cannot refuse every press.
 pub fn failed(hub: &Hub, link: &str, why: &str) {
-    if why.starts_with(super::AWAY) { return }
+    if why.starts_with(super::AWAY) || why.starts_with(super::BUSY) || why == super::homecopy::CANCELLED { return }
     eprintln!("backplane: home move: home.log failed ({why}): the next try sends one call after another");
     hub.home_move.log_failed.lock().unwrap_or_else(|e| e.into_inner()).insert(link.to_string());
 }
@@ -52,11 +52,25 @@ const STEP: usize = 512;
 /// The log being taken from another machine: everything before call `next` is in this hub's log.
 pub struct Intake { id: String, link: String, from: (u64, String), next: u64, count: u64, hash: String, early: BTreeMap<u64, Vec<String>> }
 
+/// What a late call of a move that was taken back is told.
+pub const OVER: &str = "that move is over";
+pub fn over_here(hub: &Hub, of: &str) -> bool { !of.is_empty() && hub.home_move.over.lock().unwrap_or_else(|e| e.into_inner()).contains(of) }
+/// Nothing of that move is taken from here on.
+pub fn end(hub: &Hub, of: &str) { if !of.is_empty() { hub.home_move.over.lock().unwrap_or_else(|e| e.into_inner()).insert(of.to_string()); } }
+/// Ends the taking of a move that is taken back: the lines on the way are written first, later ones are refused, and only then `then` runs.
+pub async fn close<T>(hub: &Arc<Hub>, link: &str, of: &str, then: impl std::future::Future<Output = T>) -> T {
+    let mut i = hub.home_move.intake.lock().await;
+    let _one = hub.home_move.taking.lock().await;
+    end(hub, of);
+    if i.as_ref().is_some_and(|x| x.link == link) { *i = None }
+    then.await
+}
 /// Adds the lines this hub does not hold yet (a move back carries what came from here) to its log, on disk when it returns. Answers how many it
 /// took and all of them as the log holds them (one that it gives back otherwise than it came: that, and "" each time it comes again, so the
 /// chain never says "the same" for it). When the write fails none counts as held, so a later try takes them.
-pub async fn take(hub: &Arc<Hub>, lines: Vec<String>) -> Result<(usize, Vec<String>), String> {
+pub async fn take(hub: &Arc<Hub>, lines: Vec<String>, of: &str) -> Result<(usize, Vec<String>), String> {
     let _one = hub.home_move.taking.lock().await; // (a call sent again while the first is still being written waits for it)
+    if over_here(hub, of) { return Err(OVER.into()) }
     let h = hub.clone();
     let (lines, fresh) = tokio::task::spawn_blocking(move || {
         let mut g = h.home_move.seen.lock().unwrap_or_else(|e| e.into_inner());
@@ -131,6 +145,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, p: &Value) -> Value {
 async fn serve_in(hub: &Arc<Hub>, link: &str, p: &Value) -> Result<Value, String> {
     if !offered(hub) { return Err("this machine takes a log one call after another (BACKPLANE_MOVE_ONE_BY_ONE)".into()) }
     let id = gs(p, "move"); if id.is_empty() { return Err("no move named".into()) }
+    if over_here(hub, gs(p, "of")) { return Err(OVER.into()) }
     if p["open"] == true {
         if !ready(hub).await { return Ok(json!({"wait": true})) }
         let mut g = hub.home_move.intake.lock().await;
@@ -152,7 +167,7 @@ async fn serve_in(hub: &Arc<Hub>, link: &str, p: &Value) -> Result<Value, String
         while size < APPEND { let Some(l) = i.early.remove(&to) else { break }; size += l.iter().map(|x| x.len() + 1).sum::<usize>(); lines.extend(l); to += 1 }
         let n = lines.len() as u64;
         // (a write that failed: the calls are gone from here and not counted, so the sender's next try brings them again)
-        let (_, held) = take(hub, lines).await?;
+        let (_, held) = take(hub, lines, gs(p, "of")).await?;
         for l in &held { i.hash = botmove::chain_hash(&i.hash, l) }
         i.next = to; i.count += n; keep(hub, i);
     }
@@ -202,6 +217,11 @@ fn make(src: &Lines, mut at: usize, mut hash: String, out: &tokio::sync::mpsc::S
         if out.blocking_send(Ok(Made::Call { z, upto: at })).is_err() { return Ok(()) }
     }
 }
+/// Ends a sending that failed: first the calls on the way end, so none of them arrives after the bots it made there were switched off again.
+async fn over(set: &mut tokio::task::JoinSet<Result<Value, String>>, e: String) -> Result<usize, String> {
+    let _ = tokio::time::timeout(Duration::from_secs(25), async { while set.join_next().await.is_some() {} }).await;
+    Err(e)
+}
 /// Sends the lines to a receiver that takes `home.log`, `WINDOW` calls on the way, and answers how many there were once both sides hold the same
 /// ones by count and hash. It goes on from the last line both have: after calls that got no answer, after the receiver was restarted, and (not
 /// `fresh`) after a move that stopped half way. `progress` is `(events before these, all events)`.
@@ -235,7 +255,7 @@ pub async fn send(hub: &Arc<Hub>, link: &str, src: Arc<Lines>, fresh: bool, prog
         while !gone && !(end.is_some() && out.is_empty()) {
             if set.is_empty() && out.len() >= WINDOW || set.is_empty() && end.is_some() {
                 // all answered and some not on disk there: it lost calls it held (or a gap): those again
-                stuck += 1; if stuck > 5 { set.abort_all(); return Err("the other machine did not take the log in order".into()) }
+                stuck += 1; if stuck > 5 { return over(&mut set, "the other machine did not take the log in order".into()).await }
                 for (p, _) in out.values() { go(&mut set, p.clone()) }
             }
             tokio::select! {
@@ -243,11 +263,11 @@ pub async fn send(hub: &Arc<Hub>, link: &str, src: Arc<Lines>, fresh: bool, prog
                 m = rx.recv(), if end.is_none() && out.len() < WINDOW && set.len() < WINDOW => match m {
                     Some(Ok(Made::Call { z, upto })) => { let p = Arc::new(json!({"move": id, "n": n, "z": z})); out.insert(n, (p.clone(), upto)); n += 1; go(&mut set, p) }
                     Some(Ok(Made::End { hash })) => end = Some(hash),
-                    Some(Err(e)) => { set.abort_all(); return Err(e) }
-                    None => { set.abort_all(); return Err("the log could not be read".into()) }
+                    Some(Err(e)) => { return over(&mut set, e).await }
+                    None => { return over(&mut set, "the log could not be read".into()).await }
                 },
                 Some(r) = set.join_next(), if !set.is_empty() => {
-                    let v = match r { Ok(Ok(v)) => v, Ok(Err(e)) => { set.abort_all(); return Err(e) } Err(e) => { set.abort_all(); return Err(format!("home.log: {e}")) } };
+                    let v = match r { Ok(Ok(v)) => v, Ok(Err(e)) => { return over(&mut set, e).await } Err(e) => { return over(&mut set, format!("home.log: {e}")).await } };
                     if v["gone"] == true { gone = true; continue }
                     let k = v["next"].as_u64().unwrap_or(0);
                     if k > next {
@@ -378,8 +398,8 @@ mod tests {
         let home = crate::plat::tmp::dir("hl-full"); let hub = hub_at(&home).await; let ls: Vec<String> = (0..3).map(|i| ev(i, 1)).collect();
         // a line with a newline inside is refused by the log, as a full disk would refuse the write
         let mut broken = ls.clone(); broken.push("{\"a\":\n1}".into());
-        assert!(take(&hub, broken).await.is_err()); assert!(mine(&hub).is_empty());
-        assert_eq!(take(&hub, ls.clone()).await.unwrap().0, 3, "a later try takes them"); assert_eq!(mine(&hub), ls); assert_eq!(take(&hub, ls).await.unwrap().0, 0);
+        assert!(take(&hub, broken, "").await.is_err()); assert!(mine(&hub).is_empty());
+        assert_eq!(take(&hub, ls.clone(), "").await.unwrap().0, 3, "a later try takes them"); assert_eq!(mine(&hub), ls); assert_eq!(take(&hub, ls, "").await.unwrap().0, 0);
     }
     #[tokio::test(flavor = "multi_thread")] async fn a_second_press_while_a_move_is_checked_starts_no_second_move() {
         let home = crate::plat::tmp::dir("hl-twice"); let hub = hub_at(&home).await; let held = hub.home_move.one.clone().try_lock_owned().unwrap();
@@ -437,7 +457,7 @@ mod tests {
         let home = crate::plat::tmp::dir("hl-alt"); let hub = hub_at(&home).await;
         // half an emoji: the log reads it as U+FFFD (store::clean); a sender's own log would have given it so already
         let ls = vec![ev(1, 1), r#"{"$":"MessagePosted","thread":"tb","msg":"x","role":"user","text":"\ud83d","at":1}"#.to_string(), ev(2, 1)];
-        for (round, new) in [3, 0, 0].into_iter().enumerate() { let (n, held) = take(&hub, ls.clone()).await.unwrap(); assert_eq!(n, new); assert_ne!(chain(&held), chain(&ls), "round {round}"); assert_eq!((&held[0], &held[2]), (&ls[0], &ls[2])) }
-        let (n, held) = take(&hub, vec![ls[1].clone(), ev(3, 1)]).await.unwrap(); assert_eq!(n, 1); assert_ne!(held[0], ls[1]);
+        for (round, new) in [3, 0, 0].into_iter().enumerate() { let (n, held) = take(&hub, ls.clone(), "").await.unwrap(); assert_eq!(n, new); assert_ne!(chain(&held), chain(&ls), "round {round}"); assert_eq!((&held[0], &held[2]), (&ls[0], &ls[2])) }
+        let (n, held) = take(&hub, vec![ls[1].clone(), ev(3, 1)], "").await.unwrap(); assert_eq!(n, 1); assert_ne!(held[0], ls[1]);
     }
 }

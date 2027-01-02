@@ -301,6 +301,10 @@ pub fn read_other(home: &Path) -> Result<Vec<(String, String, String)>, String> 
 pub fn status() -> Value { with(|v| status_of(v)) }
 /// VaultFx.list: the metadata, never a value.
 pub fn list() -> Value { with(|v| Value::Array(v.items.iter().filter(|i| !reserved(&i.name)).map(meta).collect())) }
+/// When an item was set, and by whom (a reserved one too); None when there is none of that name.
+pub fn made(name: &str) -> Option<(String, String)> { with(|v| v.items.iter().find(|i| i.name == name).map(|i| (i.at.clone(), i.by.clone()))) }
+/// Whether the item holds this value; None when there is none of that name, or it is not open.
+pub fn holds(name: &str, value: &str) -> Option<bool> { with(|v| v.items.iter().find(|i| i.name == name).and_then(|i| i.value.as_ref()).map(|x| x == value)) }
 /// The names the secret box knows (never a reserved one).
 pub fn names() -> Vec<String> { with(|v| v.items.iter().filter(|i| !reserved(&i.name)).map(|i| i.name.clone()).collect()) }
 /// A hub-owned item's value (`reserved` names only); None when absent, unopened or the vault is locked.

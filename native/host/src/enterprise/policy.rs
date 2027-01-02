@@ -2527,7 +2527,8 @@ impl PolicyState {
             "bot.say" | "bots.say" | "bot.tasks.act" | "bots.give" | "presence.act" => {
                 self.check_capability(Capability::ComputeBotsOperate)
             }
-            "bots.create" | "bot.create" | "bots.delete" | "bot.delete" | "bots.routine" | "home.move" => {
+            "bots.create" | "bot.create" | "bots.delete" | "bot.delete" | "bots.routine" | "home.move"
+            | "home.move.cancel" => {
                 self.check_capability(Capability::ComputeBotsManage)
             }
             "approval.cards.act" | "approval.grants.revoke" | "prompt.second_machine.act" => {
