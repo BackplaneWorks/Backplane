@@ -140,6 +140,7 @@ struct UIKitField: UIViewRepresentable {
     var onTab: (() -> Bool)? = nil // Tab with no list over the box: whether it did something (the predicted prompt)
 
     var mode: ComposerSizing.Mode = .regular
+    private static let over: CGFloat = 11
 
     func makeUIView(context: Context) -> UITextView {
         let v = ComposerUITextView()
@@ -152,7 +153,8 @@ struct UIKitField: UIViewRepresentable {
         v.adjustsFontForContentSizeCategory = true
         v.backgroundColor = .clear
         // 4 + 2 at each side: room for a pill's edge, and the caret before it, at a line's start (the composer's own padding is 2 less for it)
-        v.textContainerInset = UIEdgeInsets(top: 2, left: 4, bottom: 2, right: 4)
+        // Over and under the words: the field itself is 44 pt with one line, so a press anywhere in it is a press of it
+        v.textContainerInset = UIEdgeInsets(top: Self.over, left: 4, bottom: Self.over, right: 4)
         v.textContainer.lineFragmentPadding = 2
         v.isScrollEnabled = false
         // TextKit lays out only the visible part of a long text
@@ -176,7 +178,7 @@ struct UIKitField: UIViewRepresentable {
         label.translatesAutoresizingMaskIntoConstraints = false
         v.addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 6), label.topAnchor.constraint(equalTo: v.topAnchor, constant: 2),
+            label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 6), label.topAnchor.constraint(equalTo: v.topAnchor, constant: Self.over),
             label.trailingAnchor.constraint(lessThanOrEqualTo: v.frameLayoutGuide.trailingAnchor, constant: -6),
         ])
         ComposerHandle.view = v

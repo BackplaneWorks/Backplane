@@ -12,6 +12,8 @@ struct ConversationDock: View {
     let plus: AnyView
     var model: AnyView?
     let field: AnyView
+    /// The field is 44 pt by itself and takes every press in it (UIKitField); one that is not gets its room here.
+    var fills = false
     let buttons: AnyView
     /// The draft is long enough to be read in full: opens it over the whole screen.
     var expand: (() -> Void)?
@@ -25,7 +27,7 @@ struct ConversationDock: View {
                 plus
                 if let model { model }
                 field
-                    .padding(.horizontal, Kit.Space.tight).padding(.vertical, 7)
+                    .padding(.horizontal, Kit.Space.tight).padding(.vertical, fills ? -ComposerShape.pad : 7)
                     .frame(maxWidth: .infinity, minHeight: ComposerShape.item, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .overlay(alignment: .topTrailing) { if let expand { expandButton(expand) } }
