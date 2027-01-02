@@ -2540,6 +2540,7 @@ private struct DataSecretBox: View {
         SecureField(Tr.t("Paste the value"), text: $value)
             .textFieldStyle(.roundedBorder).submitLabel(.done).onSubmit { save() }
             .frame(minWidth: 100, idealWidth: 100, maxWidth: .infinity)
+            .accessibilityHint(fieldHint)
             .accessibilityIdentifier("thread.secret.value")
     }
 
@@ -2556,18 +2557,33 @@ private struct DataSecretBox: View {
         }
     }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var explanation: String {
+        name0.isEmpty ? Tr.t("A secret for this chat. Agents use it by name and never see the value.") : Tr.ios_secret_named(name: name0)
+    }
+
+    private var fieldHint: String {
+        if let purpose = asked?.purpose, !purpose.isEmpty { return explanation + " " + purpose }
+        return explanation
+    }
+
+    @ViewBuilder private var about: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(explanation).font(.footnote)
+            Spacer(minLength: 4)
+            // an agent's request: × says no to it (its agent goes on without), Cancel only shuts the box
+            if let a = asked {
+                DDismissX(label: Tr.t("Not needed")) { Task { await client.dismissSecret(thread, name: a.name); value = ""; shut() } }
+                    .accessibilityIdentifier("thread.secret.dismiss")
+            }
+        }
+        if let p = asked?.purpose, !p.isEmpty { Text(p).font(.caption).foregroundStyle(.secondary) }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(name0.isEmpty ? Tr.t("A secret for this chat. Agents use it by name and never see the value.") : Tr.ios_secret_named(name: name0)).font(.footnote)
-                Spacer(minLength: 4)
-                // an agent's request: × says no to it (its agent goes on without), Cancel only shuts the box
-                if let a = asked {
-                    DDismissX(label: Tr.t("Not needed")) { Task { await client.dismissSecret(thread, name: a.name); value = ""; shut() } }
-                        .accessibilityIdentifier("thread.secret.dismiss")
-                }
-            }
-            if let p = asked?.purpose, !p.isEmpty { Text(p).font(.caption).foregroundStyle(.secondary) }
+            if !typeSize.isAccessibilitySize { about }
             if name0.isEmpty { TextField(Tr.t("Name"), text: $name).textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never).accessibilityIdentifier("thread.secret.name") }
             // Measure the field independently of its contents so typing cannot switch layouts.
             ViewThatFits(in: .horizontal) {
@@ -2576,6 +2592,7 @@ private struct DataSecretBox: View {
             }
             .dChromeCap() // Keep both actions visible over the keyboard, even with long labels.
             if !err.isEmpty { Text(Tr.t(err)).font(.caption).foregroundStyle(.red) }
+            if typeSize.isAccessibilitySize { about }
         }
         .padding(12).background(BackplaneDesign.panel).accessibilityElement(children: .contain).accessibilityIdentifier("thread.secret")
     }
