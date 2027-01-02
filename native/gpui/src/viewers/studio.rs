@@ -1546,7 +1546,7 @@ impl Backplane {
                     .py_1()
                     .text_size(crate::scale::tpx(12.))
                     .cursor_pointer()
-                    .child(format!("{BRAND} · {}", t("tools.retry")))
+                    .child(format!("{BRAND} · {}", t("tools.retry"))) // i18n-ok: the product's name before a word of the catalog
                     .on_click(cx.listener(|app, _, _, cx| app.studio_action("open", cx)))
                     .into_any_element()
             }))))
