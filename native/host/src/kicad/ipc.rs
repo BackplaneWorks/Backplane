@@ -1235,7 +1235,7 @@ pub(crate) fn publish_cad_with(
         // and with no KiCad at all, the install (missing_offer): shown after the person's Edit press, installed only on their Install press
         let folder = super::install::folder_words(&super::install::parent(&hub.cfg.home), std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from).as_deref(), cfg!(windows));
         let pkg_ver = package_version(&env);
-        let update = super::install::update_offer(super::install::package(), &status, &pkg_ver, &env.caps)
+        let update = super::install::update_offer(super::install::line_package(&env), &status, &pkg_ver, &env.caps)
             .or_else(|| super::install::missing_offer(super::install::package(), &status, &folder)).map_or(String::new(), |v| v.to_string());
         if let Some(delay) = retry_delay {
             eprintln!("kicad: runtime probe timed out at {}; keeping {} and retrying in {} s (retry {}/{})", env.cli, status, delay.as_secs(), attempt + 1, retries.len());

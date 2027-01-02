@@ -664,7 +664,7 @@ fn kicad_mode_switcher(cx: &mut Context<Backplane>, light: bool, editing: bool, 
     let view_el = seg_item(light, !editing, view_seg)
         .tooltip(crate::keys::tip(&if editing { format!("{}\n{}", trs("Back to Backplane's viewer (KiCad stays open)"), t("viewer.tile.embedded")) } else { trs("View") }, "", light))
         .child(trs(v_lbl))
-        .when(editing, |d| d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.kicad_view(cx); })));
+        .when(editing, |d| d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { crate::screens::shell::refused(this, false); this.kicad_view(cx); })));
     let kicad_el = seg_item(light, editing, edit_seg)
         .tooltip(crate::keys::tip(&trs("Edit in the real KiCad, here in the pane"), "", light))
         .child(trs(k_lbl))
@@ -1698,9 +1698,10 @@ pub(super) fn solidcraft_full_tool(cx: &Context<Backplane>, full: bool) -> Tool 
 }
 
 /// Classic header and editor controls. Studio has its own header, and only
-/// an actual full-screen editor needs the row with the exit control.
-fn editor_rows(shell: bool, screen: bool, popped: bool) -> (bool, bool) {
-    (!shell && !screen, !popped && (!shell || screen))
+/// an actual full-screen editor needs the row with the exit control. A page with no editor in it (`empty`) has the header in
+/// Studio too: its Viewer button is the way back to the drawing.
+fn editor_rows(shell: bool, screen: bool, popped: bool, empty: bool) -> (bool, bool) {
+    ((!shell || empty) && !screen, !popped && (!shell || screen))
 }
 
 /// The panel (None while nothing is open). 520 px wide, between the thread and the rail.
@@ -1748,7 +1749,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
         let (popped, full) = (KICAD_POPPED.load(std::sync::atomic::Ordering::Relaxed), KICAD_FULL.load(std::sync::atomic::Ordering::Relaxed));
         let (screen, shell) = (KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed), SHELL.load(std::sync::atomic::Ordering::Relaxed));
         let this_plain = SHELL_PLAIN.load(std::sync::atomic::Ordering::Relaxed);
-        let (show_header, show_strip) = editor_rows(shell, screen, popped);
+        let (show_header, show_strip) = editor_rows(shell, screen, popped, e.read(cx).is_empty());
         let strip = if show_strip {
             Some(crate::viewers::kicad_pane::strip(cx, light, &e, checks, false, full, screen, |this: &mut Backplane, a, _, cx| this.kicad_strip_act(a, cx)))
         } else if shell && this_plain && !popped {
@@ -2226,11 +2227,13 @@ pub fn follow(tx: &tokio::sync::mpsc::Sender<Command>, thread: &Value) {
 mod tests {
     #[test] fn studio_has_no_spare_editor_row_or_false_exit_button() {
         use super::editor_rows;
-        assert_eq!(editor_rows(true, false, false), (false, false));
-        assert_eq!(editor_rows(true, true, false), (false, true));
-        assert_eq!(editor_rows(false, true, false), (false, true));
-        assert_eq!(editor_rows(false, false, false), (true, true));
-        assert_eq!(editor_rows(false, false, true), (true, false));
+        assert_eq!(editor_rows(true, false, false, false), (false, false));
+        assert_eq!(editor_rows(true, true, false, false), (false, true));
+        assert_eq!(editor_rows(false, true, false, false), (false, true));
+        assert_eq!(editor_rows(false, false, false, false), (true, true));
+        assert_eq!(editor_rows(false, false, true, false), (true, false));
+        assert_eq!(editor_rows(true, false, false, true), (true, false), "no editor in Studio: the row with Viewer");
+        assert_eq!(editor_rows(true, true, false, true), (false, true));
     }
     #[test] fn a_model_asked_for_waits_for_its_thread_once() {
         let mut held = std::collections::HashMap::from([("t1".to_string(), ("mech".to_string(), "/p/mech/a.step".to_string()))]);

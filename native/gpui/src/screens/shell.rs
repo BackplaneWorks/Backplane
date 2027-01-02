@@ -88,7 +88,7 @@ impl Shell {
         key.ends_with(&self.digest) && !self.digest.is_empty()
     }
     /// The person's own Edit on `page`: KiCad is theirs again there.
-    pub fn edit_asked(&mut self, page: &str) { self.viewer.remove(page); self.auto.remove(page); self.left_at = None; }
+    pub fn edit_asked(&mut self, page: &str) { self.viewer.remove(page); self.auto.remove(page); self.left_at = None; self.error.clear(); }
     fn wish(&mut self, k: &str, v: Value) { let mut w = self.want.take().map_or(json!({}), |(w, _)| w); w[k] = v; self.want = Some((w, Instant::now())); }
     fn digest_of(&self, project: &str) -> Option<String> { self.digests.get(project).or_else(|| self.digests.iter().find(|(p, _)| same_design(p, project)).map(|(_, d)| d)).cloned() }
     fn parts_of(&self, kind: &str) -> Option<std::rc::Rc<Outline>> { self.parts.get(kind).map(|(_, v)| v.clone()) }
@@ -246,7 +246,7 @@ fn back_to_canvas(app: &mut Backplane, cx: &mut Context<Backplane>) { if app.scr
 pub fn refused(app: &mut Backplane, held: bool) {
     if !app.screens.shell.on { return }
     let k = page_key(app); app.screens.shell.viewer.insert(k);
-    if held { app.screens.shell.error = trs("KiCad has this design open in another window. Edit takes it over."); }
+    if held { app.screens.shell.error = trs("KiCad has this design open in another window. Press KiCad to take it over."); }
 }
 /// KiCad, opened here unasked, did not start: this page stays on the viewer, with `why` in the line under it, until the person presses Edit.
 pub fn gave_up(app: &mut Backplane, why: String) { refused(app, false); app.screens.shell.error = why; }
@@ -287,12 +287,12 @@ impl Lease { pub fn op(self) -> Option<Value> { match self { Lease::Keep => None
 pub fn lease(was: (bool, bool), now: (bool, bool), plain: bool, moved: bool, aside: bool) -> Lease {
     if (was.0 && !now.0) || (was.1 && plain) { Lease::OffAll } else if was.1 && (!now.1 || moved) && !aside { Lease::Park } else { Lease::Keep }
 }
-/// Whether the editor in the interface keeps its own menus (`Shell.plain`): Backplane-eCAD (`own`) always does, and the KiCad that comes after
-/// it is asked anew. Of a KiCad, what the hub said stands while it is there.
+/// Whether the editor in the interface keeps its own menus (`Shell.plain`): Backplane-eCAD (`own`) always does, a page with no editor in it
+/// (`KicadPane::is_empty`, also `own`) has none to give, and the KiCad that comes after either is asked anew. Of a KiCad, what the hub said stands while it is there.
 fn plain_in(kicad: bool, own: bool, was_own: bool, plain: bool) -> bool { own || (kicad && !was_own && plain) }
 /// Each frame, before the window is drawn (ui.rs): whether the interface is on, whether a design page is open, and KiCad told so.
 pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut Context<Backplane>) {
-    let native = pane(app).is_some_and(|p| p.read(cx).is_native()); let own = kicad && native;
+    let (native, empty) = pane(app).map_or((false, false), |p| { let p = p.read(cx); (p.is_native(), p.is_empty()) }); let own = kicad && (native || empty);
     let (studio, up) = (app.local.editor_shell, kicad && !own && on && page_up); let was = (app.screens.shell.studio, app.screens.shell.kicad);
     if !kicad { app.screens.shell.tries = 0; }
     app.screens.shell.plain = plain_in(kicad, own, app.screens.shell.own, app.screens.shell.plain); app.screens.shell.own = own;

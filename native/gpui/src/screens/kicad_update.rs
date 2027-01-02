@@ -100,6 +100,9 @@ pub fn seen(app: &mut Backplane, key: &str, text: &str, cx: &mut Context<Backpla
     }
     // installed, nothing unsaved in the pane's KiCad: it is reopened on the new runtime now
     if app.screens.kicad_update.install["state"] == "done" && !app.screens.kicad_update.reopened && !unsaved(app, cx) { reopen(app, cx); }
+    // the hub's own update, asked for by nobody, leaves the KiCad on show alone; a pane that waits for exactly that package opens with it
+    let waits = app.screens.kicad.as_ref().is_some_and(|p| p.read(cx).trouble.is_some());
+    if app.screens.kicad_update.install["state"] == "updated" && waits && !app.screens.kicad_update.reopened { reopen(app, cx); }
     cx.notify();
 }
 /// The hub answered `kicad.install` (a refusal comes at once: "KiCad is being installed already").
