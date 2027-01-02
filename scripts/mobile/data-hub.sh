@@ -75,7 +75,8 @@ done
 EOF
     chmod +x $H/bin/backplane-browser; export BACKPLANE_BROWSER=$H/bin/backplane-browser; fi
   [ "${LIVE:-}" = 1 ] && { printf '#!/bin/sh\nexport BACKPLANE_CHROME=${CHROME:-/usr/bin/google-chrome}\nexec %s %s/tools/browser/src/main.ts "$@"\n' "$BUN" "$ROOT" > $H/bin/backplane-browser; chmod +x $H/bin/backplane-browser; export BACKPLANE_BROWSER=$H/bin/backplane-browser; }
-  export BACKPLANE_AGENTS=$H/bin BACKPLANE_NO_UPDATE=1 BP_STANDIN_MODE=${STANDIN:-stream} BP_STREAM_N=8 BP_STREAM_MS=200
+  export BACKPLANE_AGENTS=$H/bin BACKPLANE_NO_UPDATE=1 BP_STANDIN_MODE=${STANDIN:-stream} BP_STREAM_N=${STREAM_N:-8} BP_STREAM_MS=${STREAM_MS:-200}
+  [ -z "${STREAM_SEP:-}" ] || export BP_STREAM_SEP="$STREAM_SEP"
   cd $H/proj
   # a scope, not a service: it keeps this environment (a service of the user manager gets none of it, and the hub then finds the real agent CLIs), and $! is the hub
   nohup systemd-run --user --scope --unit=bp-data-hub-$PORT -q --collect nice -n 10 $HUBBIN --home $H/home --port $PORT --host $HOST --no-tailscale --foreground > $H/hub.log 2>&1 &

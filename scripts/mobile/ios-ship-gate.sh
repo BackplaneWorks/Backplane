@@ -2,7 +2,7 @@
 # CI and every archive enter here, under the caller's Mac lock. No measurement flags in Release.
 #   ios-ship-gate.sh [DERIVED_DATA]         all of it: what every archive runs before it is signed (mobile/ios/build.sh), on the sources it uploads
 #   ios-ship-gate.sh DERIVED_DATA merge     what blocks a merge (ci.yml's `ios`, about 8 minutes): the unit tests and catalog checks, the Debug
-#                                           Simulator build, and both phones' launch and thread-stack check. Not the Release build, not the UI tests.
+#                                           Simulator build, and both phones' launch and thread-stack check (a saved thread opens at its newest message). Not the Release build, not the UI tests.
 set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD
@@ -71,7 +71,8 @@ for config in ("Debug", "Release") if mode == "all" else ("Debug",):
     # Keep just one Simulator resident at a time. Each has its own deadline.
     for device in devices:
         print(f"Launch checks: {config} {device}", flush=True)
-        bounded(600, "sh", scripts / "ios-stack-check.sh", app, device, LIMIT_KB="640", SECS="6")
+        bounded(600, "sh", scripts / "ios-stack-check.sh", app, device, LIMIT_KB="640", SECS="6",
+                END="1" if config == "Debug" else "")
 if mode == "all":
     bounded(1800, "sh", scripts / "ios-ui-check.sh", dd)
 PYTHON

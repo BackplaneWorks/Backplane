@@ -253,14 +253,16 @@ final class KeyboardGapUITests: XCTestCase {
         try await ctl("mode/"); sleep(3); try atTop("the page")
     }
 
-    /// Opened part-way up, where it was left: a reply and the keyboard leave the reader there; back down at the end, it is followed again.
+    /// Left part-way up and opened again: at its newest message. Gone up once more, a reply and the keyboard leave the reader there; back down at the end, it is followed again.
     @MainActor func testOpenedPartWayUp() async throws {
         open("keys4"); try settled()
         pull(0.3, 0.75, 1500, hold: 0.2); pull(0.3, 0.75, 1500, hold: 0.2); sleep(1)
         let left = try steps(); XCTAssertFalse(left.isEmpty || left.contains(60), "\(left)")
         XCUIDevice.shared.press(.home); sleep(2)
         open("keys4"); sleep(3)
-        let back = try steps(); XCTAssertFalse(back.isDisjoint(with: left), "opened where it was left: \(left) \(back)")
+        XCTAssertTrue(try steps().contains(60), "opened at its newest message, not where it was left"); try atRest("Step 60 ", "opened again")
+        pull(0.3, 0.75, 1500, hold: 0.2); pull(0.3, 0.75, 1500, hold: 0.2); sleep(1)
+        let back = try steps(); XCTAssertFalse(back.isEmpty || back.contains(60), "\(back)")
         try await play(turn("up", lines: 5)); type(); sleep(1)
         XCTAssertFalse(try steps().isDisjoint(with: back), "a reader above the end stays there"); XCTAssertLessThan(try gap("Ending up."), 0)
         XCTAssertTrue(jump.exists)
