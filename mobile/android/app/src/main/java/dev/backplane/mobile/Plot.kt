@@ -65,13 +65,18 @@ class Varints(private val b: ByteArray) {
     val more get() = valid && i < b.size
 
     fun next(): Int {
-        var acc = 0
-        for (sh in 0..28 step 7) {
+        if (i >= b.size) { valid = false; return 0 }
+        val b0 = b[i++].toInt() and 255
+        if (b0 < 128) return b0
+        var acc = b0 and 127
+        var sh = 7
+        while (sh <= 28) {
             if (i >= b.size) { valid = false; return 0 }
             val v = b[i++].toInt() and 255
             if (sh == 28 && v and 0xF0 != 0) { valid = false; return 0 }
             acc = acc or ((v and 127) shl sh)
             if (v < 128) return acc
+            sh += 7
         }
         valid = false
         return 0
@@ -299,21 +304,118 @@ class PlotMesh(
     val bodies: List<MeshBody> = emptyList(),
     val packed: FloatArray = FloatArray(0),
     val edges: FloatArray = FloatArray(0),
+    /** A STEP's rough first picture (the frame's `level` 0): its model comes next. Nothing is marked, boxed or hidden on it, nor is it kept. */
+    val rough: Boolean = false,
 ) {
     companion object {
+        /** The most triangles this phone asks for in a STEP's rough first picture. */
+        const val ROUGH_MOST = 120_000
+        const val NO_ROOM = "This phone has too little free memory for the full detail"
+        /** What decoding a triangle takes at its most: its corners twice (read, then sorted by body), its keys and the graphics buffer. */
+        private const val BYTES_A_TRIANGLE = 400L
+        private fun freeMemory(): Long { val r = Runtime.getRuntime(); return r.maxMemory() - r.totalMemory() + r.freeMemory() }
         private const val MAX_BODIES = 32
         private const val MAX_EDGE_SEGMENTS = 200_000
         private const val CREASE_COS = 0.866f // ~30 deg crease threshold for sharp CAD feature edges
 
-        private fun quantizeVertex(x: Float, y: Float, z: Float): Long {
-            val ix = (kotlin.math.round(x / 10f).toLong() + (1L shl 20)) and 0x1FFFFFL
-            val iy = (kotlin.math.round(y / 10f).toLong() + (1L shl 20)) and 0x1FFFFFL
-            val iz = (kotlin.math.round(z / 10f).toLong() + (1L shl 20)) and 0x1FFFFFL
-            return (ix shl 42) or (iy shl 21) or iz
+        // Packed 63-bit key shifted by +1 so 0L is always the empty hash-table sentinel (zero fill loop).
+        private fun packQuantized(ix: Int, iy: Int, iz: Int): Long {
+            val ux = (ix.toLong() + (1L shl 20)) and 0x1FFFFFL
+            val uy = (iy.toLong() + (1L shl 20)) and 0x1FFFFFL
+            val uz = (iz.toLong() + (1L shl 20)) and 0x1FFFFFL
+            return ((ux shl 42) or (uy shl 21) or uz) + 1L
         }
 
-        private data class EdgeKey(val a: Long, val b: Long)
-        private class EdgeRec(val nx: Float, val ny: Float, val nz: Float, val ax: Float, val ay: Float, val az: Float, val bx: Float, val by: Float, val bz: Float, var count: Int = 1, var sharp: Boolean = false)
+        private fun quantizeVertex(x: Float, y: Float, z: Float): Long {
+            val ix = (kotlin.math.round(x * 0.1f).toLong() + (1L shl 20)) and 0x1FFFFFL
+            val iy = (kotlin.math.round(y * 0.1f).toLong() + (1L shl 20)) and 0x1FFFFFL
+            val iz = (kotlin.math.round(z * 0.1f).toLong() + (1L shl 20)) and 0x1FFFFFL
+            return ((ix shl 42) or (iy shl 21) or iz) + 1L
+        }
+
+        private fun hash64(x: Long): Int {
+            val h = x * -0x61c8864680b583ebL
+            return (h xor (h ushr 32)).toInt()
+        }
+
+        private fun nextPow2(n: Int): Int {
+            var p = 16
+            while (p < n) p = p shl 1
+            return p
+        }
+
+        private class EdgeTable(initialCap: Int, initialUsedCap: Int) {
+            var cap = initialCap
+            var mask = initialCap - 1
+            var edgeA = LongArray(initialCap) // 0L = empty
+            var edgeB = LongArray(initialCap)
+            var edgeRef = IntArray(initialCap)
+            var edgeFlags = ByteArray(initialCap)
+            var usedSlots = IntArray(initialUsedCap)
+            var usedCount = 0
+
+            fun reset() {
+                val ea = edgeA
+                val us = usedSlots
+                for (u in 0 until usedCount) ea[us[u]] = 0L
+                usedCount = 0
+            }
+
+            fun insert(ka: Long, kb: Long, t: Int, e: Int, nx: Float, ny: Float, nz: Float, verts: FloatArray) {
+                if (ka == kb) return
+                val lo = if (ka < kb) ka else kb
+                val hi = if (ka < kb) kb else ka
+                if ((usedCount + 1) * 4 >= cap * 3) grow()
+                val ea = edgeA
+                val eb = edgeB
+                val er = edgeRef
+                val ef = edgeFlags
+                val m = mask
+                var slot = hash64(lo xor (hi * -0x61c8864680b583ebL)) and m
+                while (true) {
+                    val cur = ea[slot]
+                    if (cur == 0L) {
+                        ea[slot] = lo; eb[slot] = hi
+                        er[slot] = (t shl 2) or e
+                        ef[slot] = 1
+                        if (usedCount == usedSlots.size) usedSlots = usedSlots.copyOf(usedSlots.size * 2)
+                        usedSlots[usedCount++] = slot
+                        return
+                    }
+                    if (cur == lo && eb[slot] == hi) {
+                        if (ef[slot].toInt() != 3) {
+                            val firstTri = er[slot] ushr 2
+                            val fb = firstTri * 18
+                            val dot = verts[fb + 3] * nx + verts[fb + 4] * ny + verts[fb + 5] * nz
+                            ef[slot] = if (dot < CREASE_COS) 3 else 2
+                        }
+                        return
+                    }
+                    slot = (slot + 1) and m
+                }
+            }
+
+            private fun grow() {
+                val newCap = cap shl 1
+                val newMask = newCap - 1
+                val nA = LongArray(newCap)
+                val nB = LongArray(newCap)
+                val nR = IntArray(newCap)
+                val nF = ByteArray(newCap)
+                val oaArr = edgeA; val obArr = edgeB; val orArr = edgeRef; val ofArr = edgeFlags
+                val us = usedSlots
+                for (u in 0 until usedCount) {
+                    val oldS = us[u]
+                    val oa = oaArr[oldS]; val ob = obArr[oldS]
+                    var s = hash64(oa xor (ob * -0x61c8864680b583ebL)) and newMask
+                    while (nA[s] != 0L) s = (s + 1) and newMask
+                    nA[s] = oa; nB[s] = ob; nR[s] = orArr[oldS]; nF[s] = ofArr[oldS]
+                    us[u] = s
+                }
+                edgeA = nA; edgeB = nB; edgeRef = nR; edgeFlags = nF
+                cap = newCap; mask = newMask
+            }
+        }
 
         /** Split triangles into spatially connected bodies (Union-Find on quantized vertices)
          *  and extract sharp feature edges per body. Runs on the decode worker thread. */
@@ -321,125 +423,215 @@ class PlotMesh(
             verts: FloatArray,
             colors: IntArray,
             cancelled: () -> Boolean = { false },
+        ): Triple<List<MeshBody>, FloatArray, FloatArray> =
+            analyzeBodiesAndEdgesInternal(verts, colors, null, cancelled)
+
+        private fun analyzeBodiesAndEdgesInternal(
+            verts: FloatArray,
+            colors: IntArray,
+            precomputedKeys: LongArray?,
+            cancelled: () -> Boolean,
         ): Triple<List<MeshBody>, FloatArray, FloatArray> {
             val triCount = colors.size / 3
             if (triCount <= 0) return Triple(emptyList(), FloatArray(0), FloatArray(0))
 
-            // 1. Connected-component Union-Find over quantized vertices
+            // 1. Connected-component Union-Find over quantized vertices using zero-fill primitive table
             val parent = IntArray(triCount) { it }
             val rank = ByteArray(triCount)
-            fun find(x: Int): Int {
-                var r = x
-                while (parent[r] != r) r = parent[r]
-                var c = x
-                while (parent[c] != r) { val n = parent[c]; parent[c] = r; c = n }
-                return r
-            }
-            fun union(a: Int, b: Int) {
-                var ra = find(a); var rb = find(b)
-                if (ra == rb) return
-                if (rank[ra] < rank[rb]) { val tmp = ra; ra = rb; rb = tmp }
-                parent[rb] = ra
-                if (rank[ra] == rank[rb]) rank[ra] = (rank[ra] + 1).toByte()
-            }
 
-            val firstTriAtVert = HashMap<Long, Int>(minOf(triCount * 2, 131_072))
-            val qKeys = LongArray(triCount * 3)
-            for (t in 0 until triCount) {
-                if (t % 512 == 0 && cancelled()) throw java.util.concurrent.CancellationException()
-                val base = t * 18
-                for (c in 0 until 3) {
-                    val q = quantizeVertex(verts[base + c * 6], verts[base + c * 6 + 1], verts[base + c * 6 + 2])
-                    qKeys[t * 3 + c] = q
-                    val prev = firstTriAtVert.putIfAbsent(q, t)
-                    if (prev != null) union(t, prev)
+            val qKeys = precomputedKeys ?: LongArray(triCount * 3).also { out ->
+                for (i in 0 until triCount * 3) {
+                    val o = i * 6
+                    out[i] = quantizeVertex(verts[o], verts[o + 1], verts[o + 2])
                 }
             }
 
-            // 2. Group triangles by component root, sorted deterministically (largest first, tie-break by first index)
-            val groupsMap = LinkedHashMap<Int, ArrayList<Int>>()
+            var vCap = nextPow2(minOf(maxOf(triCount, 32), 262_144))
+            var vMask = vCap - 1
+            var vKeys = LongArray(vCap) // 0L = empty
+            var vVals = IntArray(vCap)
+            var vCount = 0
+
             for (t in 0 until triCount) {
-                val r = find(t)
-                groupsMap.getOrPut(r) { ArrayList() }.add(t)
-            }
-            val rawComponents = groupsMap.values.sortedWith(compareByDescending<ArrayList<Int>> { it.size }.thenBy { it[0] })
-            val components: List<List<Int>> = if (rawComponents.size <= MAX_BODIES) {
-                rawComponents
-            } else {
-                val merged = ArrayList<List<Int>>(MAX_BODIES)
-                for (i in 0 until MAX_BODIES - 1) merged.add(rawComponents[i])
-                val tail = ArrayList<Int>()
-                for (i in MAX_BODIES - 1 until rawComponents.size) tail.addAll(rawComponents[i])
-                merged.add(tail)
-                merged
+                if ((t and 511) == 0 && cancelled()) throw java.util.concurrent.CancellationException()
+                val ci = t * 3
+                for (c in 0 until 3) {
+                    val q = qKeys[ci + c]
+                    if ((vCount + 1) * 4 >= vCap * 3) {
+                        val newCap = vCap shl 1
+                        val newMask = newCap - 1
+                        val nk = LongArray(newCap)
+                        val nv = IntArray(newCap)
+                        for (i in 0 until vCap) {
+                            val ok = vKeys[i]
+                            if (ok != 0L) {
+                                var s = hash64(ok) and newMask
+                                while (nk[s] != 0L) s = (s + 1) and newMask
+                                nk[s] = ok; nv[s] = vVals[i]
+                            }
+                        }
+                        vKeys = nk; vVals = nv; vCap = newCap; vMask = newMask
+                    }
+                    var slot = hash64(q) and vMask
+                    while (true) {
+                        val cur = vKeys[slot]
+                        if (cur == 0L) {
+                            vKeys[slot] = q; vVals[slot] = t; vCount++
+                            break
+                        }
+                        if (cur == q) {
+                            var ra = t
+                            while (parent[ra] != ra) { parent[ra] = parent[parent[ra]]; ra = parent[ra] }
+                            var rb = vVals[slot]
+                            while (parent[rb] != rb) { parent[rb] = parent[parent[rb]]; rb = parent[rb] }
+                            if (ra != rb) {
+                                if (rank[ra] < rank[rb]) { val tmp = ra; ra = rb; rb = tmp }
+                                parent[rb] = ra
+                                if (rank[ra] == rank[rb]) rank[ra] = (rank[ra] + 1).toByte()
+                            }
+                            break
+                        }
+                        slot = (slot + 1) and vMask
+                    }
+                }
             }
 
-            // 3. Pack vertices contiguously by body and extract sharp CAD feature edges per body
+            // 2. Group triangles by component root via dense IDs + CSR counting sort (zero boxed Ints)
+            val rootToComp = IntArray(triCount) { -1 }
+            val triComp = IntArray(triCount)
+            var compCounts = IntArray(16)
+            var compFirst = IntArray(16)
+            var numComps = 0
+            for (t in 0 until triCount) {
+                var r = t
+                while (parent[r] != r) { parent[r] = parent[parent[r]]; r = parent[r] }
+                var cid = rootToComp[r]
+                if (cid < 0) {
+                    cid = numComps++
+                    rootToComp[r] = cid
+                    if (cid >= compCounts.size) {
+                        compCounts = compCounts.copyOf(compCounts.size * 2)
+                        compFirst = compFirst.copyOf(compFirst.size * 2)
+                    }
+                    compFirst[cid] = t
+                }
+                triComp[t] = cid
+                compCounts[cid]++
+            }
+
+            val offsets = IntArray(numComps + 1)
+            for (c in 0 until numComps) offsets[c + 1] = offsets[c] + compCounts[c]
+            val cursors = offsets.copyOf()
+            val orderedTris = IntArray(triCount)
+            for (t in 0 until triCount) {
+                val c = triComp[t]
+                orderedTris[cursors[c]++] = t
+            }
+
+            val compOrder = Array(numComps) { it }
+            compOrder.sortWith { a, b ->
+                val cmp = compCounts[b].compareTo(compCounts[a])
+                if (cmp != 0) cmp else compFirst[a].compareTo(compFirst[b])
+            }
+            val bodyCount = minOf(numComps, MAX_BODIES)
+
+            // 3. Pack vertices contiguously by body and extract sharp CAD feature edges using primitive EdgeTable
             val packed = FloatArray(colors.size * 9)
             val edgeFloats = Floats()
-            val bodies = ArrayList<MeshBody>(components.size)
+            val bodies = ArrayList<MeshBody>(bodyCount)
             var vertCursor = 0
             var totalEdgeSegs = 0
 
-            for ((bodyIdx, tris) in components.withIndex()) {
+            val maxBodyTris = if (numComps > 0) compCounts[compOrder[0]] else 0
+            val edgeTable = EdgeTable(
+                initialCap = nextPow2(minOf(maxOf(maxBodyTris * 2, 32), 262_144)),
+                initialUsedCap = minOf(maxOf(maxBodyTris * 2, 32), 131_072),
+            )
+
+            for (bodyIdx in 0 until bodyCount) {
                 if (cancelled()) throw java.util.concurrent.CancellationException()
                 val vStart = vertCursor
                 val eStart = edgeFloats.size / 3
-                val colorCounts = HashMap<Int, Int>()
-                val edgeMap = if (totalEdgeSegs < MAX_EDGE_SEGMENTS) HashMap<EdgeKey, EdgeRec>(minOf(tris.size * 2, 65_536)) else null
+                val collectEdges = totalEdgeSegs < MAX_EDGE_SEGMENTS
+                if (collectEdges && edgeTable.usedCount > 0) edgeTable.reset()
 
-                for (t in tris) {
-                    val col = colors[t * 3] and 0xFFFFFF
-                    colorCounts[col] = (colorCounts[col] ?: 0) + 1
-                    val r = ((col shr 16) and 255) / 255f
-                    val g = ((col shr 8) and 255) / 255f
-                    val b = (col and 255) / 255f
-                    val vBase = t * 18
-                    for (c in 0 until 3) {
-                        val src = vBase + c * 6
-                        val dst = vertCursor * 9
-                        System.arraycopy(verts, src, packed, dst, 6)
-                        packed[dst + 6] = r
-                        packed[dst + 7] = g
-                        packed[dst + 8] = b
-                        vertCursor++
-                    }
-                    if (edgeMap != null) {
-                        val nx = verts[vBase + 3]; val ny = verts[vBase + 4]; val nz = verts[vBase + 5]
-                        val q0 = qKeys[t * 3]; val q1 = qKeys[t * 3 + 1]; val q2 = qKeys[t * 3 + 2]
-                        for (e in 0 until 3) {
-                            val i0 = e; val i1 = (e + 1) % 3
-                            val ka = if (i0 == 0) q0 else if (i0 == 1) q1 else q2
-                            val kb = if (i1 == 0) q0 else if (i1 == 1) q1 else q2
-                            if (ka == kb) continue
-                            val key = if (ka < kb) EdgeKey(ka, kb) else EdgeKey(kb, ka)
-                            val existing = edgeMap[key]
-                            if (existing == null) {
-                                val p0 = vBase + i0 * 6; val p1 = vBase + i1 * 6
-                                edgeMap[key] = EdgeRec(nx, ny, nz, verts[p0], verts[p0 + 1], verts[p0 + 2], verts[p1], verts[p1 + 1], verts[p1 + 2])
-                            } else {
-                                existing.count++
-                                val dot = existing.nx * nx + existing.ny * ny + existing.nz * nz
-                                if (dot < CREASE_COS) existing.sharp = true
-                            }
+                var firstColor = -1
+                var singleColor = true
+                var colorCounts: HashMap<Int, Int>? = null
+                var bodyTriCount = 0
+
+                val compEnd = if (bodyIdx < MAX_BODIES - 1 || numComps <= MAX_BODIES) bodyIdx + 1 else numComps
+                for (ci in bodyIdx until compEnd) {
+                    val c = compOrder[ci]
+                    val start = offsets[c]; val end = offsets[c + 1]
+                    bodyTriCount += (end - start)
+                    for (p in start until end) {
+                        val t = orderedTris[p]
+                        val col = colors[t * 3] and 0xFFFFFF
+                        if (firstColor < 0) {
+                            firstColor = col
+                        } else if (singleColor && col != firstColor) {
+                            singleColor = false
+                            colorCounts = HashMap<Int, Int>().also { it[firstColor] = (vertCursor - vStart) / 3 }
+                        }
+                        if (!singleColor) {
+                            val cc = colorCounts!!
+                            cc[col] = (cc[col] ?: 0) + 1
+                        }
+                        val r = ((col shr 16) and 255) / 255f
+                        val g = ((col shr 8) and 255) / 255f
+                        val b = (col and 255) / 255f
+                        val vBase = t * 18
+                        var dst = vertCursor * 9
+                        packed[dst] = verts[vBase]; packed[dst + 1] = verts[vBase + 1]; packed[dst + 2] = verts[vBase + 2]
+                        packed[dst + 3] = verts[vBase + 3]; packed[dst + 4] = verts[vBase + 4]; packed[dst + 5] = verts[vBase + 5]
+                        packed[dst + 6] = r; packed[dst + 7] = g; packed[dst + 8] = b
+                        dst += 9
+                        packed[dst] = verts[vBase + 6]; packed[dst + 1] = verts[vBase + 7]; packed[dst + 2] = verts[vBase + 8]
+                        packed[dst + 3] = verts[vBase + 9]; packed[dst + 4] = verts[vBase + 10]; packed[dst + 5] = verts[vBase + 11]
+                        packed[dst + 6] = r; packed[dst + 7] = g; packed[dst + 8] = b
+                        dst += 9
+                        packed[dst] = verts[vBase + 12]; packed[dst + 1] = verts[vBase + 13]; packed[dst + 2] = verts[vBase + 14]
+                        packed[dst + 3] = verts[vBase + 15]; packed[dst + 4] = verts[vBase + 16]; packed[dst + 5] = verts[vBase + 17]
+                        packed[dst + 6] = r; packed[dst + 7] = g; packed[dst + 8] = b
+                        vertCursor += 3
+
+                        if (collectEdges) {
+                            val nx = verts[vBase + 3]; val ny = verts[vBase + 4]; val nz = verts[vBase + 5]
+                            val q0 = qKeys[t * 3]; val q1 = qKeys[t * 3 + 1]; val q2 = qKeys[t * 3 + 2]
+                            edgeTable.insert(q0, q1, t, 0, nx, ny, nz, verts)
+                            edgeTable.insert(q1, q2, t, 1, nx, ny, nz, verts)
+                            edgeTable.insert(q2, q0, t, 2, nx, ny, nz, verts)
                         }
                     }
                 }
 
-                if (edgeMap != null) {
-                    for (rec in edgeMap.values) {
+                if (collectEdges) {
+                    val us = edgeTable.usedSlots
+                    val ef = edgeTable.edgeFlags
+                    val er = edgeTable.edgeRef
+                    for (u in 0 until edgeTable.usedCount) {
                         if (totalEdgeSegs >= MAX_EDGE_SEGMENTS) break
-                        if (rec.count == 1 || rec.sharp) {
-                            edgeFloats.add(rec.ax, rec.ay, rec.az, rec.bx, rec.by, rec.bz)
+                        val s = us[u]
+                        val fl = ef[s].toInt()
+                        if (fl == 1 || fl == 3) {
+                            val ref = er[s]
+                            val t = ref ushr 2
+                            val e = ref and 3
+                            val vBase = t * 18
+                            val p0 = vBase + e * 6
+                            val p1 = vBase + ((e + 1) % 3) * 6
+                            edgeFloats.add(verts[p0], verts[p0 + 1], verts[p0 + 2], verts[p1], verts[p1 + 1], verts[p1 + 2])
                             totalEdgeSegs++
                         }
                     }
                 }
 
-                val domColor = colorCounts.maxByOrNull { it.value }?.key ?: 0xCCCCCC
+                val domColor = if (singleColor) (if (firstColor >= 0) firstColor else 0xCCCCCC)
+                    else (colorCounts?.maxByOrNull { it.value }?.key ?: 0xCCCCCC)
                 val vCount = vertCursor - vStart
                 val eCount = edgeFloats.size / 3 - eStart
-                bodies.add(MeshBody(bodyIdx, domColor, tris.size, vStart, vCount, eStart, eCount))
+                bodies.add(MeshBody(bodyIdx, domColor, bodyTriCount, vStart, vCount, eStart, eCount))
             }
 
             return Triple(bodies, packed, edgeFloats.array())
@@ -449,37 +641,48 @@ class PlotMesh(
             val n = o.int("n")
             val bytes = o["mesh"] as? ByteArray ?: ByteArray(0)
             require(n > 0 && n <= (64 shl 20) / 84 && bytes.size >= n * 10) { "Invalid or oversized model" }
+            val rough = PlotStore.isRough(o)
+            if (!rough && n * BYTES_A_TRIANGLE > freeMemory()) throw OutOfMemoryError(NO_ROOM)
             val b = (o["box3"] as? List<*>)?.map { ((it as? Long) ?: 0L).toInt() * 10f } ?: emptyList()
-            val v = Varints(o["mesh"] as? ByteArray ?: ByteArray(0))
+            val v = Varints(bytes)
             val verts = FloatArray(n * 18)
             val colors = IntArray(n * 3)
+            val qKeys = LongArray(n * 3)
             var color = 0
             var px = 0; var py = 0; var pz = 0
-            var w = 0
-            val p = FloatArray(9)
             for (t in 0 until n) {
-                if (t % 256 == 0 && cancelled()) throw java.util.concurrent.CancellationException()
+                if ((t and 255) == 0 && cancelled()) throw java.util.concurrent.CancellationException()
                 color = color xor v.next()
-                for (k in 0 until 3) {
-                    px += v.signed(); py += v.signed(); pz += v.signed()
-                    p[3 * k] = px * 10f; p[3 * k + 1] = py * 10f; p[3 * k + 2] = pz * 10f
-                }
+                px += v.signed(); py += v.signed(); pz += v.signed()
+                val ax = px * 10f; val ay = py * 10f; val az = pz * 10f
+                val qa = packQuantized(px, py, pz)
+                px += v.signed(); py += v.signed(); pz += v.signed()
+                val bx = px * 10f; val by = py * 10f; val bz = pz * 10f
+                val qb = packQuantized(px, py, pz)
+                px += v.signed(); py += v.signed(); pz += v.signed()
+                val cx = px * 10f; val cy = py * 10f; val cz = pz * 10f
+                val qc = packQuantized(px, py, pz)
                 require(v.valid) { "Incomplete model" }
-                val ux = p[3] - p[0]; val uy = p[4] - p[1]; val uz = p[5] - p[2]
-                val vx = p[6] - p[0]; val vy = p[7] - p[1]; val vz = p[8] - p[2]
+                val ux = bx - ax; val uy = by - ay; val uz = bz - az
+                val vx = cx - ax; val vy = cy - ay; val vz = cz - az
                 var nx = uy * vz - uz * vy; var ny = uz * vx - ux * vz; var nz = ux * vy - uy * vx
-                val l = sqrt(nx * nx + ny * ny + nz * nz)
-                if (l > 0) { nx /= l; ny /= l; nz /= l } else { nx = 0f; ny = 0f; nz = 1f }
-                for (k in 0 until 3) {
-                    verts[w * 6] = p[3 * k]; verts[w * 6 + 1] = p[3 * k + 1]; verts[w * 6 + 2] = p[3 * k + 2]
-                    verts[w * 6 + 3] = nx; verts[w * 6 + 4] = ny; verts[w * 6 + 5] = nz
-                    colors[w] = color
-                    w++
-                }
+                val lsq = nx * nx + ny * ny + nz * nz
+                if (lsq > 0f) { val inv = 1f / sqrt(lsq); nx *= inv; ny *= inv; nz *= inv } else { nx = 0f; ny = 0f; nz = 1f }
+                val base = t * 18
+                verts[base] = ax; verts[base + 1] = ay; verts[base + 2] = az
+                verts[base + 3] = nx; verts[base + 4] = ny; verts[base + 5] = nz
+                verts[base + 6] = bx; verts[base + 7] = by; verts[base + 8] = bz
+                verts[base + 9] = nx; verts[base + 10] = ny; verts[base + 11] = nz
+                verts[base + 12] = cx; verts[base + 13] = cy; verts[base + 14] = cz
+                verts[base + 15] = nx; verts[base + 16] = ny; verts[base + 17] = nz
+                val ci = t * 3
+                colors[ci] = color; colors[ci + 1] = color; colors[ci + 2] = color
+                qKeys[ci] = qa; qKeys[ci + 1] = qb; qKeys[ci + 2] = qc
             }
             require(!v.more && v.valid) { "Unexpected model bytes" }
-            val (bodies, packed, edges) = analyzeBodiesAndEdges(verts, colors, cancelled)
-            return PlotMesh(verts, colors, if (b.size == 6) b.toFloatArray() else FloatArray(0), bodies, packed, edges)
+            val (bodies, packed, edges) = analyzeBodiesAndEdgesInternal(verts, colors, qKeys, cancelled)
+            // (a rough picture's pieces are not the model's: none are listed until it is there)
+            return PlotMesh(verts, colors, if (b.size == 6) b.toFloatArray() else FloatArray(0), if (rough) emptyList() else bodies, packed, edges, rough)
         }
         /** A part frame's model placed at each instance: `at` is 12 little-endian f32 an instance, a row-major 3x4 affine from the
          *  mesh's integer coordinates to the board model's, applied to the integers before the 10 µm scale (as the board's mesh goes). */
@@ -489,13 +692,19 @@ class PlotMesh(
             val k = at.size / 48
             require(n.toLong() * k <= (64 shl 20) / 84) { "Too many part triangles" }
             val v = Varints(bytes)
-            val raw = IntArray(n * 9)
+            val raw = FloatArray(n * 9)
             val colors = IntArray(n)
             var color = 0
-            val p = IntArray(3)
+            var px = 0; var py = 0; var pz = 0
             for (t in 0 until n) {
                 color = color xor v.next()
-                for (c in 0 until 3) for (a in 0 until 3) { p[a] += v.signed(); raw[t * 9 + 3 * c + a] = p[a] }
+                val rb = t * 9
+                px += v.signed(); py += v.signed(); pz += v.signed()
+                raw[rb] = px.toFloat(); raw[rb + 1] = py.toFloat(); raw[rb + 2] = pz.toFloat()
+                px += v.signed(); py += v.signed(); pz += v.signed()
+                raw[rb + 3] = px.toFloat(); raw[rb + 4] = py.toFloat(); raw[rb + 5] = pz.toFloat()
+                px += v.signed(); py += v.signed(); pz += v.signed()
+                raw[rb + 6] = px.toFloat(); raw[rb + 7] = py.toFloat(); raw[rb + 8] = pz.toFloat()
                 require(v.valid) { "Incomplete part" }
                 colors[t] = color
             }
@@ -503,30 +712,46 @@ class PlotMesh(
             val verts = FloatArray(n * k * 18)
             val cols = IntArray(n * k * 3)
             val bb = java.nio.ByteBuffer.wrap(at).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-            val a = FloatArray(12)
-            var w = 0
+            var vOut = 0
+            var cOut = 0
             for (inst in 0 until k) {
                 if (cancelled()) throw java.util.concurrent.CancellationException()
-                for (i in 0 until 12) { a[i] = bb.getFloat(inst * 48 + i * 4); require(a[i].isFinite()) { "Invalid part placement" } }
-                val q = FloatArray(9)
+                val off = inst * 48
+                val a0 = bb.getFloat(off); val a1 = bb.getFloat(off + 4); val a2 = bb.getFloat(off + 8); val a3 = bb.getFloat(off + 12)
+                val a4 = bb.getFloat(off + 16); val a5 = bb.getFloat(off + 20); val a6 = bb.getFloat(off + 24); val a7 = bb.getFloat(off + 28)
+                val a8 = bb.getFloat(off + 32); val a9 = bb.getFloat(off + 36); val a10 = bb.getFloat(off + 40); val a11 = bb.getFloat(off + 44)
+                require(a0.isFinite() && a1.isFinite() && a2.isFinite() && a3.isFinite() &&
+                    a4.isFinite() && a5.isFinite() && a6.isFinite() && a7.isFinite() &&
+                    a8.isFinite() && a9.isFinite() && a10.isFinite() && a11.isFinite()) { "Invalid part placement" }
                 for (t in 0 until n) {
-                    for (c in 0 until 3) {
-                        val x = raw[t * 9 + 3 * c].toFloat(); val y = raw[t * 9 + 3 * c + 1].toFloat(); val z = raw[t * 9 + 3 * c + 2].toFloat()
-                        q[3 * c] = (a[0] * x + a[1] * y + a[2] * z + a[3]) * 10f
-                        q[3 * c + 1] = (a[4] * x + a[5] * y + a[6] * z + a[7]) * 10f
-                        q[3 * c + 2] = (a[8] * x + a[9] * y + a[10] * z + a[11]) * 10f
-                    }
-                    val ux = q[3] - q[0]; val uy = q[4] - q[1]; val uz = q[5] - q[2]
-                    val vx = q[6] - q[0]; val vy = q[7] - q[1]; val vz = q[8] - q[2]
+                    val rb = t * 9
+                    val x0 = raw[rb]; val y0 = raw[rb + 1]; val z0 = raw[rb + 2]
+                    val x1 = raw[rb + 3]; val y1 = raw[rb + 4]; val z1 = raw[rb + 5]
+                    val x2 = raw[rb + 6]; val y2 = raw[rb + 7]; val z2 = raw[rb + 8]
+                    val q0x = (a0 * x0 + a1 * y0 + a2 * z0 + a3) * 10f
+                    val q0y = (a4 * x0 + a5 * y0 + a6 * z0 + a7) * 10f
+                    val q0z = (a8 * x0 + a9 * y0 + a10 * z0 + a11) * 10f
+                    val q1x = (a0 * x1 + a1 * y1 + a2 * z1 + a3) * 10f
+                    val q1y = (a4 * x1 + a5 * y1 + a6 * z1 + a7) * 10f
+                    val q1z = (a8 * x1 + a9 * y1 + a10 * z1 + a11) * 10f
+                    val q2x = (a0 * x2 + a1 * y2 + a2 * z2 + a3) * 10f
+                    val q2y = (a4 * x2 + a5 * y2 + a6 * z2 + a7) * 10f
+                    val q2z = (a8 * x2 + a9 * y2 + a10 * z2 + a11) * 10f
+                    val ux = q1x - q0x; val uy = q1y - q0y; val uz = q1z - q0z
+                    val vx = q2x - q0x; val vy = q2y - q0y; val vz = q2z - q0z
                     var nx = uy * vz - uz * vy; var ny = uz * vx - ux * vz; var nz = ux * vy - uy * vx
-                    val l = sqrt(nx * nx + ny * ny + nz * nz)
-                    if (l > 0) { nx /= l; ny /= l; nz /= l } else { nx = 0f; ny = 0f; nz = 1f }
-                    for (c in 0 until 3) {
-                        verts[w * 6] = q[3 * c]; verts[w * 6 + 1] = q[3 * c + 1]; verts[w * 6 + 2] = q[3 * c + 2]
-                        verts[w * 6 + 3] = nx; verts[w * 6 + 4] = ny; verts[w * 6 + 5] = nz
-                        cols[w] = colors[t]
-                        w++
-                    }
+                    val lsq = nx * nx + ny * ny + nz * nz
+                    if (lsq > 0f) { val inv = 1f / sqrt(lsq); nx *= inv; ny *= inv; nz *= inv } else { nx = 0f; ny = 0f; nz = 1f }
+                    verts[vOut] = q0x; verts[vOut + 1] = q0y; verts[vOut + 2] = q0z
+                    verts[vOut + 3] = nx; verts[vOut + 4] = ny; verts[vOut + 5] = nz
+                    verts[vOut + 6] = q1x; verts[vOut + 7] = q1y; verts[vOut + 8] = q1z
+                    verts[vOut + 9] = nx; verts[vOut + 10] = ny; verts[vOut + 11] = nz
+                    verts[vOut + 12] = q2x; verts[vOut + 13] = q2y; verts[vOut + 14] = q2z
+                    verts[vOut + 15] = nx; verts[vOut + 16] = ny; verts[vOut + 17] = nz
+                    vOut += 18
+                    val col = colors[t]
+                    cols[cOut] = col; cols[cOut + 1] = col; cols[cOut + 2] = col
+                    cOut += 3
                 }
             }
             return PlotMesh(verts, cols, FloatArray(0))
@@ -584,7 +809,11 @@ class PlotFrame(
     val none: String, val at: Long, val fam: String = key, val badReference: Boolean = false,
 )
 
-class MeshFrame(val key: String, val mesh: PlotMesh?, val none: String, val at: Long, val decoding: Boolean = false)
+class MeshFrame(val key: String, val mesh: PlotMesh?, val none: String, val at: Long, val decoding: Boolean = false) {
+    /** What is on show is the rough first picture: the quiet line under it says that detail is loading, or why none comes. */
+    val rough get() = mesh?.rough == true
+    val detail get() = if (!rough) "" else none.ifEmpty { Msg.gpui_c_solid_sharpening }
+}
 
 // Exact bytes identify a revision; no hash collision can reuse old geometry.
 // The demultiplexer stays free to cancel work while one mesh is being built.
@@ -860,17 +1089,22 @@ class PlotStore {
         val solid = key.startsWith("2|") || key.startsWith("3|") || key.startsWith("4|")
         if (solid && o["none"] == null && !isModel(o)) { more?.invoke(key, o); return } // parts after (or without) the model: for the view on show only (a `part` has a mesh of its own, and is not the model)
         val gen = generation; val slot = slot
+        val onShow = mesh?.takeIf { it.key == key }?.mesh; val exact = assets.frame(key)?.mesh
+        val rough = isRough(o)
+        if (rough && (exact != null || onShow?.rough == false)) return // a model is there already: it has more detail
         val ticket = if (solid) assets.issue(key, assets.epoch()) ?: return else 0L
-        val previous = if (solid) assets.frame(key)?.mesh else null
+        val previous = if (solid) exact ?: onShow else null
+        fun said(why: String) = if (previous == null) why else if (previous.rough) Msg.gpui_c_solid_rough(why) else Msg.android_mesh_previous(why)
         val why = o["none"] as? String
         if (why != null) {
-            if (solid) { mesh = MeshFrame(key, previous, if (previous == null) why else Msg.android_mesh_previous(why), System.currentTimeMillis()); return }
+            if (solid) { mesh = MeshFrame(key, previous, said(why), System.currentTimeMillis()); return }
             held.keep(key, emptyList())
             frame = PlotFrame(key, FloatArray(0), FloatArray(0), 0f, emptyList(), emptySet(), why, System.currentTimeMillis(), fam)
             keepFrame(); return
         }
         parts.reset() // a new board mesh: its parts come again after it
-        mesh = MeshFrame(key, previous, if (previous == null) Msg.android_mesh_decoding else Msg.android_mesh_previous(Msg.android_mesh_decoding), System.currentTimeMillis(), decoding = true)
+        // (over the rough picture nothing changes until the model is ready)
+        if (previous?.rough != true) mesh = MeshFrame(key, previous, said(Msg.android_mesh_decoding), System.currentTimeMillis(), decoding = true)
         meshQueue.execute meshJob@ {
             if (!assets.current(key, ticket)) return@meshJob
             val bytes = o["mesh"] as? ByteArray ?: ByteArray(0)
@@ -878,11 +1112,13 @@ class PlotStore {
             val result = runCatching { assets.same(key, n, bytes) ?: PlotMesh.decode(o) { !assets.current(key, ticket) } }
             if (!assets.current(key, ticket)) return@meshJob
             val m = result.getOrNull()
-            if (m != null) { assets.put(key, n, bytes, m, ticket); MeshDisk.save(slot, key, n, (o["box3"] as? List<*>)?.map { (it as? Long) ?: 0L }.orEmpty(), bytes) }
+            if (m == null && rough) return@meshJob // the model itself is on its way
+            val bad = if (result.exceptionOrNull() is OutOfMemoryError) Msg.viewer_detail_memory else Msg.android_mesh_bad
+            if (m != null && !rough) { assets.put(key, n, bytes, m, ticket); MeshDisk.save(slot, key, n, (o["box3"] as? List<*>)?.map { (it as? Long) ?: 0L }.orEmpty(), bytes) }
             main.post {
                 if (gen != generation || !assets.current(key, ticket)) return@post
                 mesh = MeshFrame(key, m ?: previous,
-                    if (m != null) "" else if (previous == null) Msg.android_mesh_bad else Msg.android_mesh_previous(Msg.android_mesh_bad), System.currentTimeMillis())
+                    if (m != null) "" else said(bad), System.currentTimeMillis())
             }
         }
     }
@@ -892,6 +1128,8 @@ class PlotStore {
         fun isPart(o: Map<String, Any?>?): Boolean = o != null && (o["part"] != null || o["parts"] != null)
         /** The board's own model: a mesh, and not a part's. */
         fun isModel(o: Map<String, Any?>?): Boolean = o != null && o["mesh"] != null && !isPart(o)
+        /** A STEP's rough first picture, asked for with `levels`. */
+        fun isRough(o: Map<String, Any?>?): Boolean = isModel(o) && o!!["level"] == 0L
         /** Two parked frames of one key the later replaces: two models (parts all wait, in order). */
         fun sameKind(a: Map<String, Any?>?, b: Map<String, Any?>?): Boolean = isModel(a) && isModel(b)
         private fun isAbsPath(p: String): Boolean =

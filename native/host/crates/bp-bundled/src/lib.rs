@@ -16,6 +16,7 @@ pub const BUNDLED_FILES: &[(&str, &str)] = &[
     ("skills/blender-render/SKILL.md", include_str!("../../../../../deploy/skills/blender-render/SKILL.md")),
     ("skills/sexcrandr/SKILL.md", include_str!("../../../../../deploy/skills/sexcrandr/SKILL.md")),
     ("skills/solidcraft-cad/SKILL.md", include_str!("../../../../../deploy/skills/solidcraft-cad/SKILL.md")),
+    ("skills/solidcraft-cad/references/commands.md", include_str!("../../../../../deploy/skills/solidcraft-cad/references/commands.md")),
     ("skills/mechanical-cad/SKILL.md", include_str!("../../../../../deploy/skills/mechanical-cad/SKILL.md")),
     ("skills/mechanical-cad/scripts/review.py", include_str!("../../../../../deploy/skills/mechanical-cad/scripts/review.py")),
     ("skills/mechanical-cad/references/additive.md", include_str!("../../../../../deploy/skills/mechanical-cad/references/additive.md")),

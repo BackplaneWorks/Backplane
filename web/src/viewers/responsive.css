@@ -181,6 +181,24 @@
   color: #f59e0b;
 }
 
+/* (a STEP's rough first picture: what is still to come, over the view so the view keeps its size) */
+.bp-v-detail {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  max-width: calc(100% - 16px);
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--muted);
+  background: color-mix(in srgb, var(--bg) 85%, transparent);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.bp-v-detail.is-warn {
+  color: #f59e0b;
+}
+
 .bp-v-stage-wrap {
   position: relative;
   flex: 1 1 auto;
@@ -211,6 +229,7 @@
 .bp-v-sheet-bar[hidden],
 .bp-v-info[hidden],
 .bp-v-banner[hidden],
+.bp-v-detail[hidden],
 .bp-vh-sep[hidden],
 .bp-vh-file[hidden] {
   display: none;

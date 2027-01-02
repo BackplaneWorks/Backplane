@@ -93,10 +93,10 @@ pub const LINUX: Package = Package { platform: "linux-x86_64", version: "10.99.0
 pub const LINUX_ARM: Package = Package { platform: "linux-aarch64", version: "", release: "", asset: "", sha256: "PIN-ME", format: "tar.gz", cli: "bin/kicad-cli", size: 0, caps: &[], min_os: &[] };
 pub const MAC: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.17.6", release: "backplane-kicad-v10.99.0-bp.17.6", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.17.6.tar.gz", sha256: "150ff3816f9432aa939c57e1cccbe456b1889a8d1020195f1913d0d137af979f", format: "tar.gz", cli: "bin/kicad-cli", size: 1119693100, caps: &[], min_os: &[26, 0] };
 pub const WINDOWS: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.17.6", release: "backplane-kicad-v10.99.0-bp.17.6", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.17.6.zip", sha256: "ae61a016a76b846bf1580984e3abff180ec024ca25bfb096e4953dfee8776e88", format: "zip", cli: "bin/kicad-cli.exe", size: 877413553, caps: &[], min_os: &[] };
-// Backplane-eCAD runtimes (10.99.0-bp.18.0+, now 18.6 from source 33122c2b4a). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
-pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.6", release: "backplane-kicad-v10.99.0-bp.18.6", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.6.tar.gz", sha256: "cbe77a02e1950af5b840ee63e1d335e6f6a77271e0c6f788bd68d5efef7b8af4", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 855880732, caps: &[], min_os: &[] };
-pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.6", release: "backplane-kicad-v10.99.0-bp.18.6", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.6.tar.gz", sha256: "29c10a39176cabbcfee034643729760148685f35e0b5f6b0240e7b1c4d4b9aa6", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 762692892, caps: &[], min_os: &[15, 0] };
-pub const WINDOWS_BLOOD: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.18.6", release: "backplane-kicad-v10.99.0-bp.18.6", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.18.6.zip", sha256: "49e2a6d5c26205ce7b537bd090dc4a9ca1eff01c269a669fca5623c529576164", format: "zip", cli: "bin/blood-kicad-cli.exe", size: 796798678, caps: &[], min_os: &[] };
+// Backplane-eCAD runtimes (10.99.0-bp.18.0+, now 18.8 from source 1e96350dc6). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
+pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.8", release: "backplane-kicad-v10.99.0-bp.18.8", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.8.tar.gz", sha256: "89fc295b7412243b457d9957e7202ee135cb4bf7253b276ee4ec551265998f46", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 858370941, caps: &[], min_os: &[] };
+pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.8", release: "backplane-kicad-v10.99.0-bp.18.8", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.8.tar.gz", sha256: "c6b6d3eae7b56d4c646c16c7e4e3a0851ff8e9e041087a7c360ea943325ceb90", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 765404214, caps: &[], min_os: &[15, 0] };
+pub const WINDOWS_BLOOD: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.18.8", release: "backplane-kicad-v10.99.0-bp.18.8", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.18.8.zip", sha256: "3a731cd02937cf01e9851ee3cad2fdb9e4bc9cc08eb19a58566262daa1e8e39d", format: "zip", cli: "bin/blood-kicad-cli.exe", size: 799241570, caps: &[], min_os: &[] };
 /// Whether Settings > Labs offers to download and install experimental Backplane-eCAD (18.0+) and `kicad.install` accepts it.
 /// False stops new downloads of it; whoever has it keeps it.
 /// "Use Backplane-eCAD" and "Go back" depend only on what is on disk.
@@ -949,7 +949,7 @@ pub fn update_offer_os(p: Option<&Package>, status: &str, version: &str, caps: &
     // over stock KiCad (which the pane cannot show here): clarify that stock KiCad works for viewing/export and Backplane's patched build installs beside it
     let ver = if version.is_empty() { String::new() } else { format!(" {version}") };
     let reason = if over_stock { format!("Stock KiCad{ver} works for viewing and export. Install Backplane's patched KiCad ({}) alongside it to edit inside Backplane{}, with KiCad's and Backplane's libraries.", p.version, if os == "macos" { " on the Mac" } else { "" }) }
-                 else { update_reason_os(&have, version, os, to13).unwrap_or_default() };
+                 else { update_reason_os(&have, version, os, to13).unwrap_or_else(|| format!("Backplane KiCad {} is available.", p.version)) };
     let from = if over_stock { format!("stock KiCad {version}").trim().to_string() } else { version.to_string() };
     Some(json!({"offer": true, "stock": over_stock, "from": from, "to": p.version, "reason": reason, "mb": p.size >> 20, "size": size_words(p)}))
 }
@@ -1533,6 +1533,10 @@ mod tests {
         assert!(update_offer_os(Some(&LINUX_BLOOD), "ok", reg_ver, &[], "linux").is_none());
         // Regular 13.6 on regular default offers the pinned regular version in the strip
         assert_eq!(update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.13.6", &[], "linux").unwrap()["to"], reg_ver);
+        // A newer regular pin over a runtime that already has every named bp.13 capability still carries a non-empty reason
+        let full_caps: Vec<String> = ["embedded", "drc-zone-guard", "routing-plan", "plan-keys", "no-load-migration", "global-tables-seeded"].iter().map(|c| c.to_string()).collect();
+        let o_full = update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.13.6", &full_caps, "linux").expect("bp.13.6 is offered current regular pin");
+        assert_eq!(o_full["reason"].as_str(), Some(format!("Backplane KiCad {reg_ver} is available.").as_str()), "{o_full}");
         // Race guard: strip offered 13.6 -> current regular pin, auto-update finished first, user presses Update -> NEVER installs Blood
         let target_no_ver = resolve_install_target(false, false, None, Some(&LINUX), Some(&LINUX_BLOOD), true).unwrap();
         assert_eq!(target_no_ver, Some(&LINUX));

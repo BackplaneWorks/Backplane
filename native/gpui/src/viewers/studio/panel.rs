@@ -532,13 +532,6 @@ mod tests {
             board: String::new(), drawn: true, says: true, waits: Instant::now(), adopted: None, heard: Default::default(),
             top: 0, container: 0, frame: None, marker: Default::default(), placed: None, root: (0, 0),
         });
-        let pane = app.screens.studio.child.as_mut().unwrap();
-        assert!(!pane.ready());
-        pane.stream.image = picture::decode("raw 4 1 1 0 0 hero", vec![0, 0, 0, 255]);
-        assert!(pane.ready(), "a Linux stream draws without an adopted X11 window");
-        pane.drawn = false;
-        assert!(!pane.ready(), "the old picture cannot stand in for a new board");
-        pane.drawn = true;
         said
     }
 

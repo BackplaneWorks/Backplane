@@ -2,19 +2,36 @@
 
 ## Exports
 
-The files live where Backplane expects them: `mech/<part>.sc`, `mech/<part>.step`, and `.3mf` or `.stl` for printing. A sheet part also gets its flat DXF (`sheet.export_dxf`). Export with `solidcraft_export`, then check what you made:
-- **STEP:** reopen it or render it with `viewer_render` (kind `mech`). Check the units, closed bodies, extents and critical features. For an assembly, check every part is present and placed.
-- **DXF:** check the scale, closed cut contours, no doubled lines, and bend lines on their own layer. Leave out hardware and construction geometry.
-- **Print files:** prefer 3MF. Keep separate objects and the print orientation. Leave purchased hardware out of printable meshes. Check the mesh is watertight and curved features are smooth enough.
+`mech/<part>.sc`, `mech/<part>.step`, `.3mf` (or binary `.stl`) for printing, and the flat DXF of a sheet part (`sheet.export_dxf`). Export only what changed since the last export, then check it:
 
-Finish by naming the STEP. Show it with `mech_tab` (`asked: true`) when the person asked to see it.
+- **STEP:** reopen, or `viewer_render` (kind `mech`): units, closed bodies, extents, critical features; in an assembly, every part present and placed.
+- **DXF:** scale, closed cut contours, no doubled lines, bend lines on their own layer, no hardware or construction geometry.
+- **Print files:** prefer 3MF. Separate objects, print orientation kept, purchased hardware left out, mesh watertight, curves smooth enough at `standard` quality before going finer.
+
+## Keep the repo light
+
+On the first CAD task make sure `.gitignore` has these lines; never remove existing ones:
+
+```
+# CAD: regenerable exports, scratch files and big references (mechanical-cad skill)
+mech/review/tmp/
+mech/review/*.step
+mech/**/*-review*.step
+mfg/**/*-review*/
+mech/**/*.bak
+.~*.lock
+research/**/*.step
+research/**/*.mp4
+```
+
+Name one-off review exports `*-review.step`. Keep tracked: part and assembly `.sc`, and the STEP/DXF/3MF a fab file points to. If `.git` is over about 500 MB, report it with the biggest files; don't rewrite history.
 
 ## BOM
 
-Use `assembly.bom` from the assembly. List physical items, not bodies. Give each line a part number, description, make or buy, quantity, material and finish. For bought parts, add the supplier and catalog number. Keep the installed quantity separate from the pack size, and date any price or stock you quote. Check counts against mounting locations: 4 bosses means 4 screws. Fix wrong metadata in the source and regenerate.
+Use `assembly.bom`. List physical items, not bodies: part number, description, make or buy, quantity, material, finish, plus supplier and catalog number when bought. Separate installed quantity from pack size; date any price or stock. Check counts against mounting locations (4 bosses, 4 screws). Fix wrong metadata in the source and regenerate.
 
 ## Fab file
 
-Every part to be ordered gets `mech/<part>.fab.json`, following the `fab-spec` skill. Measure its features from the final geometry: volume, area and size, or the flat-pattern numbers for sheet metal. Take them from `solidcraft_summary` mass properties or `sheet.measure_body`, never from estimates. Update the file whenever the part changes, because Backplane prices from it.
+Every part to be ordered gets `mech/<part>.fab.json` (`fab-spec` skill). Measure its features from the final geometry (volume, area, size, or flat-pattern numbers) with `solidcraft_summary` or `sheet.measure_body`, never estimates. Update it whenever the part changes: Backplane prices from it.
 
-Report the output paths, units and what was checked, and name any file you couldn't verify.
+Name the STEP. Report output paths, units, what was checked, and any file you couldn't verify.

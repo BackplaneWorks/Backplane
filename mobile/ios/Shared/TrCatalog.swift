@@ -3063,6 +3063,8 @@ gpui.c.solid.building	Building the view…	ビューを構築中…	Construyendo
 gpui.c.solid.parts	parts {done}/{of}	部品 {done}/{of}	piezas {done}/{of}
 gpui.c.solid.none	No 3D model yet	3Dモデルはまだありません	Sin modelo 3D aún
 gpui.c.solid.previous	{why} — previous saved revision shown	{why} — 前回保存されたリビジョンを表示しています	{why} — se muestra la revisión guardada anterior
+gpui.c.solid.rough	{why} — rough picture shown	{why} — 粗い表示のままです	{why} — se muestra una vista aproximada
+gpui.c.solid.sharpening	Loading detail…	詳細を読み込み中…	Cargando el detalle…
 gpui.c.solid.saved	Saved {path}	{path}を保存しました	Guardado {path}
 gpui.c.solid.snap.failed	Snap view failed: {error}	ビューの保存に失敗しました: {error}	Falló la vista rápida: {error}
 gpui.c.secs	{secs} s	{secs}秒	{secs} s
@@ -3240,6 +3242,7 @@ gpui.c.system.ondisk	Changed on disk: {file}. Press Cancel, then open the System
 gpui.c.system.newer	{file} has parts that this version of the editor does not know. It is not opened here, because saving would remove them.	{file} には、このバージョンのエディターが対応していない部分があります。保存すると失われるため、ここでは開きません。	{file} tiene partes que esta versión del editor no conoce. No se abre aquí, porque al guardar se perderían.
 gpui.c.system.newer.waiting	{file} was changed by another program and now has parts that this version of the editor does not know. Your unsaved changes are kept, but cannot be saved into it. They come back here once those parts are gone.	{file} は別のプログラムによって変更され、このバージョンのエディターが対応していない部分が含まれるようになりました。未保存の変更は保持されますが、このファイルには保存できません。その部分がなくなると、ここに戻ります。	Otro programa cambió {file}, que ahora tiene partes que esta versión del editor no conoce. Tus cambios sin guardar se conservan, pero no se pueden guardar en él. Vuelven aquí cuando esas partes ya no estén.
 gpui.c.kicad.package.broken	The installed KiCad package could not be loaded: {why}	インストール済みの KiCad パッケージを読み込めませんでした: {why}	No se pudo cargar el paquete de KiCad instalado: {why}
+gpui.c.kicad.package.open	The installed KiCad does not work with this Backplane. Press KiCad above the drawing to see what to do.	インストールされている KiCad はこの Backplane では使えません。図の上にある「KiCad」を押すと対処方法が表示されます。	El KiCad instalado no funciona con este Backplane. Pulsa KiCad encima del dibujo para ver qué hacer.
 gpui.c.kicad.full.screen	Full screen	全画面	Pantalla completa
 gpui.c.kicad.exit.full.screen	Exit full screen	全画面を終了	Salir de pantalla completa
 gpui.c.kicad.the.editor.takes.the.whole	The editor takes the whole window; only this row stays	エディタがウィンドウ全体を使います。この行だけが残ります	El editor ocupa toda la ventana; solo queda esta fila
@@ -5489,6 +5492,7 @@ gpui.shell.w.footprint.libraries.open	Footprint libraries…	フットプリン�
 gpui.shell.w.kicad.preferences.open	KiCad preferences…	KiCadの環境設定…	Preferencias de KiCad…
 gpui.shell.w.backplane.settings.open	Backplane settings…	Backplaneの設定…	Ajustes de Backplane…
 gpui.shell.w.kicad.in.its.own.window	KiCad in its own window	KiCadを別ウィンドウで表示	KiCad en su propia ventana
+gpui.shell.w.all.kicad.menus	All KiCad menus	KiCadのすべてのメニュー	Todos los menús de KiCad
 gpui.shell.w.classic.interface	Classic interface	クラシック表示	Interfaz clásica
 gpui.shell.w.from.the.top	From the top	上から	Desde arriba
 gpui.shell.w.from.the.bottom	From the bottom	下から	Desde abajo
@@ -7665,6 +7669,8 @@ viewer.mode.arrow.hint	Tap what the arrow points at, or drag	矢印で指す場�
 viewer.mode.pin.hint	Tap to drop a pin	タップでピンを置く	Toca para poner un marcador
 viewer.mode.zone.hint	Trace around the area	範囲をなぞって囲む	Traza el contorno de la zona
 viewer.mark.words	Type here	ここに入力	Escribe aquí
+viewer.detail.mark	Marks can be placed once the full detail is here	マークは詳細の読み込みが終わると置けます	Las marcas se pueden poner cuando llegue todo el detalle
+viewer.detail.memory	This phone has too little free memory for the full detail	この端末の空きメモリでは詳細を表示できません	Este teléfono no tiene memoria libre suficiente para todo el detalle
 viewer.mark.edit	Edit text	テキストを編集	Editar texto
 viewer.mark.smaller	Smaller text	文字を小さく	Texto más pequeño
 viewer.mark.larger	Larger text	文字を大きく	Texto más grande
@@ -9284,6 +9290,9 @@ team.home.limit	Off: monthly limit	オフ: 月間上限	Apagada: límite mensual
 
     /// gpui.c.solid.previous = {why} — previous saved revision shown
     static func gpui_c_solid_previous(why: String) -> String { f("gpui.c.solid.previous", ["why": why]) }
+
+    /// gpui.c.solid.rough = {why} — rough picture shown
+    static func gpui_c_solid_rough(why: String) -> String { f("gpui.c.solid.rough", ["why": why]) }
 
     /// gpui.c.solid.saved = Saved {path}
     static func gpui_c_solid_saved(path: String) -> String { f("gpui.c.solid.saved", ["path": path]) }

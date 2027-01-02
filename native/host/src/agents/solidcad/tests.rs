@@ -24,6 +24,7 @@ while IFS= read -r line; do
   path=$(printf '%s' "$line" | sed -n 's/.*"path":"\([^"]*\)".*/\1/p')
   cmd=$(printf '%s' "$line" | sed -n 's/.*"command":"\([^"]*\)".*/\1/p')
   echo "call $name $cmd $path" >> "$S/log"
+  case "$name $line" in screenshot*'"grid":false'*) echo "no grid" >> "$S/log";; esac
   if [ -f "$S/closed" ]; then case "$name $line" in
     open*|new_design*) rm "$S/closed";;
     *) bad "$id" "no open design matches"; continue;; esac; fi
@@ -157,6 +158,7 @@ async fn an_edit_is_checkpointed_saved_and_digested() {
     // looking at it settles the reminder
     let (ok, v) = r.s.look(&r.seam, &json!({"views":["iso","top"]})).await; assert!(ok);
     assert_eq!(v["$content"].as_array().unwrap().iter().filter(|b| b["type"] == "image").count(), 2);
+    assert_eq!(r.log().matches("no grid").count(), 2, "every view leaves out the ground grid, which barely compresses: {}", r.log());
     let (_, v) = r.call("execute", json!({"command":"view.fit"})).await; assert!(bp(&v).get("next").is_none(), "a read is no edit: {v}");
     // the restore puts the file back and reopens it, keeping what was there
     let (ok, v) = r.s.checkpoint(&r.seam, &json!({"action":"restore"}), &|_| Box::pin(async { Ok(()) })).await; assert!(ok, "{v}");
@@ -178,6 +180,27 @@ async fn read_failure_keeps_the_error_and_only_saves_explicitly_retained_edits()
     assert_eq!(r.s.checkpoints().len(), 1, "the pre-edit bytes were unchanged");
     assert_eq!(bp(&v)["design"]["unsaved"], false);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "saved 1");
+}
+
+#[tokio::test]
+async fn file_batches_get_the_same_write_guards_as_inline_steps() {
+    let r = rig();
+    r.opened().await;
+    let no: &session::Guard = &|p| Box::pin(async move { Err(format!("in review: {}", p.join(","))) });
+    let file = r.root.join("batch.json");
+    let steps = json!([{"command":"execute","params":{"command":"file.trash","params":{"path":"other.sc"}}}]);
+    for script in [steps.clone(),json!({"commands":steps})] {
+        std::fs::write(&file, script.to_string()).unwrap();
+        let (ok,v) = r.s.call(&r.seam, "batch", &json!({"path":"batch.json"}), no).await;
+        assert!(!ok && v["error"].as_str().unwrap().contains("other.sc"), "{v}");
+    }
+    std::fs::write(&file, r#"[{"command":"file.export_parts","params":{"folder":"out"}}]"#).unwrap();
+    let (ok,v) = r.call("batch", json!({"path":file})).await;
+    assert!(!ok && v["error"].as_str().unwrap().contains("separately"), "{v}");
+    for a in [json!({"path":"../batch.json"}), json!({"path":file,"commands":[]})] {
+        assert!(!r.call("batch", a).await.0);
+    }
+    assert!(!r.log().contains("call batch"));
 }
 
 #[tokio::test]

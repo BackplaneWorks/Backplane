@@ -1760,9 +1760,11 @@ impl Render for Backplane {
         // full screen: the editor and its strip are the whole window (no top bar, sidebar, thread, rail or pane bar)
         if !kedit { self.screens.kicad_screen = false; } // the editor left the pane: the next Edit starts in the pane, not over the window
         crate::screens::viewer::SHELL.store(shell, std::sync::atomic::Ordering::Relaxed); crate::screens::viewer::SHELL_PLAIN.store(self.screens.shell.plain, std::sync::atomic::Ordering::Relaxed);
-        let kscreen = (self.screens.kicad_screen && kedit) || shell;
+        // Studio supplies its own window chrome but does not put the editor in full screen.
+        let editor_screen = self.screens.kicad_screen && kedit;
+        let kscreen = editor_screen || shell;
         let kfull = kscreen || (!docked && self.screens.kicad_full && viewer_open && self.screens.kicad.is_some() && matches!(thread["viewer"]["open"].as_str(), Some("board" | "schematic" | "3d")));
-        crate::screens::viewer::KICAD_SCREEN.store(kscreen, std::sync::atomic::Ordering::Relaxed);
+        crate::screens::viewer::KICAD_SCREEN.store(editor_screen, std::sync::atomic::Ordering::Relaxed);
         let sc_mine = self.solidcraft_for(thread, cx).is_some();
         let sc_showing = solidcraft_showing(&self.data, self.project_page.as_deref(), &self.selected);
         let sc_active = viewer_open && sc_mine && self.screens.solidcraft_window.is_none() && sc_showing;
