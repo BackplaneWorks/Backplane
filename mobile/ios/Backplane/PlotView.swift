@@ -837,6 +837,20 @@ final class PlotCanvas: MTKView {
     private var modelWorked = false
     private var changedBodies: Set<Int> = []
     private var model: PlotMesh?
+    /// At rest close to a STEP: the key, and where its solids are wanted finer (`FinerAsk`).
+    var onFiner: ((String, [Double], Double) -> Void)?
+    private var finer = FinerAsk(), modelKey = "", resting = false
+    private func restSoon() {
+        guard !resting, onFiner != nil, model != nil, let was = renderer?.orbit else { return }
+        resting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.resting = false
+            guard let o = self.renderer?.orbit, let m = self.model, self.bounds.height > 0 else { return }
+            guard o.dist == was.dist, o.target == was.target else { self.restSoon(); return }
+            if let a = self.finer.next(o, m, key: self.modelKey, aspect: Float(self.bounds.width / self.bounds.height)) { self.onFiner?(self.modelKey, a.at, a.r) }
+        }
+    }
     private var modelBounds: [Int: [Float]] = [:]
     private var tween: (from: (scale: Float, off: SIMD2<Float>), to: (scale: Float, off: SIMD2<Float>), start: Double)?
 
@@ -1099,7 +1113,7 @@ final class PlotCanvas: MTKView {
     }
     func showMesh(_ frame: MeshFrame, standalone: Bool) {
         if standalone, let next = frame.mesh { compare(model, next) }
-        model = frame.mesh; modelBounds = [:]
+        model = frame.mesh; modelKey = frame.key; modelBounds = [:]
         if !boxedBodies.isEmpty { boxedBodies = [] } // its numbers were the last model's
         renderer.load(mesh: frame.mesh)
         if standalone, let b = frame.mesh?.box, b.count == 6 {
@@ -1716,7 +1730,7 @@ final class PlotCanvas: MTKView {
             box.layer.shadowOffset = CGSize(width: 0, height: 1)
             box.isUserInteractionEnabled = false
             box.tag = 1
-            let n = UILabel(frame: box.bounds)
+            let n = UILabel(frame: box.bounds.insetBy(dx: 3, dy: 0))
             n.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
                 for: .monospacedDigitSystemFont(ofSize: 12, weight: .bold), maximumPointSize: 18)
             n.adjustsFontForContentSizeCategory = true
@@ -1740,7 +1754,7 @@ final class PlotCanvas: MTKView {
                 : UIColor(red: 0.25, green: 0.22, blue: 0.72, alpha: 1)
             box.layer.borderColor = UIColor.white.cgColor
             box.layer.borderWidth = 1.5
-            n.text = p.resolved ? "✓" : p.count > 0 ? String(p.count) : "•••"
+            n.text = p.resolved ? "✓" : p.count > 99 ? "99+" : p.count > 0 ? String(p.count) : "•••"
             b.accessibilityValue = p.resolved ? Tr.k("native.review.resolved") : nil
             b.accessibilityLabel = Tr.native_review_pin(kind: p.count > 0 ? "replies" : "none", count: String(p.count))
         }
@@ -1761,6 +1775,7 @@ final class PlotCanvas: MTKView {
     override func setNeedsDisplay() {
         super.setNeedsDisplay()
         guard renderer != nil else { return }
+        restSoon()
         layoutPins()
         placeOverlay()
         if ink.draft != nil { ink.redraw() }
@@ -1904,6 +1919,7 @@ struct PlotCanvasView: UIViewRepresentable {
     var thermal = SIMD4<Float>(0, 25, 0, 0)
     let viewer: Viewer
     var cameraController: PlotCameraController? = nil
+    var onFiner: ((String, [Double], Double) -> Void)?
     let pick: ((Int, Int)?) -> Void
     var sheet: (String) -> Void = { _ in }
     var onNote: (Double, Double) -> Void = { _, _ in }
@@ -1929,6 +1945,9 @@ struct PlotCanvasView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         guard let c = PlotCanvas(canvas: .zero) else {
             let l = UILabel()
+            l.numberOfLines = 0
+            l.font = .preferredFont(forTextStyle: .body)
+            l.adjustsFontForContentSizeCategory = true
             l.text = Tr.k("native.viewer.metal")
             l.textAlignment = .center
             return l
@@ -1973,6 +1992,7 @@ struct PlotCanvasView: UIViewRepresentable {
         c.onNote = onNote
         c.onPin = onPin
         c.cameraController = cameraController
+        c.onFiner = onFiner
         cameraController?.canvas = c
         c.onBox = onBox
         c.boxing = boxing

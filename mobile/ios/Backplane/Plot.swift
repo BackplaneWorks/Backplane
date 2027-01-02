@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import simd
 
 // Plots from the hub as GPU-ready geometry. Nothing
@@ -272,13 +273,18 @@ struct MeshBody: Equatable, Identifiable, Sendable {
 // A 3D model (Solid): triangles in board axes, micrometres, with a colour
 // each; normals are the triangles' own.
 struct PlotMesh: @unchecked Sendable {
+    /// The most triangles this phone asks for in a STEP's rough first picture.
+    static let roughMost = 120_000
     let verts: [Float]      // x y z nx ny nz, per vertex
     let colors: [UInt32]    // per vertex, 0xRRGGBB
     let box: [Float]        // x0 y0 z0 x1 y1 z1
     let bodies: [MeshBody]
     let edges: [Float]      // ax ay az bx by bz, per sharp crease edge (>30 deg dihedral or boundary)
+    /// A STEP's rough first picture (the frame's `level` 0): its model comes next. Nothing is marked, boxed or hidden on it, nor is it kept.
+    let rough: Bool
 
-    init(verts: [Float], colors: [UInt32], box: [Float], bodies: [MeshBody] = [], edges: [Float] = []) {
+    init(verts: [Float], colors: [UInt32], box: [Float], bodies: [MeshBody] = [], edges: [Float] = [], rough: Bool = false) {
+        self.rough = rough
         self.verts = verts
         self.colors = colors
         self.box = box
@@ -290,6 +296,10 @@ struct PlotMesh: @unchecked Sendable {
         let n = o["n"] as? Int ?? 0
         guard n > 0, n <= (64 << 20) / 84, let bytes = o["mesh"] as? Data, bytes.count >= n * 10 else {
             throw NSError(domain: "PlotMesh", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid or oversized model"])
+        }
+        let rough = PlotStore.isRough(o)
+        guard rough || n * bytesATriangle < freeMemory() else {
+            throw NSError(domain: "PlotMesh", code: 4, userInfo: [NSLocalizedDescriptionKey: "This phone has too little free memory for the full detail"])
         }
         let b = (o["box3"] as? [Int] ?? []).map { Float(Int32(truncatingIfNeeded: $0)) * 10 }
         var v = Varints(o["mesh"] as? Data ?? Data())
@@ -309,9 +319,21 @@ struct PlotMesh: @unchecked Sendable {
             colors[triangle * 3] = color; colors[triangle * 3 + 1] = color; colors[triangle * 3 + 2] = color
         }
         guard !v.more, v.valid else { throw NSError(domain: "PlotMesh", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unexpected model bytes"]) }
-        let (packedVerts, packedColors, rawBodies) = Self.extractBodies(verts: verts, colors: colors, cancelled: cancelled)
+        // (a rough picture's pieces are not the model's: none are listed until it is there)
+        let (packedVerts, packedColors, rawBodies) = rough ? (verts, colors, []) : Self.extractBodies(verts: verts, colors: colors, cancelled: cancelled)
         let (edges, bodiesWithEdges) = Self.extractCreaseEdges(verts: packedVerts, bodies: rawBodies, cancelled: cancelled)
-        return PlotMesh(verts: packedVerts, colors: packedColors, box: b.count == 6 ? b : [], bodies: bodiesWithEdges, edges: edges)
+        return PlotMesh(verts: packedVerts, colors: packedColors, box: b.count == 6 ? b : [], bodies: bodiesWithEdges, edges: edges, rough: rough)
+    }
+    /// What decoding a triangle takes at its most: its corners twice (read, then sorted by body), its keys and the graphics buffer.
+    private static let bytesATriangle = 400
+    /// What this app may still take before the system ends it (the simulator does not say: no limit there).
+    private static func freeMemory() -> Int {
+        #if targetEnvironment(simulator) || !os(iOS)
+        return .max
+        #else
+        let n = os_proc_available_memory()
+        return n > 0 ? n : .max
+        #endif
     }
 
     /// Extracts geometric sharp feature edges (>30° dihedral angle between adjacent triangles, or boundary edges)
@@ -556,6 +578,9 @@ struct MeshFrame {
     let none: String
     let at: Date
     var decoding = false
+    /// What is on show is the rough first picture: the quiet line under it says that detail is loading, or why none comes.
+    var rough: Bool { mesh?.rough == true }
+    var detail: String { rough ? (none.isEmpty ? "Loading detail…" : none) : "" }
 }
 
 // Exact wire revision cache, independent of view lifetime. Locks protect reset,
@@ -829,6 +854,7 @@ final class PlotStore {
     /// A frame of a board model's parts (`parts` starts them again, `part` is one model with its instances; the latter carries a `mesh` of
     /// its own, which is not the board's). A model of the board is a `mesh` that is not one of these.
     nonisolated static func isPart(_ o: [String: Any]) -> Bool { o["parts"] != nil || o["part"] != nil }
+    nonisolated static func isRough(_ o: [String: Any]) -> Bool { o["level"] as? Int == 0 && isModel(o) }
     nonisolated static func isModel(_ o: [String: Any]) -> Bool { o["mesh"] != nil && !isPart(o) }
 
     // a plot frame: a map whose first key is 1 ("t") and value "plot"
@@ -952,25 +978,30 @@ final class PlotStore {
         let solid = key.hasPrefix("2|") || key.hasPrefix("3|") || key.hasPrefix("4|")
         if solid && PlotStore.isPart(o) { parts.receive(key, o); return } // parts after (or without) the model: for the view on show only
         let assets = self.assets, meshQueue = self.meshQueue, gen = generation, slot = self.slot
+        let onShow = mesh?.key == key ? mesh?.mesh : nil, exact = assets.frame(key)?.mesh
+        let rough = PlotStore.isRough(o)
+        if rough, exact != nil || onShow?.rough == false { return } // a model is there already: it has more detail
         guard let ticket = solid ? assets.issue(key, epoch: assets.epoch()) : 0 else { return }
-        let previous = solid ? assets.frame(key)?.mesh : nil
+        let previous = solid ? exact ?? onShow : nil
+        let tail = previous == nil ? "" : previous!.rough ? " — rough picture shown" : " — previous saved revision shown"
         if let why = o["none"] as? String {
-            if solid { mesh = MeshFrame(key: key, mesh: previous, none: why + (previous == nil ? "" : " — previous saved revision shown"), at: Date()); return }
+            if solid { mesh = MeshFrame(key: key, mesh: previous, none: why + tail, at: Date()); return }
             held.keep(key, [])
             frame = PlotFrame(key: key, fam: fam, box: [], edge: [], thick: 0, chunks: [], fresh: [], none: why, at: Date())
             keepFrame()
             return
         }
         parts.boardChanged(key)
-        mesh = MeshFrame(key: key, mesh: previous, none: "Received model; decoding…" + (previous == nil ? "" : " — previous saved revision shown"), at: Date(), decoding: true)
+        // (over the rough picture nothing changes until the model is ready)
+        if previous?.rough != true { mesh = MeshFrame(key: key, mesh: previous, none: "Received model; decoding…" + tail, at: Date(), decoding: true) }
         meshQueue.async {
             guard assets.current(key, ticket) else { return }
             do {
                 let bytes = o["mesh"] as? Data ?? Data(), n = o["n"] as? Int ?? 0
                 let m = try assets.same(key, n: n, bytes: bytes) ?? PlotMesh.decode(o, cancelled: { !assets.current(key, ticket) })
                 guard assets.current(key, ticket) else { return }
-                assets.put(key, n: n, bytes: bytes, mesh: m, ticket: ticket)
-                MeshDisk.save(slot, key: key, n: n, box3: o["box3"] as? [Int] ?? [], mesh: bytes)
+                if !rough { assets.put(key, n: n, bytes: bytes, mesh: m, ticket: ticket) }
+                if !rough { MeshDisk.save(slot, key: key, n: n, box3: o["box3"] as? [Int] ?? [], mesh: bytes) }
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard gen == self.generation, assets.current(key, ticket) else { return }
@@ -978,10 +1009,12 @@ final class PlotStore {
                     }
                 }
             } catch {
+                if rough { return } // the model itself is on its way
+                let why = (error as NSError).code == 4 ? error.localizedDescription : "Unable to decode model"
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard gen == self.generation, assets.current(key, ticket) else { return }
-                        self.mesh = MeshFrame(key: key, mesh: previous, none: "Unable to decode model" + (previous == nil ? "" : " — previous saved revision shown"), at: Date())
+                        self.mesh = MeshFrame(key: key, mesh: previous, none: why + tail, at: Date())
                     }
                 }
             }
@@ -1216,6 +1249,27 @@ struct Orbit {
     // board micrometres to clip space
     func mvp(_ aspect: Float) -> float4x4 {
         proj(aspect) * view * float4x4(diagonal: SIMD4(1, -1, 1, 1))
+    }
+}
+
+struct RefineReply: Decodable { let started: Bool? }
+/// A view at rest that sees less than `share` of a STEP asks the hub to mesh its solids there finer (`viewer.refine`, as the desktop's
+/// solid.rs): the point it looks at and the size around it, millimetres. A place is asked for once a model.
+struct FinerAsk {
+    static let share: Float = 0.35
+    private var key = ""
+    private var asked: (at: SIMD3<Float>, r: Float)?
+
+    mutating func next(_ o: Orbit, _ mesh: PlotMesh, key: String, aspect: Float) -> (at: [Double], r: Double)? {
+        if key != self.key { self.key = key; asked = nil }
+        let file = key.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).last?.lowercased() ?? "", b = mesh.box
+        guard !mesh.rough, b.count == 6, file.hasSuffix(".step") || file.hasSuffix(".stp") else { return nil }
+        let half = tan(o.fov * .pi / 360) * o.dist * max(aspect, 1)
+        guard half < simd_length(SIMD3(b[3] - b[0], b[4] - b[1], b[5] - b[2])) / 2 * Self.share else { return nil }
+        let at = o.target / 1000, r = half * 1.5 / 1000
+        if let a = asked, r * 4 > a.r, simd_distance(a.at, at) + r <= a.r { return nil }
+        asked = (at, r)
+        return ([Double(at.x), Double(at.y), Double(at.z)], Double(r))
     }
 }
 

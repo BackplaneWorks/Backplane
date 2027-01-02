@@ -87,6 +87,7 @@ extension DataClient {
         var p: [String: Any] = ["thread": thread, "kind": kind]; if !path.isEmpty { p["path"] = path }; if !board.isEmpty { p["board"] = board }; if !tree.isEmpty { p["tree"] = tree }
         if kind == "schematic" || kind == "split" { p["sheets"] = true }
         if !kind.isEmpty { p["patch"] = true } // a changed 3D model comes as a patch of the one held (BytePatch.swift)
+        if kind.hasPrefix("3d") { p["levels"] = PlotMesh.roughMost } // a STEP comes roughly first
         let slot = kind.hasPrefix("3d") ? [hubName, thread, kind, path].joined(separator: "|") : ""
         let begun = plots.begin(slot), serial = begun.serial
         if !begun.kept.isEmpty { p["kept"] = begun.kept }
@@ -550,7 +551,7 @@ struct DataViewerView: View {
                                         .dmono(12, bold: on)
                                         .foregroundStyle(on ? BackplaneDesign.onAccent : BackplaneDesign.text)
                                         .padding(.horizontal, 12)
-                                        .frame(minWidth: 44, minHeight: 36)
+                                        .frame(minWidth: 44, minHeight: 44)
                                         .background(on ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
                                         .overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
                                         .contentShape(Rectangle())
@@ -1208,11 +1209,16 @@ struct DataPlotTab: View {
                     resetKey: path
                 )
             }
-            let say = !has ? none : !error.isEmpty ? error : (frame?.none ?? "").isEmpty ? (mesh.map { $0.decoding ? "" : $0.none } ?? "") : frame!.none
+            let say = !has ? none : !error.isEmpty ? error : (frame?.none ?? "").isEmpty ? (mesh.map { $0.decoding || $0.rough ? "" : $0.none } ?? "") : frame!.none
             if let progress = parts?.progress, !progress.isEmpty {
                 // the parts still streaming in after the board
                 Text(Tr.t(progress)).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).padding(8).background(BackplaneDesign.panel.opacity(0.85)).padding(8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).allowsHitTesting(false).accessibilityIdentifier("data.viewer.parts")
+            }
+            if three, let detail = mesh?.detail, !detail.isEmpty {
+                // a rough first picture of a STEP: its detail still loads, or why none comes
+                Text(Tr.t(detail)).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).padding(8).background(BackplaneDesign.panel.opacity(0.85)).padding(8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).allowsHitTesting(false).accessibilityIdentifier("data.viewer.detail")
             }
             if let frame, frame.badReference { PlotRetry(plots: client.plots, frame: frame) }
             else if !say.isEmpty && three && mesh?.mesh != nil {
@@ -1427,7 +1433,7 @@ struct DataPlotTab: View {
         if let rows = refs { DataRefMenu(rows: rows) { c in refs = nil; open(c) }.padding(.top, top).padding(.leading, 8).padding(.trailing, beside ? 64 : 8).frame(maxWidth: .infinity, alignment: beside ? .trailing : .leading) }
     }
     private func chip(_ label: String, id: String, on: Bool, _ tap: @escaping () -> Void) -> some View {
-        Button(action: tap) { Text(label).dui(13, weight: .medium).foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.text).padding(.horizontal, 12).frame(minHeight: 36).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1)).contentShape(Rectangle()) }
+        Button(action: tap) { Text(label).dui(13, weight: .medium).foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.text).padding(.horizontal, 12).frame(minHeight: 44).background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control)).overlay(RoundedRectangle(cornerRadius: DRadius.control).stroke(on ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1)).contentShape(Rectangle()) }
             .buttonStyle(.plain)
             .accessibilityIdentifier(id)
     }
@@ -1601,12 +1607,14 @@ struct DataMechSolid: View {
         let mesh = client.plots.mesh.flatMap { $0.key.hasSuffix("/" + path) ? $0 : nil } // the part asked for, never the board's model of the 3D tab
         let bodies = mesh?.mesh?.bodies ?? []
         let live = client.agentLive.steps(kind: "mech", file: path, root: "", thread: thread.id)
-        let boxes = client.boxSelects(thread) && mesh?.mesh != nil
-        let markKey = mesh?.mesh != nil && !thread.id.hasPrefix("project-home-") && client.threads.contains { $0.id == thread.id } ? mesh!.key : ""
+        let exact = mesh?.mesh?.rough == false // marks and boxes wait for the model itself
+        let boxes = client.boxSelects(thread) && exact
+        let markKey = exact && !thread.id.hasPrefix("project-home-") && client.threads.contains { $0.id == thread.id } ? mesh!.key : ""
         let draft = drafts[markKey]
         ZStack {
             if let v = plainViewer(open: "mech", source: "mech|" + path, picked: "", off: 0, dim: 0, lift: 255) {
-                PlotCanvasView(frame: nil, mesh: mesh, scope: thread.id, viewer: v, cameraController: cameraController, pick: { _ in },
+                PlotCanvasView(frame: nil, mesh: mesh, scope: thread.id, viewer: v, cameraController: cameraController,
+                               onFiner: { [client] key, at, r in Task { _ = try? await client.call("viewer.refine", ["key": key, "at": at, "r": r], as: RefineReply.self) } }, pick: { _ in },
                                draft: draft, tool: mode.tool, boxing: mode == .select && boxes, onBox: { r in
                                    guard boxes, let mesh, let canvas = cameraController.canvas else { return }
                                    watch.box(r, on: canvas, mesh: mesh, file: path, client: client, thread: thread.id)
@@ -1624,7 +1632,12 @@ struct DataMechSolid: View {
                     resetKey: path
                 )
             }
-            let say = !error.isEmpty ? error : (mesh.map { $0.decoding ? "" : $0.none } ?? "")
+            if let detail = mesh?.detail, !detail.isEmpty {
+                // a rough first picture of a STEP: its detail still loads, or why none comes
+                Text(Tr.t(detail)).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).padding(8).background(BackplaneDesign.panel.opacity(0.85)).padding(8)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).allowsHitTesting(false).accessibilityIdentifier("data.viewer.detail")
+            }
+            let say = !error.isEmpty ? error : (mesh.map { $0.decoding || $0.rough ? "" : $0.none } ?? "")
             if !say.isEmpty { Text(Tr.t(say)).font(.system(.footnote, design: .monospaced)).foregroundStyle(.secondary).padding(24) }
             else if mesh?.mesh == nil || mesh?.decoding == true { DLoading(text: Tr.t("Loading 3D model…")) }
         }
