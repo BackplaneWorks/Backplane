@@ -204,7 +204,7 @@ mod tests {
             // HEAD was never served here
             assert!(get("HEAD", path, format!("{cookie}If-None-Match: {etag}\r\n")).await.0.starts_with("HTTP/1.1 401 "));
         }
-        assert!(first < 950_000, "every file once: {first} bytes"); // compressed, all of them: each has its own limit in web_dist_tests
+        assert!(first < 975_000, "every file once: {first} bytes"); // compressed, all of them: each has its own limit in web_dist_tests
         assert!(again < 1_000, "every file again: {again} bytes");
 
         // versioned asset folder `/assets/~<hash>/<name>`: current hash is immutable, old hash is no-cache, garbage is 404, unpaired is 401

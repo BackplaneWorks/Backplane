@@ -505,6 +505,23 @@ fn made_with(hub: &Hub, th: &str) -> Value {
     let r = ask(&mut ws, 99, "thread.create", json!({"project":"p1"})).await; assert_eq!(r["ok"], false, "{r}"); assert_eq!(hub.store.len(), n);
 }
 
+/// The second look at an Enterprise page after the sign-in ended says so, as the first did; what is no plain read stays a refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn an_ended_enterprise_sign_in_is_told_in_the_pages_own_shape() {
+    use crate::enterprise::{policy, write_secrets};
+    let (h, port) = up("phone-ended").await; let home = h.hub.cfg.home.clone();
+    write_secrets(&home, &serde_json::from_value(json!({"url":"https://example.com","token":"t"})).unwrap()).unwrap();
+    policy::set_revoked(&home, "HTTP 401");
+    let mut ws = open(port, "&enc=json").await; next(&mut ws).await;
+    for (i, op) in ["teams.overview", "orders.list", "libraries.get", "home.get"].into_iter().enumerate() {
+        let r = ask(&mut ws, i as u64 + 1, "enterprise", json!({"op":op})).await; let a = &r["result"];
+        assert_eq!((&r["ok"], a["state"].as_str(), &a["http"], a["op"].as_str(), a["data"].is_null()), (&json!(true), Some("signed_out"), &json!(401), Some(op), true), "{r}");
+    }
+    for (i, p) in [json!({"op":"orders.list","id":"1"}), json!({"op":"home.start"}), json!({"op":"orders.create"})].into_iter().enumerate() {
+        let r = ask(&mut ws, 20 + i as u64, "enterprise", p).await; assert_eq!((&r["ok"], r["result"].is_null()), (&json!(false), true), "{r}");
+    }
+    let r = ask(&mut ws, 30, "thread.create", json!({"project":"p1"})).await; assert_eq!((&r["ok"], r["errorCode"].as_str()), (&json!(false), Some("enterprise_session_revoked")), "{r}");
+}
+
 /// The first part of a phone send records an open range. If that write is cut,
 /// the completed post's exact position must still survive a restart.
 #[cfg(unix)]

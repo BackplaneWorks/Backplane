@@ -99,6 +99,7 @@ fn refused(no: super::policy::PolicyDenial) -> Answer {
     match no.code {
         "enterprise_session_revoked" => judge(401, "", Kind::List), // word for word what the 401 itself said
         "enterprise_policy_unverified" => Answer::of(State::Offline, no.message),
+        "enterprise_unknown_operation" => Answer::error(no.message),
         _ => Answer::of(State::NotAllowed, no.message),
     }
 }

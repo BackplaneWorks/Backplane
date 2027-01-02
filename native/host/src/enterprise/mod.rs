@@ -993,6 +993,7 @@ impl Enterprise {
         remove_secrets(&self.home())?;
         client::forget(&self.home());
         policy::clear(&self.home());
+        crate::net::enterprise_hub::close_after_signout(&self.hub, &self.net_shared).await;
         *self.health.lock().unwrap() = CachedHealth::default();
         self.attempts.lock().unwrap().clear();
         self.schedule_library_sync();

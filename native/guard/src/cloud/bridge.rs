@@ -1692,6 +1692,7 @@ pub async fn run_desktop_bridge(
     ca_cert: Option<PathBuf>,
     local_hub: String,
     peer_listen: SocketAddr,
+    wake: bool,
 ) -> anyhow::Result<()> {
     let tunnel = TunnelHandle::new();
     let bound = spawn_peer_listener(peer_listen, tunnel.clone()).await?;
@@ -1720,9 +1721,9 @@ pub async fn run_desktop_bridge(
     loop {
         // A plain token file, or the hub's `<home>/secrets/enterprise.json`.
         let token = super::login::read_token_file(&token_file)?;
-        // First connect may auto-wake a stopped Cloud Hub; reconnects pass wake=0 so
+        // First connect may auto-wake a stopped Cloud Hub (never with --no-wake); reconnects pass wake=0 so
         // manual Stop or idle-reap is respected and does not immediately relaunch EC2.
-        let dial_url = if has_connected { &ws_reconnect_url } else { &ws_url };
+        let dial_url = if has_connected || !wake { &ws_reconnect_url } else { &ws_url };
 
         match connect_desktop_ws(dial_url, token.expose(), ca_cert.as_ref()).await {
             Ok(ws) => {
