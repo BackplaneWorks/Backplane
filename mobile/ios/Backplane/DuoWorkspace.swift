@@ -38,6 +38,11 @@ import SwiftUI
     var drawerShown: Bool { drawer && layout.overlays(pane: paneShown) }
     var sidebarShown: Bool { wide && (layout.overlays(pane: paneShown) ? drawer : sidebar) }
 
+    /// What the system keeps free over a page whose bar stands at the side, and takes the presses of (BarGround measures it): nothing to press goes up there.
+    var sideTop: CGFloat = 0
+    /// A chat beside its viewer has no bar at the side: its head begins where the viewer's does.
+    var headTop: CGFloat { paneShown && landscape && !layout.stacked ? sideTop : 0 }
+
     var railShown: Bool { layout.railShown(sidebar: sidebarShown, pane: paneShown) }
     func openSidebar(_ ask: String?) {
         sideAsk = ask

@@ -722,12 +722,12 @@ struct DataProjectPageView: View {
             if let b = buy {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { buyAsk = b } label: { Label(streamed(Tr.t(b.label)), systemImage: "cart") }.tint(barEdge == nil ? BackplaneDesign.dim : BackplaneDesign.accent).disabled(buying).accessibilityIdentifier("data.project.page.buy")
-                }.dflat()
+                }.dflat(barEdge == nil)
             }
             if let p = project {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { onNew(p.id) } label: { Label(Tr.t("New thread"), systemImage: "plus") }.tint(barEdge == nil ? BackplaneDesign.dim : BackplaneDesign.accent).accessibilityIdentifier("data.project.page.new")
-                }.dflat()
+                }.dflat(barEdge == nil)
             }
         }
         .confirmationDialog(Tr.ios_buy_ask(project: route.title), isPresented: Binding(get: { buyAsk != nil }, set: { if !$0 { buyAsk = nil } }), titleVisibility: .visible) {

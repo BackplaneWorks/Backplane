@@ -123,8 +123,9 @@ private struct DBar: ViewModifier {
 
 extension ToolbarContent {
     /// The bar's items without iOS 26's rounded glass behind them: the app's corners are square.
-    @ToolbarContentBuilder func dflat() -> some ToolbarContent {
-        if #available(iOS 26, *) { sharedBackgroundVisibility(.hidden) } else { self }
+    /// Not in a bar at the side (`on: false`): its buttons stand in the system's glass.
+    @ToolbarContentBuilder func dflat(_ on: Bool = true) -> some ToolbarContent {
+        if #available(iOS 26, *) { sharedBackgroundVisibility(on ? .hidden : .automatic) } else { self }
     }
 }
 

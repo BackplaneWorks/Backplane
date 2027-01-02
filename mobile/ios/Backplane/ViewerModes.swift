@@ -43,8 +43,6 @@ struct BarGround: ViewModifier {
     var title = true
     @Environment(\.barEdge) private var barEdge
     @Environment(DuoDeck.self) private var deck: DuoDeck?
-    /// Open on its side the parts begin at one height: a page with a head of its own goes up into the few points the empty bar keeps at the top.
-    private var toTop: Bool { !title && deck?.wide == true && deck?.landscape == true }
     func body(content: Content) -> some View {
         if let barEdge {
             content.toolbarBackground(.hidden, for: .navigationBar)
@@ -59,9 +57,9 @@ struct BarGround: ViewModifier {
                             if title && head == nil { BackplaneDesign.line.frame(width: g.size.width, height: 1) }
                             BackplaneDesign.line.frame(width: 1, height: max(0, g.size.height + i.bottom - from)).offset(x: left ? -1 : g.size.width, y: from)
                         }
+                        Color.clear.onChange(of: i.top, initial: true) { _, top in if side > 0, !title { deck?.sideTop = top } }
                     }.allowsHitTesting(false).accessibilityHidden(true)
                 }
-                .ignoresSafeArea(.container, edges: toTop ? .top : [])
         } else {
             content.toolbarBackground(BackplaneDesign.panel, for: .navigationBar).toolbarBackground(.visible, for: .navigationBar)
         }
