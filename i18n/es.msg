@@ -7898,6 +7898,24 @@ gpui.appicon.enig.black = ENIG/Negro
 gpui.appicon.silver = Plata
 gpui.appicon.monochrome = Monocromo
 
+# ---- shared part library (Settings, Enterprise, Libraries) ----
+team.libs.search = Buscar piezas
+team.libs.sync = Sincronizar ahora
+team.libs.syncing = Sincronizando…
+team.libs.kicad.yes = En las listas de símbolos y huellas de KiCad como {name}. Si KiCad ya estaba abierto, reinícialo una vez para ver la biblioteca.
+team.libs.kicad.removed = Esta biblioteca se quitó de las listas de bibliotecas de KiCad.
+team.libs.kicad.add = Añadir a KiCad
+team.libs.kicad.taken = KiCad ya tiene otra biblioteca llamada {name}. Cámbiale el nombre y sincroniza.
+team.libs.kicad.none = Se añade a KiCad después de abrir KiCad desde Backplane por primera vez.
+team.libs.none = Aún no hay piezas publicadas. Las piezas se añaden y publican en el portal de Enterprise.
+team.libs.nomatch = Ninguna pieza coincide.
+team.libs.incomplete = Incompleta
+team.libs.shown = Se muestran {n} de {total}. Busca para encontrar las demás.
+team.libs.problems = {n, plural, one {A # pieza le faltan archivos} other {A # piezas les faltan archivos}}
+team.libs.partial = La biblioteca es mayor que la lista del servidor, así que faltan algunas piezas.
+team.libs.picker = Biblioteca compartida
+team.libs.picker.use = Copiar a este proyecto y mostrarlo
+
 # ---- team: Settings > Enterprise, members, orders and agent home ----
 team.tab.account = Cuenta
 team.tab.members = Miembros

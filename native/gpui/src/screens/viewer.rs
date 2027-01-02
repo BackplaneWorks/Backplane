@@ -278,7 +278,7 @@ pub fn down_of(v: &Value) -> Option<(String, String)> {
     (!u.is_empty()).then(|| { let n = if n.is_empty() { u.rsplit(['/', '=']).next().unwrap_or("").to_string() } else { n }; (u, n) })
 }
 
-fn pick_part(app: &mut Backplane, value: String, cx: &mut Context<Backplane>) {
+pub(super) fn pick_part(app: &mut Backplane, value: String, cx: &mut Context<Backplane>) {
     app.screens.plots[0].part_search = None; app.screens.plots[0].mech_refs_open = false;
     let _ = app.tx.try_send(Command::Action("mech-part".into(), value));
     cx.notify();
@@ -408,6 +408,7 @@ pub(super) fn toggle_parts(app: &mut Backplane, w: &mut Window, cx: &mut Context
     }).detach();
     w.focus(&field.read(cx).focus_handle(cx));
     app.screens.plots[0].part_search = Some(field);
+    super::enterprise_libs::picker_opened(app);
     cx.notify();
 }
 
@@ -515,7 +516,7 @@ fn mech_header(cx: &mut Context<Backplane>, light: bool, viewer: &Value, pv: &su
                         cx.notify();
                     }))))
                 .when(!summary.is_empty(), |d| d.child(div().px_2().pt_1().text_size(crate::scale::tpx(10.5)).text_color(c("faint")).child(summary)))
-                .child(list);
+                .child(list).children(super::enterprise_libs::picker_rows(cx, light, &pv.library, &query));
             div().absolute().left_0().top(crate::scale::tpx(28.)).child(deferred(anchored().snap_to_window_with_margin(px(8.)).child(menu)).with_priority(3)).into_any_element()
         });
         header.identity.picker = Some((cx.entity().downgrade(), Press::MechParts, popup));
