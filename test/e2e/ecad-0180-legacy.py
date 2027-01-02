@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Run with BP_TMP, HUB_BIN, BACKPLANE_KICAD_BLOOD and paths to legacy ecc83-pp.kicad_pro demos.
+
+Uses the stand-in agent over MCP. Only disposable copies are ever registered with the hub.
+"""
+from collections import Counter
+import json
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "kicad_embed"))
+from blood_edit_e2e import Hub, remove_scratch
+
+
+def digest(doc):
+    return sha256(doc.read_bytes()).hexdigest()
+
+
+def version(doc):
+    return re.search(rb'\(version\s+(\d+)\)', doc.read_bytes()[:512])[1].decode()
+
+
+def check(hub, doc, operation):
+    result = hub.edit(0, doc, operation, show=False)
+    if "error" in result or "DEFERRED" in str(result):
+        raise RuntimeError(str(result)[:800])
+    return result["results"][0]
+
+
+def inventory(hub, doc, kind):
+    rows = check(hub, doc, {"find": {"kind": kind, "limit": 500}})["rows"]
+    return Counter((item["ref"], item["value"]) for item in rows)
+
+
+def probe(source):
+    if source.name != "ecc83-pp.kicad_pro":
+        raise ValueError("Only run on the single-sheet ecc83-pp demo")
+    originals = [source.with_suffix(".kicad_" + ext) for ext in ("pro", "pcb", "sch")]
+    before = list(map(digest, originals))
+    scratch = Path(tempfile.mkdtemp(prefix="legacy-", dir=os.environ["BP_TMP"]))
+    try:
+        project = scratch / "legacy demo"
+        project.mkdir()
+        for doc in originals:
+            shutil.copyfile(doc, project / doc.name)
+        targets = [(project / doc.name, kind) for doc, kind in zip(originals[1:], ("footprint", "symbol"))]
+        expected = {}
+        for phase in ("edit", "reopen"):
+            work = scratch / phase
+            work.mkdir()
+            hub = Hub(work, [project])
+            try:
+                for doc, kind in targets:
+                    items = inventory(hub, doc, kind)
+                    if sum(items.values()) != {"footprint": 15, "symbol": 26}[kind]:
+                        raise ValueError(f"Incomplete {kind} inventory: {items}")
+                    if phase == "edit":
+                        [(ref, old)] = [pair for pair in items if pair[0] == "R1"]
+                        if old == "127k" or items[ref, old] != 1:
+                            raise ValueError("Expected one unmodified R1")
+                        check(hub, doc, {"set": ref, "value": "127k"})
+                        del items[ref, old]
+                        items[ref, "127k"] = 1
+                        expected[doc] = items
+                    elif items != expected[doc]:
+                        raise ValueError((kind, items - expected[doc], expected[doc] - items))
+                    if version(doc) != version(source.parent / doc.name):
+                        raise ValueError(f"{kind} changed file format")
+                    print(phase, kind, version(doc), sum(items.values()), flush=True)
+            finally:
+                hub.stop()
+    finally:
+        remove_scratch(scratch)
+        if list(map(digest, originals)) != before:
+            raise RuntimeError("Source changed during test")
+    print("PASS", source, flush=True)
+
+
+if __name__ == "__main__":
+    if not sys.argv[1:] or not all(os.environ.get(k) for k in ("BP_TMP", "HUB_BIN", "BACKPLANE_KICAD_BLOOD")):
+        sys.exit(__doc__)
+    runtime = Path(os.environ["BACKPLANE_KICAD_BLOOD"]).resolve(strict=True)
+    manifest = json.loads((runtime / "manifest.json").read_bytes())
+    if manifest["version"] != "10.99.0-bp.18.8":
+        sys.exit(f"Unexpected eCAD package {manifest['version']}")
+    os.environ["BACKPLANE_KICAD_BLOOD"] = str(runtime)
+    print("eCAD", manifest["version"], "hub SHA256", digest(Path(os.environ["HUB_BIN"])), flush=True)
+    for arg in sys.argv[1:]:
+        probe(Path(arg).resolve(strict=True))
