@@ -486,10 +486,10 @@ mod tests {
             let mut c = PREVIEWS.lock().unwrap();
             for (idx, id) in all_ids.iter().enumerate() {
                 if idx < 2500 {
-                    c.insert((store_path.clone(), id.clone()), (m.tip(id), format!("Preview {idx}")));
+                    c.insert((store_path.clone(), id.clone()), previews::Kept::of(m.tip(id), format!("Preview {idx}")));
                 } else if idx < 2750 {
                     // Stale tip: must miss cache and fall back to preview_snap.
-                    c.insert((store_path.clone(), id.clone()), ((999, 1, 0, 0), format!("Stale {idx}")));
+                    c.insert((store_path.clone(), id.clone()), previews::Kept::of((999, 1, 0, 0), format!("Stale {idx}")));
                 }
             }
         }

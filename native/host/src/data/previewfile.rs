@@ -28,7 +28,7 @@ fn load_once(hub: &Hub, k: &mut Kept) {
     let Some(s) = ckpt::load_json::<Saved>(&p, store, ckpt::stamps::PREVIEWS, |s| s.lines).filter(|s| s.held == store.quarantine_count()) else { let _ = std::fs::remove_file(&p); return };
     (k.file, k.at, k.seen) = (true, Some(s.lines), s.lines);
     let mut c = PREVIEWS.lock().unwrap();
-    for (id, tip, text) in s.rows { c.entry((store.path().to_path_buf(), id)).or_insert((tip, text)); }
+    for (id, tip, text) in s.rows { c.entry((store.path().to_path_buf(), id)).or_insert_with(|| previews::Kept::of(tip, text)); }
 }
 
 /// Writes the file in the round that saves the others: when the log has grown by as much as it takes for those, or when it may hold a text that has been
@@ -37,7 +37,7 @@ pub(crate) fn save_if_due(hub: &Hub) -> bool {
     let mut k = hub.previews_kept.lock().unwrap();
     load_once(hub, &mut k);
     let store = &hub.store;
-    let mut rows: Vec<(String, Tip, String)> = PREVIEWS.lock().unwrap().iter().filter(|((p, _), _)| p == store.path()).map(|((_, id), (tip, text))| (id.clone(), *tip, text.clone())).collect();
+    let mut rows: Vec<(String, Tip, String)> = PREVIEWS.lock().unwrap().iter().filter(|((p, _), _)| p == store.path()).map(|((_, id), k)| { let (tip, text) = k.row(); (id.clone(), tip, text.to_string()) }).collect();
     if rows.is_empty() { return false } // no list was asked for yet, and no file to look after
     let secrets = crate::settings::mask::snapshot();
     let mask = ckpt::fnv_parts(&secrets.iter().flat_map(|v| [v.as_bytes(), &[0xff]]).collect::<Vec<_>>());
@@ -155,6 +155,26 @@ mod tests {
         let b = again(&h, "gone2", |_| ()).await;
         for x in [&h, &b] { assert!(save(x).await); assert!(!file(x).contains("last words of t1") && !file(x).contains("last words of t2"), "{}", file(x)); assert!(file(x).contains("last words of t3")); }
         assert_eq!(shown(&again(&h, "gone3", |_| ()).await).await.0, ["first words of t1", "(gone)", "last words of t3"]);
+    }
+    /// A preview carried on over new entries is saved with the tip it is right at, and a deleted or masked text leaves it as it leaves one just read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_preview_carried_on_is_saved_at_its_new_tip() {
+        const KEY: &str = "PREVIEWFILE-FIXTURE-78"; let _set = crate::settings::vault::TEST_LOCK.lock().unwrap();
+        let act = |t: &str, n: usize| json!({"$":"ActivityLogged","thread":t,"act":format!("{t}-a{n}"),"tone":"tool","kind":"Bash","summary":"ls","at":8});
+        let h = home("carry").await; h.hub.commit(&said("t3", "k", &format!("use {KEY} there"))).await.unwrap(); shown(&h).await;
+        for n in 0..3 { for t in ["t1", "t2", "t3"] { h.hub.commit(&act(t, n)).await.unwrap(); } shown(&h).await; }
+        assert!(save(&h).await);
+        let want = ["last words of t1".to_string(), "last words of t2".into(), format!("use {KEY} there")];
+        let b = again(&h, "carry2", |_| ()).await;
+        assert_eq!(shown(&b).await, (want.to_vec(), false), "right at the tips in the file");
+        for x in [&h, &b] { // in the hub that carried them on, and after a start from its file with entries since
+            x.hub.commit_many(&[act("t1", 9), act("t2", 9), act("t3", 9)]).await.unwrap(); assert_eq!(shown(x).await.0, want);
+            x.hub.commit(&json!({"$":"MessageDeleted","thread":"t1","msg":"t1-1","at":9})).await.unwrap();
+            x.hub.commit(&act("t1", 10)).await.unwrap();
+            crate::settings::mask::retire_now(KEY);
+            let wrote = save(x).await; let text = file(x); crate::settings::mask::forget_retired();
+            assert!(wrote); assert!(!text.contains("last words of t1") && !text.contains(KEY), "{text}"); assert!(text.contains("last words of t2"));
+            assert_eq!(shown(x).await.0[0], "first words of t1");
+        }
     }
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)] async fn a_text_the_mask_covers_is_not_in_the_file() {
         const KEY: &str = "PREVIEWFILE-FIXTURE-77"; let _set = crate::settings::vault::TEST_LOCK.lock().unwrap();
