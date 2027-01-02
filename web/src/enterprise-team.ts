@@ -74,7 +74,33 @@ function humanizeToken(raw: string): string {
 export function named(prefix: string, raw: string): string {
   const s = raw.trim();
   if (!s) return "";
-  const key = `${prefix}.${s.toLowerCase().replace(/_/g, ".")}`;
+  const norm = s.toLowerCase();
+  if (prefix === "team.order") {
+    switch (norm) {
+      case "draft": return t("team.order.draft", "Draft");
+      case "quote_requested": return t("team.order.quote.requested", "Quote requested");
+      case "pending_approval": return t("team.order.pending.approval", "Pending approval");
+      case "ordered": return t("team.order.ordered", "Ordered");
+      case "in_fabrication": return t("team.order.in.fabrication", "In fabrication");
+      case "shipped": return t("team.order.shipped", "Shipped");
+      case "delivered": return t("team.order.delivered", "Delivered");
+      case "on_hold": return t("team.order.on.hold", "On hold");
+      case "cancelled": return t("team.order.cancelled", "Cancelled");
+    }
+  } else if (prefix === "team.home") {
+    switch (norm) {
+      case "starting": return t("team.home.starting", "Starting");
+      case "online": return t("team.home.online", "Running");
+      case "reconnecting": return t("team.home.reconnecting", "Reconnecting");
+      case "stopping": return t("team.home.stopping", "Stopping");
+      case "stopped": return t("team.home.stopped", "Off");
+      case "restarting": return t("team.home.restarting", "Restarting");
+      case "failed": return t("team.home.failed", "Did not start");
+      case "billing": return t("team.home.billing", "Off: plan or payment");
+      case "limit": return t("team.home.limit", "Off: monthly limit");
+    }
+  }
+  const key = `${prefix}.${norm.replace(/_/g, ".")}`;
   return t(key, humanizeToken(s));
 }
 
