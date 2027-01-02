@@ -7737,6 +7737,7 @@ onboard.step.gate.none = Configura al menos un agente para continuar.
 onboard.step.gate.signin = Inicia sesión en al menos un agente para continuar.
 onboard.step.gate.first = Configura primero un agente.
 onboard.step.more = Más opciones
+onboard.step.enterprise.ask = ¿Tu organización usa Backplane Enterprise?
 onboard.step.enterprise.note = Usa los proveedores, la política y los ajustes de tu organización.
 onboard.step.project.title = Crea tu primer proyecto
 onboard.step.project.sub = Un proyecto es una carpeta para tus placas, piezas y código. También sirve una carpeta existente.
