@@ -43,7 +43,7 @@ def agents():
                 "if [ \"$1\" = auth ] && [ \"$2\" = status ]; then\n"
                 "  if [ -f \"$HOME/signed\" ]; then echo '{\"loggedIn\":true,\"email\":\"standin@example.com\"}'; exit 0; fi\n"
                 "  echo '{\"loggedIn\":false}'; exit 1\nfi\n"
-                "export FAKE_LOG=\"$HOME/standin.log\" BP_STANDIN_MODE=stream BP_STREAM_N=1 BP_STREAM_MS=20 BP_STANDIN_SUMMARY=1; printf '%s\\n' \"$*\" | cut -c1-2000 >> \"$HOME/argv.log\"\n"
+                "export FAKE_LOG=\"$HOME/standin.log\" BP_STANDIN_MODE=stream BP_STREAM_N=1 BP_STREAM_MS=20 BP_STANDIN_SUMMARY=1 BP_STANDIN_MCPCALL_MAX=8192; printf '%s\\n' \"$*\" | cut -c1-2000 >> \"$HOME/argv.log\"\n"
                 f"exec {bun} {ROOT}/test/tools/claude_standin.ts \"$@\"\n")
     os.chmod(os.path.join(d, "claude"), 0o755)
 
@@ -77,6 +77,13 @@ def reply_of(hub, thread, tool, since):
         t = e.get("text", "")
         if e.get("$") == "MessagePosted" and e.get("thread") == thread and e.get("role") == "assistant" and t.startswith(f"MCPCALL {tool} "):
             body = t[len(f"MCPCALL {tool} "):]
+            # The chat preview can cut off both the remote projects and isError.
+            # Match the full test-agent record to this specific reply.
+            if len(body) == 600:
+                with open(os.path.join(WORK, "home-B", "standin.log")) as log:
+                    for line in log:
+                        if line.startswith(t):
+                            body = line[len(f"MCPCALL {tool} "):].strip()
             return ('"isError":true' not in body, body.replace('\\"', '"'))
     return None
 
@@ -129,7 +136,9 @@ def main():
     hook = m.rpc(A, "bots.hook", {"bot": bub, "name": "Pebble Index"})
     hid = hook.get("hook", "")
     tok = m.rpc(A, "bots.hook_token", {"hook": hid}).get("token", "")
-    fr = m.rpc(A, "ring.front.use", {"to": "hub-b"})
+    # PeerSet precedes discovery. Wait for the same link lookup the move needs.
+    fr = m.wait(lambda: (lambda r: r if r.get("base") else None)(
+        m.rpc(A, "ring.front.use", {"to": "hub-b"})), 30) or {}
     item("ring: B's /hook/<id> lands on A while A owns it", "yes", m.post_hook(B.base, hid, tok) == 200, json.dumps(fr)[:160])
 
     # 5. the readiness check
@@ -139,7 +148,8 @@ def main():
     item("move button refuses with the reason", "no", r.get("ok") is False and "not signed in" in (r.get("error") or ""), json.dumps(r)[:200])
     item("Bub's row says the move did not happen, once", "no", '"failed"' in row_note(A) and m.uber(A) == bub)
     open(os.path.join(WORK, "home-B", "signed"), "w").close()
-    c = m.rpc(A, "home.check", {"to": "hub-b"})
+    c = m.wait(lambda: (lambda r: r if r.get("ready") else None)(
+        m.rpc(A, "home.check", {"to": "hub-b"})), 30) or m.rpc(A, "home.check", {"to": "hub-b"})
     item("check: passes once signed in (build, link, disk, memory)", "n/a", c.get("ready") is True, json.dumps(c)[:300])
 
     # a restart mid-move: what was held (the person's message, a bots-API message, a webhook) is on disk, and the next start delivers each here once
@@ -215,6 +225,9 @@ def main():
     # 1. from B (no project), Bub works on A
     link_a = next(e["id"] for e in m.events(B) if e.get("$") == "PeerSet" and not e.get("revoked"))
     tA = f"{link_a}~t1700000001-1"
+    # Pairing a new machine does not grant the bot permission to use its tools.
+    m.rpc(B, "prompt.second_machine.act", {"mid": link_a, "action": "allow_tools"})
+
     ok, v = bub_call(B, bub, tb, "machine_list", {})
     item("machine_list from B shows A's project", "yes", ok and '"id":"p1"' in v, str(v)[:200])
     ok, v = bub_call(B, bub, tb, "thread_list", {"machine": "hub-a"})
@@ -226,7 +239,7 @@ def main():
     ok, v = bub_call(B, bub, tb, "thread_read", {"threadId": tA, "limit": 3})
     item("thread_read on <link>~<id>", "yes", ok and f'"id":"{tA}"' in v, str(v)[:200])
     ok, v = bub_call(B, bub, tb, "thread_wait", {"threadId": tA, "timeoutMs": 20000}, 60)
-    item("thread_wait on <link>~<id>", "yes", ok and '"done"' in v, str(v)[:200])
+    item("the coordinator stays available while a remote thread runs", "n/a", not ok and "coordinator_waits" in v, str(v)[:200])
     ok, v = bub_call(B, bub, tb, "thread_update", {"threadId": tA, "title": "Renamed from B"})
     item("thread_update title on <link>~<id>", "yes", ok and "Renamed from B" in v and any(e.get("$") == "ThreadRenamed" and e.get("title") == "Renamed from B" for e in m.events(A)), str(v)[:200])
     ok, v = bub_call(B, bub, tb, "thread_update", {"threadId": tA, "model": "claude-haiku-5-5"})
@@ -235,12 +248,17 @@ def main():
     item("thread_interrupt on <link>~<id>", "yes", ok, str(v)[:200])
     board = os.path.join(WORK, "proj", "main.kicad_pcb")
     ok, v = bub_call(B, bub, tb, "kicad_ipc", {"path": board, "type": "kiapi.board.commands.GetItems"})
-    item("kicad_ipc on A's board from B says where to do it", "no (a KiCad error)", not ok and "is not on this machine" in v and "thread_launch" in v, str(v)[:200])
+    item("the coordinator delegates board work", "n/a", not ok and "coordinator_delegates" in v and "thread_launch" in v, str(v)[:200])
     ok, v = bub_call(B, bub, tb, "viewer_show", {"path": board})
     item("viewer_show of A's board from B says where to do it", "no (showed nothing)", not ok and "is not on this machine" in v, str(v)[:200])
 
-    # 1. the desktop away: held launch and send
+    # Start a fresh turn in the moved thread only after the desktop is gone.
     m.stop("A")
+    ok, v = bub_call(B, bub, tb, "machine_list", {})
+    item("the home answers the same thread with the desktop closed", "n/a",
+         ok and '"machines"' in v, str(v)[:160])
+
+    # 1. the desktop away: held launch and send
     ok, v = bub_call(B, bub, tb, "thread_launch", {"machine": "hub-a", "project": "p1", "prompt": "zz held launch", "title": "Held"})
     item("thread_launch with A away is held (queued)", "yes", ok and '"state":"queued"' in v, str(v)[:200])
     ok, v = bub_call(B, bub, tb, "thread_send", {"threadId": tA, "text": "zz held send"})
@@ -250,7 +268,9 @@ def main():
     item("the held launch starts on A when it is back", "yes", bool(m.wait(lambda: any(e.get("$") == "MessagePosted" and "zz held launch" in e.get("text", "") for e in m.events(A)), 60)))
     item("the held send reaches A when it is back", "yes", bool(m.wait(lambda: said(A, "t1700000001-1", "zz held send"), 60)))
 
-    # and back
+    # Delivering queued messages can precede restoration of the live link.
+    check("the home can reach the desktop again", bool(m.wait(
+        lambda: m.rpc(B, "home.check", {"to": link_a}).get("ready"), 45)))
     r = m.rpc(A, "home.move", {"to": "back"})
     check("home.move back starts", r.get("started") is True, json.dumps(r)[:200])
     item("A's row says Moving to hub-a during the move back", "no", '"moving"' in row_note(A), row_note(A))
