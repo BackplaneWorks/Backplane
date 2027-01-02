@@ -395,6 +395,17 @@ struct DataSwarmView: View {
             .buttonStyle(.plain)
             .accessibilityHint(Tr.k("ios.swarm.goal"))
 
+            // One press, as it was beside the members; at the largest text sizes the line has no room, and it stays in the menu and the members' sheet.
+            if !typing, !dynamicTypeSize.isAccessibilitySize, Swarm.canEditMembers(state, count: activeCount).add {
+                Button { adding = true } label: {
+                    Image(systemName: "plus").font(.body.weight(.medium)).foregroundStyle(Kit.secondary)
+                        .frame(width: Kit.touch, height: Kit.touch).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Tr.k("ios.swarm.add"))
+                .accessibilityIdentifier("data.swarm.add.bar")
+            }
+
             if !typing, let a = primaryAction {
                 Button(streamed(Tr.t(a == "pause" ? "Pause" : "Resume"))) {
                     actionTick += 1
