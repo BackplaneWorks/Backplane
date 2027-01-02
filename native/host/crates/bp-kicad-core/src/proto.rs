@@ -314,7 +314,7 @@ pub fn decode_response(s: &Schema, bytes: &[u8]) -> Result<Reply, String> {
     let said = |mut m: Value| { if !words.is_empty() { if let Some(o) = m.as_object_mut() { o.insert("_status".into(), json!(words)); } } m };
     if url.is_empty() { return Ok(Reply::Ok { ty: String::new(), message: said(json!({})), token }) }
     let name = url.rsplit('/').next().unwrap_or("").to_string();
-    let Some(t) = s.message(&name) else { return Ok(Reply::Ok { message: json!({"@type": name, "bytes": base64(&value)}), ty: name, token }) };
+    let Some(t) = s.message(&name) else { return Ok(Reply::Ok { message: said(json!({"@type": name, "bytes": base64(&value)})), ty: name, token }) };
     let message = said(decode_message(&t, &value)?);
     Ok(Reply::Ok { ty: name, message, token })
 }
@@ -676,6 +676,14 @@ mod tests {
         assert_eq!(rt("kiapi.backplane.embed.NextEventsResponse", events.clone()), events);
         assert_eq!(rt("kiapi.backplane.embed.SetChrome", json!({"menubar":false})), json!({"menubar":false}));
         assert_eq!(rt("kiapi.backplane.embed.Close", json!({"mode":"CM_SAVE"})), json!({"mode":"CM_SAVE"}));
+    }
+    #[test] fn what_a_save_says_is_kept_beside_its_empty_answer() {
+        // SaveDocument answers google.protobuf.Empty, which the schema does not hold
+        let answer = |words: &str| ApiResponse { header: None, status: Some(ResStatus { status: 1, error_message: words.into() }),
+            message: Some(Any { type_url: format!("{PREFIX}google.protobuf.Empty"), value: vec![] }) }.encode_to_vec();
+        let read = |words: &str| match decode_response(&builtin(), &answer(words)).unwrap() { Reply::Ok { message, .. } => message, _ => panic!("an error") };
+        assert_eq!(read("Left out: 'Do not place' of R1."), json!({"@type": "google.protobuf.Empty", "bytes": "", "_status": "Left out: 'Do not place' of R1."}));
+        assert_eq!(read(""), json!({"@type": "google.protobuf.Empty", "bytes": ""}));
     }
     #[test] fn a_field_named_is_left_out_of_the_answer_and_only_of_that_one() {
         let s = builtin(); let t = s.message("kiapi.common.commands.RunAction").unwrap();
