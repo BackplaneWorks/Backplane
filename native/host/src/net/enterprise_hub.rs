@@ -504,7 +504,7 @@ pub(crate) fn refresh_soon_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
 }
 
 /// Write `<home>/secrets/enterprise.json` using the unified `crate::enterprise::Secrets` schema
-/// (preserving org/profile metadata when updating credentials for the same Enterprise URL, and
+/// (preserving org/profile metadata only for the same Enterprise URL and token, and
 /// atomically writing `0600` in a `0700` directory via `crate::enterprise::write_secrets`).
 pub fn write_credentials(home: &Path, url: &str, token: &str) -> Result<(), String> {
     let clean_url = normalize_enterprise_url(url)?;
@@ -513,7 +513,7 @@ pub fn write_credentials(home: &Path, url: &str, token: &str) -> Result<(), Stri
         return Err("Enterprise token is empty or contains invalid characters".into());
     }
     let mut secrets = crate::enterprise::read_secrets(home)
-        .filter(|existing| existing.url == clean_url)
+        .filter(|existing| existing.url == clean_url && existing.token == tok)
         .unwrap_or_default();
     secrets.url = clean_url;
     secrets.token = tok.to_string();
@@ -868,14 +868,25 @@ async fn refresh_account_with(
     token: &str,
     sh: &Arc<Shared>,
 ) -> Result<(), String> {
-    use crate::enterprise::policy;
     let generation = sh.st.lock().unwrap().login_gen;
+    let profile = api_call("GET", &format!("{url}/v1/me"), Some(token), None).await?;
+    refresh_from_profile(home, url, token, sh, generation, profile).await
+}
+
+async fn refresh_from_profile(
+    home: &Path,
+    url: &str,
+    token: &str,
+    sh: &Arc<Shared>,
+    generation: u64,
+    (me_status, me_body): (u16, String),
+) -> Result<(), String> {
+    use crate::enterprise::policy;
     let current = || {
         let g = sh.st.lock().unwrap();
         if g.login_gen == generation { Ok(g) } else { Err("The sign-in changed.".to_string()) }
     };
 
-    let (me_status, me_body) = api_call("GET", &format!("{url}/v1/me"), Some(token), None).await?;
     drop(current()?);
     if me_status == 401 || me_status == 403 {
         let msg = api_error_msg(me_status, &me_body);
@@ -1927,16 +1938,35 @@ pub async fn act(
                 return Err(msg);
             }
             let attempt = sh.st.lock().unwrap().replace_login();
-            let checked = refresh_account_with(&hub.cfg.home, &url, tok, sh).await;
+            // A rejected candidate must never revoke the current account or
+            // install its own grants. Validate first and reuse this profile.
+            let profile = api_call("GET", &format!("{url}/v1/me"), Some(tok), None).await?;
+            let checked = if profile.0 == 200 {
+                serde_json::from_str::<Value>(&profile.1)
+                    .map_err(|_| "Unreadable Enterprise profile.".to_string())
+                    .and_then(|me| crate::enterprise::policy::parse_me_hints(&me).map(|_| me))
+            } else {
+                Err(api_error_msg(profile.0, &profile.1))
+            };
             {
                 let mut g = sh.st.lock().unwrap();
                 if g.login_gen != attempt { return Err("Sign-in was cancelled or replaced.".into()) }
-                if !g.finish_login(attempt, || checked.and_then(|_| write_credentials(&hub.cfg.home, &url, tok))) {
+                if !g.finish_login(attempt, || {
+                    let me = checked?;
+                    let field = |key: &str| me[key].as_str().unwrap_or_default().to_string();
+                    crate::enterprise::write_secrets(&hub.cfg.home, &crate::enterprise::Secrets {
+                        url: url.clone(), token: tok.into(), email: field("email"),
+                        org_slug: field("tenantSlug"), org_name: field("tenantName"),
+                        display_name: field("displayName"), expires_at: String::new(),
+                    })
+                }) {
                     return Err(g.err.clone())
                 }
                 g.note = "Connected to Backplane Enterprise.".into();
             }
+            let result = refresh_from_profile(&hub.cfg.home, &url, tok, sh, attempt, profile).await;
             crate::enterprise::policy::publish_to_hub(hub).await;
+            result?;
             let _ = settings_backup::sync(hub).await;
             if crate::enterprise::policy::check_capability(
                 &hub.cfg.home,
@@ -3296,17 +3326,21 @@ mod tests {
         };
         crate::enterprise::write_secrets(&dir, &orig).unwrap();
 
-        // Updating token for the same URL via enterprise_hub::write_credentials preserves all 5 metadata fields.
-        write_credentials(&dir, "https://enterprise.example.com/", "bpe_u_new_token").unwrap();
+        // Repeating the same credential preserves its metadata.
+        write_credentials(&dir, "https://enterprise.example.com/", "bpe_u_old_token").unwrap();
         assert_credential_file(&dir);
         let after = crate::enterprise::read_secrets(&dir).unwrap();
         assert_eq!(after.url, "https://enterprise.example.com");
-        assert_eq!(after.token, "bpe_u_new_token");
+        assert_eq!(after.token, "bpe_u_old_token");
         assert_eq!(after.org_slug, "acme");
         assert_eq!(after.email, "person@example.com");
         assert_eq!(after.org_name, "Acme Corp");
         assert_eq!(after.display_name, "Alex");
         assert_eq!(after.expires_at, "2027-01-01T00:00:00Z");
+        // A different token on that server may belong to a different user.
+        write_credentials(&dir, "https://enterprise.example.com/", "bpe_u_new_token").unwrap();
+        let replaced = crate::enterprise::read_secrets(&dir).unwrap();
+        assert!(replaced.email.is_empty() && replaced.org_slug.is_empty() && replaced.expires_at.is_empty());
         assert_eq!(
             read_credentials(&dir).unwrap(),
             Some(("https://enterprise.example.com".into(), "bpe_u_new_token".into()))
