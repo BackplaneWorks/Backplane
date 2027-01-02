@@ -2503,7 +2503,8 @@ struct DataThreadView: View {
     private var barAtSide: Bool { barEdge != nil }
     /// The page draws its own head: none while typing on a screen held on its side, where the keyboard leaves about 300 pt to read in.
     private var ownBar: Bool { dense && !barAtSide && !(typing && deck?.landscape == true) }
-    private var ownTitle: Bool { barAtSide && !(typing && deck?.landscape == true) }
+    /// (an open Duo on its side keeps its title over the keyboard: one slim line of the 400 pt it has)
+    private var ownTitle: Bool { barAtSide && !(typing && deck?.landscape == true && deck?.wide != true) }
     private var designSession: DesignSession { deck?.session(id) ?? ownSession }
     /// The viewer: beside the conversation where there is room for both, else over it.
     private func viewerPressed() { if let deck, deck.wide { deck.togglePane(id) } else { openViewer = true } }
@@ -2815,25 +2816,48 @@ struct DataThreadView: View {
     // them. That took 0.9 MB of an iPhone's 1 MB main stack, and the app died as it opened a thread (the simulator gives 8 MB and hid it).
     // Simulator builds get the phone's 1 MB too (OTHER_LDFLAGS), and scripts/mobile/ios-stack-check.sh opens a thread at launch on it.
     private var threadContent: AnyView {
+        AnyView(ThreadStack {
+            threadHead.zIndex(1)
+            panelsAbove
+            threadChat
+            panelsBelow
+            composer
+        })
+    }
+    private var threadHead: AnyView {
         AnyView(VStack(spacing: 0) {
             if ownBar { DuoBar(back: { dismiss() }) { threadTitle } tools: { threadTools } }
             else if ownTitle {
                 HStack(spacing: 8) { threadTitle.frame(maxWidth: .infinity, alignment: .leading); DataSandboxBadge(client: client, thread: id, state: thread?.state ?? ""); if client.streamer { StreamerBadge(compact: true) } }
-                    .padding(.horizontal, 12).frame(minHeight: 44).background(BackplaneDesign.panel.ignoresSafeArea(edges: .top)).overlay(alignment: .bottom) { DLine() }
+                    .padding(.horizontal, 12).frame(minHeight: slimHead ? 28 : 44).background(BackplaneDesign.panel.ignoresSafeArea(edges: .top)).overlay(alignment: .bottom) { DLine() }
             }
-            if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
+            if !typing, let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
+        })
+    }
+    private var panelsAbove: AnyView {
+        AnyView(ThreadPanels {
             liveBanner
             if let thread, client.has("browser") {
                 BrowserEntry(client: client, thread: thread).id(thread.id + client.usingKey)
             }
-            if let w = client.work[id], !w.rows.isEmpty { DataWorkPanel(client: client, thread: id, work: w) }
+            if let w = client.work[id], !w.rows.isEmpty { DataWorkPanel(client: client, thread: id, work: w, typing: typing) }
             if client.has("tasks"), let bot = client.bots.first(where: { $0.thread == id }) {
-                DataBotTasks(client: client, bot: bot.id, threadState: thread?.state ?? "")
+                DataBotTasks(client: client, bot: bot.id, threadState: thread?.state ?? "", typing: typing)
                     .id("\(client.usingKey):\(bot.id)")
             }
             DataPushBar(client: client, thread: id, entries: list)
-            conversation
+        })
+    }
+    private var threadChat: AnyView {
+        AnyView(VStack(spacing: 0) { conversation }
+        #if DEBUG && targetEnvironment(simulator)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("gate.chat")
+        #endif
+        )
+    }
+    private var panelsBelow: AnyView {
+        AnyView(ThreadPanels {
             if !id.contains("~") { DataNoProviderBanner(client: client) }
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
             if let order {
@@ -2842,7 +2866,7 @@ struct DataThreadView: View {
                     Task { defer { cancellingOrder = false }; do { try await client.cancelOrder(id); self.order = nil } catch { notice = error.localizedDescription } }
                 }).id(id)
             }
-            if let m = thread?.mark { Text(dAway(SidebarText.machineLine(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
+            if !typing, let m = thread?.mark { Text(dAway(SidebarText.machineLine(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
             if let menu = currentMenu { CommandBar(menu: menu, selected: commandIndex, pick: pickCommand) }
             if !hintsDismissed && currentMenu?.mentions != false { DataMentionBar(client: client, text: text, selection: mentionSelection, thread: id, dismiss: { hintsDismissed = true }) { new, at, m in
                 text = new; client.setDraft(id, new)
@@ -2858,11 +2882,8 @@ struct DataThreadView: View {
                 DataSecretBox(client: client, thread: id, name0: box ?? asked?.name ?? "", asked: (box == nil || asked?.name == box) ? asked : nil) { box = nil }.id((box ?? "") + (asked?.name ?? ""))
             }
             let queued = client.queueRows(id)
-            if !queued.isEmpty || client.queueError[id] != nil { DataQueueStrip(client: client, thread: id, rows: queued) }
+            if !queued.isEmpty || client.queueError[id] != nil { DataQueueStrip(client: client, thread: id, rows: queued, typing: typing) }
             NeedsBar(thread: id)
-            composer
-                .fixedSize(horizontal: false, vertical: true)
-                .layoutPriority(1)
         })
     }
 
@@ -2965,10 +2986,13 @@ struct DataThreadView: View {
         })
     }
 
+    /// Typing with the system's bar at the side: nothing in the head is a button's height, so the title and the state share one line.
+    private var slimHead: Bool { ownTitle && typing && !denseType.isAccessibilitySize }
     private var threadTitle: some View {
-        VStack(alignment: dense || barAtSide ? .leading : .center, spacing: 1) {
+        let lines = slimHead ? AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8)) : AnyLayout(VStackLayout(alignment: dense || barAtSide ? .leading : .center, spacing: 1))
+        return lines {
             Text(thread?.title.isEmpty == false ? thread!.title : Tr.t("Thread"))
-                .dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).minimumScaleFactor(client.streamer ? 0.85 : 1).allowsTightening(true).truncationMode(.tail)
+                .dui(15, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).minimumScaleFactor(client.streamer ? 0.85 : 1).allowsTightening(true).truncationMode(.tail).accessibilityIdentifier("data.thread.title")
             if let t = thread {
                 // the whole line; else a shorter project name; else the state alone: half a screen never cuts every word to "…"
                 ViewThatFits(in: .horizontal) {
@@ -3338,7 +3362,6 @@ struct DataThreadView: View {
                     .frame(minWidth: shape.row && room == .wide ? 200 : 0, maxWidth: .infinity) // (asked for its least and most width it says the one it has: a row would never widen it)
                     .padding(.horizontal, 8).padding(.vertical, 7)
                     .frame(minHeight: ComposerShape.item, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
                     .dbox(borderColor)
                     .accessibilityLabel(Tr.t("Message"))
                 if shape.row { composerButtons(planPrimary: planPrimary) }
@@ -3734,12 +3757,18 @@ struct DataQueueStrip: View {
     @Bindable var client: DataClient
     let thread: String
     let rows: [DQueueRow]
-    @Environment(\.dynamicTypeSize) private var typeSize
+    var typing = false
+    @State private var opened = false
+    /// A message that was refused, or an error, is said in full: it waits for an answer.
+    private var calm: Bool { client.queueError[thread] == nil && !rows.contains { $0.delivery?.failed == true || $0.tag == "Refused" } }
     var body: some View {
-        Group {
-            // at the largest text two waiting messages are taller than a compact phone has: they scroll, and the conversation keeps its place
-            if typeSize.isAccessibilitySize && rows.count > 1 { ScrollView { waiting }.frame(height: 150) } else { waiting }
+        VStack(spacing: 0) {
+            if typing, calm, let first = rows.first {
+                PanelLine(text: Tr.t(first.tag) + " · " + first.preview, more: rows.count - 1, open: opened, id: "thread.queue.line") { opened.toggle() }
+                if opened { waiting }
+            } else { waiting }
         }
+        .onChange(of: typing) { opened = false }
         .background(BackplaneDesign.panel).overlay(alignment: .top) { DLine() }.dChromeCap()
         .accessibilityElement(children: .contain).accessibilityIdentifier("thread.queue")
     }
@@ -3817,14 +3846,30 @@ private struct DataBotTasks: View {
     let client: DataClient
     let bot: String
     let threadState: String
+    var typing = false
+    @State private var opened = false
     @State private var rows: [Row] = []
     @State private var busy: String?
     @State private var failed = false
     @State private var recent = false
 
     var body: some View {
+        let going = rows.filter { !$0.finished }
+        VStack(alignment: .leading, spacing: 0) {
+            // while typing: a line for the tasks at work; the finished ones wait until the keyboard is gone
+            if typing, let first = going.first {
+                PanelLine(text: first.title ?? first.status ?? Tr.k("task.history"), more: going.count - 1, open: opened, id: "data.tasks.line") { opened.toggle() }
+            }
+            if !typing || opened { all(going) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onChange(of: typing) { opened = false }
+        .task(id: "\(client.conn.rawValue):\(threadState)") { await load() }
+    }
+
+    private func all(_ going: [Row]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            ForEach(rows.filter { !$0.finished }) { row in taskRow(row) }
+            ForEach(going) { row in taskRow(row) }
             if rows.contains(where: { $0.finished }) {
                 DisclosureGroup(Tr.k("task.history"), isExpanded: $recent) {
                     ForEach(rows.filter { $0.finished }) { row in taskRow(row) }
@@ -3834,7 +3879,6 @@ private struct DataBotTasks: View {
         }
         .padding(rows.isEmpty && !failed ? 0 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: "\(client.conn.rawValue):\(threadState)") { await load() }
     }
 
     private func load() async {
@@ -3881,8 +3925,11 @@ struct DataWorkPanel: View {
     @Bindable var client: DataClient
     let thread: String
     let work: DWork
+    /// The keyboard is up: one line, until it is opened for this time.
+    var typing = false
     @State private var chosen: Bool?
-    private var open: Bool { chosen ?? (work.live > 0) }
+    @State private var opened = false
+    private var open: Bool { typing ? opened : chosen ?? (work.live > 0) }
     private var workRows: some View {
         VStack(alignment: .leading, spacing: 4) {
             ForEach(work.rows, id: \.self) { r in
@@ -3916,7 +3963,7 @@ struct DataWorkPanel: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Button { withAnimation(.easeOut(duration: 0.15)) { chosen = !open } } label: {
+            Button { withAnimation(.easeOut(duration: 0.15)) { if typing { opened.toggle() } else { chosen = !open } } } label: {
                 HStack(spacing: 6) {
                     Image(systemName: open ? "chevron.down" : "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
@@ -3941,7 +3988,8 @@ struct DataWorkPanel: View {
                 }
             }
         }
-        .padding(.horizontal, 14).padding(.vertical, 4).background(BackplaneDesign.panel)
+        .padding(.horizontal, 14).padding(.vertical, typing && !open ? 0 : 4).background(BackplaneDesign.panel)
+        .onChange(of: typing) { opened = false }
     }
 }
 

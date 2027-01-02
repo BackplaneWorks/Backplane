@@ -1,7 +1,7 @@
 # A WebSocket relay for the history checks (history-rig.sh): listen on 127.0.0.1 LPORT, forward to 127.0.0.1 RPORT. It counts a phone's
 # older-page requests (`thread.entries` with `before`) and, as a file DIR/mode says, holds each back ("hold", or "hold:<thread>" for one thread's; the phone's later requests wait behind it, until the mode is another; "open:<thread>" does so with the request that opens it) or has the hub refuse it
 # ("fail": the method's name is changed on the way). "tail" lets it through
-# and has 40 new messages reach the phone at the end of that thread together with the page. "cut" closes every connection and takes none. DIR/pages gets a line per request: thread, cursor. LPORT+1 answers GET /mode/<mode>, /pages and /clear.
+# and has 40 new messages reach the phone at the end of that thread together with the page. "cut" closes every connection and takes none. DIR/pages gets a line per request: thread, cursor. LPORT+1 answers GET /mode/<mode>, /pages, /reply/<method>/<thread>/<result> and /clear.
 # GET /play?<json, percent-encoded> sends [[ms, frame], ...] to every phone as the hub's own frames, each `ms` after the one before it: a turn that runs and ends.
 # usage: history-relay.py LPORT RPORT DIR
 import asyncio, json, os, re, sys, urllib.parse
@@ -11,6 +11,8 @@ phones = set()   # the sockets of phones past their handshake
 playing = set()
 asked = {}   # the older-page requests on their way: request id, thread
 room_reads = {}   # completed room.posts replies, per room
+set_asked = {}   # requests on their way that get a set answer: request id, (method, thread)
+set_replies = {}   # the set answers: (method, thread), result
 room_extra = {}   # synthetic post appended to room.posts replies, per room (for reconnect assertions)
 
 
@@ -50,6 +52,9 @@ async def up(r, w, room_asked):
                 if mode() == "fail-post":
                     plain = plain.replace(b'"room.post"', b'"room.pozt"')
                     body = bytes(b ^ mask[i & 3] for i, b in enumerate(plain))
+            if any(m.encode() in plain for m, _ in set_replies):
+                q = json.loads(plain); k = (q.get("m"), (q.get("p") or {}).get("thread", ""))
+                if k in set_replies: set_asked[q.get("id")] = k
             if b'"thread.open"' in plain:
                 t = json.loads(plain).get("p", {}).get("thread")
                 while mode() == f"open:{t}": await asyncio.sleep(0.05)
@@ -72,9 +77,14 @@ async def down(r, w, room_asked):
             h, ext, mask, body = await frame(r)
             out_frame = h + ext + mask + body
             msg = None
-            if (asked or room_asked) and (h[0] & 0x8f) == 0x81 and body[:1] == b"{":
+            if (asked or room_asked or set_asked) and (h[0] & 0x8f) == 0x81 and body[:1] == b"{":
                 try: msg = json.loads(body)
                 except ValueError: msg = None
+            if msg is not None and msg.get("id") in set_asked:
+                result = set_replies.get(set_asked.pop(msg.get("id")))
+                if result is not None and msg.get("ok") is True:
+                    msg["result"] = result
+                    out_frame = text(msg)
             if msg is not None and room_asked and msg.get("id") in room_asked:
                 room = room_asked.pop(msg.get("id"))
                 if msg.get("ok") is True:
@@ -123,6 +133,10 @@ async def control(r, w):
     if path.startswith("/play?"):
         job = asyncio.ensure_future(play(json.loads(urllib.parse.unquote(path[6:])))); playing.add(job); job.add_done_callback(playing.discard)
     elif path.startswith("/mode/"): open(os.path.join(d, "mode"), "w").write(path[6:])
+    elif path.startswith("/reply/"):   # /reply/<method>/<thread>/<result as JSON, percent-encoded>: what the phone is told when it asks that; nothing, the hub's own again
+        m, t, body = (path[len("/reply/"):].split("/", 2) + ["", ""])[:3]
+        if body: set_replies[(m, t)] = json.loads(urllib.parse.unquote(body))
+        else: set_replies.pop((m, t), None)
     elif path == "/clear": open(pages, "w").close()
     elif path.startswith("/room-extra/"):
         rest = path[len("/room-extra/"):]

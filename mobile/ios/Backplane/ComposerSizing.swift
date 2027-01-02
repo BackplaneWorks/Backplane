@@ -44,4 +44,13 @@ enum ComposerSizing {
         let scroll = safeFit > maxH + 1
         return Result(width: width, height: h, scrollEnabled: scroll)
     }
+
+    /// The whole lines that fit in `height`, one at least: a page with little room never shows half a line.
+    static func room(_ height: CGFloat, lineHeight: CGFloat, insetVertical: CGFloat) -> CGFloat {
+        guard height.isFinite else { return .greatestFiniteMagnitude }
+        let line = lineHeight.isFinite && lineHeight > 0 ? lineHeight : 20
+        // (a point of grace: the height offered is often the one this gave, a rounding away)
+        let lines = max(1, ((height + 1 - insetVertical) / line).rounded(.down))
+        return ceil(line * lines + insetVertical)
+    }
 }

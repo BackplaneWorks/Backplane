@@ -26,12 +26,25 @@ final class ComposerUITextView: UITextView {
     var onSettle: (() -> Void)?
     /// Desired `isScrollEnabled` synced outside SwiftUI's `sizeThatFits` measurement pass.
     var wantsScrollEnabled = false
+    /// How high the whole text is, as last measured: a page with little room gives the field fewer lines than its own limit, and the text scrolls then too.
+    var wholeHeight: CGFloat = 0
+    var measuredWidth: CGFloat = 0
+    private var shownHeight: CGFloat = 0
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        if bounds.width > 1, isScrollEnabled != wantsScrollEnabled {
-            isScrollEnabled = wantsScrollEnabled
+        // turned or folded: the same text at another width
+        if bounds.width > 1, wholeHeight > 0, abs(bounds.width - measuredWidth) > 0.5 {
+            measuredWidth = bounds.width
+            wholeHeight = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
         }
+        let scrolls = wantsScrollEnabled || (bounds.height > 1 && wholeHeight > bounds.height + 1)
+        guard bounds.width > 1 else { return }
+        let lower = bounds.height < shownHeight - 1
+        shownHeight = bounds.height
+        if isScrollEnabled != scrolls { isScrollEnabled = scrolls } else if !lower { return }
+        // fewer lines than before (a panel opened, the keyboard came): the line being typed stays one of them
+        if scrolls, isFirstResponder { scrollRangeToVisible(selectedRange) }
     }
 
     init() {
@@ -231,10 +244,12 @@ struct UIKitField: UIViewRepresentable {
             ? 0
             : v.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let res = ComposerSizing.measure(width: width, fitHeight: fit, lineHeight: line, insetVertical: insetV, utf8Count: text.utf8.count, fast: Self.fast)
-        (v as? ComposerUITextView)?.wantsScrollEnabled = res.scrollEnabled
-        if v.bounds.width > 1, v.isScrollEnabled != res.scrollEnabled {
-            v.isScrollEnabled = res.scrollEnabled
-        }
+        guard let field = v as? ComposerUITextView else { return }
+        field.wantsScrollEnabled = res.scrollEnabled
+        field.wholeHeight = fit; field.measuredWidth = width
+        if v.bounds.width > 1, res.scrollEnabled, !v.isScrollEnabled { v.isScrollEnabled = true }
+        // off again, or on in a field that got fewer lines than it has: once its new height is known
+        v.setNeedsLayout()
     }
 
     // BACKPLANE_UIKIT_FAST=0 (debug) restores the full measurement, for the A/B in results/ios/keys
@@ -254,13 +269,15 @@ struct UIKitField: UIViewRepresentable {
         let t0 = CACurrentMediaTime()
         defer { if Stall.on { NSLog("Backplane field sizeThatFits %.1f ms bytes=%d fast=%@", (CACurrentMediaTime() - t0) * 1000, text.utf8.count, String(Self.fast)) } }
         #endif
+        // the least it can be: one line, whatever it holds (the page asks this at every pass, so nothing is laid out for it)
+        if let h = proposal.height, h <= line + insetV { return CGSize(width: width, height: ComposerSizing.room(h, lineHeight: line, insetVertical: insetV)) }
         // Laying out the whole text to find its height costs time in proportion to its length at every edit. Beyond about
         // 600 bytes the field is simply five whole lines tall and scrolls, and only the visible lines are laid out.
         let fit = (Self.fast && text.utf8.count > ComposerSizing.fastByteThreshold)
             ? 0
             : v.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
         let res = ComposerSizing.measure(width: width, fitHeight: fit, lineHeight: line, insetVertical: insetV, utf8Count: text.utf8.count, fast: Self.fast)
-        return CGSize(width: res.width, height: res.height)
+        return CGSize(width: res.width, height: min(res.height, proposal.height.map { ComposerSizing.room($0, lineHeight: line, insetVertical: insetV) } ?? res.height))
     }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
