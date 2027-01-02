@@ -43,7 +43,8 @@ def check(frame, scen):
         for b in texts[i + 1:]:
             vb = vis(b)
             if vb[2] < 1 or vb[3] < 1: continue
-            if a['s'] == b['s'] and a['b'] == b['b']: continue
+            # the same words on the same place: a second copy, or the engraved letters of Studio's tabs (a copy one point lower or higher)
+            if a['s'] == b['s'] and all(abs(x - y) <= 1.5 for x, y in zip(a['b'], b['b'])): continue
             # a box inside the other that is the same text (a shadow, a highlight copy) is not an overlap
             ar = inter(va, vb)
             ix = [max(va[0], vb[0]), max(va[1], vb[1]), min(va[0] + va[2], vb[0] + vb[2]) - max(va[0], vb[0]), min(va[1] + va[3], vb[1] + vb[3]) - max(va[1], vb[1])]
@@ -145,6 +146,8 @@ if __name__ == '__main__':
     assert [f['rule'] for f in check(clipped, {})] == ['clip-x']
     scroll = {'win': [1000, 700], 'recs': [T('row', [10, 690, 100, 14], [0, 0, 1000, 600])]}
     assert not check(scroll, {}), 'a scroll box may cut a row at its bottom'
+    twice = lambda dy: {'win': [1000, 700], 'recs': [T('Board', [246, 62, 31, 16]), T('Board', [246, 62 + dy, 31, 16])]}
+    assert not check(twice(1), {}) and {f['rule'] for f in check(twice(6), {})} == {'overlap'}, 'engraved letters; the same words drawn twice'
     hid = {'win': [1000, 700], 'recs': [dict(T('under', [100, 100, 300, 14]), occ=[[200, 90, 400, 100]]), T('over', [250, 100, 60, 14])]}
     assert not check(hid, {}), 'overlap hidden by a box painted over the first run'
     B = lambda h, w=640: {'win': [1000, 700], 'recs': [{'k': 'd', 'id': 'bubble-m1', 'b': [100, 50, w, h], 'mask': [0, 0, 1000, 700]}, T('a reply', [113, 60, 100, 18]), T('00:38', [600, 82, 40, 18])]}
