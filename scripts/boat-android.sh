@@ -5,13 +5,21 @@
 set -euo pipefail
 export ANDROID_HOME=$HOME/android-sdk ANDROID_SDK_ROOT=$HOME/android-sdk
 J=/usr/lib/jvm/java-17-openjdk-amd64
-if ! [ -x $J/bin/javac ] || ! command -v unzip > /dev/null; then sudo apt-get update -qq; sudo apt-get install -y -qq openjdk-17-jdk-headless unzip > /dev/null; fi
+# a box whose packages are in a bad state still builds: the JDK goes in the home folder then, and Python unpacks the SDK tools
+if ! [ -x $J/bin/javac ]; then
+  J=$HOME/jdk-17
+  if ! [ -x "$J/bin/javac" ]; then
+    rm -rf "$J" "$J.new"; mkdir -p "$J.new"
+    curl -sSfL https://api.adoptium.net/v3/binary/latest/17/ga/linux/x64/jdk/hotspot/normal/eclipse | tar -xz -C "$J.new" --strip-components=1
+    mv "$J.new" "$J"
+  fi
+fi
 export JAVA_HOME=$J
 S=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
 if ! [ -x "$S" ]; then
   mkdir -p "$ANDROID_HOME/cmdline-tools"; t=$(mktemp -d)
   curl -sSfLo "$t/t.zip" https://dl.google.com/android/repository/commandlinetools-linux-13114758_latest.zip
-  unzip -q "$t/t.zip" -d "$t"; mv "$t/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+  python3 -m zipfile -e "$t/t.zip" "$t"; chmod +x "$t"/cmdline-tools/bin/*; mv "$t/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
 fi
 if ! [ -d "$ANDROID_HOME/platforms/android-36" ] || ! [ -d "$ANDROID_HOME/build-tools/36.0.0" ]; then
   (yes || true) | "$S" --licenses > /dev/null 2>&1 || true
