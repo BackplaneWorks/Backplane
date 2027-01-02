@@ -95,7 +95,7 @@ struct DataPickerSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            DeckHead(searching: $searching, query: $query, typing: $typing, cancel: { dismiss() })
+            DeckHead(searching: $searching, query: $query, typing: $typing, held: busy, cancel: { dismiss() })
             if let d = deck {
                 // lying on its side there is width to spare and no height: the dock stands beside the models
                 GeometryReader { geo in
@@ -188,6 +188,8 @@ private struct DeckHead: View {
     @Binding var searching: Bool
     @Binding var query: String
     var typing: FocusState<Bool>.Binding
+    /// Set is on its way: nothing closes the sheet, as a message written then could run before the approval level chosen with it.
+    let held: Bool
     let cancel: () -> Void
     var body: some View {
         HStack(spacing: 8) {
@@ -201,7 +203,7 @@ private struct DeckHead: View {
                     .accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("data.picker.search.close")
             } else {
                 Button(action: cancel) { Text(Tr.t("Cancel")).dui(16).foregroundStyle(BackplaneDesign.accent).frame(minHeight: 44).contentShape(Rectangle()) }
-                    .accessibilityIdentifier("data.picker.cancel")
+                    .disabled(held).opacity(held ? 0.4 : 1).accessibilityIdentifier("data.picker.cancel")
                 Spacer()
                 Button { searching = true; typing.wrappedValue = true } label: { icon("magnifyingglass") }
                     .accessibilityLabel(Tr.k("gpui.search.models")).accessibilityIdentifier("data.picker.find")
