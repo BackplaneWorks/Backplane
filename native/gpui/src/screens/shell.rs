@@ -239,11 +239,7 @@ pub fn refused(app: &mut Backplane, held: bool) {
     if held { app.screens.shell.error = trs("KiCad has this design open in another window. Edit takes it over."); }
 }
 /// KiCad, opened here unasked, did not start: this page stays on the viewer, with `why` in the line under it, until the person presses Edit.
-/// Nothing is said on another thread's page, where the person may be by now.
-pub fn gave_up(app: &mut Backplane, why: String, cx: &App) {
-    if app.kicad_for(&app.data["thread"], cx).is_none() { return }
-    refused(app, false); app.screens.shell.error = why;
-}
+pub fn gave_up(app: &mut Backplane, why: String) { refused(app, false); app.screens.shell.error = why; }
 fn page_key(app: &Backplane) -> String { page_of(&app.data["thread"]) }
 /// A thread's page as the interface remembers it.
 pub fn page_of(t: &Value) -> String { format!("{}|{}", t["id"].as_str().unwrap_or(""), super::viewer::shown_key(&t["viewer"])) }

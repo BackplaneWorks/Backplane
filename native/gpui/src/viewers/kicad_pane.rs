@@ -861,6 +861,11 @@ pub fn try_again(info: &Value) -> bool { info["state"] == "failed" && !lock_aske
 /// Studio opened KiCad on this page by itself and it did not start: the page goes back to Backplane's viewer, so the drawing is never covered
 /// by a failure nobody asked for. The person's own Edit keeps the pane, with what it offers, and so does another KiCad's lock (a question). Pure.
 pub fn back_to_viewer(studio: bool, why: ShowBy, info: &Value) -> bool { studio && why == ShowBy::Automatic && try_again(info) }
+/// What the line under the viewer says when Studio would open KiCad by itself and the installed package cannot open the design (`trouble`: broken,
+/// or from another version). Not `trouble` itself: that is long for one line and points at the update row, which only an open pane has. Pure.
+pub fn unasked_trouble(studio: bool, why: ShowBy, trouble: Option<&str>) -> Option<String> {
+    (studio && why == ShowBy::Automatic && trouble.is_some()).then(|| crate::i18n::t("gpui.c.kicad.package.open"))
+}
 /// Why KiCad did not start, for the line under the viewer (`back_to_viewer`). Pure.
 pub fn failed_words(info: &Value) -> String {
     if no_kicad(info) { no_kicad_words(false) } else if no_windows(info) { crate::i18n::t("gpui.c.kicad.nowindows") } else { waiting_on(info, false, false).unwrap_or_default() }
@@ -2565,7 +2570,7 @@ impl KicadPane {
             return
         }
         if self.container.is_some() || self.attached { return }
-        let Some(top) = top else { self.info = json!({"state": "failed", "reason": crate::i18n::trs("this window cannot hold another program's (only X11 and XWayland for now)")}); self.attached = true; return };
+        let Some(top) = top else { self.info = json!({"state": "failed", "reason": crate::i18n::trs("this window cannot hold another program's (only X11 and XWayland for now)")}); self.attached = true; cx.emit(PaneKey("kicad-failed".into())); return };
         // home is the main window even when the editor is first drawn in the viewer's own window (screens/detach.rs): it goes back there
         self.toplevel = top; self.home = crate::screens::detach::main_top().unwrap_or(top);
         // the project's container kept from its last View (KiCad's frames still in it, attached): the editor is mapped in this very frame where
@@ -2585,6 +2590,7 @@ impl KicadPane {
             let why = if cfg!(windows) { crate::i18n::trs("could not create container window") } else { crate::i18n::trs("no X11 connection") };
             self.info = json!({"state": "failed", "reason": why});
             self.attached = true;
+            cx.emit(PaneKey("kicad-failed".into()));
             return;
         };
         self.grab_click(c, true);
@@ -3921,6 +3927,14 @@ mod tests {
         assert_eq!(failed_words(&none), no_kicad_words(false)); assert!(failed_words(&slow).contains("no window in 60 s"));
         for i in [json!({"state": "starting"}), json!({"state": "ready"}), json!({"state": "closed_unexpectedly"}), json!({"state": "failed", "lock_ask": {"file": "a", "holder": "b"}}), Value::Null] { assert!(!back_to_viewer(true, Automatic, &i), "{i}"); }
     }
+    #[test] fn a_package_that_cannot_open_the_design_leaves_the_drawing_until_edit() {
+        use ShowBy::{Automatic, Deliberate};
+        let other = Some("The installed KiCad package (18.6) is not the one this Backplane needs.");
+        assert!(unasked_trouble(true, Automatic, other).is_some_and(|w| !w.is_empty() && w != "gpui.c.kicad.package.open"));
+        assert_eq!(unasked_trouble(true, Deliberate, other), None, "the person's Edit has the pane, with the words and the update row");
+        assert_eq!(unasked_trouble(false, Automatic, other), None, "Classic is as it was");
+        assert_eq!(unasked_trouble(true, Automatic, None), None);
+    }
     #[test] fn an_early_edit_press_waits_for_the_viewer_then_edits() {
         use std::time::Duration;
         let p = |t, s| Some((t, Duration::from_secs(s)));
@@ -4273,7 +4287,9 @@ impl crate::Backplane {
         let (why, info) = { let p = p.read(cx); (p.why, p.info.clone()) };
         if self.screens.kicad_window.is_some() || !back_to_viewer(self.screens.shell.on, why, &info) { return }
         eprintln!("GPUI_LOG {}", json!({"kicad_attach": "failed", "automatic": true, "reason": info["reason"]}));
-        crate::screens::shell::gave_up(self, failed_words(&info), cx); self.kicad_view(cx);
+        // (on another thread's page, where the person may be by now, nothing is said)
+        if self.kicad_for(&self.data["thread"], cx).is_some() { crate::screens::shell::gave_up(self, failed_words(&info)); }
+        self.kicad_view(cx);
     }
     /// Direct reply from an `editor.kicad.*` RPC: surface synchronous attach refusals on the pane and seed initial info if `KicadEditor` has not arrived yet.
     pub(crate) fn kicad_reply(&mut self, method: String, reply: Value, cx: &mut Context<Self>) {
@@ -4335,6 +4351,7 @@ impl crate::Backplane {
                 // info that came before the reply (kept by digest) applies now
                 let late: Vec<Value> = self.screens.kicad_infos.values().cloned().collect();
                 for i in late { if p.read(cx).matches(&i) { for p in self.kicad_panes() { p.update(cx, |p, cx| p.set_info(i.clone(), cx)); } } }
+                self.kicad_auto_failed(cx);
             }
         } else if matches!(method.as_str(), "editor.kicad.remote.reload" | "editor.kicad.remote.save_copy")
             && reply["remote"].is_object()
@@ -4546,6 +4563,12 @@ impl crate::Backplane {
                 AttachStep::Keys => { p.update(cx, |p, cx| { p.edit_keys(cx); if sim { p.open_simulation(cx) } else { p.edit_again(cx) } }); return true }
             }
         }
+        // no pane for an installed package that cannot open this design, where nobody asked for one: it would cover the drawing with those words
+        if let Some(words) = unasked_trouble(self.screens.shell.on, why, trouble.as_deref()) {
+            eprintln!("GPUI_LOG {}", json!({"kicad_attach": "refused", "why": "package", "automatic": true, "reason": trouble}));
+            crate::screens::shell::gave_up(self, words); cx.notify();
+            return false
+        }
         let (hub, infos, hub_open, sends, light) = (self.tx.clone(), self.screens.kicad_infos.clone(), open_now.to_string(), self.screens.host_sends.clone(), self.light());
         self.host_retry_watch(cx);
         let closed_key = project.clone();
@@ -4572,6 +4595,8 @@ impl crate::Backplane {
             // the pane's "Open the KiCad app instead" (the editor could not be here): back to the viewer, and the hub starts KiCad on what it shows
             // the pane's Pop out (macOS full screen: KiCad cannot be over the pane there)
             if e.0 == "kicad-popout" { this.kicad_popout(cx); return }
+            // the window cannot hold KiCad (decide)
+            if e.0 == "kicad-failed" { this.kicad_auto_failed(cx); return }
             if e.0 == "kicad-app" { let open = crate::screens::viewer::kicad_open(&this.data["thread"]["viewer"]); this.kicad_view(cx); let _ = this.tx.try_send(open); return }
             // a management panel's key handed over by KiCad: the panel whose binding it is (the person's, from Settings)
             if let Some(id) = ["bom", "checks", "life", "fab"].into_iter().find(|id| this.local.key(&format!("mgmt-{id}")) == e.0) { crate::screens::mgmt::toggle(this, id, cx); }

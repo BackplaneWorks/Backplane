@@ -2562,6 +2562,7 @@ gpui.c.system.ondisk = Cambió en el disco: {file}. Pulsa Cancelar, abre la pág
 gpui.c.system.newer = {file} tiene partes que esta versión del editor no conoce. No se abre aquí, porque al guardar se perderían.
 gpui.c.system.newer.waiting = Otro programa cambió {file}, que ahora tiene partes que esta versión del editor no conoce. Tus cambios sin guardar se conservan, pero no se pueden guardar en él. Vuelven aquí cuando esas partes ya no estén.
 gpui.c.kicad.package.broken = No se pudo cargar el paquete de KiCad instalado: {why}
+gpui.c.kicad.package.open = El KiCad instalado no funciona con este Backplane. Pulsa KiCad encima del dibujo para ver qué hacer.
 gpui.c.kicad.full.screen = Pantalla completa
 gpui.c.kicad.exit.full.screen = Salir de pantalla completa
 gpui.c.kicad.the.editor.takes.the.whole = El editor ocupa toda la ventana; solo queda esta fila

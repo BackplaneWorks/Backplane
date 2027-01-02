@@ -2584,6 +2584,7 @@ gpui.c.system.ondisk = ディスク上で変更されました：{file}。「キ
 gpui.c.system.newer = {file} には、このバージョンのエディターが対応していない部分があります。保存すると失われるため、ここでは開きません。
 gpui.c.system.newer.waiting = {file} は別のプログラムによって変更され、このバージョンのエディターが対応していない部分が含まれるようになりました。未保存の変更は保持されますが、このファイルには保存できません。その部分がなくなると、ここに戻ります。
 gpui.c.kicad.package.broken = インストール済みの KiCad パッケージを読み込めませんでした: {why}
+gpui.c.kicad.package.open = インストールされている KiCad はこの Backplane では使えません。図の上にある「KiCad」を押すと対処方法が表示されます。
 gpui.c.kicad.full.screen = 全画面
 gpui.c.kicad.exit.full.screen = 全画面を終了
 gpui.c.kicad.the.editor.takes.the.whole = エディタがウィンドウ全体を使います。この行だけが残ります
