@@ -7643,6 +7643,13 @@ settings.update.unchecked = No update check yet.
 
 settings.restore.skipped = Some settings were invalid or unsupported. Entries skipped: {count}.
 
+# ---- conversation: the line over the composer (iOS) ----
+conversation.message.model = Message {model}
+conversation.line.queued = {n, plural, one {# queued} other {# queued}}
+conversation.line.refused = {n, plural, one {# message was not sent} other {# messages were not sent}}
+conversation.line.context = Context {pct}% full
+conversation.line.hint = Shows the queue, background work, plan and context
+conversation.tray.open = Queue and background work
 web.bots.more = {n} more
 
 gpui.bots.mode = Browser, shell, research and CAD work
