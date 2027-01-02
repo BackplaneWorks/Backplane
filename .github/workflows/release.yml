@@ -546,7 +546,7 @@ jobs:
                    backplane-sexcrandr.exe wgpu_native.dll SDL2.dll OpenImageDenoise.dll OpenImageDenoise_core.dll OpenImageDenoise_device_cpu.dll tbb12.dll \
                    sexcrandr-assets/shaders/pathtrace.wgsl sexcrandr-assets/ui_schema.json sexcrandr-assets/mat_logo.png sexcrandr-assets/fonts/Roboto.ttf sexcrandr-assets/fonts/RobotoMono.ttf sexcrandr-assets/hdris/studio_small_09.hdr sexcrandr-py/cli.py \
                    COMMIT assets/icons.json assets/cat-rigs kistack/REVISION \
-                   vcruntime140.dll vcruntime140_1.dll msvcp140.dll licenses/msvc/Redist.txt \
+                   vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_2.dll licenses/msvc/Redist.txt \
                    licenses/README.md licenses/LICENSE licenses/bun/NOTICE.md licenses/bun/LICENSE.md licenses/playwright-core/NOTICE licenses/step2glb/NOTICE.md licenses/sexcrandr/NOTICE.md licenses/silero-vad/LICENSE licenses/7zip/License.txt licenses/gpui/LICENSE-APACHE licenses/rust/hub.txt licenses/rust/client.txt licenses/rust/guard.txt licenses/rust/voice.txt \
                    libcef.dll chrome_elf.dll icudtl.dat resources.pak chrome_100_percent.pak v8_context_snapshot.bin locales/en-US.pak licenses/cef/LICENSE.txt licenses/cef/CREDITS.html; do
             [ -e "$d/$f" ] || { echo "::error::$f missing from the windows-x64 archive"; exit 1; }; done
