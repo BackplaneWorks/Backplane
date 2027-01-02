@@ -110,7 +110,7 @@ struct State {
     /// a `POST /v1/vms` in flight, and the last one's refusal in plain words
     creating: bool,
     create_error: String,
-    /// when this onboarding attempt began (the first sign-in or create press), for the 60-second target
+    /// when the person requested Cloud Hub creation
     onboard_started_ms: u64,
 }
 
@@ -196,8 +196,6 @@ impl Shared {
             .map(|b| (b.vm_id.as_str(), b.status.as_str(), b.last_error.as_str()));
         let cloud_progress = super::enterprise_create::progress(&super::enterprise_create::Facts {
             signed_in: g.signed_in,
-            login_open: g.login.is_some(),
-            login_error: if g.signed_in || g.login.is_some() { "" } else { g.err.as_str() },
             vms: g.vms.iter().map(|v| super::enterprise_create::Vm { id: &v.id, name: &v.name, kind: &v.kind, state: &v.state, tunnel: &v.tunnel_state, assignee: &v.assigned_user_id }).collect(),
             me: &g.me_user_id,
             creating: g.creating,
@@ -1881,10 +1879,6 @@ pub async fn act(
         "enterprise-login" => {
             if copy::on() {
                 return Err(copy::refusal("enterprise"));
-            }
-            {
-                let mut g = sh.st.lock().unwrap();
-                if g.onboard_started_ms == 0 { g.onboard_started_ms = now_ms(); }
             }
             let url = normalize_enterprise_url(fields["ent_url"].as_str().unwrap_or(""))?;
             let org = fields["ent_org"].as_str().unwrap_or("").trim().to_string();
