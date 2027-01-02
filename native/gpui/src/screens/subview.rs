@@ -38,8 +38,8 @@ impl Backplane {
         let light = self.light(); let c = |n: &str| theme::color(light, n);
         let thread = &self.data["thread"];
         let v = shown(&self.screens.panels, thread).cloned().unwrap_or(Value::Null);
-        let back = crate::ui::with_rect(div().id("sub-back"), || "ui:Back".into()).flex_shrink_0().flex().items_center().gap_1().px_2().py_1().border_1().border_color(c("line")).cursor_pointer().hover(|s| s.bg(c("raise")))
-            .text_size(crate::scale::tpx(12.)).text_color(c("text")).child(art::icon("chevron-left", 13., c("dim"))).child({ let t = string(thread, "title"); if t.is_empty() { crate::i18n::trs("Back to the thread") } else { crate::i18n::tf("gpui.subview.back", &[("title", t.into())]) } })
+        let back = crate::ui::with_rect(div().id("sub-back"), || "ui:Back".into()).flex_shrink_0().flex().items_center().gap_1().px_2().py_1().cursor_pointer()
+            .text_size(crate::scale::tpx(12.)).map(|d| super::kit::plain(light, d)).child(art::icon("chevron-left", 13., c("dim"))).child({ let t = string(thread, "title"); if t.is_empty() { crate::i18n::trs("Back to the thread") } else { crate::i18n::tf("gpui.subview.back", &[("title", t.into())]) } })
             .on_click(cx.listener(|this, _, _, cx| this.sub_back(cx)));
         let state = string(&v, "state"); let live = v["live"] == true;
         let took = string(&v, "took");
@@ -54,7 +54,7 @@ impl Backplane {
         let mut top = div().w_full().max_w(px(930.)).px_4().pt_3().pb_2().flex().flex_col().gap_1().child(head);
         for l in [string(&v, "meta"), string(&v, "where")].into_iter().filter(|l| !l.is_empty()) { top = top.child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(l)); }
         let mut col = div().w_full().flex().flex_col().gap_1();
-        if v.is_null() { col = col.child(div().py_2().text_color(c("dim")).child(crate::i18n::trs("Loading…"))); }
+        if v.is_null() { col = col.child(div().py_2().flex().items_center().gap_2().text_color(c("dim")).child(super::kit::squinner(light, "subview", 14.)).child(crate::i18n::trs("Loading…"))); }
         let more = v["more"].as_u64().unwrap_or(0);
         if more > 0 { col = col.child(div().py_1().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(crate::i18n::tf("gpui.subview.more", &[("more", more.into())]))); }
         let es: Vec<Value> = v["entries"].as_array().cloned().unwrap_or_default();

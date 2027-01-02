@@ -318,14 +318,14 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
         let (v_lbl, k_lbl, _) = viewer::kicad_mode_labels(false, pending);
         let view_seg = with_rect(div().id("kicad-mode-view"), || "ui:View".into());
         let edit_seg = with_rect(div().id(SharedString::from(tool.id.clone())), || "ui:Edit".into());
-        let view_el = viewer::seg_item(light, true, false, view_seg)
+        let view_el = viewer::seg_item(light, true, view_seg)
             .tooltip(crate::keys::tip(&trs("Back to Backplane's viewer (KiCad stays open)"), "", light))
             .child(trs(v_lbl));
-        let kicad_el = viewer::seg_item(light, false, true, edit_seg)
+        let kicad_el = viewer::seg_item(light, false, edit_seg)
             .when_some(tool.action.tip.as_ref(), |d, (text, key)| d.tooltip(crate::keys::tip(text, key, light)))
             .child(trs(k_lbl))
-            .when(tool.enabled, |d| d.cursor_pointer().hover(|s| s.bg(c("panel")).text_color(c("text"))).on_click(listener(entity, press)));
-        return viewer::seg_track(light, false).id("kicad-mode-switch")
+            .when(tool.enabled, |d| d.on_click(listener(entity, press)));
+        return viewer::seg_track(light).id("kicad-mode-switch")
             .child(view_el)
             .child(kicad_el)
             .into_any_element();
@@ -336,41 +336,38 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
     let d = viewer::tall(div().id(SharedString::from(tool.id.clone())))
         .px(px(6.)).gap(px(4.)).text_size(crate::scale::tpx(12.))
         .when(!menu, |d| d.border_1()
-            .when(tool.active, |d| d.bg(viewer::active_tint_bg(light)).border_color(viewer::active_tint_border(light)).text_color(c("accent")).font_weight(FontWeight::MEDIUM))
-            .when(!tool.active, |d| d.border_color(gpui::transparent_black()).text_color(c("dim"))))
-        .when(menu, |d| d.w_full().when(tool.active, |d| d.text_color(c("accent"))))
+            .map(|d| if matches!(press, Press::Boards { .. }) { super::kit::open(light, d, tool.active) } else if tool.active { super::kit::on(light, d) } else { super::kit::quiet(light, d) }))
+        .when(menu, |d| d.w_full().hover(|s| s.bg(c("raise")).text_color(c("text"))).when(tool.active, |d| d.text_color(c("accent"))))
         .when(!tool.enabled, |d| d.opacity(0.35))
         .when_some(tool.action.tip.as_ref(), |d, (text, key)| d.tooltip(crate::keys::tip(text, key, light)))
         .when(!is_compact_layers, |d| d.children(tool.icon.map(|icon| crate::art::icon(icon, 13., icon_color))));
     let d = if matches!(press, Press::Browser(_)) && !menu {
-        d.border_color(gpui::transparent_black()).bg(gpui::transparent_black())
-            .when(tool.icon.is_some(), |d| d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center())
+        d.when(tool.icon.is_some(), |d| d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center())
             .tooltip(crate::keys::tip(&tool.label, "", light))
             .when(tool.enabled, |d| d.focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
                 .on_key_down(listener_key(entity.clone(), press.clone()))
-                .cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text"))).on_click(listener(entity, press)))
+                .cursor_pointer().on_click(listener(entity, press)))
     } else if is_compact_layers {
         d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center()
             .child(crate::art::icon("layers", 14., icon_color))
             .focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
             .on_key_down(listener_key(entity.clone(),press.clone()))
-            .cursor_pointer().hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")) }).on_click(listener(entity,press))
+            .cursor_pointer().on_click(listener(entity,press))
     } else if tool.id.ends_with(":add-beside") || tool.id == "mech-add" {
         let key_press = listener_key(entity.clone(), press.clone());
         d.px_0().size(crate::scale::tpx(super::head::BTN_H)).justify_center()
             .focusable().tab_stop(true).focus(|s| s.border_color(c("accent")))
             .on_key_down(key_press).cursor_pointer()
-            .hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")) })
             .on_click(listener(entity, press))
     } else if matches!(press, Press::FocusProbe) {
         d.max_w(px(240.)).child(div().id("split-probe-name").min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
             .cursor_pointer().tooltip(crate::keys::tip(&trs("Bring it into view"), "", light)).child(tool.label.clone())
             .on_click(listener(entity, press)))
     } else if matches!(press, Press::ClearProbe) {
-        d.px_1().cursor_pointer().hover(|s| s.bg(c("raise"))).child(crate::art::icon("x", 12., c("dim"))).on_click(listener(entity, press))
+        d.px_1().cursor_pointer().child(crate::art::icon("x", 12., c("dim"))).on_click(listener(entity, press))
     } else if let Press::Boards { folder } = press {
-        d.when(!menu, |d| d.w(px(board_width)).border_color(c(if tool.active { "accent" } else { "line" })).bg(c("panel")).text_color(c("text")))
-            .cursor_pointer().hover(|s| s.bg(c("raise")))
+        d.when(!menu, |d| d.w(px(board_width)))
+            .cursor_pointer()
             .child(div().flex_1().min_w_0().flex().flex_col().justify_center().line_height(crate::scale::tpx(13.))
                 .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(tool.label.clone()))
                 .when(!folder.is_empty(), |d| d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis()
@@ -378,12 +375,12 @@ fn face(light: bool, tool: &Tool, entity: &WeakEntity<Backplane>, press: &Press,
             .child(crate::art::icon("chevron-down", 12., c("dim"))).on_click(listener(entity, press))
     } else if is_follow {
         d.child(viewer::follow_dot(light, tool.active)).child(tool.label.clone())
-            .when(tool.enabled, |d| d.cursor_pointer().hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(listener(entity, press)))
+            .when(tool.enabled, |d| d.cursor_pointer().on_click(listener(entity, press)))
     } else if matches!(press, Press::Sheets | Press::TileSheets(_)) && !menu {
         d.child(tool.label.clone()).child(crate::art::icon("chevron-down", 12., icon_color))
-            .when(tool.enabled, |d| d.cursor_pointer().hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(listener(entity, press)))
+            .when(tool.enabled, |d| d.cursor_pointer().on_click(listener(entity, press)))
     } else {
-        d.child(tool.label.clone()).when(tool.enabled, |d| d.cursor_pointer().hover(|s| if tool.active { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(listener(entity, press)))
+        d.child(tool.label.clone()).when(tool.enabled, |d| d.cursor_pointer().on_click(listener(entity, press)))
     };
     match press {
         Press::Edit => with_rect(d, || "ui:Edit".into()).into_any_element(),

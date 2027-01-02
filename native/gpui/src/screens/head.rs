@@ -191,10 +191,10 @@ fn button(cx: &mut Context<Backplane>, light: bool, i: usize, t: &Item, fold: bo
     let (word, est) = if buy { split_buy(&label) } else { (label.as_str(), "") };
     let (fg, ic) = if t.danger { ("bad", "bad") } else if buy { ("accent", "accent") } else if t.on { ("text", "accent") } else { ("dim", "dim") };
     let d = crate::ui::with_rect(div().id(SharedString::from(format!("tool-{i}"))), move || rect).h(crate::scale::tpx(BTN_H)).flex().items_center().gap(px(ICON_GAP)).pl(px(PL)).pr(px(if fold { PL } else { PR }))
-        .text_size(crate::scale::tpx(TEXT)).whitespace_nowrap().cursor_pointer().text_color(c(fg)).hover(|s| s.bg(c("raise")).text_color(c(if t.danger { "bad" } else if buy { "accent" } else { "text" })))
+        .text_size(crate::scale::tpx(TEXT)).whitespace_nowrap().cursor_pointer().map(|d| if buy { super::kit::plain(light, d) } else { d.hover(|s| s.bg(c("raise")).text_color(c(if t.danger { "bad" } else { "text" }))) }).text_color(c(fg))
         .when(t.on && !buy, |d| d.bg(c("raise")))
         // Buy it is the one framed chip; it alone gives way (its estimate ellipsised) when even the icons do not fit, and clips, never paints over Stop
-        .when(buy, |d| d.min_w_0().overflow_hidden().border_1().border_color(c("line")).bg(c("panel"))).when(buy && !fold, |d| d.flex_shrink()).when(!buy || fold, |d| d.flex_shrink_0());
+        .when(buy, |d| d.min_w_0().overflow_hidden()).when(buy && !fold, |d| d.flex_shrink()).when(!buy || fold, |d| d.flex_shrink_0());
     // an icon the set lacks keeps its room (art::icon draws an empty square too), so the width is what strip_width counts
     let d = if t.icon.is_empty() { d } else { d.child(div().flex_shrink_0().size(px(ICON)).children(crate::art::icon_name(&t.icon).map(|n| crate::art::icon(n, ICON, c(ic))))) };
     // a toggle (Pin/Pinned, Settle/Settled) keeps the width of its longer word, so pressing it moves none of the tools beside it
