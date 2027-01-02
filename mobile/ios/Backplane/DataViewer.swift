@@ -1218,6 +1218,7 @@ struct DataPlotTab: View {
             if three, let detail = mesh?.detail, !detail.isEmpty {
                 // a rough first picture of a STEP: its detail still loads, or why none comes
                 Text(Tr.t(detail)).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).padding(8).background(BackplaneDesign.panel.opacity(0.85)).padding(8)
+                    .padding(.bottom, 60) // over the view buttons, which stay while the detail loads
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).allowsHitTesting(false).accessibilityIdentifier("data.viewer.detail")
             }
             if let frame, frame.badReference { PlotRetry(plots: client.plots, frame: frame) }
@@ -1635,6 +1636,7 @@ struct DataMechSolid: View {
             if let detail = mesh?.detail, !detail.isEmpty {
                 // a rough first picture of a STEP: its detail still loads, or why none comes
                 Text(Tr.t(detail)).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).padding(8).background(BackplaneDesign.panel.opacity(0.85)).padding(8)
+                    .padding(.bottom, 60) // over the view buttons, which stay while the detail loads
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).allowsHitTesting(false).accessibilityIdentifier("data.viewer.detail")
             }
             let say = !error.isEmpty ? error : (mesh.map { $0.decoding || $0.rough ? "" : $0.none } ?? "")
