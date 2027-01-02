@@ -491,7 +491,7 @@ impl Backplane {
     }
     /// The command a rail press on viewer kind `v` sends (screens::viewer::rail_command), with the rail lit at once for what it asks: the kind, or none.
     pub(crate) fn rail_view(&mut self, v: &str, cx: &mut Context<Self>) -> Command {
-        if matches!(v, "3d" | "split") { self.studio_leave_editor(cx); }
+        if crate::viewers::kicad_pane::draws_3d(v) { self.studio_leave_editor(cx); }
         let local = crate::viewers::kicad_pane::can_embed(self.screens.attacher.target.as_ref().map(|t| t.addr.as_str()), &self.data["thread"]);
         let pane_frame = local.then(|| self.kicad_for(&self.data["thread"], cx).map(|p| p.read(cx).tab())).flatten();
         let lit = crate::ui::rail_lit_id(&self.data["thread"], local, pane_frame.as_deref(), self.screens.rail_pending.as_deref());
