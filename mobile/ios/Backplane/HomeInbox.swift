@@ -39,6 +39,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     /// The system's bar at the side of a folded Duo already holds Bub, search and New.
     let barAtSide: Bool
     let focusOn: Bool
+    let newBot: () -> Void
     let door: HomeDoor
     @ViewBuilder let top: () -> Top
     @ViewBuilder let projects: () -> Projects
@@ -50,7 +51,8 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     @State private var allNeeds = false
     @State private var allRunning = false
     /// The thread whose Stop was pressed: asked first, its work in progress is lost.
-    @State private var ending: DSecRow?
+    @State private var ending: Ending?
+    private struct Ending { var hub: String; var thread: String; var title: String }
     @Environment(\.dynamicTypeSize) private var size
 
     private var current: HomeScope { HomeScope(rawValue: scope) ?? .now }
@@ -63,12 +65,14 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         let feed = HomeFeed(client: client)
         List {
             top()
-            if current == .now { InboxTitle(needs: needsCount(feed), running: max(feed.running.count, section("running")?.count ?? 0), small: beside).inboxRow() }
+            if current == .now { InboxTitle(needs: needsCount(feed), running: max(feed.running.count, section("running")?.count ?? 0) + away.count, small: beside).inboxRow() }
             picker.inboxRow(top: 2, bottom: 10)
             switch current {
             case .now: now(feed)
             case .projects: projects()
-            case .crew: crew()
+            case .crew:
+                Button(action: newBot) { Label(Tr.t("New bot"), systemImage: "plus") }.buttonStyle(.kitTinted).inboxRow(bottom: Kit.Space.small).accessibilityIdentifier("data.crew.switch.new")
+                crew()
             }
             Color.clear.frame(height: 8).inboxRow()
         }
@@ -78,7 +82,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         .background(Kit.ground)
         .refreshable { await client.refresh() }
         .confirmationDialog(Tr.surface_car_stop_ask(title: streamed(ending?.title ?? "")), isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }), titleVisibility: .visible, presenting: ending) { r in
-            Button(Tr.t("Stop"), role: .destructive) { Task { await center.stop(client.usingKey, thread: r.id) } }.accessibilityIdentifier("home.stop.confirm")
+            Button(Tr.t("Stop"), role: .destructive) { Task { await center.stop(r.hub, thread: r.thread) } }.accessibilityIdentifier("home.stop.confirm")
             Button(Tr.k("surface.stop.keep"), role: .cancel) {}
         }
         .accessibilityIdentifier("data.home.panes")
@@ -146,14 +150,24 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         }
     }
 
+    /// What runs on the other paired computers, as far as they answered.
+    private var away: [Overview.RowAt] { center.overview.working.filter { $0.hub != client.usingKey } }
+
     @ViewBuilder private func running(_ all: [DSecRow]) -> some View {
         let s = section("running")
-        if !all.isEmpty || (s?.count ?? 0) > 0 {
-            InboxHead(title: Tr.t("Running"), count: max(all.count, s?.count ?? 0), open: s?.fold == true ? s?.open : nil, act: s?.headAction,
+        if !all.isEmpty || (s?.count ?? 0) > 0 || !away.isEmpty {
+            InboxHead(title: Tr.t("Running"), count: max(all.count, s?.count ?? 0) + away.count, open: s?.fold == true ? s?.open : nil, act: s?.headAction,
                       toggle: { if let s { client.toggleSection(s.toggle) } }, press: act).inboxRow().accessibilityIdentifier("data.section.running")
             ForEach(allRunning ? all : Array(all.prefix(InboxLook.running))) { line($0) }
             if !allRunning && all.count > InboxLook.running { more(all.count - InboxLook.running, id: "home.running.more") { allRunning = true } }
             if let s, s.more > 0, !s.toggle.isEmpty, allRunning || all.count <= InboxLook.running { more(s.more, id: "home.more.running") { client.toggleSection(s.toggle) } }
+            ForEach(away) { a in
+                InboxLine(title: a.row.title, word: "", tone: "run", place: [a.hubName, a.row.owner].filter { !$0.isEmpty }.joined(separator: " · "), time: "", detail: a.row.doing, chosen: false) {
+                    client.openPush(thread: a.row.thread, ask: "", hub: a.hub)
+                }
+                .inboxRow().accessibilityIdentifier("home.away." + a.id)
+                .contextMenu { Button(Tr.t("Stop"), systemImage: "stop.circle", role: .destructive) { ending = Ending(hub: a.hub, thread: a.row.thread, title: a.row.title) } }
+            }
         }
     }
 
@@ -188,7 +202,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
 
     private func line(_ r: DSecRow) -> some View {
         InboxLine(r: r, chosen: !selected.isEmpty && (r.nav == selected || r.swarmRoom == selected), press: act) { open(r) }
-            .inboxRow().threadPress(r, client, door, stop: r.pill?.tone == "run" && r.swarmRoom == nil && !r.off ? { ending = r } : nil).accessibilityIdentifier("data.section.thread." + r.id)
+            .inboxRow().threadPress(r, client, door, stop: r.pill?.tone == "run" && r.swarmRoom == nil && !r.off ? { ending = Ending(hub: client.usingKey, thread: r.id, title: r.title) } : nil).accessibilityIdentifier("data.section.thread." + r.id)
     }
     private func open(_ r: DSecRow) {
         if r.off { return }

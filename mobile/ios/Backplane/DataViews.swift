@@ -429,7 +429,7 @@ struct DataThreadsView: View {
     }
     private var inboxHome: some View {
         HomeInbox(client: client, scope: $homeScope, bub: bub, bubAsks: bub.map(botNeeds) ?? false, selected: role == .sidebar ? selected : "", beside: role == .sidebar,
-                  barAtSide: barAtSide, focusOn: execFocusEnabled, door: homeDoor) {
+                  barAtSide: barAtSide, focusOn: execFocusEnabled, newBot: { newThread = Home.chats }, door: homeDoor) {
             if client.alertsAsk && client.conn == .online { DataAlertsBanner(client: client).dataRow(Kit.ground) } else { DataStarBanner(client: client).dataRow(Kit.ground) }
             awayRow
         } projects: { projectsPaneRows } crew: { crewPaneRows } newMenu: { newMenu } projectMenu: { sectionMenu($0) }
@@ -746,7 +746,7 @@ struct DataThreadsView: View {
                 if role == .sidebar { DuoSidebarToggle() } else {
                     if redesigned { if !barAtSide { KitIconButton(symbol: "gearshape", label: Tr.t("Settings"), tint: Kit.secondary) { path.append(DPage(name: "settings")) }.accessibilityIdentifier("data.settings") } }
                     else if dense && !barAtSide { headActions }
-                    if sectioned, !bench, !dense || barAtSide || (deck?.layout.size.width ?? 0) >= DuoDensity.headWithCrew { crewPill }
+                    if sectioned, !redesigned, !dense || barAtSide || (deck?.layout.size.width ?? 0) >= DuoDensity.headWithCrew { crewPill }
                 }
             }.fixedSize()
         }
