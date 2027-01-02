@@ -2456,7 +2456,7 @@ struct DataThreadView: View {
     @State private var renaming: DThread?
     @State private var deleting: DThread?
     @State private var modelSheet = false
-    @State private var modelAt = CGRect.zero // the composer's model on this page, where the picker stands on a large screen
+    @State private var modelPlace = ModelPlace() // the composer's model on this page, where the picker stands on a large screen
     @State private var noChoice = DNewThreadChoice()
     @State private var openRuns: Set<String> = []
     @State private var splitRuns: Set<String> = [] // every run opened on this visit (DataFold.rows)
@@ -3118,7 +3118,7 @@ struct DataThreadView: View {
         }
         .sheet(isPresented: $finding) { DataFindInThread(client: client, thread: id) { m in finding = false; findGo = m } }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting, deleted: { dismiss() }))
-        .modifier(ModelPicker(client: client, thread: id, open: $modelSheet, choice: $noChoice, at: modelAt)))
+        .modifier(ModelPicker(client: client, thread: id, open: $modelSheet, choice: $noChoice, place: modelPlace)))
     }
 
     var body: some View {
@@ -3173,7 +3173,7 @@ struct DataThreadView: View {
         #if DEBUG
         // BACKPLANE_SHOW: picker, fold (either, comma-separated)
         let show = ProcessInfo.processInfo.environment["BACKPLANE_SHOW"] ?? ""
-        if show.contains("picker") { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { modelSheet = true } } // (once the model it stands at is drawn)
+        if show.contains("picker") { Task { while chip.isEmpty || modelPlace.rect.isNull { try? await Task.sleep(for: .seconds(0.3)) }; try? await Task.sleep(for: .seconds(2)); modelSheet = true } } // (once the model it stands at is drawn)
         if show.contains("fold") { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { for r in DataFold.rows(client.entries[id] ?? [], running: false) { if case .fold(let f) = r { openRuns.insert(f.id) } } } }
         #endif
     }
@@ -3391,7 +3391,7 @@ struct DataThreadView: View {
     }
     /// A tap opens the full picker; held, the favorites come up under the same finger (FavoriteModelsMenu.swift).
     private func modelChip(_ drawn: AnyView, square: Bool = false) -> FavoriteModelsChip {
-        FavoriteModelsChip(client: client, thread: id, drawn: drawn, square: square, full: { modelSheet = true }, said: { notice = $0 }, at: { modelAt = $0 })
+        FavoriteModelsChip(client: client, thread: id, drawn: drawn, square: square, full: { modelSheet = true }, said: { notice = $0 }, place: modelPlace)
     }
     private var draftBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty && !photos.busy && !hasSelection }
     /// The mic and Send (Stop while a turn runs and there is nothing to send), as icons; a command's or the plan's Send has its word.
