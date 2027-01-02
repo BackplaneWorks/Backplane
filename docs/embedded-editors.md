@@ -87,7 +87,7 @@ There is no cross-process NSView parenting. The other route is an IOSurface rend
 | `GetFrames` | every open frame: kind, document, title, modified, window id, minimum size |
 | `NextEvents {since, wait_ms}` | long poll for events: frame opened or closed, title, modified, focus, and KiCad asking to show a frame itself (for example Edit Symbol). The hub keeps one in flight per process. |
 | `SetChrome {menubar, top_toolbar, side_toolbars, status_bar}` | shows or hides KiCad's chrome |
-| `ListActions {frame}` | the frame's `TOOL_ACTION`s: name, label, hotkey, enabled, checked. They feed Backplane's palette; `RunAction` already runs one. |
+| `ListActions {frame}` | the frame's `TOOL_ACTION`s: name, label, hotkey, enabled, checked. Planned, not built: nothing in Backplane or KiCad calls it. `RunAction` runs an action by its name. |
 | `SetReservedKeys {chords}` | the chords KiCad forwards to Backplane and does not handle (see Shortcuts) |
 | `Close {mode: save, discard or fail_if_modified}` | closes everything without KiCad's own "save changes?" dialog |
 
@@ -139,7 +139,7 @@ Backplane's bare keys (the rail's B S 3 V M F D R W, `/`) only bind where no vie
 | Ctrl+K, Ctrl+J, Ctrl+Tab, Ctrl+`` ` `` | none | palette, terminal, panes, escape | **Backplane** (reserved) |
 | Ctrl+Shift+[ / ], Ctrl+Shift+U, Ctrl+. | none | prev or next thread, uberbot, stop turn | not reserved by default; they can be added in Settings without clashing |
 
-`keys.rs` gains an `EditorPane` scope, so that every non-reserved binding is left out while it is focused. A test checks the defaults table against a dump of the fork's `DefaultHotkey`s (`ListActions` on a test project), so a new KiCad default that hits a reserved chord fails CI.
+`keys.rs` gains an `EditorPane` scope, so that every non-reserved binding is left out while it is focused. A test checks the defaults table against a dump of the fork's `DefaultHotkey`s (it needs `ListActions`, which is not built; this test does not exist yet), so a new KiCad default that hits a reserved chord fails CI.
 
 ## Editors and switching
 - **Rail items to frames:** Board maps to `PCB`, Schematic to `SCH` and 3D to `PCB_3D`. Mech maps to FreeCAD. The Symbol and Footprint editor frames appear in the strip when KiCad opens them (Edit Symbol, Edit Footprint, or the agent's `OpenLibraryItem`). Each frame has a close button, and Ctrl+Tab cycles them.
@@ -173,7 +173,7 @@ Backplane's bare keys (the rail's B S 3 V M F D R W, `/`) only bind where no vie
   - Windows: both processes run per-monitor-v2 and follow `WM_DPICHANGED_AFTERPARENT`.
 - **Minimum size:** `GetFrames` reports each frame's minimum size. A pane smaller than that unmaps the frame and shows the line "Too small for the editor", with **Full screen** and **View** buttons. It never shows a clipped KiCad.
 - **Overlays:** a native child covers every GPUI overlay drawn over it, such as menus, the palette, popups, the tour and the Settings dialog. While an overlay intersects the pane, the client cuts that overlay's rectangles out of the child with the X SHAPE extension (`XShapeCombineRectangles`), or `SetWindowRgn` on Windows, so the overlay shows through the hole and the rest of KiCad stays live. If SHAPE is missing, the child is unmapped under an overlay and the pane shows its last frame (one `XGetImage`), as the older native Browser did. This is the same mechanism the CEF child window needs, so it should be **one shared `viewers/native_child.rs`** for both.
-- **Chrome:** in embedded mode the menubar is hidden by default. Its actions are in Backplane's palette through `ListActions`, under the frame's name, with KiCad's own hotkeys shown. The toolbars and the layer manager stay. Settings → Editors has a toggle for each (`SetChrome`).
+- **Chrome:** in embedded mode the menubar is hidden by default. Studio has buttons and menus for the common actions (`screens/shell.rs`), each run by name with `RunAction`; for every other one, **All KiCad menus** in its toolbar opens KiCad in its own window with all its menus. KiCad's actions are not in Backplane's palette. The toolbars and the layer manager stay. Settings → Editors has a toggle for each (`SetChrome`).
 - **Dialogs and modals** stay floating top-levels:
   - X11: the fork sets each dialog's `WM_TRANSIENT_FOR` to Backplane's top-level window (the root of the parent chain, not the child frame, which is not a top-level). It centres the dialog on Backplane's window, so the window manager keeps it above Backplane and moves it with it.
   - Windows: the dialog's owner is Backplane's top-level HWND.

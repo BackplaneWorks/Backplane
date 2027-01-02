@@ -5482,6 +5482,7 @@ gpui.shell.w.footprint.libraries.open	Footprint libraries…	フットプリン�
 gpui.shell.w.kicad.preferences.open	KiCad preferences…	KiCadの環境設定…	Preferencias de KiCad…
 gpui.shell.w.backplane.settings.open	Backplane settings…	Backplaneの設定…	Ajustes de Backplane…
 gpui.shell.w.kicad.in.its.own.window	KiCad in its own window	KiCadを別ウィンドウで表示	KiCad en su propia ventana
+gpui.shell.w.all.kicad.menus	All KiCad menus	KiCadのすべてのメニュー	Todos los menús de KiCad
 gpui.shell.w.classic.interface	Classic interface	クラシック表示	Interfaz clásica
 gpui.shell.w.from.the.top	From the top	上から	Desde arriba
 gpui.shell.w.from.the.bottom	From the bottom	下から	Desde abajo

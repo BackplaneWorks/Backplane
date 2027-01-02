@@ -4,7 +4,7 @@
 //! Off, not one pixel of the window is different.
 //!
 //! What KiCad has (its layers, tool, selection) comes from the hub (info `kicad.shell.<digest>`, host kicad/shellui.rs), and every control here
-//! runs one of KiCad's own actions by name, so undo, hotkeys and dialogs are KiCad's as ever. The canvas alone fills the pane: `nc::fit_switch`.
+//! runs one of KiCad's own actions by name, so undo, hotkeys and dialogs are KiCad's as ever. The canvas fills the pane unless a native notice needs the frame: `nc::fit_switch`.
 use super::{ctxmenu::{Item, Menu}, docking::{self, Dock, Placed, Plan, Target, LOW, R}, kit::{self, mix, one_line, Look}};
 use crate::{hub::Command, i18n::{tf, trs}, scale::tpx, screens::{composer::Composer, settings::Secret}, theme, ui::with_rect, viewers::kicad_pane::KicadPane, Backplane};
 use gpui::{prelude::*, *};
@@ -235,6 +235,12 @@ pub fn refused(app: &mut Backplane, held: bool) {
     if !app.screens.shell.on { return }
     let k = page_key(app); app.screens.shell.viewer.insert(k);
     if held { app.screens.shell.error = trs("KiCad has this design open in another window. Edit takes it over."); }
+}
+/// KiCad, opened here unasked, did not start: this page stays on the viewer, with `why` in the line under it, until the person presses Edit.
+/// Nothing is said on another thread's page, where the person may be by now.
+pub fn gave_up(app: &mut Backplane, why: String, cx: &App) {
+    if app.kicad_for(&app.data["thread"], cx).is_none() { return }
+    refused(app, false); app.screens.shell.error = why;
 }
 fn page_key(app: &Backplane) -> String { page_of(&app.data["thread"]) }
 /// A thread's page as the interface remembers it.
@@ -689,6 +695,8 @@ pub fn tools(app: &mut Backplane, has_page: bool, cx: &mut Context<Backplane>) -
         if k == "PCB" { row = row.child(button(cx, &l, "update", Some("download"), "Update from schematic", "Bring the schematic's changes onto the board", "F8", false, "pcb:common.Control.updatePcbFromSchematic")).child(button(cx, &l, "refill", Some("zone"), "Refill zones", "", "B", false, "pcb:pcbnew.ZoneFiller.zoneFillAll")); } // i18n-ok: drawn through trs
         if k == "SCH" { row = row.child(button(cx, &l, "annotate", Some("tag"), "Annotate", "Number the parts that have no number yet", "", false, "sch:eeschema.EditorControl.annotate")).child(button(cx, &l, "fields", Some("table"), "Fields", "Every symbol's fields in one table", "", false, "sch:eeschema.EditorControl.editSymbolFields")); } // i18n-ok: drawn through trs
         if has_checks { row = row.child(button(cx, &l, "run-checks", Some("play"), "Run checks", "Run the design's rule checks", "", false, "ui:run-checks")); } // i18n-ok: drawn through trs
+        // what Studio has no button for: KiCad's own window has every menu
+        if runs_in("ui:popout", &k) { row = row.child(button(cx, &l, "kicad-menus", Some("external-link"), "All KiCad menus", "KiCad in its own window", "", false, "ui:popout")); } // i18n-ok: drawn through trs
     } else {
         // No viewer open yet (boot, plain chat, project home, detached viewer): offer the current thread/project's pages right here.
         let t = &app.data["thread"];
@@ -899,7 +907,7 @@ fn actions(cx: &mut Context<Backplane>, l: &Look, k: &str, part: bool) -> Div {
     let mut d = div().flex_none().px(px(12.)).pb(px(10.)).flex().flex_wrap().gap(px(6.));
     d = d.child(if sch { button(cx, l, "rot", Some("rotate-ccw"), "", "Rotate", "R", false, "sch:eeschema.InteractiveEdit.rotateCCW") } else { button(cx, l, "rot", Some("rotate-ccw"), "", "Rotate", "R", false, "pcb:pcbnew.InteractiveEdit.rotateCcw") }); // i18n-ok: drawn through trs
     if !sch && !part { d = d.child(button(cx, l, "flip", Some("flip"), "", "Flip to the other side", "F", false, "pcb:pcbnew.InteractiveEdit.flip")); } // i18n-ok: drawn through trs
-    d = d.child(if sch { button(cx, l, "lock", Some("lock"), "", "Lock or unlock", "L", false, "sch:eeschema.InteractiveEdit.toggleLock") } else { button(cx, l, "lock", Some("lock"), "", "Lock or unlock", "L", false, "pcb:pcbnew.EditorControl.toggleLock") }); // i18n-ok: drawn through trs
+    d = d.child(if sch { button(cx, l, "lock", Some("lock"), "", "Lock or unlock", "Ctrl+Shift+L", false, "sch:eeschema.InteractiveEdit.toggleLock") } else { button(cx, l, "lock", Some("lock"), "", "Lock or unlock", "L", false, "pcb:pcbnew.EditorControl.toggleLock") }); // i18n-ok: drawn through trs
     d = d.child(button(cx, l, "props", Some("sliders"), "Properties…", "KiCad's own window for it", "E", false, if sch { "sch:eeschema.InteractiveEdit.properties" } else { "pcb:pcbnew.InteractiveEdit.properties" })); // i18n-ok: drawn through trs
     if part { d = d.child(button(cx, l, "sheet", Some("file-text"), "", "Datasheet", "D", false, "k:common.Control.showDatasheet")); } // i18n-ok: drawn through trs
     d
@@ -1511,6 +1519,12 @@ mod tests {
             assert!(rows.windows(2).all(|w| w[0].0 != "-" || w[1].0 != "-"), "{k} {name}: two lines together");
         } }
         assert!(menus("PCB").iter().any(|m| m.0 == "Route") && !menus("SCH").iter().any(|m| m.0 == "Route"));
+    }
+    #[test] fn a_hotkey_shown_for_an_act_is_the_same_wherever_it_is_shown() {
+        // (a schematic's L places a label: its Lock button said L while the right-click menu said Ctrl+Shift+L)
+        let src = include_str!("shell.rs").split("mod tests").next().unwrap();
+        for r in ON_SELECTION.iter().filter(|r| r.2.contains("toggleLock")) { assert!(src.contains(&format!("\"Lock or unlock\", \"{}\", false, \"{}\"", r.1, r.2)), "{}", r.2); }
+        for k in ["PCB", "SCH"] { assert!(runs_in("ui:popout", k), "All KiCad menus is offered on {k}"); }
     }
     #[test] fn a_running_tool_lights_its_own_button_and_select_is_the_rest() {
         let on = |t: &str| SHELF_PCB.iter().filter(|x| !x.0.is_empty() && tool_on(x, t)).map(|x| x.1).collect::<Vec<_>>();

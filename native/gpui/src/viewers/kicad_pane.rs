@@ -858,6 +858,13 @@ pub fn handoff_holds(drawn_event: bool, drawn: bool, since_placed: std::time::Du
 
 /// The pane offers Try again under its message: KiCad's start failed (the hub has already retried a missed start window once).
 pub fn try_again(info: &Value) -> bool { info["state"] == "failed" && !lock_asked(info) }
+/// Studio opened KiCad on this page by itself and it did not start: the page goes back to Backplane's viewer, so the drawing is never covered
+/// by a failure nobody asked for. The person's own Edit keeps the pane, with what it offers, and so does another KiCad's lock (a question). Pure.
+pub fn back_to_viewer(studio: bool, why: ShowBy, info: &Value) -> bool { studio && why == ShowBy::Automatic && try_again(info) }
+/// Why KiCad did not start, for the line under the viewer (`back_to_viewer`). Pure.
+pub fn failed_words(info: &Value) -> String {
+    if no_kicad(info) { no_kicad_words(false) } else if no_windows(info) { crate::i18n::t("gpui.c.kicad.nowindows") } else { waiting_on(info, false, false).unwrap_or_default() }
+}
 /// The pane asks about another KiCad's lock (Open anyway / Cancel).
 pub fn lock_asked(info: &Value) -> bool { info["lock_ask"].is_object() }
 /// KiCad closed unexpectedly after it was ready: the pane's one button opens the editor again (a new KiCad).
@@ -3901,6 +3908,19 @@ mod tests {
         assert!(!warm.place(8, t + delay * 4), "restart gets its own delay");
         assert!(warm.place(8, t + delay * 5));
     }
+    #[test] fn a_start_nobody_asked_for_that_fails_gives_the_drawing_back() {
+        use ShowBy::{Automatic, Deliberate};
+        let none = json!({"state": "failed", "reason": "KiCad was not found: set its path in Settings > Editors"});
+        let bare = json!({"state": "failed", "reason": "KiCad has no windows of its own in the installed package"});
+        let slow = json!({"state": "failed", "reason": "no window in 60 s"});
+        for i in [&none, &bare, &slow] {
+            assert!(back_to_viewer(true, Automatic, i), "{i}");
+            assert!(!back_to_viewer(true, Deliberate, i) && !back_to_viewer(false, Automatic, i), "the person's Edit and Classic keep the pane: {i}");
+            assert!(!failed_words(i).is_empty(), "{i}");
+        }
+        assert_eq!(failed_words(&none), no_kicad_words(false)); assert!(failed_words(&slow).contains("no window in 60 s"));
+        for i in [json!({"state": "starting"}), json!({"state": "ready"}), json!({"state": "closed_unexpectedly"}), json!({"state": "failed", "lock_ask": {"file": "a", "holder": "b"}}), Value::Null] { assert!(!back_to_viewer(true, Automatic, &i), "{i}"); }
+    }
     #[test] fn an_early_edit_press_waits_for_the_viewer_then_edits() {
         use std::time::Duration;
         let p = |t, s| Some((t, Duration::from_secs(s)));
@@ -4240,11 +4260,20 @@ impl crate::Backplane {
                 if m { for p in self.kicad_panes() { p.update(cx, |p, cx| p.set_info(v.clone(), cx)); } }
                 // #1345: closed as idle while the person was away: coming back shows Backplane's viewer, never a pane on a KiCad that is gone
                 if idle_away { eprintln!("GPUI_LOG {}", json!({"kicad_idle_closed_away": prj, "by": "stopped"})); self.kicad_view(cx); }
+                else if m { self.kicad_auto_failed(cx); }
                 (true, m, prj)
             }
             None => (false, false, String::new()),
         };
         eprintln!("GPUI_LOG {}", json!({"kicad_info": digest, "gone": text.is_empty(), "state": v["state"], "mode": v["mode"], "pid": v["pid"], "active": v["active"], "frames": v["frames"].as_array().map_or(0, Vec::len), "dialogs": v["dialogs"], "project": v["project"], "root": v["root"], "has_pane": has_pane, "matched": matched, "pane_project": pane_proj}));
+    }
+    /// A start of KiCad that Studio asked for failed: the viewer comes back with the reason under it (`back_to_viewer`).
+    fn kicad_auto_failed(&mut self, cx: &mut Context<Self>) {
+        let Some(p) = self.screens.kicad.clone() else { return };
+        let (why, info) = { let p = p.read(cx); (p.why, p.info.clone()) };
+        if self.screens.kicad_window.is_some() || !back_to_viewer(self.screens.shell.on, why, &info) { return }
+        eprintln!("GPUI_LOG {}", json!({"kicad_attach": "failed", "automatic": true, "reason": info["reason"]}));
+        crate::screens::shell::gave_up(self, failed_words(&info), cx); self.kicad_view(cx);
     }
     /// Direct reply from an `editor.kicad.*` RPC: surface synchronous attach refusals on the pane and seed initial info if `KicadEditor` has not arrived yet.
     pub(crate) fn kicad_reply(&mut self, method: String, reply: Value, cx: &mut Context<Self>) {
@@ -4269,6 +4298,7 @@ impl crate::Backplane {
                 if let Some(p) = self.screens.kicad.clone() {
                     p.update(cx, |p, cx| p.set_info(json!({"state": "failed", "reason": why}), cx));
                 }
+                self.kicad_auto_failed(cx);
             }
             return;
         }

@@ -65,8 +65,8 @@ pub struct Local {
     pub editor_shell: bool, pub shell_was: Vec<String>,
     /// Studio or Classic was chosen in Settings: without that the app opens in Studio (`first_studio`)
     pub shell_said: bool,
-    /// Studio came by itself and the theme was never chosen: Workbench is put on once the hub has said that it is dark (`first_theme`)
-    #[serde(skip)] pub theme_waits: bool, // i18n-ok: serde
+    /// Studio came by itself and the theme was never chosen: Workbench is put on once the hub has said that it is dark (`first_theme`); kept in the file, for an app closed before that
+    pub theme_waits: bool,
     /// the splash screen when the app starts in Studio (screens/splash.rs)
     pub splash: bool,
     /// what the person changed about a theme in the Theme panel, by the theme's id (theme.rs)
@@ -275,6 +275,9 @@ mod tests {
         // a theme that was chosen stays, and so does one chosen before the hub was heard from
         let mut w = start(r#"{"theme":"warm"}"#); assert!(w.editor_shell && !w.first_theme(false)); assert_eq!(w.theme, "warm");
         let mut h = start("{}"); assert!(h.set("theme", "hub")); assert!(!h.first_theme(false)); assert_eq!(h.theme, "hub");
+        // closed before the hub was heard from: still asked at the next start, and only once
+        let mut again = start(&serde_json::to_string(&start("{}")).unwrap()); assert!(again.editor_shell && again.theme_waits && again.first_theme(false)); assert_eq!(again.theme, "cockpit");
+        let mut done = start(&serde_json::to_string(&again).unwrap()); assert!(!done.theme_waits && !done.first_theme(false)); assert_eq!(done.theme, "cockpit");
         // Studio that was on already is left as it is
         let s = start(r#"{"editor_shell":true,"theme":"night","shell_was":["dark"]}"#); assert_eq!((s.theme.as_str(), s.shell_was, s.theme_waits), ("night", vec!["dark".to_string()], false));
         let f = Local::fresh(); assert!(f.editor_shell); assert_eq!(f.theme, "cockpit");
