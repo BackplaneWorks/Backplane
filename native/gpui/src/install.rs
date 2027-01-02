@@ -152,8 +152,9 @@ pub fn hand_over(prefix: &Path, tag: &str, home: Option<&Path>) -> HandOver {
     /* i18n-ok: file names */ let started = std::fs::read_to_string(home.join("guard").join("launch.json")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
     let Some(builds) = started.as_ref().and_then(|v| v["builds"].as_str()).filter(|s| !s.is_empty()) else { return HandOver::Nothing };
     if !path_eq(Path::new(builds), prefix, cfg!(windows)) { return HandOver::Nothing }
-    if crate::launch::guard_running(home) { return HandOver::Ask }
-    if crate::appkeep::set_start_home(prefix, home).is_ok() { HandOver::AtStart } else { HandOver::Nothing }
+    // written for a running guard as well: it, and the request with it, may end before the build is proven (the PC restarts)
+    let kept = crate::appkeep::set_start_home(prefix, home).is_ok();
+    if crate::launch::guard_running(home) { HandOver::Ask } else if kept { HandOver::AtStart } else { HandOver::Nothing }
 }
 /// The home the app would open here, None when its hub is on another machine.
 #[cfg(windows)]
@@ -524,7 +525,9 @@ mod tests {
         to(&pre); assert_eq!(hand_over(&pre, "v0.16.0", Some(&home)), HandOver::AtStart);
         assert_eq!(crate::appkeep::start_home(&pre).as_deref(), Some(&*home));
         let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(home.join("guard/lock")).unwrap(); lock.lock().unwrap();
+        std::fs::remove_file(pre.join("app-update/start-home")).unwrap();
         assert_eq!(hand_over(&pre, "v0.16.0", Some(&home)), HandOver::Ask);
+        assert_eq!(crate::appkeep::start_home(&pre).as_deref(), Some(&*home), "a PC restarted before the build is proven finds it again");
         assert_eq!(crate::appkeep::current(&pre), "v0.15.0", "only a proven build becomes CURRENT");
         crate::appkeep::mark_bad(&pre, "v0.16.0", "x"); assert_eq!(hand_over(&pre, "v0.16.0", Some(&home)), HandOver::Nothing);
     }
