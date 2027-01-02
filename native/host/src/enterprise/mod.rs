@@ -8,6 +8,7 @@
 //! and are NEVER returned to any client (desktop, web, or mobile) and NEVER passed on a CLI arg.
 pub mod client;
 pub mod home;
+pub mod libraries;
 pub mod orders;
 pub mod policy;
 pub mod teams;
@@ -508,6 +509,8 @@ impl Enterprise {
                 if let Some(h) = sync_guard.0.take() {
                     policy::finish_initial_sync(&h);
                 }
+                // Also clean up a signed-out home after an interrupted logout.
+                libraries::tick(&e2).await;
                 let mut iv = tokio::time::interval(std::time::Duration::from_secs(300));
                 iv.tick().await;
                 loop {
@@ -517,10 +520,20 @@ impl Enterprise {
                     if read_secrets(&e2.home()).is_some() {
                         let _ = e2.refresh().await;
                     }
+                    libraries::tick(&e2).await;
                 }
             }
         });
         e
+    }
+
+    fn schedule_library_sync(self: &Arc<Self>) {
+        // Like the periodic refresh, keep background HTTP off in unit tests.
+        #[cfg(not(test))]
+        {
+            let ent = self.clone();
+            tokio::spawn(async move { libraries::tick(&ent).await });
+        }
     }
 
     fn home(&self) -> PathBuf { self.hub.cfg.home.clone() }
@@ -775,7 +788,7 @@ impl Enterprise {
     }
 
     /// Finish a PKCE browser sign-in from the loopback callback URL/query.
-    pub async fn finish(&self, callback_text: &str, attempt_id: &str) -> Result<String, String> {
+    pub async fn finish(self: &Arc<Self>, callback_text: &str, attempt_id: &str) -> Result<String, String> {
         let (code, state) = parse_callback(callback_text)?;
         let Some(a) = self.take_waiting(&state, attempt_id) else {
             return Err("This sign-in was not started here, already finished, or expired. Please start again.".into());
@@ -839,6 +852,7 @@ impl Enterprise {
         }
         let policy_sync = self.sync_policy_with(&a.base_url, &token, me_hints.as_ref()).await;
         if let Err((ACCOUNT_CHANGED, msg)) = policy_sync { return Err(msg) }
+        self.schedule_library_sync();
         self.publish_info().await;
         crate::net::enterprise_hub::sync_after_signin_with(&self.hub, &self.net_shared).await;
         let hub = self.hub.clone();
@@ -851,7 +865,7 @@ impl Enterprise {
     }
 
     /// Connect using a personal API token (fallback under "Advanced / Use API token").
-    pub async fn set_token(&self, raw_url: &str, raw_org: &str, raw_token: &str) -> Result<(), String> {
+    pub async fn set_token(self: &Arc<Self>, raw_url: &str, raw_org: &str, raw_token: &str) -> Result<(), String> {
         if crate::copy::on() {
             return Err("A hub on a copied log (BACKPLANE_COPY=1) cannot sign in.".into());
         }
@@ -880,6 +894,7 @@ impl Enterprise {
         }
         let policy_sync = self.sync_policy_with(&base_url, &token, Some(&me_hints)).await;
         if let Err((ACCOUNT_CHANGED, msg)) = policy_sync { return Err(msg) }
+        self.schedule_library_sync();
         self.publish_info().await;
         crate::net::enterprise_hub::sync_after_signin_with(&self.hub, &self.net_shared).await;
         let hub = self.hub.clone();
@@ -939,7 +954,7 @@ impl Enterprise {
     }
 
     /// Notify `Enterprise` after `enterprise_hub` wrote or removed `secrets/enterprise.json`.
-    pub async fn notify_external_change(&self) {
+    pub async fn notify_external_change(self: &Arc<Self>) {
         if read_secrets(&self.home()).is_some() {
             let pol = policy::state_for(&self.home());
             let (st, err) = match pol {
@@ -957,13 +972,14 @@ impl Enterprise {
             *self.health.lock().unwrap() = CachedHealth::default();
             self.attempts.lock().unwrap().clear();
         }
+        self.schedule_library_sync();
         self.publish_info().await;
         self.hub.push_all(&json!({"t": "enterprise"}));
     }
 
     /// Sign out: unlink desktop auto-link while credentials exist, revoke token remotely (best-effort),
     /// clear cached policy, and remove `<home>/secrets/enterprise.json`.
-    pub async fn sign_out(&self) -> Result<(), String> {
+    pub async fn sign_out(self: &Arc<Self>) -> Result<(), String> {
         self.attempts.lock().unwrap().clear();
         crate::net::enterprise_hub::sync_before_signout_with(&self.hub, &self.net_shared).await;
         if let Some(s) = read_secrets(&self.home()) {
@@ -977,6 +993,7 @@ impl Enterprise {
         policy::clear(&self.home());
         *self.health.lock().unwrap() = CachedHealth::default();
         self.attempts.lock().unwrap().clear();
+        self.schedule_library_sync();
         self.publish_info().await;
         self.hub.push_all(&json!({"t": "enterprise"}));
         Ok(())
