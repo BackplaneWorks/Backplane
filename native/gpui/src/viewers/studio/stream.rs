@@ -1,4 +1,4 @@
-//! Composite local renderer frames directly in GPUI on Windows and macOS.
+//! Composite local renderer frames directly in GPUI on Linux, Windows and macOS.
 //! This keeps input, clipping and layout in the same window as the editor. The controls round the picture are panel.rs and inspector.rs, what
 //! they are set to is state.rs.
 use super::*;
