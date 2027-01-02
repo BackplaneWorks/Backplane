@@ -612,7 +612,7 @@ fun SectionThread(r: DSecRow, indent: Int = 12, showProject: Boolean = false, fa
                                 val tone = if (r.kind == "wait") "wait" else if (r.wake.isNotEmpty()) "" else if (sectionId == "running") "run" else r.tone
                                 Icon(glyphIcon(glyph), r.tip.ifEmpty { null }, tint = glyphColor(tone), modifier = Modifier.size(18.dp).testTag("home.section.glyph.${r.id}"))
                             }
-                            r.unread -> Box(Modifier.size(9.dp).background(Kit.accent, CircleShape))
+                            r.unread -> Box(Modifier.size(9.dp).background(Kit.ok, CircleShape))
                             pill?.tone == PillTone.RUN -> Box(Modifier.size(9.dp).background(Kit.accent, CircleShape))
                             else -> Box(Modifier.size(9.dp).border(1.5.dp, Kit.faint, CircleShape))
                         }

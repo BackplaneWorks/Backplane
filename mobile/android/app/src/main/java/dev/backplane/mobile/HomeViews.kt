@@ -384,8 +384,9 @@ internal data class HomeAsk(val id: String, val thread: String, val kind: String
     }
 }
 
+private const val NEXT_ASK_MS = 900L
 /** Requests shown before "more": what runs then starts on the first screen. */
-private const val NEEDS_ROWS = 3
+private const val NEEDS_ROWS = 2
 
 @Composable
 private fun HomePage(
@@ -543,7 +544,8 @@ private fun KitFeed.inbox(sections: List<DSection>, door: HomeDoor, asks: FocusA
         if (s.kind == "note") { group { row("sec:${s.id}") { NoteSectionRow(s) } }; continue }
         val extra = if (s.id == "needs") asks.count else 0
         if (extra == 0 && s.rows.isEmpty() && !(s.fold && s.count > 0)) continue
-        var rows = s.rows
+        // a question is answered in words: an older hub calls it an approval as well
+        var rows = if (s.id != "needs") s.rows else s.rows.map { r -> if (requests[r.id]?.kind in listOf("question", "input") && r.label == "Approve") r.copy(label = "Input") else r }
         var hidden = 0
         if (s.id == "needs") {
             // the title says what this list is; the hub's one thing to do with all of it stands at its foot
@@ -581,9 +583,12 @@ private fun HomeNeedCard(r: DSecRow, ask: HomeAsk, door: HomeDoor, answer: suspe
     val scope = rememberCoroutineScope()
     var sending by remember(ask.id) { mutableStateOf<Boolean?>(null) }
     var problem by remember(ask.id) { mutableStateOf("") }
+    // an answered request makes room for the next one under the same finger: its answers wait a moment, so a second tap does not allow something unread
+    var ready by remember(ask.id) { mutableStateOf(false) }
+    LaunchedEffect(ask.id) { delay(NEXT_ASK_MS); ready = true }
     val hidden = DataClient.streamer
     fun send(allow: Boolean) {
-        if (sending != null) return
+        if (sending != null || !ready) return
         sending = allow; problem = ""
         scope.launch { try { answer(ask, allow) } catch (c: kotlinx.coroutines.CancellationException) { throw c } catch (e: Exception) { problem = e.message ?: Msg.android_hub_refused } finally { sending = null } }
     }
@@ -604,7 +609,7 @@ private fun HomeNeedCard(r: DSecRow, ask: HomeAsk, door: HomeDoor, answer: suspe
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Kit.accent); Spacer(Modifier.width(10.dp))
                 Text(if (way) Msg.surface_allowing else Msg.surface_denying, color = Kit.dim, fontFamily = BpUi, fontSize = 14.sp)
             } else Row(horizontalArrangement = Arrangement.spacedBy(Kit.small)) {
-                val online = DataClient.conn == DataClient.Conn.ONLINE
+                val online = DataClient.conn == DataClient.Conn.ONLINE && ready
                 // words that are hidden cannot be agreed to
                 val one = ask.oneTap && !hidden
                 if (one) KitButton(Msg.approval_allow, KitKey.Fill, Modifier.weight(1f).testTag("home.need.allow"), online) { send(true) }
