@@ -232,6 +232,7 @@ struct DataHubView: View {
 struct DataHubBanner: View {
     let client: DataClient
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if !client.notice.text.isEmpty {
@@ -245,7 +246,7 @@ struct DataHubBanner: View {
                     Text(Tr.t(client.notice.text))
                         .font(Kit.TypeRole.detail.weight(.medium))
                         .foregroundStyle(Kit.ink)
-                        .lineLimit(2)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                         .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                     Image(systemName: "chevron.right")
@@ -470,6 +471,7 @@ struct DataStarBanner: View {
 struct DataMigrationBanner: View {
     let client: DataClient
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         if let c = client.migration.card {
@@ -480,7 +482,8 @@ struct DataMigrationBanner: View {
                         Text(Tr.t(c.title))
                             .font(Kit.TypeRole.detail.weight(.semibold))
                             .foregroundStyle(Kit.ink)
-                            .lineLimit(1)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                            .multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
                         Image(systemName: "chevron.right")
                             .font(.footnote.weight(.semibold))
@@ -492,7 +495,7 @@ struct DataMigrationBanner: View {
                         Text(Tr.t(l))
                             .dmono(11)
                             .foregroundStyle(Kit.secondary)
-                            .lineLimit(1)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
                     }
                 }
                 .padding(.horizontal, Kit.Space.gutter)
