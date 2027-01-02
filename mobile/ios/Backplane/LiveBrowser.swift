@@ -188,6 +188,7 @@ struct DataBrowserTab: View {
     @State private var retry = 0
     @FocusState private var editing: Bool
     @Environment(\.scenePhase) private var scene
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var review = false
     private var control: Bool { page.open && client.conn == .online }
     private var ask: DAsk? { client.entries[thread.id]?.last { $0.ask?.isOpen == true && $0.ask?.kind == "browser" }?.ask }
@@ -195,36 +196,43 @@ struct DataBrowserTab: View {
     private func press(_ key: String) { send("press", ["key": key]) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            if let ask {
-                Label(streamed(ask.question), systemImage: "person.crop.circle.badge.clock")
-                    .font(.footnote).lineLimit(2).padding(.horizontal, 12).padding(.bottom, 8)
-            }
-            if !page.error.isEmpty { Text(Tr.t(page.error)).font(.caption).foregroundStyle(BackplaneDesign.bad).padding(6) }
-            GeometryReader { geo in
-                ZStack {
-                    BackplaneDesign.view
-                    if let frame = page.frame, !page.unavailable {
-                        BrowserSurface(frame: frame, enabled: control, send: send)
-                    } else if client.conn != .online || page.unavailable {
-                        VStack(spacing: 12) {
-                            Image(systemName: "wifi.exclamationmark").font(.title)
-                            Text(Tr.k(client.conn == .online ? "web.browser.unavailable" : "web.browser.interrupted")).multilineTextAlignment(.center)
-                            if client.conn == .online { Button(Tr.t("Retry")) { retry += 1 } }
-                        }.foregroundStyle(.secondary).padding()
-                    } else { ProgressView(Tr.k("web.browser.loading")) }
-                // The hub gives the page its own size back with the hand-back: each takeover fits it to this phone again.
-                }.task(id: "\(control && page.driving)-\(geo.size)") {
-                    guard control, page.driving, geo.size.width >= 64, geo.size.height >= 64 else { return }
-                    try? await Task.sleep(for: .milliseconds(180))
-                    if !Task.isCancelled { send("viewport", ["width": Int(geo.size.width), "height": Int(geo.size.height), "mobile": true]) }
+        GeometryReader { bounds in
+            // Keep one address field mounted across resizing and keyboard changes.
+            let inline = bounds.size.width >= 600 && control && !typing && !typeSize.isAccessibilitySize
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    header
+                    if inline { controls.fixedSize(horizontal: true, vertical: false) }
                 }
+                if ask != nil || !page.error.isEmpty {
+                    ViewThatFits(in: .vertical) {
+                        notices.fixedSize(horizontal: false, vertical: true)
+                        ScrollView { notices }
+                    }.frame(maxHeight: bounds.size.height * 0.2)
+                }
+                GeometryReader { geo in
+                    ZStack {
+                        BackplaneDesign.view
+                        if let frame = page.frame, !page.unavailable {
+                            BrowserSurface(frame: frame, enabled: control, send: send)
+                        } else if client.conn != .online || page.unavailable {
+                            VStack(spacing: 12) {
+                                Image(systemName: "wifi.exclamationmark").font(.title)
+                                Text(Tr.k(client.conn == .online ? "web.browser.unavailable" : "web.browser.interrupted")).multilineTextAlignment(.center)
+                                if client.conn == .online { Button { retry += 1 } label: { Text(Tr.t("Retry")).frame(minWidth: 44, minHeight: 44) } }
+                            }.foregroundStyle(.secondary).padding()
+                        } else { ProgressView(Tr.k("web.browser.loading")) }
+                    // The hub gives the page its own size back with the hand-back: each takeover fits it to this phone again.
+                    }.task(id: "\(control && page.driving)-\(geo.size)") {
+                        guard control, page.driving, geo.size.width >= 64, geo.size.height >= 64 else { return }
+                        try? await Task.sleep(for: .milliseconds(180))
+                        if !Task.isCancelled { send("viewport", ["width": Int(geo.size.width), "height": Int(geo.size.height), "mobile": true]) }
+                    }
+                }
+                if !inline { controls }
             }
-            Divider()
-            controls
         }
-        .background(BackplaneDesign.panel)
+        .background(Kit.card)
         .task(id: "\(thread.id)|\(client.usingKey)|\(client.conn)|\(scene == .background)|\(retry)") {
             if scene != .background { await page.watch(client, thread: thread.id, show: true) }
         }
@@ -240,6 +248,18 @@ struct DataBrowserTab: View {
         .onChange(of: editing) { _, active in if active { typing = false } else { address = page.url } }
     }
 
+    private var notices: some View {
+        VStack(spacing: 4) {
+            if let ask {
+                Label(streamed(ask.question), systemImage: "person.crop.circle.badge.clock")
+                    .font(.footnote)
+            }
+            if !page.error.isEmpty {
+                Text(Tr.t(page.error)).font(.caption).foregroundStyle(Kit.bad)
+            }
+        }.padding(.horizontal, 12).padding(.bottom, 6)
+    }
+
     private var header: some View {
         HStack(spacing: 8) {
             if let close { icon("xmark", "Close", "close", close) }
@@ -247,13 +267,14 @@ struct DataBrowserTab: View {
                 TextField(Tr.t("Address"), text: $address)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.go)
                     .focused($editing).onSubmit(navigate).accessibilityIdentifier("data.browser.url")
-                    .font(.subheadline).padding(10).dbox()
+                    .font(.subheadline).padding(.horizontal, 12).frame(minHeight: 44)
+                    .background(Kit.well, in: Capsule())
             } else {
                 Text(streamed(page.url.isEmpty ? Tr.t("Browser") : page.url)).font(.subheadline).lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(10).dbox().textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).frame(minHeight: 44).background(Kit.well, in: Capsule()).textSelection(.enabled)
             }
             if editing {
-                Button(Tr.t("Go"), action: navigate).accessibilityIdentifier("data.browser.go")
+                Button(action: navigate) { Text(Tr.t("Go")).frame(minWidth: 44, minHeight: 44) }.accessibilityIdentifier("data.browser.go")
             } else if page.drive == "teach" {
                 Text(Tr.t("Recording")).font(.caption)
             } else if ask != nil {
@@ -261,17 +282,17 @@ struct DataBrowserTab: View {
                     typing = false; review = true
                 } label: {
                     Text(Tr.k("teach.choice.continue"))
-                        .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.8)
-                        .padding(.horizontal, 12).frame(height: 40)
+                        .font(.subheadline.weight(.semibold))
+                        .padding(.horizontal, 8).frame(minWidth: 44, minHeight: 44)
                 }
-                .buttonStyle(.borderedProminent).controlSize(.mini)
+                .buttonStyle(.plain).foregroundStyle(Kit.accent)
                 .disabled(!control)
                 .accessibilityIdentifier("data.browser.answer")
             } else if page.ready {
                 Text(Tr.k(page.driving ? "secret.you" : "model.col.agent")).font(.footnote).foregroundStyle(.secondary)
                     .padding(.horizontal, 6).accessibilityIdentifier("data.browser.driver")
             }
-        }.padding(.horizontal, 8).frame(minHeight: 54)
+        }.padding(.horizontal, 8).frame(minHeight: 48)
     }
 
     private func pauseLabel(_ choice: DOption) -> String {
@@ -290,19 +311,35 @@ struct DataBrowserTab: View {
     }
 
     private func icon(_ symbol: String, _ label: String, _ id: String, _ action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: symbol).frame(width: 44, height: 44).contentShape(Rectangle()) }
-            .accessibilityLabel(Tr.t(label)).accessibilityIdentifier("data.browser." + id)
+        KitIconButton(symbol: symbol, label: Tr.t(label), tint: Kit.accent, action: action)
+            .accessibilityIdentifier("data.browser." + id)
+    }
+
+    private func keyName(_ key: String) -> String {
+        switch key {
+        case "Tab": Tr.k("native.key.tab")
+        case "ArrowLeft": Tr.k("native.key.left")
+        case "ArrowRight": Tr.k("native.key.right")
+        case "ArrowUp": Tr.k("native.key.up")
+        case "ArrowDown": Tr.k("native.key.down")
+        case "Backspace": Tr.t("Delete")
+        case "Enter": Tr.k("native.key.enter")
+        default: key
+        }
     }
 
     @ViewBuilder private var controls: some View {
         if typing {
             HStack(spacing: 0) {
-                BrowserKeys(send: { send("type", ["text": $0]) }, press: press).frame(width: 42, height: 44)
+                BrowserKeys(send: { send("type", ["text": $0]) }, press: press).frame(width: 44, height: 44)
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 0) {
                         ForEach(BrowserInput.keyButtons.indices, id: \.self) { i in
                             let b = BrowserInput.keyButtons[i]
-                            Button(b.0) { press(b.1) }.frame(width: 42, height: 44).accessibilityIdentifier("data.browser.key." + b.1)
+                            Button { press(b.1) } label: {
+                                Text(b.0).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                            }
+                            .accessibilityLabel(keyName(b.1)).accessibilityIdentifier("data.browser.key." + b.1)
                         }
                     }
                 }
@@ -313,11 +350,11 @@ struct DataBrowserTab: View {
                 icon("chevron.left", "Back", "back") { send("toolbar", ["command": "back"]) }
                 icon("chevron.right", "Forward", "forward") { send("toolbar", ["command": "forward"]) }
                 icon("arrow.clockwise", "Reload", "reload") { send("toolbar", ["command": "reload"]) }
-                Spacer()
+                Spacer(minLength: 4)
                 PasteButton(payloadType: String.self) { if let text = $0.first { send("type", ["text": text]) } }
-                    .labelStyle(.iconOnly).accessibilityIdentifier("data.browser.paste")
+                    .labelStyle(.iconOnly).controlSize(.large).frame(minWidth: 44, minHeight: 44).accessibilityIdentifier("data.browser.paste")
                 icon("keyboard", "Keyboard", "keyboard") { editing = false; typing = true }
-            }.padding(.horizontal, 10).frame(minHeight: 50)
+            }.padding(.horizontal, 8).frame(maxWidth: 560, minHeight: 44)
         } else {
             Label(Tr.k(page.drive == "teach" ? "gpui.browser.recording" : "web.browser.agent"), systemImage: "globe")
                 .font(.footnote).foregroundStyle(.secondary).padding(12)

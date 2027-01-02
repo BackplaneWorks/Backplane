@@ -8,8 +8,23 @@ import UIKit
 private struct TermState: View {
     let state: String
     var body: some View {
-        Text(Tr.t(state)).dmono(11).lineLimit(1)
-            .foregroundStyle(TermCard.live(state) ? BackplaneDesign.ok : state.hasPrefix("exited 0") ? BackplaneDesign.dim : state.hasPrefix("exited") || state == "failed to start" ? BackplaneDesign.bad : BackplaneDesign.dim)
+        let phase: KitStatus = TermCard.live(state) ? .running
+            : state.hasPrefix("exited 0") ? .done
+            : state.hasPrefix("exited") || state == "failed to start" ? .failed : .idle
+        KitStatusLabel(status: phase, word: Tr.t(state))
+    }
+}
+
+private struct TermStopButton: View {
+    let busy: Bool
+    let stop: () -> Void
+    var body: some View {
+        Button(role: .destructive, action: stop) {
+            Image(systemName: "stop.circle.fill").font(.title2)
+                .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).foregroundStyle(Kit.bad)
+        .disabled(busy).accessibilityLabel(Tr.t("Stop"))
     }
 }
 
@@ -47,23 +62,31 @@ struct DataTermCard: View {
         let screen = client.terms.screen(info.key, cols: info.cols, rows: info.rows)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Image(systemName: "terminal").font(.system(size: 12)).foregroundStyle(BackplaneDesign.dim)
-                Text(info.title.isEmpty ? Tr.t("Terminal") : info.title).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: 4)
-                if screen.missing { Text(Tr.t("gone")).dmono(11).foregroundStyle(BackplaneDesign.dim).fixedSize() } else { TermState(state: screen.state).fixedSize().accessibilityIdentifier("term.card.state") }
+                Image(systemName: "terminal").foregroundStyle(Kit.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(info.title.isEmpty ? Tr.t("Terminal") : info.title)
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(Kit.ink)
+                    if screen.missing {
+                        Text(Tr.t("gone")).font(.caption).foregroundStyle(Kit.secondary)
+                    } else {
+                        TermState(state: screen.state).accessibilityIdentifier("term.card.state")
+                    }
+                }.padding(.vertical, 5)
+                Spacer(minLength: 0)
                 if screen.live {
-                    Button { client.terms.stop(info.key) } label: { Text(Tr.t("Stop")).dmono(11, bold: true).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 10).frame(minHeight: 32).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1)).contentShape(Rectangle()) }
-                        .buttonStyle(.plain).fixedSize().disabled(screen.stop.busy).accessibilityIdentifier("term.card.stop")
+                    TermStopButton(busy: screen.stop.busy) { client.terms.stop(info.key) }
+                        .accessibilityIdentifier("term.card.stop")
                 }
-            }.padding(.horizontal, 10).frame(minHeight: 40).background(BackplaneDesign.raised)
+            }.padding(.leading, 12).padding(.trailing, 4).frame(minHeight: 44).background(Kit.card)
             if screen.live, !screen.stop.problem.isEmpty {
-                Text(Tr.t(screen.stop.problem)).dmono(11).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 10)
+                Text(Tr.t(screen.stop.problem)).dmono(11).foregroundStyle(Kit.bad).padding(.horizontal, 10)
             }
             StreamerCover { TermCardSurface(screen: screen, rev: screen.rev).accessibilityIdentifier("term.card.screen") }
         }
-        .clipShape(RoundedRectangle(cornerRadius: DRadius.card)).overlay(RoundedRectangle(cornerRadius: DRadius.card).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: Kit.Corner.card))
         .contentShape(Rectangle())
         .onTapGesture { client.terms.open(info.key, title: info.title) }
+        .accessibilityAction { client.terms.open(info.key, title: info.title) }
         .modifier(TermVisible(seen: $seen, key: info.key, terms: client.terms, cols: info.cols, rows: info.rows))
         .padding(.vertical, 4).accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.term")
     }
@@ -170,18 +193,22 @@ struct TermFullView: View {
         let terms = client.terms
         let screen = terms.screen(route.key)
         VStack(spacing: 0) {
-            HStack(spacing: 4) {
-                if !embedded { Button { terms.closeMachine(route.key); dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44).foregroundStyle(BackplaneDesign.dim).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("term.close") }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(terms.machineLinks[route.key] != nil ? route.title : screen.title.isEmpty ? (route.title.isEmpty ? Tr.t("Terminal") : route.title) : screen.title).dmono(13, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1).truncationMode(.tail)
-                    TermState(state: terms.machineLinks[route.key] != nil
-                        ? (client.conn != .online || screen.missing ? "Disconnected" : screen.live ? "Connected" : screen.state.isEmpty ? "Connecting" : "Disconnected · " + Tr.t(screen.state))
-                        : (screen.missing ? "gone" : screen.state)).accessibilityIdentifier("term.state")
+            HStack(spacing: 0) {
+                if !embedded { Button { terms.closeMachine(route.key); dismiss() } label: { Image(systemName: "xmark").frame(width: 44, height: 44).foregroundStyle(Kit.secondary).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Close")).accessibilityIdentifier("term.close") }
+                ScrollView(.horizontal, showsIndicators: false) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(terms.machineLinks[route.key] != nil ? route.title : screen.title.isEmpty ? (route.title.isEmpty ? Tr.t("Terminal") : route.title) : screen.title).font(.subheadline.weight(.semibold)).foregroundStyle(Kit.ink)
+                        TermState(state: terms.machineLinks[route.key] != nil
+                            ? (client.conn != .online || screen.missing ? "Disconnected" : screen.live ? "Connected" : screen.state.isEmpty ? "Connecting" : "Disconnected · " + Tr.t(screen.state))
+                            : (screen.missing ? "gone" : screen.state)).accessibilityIdentifier("term.state")
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                .layoutPriority(1)
-                if scroll > 0 { Button { handle.surface?.scrollToBottom() } label: { Image(systemName: "arrow.down.to.line").frame(width: 40, height: 44).foregroundStyle(BackplaneDesign.accent).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Jump to the end")).accessibilityIdentifier("term.bottom") }
-                Button { handle.surface?.pasteFromButton() } label: { Image(systemName: "doc.on.clipboard").frame(width: 40, height: 44).foregroundStyle(BackplaneDesign.dim).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Paste")).accessibilityIdentifier("term.paste")
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, embedded ? 8 : 0)
+                if scroll > 0 { Button { handle.surface?.scrollToBottom() } label: { Image(systemName: "arrow.down.to.line").frame(width: 44, height: 44).foregroundStyle(BackplaneDesign.accent).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Jump to the end")).accessibilityIdentifier("term.bottom") }
+                Button { handle.surface?.pasteFromButton() } label: { Image(systemName: "doc.on.clipboard").frame(width: 44, height: 44).foregroundStyle(Kit.secondary).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.t("Paste")).accessibilityIdentifier("term.paste")
                 if let link = terms.machineLinks[route.key], client.conn == .online, !reconnecting, screen.missing || (!screen.state.isEmpty && !screen.live) {
                     Button {
                         reconnecting = true
@@ -189,16 +216,20 @@ struct TermFullView: View {
                             defer { reconnecting = false }
                             do { try await terms.openMachine(link, name: route.title, replacing: route.key) } catch { terms.notice = error.localizedDescription }
                         }
-                    } label: { Text(Tr.k("ios.reconnect")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.accent).padding(.horizontal, 8).frame(minHeight: 36).contentShape(Rectangle()) }.buttonStyle(.plain).fixedSize().accessibilityLabel(Tr.k("ios.reconnect"))
+                    } label: {
+                        Image(systemName: "arrow.clockwise").frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.accessibilityLabel(Tr.k("ios.reconnect"))
                 }
                 Button {
                     selection = screen.vt.lines(scroll).map { $0.runs.map(\.text).joined() }.joined(separator: "\n")
                     selecting = true
-                } label: { Image(systemName: "selection.pin.in.out").frame(width: 40, height: 44).foregroundStyle(BackplaneDesign.dim).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.k("native.text.select.action"))
-                if screen.live { Button { terms.stop(route.key) } label: { Text(Tr.t("Stop")).dmono(12, bold: true).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 10).frame(minHeight: 36).overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1)).contentShape(Rectangle()) }.buttonStyle(.plain).fixedSize().disabled(screen.stop.busy).accessibilityIdentifier("term.stop") }
-            }.padding(.horizontal, 6).frame(minHeight: 48).background(BackplaneDesign.panel)
+                } label: { Image(systemName: "selection.pin.in.out").frame(width: 44, height: 44).foregroundStyle(Kit.secondary).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.k("native.text.select.action"))
+                if screen.live {
+                    TermStopButton(busy: screen.stop.busy) { terms.stop(route.key) }.accessibilityIdentifier("term.stop")
+                }
+            }.padding(.horizontal, 4).frame(minHeight: 44).background(BackplaneDesign.panel)
             if screen.live, !screen.stop.problem.isEmpty {
-                Text(Tr.t(screen.stop.problem)).dmono(11).foregroundStyle(BackplaneDesign.bad).padding(.horizontal, 10)
+                Text(Tr.t(screen.stop.problem)).dmono(11).foregroundStyle(Kit.bad).padding(.horizontal, 10)
             }
             // what Run in terminal could not do here
             if !terms.notice.isEmpty { Text(Tr.t(terms.notice)).dmono(11).foregroundStyle(BackplaneDesign.warn).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4).background(BackplaneDesign.panel).accessibilityIdentifier("term.notice") }
@@ -239,43 +270,57 @@ struct DataTermsView: View {
         }
     }
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Button { Task { creating = true; defer { creating = false }
-                    do { let k = try await client.terms.newShell(project: project, cols: 80, rows: 24); error = ""; client.terms.open(k, title: Tr.t("Shell")); await load() }
-                    catch { self.error = error.localizedDescription } } } label: { Text(Tr.t("New shell")) }
-                    .buttonStyle(DButton(primary: true)).disabled(creating).accessibilityIdentifier("terms.new")
-                Spacer(minLength: 0)
-            }.padding(10)
-            if !error.isEmpty { Text(Tr.t(error)).dmono(12).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10) }
-            DLine()
-            if !listing.problem.isEmpty {
+        List {
+            Button {
+                Task {
+                    creating = true
+                    defer { creating = false }
+                    do {
+                        let key = try await client.terms.newShell(project: project, cols: 80, rows: 24)
+                        error = ""
+                        client.terms.open(key, title: Tr.t("Shell"))
+                        await load()
+                    } catch { self.error = error.localizedDescription }
+                }
+            } label: {
                 HStack {
-                    Text(Tr.t(listing.problem)).dmono(12).foregroundStyle(BackplaneDesign.bad)
-                    Button(Tr.t("Retry")) { Task { await load() } }.buttonStyle(DButton(compact: true))
-                }.padding(10)
+                    Label(Tr.t("New shell"), systemImage: "plus.circle.fill")
+                        .font(.body.weight(.semibold)).foregroundStyle(Kit.accent)
+                    Spacer()
+                    if creating { ProgressView() }
+                }.frame(minHeight: 44).contentShape(Rectangle())
+            }.disabled(creating).kitListRow().accessibilityIdentifier("terms.new")
+            if !error.isEmpty { Text(Tr.t(error)).foregroundStyle(Kit.bad) }
+            if !listing.problem.isEmpty {
+                VStack(alignment: .leading) {
+                    Text(Tr.t(listing.problem)).foregroundStyle(Kit.bad)
+                    Button { Task { await load() } } label: { Text(Tr.t("Retry")).frame(minWidth: 44, minHeight: 44) }
+                }
+            } else if rows.isEmpty {
+                if listing.loaded {
+                    ContentUnavailableView(Tr.t("No terminals."), systemImage: "terminal")
+                } else {
+                    ProgressView(Tr.t("Loading…")).frame(maxWidth: .infinity)
+                }
             }
-            if rows.isEmpty {
-                if listing.problem.isEmpty { Text(Tr.t(listing.loaded ? "No terminals." : "Loading…")).dmono(12).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading).padding(14) }
-                Spacer(minLength: 0)
-            } else {
-                List {
-                    ForEach(rows) { r in
-                        Button { client.terms.open(r.key, title: r.title) } label: {
-                            HStack(spacing: 8) {
-                                Image(systemName: "terminal").font(.system(size: 12)).foregroundStyle(BackplaneDesign.dim)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(r.title.isEmpty ? Tr.t("Terminal") : r.title).dmono(13, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1)
-                                    HStack(spacing: 8) { TermState(state: r.state); Text(Tr.t(r.kind)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
-                                }
-                                Spacer(minLength: 0)
-                            }.padding(.horizontal, 12).frame(minHeight: 50).contentShape(Rectangle())
-                        }.buttonStyle(.plain).dataRow().accessibilityIdentifier("terms.row")
-                    }
-                }.modifier(BackplaneListSurface())
+            ForEach(rows) { r in
+                Button { client.terms.open(r.key, title: r.title) } label: {
+                    HStack(spacing: 12) {
+                        Image(systemName: "terminal").foregroundStyle(Kit.secondary)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(r.title.isEmpty ? Tr.t("Terminal") : r.title).font(.body.weight(.medium))
+                            ViewThatFits(in: .horizontal) {
+                                HStack { TermState(state: r.state); Text(Tr.t(r.kind)) }
+                                VStack(alignment: .leading) { TermState(state: r.state); Text(Tr.t(r.kind)) }
+                            }.font(.caption).foregroundStyle(BackplaneDesign.secondaryText)
+                        }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).kitListRow().accessibilityIdentifier("terms.row")
             }
         }
-        .background(BackplaneDesign.panel)
+        .kitList()
         .dataBar(Tr.t("Terminals"))
         .task(id: client.conn == .online) { await load() }
         .refreshable { await load() }

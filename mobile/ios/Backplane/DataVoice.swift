@@ -690,46 +690,37 @@ struct DPageRows: View {
     private var advRows: [DVoiceRow] { rows.filter { $0.adv } }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: Kit.Space.large) {
             if !plainRows.isEmpty {
                 DSettingsCard(title.isEmpty ? nil : title) {
                     ForEach(Array(plainRows.enumerated()), id: \.element.id) { idx, r in
                         rowView(r)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, r.head ? 8 : 11)
+                            .padding(.horizontal, SettingsMetric.side)
+                            .padding(.vertical, r.head ? Kit.Space.small : Kit.Space.medium)
                         if idx < plainRows.count - 1 && !r.head && !plainRows[idx + 1].head {
-                            DLine()
+                            SettingsLine()
                         }
                     }
                 }
-                .overlay(
-                    RoundedRectangle(cornerRadius: DRadius.card)
-                        .strokeBorder(highlighted ? BackplaneDesign.accent : Color.clear, lineWidth: 1.5)
-                )
+                .overlay { if highlighted { RoundedRectangle(cornerRadius: Kit.Corner.card, style: .continuous).strokeBorder(Kit.accent, lineWidth: 2).allowsHitTesting(false) } }
             } else if rows.isEmpty, !empty.isEmpty {
                 DSettingsCard(title.isEmpty ? nil : title) {
                     Text(empty)
-                        .dmono(12)
-                        .foregroundStyle(BackplaneDesign.dim)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
+                        .font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).settingsRow()
                 }
             }
             if !advRows.isEmpty {
                 DSettingsAdvancedCard(title: Tr.k("mobile.settings.advanced"), count: advRows.count, id: idPrefix + ".adv", isOpen: $advOpen) {
                     ForEach(Array(advRows.enumerated()), id: \.element.id) { idx, r in
                         rowView(r)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, r.head ? 8 : 11)
+                            .padding(.horizontal, SettingsMetric.side)
+                            .padding(.vertical, r.head ? Kit.Space.small : Kit.Space.medium)
                         if idx < advRows.count - 1 && !r.head && !advRows[idx + 1].head {
-                            DLine()
+                            SettingsLine()
                         }
                     }
                 }
-                .overlay(
-                    RoundedRectangle(cornerRadius: DRadius.card)
-                        .strokeBorder(autoOpenAdv ? BackplaneDesign.accent : Color.clear, lineWidth: 1.5)
-                )
+                .overlay { if autoOpenAdv { RoundedRectangle(cornerRadius: Kit.Corner.card, style: .continuous).strokeBorder(Kit.accent, lineWidth: 2).allowsHitTesting(false) } }
                 .id(advAnchorId ?? "\(idPrefix).adv")
             }
         }
@@ -765,7 +756,6 @@ struct DPageRows: View {
 /// One of those rows: its label, note (in its tone), what a press said, a code, its fields and its buttons. `compact`: smaller buttons, for a row
 /// drawn inside a card (Settings > MCP servers).
 struct DPageRowView: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showFullNote = false
     let row: DVoiceRow
     let idPrefix: String
@@ -791,6 +781,14 @@ struct DPageRowView: View {
         return (onB, offB, extras)
     }
 
+    /// The values of one setting (`key=value`), one of them on. Other presses stay buttons: there `on` marks the one to take, not the one that is set.
+    private var choice: [(label: String, action: String, value: String, on: Bool)]? {
+        guard row.fields.isEmpty, row.machine == nil, row.buttons.count >= 2, row.buttons.filter({ $0.on }).count == 1,
+              let first = row.buttons.first, first.action == "setting", let key = first.value.split(separator: "=").first,
+              row.buttons.allSatisfy({ $0.action == first.action && $0.value.hasPrefix(key + "=") && pendingLabel($0.action, $0.value) == nil }) else { return nil }
+        return row.buttons
+    }
+
     private var parsedNote: SettingsCopy.ConciseNote {
         guard !note.isEmpty else { return SettingsCopy.ConciseNote(summary: "", detail: nil) }
         let text = DVoiceRow.noteText(note)
@@ -805,8 +803,8 @@ struct DPageRowView: View {
         if parsedNote.detail != nil {
             Button { showFullNote.toggle() } label: {
                 Image(systemName: showFullNote ? "chevron.up.circle" : "info.circle")
-                    .font(.system(size: 14))
-                    .foregroundStyle(BackplaneDesign.faint)
+                    .font(Kit.TypeRole.row).foregroundStyle(Kit.accent)
+                    .frame(width: Kit.touch, height: Kit.touch).contentShape(Rectangle()).padding(.vertical, -Kit.Space.medium)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(Tr.k("mobile.plan.details"))
@@ -816,10 +814,10 @@ struct DPageRowView: View {
     @ViewBuilder
     private func conciseNoteView() -> some View {
         let parsed = parsedNote
-        let toneColor = noteTone == "bad" ? BackplaneDesign.bad : noteTone == "warn" ? BackplaneDesign.warn : noteTone == "ok" ? BackplaneDesign.ok : BackplaneDesign.dim
+        let toneColor = noteTone == "bad" ? Kit.bad : noteTone == "warn" ? Kit.warn : noteTone == "ok" ? Kit.good : Kit.secondary
         if !parsed.summary.isEmpty {
             Text(showFullNote ? (parsed.detail ?? parsed.summary) : parsed.summary)
-                .dui(12)
+                .font(Kit.TypeRole.meta)
                 .foregroundStyle(toneColor)
                 .fixedSize(horizontal: false, vertical: true)
         }
@@ -828,16 +826,16 @@ struct DPageRowView: View {
     var body: some View {
         let r = row
         // a section header (the hub's `head`): its label alone, as the page's own heading
-        if r.head { DHeading(text: Tr.t(r.label)).padding(.top, 4).accessibilityIdentifier(idPrefix + ".head") }
+        if r.head { Text(Tr.t(r.label)).font(Kit.TypeRole.detail.weight(.semibold)).foregroundStyle(Kit.secondary).padding(.top, Kit.Space.small).accessibilityAddTraits(.isHeader).accessibilityIdentifier(idPrefix + ".head") }
         else if r.intro && r.buttons.isEmpty && r.fields.isEmpty {
             let txt = Tr.t(r.label)
             let isMachine = txt.contains(":")
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: 6) {
                     if isMachine {
-                        Text(txt.replacingOccurrences(of: ": ", with: " · ")).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.text)
+                        Text(txt.replacingOccurrences(of: ": ", with: " · ")).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink)
                     } else {
-                        Text(txt.uppercased()).dmono(11, bold: true).foregroundStyle(BackplaneDesign.faint)
+                        Text(txt).font(Kit.TypeRole.detail.weight(.semibold)).foregroundStyle(Kit.secondary).accessibilityAddTraits(.isHeader)
                     }
                     Spacer(minLength: 4)
                     infoButton
@@ -852,31 +850,19 @@ struct DPageRowView: View {
             )
             let labelCol = VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .center, spacing: 6) {
-                    Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)
+                    Text(Tr.t(r.label)).font(Kit.TypeRole.row).foregroundStyle(Kit.ink).fixedSize(horizontal: false, vertical: true)
                     infoButton
                 }
                 if !note.isEmpty { conciseNoteView() }
             }
             VStack(alignment: .leading, spacing: 8) {
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 8) {
-                        labelCol
-                        Toggle("", isOn: binding).labelsHidden().tint(BackplaneDesign.accent)
-                            .accessibilityIdentifier(idPrefix + ".page." + spec.onBtn.action)
-                    }
-                } else {
-                    HStack(alignment: .center, spacing: 12) {
-                        labelCol
-                        Spacer(minLength: 8)
-                        Toggle("", isOn: binding).labelsHidden().tint(BackplaneDesign.accent)
-                            .accessibilityIdentifier(idPrefix + ".page." + spec.onBtn.action)
-                    }
-                }
+                Toggle(isOn: binding) { labelCol }.tint(Kit.accentFill).frame(minHeight: Kit.touch)
+                    .accessibilityIdentifier(idPrefix + ".page." + spec.onBtn.action)
                 if !spec.extras.isEmpty {
-                    FlowRow(spacing: 6) {
+                    FlowRow(spacing: Kit.Space.small) {
                         ForEach(Array(spec.extras.enumerated()), id: \.offset) { _, b in
                             Button(streamed(Tr.t(b.label))) { press(b) }
-                                .buttonStyle(DButton(primary: b.on, compact: true))
+                                .buttonStyle(.kitTinted)
                                 .accessibilityIdentifier(idPrefix + ".page." + b.action)
                         }
                     }
@@ -890,42 +876,47 @@ struct DPageRowView: View {
             // an intro row (the hub's `intro`): what this part of the page is, a size up
             if mark.isEmpty {
                 HStack(alignment: .center, spacing: 6) {
-                    Text(idPrefix == "machines" && !r.machineID.isEmpty ? r.label : Tr.t(r.label)).dui(r.intro ? 17 : 15, weight: r.intro ? .semibold : .medium)
+                    Text(idPrefix == "machines" && !r.machineID.isEmpty ? r.label : Tr.t(r.label)).font(r.intro ? Kit.TypeRole.section : Kit.TypeRole.row)
                     Spacer(minLength: 4)
                     if r.copy.isEmpty { infoButton }
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: streamed(mark)).dmono(15).foregroundStyle(r.step == "done" ? BackplaneDesign.ok : BackplaneDesign.faint).accessibilityHidden(true)
-                    Text(Tr.t(r.label)).dui(15, weight: .medium).foregroundStyle(r.step == "done" ? BackplaneDesign.dim : BackplaneDesign.text)
+                    Text(verbatim: streamed(mark)).dmono(15).foregroundStyle(r.step == "done" ? Kit.good : Kit.tertiary).accessibilityHidden(true)
+                    Text(Tr.t(r.label)).font(Kit.TypeRole.row).foregroundStyle(r.step == "done" ? Kit.secondary : Kit.ink)
                 }.accessibilityElement(children: .combine).accessibilityValue(Tr.t(r.step == "done" ? "Done" : "To do")).accessibilityIdentifier(idPrefix + ".step." + r.step)
             }
             if idPrefix == "machines", let details = r.machine { MachineSetupDetailView(details: details, pendingLabel: pendingLabel, press: press) }
             // a note that is a value (the hub's `copy`): the value as it is, with its copy button; else the note in the reader's words
             if !note.isEmpty, !r.copy.isEmpty, note == r.note { DCopyValue(shown: note, value: r.copy).accessibilityIdentifier(idPrefix + ".copy") }
             else if !note.isEmpty { conciseNoteView() }
-            if let t = told { Text(t).dmono(11).foregroundStyle(BackplaneDesign.dim).accessibilityIdentifier(idPrefix + ".told") }
+            if let t = told { Text(t).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).accessibilityIdentifier(idPrefix + ".told") }
             // the price of what the row's button makes, before the button: the specs and prices, then who bills (nothing for a line this build cannot say whole)
             if let cost = r.costCard?.lines {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(cost.price).dui(13).foregroundStyle(BackplaneDesign.text).fixedSize(horizontal: false, vertical: true)
-                    if let who = cost.billing { Text(who).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true) }
+                    Text(cost.price).font(Kit.TypeRole.detail).foregroundStyle(Kit.ink).fixedSize(horizontal: false, vertical: true)
+                    if let who = cost.billing { Text(who).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true) }
                 }
-                .padding(.horizontal, 10).padding(.vertical, 8).frame(maxWidth: .infinity, alignment: .leading).dbox()
+                .padding(Kit.Space.medium).frame(maxWidth: .infinity, alignment: .leading).background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
                 .accessibilityElement(children: .combine).accessibilityIdentifier(idPrefix + ".cost")
             }
             if !r.qr.isEmpty { StreamerCover(code: true) { DQRCode(rows: r.qr).accessibilityIdentifier(idPrefix + ".qr") } }
-            if !DataClient.shared.streamer && !r.qrnote.isEmpty { Text(Tr.t(r.qrnote)).dmono(12).foregroundStyle(BackplaneDesign.dim).textSelection(.enabled) }
+            if !DataClient.shared.streamer && !r.qrnote.isEmpty { Text(Tr.t(r.qrnote)).dmono(12).foregroundStyle(Kit.secondary).textSelection(.enabled) }
             ForEach(r.fields, id: \.name) { f in
                 Group {
                     if f.secret { SecureField(Tr.t(f.hint), text: text(f)) } else { TextField(Tr.t(f.hint), text: text(f)) }
                 }
                 .dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
-                .padding(.horizontal, 10).frame(minHeight: 40).dbox()
+                .padding(.horizontal, Kit.Space.medium).frame(minHeight: Kit.touch).background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
                 .accessibilityIdentifier(idPrefix + ".field." + f.name)
             }
-            if !r.buttons.isEmpty {
-                FlowRow(spacing: 6) {
+            if let options = choice {
+                // one of several, and the hub says which is on: a choice, not a row of buttons
+                SettingsChoice(options: options.enumerated().map { (label: Tr.t($1.label), value: $0) },
+                               value: Binding(get: { options.firstIndex { $0.on } ?? 0 }, set: { press(options[$0]) }),
+                               optionId: { idPrefix + ".page." + options[$0].action })
+            } else if !r.buttons.isEmpty {
+                FlowRow(spacing: Kit.Space.small) {
                     ForEach(Array(r.buttons.enumerated()), id: \.offset) { _, b in
                         // a copy press (Copy link, Copy code, Copy beside a command): the copy button, its icon and its Copied check
                         if idPrefix == "machines", let code = r.machine?.code, !code.isEmpty, b.value == code, DPageLocal.copied(b.action) { EmptyView() } else if DPageLocal.copied(b.action) { DCopyButton(text: b.value, label: Tr.t(b.label)).dbox().accessibilityIdentifier(idPrefix + ".page." + b.action) } else if let pending = pendingLabel(b.action, b.value) {
@@ -935,12 +926,12 @@ struct DPageRowView: View {
                                     Text(Tr.t(pending))
                                 }
                             }
-                            .buttonStyle(DButton(primary: b.on && !(r.machine?.provider == "claude" && r.machine?.scope == "machine"), compact: compact))
+                            .buttonStyle(KitButton(kind: b.on && !(r.machine?.provider == "claude" && r.machine?.scope == "machine") ? .filled : .tinted))
                             .disabled(true)
                             .opacity(0.72)
                             .accessibilityIdentifier(idPrefix + ".page." + b.action)
                         } else {
-                        Button(streamed(Tr.t(b.label))) { press(b) }.buttonStyle(DButton(primary: b.on && !(r.machine?.provider == "claude" && r.machine?.scope == "machine"), compact: compact)).accessibilityAddTraits(b.on ? .isSelected : []).accessibilityIdentifier(idPrefix + ".page." + b.action)
+                        Button(streamed(Tr.t(b.label))) { press(b) }.buttonStyle(KitButton(kind: b.on && !(r.machine?.provider == "claude" && r.machine?.scope == "machine") ? .filled : .tinted)).accessibilityAddTraits(b.on ? .isSelected : []).accessibilityIdentifier(idPrefix + ".page." + b.action)
                         }
                     }
                 }
