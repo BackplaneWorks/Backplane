@@ -12,6 +12,7 @@ import { assetUrl } from "./asset-url";
 import { hubUpdatePoll, renderHubUpdate, type HubUpdate, type HubUpdateAct } from "./hub-update";
 import { machineToolsLine, machineToolsLines } from "./machines-tools";
 import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
+import { createEnterpriseTeamPanel, type EnterpriseTeamPanel } from "./enterprise-team";
 import type { NoProviderNotice } from "./provider-notice";
 import {
   BUDGET_PRESETS,
@@ -274,6 +275,8 @@ export interface SettingsCallbacks {
   onLoadPushStatus?: () => Promise<unknown>;
   onNotifyAct?: (action: string, value: string, fields?: Record<string, string>) => Promise<void>;
   onPushTest?: (force: boolean) => Promise<unknown>;
+  /** Read-only Enterprise area tabs (`enterprise` RPC with `{ op }`), when hub advertises `enterprise`. */
+  onEnterpriseRead?: () => ((op: string) => Promise<unknown>) | undefined;
 }
 
 /** A model text in the page's language. */
@@ -405,6 +408,7 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
 
 export class SettingsModal {
   private accountsPanel: AccountsPanel | null = null;
+  private enterpriseTeam: EnterpriseTeamPanel | null = null;
   private approvalGrants: PersonalApprovalGrantView[] = [];
   private approvalGrantsError = "";
   private approvalGrantsBusyId: string | null = null;
@@ -1426,6 +1430,14 @@ export class SettingsModal {
   private renderEnterprisePage(frag: DocumentFragment): void {
     const sec = mkEl("section", "bp-settings-section", undefined, "settings-enterprise");
     this.renderEnterpriseCard(sec);
+    const read = this.cb.onEnterpriseRead?.();
+    if (read) {
+      if (!this.enterpriseTeam) this.enterpriseTeam = createEnterpriseTeamPanel(read);
+      sec.append(this.enterpriseTeam.root);
+    } else if (this.enterpriseTeam) {
+      this.enterpriseTeam.reset();
+      this.enterpriseTeam = null;
+    }
     frag.append(sec);
   }
 
