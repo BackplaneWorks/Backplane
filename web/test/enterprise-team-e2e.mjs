@@ -162,10 +162,12 @@ const ACCOUNTS = {
   },
 };
 
+const revokedTokens = new Set();
+
 const entServer = http.createServer((req, res) => {
   const auth = req.headers.authorization || "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  const acct = ACCOUNTS[token];
+  const acct = revokedTokens.has(token) ? null : ACCOUNTS[token];
   res.setHeader("content-type", "application/json");
   if (!acct) {
     res.statusCode = 401;
@@ -411,7 +413,38 @@ try {
     step("account-change-bob-ok");
     await closeSettings();
 
-    // 5. Sign out -> hidden again
+    // 5. Revoke Account B (401): Orders and Agent home must each show "Sign-in expired" on first AND second look
+    revokedTokens.add("bpe_u_test_bob");
+    await openEnterprise();
+    await id("enterprise-tab-orders").click();
+    await id("enterprise-state-banner").waitFor({ state: "visible" });
+    const expOrders1 = await id("enterprise-state-banner").textContent();
+    assert.ok(expOrders1.includes("Sign-in expired"), `first look Orders expected Sign-in expired, got: ${expOrders1}`);
+    assert.ok(!expOrders1.includes("Not allowed"), `first look Orders must not blame org: ${expOrders1}`);
+    await id("enterprise-tab-home").click();
+    await id("enterprise-state-banner").waitFor({ state: "visible" });
+    const expHome1 = await id("enterprise-state-banner").textContent();
+    assert.ok(expHome1.includes("Sign-in expired"), `first look Home expected Sign-in expired, got: ${expHome1}`);
+    await shot(page, "06-expired-first");
+    await closeSettings();
+
+    // Wait briefly so hub's background refresh() marks policy revoked, then verify second look still says Sign-in expired.
+    await page.waitForTimeout(800);
+    await openEnterprise();
+    await id("enterprise-tab-orders").click();
+    await id("enterprise-state-banner").waitFor({ state: "visible" });
+    const expOrders2 = await id("enterprise-state-banner").textContent();
+    assert.ok(expOrders2.includes("Sign-in expired"), `second look Orders expected Sign-in expired, got: ${expOrders2}`);
+    assert.ok(!expOrders2.includes("Not allowed"), `second look Orders must not blame org: ${expOrders2}`);
+    await id("enterprise-tab-home").click();
+    await id("enterprise-state-banner").waitFor({ state: "visible" });
+    const expHome2 = await id("enterprise-state-banner").textContent();
+    assert.ok(expHome2.includes("Sign-in expired"), `second look Home expected Sign-in expired, got: ${expHome2}`);
+    await shot(page, "07-expired-second");
+    step("expired-401-first-and-second-look-ok");
+    await closeSettings();
+
+    // 6. Sign out -> hidden again
     await rpc("enterprise", { op: "sign_out" });
     await openEnterprise();
     await page.waitForTimeout(500);
@@ -420,7 +453,7 @@ try {
       return !el || el.hidden;
     });
     assert.equal(hiddenAfterSignOut, true, "enterprise-team must hide again after sign-out");
-    await shot(page, "06-signed-out-again");
+    await shot(page, "08-signed-out-again");
     step("signed-out-again-hidden");
 
     assert.deepEqual(errors, [], `unexpected browser/CSP errors: ${JSON.stringify(errors)}`);
