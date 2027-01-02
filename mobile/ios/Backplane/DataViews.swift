@@ -2536,6 +2536,26 @@ private struct DataSecretBox: View {
             catch { err = (error as? DError)?.message ?? "The hub refused the secret" }
         }
     }
+    private var secretField: some View {
+        SecureField(Tr.t("Paste the value"), text: $value)
+            .textFieldStyle(.roundedBorder).submitLabel(.done).onSubmit { save() }
+            .frame(minWidth: 140, idealWidth: 140, maxWidth: .infinity)
+            .accessibilityIdentifier("thread.secret.value")
+    }
+
+    private var actions: some View {
+        HStack(spacing: 8) {
+            Button { save() } label: {
+                Text(Tr.t("Save")).fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }.disabled(!canSave).accessibilityIdentifier("thread.secret.save")
+            Button { value = ""; shut() } label: {
+                Text(Tr.t("Cancel")).fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }.accessibilityIdentifier("thread.secret.cancel")
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -2549,11 +2569,10 @@ private struct DataSecretBox: View {
             }
             if let p = asked?.purpose, !p.isEmpty { Text(p).font(.caption).foregroundStyle(.secondary) }
             if name0.isEmpty { TextField(Tr.t("Name"), text: $name).textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never).accessibilityIdentifier("thread.secret.name") }
-            // on one line: in the little height over a keyboard a row of its own for the two was cut off
-            HStack(spacing: 4) {
-                SecureField(Tr.t("Paste the value"), text: $value).textFieldStyle(.roundedBorder).submitLabel(.done).onSubmit { save() }.accessibilityIdentifier("thread.secret.value")
-                Button { save() } label: { Text(Tr.t("Save")).lineLimit(1).fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }.disabled(!canSave).accessibilityIdentifier("thread.secret.save")
-                Button { value = ""; shut() } label: { Text(Tr.t("Cancel")).lineLimit(1).fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }.accessibilityIdentifier("thread.secret.cancel")
+            // Measure the field independently of its contents so typing cannot switch layouts.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { secretField; actions.fixedSize() }
+                VStack(alignment: .trailing, spacing: 4) { secretField; actions }
             }
             if !err.isEmpty { Text(Tr.t(err)).font(.caption).foregroundStyle(.red) }
         }
