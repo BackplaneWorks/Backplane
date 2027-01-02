@@ -115,9 +115,15 @@ fn with_nothing_running_a_build_that_does_not_start_goes_back() {
 fn without_a_note_or_with_another_install_s_home_no_guard_is_started() {
     let mut r = rig("none", "ok"); r.stop();
     assert!(r.cli(&[]).status().unwrap().success()); assert_eq!(r.status()["state"], "stopped", "an ordinary open leaves the hub to the app");
-    r.note(true); let l = r.home.join("guard/launch.json"); let mut v: Value = serde_json::from_str(&fs::read_to_string(&l).unwrap()).unwrap();
-    v["builds"] = json!(r.t); fs::write(&l, v.to_string()).unwrap();
-    assert!(r.cli(&[]).status().unwrap().success()); assert_eq!(r.status()["state"], "stopped"); assert_eq!(r.current(), OLD);
+    r.note(true); let l = r.home.join("guard/launch.json"); let v: Value = serde_json::from_str(&fs::read_to_string(&l).unwrap()).unwrap();
+    let other = r.t.join("other"); fs::create_dir_all(&other).unwrap();
+    // another install's builds; a home copied from `other`; a home that is gone
+    for (k, p) in [("builds", &other), ("home", &other), ("home", &r.t.join("gone"))] {
+        let mut v = v.clone(); v[k] = json!(p); fs::write(&l, v.to_string()).unwrap();
+        assert!(r.cli(&[]).status().unwrap().success()); std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(r.status()["state"], "stopped", "{k}"); assert!(!other.join("guard").exists() && !r.t.join("gone").exists(), "{k}"); assert_eq!(r.current(), OLD);
+    }
+    fs::write(&l, v.to_string()).unwrap();
 }
 #[test]
 fn a_later_setup_s_note_outlives_the_build_being_proven() {

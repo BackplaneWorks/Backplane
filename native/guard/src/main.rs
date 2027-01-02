@@ -151,7 +151,10 @@ fn start_noted(prefix: &std::path::Path) {
     let Some(home) = appkeep::start_home(prefix) else { return };
     if appkeep::noted(prefix, &appkeep::current(prefix)).is_none() { return }
     let d = Dir::of(&home);
-    if guard_up(&d) || d.json("launch.json")["builds"].as_str().map(PathBuf::from).and_then(|p| fs::canonicalize(p).ok()) != fs::canonicalize(prefix).ok() { return }
+    // launch.json is what starts: it must be this home's own (a copied home still names the one it was copied from) and run from this install
+    let l = d.json("launch.json");
+    let same = |k: &str, p: &std::path::Path| l[k].as_str().and_then(|s| fs::canonicalize(s).ok()).is_some_and(|a| fs::canonicalize(p).is_ok_and(|b| a == b));
+    if guard_up(&d) || !same("builds", prefix) || !same("home", &home) { return }
     if let Err(e) = start_guard(&d, false) { eprintln!("{e}"); return }
     for _ in 0..100 { if guard_up(&d) { return } std::thread::sleep(Duration::from_millis(100)); }
 }
