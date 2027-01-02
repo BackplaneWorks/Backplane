@@ -100,6 +100,10 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
             .modifier(StopAsk(ending: $ending))
             .accessibilityIdentifier("data.home.panes")
         }
+        .onChange(of: current, initial: true) { _, tab in
+            if beside { deck?.sidebarListsRuns = tab == .now }
+        }
+        .onDisappear { if beside { deck?.sidebarListsRuns = false } }
         .onGeometryChange(for: Bool.self) { $0.size.width < 280 } action: { tight = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) { if !barAtSide { bar } }
     }
@@ -765,10 +769,9 @@ struct HomeInboxDetail: View {
     @State private var center = SurfaceCenter.shared
     @State private var shown = 12
     @State private var ending: Ending?
-    @AppStorage("home.scope") private var scope = HomeScope.now.rawValue
     @Environment(DuoDeck.self) private var deck: DuoDeck?
     /// The half beside this one lists what runs and the rest.
-    private var listed: Bool { deck?.sidebarShown == true && scope == HomeScope.now.rawValue }
+    private var listed: Bool { deck?.sidebarShown == true && deck?.sidebarListsRuns == true }
     var body: some View {
         let feed = HomeFeed(client: client), away = center.overview.working(beyond: client.usingKey)
         let needs = InboxNeed.all(client, feed, center.overview)

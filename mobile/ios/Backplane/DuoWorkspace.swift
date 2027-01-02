@@ -21,6 +21,8 @@ import SwiftUI
     var depth = 0 { didSet { if depth == 0 { selected = "" } } }
     private(set) var pane: DViewerRoute?
     var sideAsk: String?
+    /// Search results replace the inbox without closing the sidebar or changing its selected tab.
+    var sidebarListsRuns = false
     private var sidebar: Bool
     /// The sidebar slid over two open parts. It is never kept: a choice in it, or a press beside it, puts it away.
     private var drawer = false
