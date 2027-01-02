@@ -114,45 +114,35 @@ pub fn dispatch_with_session<F: Facts>(f: &F, params: &Value, in_session: &Value
 /// The facts over the presenter's `state::State`. The lean state keeps only the settings the policies read (state/policy.rs `lean_keeps`): `order.enabled`, `order.estimates` and
 /// `account.thread.<t>.<provider>` are not among them, so over a lean state they read as unset (Ordering on, estimates on, no account binding): state is asked to keep those prefixes.
 pub struct StateFacts<'a>(pub &'a crate::state::State);
-/// `StateFacts` backed by `Store` so lean `State` hydrates rare `last_person_text` (Retry) from `events.jsonl` by `last_person_seq`.
-pub struct StoreStateFacts<'a>(pub &'a crate::state::State, pub Option<&'a crate::store::Store>);
+/// `StateFacts` with the log behind it, for Retry (session/resend.rs): the lean state keeps which message was the person's newest, not its text. `far`: the
+/// state and the mirror of the linked machine the open thread is on.
+pub struct StoreStateFacts<'a> { pub st: &'a crate::state::State, pub store: Option<&'a crate::store::Store>, pub far: Option<(&'a crate::state::State, std::sync::Arc<dyn crate::api::FarView>)> }
 impl composer::Facts for StoreStateFacts<'_> {
-    fn provider_of(&self, thread: &str) -> String { StateFacts(self.0).provider_of(thread) }
-    fn last_person_text(&self, thread: &str) -> Option<String> {
-        let sum = self.0.ext.sum.get(thread)?;
-        if !sum.last_person.is_empty() { return Some(sum.last_person.clone()) }
-        if sum.last_person_seq > 0 {
-            if let Some(store) = self.1 {
-                if let Ok(line) = store.get(sum.last_person_seq as usize - 1) {
-                    if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                        if let Some(t) = v["text"].as_str().filter(|t| !t.is_empty()) { return Some(t.to_string()) }
-                    }
-                }
-            }
-        }
-        None
+    fn provider_of(&self, thread: &str) -> String { StateFacts(self.st).provider_of(thread) }
+    fn last_person(&self, thread: &str) -> Option<composer::Resend> {
+        match &self.far { Some((st, view)) if st.threads.contains_key(thread) => super::resend::far(st, view.as_ref(), thread), _ => super::resend::own(self.st, self.store, thread) }
     }
-    fn bot_thread(&self, thread: &str) -> bool { StateFacts(self.0).bot_thread(thread) }
-    fn bot_of(&self, thread: &str) -> Option<String> { StateFacts(self.0).bot_of(thread) }
-    fn account_binding(&self, thread: &str) -> Option<String> { StateFacts(self.0).account_binding(thread) }
+    fn bot_thread(&self, thread: &str) -> bool { StateFacts(self.st).bot_thread(thread) }
+    fn bot_of(&self, thread: &str) -> Option<String> { StateFacts(self.st).bot_of(thread) }
+    fn account_binding(&self, thread: &str) -> Option<String> { StateFacts(self.st).account_binding(thread) }
 }
 impl select::Facts for StoreStateFacts<'_> {
-    fn thread_exists(&self, id: &str) -> bool { StateFacts(self.0).thread_exists(id) }
-    fn turn_name(&self, id: &str) -> String { StateFacts(self.0).turn_name(id) }
-    fn order_enabled(&self) -> bool { StateFacts(self.0).order_enabled() }
-    fn estimates_on(&self) -> bool { StateFacts(self.0).estimates_on() }
+    fn thread_exists(&self, id: &str) -> bool { StateFacts(self.st).thread_exists(id) }
+    fn turn_name(&self, id: &str) -> String { StateFacts(self.st).turn_name(id) }
+    fn order_enabled(&self) -> bool { StateFacts(self.st).order_enabled() }
+    fn estimates_on(&self) -> bool { StateFacts(self.st).estimates_on() }
 }
 impl Facts for StoreStateFacts<'_> {
-    fn project_of(&self, id: &str) -> String { StateFacts(self.0).project_of(id) }
-    fn title_of(&self, id: &str) -> String { StateFacts(self.0).title_of(id) }
-    fn fork_source(&self, id: &str) -> String { StateFacts(self.0).fork_source(id) }
-    fn order_of(&self, kind: &str, id: &str) -> Option<(String, Vec<String>)> { StateFacts(self.0).order_of(kind, id) }
-    fn attach_cap(&self) -> u64 { StateFacts(self.0).attach_cap() }
-    fn root_of(&self, id: &str) -> String { StateFacts(self.0).root_of(id) }
+    fn project_of(&self, id: &str) -> String { StateFacts(self.st).project_of(id) }
+    fn title_of(&self, id: &str) -> String { StateFacts(self.st).title_of(id) }
+    fn fork_source(&self, id: &str) -> String { StateFacts(self.st).fork_source(id) }
+    fn order_of(&self, kind: &str, id: &str) -> Option<(String, Vec<String>)> { StateFacts(self.st).order_of(kind, id) }
+    fn attach_cap(&self) -> u64 { StateFacts(self.st).attach_cap() }
+    fn root_of(&self, id: &str) -> String { StateFacts(self.st).root_of(id) }
 }
 impl composer::Facts for StateFacts<'_> {
     fn provider_of(&self, thread: &str) -> String { self.0.threads.get(thread).map_or("claude".into(), |t| t.provider.clone()) }
-    fn last_person_text(&self, thread: &str) -> Option<String> { self.0.ext.sum.get(thread).map(|x| x.last_person.clone()).filter(|t| !t.is_empty()) }
+    fn last_person(&self, thread: &str) -> Option<composer::Resend> { super::resend::own(self.0, None, thread) }
     fn bot_thread(&self, thread: &str) -> bool { self.0.bot_threads_has(thread) }
     fn bot_of(&self, thread: &str) -> Option<String> { self.0.bot_of_thread(thread) }
     fn account_binding(&self, thread: &str) -> Option<String> {

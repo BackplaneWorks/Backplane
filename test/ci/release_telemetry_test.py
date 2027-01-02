@@ -135,7 +135,7 @@ esac
         self.assertEqual(labels(table), wanted)
 
     def test_dispatch_helper_names_a_runner_that_is_off(self):
-        names = ["bp-linux-release", "bp-linux-arm64", "bp-linux-ops", "bp-mac", "bp-mac-smoke", "bp-win-release", "bp-win-smoke", "bp-android-release"]
+        names = ["bp-linux-release", "bp-linux-arm64", "bp-linux-ops", "bp-mac", "bp-mac-smoke", "bp-win-release", "bp-android-release"]
         for off in (None, "bp-mac"):
             runners = {"runners": [{"status": "offline" if n == off else "online", "labels": [{"name": n}]} for n in names]}
             with tempfile.TemporaryDirectory() as folder:
@@ -354,6 +354,54 @@ class ProbeChecks(unittest.TestCase):
         self.assertEqual(self.probe.accepted, {"install", "update", "active"})
         with self.assertRaisesRegex(ValueError, "duplicate"):
             self.send([active], "c"*16)
+
+
+# the stand-in gh of WindowsSmoke
+SMOKE_RUN = "windows smoke v1.2.3 for 77.2"
+SMOKE_GH = r"""#!/bin/bash
+echo "$*" >> "$LOG"
+case "$1 $2" in
+  "workflow run") exit "${ASK:-0}";;
+  "run list") jq_=${!#}; printf '%s' "$RUNS" | python3 -I -c '
+import json, sys
+want = sys.argv[1].split("== \"")[1].split("\"")[0]
+print("\n".join(str(r["databaseId"]) for r in json.load(sys.stdin) if r["displayTitle"] == want))' "$jq_";;
+  "run view") n=$(grep -c "^run view" "$LOG"); set -- $SAYS; said=${!n:-${!#}}; [ "$said" = down ] && exit 1; echo "${said/,/ }";;
+  "run cancel") ;;
+  *) exit 2;;
+esac
+"""
+
+
+class WindowsSmoke(unittest.TestCase):
+    # scripts/release-windows-smoke.sh against a stand-in gh: it ends as the run it asked for ends, takes no other run for its own, never passes without one
+    def go(self, says, runs=None, **more):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "gh").write_text(SMOKE_GH); (Path(d) / "gh").chmod(0o700)
+            runs = runs if runs is not None else '[{"databaseId":9,"displayTitle":"windows smoke v1.2.3 for 77.1"},{"databaseId":5,"displayTitle":"%s"}]' % SMOKE_RUN
+            env = dict(PATH=d + ":" + os.environ["PATH"], LOG=d + "/log", RUNS=runs, SAYS=says, GITHUB_REPOSITORY="o/r", GITHUB_RUN_ID="77", GITHUB_RUN_ATTEMPT="2",
+                       SMOKE_POLL_S="0.01", **more)
+            r = subprocess.run(["bash", ROOT / "scripts/release-windows-smoke.sh", "v1.2.3", "11", ""], env=env, capture_output=True, text=True, timeout=30)
+            return r.returncode, r.stdout + r.stderr, (Path(d) / "log").read_text()
+
+    def test_it_passes_only_as_its_own_run_passes(self):
+        rc, out, log = self.go("queued, in_progress, down completed,success")
+        self.assertEqual(rc, 0, out)
+        self.assertIn("actions/runs/5", out); self.assertNotIn("run view 9", log)
+        self.assertIn("workflow run windows-rc.yml -R o/r --ref main -f part=smoke -f archive_run=77 -f archive_tag=v1.2.3 -f asked_by=77.2 -f first_run=11 -f broken_run=", log)
+        for bad in ("failure", "cancelled", "timed_out", "skipped"):
+            self.assertEqual(self.go("completed," + bad)[0], 1, bad)
+
+    def test_without_a_run_it_fails(self):
+        self.assertEqual(self.go("completed,success", runs="[]")[0], 1)
+        self.assertNotEqual(self.go("completed,success", ASK="1")[0], 0)
+
+    def test_one_that_never_ends_is_cancelled_and_fails(self):
+        rc, _, log = self.go("in_progress,", SMOKE_LIMIT_S="0")
+        self.assertEqual(rc, 1); self.assertIn("run cancel 5", log)
+
+    def test_the_title_it_looks_for_is_the_workflows(self):
+        self.assertIn("format('windows smoke {0} for {1}', inputs.archive_tag, inputs.asked_by)", (ROOT / ".github/workflows/windows-rc.yml").read_text())
 
 
 if __name__ == "__main__":

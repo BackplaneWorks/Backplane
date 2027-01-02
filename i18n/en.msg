@@ -7645,3 +7645,14 @@ conversation.line.refused = {n, plural, one {# message was not sent} other {# me
 conversation.line.context = Context {pct}% full
 conversation.line.hint = Shows the queue, background work, plan and context
 conversation.tray.open = Queue and background work
+web.bots.more = {n} more
+
+gpui.bots.mode = Browser, shell, research and CAD work
+
+gpui.bots.mode.own = In threads under the bot
+
+gpui.bots.mode.chat = In this chat
+
+bots.mode.do.own = Do long work in its own threads
+
+bots.mode.do.chat = Do long work in this chat

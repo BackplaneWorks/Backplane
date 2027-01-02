@@ -26,6 +26,36 @@ test("late intent edits leave newer words and attachments alone", () => {
   expect(composer.getDraft()).toBe("/intent old");
 });
 
+describe("files the box does not take", () => {
+  const box = (filesStay: boolean) => {
+    const { composer } = createHarness(), said: string[] = [];
+    Object.assign(composer, { showError: (m: string) => said.push(m) });
+    Object.assign((composer as unknown as { cb: object }).cb, { filesStay: () => filesStay });
+    composer.setDraft("see this");
+    const add = (...files: File[]) => (composer as unknown as { addFiles: (f: File[]) => void }).addFiles(files);
+    return { composer, said, add };
+  };
+  const pdf = (body = "x", name = "a.pdf") => new File([body], name, { type: "application/pdf" });
+  const png = (body = "x") => new File([body], "a.png", { type: "image/png" });
+
+  test("a linked machine's thread refuses them at once, and the words stay", () => {
+    const b = box(true);
+    b.add(png());
+    b.add(pdf(), png());
+    expect(b.said).toEqual(["Images go to threads on this machine only.", "Files go to threads on this machine only."]);
+    expect(b.composer.getAttachments()).toEqual([]);
+    expect(b.composer.getDraft()).toBe("see this");
+  });
+
+  test("an empty one is named, the others are attached", () => {
+    const b = box(false);
+    b.add(pdf(""), pdf("x", "b.pdf"), png(""));
+    expect(b.said).toEqual(["a.pdf, a.png: this file is empty"]);
+    expect(b.composer.getAttachments().map((a) => a.name)).toEqual(["b.pdf"]);
+    expect(b.composer.getDraft()).toBe("see this");
+  });
+});
+
 interface Deferred<T> {
   promise: Promise<T>;
   resolve: (value: T) => void;

@@ -267,6 +267,7 @@ data class DThread(
     val forkOf: String = "", // a fork: the thread it forked from (data/1 `forkOf`); its menu offers Back to the original
     val chipResetAt: Long = 0, // epoch seconds for the percentage in chip
     val ctxPct: Int = -1, // how full its context is, 0..100 (data/1 `ctxPct`, the desktop composer's "ctx N%"); -1 not known
+    val bot: String = "", // the bot whose own thread it is (docs/BOT-THREADS.md); "" for a project's, a chat or a bot's chat
     val suggest: String = "", // the next prompt its agent predicted (data/1 `suggest`), for the empty message box; "" for none
 )
 /** The predicted prompts this phone no longer offers: `by` thread those put away with × or by a message sent (while the hub still says those very words), and
@@ -415,7 +416,7 @@ fun parseProject(o: JSONObject) = DProject(o.str("id"), o.str("title"), o.str("r
     parseMark(o.optJSONObject("mark")), o.str("also"), o.optJSONArray("newOn").list { DNewOn(it.str("value"), it.str("label"), it.optBoolean("away")) }, o.str("runsOn"), o.str("key"), o.optBoolean("gone"))
 fun parseThread(o: JSONObject) = DThread(
     o.str("id"), o.str("project"), o.str("title"), o.str("state"), o.lng("updatedAt"), o.optBoolean("pinned"), o.optBoolean("settled"), o.optBoolean("archived"),
-    o.str("provider"), o.str("model"), o.str("preview"), o.optInt("waiting", 0), o.str("parent"), o.str("effort"), o.str("runtime"), o.str("chip"), o.lng("settledAt"), o.optBoolean("history"), parseMark(o.optJSONObject("mark")), o.optInt("pinOrder", 0), o.str("status"), o.str("swarm"), parseMemory(o.optJSONObject("memory")), parsePlanMode(o.optJSONObject("planMode")), forkOf = o.str("forkOf"), chipResetAt = o.lng("chipResetAt"), ctxPct = o.optInt("ctxPct", -1), suggest = o.str("suggest"),
+    o.str("provider"), o.str("model"), o.str("preview"), o.optInt("waiting", 0), o.str("parent"), o.str("effort"), o.str("runtime"), o.str("chip"), o.lng("settledAt"), o.optBoolean("history"), parseMark(o.optJSONObject("mark")), o.optInt("pinOrder", 0), o.str("status"), o.str("swarm"), parseMemory(o.optJSONObject("memory")), parsePlanMode(o.optJSONObject("planMode")), forkOf = o.str("forkOf"), chipResetAt = o.lng("chipResetAt"), ctxPct = o.optInt("ctxPct", -1), suggest = o.str("suggest"), bot = o.str("bot"),
 )
 fun parseProjects(a: JSONArray?) = a.list(::parseProject)
 fun parseThreads(a: JSONArray?) = a.list(::parseThread)

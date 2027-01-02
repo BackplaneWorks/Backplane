@@ -85,3 +85,31 @@ impl Rig {
     r.deltas(1).await; assert_eq!(rpc(&r.hub, "turn.start", json!({"thread":T1,"text":"more"})).await["ok"], true); r.go();
     assert_eq!(r.posted(|ev| ev.iter().any(|e| turn_is(e, "completed"))).await[..2], ["One.\n\nTwo.\n\n", "One.\n\nTwo.\n\nThree"]); r.ag.shutdown();
 }
+
+/// `body` in a runtime on a thread of its own, for `secs` at most. A press that stops its thread for good (a lock on itself) fails the test this way; a limit
+/// inside the runtime would not end it, since a runtime that is dropped waits for its blocked threads.
+fn within<F: std::future::Future<Output = ()>>(secs: u64, body: impl FnOnce() -> F + Send + 'static) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let t = std::thread::spawn(move || { tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap().block_on(body()); let _ = tx.send(()); });
+    match rx.recv_timeout(Duration::from_secs(secs)) {
+        Ok(()) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("a press did not come back in {secs} s"),
+        Err(_) => std::panic::resume_unwind(t.join().unwrap_err()),
+    }
+}
+/// Retry pressed twice: both presses name one copy, so one message is posted, at once or one after the other.
+#[test] fn a_retry_pressed_twice_posts_one_message() { within(120, || async {
+    let r = rig("z ok").await;
+    r.posted(|ev| ev.iter().any(|e| turn_is(e, "completed"))).await;
+    let press = || rpc(&r.hub, "turn.start", json!({"thread":T1,"msg":"again-1-u2","text":"go","retry":true}));
+    let copies = || async { log_from(&r.hub, r.from).await.iter().filter(|e| is(e, "MessagePosted") && e["msg"] == "again-1-u2").count() };
+    // one press is on its way: the next ones post nothing, and do not take its mark away when they end
+    let first = resend::OnWay::take(&r.hub, T1, "again-1-u2").expect("nothing is on its way");
+    for _ in 0..2 { assert_eq!(press().await["ok"], true); assert_eq!(copies().await, 0); }
+    drop(first);
+    let (a, b) = tokio::join!(press(), press()); let c = press().await;
+    assert!([&a, &b, &c].iter().all(|x| x["ok"] == true), "{a} {b} {c}");
+    until(&r.hub, r.from, 30, |ev| ev.iter().filter(|e| turn_is(e, "completed")).count() == 2).await;
+    assert_eq!(copies().await, 1);
+    r.ag.shutdown();
+}) }

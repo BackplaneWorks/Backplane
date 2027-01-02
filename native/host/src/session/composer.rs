@@ -344,13 +344,24 @@ pub fn queue_json(queue: &[(String, String)], running: bool) -> (Value, Value) {
 pub static UNSENT: std::sync::OnceLock<fn(&str) -> Vec<Value>> = std::sync::OnceLock::new();
 pub fn unsent_rows(thread: &str) -> Vec<Value> { UNSENT.get().map(|f| f(thread)).unwrap_or_default() }
 
+/// A message of the person's to send once more (session/resend.rs finds it). `running`: a turn of its thread is at work now.
+#[derive(Debug, PartialEq)]
+pub struct Resend { pub id: String, pub text: String, /// the pictures and files it came with, as its `MessageAttached` line has them (null: none there)
+    pub attachments: Value, pub running: bool }
+const AGAIN: &str = "again-";
+/// The id of the copy. It is made from the message's own, so a second press before the first one is in the log names the same copy, and the hub posts it once.
+pub fn again_id(of: &str) -> String {
+    let (n, base) = of.strip_prefix(AGAIN).and_then(|r| r.split_once('-')).and_then(|(n, b)| Some((n.parse::<u32>().ok()?, b))).unwrap_or((0, of));
+    format!("{AGAIN}{}-{base}", n.saturating_add(1))
+}
+
 pub trait Facts { fn bot_thread(&self, thread: &str) -> bool; /// the bot whose thread this is
     fn bot_of(&self, _thread: &str) -> Option<String> { None } /// the thread's named account binding, as its setting text (Accounts.owner); None when it has none (Accounts.named)
     fn account_binding(&self, _thread: &str) -> Option<String> { None }
     /// the thread's provider ("claude" when unknown)
     fn provider_of(&self, _thread: &str) -> String { "claude".into() }
     /// the newest message the person typed in the thread, whole (Retry.last); None when there is none
-    fn last_person_text(&self, _thread: &str) -> Option<String> { None } }
+    fn last_person(&self, _thread: &str) -> Option<Resend> { None } }
 
 /// The composer's actions as the presenter's action table calls them: `params` is the object the hub builds for a view request (`session`, `action`, `value`, `cid`, `hub`,
 /// `now` in milliseconds). `draft`, `send` and `send-alt` (the other follow-up mode: Follow.mode answers "steer" for both); everything else, and every case not ported, is None.
@@ -454,10 +465,14 @@ pub fn act_with_session(params: &Value, session: &Value, facts: &dyn Facts) -> O
         // (a re-delivery, not a new prompt: the star nudge does not count it); a bot's thread is talked to as the bot, as Send does
         "retry" => {
             let sel = s(session, "sel"); if !safe(sel) { return None }
-            let Some(text) = facts.last_person_text(sel).filter(|t| !t.trim().is_empty()) else { return Some(say("There is no message of yours in this thread to send again.")) };
+            let Some(last) = facts.last_person(sel) else { return Some(say("There is no message of yours in this thread to send again.")) };
+            // pressed twice: the copy is on its way, and a second one would be a message the person did not mean to send
+            if last.running && last.id.starts_with(AGAIN) { return Some(ActOut { session_patch: json!({}), cmds: vec![] }) }
             let rid = session["rid"].as_u64().unwrap_or(0);
-            let msg = msg_id(s(params, "cid"), params["now"].as_u64().unwrap_or(0) / 1000, rid);
-            let (m, p) = match facts.bot_of(sel) { Some(b) if !b.contains('~') => ("bots.say", json!({"bot": b, "text": text, "msg": msg})), _ => ("turn.start", bind(json!({"thread": sel, "text": text, "msg": msg, "mode": "steer", "retry": true}), facts.account_binding(sel).as_deref())) };
+            let (text, msg) = (&last.text, again_id(&last.id));
+            let (m, mut p) = match facts.bot_of(sel) { Some(b) if !b.contains('~') => ("bots.say", json!({"bot": b, "text": text, "msg": msg})), _ => ("turn.start", bind(json!({"thread": sel, "text": text, "msg": msg, "mode": "steer", "retry": true}), facts.account_binding(sel).as_deref())) };
+            // (the agent reads their paths in the text; this is what the thread shows of them)
+            if m == "turn.start" && last.attachments.as_array().is_some_and(|a| !a.is_empty()) { p["attachments"] = last.attachments }
             let request = format!("{{\"id\":{rid},\"m\":\"{m}\",\"p\":{}}}", serde_json::to_string(&p).ok()?);
             let mut outbox = Map::new(); outbox.insert(rid.to_string(), json!(request));
             Some(ActOut { session_patch: json!({"rid": rid + 1, "outbox": outbox}), cmds: vec![json!({"type": "send", "hub": hub, "text": request}), json!({"type": "scroll"})] })

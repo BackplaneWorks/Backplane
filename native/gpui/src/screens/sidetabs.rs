@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 pub const GUTTER: f32 = 12.;
 /// A one-line row, a two-line row's first step, and a section head, at scale 1.
 pub const ROW: f32 = 28.;
+/// Where the title of a row under a project or a bot starts (ui.rs `side_thread`: its bar, indent, status glyph and gaps).
+const UNDER_TEXT: f32 = 54.;
 pub const HEAD: f32 = 24.;
 
 /// The tab a section is under: the hub's `tab`, else (an older hub) by its id, as present/sections.rs `tab_of` has it.
@@ -232,7 +234,18 @@ pub(crate) fn needs_uber(data: &Value) -> bool { data["bots"].as_array().is_some
 pub struct Crew { pub rows: Vec<AnyElement> }
 
 /// A bot as the crew's views draw it, copied out of the hub's `bots` so the cats' cache can be filled.
-pub(crate) struct CrewBot { pub name: String, pub mood: String, pub note: String, pub id: String, pub sel: bool, pub uber: bool, pub about: String, pub mark: Value, pub menu: Value, pub rig: Option<std::sync::Arc<art::Rig>> }
+pub(crate) struct CrewBot { pub name: String, pub mood: String, pub note: String, pub id: String, pub sel: bool, pub uber: bool, pub about: String, pub mark: Value, pub menu: Value, /** its own threads (the hub's `work`, present/botwork.rs), null for none */ pub work: Value, pub rig: Option<std::sync::Arc<art::Rig>> }
+impl CrewBot {
+    /// How it is, in words. With its threads folded away the line counts what they do, as a folded project's does; the bot's own ask or turn comes first.
+    fn says(&self) -> (String, &'static str) {
+        let (needs, failed, running) = (self.work["needs"].as_u64().unwrap_or(0), self.work["failed"].as_u64().unwrap_or(0), self.work["running"].as_u64().unwrap_or(0));
+        let quiet = self.work["folded"] == true && matches!(self.mood.as_str(), "sleep" | "idle");
+        if quiet && needs > 0 { return (trs("Needs you"), "bad") }
+        if quiet && failed > 0 { return (trs("Failed"), "bad") }
+        if quiet && running > 0 { return (crate::i18n::tf("gpui.sections.running", &[("n", running.into())]), "accent") }
+        (trs(&self.note), note_token(&self.mood))
+    }
+}
 
 impl Backplane {
     /// The panes as they are drawn: the hub's, with the heights of a divider's drag still on its way to the hub over them.
@@ -325,9 +338,37 @@ impl Backplane {
         for b in self.data["bots"].as_array().cloned().unwrap_or_default() {
             let (mood, look, color) = (string(&b, "mood"), b["look"].as_u64().unwrap_or(0), string(&b, "color"));
             let rig = self.cats.rig(look, &mood, &color);
-            bots.push(CrewBot { name: string(&b, "name"), note: string(&b, "note"), id: string(&b, "id"), sel: b["sel"] == true, uber: b["uber"] == true, about: string(&b, "about"), mark: b["mark"].clone(), menu: b["menu"].clone(), mood, rig });
+            bots.push(CrewBot { name: string(&b, "name"), note: string(&b, "note"), id: string(&b, "id"), sel: b["sel"] == true, uber: b["uber"] == true, about: string(&b, "about"), mark: b["mark"].clone(), menu: b["menu"].clone(), work: b["work"].clone(), mood, rig });
         }
         bots
+    }
+    /// The chevron over a bot row's left edge, in the gutter where a project row has its own: it folds the bot's threads (the same press, kept by the hub).
+    fn work_fold(cx: &mut Context<Self>, light: bool, b: &CrewBot, ctl: &mut Vec<CtlEntry>) -> Option<AnyElement> {
+        if !b.work.is_object() { return None }
+        let (key, folded, name) = (string(&b.work, "key"), b.work["folded"] == true, b.name.clone());
+        /* i18n-ok: a ctl label */ ctl.push(CtlEntry { id: format!("bot-fold:{}", b.name), label: format!("{} {}", if folded { "Unfold" } else { "Fold" }, b.name), ctl: Ctl::Node("project-fold".into(), key.clone()) });
+        let (dim, text) = (theme::color(light, "dim"), theme::color(light, "text")); let g = SharedString::from(format!("bfold-{}", b.id));
+        Some(with_rect(div().id(g.clone()), move || format!("bot-fold:{name}")).group(g.clone()).absolute().left(px(-2.)).top_0().bottom_0().w(px(GUTTER)).flex().items_center().justify_center().cursor_pointer()
+            .child(svg().path(SharedString::from(format!("icon/{}.svg", if folded { "chevron-right" } else { "chevron-down" }))).size(px(10.)).text_color(dim).group_hover(g, move |s| s.text_color(text)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.go("project-fold", key.clone(), cx); })).into_any_element())
+    }
+    /// A bot's own threads under it: a project's thread rows, a few of them and the line that lists the rest.
+    fn work_rows(&self, cx: &mut Context<Self>, light: bool, b: &CrewBot, rows: &mut Vec<AnyElement>, ctl: &mut Vec<CtlEntry>) {
+        if !b.work.is_object() || b.work["folded"] == true { return }
+        let c = |n: &str| theme::color(light, n);
+        let (all, few, more) = (b.work["all"] == true, b.work["few"].as_u64().unwrap_or(0) as usize, b.work["more"].as_u64().unwrap_or(0));
+        let (shown, more) = work_shown(&b.work["rows"], if all { usize::MAX } else { few }, more, &self.selected);
+        for t in shown {
+            let mut t = t.clone(); t["under"] = json!(true);
+            rows.push(self.side_thread(cx, light, &t, "", "", false, ctl));
+        }
+        if more == 0 { return }
+        let (toggle, id, name) = (string(&b.work, "allKey"), b.id.clone(), b.name.clone());
+        /* i18n-ok: a ctl label */ ctl.push(CtlEntry { id: format!("bot-more:{name}"), label: format!("More of {name}"), ctl: Ctl::Node("side-section".into(), toggle.clone()) });
+        rows.push(with_rect(div().id(SharedString::from(format!("bot-more-{id}"))), move || format!("bot-more:{name}")).pl(px(UNDER_TEXT)).pr(px(GUTTER)).h(crate::scale::tpx(24.)).flex().items_center().text_size(crate::scale::tpx(11.)).text_color(c("faint")).cursor_pointer()
+            .hover(|s| s.text_color(c("dim"))).child(if all { crate::i18n::t("todos.fewer") } else { crate::i18n::tf("web.bots.more", &[("n", more.into())]) })
+            .on_click(cx.listener(move |this, _, _, cx| this.go("side-section", toggle.clone(), cx))).into_any_element());
     }
     pub(crate) fn side_crew(&mut self, cx: &mut Context<Self>, light: bool, ctl: &mut Vec<CtlEntry>) -> Crew {
         let c = |n: &str| theme::color(light, n);
@@ -352,14 +393,15 @@ impl Backplane {
             for b in bots.iter().filter(|b| b.uber) {
                 let bid = b.id.clone(); let name = b.name.clone();
                 let cat = bot_cat(&mut self.screens.crew_bounces, &mut bounce_keys, cx, "tab", b.rig.clone(), &b.id, &b.mood, 34., started, cat_name(&b.name));
-                rows.push(with_rect(div().id(SharedString::from(format!("bot-{}", b.id))), move || format!("bot:{name}")).flex().items_center().gap(px(10.)).mt(px(6.)).pl(px(GUTTER - 2.)).pr(px(GUTTER)).h(px(48.))
+                rows.push(with_rect(div().id(SharedString::from(format!("bot-{}", b.id))), move || format!("bot:{name}")).relative().flex().items_center().gap(px(10.)).mt(px(6.)).pl(px(GUTTER - 2.)).pr(px(GUTTER)).h(px(48.))
                     .border_l_2().border_color(if b.sel { c("accent") } else { transparent_black().into() }).cursor_pointer().when(b.sel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
                     .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid.clone(), cx)))
                     .child(cat)
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(1.))
                         .child(crate::ui::icon_label().text_size(crate::scale::tpx(13.)).child(b.name.clone()))
-                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note))))
-                    .children(crate::screens::badge::machine_mark(light, &b.mark, false, &b.id)).into_any_element());
+                        .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(11.)).text_color(c(b.says().1)).child(b.says().0)))
+                    .children(crate::screens::badge::machine_mark(light, &b.mark, false, &b.id)).children(Self::work_fold(cx, light, b, ctl)).into_any_element());
+                self.work_rows(cx, light, b, &mut rows, ctl);
             }
             // no uberbot yet: the way to one stands where it will
             if no_uber {
@@ -372,15 +414,16 @@ impl Backplane {
             for b in bots.iter().filter(|b| !b.uber) {
                 let (bid, name, menu) = (b.id.clone(), b.name.clone(), b.menu.clone());
                 let cat = bot_cat(&mut self.screens.crew_bounces, &mut bounce_keys, cx, "tab", b.rig.clone(), &b.id, &b.mood, 22., started, cat_name(&b.name));
-                rows.push(with_rect(div().id(SharedString::from(format!("bot-{}", b.id))), move || format!("bot:{name}")).flex().items_center().gap(px(8.)).pl(px(GUTTER - 2.)).pr(px(GUTTER)).h(crate::scale::tpx(32.))
+                rows.push(with_rect(div().id(SharedString::from(format!("bot-{}", b.id))), move || format!("bot:{name}")).relative().flex().items_center().gap(px(8.)).pl(px(GUTTER - 2.)).pr(px(GUTTER)).h(crate::scale::tpx(32.))
                     .border_l_2().border_color(if b.sel { c("accent") } else { transparent_black().into() }).cursor_pointer().when(b.sel, |d| d.bg(c("raise"))).hover(|s| s.bg(c("raise")))
                     .tooltip(crate::keys::tip_raw(&bot_tag_tip(&b.name, &trs(&b.note), &b.about), "", light))
                     .on_click(cx.listener(move |this, _, _, cx| this.go("bot", bid.clone(), cx)))
                     .when(menu.as_array().map_or(false, |m| !m.is_empty()), |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, _, cx| { let items = crate::screens::ctxmenu::section_items(&menu); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })))
                     .child(div().flex_none().child(cat))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(crate::scale::tpx(13.)).child(tag_label(&b.name, &name_refs)))
-                    .child(crate::ui::icon_label().max_w(relative(0.4)).text_size(crate::scale::tpx(11.)).text_color(c(note_token(&b.mood))).child(trs(&b.note)))
-                    .children(crate::screens::badge::machine_mark(light, &b.mark, false, &b.id)).into_any_element());
+                    .child(crate::ui::icon_label().max_w(relative(0.4)).text_size(crate::scale::tpx(11.)).text_color(c(b.says().1)).child(b.says().0))
+                    .children(crate::screens::badge::machine_mark(light, &b.mark, false, &b.id)).children(Self::work_fold(cx, light, b, ctl)).into_any_element());
+                self.work_rows(cx, light, b, &mut rows, ctl);
             }
             let rooms = crew_rooms(&self.data);
             /* i18n-ok: words drawn through trs */ rows.push(crew_head(cx, light, "Rooms", rooms.len(), "ui:New room", "New room", "room-new"));
@@ -394,6 +437,16 @@ impl Backplane {
     }
 }
 
+/// The rows of a bot's threads to draw and how many stay behind "n more": the first `few`, and the open thread wherever it is among the rest.
+fn work_shown<'a>(rows: &'a Value, few: usize, more: u64, open: &str) -> (Vec<&'a Value>, u64) {
+    let (mut out, mut extra) = (Vec::new(), 0);
+    for (i, t) in rows.as_array().into_iter().flatten().enumerate() {
+        if i < few { out.push(t); continue }
+        let id = t["id"].as_str().unwrap_or("");
+        if !open.is_empty() && id.rsplit_once('|').map_or(id, |(_, r)| r) == open { out.push(t); extra += 1 }
+    }
+    (out, more.saturating_sub(extra))
+}
 #[cfg(test)]
 mod tests {
     use super::*; use core::prelude::v1::test;
@@ -405,6 +458,14 @@ mod tests {
     #[test] fn the_crew_list_has_the_rooms_of_no_one_project() {
         let d = json!({"rooms":[{"name":"amp-review","project":"p1"},{"name":"bots","project":""},{"name":"older hub"}]});
         assert_eq!(crew_rooms(&d).iter().map(|r| string(r, "name")).collect::<Vec<_>>(), ["bots", "older hub"]);
+    }
+    #[test] fn the_open_thread_shows_among_its_bots_first_rows_wherever_it_is() {
+        let rows = json!((0..7).map(|i| json!({"id": format!("t{i}")})).collect::<Vec<_>>());
+        let ids = |few, open| { let (r, more) = work_shown(&rows, few, 2, open); (r.iter().map(|t| string(t, "id")).collect::<Vec<_>>().join(" "), more) };
+        assert_eq!(ids(5, ""), ("t0 t1 t2 t3 t4".into(), 2));
+        assert_eq!(ids(5, "t1"), ("t0 t1 t2 t3 t4".into(), 2));
+        assert_eq!(ids(5, "t6"), ("t0 t1 t2 t3 t4 t6".into(), 1));
+        assert_eq!(ids(usize::MAX, "t6"), ("t0 t1 t2 t3 t4 t5 t6".into(), 2), "all shown: the line folds them again");
     }
     #[test] fn a_section_is_under_the_hubs_tab_and_an_older_hubs_by_its_id() {
         assert_eq!(tab_of(&json!({"id":"all","tab":"focus"})), "focus", "the hub says");

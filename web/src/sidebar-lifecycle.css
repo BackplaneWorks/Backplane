@@ -946,6 +946,16 @@
   flex: 1 1 auto;
   gap: 1px;
 }
+/* a bot with threads of its own: its chevron stands in the gutter, so the cats stay in one column */
+.bp-bot-head { position: relative; }
+.bp-bot-chev {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 13px;
+}
+/* a finished thread's dot stands where a running one's glyph does, so the titles start in one line */
+.bp-bot-head ~ .bp-thread-nested:not(.bp-has-glyph) .bp-inline-dot { margin: 0 12px 0 4px; }
+.bp-recent-more.bp-bot-more { padding-left: 52px; }
 .bp-crew-row:hover {
   background: var(--raise);
 }

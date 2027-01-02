@@ -7446,6 +7446,12 @@ conversation.line.refused	{n, plural, one {# message was not sent} other {# mess
 conversation.line.context	Context {pct}% full	コンテキスト使用率 {pct}%	Contexto al {pct} %
 conversation.line.hint	Shows the queue, background work, plan and context	待機中のメッセージ、バックグラウンド作業、計画、コンテキストを表示	Muestra la cola, el trabajo en segundo plano, el plan y el contexto
 conversation.tray.open	Queue and background work	待機中のメッセージとバックグラウンド作業	Cola y trabajo en segundo plano
+web.bots.more	{n} more	他{n}件	{n} más
+gpui.bots.mode	Browser, shell, research and CAD work	ブラウザ、シェル、調査、CADの作業	Navegador, terminal, investigación y CAD
+gpui.bots.mode.own	In threads under the bot	ボットのスレッドで	En hilos del bot
+gpui.bots.mode.chat	In this chat	このチャットで	En este chat
+bots.mode.do.own	Do long work in its own threads	長い作業は専用スレッドで行う	Hacer el trabajo largo en sus propios hilos
+bots.mode.do.chat	Do long work in this chat	長い作業はこのチャットで行う	Hacer el trabajo largo en este chat
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -11809,4 +11815,7 @@ conversation.tray.open	Queue and background work	待機中のメッセージと�
 
     /// conversation.line.context = Context {pct}% full
     static func conversation_line_context(pct: String) -> String { f("conversation.line.context", ["pct": pct]) }
+
+    /// web.bots.more = {n} more
+    static func web_bots_more(n: String) -> String { f("web.bots.more", ["n": n]) }
 }

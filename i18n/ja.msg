@@ -7668,3 +7668,14 @@ conversation.line.refused = {n, plural, other {#件のメッセージを送信�
 conversation.line.context = コンテキスト使用率 {pct}%
 conversation.line.hint = 待機中のメッセージ、バックグラウンド作業、計画、コンテキストを表示
 conversation.tray.open = 待機中のメッセージとバックグラウンド作業
+web.bots.more = 他{n}件
+
+gpui.bots.mode = ブラウザ、シェル、調査、CADの作業
+
+gpui.bots.mode.own = ボットのスレッドで
+
+gpui.bots.mode.chat = このチャットで
+
+bots.mode.do.own = 長い作業は専用スレッドで行う
+
+bots.mode.do.chat = 長い作業はこのチャットで行う

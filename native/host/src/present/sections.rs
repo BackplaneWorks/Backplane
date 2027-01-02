@@ -2557,6 +2557,14 @@ fn move_project_templates(move_projects: &[(&str, &str)]) -> Vec<serde_json::Map
     }).collect()
 }
 
+/// A thread of no project as a row, with a thread row's own words and menu (its place is the caller's to name: a bot's thread, present/botwork.rs).
+pub(super) fn chat_row(st: &State, c: &Ctx, id: &str, t: &crate::state::Thread) -> Value { chat_row_with_projects(st, c, id, t, &[], None) }
+/// The threads of no project here: Quick Chats (no place of their own), then every bot's own threads with the bot's name.
+fn free_threads<'a>(st: &'a State) -> impl Iterator<Item = (&'a String, &'a crate::state::Thread, Option<&'a str>)> {
+    let of = move |key: &str| st.pebble.project_threads(key).into_iter().flatten().filter_map(move |id| Some((id, st.threads.get(id)?)));
+    of(crate::sidebar::CHATS).map(|(id, t)| (id, t, None))
+        .chain(st.bots_nav.iter().filter(|(b, _)| !b.contains('~')).flat_map(move |(b, nav)| of(&crate::state::botplace::place(b)).map(move |(id, t)| (id, t, Some(nav.name.as_str())))))
+}
 fn chat_row_with_projects(st: &State, c: &Ctx, id: &str, t: &crate::state::Thread, move_projects: &[(&str, &str)], move_tmpls: Option<&[serde_json::Map<String, Value>]>) -> Value {
     let w = status_of_thread(st, id, t);
     let mt = MergedThread { machine: Cow::Borrowed(""), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(st), thread: Some(t), status: Cow::Borrowed("") };
@@ -5630,7 +5638,7 @@ fn build_with_deferred<'a>(
           };
           if is_listed { continue }
           let is_chat = t.project == crate::sidebar::CHATS;
-          let place = if is_chat { crate::sidebar::CHATS_TITLE.to_string() } else { s.pebble.bot_of_thread(id).and_then(|bid| s.bots_nav.get(bid)).map(|b| b.name.clone()).unwrap_or_else(|| crate::sidebar::NO_PROJECT.into()) };
+          let place = if is_chat { crate::sidebar::CHATS_TITLE.to_string() } else if let Some(name) = crate::state::botplace::place_name([s], &t.project) { name } else { s.pebble.bot_of_thread(id).and_then(|bid| s.bots_nav.get(bid)).map(|b| b.name.clone()).unwrap_or_else(|| crate::sidebar::NO_PROJECT.into()) };
           if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(&place, c.query) { continue }
           if is_chat && machine.is_empty() { let (mp, tmpls) = move_projs_cache.get_or_insert_with(|| { let p = sorted_move_projects(st); let t = move_project_templates(&p); (p, t) }); needs.push((if want(&MergedThread { machine: Cow::Borrowed(""), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), thread: Some(t), status: Cow::Borrowed("") }, "needs") == "approval" { 0 } else { 1 }, t.activity, chat_row_with_projects(s, c, id, t, mp, Some(tmpls)))); continue }
           let mt = MergedThread { machine: Cow::Borrowed(machine), id: Cow::Borrowed(id), title: Cow::Borrowed(t.title.as_str()), activity: t.activity, pinned: t.pinned, archived: t.archived, src: Some(s), thread: Some(t), status: Cow::Borrowed("") };
@@ -5691,14 +5699,14 @@ fn build_with_deferred<'a>(
                 if !c.query.is_empty() && !hit(x.title(), c.query) && !hit(&p.name, c.query) { continue }
                 running.push((x.activity(), with_project_mark(x.materialize(p, c), p))); }
         }
-        for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
-            let Some(t) = st.threads.get(id) else { continue };
+        for (id, t, of_bot) in free_threads(st) {
             let bits = t.pebble_bits;
             if t.deleted || t.archived || st.run_hidden_fast(id, pre_local.has_runs) || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && crate::state::visible::swarm_member(st, id)) { continue }
             let w = status_of_thread_pre(st, id, t, pre_local);
             if w == "needs" || !live(w) || uber == Some(id.as_str()) { continue }
             if any_active_snooze && (bits & crate::state::PB_SNOOZE) != 0 && st.snooze_until.get(id).copied().unwrap_or(0) > c.now { continue }
-            if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(crate::sidebar::CHATS_TITLE, c.query) { continue }
+            if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(of_bot.unwrap_or(crate::sidebar::CHATS_TITLE), c.query) { continue }
+            if let Some(name) = of_bot { running.push((t.activity, super::botwork::row(st, c, id, t, name, &Value::Null))); continue }
             let (mp, tmpls) = move_projs_cache.get_or_insert_with(|| { let p = sorted_move_projects(st); let t = move_project_templates(&p); (p, t) });
             running.push((t.activity, chat_row_with_projects(st, c, id, t, mp, Some(tmpls))));
         }
@@ -5713,7 +5721,7 @@ fn build_with_deferred<'a>(
           Thread { p: &'a MergedProject<'a>, f: &'a Th<'a>, unread: bool },
           LocalCachedId { p: &'a MergedProject<'a>, pi: usize, id: &'a str, unread: bool },
           Swarm { p: &'a MergedProject<'a>, s: &'a State, machine: &'a str, room: &'a str, nav: &'a crate::state::RoomNav },
-          Chat { id: &'a str, t: &'a crate::state::Thread },
+          Chat { id: &'a str, t: &'a crate::state::Thread, of_bot: Option<&'a str> },
       }
       let mut recent: Vec<(u64, bool, RecentItem)> = vec![];
       let has_swarms = !st.swarm_of.is_empty();
@@ -5773,16 +5781,15 @@ fn build_with_deferred<'a>(
               recent.push((nav.last, false, RecentItem::Swarm { p, s, machine, room, nav }));
           });
       }
-      for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
-          let Some(t) = st.threads.get(id) else { continue };
+      for (id, t, of_bot) in free_threads(st) {
           if c.now.saturating_sub(t.activity) > super::home::RECENT { continue }
           let bits = t.pebble_bits;
           if t.deleted || t.archived || st.run_hidden_fast(id, pre_local.has_runs) || ((bits & crate::state::PB_SWARM_MEMBER) != 0 && crate::state::visible::swarm_member(st, id)) { continue }
           if !super::home::is_recent(status_of_thread_pre(st, id, t, pre_local), t.activity, c.now, false)
               || (any_active_snooze && (bits & crate::state::PB_SNOOZE) != 0 && st.snooze_until.get(id).copied().unwrap_or(0) > c.now)
           { continue }
-          if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(crate::sidebar::CHATS_TITLE, c.query) { continue }
-          recent.push((t.activity, false, RecentItem::Chat { id: id.as_str(), t }));
+          if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(of_bot.unwrap_or(crate::sidebar::CHATS_TITLE), c.query) { continue }
+          recent.push((t.activity, false, RecentItem::Chat { id: id.as_str(), t, of_bot }));
       }
       if !recent.is_empty() {
           // folded, it still lists what the person has not read (a result waiting for a look is theirs to act on); the read ones are behind the fold
@@ -5819,7 +5826,8 @@ fn build_with_deferred<'a>(
                         "machine": machine, "mark": mark_of(p, machine),
                         "project": p.name, "projectKey": p.key, "off": false, "activity": nav.last
                     }), p)),
-                  RecentItem::Chat { id, t } => { let (mp, tmpls) = move_projs_cache.get_or_insert_with(|| { let p = sorted_move_projects(st); let t = move_project_templates(&p); (p, t) }); concise(chat_row_with_projects(st, c, id, t, mp, Some(tmpls))) }
+                  RecentItem::Chat { id, t, of_bot: Some(name) } => concise(super::botwork::row(st, c, id, t, name, &Value::Null)),
+                  RecentItem::Chat { id, t, of_bot: None } => { let (mp, tmpls) = move_projs_cache.get_or_insert_with(|| { let p = sorted_move_projects(st); let t = move_project_templates(&p); (p, t) }); concise(chat_row_with_projects(st, c, id, t, mp, Some(tmpls))) }
               }
           };
           let shown: Vec<Value> = if open {
@@ -5882,14 +5890,14 @@ fn build_with_deferred<'a>(
               }
           }
       }
-      for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
-        let Some(t) = st.threads.get(id) else { continue };
+      for (id, t, of_bot) in free_threads(st) {
         if t.deleted || t.archived || st.run_hidden(id) || crate::state::visible::swarm_member(st, id) { continue }
           let until = st.snooze_until.get(id).copied().unwrap_or(0);
           if until <= c.now || status(st, id) == "needs" { continue }
-          if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(crate::sidebar::CHATS_TITLE, c.query) { continue }
-          let (mp, tmpls) = move_projs_cache.get_or_insert_with(|| { let p = sorted_move_projects(st); let t = move_project_templates(&p); (p, t) });
-          let mut r = chat_row_with_projects(st, c, id, t, mp, Some(tmpls));
+          if !c.query.is_empty() && !hit(&t.title, c.query) && !hit(of_bot.unwrap_or(crate::sidebar::CHATS_TITLE), c.query) { continue }
+          let mut r = if let Some(name) = of_bot { super::botwork::row(st, c, id, t, name, &Value::Null) } else {
+              let (mp, tmpls) = move_projs_cache.get_or_insert_with(|| { let p = sorted_move_projects(st); let t = move_project_templates(&p); (p, t) });
+              chat_row_with_projects(st, c, id, t, mp, Some(tmpls)) };
           r["wake"] = json!(format!("{}|off", qid(c.hub, id))); r["until"] = json!(until); r["ago"] = json!(crate::sidebar::ago(until, c.now)); r["status"] = json!("snoozed"); r["glyph"] = json!("clock"); r["tone"] = json!(""); r["want"] = json!(""); r["label"] = json!(""); r["snooze"] = json!([]); r["settle"] = json!("");
           snz.push((until, r));
       }
@@ -7412,8 +7420,7 @@ where 'a: 'b
         | crate::state::PB_SWARM_MEMBER
         | crate::state::PB_RUN;
     let mut deferred_r3_chats: Vec<(u64, &'a str, &'a crate::state::Thread, &'static str)> = Vec::new();
-    for id in st.pebble.project_threads(crate::sidebar::CHATS).into_iter().flatten() {
-        let Some(t) = st.threads.get(id) else { continue };
+    for (id, t, _) in free_threads(st) {
         let bits = t.pebble_bits;
         if t.deleted
             || t.archived
@@ -7971,7 +7978,7 @@ fn fold_action(st: &State, key: &str, now: u64) -> Act {
 /// A chevron only needs key membership. Reuse the same merged names as the picture
 /// without visiting any threads or probing the project roots again.
 pub fn cached_project_fold(st: &State, cm: &super::merged::CachedMerged, key: &str, now: u64) -> Option<Act> {
-    cm.projects.iter().any(|p| p.key == key).then(|| fold_action(st, key, now))
+    (cm.projects.iter().any(|p| p.key == key) || super::botwork::folds(key, |b| st.bots_nav.contains_key(b) || crate::net::far::is(b))).then(|| fold_action(st, key, now))
 }
 
 pub fn act(st: &State, rows: &[MergedProject], action: &str, value: &str, drafts: &Value, now: u64) -> Option<Act> {
@@ -7979,7 +7986,7 @@ pub fn act(st: &State, rows: &[MergedProject], action: &str, value: &str, drafts
     let known = |key: &str| rows.iter().any(|p| p.key == key);
     match action {
         // a section's fold (Groups, Quiet, Archived, Recently finished, Reminders & tasks), per-project Done (n), and the project page's Done (n) / Older (m)
-        "side-section" => { if !(value.starts_with("sec:group:") || value == "sec:quiet" || value == "sec:all" || value == "sec:snoozed" || value == "sec:waiting.shut" || value == "sec:recent" || value == "sec:agenda" || SHUTS.iter().any(|id| value == shut_key(id)) || value == "sec:archived" || value == "page-done" || value == "page-older" || value.strip_prefix("proj-done:").is_some_and(known)) { return None } Some(Act { open_toggle: Some(value.into()), ..none() }) }
+        "side-section" => { if !(value.starts_with("sec:group:") || value.starts_with("sec:bot:") || value == "sec:quiet" || value == "sec:all" || value == "sec:snoozed" || value == "sec:waiting.shut" || value == "sec:recent" || value == "sec:agenda" || SHUTS.iter().any(|id| value == shut_key(id)) || value == "sec:archived" || value == "page-done" || value == "page-older" || value.strip_prefix("proj-done:").is_some_and(known)) { return None } Some(Act { open_toggle: Some(value.into()), ..none() }) }
         "project-page" => { if !value.is_empty() && !known(value) { return None }
             // opening a project's page is a visit: it comes to the top of the bench (`bench_rank`)
             let sets = rows.iter().find(|p| p.key == value).and_then(|p| p.here.as_ref()).filter(|id| crate::state::visible::visit_due(st, id, now)).map(|id| vec![(format!("sidebar.visit.{id}"), now.to_string())]).unwrap_or_default();
@@ -7997,7 +8004,8 @@ pub fn act(st: &State, rows: &[MergedProject], action: &str, value: &str, drafts
             Some(Act { sets: vec![(format!("sidebar.swarm.settled.{room}"), now.max(r.last).to_string())], ..none() })
         }
         // a project row's chevron: fold its threads away, or unfold them (kept per project in the hub, so every client and restart agrees)
-        "project-fold" => known(value).then(|| fold_action(st, value, now)),
+        // (a bot's threads fold by the same press: its key is the bot's place, present/botwork.rs)
+        "project-fold" => (known(value) || super::botwork::folds(value, |_| true)).then(|| fold_action(st, value, now)),
         // (pinning an archived project brings it back: a pin is the opposite of putting it away)
         "project-pin" => { if !known(value) { return None } let on = pinned_at(st, value) > 0;
             let mut sets = vec![(format!("sidebar.pin.{value}"), if on { String::new() } else { now.to_string() })];

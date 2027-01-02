@@ -48,6 +48,8 @@ impl Denied {
         let no = |cap| pol.check_capability(cap).is_err();
         Denied { shell: no(ToolsShellExec), write: no(ToolsFilesWrite), search: no(ToolsWebSearch), fetch: no(ToolsWebFetch) }
     }
+    /// What either takes away.
+    pub fn and(self, o: Denied) -> Denied { Denied { shell: self.shell || o.shell, write: self.write || o.write, search: self.search || o.search, fetch: self.fetch || o.fetch } }
     pub fn any(&self) -> bool { *self != Denied::default() }
 }
 /// The settings the actor copies into `TurnIn.settings` (add a key here when a driver needs one).

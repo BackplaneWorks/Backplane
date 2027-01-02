@@ -147,6 +147,8 @@ pub fn update_look(status: &str) -> UpdateLook {
             UpdateLook { progress: Some((done as f64 / total as f64).min(1.)), args: json!({"from": from, "to": to, "percent": pct, "done": have, "total": all, "speed": rate_words(speed)}), ..l(line, key, cancel) }
         }
         "verifying" => UpdateLook { progress: Some(1.), args: json!({"from": from, "to": to}), ..l(format!("{from} → {to} · Verifying the download."), "update.line.verifying", vec![]) },
+        "waiting" if !note.is_empty() && note != format!("Downloaded {avail} — installs when running turns finish.") =>
+            l(note, "", vec![install(), btn("Later", "update-later", "", false)]),
         "waiting" => l(format!("{avail} installs when running turns finish."), "android.hub.update.waiting", vec![install(), btn("Later", "update-later", "", false)]),
         "ready" => UpdateLook { check: true, ..l(format!("{avail} is ready. Installing it restarts Backplane."), "update.line.ready", vec![install(), if v["held"] == true { check() } else { btn("Later", "update-later", "", false) }]) },
         "installing" => l(format!("Installing {avail}. Backplane restarts once it is ready."), "android.hub.update.installing", vec![]),

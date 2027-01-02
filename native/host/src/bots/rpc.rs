@@ -671,6 +671,11 @@ impl Bots {
             if !w.live(bot) { return vec![err(id, "no such bot")] }
             let b = w.bot(bot).cloned().unwrap();
             let now = now_s();
+            // who does its long work (bots/own.rs): "coordinator" hands it to threads of its own, "worker" does it in its chat
+            if let Some(m) = p.get("mode").and_then(Value::as_str) {
+                if !matches!(m, "coordinator" | "worker") { return vec![err(id, "a bot is a coordinator or a worker")] }
+                return self.commit_reply(id, vec![json!({"$":"SettingSet","key":super::own::mode_key(bot),"value":m,"at":now})]).await
+            }
             // Settings' infinite-context switch: the bot's own setting, nothing else changes
             if let Some(r) = p.get("recall").and_then(Value::as_str) {
                 let v = if r == "off" { "off" } else { "on" };
@@ -701,11 +706,14 @@ impl Bots {
     async fn delete(&self, id: &Value, p: &Value) -> Vec<Value> {
         let bot = gs(p, "bot");
         let _tx = self.tx_lock().await;
+        // its own work goes with it (bots/own.rs): the threads whose place is the bot
+        let place = super::own::place(bot);
+        let mut work: Vec<String> = self.hub.model().await.threads.iter().filter(|(_, t)| !t.deleted && t.project == place).map(|(i, _)| i.clone()).collect(); work.sort();
         let (threads, evs) = {
             let w = self.world_read().await;
             if !w.live(bot) { return vec![err(id, "no such bot")] }
             if w.uber_is(bot) { return vec![err(id, "the uberbot cannot be deleted")] }
-            let threads = owned_threads(&w, bot);
+            let mut threads = owned_threads(&w, bot); threads.extend(work);
             let now = now_s();
             let mut evs = vec![json!({"$":"BotDeleted","id":bot,"at":now})];
             let mut rs: Vec<&String> = w.routines.values().filter(|r| r.bot == bot && !r.deleted).map(|r| &r.id).collect(); rs.sort();

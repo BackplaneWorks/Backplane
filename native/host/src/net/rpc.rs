@@ -144,6 +144,8 @@ impl Router {
     /// there, where it cuts into the running turn, and the thread's queue strip shows it while it has not arrived. None for anything else.
     /// A person's post in a room there (`bots.post`) is held the same way, under the room: the owner logs it once by its id (`msg`), however often it is posted.
     async fn hold(&self, hub: &Arc<Hub>, id: &Value, m: &str, p: &Value) -> Option<Value> {
+        // what is attached stays on this machine: refused here, or the message would arrive without it
+        if m == "turn.start" && p["attachments"].as_array().is_some_and(|a| !a.is_empty()) && !far::params_link(p).is_empty() { return err(id, crate::files::attach::IMAGES_HERE).pop() }
         if !held_method(m) || self.copy { return None }
         let l = far::params_link(p); if l.is_empty() || !self.sync.mine(&l) { return None }
         let mut local = far::params_local(p, &l); if let Some(o) = local.as_object_mut() { o.remove("on"); }

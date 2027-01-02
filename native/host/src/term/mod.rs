@@ -485,6 +485,10 @@ impl Terms {
             Err(e) => { let m = format!("{} in {}: {}. Check SHELL and that the thread folder exists.", self.shell, cwd, e); self.send_to(ALL, frame(thread, Some(0), format!("[could not start a shell: {m}]\r\n").as_bytes(), None)); }
         }
     }
+    #[cfg(unix)]
+    pub async fn foreground_job(&self) -> bool {
+        self.inner.lock().await.shells.values().any(|sh| sh.pty.foreground_job())
+    }
     pub async fn input(&self, key: &str, bs: Vec<u8>) -> bool { let g = self.inner.lock().await; g.shells.get(key).map_or(false, |sh| sh.pty.write(bs)) }
     pub async fn resize(&self, key: &str, cols: u16, rows: u16) {
         let (cols, rows) = (cols.clamp(1, vt::MAX_COLS as u16), rows.clamp(1, vt::MAX_ROWS as u16));

@@ -762,14 +762,14 @@ mod tests {
             r#"{"$":"MessagePosted","thread":"cand-th","msg":"ca1","role":"assistant","text":"x","at":2}"#,
             r#"{"$":"TurnChanged","thread":"cand-th","state":"completed","at":3}"#,
             r#"{"$":"SettingSet","key":"autosettle.read.cand-th","value":"ca1","at":4}"#,
-        ] { core.fold_line(l); }
+        ] { core.fold_next(l); }
         assert!(!core.st.pebble.has_settle_cand("unread-th"));
         assert!(core.st.pebble.has_settle_cand("cand-th"));
         assert!(core.tick(100).is_empty()); // primes TickMemo (next_due = 3 + 900 = 903)
         let rev0 = core.st.tick_rev;
-        core.fold_line(r#"{"$":"SettingSet","key":"autosettle.quiet.unread-th","value":"500","at":500}"#);
+        core.fold_next(r#"{"$":"SettingSet","key":"autosettle.quiet.unread-th","value":"500","at":500}"#);
         assert_eq!(core.st.tick_rev, rev0, "quiet mark on unread non-cand must not bump tick_rev");
-        core.fold_line(r#"{"$":"SettingSet","key":"autosettle.quiet.cand-th","value":"500","at":500}"#);
+        core.fold_next(r#"{"$":"SettingSet","key":"autosettle.quiet.cand-th","value":"500","at":500}"#);
         assert_ne!(core.st.tick_rev, rev0, "quiet mark on settle_cand must bump tick_rev");
         assert!(core.tick(950).is_empty(), "pushed deadline to 500 + 900 = 1400");
         let settled = core.tick(1400);

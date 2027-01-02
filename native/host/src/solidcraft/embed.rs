@@ -381,6 +381,19 @@ fn now_s() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_
 
 // Sessions ------------------------------------------------------------------------------------------------------------------
 
+pub(crate) async fn may_lose_edits() -> bool {
+    let roots: Vec<_> = sessions().lock().unwrap().values()
+        .filter(|s| s.is_live()).map(|s| s.root.clone()).collect();
+    dirty_in(roots).await
+}
+
+async fn dirty_in(roots: Vec<String>) -> bool {
+    for root in roots {
+        if !matches!(unsaved_docs_checked(&root).await, Ok(docs) if docs.is_empty()) { return true }
+    }
+    false
+}
+
 pub(crate) fn any_session_live() -> bool {
     sessions().lock().unwrap().values().any(|s| s.is_live() || s.state == "starting")
 }
@@ -3496,6 +3509,7 @@ mod tests {
 
         let unsaved = unsaved_docs_checked(&root_str).await.unwrap();
         assert_eq!(unsaved, vec![fstep_s.clone()], "inactive dirty import tab MUST be reported (fail closed)");
+        assert!(dirty_in(vec![root_str.clone()]).await);
 
         with(&root_str, |s| { s.state = "stopped".into(); s.pid = 0; s.open_tabs.clear(); s.tab_order.clear(); });
         srv.abort();

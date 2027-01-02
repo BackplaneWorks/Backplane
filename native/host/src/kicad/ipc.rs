@@ -37,6 +37,17 @@ pub fn nobody_listens(reply: &Value) -> bool { is_dial_refused(reply) && reply["
 pub struct Env { pub cli: String, pub root: String, pub caps: Vec<String>, pub version: String, pub status: String, pub why: String }
 
 fn failed(text: &str) -> Value { json!({"ok":false,"error":text,"why":text,"fallback":true}) } // KServe.failed
+/// The same where the files are no way round: nothing says to edit them by hand.
+fn refused(text: &str) -> Value { json!({"ok":false,"error":text,"why":text}) }
+/// How `Srv::why` begins when its server never got as far as listening.
+const EARLY: &str = "ended as it started";
+/// Why a server that ended before it listened did so: its own message when it gave one.
+fn early_why(code: i32, tail: &str) -> String {
+    let own: Vec<&str> = tail.lines().filter_map(|l| l.trim().strip_prefix(super::blood::SERVER)?.trim_start_matches(".exe").strip_prefix(": ")).collect();
+    let said = if own.is_empty() { super::embed::start_error(tail).or_else(|| tail.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(String::from)).unwrap_or_default() } else { own.join(" ") };
+    match said.trim_end_matches('.') { "" => format!("{EARLY} (code {code}) and did not say why"), said => format!("{EARLY}: {said}") }
+}
+fn early_text(project: &str, why: &str) -> String { format!("The headless KiCad for {} {why}. This step was not run.", ks::name(project)) }
 
 pub const REQUEST_TIMEOUT_MS: u64 = 30_000;
 pub const BEGIN_COMMIT_TIMEOUT_MS: u64 = 15_000;
@@ -342,12 +353,15 @@ impl Actor {
         let desc = if super::blood::is_cli(&env.cli) { super::blood::schema() } else { ks::desc(&env.root, &env.caps) };
         json!({"sock":sock,"type":ty,"message":msg,"desc":desc,"lib":format!("{}/lib", env.root),"timeout":timeout})
     }
-    fn fail_project(&mut self, project: &str, text: &str) { // KServe.fail.project
+    fn fail_project(&mut self, project: &str, text: &str) { self.answer_project(project, |w| failed(&ks::unavailable(text, &w.env.cli))) } // KServe.fail.project
+    /// Everything that waits for this project's server is answered.
+    fn answer_project(&mut self, project: &str, reply: impl Fn(&Wt) -> Value) {
         let (mine, rest): (Vec<Wt>, Vec<Wt>) = std::mem::take(&mut self.wait).into_iter().partition(|w| w.project == project);
         self.wait = rest;
         let launch_gen = self.launch_gen(project);
         for w in mine {
-            let _ = w.reply.send(AskOutcome { reply: failed(&ks::unavailable(text, &w.env.cli)), sock: String::new(), launch_gen, dead_invalidated: false });
+            let reply = reply(&w);
+            let _ = w.reply.send(AskOutcome { reply, sock: String::new(), launch_gen, dead_invalidated: false });
         }
     }
     fn launch(&mut self, project: &str) { // KServe.launch: helper present, then the server is started and gets 30 s to say it listens
@@ -411,6 +425,10 @@ impl Actor {
                 }
             }
             "wait" => self.wait.insert(0, w),
+            "failed" if self.srv(&w.project).why.starts_with(EARLY) => {
+                let reply = refused(&early_text(&w.project, &self.srv(&w.project).why));
+                let _ = w.reply.send(AskOutcome { reply, sock: String::new(), launch_gen: cur_gen, dead_invalidated: false });
+            }
             "failed" => { let why = format!("the headless KiCad for {} stopped: {}", ks::name(&w.project), self.srv(&w.project).why); let _ = w.reply.send(AskOutcome { reply: failed(&ks::unavailable(&why, &w.env.cli)), sock: String::new(), launch_gen: cur_gen, dead_invalidated: false }); }
             "busy" => { let _ = w.reply.send(AskOutcome { reply: failed(&ks::unavailable(ks::BUSY, &w.env.cli)), sock: String::new(), launch_gen: cur_gen, dead_invalidated: false }); }
             "start" => { let p = w.project.clone(); self.wait.insert(0, w); self.launch(&p) }
@@ -542,6 +560,23 @@ impl Actor {
                 self.emit();
             }
             return
+        }
+        // It never listened. Ended by itself (a board it cannot read): it would do so again, so it is not started again until something is asked
+        // again, by when the file may be another, and it is no crash. Crashed: once more, then what waits is told too.
+        if before.state == "starting" && old_sock.is_empty() {
+            let (why, own) = (early_why(code, &tail), (0..=127).contains(&code));
+            let fails = if own { before.fails.clone() } else { ks::fails_add(code, &before.fails, now) };
+            if own || ks::recent(&fails, now) > 1 {
+                let over = !own && ks::retry(&fails, now).is_none();
+                let mut srv = before.set(if over { "failed" } else { "stopped" }, &why);
+                srv.fails = fails;
+                self.put(srv);
+                eprintln!("kicad ipc: {project} {why}");
+                let text = early_text(&project, &why);
+                self.answer_project(&project, |_| refused(&text));
+                self.emit();
+                return
+            }
         }
         let srv = before.exited(code, now, &tail); self.put(srv.clone());
         let name = ks::name(&project);
@@ -1924,6 +1959,8 @@ async fn run_scoped(hub: &Arc<Hub>, thread: Option<&str>, path: &str, ty: &str, 
     let env = runtime(hub).await;
     let plain = check(ty, path, &pro, &msg, &env.caps);
     if !plain.is_empty() { return Err(plain) }
+    // (one that runs already goes on: it opened the board before it was this deep)
+    if super::blood::is_cli(&env.cli) { if let Some(why) = super::deeplayers::start_refused(&env.caps, || package_version(&env), &pro) { if !headless_active(&pro).await { return Err(why) } } }
     if let Some(why) = super::deeplayers::ipc_refused(super::blood::is_cli(&env.cli), &env.caps, &pro, path, ty, &msg) { return Err(why) }
     if let Some(why) = super::libguard::place_refused(super::blood::is_cli(&env.cli), &env.caps, ty, &msg) { return Err(why) }
     // the project must lie under a folder the hub knows (a deliberate difference from the JS hub, see the header)
@@ -2535,6 +2572,70 @@ mod tests {
         assert!(info.contains("|starting|") && !info.contains("|failed|"), "{info}");
         let spawn = loop { let m = tokio::time::timeout(Duration::from_secs(5), frx.recv()).await.expect("started again").unwrap(); if m["op"] == "spawn" { break m } if m["type"] == "kiapi.common.commands.Ping" { refuse(&tx, &m) } };
         assert!(spawn["gen"].as_u64().unwrap() > g);
+    }
+    /// A project's server that is asked for, before it says anything: the waiting request and its start.
+    async fn asked(tx: &mpsc::UnboundedSender<Msg>, frx: &mut mpsc::UnboundedReceiver<Value>, project: &str) -> (oneshot::Receiver<AskOutcome>, u64) {
+        let (atx, arx) = oneshot::channel();
+        tx.send(Msg::Ask { client: String::new(), project: project.into(), env: Env { cli: "/k/blood-kicad-cli".into(), version: "10.99.0-bp.18.8".into(), ..Default::default() }, ty: "kiapi.common.commands.GetNets".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: atx }).unwrap();
+        (arx, started(frx).await)
+    }
+    async fn started(frx: &mut mpsc::UnboundedReceiver<Value>) -> u64 {
+        loop { let m = tokio::time::timeout(Duration::from_secs(5), frx.recv()).await.expect("started").unwrap(); if m["op"] == "spawn" { return m["gen"].as_u64().unwrap() } }
+    }
+    fn ended(tx: &mpsc::UnboundedSender<Msg>, project: &str, gen: u64, code: i32, tail: &str) { tx.send(Msg::Line(1, json!({"event":"exit","key":project,"gen":gen,"code":code,"tail":tail}))).unwrap() }
+    async fn told(arx: oneshot::Receiver<AskOutcome>) -> String {
+        let r = tokio::time::timeout(Duration::from_millis(900), arx).await.expect("said at once").unwrap().reply;
+        assert!(r["ok"] == false && r["fallback"].is_null(), "{r}");
+        let t = r["error"].as_str().unwrap().to_string();
+        assert!(!t.contains("edit the file"), "{t}");
+        t
+    }
+    /// A server that ends before it listens says why itself: that is the answer, at once, and it is not started again by itself.
+    #[tokio::test]
+    async fn a_server_that_cannot_open_the_board_says_so_at_once() {
+        let root = crate::plat::tmp::short_dir("rearly");
+        let (ipc, mut frx, tx, _alive, _pids) = mock_actor(root.to_string_lossy().to_string());
+        let p = "/p/early.kicad_pro";
+        // (as often as it is asked: never "stopped four times", which only Retry would lift)
+        for _ in 0..6 {
+            let (arx, g) = asked(&tx, &mut frx, p).await;
+            let (atx, second) = oneshot::channel();
+            tx.send(Msg::Ask { client: String::new(), project: p.into(), env: Env::default(), ty: "kiapi.common.commands.GetItems".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: atx }).unwrap();
+            ended(&tx, p, g, 2, "Gtk-WARNING: cannot open display\nkicad-blood-ipc: could not open /p/early.kicad_pcb: unsupported board with the copper layer In31.Cu");
+            for r in [arx, second] { assert_eq!(told(r).await, "The headless KiCad for early ended as it started: could not open /p/early.kicad_pcb: unsupported board with the copper layer In31.Cu. This step was not run."); }
+            assert!(info_on(&ipc).await.contains("|stopped|"));
+        }
+        assert!(tokio::time::timeout(Duration::from_millis(1300), started(&mut frx)).await.is_err(), "nothing asks for it: it is not started");
+        // the board is repaired: the next request is served
+        let (_arx, g) = asked(&tx, &mut frx, p).await;
+        tx.send(Msg::Line(1, json!({"event":"line","key":p,"gen":g,"text":"KiCad API server listening at ipc:///nowhere/api.sock"}))).unwrap();
+        next_of(&mut frx, "kiapi.common.commands.Ping").await;
+    }
+    /// A crash before it listens is tried once more, unseen; the second is said, and the fourth is the last.
+    #[tokio::test]
+    async fn a_server_that_crashes_as_it_starts_is_tried_once_more() {
+        let root = crate::plat::tmp::short_dir("rcrash");
+        let (ipc, mut frx, tx, _alive, _pids) = mock_actor(root.to_string_lossy().to_string());
+        let p = "/p/crash.kicad_pro";
+        let (arx, g) = asked(&tx, &mut frx, p).await;
+        ended(&tx, p, g, 128, "");
+        let again = started(&mut frx).await; assert!(again > g);
+        ended(&tx, p, again, 128, "");
+        assert!(told(arx).await.contains("ended as it started (code 128) and did not say why"));
+        for state in ["|stopped|", "|failed|"] {
+            let (arx, g) = asked(&tx, &mut frx, p).await;
+            ended(&tx, p, g, -1073741819, "");
+            told(arx).await; assert!(info_on(&ipc).await.contains(state), "{state}");
+        }
+        let (atx, arx) = oneshot::channel();
+        tx.send(Msg::Ask { client: String::new(), project: p.into(), env: Env::default(), ty: "kiapi.common.commands.GetNets".into(), msg: json!({}), deadline: std::time::Instant::now() + ASK_TIMEOUT, reply: atx }).unwrap();
+        told(arx).await;
+    }
+    #[test]
+    fn why_a_server_ended_is_what_it_said() {
+        for (tail, said) in [("kicad-blood-ipc: a\nkicad-blood-ipc: b.", ": a b"), ("kicad-blood-ipc.exe: a", ": a"), ("warming up\nFailed to load board\n(kicad:1): Gtk-CRITICAL", ": Failed to load board"), ("only this\n\n", ": only this"), ("", " (code 3) and did not say why")] {
+            assert_eq!(early_why(3, tail), format!("{EARLY}{said}"));
+        }
     }
     /// Only a refusal is asked again: a connection that is made and fails, or one not permitted, still ends the start at once.
     #[tokio::test]

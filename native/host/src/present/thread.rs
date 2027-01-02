@@ -2440,7 +2440,9 @@ pub(super) fn thread_with_projects(
     let ack_all_at: u64 = st.settings.get(kbuf.as_str()).and_then(|v| v.parse().ok()).unwrap_or(0);
     // `#123` and `OWNER/REPO#123` in the messages' text link to GitHub's issues, in the project's repository on GitHub, or the default one for a project with none and a bot's conversation (md/issues.rs)
     let repo = if bot || is_chat { String::new() } else { st.projects.get(&t.project).and_then(|p| md::issues::repo_of(&crate::mirror::origin_of_root(&p.root))).unwrap_or_default() };
-    let unbound = bot || is_chat || t.project == crate::sidebar::SCRATCH || t.project.is_empty() || st.runs.contains_key(thread);
+    let owner = crate::state::botplace::place_name([st], &t.project); // the bot whose own thread this is (bots/own.rs)
+    let owned = crate::state::botplace::owned(&t.project);
+    let unbound = bot || is_chat || owned || t.project == crate::sidebar::SCRATCH || t.project.is_empty() || st.runs.contains_key(thread);
     let proj_root = if unbound { "" } else { st.projects.get(&t.project).filter(|p| !p.removed).map(|p| p.root.as_str()).unwrap_or("") };
     let mut rel_roots: Vec<&str> = Vec::new();
     if !t.worktree.is_empty() { rel_roots.push(t.worktree.as_str()); }
@@ -3035,7 +3037,7 @@ pub(super) fn thread_with_projects(
     if let Some(ps) = push_summary { o.insert("pushSummary".into(), ps); }
     o.insert("title".into(), json!(t.title));
     // the header's crumb names the project (and opens its page): its raw id and title
-    o.insert("project".into(), json!({"id": t.project, "title": if is_chat { crate::sidebar::CHATS_TITLE } else { st.projects.get(&t.project).map(|p| p.title.as_str()).unwrap_or("") }}));
+    o.insert("project".into(), if let Some(name) = &owner { json!({"id": t.project, "title": name, "bot": crate::state::botplace::owner(&t.project)}) } else { json!({"id": t.project, "title": if is_chat { crate::sidebar::CHATS_TITLE } else { st.projects.get(&t.project).map(|p| p.title.as_str()).unwrap_or("") }}) });
     o.insert("branch".into(), json!(if is_chat { "" } else { t.branch.as_str() }));
     if is_chat {
         o.insert("chat".into(), json!(true));

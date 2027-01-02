@@ -7645,3 +7645,14 @@ conversation.line.refused = {n, plural, one {# mensaje sin enviar} other {# mens
 conversation.line.context = Contexto al {pct} %
 conversation.line.hint = Muestra la cola, el trabajo en segundo plano, el plan y el contexto
 conversation.tray.open = Cola y trabajo en segundo plano
+web.bots.more = {n} más
+
+gpui.bots.mode = Navegador, terminal, investigación y CAD
+
+gpui.bots.mode.own = En hilos del bot
+
+gpui.bots.mode.chat = En este chat
+
+bots.mode.do.own = Hacer el trabajo largo en sus propios hilos
+
+bots.mode.do.chat = Hacer el trabajo largo en este chat

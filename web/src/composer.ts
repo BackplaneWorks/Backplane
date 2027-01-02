@@ -132,6 +132,8 @@ export interface ComposerCallbacks {
   onBudgetAction?: (action: string, value: string) => void;
   onQuotaAction?: (action: string) => void;
   onDraftChange?: (text: string) => void;
+  /** The open thread is on a linked machine: files stay on this one. */
+  filesStay?: () => boolean;
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -547,7 +549,7 @@ export class ComposerView {
     this.textarea.addEventListener("paste", (e) => {
       const data = e.clipboardData, files = Array.from(data?.files ?? []);
       // text with a file this box cannot take (another program's own format of it) is pasted as text
-      if (!files.length || (data?.getData("text/plain") && !files.some(canAttach))) return;
+      if (!files.length || (data?.getData("text/plain") && (this.cb.filesStay?.() || !files.some(canAttach)))) return;
       e.preventDefault();
       this.addFiles(files);
     });
@@ -1816,12 +1818,18 @@ export class ComposerView {
   private addFiles(files: File[]): void {
     if (!this.enabled) return;
     this.clearError();
+    if (files.length && this.cb.filesStay?.()) {
+      this.showError(files.every((f) => f.type.startsWith("image/")) ? "Images go to threads on this machine only." : "Files go to threads on this machine only.");
+      return;
+    }
     const refused = files.filter((f) => !canAttach(f)).map((f) => f.type && f.name ? `${f.name} (${f.type})` : f.name || f.type).join(", ");
     const said = refused ? [t("web.composer.unsupported", "Unsupported media type: {type}", { type: refused })] : [];
+    const empty: string[] = [];
     for (const file of files) {
       const isVid = isAllowedVideo(file);
       const isPdf = !isVid && isAllowedPdfFile(file);
       if (!canAttach(file)) continue;
+      if (!file.size) { empty.push(file.name); continue; }
       if (this.attachments.length >= MAX_ATTACHMENTS) {
         const limit = document.createElement("div");
         limit.className = "bp-editor-notice bp-limit-notice";
@@ -1872,6 +1880,7 @@ export class ComposerView {
       this.cb.onPicture?.(image, true);
     }
     // after the others are in: every file that is not, by its name
+    if (empty.length) said.push(`${empty.join(", ")}: ${trs("this file is empty")}`);
     if (said.length) this.showError(said.join(" "));
     this.renderAttachments();
   }
