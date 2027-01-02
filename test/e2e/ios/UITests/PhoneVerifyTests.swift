@@ -19,18 +19,65 @@ final class PhoneVerify: XCTestCase {
         }
     }
 
-    private func launchPaired(select: String? = nil) {
+    private var demoLink: String {
+        if let tok = d.env["HUB_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines), !tok.isEmpty {
+            let host = d.env["HUB_HOST"] ?? "127.0.0.1"
+            let port = d.env["HUB_PORT"] ?? "3811"
+            return "http://\(host):\(port)/#token=\(tok)"
+        }
+        return d.link
+    }
+
+    private func launchPaired(select: String? = nil, extraArgs: [String] = []) {
         d.app.terminate()
         var env: [String: String] = [
-            "BACKPLANE_LINK": d.link,
+            "BACKPLANE_LINK": demoLink,
             "BACKPLANE_PERFORMANCE": "1",
             "BACKPLANE_ACTS": "ob-skip",
         ]
         if let select { env["BACKPLANE_SELECT"] = select }
+        d.app.launchArguments = extraArgs
         d.app.launchEnvironment = env
         d.app.launch()
         allowSystemAlerts()
         d.skipTour()
+    }
+
+    /// Writes the Driver JSON and attaches the JSON + any screenshots to the XCTest activity
+    /// so physical-device runs (where the Mac cannot read the phone's filesystem) can extract them from .xcresult.
+    private func finishAndAttach() {
+        let outDir = d.out
+        let prefix = d.journey
+        // Write JSON before XCTAssertTrue inside d.finish() can stop the test.
+        let status = d.failed ? "fail" : (!d.blocked.isEmpty ? "blocked" : "pass")
+        let r: [String: Any] = [
+            "journey": d.journey,
+            "client": "ios",
+            "status": status,
+            "blocked": d.blocked,
+            "metrics": d.metrics.merging(["steps": d.steps, "wall_s": d.ms(d.started) / 1000]) { a, _ in a },
+            "notes": d.notes,
+        ]
+        let jsonURL = URL(fileURLWithPath: "\(outDir)/\(prefix).json")
+        if let data = try? JSONSerialization.data(withJSONObject: r, options: [.prettyPrinted, .sortedKeys]) {
+            try? data.write(to: jsonURL)
+            let att = XCTAttachment(data: data, uniformTypeIdentifier: "public.json")
+            att.name = "\(prefix).json"
+            att.lifetime = .keepAlways
+            add(att)
+        }
+        if let files = try? FileManager.default.contentsOfDirectory(atPath: outDir) {
+            for f in files.sorted() where f.hasPrefix("\(prefix)-") && f.hasSuffix(".png") {
+                let url = URL(fileURLWithPath: "\(outDir)/\(f)")
+                if let png = try? Data(contentsOf: url) {
+                    let att = XCTAttachment(data: png, uniformTypeIdentifier: "public.png")
+                    att.name = f
+                    att.lifetime = .keepAlways
+                    add(att)
+                }
+            }
+        }
+        d.finish()
     }
 
     private func tapLink(_ text: String) {
@@ -57,10 +104,11 @@ final class PhoneVerify: XCTestCase {
 
     /// 1. Start time: cold launch paired with demo hub until the main list is visible.
     func test_phone_1_start() {
-        d = Driver("phone-1-start"); tagTarget(); defer { d.finish() }
+        d = Driver("phone-1-start"); tagTarget(); defer { finishAndAttach() }
         d.app.terminate()
+        d.app.launchArguments = []
         d.app.launchEnvironment = [
-            "BACKPLANE_LINK": d.link,
+            "BACKPLANE_LINK": demoLink,
             "BACKPLANE_PERFORMANCE": "1",
             "BACKPLANE_ACTS": "ob-skip",
         ]
@@ -82,7 +130,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 2. Links open on the first tap while an agent is actively streaming a reply.
     func test_phone_2_stream_links() {
-        d = Driver("phone-2-stream-links"); tagTarget(); defer { d.finish() }
+        d = Driver("phone-2-stream-links"); tagTarget(); defer { finishAndAttach() }
         launchPaired(select: "t3")
         let comp = d.el("thread.composer")
         guard d.step("Links thread opens", timeout: 30, act: {}, expect: {
@@ -115,7 +163,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 3. Keyboard and message box: composer stays above the keyboard, typing works, chat keeps room.
     func test_phone_3_keyboard_composer() {
-        d = Driver("phone-3-keyboard-composer"); tagTarget(); defer { d.finish() }
+        d = Driver("phone-3-keyboard-composer"); tagTarget(); defer { finishAndAttach() }
         launchPaired(select: "t1")
         let comp = d.el("thread.composer")
         guard d.step("thread t1 opens", timeout: 30, act: {}, expect: { comp.exists }) else { return }
@@ -145,7 +193,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 4. A busy thread opens at its newest message without manual scrolling.
     func test_phone_4_busy_newest() {
-        d = Driver("phone-4-busy-newest"); tagTarget(); defer { d.finish() }
+        d = Driver("phone-4-busy-newest"); tagTarget(); defer { finishAndAttach() }
         launchPaired(select: "t4")
         let comp = d.el("thread.composer")
         guard d.step("long thread t4 opens", timeout: 30, act: {}, expect: { comp.exists }) else { return }
@@ -175,7 +223,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 5. Model picker: starring must not switch the model; only Set switches it.
     func test_phone_5_model_picker() {
-        d = Driver("phone-5-model-picker"); tagTarget(); defer { d.finish() }
+        d = Driver("phone-5-model-picker"); tagTarget(); defer { finishAndAttach() }
         launchPaired(select: "t1")
         let chip = d.el("data.thread.model")
         let set = d.el("data.picker.set")
@@ -233,7 +281,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 6. Scrolling a long chat (70 messages) up into history and back to the latest message.
     func test_phone_6_long_scroll() {
-        d = Driver("phone-6-long-scroll"); tagTarget(); defer { d.finish() }
+        d = Driver("phone-6-long-scroll"); tagTarget(); defer { finishAndAttach() }
         launchPaired(select: "t4")
         let newest = d.label("DRC is clean around the quasar part now.")
         guard d.step("long thread opens at newest message", timeout: 30, act: {}, expect: {
@@ -262,7 +310,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 7. Board and 3D part viewers load on the real device.
     func test_phone_7_board_3d() {
-        d = Driver("phone-7-board-3d"); tagTarget(); defer { d.finish() }
+        d = Driver("phone-7-board-3d"); tagTarget(); defer { finishAndAttach() }
         launchPaired(select: "viewer:t1")
         let boardTab = d.el("data.vtab.Board")
         let tab3d = d.el("data.vtab.3D")
@@ -291,7 +339,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 8. Notifications settings and hub alert controls work on the real device.
     func test_phone_8_notification() {
-        d = Driver("phone-8-notification"); tagTarget(); defer { d.finish() }
+        d = Driver("phone-8-notification"); tagTarget(); defer { finishAndAttach() }
         launchPaired()
         let settingsBtn = d.el("data.settings").exists ? d.el("data.settings") : d.app.buttons["Settings"].firstMatch
         guard d.step("open Settings", timeout: 20, act: {
@@ -312,7 +360,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 9. Losing the connection: cut relay, verify offline banner, heal relay, verify reconnect + draft kept.
     func test_phone_9_connection_loss() {
-        d = Driver("phone-9-connection-loss"); tagTarget(); defer { d.finish() }
+        d = Driver("phone-9-connection-loss"); tagTarget(); defer { finishAndAttach() }
         guard d.env["HUB_CTL"] != nil else {
             d.block("HUB_CTL (tcp-relay control endpoint) is not set")
             return
@@ -351,9 +399,10 @@ final class PhoneVerify: XCTestCase {
 
     /// 10. Desktop-hub meeting point: pair via pairing screen, read a thread, answer an agent question, and approve a tool call.
     func test_phone_10_pair_read_answer_approve() {
-        d = Driver("phone-10-pair-read-answer-approve"); tagTarget(); defer { d.finish() }
+        d = Driver("phone-10-pair-read-answer-approve"); tagTarget(); defer { finishAndAttach() }
         // Pair from scratch without BACKPLANE_LINK pre-seeding.
         d.app.terminate()
+        d.app.launchArguments = []
         d.app.launchEnvironment = ["BACKPLANE_PERFORMANCE": "1", "BACKPLANE_ACTS": "ob-skip"]
         d.app.launch()
         allowSystemAlerts()
@@ -362,7 +411,7 @@ final class PhoneVerify: XCTestCase {
         if addr.waitForExistence(timeout: 12) {
             d.step("enter desktop hub pairing link", timeout: 15, act: {
                 self.d.tap(addr)
-                self.d.type(addr, self.d.inviteLink ?? self.d.link)
+                self.d.type(addr, self.d.inviteLink ?? self.demoLink)
             }, expect: {
                 self.d.el("pair.connect").isEnabled
             })
@@ -422,5 +471,63 @@ final class PhoneVerify: XCTestCase {
             !self.d.el("data.ask.allow_once").exists
         })
         d.shot("approved")
+    }
+
+    /// 11. TestFlight gate: Needs-you section stays open on Home even when an older app stored ("sec:needs.shut").
+    /// Creates a live low-risk Bash approval request on the demo hub, relaunches Home with the legacy shut default,
+    /// waits for the live demo hub connection (not a fixed sleep), captures a screenshot, and asserts the request text
+    /// plus Allow, Deny, and Review buttons.
+    func test_phone_11_home_needs_open() {
+        d = Driver("phone-11-home-needs-open"); tagTarget(); defer { finishAndAttach() }
+        // Step A: create a genuine low-risk open approval request ("git status") waiting on the demo hub.
+        launchPaired(select: "t2")
+        let comp = d.el("thread.composer")
+        guard d.step("open t2 to seed an open low-risk approval request", timeout: 30, act: {}, expect: {
+            comp.exists
+        }) else { return }
+
+        let prompt = #"mode:script mcpcall:{"name":"permission_prompt","arguments":{"tool_name":"Bash","input":{"command":"git status"}}}"#
+        guard d.step("demo hub creates an open approval request", timeout: 25, act: {
+            self.d.tap(comp)
+            self.d.type(comp, prompt)
+            self.d.tap(self.d.el("thread.send"))
+        }, expect: {
+            self.d.el("data.ask.allow_once").exists
+        }) else { return }
+
+        // Step B: relaunch on Home with the legacy folded-Needs-you default stored by an older app.
+        launchPaired(select: nil, extraArgs: ["-data.sections.open", "(\"sec:needs.shut\")"])
+
+        // Wait for live demo hub data to arrive on Home (never assert on stale pre-connect state).
+        guard d.step("Home connects to the demo hub and receives live state", timeout: 30, act: {}, expect: {
+            let offline = self.d.label("Offline").exists || self.d.label("Connecting").exists
+            let liveData = self.d.el("surface.allow").exists
+                || self.d.label("git status").exists
+                || self.d.label("Fix the ecc83 board").exists
+                || self.d.label("BOM review").exists
+                || self.d.label("Needs you").exists
+            return !offline && liveData
+        }) else { return }
+
+        // Give the live approval row a brief window to arrive once Home is connected, then photograph and assert.
+        let allow = d.el("surface.allow")
+        let deny = d.el("surface.deny")
+        let review = d.el("surface.review")
+        let reqText = d.label("git status")
+        _ = allow.waitForExistence(timeout: 6)
+        d.shot("home-needs-open")
+
+        d.step("request text is visible on Home", timeout: 5, act: {}, expect: {
+            reqText.exists
+        })
+        d.step("Allow button is visible on Home", timeout: 5, act: {}, expect: {
+            allow.exists && allow.isHittable
+        })
+        d.step("Deny button is visible on Home", timeout: 5, act: {}, expect: {
+            deny.exists && deny.isHittable
+        })
+        d.step("Review button is visible on Home", timeout: 5, act: {}, expect: {
+            review.exists && review.isHittable
+        })
     }
 }
