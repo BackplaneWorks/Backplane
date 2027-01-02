@@ -820,8 +820,10 @@ async fn crew_recovers_turns_missed_offline_without_opening_chats() {
 "#).await;
     let _bots = crate::bots::start_recording(hub.hub.clone()).await;
     let pol = crate::statehost::start_unshared(hub.hub.clone());
-    for _ in 0..500 { if pol.booted() { break } tokio::time::sleep(Duration::from_millis(10)).await }
+    // The start ends with a write of its own, a moment after `booted`. It is in the log before the syncs below, or it moves the cursor between two of them.
+    for _ in 0..500 { if hub.hub.setting("autosettle.version").await.is_some() { break } tokio::time::sleep(Duration::from_millis(10)).await }
     assert!(pol.booted());
+    assert!(hub.hub.setting("autosettle.version").await.is_some(), "the start's own write");
     async fn directory(ws: &mut Ws) {
         let directory = ask(ws, 2, "bots.list", json!({})).await;
         assert_eq!(directory["ok"], true, "{directory}");
