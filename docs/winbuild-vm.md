@@ -57,7 +57,7 @@ A stopped VM that is not *deallocated* still bills for compute, so every layer e
    VM's system-assigned identity, whose only role is the custom **Backplane VM self-deallocate** (read and
    deallocate), scoped to that one VM. If Azure can't be reached it shuts Windows down, and layer 3 deallocates.
    Log: `C:\ProgramData\bp-watchdog\watchdog.log`; state each minute: `status.json`.
-2. **Azure auto-shutdown** (DevTestLab schedule, as bp-win has had): bp-winbuild daily at 05:00 Eastern;
+2. **Azure auto-shutdown** (DevTestLab schedule, as bp-win has had): bp-winbuild daily at 05:00 Eastern, suspended by the watcher (3) while a release needs it (a job that starts there after the watcher's last pass before 05:00 is still cut off);
    bp-win daily at 07:00 UTC (unchanged; its backstop). Azure's shutdown deallocates.
 3. **The workstation's watcher** (`scripts/winvm/winvm-watch.sh`, cron every 10 minutes, installed by
    `scripts/winvm/winvm-cron-install.sh` as `~/.local/bin/bp-winvm-watch.sh`; log `~/.cache/bp-winvm/watch.log`).

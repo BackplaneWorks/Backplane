@@ -9,7 +9,7 @@
 #  - bp-win (the UI test box) is first asked (Azure Run Command) whether its watchdog saw an ssh or RDP
 #    session, test process, copy, write or hold in the last 30 minutes, and is left running if so.
 #  - a release whose Windows job waits for bp-winbuild starts it, and bp-winbuild stays up while one runs there (release-job.sh beside this script;
-#    scripts/release-dispatch.sh starts it at once, this is for a tag nobody watches).
+#    scripts/release-dispatch.sh starts it at once, this is for a tag nobody watches). Azure's daily shutdown of it, which ends a build at that minute, is off for as long.
 # A lock is held when someone has a flock on /tmp/bp-<name>.lock: the hub's named locks (lock_acquire,
 # work_run lock:) and scripts/bp-lock.sh both take it. Looking it up in /proc/locks never takes it.
 #
@@ -45,6 +45,15 @@ deallocate() { # deallocate VM WHY
   if az vm deallocate -g "$rg" -n "$1" --no-wait -o none 2>>"$state/watch.log"; then
     log "$1: deallocate requested"; rm -f "$state/$1.free-since"
   else log "$1: deallocate FAILED"; fi
+}
+daily_shutdown() { # daily_shutdown VM Disabled|Enabled: Azure's auto-shutdown, off while a release needs the VM; the marker says it was us, so it goes on again
+  local mark=$state/$1.no-daily-shutdown
+  if [ "$2" = Disabled ]; then [ ! -f "$mark" ] || return 0; else [ -f "$mark" ] || return 0; fi
+  [ -n "$dry" ] && { log "$1: dry run, daily shutdown not set to $2"; return; }
+  touch "$mark"   # before the change: a pass cut off here is put right by the next one without a release
+  if az resource update -g "$rg" --resource-type Microsoft.DevTestLab/schedules -n "shutdown-computevm-$1" --set "properties.status=$2" -o none 2>>"$state/watch.log"; then
+    log "$1: daily shutdown $2"; [ "$2" = Disabled ] || rm -f "$mark"
+  else log "$1: daily shutdown could not be set to $2"; [ "$2" = Enabled ] || rm -f "$mark"; fi
 }
 extend_hold() { # extend_hold VM: its watchdog hold to now + WINVM_LOCK_HOLD_MINUTES, never shorter than it is
   local until out
@@ -90,9 +99,13 @@ for entry in "${vms[@]}"; do
   power=$(az vm get-instance-view -g "$rg" -n "$vm" \
     --query "instanceView.statuses[?starts_with(code,'PowerState/')].code|[0]" -o tsv 2>>"$state/watch.log")
   power=${power#PowerState/}
+  if [ "$vm" = bp-winbuild ]; then   # asked once a pass
+    rc=0; run=$(release_job) || rc=$?
+    case $rc in 0) daily_shutdown "$vm" Disabled;; 1) daily_shutdown "$vm" Enabled;; esac
+  fi
   case "$power" in
     deallocated|deallocating) rm -f "$state/$vm.free-since"
-      if [ "$vm" = bp-winbuild ] && run=$(release_job); then
+      if [ "$vm" = bp-winbuild ] && [ "$rc" = 0 ]; then
         log "$vm: release run $run waits for it: starting"
         [ -n "$dry" ] || az vm start -g "$rg" -n "$vm" --no-wait -o none 2>>"$state/watch.log" || log "$vm: start FAILED"
         continue
@@ -119,10 +132,7 @@ for entry in "${vms[@]}"; do
     [ "$ask" = yes ] && extend_hold "$vm"
     continue
   fi
-  if [ "$vm" = bp-winbuild ]; then
-    rc=0; run=$(release_job) || rc=$?
-    if [ "$rc" = 0 ]; then rm -f "$state/$vm.free-since"; log "$vm: $power, release run $run uses it"; continue; fi
-  fi
+  if [ "$vm" = bp-winbuild ] && [ "$rc" = 0 ]; then rm -f "$state/$vm.free-since"; log "$vm: $power, release run $run uses it"; continue; fi
   [ -f "$state/$vm.free-since" ] || date +%s > "$state/$vm.free-since"
   free_min=$(( ($(date +%s) - $(cat "$state/$vm.free-since")) / 60 ))
   if [ "$free_min" -lt "$free_limit_min" ]; then log "$vm: $power, locks ($locks) free for $free_min min"; continue; fi

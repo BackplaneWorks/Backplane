@@ -18,6 +18,7 @@ az() {
     *get-instance-view*) echo "PowerState/${POWER:-running}" ;;
     "vm start "*) printf '%s\n' "$*" >> "$T/starts" ;;
     *"network nsg rule show"*) return 1 ;;
+    "resource update "*) [[ $* == *"-n shutdown-computevm-bp-winbuild "* ]] && [[ ! -f $T/no-schedule ]] && grep -oE 'status=[A-Za-z]+' <<<"$*" | cut -d= -f2 >> "$T/schedule" ;;
     *run-command*)
       if [[ $* == *hold-until* ]]; then printf '%s\n' "$*" >> "$T/holds"; echo kept
       elif [[ $STATUS == unavailable ]]; then return 1
@@ -86,4 +87,20 @@ winbuild_case 'a waiting release job starts the build VM' 0 deallocated start
 winbuild_case 'nothing waits: the build VM stays off' 1 deallocated nothing
 winbuild_case 'GitHub unknown: an hour free is left running' 2 running nothing '1 hour ago'
 winbuild_case 'GitHub unknown: not for ever' 2 running stop
+# Azure's daily shutdown is off while a release needs the build VM, also with its lock held, and on again after; asked of Azure only when it changes
+shut_case() { # NAME RELEASE HELD EXPECTED: the changes made so far, in order
+  RELEASE=$2 HELD=$3; . "$T/loop" > "$T/output"; RELEASE=1 HELD=
+  local did; did=$(paste -sd' ' "$T/schedule" 2>/dev/null || true)
+  [[ $did == "$4" ]] || { cat "$T/output"; echo "FAIL $1: '$did', expected '$4'"; exit 1; }
+  echo "PASS $1"
+}
+rm -f "$T/schedule" "$WINVM_STATE"/*.no-daily-shutdown
+shut_case 'no release: the daily shutdown is left alone' 1 '' ''
+touch "$T/no-schedule"; shut_case 'Azure refuses: nothing is recorded' 0 '' ''; rm "$T/no-schedule"
+shut_case 'a release turns it off, its lock held or not' 0 winbuild-vm 'Disabled'
+shut_case 'still the same release: once is enough' 0 '' 'Disabled'
+shut_case 'GitHub unknown: unchanged' 2 '' 'Disabled'
+touch "$T/no-schedule"; shut_case 'Azure refuses to turn it on' 1 '' 'Disabled'; rm "$T/no-schedule"
+shut_case 'the next pass turns it on again' 1 '' 'Disabled Enabled'
+shut_case 'and leaves it' 1 winbuild-vm 'Disabled Enabled'
 echo 'PASS desktop watcher proofs (Azure and locks simulated)'
