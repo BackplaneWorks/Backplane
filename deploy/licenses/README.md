@@ -18,6 +18,7 @@ notices for everything else in this archive, one folder per component.
 | `sexcrandr/` | SexyRendr's runtime and libraries: wgpu-native 29.0.1.1, Intel Open Image Denoise 2.5.1 + oneTBB (x64 & macOS arm64), SDL2 2.32.10, Dear ImGui, nlohmann/json, cgltf, stb, Roboto/Roboto Mono fonts, Poly Haven CC0 HDRIs | backplane-sexcrandr, sexcrandr-lib/ (or adjacent DLLs on Windows), sexcrandr-assets/ | Apache-2.0, MIT, zlib, OFL-1.1, CC0-1.0 |
 | `jemalloc/` | jemalloc 5.3.0, the memory allocator, compiled in through the tikv-jemalloc-sys crate. Linux x64 only | backplane-hub | BSD-2-Clause |
 | `cef/` | Chromium Embedded Framework (`LICENSE.txt`) and Chromium's own credits for every library it carries (`CREDITS.html`). Linux only | libcef.so and its files | BSD-3-Clause; Chromium's are listed in `CREDITS.html` |
+| `7zip/` | 7-Zip 25.01's `7zr.exe`, unchanged, which Backplane-Setup.exe unpacks the release with (source: https://github.com/ip7z/7zip/releases/tag/25.01). Windows only | Backplane-Setup.exe | LGPL-2.1-or-later, parts BSD-2-Clause and BSD-3-Clause (see `License.txt`) |
 | `silero-vad/` | Silero VAD, the model dictation finds speech with | silero_vad.onnx | MIT |
 | `voice-engine/` | Dictation's local engine (sherpa-onnx, ONNX Runtime, the Parakeet models): downloaded when you turn it on, not shipped | not in the archive | Apache-2.0, MIT, CC-BY-4.0 |
 | `fonts/` | JetBrains Mono (`OFL.txt`), Spleen (`SPLEEN-LICENSE`) | assets/fonts, and compiled into backplane-gpui | OFL-1.1, BSD-2-Clause |

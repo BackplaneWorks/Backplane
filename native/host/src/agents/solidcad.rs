@@ -84,7 +84,7 @@ pub fn design_target(root: &str, want: &str) -> Result<String, String> {
     Ok(abs)
 }
 /// The `design` argument every SolidCraft tool takes (solidcraft_status describes it; the others act on it).
-pub fn design_prop() -> Value { json!({"type":"string","description":"the project CAD file to act on (from the project root, e.g. mech/arm.sc); opened first if another is open; an error, never another file, when it is not one of the project's"}) }
+pub fn design_prop() -> Value { json!({"type":"string","description":"project CAD file to act on, e.g. mech/arm.sc: opened first if needed; an error, never another file, if not the project's"}) }
 fn def(name: &str, desc: &str, props: Value, req: &[&str]) -> Value { json!({"name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":req}}) }
 fn ro_def(name: &str, desc: &str, props: Value, req: &[&str]) -> Value {
     json!({"name":name,"description":desc,"inputSchema":{"type":"object","properties":props,"required":req},"annotations":{"readOnlyHint":true,"destructiveHint":false}})

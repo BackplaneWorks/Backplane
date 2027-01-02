@@ -294,6 +294,23 @@ do {
     check(kept.names(page("board")) == small, "after a save the new picture counts")
 }
 
+// Close to a STEP its solids there are asked for finer, once a place, and never of its rough first picture.
+do {
+    let key = "2|/r|/r/lid.STEP", box: [Float] = [0, 0, 0, 100_000, 100_000, 100_000]
+    let m = PlotMesh(verts: [], colors: [], box: box), rough = PlotMesh(verts: [], colors: [], box: box, rough: true)
+    var ask = FinerAsk(), far = Orbit(); far.pivot = SIMD3(50_000, -50_000, 50_000); far.dist = 300_000
+    var near = far; near.dist = 20_000
+    check(ask.next(far, m, key: key, aspect: 1) == nil && ask.next(near, rough, key: key, aspect: 1) == nil, "far away or rough asks nothing")
+    check(ask.next(near, m, key: "2|/r|/r/a.kicad_pcb", aspect: 1) == nil, "a board is as fine as it gets")
+    let a = ask.next(near, m, key: key, aspect: 1)
+    check(a?.at == [50, -50, 50] && abs((a?.r ?? 0) - 9.459) < 0.01, "the point looked at, in millimetres")
+    near.dist = 8_000
+    check(ask.next(near, m, key: key, aspect: 1) == nil, "within what was asked for")
+    near.dist = 4_000
+    check(ask.next(near, m, key: key, aspect: 1) != nil, "much closer: meshed by what is seen")
+    check(ask.next(near, m, key: "2|/r|/r/b.step", aspect: 1) != nil, "another model")
+}
+
 // Real CBOR through the plot queue, including replies that beat the watch's keys.
 MainActor.assumeIsolated {
     let store = PlotStore(), board = "0|/p|", sheet = "1|/p|power", other = "1|/p|io"

@@ -105,7 +105,17 @@ pub async fn apart<T: Send + 'static, F: Future<Output = T>>(dir: &str, f: impl 
     match done.await { Ok(Ok(t)) => Ok(t), Ok(Err(p)) => std::panic::resume_unwind(p), Err(_) => std::future::pending().await } // (the hub ends)
 }
 /// `canonical::design_root` of a folder that answers.
-pub async fn design_root(dir: &str) -> Result<String, Silent> { let d = dir.to_string(); apart(dir, move || async move { super::kicad::canonical::design_root(&d) }).await }
+pub async fn design_root(dir: &str) -> Result<String, Silent> {
+    use super::kicad::canonical;
+    // Every viewer watch checks reachability. Only a worktree can need a
+    // second thread to look for a hardware project in its main checkout.
+    if canonical::split_worktree(dir).is_none() {
+        ask(dir).await?;
+        return Ok(dir.to_owned())
+    }
+    let d = dir.to_owned();
+    apart(dir, move || async move { canonical::design_root(&d) }).await
+}
 
 /// How long somebody waits for a look at a folder who can go on with what was seen there last (`known`).
 pub const SOON: Duration = Duration::from_millis(250);

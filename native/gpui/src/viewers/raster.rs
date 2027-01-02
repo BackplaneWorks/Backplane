@@ -513,7 +513,7 @@ mod tests {
     use super::*;
 
     fn empty_mesh() -> Mesh {
-        Mesh { tris: Vec::new(), normals: Vec::new(), colors: Vec::new(), center: [0.0; 3], radius: 1.0, groups: Vec::new(), refs: Vec::new(), without: crate::viewers::solid::LeftOut::Nothing }
+        Mesh { tris: Vec::new(), normals: Vec::new(), colors: Vec::new(), center: [0.0; 3], radius: 1.0, groups: Vec::new(), refs: Vec::new(), without: crate::viewers::solid::LeftOut::Nothing, rough: false }
     }
 
     #[test] fn raster_handles_zero_dimensions_mismatched_arrays_and_nan_inputs() {
