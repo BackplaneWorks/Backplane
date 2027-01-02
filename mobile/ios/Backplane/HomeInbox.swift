@@ -19,9 +19,12 @@ struct HomeDoor {
 }
 
 private enum InboxLook {
-    /// Requests shown whole; the rest are rows until asked for.
-    static let whole = 2
+    /// Requests before "more": one whole with its answers, two as rows. What runs then starts on the first screen.
+    static let whole = 1
+    static let rows = 2
     static let running = 5
+    /// Between the screen's edge and the cards; the narrow sidebar of an unfolded Duo spares half of it.
+    static func side(_ beside: Bool) -> CGFloat { beside ? Kit.Space.small : Kit.Space.gutter }
     /// The bar under the thumb: larger than the least press, it is used blind.
     static let bar: CGFloat = 50
 }
@@ -52,8 +55,12 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     @State private var allRunning = false
     /// The thread whose Stop was pressed: asked first, its work in progress is lost.
     @State private var ending: Ending?
-    @Environment(\.dynamicTypeSize) private var size
+    /// Too narrow for a time and a link beside the title
+    @State private var tight = false
+    @Environment(DuoDeck.self) private var deck: DuoDeck?
 
+    /// The open half shows the overview with every request on it: this half leaves them out, and starts with what runs.
+    private var covered: Bool { beside && deck?.depth == 0 }
     private var current: HomeScope { HomeScope(rawValue: scope) ?? .now }
     private var scopes: [HomeScope] {
         let hub = client.sideTabs.compactMap { HomeScope(rawValue: $0.id) }
@@ -62,31 +69,49 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
 
     var body: some View {
         let feed = HomeFeed(client: client)
-        List {
-            top()
-            if current == .now { InboxTitle(count: InboxCount(client, feed, center.overview), small: beside).inboxRow() }
-            picker.inboxRow(top: 2, bottom: 10)
-            switch current {
-            case .now: now(feed)
-            case .projects: projects()
-            case .crew:
-                Button(action: newBot) { Label(Tr.t("New bot"), systemImage: "plus") }.buttonStyle(.kitTinted).inboxRow(bottom: Kit.Space.small).accessibilityIdentifier("data.crew.switch.new")
-                crew()
+        ScrollViewReader { proxy in
+            List {
+                Section {
+                    top()
+                    if current == .now && !covered {
+                        InboxTitle(count: InboxCount(client, feed, center.overview), small: beside) { jump(proxy) }.inboxRow()
+                    }
+                    picker.inboxRow(top: covered ? Kit.Space.small : 2)
+                    if current == .now && focusOn { DataFocusHomeEntry(client: client, onOpen: door.focus).inboxRow() }
+                }
+                switch current {
+                case .now: now(feed)
+                case .projects: projects()
+                case .crew:
+                    Button(action: newBot) { Label(Tr.t("New bot"), systemImage: "plus") }.buttonStyle(.kitTinted)
+                        .inboxRow(side: Kit.Space.gutter, bottom: Kit.Space.small).accessibilityIdentifier("data.crew.switch.new")
+                    crew()
+                }
+                // The last row can stand clear of the bar and its fade
+                Color.clear.frame(height: Kit.Space.large).inboxRow()
             }
-            Color.clear.frame(height: 8).inboxRow()
+            .kitList()
+            .listSectionSpacing(Kit.Space.medium)
+            .contentMargins(.horizontal, current == .now ? InboxLook.side(beside) : 0, for: .scrollContent)
+            .contentMargins(.top, Kit.Space.tight, for: .scrollContent)
+            .environment(\.defaultMinListRowHeight, 1)
+            .environment(\.inboxTight, tight)
+            .refreshable { await client.refresh() }
+            .modifier(StopAsk(ending: $ending))
+            .accessibilityIdentifier("data.home.panes")
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
-        .environment(\.defaultMinListRowHeight, 1)
-        .background(Kit.ground)
-        .refreshable { await client.refresh() }
-        .modifier(StopAsk(ending: $ending))
-        .accessibilityIdentifier("data.home.panes")
+        .onGeometryChange(for: Bool.self) { $0.size.width < 280 } action: { tight = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) { if !barAtSide { bar } }
     }
 
+    /// To the list of what runs, its head still in view.
+    private func jump(_ proxy: ScrollViewProxy) {
+        withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Kit.Motion.move) { proxy.scrollTo("inbox.running", anchor: UnitPoint(x: 0, y: 0.12)) }
+    }
+
     private var picker: some View {
-        KitSwitch(label: Tr.t("Tabs"), items: scopes.map { ($0.rawValue, title($0)) }, chosen: $scope, id: "home.scope")
+        KitSwitch(label: Tr.t("Tabs"), items: scopes.map { ($0.rawValue, title($0)) }, chosen: $scope, id: "home.scope").dChromeCap()
+            .padding(.horizontal, current == .now ? 0 : InboxLook.side(beside))
     }
     private func title(_ s: HomeScope) -> String {
         let t = client.sideTabs.first { $0.id == s.rawValue }?.title ?? ""
@@ -101,44 +126,46 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     // MARK: now
 
     private func section(_ id: String) -> DSection? { client.sections.first { $0.id == id } }
-    /// The request a row stands for, when the hub sent its words: it can be answered here.
-    private func ask(_ thread: String) -> Overview.AskAt? {
-        center.overview.asks.first { $0.hub == client.usingKey && $0.ask.thread == thread }
-    }
-    /// Requests on the other paired hubs, which this hub's lists do not hold.
-    private var elsewhere: [Overview.AskAt] { center.overview.asks(beyond: client.usingKey) }
-
     @ViewBuilder private func now(_ feed: HomeFeed) -> some View {
-        needs(feed)
-        if focusOn { DataFocusHomeEntry(client: client, onOpen: door.focus).inboxRow(side: 0) }
+        if !covered { needs(feed) }
         running(feed.running)
         ForEach(rest) { s in rows(of: s) }
     }
 
+    /// The first request that can be answered where it stands, whole, and two more as rows; then the rest on a press. The hub's order is kept in both.
     @ViewBuilder private func needs(_ feed: HomeFeed) -> some View {
-        let shown = beside ? 0 : InboxLook.whole
-        if let prompt = client.secondPrompt?.card { DataSecondPromptCard(client: client, card: prompt).inboxCard().inboxRow() }
-        ForEach(client.memoryCards) { DataMemoryConflictCard(client: client, card: $0).inboxCard().inboxRow() }
-        ForEach(Array(feed.needs.enumerated()), id: \.element.id) { i, r in
-            if let room = r.swarmRoom, let n = r.need {
-                DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { door.swarm(room, r.title) }, openThread: door.thread)
-                    .inboxCard().inboxRow()
-            } else if i < shown || allNeeds {
-                NeedCard(r: r, ask: ask(r.id)) { open(r) }.inboxRow().threadPress(r, client, door)
-            } else {
-                line(r)
+        let all = InboxNeed.all(client, feed, center.overview)
+        let whole = all.filter(\.answerable), plain = all.filter { !$0.answerable }
+        let cards = allNeeds ? whole : beside ? [] : Array(whole.prefix(InboxLook.whole))
+        let waiting = allNeeds ? plain : all.filter { n in !cards.contains { $0.id == n.id } }
+        let lines = allNeeds ? waiting : Array(waiting.prefix(InboxLook.whole + InboxLook.rows - cards.count))
+        let hidden = all.count - cards.count - lines.count
+        let s = section("needs")
+        if client.secondPrompt?.card != nil || !client.memoryCards.isEmpty || !cards.isEmpty {
+            Section {
+                if let prompt = client.secondPrompt?.card { DataSecondPromptCard(client: client, card: prompt).inboxCard().inboxRow(bottom: Kit.Space.small) }
+                ForEach(client.memoryCards) { DataMemoryConflictCard(client: client, card: $0).inboxCard().inboxRow(bottom: Kit.Space.small) }
+                ForEach(cards) { n in card(n).inboxRow(bottom: n.id == cards.last?.id ? 0 : Kit.Space.small) }
             }
         }
-        if !allNeeds && !beside && feed.needs.count > shown { more(feed.needs.count - shown, id: "home.needs.more") { allNeeds = true } }
-        if let s = section("needs") {
-            if s.more > 0 && !s.toggle.isEmpty { more(s.more, id: "home.more.needs") { client.toggleSection(s.toggle) } }
-            if let a = s.headAction, !a.label.isEmpty { Button(streamed(Tr.t(a.label))) { act(a) }.buttonStyle(.kitPlain).inboxRow() }
+        if !lines.isEmpty || hidden > 0 || (s?.more ?? 0) > 0 || s?.headAction != nil {
+            Section {
+                ForEach(lines) { line($0) }
+                if hidden > 0 { more(hidden, id: "home.needs.more") { allNeeds = true } }
+                if let s { InboxNeedsTail(client: client, s: s, more: hidden == 0).kitListRow() }
+            }
         }
-        ForEach(feed.waitingBots) { b in
-            InboxLine(title: b.name, word: Tr.t("Needs you"), tone: "bad", place: "", time: "", chosen: b.thread == selected) { door.thread(b.thread) }.inboxRow()
+    }
+    @ViewBuilder private func card(_ n: InboxNeed) -> some View {
+        switch n {
+        case .row(let r, _): InboxNeedCard(client: client, need: n, door: door).threadPress(r, client, door)
+        default: InboxNeedCard(client: client, need: n, door: door)
         }
-        ForEach(elsewhere) { a in
-            AwayCard(a: a).inboxRow()
+    }
+    @ViewBuilder private func line(_ n: InboxNeed) -> some View {
+        switch n {
+        case .row(let r, _): line(r)
+        default: InboxNeedLine(client: client, need: n, door: door, chosen: n.thread == selected && !selected.isEmpty).kitListRow(selected: n.thread == selected && !selected.isEmpty)
         }
     }
 
@@ -146,14 +173,20 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     private var away: [Overview.RowAt] { center.overview.working(beyond: client.usingKey) }
 
     @ViewBuilder private func running(_ all: [DSecRow]) -> some View {
-        let s = section("running")
+        let s = section("running"), first = allRunning ? all : Array(all.prefix(InboxLook.running))
         if !all.isEmpty || (s?.count ?? 0) > 0 || !away.isEmpty {
-            InboxHead(title: Tr.t("Running"), count: max(all.count, s?.count ?? 0) + away.count, open: s?.fold == true ? s?.open : nil, act: s?.headAction,
-                      toggle: { if let s { client.toggleSection(s.toggle) } }, press: act).inboxRow().accessibilityIdentifier("data.section.running")
-            ForEach(allRunning ? all : Array(all.prefix(InboxLook.running))) { line($0) }
-            if !allRunning && all.count > InboxLook.running { more(all.count - InboxLook.running, id: "home.running.more") { allRunning = true } }
-            if let s, s.more > 0, !s.toggle.isEmpty, allRunning || all.count <= InboxLook.running { more(s.more, id: "home.more.running") { client.toggleSection(s.toggle) } }
-            ForEach(away) { a in AwayLine(client: client, a: a) { ending = $0 }.inboxRow() }
+            Section {
+                ForEach(first) { r in if r.id == first.first?.id { line(r).id("inbox.running") } else { line(r) } }
+                if !allRunning && all.count > InboxLook.running { more(all.count - InboxLook.running, id: "home.running.more") { allRunning = true } }
+                if let s, s.more > 0, !s.toggle.isEmpty, allRunning || all.count <= InboxLook.running { more(s.more, id: "home.more.running") { client.toggleSection(s.toggle) } }
+                ForEach(away) { a in
+                    if first.isEmpty && a.id == away.first?.id { AwayLine(client: client, a: a) { ending = $0 }.kitListRow().id("inbox.running") }
+                    else { AwayLine(client: client, a: a) { ending = $0 }.kitListRow() }
+                }
+            } header: {
+                InboxHead(title: Tr.t("Running"), count: max(all.count, s?.count ?? 0) + away.count, open: s?.fold == true ? s?.open : nil, act: s?.headAction,
+                          toggle: { if let s { client.toggleSection(s.toggle) } }, press: act).inboxHead().accessibilityIdentifier("data.section.running")
+            }
         }
     }
 
@@ -164,31 +197,37 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
 
     @ViewBuilder private func rows(of s: DSection) -> some View {
         if s.kind == "note" {
-            DataNoteSection(s: s, onHeadAct: act).inboxRow(side: 0)
+            Section { DataNoteSection(s: s, onHeadAct: act).kitListRow() }
         } else {
-            InboxHead(title: SidebarText.section(s.title, id: s.id), count: s.count, open: s.fold ? s.open : nil, act: s.headAction, toggle: { client.toggleSection(s.toggle) }, press: act)
-                .inboxRow().accessibilityIdentifier("data.section." + s.id)
-            ForEach(s.rows) { r in
-                if s.kind == "agenda" {
-                    InboxLine(title: r.title, word: Tr.t(r.status), tone: "", place: r.project, time: r.when, symbol: r.kind == "reminder" ? "bell" : "checklist", chosen: false) { open(r) }
-                        .disabled(r.nav.isEmpty).inboxRow()
-                } else if s.kind == "waiting" && (r.kind == "project" || !r.key.isEmpty) {
-                    InboxLine(r: r, chosen: selected == "@project:" + r.key, press: act) { door.project(r.key, r.title) }
-                        .inboxRow().accessibilityIdentifier("data.section.waiting." + r.key)
-                        .contextMenu { if !r.menu.isEmpty { projectMenu(r) } }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            if !r.wake.isEmpty { Button { Task { await client.rowAct("project-wait", r.wake) } } label: { Label(Tr.t("Resume"), systemImage: "play") }.tint(Kit.accentFill) }
-                        }
-                } else { line(r) }
+            Section {
+                ForEach(s.rows) { r in
+                    if s.kind == "agenda" {
+                        InboxLine(title: r.title, word: Tr.t(r.status), tone: "", place: r.project, time: r.when, symbol: r.kind == "reminder" ? "bell" : "checklist", chosen: false) { open(r) }
+                            .disabled(r.nav.isEmpty).kitListRow()
+                    } else if s.kind == "waiting" && (r.kind == "project" || !r.key.isEmpty) {
+                        InboxLine(r: r, chosen: selected == "@project:" + r.key, press: act) { door.project(r.key, r.title) }
+                            .kitListRow(selected: selected == "@project:" + r.key).accessibilityIdentifier("data.section.waiting." + r.key)
+                            .contextMenu { if !r.menu.isEmpty { projectMenu(r) } }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                if !r.wake.isEmpty { Button { Task { await client.rowAct("project-wait", r.wake) } } label: { Label(Tr.t("Resume"), systemImage: "play") }.tint(Kit.accentFill) }
+                            }
+                    } else { line(r) }
+                }
+                if s.more > 0 && !s.toggle.isEmpty { more(s.more, id: "home.more." + s.id) { client.toggleSection(s.toggle) } }
+            } header: {
+                InboxHead(title: SidebarText.section(s.title, id: s.id), count: s.count, open: s.fold ? s.open : nil, act: s.headAction, toggle: { client.toggleSection(s.toggle) }, press: act)
+                    .inboxHead().accessibilityIdentifier("data.section." + s.id)
             }
-            if s.more > 0 && !s.toggle.isEmpty { more(s.more, id: "home.more." + s.id) { client.toggleSection(s.toggle) } }
         }
     }
     private func act(_ a: DSecAction) { Task { await client.rowAct(a.action, a.value) } }
 
     private func line(_ r: DSecRow) -> some View {
-        InboxLine(r: r, chosen: !selected.isEmpty && (r.nav == selected || r.swarmRoom == selected), press: act) { open(r) }
-            .inboxRow().threadPress(r, client, door, stop: r.pill?.tone == "run" && r.swarmRoom == nil && !r.off ? { ending = Ending(hub: client.usingKey, thread: r.id, title: r.title) } : nil).accessibilityIdentifier("data.section.thread." + r.id)
+        let chosen = !selected.isEmpty && (r.nav == selected || r.swarmRoom == selected)
+        return InboxLine(r: r, chosen: chosen, press: act) { open(r) }
+            .kitListRow(selected: chosen)
+            .threadPress(r, client, door, stop: r.pill?.tone == "run" && r.swarmRoom == nil && !r.off ? { ending = Ending(hub: client.usingKey, thread: r.id, title: r.title) } : nil)
+            .accessibilityIdentifier("data.section.thread." + r.id)
     }
     private func open(_ r: DSecRow) {
         if r.off { return }
@@ -202,7 +241,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
             Text(Tr.gpui_mgmt_checks_more(n: n)).font(Kit.TypeRole.detail.weight(.medium)).foregroundStyle(Kit.accent)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).inboxRow().accessibilityIdentifier(id)
+        .buttonStyle(.plain).kitListRow().accessibilityIdentifier(id)
     }
 
     // MARK: the bar under the thumb
@@ -211,7 +250,10 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     private var bar: some View {
         ViewThatFits(in: .horizontal) { barRow(words: true); barRow(words: false) }
             .buttonStyle(.plain).dChromeCap().padding(.vertical, Kit.Space.small)
-            .background { LinearGradient(colors: [Kit.ground.opacity(0), Kit.ground], startPoint: .top, endPoint: .center).ignoresSafeArea(edges: .bottom) }
+            .background {
+                LinearGradient(stops: [.init(color: Kit.ground.opacity(0), location: 0), .init(color: Kit.ground.opacity(0.94), location: 0.4), .init(color: Kit.ground, location: 1)], startPoint: .top, endPoint: .bottom)
+                    .padding(.top, -Kit.Space.large).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
+            }
     }
     private func barRow(words: Bool) -> some View {
         let side = words ? InboxLook.bar : Kit.touch
@@ -265,15 +307,30 @@ private struct InboxCount {
 private struct InboxTitle: View {
     let count: InboxCount
     let small: Bool
+    /// To the list of what runs; nil where that list is not on the page.
+    var toRunning: (() -> Void)?
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(count.needs > 0 ? Tr.surface_needs_count(n: count.needs) : count.running > 0 ? Tr.k("surface.needs.none") : Tr.t("All clear"))
-                .font(small ? Kit.TypeRole.title : Kit.TypeRole.screen).foregroundStyle(Kit.ink).contentTransition(.numericText())
-            Text(count.running > 0 ? Tr.ios_sections_running(n: count.running) : Tr.k("surface.threads.none"))
-                .font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Kit.Space.medium) { head.fixedSize(); Spacer(minLength: 0); work.fixedSize() }
+            VStack(alignment: .leading, spacing: 0) { head; work }
         }
-        .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 4)
-        .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader).accessibilityIdentifier("home.title")
+        .lineLimit(1).minimumScaleFactor(0.7).dChromeCap().frame(maxWidth: .infinity, alignment: .leading).padding(.top, Kit.Space.tight)
+    }
+    private var head: some View {
+        Text(count.needs > 0 ? Tr.surface_needs_count(n: count.needs) : count.running > 0 ? Tr.k("surface.needs.none") : Tr.t("All clear"))
+            .font(small ? Kit.TypeRole.title : Kit.TypeRole.screen).foregroundStyle(Kit.ink).contentTransition(.numericText())
+            .accessibilityAddTraits(.isHeader).accessibilityIdentifier("home.title")
+    }
+    @ViewBuilder private var work: some View {
+        if count.running > 0, let toRunning {
+            Button(action: toRunning) {
+                HStack(spacing: Kit.Space.small) { RunningMark().accessibilityHidden(true); Text(Tr.ios_sections_running(n: count.running)); Image(systemName: "chevron.down").font(Kit.TypeRole.meta).accessibilityHidden(true) }
+                    .font(Kit.TypeRole.detail.weight(.semibold)).foregroundStyle(Kit.accent).frame(minHeight: Kit.touch).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain).accessibilityIdentifier("home.title.running")
+        } else {
+            Text(count.running > 0 ? Tr.ios_sections_running(n: count.running) : Tr.k("surface.threads.none")).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
+        }
     }
 }
 
@@ -298,49 +355,248 @@ private struct InboxHead: View {
                     .buttonStyle(.plain).frame(minWidth: 44, minHeight: 44)
             }
         }
-        .padding(.top, 10).dChromeCap()
+        .textCase(nil).dChromeCap()
     }
     private var words: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text(title).font(Kit.TypeRole.title).foregroundStyle(Kit.ink).lineLimit(1)
+            Text(title).font(Kit.TypeRole.section).foregroundStyle(Kit.ink).lineLimit(1)
             Text(verbatim: "\(count)").font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
         }.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
     }
 }
 
-/// One thing that waits on the person: whose, what it asks, and the answer.
-private struct NeedCard: View {
-    let r: DSecRow
-    let ask: Overview.AskAt?
-    let open: () -> Void
-    private var place: String { [r.project, r.mark.map { dAway($0.short, $0.away) } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") }
-    private var words: String { [ask?.ask.quick ?? "", ask?.ask.text ?? "", r.detail, r.next].first { !$0.isEmpty } ?? "" }
+/// One thing that waits on the person. The list and the open half of a Duo both draw these, so their counts agree.
+private enum InboxNeed: Identifiable {
+    /// A thread of this hub, with its request when the hub sent the words of it
+    case row(DSecRow, Overview.AskAt?)
+    case swarm(DSecRow, DSwarmNeed, room: String)
+    case bot(DBot, Overview.AskAt?)
+    /// On another paired computer
+    case far(Overview.AskAt)
+    var id: String {
+        switch self {
+        case .row(let r, _), .swarm(let r, _, _): r.id
+        case .bot(let b, _): "bot." + b.id
+        case .far(let a): "far." + a.hub + "." + a.ask.id
+        }
+    }
+    var thread: String {
+        switch self {
+        case .row(let r, _): r.nav
+        case .swarm(_, _, let room): room
+        case .bot(let b, _): b.thread
+        case .far(let a): a.ask.thread
+        }
+    }
+    var ask: Overview.AskAt? {
+        switch self {
+        case .row(_, let a), .bot(_, let a): a
+        case .far(let a): a
+        case .swarm: nil
+        }
+    }
+    /// It has an answer that is one press. A question is answered in words, in its thread: its row opens it.
+    var answerable: Bool {
+        if case .swarm(_, let need, let room) = self { return !Swarm.buttons(need, rowRoom: room).isEmpty }
+        return ask?.ask.approval == true
+    }
+    @MainActor static func all(_ client: DataClient, _ feed: HomeFeed, _ o: Overview) -> [InboxNeed] {
+        func ask(_ thread: String) -> Overview.AskAt? { o.asks.first { $0.hub == client.usingKey && $0.ask.thread == thread } }
+        var all: [InboxNeed] = []
+        for r in feed.needs {
+            if let room = r.swarmRoom, let n = r.need { all.append(.swarm(r, n, room: room)) } else { all.append(.row(r, ask(r.id))) }
+        }
+        for b in feed.waitingBots { all.append(.bot(b, ask(b.thread))) }
+        for a in o.asks(beyond: client.usingKey) { all.append(.far(a)) }
+        return all
+    }
+    /// What it says: its name, where it is, since when, and the words of the request. Streamer Mode on its computer keeps all but the first back.
+    @MainActor func said(_ client: DataClient, _ o: Overview) -> (title: String, place: String, time: String, words: String, hidden: Bool) {
+        let hidden = client.streamer || ask.map { o.hides($0.hub) } == true
+        let asked = ask.map { $0.ask.quick ?? $0.ask.text } ?? ""
+        func words(_ rest: String...) -> String { hidden ? Tr.k("surface.ask.hidden") : ([asked] + rest).first { !$0.isEmpty } ?? "" }
+        switch self {
+        case .row(let r, _): return (r.title, Self.place(r), r.ago, words(r.detail, r.next), hidden)
+        case .swarm(let r, let n, _): return (r.title, Self.place(r), r.ago, Tr.t(n.line), hidden)
+        case .bot(let b, _): return (b.name, "", "", ask == nil ? "" : words(), hidden)
+        case .far(let a):
+            if hidden { return (Tr.k("surface.needs.you"), "", "", words(), true) }
+            return (a.ask.title, [a.hubName, a.ask.project].filter { !$0.isEmpty }.joined(separator: " · "), "", words(), false)
+        }
+    }
+    @MainActor private static func place(_ r: DSecRow) -> String { [r.project, r.mark.map { dAway($0.short, $0.away) } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ") }
+    @MainActor func open(_ client: DataClient, _ door: HomeDoor) {
+        switch self {
+        case .row(let r, _): if !r.off, !r.nav.isEmpty { door.thread(r.nav) }
+        case .swarm(let r, _, let room): if !r.off { door.swarm(room, r.title) }
+        case .bot(let b, _): door.thread(b.thread)
+        case .far(let a): client.openPush(thread: a.ask.thread, ask: a.ask.id, hub: a.hub)
+        }
+    }
+}
+
+/// A request whole: whose, what it asks, and its answers.
+private struct InboxNeedCard: View {
+    let client: DataClient
+    let need: InboxNeed
+    let door: HomeDoor
+    @State private var center = SurfaceCenter.shared
+    @Environment(\.dynamicTypeSize) private var size
+    private var off: Bool { if case .row(let r, _) = need { r.off } else if case .swarm(let r, _, _) = need { r.off } else { false } }
+    private var status: (symbol: String, word: String, color: Color) {
+        if case .row(let r, _) = need, let p = r.pill { return (p.symbol, Tr.t(p.label), KitStatus(tone: p.tone).color) }
+        return (KitStatus.needs.symbol, Tr.t("Needs you"), Kit.bad)
+    }
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Button(action: open) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        if let p = r.pill { Label(Tr.t(p.label), systemImage: p.symbol).labelStyle(.titleAndIcon).font(Kit.TypeRole.meta.weight(.semibold)).foregroundStyle(KitStatus(tone: p.tone).color).fixedSize() }
-                        Text(place).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text(r.ago).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(1).fixedSize()
-                    }.dChromeCap()
-                    Text(r.title).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).lineLimit(3)
-                    if !words.isEmpty {
-                        if ask?.ask.approval == true {
-                            Text(words).dmono(13).foregroundStyle(Kit.secondary).lineLimit(4)
-                                .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(Kit.ground, in: RoundedRectangle(cornerRadius: Kit.Corner.inner))
-                        } else { Text(words).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).lineLimit(4) }
+        let said = need.said(client, center.overview), status = status, ask = need.ask?.ask
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            Button { need.open(client, door) } label: {
+                VStack(alignment: .leading, spacing: Kit.Space.small) {
+                    HStack(spacing: Kit.Space.small) {
+                        HStack(spacing: Kit.Space.tight) { Image(systemName: status.symbol).imageScale(.small); Text(status.word) }.fontWeight(.semibold).foregroundStyle(status.color).fixedSize()
+                        Text(said.place).lineLimit(1)
+                        Spacer(minLength: 0)
+                        Text(said.time).lineLimit(1).fixedSize()
+                    }.font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).dChromeCap()
+                    Text(said.title).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).lineLimit(size.isAccessibilitySize ? 2 : nil)
+                    if !said.words.isEmpty {
+                        if ask?.approval == true && !said.hidden {
+                            // What one press allows is never shortened
+                            Text(said.words).font(Font.mono(.footnote)).foregroundStyle(Kit.ink).lineLimit(ask?.oneTap == true ? nil : 4).dChromeCap()
+                                .padding(.horizontal, Kit.Space.medium).padding(.vertical, Kit.Space.small).frame(maxWidth: .infinity, alignment: .leading)
+                                .background(Kit.ground, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
+                        } else { Text(said.words).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).lineLimit(size.isAccessibilitySize ? 2 : 4) }
+                    }
+                    if ask?.approval == true, ask?.risk == "high", !said.hidden {
+                        Label(Tr.k("surface.risk.high"), systemImage: "exclamationmark.shield.fill").font(Kit.TypeRole.meta.weight(.medium)).foregroundStyle(Kit.warn).dChromeCap()
                     }
                 }
                 .multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }
-            .buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + r.id)
-            if let ask { AskButtons(a: ask) }
+            .buttonStyle(.plain).accessibilityIdentifier("data.section.thread." + need.id)
+            if case .swarm(let r, let n, let room) = need { InboxSwarmAnswers(client: client, r: r, need: n, room: room, door: door) }
+            else if let a = need.ask { InboxAnswers(a: a) { need.open(client, door) } }
         }
-        .padding(Kit.Space.gutter).inboxCard().opacity(r.off ? 0.55 : 1)
-        .accessibilityElement(children: .contain).accessibilityIdentifier("home.need." + r.id)
+        .padding(Kit.Space.gutter).inboxCard().opacity(off ? 0.55 : 1)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("home.need." + need.id)
     }
+}
+
+/// A request as a row: pressed, it opens where it is answered.
+private struct InboxNeedLine: View {
+    let client: DataClient
+    let need: InboxNeed
+    let door: HomeDoor
+    let chosen: Bool
+    @State private var center = SurfaceCenter.shared
+    var body: some View {
+        let said = need.said(client, center.overview)
+        InboxLine(title: said.title, word: said.hidden ? "" : Tr.t("Needs you"), tone: "bad", place: said.place, time: said.time, symbol: KitStatus.needs.symbol, detail: said.words, chosen: chosen) { need.open(client, door) }
+            .accessibilityIdentifier("home.need." + need.id)
+    }
+}
+
+/// The hub's own "more" and the one thing it offers to do with all requests.
+private struct InboxNeedsTail: View {
+    let client: DataClient
+    let s: DSection
+    let more: Bool
+    var body: some View {
+        if more && s.more > 0 && !s.toggle.isEmpty {
+            Button(Tr.gpui_mgmt_checks_more(n: s.more)) { client.toggleSection(s.toggle) }.buttonStyle(.kitPlain).accessibilityIdentifier("home.more.needs")
+        }
+        if let a = s.headAction, !a.label.isEmpty { Button(streamed(Tr.t(a.label))) { Task { await client.rowAct(a.action, a.value) } }.buttonStyle(.kitPlain) }
+    }
+}
+
+/// Side by side where they fit; else the first as wide as the card, over the others.
+private struct AnswerRow<First: View, Others: View>: View {
+    @ViewBuilder let first: () -> First
+    @ViewBuilder let others: () -> Others
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Kit.Space.small) { first(); others() }
+            VStack(spacing: Kit.Space.small) { first(); HStack(spacing: Kit.Space.small) { others() } }
+            VStack(spacing: Kit.Space.small) { first(); others() }
+        }
+        .lineLimit(1).dChromeCap()
+    }
+}
+
+/// Allow only where one press may allow it; a risky request is opened and read first. A refusal by the hub stays until the next press.
+private struct InboxAnswers: View {
+    let a: Overview.AskAt
+    let open: () -> Void
+    @State private var center = SurfaceCenter.shared
+    @State private var sent = 0
+    var body: some View {
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
+            if let on = center.sending[a.ask.id] {
+                HStack(spacing: Kit.Space.small) { ProgressView(); Text(Tr.k(on == "allow" ? "surface.allowing" : "surface.denying")).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary) }.frame(minHeight: Kit.touch)
+            } else if a.ask.oneTap {
+                AnswerRow { Button(Tr.t("Allow")) { send(true) }.buttonStyle(KitButton(kind: .filled, wide: true)).accessibilityIdentifier("surface.allow") } others: { deny; review }
+            } else {
+                AnswerRow { review } others: { deny }
+            }
+            if let p = center.problem[a.ask.id] {
+                Label(p, systemImage: "exclamationmark.triangle.fill").font(Kit.TypeRole.meta).foregroundStyle(Kit.bad).fixedSize(horizontal: false, vertical: true).accessibilityIdentifier("surface.ask.problem")
+            }
+        }
+        .kitHaptic(.sent, trigger: sent)
+    }
+    @ViewBuilder private var deny: some View {
+        if a.ask.approval { Button(Tr.t("Deny")) { send(false) }.buttonStyle(KitButton(kind: .tinted, wide: true)).accessibilityIdentifier("surface.deny") }
+    }
+    private var review: some View {
+        Button(Tr.t(a.ask.wantsReply ? "Reply" : "Review"), action: open).buttonStyle(KitButton(kind: a.ask.oneTap ? .tinted : .filled, wide: true)).accessibilityIdentifier("surface.review")
+    }
+    private func send(_ allow: Bool) { Task { if await center.answer(a, allow: allow), allow { sent += 1 } } }
+}
+
+/// What the hub offers for a swarm that waits.
+private struct InboxSwarmAnswers: View {
+    let client: DataClient
+    let r: DSecRow
+    let need: DSwarmNeed
+    let room: String
+    let door: HomeDoor
+    @State private var busy = false
+    @State private var error = ""
+    var body: some View {
+        let all = Swarm.buttons(need, rowRoom: room)
+        VStack(alignment: .leading, spacing: Kit.Space.small) {
+            AnswerRow { ForEach(all.prefix(1)) { button($0, .filled) } } others: { ForEach(all.dropFirst()) { button($0, .tinted) } }.disabled(busy)
+            if !error.isEmpty { Text(error).font(Kit.TypeRole.meta).foregroundStyle(Kit.bad).accessibilityIdentifier("data.section.need.error." + r.id) }
+        }
+    }
+    private func button(_ a: DSwarmNeedAct, _ kind: KitButton.Kind) -> some View {
+        Button(streamed(Tr.t(a.label))) { press(a) }.buttonStyle(KitButton(kind: kind, wide: true)).accessibilityIdentifier("data.section.need." + a.act + "." + r.id)
+    }
+    private func press(_ a: DSwarmNeedAct) {
+        switch Swarm.press(a, rowRoom: room) {
+        case .board?: door.swarm(room, r.title)
+        case .thread(let t)?: door.thread(t)
+        case .request(let p)?:
+            busy = true; error = ""
+            Task {
+                do {
+                    switch try await client.swarmNeedAct(p) {
+                    case .account(let id)?: client.pushAccount = id
+                    case .thread(let t)?: door.thread(t)
+                    case nil: break
+                    }
+                } catch { self.error = error.localizedDescription }
+                busy = false
+            }
+        case nil: break
+        }
+    }
+}
+
+private struct InboxTightKey: EnvironmentKey { static let defaultValue = false }
+private extension EnvironmentValues {
+    /// A column too narrow for anything beside a row's title
+    var inboxTight: Bool { get { self[InboxTightKey.self] } set { self[InboxTightKey.self] = newValue } }
 }
 
 /// A thread in one or two lines: its name leads, its state and place follow.
@@ -362,41 +618,72 @@ private struct InboxLine: View {
     let open: () -> Void
     @Environment(\.openURL) private var openURL
     @Environment(\.dynamicTypeSize) private var size
+    @Environment(\.inboxTight) private var tight
 
+    /// Nothing beside the title: its time and links go under it.
+    private var stacked: Bool { size.isAccessibilitySize || tight }
+    private struct Link: Identifiable { let ref: DSecRef; let url: URL; var id: String { ref.id } }
+    private var links: [Link] { refs.compactMap { r in r.url.isEmpty ? nil : URL(string: r.url).map { Link(ref: r, url: $0) } } }
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button(action: open) {
-                HStack(alignment: .top, spacing: 12) {
-                    mark.frame(width: 20, height: 22)
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            Text(title).font(unread || tone == "bad" ? Kit.TypeRole.rowStrong : Kit.TypeRole.row).foregroundStyle(Kit.ink).lineLimit(size.isAccessibilitySize ? 4 : 2)
-                            if pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(Kit.secondary).accessibilityLabel(Tr.t("Pinned")) }
-                        }
-                        if !under.isEmpty { Text(under).font(Kit.TypeRole.meta).foregroundStyle(tone == "bad" ? Kit.bad : Kit.secondary).lineLimit(size.isAccessibilitySize ? 3 : 1) }
-                    }
-                    Spacer(minLength: 4)
-                    if !size.isAccessibilitySize { Text(time).font(Kit.TypeRole.meta).monospacedDigit().foregroundStyle(Kit.secondary).lineLimit(1).fixedSize().dChromeCap() }
-                }
-                .multilineTextAlignment(.leading).padding(.vertical, 8).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top, spacing: 0) {
+                main
+                if !stacked && !links.isEmpty { link { VStack(alignment: .trailing, spacing: 2) { clock; linkWords }.padding(.vertical, 10).padding(.leading, Kit.Space.small) } }
             }
-            .buttonStyle(.plain)
-            if !refs.isEmpty || !actions.isEmpty {
-                FlowRow(spacing: 8) {
-                    ForEach(refs.prefix(3)) { ref in
-                        if let u = URL(string: ref.url), !ref.url.isEmpty { Button(ref.label) { openURL(u) }.buttonStyle(.kitPlain) }
-                        else if !ref.label.isEmpty { Text(ref.label).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary) }
-                    }
-                    ForEach(Array(actions.enumerated()), id: \.element.id) { i, a in Button(streamed(Tr.t(a.label))) { press(a) }.buttonStyle(.kitTinted) }
-                }.padding(.leading, 32).padding(.bottom, 8)
+            if !words.isEmpty || !actions.isEmpty || (stacked && !links.isEmpty) {
+                FlowRow(spacing: Kit.Space.small) {
+                    if stacked && !links.isEmpty { link { linkWords } }
+                    ForEach(words) { Text($0.label).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary) }
+                    ForEach(actions) { a in Button(streamed(Tr.t(a.label))) { press(a) }.buttonStyle(.kitTinted) }
+                }.padding(.leading, 28).padding(.bottom, Kit.Space.small)
             }
         }
         .opacity(faded ? 0.55 : 1)
-        .background { if chosen { RoundedRectangle(cornerRadius: Kit.Corner.inner).fill(Kit.well).padding(.horizontal, -8) } }
-        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+    private var main: some View {
+        Button(action: open) {
+            HStack(alignment: .top, spacing: Kit.Space.small) {
+                mark.frame(width: 20, height: 22)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(title).font(unread || tone == "bad" ? Kit.TypeRole.rowStrong : Kit.TypeRole.row).foregroundStyle(Kit.ink).lineLimit(size.isAccessibilitySize ? 4 : 2)
+                        if pinned { Image(systemName: "pin.fill").font(.system(size: 10)).foregroundStyle(Kit.secondary).accessibilityLabel(Tr.t("Pinned")) }
+                    }
+                    if !under.characters.isEmpty { Text(under).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(size.isAccessibilitySize ? 3 : tight || tone == "bad" ? 2 : 1) }
+                }
+                Spacer(minLength: Kit.Space.tight)
+                if !stacked && links.isEmpty { clock }
+            }
+            .multilineTextAlignment(.leading).padding(.vertical, 10).frame(maxWidth: .infinity, minHeight: 48, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityValue(stacked ? "" : time).accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+    /// What the hub names without an address: a word, no press.
+    private var words: [DSecRef] { refs.filter { r in !r.label.isEmpty && !links.contains { $0.ref.id == r.id } } }
+    private var clock: some View { Text(time).font(Kit.TypeRole.meta).monospacedDigit().foregroundStyle(Kit.secondary).lineLimit(1).fixedSize().dChromeCap().accessibilityHidden(true) }
+    private var linkWords: some View {
+        HStack(spacing: Kit.Space.tight) {
+            Text(links.first?.ref.label ?? "").foregroundStyle(Kit.accent)
+            if links.count > 1 { Text(verbatim: "+\(links.count - 1)").foregroundStyle(Kit.secondary) }
+        }.font(Kit.TypeRole.meta.weight(.medium)).lineLimit(1).fixedSize().dChromeCap()
+    }
+    /// Its pull request; with more than one, a list of them.
+    @ViewBuilder private func link<L: View>(@ViewBuilder _ label: () -> L) -> some View {
+        let face = label().frame(minWidth: Kit.touch, minHeight: Kit.touch, alignment: stacked ? .leading : .topTrailing).contentShape(Rectangle())
+        if links.count == 1, let one = links.first {
+            Button { openURL(one.url) } label: { face }.buttonStyle(.plain).accessibilityLabel(one.ref.label)
+        } else {
+            Menu { ForEach(links) { l in Button(l.ref.label) { openURL(l.url) } } } label: { face }.buttonStyle(.plain)
+                .accessibilityLabel(links.map(\.ref.label).joined(separator: ", "))
+        }
     }
     /// The state as a word, so colour never says it alone; then what it does and where.
-    private var under: String { [word, detail, place, size.isAccessibilitySize ? time : ""].filter { !$0.isEmpty }.joined(separator: " · ") }
+    private var under: AttributedString {
+        var lead = AttributedString(word)
+        if tone == "bad" { lead.foregroundColor = Kit.bad }
+        let rest = [detail, place, stacked ? time : ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        return lead + AttributedString(word.isEmpty || rest.isEmpty ? rest : " · " + rest)
+    }
     @ViewBuilder private var mark: some View {
         if tone == "run" { RunningMark() }
         else if !symbol.isEmpty { Image(systemName: symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(KitStatus(tone: tone).color) }
@@ -419,17 +706,10 @@ extension InboxLine {
     }
 }
 
-// What the other paired computers want and do. The list and the open half of a Duo both draw these, so their counts agree.
+// What the other paired computers want and do.
 private extension Overview {
     func asks(beyond hub: String) -> [AskAt] { asks.filter { $0.hub != hub } }
     func working(beyond hub: String) -> [RowAt] { working.filter { $0.hub != hub } }
-}
-private struct AwayCard: View {
-    let a: Overview.AskAt
-    var body: some View {
-        VStack(alignment: .leading, spacing: Kit.Space.small) { AskText(a: a, lines: 3); AskButtons(a: a) }
-            .padding(Kit.Space.gutter).frame(maxWidth: .infinity, alignment: .leading).inboxCard()
-    }
 }
 private struct AwayLine: View {
     let client: DataClient
@@ -485,34 +765,47 @@ struct HomeInboxDetail: View {
     @State private var center = SurfaceCenter.shared
     @State private var shown = 12
     @State private var ending: Ending?
+    @AppStorage("home.scope") private var scope = HomeScope.now.rawValue
+    @Environment(DuoDeck.self) private var deck: DuoDeck?
+    /// The half beside this one lists what runs and the rest.
+    private var listed: Bool { deck?.sidebarShown == true && scope == HomeScope.now.rawValue }
     var body: some View {
         let feed = HomeFeed(client: client), away = center.overview.working(beyond: client.usingKey)
+        let needs = InboxNeed.all(client, feed, center.overview)
         ScrollView {
             VStack(alignment: .leading, spacing: Kit.Space.large) {
                 VStack(alignment: .leading, spacing: Kit.Space.medium) {
                     InboxTitle(count: InboxCount(client, feed, center.overview), small: false)
                     ViewThatFits(in: .horizontal) { HStack(spacing: Kit.Space.small) { starts }; VStack(alignment: .leading, spacing: Kit.Space.small) { starts } }
                 }
-                requests(feed)
-                if !feed.running.isEmpty || !away.isEmpty {
+                requests(needs)
+                if !listed && (!feed.running.isEmpty || !away.isEmpty) {
                     VStack(alignment: .leading, spacing: 0) {
                         InboxHead(title: Tr.t("Running"), count: feed.running.count + away.count)
-                        ForEach(feed.running) { r in
-                            InboxLine(r: r, chosen: false, press: { a in Task { await client.rowAct(a.action, a.value) } }) { open(r) }
-                                .threadMenu(r, client, door, stop: r.swarmRoom == nil && !r.off ? { ending = Ending(hub: client.usingKey, thread: r.id, title: r.title) } : nil)
-                        }
-                        ForEach(away) { a in AwayLine(client: client, a: a) { ending = $0 } }
+                        VStack(spacing: 0) {
+                            ForEach(feed.running) { r in
+                                InboxLine(r: r, chosen: false, press: { a in Task { await client.rowAct(a.action, a.value) } }) { open(r) }
+                                    .threadMenu(r, client, door, stop: r.swarmRoom == nil && !r.off ? { ending = Ending(hub: client.usingKey, thread: r.id, title: r.title) } : nil)
+                                    .inboxCell(last: away.isEmpty && r.id == feed.running.last?.id)
+                            }
+                            ForEach(away) { a in AwayLine(client: client, a: a) { ending = $0 }.inboxCell(last: a.id == away.last?.id) }
+                        }.inboxCard()
                     }
                 }
-                if !feed.recent.isEmpty {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                // With few requests the page has room for what was answered last
+                if !feed.recent.isEmpty && (!listed || needs.count < 4) {
+                    VStack(alignment: .leading, spacing: 0) {
                         InboxHead(title: Tr.t("Recent"), count: feed.recent.count)
-                        ForEach(feed.recent.prefix(shown)) { t in
-                            InboxLine(title: t.title, word: "", tone: "", place: client.projects.first { $0.id == t.project }?.title ?? "", time: dAgo(t.updatedAt), unread: feed.unreadIDs.contains(t.id), chosen: false) { door.thread(t.id) }
-                        }
-                        if feed.recent.count > shown {
-                            Button(Tr.gpui_mgmt_checks_more(n: feed.recent.count - shown)) { shown = feed.recent.count }.buttonStyle(.kitPlain).accessibilityIdentifier("home.detail.more")
-                        }
+                        LazyVStack(spacing: 0) {
+                            ForEach(feed.recent.prefix(shown)) { t in
+                                InboxLine(title: t.title, word: "", tone: "", place: client.projects.first { $0.id == t.project }?.title ?? "", time: dAgo(t.updatedAt), unread: feed.unreadIDs.contains(t.id), chosen: false) { door.thread(t.id) }
+                                    .inboxCell(last: feed.recent.count <= shown && t.id == feed.recent.last?.id)
+                            }
+                            if feed.recent.count > shown {
+                                Button(Tr.gpui_mgmt_checks_more(n: feed.recent.count - shown)) { shown = feed.recent.count }.buttonStyle(.kitPlain).frame(maxWidth: .infinity, alignment: .leading)
+                                    .inboxCell(last: true).accessibilityIdentifier("home.detail.more")
+                            }
+                        }.inboxCard()
                     }
                 }
             }.padding(Kit.Space.gutter)
@@ -523,25 +816,30 @@ struct HomeInboxDetail: View {
         Button(action: newThread) { Label(Tr.t("New thread"), systemImage: "plus") }.buttonStyle(.kitFilled).accessibilityIdentifier("duo.welcome.new")
         if let b = bub { Button(Tr.t("Talk to Bub")) { door.thread(b.thread) }.buttonStyle(.kitTinted).accessibilityIdentifier("duo.welcome.bub") }
     }
-    @ViewBuilder private func requests(_ feed: HomeFeed) -> some View {
-        let elsewhere = center.overview.asks(beyond: client.usingKey)
+    @ViewBuilder private func requests(_ needs: [InboxNeed]) -> some View {
+        let whole = needs.filter(\.answerable), plain = needs.filter { !$0.answerable }
         if let prompt = client.secondPrompt?.card { DataSecondPromptCard(client: client, card: prompt).inboxCard() }
         ForEach(client.memoryCards) { DataMemoryConflictCard(client: client, card: $0).inboxCard() }
-        if !feed.needs.isEmpty || !elsewhere.isEmpty {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: Kit.Space.medium, alignment: .top)], alignment: .leading, spacing: 0) {
-                ForEach(feed.needs) { r in
-                    if let room = r.swarmRoom, let n = r.need {
-                        DataSwarmNeedRow(client: client, r: r, need: n, room: room, openRoom: { open(r) }, openThread: door.thread).inboxCard()
-                    } else {
-                        NeedCard(r: r, ask: center.overview.asks.first { $0.hub == client.usingKey && $0.ask.thread == r.id }) { open(r) }
-                    }
+        if !whole.isEmpty {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 300), spacing: Kit.Space.medium, alignment: .top)], alignment: .leading, spacing: Kit.Space.medium) {
+                ForEach(whole) { n in
+                    if case .row(let r, _) = n { InboxNeedCard(client: client, need: n, door: door).threadMenu(r, client, door) }
+                    else { InboxNeedCard(client: client, need: n, door: door) }
                 }
-                ForEach(elsewhere) { AwayCard(a: $0) }
             }
         }
-        ForEach(feed.waitingBots) { b in
-            InboxLine(title: b.name, word: Tr.t("Needs you"), tone: "bad", place: "", time: "", chosen: false) { door.thread(b.thread) }
+        if !plain.isEmpty {
+            VStack(spacing: 0) {
+                ForEach(plain) { n in
+                    Group {
+                        if case .row(let r, _) = n {
+                            InboxLine(r: r, chosen: false, press: { a in Task { await client.rowAct(a.action, a.value) } }) { n.open(client, door) }.threadMenu(r, client, door)
+                        } else { InboxNeedLine(client: client, need: n, door: door, chosen: false) }
+                    }.inboxCell(last: n.id == plain.last?.id)
+                }
+            }.inboxCard()
         }
+        if let s = client.sections.first(where: { $0.id == "needs" }), s.more > 0 || s.headAction != nil { InboxNeedsTail(client: client, s: s, more: true) }
     }
     private func open(_ r: DSecRow) {
         if let room = r.swarmRoom { door.swarm(room, r.title) } else if !r.off, !r.nav.isEmpty { door.thread(r.nav) }
@@ -551,11 +849,17 @@ struct HomeInboxDetail: View {
 // MARK: row dressing
 
 private extension View {
-    func inboxRow(side: CGFloat = Kit.Space.gutter, top: CGFloat = 0, bottom: CGFloat = 0) -> some View {
-        listRowInsets(EdgeInsets(top: top, leading: side, bottom: bottom, trailing: side)).listRowSeparator(.hidden).listRowBackground(Kit.ground)
+    /// On the ground, as wide as the cards: the title, the switch, a card of its own.
+    func inboxRow(side: CGFloat = 0, top: CGFloat = 0, bottom: CGFloat = 0) -> some View {
+        listRowInsets(EdgeInsets(top: top, leading: side, bottom: bottom, trailing: side)).listRowSeparator(.hidden).listRowBackground(Color.clear)
     }
-    func inboxCard() -> some View {
-        background(Kit.card, in: RoundedRectangle(cornerRadius: Kit.Corner.card, style: .continuous)).padding(.bottom, 10)
+    /// A list's head, in line with the words in its rows
+    func inboxHead() -> some View { listRowInsets(EdgeInsets(top: 0, leading: Kit.Space.gutter, bottom: 0, trailing: Kit.Space.gutter)) }
+    func inboxCard() -> some View { kitCard(padding: 0) }
+    /// A row of a card on a page that is no List, with the line under it
+    func inboxCell(last: Bool) -> some View {
+        padding(.horizontal, Kit.Space.gutter)
+            .overlay(alignment: .bottom) { if !last { Rectangle().fill(Kit.hairline).frame(height: 0.5).padding(.leading, Kit.Space.gutter + 28) } }
     }
     /// A thread row's swipes and its long press, with its project first: the name is no small target inside the row any more.
     func threadPress(_ r: DSecRow, _ client: DataClient, _ door: HomeDoor, stop: (() -> Void)? = nil) -> some View {
