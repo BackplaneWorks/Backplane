@@ -1,0 +1,37 @@
+<!--
+"What to Test" for the first 0.18.0 build on TestFlight. Put on a build with scripts/mobile/asc_notes.py, which leaves this comment out.
+Before it is sent, take out every line whose change is not in the uploaded commit:
+  Home                     the new Home is on in a Release build (DataThreadsView.design), not only behind BACKPLANE_HOME
+  Boards and 3D            the viewer modes and the STEP that sharpens in place are merged
+  Duo, buttons at the side the duo-side-bar work is merged
+  Open at the newest       fix/ios-threads-open-at-newest is merged
+  Keyboard                 fix/ios-keyboard-composer-room is merged
+-->
+# Backplane 0.18.0, first test build
+
+The app has a new look. Every screen was touched, so please use it as you do every day and tell us where it gets in your way.
+
+## Please try
+
+- **Home.** What needs you comes first, then what is running. Answer a request, stop an agent and start a thread from there. Is anything you used before hard to find?
+- **Chat with the keyboard up.** The conversation should keep most of the space above the keyboard, and the title, the message box and Send should all stay in sight. Try a long draft and a large text size.
+- **The line over the message box.** Queued messages, background work, the plan and requests are now one line. Tap it to see everything.
+- **Opening a thread.** It should always open at its newest message, also while the agent is writing.
+- **Links.** Tap a link while the agent is writing. It should open on the first tap.
+- **Model picker.** Turn the wheel to an agent, then pick a model. Nothing changes until you press Set. Starring a model must not switch to it.
+- **Boards, schematics and 3D.** Move, select and draw on a board with the viewer's modes. Open a STEP file: it should show roughly at once, then sharpen.
+- **Settings.** Search for a setting by name.
+
+## On an iPhone Duo
+
+- Fold and unfold in the middle of a chat, with the keyboard up and with a draft in the box. Nothing should be lost, cut off or covered.
+- Turn it upright and sideways. The buttons at the side should stay clear of the camera corner.
+
+## Also worth a look
+
+- Light and dark, and the largest text sizes.
+- Japanese and Spanish: words that are cut off or still in English.
+
+## When something is wrong
+
+Take a screenshot and choose Share, then Share Beta Feedback. Say which iPhone it is, whether a Duo was folded or open, and what you did just before.
