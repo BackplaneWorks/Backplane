@@ -129,9 +129,14 @@ fn update_when_idle(c: &Cli, build: &str) -> i32 {
     let prefix = PathBuf::from(d.json("launch.json")["builds"].as_str().unwrap_or(""));
     let t0 = now();
     while now().saturating_sub(t0) < 86_400 {
-        if appkeep::noted(&prefix, &appkeep::current(&prefix)).as_deref() != Some(build) { return 0 }
+        let cur = appkeep::current(&prefix);
+        if appkeep::noted(&prefix, &cur).as_deref() != Some(build) {
+            // the guard that moved CURRENT may be an older one, which leaves the note: a build the person chooses later must not meet it
+            if cur == build { appkeep::drop_noted(&prefix); }
+            return 0
+        }
         // the guard in between stops: the next one is asked, or takes the note itself
-        if guard_up(&d) && d.json("status.json")["build"] != build { let r = local_action(c, "update", build); if r != 4 { return r } }
+        if guard_up(&d) && d.json("status.json")["build"] != build { let r = local_action(c, "update", build); if r != 0 && r != 4 { return r } }
         std::thread::sleep(Duration::from_secs(5));
     }
     4

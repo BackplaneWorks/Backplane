@@ -85,6 +85,8 @@ fn a_running_guard_is_asked_and_waits_for_a_running_turn() {
     assert_eq!((r.status()["build"].as_str(), r.current().as_str()), (Some(OLD), OLD), "a running turn is not cut");
     fs::remove_file(r.home.join("busy")).unwrap();
     r.moved(); r.data_kept();
+    let end = Instant::now() + Duration::from_secs(20); let ask = r.kids.last_mut().unwrap();
+    while ask.try_wait().unwrap().is_none() { assert!(Instant::now() < end, "the asker never ended"); std::thread::sleep(Duration::from_millis(50)); }
 }
 #[test]
 fn a_build_that_does_not_start_goes_back_under_a_running_guard() {
