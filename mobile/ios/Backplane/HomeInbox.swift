@@ -19,9 +19,13 @@ struct HomeDoor {
 }
 
 private enum InboxLook {
-    /// Requests before "more": one whole with its answers, two as rows. What runs then starts on the first screen.
+    /// Requests before "more": one whole with its answers, and where the screen is tall enough one as a row. What runs then starts on the first screen.
     static let whole = 1
-    static let rows = 2
+    static let rows = 1
+    /// Beside an open page, which has the answers: rows alone.
+    static let besideRows = 3
+    /// A list less high than this is a small phone's.
+    static let short: CGFloat = 650
     static let running = 5
     /// Between the screen's edge and the cards; the narrow sidebar of an unfolded Duo spares half of it.
     static func side(_ beside: Bool) -> CGFloat { beside ? Kit.Space.small : Kit.Space.gutter }
@@ -57,6 +61,9 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
     @State private var ending: Ending?
     /// Too narrow for a time and a link beside the title
     @State private var tight = false
+    /// Too low for a request as a row between the whole one and what runs
+    @State private var short = false
+    @Environment(\.dynamicTypeSize) private var size
     @Environment(DuoDeck.self) private var deck: DuoDeck?
 
     /// The open half shows the overview with every request on it: this half leaves them out, and starts with what runs.
@@ -105,6 +112,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         }
         .onDisappear { if beside { deck?.sidebarListsRuns = false } }
         .onGeometryChange(for: Bool.self) { $0.size.width < 280 } action: { tight = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.height < InboxLook.short } action: { short = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) { if !barAtSide { bar } }
     }
 
@@ -136,13 +144,13 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         ForEach(rest) { s in rows(of: s) }
     }
 
-    /// The first request that can be answered where it stands, whole, and two more as rows; then the rest on a press. The hub's order is kept in both.
+    /// The first request that can be answered where it stands, whole, and one more as a row; then the rest on a press. The hub's order is kept in both.
     @ViewBuilder private func needs(_ feed: HomeFeed) -> some View {
         let all = InboxNeed.all(client, feed, center.overview)
         let whole = all.filter(\.answerable), plain = all.filter { !$0.answerable }
         let cards = allNeeds ? whole : beside ? [] : Array(whole.prefix(InboxLook.whole))
         let waiting = allNeeds ? plain : all.filter { n in !cards.contains { $0.id == n.id } }
-        let lines = allNeeds ? waiting : Array(waiting.prefix(InboxLook.whole + InboxLook.rows - cards.count))
+        let lines = allNeeds ? waiting : Array(waiting.prefix(beside ? InboxLook.besideRows : cards.isEmpty ? InboxLook.whole + InboxLook.rows : short || size.isAccessibilitySize ? 0 : InboxLook.rows))
         let hidden = all.count - cards.count - lines.count
         let s = section("needs")
         if client.secondPrompt?.card != nil || !client.memoryCards.isEmpty || !cards.isEmpty {
@@ -178,15 +186,16 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
 
     @ViewBuilder private func running(_ all: [DSecRow]) -> some View {
         let s = section("running"), first = allRunning ? all : Array(all.prefix(InboxLook.running))
+        let far = allRunning ? away : Array(away.prefix(InboxLook.running - first.count)), hidden = all.count + away.count - first.count - far.count
         if !all.isEmpty || (s?.count ?? 0) > 0 || !away.isEmpty {
             Section {
                 ForEach(first) { r in if r.id == first.first?.id { line(r).id("inbox.running") } else { line(r) } }
-                if !allRunning && all.count > InboxLook.running { more(all.count - InboxLook.running, id: "home.running.more") { allRunning = true } }
-                if let s, s.more > 0, !s.toggle.isEmpty, allRunning || all.count <= InboxLook.running { more(s.more, id: "home.more.running") { client.toggleSection(s.toggle) } }
-                ForEach(away) { a in
-                    if first.isEmpty && a.id == away.first?.id { AwayLine(client: client, a: a) { ending = $0 }.kitListRow().id("inbox.running") }
+                ForEach(far) { a in
+                    if first.isEmpty && a.id == far.first?.id { AwayLine(client: client, a: a) { ending = $0 }.kitListRow().id("inbox.running") }
                     else { AwayLine(client: client, a: a) { ending = $0 }.kitListRow() }
                 }
+                if hidden > 0 { more(hidden, id: "home.running.more") { allRunning = true } }
+                else if let s, s.more > 0, !s.toggle.isEmpty { more(s.more, id: "home.more.running") { client.toggleSection(s.toggle) } }
             } header: {
                 InboxHead(title: Tr.t("Running"), count: max(all.count, s?.count ?? 0) + away.count, open: s?.fold == true ? s?.open : nil, act: s?.headAction,
                           toggle: { if let s { client.toggleSection(s.toggle) } }, press: act).inboxHead().accessibilityIdentifier("data.section.running")
@@ -255,7 +264,7 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         ViewThatFits(in: .horizontal) { barRow(words: true); barRow(words: false) }
             .buttonStyle(.plain).dChromeCap().padding(.vertical, Kit.Space.small)
             .background {
-                LinearGradient(stops: [.init(color: Kit.ground.opacity(0), location: 0), .init(color: Kit.ground.opacity(0.94), location: 0.4), .init(color: Kit.ground, location: 1)], startPoint: .top, endPoint: .bottom)
+                LinearGradient(stops: [.init(color: Kit.ground.opacity(0), location: 0), .init(color: Kit.ground.opacity(0.97), location: 0.28), .init(color: Kit.ground, location: 1)], startPoint: .top, endPoint: .bottom)
                     .padding(.top, -Kit.Space.large).ignoresSafeArea(edges: .bottom).allowsHitTesting(false)
             }
     }
@@ -424,7 +433,7 @@ private enum InboxNeed: Identifiable {
         case .swarm(let r, let n, _): return (r.title, Self.place(r), r.ago, Tr.t(n.line), hidden)
         case .bot(let b, _): return (b.name, "", "", ask == nil ? "" : words(), hidden)
         case .far(let a):
-            if hidden { return (Tr.k("surface.needs.you"), "", "", words(), true) }
+            if hidden { return (Tr.k("surface.hidden.thread"), "", "", words(), true) }
             return (a.ask.title, [a.hubName, a.ask.project].filter { !$0.isEmpty }.joined(separator: " · "), "", words(), false)
         }
     }
@@ -462,11 +471,11 @@ private struct InboxNeedCard: View {
                         Spacer(minLength: 0)
                         Text(said.time).lineLimit(1).fixedSize()
                     }.font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).dChromeCap()
-                    Text(said.title).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).lineLimit(size.isAccessibilitySize ? 2 : nil)
+                    Text(said.title).font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).lineLimit(size.isAccessibilitySize ? 3 : nil).dynamicTypeSize(...DynamicTypeSize.accessibility3)
                     if !said.words.isEmpty {
                         if ask?.approval == true && !said.hidden {
                             // What one press allows is never shortened
-                            Text(said.words).font(Font.mono(.footnote)).foregroundStyle(Kit.ink).lineLimit(ask?.oneTap == true ? nil : 4).dChromeCap()
+                            InboxCommand(words: said.words).foregroundStyle(Kit.ink).lineLimit(ask?.oneTap == true ? nil : 4).dChromeCap()
                                 .padding(.horizontal, Kit.Space.medium).padding(.vertical, Kit.Space.small).frame(maxWidth: .infinity, alignment: .leading)
                                 .background(Kit.ground, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
                         } else { Text(said.words).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary).lineLimit(size.isAccessibilitySize ? 2 : 4) }
@@ -484,6 +493,13 @@ private struct InboxNeedCard: View {
         .padding(Kit.Space.gutter).inboxCard().opacity(off ? 0.55 : 1)
         .accessibilityElement(children: .contain).accessibilityIdentifier("home.need." + need.id)
     }
+}
+
+/// A command in mono. `Font.mono(style)` follows the phone's text size alone; this one also keeps to a limit set around it, so the answers stay in sight.
+private struct InboxCommand: View {
+    let words: String
+    @ScaledMetric(relativeTo: .footnote) private var size: CGFloat = 13
+    var body: some View { Text(words).font(Font.mono(size: size)) }
 }
 
 /// A request as a row: pressed, it opens where it is answered.
@@ -639,7 +655,9 @@ private struct InboxLine: View {
                     if stacked && !links.isEmpty { link { linkWords } }
                     ForEach(words) { Text($0.label).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary) }
                     ForEach(actions) { a in Button(streamed(Tr.t(a.label))) { press(a) }.buttonStyle(.kitTinted) }
-                }.padding(.leading, 28).padding(.bottom, Kit.Space.small)
+                }
+                // A link alone is as high as a press; its words stand close under the row's
+                .padding(.leading, 28).padding(.top, actions.isEmpty && words.isEmpty ? -10 : 0).padding(.bottom, actions.isEmpty && words.isEmpty ? 0 : Kit.Space.small)
             }
         }
         .opacity(faded ? 0.55 : 1)
@@ -752,6 +770,7 @@ private struct RunningMark: View {
             Circle().stroke(Kit.accent, lineWidth: 1.5).frame(width: 9, height: 9).scaleEffect(out ? 2 : 1).opacity(out ? 0 : 0.7)
             Circle().fill(Kit.accent).frame(width: 9, height: 9)
         }
+        .frame(width: 18, height: 18) // (the ring at its widest, so a list row's edge does not cut it)
         .onAppear { if !still { withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false)) { out = true } } }
         .accessibilityLabel(Tr.t("Working"))
     }
