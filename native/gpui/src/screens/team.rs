@@ -12,14 +12,15 @@ const TAG: u64 = 0x7465 << 48;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[allow(dead_code)] // a tab left out of TABS
-pub enum Tab { #[default] Account, Members, Orders, Home }
+pub enum Tab { #[default] Account, Members, Orders, Home, Libraries }
 /// The tabs a person gets. One that is not in here is not drawn and asks nothing: leaving a tab out of a build is taking its word out of this line.
+/// Libraries waits for its check against a real server.
 pub const TABS: &[Tab] = &[Tab::Account, Tab::Members, Tab::Orders, Tab::Home];
 
 impl Tab {
-    fn key(self) -> &'static str { match self { Tab::Account => "team.tab.account", Tab::Members => "team.tab.members", Tab::Orders => "team.tab.orders", Tab::Home => "team.tab.home" } }
+    fn key(self) -> &'static str { match self { Tab::Account => "team.tab.account", Tab::Members => "team.tab.members", Tab::Orders => "team.tab.orders", Tab::Home => "team.tab.home", Tab::Libraries => "team.tab.libraries" } }
     /// What fills the tab. Account is the sign-in card's own.
-    fn op(self) -> &'static str { match self { Tab::Account => "", Tab::Members => "teams.overview", Tab::Orders => "orders.list", Tab::Home => "home.get" } }
+    fn op(self) -> &'static str { match self { Tab::Account => "", Tab::Members => "teams.overview", Tab::Orders => "orders.list", Tab::Home => "home.get", Tab::Libraries => "libraries.get" } }
 }
 
 #[derive(Default)]
@@ -34,6 +35,8 @@ pub struct Team {
     /// The account `seen` belongs to (`whose`).
     whose: String,
     next: u64,
+    /// The Libraries tab's search.
+    pub libs: super::enterprise_libs::Libs,
 }
 
 impl Team {
@@ -53,7 +56,9 @@ pub(super) fn ask(this: &mut Backplane, tab: Tab, params: Value) {
 }
 
 fn load(this: &mut Backplane, tab: Tab) {
-    if !tab.op().is_empty() && !this.screens.acct.team.waits(tab) { ask(this, tab, json!({"op": tab.op()})); }
+    if tab.op().is_empty() || this.screens.acct.team.waits(tab) { return }
+    let q = if tab == Tab::Libraries { this.screens.acct.team.libs.question() } else { json!({"op": tab.op()}) };
+    ask(this, tab, q);
 }
 
 pub fn answered(this: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
@@ -90,7 +95,7 @@ pub fn session(this: &mut Backplane) {
     let now = whose(&this.screens.acct.enterprise.view);
     let team = &mut this.screens.acct.team;
     if team.whose == now { return }
-    *team = Team { tab: team.tab, next: team.next, whose: now, ..Default::default() };
+    *team = Team { tab: team.tab, next: team.next, whose: now, libs: std::mem::take(&mut team.libs), ..Default::default() };
     if team.whose.is_empty() { team.tab = Tab::Account } else { let tab = team.tab; load(this, tab); }
 }
 /// Something of Enterprise changed in the hub: the open tab is read again. Only over a good answer: a refused one is itself such a change.
@@ -284,7 +289,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, ent: &super::enterprise::E
     let mut tabs = kit::track(light);
     for &tab in TABS {
         let seg = div().id(SharedString::from(tab.key())).px_3().py(px(3.)).text_size(tpx(12.)).child(t(tab.key()));
-        tabs = tabs.child(kit::segment(light, seg, team.tab == tab).on_click(cx.listener(move |this, _, _, cx| { this.screens.acct.team.tab = tab; this.screens.acct.team.note.clear(); load(this, tab); cx.notify(); })));
+        tabs = tabs.child(kit::segment(light, seg, team.tab == tab).on_click(cx.listener(move |this, _, _, cx| { this.screens.acct.team.tab = tab; this.screens.acct.team.note.clear(); if tab == Tab::Libraries { super::enterprise_libs::open(this, cx); } load(this, tab); cx.notify(); })));
     }
     let mut out = vec![div().pb_3().flex().child(tabs).into_any_element()];
     if team.tab == Tab::Account { out.extend(super::enterprise::section(cx, light, ent)); return out }
@@ -297,7 +302,7 @@ pub fn page(cx: &mut Context<Backplane>, light: bool, ent: &super::enterprise::E
     if let Some(l) = state_line(cx, light, team.tab, a) { out.push(div().mb_2().child(l).into_any_element()); }
     let d = &a["data"];
     if !d.is_object() { return out }
-    out.extend(match team.tab { Tab::Members => members(cx, light, d), Tab::Orders => orders(cx, light, d), Tab::Home => home(cx, light, d, a["state"] == "ok" && !waits), _ => vec![] });
+    out.extend(match team.tab { Tab::Members => members(cx, light, d), Tab::Orders => orders(cx, light, d), Tab::Home => home(cx, light, d, a["state"] == "ok" && !waits), Tab::Libraries => super::enterprise_libs::page(cx, light, &team.libs, d, waits), _ => vec![] });
     out
 }
 
