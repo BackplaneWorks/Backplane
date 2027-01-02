@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "totalAssetGzipBytes": 1046197,
+  "totalAssetGzipBytes": 1046217,
   "styleTokensSha256": "298560e2f18ea0144fb2db50a7856924a4b3b6b25854ca5ae7240228c1c85836",
   "i18nKeys": [
     "action.reason.cancelled.by.system",
@@ -1459,7 +1459,7 @@
     "web/src/viewers/files-explorer.ts": "338b80b1e62cc53e4c91161e6b41e5be628bb42c2bdc1e0de7a71ad6ae2b37de",
     "web/src/viewers/files-model.ts": "b207cbe7ac56e1b6ff5d7b846c6babf545cbaec8c578a0731f7ce48002739392",
     "web/src/viewers/files.css": "374d3353ae87daeecaf629c0a0b587a868346e74f714f39fb94def6a9cc5ccc5",
-    "web/src/viewers/hand-host.ts": "d84c469687d9be6eb68d328d31fd419660eb1e1dc3a05db8bcefafd659a59964",
+    "web/src/viewers/hand-host.ts": "caa8869694b9e4a2d17442d18b254417f31e0e8a968a2e8cc4f0784e9e9b5e06",
     "web/src/viewers/host-pane-state.ts": "65df50883600d2fe4cea8a4d629d5e90eab2d90662eabbf8f28389459ce5494c",
     "web/src/viewers/inline-terminal.ts": "c29239e520a640cfabbd6229db33628b363e8cc98db7c2f7c9ace828d11ae236",
     "web/src/viewers/kicad-editor.css": "09efefc29fb48ddf6049b7e323accb596ae5943c0e733caba5577202b1d0906b",
@@ -1586,9 +1586,9 @@
       "sha256": "d2954f14dd607ae9f0ae6d14796c4c5e88862101776080346b9321e756bd5a54"
     },
     "assets/mark-hand.js": {
-      "bytes": 28110,
-      "gzipBytes": 10238,
-      "sha256": "a3af553317a01d86f069cc261e893f27689bee0f2bfdc97f4e5d17ceaecd78fa"
+      "bytes": 28135,
+      "gzipBytes": 10258,
+      "sha256": "104cb2ef8960cc27db4965129e73aeccef2bbebeafe1ee6d826e90879ff4f135"
     },
     "assets/mesh-worker.js": {
       "bytes": 8411,

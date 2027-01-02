@@ -51,12 +51,12 @@ function handHost(model: boolean, api: ViewerHostApi, now: () => HandFacts, clea
     const bodies = got.hit_bodies ?? [];
     return { title: titleOf(bodies.map((i) => t("viewer.c.body.n", "Body {n}", { n: i + 1 }))), block: boxBlock(`mech ${file()}`, [["mesh bodies", bodies.map((i) => `Body ${i + 1}`)]]) };
   }
+  const key = (): string => {
+    const { threadId, activePlotKey: plot } = now();
+    return model ? `${threadId}\n${kind}\n${file()}` : kind === "gerbers" || (/^[01]\|/.test(plot) && !plot.includes("|diff\n")) ? `${threadId}\n${plot}` : "";
+  };
   return {
-    model,
-    key: () => {
-      const { threadId, activePlotKey: plot } = now();
-      return model ? `${threadId}\n${kind}\n${file()}` : kind === "gerbers" || (/^[01]\|/.test(plot) && !plot.includes("|diff\n")) ? `${threadId}\n${plot}` : "";
-    },
+    model, key,
     ...(asPicture && !api.sendPicture ? {} : {
       send: async (book, note) => {
         const { threadId, plot2d, solid3d } = now();
@@ -65,9 +65,10 @@ function handHost(model: boolean, api: ViewerHostApi, now: () => HandFacts, clea
           await api.hub.rpc("viewer.redline", { thread: threadId, ...plot2d.camera(), ...sent });
           return;
         }
-        const marks = book.marks; // as they are in the picture, whatever is drawn while it is made
+        const marks = book.marks, of = key(); // as they are in the picture, whatever is drawn while it is made
         const png = model ? await solid3d?.hand?.png() : await plot2d?.hand?.png();
-        if (!png) throw new Error(t("gpui.redline.error", "Could not send the markup"));
+        // (the picture goes to the thread that is open: not when that, or the file, changed while it was made)
+        if (!png || key() !== of) throw new Error(t("gpui.redline.error", "Could not send the markup"));
         const view = !model ? "Gerber files" : kind === "mech" ? "model" : "3D view";
         await api.sendPicture!([note, markBlock(marks, view, model ? file() : "")].filter(Boolean).join("\n\n"), png);
       },

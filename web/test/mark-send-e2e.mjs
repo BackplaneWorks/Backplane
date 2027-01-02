@@ -1,5 +1,5 @@
 // bun web/test/mark-send-e2e.mjs after installing tools/browser dependencies: what is drawn or typed while marks are on their way to the thread stays;
-// marks sent as they are on the sheet are taken off the board and the sheet closes.
+// marks sent as they are on the sheet are taken off the board and the sheet closes. A model's picture goes to no other thread than the one it was marked in.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
@@ -59,5 +59,31 @@ try {
     }
     await page.close();
     console.log(`ok: ${change} changed while on its way`);
+  }
+  for (const change of ["nothing", "thread", "file"]) {
+    const page = await browser.newPage({ viewport: { width: 390, height: 800 } });
+    await page.route("**/*", (r) => r.fulfill(r.request().url().endsWith("mark-hand.js") ? { contentType: "text/javascript", body: js }
+      : { contentType: "text/html", body: '<div class="bp-app"></div>' }));
+    await page.goto("http://127.0.0.1:39931/");
+    const got = await page.evaluate(async (change) => {
+      const { markHand } = await import("/mark-hand.js");
+      const canvas = document.createElement("canvas"); document.body.append(canvas);
+      let drawn; const sent = [];
+      const now = { page: "mech", threadId: "a", selectedMech: "one.step", filesInfo: {}, solid3d: { hand: { png: () => new Promise((ok) => { drawn = ok; }) } } };
+      const view = { canvas, draw: () => {}, view: () => ({ w: 300, h: 150, x: 0, y: 0, scale: 1 }) };
+      const open = () => { const h = markHand(view, { hub: { hasFeature: () => true }, sendPicture: async (text) => { sent.push([now.threadId, text]); } }, () => now, () => {}, () => {}); h.shown(); return h; };
+      const id = (x) => document.querySelector(`[data-testid="mark-${x}"]`);
+      let hand = open(); hand.book.add({ tool: "Box", points: [[0, 0], [1, 1]], label: "first", letter: 1 }); hand.refresh();
+      id("send").click(); id("send-now").click(); id("cancel").click(); hand.destroy();
+      if (change === "thread") now.threadId = "b";
+      if (change === "file") now.selectedMech = "two.step";
+      drawn(new Blob(["picture"])); await new Promise((r) => setTimeout(r, 30));
+      now.threadId = "a"; now.selectedMech = "one.step"; hand = open();
+      return { sent, left: hand.book.marks.map((m) => m.label) };
+    }, change);
+    if (change === "nothing") { assert.equal(got.sent.length, 1); assert.equal(got.sent[0][0], "a"); assert.match(got.sent[0][1], /model one\.step[^]*first/); assert.deepEqual(got.left, []); }
+    else assert.deepEqual(got, { sent: [], left: ["first"] }, `another ${change} gets nothing and the mark stays`);
+    await page.close();
+    console.log(`ok: ${change} changed while the picture was made`);
   }
 } finally { await browser.close(); }
