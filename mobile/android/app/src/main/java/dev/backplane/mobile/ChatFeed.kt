@@ -67,7 +67,7 @@ internal fun <T> ChatFooter(
                 .border(1.dp, if (unread > 0) ink else dcs.outlineVariant, CircleShape).padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 val label = if (unread > 0) Msg.native_thread_new(unread) else Msg.native_thread_latest
-                DMono("↓ $label", ink, 13)
+                DText("↓ $label", ink, 13, lines = 1)
             }
         }
     }
