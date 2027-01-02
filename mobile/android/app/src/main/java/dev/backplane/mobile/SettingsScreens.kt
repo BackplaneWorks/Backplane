@@ -861,6 +861,9 @@ internal fun SettingsSubScreen(
                     var saving by remember { mutableStateOf(false) }
                     var note by remember { mutableStateOf("Loading…") }
                     var blood by remember { mutableStateOf<BloodOffer?>(null) }
+                    var bloodroute by remember { mutableStateOf<DataClient.Bloodroute?>(null) }
+                    var bloodrouteSaving by remember { mutableStateOf(false) }
+                    var bloodrouteError by remember { mutableStateOf("") }
                     var bloodBusy by remember { mutableStateOf(false) }
                     var bloodError by remember { mutableStateOf("") }
                     var bloodConfirm by remember { mutableStateOf<BloodAction.Install?>(null) }
@@ -874,6 +877,7 @@ internal fun SettingsSubScreen(
                             supported = cfg.kicadCodeSupported
                             enabled = cfg.kicadCode
                             note = if (cfg.kicadCodeSupported) detail else Msg.mobile_kicad_code_linux
+                            bloodroute = cfg.bloodroute
                             val s = reconcileBloodOffer(blood, cfg.blood, pending, elapsedMs)
                             blood = s.shown
                             if (s.settled && pending != BloodPending.NONE) {
@@ -1006,6 +1010,26 @@ internal fun SettingsSubScreen(
                                         saving = false
                                     }
                                 })
+                            }
+                        }
+                    }
+                    bloodroute?.let { br ->
+                        SettingsCard(modifier = anchorMod("bloodroute")) {
+                            SettingsBlockRow("Bloodroute", bloodrouteError.ifEmpty { br.note }, highlighted = isLit("bloodroute")) {
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Badge { Text(Msg.settings_channel_beta) }
+                                    Spacer(Modifier.weight(1f))
+                                    Switch(checked = br.on, enabled = br.supported && !bloodrouteSaving, onCheckedChange = { next ->
+                                        bloodrouteSaving = true
+                                        bloodrouteError = ""
+                                        scope.launch {
+                                            runCatching { DataClient.setBloodroute(next) }
+                                                .onSuccess { reloadLabs() }
+                                                .onFailure { bloodrouteError = it.message ?: "" }
+                                            bloodrouteSaving = false
+                                        }
+                                    }, modifier = Modifier.testTag("labs.bloodroute"))
+                                }
                             }
                         }
                     }

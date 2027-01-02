@@ -218,6 +218,7 @@ object SettingsCatalog {
             list += SettingsSearchEntry(SettingsSectionId.MACHINES, "devices", "Paired devices", "Phones, web access, and QR pairing", listOf("devices", "phone", "qr", "web ui", "shared files", "add device"))
         }
         if (cap.editors) {
+            list += SettingsSearchEntry(SettingsSectionId.LABS, "bloodroute", "Bloodroute", "", listOf("labs", "beta", "experimental", "autorouter", "router"))
             list += SettingsSearchEntry(SettingsSectionId.LABS, "kicad-code", "KiCad Code Mode", "Sandboxed scripts for KiCad", listOf("labs", "beta", "experimental"))
             list += SettingsSearchEntry(SettingsSectionId.LABS, "kicad-blood", "Backplane-eCAD (Experimental)", "Experimental KiCad-compatible editor", listOf("labs", "experimental", "backplane-ecad", "ecad", "blood", "kicad"))
         }

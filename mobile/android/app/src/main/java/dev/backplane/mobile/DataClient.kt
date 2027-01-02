@@ -2548,7 +2548,9 @@ object DataClient {
         val r = call("limits.get", JSONObject().put("editors", true))
         return EditorsConfig(r.optString("edaBackend").ifEmpty { "auto" }, r.optString("tscircuitCli"))
     }
-    data class LabsConfig(val kicadCodeSupported: Boolean, val kicadCode: Boolean, val blood: BloodOffer?)
+    /** Labs: the second router, as the hub says it stands (`state`: off, working, ready, failed, unsupported). */
+    data class Bloodroute(val supported: Boolean, val on: Boolean, val state: String, val note: String)
+    data class LabsConfig(val kicadCodeSupported: Boolean, val kicadCode: Boolean, val blood: BloodOffer?, val bloodroute: Bloodroute? = null)
     private fun parseBloodButtons(arr: org.json.JSONArray?): List<BloodButton> {
         if (arr == null) return emptyList()
         return (0 until arr.length()).mapNotNull { i ->
@@ -2574,10 +2576,14 @@ object DataClient {
     }
     suspend fun labsConfig(): LabsConfig {
         val r = call("limits.get", JSONObject().put("labs", true))
-        return LabsConfig(r.optBoolean("kicadCodeSupported"), r.optBoolean("kicadCode"), parseBloodOffer(r.optJSONObject("blood")))
+        val br = r.optJSONObject("bloodroute")?.let { Bloodroute(it.optBoolean("supported"), it.optBoolean("on"), it.optString("state"), it.optString("note")) }
+        return LabsConfig(r.optBoolean("kicadCodeSupported"), r.optBoolean("kicadCode"), parseBloodOffer(r.optJSONObject("blood")), br)
     }
     suspend fun setKicadCode(enabled: Boolean) {
         call("limits.set", JSONObject().put("key", "labs.kicad_code").put("value", if (enabled) "on" else "off"))
+    }
+    suspend fun setBloodroute(enabled: Boolean) {
+        call("limits.set", JSONObject().put("key", "labs.bloodroute").put("value", if (enabled) "on" else "off"))
     }
     suspend fun setKicadEngine(value: String) {
         call("limits.set", JSONObject().put("key", "kicad.engine").put("value", value))
