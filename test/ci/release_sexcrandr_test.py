@@ -1,13 +1,16 @@
 """Guard tests ensuring SexyRendr (backplane-sexcrandr) is built, staged, signed, and verified on every desktop release target."""
+import hashlib
 import importlib.util
 import io
 import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -32,6 +35,72 @@ def release_step(name: str) -> str:
     if marker not in RELEASE_YML:
         raise AssertionError(f"release.yml missing step: {name}")
     return RELEASE_YML.split(marker, 1)[1].split("\n      - ", 1)[0]
+
+
+spec = importlib.util.spec_from_file_location("trim_oidn", ROOT / "scripts/trim-oidn-weights.py")
+oidn = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(oidn)
+
+
+class OidnWeightsTest(unittest.TestCase):
+    def test_filter_contract(self):
+        src = ROOT / "native/sexcrandr_wgpu/src"
+        context = (src / "WgpuContext.cpp").read_text(encoding="utf-8")
+        self.assertEqual(oidn.KEEP, {"rt_hdr_calb_cnrm", "rt_hdr_calb_cnrm_small", "rt_hdr_calb_cnrm_large"})
+        self.assertEqual(len(oidn.WEIGHTS), 23)
+        self.assertEqual(re.findall(r'\.newFilter\((.*?)\)', context), ['"RT"'])
+        self.assertEqual(re.findall(r'cache\.filter\.set\((.*?)\)', context),
+                         ['"hdr", true', '"cleanAux", true'])  # default quality
+        self.assertEqual(re.findall(r'cache\.filter\.setImage\("([^"]+)"', context),
+                         ["color", "albedo", "normal", "output"])
+        calls = [call for file in src.glob("*.cpp") for call in
+                 re.findall(r'WgpuContext::denoiseOidn\(([^)]*)\)', file.read_text(encoding="utf-8"))
+                 if not call.startswith("std::vector")]
+        self.assertEqual(calls, ["beautyRgb, &albRgb, &nrmRgb, mWidth, mHeight"])
+
+    def test_trim(self):
+        # Tiny TZA fixtures with a payload byte and an empty tensor table.
+        manifest = {}
+        original = bytearray(b"\x7fELF".ljust(0x49C40, b"\0"))
+        expected = original.copy()
+        for i, name in enumerate(oidn.WEIGHTS):
+            blob = oidn.MAGIC + struct.pack("<QBI", 13, i, 0)
+            manifest[name] = (len(blob), hashlib.sha256(blob).hexdigest())
+            original += blob.ljust(64, b"_")
+            expected += (blob if name in oidn.KEEP else bytes(len(blob))).ljust(64, b"_")
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(oidn, "WEIGHTS", manifest):
+            core = Path(tmp) / "core"
+            core.write_bytes(original)
+            oidn.main(core)
+            self.assertEqual(core.read_bytes(), expected)
+            with mock.patch.object(Path, "write_bytes", side_effect=AssertionError):
+                oidn.main(core)
+            corrupted = original.copy()
+            corrupted[-64 + 12] ^= 1
+            partial = expected.copy()
+            partial[-64] = 1
+            for bad in (b"wrong file", original[:-64], original + oidn.MAGIC, corrupted, partial):
+                core.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    oidn.main(core)
+                self.assertEqual(core.read_bytes(), bad)
+
+    def test_windows_certificate(self):
+        dll = bytearray(512)
+        struct.pack_into("<I", dll, 60, 128)
+        dll[128:132] = b"PE\0\0"
+        opt = 128 + 24
+        struct.pack_into("<H", dll, opt, 0x20b)
+        struct.pack_into("<I", dll, opt + 64, 123)
+        struct.pack_into("<II", dll, opt + 144, 496, 16)
+        struct.pack_into("<IHH", dll, 496, 16, 0x200, 2)
+        with self.assertRaises(ValueError):
+            oidn.strip_certificate(dll + b"overlay", 480, False)
+        oidn.strip_certificate(dll, 480, False)
+        self.assertEqual(len(dll), 496)
+        self.assertEqual(dll[opt+64:opt+68], bytes(4))
+        self.assertEqual(dll[opt+144:opt+152], bytes(8))
 
 
 class ReleaseSexcrandrPackagingTest(unittest.TestCase):

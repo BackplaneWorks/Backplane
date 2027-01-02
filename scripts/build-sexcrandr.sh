@@ -30,7 +30,7 @@ EXE=; case "$UNAME_S" in MINGW*|MSYS*|CYGWIN*) EXE=.exe;; esac
 # deploy/sexcrandr: a dev build takes the Python part from its checkout, so a change there needs no compiler.
 case "${1:-}" in
   --dev-cache|--dev-path)
-    key=$(git ls-files -z native/sexcrandr_wgpu native/sexcrandr scripts/build-sexcrandr.sh ':!*.md' |
+    key=$(git ls-files -z native/sexcrandr_wgpu native/sexcrandr scripts/build-sexcrandr.sh scripts/trim-oidn-weights.py ':!*.md' |
       xargs -0 sha256sum | sha256sum | cut -c1-20)
     bundle="${XDG_CACHE_HOME:-$HOME/.cache}/backplane/sexcrandr-$key"
     if [ "$1" = --dev-path ]; then echo "$bundle"; exit 0; fi
@@ -295,6 +295,11 @@ chmod +x "$OUT" 2>/dev/null || true
 rm -rf "$ASSETS_OUT" && cp -R "$BUILD/assets" "$ASSETS_OUT"
 rm -rf "$PY_OUT" && cp -R "$ROOT/deploy/sexcrandr" "$PY_OUT"
 
+trim_oidn() {
+  PY=${PYTHON:-$(command -v python3 || command -v python)}
+  "$PY" "$ROOT/scripts/trim-oidn-weights.py" "$1"
+}
+
 # 5. Bundle relocatable wgpu-native & OIDN shared libraries alongside backplane-sexcrandr.
 # Materialize every Unix library as a plain regular file under its runtime SONAME/install-name (zero symlinks:
 # Backplane's updater refuses symlinks and hardlinks in release archives).
@@ -311,6 +316,10 @@ if [ "$UNAME_S" = "Darwin" ]; then
       cp -L "$lib" "$LIB_OUT/$id_name"
     done
     [ -f "$LIB_OUT/libOpenImageDenoise.2.dylib" ] || { echo "build-sexcrandr: libOpenImageDenoise.2.dylib missing from $OIDN/lib" >&2; exit 1; }
+    core="$LIB_OUT/libOpenImageDenoise_core.2.5.1.dylib"
+    trim_oidn "$core"
+    codesign --force --sign - "$core"
+    codesign --verify --strict "$core"
   fi
   [ -z "$(find "$LIB_OUT" -type l)" ] || { echo "build-sexcrandr: symlinks found in $LIB_OUT" >&2; exit 1; }
   for dylib in "$LIB_OUT"/libwgpu_native.dylib; do
@@ -323,6 +332,7 @@ elif [ -n "$EXE" ]; then
   if [ -n "$OIDN" ] && [ -d "$OIDN/bin" ]; then
     cp -f "$OIDN/bin"/*.dll "$OUT_DIR/"
     [ -f "$OUT_DIR/OpenImageDenoise.dll" ] || { echo "build-sexcrandr: OpenImageDenoise.dll missing from $OIDN/bin" >&2; exit 1; }
+    trim_oidn "$OUT_DIR/OpenImageDenoise_core.dll"
   fi
   if [ -f "$BUILD/SDL2.dll" ]; then
     cp -f "$BUILD/SDL2.dll" "$OUT_DIR/SDL2.dll"
@@ -345,6 +355,7 @@ else
       cp -L "$lib" "$LIB_OUT/$soname"
     done
     [ -f "$LIB_OUT/libOpenImageDenoise.so.2" ] || { echo "build-sexcrandr: libOpenImageDenoise.so.2 missing from $OIDN/lib" >&2; exit 1; }
+    if [ "$PLAT" = linux-x86_64 ]; then trim_oidn "$LIB_OUT/libOpenImageDenoise_core.so.2.5.1"; fi
   fi
   [ -z "$(find "$LIB_OUT" -type l)" ] || { echo "build-sexcrandr: symlinks found in $LIB_OUT" >&2; exit 1; }
 fi

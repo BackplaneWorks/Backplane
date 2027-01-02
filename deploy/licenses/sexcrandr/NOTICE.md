@@ -15,3 +15,5 @@ third-party components:
 | stb (`stb_image.h`, `stb_image_write.h`, https://github.com/nothings/stb) | vendored | MIT or Public Domain (Unlicense) | `stb-LICENSE.txt` |
 | Roboto and Roboto Mono fonts (`sexcrandr-assets/fonts/`, Copyright 2011 The Roboto Project Authors / Copyright 2015 The Roboto Mono Project Authors) | vendored | SIL OFL-1.1 | `OFL-1.1.txt` |
 | Poly Haven studio & environmental HDRIs (`sexcrandr-assets/hdris/`, `native/sexcrandr/assets_src/hdris/manifest.txt`) | pinned | CC0-1.0 | Public Domain |
+
+Backplane modified the bundled OpenImageDenoise_core library by zeroing unused neural network weights, removing the original Windows signature and re-signing the macOS copy.
