@@ -163,7 +163,7 @@ def web(args, url, token):
 def verify_box(out, i, width):
     with zipfile.ZipFile(out / f"p{i}/mech/box{i}.sc") as f:
         doc = json.loads(f.read("document.json"))
-    assert doc["format"] == "solidcraft/109"
+    assert doc["format"] == "solidcraft/110"
     assert doc["params"][0]["expr"] == f"{width} mm", doc["params"]
 
 
@@ -499,7 +499,7 @@ def native(args, out, env, spawn, url, rpc):
         dialogs.append(dialog)
     display.sync()
     until(lambda: all(w.get_wm_transient_for().id == p["toplevel"] for w, p in zip(dialogs, panes)), 3)
-    report(dialogs=len(dialogs), exports=len(apps), format=109)
+    report(dialogs=len(dialogs), exports=len(apps), format=110)
     display.close()
 
 

@@ -47,11 +47,36 @@ pub fn class(tool: &str, args: &Value) -> Class {
         "save" | "export" | "finalize_part" => Class::Write,
         "open" | "new_design" => Class::Replace,
         "run_script" => Class::Edit, // even a dry run temporarily changes the active design
-        "execute" | "call_command" => { let c = args.get(if tool == "execute" { "command" } else { "id" }).and_then(Value::as_str).unwrap_or("");
+        "execute" | "call_command" => {
+            let c = command(tool, args);
+            let p = &args["params"];
             if matches!(c, "doc.open" | "doc.new" | "file.new" | "document.activate" | "doc.recover" | "file.revert_saved") { Class::Replace }
-            else if motion_report(c) && !args["params"]["output_path"].is_null() { Class::Write }
-            else if c == "file.export_parts" && args["params"]["dry_run"] == true { Class::Read }
-            else if matches!(c, "file.export_parts" | "file.save" | "file.save_as" | "file.export" | "file.save_mesh") { Class::Write }
+            else if motion_report(c) && !p["output_path"].is_null() { Class::Write }
+            else if matches!(c, "file.export_parts" | "file.export_step" | "annotation.standard" | "drawing.template.import") && p["dry_run"] == true { Class::Read }
+            else if c == "file.locks" { if p["prune_stale"] == true { Class::Write } else { Class::Read } }
+            else if c == "assembly.propagate" { if p["dry_run"] == false { Class::Write } else { Class::Read } }
+            else if (c == "inspect.parameter_variants" && !p["export"].is_null()) ||
+                (c == "inspect.compare_picture" && !p["overlay"].is_null()) { Class::Write }
+            // These reports return their contents unless a destination was supplied.
+            else if matches!(c, "weld.export" | "weld.library.export" | "assembly.bom" | "sketch.export_dxf" | "sketch.export_svg" |
+                "sheet.export_dxf" | "sheet.export_bend_table" | "frame.export_cope_dxf" | "motion.export" | "timeline.export_script" |
+                "parameters.export" | "file.export_view_dxf" | "file.export_face_dxf" | "settings.profile.export") {
+                if p["path"].as_str().is_some_and(|s| !s.trim().is_empty()) { Class::Write } else { Class::Read }
+            }
+            // Includes library mutations outside design undo and files with computed names.
+            else if matches!(c, "file.export_parts" | "file.save" | "file.save_all" | "file.save_as" | "file.copy" | "file.move" |
+                "file.trash" | "file.package" | "file.stl_to_step" | "file.send_to_app" | "file.send_to_slicer" | "file.open_in_easyprint" |
+                "file.export" | "file.save_mesh" | "file.export_step" | "file.export_obj" | "file.export_stl" | "file.export_3mf" |
+                "file.export_urdf" | "file.export_urdf_options" | "file.export_sdf" | "file.export_mjcf" | "form.blend.export" |
+                "component.extract" | "component.save_part" | "component.split_all" | "motion.export_animation" | "render.export" |
+                "drawing.export" | "drawing.print" | "drawing.save_file" | "drawing.template.save" | "drawing.template.import" |
+                "library.create" | "library.export" | "library.entry.add" | "library.entry.copy" | "library.entry.edit" | "library.entry.remove" |
+                "weld.library.set" | "weld.library.delete" | "weld.library.import") { Class::Write }
+            else if c == "inspect.section" && (!p["save"].is_null() || !p["save_plane"].is_null()) { Class::Edit }
+            else if c == "scan.mesh" && p["preview"] == true { Class::Read }
+            else if matches!(c, "file.list" | "annotation.query" | "mesh.check" | "scan.mesh_source" | "frame.joint_plate.joints" |
+                "weld.next" | "weld.previous" | "weld.part.library" | "weld.procedure.list" | "weld.procedure.check" |
+                "weld.library.list" | "weld.library.check" | "plugin.own_grants") { Class::Read }
             else if matches!(c, "annotation.check.compare" | "annotation.datum_system.list" | "drawing.dimension.compare" |
                 "motion.motor_check" | "timeline.inspect_pick" | "tolerance.study.evaluate" | "tolerance.study.simulate" |
                 "canvas.check_dimensions" | "annotation.check.audit" | "annotation.graphics.read" | "measurement.list" | "frame.profile_file.inspect" | "annotation.zone.check") || READ_COMMANDS.iter().any(|p| c.starts_with(p)) { Class::Read } else { Class::Edit } }
@@ -137,49 +162,91 @@ pub fn abs_path(root: &Path, p: &str) -> String {
 pub fn resolve_paths(root: &Path, tool: &str, args: &Value) -> Value {
     let mut a = args.clone();
     let fix = |o: &mut Map<String, Value>, k: &str| { if let Some(s) = o.get(k).and_then(Value::as_str) { let n = abs_path(root, s); o.insert(k.into(), Value::String(n)); } };
-    let fix_params = |step: &mut Map<String, Value>| {
-        let id = step.get("command").or_else(|| step.get("id")).and_then(Value::as_str).unwrap_or("");
-        let parts = id == "file.export_parts";
-        let report = motion_report(id);
-        let Some(p) = step.get_mut("params").and_then(Value::as_object_mut) else { return };
-        if parts { fix(p, "folder") }
-        if report { fix(p, "output_path") }
-        fix(p, "path");
+    let fix_params = |id: &str, params: &mut Value| {
+        let Some(p) = params.as_object_mut() else { return };
+        if matches!(id, "file.export_parts" | "component.split_all" | "file.locks") { fix(p, "folder") }
+        if id == "file.stl_to_step" { fix(p, "input"); fix(p, "output") }
+        if id == "file.send_to_app" { fix(p, "copy_to") }
+        if id == "drawing.template.import" { fix(p, "file") }
+        if id == "inspect.compare_picture" { fix(p, "overlay"); fix(p, "reference") }
+        if id == "inspect.parameter_variants" {
+            if let Some(paths) = p.get_mut("export").and_then(|e| e.get_mut("paths")).and_then(Value::as_array_mut) {
+                for v in paths { if let Some(s) = v.as_str() { *v = json!(abs_path(root, s)) } }
+            }
+        }
+        if matches!(id, "file.copy" | "file.move") { fix(p, "destination") }
+        if motion_report(id) { fix(p, "output_path") }
+        // Slide Edge chooses a movement mode. Sketch text names a baseline curve.
+        if !matches!(id, "form.prototype.slide_edge" | "sketch.text" | "sketch.edit_text") { fix(p, "path") }
         if let Some(profile) = p.get_mut("profile_file").and_then(Value::as_object_mut) { fix(profile, "path") }
     };
     let Some(o) = a.as_object_mut() else { return a };
     match tool {
         "open" | "save" | "export" | "finalize_part" | "screenshot" => fix(o, "path"),
         "compare_picture" => fix(o, "reference"),
-        "execute" | "call_command" => { fix_params(o) }
-        "batch" => { fix(o, "path"); if let Some(steps) = o.get_mut("commands").and_then(Value::as_array_mut) { for s in steps { if let Some(step) = s.as_object_mut() { fix_params(step) } } } }
+        "execute" | "call_command" => if let Some(p) = o.get_mut("params") { fix_params(command(tool, args), p) },
+        "batch" => {
+            fix(o, "path");
+            if let Some(steps) = o.get_mut("commands").and_then(Value::as_array_mut) {
+                for (step, (name, params)) in steps.iter_mut().zip(batch_tools(args)) {
+                    let ptr = if matches!(step_name(step), "execute" | "call_command") { "/params/params" } else { "/params" };
+                    if let Some(p) = step.pointer_mut(ptr) { fix_params(command(name, params), p) }
+                }
+            }
+        }
         _ => {}
     }
     a
 }
+
+// A batch accepts a command ID under either key, or a tool with its own arguments in params.
+fn step_name(step: &Value) -> &str {
+    step.get("command").or_else(|| step.get("id")).and_then(Value::as_str).unwrap_or("")
+}
 /// The statically named outputs. The session also asks file.export_parts for its computed names.
 pub fn written_paths(tool: &str, args: &Value) -> Vec<String> {
-    let s = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
-    let output = |tool: &str, step: &Value| {
-        let field = if motion_report(command(tool, step)) { "output_path" } else { "path" };
-        s(&step["params"], field)
+    let mut files = vec![];
+    let mut add = |p: &Value| {
+        if let Some(s) = p.as_str().filter(|s| !s.is_empty()) { files.push(s.to_owned()) }
     };
     match tool {
-        "save" | "export" | "finalize_part" | "screenshot" => s(args, "path").into_iter().collect(),
-        "execute" | "call_command" if matches!(class(tool, args), Class::Write) => output(tool, args).into_iter().collect(),
-        // a batch's steps that write: `save` and `export` as steps, and the file commands
-        "batch" => args.get("commands").and_then(Value::as_array).map(|steps| steps.iter().filter(|st| {
-            let c = st.get("command").and_then(Value::as_str).unwrap_or("");
-            matches!(c, "save" | "export" | "screenshot") || matches!(class("execute", st), Class::Write) })
-            .filter_map(|st| output("execute", st)).collect()).unwrap_or_default(),
-        _ => vec![],
+        "save" | "export" | "finalize_part" | "screenshot" => add(&args["path"]),
+        "execute" | "call_command" if class(tool, args) == Class::Write => {
+            let p = &args["params"];
+            match command(tool, args) {
+                "file.stl_to_step" => add(&p["output"]),
+                "inspect.compare_picture" => add(&p["overlay"]),
+                "inspect.parameter_variants" => for v in p["export"]["paths"].as_array().into_iter().flatten() { add(v) },
+                "assembly.propagate" => {} // path is the source design, parents are computed
+                "file.copy" => add(&p["destination"]),
+                "file.move" => { add(&p["path"]); add(&p["destination"]); }
+                "weld.library.import" | "weld.library.set" | "weld.library.delete" => {} // profile, not the input file
+                id if motion_report(id) => add(&p["output_path"]),
+                _ => add(&p["path"]),
+            }
+        }
+        "batch" => for (name, params) in batch_tools(args) { files.extend(written_paths(name, params)) },
+        _ => {}
     }
+    files
+}
+
+/// Use the same guards as direct calls, including tools wrapped by a batch step.
+pub fn batch_tools(args: &Value) -> impl Iterator<Item = (&str, &Value)> {
+    args["commands"].as_array().into_iter().flatten().map(|step| {
+        match step_name(step) {
+            name @ ("save" | "export" | "screenshot" | "finalize_part" | "execute" | "call_command") => (name, &step["params"]),
+            _ if step.get("command").is_some() => ("execute", step),
+            _ => ("call_command", step),
+        }
+    })
 }
 /// Whether a call writes a file whatever its path (a save with none writes the design's own file).
 pub fn writes_files(tool: &str, args: &Value) -> bool {
     // SolidCraft allows file commands in a script unless dry_run is explicitly true.
-    (tool == "run_script" && args["dry_run"] != true) || matches!(class(tool, args), Class::Write) || tool == "batch" && args.get("commands").and_then(Value::as_array).map_or(false, |steps| steps.iter().any(|st| {
-        let c = st.get("command").and_then(Value::as_str).unwrap_or(""); matches!(c, "save" | "export") || matches!(class("execute", st), Class::Write) }))
+    (tool == "run_script" && args["dry_run"] != true) || class(tool, args) == Class::Write
+        || (tool == "screenshot" && !args["path"].is_null())
+        || tool == "batch" && batch_tools(args).any(|(name, p)| writes_files(name, p))
 }
 
 /// What `inspect_design` and `measure {summary}` say, boiled down: the block every edit's answer carries, so the agent sees what its
@@ -311,6 +378,80 @@ pub fn prune(ids: &[u64]) -> Vec<u64> { if ids.len() > KEEP { ids[..ids.len() - 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solidcraft_080_distinguishes_previews_and_queries_from_edits() {
+        for id in ["file.list", "mesh.check", "annotation.query", "scan.mesh_source", "frame.joint_plate.joints",
+            "weld.library.check", "weld.part.library", "weld.procedure.list", "weld.export", "weld.library.export"] {
+            assert_eq!(class("execute", &json!({"command":id})), Class::Read, "{id}");
+            assert_eq!(class("call_command", &json!({"id":id})), Class::Read, "{id}");
+        }
+        for (id, flag) in [("scan.mesh","preview"), ("annotation.standard","dry_run")] {
+            let mut a = json!({"id":id,"params":{}});
+            assert_eq!(class("call_command", &a), Class::Edit);
+            a["params"][flag] = json!(true);
+            assert_eq!(class("call_command", &a), Class::Read);
+        }
+        assert_eq!(class("execute", &json!({"command":"inspect.section","params":{"save":"A","save_plane":1}})), Class::Edit);
+        let slide = json!({"id":"form.prototype.slide_edge","params":{"path":"straight"}});
+        assert_eq!(resolve_paths(Path::new("/project"), "call_command", &slide), slide);
+    }
+
+    #[test]
+    fn solidcraft_080_file_operations_guard_the_paths_they_change() {
+        let root = Path::new("/project");
+        for id in ["weld.library.export", "weld.export", "file.export_step", "file.export_obj", "file.export_stl", "file.export_3mf", "assembly.bom",
+            "file.trash", "file.package", "drawing.save_file", "drawing.template.save", "drawing.export", "library.export",
+            "file.export_urdf", "file.export_mjcf", "sketch.export_svg", "sheet.export_dxf", "component.save_part", "render.export"] {
+            let a = json!({"id":id,"params":{"path":"mech/out"}});
+            for (tool, args) in [("call_command",a.clone()), ("batch",json!({"commands":[a]})),
+                ("batch",json!({"commands":[{"command":"call_command","params":a}]}))] {
+                let resolved = resolve_paths(root, tool, &args);
+                assert!(writes_files(tool, &resolved), "{id}");
+                assert_eq!(written_paths(tool, &resolved), [abs_path(root, "mech/out")], "{id}");
+            }
+        }
+        let steps = json!({"commands":[
+            {"command":"file.copy","params":{"path":"input.sc","destination":"parts/a.sc","create_folders":true}},
+            {"command":"file.move","params":{"path":"b.sc","destination":"parts/b.sc"}},
+            {"command":"weld.library.import","params":{"path":"library.json"}}
+        ]});
+        let resolved = resolve_paths(root, "batch", &steps);
+        assert_eq!(resolved["commands"][0]["params"]["path"], abs_path(root, "input.sc"));
+        assert_eq!(resolved["commands"][0]["params"]["create_folders"], true);
+        assert_eq!(written_paths("batch", &resolved), ["parts/a.sc","b.sc","parts/b.sc"].map(|p| abs_path(root, p)));
+        for id in ["weld.library.set", "weld.library.import", "weld.library.delete"] {
+            assert!(writes_files("execute", &json!({"command":id})));
+        }
+    }
+
+    #[test]
+    fn sketch_text_baselines_survive_direct_and_batched_calls() {
+        for id in ["sketch.text", "sketch.edit_text"] {
+            let params = json!({"path":"curve42"});
+            let a = json!({"command":id,"params":params});
+            let b = json!({"id":id,"params":params});
+            let batch = json!({"commands":[a,b,{"command":"execute","params":a},{"command":"call_command","params":b}]});
+            for (tool, args) in [("execute",a), ("call_command",b), ("batch",batch)] {
+                assert_eq!(resolve_paths(Path::new("/project"), tool, &args), args);
+            }
+        }
+    }
+
+    #[test]
+    fn guard_nonstandard_output_fields() {
+        let root = Path::new("/project");
+        let batch = json!({"commands":[
+            {"command":"file.stl_to_step","params":{"input":"a.stl","output":"a.step"}},
+            {"command":"inspect.parameter_variants","params":{"export":{"paths":["b.stl","b.3mf"]}}},
+            {"command":"inspect.compare_picture","params":{"overlay":"diff.png"}}
+        ]});
+        let a = resolve_paths(root, "batch", &batch);
+        assert_eq!(written_paths("batch", &a), ["a.step","b.stl","b.3mf","diff.png"].map(|p| abs_path(root,p)));
+        assert!(batch_tools(&a).all(|(name, step)| writes_files(name, step)));
+        assert!(!writes_files("execute", &json!({"command":"file.locks"})));
+        assert!(writes_files("execute", &json!({"command":"file.locks","params":{"prune_stale":true}})));
+    }
 
     #[test]
     fn motion_outputs_are_guarded_in_direct_calls_and_batches() {
