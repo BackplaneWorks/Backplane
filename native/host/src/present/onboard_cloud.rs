@@ -1,5 +1,5 @@
 //! The organization sign-in on setup's first step (More options, Backplane Enterprise). Signing in links this computer, pulls org
-//! policies and providers, and skips the steps they answer. Without it setup uses the person's own provider logins, no account needed.
+//! policies and settings. Agent readiness still requires an available login on this computer.
 //! Both are reversible anytime in Settings → Accounts.
 use super::onboard::{draft, Ask, Facts};
 use serde_json::{json, Value};
@@ -120,20 +120,11 @@ pub fn org_configured(f: &Facts) -> OrgConfigured {
     }
 
     let policy_active = pol_enforced && pol_status == "active";
-    let allowed_providers = pol["constraints"]["allowedProviders"]
-        .as_array()
-        .map(|a| !a.is_empty())
-        .unwrap_or(false);
-    let providers_managed = allowed_providers
-        || st["managed_providers"] == true
+    // Management hints describe configuration, never a usable login.
+    let providers_managed = st["managed_providers"] == true
         || hub["managedProviders"] == true
         || hub["proxy"]["enabled"] == true;
-
-    let mut skipped_steps = vec![];
-    // Bot-Only seats skip design tools & projects; when providers are also org-managed, the entire Agents & tools step is skipped.
-    if providers_managed && seat_tier == "bot_only" {
-        skipped_steps.push("setup");
-    }
+    let skipped_steps = vec![];
 
     let pricing_line = match (pricing_enabled, seat_tier.as_str()) {
         (true, "bot_only") => "Bot-Only · $5/mo".to_string(),
@@ -144,15 +135,11 @@ pub fn org_configured(f: &Facts) -> OrgConfigured {
     };
 
     let org_label = if org.is_empty() { "your organization" } else { org.as_str() };
-    let summary = match (providers_managed, policy_active, cloud_bot_home) {
-        (true, true, true) => format!("Providers, policy and Cloud Hub set by {org_label}."),
-        (true, true, false) => format!("Providers and policy set by {org_label}."),
-        (true, false, true) => format!("Providers and Cloud Hub set by {org_label}."),
-        (true, false, false) => format!("Providers set by {org_label}."),
-        (false, true, true) => format!("Policy and Cloud Hub set by {org_label}."),
-        (false, true, false) => format!("Policy set by {org_label}."),
-        (false, false, true) => format!("Cloud Hub set by {org_label}."),
-        (false, false, false) if !org.is_empty() => format!("Managed by {org_label}."),
+    let summary = match (policy_active, cloud_bot_home) {
+        (true, true) => format!("Policy and Cloud Hub set by {org_label}."),
+        (true, false) => format!("Policy set by {org_label}."),
+        (false, true) => format!("Cloud Hub set by {org_label}."),
+        (false, false) if !org.is_empty() => format!("Managed by {org_label}."),
         _ => String::new(),
     };
 
