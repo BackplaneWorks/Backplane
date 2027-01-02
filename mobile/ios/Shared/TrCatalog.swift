@@ -7693,10 +7693,27 @@ gpui.appicon.enig.green	ENIG/Green	ENIG/グリーン	ENIG/Verde
 gpui.appicon.enig.black	ENIG/Black	ENIG/ブラック	ENIG/Negro
 gpui.appicon.silver	Silver	シルバー	Plata
 gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
+team.libs.search	Search parts	部品を検索	Buscar piezas
+team.libs.sync	Sync now	今すぐ同期	Sincronizar ahora
+team.libs.syncing	Syncing…	同期中…	Sincronizando…
+team.libs.kicad.yes	In KiCad's symbol and footprint lists as {name}. If KiCad was already open, restart it once to see the library.	KiCad のシンボルとフットプリントの一覧に {name} として入っています。KiCad を開いたままだった場合は、一度再起動すると表示されます。	En las listas de símbolos y huellas de KiCad como {name}. Si KiCad ya estaba abierto, reinícialo una vez para ver la biblioteca.
+team.libs.kicad.removed	This library was removed from KiCad's library lists.	このライブラリは KiCad のライブラリ一覧から外されています。	Esta biblioteca se quitó de las listas de bibliotecas de KiCad.
+team.libs.kicad.add	Add to KiCad	KiCad に追加	Añadir a KiCad
+team.libs.kicad.taken	KiCad already has another library called {name}. Rename that one, then sync.	KiCad に {name} という別のライブラリがあります。その名前を変えてから同期してください。	KiCad ya tiene otra biblioteca llamada {name}. Cámbiale el nombre y sincroniza.
+team.libs.kicad.none	It is added to KiCad after you first open KiCad from Backplane.	Backplane から KiCad を初めて開いた後に追加されます。	Se añade a KiCad después de abrir KiCad desde Backplane por primera vez.
+team.libs.none	No released parts yet. Parts are added and released in the Enterprise portal.	公開済みの部品はまだありません。部品の追加と公開は Enterprise ポータルで行います。	Aún no hay piezas publicadas. Las piezas se añaden y publican en el portal de Enterprise.
+team.libs.nomatch	No part matches.	一致する部品がありません。	Ninguna pieza coincide.
+team.libs.incomplete	Incomplete	不完全	Incompleta
+team.libs.shown	Showing {n} of {total}. Search to find the others.	{total} 件中 {n} 件を表示しています。残りは検索してください。	Se muestran {n} de {total}. Busca para encontrar las demás.
+team.libs.problems	{n, plural, one {# part is missing files} other {# parts are missing files}}	{n, plural, other {# 件の部品にファイルが足りません}}	{n, plural, one {A # pieza le faltan archivos} other {A # piezas les faltan archivos}}
+team.libs.partial	The library is larger than the server lists, so some parts are not here.	ライブラリがサーバーの一覧より大きいため、一部の部品がありません。	La biblioteca es mayor que la lista del servidor, así que faltan algunas piezas.
+team.libs.picker	Shared library	共有ライブラリ	Biblioteca compartida
+team.libs.picker.use	Copy into this project and show it	このプロジェクトにコピーして表示	Copiar a este proyecto y mostrarlo
 team.tab.account	Account	アカウント	Cuenta
 team.tab.members	Members	メンバー	Miembros
 team.tab.orders	Orders	注文	Pedidos
 team.tab.home	Agent home	エージェントのホーム	Casa de los agentes
+team.tab.libraries	Libraries	ライブラリ	Bibliotecas
 team.loading	Loading…	読み込み中…	Cargando…
 team.retry	Try again	再試行	Reintentar
 team.signin	Sign in	サインイン	Iniciar sesión
@@ -12120,6 +12137,18 @@ team.home.limit	Off: monthly limit	オフ: 月間上限	Apagada: límite mensual
 
     /// web.bots.more = {n} more
     static func web_bots_more(n: String) -> String { f("web.bots.more", ["n": n]) }
+
+    /// team.libs.kicad.yes = In KiCad's symbol and footprint lists as {name}. If KiCad was already open, restart it once to see the library.
+    static func team_libs_kicad_yes(name: String) -> String { f("team.libs.kicad.yes", ["name": name]) }
+
+    /// team.libs.kicad.taken = KiCad already has another library called {name}. Rename that one, then sync.
+    static func team_libs_kicad_taken(name: String) -> String { f("team.libs.kicad.taken", ["name": name]) }
+
+    /// team.libs.shown = Showing {n} of {total}. Search to find the others.
+    static func team_libs_shown(n: String, total: String) -> String { f("team.libs.shown", ["n": n, "total": total]) }
+
+    /// team.libs.problems = {n, plural, one {# part is missing files} other {# parts are missing files}}
+    static func team_libs_problems(n: Int) -> String { f("team.libs.problems", ["n": String(n)]) }
 
     /// team.state.notallowed.org = Not allowed by {org}.
     static func team_state_notallowed_org(org: String) -> String { f("team.state.notallowed.org", ["org": org]) }
