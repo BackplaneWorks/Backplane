@@ -946,6 +946,7 @@ ask.event.create	Create this event?	この予定を作成しますか？	¿Crear
 ask.event.change	Change this event?	この予定を変更しますか？	¿Cambiar este evento?
 ask.event.delete	Delete this event?	この予定を削除しますか？	¿Eliminar este evento?
 ask.allow	Allow {tool}?	{tool}を許可しますか？	¿Permitir {tool}?
+ask.allow.on	Allow {tool} on {machine}?	{machine} で {tool} を許可しますか？	¿Permitir {tool} en {machine}?
 ask.plan	Proposed plan	提案されたプラン	Plan propuesto
 ask.input	The agent asks	エージェントからの質問	El agente pregunta
 ask.dismissed	Dismissed	閉じました	Descartada
@@ -7519,6 +7520,9 @@ bots.mode.do.chat	Do long work in this chat	長い作業はこのチャットで
 
     /// ask.allow = Allow {tool}?
     static func ask_allow(tool: String) -> String { f("ask.allow", ["tool": tool]) }
+
+    /// ask.allow.on = Allow {tool} on {machine}?
+    static func ask_allow_on(tool: String, machine: String) -> String { f("ask.allow.on", ["tool": tool, "machine": machine]) }
 
     /// apikeys.kept = Agents use these without ever reading them: {n} kept.
     static func apikeys_kept(n: String) -> String { f("apikeys.kept", ["n": n]) }

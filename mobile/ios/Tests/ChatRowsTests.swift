@@ -36,5 +36,21 @@ check(ChatRowModel.sentence("3 UPDATES") == "3 updates", "after a number no capi
 check(ChatRowModel.sentence("PR") == "PR" && ChatRowModel.sentence("Update") == "Update", "a name and plain words stay")
 check(ChatRowModel.sentence("\u{66F4}\u{65B0} 3 \u{4EF6}") == "\u{66F4}\u{65B0} 3 \u{4EF6}", "Japanese has no capitals")
 
+typealias L = ChatRowModel.Line
+func once(_ l: [L]) -> (gone: Set<String>, failed: Set<String>) { ChatRowModel.once(l) }
+check(once([L(id: "t", kind: .tool, words: "AskUserQuestion"), L(id: "c", kind: .ask)]).gone == ["t"], "the card says the question, not its call")
+check(once([L(id: "r", kind: .tool, words: "Read"), L(id: "t", kind: .tool, words: "ExitPlanMode"), L(id: "s", kind: .reply, words: "Ready."), L(id: "c", kind: .ask)]).gone == ["t"], "a plan with words between")
+check(once([L(id: "c", kind: .ask), L(id: "t", kind: .tool, words: "AskUserQuestion")]).gone == ["t"], "a card before its call")
+check(once([L(id: "t", kind: .tool, words: "AskUserQuestion")]).gone.isEmpty, "no card, the call stays")
+check(once([L(id: "t", kind: .tool, words: "AskUserQuestion"), L(id: "u", kind: .user), L(id: "c", kind: .ask)]).gone.isEmpty, "another turn's card is not its card")
+check(once([L(id: "b", kind: .tool, words: "Bash"), L(id: "c", kind: .ask)]).gone.isEmpty, "a command stays beside its approval")
+let broken = L(id: "a", kind: .reply, words: "API Error: 400 too large")
+check(once([broken, L(id: "e", kind: .turnError, words: ChatRowModel.noReason)]) == (["e"], ["a"]), "the reason once, as the error")
+check(once([broken, L(id: "e", kind: .turnError, words: "400 too large")]) == (["e"], ["a"]), "the same reason again")
+check(once([broken, L(id: "e", kind: .turnError, words: "Start a new thread.\n\nAPI Error: 400 too large")]) == (["a"], []), "a hint is kept")
+check(once([broken, L(id: "e", kind: .turnError, words: "disk full")]) == ([], []), "another reason is its own")
+check(once([L(id: "a", kind: .reply, words: "Done."), L(id: "e", kind: .turnError, words: ChatRowModel.noReason)]) == ([], []), "a failure after plain words is still said")
+check(once([broken, L(id: "u", kind: .user), L(id: "e", kind: .turnError, words: ChatRowModel.noReason)]) == ([], []), "not across turns")
+
 if failed > 0 { print("\(failed) failed"); exit(1) }
 print("ChatRowsTests passed")

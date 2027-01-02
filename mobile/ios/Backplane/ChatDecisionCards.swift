@@ -81,6 +81,12 @@ private struct DApprovalCard: Decodable {
     let outcome_args: [DPresenceArg]?
 
     var summary: String? { DPresenceArg.line(label_key, values: DPresenceArg.vars(args)) }
+    /// Under this thread's own title the card need not say it again; a bot's request still says who asks and for whom.
+    func summary(inside title: String) -> String? {
+        let v = DPresenceArg.vars(args)
+        guard label_key == "approval.thread.action", !title.isEmpty, v["thread"] == title, let tool, !tool.isEmpty, let machine = v["machine"], !machine.isEmpty else { return summary }
+        return Tr.ask_allow_on(tool: tool, machine: machine)
+    }
     var tool: String? { DPresenceArg.vars(args)["action"]?.trimmingCharacters(in: .whitespacesAndNewlines) }
     var expiry: String? {
         expiry_label_key.flatMap { DPresenceArg.line($0, values: DPresenceArg.vars(expiry_args ?? [])) }
@@ -162,7 +168,7 @@ struct DataAskCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             if isOpen {
-                if let card = projectedApproval, let summary = card.summary { approvalBody(card, summary: summary) }
+                if let card = projectedApproval, let summary = card.summary(inside: client.threads.first { $0.id == thread }?.title ?? "") { approvalBody(card, summary: summary) }
                 else if isPlan { planBody }
                 else { standardBody }
             } else { closed }

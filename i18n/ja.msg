@@ -176,6 +176,7 @@ ask.event.create = この予定を作成しますか？
 ask.event.change = この予定を変更しますか？
 ask.event.delete = この予定を削除しますか？
 ask.allow = {tool}を許可しますか？
+ask.allow.on = {machine} で {tool} を許可しますか？
 ask.plan = 提案されたプラン
 ask.input = エージェントからの質問
 ask.dismissed = 閉じました

@@ -172,6 +172,7 @@ ask.event.create = Create this event?
 ask.event.change = Change this event?
 ask.event.delete = Delete this event?
 ask.allow = Allow {tool}?
+ask.allow.on = Allow {tool} on {machine}?
 ask.plan = Proposed plan
 ask.input = The agent asks
 ask.dismissed = Dismissed

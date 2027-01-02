@@ -30,6 +30,40 @@ enum ChatRowModel {
         calendar.isDate(Date(timeIntervalSince1970: Double(a) / 1000), inSameDayAs: Date(timeIntervalSince1970: Double(b) / 1000))
     }
 
+    /// One entry, as far as `once` needs it.
+    struct Line {
+        enum Kind { case user, reply, ask, tool, turnError, other }
+        var id: String
+        var kind: Kind
+        var words = "" // a tool's name, or what a reply or an error says
+    }
+    /// What the hub writes for a turn that failed without a word (present/thread.rs).
+    static let noReason = "The turn ended with an error; the agent gave no reason."
+
+    /// What is said twice is shown once. `gone`: a call that only put the question or the plan whose card stands in the same turn, and a turn's
+    /// error that adds nothing to the reply before it. `failed`: the replies that are such an error. (`window.rs` api_err knows them by the same words.)
+    static func once(_ lines: [Line]) -> (gone: Set<String>, failed: Set<String>) {
+        var gone: Set<String> = [], failed: Set<String> = []
+        var asking: [String] = [], carded = false, reply: Line?
+        for l in lines {
+            switch l.kind {
+            case .user: asking = []; carded = false; reply = nil
+            case .ask:
+                gone.formUnion(asking); asking = []; carded = true
+            case .tool:
+                guard ["askuserquestion", "exitplanmode"].contains(l.words.lowercased()) else { continue }
+                if carded { gone.insert(l.id); carded = false } else { asking.append(l.id) }
+            case .reply: reply = l
+            case .turnError:
+                guard let r = reply, r.words.hasPrefix("API Error") else { continue }
+                if l.words == noReason || r.words.contains(l.words) { gone.insert(l.id); failed.insert(r.id) }
+                else if l.words.contains(r.words) { gone.insert(r.id) } // the same with a hint how to go on
+            case .other: break
+            }
+        }
+        return (gone, failed)
+    }
+
     /// The SF Symbol of a tool, by what it does to the project. Every agent names its tools its own way; an unknown one is a plain wrench.
     static func symbol(tool name: String) -> String {
         let n = name.lowercased()

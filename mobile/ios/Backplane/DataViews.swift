@@ -2606,7 +2606,7 @@ struct DataThreadView: View {
         return Array(filtered.suffix(10))
     }
     private var running: Bool { thread?.state == "working" }
-    private var rows: [DRow] { DataFold.rows(list, running: running, split: splitRuns) }
+    private var rows: [DRow] { DataFold.rows(DEntry.once(list), running: running, split: splitRuns) }
     private func stamped(_ rows: [DRow]) -> Set<String> {
         ChatRowModel.stamped(rows.map { .init(id: $0.id, at: $0.at) }, hasOlder: client.older[id] != nil || !fullWindowReady)
     }

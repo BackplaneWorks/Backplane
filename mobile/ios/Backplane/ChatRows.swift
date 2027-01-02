@@ -96,6 +96,28 @@ struct DataFoldRow: View {
     }
 }
 
+extension DEntry {
+    /// The entries as the conversation shows them: nothing said twice, and a reply that is the turn's error marked as one (ChatRowModel.once).
+    static func once(_ all: [DEntry]) -> [DEntry] {
+        let told = ChatRowModel.once(all.map { e in
+            switch e.kind {
+            case "user": .init(id: e.id, kind: .user)
+            case "assistant": .init(id: e.id, kind: .reply, words: e.text)
+            case "ask": .init(id: e.id, kind: .ask)
+            case "tool": .init(id: e.id, kind: e.tone == "error" ? .other : .tool, words: e.tool?.name ?? "")
+            case "note" where e.tone == "error" && e.label == "result": .init(id: e.id, kind: .turnError, words: e.text)
+            default: .init(id: e.id, kind: .other)
+            }
+        })
+        guard !told.gone.isEmpty || !told.failed.isEmpty else { return all }
+        return all.compactMap { e in
+            if told.gone.contains(e.id) { return nil }
+            guard told.failed.contains(e.id) else { return e }
+            var e = e; e.tone = "error"; return e
+        }
+    }
+}
+
 /// The time, over the first message of a stretch (ChatRowModel.stamped); every message's own time is in its long-press menu.
 struct ChatStamp: View {
     let at: Int
@@ -325,8 +347,10 @@ struct DataEntryRow: View {
                     .contentShape(Rectangle()).contextMenu { menu(select: false) }.modifier(DReplySwipe(ref: replyRef, reply: reply))
                     .accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.push")
             } else {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if entry.tone == "error" { Image(systemName: "exclamationmark.triangle").font(.system(size: 13)).foregroundStyle(Kit.bad).accessibilityLabel(Tr.t("failed")) }
             VStack(alignment: .leading, spacing: 4) {
-                DataMarkdown(text: entry.text, thread: thread, entry: entry.imageEntry.isEmpty ? entry.id : entry.imageEntry, images: entry.live ? [] : entry.images, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), baseSize: ChatType.words, allowRelativePaths: dThreadAllowsRelativePaths(client, thread), links: entry.links, selecting: $selecting)
+                DataMarkdown(text: entry.text, thread: thread, entry: entry.imageEntry.isEmpty ? entry.id : entry.imageEntry, images: entry.live ? [] : entry.images, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")), textColor: entry.tone == "error" ? Kit.bad : Kit.ink, toneKey: entry.tone == "error" ? "bad" : "", baseSize: ChatType.words, allowRelativePaths: dThreadAllowsRelativePaths(client, thread), links: entry.links, selecting: $selecting)
                 // the pictures the reply names (the hub lists them as attachments); tap for the full size
                 ForEach(entry.attachments) { a in DataAttachmentImage(client: client, attachment: a) }
                 ForEach(entry.files.filter { $0.open == "download" || VideoMedia.isVideo(name: $0.name) }, id: \.path) { f in
@@ -341,6 +365,7 @@ struct DataEntryRow: View {
                 if !entry.launched.isEmpty {
                     DataLaunchedPills(client: client, thread: thread, items: entry.launched)
                 }
+            }
             }.padding(.vertical, dense ? 2 : 4).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()).contextMenu { if !selecting { menu() } }.modifier(DReplySwipe(ref: replyRef, on: !selecting, reply: reply))
             .accessibilityElement(children: .contain).accessibilityIdentifier("data.entry.assistant")
             }
@@ -372,7 +397,7 @@ struct DataEntryRow: View {
                     .foregroundStyle(entry.tone == "error" ? Kit.bad : Kit.tertiary)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
-                    if !entry.label.isEmpty { Text(Tr.t(entry.label)).dui(12, weight: .medium).foregroundStyle(Kit.tertiary) }
+                    if !entry.label.isEmpty, entry.label != "result" { Text(Tr.t(entry.label)).dui(12, weight: .medium).foregroundStyle(Kit.tertiary) }
                     if entry.text.contains("`") || !(entry.copy ?? []).isEmpty {
                         DataMarkdown(text: Tr.t(entry.text), thread: thread, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")),
                                      textColor: entry.tone == "error" ? Kit.bad : Kit.secondary,
