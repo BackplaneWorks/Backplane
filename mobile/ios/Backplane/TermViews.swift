@@ -15,7 +15,7 @@ private struct TermState: View {
     }
 }
 
-private struct TermStop: View {
+private struct TermStopButton: View {
     let busy: Bool
     let stop: () -> Void
     var body: some View {
@@ -74,7 +74,7 @@ struct DataTermCard: View {
                 }.padding(.vertical, 5)
                 Spacer(minLength: 0)
                 if screen.live {
-                    TermStop(busy: screen.stop.busy) { client.terms.stop(info.key) }
+                    TermStopButton(busy: screen.stop.busy) { client.terms.stop(info.key) }
                         .accessibilityIdentifier("term.card.stop")
                 }
             }.padding(.leading, 12).padding(.trailing, 4).frame(minHeight: 44).background(Kit.card)
@@ -225,7 +225,7 @@ struct TermFullView: View {
                     selecting = true
                 } label: { Image(systemName: "selection.pin.in.out").frame(width: 44, height: 44).foregroundStyle(Kit.secondary).contentShape(Rectangle()) }.buttonStyle(.plain).accessibilityLabel(Tr.k("native.text.select.action"))
                 if screen.live {
-                    TermStop(busy: screen.stop.busy) { terms.stop(route.key) }.accessibilityIdentifier("term.stop")
+                    TermStopButton(busy: screen.stop.busy) { terms.stop(route.key) }.accessibilityIdentifier("term.stop")
                 }
             }.padding(.horizontal, 4).frame(minHeight: 44).background(BackplaneDesign.panel)
             if screen.live, !screen.stop.problem.isEmpty {
