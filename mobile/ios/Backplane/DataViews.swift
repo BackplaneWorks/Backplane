@@ -250,6 +250,7 @@ struct DataRoot: View {
                 if client.has("subview") { p.append(DSubRoute(thread: target.thread, key: target.sub)) }
             }
             client.pendingAsk = target.ask
+            if target.ask.isEmpty { client.showNewest(target.thread) }
         }
         client.pushTarget = nil
         path = p
@@ -1834,8 +1835,12 @@ struct DataNewThreadSheet: View {
     let marks = NSMapTable<NSString, UIView>.strongToWeakObjects()
     func sample() -> DScrollSample? { probe?.scroller.map(DScrollSample.init) }
     func capture() { guard latest.allowsPrependCapture else { return }; probe?.capture() }
-    /// The end is where the list is going (ThreadScrollLogic.settled): set with each scroll of ours to it, dropped when the reader or we go elsewhere.
-    var endWanted = true
+    /// The reader is at the end, and the list keeps it in view: from the opening of a conversation until they scroll up (or go to a message). This alone
+    /// decides it: no change of the layout ever ends it, however late a picture, the bars or the rest of the thread come (DStick sets it).
+    var following = true
+    /// They just touched a row, and no message came since: what grows now is what they opened, and it is not scrolled away from under them.
+    var openedRow: Bool { touchedAt > wantedAt && ProcessInfo.processInfo.systemUptime - touchedAt < 1 }
+    private var wantedAt: TimeInterval = 0
     private var reading: ThreadScrollLogic.ReadingAnchor?
     var reflowing: Bool {
         guard let reading, let s = probe?.scroller else { return false }
@@ -1844,7 +1849,7 @@ struct DataNewThreadSheet: View {
     /// Sent with each scroll of ours to the end. It may move nothing (a word more on the last line), and then only this has the list settle.
     let wants = PassthroughSubject<Void, Never>()
     func wantEnd() {
-        endWanted = true
+        wantedAt = ProcessInfo.processInfo.systemUptime
         if latest.allowsWantReschedule { wants.send() }
     }
 
@@ -1857,7 +1862,7 @@ struct DataNewThreadSheet: View {
         reading = nil
         probe?.cancelCapture()
         latest.begin()
-        endWanted = true
+        wantedAt = ProcessInfo.processInfo.systemUptime
         defer { wants.send() }
         if let s = probe?.scroller {
             #if DEBUG && targetEnvironment(simulator)
@@ -1897,19 +1902,12 @@ struct DataNewThreadSheet: View {
     func touched(began: Bool = false) {
         if began { latest.touchBegan() }
         touchedAt = ProcessInfo.processInfo.systemUptime
-        opening = false
     }
-    /// A thread is being opened at its end. The list goes to its end before the title bar and the home bar are known; when they come it is moved off it
-    /// by their height, and would show so until the rest of what the phone has of the thread is in the list, a frame or a few later (the hub and the
-    /// line have no part in it). That ends this, and so does any scroll that is not ours to the end, and a second in any case.
-    var opening = false { didSet { if opening { openedAt = ProcessInfo.processInfo.systemUptime } } }
-    private var openedAt: TimeInterval = 0
     /// The list goes elsewhere than to its end, by its reader's doing or ours.
-    func leaveEnd() { reading = nil; latest.cancel(); endWanted = false; opening = false }
-    /// In the layout pass that brings the bars, before anything is drawn.
+    func leaveEnd() { reading = nil; latest.cancel() }
+    /// In the layout pass that changed the rows or brought the bars, before anything is drawn: a reader at the end never sees the list off it.
     func holdEnd() {
-        guard opening else { return }
-        guard ProcessInfo.processInfo.systemUptime - openedAt < 1, !scrolledForThem else { opening = false; return }
+        guard following, !openedRow, !latest.pending, !scrolledForThem else { return }
         guard let s = probe?.scroller, s.window != nil, !s.isTracking, !s.isDragging, !s.isDecelerating else { return }
         if let y = ThreadScrollLogic.settled(offset: s.contentOffset.y, contentHeight: s.contentSize.height, viewportHeight: s.bounds.height,
                                              topInset: s.adjustedContentInset.top, bottomInset: s.adjustedContentInset.bottom, atEnd: true, wanted: true).offset { s.bounds.origin.y = y }
@@ -1947,12 +1945,8 @@ struct DataNewThreadSheet: View {
         } {
             switch outcome {
             case .waiting: return nil
-            case .arrived:
-                endWanted = false
-                return (true, false)
-            case .failed:
-                endWanted = false
-                return (false, true)
+            case .arrived: return (true, false)
+            case .failed: return (false, true)
             }
         }
         guard ready, s.readableWidth > 0, s.bounds.height > 0 else { return nil }
@@ -1966,8 +1960,7 @@ struct DataNewThreadSheet: View {
             }
         }
         let to = ThreadScrollLogic.settled(offset: s.contentOffset.y, contentHeight: s.contentSize.height, viewportHeight: s.bounds.height,
-                                           topInset: s.adjustedContentInset.top, bottomInset: s.adjustedContentInset.bottom, atEnd: atEnd, wanted: endWanted)
-        endWanted = false
+                                           topInset: s.adjustedContentInset.top, bottomInset: s.adjustedContentInset.bottom, atEnd: atEnd, wanted: !openedRow)
         if let y = to.offset { s.bounds.origin.y = y }
         if to.atEnd { reading = nil } else { rememberRow(in: s) }
         return (to.atEnd, false)
@@ -2007,6 +2000,8 @@ enum DScrollCompat {
     @MainActor static var assisted: Bool { UIAccessibility.isVoiceOverRunning || UIAccessibility.isSwitchControlRunning }
     /// VoiceOver, Switch Control and a keyboard scroll with no finger on the list: such a scroll is the reader's too (ThreadScrollLogic.movedUp).
     @MainActor static var fingerless: Bool { assisted || GCKeyboard.coalesced != nil }
+    /// iOS 17.4 says when it scrolls for its reader (`scrolledForThem`): any other way up with no finger is the layout's.
+    static let saysWhoScrolls: Bool = { if #available(iOS 17.4, *) { true } else { false } }()
     static let old: Bool = {
         #if DEBUG
         if ProcessInfo.processInfo.environment["BACKPLANE_SCROLL17"] == "1" { return true }
@@ -2147,56 +2142,45 @@ private final class DScrollGeomBox {
     var last: ThreadScrollLogic.Place?
     /// The room the list has, and since when.
     var room: (place: ThreadScrollLogic.Place, since: TimeInterval)?
-    /// Where the list last came to rest.
-    var rest: ThreadScrollLogic.Place?
     var settling: Task<Void, Never>?
-    /// `suppressAtEndUpdates` as it is now, for a task that outlives the view value it was made in.
-    var suppressed = false
 }
 
-// The list's one bottom anchor (it opens at the end unless restoring a saved mid-scroll anchor, and keeps the end in view as rows grow),
+// The list's one bottom anchor (it opens at the end and keeps the end in view as rows grow),
 // and whether the reader is at the end or actively dragging/decelerating.
 struct DStick: ViewModifier {
     var position: DPrependPosition?
     @Binding var atEnd: Bool
     @Binding var userScrolling: Bool
-    var initialAnchorBottom: Bool = true
-    var suppressAtEndUpdates: Bool = false
     var onUserDragStart: (() -> Void)? = nil
-    var onScrollIdle: ((Double, Double) -> Void)? = nil
     @State private var geom = DScrollGeomBox()
-    @State private var resting: Task<Void, Never>?
     @State private var movedAt: TimeInterval = 0
     /// The list moved or was laid out with no finger on it. A tap on the status bar, VoiceOver and a keyboard scroll so, and take the reader from the end
     /// as a finger does; for the last two, which have no other way, `onUserDragStart` is called too, once for each scroll.
     private func atRest(_ place: ThreadScrollLogic.Place) {
         let now = ProcessInfo.processInfo.systemUptime
         if geom.room.map({ !place.sameRoom($0.place) }) ?? true { geom.room = (place, now) }
-        if !suppressAtEndUpdates {
-            let roomFor = now - (geom.room?.since ?? now)
-            if let position, position.latestPending {
-                if position.latest.shouldCancelOnRestMove(
-                    place, from: geom.last, decelerating: position.isDecelerating,
-                    scrolledForThem: position.scrolledForThem, fingerless: DScrollCompat.fingerless,
-                    roomFor: roomFor
-                ) {
-                    if DScrollCompat.fingerless, now - movedAt > 0.3 { onUserDragStart?() }
-                    movedAt = now
-                    geom.settling?.cancel()
-                    position.leaveEnd()
-                    if atEnd { atEnd = false }
-                }
-            } else if ThreadScrollLogic.movedUp(place, from: geom.last) {
+        let roomFor = now - (geom.room?.since ?? now)
+        if let position, position.latestPending {
+            if position.latest.shouldCancelOnRestMove(
+                place, from: geom.last, decelerating: position.isDecelerating,
+                scrolledForThem: position.scrolledForThem, fingerless: DScrollCompat.fingerless,
+                roomFor: roomFor
+            ) {
                 if DScrollCompat.fingerless, now - movedAt > 0.3 { onUserDragStart?() }
                 movedAt = now
-                // at once, as with a finger: the next words of a reply would take them back
-                if let position, ThreadScrollLogic.leftEnd(place, from: geom.last, roomFor: position.scrolledForThem ? .infinity : roomFor, below: geom.contentHeight - geom.visibleMaxY) {
-                    position.leaveEnd()
-                    if atEnd { atEnd = false }
-                }
+                geom.settling?.cancel()
+                position.leaveEnd()
+                if atEnd { atEnd = false }
+            }
+        } else if ThreadScrollLogic.movedUp(place, from: geom.last) {
+            if DScrollCompat.fingerless, now - movedAt > 0.3 { onUserDragStart?() }
+            movedAt = now
+            // at once, as with a finger: the next words of a reply would take them back
+            if let position, position.scrolledForThem || DScrollCompat.fingerless || !DScrollCompat.saysWhoScrolls, ThreadScrollLogic.leftEnd(place, from: geom.last, roomFor: position.scrolledForThem ? .infinity : roomFor, below: geom.contentHeight - geom.visibleMaxY) {
+                position.leaveEnd()
+                if atEnd { atEnd = false }
             }
         }
-        if let position, geom.rest.map({ !place.sameRoom($0) }) ?? true { position.endWanted = true }
         geom.last = place
         // Streaming text must not keep postponing the check scheduled by a tap.
         if position?.latest.allowsWantReschedule ?? true { settleSoon() }
@@ -2207,13 +2191,9 @@ struct DStick: ViewModifier {
         geom.settling = Task { @MainActor in
             // again while a finger rests on the list (it may leave without having moved it) or the thread is still being opened, and as long as it is shown
             while (try? await Task.sleep(for: .milliseconds(120))) != nil, position.probe?.window != nil, position.probe?.scroller != nil {
-                guard !geom.suppressed, let result = position.settle(atEnd: atEnd) else { continue }
-                if let last = geom.last { geom.rest = last }
+                guard let result = position.settle(atEnd: atEnd) else { continue }
                 if atEnd != result.atEnd { atEnd = result.atEnd }
-                if result.latestFailed {
-                    if let s = position.sample() { sampled(s) }
-                    onScrollIdle?(geom.visibleMinY, geom.contentHeight)
-                }
+                if result.latestFailed, let s = position.sample() { sampled(s) }
                 return
             }
             if !Task.isCancelled, position.latestPending { position.leaveEnd() }
@@ -2229,12 +2209,12 @@ struct DStick: ViewModifier {
     /// What the list's place says of the end while it moves. A finger leaves it at once. Without one a conversation's list waits until it settles
     /// (`atRest`); arriving there counts however it happened.
     private func moved(end: Bool) {
-        guard !suppressAtEndUpdates, position?.latest.blocksPassiveUpdates != true, end != atEnd else { return }
+        guard position?.latest.blocksPassiveUpdates != true, end != atEnd else { return }
         if let position {
             // A shorter layout can temporarily clamp the old offset to the bottom.
             if end && position.reflowing { return }
             let now = ProcessInfo.processInfo.systemUptime
-            guard end ? now - movedAt > 0.1 : userScrolling || now - position.touchedAt < 0.5 else { return } // (at the end, but on the way up from it)
+            guard end ? now - movedAt > 0.1 : userScrolling || position.openedRow else { return } // (at the end, but on the way up from it)
         }
         atEnd = end
     }
@@ -2252,7 +2232,7 @@ struct DStick: ViewModifier {
 
     func body(content: Content) -> some View {
         stuck(content)
-            .onChange(of: suppressAtEndUpdates, initial: true) { _, now in geom.suppressed = now }
+            .onChange(of: atEnd, initial: true) { _, now in position?.following = now }
             .onReceive(position?.wants ?? PassthroughSubject()) {
                 if position?.latestPending == true {
                     geom.last = nil
@@ -2269,7 +2249,7 @@ struct DStick: ViewModifier {
     @ViewBuilder private func stuck(_ content: Content) -> some View {
         if #available(iOS 18, *), !DScrollCompat.old {
             content
-                .defaultScrollAnchor(initialAnchorBottom ? .bottom : .top)
+                .defaultScrollAnchor(.bottom)
                 .onScrollPhaseChange { oldPhase, newPhase in
                     // SwiftUI can deliver a phase from the cancelled pan after the tap.
                     if newPhase == .tracking || newPhase == .interacting, let position,
@@ -2281,7 +2261,7 @@ struct DStick: ViewModifier {
                         position?.leaveEnd()
                         if oldPhase != .tracking { onUserDragStart?() }
                     } else if newPhase == .idle {
-                        if !suppressAtEndUpdates, position?.latest.blocksPassiveUpdates != true {
+                        if position?.latest.blocksPassiveUpdates != true {
                             let settledAtEnd = ThreadScrollLogic.isAtEnd(
                                 contentHeight: geom.contentHeight,
                                 visibleMaxY: geom.visibleMaxY,
@@ -2292,7 +2272,6 @@ struct DStick: ViewModifier {
                             let byHand = oldPhase == .tracking || oldPhase == .interacting || oldPhase == .decelerating
                             if atEnd != settledAtEnd, settledAtEnd || byHand || position == nil { atEnd = settledAtEnd }
                         }
-                        onScrollIdle?(geom.visibleMinY, geom.contentHeight)
                     }
                 }
                 .onScrollGeometryChange(for: Bool.self) { g in
@@ -2325,20 +2304,13 @@ struct DStick: ViewModifier {
                 }
         } else {
             content
-                .defaultScrollAnchor(initialAnchorBottom ? .bottom : .top)
+                .defaultScrollAnchor(.bottom)
                 .onReceive(position?.samples ?? PassthroughSubject()) { s in
                     sampled(s)
                     // only the reader's own motion leaves the end; arriving there counts however it happened
                     moved(end: legacyAtEnd)
                     if userScrolling { taken(); return }
                     atRest(place(s))
-                    if DScrollCompat.fingerless { // no finger says when it ends: it has when no more comes
-                        resting?.cancel()
-                        resting = Task {
-                            guard (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
-                            onScrollIdle?(geom.visibleMinY, geom.contentHeight)
-                        }
-                    }
                 }
                 // the keyboard and the composer change the room and may leave both the offset and the rows as they are
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in
@@ -2354,8 +2326,7 @@ struct DStick: ViewModifier {
                         return
                     }
                     if let s = position?.sample() { sampled(s); atRest(place(s)) }
-                    if !suppressAtEndUpdates, position?.latest.blocksPassiveUpdates != true, atEnd != legacyAtEnd { atEnd = legacyAtEnd }
-                    onScrollIdle?(geom.visibleMinY, geom.contentHeight)
+                    if position?.latest.blocksPassiveUpdates != true, atEnd != legacyAtEnd { atEnd = legacyAtEnd }
                 }
         }
     }
@@ -2465,16 +2436,11 @@ struct DataThreadView: View {
     @State private var noChoice = DNewThreadChoice()
     @State private var openRuns: Set<String> = []
     @State private var splitRuns: Set<String> = [] // every run opened on this visit (DataFold.rows)
-    @State private var atEnd: Bool
+    @State private var atEnd = true         // wherever it was left: a thread opens at its newest message
     @State private var userScrolling = false
     @State private var userHasScrolled = false
     @State private var drags = 0            // the reader's drags, counted: each may load on
-    @State private var anchorEntryId: String?
-    @State private var restoringAnchor: Bool
-    private let initialAnchorBottom: Bool
     @State private var fullWindowReady = false
-    @State private var expandingInitialWindow = false
-    @State private var restoreTask: Task<Void, Never>?
     @State private var order: DOrder?
     @State private var cancellingOrder = false
     @State private var review: DReviewBar?
@@ -2554,12 +2520,6 @@ struct DataThreadView: View {
         self.client = client; self.id = id; self.at = at; self.onOpenProject = onOpenProject
         _text = State(initialValue: client.drafts[id] ?? "")
         client.ensureThreadLoadedFromDisk(id)
-        let saved = client.scrollAnchors[id]
-        let wantsRestore = saved != nil && !(saved!.atEnd) && !(saved!.entryId?.isEmpty ?? true)
-        self.initialAnchorBottom = !wantsRestore
-        _atEnd = State(initialValue: !wantsRestore)
-        _anchorEntryId = State(initialValue: wantsRestore ? saved?.entryId : nil)
-        _restoringAnchor = State(initialValue: wantsRestore)
         client.touch(id)
     }
     /// the find bar's current match: marked, and gone to
@@ -2602,11 +2562,6 @@ struct DataThreadView: View {
             filtered = all.filter { !held.contains($0.id) && !($0.clientId.map(held.contains) ?? false) }
         }
         guard !fullWindowReady, filtered.count > 12 else { return filtered }
-        if let target = anchorEntryId, let idx = filtered.firstIndex(where: { $0.id == target }) {
-            let lo = max(0, idx - 2)
-            let hi = min(filtered.count, idx + 8)
-            return Array(filtered[lo..<hi])
-        }
         return Array(filtered.suffix(10))
     }
     private var running: Bool { thread?.state == "working" }
@@ -2686,7 +2641,7 @@ struct DataThreadView: View {
         .modifier(DTopLoadObserver(
             position: prependPosition, cursor: client.older[id], drag: drags,
             open: client.conn != .connecting && !client.olderFailed.contains(id),
-            ready: { ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: userHasScrolled, atEnd: atEnd, restoringAnchor: restoringAnchor, atTop: $0) },
+            ready: { ThreadScrollLogic.shouldLoadOlderAtTop(userHasScrolled: userHasScrolled, atEnd: atEnd, atTop: $0) },
             onArrive: { readEarlier() }
         ))
         .modifier(DInitialFillObserver(position: prependPosition, cursor: client.older[id], enabled: client.conn == .online && !client.olderFailed.contains(id) && fullWindowReady && atEnd && client.loadedThreads.contains(id) && client.older[id] != nil) { contentH, viewH in
@@ -2705,7 +2660,7 @@ struct DataThreadView: View {
         ScrollViewReader { proxy in
             messageList(follow: {
                 if ThreadScrollLogic.shouldAutoScrollToBottom(
-                    atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: restoringAnchor, hasPendingAsk: asking
+                    atEnd: atEnd, userScrolling: userScrolling, hasPendingAsk: asking
                 ) { toEnd(proxy) }
             })
                 .environment(\.foldScroll, proxy)
@@ -2713,99 +2668,37 @@ struct DataThreadView: View {
                     position: prependPosition,
                     atEnd: $atEnd,
                     userScrolling: $userScrolling,
-                    initialAnchorBottom: initialAnchorBottom,
-                    suppressAtEndUpdates: restoringAnchor || expandingInitialWindow,
-                    onUserDragStart: {
-                        userHasScrolled = true
-                        drags += 1
-                        if restoringAnchor {
-                            restoreTask?.cancel()
-                            restoreTask = nil
-                            restoringAnchor = false
-                        }
-                        expandingInitialWindow = false
-                    },
-                    onScrollIdle: { visibleMinY, contentHeight in
-                        guard !restoringAnchor, !prependPosition.latestPending else { return }
-                        if atEnd {
-                            anchorEntryId = nil
-                            client.updateScrollAnchor(id, entryId: nil, atEnd: true)
-                        } else if let est = ThreadScrollLogic.estimateAnchorEntryId(
-                            visibleMinY: visibleMinY,
-                            contentHeight: contentHeight,
-                            entryIds: list.map(\.id)
-                        ) {
-                            anchorEntryId = est
-                            client.updateScrollAnchor(id, entryId: est, atEnd: false)
-                        }
-                    }
+                    onUserDragStart: { userHasScrolled = true; drags += 1 }
                 ))
+                .dEndGate(id, prependPosition, atEnd: atEnd)
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: atEnd) { _, isAtEnd in
-                    guard !restoringAnchor, !expandingInitialWindow else { return }
-                    if isAtEnd {
-                        anchorEntryId = nil
-                        client.updateScrollAnchor(id, entryId: nil, atEnd: true)
-                    } else {
-                        client.markLocalAction("scroll")
-                    }
+                    if !isAtEnd { client.markLocalAction("scroll") }
                 }
                 .onChange(of: list.last?.id) { _, _ in
                     if ThreadScrollLogic.shouldAutoScrollToBottom(
-                        atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: restoringAnchor, hasPendingAsk: asking
+                        atEnd: atEnd, userScrolling: userScrolling, hasPendingAsk: asking
                     ) { toEnd(proxy) }
                 }
                 .onChange(of: client.pendingAsk) { _, _ in toAsk(proxy) }
+                .onChange(of: client.newest.asks) { _, _ in
+                    if client.newest.thread == id, prependPosition.jumpToLatest(fallback: { proxy.scrollTo("end", anchor: .bottom) }) { atEnd = true }
+                }
                 .onChange(of: list.count) { _, _ in
-                    let hasTarget = anchorEntryId.map { target in list.contains(where: { $0.id == target }) } ?? false
-                    if ThreadScrollLogic.shouldPinRestoredAnchor(
-                        atEnd: atEnd,
-                        anchorEntryId: anchorEntryId,
-                        restoringAnchor: restoringAnchor,
-                        expandingInitialWindow: expandingInitialWindow,
-                        userHasScrolled: userHasScrolled,
-                        containsAnchor: hasTarget
-                    ), let target = anchorEntryId {
-                        var tx = Transaction(); tx.disablesAnimations = true
-                        withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
-                    } else if ThreadScrollLogic.shouldAutoScrollToBottom(
-                        atEnd: atEnd,
-                        userScrolling: userScrolling,
-                        restoringAnchor: restoringAnchor,
-                        hasPendingAsk: asking
-                    ) { toEnd(proxy) }
+                    if ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: userScrolling, hasPendingAsk: asking) { toEnd(proxy) }
                     toAsk(proxy)
                 }
-                // all the phone has of the thread is in the list, whether or not that is more rows (one may wait in the queue strip)
-                .onChange(of: fullWindowReady) { _, _ in DispatchQueue.main.async { expandingInitialWindow = false; prependPosition.opening = false } }
-                .onAppear {
-                    if restoringAnchor, let target = anchorEntryId, list.contains(where: { $0.id == target }) {
-                        var tx = Transaction(); tx.disablesAnimations = true
-                        withTransaction(tx) { proxy.scrollTo(target, anchor: .top) }
-                        restoreTask?.cancel()
-                        restoreTask = Task {
-                            try? await Task.sleep(for: .milliseconds(150))
-                            guard !Task.isCancelled, !userHasScrolled else { return }
-                            var tx2 = Transaction(); tx2.disablesAnimations = true
-                            withTransaction(tx2) { proxy.scrollTo(target, anchor: .top) }
-                            restoringAnchor = false
-                        }
-                    } else {
-                        restoringAnchor = false
-                        prependPosition.opening = atEnd && !fullWindowReady
-                    }
-                    toAsk(proxy)
-                }
+                .onAppear { toAsk(proxy) }
                 .onChange(of: list.last?.text.count) { _, _ in
                     if ThreadScrollLogic.shouldAutoScrollToBottom(
-                        atEnd: atEnd, userScrolling: userScrolling, restoringAnchor: restoringAnchor, hasPendingAsk: asking
+                        atEnd: atEnd, userScrolling: userScrolling, hasPendingAsk: asking
                     ) { toEnd(proxy) }
                 }
                 // Search in thread: to the message, loading earlier pages until it is here (a few at most)
                 .task(id: findGo) {
                     guard let m = findGo else { return }
                     for n in 0..<30 {
-                        if list.contains(where: { $0.id == m }) { atEnd = false; prependPosition.leaveEnd(); mark = m; withAnimation { proxy.scrollTo(m, anchor: .center) }; break }
+                        if list.contains(where: { $0.id == m }) { atEnd = false; prependPosition.following = false; prependPosition.leaveEnd(); mark = m; withAnimation { proxy.scrollTo(m, anchor: .center) }; break }
                         if client.older[id] == nil { notice = "That message is no longer in this thread."; break }
                         // looking for it is asking: once past an earlier failure, and no further than the next (its Retry shows)
                         if n > 0, client.olderFailed.contains(id) { break }
@@ -2818,10 +2711,6 @@ struct DataThreadView: View {
                 // over the rows, not one of them: it comes and goes without moving what is being read
                 .overlay(alignment: .top) { DOlderNotice(client: client, thread: id, retry: { readEarlier(retry: true) }) }
                 .modifier(ChatDock(atEnd: atEnd, items: list, tag: "thread", floats: ThreadChrome.floatingLatest(accessibility: denseType.isAccessibilitySize, typing: typing)) {
-                    restoreTask?.cancel()
-                    restoringAnchor = false
-                    expandingInitialWindow = false
-                    anchorEntryId = nil
                     findGo = nil
                     if prependPosition.jumpToLatest(fallback: { proxy.scrollTo("end", anchor: .bottom) }) { atEnd = true }
                 })
@@ -3204,7 +3093,7 @@ struct DataThreadView: View {
         }
         // unfolded with the viewer over the conversation: it moves beside it
         .onChange(of: deck?.wide == true, initial: true) { _, wide in if wide, openViewer { viewerMoves = true; openViewer = false } }
-        .onDisappear { photoPress = nil; restoreTask?.cancel(); restoreTask = nil; client.closeThread(id); client.voice.close(id) }
+        .onDisappear { photoPress = nil; client.closeThread(id); client.voice.close(id) }
         .task(id: at) { if let at { try? await Task.sleep(for: .milliseconds(300)); findGo = at } }
         // the find bar: the hub's `find` a moment after typing stops, the newest match first
         .task(id: findOpen ? findQ : "") {
@@ -3228,10 +3117,7 @@ struct DataThreadView: View {
         text = client.drafts[id] ?? ""; client.openThread(id); client.voice.open(id)
         DispatchQueue.main.async {
             client.shown(id, hadCopy: had)
-            if !fullWindowReady {
-                if (client.entries[id] ?? []).count > 12 { expandingInitialWindow = true }
-                fullWindowReady = true
-            }
+            fullWindowReady = true
             #if DEBUG || BP_MEASURE
             if ProcessInfo.processInfo.environment["BACKPLANE_AUTO_ACTION"] == "1" {
                 client.send(id, "Offline queued check-in")
@@ -3648,12 +3534,9 @@ struct DataThreadView: View {
     private func toAsk(_ proxy: ScrollViewProxy) {
         guard asking else { return }
         let e = "ask:" + client.pendingAsk
-        restoreTask?.cancel()
-        restoringAnchor = false
         client.pendingAsk = ""
         // Shown where it is, until the list settles there and says whether that is its end: what comes in below does not take it away.
-        if list.last?.id != e { atEnd = false; prependPosition.leaveEnd() }
-        prependPosition.opening = false
+        if list.last?.id != e { atEnd = false; prependPosition.following = false; prependPosition.leaveEnd() }
         DispatchQueue.main.async { proxy.scrollTo(e, anchor: .center) }
     }
     /// Follow the newest message, at once.
@@ -5007,7 +4890,7 @@ struct ChatFeed<Row: Identifiable, Rows: View>: View where Row.ID == String {
             .scrollBounceBehavior(.always, axes: .vertical) // Allow a pull even in an empty room.
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: tail, initial: true) { _, _ in
-                if ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: scrolling, restoringAnchor: false) {
+                if ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: scrolling) {
                     position.wantEnd()
                     proxy.scrollTo("chat.end", anchor: .bottom)
                 }

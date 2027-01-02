@@ -250,6 +250,9 @@ final class DataClient {
     // a tapped notification: the thread to open and the approval to land on. The views follow these
     var pushThread = ""
     var pushTarget: PushTarget?
+    /// A notification's thread, for a screen that shows it already and may be scrolled up: it goes to the newest message, as Latest does.
+    private(set) var newest = (thread: "", asks: 0)
+    func showNewest(_ thread: String) { newest = (thread, newest.asks + 1) }
     /// Mailroom push cards marked read or unread on this phone (by entry id), shown at once; the hub keeps it (`push.ack`, `push.ack_all`) and
     /// says the same in the entries it sends next.
     var pushAcks: [String: Bool] = [:]
@@ -301,8 +304,6 @@ final class DataClient {
     private(set) var restoredThreadId: String?
     /// Set when the currently open thread is discovered deleted on reconnect so DataRoot pops it cleanly.
     var deletedOpenThread: String = ""
-    /// Per-thread preserved scroll anchors (entry ID + atEnd), persisted in ShellSnapshot.
-    @ObservationIgnored private(set) var scrollAnchors: [String: ScrollAnchor] = [:]
     #if DEBUG || BP_MEASURE
     @ObservationIgnored let launchStartNs: UInt64 = DispatchTime.now().uptimeNanoseconds
     @ObservationIgnored private var wakeStartNs: UInt64 = 0
@@ -467,13 +468,6 @@ final class DataClient {
         #endif
     }
 
-    func updateScrollAnchor(_ tid: String, entryId: String?, atEnd: Bool) {
-        let next = ScrollAnchor(entryId: entryId, atEnd: atEnd)
-        guard scrollAnchors[tid] != next else { return }
-        scrollAnchors[tid] = next
-        scheduleSave()
-    }
-
     func consumeRestoredThread() -> String? {
         let id = restoredThreadId
         restoredThreadId = nil
@@ -582,7 +576,7 @@ final class DataClient {
         if let hub = shellOwed { snapshotStore.saveShellAsync(shellSnapshot(hub)) } // another hub is next: what was held of this one goes to disk now
         shellOwed = nil; shellHold = ShellHold(); placeSaved = nil
         hubEpoch = ""; shellSeq = 0; threadSeqs = [:]; dirtyThreads = []; deletedThreadsThisSync = []
-        activeThreadId = nil; restoredThreadId = nil; deletedOpenThread = ""; scrollAnchors = [:]
+        activeThreadId = nil; restoredThreadId = nil; deletedOpenThread = ""
         shellHashes = [:]; threadHashes = [:]; threadIds = [:]; subEntriesById = [:]; subEntryIds = []
         restarting = nil; hubBack = nil; restartStrip()
         home = nil; secondPrompt = nil; memoryConflicts = nil
@@ -1166,7 +1160,7 @@ final class DataClient {
         entries[id] = nil; older[id] = nil; olderRequests[id] = nil; olderFailed.remove(id)
         olderUnknown.remove(id); pageBoundaries[id] = nil; emptyPages[id] = nil
         threadHashes[id] = nil; threadIds[id] = nil; threadSeqs[id] = nil
-        scrollAnchors[id] = nil; loadedThreads.remove(id); dirtyThreads.remove(id)
+        loadedThreads.remove(id); dirtyThreads.remove(id)
         if let hub = link.flatMap({ Pairing.key($0) }) { snapshotStore.removeThreadAsync(hubKey: hub, threadId: id) }
         scheduleSave()
     }
@@ -2735,6 +2729,30 @@ final class DataClient {
     var gateInterrupted = false
     private(set) var gateReads = 0
 
+    /// Three long threads whose agents write all the time: a message grows by a few words ten times a second, and every two seconds the next one begins.
+    private func previewWriting() {
+        let table = "\n\n| Net | Width |\n|---|---|\n| GND | 0.5 mm |\n| VCC | 0.3 mm |", code = "\n\n```\n" + String(repeating: "check(via, clearance: 0.2)\n", count: 9) + "```"
+        let ids = ["open0", "open1", "open2"]
+        threads = ids.map { DThread(id: $0, title: Tr.t("Thread"), state: "working") }
+        for id in ids {
+            entries[id] = (1...300).map { n in
+                let words = String(repeating: "Routed the next net and checked its clearance. ", count: n % 6)
+                return DEntry(id: "\(id)-\(n)", kind: n % 4 == 0 ? "user" : "assistant", text: "Message \(n). \(words)" + (n % 9 == 2 ? table : n % 9 == 6 ? code : ""), at: n)
+            }
+        }
+        Task { @MainActor in
+            for tick in 1... {
+                guard (try? await Task.sleep(for: .milliseconds(100))) != nil else { return }
+                for id in ids {
+                    guard var list = entries[id], let last = list.last else { continue }
+                    if tick % 20 == 0 { list.append(DEntry(id: "\(id)-\(300 + tick)", kind: "assistant", text: "Next.", at: 300 + tick)) }
+                    else { list[list.count - 1] = DEntry(id: last.id, kind: last.kind, text: last.text + " and on to the next net", at: last.at) }
+                    entries[id] = list
+                }
+            }
+        }
+    }
+
     func previewGate(_ scene: String) {
         previewWideThread()
         if scene == "scroll" {
@@ -2742,6 +2760,7 @@ final class DataClient {
                 DEntry(id: "row-\($0)", kind: "assistant", text: "Message \($0) with enough detail for a second line on a phone.", at: $0)
             }
         }
+        if scene == "open" { previewWriting() }
         guard scene == "room" else { return }
         projects = [try! JSONDecoder().decode(DProject.self, from: Data(#"{"id":"p1","title":"Orchid"}"#.utf8))]
         features.insert("replyImages")
@@ -3173,7 +3192,6 @@ final class DataClient {
             // the pick is not kept: every machine again. A snapshot from before the machines were kept asks for the sections once more
             if let saved = s.chips { chips = saved.map { var c = $0; c.on = c.value.isEmpty; return c } } else { shellHashes.removeValue(forKey: "@sections") }
             activeThreadId = s.activeThreadId
-            scrollAnchors = s.scrollAnchors
             if let active = s.activeThreadId, !active.isEmpty {
                 restoredThreadId = active
                 open = active
@@ -3203,7 +3221,7 @@ final class DataClient {
     }
     /// Something kept on disk changed. Open threads are saved in a moment; the list is one file, rewritten whole whatever changed in it, so it is
     /// held back (ShellHold): what waits is written when the app leaves the front or another hub is used. What the hub cannot send again (the open
-    /// thread and the places read to) does not wait: SavedPlace.
+    /// thread) does not wait: SavedPlace.
     private func scheduleSave() {
         shellOwed = link.flatMap { Pairing.key($0) }
         saveTask?.cancel()
@@ -3237,7 +3255,6 @@ final class DataClient {
             home: home,
             shellHashes: shellHashes,
             activeThreadId: activeThreadId,
-            scrollAnchors: scrollAnchors,
             chips: chips
         )
     }
@@ -3290,7 +3307,7 @@ final class DataClient {
             ))
         }
         let snapsToWrite = threadSnaps
-        let place = SavedPlace(hub: hub, activeThreadId: activeThreadId, scrollAnchors: scrollAnchors), moved = place != placeSaved
+        let place = SavedPlace(hub: hub, activeThreadId: activeThreadId), moved = place != placeSaved
         placeSaved = place
         guard shell || moved || !snapsToWrite.isEmpty else { return }
         let pinnedIds: Set<String> = Set([activeThreadId].compactMap { $0 })

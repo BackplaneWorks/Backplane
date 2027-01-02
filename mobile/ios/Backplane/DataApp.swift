@@ -45,7 +45,7 @@ struct DataApp: App {
                                 .environment(\.duoDense, DuoDensity.dense(screenHeight: box.height))
                                 .onAppear { client.previewWideThread() }
                         } else { DataRoot(client: client) }
-                    }.frame(width: box.width, height: box.height).clipped().offset(x: 40, y: 40)
+                    }.modifier(DDebugFrame(box: box)).clipped().offset(x: 40, y: 40)
                 }.ignoresSafeArea()
             } else { DataRoot(client: client) }
             #else
@@ -70,9 +70,27 @@ private struct GatePreview: View {
     let client: DataClient
     let scene: String
     @State private var prepared = false
+    /// Scene "open": which opening this is, and whether the bottom of the page is taken, as by a keyboard (every third opening changes it on its way).
+    @State private var turn = 0
+    @State private var short = false
     var body: some View {
         NavigationStack {
-            if prepared {
+            if prepared, scene == "open" {
+                DataThreadView(client: client, id: "open\(turn % 3)").id(turn)
+                    .padding(.bottom, short ? 220 : 0)
+                    .overlay(alignment: .top) {
+                        Button { turn += 1 } label: { Text(verbatim: "→ \(turn)").padding(12).background(.black) }.accessibilityIdentifier("gate.next")
+                    }
+                    // BP_GATE_TURNS: opens that many by itself, each watched for a second
+                    .task(id: -turn) {
+                        guard turn < Int(ProcessInfo.processInfo.environment["BP_GATE_TURNS"] ?? "") ?? 0, (try? await Task.sleep(for: .milliseconds(1200))) != nil else { return }
+                        turn += 1
+                    }
+                    .task(id: turn) {
+                        guard turn % 3 == 2, (try? await Task.sleep(for: .milliseconds(250))) != nil else { return }
+                        short.toggle()
+                    }
+            } else if prepared {
                 if scene == "room" {
                     let room = try! JSONDecoder().decode(DRoom.self, from: Data(#"{"id":"preview-room","name":"Garden"}"#.utf8))
                     DataRoomView(client: client, room: room)
