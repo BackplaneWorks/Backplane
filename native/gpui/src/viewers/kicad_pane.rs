@@ -877,6 +877,8 @@ pub fn trouble_words(trouble: &str, update_above: bool) -> String {
 pub fn failed_words(info: &Value) -> String {
     if no_kicad(info) { no_kicad_words(false) } else if no_windows(info) { crate::i18n::t("gpui.c.kicad.nowindows") } else { waiting_on(info, false, false).unwrap_or_default() }
 }
+/// Whether what the pane waits for comes by itself: no failure, no question, no editor this pane cannot have. Pure.
+pub fn coming(info: &Value, windows: bool) -> bool { !try_again(info) && !open_again(info) && !lock_asked(info) && !(windows && info["mode"] == "stock") }
 /// The pane asks about another KiCad's lock (Open anyway / Cancel).
 pub fn lock_asked(info: &Value) -> bool { info["lock_ask"].is_object() }
 /// KiCad closed unexpectedly after it was ready: the pane's one button opens the editor again (a new KiCad).
@@ -1056,6 +1058,8 @@ pub struct KicadPane {
     /// where the pane was last drawn (window coordinates): the comment window opens over it (screens/kcomment.rs)
     pub at_px: Option<Bounds<Pixels>>,
     markup_open: bool,
+    /// the saved drawing is under the pane while KiCad starts (`set_over_picture`)
+    over_picture: bool,
     /// Backplane's own editor interface is on (screens/shell.rs): the frame fits KiCad's canvas while keeping native warnings visible
     /// (nc::fit_switch), measured in `fit_tick`. `fit_seen`: the last measurement (frame, insets, frame size) and when it was first seen.
     pub fit: bool, fit_seen: Option<(u64, nc::Insets, (i32, i32), std::time::Instant)>, fit_looked: Option<std::time::Instant>,
@@ -1521,7 +1525,7 @@ impl KicadPane {
             #[cfg(feature = "kicad-blood")]
             blood: None,
             born: std::time::Instant::now(), edit_key: asked_key(!deferred_open(), trigger_key()), handoff_placed: None, handoff_over: false, pressed: 0, host_sent: None, mac_show_held: None, mac_full: false, in_page: true, closing_pid: None, page_thread: String::new(), leave: LeaveState::default(), mac_raise: RaiseState::default(), mac_buried: false, mac_watching: false, mac_hot: None, mac_seen: (false, None), mac_pressed: false, mac_press: None, mac_looked: None, busy_sent: None, press_in: false, press_gave_keys: false, want_gerbers: Vec::new(), bound: String::new(), remote_rel: String::new(), remote_info: Value::Null, project, root, project_id, open, last_hub_open: hub_open, hub, container: None, toplevel: 0, attached: false, info: Value::Null, frames: Vec::new(), marker: Arc::default(), end_marker: Arc::default(), mac_covered: false, mac_settle: None, host_sends: Default::default(), host_unsent: false, last_root: (i32::MIN, 0), placed: None, last_place: None, last_show: None, screen_key: None,
-            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, last_theme_sent: None, home: 0, conflicts: Vec::new(), coedit: Value::Null, save_failed: String::new(), coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, cleared: Default::default(), starting_since: None, starting_said: 0, opening_timer: Arc::default() }
+            focus: cx.focus_handle(), keys: false, light: false, _subs: Vec::new(), kept: 0, press: Vec::new(), lent_at: None, poked: None, unmapped_since: None, remounts: None, unshown_since: None, unshown_asks: 0, reattached_for: None, adrift_held_at: None, override_kind: None, pending_show: None, chosen_at: 0, theme_sent: false, last_theme_sent: None, home: 0, conflicts: Vec::new(), coedit: Value::Null, save_failed: String::new(), coedit_dismissed_seq: 0, jobs: Vec::new(), ever_shown: Vec::new(), prewarm: Prewarm::default(), shown_once: false, at_px: None, markup_open: false, over_picture: false, markup_request: None, dialogs_open: Vec::new(), took: None, await_close: None, press_focus: None, want_keys: opening_wants_keys(why), why, auto_taken_said: false, generation: None, mac_plan_said: String::new(), refocus: None, verify_handin: None, prewarm_guard: None, unexplained_reposted: false, focus_seen: (0, 0), focused_dialog: None, lifecycle: PaneLifecycleMachine::new(), popped_out: false, last_dpi_gen: nc::dpi_generation(), last_pane_px: None, mac_win_frame: None, cleared: Default::default(), starting_since: None, starting_said: 0, opening_timer: Arc::default() }
     }
     /// Edit pressed on this pane: KiCad ready but without a frame of the kind the pane wants: it is asked for one (a fresh frame).
     pub fn edit_again(&mut self, cx: &mut Context<Self>) {
@@ -2641,6 +2645,15 @@ impl KicadPane {
     }
     /// Re-send `editor.kicad.attach` after a WebSocket reconnect so any info transition missed while disconnected is recovered.
     /// KiCad's start failed: the pane offers Try again.
+    /// KiCad is on its way into the pane and there is nothing to ask the person: the pane has only words to show.
+    pub fn starting(&self) -> bool {
+        let i = self.seen_info();
+        !self.native && !self.is_away() && !self.mac_full && !self.mac_buried && self.trouble.is_none() && waiting(&i, self.want().is_some()).is_some() && coming(&i, cfg!(windows))
+    }
+    /// The 3D page keeps Backplane's own view until KiCad's is there to take its place. Not after the person's own Edit.
+    pub fn leaves_3d(&self, page: Option<&str>) -> bool { page == Some("3d") && self.why == ShowBy::Automatic && !self.native && (self.needs_sync_open("3d", None) || self.starting()) } // i18n-ok: a page kind
+    /// The page draws the saved drawing under the pane while KiCad starts (Studio).
+    pub fn set_over_picture(&mut self, on: bool, cx: &mut Context<Self>) { if self.over_picture != on { self.over_picture = on; cx.notify(); } }
     pub fn failed(&self) -> bool { let i = self.seen_info(); try_again(&i) && !no_kicad(&i) && !no_windows(&i) }
     pub fn is_native(&self) -> bool { self.native }
     pub(super) fn hub(&self) -> tokio::sync::mpsc::Sender<Command> { self.hub.clone() }
@@ -3286,9 +3299,10 @@ impl Render for KicadPane {
         let pane = cx.entity().downgrade();
         let keys = self.keys;
         let (top, cleared) = (self.toplevel, self.cleared.clone());
+        let over_picture = self.over_picture && self.starting();
         let starting = say.is_some() && !failed && !again && !asked && !app && !full && !no_kicad(&self.seen_info()) && !no_windows(&self.seen_info());
         // its rect as `kicad:pane` (an e2e judges KiCad's frame against the pane as it is drawn now: a panel, Full size, Full screen change it)
-        crate::ui::with_rect(div().id("kicad-pane"), || "kicad:pane".to_string()).size_full().relative().when(!handoff, |d| d.bg(c("panel"))).track_focus(&focus)
+        crate::ui::with_rect(div().id("kicad-pane"), || "kicad:pane".to_string()).size_full().relative().when(!handoff && !over_picture, |d| d.bg(c("panel"))).track_focus(&focus)
             // the keyboard's outline: always 2 px, coloured only while KiCad has the keyboard, so the editor's container keeps one size
             // (a border that came and went resized KiCad by 4 px at each hand-over: a relayout and repaint each time)
             // in a warm hand-over the outline is the pane's surface where it would be clear
@@ -3325,7 +3339,11 @@ impl Render for KicadPane {
                 },
             ).size_full())
             .when(self.is_away(), |d| d.child(self.away_card(cx)))
-            .when_some(say.filter(|_| !self.is_away()), |d, s| d.child(div().absolute().inset_0().px_6().flex().flex_col().gap_3().items_center().justify_center().text_color(c("dim"))
+            // over the drawing: what KiCad does, small and along its foot
+            .when_some(say.clone().filter(|_| over_picture), |d, s| d.child(div().absolute().left_0().right_0().bottom(px(16.)).px_6().flex().justify_center()
+                .child(crate::ui::with_rect(div().id("kicad-starting"), || "kicad:starting".to_string()).max_w(px(460.)).px_3().py_2().flex().items_center().gap_2().bg(c("panel")).border_1().border_color(c("line")).rounded(crate::theme::round(3.)).text_size(crate::scale::tpx(12.)).text_color(c("text"))
+                    .child(div().flex_none().child(crate::screens::kit::squinner(light, "kicad-pane", 16.))).child(div().min_w_0().child(s)))))
+            .when_some(say.filter(|_| !self.is_away() && !over_picture), |d, s| d.child(div().absolute().inset_0().px_6().flex().flex_col().gap_3().items_center().justify_center().text_color(c("dim"))
                 .when(starting, |d| d.child(crate::screens::kit::squinner(light, "kicad-pane", 24.)))
                 .child(div().max_w(px(460.)).text_center().child(s))
                 .when_some(notice, |d, n| d.child(crate::ui::with_rect(div().id("kicad-notice-start"), || "kicad:notice-start".to_string()).max_w(px(520.)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).child(n)))
@@ -3488,6 +3506,12 @@ mod tests {
         assert!(super::no_windows(&info) && !super::app_instead(&info, false) && !super::app_instead(&info, true));
         let other = json!({"state": "failed", "reason": "it did not start in 30 s"});
         assert!(!super::no_windows(&other) && super::app_instead(&other, false));
+    }
+    #[test] fn only_what_comes_by_itself_is_waited_for_over_the_drawing() {
+        use serde_json::json;
+        for i in [json!({"state": "starting"}), json!({"state": "ready", "mode": "fork", "frames": []}), json!({})] { assert!(super::coming(&i, false), "{i}"); }
+        for i in [json!({"state": "failed"}), json!({"state": "closed_unexpectedly"}), json!({"state": "starting", "lock_ask": {"path": "a"}})] { assert!(!super::coming(&i, false), "{i}"); }
+        assert!(super::coming(&json!({"mode": "stock"}), false) && !super::coming(&json!({"mode": "stock"}), true));
     }
     #[test] fn embed_unattached_flags_windows_ready_fork_with_zero_holder_after_remounts() {
         use serde_json::json;
@@ -4684,7 +4708,15 @@ impl crate::Backplane {
         let pr = p.read(cx);
         // the pane keeps its live documents while the 3D view, or the split with it, has the page
         if pr.native && away_from_editor(thread["viewer"]["open"].as_str(), self.screens.rail_pending.as_deref()) { return None }
+        if self.screens.kicad_window.is_none() && pr.leaves_3d(thread["viewer"]["open"].as_str()) { return None }
         belongs_to(&pr.project, &pr.root, &pr.project_id, &key, &pid).then(|| p.clone())
+    }
+    /// The 3D page drawn by Backplane while KiCad's 3D is on its way (`leaves_3d`): KiCad is told of the page all the same.
+    pub(crate) fn kicad_told_3d(&self, cx: &mut Context<Self>) {
+        let t = &self.data["thread"]; if t["viewer"]["open"] != "3d" || self.screens.kicad_window.is_some() { return }
+        let key = crate::screens::viewer::shown_key(&t["viewer"]); let pid = crate::keys::project_of(&self.data, crate::screens::attach::raw_id(t["id"].as_str().unwrap_or("")));
+        let Some(p) = self.screens.kicad.clone().filter(|p| { let p = p.read(cx); !p.native && belongs_to(&p.project, &p.root, &p.project_id, &key, &pid) && p.needs_sync_open("3d", None) }) else { return };
+        p.update(cx, |p, cx| p.sync_hub_open("3d", None, cx));
     }
 }
 

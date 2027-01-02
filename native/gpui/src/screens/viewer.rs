@@ -1701,8 +1701,9 @@ pub(super) fn solidcraft_full_tool(cx: &Context<Backplane>, full: bool) -> Tool 
 /// Classic header and editor controls. Studio has its own header, and only
 /// an actual full-screen editor needs the row with the exit control. A page with no editor in it (`empty`) has the header in
 /// Studio too: its Viewer button is the way back to the drawing.
-fn editor_rows(shell: bool, screen: bool, popped: bool, empty: bool) -> (bool, bool) {
-    ((!shell || empty) && !screen, !popped && (!shell || screen))
+/// The editor's own row (its tabs, Full size, Pop out, the co-edit line) needs an editor, or is the way out of full size and full screen.
+fn editor_rows(shell: bool, screen: bool, full: bool, popped: bool, empty: bool) -> (bool, bool) {
+    ((!shell || empty) && !screen, !popped && (screen || (!shell && (!empty || full))))
 }
 
 /// The panel (None while nothing is open). 520 px wide, between the thread and the rail.
@@ -1750,7 +1751,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
         let (popped, full) = (KICAD_POPPED.load(std::sync::atomic::Ordering::Relaxed), KICAD_FULL.load(std::sync::atomic::Ordering::Relaxed));
         let (screen, shell) = (KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed), SHELL.load(std::sync::atomic::Ordering::Relaxed));
         let this_plain = SHELL_PLAIN.load(std::sync::atomic::Ordering::Relaxed);
-        let (show_header, show_strip) = editor_rows(shell, screen, popped, e.read(cx).is_empty());
+        let (show_header, show_strip) = editor_rows(shell, screen, full, popped, e.read(cx).is_empty());
         let strip = if show_strip {
             Some(crate::viewers::kicad_pane::strip(cx, light, &e, checks, false, full, screen, |this: &mut Backplane, a, _, cx| this.kicad_strip_act(a, cx)))
         } else if shell && this_plain && !popped {
@@ -1762,7 +1763,7 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
                     .children(urgent).children(notices).into_any_element()
             })
         } else { None };
-        let e_frame = e.read(cx).tab();
+        let (e_frame, e_empty) = { let p = e.read(cx); (p.tab(), p.is_empty()) };
         // Keep KiCad alive while the saved plot takes over the pane. Unsaved
         // graphics have no watched plot geometry yet.
         let frame_key=viewer["key"].as_str().unwrap_or("");
@@ -1795,6 +1796,8 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
         };
         let markup_open=markup_frame.is_some() && pv.markup.open;
         e.update(cx,|pane,_|pane.markup_overlay(markup_open));
+        let waits = markup_frame.filter(|_| shell && e.read(cx).starting());
+        e.update(cx, |p, cx| p.set_over_picture(waits.is_some(), cx));
         let body = if popped {
             // the editor is in its own window: the pane says so and offers it back
             div().flex_1().min_h_0().flex().flex_col().items_center().justify_center().gap_2().text_color(theme::color(light, "faint")).child(trs("KiCad is open in its own window."))
@@ -1812,10 +1815,14 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
             // background; the picture takes no input (occluded: a click in those ms is the pane's, then KiCad's once its frame is mapped over it)
             let under = plot_pane(cx, light, 0, open, viewer, plot.frame.as_ref(), pv, false, &plot.sheets, &plot.sheet_refs, None);
             div().flex_1().min_h_0().relative().child(div().absolute().inset_0().child(under)).child(div().id("kicad-handoff").absolute().inset_0().occlude().child(e)).into_any_element()
+        } else if let Some(f) = waits {
+            // a cold start takes KiCad many seconds: the saved drawing stays meanwhile, with the pane's words over its foot
+            let under = plot_pane(cx, light, 0, open, viewer, Some(f), pv, false, &plot.sheets, &plot.sheet_refs, None);
+            div().flex_1().min_h_0().relative().child(div().absolute().inset_0().child(under)).child(div().id("kicad-starting-over").absolute().inset_0().occlude().child(e)).into_any_element()
         } else { div().flex_1().min_h_0().child(e).into_any_element() };
         // the Boards menu (a project with several boards) stays where the viewer's bar has it; a pick moves KiCad to that board (boards::edit_due)
         let boards = crate::viewers::boards::picker(cx, light, viewer, &pv.boards);
-        div().size_full().flex().flex_col().when(show_header, |d| d.child(bar(light).child(super::pane_header::embedded_title(&e_frame, &viewer["identity"], light)).children(boards).child(a))).children(update).children(strip).children(launch.filter(|_| !shell || markup_open)).child(body).into_any_element()
+        div().size_full().flex().flex_col().when(show_header, |d| d.child(bar(light).child(super::pane_header::embedded_title(&e_frame, &viewer["identity"], light)).children(boards).child(a))).children(update).children(strip).children(launch.filter(|_| (!shell && !e_empty) || markup_open)).child(body).into_any_element()
     }
     else if early {
         let k = open;
@@ -2228,13 +2235,15 @@ pub fn follow(tx: &tokio::sync::mpsc::Sender<Command>, thread: &Value) {
 mod tests {
     #[test] fn studio_has_no_spare_editor_row_or_false_exit_button() {
         use super::editor_rows;
-        assert_eq!(editor_rows(true, false, false, false), (false, false));
-        assert_eq!(editor_rows(true, true, false, false), (false, true));
-        assert_eq!(editor_rows(false, true, false, false), (false, true));
-        assert_eq!(editor_rows(false, false, false, false), (true, true));
-        assert_eq!(editor_rows(false, false, true, false), (true, false));
-        assert_eq!(editor_rows(true, false, false, true), (true, false), "no editor in Studio: the row with Viewer");
-        assert_eq!(editor_rows(true, true, false, true), (false, true));
+        assert_eq!(editor_rows(true, false, false, false, false), (false, false));
+        assert_eq!(editor_rows(true, true, false, false, false), (false, true));
+        assert_eq!(editor_rows(false, true, false, false, false), (false, true));
+        assert_eq!(editor_rows(false, false, false, false, false), (true, true));
+        assert_eq!(editor_rows(false, false, false, true, false), (true, false));
+        assert_eq!(editor_rows(true, false, false, false, true), (true, false), "no editor in Studio: the row with Viewer");
+        assert_eq!(editor_rows(true, true, false, false, true), (false, true));
+        assert_eq!(editor_rows(false, false, false, false, true), (true, false), "no editor in Classic: no tabs or co-edit line for one");
+        assert_eq!(editor_rows(false, false, true, false, true), (true, true), "but the way out of full size stays");
     }
     #[test] fn a_model_asked_for_waits_for_its_thread_once() {
         let mut held = std::collections::HashMap::from([("t1".to_string(), ("mech".to_string(), "/p/mech/a.step".to_string()))]);

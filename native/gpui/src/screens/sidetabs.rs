@@ -57,6 +57,28 @@ pub fn panes_of(data: &Value) -> Vec<Pane> {
         }
         Pane { title: string(t, "title"), count, tone, open: t["open"].as_bool().unwrap_or(true), size, id } }).collect()
 }
+/// How much of a pane's height is given up at most to end it at a row's edge.
+const ROW_MOST: f32 = 48.;
+/// The heights of the open panes in `total` px: their shares by size (`panes`: the size and where each of its rows ends, top to bottom), but
+/// none higher than its rows need, what it leaves goes to the others, and none cut in the middle of a row where an edge is near. The last
+/// one has the rest and may scroll. None: not known yet, or too little room for `least` each (the shares as they are, then). Pure.
+pub fn settle(total: f32, panes: &[(f32, Vec<f32>)], least: f32) -> Option<Vec<f32>> {
+    let n = panes.len(); if n < 2 || total < least * n as f32 { return None }
+    let mut h: Vec<Option<f32>> = vec![None; n];
+    loop {
+        let left = total - h.iter().flatten().sum::<f32>(); let sizes: f32 = (0..n).filter(|i| h[*i].is_none()).map(|i| panes[i].0.max(1.)).sum();
+        let small = (0..n - 1).filter(|i| h[*i].is_none()).find_map(|i| { let need = panes[i].1.last()?.max(least); (need <= left * panes[i].0.max(1.) / sizes).then_some((i, need)) });
+        if let Some((i, need)) = small { h[i] = Some(need); continue }
+        for i in 0..n - 1 { if h[i].is_none() {
+            let share = left * panes[i].0.max(1.) / sizes;
+            let edge = panes[i].1.iter().copied().filter(|b| *b <= share && *b >= least && share - *b <= ROW_MOST).fold(0., f32::max);
+            h[i] = Some(if edge > 0. { edge } else { share.max(least) });
+        } }
+        break
+    }
+    let rest = total - h.iter().flatten().sum::<f32>(); if rest < least { return None }
+    Some(h.into_iter().map(|x| x.unwrap_or(rest)).collect())
+}
 /// The least an open pane's rows keep while a divider is dragged (about two rows).
 pub const PANE_LEAST: f32 = 56.;
 /// A divider dragged between two open panes `ha` and `hb` px tall, the upper one now `want` px: their two heights (their sum is kept, neither
@@ -267,6 +289,19 @@ impl Backplane {
         if panes_of(&self.data).iter().any(|p| p.id == id && !p.open) { self.go("pane-fold", id.to_string(), cx); }
         cx.notify();
     }
+    /// The open panes' heights for `total` px of room, by their rows as they were laid out last (`settle`).
+    pub(crate) fn pane_heights(&mut self, panes: &[Pane], total: f32) -> Option<Vec<f32>> {
+        let open: Vec<(f32, Vec<f32>)> = panes.iter().filter(|p| p.open).map(|p| {
+            let s = self.pane_scroll(&p.id); let top = f32::from(s.bounds().origin.y);
+            let mut ends: Vec<f32> = (0..s.children_count()).filter_map(|i| s.bounds_for_item(i)).map(|b| (f32::from(b.origin.y + b.size.height) - top).ceil()).collect();
+            // (Focus and Projects build only the rows in view: their edges move with the scroll, only where the last one ends does not)
+            if p.id != "crew" { ends.drain(..ends.len().saturating_sub(1)); }
+            // (the list's own foot, pb_2: with less than that it would scroll)
+            if let Some(e) = ends.last_mut() { *e += 8.; }
+            (p.size, ends)
+        }).collect();
+        settle(total, &open, crate::scale::s() * 40.)
+    }
     /// The scroll of a pane's rows (one each, kept while the window lives).
     pub(crate) fn pane_scroll(&mut self, id: &str) -> ScrollHandle { self.screens.pane_scrolls.entry(id.to_string()).or_default().clone() }
     /// A pane's header: its fold, its name and its count. A press folds or opens it (the hub's, so every client follows), a drag onto another
@@ -454,6 +489,19 @@ mod tests {
         assert!(!needs_uber(&Value::Null), "nothing heard from the hub yet");
         assert!(needs_uber(&json!({"bots":[]})) && needs_uber(&json!({"bots":[{"name":"Ada"}]})));
         assert!(!needs_uber(&json!({"bots":[{"name":"Ada"},{"name":"Bub","uber":true}]})));
+    }
+    #[test] fn a_pane_is_as_high_as_its_rows_and_ends_at_one() {
+        let rows = |n: usize| (1..=n).map(|i| i as f32 * 30.).collect::<Vec<_>>();
+        // Crew with six rows, a nearly empty Focus, a long Projects: Focus gives its room away, Crew shows all it has
+        assert_eq!(settle(600., &[(20., rows(6)), (40., rows(1)), (40., rows(50))], 40.), Some(vec![180., 40., 380.]));
+        // more rows than room: cut between two rows, the last one has the rest
+        let h = settle(400., &[(20., rows(20)), (40., rows(1)), (40., rows(50))], 40.).unwrap(); assert_eq!(h, [120., 40., 240.]);
+        assert_eq!(h.iter().sum::<f32>(), 400., "all the room is used");
+        // no edge near (one tall row): its share as it is
+        assert_eq!(settle(300., &[(50., vec![400.]), (50., rows(9))], 40.), Some(vec![150., 150.]));
+        // rows not laid out yet, one pane alone, no room for all: the shares as they were
+        assert_eq!(settle(300., &[(50., vec![]), (50., rows(9))], 40.), Some(vec![150., 150.]));
+        assert_eq!((settle(300., &[(50., rows(3))], 40.), settle(100., &[(20., rows(6)), (40., rows(1)), (40., rows(5))], 40.)), (None, None));
     }
     #[test] fn the_crew_list_has_the_rooms_of_no_one_project() {
         let d = json!({"rooms":[{"name":"amp-review","project":"p1"},{"name":"bots","project":""},{"name":"older hub"}]});

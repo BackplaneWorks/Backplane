@@ -184,26 +184,26 @@ pub fn view(app: &mut Backplane, cx: &mut Context<Backplane>) -> Option<AnyEleme
     match r {
         Row::Offer { to, words, stock } => {
             let cta = if stock { trs("Install") } else { trs("Update") };
-            row_el = row_el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words))
+            row_el = row_el.child(div().flex_1().min_w_0().child(words))
                 .child(btn("kicad-update:go", cta, true).on_click(cx.listener(|this, _, _, cx| { install(this); cx.notify(); })))
                 .child(btn("kicad-update:later", trs("Not now"), false).on_click(cx.listener(move |this, _, _, cx| { this.local.kicad_update_later = format!("{to}|{}", now_s()); this.local.save(); cx.notify(); })));
         }
         Row::Progress { words, fraction, cancellable } => {
-            row_el = row_el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words))
+            row_el = row_el.child(div().flex_1().min_w_0().child(words))
                 .children(fraction.map(|f| div().w(px(160.)).h(px(4.)).bg(c("raise")).child(div().h_full().bg(c("accent")).w(relative(f)))))
                 .when(cancellable, |d| d.child(btn("kicad-update:cancel", trs("Cancel"), false).on_click(cx.listener(|this, _, _, cx| { cancel_install(this); cx.notify(); }))));
         }
         Row::Failed(why) => {
-            row_el = row_el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(c("bad")).child(why))
+            row_el = row_el.child(div().flex_1().min_w_0().text_color(c("bad")).child(why))
                 .child(btn("kicad-update:retry", trs("Try again"), true).on_click(cx.listener(|this, _, _, cx| { install(this); cx.notify(); })));
         }
         Row::Missing { words } => {
-            row_el = row_el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words))
+            row_el = row_el.child(div().flex_1().min_w_0().child(words))
                 .child(btn("kicad-update:install", crate::i18n::t("gpui.kicad.update.install"), true).on_click(cx.listener(|this, _, _, cx| { install(this); cx.notify(); })))
                 .child(btn("kicad-update:path", crate::i18n::t("gpui.kicad.update.set.path"), false).on_click(cx.listener(|this, _, _, cx| { set_path(this, cx); cx.notify(); })));
         }
         Row::NoPackage(why) => {
-            row_el = row_el.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(why))
+            row_el = row_el.child(div().flex_1().min_w_0().child(why))
                 .child(btn("kicad-update:path", crate::i18n::t("gpui.kicad.update.set.path"), true).on_click(cx.listener(|this, _, _, cx| { set_path(this, cx); cx.notify(); })));
         }
         Row::Reopen(version) => {

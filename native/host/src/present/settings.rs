@@ -1190,7 +1190,7 @@ pub fn install_row(session: &Value, info: &Value, pkg: Option<&crate::files::kic
             _ if draft(session, "@kinstall") == "ask" => row(&format!("Update {name}?"), &format!("Downloads {name} {} ({}) from {from} and puts it beside {installed_ver}, which stays.{why}", p.version, crate::files::kicad::install::size_words(p)),
                 vec![btn("Update", "kicad-install", p.version, true), btn("Cancel", "kicad-install-cancel", "", false)]),
             "failed" => row(&format!("Update {name}"), &format!("{note}."), vec![btn("Try again", "kicad-install-ask", "", true)]),
-            _ => row(&format!("Update {name}"), &format!("{name} {} is out; this computer has {installed_ver}.{why}", p.version), vec![btn("Update KiCad", "kicad-install-ask", "", true)]),
+            _ => row(&format!("Update {name}"), &format!("{name} {} is out; this computer has {installed_ver}.{why}", p.version), vec![btn("Update", "kicad-install-ask", "", true)]),
         });
     }
     // nothing is published for this computer: the KiCad it has stays, with nothing to say

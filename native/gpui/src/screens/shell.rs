@@ -60,6 +60,10 @@ pub struct Shell {
     studio: bool, aside: String,
     /// the hub's digest of every design seen here: one gone back to shows what it last had at once
     digests: HashMap<String, String>,
+    /// the page `error` was said on: it goes with it
+    error_on: String,
+    /// why KiCad is not on a page that stays on the viewer: said there again whenever the person comes back to it
+    why_not: HashMap<String, String>,
     /// where the pointer is on the canvas, the grid and the like, as KiCad says it; "" for nothing. Written from outside, on change only
     pub status_coords: String,
 }
@@ -90,7 +94,13 @@ impl Shell {
         key.ends_with(&self.digest) && !self.digest.is_empty()
     }
     /// The person's own Edit on `page`: KiCad is theirs again there.
-    pub fn edit_asked(&mut self, page: &str) { self.viewer.remove(page); self.auto.remove(page); self.left_at = None; self.error.clear(); }
+    pub fn edit_asked(&mut self, page: &str) { self.viewer.remove(page); self.auto.remove(page); self.why_not.remove(page); self.left_at = None; self.error.clear(); }
+    /// The window is on `page` now: what was said of another page is over, and what stands of this one is said.
+    fn on_page(&mut self, page: String) { if self.error_on != page { self.error = self.why_not.get(&page).cloned().unwrap_or_default(); self.error_on = page; } }
+    /// `page` stays without KiCad, because of `why`.
+    fn without(&mut self, page: String, why: String) { self.why_not.insert(page.clone(), why.clone()); self.error_on = page; self.error = why; }
+    /// The person put the line away.
+    fn hushed(&mut self) { self.error.clear(); self.why_not.remove(&self.error_on); }
     fn wish(&mut self, k: &str, v: Value) { let mut w = self.want.take().map_or(json!({}), |(w, _)| w); w[k] = v; self.want = Some((w, Instant::now())); }
     fn digest_of(&self, project: &str) -> Option<String> { self.digests.get(project).or_else(|| self.digests.iter().find(|(p, _)| same_design(p, project)).map(|(_, d)| d)).cloned() }
     fn parts_of(&self, kind: &str) -> Option<std::rc::Rc<Outline>> { self.parts.get(kind).map(|(_, v)| v.clone()) }
@@ -248,10 +258,10 @@ fn back_to_canvas(app: &mut Backplane, cx: &mut Context<Backplane>) { if app.scr
 pub fn refused(app: &mut Backplane, held: bool) {
     if !app.screens.shell.on { return }
     let k = page_key(app); app.screens.shell.viewer.insert(k);
-    if held { app.screens.shell.error = trs("KiCad has this design open in another window. Press KiCad to take it over."); }
+    if held { let k = page_key(app); app.screens.shell.without(k, trs("KiCad has this design open in another window. Press KiCad to take it over.")); }
 }
 /// KiCad, opened here unasked, did not start: this page stays on the viewer, with `why` in the line under it, until the person presses Edit.
-pub fn gave_up(app: &mut Backplane, why: String) { refused(app, false); app.screens.shell.error = why; }
+pub fn gave_up(app: &mut Backplane, why: String) { refused(app, false); let k = page_key(app); app.screens.shell.without(k, why); }
 fn page_key(app: &Backplane) -> String { page_of(&app.data["thread"]) }
 /// A thread's page as the interface remembers it.
 pub fn page_of(t: &Value) -> String { format!("{}|{}", t["id"].as_str().unwrap_or(""), super::viewer::shown_key(&t["viewer"])) }
@@ -300,6 +310,7 @@ pub fn frame(app: &mut Backplane, on: bool, page_up: bool, kicad: bool, cx: &mut
     let (native, empty) = pane(app).map_or((false, false), |p| { let p = p.read(cx); (p.is_native(), p.is_empty()) }); let own = kicad && (native || empty);
     let (studio, up) = (app.local.editor_shell, kicad && !own && on && page_up); let was = (app.screens.shell.studio, app.screens.shell.kicad);
     if !kicad { app.screens.shell.tries = 0; }
+    let page = page_key(app); app.screens.shell.on_page(page);
     app.screens.shell.plain = plain_in(kicad, own, app.screens.shell.own, app.screens.shell.plain); app.screens.shell.own = own;
     app.screens.shell.studio = studio; app.screens.shell.on = on; app.screens.shell.page_up = on && page_up; app.screens.shell.kicad = up && !app.screens.shell.plain;
     #[cfg(target_os = "macos")]
@@ -1097,7 +1108,7 @@ fn stage_status(app: &mut Backplane, l: &Look, k: &str, st: &Value, page_w: f32,
     let keys: &[(&str, &str)] = match k { "PCB" => &[("M", "Move"), ("R", "Rotate"), ("X", "Route"), ("F", "Flip"), ("V", "Via"), ("E", "Properties")], "SCH" => &[("M", "Move"), ("R", "Rotate"), ("W", "Wire"), ("A", "Symbol"), ("L", "Label"), ("E", "Properties")], _ => &[] }; // i18n-ok: drawn through trs
     for (key, what) in &keys[..keys.len().min(status_key_count(page_w))] { row = row.child(div().flex_none().flex().items_center().gap(px(5.)).child(div().px(px(5.)).py(px(1.)).bg(l.c("raise")).rounded(l.r(3.)).text_color(l.c("text")).font_weight(FontWeight::BOLD).child(*key)).child(trs(what))); }
     if !app.screens.shell.error.is_empty() { row = row.child(with_rect(div().id("shell-error"), || "shell:error".into()).min_w_0().h(l.h(19.)).px(px(7.)).flex().items_center().gap(px(6.)).rounded(l.r(2.)).bg(l.c("bad").opacity(0.16)).border_1().border_color(l.c("bad").opacity(0.5)).cursor_pointer().text_color(l.c("bad"))
-        .child(one_line(app.screens.shell.error.clone())).child(l.ic("x", 11., "bad")).on_click(cx.listener(|this, _, _, cx| { this.screens.shell.error.clear(); cx.notify(); }))); }
+        .child(one_line(app.screens.shell.error.clone())).child(l.ic("x", 11., "bad")).on_click(cx.listener(|this, _, _, cx| { this.screens.shell.hushed(); cx.notify(); }))); }
     if let Some(p) = pane(app).filter(|_| app.screens.shell.kicad) {
         let job = p.read(cx).jobs.first().and_then(|j| j["title"].as_str().map(str::to_string));
         if let Some(t) = job { row = row.child(one_line(trs(&t)).text_color(l.c("accent"))); }
@@ -1636,6 +1647,14 @@ fn tag_of(id: &str) -> String {
 /// Remembers where a tab is drawn, for a drop between two.
 fn spot(app: &Backplane, id: &str) -> AnyElement { let (at, id) = (app.screens.shell.tab_at.clone(), id.to_string()); canvas(move |b, _, _| { at.borrow_mut().insert(id, R::new(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))); }, |_, _, _, _| {}).absolute().inset_0().into_any_element() }
 
+/// At this width the thread's header row has room for its title (ui.rs).
+pub fn title_in_head(w: f32) -> bool { w >= 460. * crate::scale::s() }
+/// The open thread's title for the free end of its panel's strip, where the header row under it is too narrow to say it. Not where the tab
+/// already names what is open (a project, a room).
+fn title_beside(app: &Backplane, w: f32) -> Option<String> {
+    if title_in_head(w) || app.project_page.is_some() || !app.data["bot"].is_null() { return None }
+    Some(crate::string(&app.data["thread"], "title")).filter(|t| !t.is_empty())
+}
 /// A group's row of tabs. Every tab (including Board, Schematic, 3D, Files, Diff, Review, Browser) is independent:
 /// click selects it, drag moves/splits/floats it anywhere, double-click maximizes it, middle-click or × closes it.
 fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)], name: &SharedString, gone: Option<&str>, cx: &mut Context<Backplane>) -> AnyElement {
@@ -1674,7 +1693,8 @@ fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)],
     if g.upright { return row.child(div().flex_1()).into_any_element() }
     if let Some(tr) = tabs_row { row = row.child(tr); }
     // empty strip space drags the whole group (the thread's own title lives in its header row below, never here where it looks like a second tab)
-    row = row.child(div().flex_1().min_w(px(8.)).h_full());
+    let titled = (g.on == "thread" && !g.folded).then(|| title_beside(app, g.body.w)).flatten(); // i18n-ok: an id
+    row = row.child(div().flex_1().min_w(px(8.)).h_full().overflow_hidden().flex().items_center().children(titled.map(|t| with_rect(div().id("shell-strip-title"), || "shell:strip-title".into()).min_w_0().pl(px(8.)).text_size(tpx(12.)).text_color(l.c("dim")).tooltip(crate::keys::tip_raw(&t, "", l.light)).child(one_line(t)))));
     let (a, b) = (g.on.clone(), g.on.clone()); let stop = |_: &MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
     if can_fold { let to = !g.folded; row = row.child(mini(l, format!("fold:{}", g.on), if g.folded { "chevron-up" } else { "chevron-down" }, if g.folded { "Unfold" } else { "Fold to its tabs" }, name).on_mouse_down(MouseButton::Left, stop).on_click(cx.listener(move |this, _, _, cx| { if to { this.screens.shell.narrow_kept.remove(&a); } else { this.screens.shell.narrow_kept.insert(a.clone()); } change(this, |d, _, _, _| d.fold(&a, to)); if to { tell_open(this, "", cx); } cx.notify(); }))); } // i18n-ok: drawn through trs
     if !g.folded { row = row.child(mini(l, format!("fill:{}", g.on), if filled { "minimize" } else { "maximize" }, if filled { "Back among the other panels" } else { "Fill the window" }, name).when(filled, |d| d.visible()).on_mouse_down(MouseButton::Left, stop).on_click(cx.listener(move |this, _, _, cx| { change(this, |d, _, _, _| d.fill(&b)); cx.notify(); }))); } // i18n-ok: drawn through trs
@@ -1792,6 +1812,16 @@ mod tests {
         assert!(!plain_in(true, false, true, true), "a KiCad after it is asked for its menus");
         assert!(plain_in(true, false, false, true), "a KiCad that will not hand them over is not asked again");
         assert!(!plain_in(false, false, true, true) && !plain_in(false, false, false, true), "no editor here");
+    }
+    #[test] fn what_was_said_of_a_page_goes_with_it() {
+        let mut s = Shell::default(); s.on_page("t1|board".into()); s.error = "no".into();
+        s.on_page("t1|board".into()); assert_eq!(s.error, "no", "the page stays, so does the line");
+        s.on_page("t1|3d".into()); assert!(s.error.is_empty(), "another page");
+        // why KiCad is not on a page stands until the person puts it away or asks for KiCad there
+        s.on_page("t1|board".into()); assert!(s.error.is_empty()); s.without("t1|board".into(), "not installed".into());
+        s.on_page("t1|3d".into()); assert!(s.error.is_empty()); s.on_page("t1|board".into()); assert_eq!(s.error, "not installed");
+        s.hushed(); s.on_page("t1|3d".into()); s.on_page("t1|board".into()); assert!(s.error.is_empty(), "put away");
+        s.without("t1|board".into(), "no".into()); s.edit_asked("t1|board"); s.on_page("t1|3d".into()); s.on_page("t1|board".into()); assert!(s.error.is_empty(), "asked for again");
     }
     #[test] fn the_shelf_stands_while_the_state_is_on_its_way() {
         let s = Shell { kicad: true, digest: "new".into(), ..Default::default() }; assert!(s.state()["kind"].is_null());

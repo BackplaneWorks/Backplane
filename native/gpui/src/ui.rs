@@ -1388,6 +1388,7 @@ impl Backplane {
         let mut stack = div().id("side-stack").flex_1().min_h_0().flex().flex_col().overflow_y_scroll();
         // the open pane over the one being drawn: the divider on a header's top edge is between those two
         let mut above: Option<String> = None;
+        let heights = self.pane_heights(&panes, self.screens.pane_room); let mut nth = 0;
         for (i, p) in panes.iter().enumerate() {
             stack = stack.child(self.pane_head(cx, light, p, above.clone(), i == 0, &mut ctl));
             if !p.open {
@@ -1404,6 +1405,9 @@ impl Backplane {
             st.flex_grow = Some(p.size.max(1.));
             st.flex_shrink = Some(1.);
             st.flex_basis = Some(relative(0.).into());
+            // as high as its rows need and ending at a row's edge (sidetabs::settle); the last one has the rest
+            if let Some(h) = heights.as_ref().and_then(|h| (nth + 1 < h.len()).then(|| h[nth])) { st.flex_grow = Some(0.); st.flex_shrink = Some(0.); st.flex_basis = Some(px(h).into()); }
+            nth += 1;
             let draw: crate::part::Draw = match p.id.as_str() {
                 "crew" => Backplane::sidebar_crew_part,
                 "focus" => Backplane::sidebar_focus_part,
@@ -1413,9 +1417,15 @@ impl Backplane {
         }
         // every pane folded: the headers stay at the top
         self.screens.parts.side_ctl = ctl;
+        // the rows are only known once laid out: drawn once more when they ask for other heights than these
+        let (me, heads) = (cx.entity().downgrade(), panes.len() as f32 * crate::scale::tpx(crate::screens::sidetabs::PANE_HEAD));
+        let watch = canvas(move |b, _, cx| { let me = me.clone(); let room = f32::from(b.size.height - heads).floor(); cx.defer(move |cx| { let _ = me.update(cx, |this, cx| {
+            let panes = this.side_panes(); let now = this.pane_heights(&panes, room); let same = match (&now, &heights) { (Some(a), Some(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1.), (None, None) => true, _ => false };
+            if !same || this.screens.pane_room != room { this.screens.pane_room = room; cx.notify(); }
+        }); }); }, |_, _, _, _| ()).absolute().size_full();
         /* i18n-ok: a key context */ div().id("sidebar").size_full().flex().flex_col().track_focus(&self.screens.side_focus).key_context("Sidebar")
             .children(rows)
-            .child(stack).into_any_element()
+            .child(div().flex_1().min_h_0().relative().flex().flex_col().child(stack).child(watch)).into_any_element()
     }
     /// The 3D pages' upkeep, once a frame by the window that draws the viewer: retired pages give their pictures back to that window's atlas,
     /// the background follows the setting and the theme, and pictures no longer on show leave the atlas once the GPU is done with them.
@@ -1478,6 +1488,7 @@ impl Backplane {
         } else {
             let thread = &self.data["thread"];
             let editor = self.kicad_for(thread, cx);
+            if editor.is_none() { self.kicad_told_3d(cx); }
             let studio = if editor.is_none() && !thread["diff"].is_object() { self.studio_view(None,window,cx) } else { Default::default() };
             let thread = &self.data["thread"];
             let solidcraft = self.solidcraft_for(thread, cx);
@@ -1941,7 +1952,7 @@ impl Render for Backplane {
             let menu = { let mut items = crate::screens::head::dropped_items(thread, self.screens.head.dropped.get()); items.extend(crate::screens::tools::context_items(thread)); cx.listener(move |this: &mut Self, e: &MouseDownEvent, _, cx| { if !items.is_empty() { this.ctx_open(e.position, items.clone(), cx); } }) };
             if head.one { top_mid = Some(with_rect(div().id("thread-head-top"), || "pane-row-reference".into()).flex_1().min_w_0().h(crate::scale::tpx(crate::screens::head::ROW_H)).overflow_hidden().flex().items_center().mx(px(crate::screens::head::GAP)).on_mouse_down(MouseButton::Right, menu).child(st).child(sh::drags(div().id("head-drag")).flex_1().h_full().min_w(px(crate::screens::head::GAP))).child(tl).into_any_element()); }
             else {
-                let shell_title = (shell && shell_thread.map_or(true, |r| r.w >= 460. * crate::scale::s())).then(|| {
+                let shell_title = (shell && shell_thread.map_or(true, |r| sh::title_in_head(r.w))).then(|| {
                     let t = string(thread, "title");
                     div().flex().items_center().min_w_0().max_w(crate::scale::tpx(240.)).pl_3().gap_1().text_size(crate::scale::tpx(12.))
                         .child(div().id("shell-thread-title").min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).text_color(c("text")).cursor_pointer().child(t)
