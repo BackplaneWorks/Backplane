@@ -3,7 +3,6 @@
 use crate::{
     Backplane,
     i18n::{t, trs},
-    theme,
     viewers::downloads::{self, Event, Source, pct},
 };
 use gpui::{prelude::*, *};
@@ -168,11 +167,8 @@ pub fn actions(
             .py_1()
             .text_size(crate::scale::tpx(11.))
             .whitespace_nowrap()
-            .border_1()
-            .border_color(theme::color(light, "line"))
-            .text_color(theme::color(light, "dim"))
+            .map(|d| super::kit::plain(light, d))
             .cursor_pointer()
-            .hover(|s| s.bg(theme::color(light, "raise")))
             .child(text)
     };
     let save = button("save", t("common.save"));

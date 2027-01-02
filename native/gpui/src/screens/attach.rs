@@ -480,7 +480,7 @@ pub fn chips(cx: &mut Context<Backplane>, light: bool, attacher: &Attacher, imag
     for (i, (name, Preview {original, thumb})) in going.into_iter().enumerate() {
         let width = super::images::dims(&original.bytes).map_or(116., |(w,h)| chip_width(w,h));
         let shown = super::images::Shown { img: original, name: name.clone(), file: name, src: None, shrunk: None, sent: true };
-        row = row.child(div().id(("att-going", i)).relative().flex_none().w(px(width)).h(px(76.)).overflow_hidden().border_1().border_color(c("line")).bg(c("raise")).cursor_pointer()
+        row = row.child(div().id(("att-going", i)).relative().flex_none().w(px(width)).h(px(76.)).overflow_hidden().cursor_pointer().map(|d| super::kit::plain(light, d))
             .on_click(cx.listener(move |this, _, window, cx| this.lightbox_open(shown.clone(), window, cx)))
             .child(gpui::img(ImageSource::Image(thumb)).id(("att-going-img", i)).size_full().object_fit(ObjectFit::Cover).opacity(0.55))
             .child(div().absolute().bottom_0().left_0().right_0().bg(gpui::rgba(0x080a0dec)).text_color(gpui::white()).text_size(crate::scale::tpx(10.)).py_1().flex().justify_center()

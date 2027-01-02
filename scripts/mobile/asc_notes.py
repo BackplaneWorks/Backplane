@@ -2,6 +2,7 @@
 """Sets "What to Test" on one of our TestFlight builds, from a text file.
 
   python3 asc_notes.py --check FILE                     is the text fit for TestFlight? Needs no credentials and no network
+  python3 asc_notes.py --show --build N                 what Apple holds for build N now; reads only
   python3 asc_notes.py --build N FILE [--locale en-US] [--env PATH]   write it on build N, read it back; exit 0 only when Apple holds the same text
 
 FILE is a release note in Markdown (docs/releases/ios-testflight-*.md), or - for standard input. TestFlight shows plain text, so headings become lines
@@ -52,19 +53,23 @@ def token(env):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("file")
+    ap.add_argument("file", nargs="?")
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--show", action="store_true")
     ap.add_argument("--build")
     ap.add_argument("--locale", default="en-US")
     ap.add_argument("--env", default="~/backplane-ios/signing.env")
     a = ap.parse_args()
     if a.check == bool(a.build): ap.error("give --check or --build N")
+    if a.show and (a.check or a.file): ap.error("--show takes only --build N")
+    if not a.show and not a.file: ap.error("which text file?")
     if a.build and not a.build.isdigit(): ap.error("a build number is digits only")
 
-    if a.file == "-": text = plain(sys.stdin.read())
+    if a.show: text = ""
+    elif a.file == "-": text = plain(sys.stdin.read())
     else:
         with open(a.file, encoding="utf-8") as f: text = plain(f.read())
-    if not text: sys.exit("asc_notes: the text is empty")
+    if not text and not a.show: sys.exit("asc_notes: the text is empty")
     if len(text) > LIMIT: sys.exit(f"asc_notes: {len(text)} characters, TestFlight takes {LIMIT}")
     if a.check:
         print(text); print(f"asc_notes: {len(text)} of {LIMIT} characters", file=sys.stderr); return
@@ -91,6 +96,8 @@ def main():
     def held(): return next((x for x in call("GET", at)["data"] if x["attributes"]["locale"] == a.locale), None)
 
     was = held()
+    if a.show:
+        print(f"build {a.build}, {a.locale}: " + (was["attributes"].get("whatsNew") or "no text" if was else "no text")); return
     if was: call("PATCH", "/v1/betaBuildLocalizations/" + was["id"], {"data": {"type": "betaBuildLocalizations", "id": was["id"], "attributes": {"whatsNew": text}}})
     else: call("POST", "/v1/betaBuildLocalizations", {"data": {"type": "betaBuildLocalizations", "attributes": {"locale": a.locale, "whatsNew": text},
                                                                "relationships": {"build": {"data": {"type": "builds", "id": builds[0]["id"]}}}}})

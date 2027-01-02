@@ -124,11 +124,11 @@ impl View {
             let enabled = ready || matches!(gesture, Gesture::Fit);
             let focus = focus.clone();
             viewer::tall(div().id(id)).px_2().border_1()
-                .when(active, |d| d.bg(viewer::active_tint_bg(light)).border_color(viewer::active_tint_border(light)).text_color(c("accent")).font_weight(FontWeight::MEDIUM))
-                .when(!active, |d| d.border_color(gpui::transparent_black()).text_color(c("dim")))
+                .when(active, |d| crate::screens::kit::on(light, d))
+                .when(!active, |d| crate::screens::kit::quiet(light, d))
                 .text_size(crate::scale::tpx(11.5)).child(label)
                 .when(!enabled, |d| d.opacity(0.35))
-                .when(enabled, |d| d.cursor_pointer().hover(|s| if active { s.opacity(0.9) } else { s.bg(c("raise")).text_color(c("text")) }).on_click(cx.listener(move |this, _, window, cx| {
+                .when(enabled, |d| d.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(f) = &focus { window.focus(f); }
                     act(this, gesture, cx);
                 })))
@@ -144,7 +144,7 @@ impl View {
     pub(super) fn body(&self, cx: &Context<Backplane>, light: bool, images: &Images, key: &str, slot: Slot) -> AnyElement {
         let img = match slot {
             Slot::Ready(img) => img,
-            Slot::Loading | Slot::Pending => return column().p_3().text_color(theme::color(light, "dim")).child(trs("Loading…")).into_any_element(),
+            Slot::Loading | Slot::Pending => return column().p_3().flex().flex_row().items_center().gap_2().text_color(theme::color(light, "dim")).child(super::super::kit::squinner(light, "picture", 14.)).child(trs("Loading…")).into_any_element(),
             Slot::Failed => return column().p_3().text_color(theme::color(light, "bad")).child(trs("Could not load the file")).into_any_element(),
         };
         let dims = images::dims(&img.bytes);

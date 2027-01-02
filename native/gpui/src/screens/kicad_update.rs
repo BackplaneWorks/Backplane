@@ -167,8 +167,8 @@ pub fn view(app: &mut Backplane, cx: &mut Context<Backplane>) -> Option<AnyEleme
     if r == Row::None { return None }
     let light = app.light();
     let c = |n: &str| theme::color(light, n);
-    let btn = |id: &'static str, label: String, primary: bool| crate::ui::with_rect(div().id(id), move || id.to_string()).flex_shrink_0().px_2().py(px(2.)).border_1()
-        .border_color(c(if primary { "accent" } else { "line" })).bg(c(if primary { "accent" } else { "raise" })).text_color(c(if primary { "bg" } else { "text" }))
+    let btn = |id: &'static str, label: String, primary: bool| crate::ui::with_rect(div().id(id), move || id.to_string()).flex_shrink_0().px_2().py(px(2.))
+        .map(|d| super::kit::button(light, d, primary))
         .cursor_pointer().child(label);
     let mut row_el = crate::ui::with_rect(div().id("kicad-update"), || "kicad-update".to_string()).flex_shrink_0().flex().items_center().gap_2().px_2().py(px(4.))
         .border_b_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.));

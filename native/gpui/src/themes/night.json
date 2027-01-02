@@ -1,0 +1,19 @@
+{
+  "name": "Night",
+  "base": "dark",
+  "light": false,
+  "colors": {
+    "bg": "#111820",
+    "panel": "#19232e",
+    "raise": "#20303b",
+    "line": "#34404e",
+    "rule": "#425263",
+    "rail-rule": "#506273",
+    "text": "#f1f5fa",
+    "dim": "#afbdcc",
+    "faint": "#899eaf",
+    "accent": "#76e0c3",
+    "on-accent": "#0f2826",
+    "view": "#0f151c"
+  }
+}

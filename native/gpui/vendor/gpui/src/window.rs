@@ -1755,6 +1755,23 @@ impl Window {
         Some((mine, over))
     }
 
+    /// Backplane patch: the part of the hitbox `id` that the tooltip on show is painted over. A tooltip has no hitbox, so
+    /// `hitbox_drawn_after` never has it; apart from that list because some of its users hide a whole page for what is in it.
+    pub fn tooltip_drawn_over(&self, id: HitboxId) -> Option<Bounds<Pixels>> {
+        let h = self.rendered_frame.hitboxes.iter().find(|h| h.id == id)?;
+        let b = self.tooltip_bounds.as_ref()?.bounds.intersect(&h.bounds.intersect(&h.content_mask.bounds));
+        (b.size.width > px(0.) && b.size.height > px(0.)).then_some(b)
+    }
+
+    /// Backplane patch: whether one hitbox drawn after `id` keeps the mouse from all of it (a screen or a dialog's backdrop, `occlude`). False
+    /// with a plain hitbox over it all: what a menu catches the next press with, which shows what is under it.
+    pub fn occluded_after(&self, id: HitboxId) -> bool {
+        let hb = &self.rendered_frame.hitboxes;
+        let Some(i) = hb.iter().position(|h| h.id == id) else { return false };
+        let mine = hb[i].bounds.intersect(&hb[i].content_mask.bounds);
+        hb[i + 1..].iter().any(|h| h.behavior != HitboxBehavior::Normal && h.bounds.intersect(&h.content_mask.bounds).intersect(&mine) == mine)
+    }
+
     /// Bounds in logical window pixels of rendered hitboxes requesting this cursor.
     /// Used by Backplane's script runner to locate a canvas without moving the mouse.
     pub fn cursor_hitboxes(&self, style: CursorStyle) -> Vec<Bounds<Pixels>> {
@@ -3018,6 +3035,30 @@ impl Window {
             border_widths: quad.border_widths.scale(scale_factor),
             border_style: quad.border_style,
         });
+    }
+
+    /// Backplane (PATCH.md): make `bounds` of the window transparent again at the current z-index: what was painted there before is gone, what is
+    /// painted after blends over whatever lies behind the window's own layer (on macOS a layer of another view, below ours in the same
+    /// window). It has no opacity and no rounding, only the content mask cuts it. Outside a `paint_layer`, where everything has one order.
+    /// Only the Metal renderer draws it; with every other one this does nothing and what was painted before stays.
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_clear(&mut self, bounds: Bounds<Pixels>) {
+        self.invalidator.debug_assert_paint();
+        #[cfg(all(target_os = "macos", not(feature = "macos-blade")))]
+        {
+            let scale_factor = self.scale_factor();
+            let content_mask = self.content_mask();
+            self.next_frame
+                .scene
+                .insert_primitive(crate::Primitive::Clear(Quad {
+                    bounds: bounds.scale(scale_factor),
+                    content_mask: content_mask.scale(scale_factor),
+                    ..Default::default()
+                }));
+        }
+        #[cfg(not(all(target_os = "macos", not(feature = "macos-blade"))))]
+        let _ = bounds;
     }
 
     /// Paint the given `Path` into the scene for the next frame at the current z-index.

@@ -20,6 +20,10 @@ pub mod signin;
 pub mod demo;
 pub mod downloads;
 pub mod layers;
+#[cfg(target_os = "macos")]
+mod layer_host;
+#[cfg(target_os = "macos")]
+pub mod kicad_link;
 pub mod native_child;
 pub mod studio;
 pub mod kicad_lifecycle;

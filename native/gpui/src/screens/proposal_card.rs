@@ -76,11 +76,6 @@ pub fn primary_label(p: &Proposal, st: &Ticks) -> String {
     if p.items.len() == 1 { trs("Accept") } else if n == p.items.len() { trs("Accept all") } else { tf("gpui.proposal.accept.n", &[("n", n.into())]) }
 }
 
-fn tick(light: bool, on: bool) -> Div {
-    let c = |n: &str| theme::color(light, n);
-    let b = div().w(px(16.)).h(px(16.)).mt(px(2.)).flex_shrink_0().flex().items_center().justify_center().border_1();
-    if on { b.bg(c("accent")).border_color(c("accent")).child(crate::art::icon("check", 12., c("on-accent"))) } else { b.bg(c("view")).border_color(c("line")) }
-}
 /// A value as set or as proposed: a small plate, the proposed one edged in the accent. An empty value reads "not set".
 fn plate(light: bool, text: &str, proposed: bool) -> Div {
     let c = |n: &str| theme::color(light, n);
@@ -101,17 +96,16 @@ fn item_el(cx: &mut Context<Backplane>, light: bool, at: usize, p: &Proposal, it
     let row = with_rect(div().id(SharedString::from(format!("ask-{at}-item-{i}"))), || format!("proposal:item:{i}")).flex().items_start().gap_3().py_2().when(i > 0, |d| d.border_t_1().border_color(c("line")));
     if !many || p.stale { return row.child(words).into_any_element() }
     let (ask, key) = (p.ask.clone(), it.key.clone());
-    row.cursor_pointer().hover(|s| s.bg(c("raise"))).when(!on, |d| d.opacity(0.55)).child(tick(light, on)).child(words)
+    row.cursor_pointer().hover(|s| s.bg(c("raise"))).when(!on, |d| d.opacity(0.55)).child(super::kit::tick(light, on).mt(px(2.))).child(words)
         .map(|d| super::asks::stop(d, light, false))
         .on_click(cx.listener(move |this, _, _, cx| { this.screens.proposals.toggle(&ask, &key); cx.notify(); })).into_any_element()
 }
 fn button(cx: &mut Context<Backplane>, light: bool, at: usize, id: &'static str, label: String, ask: &str, value: Option<String>, primary: bool) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let d = with_rect(crate::ui::flex_label().id(SharedString::from(format!("ask-{at}-{id}"))), || format!("proposal:{id}")).px_3().py_1().text_size(crate::scale::tpx(12.)).border_1();
-    let d = if primary { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else { d.bg(c("raise")).border_color(c("line")).text_color(c("text")) };
+    let d = super::kit::button(light, d, primary);
     let ask = ask.to_string();
     match value {
-        Some(v) => super::asks::stop(d, light, v.ends_with("|decline")).cursor_pointer().hover(|s| s.opacity(0.9)).child(label).on_click(cx.listener(move |this, _, _, cx| { this.screens.proposals.sent(&ask); let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); })).into_any_element(),
+        Some(v) => super::asks::stop(d, light, v.ends_with("|decline")).cursor_pointer().child(label).on_click(cx.listener(move |this, _, _, cx| { this.screens.proposals.sent(&ask); let _ = this.tx.try_send(super::asks::answer(&v)); cx.notify(); })).into_any_element(),
         None => d.opacity(0.45).child(label).into_any_element(),
     }
 }

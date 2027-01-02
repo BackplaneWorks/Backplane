@@ -338,7 +338,7 @@ fn node_el(cx: &mut Context<Backplane>, n: &Value, light: bool, depth: usize, pa
             if label.is_empty() { label = string(n, "label"); }
             if !action.is_empty() && !label.is_empty() { ctl.push(CtlEntry { id: format!("node:{path}"), label: label.clone(), ctl: Ctl::Node(action.clone(), payload.clone()) }); }
             if action.is_empty() || label.is_empty() { return div().flex().gap_1().children(kids(cx, ctl)).into_any_element(); }
-            with_rect(div().id(SharedString::from(format!("n{path}"))), || format!("node:{path}")).px_2().py_1().border_1().border_color(c("line")).bg(c("raise")).text_size(crate::scale::tpx(12.)).cursor_pointer().hover(|s| s.bg(c("panel")))
+            with_rect(div().id(SharedString::from(format!("n{path}"))), || format!("node:{path}")).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| crate::screens::kit::plain(light, d))
                 .on_click(cx.listener(move |this, _, _, cx| { let _ = this.tx.try_send(Command::Action(action.clone(), payload.clone())); cx.notify(); })).child(trs(&label)).into_any_element()
         }
         "h1" => { let mut t = String::new(); inline_text(n, &mut t); div().text_size(crate::scale::tpx(22.)).font_weight(FontWeight::BOLD).child(trs(&t)).into_any_element() }
@@ -359,6 +359,16 @@ fn node_el(cx: &mut Context<Backplane>, n: &Value, light: bool, depth: usize, pa
     }
 }
 
+/// What the mouse does anywhere in the window. The root has it, and so has whatever keeps the mouse from the root (`occlude`): what a press gives
+/// back to Backplane (the keyboard from an editor), a mouse's Back and Forward buttons, files dropped.
+pub(crate) fn over_window<E: InteractiveElement>(d: E, cx: &mut Context<Backplane>) -> E {
+    d.capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| { crate::keys::tip_pressed(e.position); crate::screens::kicad_update::person_acted(this); crate::screens::desk::note_interaction(&this.tx); this.screens.studio.reclaim(window); this.solidcraft_reclaim_to(window, cx); }))
+        .on_scroll_wheel(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); }))
+        // a mouse's Back and Forward buttons, wherever no web page took them (viewers/browser.rs): screens/navhist.rs
+        .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, e: &MouseDownEvent, _, cx| if let MouseButton::Navigate(d) = e.button { this.nav_button(d, cx) }))
+        .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, e: &MouseDownEvent, _, cx| if let MouseButton::Navigate(d) = e.button { this.nav_button(d, cx) }))
+        .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_event(&crate::screens::composer::ComposerEvent::Files(paths.paths().to_vec()), cx)))
+}
 /// In check mode the control records its window rectangle under its id (the e2e driver aims clicks with it); otherwise nothing is added.
 pub(crate) fn with_rect<E: ParentElement + Styled>(e: E, id: impl FnOnce() -> String) -> E { if art::rects_on() { e.relative().child(art::probe_rect(id())) } else { e } }
 pub(crate) fn ic(light: bool, name: &'static str, size: f32, tok: &str) -> AnyElement { art::icon(name, size, theme::color(light, tok)) }
@@ -425,9 +435,10 @@ impl RailLabels {
         self.fit
     }
 }
+/// The Studio editor interface is round the page this frame: the thread docked in it wears its corners and its lettering.
+pub(crate) fn in_studio() -> bool { crate::screens::viewer::SHELL.load(std::sync::atomic::Ordering::Relaxed) }
 fn chip(light: bool, label: String) -> Div {
-    let c = |name: &str| theme::color(light, name);
-    div().min_w_0().max_w_full().px_3().py_1().flex().items_center().justify_center().border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(12.)).truncate().child(label)
+    div().min_w_0().max_w_full().px_3().py_1().flex().items_center().justify_center().map(|d| crate::screens::kit::plain(light, d)).text_size(crate::scale::tpx(12.)).truncate().when(!label.is_empty(), |d| d.child(label))
 }
 
 /// What a pill of a message says while the pointer is on it: its name over its description and what it is (a skill: or that there is no such skill), under the pill.
@@ -585,8 +596,7 @@ pub(crate) fn delete_tool(cx: &mut Context<Backplane>, light: bool, ask: &str, t
 fn restore_confirm(cx: &mut Context<Backplane>, light: bool, thread: &str, id: &str, r: &Value) -> Stateful<Div> {
     let c = |n: &str| theme::color(light, n);
     let p = serde_json::json!({"thread": thread, "turn": r["turn"].as_u64().unwrap_or(0), "commit": string(r, "commit")});
-    let btn = |tag: &str, label: &'static str, main: bool| div().id(SharedString::from(format!("{tag}-{id}"))).px_2().py(px(2.)).border_1().cursor_pointer().text_size(crate::scale::tpx(12.))
-        .border_color(c(if main { "accent" } else { "line" })).text_color(c(if main { "accent" } else { "dim" })).hover(|s| s.bg(c("raise"))).child(trs(label));
+    let btn = |tag: &str, label: &'static str, main: bool| div().id(SharedString::from(format!("{tag}-{id}"))).px_2().py(px(2.)).cursor_pointer().text_size(crate::scale::tpx(12.)).map(|d| crate::screens::kit::button(light, d, main)).child(trs(label));
     div().id(SharedString::from(format!("restore-ask-{id}"))).px_3().py_2().border_1().border_color(c("line")).flex().flex_col().gap_1().text_size(crate::scale::tpx(12.))
         /* i18n-ok: drawn through trs */ .child(div().text_color(c("text")).child(trs("Restore the project to before this message?")))
         .child(div().text_color(c("faint")).font(art::mono_font()).child(string(r, "info")))
@@ -828,7 +838,7 @@ impl Backplane {
                     if !local_msg.is_empty() && (is_failed || is_queued) {
                         if is_failed {
                             let m = local_msg.clone();
-                            row = row.child(div().id(SharedString::from(format!("retry-{id}"))).px_2().border_1().border_color(c("bad")).text_size(crate::scale::tpx(11.)).text_color(c("bad")).cursor_pointer().hover(|s| s.bg(c("panel")))
+                            row = row.child(div().id(SharedString::from(format!("retry-{id}"))).px_2().text_size(crate::scale::tpx(11.)).cursor_pointer().map(|d| crate::screens::kit::danger(light, d))
                                 /* i18n-ok: drawn through trs */ .child(trs("Retry"))
                                 .on_click(cx.listener(move |this, _, _, cx| { this.retry_unsent(&m, cx); })));
                         }
@@ -903,8 +913,7 @@ impl Backplane {
                 self.screens.parts.rows_ctl.push(CtlEntry { id: format!("fold:{id}"), label: text.to_owned(), ctl: Ctl::Fold(value.clone()) });
                 // the label is one clipped line beside the chevron, never wider than the row; the chevron is centred on it
                 div().id(SharedString::from(format!("e-{id}"))).w_full().py_2().child(
-                    with_rect(div().id(SharedString::from(format!("f-{id}"))), || format!("fold:{id}")).w_full().min_w_0().overflow_hidden().flex().items_center().gap_2().px_2().py_1().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).cursor_pointer()
-                        .hover(|s| s.bg(c("raise")))
+                    with_rect(div().id(SharedString::from(format!("f-{id}"))), || format!("fold:{id}")).w_full().min_w_0().overflow_hidden().flex().items_center().gap_2().px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| crate::screens::kit::plain(light, d)).text_color(c("dim"))
                         .child(div().flex_shrink_0().flex().items_center().child(ic(light, if e["open"] == true { "chevron-down" } else { "chevron-right" }, 14., "dim")))
                         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(trs(text)))
                         // a click opens and shuts it, and the keyboard too: Tab to it, Enter or Space (screens/thought.rs)
@@ -1448,8 +1457,8 @@ impl Backplane {
                 .child(div().flex().justify_end().child(crate::screens::viewer::viewer_close(cx, light, Some(&open))))
                 .child(div().flex_1().flex().flex_col().items_center().justify_center().gap_2().text_color(c("dim"))
                     .child(crate::i18n::t("gpui.streamer.cover"))
-                    .child(div().id("streamer-show-viewer").cursor_pointer().border_1().border_color(c("line"))
-                        .px_2().py_1().text_color(c("text")).hover(|s| s.bg(c("raise")))
+                    .child(div().id("streamer-show-viewer").cursor_pointer()
+                        .px_2().py_1().map(|d| crate::screens::kit::plain(light, d))
                         .child(trs("Show this view anyway"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.screens.streamer.revealed = Some(key.clone()); cx.notify();
@@ -1486,7 +1495,8 @@ impl Backplane {
         } else { el };
         { let rows = self.active_rows(); reg.borrow_mut().resolve_by(|id| crate::screens::timeline::row_at(rows, id)); }
         // full screen: the editor alone, without the management panels' strip under it
-        let el = if crate::screens::viewer::KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed) { el }
+        let el = if self.screens.shell.on { crate::screens::shell::stage(self, el, cx) }
+            else if crate::screens::viewer::KICAD_SCREEN.load(std::sync::atomic::Ordering::Relaxed) { el }
             else { crate::screens::mgmt::host(self, el, window, cx) };
         self.screens.plots[0].loading.end_frame_and_arm(cx);
         el
@@ -1534,7 +1544,7 @@ impl Backplane {
                 .child(div().id("older-retry").min_w_0().flex().items_center().gap_2().px_3().py_1().border_1().border_color(c("line")).bg(c("raise"))
                     .text_size(crate::scale::tpx(11.)).text_color(c("dim"))
                     .child(flex_label().child(trs("Could not load earlier messages")))
-                    .child(div().id("older-retry-btn").px_2().py_0p5().border_1().border_color(c("line")).bg(c("panel")).text_color(c("accent")).cursor_pointer().hover(|s| s.bg(c("raise")))
+                    .child(div().id("older-retry-btn").px_2().py_0p5().cursor_pointer().map(|d| crate::screens::kit::plain(light, d))
                         .child(trs("Retry"))
                         .on_click(cx.listener(|this, _, _, cx| this.retry_older(cx)))))))
             .when(!no_rows && self.screens.paging_error.is_none() && self.screens.paging.is_some_and(|t| t.elapsed().as_millis() >= crate::screens::history::SLOW_PAGING_MS as u128), |d| d.child(div().absolute().top_2().left_0().right_0().flex().justify_center()
@@ -1550,6 +1560,7 @@ impl Render for Backplane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         crate::scale::set(self.local.text_pct); // every text size this frame draws at goes through it (scale.rs)
         crate::whose::drawing(&self.data);
+        crate::theme::set_light_now(self.light());
         self.nav_see(); // Back and Forward hear what is on show (screens/navhist.rs)
         // the title says where the window is once the hub has said (F4); before that it keeps the start's
         // (not on Linux yet: its e2e scripts and dev-reload.sh find this window by the start's title; they move to WM_CLASS first)
@@ -1704,6 +1715,31 @@ impl Render for Backplane {
             }
             rows.into_any_element()
         } else { self.sidebar_shell(cx) };
+        // Backplane's own Studio interface (screens/shell.rs): whenever Studio is opted into, it is the whole window surface (from boot through
+        // chats, project homes, and design pages), giving way only to tiled split viewers or full-screen SolidCraft
+        let (shell, shell_page_up, shell_kicad) = {
+            let t = &self.data["thread"]; let v = &t["viewer"];
+            let up = crate::screens::viewer::is_open(t) && !crate::screens::projects::page_foreign(&self.data, self.project_page.as_deref(), &self.selected) && !self.screens.detach.out();
+            let on = self.local.editor_shell && !crate::screens::viewer::is_tiled(v) && !self.screens.solidcraft_full;
+            (on, on && up, on && up && self.screens.kicad_window.is_none() && self.kicad_for(t, cx).is_some() && crate::screens::viewer::holds_editor(t))
+        };
+        crate::screens::shell::frame(self, shell, shell_page_up, shell_kicad, cx);
+        crate::screens::splash::frame(self, cx);
+        // the editor interface's parts, made before the window's tree (each reads the app whole)
+        use crate::screens::shell as sh;
+        let docks = if shell { sh::docks(self, shell_page_up, window, cx) } else { self.screens.term.place = None; Default::default() };
+        let (shell_thread, shell_side) = (docks.thread, docks.projects);
+        // a narrow thread: the model has a line of its own under the message
+        let shell_tight = shell_thread.map(|r| r.w).filter(|w| *w < 620. * crate::scale::s());
+        let mut shell_page = if shell_page_up { docks.page.map(|r| { let page = self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx); sh::put_corners(div(), r, docks.page_r).overflow_hidden().flex().flex_col().when(crate::art::rects_on(), |d| d.child(crate::art::probe_rect("tile:main".into()))).child(page) }) } else { None };
+        // macOS: the window's buttons stand in the topmost row (main.rs main_window_options). Our bar is that row and keeps room for them, except
+        // under a strip about the hub or a build, or with no bar (an editor at full size): they have a row of their own then
+        let hub_strip = { let s = std::mem::take(&mut self.screens.hubbar); let far = self.screens.elsewhere.as_ref().map(|e| e.0.clone()); let e = crate::screens::hubbar::strip(cx, &s, far.as_deref(), light); self.screens.hubbar = s; e };
+        let (lights, strips) = (sh::lights(window), hub_strip.is_some() || self.screens.devbar.is_some());
+        let inset = if lights && !strips { sh::LIGHTS } else { 0. };
+        let (shell_crew, top_crew) = if shell { (top_crew, None) } else { (None, top_crew) };
+        let shell_top = if shell { vec![sh::top(self, inset, self.status == "Connected", waiting, shell_crew, window, cx), sh::tools(self, shell_page_up, cx)] } else { vec![] };
+        let shell_menu = if shell { sh::menu(self, window, cx) } else { None };
         let thread = &self.data["thread"];
         let dictating = self.screens.voice.views.get(&self.selected).map_or(false, |v| v["on"] == true);
         let has_thread = thread.is_object();
@@ -1723,7 +1759,8 @@ impl Render for Backplane {
         let kedit = !docked && viewer_open && self.screens.kicad.is_some() && self.screens.kicad_window.is_none() && matches!(thread["viewer"]["open"].as_str(), Some("board" | "schematic" | "3d"));
         // full screen: the editor and its strip are the whole window (no top bar, sidebar, thread, rail or pane bar)
         if !kedit { self.screens.kicad_screen = false; } // the editor left the pane: the next Edit starts in the pane, not over the window
-        let kscreen = self.screens.kicad_screen && kedit;
+        crate::screens::viewer::SHELL.store(shell, std::sync::atomic::Ordering::Relaxed); crate::screens::viewer::SHELL_PLAIN.store(self.screens.shell.plain, std::sync::atomic::Ordering::Relaxed);
+        let kscreen = (self.screens.kicad_screen && kedit) || shell;
         let kfull = kscreen || (!docked && self.screens.kicad_full && viewer_open && self.screens.kicad.is_some() && matches!(thread["viewer"]["open"].as_str(), Some("board" | "schematic" | "3d")));
         crate::screens::viewer::KICAD_SCREEN.store(kscreen, std::sync::atomic::Ordering::Relaxed);
         let sc_mine = self.solidcraft_for(thread, cx).is_some();
@@ -1733,6 +1770,7 @@ impl Render for Backplane {
             self.screens.solidcraft_full = false;
         }
         let sc_full = self.screens.solidcraft_full && sc_active;
+        let own_row = lights && (strips || (!shell && (kscreen || sc_full)));
         // whether the page holds the embedded editor this frame (popped out: its own window does), from this frame's state: macOS hides
         // KiCad's frame by it when the pane is not drawn (#1199: the viewer closed, the PCB Editor stayed on screen)
         if let Some(p) = self.screens.kicad.clone() {
@@ -1754,7 +1792,7 @@ impl Render for Backplane {
         // Follow agent in KiCad: the hub learns whether this thread's page holds KiCad and which frame it shows (viewer.state, on change)
         let kshown = match self.screens.kicad.clone() { Some(p) if p.read(cx).in_page => (true, p.read(cx).tab()), _ => (false, String::new()) };
         if self.screens.kicad_shown != kshown { self.screens.kicad_shown = kshown; let me = cx.entity(); cx.defer(move |cx| me.update(cx, |this, _| crate::screens::plotview::report_state(this))); }
-        let pane_full = kfull || sc_full;
+        let pane_full = kfull || sc_full || shell;
         let (side_shown, thread_least) = if pane_full { (false, 0.) } else { (side_shown, thread_least) };
         crate::screens::viewer::KICAD_FULL.store(kfull, std::sync::atomic::Ordering::Relaxed); crate::screens::viewer::SOLIDCRAFT_FULL.store(sc_full, std::sync::atomic::Ordering::Relaxed); crate::screens::viewer::KICAD_POPPED.store(self.screens.kicad_window.is_some(), std::sync::atomic::Ordering::Relaxed);
         crate::screens::viewer::set_least(pane_least); crate::screens::viewer::set_share(share); self.screens.side_shown = side_shown;
@@ -1870,6 +1908,7 @@ impl Render for Backplane {
         let memory = self.data["memory"].clone(); let mem_on = memory.is_object();
         let (tok, ctx) = if mem_on { (crate::i18n::trs(&string(&memory, "line")), crate::i18n::trs(&string(&memory, "short"))) } else { (string(&self.data, "tokChip"), ctx) };
         let plan_chip_w = if crate::screens::planmode::parse(&thread["planMode"]).is_some() { crate::screens::combo::plan_w() } else { 0. };
+        let bar_w = if shell_tight.is_some() { bar_w + 210. } else { bar_w }; // the chip has the whole line there
         let (combo_avail, tok_words) = crate::screens::combo::split(if bar_w > 0. { (bar_w - if mem_on { crate::screens::combo::MEM_BAR } else { 0. } - plan_chip_w).max(0.) } else { 0. }, &thread["combo"], &tok, &ctx);
         // the thread's header (screens/head.rs): its state and tools beside the name in the top bar when it has the room, else a row of their own
         // a project's page over a thread: the header is the page's (its project's name), not the thread's
@@ -1887,17 +1926,31 @@ impl Render for Backplane {
         if self.input.read(cx).native_keys != native_keys { self.input.update(cx, |i, _| i.native_keys = native_keys); }
         let composer_focused = self.input.read(cx).has_keyboard(window);
         let quiet = Value::Null; let box_thread = if chrome { thread } else { &quiet };
-        crate::keys::set_tip_font(&self.local.font);
+        crate::keys::set_tip_font(&self.local.face());
         crate::keys::set_tip_menu(self.screens.ctx.is_some());
-        let head = if head_thread { self.screens.head.layout(window, f32::from(window.viewport_size().width), &string(thread, "title"), &crate::screens::head::header_tools(thread), &self.local.font, 13. * self.local.text_pct as f32 / 100.) } else { Default::default() };
+        let head = if head_thread { self.screens.head.layout(window, if shell { 0. } else { f32::from(window.viewport_size().width) - inset }, &string(thread, "title"), &crate::screens::head::header_tools(thread), &self.local.face(), 13. * self.local.text_pct as f32 / 100.) } else { Default::default() };
         let (mut top_mid, mut head_row): (Option<AnyElement>, Option<AnyElement>) = (None, None);
         if head_thread {
             let cells = crate::screens::panels::cells(cx, light, &self.screens.panels, thread);
             let st = crate::screens::head::state(cx, light, thread, cells, self.screens.head.state.clone());
             let tl = crate::screens::head::strip(cx, light, thread, &self.local, head);
             let menu = { let mut items = crate::screens::head::dropped_items(thread, self.screens.head.dropped.get()); items.extend(crate::screens::tools::context_items(thread)); cx.listener(move |this: &mut Self, e: &MouseDownEvent, _, cx| { if !items.is_empty() { this.ctx_open(e.position, items.clone(), cx); } }) };
-            if head.one { top_mid = Some(with_rect(div().id("thread-head-top"), || "pane-row-reference".into()).flex_1().min_w_0().h(crate::scale::tpx(crate::screens::head::ROW_H)).overflow_hidden().flex().items_center().mx(px(crate::screens::head::GAP)).on_mouse_down(MouseButton::Right, menu).child(st).child(div().flex_1().min_w(px(crate::screens::head::GAP))).child(tl).into_any_element()); }
-            else { head_row = Some(with_rect(div().flex_shrink_0(), || "pane-row-reference".into()).child(div().id("thread-head").h(crate::scale::tpx(crate::screens::head::ROW_H)).flex_shrink_0().flex().items_center().relative().pr(px(crate::screens::head::ROW_END)).border_b_1().border_color(c("rule")).child(crate::screens::head::measure(cx, self.screens.head.row.clone())).on_mouse_down(MouseButton::Right, menu).child(st).child(div().flex_1().min_w(px(crate::screens::head::GAP))).child(tl)).into_any_element()); }
+            if head.one { top_mid = Some(with_rect(div().id("thread-head-top"), || "pane-row-reference".into()).flex_1().min_w_0().h(crate::scale::tpx(crate::screens::head::ROW_H)).overflow_hidden().flex().items_center().mx(px(crate::screens::head::GAP)).on_mouse_down(MouseButton::Right, menu).child(st).child(sh::drags(div().id("head-drag")).flex_1().h_full().min_w(px(crate::screens::head::GAP))).child(tl).into_any_element()); }
+            else {
+                let shell_title = (shell && shell_thread.map_or(true, |r| r.w >= 460. * crate::scale::s())).then(|| {
+                    let t = string(thread, "title");
+                    div().flex().items_center().min_w_0().max_w(crate::scale::tpx(240.)).pl_3().gap_1().text_size(crate::scale::tpx(12.))
+                        .child(div().id("shell-thread-title").min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::SEMIBOLD).text_color(c("text")).cursor_pointer().child(t)
+                            .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); let items = this.title_menu(); if !items.is_empty() { this.ctx_open(e.position, items, cx); } }))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| { if e.click_count == 2 { cx.stop_propagation(); this.rename_open_thread(cx); } })))
+                        .child(div().id("shell-thread-menu").flex_none().px_1().py(px(2.)).rounded(theme::round(2.)).flex().items_center().cursor_pointer().hover(|s| s.bg(c("raise")))
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); let items = this.title_menu(); if !items.is_empty() { this.ctx_open(point(e.position.x - px(8.), e.position.y + px(14.)), items, cx); } }))
+                            .child(ic(light, "chevron-down", 13., "dim")))
+                        .child(div().flex_none().w(px(1.)).h(crate::scale::tpx(14.)).ml_1().bg(c("line")))
+                });
+                let rest = div().flex_1().min_w_0().h_full().relative().flex().items_center().child(crate::screens::head::measure(cx, self.screens.head.row.clone())).child(st).child(div().flex_1().min_w(px(crate::screens::head::GAP))).child(tl);
+                head_row = Some(with_rect(div().flex_shrink_0(), || "pane-row-reference".into()).child(div().id("thread-head").h(crate::scale::tpx(crate::screens::head::ROW_H)).flex_shrink_0().flex().items_center().relative().pr(px(crate::screens::head::ROW_END)).border_b_1().border_color(c("rule")).on_mouse_down(MouseButton::Right, menu).children(shell_title).child(rest)).into_any_element());
+            }
         }
         // the crumb after Backplane: the thread's project, or the project whose page is open, by name
         let form_title = if swarm_form { Some(string(&self.data["newSwarm"], "title")).filter(|t| !t.is_empty()) } else { None };
@@ -1960,7 +2013,7 @@ impl Render for Backplane {
         // button at the page's top right, with the same key, and the page takes the width
         let tools_only = rail_tools_only(&rows.iter().map(|row| row.group).collect::<Vec<_>>());
         let labels: Vec<_> = rows.iter().map(|row| trs(row.label)).collect();
-        let (label_size, ellipsis) = self.screens.rail_labels.size(&labels, &self.local.font, f32::from(crate::scale::tpx(11.)), window);
+        let (label_size, ellipsis) = self.screens.rail_labels.size(&labels, &self.local.face(), f32::from(crate::scale::tpx(11.)), window);
         for (row, label) in rows.into_iter().zip(labels) {
             let is_tool = row.group == "tools";
             let rail = if is_tool { &mut rail_tools } else { &mut rail_pages };
@@ -2217,11 +2270,7 @@ impl Render for Backplane {
             editor_notice.take().map(|notice| notice.absolute().bottom(px(96.)).right(px(80.)))
         } else { None };
         let over_term = crate::screens::term::lifts(self.screens.term.open, crate::screens::settings::is_open(self) || self.data["tour"].is_object() || self.screens.keysheet || crate::screens::migrate::is_up(&self.data));
-        let el = crate::keys::attach(div().size_full().flex().flex_col().bg(c("bg")).capture_any_mouse_down(cx.listener(|this, e: &MouseDownEvent, window, cx| { crate::keys::tip_pressed(e.position); crate::screens::kicad_update::person_acted(this); crate::screens::desk::note_interaction(&this.tx); this.screens.studio.reclaim(window); this.solidcraft_reclaim_to(window, cx); })).capture_key_down(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); })).on_scroll_wheel(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); }))
-            // a mouse's Back and Forward buttons, wherever no web page took them (viewers/browser.rs): screens/navhist.rs
-            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|this, e: &MouseDownEvent, _, cx| if let MouseButton::Navigate(d) = e.button { this.nav_button(d, cx) }))
-            .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|this, e: &MouseDownEvent, _, cx| if let MouseButton::Navigate(d) = e.button { this.nav_button(d, cx) })),self.picker_keys(),self.screens.ctx.is_some(),cx)
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.attach_event(&crate::screens::composer::ComposerEvent::Files(paths.paths().to_vec()), cx))).text_color(c("text")).text_size(crate::scale::tpx(13.)).font_family(self.local.font.clone()).line_height(crate::scale::tpx(20.))
+        let el = crate::keys::attach(over_window(div(), cx).size_full().flex().flex_col().bg(c("bg")).capture_action(cx.listener(|this, _: &crate::keys::MenuEnter, window, cx| if sh::canvas_enter(this, window, cx) { cx.stop_propagation() })).capture_key_down(cx.listener(|this, _, _, _| { crate::screens::desk::note_interaction(&this.tx); })),self.picker_keys(),self.screens.ctx.is_some(),cx).text_color(c("text")).text_size(crate::scale::tpx(13.)).font_family(self.local.face()).line_height(crate::scale::tpx(20.))
             .relative().child(div().absolute().size_0().track_focus(&self.screens.root_focus))
             // a plain left press that no text surface took (an empty pane area, a row, a button) clears the window's text selection, as a click on a
             // page's empty area does in a browser. Painted first, so its bubble runs after every other press handler: none where one stopped the press
@@ -2230,26 +2279,39 @@ impl Render for Backplane {
                 let view = cx.entity().downgrade();
                 gpui::canvas(|_, _, _| {}, move |_, _, window, _| {
                     let seen = std::rc::Rc::new(std::cell::Cell::new(None::<u64>));
-                    let view = view.clone();
+                    let left_view = view.clone();
                     window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
                         if e.button != MouseButton::Left || e.modifiers.shift { return }
-                        let Some(v) = view.upgrade() else { return };
+                        let Some(v) = left_view.upgrade() else { return };
                         match phase {
                             DispatchPhase::Capture => { let b = v.read(cx); seen.set(b.screens.ctx.is_none().then(|| b.screens.reg.borrow().click_seq)); }
                             DispatchPhase::Bubble => if let Some(seq) = seen.take() { if v.read(cx).screens.reg.borrow().click_seq == seq { v.update(cx, |this, cx| { this.selection_escape(cx); }); } },
                         }
                     });
+                    #[cfg(target_os = "macos")]
+                    {
+                        let right_view = view.clone();
+                        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                            if phase != DispatchPhase::Bubble || e.button != MouseButton::Right { return }
+                            let Some((x, y)) = crate::viewers::kicad_link::take_context_click() else { return };
+                            if let Some(v) = right_view.upgrade() {
+                                v.update(cx, |this, cx| if sh::tool_idle(this) { sh::open_canvas_menu(this, point(px(x), px(y)), cx); });
+                            }
+                        });
+                    }
                 }).absolute().size(px(0.))
             }).on_action(cx.listener(|this, _: &crate::OpenPaletteKey, _, cx| if !this.palette_close(cx) { this.palette_open(cx) })).on_action(cx.listener(|this, _: &crate::screens::composer::FieldMenu, _, cx| this.field_menu(cx))).on_action(cx.listener(|this, _: &crate::screens::improvements::Toggle, _, cx| crate::screens::improvements::toggle(this, cx))).on_action(cx.listener(|this, _: &crate::ToggleSidebarKey, _, cx| this.side_flip(cx))).on_action(cx.listener(|this, _: &crate::FocusSearchKey, _, cx| if !this.palette_close(cx) { this.palette_open_find(cx) })).on_action(cx.listener(|this, _: &crate::FindInThreadKey, _, cx| this.find_open(cx))).on_action(cx.listener(|this, action: &crate::Send, w, cx| {
                 if !this.screens.ask_keys.just_returned() { this.send(action, w, cx); }
             })).on_action(cx.listener(Self::close_popup)).on_action(cx.listener(Self::copy_selection)).on_action(cx.listener(Self::select_all_keyed))
+            .when(own_row, |d| d.child(sh::drags(div().id("lights-row")).w_full().h(px(36.)).flex_shrink_0().bg(c("bg"))))
             // the dev build strip, only while a build is being made or waits to relaunch
             .children(self.screens.devbar.clone().map(|b| crate::screens::devbar::strip(cx, &b, light, self.screens.devbar_confirm.is_some())))
-            .children({ let s = std::mem::take(&mut self.screens.hubbar); let far = self.screens.elsewhere.as_ref().map(|e| e.0.clone()); let e = crate::screens::hubbar::strip(cx, &s, far.as_deref(), light); self.screens.hubbar = s; e })
+            .children(hub_strip)
             // a window on another computer's hub: a thin accent line along the top the whole time, and "on desktop" beside the name
             .when(self.screens.elsewhere.is_some(), |d| d.child(div().id("elsewhere-strip").h(px(2.)).flex_shrink_0().bg(c("accent"))))
             // top bar
             .child(div().h(crate::scale::tpx(36.)).flex_shrink_0().relative().child(art::probe("topbar")).children(crate::perf::mark("topbar")).flex().items_center().justify_between().px_3().border_b_1().border_color(c("rule")).bg(c("bg"))
+                .when(inset > 0., |d| d.pl(px(12. + inset)))
                 .when(kscreen || sc_full, |d| d.h(px(0.)).border_b_0().overflow_hidden())
                 .child(div().relative().min_w_0().flex().items_center().gap_2().child(crate::screens::head::measure(cx, self.screens.head.left.clone()))
                     .child(div().relative().size(px(18.)).child(art::logo(light, 18., "logo"))
@@ -2309,6 +2371,7 @@ impl Render for Backplane {
                             // the menu drops from under the ▾
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); let items = this.title_menu(); if !items.is_empty() { this.ctx_open(point(e.position.x - px(8.), e.position.y + px(14.)), items, cx); } }))
                             .child(ic(light, "chevron-down", 14., "dim")))))
+                .when(cfg!(target_os = "macos") && top_mid.is_none(), |d| d.child(sh::drags(div().id("top-drag")).flex_1().h_full()))
                 .children(top_mid)
                 // the window's own controls: Jump gives up room first (down to 120 px) on a narrow window, so Settings is never cut off
                 .child(div().relative().min_w_0().flex().items_center().gap_3().child(crate::screens::head::measure(cx, self.screens.head.right.clone()))
@@ -2318,33 +2381,38 @@ impl Render for Backplane {
                         // held Ctrl: its key at the end of the bar (0.14's "Ctrl K"), in room the bar always has
                         .when(self.screens.held == crate::keys::Held::Threads, |d| d.child(div().flex_1()).child(div().flex().gap(px(2.)).children(crate::keys::caps(&crate::keys::hint(&self.local, "palette")).iter().map(|k| crate::screens::hints::cap(light, k, false))))))
                     .children(crate::screens::focus::top_button(self, cx, light))
-                    .child(with_rect(div().id("improvements-btn"), || "ui:Improvements".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| crate::screens::improvements::toggle(this, cx))).px_2().flex().items_center().gap_2().border_1().border_color(c("line")).text_size(crate::scale::tpx(12.)).text_color(c("dim")).flex_none().child(ic(light, "message-square", 15., "dim"))
+                    .child(with_rect(div().id("improvements-btn"), || "ui:Improvements".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| crate::screens::improvements::toggle(this, cx))).px_2().flex().items_center().gap_2().map(|d| crate::screens::kit::plain(light, d)).text_size(crate::scale::tpx(12.)).text_color(c("dim")).flex_none().child(ic(light, "message-square", 15., "dim"))
                         // a window with no room for the word: the icon, its word in the tip
                         .map(|d| if compact { d.py(px(3.)).tooltip(crate::keys::tip("Improvements", "", light)) } else { d.child(trs("Improvements")) }))
-                    .child(with_rect(div().id("gear"), || "ui:Settings".to_string()).cursor_pointer().on_click(cx.listener(|this, _, _, cx| { this.open_settings(cx); })).child(ic(light, "settings", 15., "dim")))))
-            .children(if kscreen || sc_full { None } else { crate::screens::strip::view(light, &self.data) })
-            .child(div().flex_1().min_h_0().flex()
+                    .child(with_rect(div().id("gear"), || "ui:Settings".to_string()).cursor_pointer().tooltip(crate::keys::tip("Settings", &crate::keys::hint(&self.local, "settings"), light)).on_click(cx.listener(|this, _, _, cx| { this.open_settings(cx); })).child(ic(light, "settings", 15., "dim")))))
+            .children(if (kscreen && !shell) || sc_full { None } else { crate::screens::strip::view(light, &self.data) })
+            .children(shell_top)
+            .child(div().flex_1().min_h_0().flex().when(shell, |d| d.relative().overflow_hidden().bg(crate::screens::kit::gutter(light)))
+                .children(docks.low).children((!docks.page_loose).then(|| shell_page.as_ref().map(|_| ())).and_then(|_| shell_page.take())).children(docks.mid).children(shell_page)
                 // sidebar
                 // folded: the 44 px strip, its unfold chevron where the fold chevron is (screens/siderow.rs)
                 .when(!side_shown && !kscreen && !sc_full, |d| d.child(div().id("side-strip").w(px(44.)).h_full().flex_shrink_0().overflow_hidden().bg(c("bg")).border_r_1().border_color(c("rule")).flex().flex_col().children(self.side_strip(cx, light))))
-                .child(div().w(px(if side_shown { self.local.sidebar_px as f32 } else { 0. })).overflow_hidden().h_full().flex_shrink_0().relative().child(art::probe("sidebar")).children(crate::perf::mark("sidebar")).bg(c("bg")).when(side_shown, |d| d.border_r_1()).border_color(c("rule")).flex().flex_col()
+                .child(div().w(px(if side_shown { self.local.sidebar_px as f32 } else { 0. })).overflow_hidden().h_full().flex_shrink_0().relative().when(shell, |d| d.absolute().h(px(0.))).when_some(shell_side, |d, r| sh::put_corners(d, r, docks.projects_r)).child(art::probe("sidebar")).children(crate::perf::mark("sidebar")).bg(c(if shell { theme::ground() } else { "bg" })).when(side_shown, |d| d.border_r_1()).border_color(c("rule")).flex().flex_col()
                     // two rows over the list: fold, which machines it shows (and the hub, screens/machines.rs) and New; then the search box
                     .child({
                         /* i18n-ok: a ui: id the drivers press */ let fold = with_rect(div().id("fold-sidebar"), || "ui:Fold sidebar".to_string()).flex_none().cursor_pointer().tooltip(crate::keys::tip("Fold the sidebar", &crate::keys::hint(&self.local, "sidebar"), light)).child(ic(light, "chevron-left", 16., "dim")).on_click(cx.listener(|this, _, _, cx| this.side_flip(cx)));
                         let machines = crate::screens::machines::switcher(self, cx, light, &mut ctl);
-                        div().flex().items_center().gap(px(4.)).pl(px(8.)).pr(px(10.)).h(crate::scale::tpx(crate::screens::siderow::HOST_ROW)).child(fold).child(machines).child(self.create_button(cx, light, false))
+                        div().flex().items_center().gap(px(4.)).pl(px(8.)).pr(px(10.)).h(crate::scale::tpx(crate::screens::siderow::HOST_ROW)).when(!shell, |d| d.child(fold)).child(machines).child(self.create_button(cx, light, false))
                     })
                     .child(div().flex().items_center().px(px(10.)).pb(px(8.)).child(crate::screens::projects::search_box(cx, light, &self.screens.projects, &self.data, &mut ctl)))
                     .child(div().flex_1().min_h_0().child(sidebar_el))
                     // this app beside its hub: a newer build waiting (Restart to update), or the two versions apart (selfupdate.rs)
                     .children(crate::selfupdate::notice(cx, light))
-                    .child(div().px_3().py_1().border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(if waiting { crate::i18n::t("gpui.startup.hub") } else { foot_words(&self.status, quiet, self.silent) }))
+                    .when(!shell, |d| d.child(div().px_3().py_1().border_t_1().border_color(c("line")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(if waiting { crate::i18n::t("gpui.startup.hub") } else { foot_words(&self.status, quiet, self.silent) })))
                     // held Ctrl: the short legend over the sidebar's foot (0.14's keys-legend)
                     .when(self.screens.held == crate::keys::Held::Threads, |d| d.child(crate::screens::hints::legend(cx, light, &self.local))))
                 // the open sidebar's right edge: drag to resize, double click for the default (screens/viewer.rs side_handle); no width of its own
                 .when(side_shown && !kscreen && !sc_full, |d| d.child(crate::screens::viewer::side_handle(cx)))
                 // main
                 .child(div().flex_1().min_w(px(thread_least)).when(pane_full, |d| d.flex_none().w(px(0.)).overflow_hidden()).h_full().relative().child(art::probe("main")).children(crate::perf::mark("main")).flex().flex_col()
+                    // the editor interface docks the thread wherever the person has it
+                    .when(shell, |d| d.absolute().h(px(0.)).bg(c(theme::ground())))
+                    .when_some(shell_thread, |d, r| sh::put_corners(d, r, docks.thread_r).overflow_hidden())
                     .children(shows_bot_overlay(has_home).then(|| crate::screens::bots::bar(cx, light, &self.data["bot"])).flatten())
                     .children(head_row)
                     .children(chrome.then(|| crate::screens::mailpush::summary_bar(cx, light, thread, &self.selected)).flatten())
@@ -2362,7 +2430,7 @@ impl Render for Backplane {
                         d.child(div().id("workspace-loading").flex_1().flex().flex_col().items_center().justify_center().gap_3()
                             .child(art::logo(light, 36., "loading-logo"))
                             .child(div().font_weight(FontWeight::BOLD).text_size(crate::scale::tpx(18.)).child(startup_title))
-                            .when(waiting, |d| d.child(div().text_color(c("dim")).child(detail))))
+                            .when(waiting, |d| d.child(div().flex().items_center().gap_2().text_color(c("dim")).child(crate::screens::kit::squinner(light, "boot", 16.)).child(detail))))
                     })
                     .when(!has_home && !bot_room && !has_swarm && (!loading || has_thread), |d| d.child(div().flex_1().min_h_0().relative().flex().flex_col().child(self.screens.parts.el(Backplane::timeline_part, StyleRefinement::default().flex_1().min_h_0(), cx))
                         // the viewer out in its own window: Focus viewer and Dock back over the thread's top right, taking no room from the top bar (screens/detach.rs)
@@ -2393,7 +2461,7 @@ impl Render for Backplane {
                         // the messages waiting for the agent (screens/queue.rs)
                         .when(chrome, |d| d.children(crate::screens::queue::strip(cx, light, thread, &self.screens.unsent.rows_beside(thread["id"].as_str().unwrap_or(""), &thread["entries"]))))
                         .children(signature)
-                        .child(div().id("composer-box").relative().child(canvas({ let at = self.screens.box_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).border_1().border_color(c(crate::screens::planmode::composer_border(box_thread, composer_focused))).bg(c("view")).px_3().py_2().min_h(px(60.)).cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.screens.studio.reclaim(window); this.solidcraft_reclaim_to(window, cx); this.input.focus_handle(cx).focus(window); })).child(self.input.clone()))
+                        .child(div().id("composer-box").relative().child(canvas({ let at = self.screens.box_at.clone(); move |b, _, _| at.set(b) }, |_, _, _, _| {}).absolute().size_full()).map(|d| crate::screens::kit::well(light, d)).when(composer_focused, |d| d.border_color(c(crate::screens::planmode::composer_border(box_thread, composer_focused)))).px_3().py_2().min_h(px(60.)).cursor(CursorStyle::IBeam).on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| { this.screens.studio.reclaim(window); this.solidcraft_reclaim_to(window, cx); this.input.focus_handle(cx).focus(window); })).child(self.input.clone()))
                         // another machine's thread: where an agent sent from here runs
                         .children(if self.project_page.is_some() { None } else { crate::screens::badge::runs_text(&thread["mark"]).map(|r| div().id("runs-on").flex().items_center().gap(px(3.)).text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(ic(light, "link", 11., "dim")).child(r)) })
                         // a project's page: what the hub said when it would not do what the page asked (a New thread refused), one line by the box
@@ -2429,6 +2497,8 @@ impl Render for Backplane {
                             // (on a page: the chip's room, so Attach, Dictate and Send stay at the row's right end)
                             .when(!chrome, |d| d.child(div().flex_1()))
                             .when(chrome, |d| d.child(crate::screens::bar::fit(with_rect(crate::screens::combo::chip(cx, light, thread, combo_avail, (&crate::keys::hint(&self.local, "models"), &crate::keys::hint(&self.local, "account")), &self.screens.pick.chip, self.screens.picker_open), || "ui:Model".to_string()))
+                                // docked at the right the box is narrow: the model has a line of its own, the buttons the next one
+                                .when_some(shell_tight, |d, w| d.flex_none().flex_basis(px(w - 32.)))
                                 // held Ctrl: the menu's key over the chip's end (0.14's "Ctrl M"), so the chip keeps its width
                                 .when(self.screens.held == crate::keys::Held::Threads, |d| d.relative().child(div().absolute().right(px(4.)).top_0().bottom_0().flex().items_center().gap(px(2.)).children(crate::keys::caps(&crate::keys::hint(&self.local, "models")).iter().map(|k| crate::screens::hints::cap(light, k, false)))))))
                             .children(chrome.then(|| crate::screens::planmode::chip(cx, light, thread, &crate::keys::hint(&self.local, "plan-mode"))).flatten())
@@ -2443,16 +2513,15 @@ impl Render for Backplane {
                                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.voice_down(cx))).on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.voice_up(cx))).on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.voice_up(cx))).child(ic(light, "mic", 16., if dictating { "accent" } else { "dim" })))
                             .children(crate::screens::sidebox::show_stop(box_thread).then(|| {
                                 crate::screens::bar::fit(with_rect(div().id("composer-stop"), || "tool:interrupt".to_string()))
-                                    .flex_shrink_0().px_3().py_1().flex().items_center().gap_1()
-                                    .border_1().border_color(c("bad")).bg(c("panel")).text_color(c("bad")).cursor_pointer()
-                                    .hover(|s| s.bg(c("bad")).text_color(c("on-accent")))
+                                    .flex_shrink_0().px_3().py_1().flex().items_center().gap_1().cursor_pointer().map(|d| crate::screens::kit::danger(light, d))
                                     .tooltip(crate::keys::tip("Stop the running turn", &crate::keys::hint(&self.local, "stop"), light))
                                     .child(ic(light, "stop", 12., "bad"))
                                     .child(crate::i18n::trs("Stop"))
                                     .on_click(cx.listener(|this, _, _, cx| { let _ = this.tx.try_send(Command::Action("interrupt".into(), crate::screens::sidebox::stop_thread(&this.data, &this.selected))); cx.notify(); }))
                             }))
+                            .when(shell_tight.is_some(), |d| d.child(div().flex_1()))
                             .child({ let (lbl, bg) = crate::screens::planmode::send_button(box_thread, crate::screens::voice::flashing(&self.screens.voice));
-                                crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().px_4().py_1().bg(c(bg)).text_color(c("on-accent")).cursor_pointer().child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
+                                crate::screens::bar::fit(with_rect(div().id("send"), || "send".to_string())).flex_shrink_0().px_4().cursor_pointer().map(|d| crate::screens::kit::fill(light, d, bg)).child(crate::i18n::trs(&lbl)).on_click(cx.listener(|this, _, window, cx| this.send(&Send, window, cx))) }))))
                     .when(has_swarm && shows_bot_overlay(has_home), |d| d.child(self.screens.parts.el(Backplane::swarm_part, StyleRefinement::default().absolute().inset_0(), cx)))
                     .children(shows_bot_overlay(has_home).then(|| { let reg = self.screens.reg.clone(); crate::screens::bots::page(cx, &mut self.screens.room_feed, &self.screens.room_list, light, &self.screens.fields, &self.data["bot"], self.screens.browser.as_ref().map(|(_, b)| b), &reg, &self.screens.images, &self.screens.attacher, self.screens.lounge.as_ref()) }).flatten())
                     .children(crate::screens::siderow::bar(cx, light, &self.screens.fields, &self.data, side_shown))
@@ -2463,9 +2532,10 @@ impl Render for Backplane {
                     .children(crate::screens::images::lightbox(cx, self.screens.lightbox.as_ref(), &self.screens.media_copy, window.scale_factor()))
                 )
                 .children(crate::perf::mark("viewer"))
-                .children(pane_up.then(|| self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx)).and_then(|page| crate::screens::viewer::pane(cx, light, thread, page)))
+                .children((pane_up && !shell).then(|| self.screens.parts.el(Backplane::viewer_part, StyleRefinement::default().flex_1().min_h_0(), cx)).and_then(|page| crate::screens::viewer::pane(cx, light, thread, page)))
+                .children(docks.top).children(docks.over)
                 // right rail
-                .child(div().w(px(72.)).h_full().flex_shrink_0().relative().child(art::probe("rail")).children(crate::perf::mark("rail")).border_l_1().border_color(c("rule")).flex().flex_col().pt(px(4.)).pb_2().when(kscreen || sc_full, |d| d.w(px(0.)).border_l_0().py_0().overflow_hidden()).when(tools_only && !kscreen, |d| d.w(px(0.)).border_l_0().py_0())
+                .child(div().w(px(72.)).h_full().flex_shrink_0().relative().when(shell, |d| d.absolute()).child(art::probe("rail")).children(crate::perf::mark("rail")).border_l_1().border_color(c("rule")).flex().flex_col().pt(px(4.)).pb_2().when(kscreen || sc_full, |d| d.w(px(0.)).border_l_0().py_0().overflow_hidden()).when(tools_only && !kscreen, |d| d.w(px(0.)).border_l_0().py_0())
                     .map(|d| if kscreen || sc_full { d } else if tools_only { d.child(div().absolute().top(crate::scale::tpx(5.)).right(px(8.)).flex().gap_1().children(rail_tools)) }
                         else { d.child(rail_sections(self.screens.rail_scroll.clone(), reveal, rail_pages, rail_tools, c("rail-rule"))) })))
             // the one-time telemetry notice (screens/tmnotice.rs)
@@ -2484,18 +2554,20 @@ impl Render for Backplane {
             .children(crate::screens::improvements::indicator(cx, light, &self.screens.imp))
             .children(crate::screens::padview::view(cx, window, light, &self.local, &mut self.screens.pad, &mut ctl))
             .children({ let reg = self.screens.reg.clone(); crate::screens::settings::with_sel(&reg, "setup", || crate::screens::onboard::view(cx, light, &self.screens.fields, &self.data["tour"], &self.screens.acct, &self.screens.term, &self.screens.setup_focus, &self.screens.setup.scroll, &self.screens.setup.show_signin, self.screens.setup.more, f32::from(window.viewport_size().width), &self.error)) })
-            .children({ let title = crate::screens::badge::from_machine(&self.data["thread"]["mark"], &string(&self.data["thread"], "title")); crate::screens::term::view(cx, window, light, &self.local, &title, &self.screens.term, if self.screens.side_shown { self.local.sidebar_px as f32 } else { crate::screens::viewer::STRIP_W }) })
+            .children({ let title = crate::screens::badge::from_machine(&self.data["thread"]["mark"], &string(&self.data["thread"], "title")); if shell_page_up && !self.screens.term.is_remote() { None } else { crate::screens::term::view(cx, window, light, &self.local, &title, &self.screens.term, if shell { shell_side.map_or(0., |r| r.x + r.w + theme::style().gap) } else if self.screens.side_shown { self.local.sidebar_px as f32 } else { crate::screens::viewer::STRIP_W }) } })
             // a 0.14 home coming across: over setup and everything else of the window
             // the keys sheet, over setup too (? and F1 work there)
             .children(crate::screens::keysheet::view(cx, light, self.screens.keysheet, &self.local, &self.screens.keysheet_focus, &self.screens.keysheet_scroll))
+            .children(crate::screens::splash::view(self, window, cx))
             // the comment window over the KiCad pane (Ctrl+;)
             .children(crate::screens::kcomment::view(self, cx, light, window))
             .children(crate::screens::migrate::view(cx, light, &self.data["migrate"]))
             // the GitHub star suggestion, while the hub says it is out: a small card over the sidebar's foot, at a pause (screens/star.rs `due`, `place`)
             .children(self.star_up(cx).then(|| crate::screens::star::card(cx, self.screens.star.clone().as_ref(), light, crate::screens::star::place(side_shown, self.local.sidebar_px as f32))).flatten())
             .children(floating_editor_notice)
+            .children(shell_menu)
             // the right-click menu of a sidebar row, over everything
-            .children(self.screens.ctx.clone().filter(|m|m.probe != "preview" || !self.screens.detach.out()).map(|m| { for it in &m.items { ctl.push(CtlEntry { id: format!("ctx:{}", it.label), label: it.label.clone(), ctl: Ctl::Node(it.action.clone(), it.value.clone()) }); } crate::screens::ctxmenu::render(cx, window, light, &m, &self.data) }))
+            .children(self.screens.ctx.clone().filter(|m|m.probe != "preview" || !self.screens.detach.out()).map(|m| { if m.probe == sh::CANVAS { return sh::canvas_list(cx, window, light, &m) } for it in &m.items { ctl.push(CtlEntry { id: format!("ctx:{}", it.label), label: it.label.clone(), ctl: Ctl::Node(it.action.clone(), it.value.clone()) }); } crate::screens::ctxmenu::render(cx, window, light, &m, &self.data) }))
             .children(crate::perf::on().then(|| crate::perf::overlay(light, &crate::keys::hint(&self.local, "perf")))).children(crate::perf::dev_elements(light))
             .children(export10_open.then(|| crate::screens::export10::view(cx, light, &self.screens.export10, &self.screens.export10_focus)).flatten().map(|el| {
                 div().absolute().inset_0()

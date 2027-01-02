@@ -84,8 +84,8 @@ fn tasks_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String,
         for p in &names { if let Some(b) = field_box(light, fields, &task_field(&slug, p)) { card = card.child(b); } }
         let (s1, s2, n2) = (slug.clone(), slug.clone(), names.clone());
         card = card.child(div().flex().gap_2()
-            .child(div().id(SharedString::from(format!("task-run-{i}"))).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Run")).on_click(cx.listener(move |this, _, _, cx| run_task(this, &s1, &n2, cx))))
-            .child(div().id(SharedString::from(format!("task-del-{i}"))).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("raise")).border_color(c("line")).hover(|s| s.bg(c("panel"))).child(if super::confirm::since(cx, &format!("task:{owner}:{slug}")).is_some() { trs("Delete this task?") } else { trs("Delete") }).on_click(cx.listener(move |this, _, _, cx| delete_task(this, &s2, cx)))));
+            .child(div().id(SharedString::from(format!("task-run-{i}"))).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::call(light, d)).child(trs("Run")).on_click(cx.listener(move |this, _, _, cx| run_task(this, &s1, &n2, cx))))
+            .child(div().id(SharedString::from(format!("task-del-{i}"))).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::plain(light, d)).child(if super::confirm::since(cx, &format!("task:{owner}:{slug}")).is_some() { trs("Delete this task?") } else { trs("Delete") }).on_click(cx.listener(move |this, _, _, cx| delete_task(this, &s2, cx)))));
         col = col.child(card);
     }
     let runs: Vec<&Value> = arr(bot, "taskRuns").collect();
@@ -116,9 +116,8 @@ pub fn send_space(this: &mut Backplane, action: &str, cx: &mut Context<Backplane
 pub fn act(a: &str, v: &str) -> Command { Command::Action(a.into(), v.into()) }
 
 fn btn(cx: &mut Context<Backplane>, light: bool, id: String, label: String, on: bool, cmd: fn(&str) -> Command, arg: String) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let d = div().id(SharedString::from(id)).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
-    let d = if on { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else { d.bg(c("raise")).border_color(c("line")).hover(|s| s.bg(c("panel"))) };
+    let d = super::kit::choice(light, d, on);
     let key = match cmd(&arg) {
         Command::Action(op, _) if matches!(op.as_str(), "mem-forget" | "hook-revoke" | "routine-delete") => Some(format!("{op}:{arg}")),
         _ => None,
@@ -251,8 +250,7 @@ pub fn post_to_box(this: &mut Backplane, post: super::unsent::Item, cx: &mut Con
 fn field_box(light: bool, fields: &HashMap<String, FieldSlot>, name: &str) -> Option<AnyElement> { field_box_h(light, fields, name, 0.) }
 /// A field's box at least `min_h` px tall (the persona wraps to several lines; the box is as tall as the text it holds).
 fn field_box_h(light: bool, fields: &HashMap<String, FieldSlot>, name: &str, min_h: f32) -> Option<AnyElement> {
-    let c = |n: &str| theme::color(light, n);
-    fields.get(name).map(|s| div().w_full().max_w(px(520.)).min_h(px(min_h)).px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(s.input.clone()).into_any_element())
+    fields.get(name).map(|s| div().w_full().max_w(px(520.)).min_h(px(min_h)).px_2().py_1().map(|d| super::kit::well(light, d)).child(s.input.clone()).into_any_element())
 }
 
 /// A modal-ish form over the main area (new bot, new room): title, fields, choices, Cancel and the action.
@@ -487,7 +485,7 @@ fn space_block(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String
         "input" => { let action = string(b, "action");
             div().flex().flex_col().gap_1().child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(string(b, "label")))
                 .child(div().flex().gap_2().items_end().child(div().flex_1().children(field_box(light, fields, &format!("sp.{action}"))))
-                    .child(div().id(SharedString::from(format!("{key}-send"))).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Send"))
+                    .child(div().id(SharedString::from(format!("{key}-send"))).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::call(light, d)).child(trs("Send"))
                         .on_click(cx.listener(move |this, _, _, cx| send_space(this, &action, cx))))).into_any_element() }
         "divider" => div().h(px(1.)).w_full().bg(c("line")).into_any_element(),
         "row" => { let kids: Vec<AnyElement> = arr(b, "blocks").enumerate().map(|(i, k)| space_block(cx, light, fields, k, format!("{key}-{i}"))).collect(); div().flex().gap_3().children(kids).into_any_element() }
@@ -511,7 +509,7 @@ fn settings_page(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<Stri
     // (as tall as the pane at least: the paw is at its foot)
     div().flex_grow().flex_shrink_0().flex().flex_col().gap_3().p_3().child(name)
         .child(div().flex().flex_col().gap_1().child(div().text_size(crate::scale::tpx(11.)).text_color(c("dim")).child(trs("Persona"))).children(field_box_h(light, fields, &field, 96.)))
-        .child(div().flex().gap_2().child(div().id("bot-save").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).child(trs("Save"))
+        .child(div().flex().gap_2().child(div().id("bot-save").px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::call(light, d)).child(trs("Save"))
             .on_click(cx.listener(move |this, _, _, cx| save_persona(this, &id, cx)))))
         .children(crate::approval_cards_view::refusal_line(light, &format!("persona:{}", string(bot, "id"))))
         .children(bot["mode"].is_string().then(|| mode_row(cx, light, bot["mode"] == "coordinator")))
@@ -555,11 +553,10 @@ fn delete_button(cx: &mut Context<Backplane>, light: bool, bot: &Value) -> Optio
         }
     }
     let btn = |id: &'static str, probe: &'static str, label: String, bad: bool| crate::ui::with_rect(div().id(id), move || probe.to_string()).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1()
-        .when(bad, |x| x.border_color(c("bad")).bg(c("bad")).text_color(c("on-accent"))).when(!bad, |x| x.border_color(c("line")).bg(c("raise")).text_color(c("text")).hover(|s| s.bg(c("panel")))).child(label);
+        .map(|x| if bad { super::kit::fill(light, x, "bad") } else { super::kit::plain(light, x) }).child(label);
     let foot = div().pt_3().mt_2().border_t_1().border_color(c("line")).flex().flex_col().gap_2();
     if !armed {
-        /* i18n-ok: a ctl id */ let open = crate::ui::with_rect(div().id("bot-delete"), || "ui:Delete bot".to_string()).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1().border_color(c("bad"))
-            .bg(c("raise")).text_color(c("bad")).hover(|s| s.bg(c("panel"))).child(trs(&ask.label)).on_click(cx.listener(press("open", ask.value.clone(), ask.action.clone())));
+        /* i18n-ok: a ctl id */ let open = crate::ui::with_rect(div().id("bot-delete"), || "ui:Delete bot".to_string()).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().map(|d| super::kit::danger(light, d)).child(trs(&ask.label)).on_click(cx.listener(press("open", ask.value.clone(), ask.action.clone())));
         return Some(foot.child(div().flex().child(open)).into_any_element())
     }
     Some(foot.child(div().font_weight(FontWeight::BOLD).child(trs(&ask.title)))
@@ -669,9 +666,8 @@ fn hook_token(this: &mut Backplane, hook: &str, op: &str, cx: &mut Context<Backp
     let _ = this.tx.try_send(Command::Rpc("bots.hook_token".into(), super::settings::Secret(json!({"hook": hook, "op": op, "bot": bot})), "hook-token")); cx.notify();
 }
 fn chip(cx: &mut Context<Backplane>, light: bool, id: String, label: &str, accent: bool, f: impl Fn(&mut Backplane, &mut Context<Backplane>) + 'static) -> AnyElement {
-    let c = |n: &str| theme::color(light, n);
     let d = div().id(SharedString::from(id)).px_2().py_1().text_size(crate::scale::tpx(12.)).cursor_pointer().border_1();
-    let d = if accent { d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")) } else { d.bg(c("raise")).border_color(c("line")).hover(|s| s.bg(c("panel"))) };
+    let d = super::kit::button(light, d, accent);
     d.child(label.to_string()).on_click(cx.listener(move |this, _, _, cx| f(this, cx))).into_any_element()
 }
 /// The registered controls of the bots page (the e2e harness's `click`), named as the elements are: the new-bot form's `prov-<i>`, `form-go`, `form-cancel`;
@@ -747,8 +743,7 @@ pub(super) fn room_composer(cx: &mut Context<Backplane>, light: bool, fields: &H
         .border_1().border_color(c("line")).bg(c("view"))
         .children(fields.get(field).map(|s| s.input.clone()));
     let send = div().id("talk-send").flex_none().px_3().py_1().text_size(crate::scale::tpx(12.))
-        .cursor_pointer().border_1().bg(c("accent")).text_color(c("on-accent"))
-        .border_color(c("accent")).child(trs("Send"))
+        .cursor_pointer().map(|d| super::kit::call(light, d)).child(trs("Send"))
         .on_click(cx.listener(move |this, _, _, cx| send_post(this, field, action, cx)));
     crate::ui::composer_dock().border_color(c("line"))
         .child(crate::ui::composer_column()

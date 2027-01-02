@@ -126,20 +126,17 @@ fn pill(cx: &mut Context<Backplane>, light: bool, key: String, rect: String, b: 
     let has_desc = !b.description.is_empty();
     let d = with_rect(pill_frame(has_desc).id(SharedString::from(key)), || rect).text_size(crate::scale::tpx(12.)).cursor_pointer();
     let d = if b.primary {
-        d.bg(c("accent")).text_color(c("on-accent")).border_color(c("accent")).hover(|s| s.opacity(0.9))
+        super::kit::call(light, d)
     } else if b.selected {
-        d.bg(c("raise")).border_color(c("input")).text_color(c("text")).hover(|s| s.bg(c("panel")))
+        super::kit::on(light, d)
     } else if quiet {
-        d.bg(c("panel")).border_color(c("line")).text_color(c("dim")).hover(|s| s.bg(c("raise")).text_color(c("text")))
+        super::kit::plain(light, d).text_color(c("dim"))
     } else {
-        d.bg(c("raise")).border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("panel")))
+        super::kit::plain(light, d)
     };
     let label_text: AnyElement = if is_toggle {
-        // a real checkbox, not a mark in the text: ticked is filled with the accent, unticked an empty box
-        let tick = crate::scale::tpx(13.);
-        let bx = div().flex_none().w(tick).h(tick).border_1().flex().items_center().justify_center().text_size(crate::scale::tpx(10.)).line_height(tick);
-        let bx = if b.selected { bx.bg(c("accent")).border_color(c("accent")).text_color(c("on-accent")).child("\u{2713}") } else { bx.bg(c("view")).border_color(c("input")) };
-        toggle_row().child(bx).child(toggle_words().child(trs(&b.label))).into_any_element()
+        // a real checkbox, not a mark in the text: the one every list has
+        toggle_row().child(super::kit::tick(light, b.selected)).child(toggle_words().child(trs(&b.label))).into_any_element()
     } else {
         trs(&b.label).into_any_element()
     };
@@ -187,13 +184,13 @@ fn plan_card(frame: Stateful<Div>, cx: &mut Context<Backplane>, reg: &Reg, light
 
     let mut hdr_btns = div().flex().flex_wrap().items_center().gap_1().min_w_0();
     if !raw.is_empty() {
-        hdr_btns = hdr_btns.child(div().id(copy_id.clone()).flex().items_center().gap_1().px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(c(if copied { "ok" } else { "dim" })).cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text")))
+        hdr_btns = hdr_btns.child(div().id(copy_id.clone()).flex().items_center().gap_1().px_2().py(px(2.)).text_size(crate::scale::tpx(11.)).cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c(if copied { "ok" } else { "dim" }))
             .child(ic(light, if copied { "check" } else { "copy" }, 11., if copied { "ok" } else { "dim" }))
             .child(if copied { trs("Copied") } else { trs("Copy") })
             .map(|d| stop(d, light, false))
             .on_click(cx.listener(move |_, _, window, cx| { super::copyable::copy(&copy_id, &raw, window, cx); })));
     }
-    hdr_btns = hdr_btns.child(div().id(SharedString::from(format!("ask-{i}-expand"))).px_2().py(px(2.)).border_1().border_color(c("line")).bg(c("panel")).text_size(crate::scale::tpx(11.)).text_color(c("dim")).cursor_pointer().hover(|s| s.bg(c("raise")).text_color(c("text")))
+    hdr_btns = hdr_btns.child(div().id(SharedString::from(format!("ask-{i}-expand"))).px_2().py(px(2.)).text_size(crate::scale::tpx(11.)).cursor_pointer().map(|d| super::kit::plain(light, d)).text_color(c("dim"))
         .child(if expanded { trs("Collapse") } else { trs("Expand") })
         .map(|d| stop(d, light, false))
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -257,12 +254,9 @@ fn plan_card(frame: Stateful<Div>, cx: &mut Context<Backplane>, reg: &Reg, light
             let sid = ask.id.clone();
             let can_send = { let t = &input.read(cx).content; !t.trim().is_empty() && !waits(&ask.id, t) };
             content = content.child(div().pt_2().border_t_1().border_color(c("line")).flex().flex_wrap().items_center().gap_2()
-                .child(div().flex_1().flex_basis(px(220.)).min_w_0().px_2().py_1().border_1().border_color(c("input")).bg(c("view")).child(input))
-                .child(div().id(SharedString::from(format!("ask-{i}-revise-send"))).px_3().py_1().text_size(crate::scale::tpx(12.)).border_1()
-                    .border_color(c(if can_send { "input" } else { "line" }))
-                    .bg(c(if can_send { "input" } else { "raise" }))
-                    .text_color(c(if can_send { "on-accent" } else { "faint" }))
-                    .when(can_send, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)))
+                .child(div().flex_1().flex_basis(px(220.)).min_w_0().px_2().py_1().map(|d| super::kit::well(light, d)).child(input))
+                .child(div().id(SharedString::from(format!("ask-{i}-revise-send"))).px_3().py_1().text_size(crate::scale::tpx(12.))
+                    .map(|d| if can_send { super::kit::fill(light, d, "input").cursor_pointer() } else { super::kit::plain(light, d).text_color(c("faint")) })
                     .child(trs("Send revision"))
                     .map(|d| stop(d, light, false))
                     .on_click(cx.listener(move |this, _, _, cx| submit(this, &sid, cx))))
@@ -605,9 +599,9 @@ fn card(frame: Stateful<Div>, cx: &mut Context<Backplane>, reg: &Reg, light: boo
         let sent = waits(&ask.id, &input.read(cx).content);
         let primary = !sent && (ask.typed || ask.buttons.is_empty() || ask.multi && ask.buttons.iter().any(|b| b.selected));
         let boxed = div().flex().gap_2().items_center()
-            .child(with_rect(div(), || format!("ask:{i}:box")).flex_1().min_w_0().px_2().py_1().border_1().border_color(c("line")).bg(c("view")).child(input))
+            .child(with_rect(div(), || format!("ask:{i}:box")).flex_1().min_w_0().px_2().py_1().map(|d| super::kit::well(light, d)).child(input))
             .child(with_rect(crate::ui::compact_action().id(SharedString::from(format!("ask-{i}-go"))), || format!("ask:{i}:go")).min_w_0().px_3().py_1().cursor_pointer().text_size(crate::scale::tpx(12.))
-                .bg(if primary { c("accent") } else { c("raise") }).text_color(if sent { c("faint") } else if primary { c("on-accent") } else { c("text") }).child(trs(&ask.go))
+                .map(|d| super::kit::button(light, d, primary)).when(sent, |d| d.text_color(c("faint"))).child(trs(&ask.go))
                 .map(|d| stop(d, light, false))
                 .on_click(cx.listener(move |this, _, _, cx| submit(this, &id, cx))));
         col = if ask.typed { col.child(boxed).child(chips) } else if ask.buttons.is_empty() { col.child(boxed) } else { col.child(chips).child(boxed) };
