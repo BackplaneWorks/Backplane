@@ -1035,7 +1035,7 @@ pub struct KicadPane {
     /// where the pane was last drawn (window coordinates): the comment window opens over it (screens/kcomment.rs)
     pub at_px: Option<Bounds<Pixels>>,
     markup_open: bool,
-    /// Backplane's own editor interface is on (screens/shell.rs): the frame is placed so that only KiCad's canvas fills the pane
+    /// Backplane's own editor interface is on (screens/shell.rs): the frame fits KiCad's canvas while keeping native warnings visible
     /// (nc::fit_switch), measured in `fit_tick`. `fit_seen`: the last measurement (frame, insets, frame size) and when it was first seen.
     pub fit: bool, fit_seen: Option<(u64, nc::Insets, (i32, i32), std::time::Instant)>, fit_looked: Option<std::time::Instant>,
     /// the frame's size and its canvas's at the last correction, and when the corrections in a row began and how many they are
@@ -2163,6 +2163,20 @@ impl KicadPane {
         if size != (w as i32, h as i32) || !i.sane() {
             if std::env::var_os("BACKPLANE_KICAD_DEBUG").is_some() { eprintln!("GPUI_LOG {}", json!({"kicad_fit_wait": {"insets": [i.l, i.t, i.r, i.b], "size": [size.0, size.1], "want": [w, h]}})); }
             self.fit_seen = None; return
+        }
+        // A notice can arrive during a resize or a burst of panel changes. Remove
+        // the crop immediately, even while further enlargement is throttled.
+        // After dismissal the usual stability checks restore the canvas fit.
+        let crop = i.crop();
+        if crop != i {
+            self.fit_seen = Some((k, i, size, now));
+            self.fit_last = None;
+            if nc::fit_of(k) != crop && nc::fit_set(k, crop) {
+                self.placed = None;
+                self.last_place = None;
+                cx.notify();
+            }
+            return;
         }
         // the frame has another size than at the last correction and its canvas has not: KiCad has not laid it out yet (busy, or the frame
         // hidden). Read now, the difference would be taken for a panel and the frame grown by it, again and again
