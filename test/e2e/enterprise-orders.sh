@@ -95,12 +95,15 @@ const server = Bun.serve({
 const home = root + "/hub";
 const standins = root + "/bin";
 makeStandins(standins);
+const probe = Bun.serve({hostname: "127.0.0.1", port: 0, fetch: () => new Response()});
+const hubPort = Number(process.env.ORDERS_PORT || probe.port);
+probe.stop(true);
 const h = await startHub({
   bin: process.env.HUB_BIN,
   home,
   standins,
   host: "127.0.0.1",
-  port: Number(process.env.ORDERS_PORT || 43995),
+  port: hubPort,
   extraEnv: {HOME: home, BACKPLANE_VAULT_KEYRING: "file"},
 });
 const c = await client(h);
@@ -181,8 +184,11 @@ try {
 
   console.log("enterprise-orders e2e: PASS");
 } finally {
+  c.ws.close();
+  stopHub(h);
   server.stop(true);
-  c.close();
-  await stopHub(h);
+  await new Promise((resolve) =>
+    h.proc.exitCode === null && !h.proc.signalCode ? h.proc.once("exit", resolve) : resolve(),
+  );
 }
 JS
