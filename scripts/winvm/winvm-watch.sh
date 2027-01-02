@@ -8,6 +8,8 @@
 #    the lock), never shortened;
 #  - bp-win (the UI test box) is first asked (Azure Run Command) whether its watchdog saw an ssh or RDP
 #    session, test process, copy, write or hold in the last 30 minutes, and is left running if so.
+#  - a release whose Windows job waits for bp-winbuild starts it, and bp-winbuild stays up while one runs there (release-job.sh beside this script;
+#    scripts/release-dispatch.sh starts it at once, this is for a tag nobody watches).
 # A lock is held when someone has a flock on /tmp/bp-<name>.lock: the hub's named locks (lock_acquire,
 # work_run lock:) and scripts/bp-lock.sh both take it. Looking it up in /proc/locks never takes it.
 #
@@ -29,6 +31,7 @@ vms=(
   "bp-win|bp-win-ui winbuild bp-win-gate|yes"
 )
 
+release_job() { "$(dirname "$(readlink -f "$0")")/${WINVM_RELEASE_JOB:-release-job.sh}" 2>/dev/null; }   # 0: one waits or runs; 1: none; 2: unknown
 held() { # held NAME: a flock on /tmp/bp-NAME.lock, from /proc/locks
   local f=/tmp/bp-$1.lock dev maj min ino
   [ -e "$f" ] || return 1
@@ -89,6 +92,11 @@ for entry in "${vms[@]}"; do
   power=${power#PowerState/}
   case "$power" in
     deallocated|deallocating) rm -f "$state/$vm.free-since"
+      if [ "$vm" = bp-winbuild ] && run=$(release_job); then
+        log "$vm: release run $run waits for it: starting"
+        [ -n "$dry" ] || az vm start -g "$rg" -n "$vm" --no-wait -o none 2>>"$state/watch.log" || log "$vm: start FAILED"
+        continue
+      fi
       # a deallocated VM keeps no port 22 open: the direct path's rules (winbuild-up.sh's winbuild-ssh, land-windows.sh's land-gate-ssh) a run
       # left (--keep-up, a caller without winbuild-down.sh, the VM's own watchdog) are closed here
       for r in winbuild-ssh land-gate-ssh; do
@@ -111,9 +119,15 @@ for entry in "${vms[@]}"; do
     [ "$ask" = yes ] && extend_hold "$vm"
     continue
   fi
+  if [ "$vm" = bp-winbuild ]; then
+    rc=0; run=$(release_job) || rc=$?
+    if [ "$rc" = 0 ]; then rm -f "$state/$vm.free-since"; log "$vm: $power, release run $run uses it"; continue; fi
+  fi
   [ -f "$state/$vm.free-since" ] || date +%s > "$state/$vm.free-since"
   free_min=$(( ($(date +%s) - $(cat "$state/$vm.free-since")) / 60 ))
   if [ "$free_min" -lt "$free_limit_min" ]; then log "$vm: $power, locks ($locks) free for $free_min min"; continue; fi
+  # GitHub did not answer: a release may be running there, so it gets longer, not forever
+  if [ "$vm" = bp-winbuild ] && [ "$rc" = 2 ] && [ "$free_min" -lt $((free_limit_min * 3)) ]; then log "$vm: locks free for $free_min min, releases unknown; left running"; continue; fi
   if [ "$ask" = yes ] && why=$(session_recent "$vm"); then
     # Live activity and holds have no hard cap. Azure's 07:00 UTC shutdown remains bp-win's backstop.
     log "$vm: locks free for $free_min min, but its watchdog saw: $why; left running"; continue

@@ -65,8 +65,8 @@ jobs:
     name: build ${{ matrix.target }}
     # Our machines, for a tag, a nightly and a dry run alike; never GitHub's, and no job falls back to them (docs/release-runners.md). Each label is one
     # always-on release runner, whose guard (scripts/runner-guard.sh, .ps1) refuses every job outside its roles, a pull request first. A RELEASE_*_RUNNER
-    # variable names another of our machines for a target, when the usual one is off.
-    runs-on: ${{ (matrix.target == 'linux-x64' && (vars.RELEASE_LINUX_RUNNER || 'bp-linux-release')) || (matrix.target == 'linux-arm64' && (vars.RELEASE_LINUX_ARM_RUNNER || 'bp-linux-arm64')) || (matrix.target == 'darwin-arm64' && (vars.RELEASE_MAC_RUNNER || 'bp-mac')) || (vars.RELEASE_WIN_RUNNER || 'bp-win-release') }}
+    # variable names another of our machines for a target, when the usual one is off. The Windows one names the faster, on-demand VM, which takes no nightly.
+    runs-on: ${{ (matrix.target == 'linux-x64' && (vars.RELEASE_LINUX_RUNNER || 'bp-linux-release')) || (matrix.target == 'linux-arm64' && (vars.RELEASE_LINUX_ARM_RUNNER || 'bp-linux-arm64')) || (matrix.target == 'darwin-arm64' && (vars.RELEASE_MAC_RUNNER || 'bp-mac')) || (inputs.nightly && 'bp-win-release') || (vars.RELEASE_WIN_RUNNER || 'bp-win-release') }}
     defaults:
       run:
         shell: bash
