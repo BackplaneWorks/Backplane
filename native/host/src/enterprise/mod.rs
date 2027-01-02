@@ -1473,12 +1473,12 @@ mod tests {
             .await
             .unwrap();
 
-        let call_n = Arc::new(AtomicU64::new(0));
-        let call_n2 = call_n.clone();
+        let stage = Arc::new(AtomicU64::new(0));
+        let server_stage = stage.clone();
         let (srv_url, srv) = mock_server(6, move |method, path, _raw| {
-            let n = call_n2.fetch_add(1, Ordering::SeqCst);
+            let current = server_stage.load(Ordering::SeqCst);
             if method == "GET" && path == "/v1/me" {
-                if n < 2 {
+                if current == 0 {
                     (
                         200,
                         json!({
@@ -1491,7 +1491,7 @@ mod tests {
                         })
                         .to_string(),
                     )
-                } else if n < 4 {
+                } else if current == 1 {
                     (
                         200,
                         json!({
@@ -1508,7 +1508,7 @@ mod tests {
                     (401, json!({"error": {"message": "token revoked"}}).to_string())
                 }
             } else if method == "GET" && path == "/v1/policy" {
-                if n < 2 {
+                if current == 0 {
                     (
                         200,
                         json!({
@@ -1571,7 +1571,10 @@ mod tests {
             }
         });
 
-        ent.set_token(&srv_url, "acme", "bpe_u_policy_test_tok").await.unwrap();
+        // Drive each policy refresh explicitly. A new sign-in would also start
+        // an independent VM profile refresh against this six-request server.
+        crate::net::enterprise_hub::write_credentials(&h.cfg.home, &srv_url, "bpe_u_policy_test_tok").unwrap();
+        ent.refresh().await.unwrap();
         let st = ent.status_view().await;
         assert_eq!(st["seat_tier"], "enterprise_full");
         assert_eq!(st["policy"]["status"], "active");
@@ -1594,6 +1597,7 @@ mod tests {
         assert_eq!(r_codex[0]["errorCode"], "enterprise_zdr_required");
 
         // Refresh picks up seat downgrade to bot_only (privilege drop!).
+        stage.store(1, Ordering::SeqCst);
         ent.refresh().await.unwrap();
         let st2 = ent.status_view().await;
         assert_eq!(st2["seat_tier"], "bot_only");
@@ -1603,6 +1607,7 @@ mod tests {
         assert_eq!(r_git[0]["errorCode"], "enterprise_seat_tier_blocked");
 
         // Refresh sees 401 -> immediately fails closed as revoked!
+        stage.store(2, Ordering::SeqCst);
         assert!(ent.refresh().await.is_err());
         let st3 = ent.status_view().await;
         assert_eq!(st3["connection_status"], "expired");
