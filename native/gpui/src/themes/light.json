@@ -1,0 +1,11 @@
+{
+  "name": "Light",
+  "light": true,
+  "depth": 0,
+  "corners": 0,
+  "gap": 1,
+  "density": 1,
+  "edge": 0,
+  "tabs": "underline",
+  "board": "classic"
+}
