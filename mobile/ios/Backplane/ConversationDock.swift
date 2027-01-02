@@ -27,7 +27,6 @@ struct ConversationDock: View {
                 field
                     .padding(.horizontal, Kit.Space.tight).padding(.vertical, 7)
                     .frame(maxWidth: .infinity, minHeight: ComposerShape.item, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
                     .overlay(alignment: .topTrailing) { if let expand { expandButton(expand) } }
                 buttons
             }

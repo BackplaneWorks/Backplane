@@ -38,11 +38,13 @@ enum ComposerSizing {
         // A compact draft leaves the transcript in view even at accessibility sizes.
         // Always show one complete line, however large the reader's font.
         let maxLines = mode == .compact ? (safeLine > 30 ? 1 : 2) : 5
-        let maxH = ceil(safeLine * CGFloat(maxLines) + safeInset)
+        let ideal = ceil(safeLine * CGFloat(maxLines) + safeInset)
         if mode == .expanded {
-            let available = proposedHeight.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? maxH
+            let available = proposedHeight.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? ideal
             return Result(width: width, height: max(minH, available), scrollEnabled: true)
         }
+        let limit = proposedHeight.map { room($0, lineHeight: safeLine, insetVertical: safeInset) } ?? ideal
+        let maxH = min(ideal, limit)
         if fast, utf8Count > fastByteThreshold {
             return Result(width: width, height: maxH, scrollEnabled: true)
         }
@@ -50,5 +52,14 @@ enum ComposerSizing {
         let h = min(max(ceil(safeFit), minH), maxH)
         let scroll = safeFit > maxH + 1
         return Result(width: width, height: h, scrollEnabled: scroll)
+    }
+
+    /// The whole lines that fit in `height`, one at least: a page with little room never shows half a line.
+    static func room(_ height: CGFloat, lineHeight: CGFloat, insetVertical: CGFloat) -> CGFloat {
+        guard height.isFinite else { return .greatestFiniteMagnitude }
+        let line = lineHeight.isFinite && lineHeight > 0 ? lineHeight : 20
+        // (a point of grace: the height offered is often the one this gave, a rounding away)
+        let lines = max(1, ((height + 1 - insetVertical) / line).rounded(.down))
+        return ceil(line * lines + insetVertical)
     }
 }

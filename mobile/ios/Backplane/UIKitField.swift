@@ -1,8 +1,7 @@
 import SwiftUI
 import UIKit
 
-// The data app's composer text field: a UITextView that handles IME, grows to the current line limit, sends on Return from a hardware keyboard and takes pasted pictures.
-// A UITextView: lays out only what is visible, handles marked text (IME) and grows to the current line limit, then scrolls.
+// Handles IME, hardware Return and pasted images. Drafts grow by whole lines, then scroll.
 final class ComposerUITextView: UITextView {
     var dismissHints: (() -> Bool)?
     var commandKeyPress: ((Int) -> Bool)?
@@ -25,13 +24,26 @@ final class ComposerUITextView: UITextView {
     /// The floating caret was let go: the caret's place is looked at once more.
     var onSettle: (() -> Void)?
     /// Desired `isScrollEnabled` synced outside SwiftUI's `sizeThatFits` measurement pass.
+    var wantsScrollEnabled = false
+    /// How high the whole text is, as last measured: a page with little room gives the field fewer lines than its own limit, and the text scrolls then too.
+    var wholeHeight: CGFloat = 0
     var measuredWidth: CGFloat = 0
-    var refreshScrolling: (() -> Void)?
+    private var shownHeight: CGFloat = 0
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        // A fold can change wrapping after updateUIView measured the old width.
-        if bounds.width > 1, bounds.width != measuredWidth { refreshScrolling?() }
+        // turned or folded: the same text at another width
+        if bounds.width > 1, wholeHeight > 0, abs(bounds.width - measuredWidth) > 0.5 {
+            measuredWidth = bounds.width
+            wholeHeight = sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height
+        }
+        let scrolls = wantsScrollEnabled || (bounds.height > 1 && wholeHeight > bounds.height + 1)
+        guard bounds.width > 1 else { return }
+        let lower = bounds.height < shownHeight - 1
+        shownHeight = bounds.height
+        if isScrollEnabled != scrolls { isScrollEnabled = scrolls } else if !lower { return }
+        // fewer lines than before (a panel opened, the keyboard came): the line being typed stays one of them
+        if scrolls, isFirstResponder { scrollRangeToVisible(selectedRange) }
     }
 
     init() {
@@ -161,7 +173,6 @@ struct UIKitField: UIViewRepresentable {
         v.accessibilityIdentifier = "thread.composer"
         v.plain = [.font: v.font ?? UIFont.preferredFont(forTextStyle: .body), .foregroundColor: (v.typingAttributes[.foregroundColor] as? UIColor) ?? v.textColor ?? UIColor.label]
         let c = context.coordinator
-        v.refreshScrolling = { [weak v, weak c] in if let v { c?.parent.syncScrollEnabled(v) } }
         v.onTraits = { [weak v, weak c] size in if let v { c?.traits(v, size: size) } }
         v.onSettle = { [weak v, weak c] in if let v { c?.moved(v, step: false) } }
         let label = UILabel()
@@ -227,20 +238,21 @@ struct UIKitField: UIViewRepresentable {
     /// Computes `isScrollEnabled` outside `sizeThatFits` so SwiftUI's layout pass stays pure and never triggers
     /// `invalidateIntrinsicContentSize()` mid-measurement.
     private func syncScrollEnabled(_ v: UITextView) {
-        guard v.bounds.width > 1 else { return }
-        (v as? ComposerUITextView)?.measuredWidth = v.bounds.width
-        let scroll = measurement(v, width: v.bounds.width).scrollEnabled
-        if v.isScrollEnabled != scroll { v.isScrollEnabled = scroll }
-    }
-
-    private func measurement(_ v: UITextView, width: CGFloat, height: CGFloat? = nil) -> ComposerSizing.Result {
-        let count = text.utf8.count
-        // A full-screen editor fills the proposal. Long drafts lay out only visible lines.
-        let skip = mode == .expanded || (Self.fast && count > ComposerSizing.fastByteThreshold)
-        let fit = skip ? 0 : v.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
-        return ComposerSizing.measure(width: width, fitHeight: fit, lineHeight: v.font?.lineHeight ?? 20,
-                                      insetVertical: v.textContainerInset.top + v.textContainerInset.bottom,
-                                      utf8Count: count, fast: Self.fast, mode: mode, proposedHeight: height)
+        let width = ComposerSizing.resolveWidth(proposed: nil, currentBoundsWidth: v.bounds.width)
+        let line = v.font?.lineHeight ?? 20
+        let insetV = v.textContainerInset.top + v.textContainerInset.bottom
+        let fit = mode == .expanded || (Self.fast && text.utf8.count > ComposerSizing.fastByteThreshold)
+            ? 0
+            : v.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let res = ComposerSizing.measure(width: width, fitHeight: fit, lineHeight: line, insetVertical: insetV, utf8Count: text.utf8.count, fast: Self.fast, mode: mode)
+        guard let field = v as? ComposerUITextView else { return }
+        // Only unmeasured text always scrolls. For measured text the actual
+        // bounds decide, even when unfolding makes the whole draft fit again.
+        field.wantsScrollEnabled = fit == 0 && res.scrollEnabled
+        field.wholeHeight = fit; field.measuredWidth = width
+        if v.bounds.width > 1, res.scrollEnabled, !v.isScrollEnabled { v.isScrollEnabled = true }
+        // off again, or on in a field that got fewer lines than it has: once its new height is known
+        v.setNeedsLayout()
     }
 
     // BACKPLANE_UIKIT_FAST=0 (debug) restores the full measurement, for the A/B in results/ios/keys
@@ -254,11 +266,19 @@ struct UIKitField: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView v: UITextView, context: Context) -> CGSize? {
         let width = ComposerSizing.resolveWidth(proposed: proposal.width, currentBoundsWidth: v.bounds.width)
+        let line = v.font?.lineHeight ?? 20
+        let insetV = v.textContainerInset.top + v.textContainerInset.bottom
         #if DEBUG
         let t0 = CACurrentMediaTime()
         defer { if Stall.on { NSLog("Backplane field sizeThatFits %.1f ms bytes=%d fast=%@", (CACurrentMediaTime() - t0) * 1000, text.utf8.count, String(Self.fast)) } }
         #endif
-        let res = measurement(v, width: width, height: proposal.height)
+        // the least it can be: one line, whatever it holds (the page asks this at every pass, so nothing is laid out for it)
+        if let h = proposal.height, h <= line + insetV { return CGSize(width: width, height: ComposerSizing.room(h, lineHeight: line, insetVertical: insetV)) }
+        // Full-screen and long drafts only lay out visible text.
+        let fit = mode == .expanded || (Self.fast && text.utf8.count > ComposerSizing.fastByteThreshold)
+            ? 0
+            : v.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
+        let res = ComposerSizing.measure(width: width, fitHeight: fit, lineHeight: line, insetVertical: insetV, utf8Count: text.utf8.count, fast: Self.fast, mode: mode, proposedHeight: proposal.height)
         return CGSize(width: res.width, height: res.height)
     }
 

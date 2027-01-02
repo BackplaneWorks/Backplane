@@ -2507,7 +2507,8 @@ struct DataThreadView: View {
     private var barAtSide: Bool { barEdge != nil }
     /// The page draws its own head: none while typing on a screen held on its side, where the keyboard leaves about 300 pt to read in.
     private var ownBar: Bool { dense && !barAtSide && !(typing && deck?.landscape == true) }
-    private var ownTitle: Bool { barAtSide && !(typing && deck?.landscape == true) }
+    /// (an open Duo on its side keeps its title over the keyboard: one slim line of the 400 pt it has)
+    private var ownTitle: Bool { barAtSide && !(typing && deck?.landscape == true && deck?.wide != true) }
     private var designSession: DesignSession { deck?.session(id) ?? ownSession }
     /// The viewer: beside the conversation where there is room for both, else over it.
     private func viewerPressed() { if let deck, deck.wide { deck.togglePane(id) } else { openViewer = true } }
@@ -2831,14 +2832,27 @@ struct DataThreadView: View {
     // them. That took 0.9 MB of an iPhone's 1 MB main stack, and the app died as it opened a thread (the simulator gives 8 MB and hid it).
     // Simulator builds get the phone's 1 MB too (OTHER_LDFLAGS), and scripts/mobile/ios-stack-check.sh opens a thread at launch on it.
     private var threadContent: AnyView {
+        AnyView(ThreadStack {
+            threadHead.zIndex(1)
+            panelsAbove
+            threadChat
+            panelsBelow
+            VStack(spacing: 0) { activityLine; composer } // the line stays whole: the panels over it scroll when there is little room
+        })
+    }
+    private var threadHead: AnyView {
         AnyView(VStack(spacing: 0) {
             if ownBar { DuoBar(back: { dismiss() }) { threadTitle } tools: { threadTools } }
             else if ownTitle {
                 HStack(spacing: 8) { threadTitle.frame(maxWidth: .infinity, alignment: .leading); DataSandboxBadge(client: client, thread: id, state: thread?.state ?? ""); if client.streamer { StreamerBadge(compact: true) } }
                     .padding(.horizontal, 12).frame(minHeight: chrome.titleHeight).background(Kit.ground.ignoresSafeArea(edges: .top)).overlay(alignment: .bottom) { DLine() }
             }
-            if let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
+            if !typing, let m = thread?.mark { Text(dAway(Tr.ios_machine_on(machine: m.name), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 3).accessibilityIdentifier("data.thread.machine") }
             if findOpen { findBar }
+        })
+    }
+    private var panelsAbove: AnyView {
+        AnyView(ThreadPanels {
             if !typing { liveBanner }
             if !typing, let thread, client.has("browser") {
                 BrowserEntry(client: client, thread: thread).id(thread.id + client.usingKey)
@@ -2848,7 +2862,17 @@ struct DataThreadView: View {
                     .id("\(client.usingKey):\(bot.id)")
             }
             if !typing { DataPushBar(client: client, thread: id, entries: list) }
-            conversation
+        })
+    }
+    private var threadChat: AnyView {
+        AnyView(VStack(spacing: 0) { conversation }
+        #if DEBUG && targetEnvironment(simulator)
+        .accessibilityElement(children: .contain).accessibilityIdentifier("gate.chat")
+        #endif
+        )
+    }
+    private var panelsBelow: AnyView {
+        AnyView(ThreadPanels {
             if !id.contains("~") { DataNoProviderBanner(client: client) }
             if let review { DataReviewBar(bar: review, enabled: !reviewing) { press(review) } }
             if let order {
@@ -2857,7 +2881,7 @@ struct DataThreadView: View {
                     Task { defer { cancellingOrder = false }; do { try await client.cancelOrder(id); self.order = nil } catch { notice = error.localizedDescription } }
                 }).id(id)
             }
-            if let m = thread?.mark { Text(dAway(SidebarText.machineLine(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
+            if !typing, let m = thread?.mark { Text(dAway(SidebarText.machineLine(m.runs), m.away)).dmono(11).foregroundStyle(BackplaneDesign.faint).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 4).accessibilityIdentifier("data.thread.runs") }
             if let menu = currentMenu { CommandBar(menu: menu, selected: commandIndex, pick: pickCommand) }
             if !hintsDismissed && currentMenu?.mentions != false { DataMentionBar(client: client, text: text, selection: mentionSelection, thread: id, dismiss: { hintsDismissed = true }) { new, at, m in
                 text = new; client.setDraft(id, new)
@@ -2872,10 +2896,6 @@ struct DataThreadView: View {
             if box != nil || asked != nil {
                 DataSecretBox(client: client, thread: id, name0: box ?? asked?.name ?? "", asked: (box == nil || asked?.name == box) ? asked : nil) { box = nil }.id((box ?? "") + (asked?.name ?? ""))
             }
-            activityLine
-            composer
-                .fixedSize(horizontal: false, vertical: true)
-                .layoutPriority(1)
         })
     }
 
