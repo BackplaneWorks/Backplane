@@ -57,7 +57,9 @@ export interface WebAgentHome {
   refusalMessage: string;
 }
 
-export type EnterpriseReadFn = (op: string) => Promise<unknown>;
+export type EnterpriseReadOp = "orders.list" | "home.get";
+
+export type EnterpriseReadFn = (op: EnterpriseReadOp) => Promise<unknown>;
 
 const ZERO_DECIMAL_CURRENCIES = new Set(["JPY", "KRW", "VND", "CLP"]);
 
@@ -484,7 +486,8 @@ export function createEnterpriseTeamPanel(read: EnterpriseReadFn): EnterpriseTea
     body.textContent = "";
     body.append(el("div", "bp-settings-row-detail", t("team.loading", "Loading…")));
     try {
-      const raw = await read(opForTab(tab));
+      const op: EnterpriseReadOp = tab === "home" ? "home.get" : "orders.list";
+      const raw = await read(op);
       if (seq !== reqSeq) return;
       const ans = parseAreaAnswer(raw);
       if (isUnauthenticated(ans)) {

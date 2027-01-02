@@ -2125,6 +2125,7 @@ function mountApp(): void {
     onAccountsUsage: () => (hub.hasFeature("accounts.usage") ? (frame) => hub.rpc("accounts.usage", { frame }) : undefined),
     onAccountView: async (profile) => hub.rpc("account.view", { profile }),
     onAccountAct: async (params) => hub.rpc("account.act", params),
+    onEnterpriseRead: () => (hub.hasFeature("enterprise") ? (op) => hub.rpc("enterprise", { op }) : undefined),
     onSetLimit: async (key, value) => {
       await hub.rpc("limits.set", { key, value });
     },

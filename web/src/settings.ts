@@ -12,7 +12,7 @@ import { assetUrl } from "./asset-url";
 import { hubUpdatePoll, renderHubUpdate, type HubUpdate, type HubUpdateAct } from "./hub-update";
 import { machineToolsLine, machineToolsLines } from "./machines-tools";
 import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
-import { createEnterpriseTeamPanel, type EnterpriseTeamPanel } from "./enterprise-team";
+import { createEnterpriseTeamPanel, type EnterpriseReadFn, type EnterpriseTeamPanel } from "./enterprise-team";
 import type { NoProviderNotice } from "./provider-notice";
 import {
   BUDGET_PRESETS,
@@ -276,7 +276,7 @@ export interface SettingsCallbacks {
   onNotifyAct?: (action: string, value: string, fields?: Record<string, string>) => Promise<void>;
   onPushTest?: (force: boolean) => Promise<unknown>;
   /** Read-only Enterprise area tabs (`enterprise` RPC with `{ op }`), when hub advertises `enterprise`. */
-  onEnterpriseRead?: () => ((op: string) => Promise<unknown>) | undefined;
+  onEnterpriseRead?: () => EnterpriseReadFn | undefined;
 }
 
 /** A model text in the page's language. */

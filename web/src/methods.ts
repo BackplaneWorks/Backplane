@@ -195,6 +195,8 @@ export type Judged =
   | ["browser", { op: "toolbar"; command: "tabs"; selectId: string }]
   | ["browser", { op: "toolbar"; command: "tabs"; closeId: string }]
   | ["composer.run", { text: string }]
+  | ["enterprise", { op: "orders.list" }]
+  | ["enterprise", { op: "home.get" }]
   | ["kicad.blood.install", { consent: true; version: string }]
   | ["sexcrandr.pane", { action: "status" | "poll" | "revision" | "frame" | "start" | "cancel" | "live" | "input" | "png" }]
   | ["thread.pick", { action: "interaction" | "effort" | "speed" | "runtime" }];
