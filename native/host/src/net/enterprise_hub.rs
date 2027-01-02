@@ -101,6 +101,7 @@ struct State {
     autolink: super::enterprise_autolink::AutolinkState,
     last_refresh_at_ms: u64,
     refresh_in_flight: bool,
+    loading_vms: bool,
     note: String,
     err: String,
     /// `/v1/me`'s `userId`: a Cloud Hub made here is assigned to it (net/enterprise_create.rs)
@@ -137,6 +138,8 @@ impl State {
 
     fn replace_login(&mut self) -> u64 {
         self.login_gen += 1;
+        self.refresh_in_flight = false;
+        self.loading_vms = false;
         if let Some(tx) = self.login.take().and_then(|l| l.cancel_tx) { let _ = tx.send(()); }
         self.login_gen
     }
@@ -224,6 +227,7 @@ impl Shared {
             "bridges": bridges_json,
             "note": g.note,
             "err": g.err,
+            "loadingVms": g.loading_vms,
             "canCreateHub": g.may_create,
             "cloudProgress": cloud_progress,
         });
@@ -413,6 +417,21 @@ pub(crate) async fn sync_after_signin_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
         {
             let mut g = sh.st.lock().unwrap();
             g.replace_login();
+            // The next profile belongs to a new session, even at the same URL.
+            g.email.clear();
+            g.tenant_name.clear();
+            g.role.clear();
+            g.vms.clear();
+            g.selected_vm = None;
+            g.vm_grants.clear();
+            g.vault_secrets.clear();
+            g.me_user_id.clear();
+            g.may_create = false;
+            g.create_error.clear();
+            g.onboard_started_ms = 0;
+            g.last_refresh_at_ms = 0;
+            g.loading_vms = !copy::on();
+            g.note.clear();
             g.signed_in = true;
             g.url = url;
             g.policy = pol.summary_json();
@@ -422,7 +441,10 @@ pub(crate) async fn sync_after_signin_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
                 .unwrap_or_default();
             g.err.clear();
         }
+        // A successful refresh pushes credentials to connected VM bridges.
+        stop_all_bridges(sh).await;
         sh.publish(hub).await;
+        refresh_soon_with(hub, sh);
         if !copy::on()
             && super::enterprise_autolink::enabled_for(sh)
             && pol.check_capability(crate::enterprise::policy::Capability::MachinesPair).is_ok()
@@ -440,6 +462,7 @@ pub(crate) async fn sync_before_signout_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
     {
         let mut g = sh.st.lock().unwrap();
         g.signed_in = false;
+        g.loading_vms = false;
         g.email.clear();
         g.tenant_name.clear();
         g.role.clear();
@@ -475,7 +498,7 @@ pub(crate) fn refresh_soon_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
         return;
     }
     let now = now_ms();
-    {
+    let generation = {
         let mut g = sh.st.lock().unwrap();
         if !g.signed_in || g.refresh_in_flight {
             return;
@@ -487,13 +510,18 @@ pub(crate) fn refresh_soon_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
         }
         g.refresh_in_flight = true;
         g.last_refresh_at_ms = now;
-    }
+        g.login_gen
+    };
     let hub = hub.clone();
     let sh = sh.clone();
     tokio::spawn(async move {
-        let _ = refresh_account(&hub, &sh).await;
+        if sh.st.lock().unwrap().login_gen != generation { return }
+        let result = refresh_account(&hub, &sh).await;
         {
             let mut g = sh.st.lock().unwrap();
+            if g.login_gen != generation { return }
+            if let Err(e) = result { g.err = e; }
+            g.loading_vms = false;
             g.refresh_in_flight = false;
             g.last_refresh_at_ms = now_ms();
         }
@@ -1033,6 +1061,7 @@ async fn refresh_from_profile(
 }
 
 async fn refresh_account(hub: &Arc<Hub>, sh: &Arc<Shared>) -> Result<(), String> {
+    let generation = sh.st.lock().unwrap().login_gen;
     let Some((url, token)) = read_credentials(&hub.cfg.home)? else {
         crate::enterprise::policy::clear(&hub.cfg.home);
         {
@@ -1048,8 +1077,10 @@ async fn refresh_account(hub: &Arc<Hub>, sh: &Arc<Shared>) -> Result<(), String>
         crate::enterprise::policy::publish_to_hub(hub).await;
         return Ok(());
     };
-    let generation = sh.st.lock().unwrap().login_gen;
-    let res = refresh_account_with(&hub.cfg.home, &url, &token, sh).await;
+    let res = match api_call("GET", &format!("{url}/v1/me"), Some(&token), None).await {
+        Ok(profile) => refresh_from_profile(&hub.cfg.home, &url, &token, sh, generation, profile).await,
+        Err(e) => Err(e),
+    };
     crate::enterprise::policy::publish_to_hub(hub).await;
     if !sh.st.lock().unwrap().finish_refresh(generation, res)? { return Ok(()) }
     let h = hub.clone();
@@ -2387,11 +2418,11 @@ pub fn view_of(info: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Whether an Enterprise browser sign-in is in flight: phones poll `machines.page`
+/// While signing in or loading the initial VM profile, phones poll `machines.page`
 /// every 2 s while `busy` is true so sign-in completion refreshes live.
 pub fn busy(info: &Value) -> bool {
     let v = view_of(info);
-    v["signedIn"] != true
+    v["loadingVms"] == true || v["signedIn"] != true
         && v["login"]["url"]
             .as_str()
             .is_some_and(|u| !u.trim().is_empty())
@@ -2613,6 +2644,14 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         })
         .collect();
 
+    if v["loadingVms"] == true {
+        r.push(row("Cloud VMs", "Checking Cloud VM access…", vec![]));
+        return r;
+    }
+    if visible_vms.is_empty() && v["err"].as_str().is_some_and(|e| !e.is_empty()) && v["canCreateHub"] != true {
+        r.push(row("Cloud VMs", "Could not check Cloud VM access. Refresh to try again.", vec![]));
+        return r;
+    }
     if visible_vms.is_empty() {
         r.push(row(
             "Cloud VMs",
@@ -2909,6 +2948,48 @@ mod tests {
         assert_eq!(g.err, "new attempt");
         assert!(g.finish_login(next, || Ok(())));
         assert!(g.err.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rpc_signin_loads_vm_controls_and_forgets_the_previous_account() {
+        let th = test_hub("vm-signin").await;
+        let sh = Arc::new(Shared::default());
+        let routes = Arc::new(Mutex::new(vec![
+            ("*GET".into(), "/v1/policy".into(), 404, json!({})),
+            ("*GET".into(), "/v1/vms".into(), 200, json!([])),
+        ]));
+        let url = spawn_mock_enterprise(routes.clone()).await;
+        for (role, permissions) in [
+            ("org_admin", json!(["vm_use", "vm_manage"])),
+            ("engineer", json!(["vm_use"])),
+        ] {
+            let profile = json!({"role": role, "userId": rand_uuid(), "permissions": permissions});
+            routes.lock().unwrap().push(("GET".into(), "/v1/me".into(), 200, profile));
+            write_credentials(&th.cfg.home, &url, &format!("bpe_u_test_{role}")).unwrap();
+            sync_after_signin_with(&th.hub, &sh).await;
+            let initial = th.info_now();
+            assert_eq!(view_of(&initial)["vms"], json!([]));
+            assert!(busy(&initial));
+            let cloud = |info: &Value| rows(info, &|_| String::new()).into_iter()
+                .find(|r| r["label"] == "Cloud VMs").unwrap();
+            assert_eq!(cloud(&initial)["buttons"], json!([]));
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while busy(&th.info_now()) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.expect("initial profile refresh");
+            let info = th.info_now();
+            assert_eq!(view_of(&info)["role"], role);
+            let row = cloud(&info);
+            let create = row["buttons"].as_array().unwrap().iter()
+                .any(|b| b["action"] == "enterprise-vm-create" && b["on"] == true);
+            assert_eq!(create, role == "org_admin", "{row}");
+            if role == "org_admin" {
+                sh.st.lock().unwrap().vms.push(VmSummary { id: rand_uuid(), ..Default::default() });
+                sh.publish(&th.hub).await;
+                assert_eq!(view_of(&th.info_now())["vms"].as_array().unwrap().len(), 1);
+            }
+        }
     }
 
     #[tokio::test]
