@@ -71,7 +71,8 @@ A key that has to be a file is written to the job's temp directory, readable by 
 - **Android** (`bp-android-release`): a Linux host with the Android SDK, a systemd user unit with lingering on.
 - **Windows** (`bp-win-release`): an automatic service with Visual Studio Build Tools, the Windows SDK (`fxc.exe`), Python 3, and Rust and sccache directories of its own
   (`scripts/winvm/release-runner-setup.ps1`, which also closes the folder to every other account of the machine: a CI runner may live there too). The cloud VM `bp-winbuild-release` ([winbuild-vm.md](winbuild-vm.md)) can build a tag's or a dry run's package
-  instead, on more cores, when `RELEASE_WIN_RUNNER` names it. It costs money while it runs, so it is off between releases: `scripts/release-dispatch.sh` (dispatch, watch) starts it,
+  instead, on more cores, when `RELEASE_WIN_RUNNER` names it: the whole job takes about 13 minutes when only our own programs changed and 18 from nothing (January 2027), some 47
+  on `bp-win-release` before. Nothing else may build there meanwhile: one hub build beside it made that 13 into 16.5. It costs money while it runs, so it is off between releases: `scripts/release-dispatch.sh` (dispatch, watch) starts it,
   `scripts/winvm/winvm-watch.sh` on the workstation does so within 10 minutes for a tag nobody watches, and it stops by itself once free. Without either, delete the
   variable: the job then takes `bp-win-release`. It has no `nightly` role, and a nightly's Windows job always takes `bp-win-release`.
   `gh workflow run release.yml -f platforms=windows-x64` is a dry run of this package alone.
