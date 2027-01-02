@@ -285,7 +285,7 @@ impl Bots {
             let subj = { let s = gs(p, "subject"); if s.is_empty() { subject(false, &n, &o, &addr) } else { s.to_string() } };
             Conv { id: cid.clone(), subject: subj, kind: super::conv_mail_kind(&cid, "thread"), parts: vec![o.from.clone(), addr.clone()], project, tags: vec![], made: now, last: now, n: 0 }
         } else { old };
-        let mail = Hdr { id: msg.clone(), conv: cid, from: "person".into(), to: addr, kind: "thread".into(), r#ref: String::new(), want: super::want("thread", gs(p, "want"), &super::flags(&o, text)), head: super::head(text), size: super::bytes(text), at: now };
+        let mail = Hdr { id: msg.clone(), conv: cid.into(), from: "person".into(), to: addr.into(), kind: "thread".into(), r#ref: Default::default(), want: super::want("thread", gs(p, "want"), &super::flags(&o, text)).into(), head: super::head(text), size: super::bytes(text), at: now };
         let body = Body { conv, mail, text: text.into() };
         if !is_bot && !already { if let Err(e) = self.inbox_deliver_raw(&thread, &msg, text, None).await { return vec![err(id, &format!("could not deliver the message: {e}"))] } }
         let tx = self.tx_lock().await;
@@ -446,11 +446,11 @@ mod tests {
             let head = if i % 83 == 0 { format!("Gerber check passed for {i}") } else { format!("Status update {i}") };
             w.mail.mails.insert(cid.clone(), vec![Hdr {
                 id: format!("m{i:05}"),
-                conv: cid,
+                conv: cid.into(),
                 from: "person".into(),
-                to: format!("bot:{bot}"),
+                to: format!("bot:{bot}").into(),
                 kind: "thread".into(),
-                r#ref: String::new(),
+                r#ref: Default::default(),
                 want: "fyi".into(),
                 head,
                 size: 42,

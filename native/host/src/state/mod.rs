@@ -44,6 +44,8 @@ pub mod botplace;
 pub mod pebble;
 // the digest-skipped families (UberOp, wakes, locks, TurnUsage, deploys, todos by tools/person/agent, Reminded): the state lane's
 pub mod fam;
+/// a string many records hold, kept once
+pub mod share;
 /// a thread's status word and the sidebar's visibility rule (D11)
 pub mod visible;
 
@@ -1408,6 +1410,12 @@ impl State {
             self.threads.insert(id.to_string(), t);
         }
         self.threads.get_mut(id).unwrap()
+    }
+    /// The settings in full tree nodes. Read one key at a time and then trimmed, the nodes were half empty: a draw that reads settings touched twice the
+    /// pages. The same keys and values, so nothing folded from or saved after it differs.
+    pub(crate) fn pack_settings(&mut self) {
+        let m: &mut std::collections::BTreeMap<String, String> = &mut self.settings;
+        *m = std::mem::take(m).into_iter().collect();
     }
     /// Startup trims lean settings after replay or checkpoint restore. Keep
     /// the working sets and their thread bits consistent with those removals.
@@ -3534,6 +3542,17 @@ mod tests {
         assert_eq!(s.proj_sidebar_rev("p2"), p2_0);
     }
 
+    #[test]
+    fn packed_settings_are_the_same_settings() {
+        let mut st = State::default();
+        for i in 0..5_000u32 { st.settings.insert(format!("k.{}", i.wrapping_mul(2_654_435_761)), i.to_string()); }
+        for i in 0..2_500u32 { st.settings.remove(&format!("k.{}", i.wrapping_mul(2_654_435_761))); }
+        let before = serde_json::to_string(&st).unwrap();
+        st.pack_settings();
+        assert_eq!(serde_json::to_string(&st).unwrap(), before);
+        st.settings.insert("k.new".into(), "1".into());
+        assert_eq!((st.settings.len(), st.settings.get("k.new").map(String::as_str)), (2_501, Some("1")));
+    }
     #[test]
     fn trim_cold_run_settings_handles_timestamp_mail_run_ids() {
         use serde_json::json;

@@ -1358,10 +1358,10 @@ mod threads_json_tests {
     #[test]
     fn threads_json_lock_snap_and_finalize_parity() {
         let mut w = World::default();
-        w.threads.insert("p".into(), T { project: "proj1".into(), model: "opus".into(), ..Default::default() });
-        w.threads.insert("c1".into(), T { project: "proj1".into(), model: "sonnet-override".into(), ..Default::default() });
-        w.threads.insert("c2".into(), T { project: "proj1".into(), model: "haiku".into(), ..Default::default() });
-        w.threads.insert("c3".into(), T { project: "proj1".into(), model: "opus".into(), ..Default::default() });
+        w.threads.insert("p".into(), T { project: "proj1".into(), model: "opus".into(), ..Default::default() }.into());
+        w.threads.insert("c1".into(), T { project: "proj1".into(), model: "sonnet-override".into(), ..Default::default() }.into());
+        w.threads.insert("c2".into(), T { project: "proj1".into(), model: "haiku".into(), ..Default::default() }.into());
+        w.threads.insert("c3".into(), T { project: "proj1".into(), model: "opus".into(), ..Default::default() }.into());
         w.parents.insert("c1".into(), "p".into());
         w.parents.insert("c2".into(), "p".into());
         w.parent_overrides.insert("c2".into(), String::new()); // detached
@@ -1397,7 +1397,7 @@ mod threads_json_tests {
         for i in 0..n {
             let id = format!("t1700000000-{i}");
             let proj = format!("p{}", i % 109);
-            w.threads.insert(id.clone(), T { project: proj.clone(), model: "claude-opus-4-6".into(), ..Default::default() });
+            w.threads.insert(id.clone(), T { project: proj.clone(), model: "claude-opus-4-6".into(), ..Default::default() }.into());
             if i % 10 == 0 && i >= 109 {
                 w.parents.insert(id.clone(), format!("t1700000000-{}", i - 109));
             }

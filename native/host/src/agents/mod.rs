@@ -869,7 +869,7 @@ impl Agents {
                 let mut out = vec![json!({"$":"WorkSet","thread":th,"kind":"bg","rows":"","at":now})]; let k = given::key(th);
                 if !t.archived && !t.deleted { let v = given::plus(&w.setting(&k), hub_id("l", now, self.seq()), bg::lost_text(&rows, "restart")); out.push(set(k, v, now)) } out
             };
-            let mut ths: Vec<(&String, &world::T)> = w.threads.iter().filter(|(_, t)| t.turn == "running").collect(); ths.sort_by(|a, b| a.0.cmp(b.0));
+            let mut ths: Vec<(&String, &world::T)> = w.threads.iter().filter(|(_, t)| t.turn == "running").map(|(th, t)| (th, &**t)).collect(); ths.sort_by(|a, b| a.0.cmp(b.0));
             for (th, t) in ths {
                 if !told.contains(th) { ev.push(json!({"$":"ActivityLogged","thread":th,"act":hub_id("r", now, self.seq()),"tone":"error","kind":"restart","summary":rules::restart_cut(&zone, now),"at":now})) }
                 ev.push(json!({"$":"TurnChanged","thread":th,"state":"interrupted","at":now})); cut_threads.push(th.clone());

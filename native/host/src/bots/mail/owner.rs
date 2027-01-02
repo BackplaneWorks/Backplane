@@ -145,7 +145,7 @@ impl World {
     /// Owner.import.mail / .conv: the ticket's mail and conversation as this machine names things (the owner is this machine's uberbot)
     fn import_mail(&self, m: &Hdr, origin: &str, id: &str, conv: &str) -> Hdr {
         let launchlike = ["thread", "launch", "work", "lock"].contains(&m.kind.as_str());
-        Hdr { id: id.into(), conv: conv.into(), from: self.source_addr(origin, &m.from), to: addr(self), kind: m.kind.clone(), r#ref: if launchlike { self.source_id(origin, &m.r#ref) } else { m.r#ref.clone() },
+        Hdr { id: id.into(), conv: conv.into(), from: self.source_addr(origin, &m.from).into(), to: addr(self).into(), kind: m.kind.clone(), r#ref: if launchlike { self.source_id(origin, &m.r#ref).into() } else { m.r#ref.clone() },
             want: m.want.clone(), head: m.head.clone(), size: m.size, at: m.at }
     }
     fn import_conv(&self, c: &Conv, origin: &str, conv: &str, oldowner: &str) -> Conv {
@@ -238,7 +238,7 @@ impl Bots {
                 if conv.is_empty() || id.is_empty() { return RawSnap::Drop }
                 let Some(hdr) = w.mail.headers(conv).iter().find(|h| h.id == id) else { return RawSnap::Keep };
                 if hdr.kind == "launch" || super::done::triage_end_thread_of_id(id).is_some() { return RawSnap::Keep }
-                RawSnap::Check { hdr_to: hdr.to.clone() }
+                RawSnap::Check { hdr_to: hdr.to.to_string() }
             }).collect();
             (ub_on, me, uid, lease_raw, bots, live_convs, w.settings.clone(), snaps)
         };

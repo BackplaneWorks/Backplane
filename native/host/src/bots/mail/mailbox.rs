@@ -75,10 +75,10 @@ impl Box {
         if self.has(&m.id) { return }
         let old = self.conv(&m.conv); let missing = old.id.is_empty();
         let parts = if missing { parts_add(parts_add(old.parts.clone(), &m.from), &m.to) } else { old.parts.clone() };
-        let c = Conv { id: m.conv.clone(), subject: if missing { m.head.clone() } else { old.subject.clone() }, kind: if missing { super::conv_mail_kind(&m.conv, &m.kind) } else { old.kind.clone() },
+        let c = Conv { id: m.conv.to_string(), subject: if missing { m.head.clone() } else { old.subject.clone() }, kind: if missing { super::conv_mail_kind(&m.conv, &m.kind) } else { old.kind.clone() },
             parts, project: old.project.clone(), tags: old.tags.clone(), made: if missing { m.at } else { old.made }, last: m.at.max(old.last), n: old.n + 1 };
         self.conv_put(c.clone());
-        let hs = self.mails.entry(m.conv.clone()).or_default();
+        let hs = self.mails.entry(m.conv.to_string()).or_default();
         match hs.first() { None => hs.push(m.clone()), Some(h) => if m.at >= h.at { hs.insert(0, m.clone()) } else { hs.insert(1, m.clone()) } } // Headers.add: a mail not newer than the head goes second
         self.ids.insert(m.id.clone());
         for p in &c.parts { if let Some(bot) = p.strip_prefix("bot:") { if *p != m.from { let o = self.mark_of(bot, &c.id); self.mark(Mark { bot: bot.into(), conv: c.id.clone(), status: "unread".into(), seen: o.seen, until: 0, tags: o.tags }) } } }
@@ -95,7 +95,7 @@ impl Box {
             self.conv_set(&cid, room, "room", parts, "", vec![], at);
         }
         let s = self.sender(from);
-        self.mail(Hdr { id: id.into(), conv: cid.clone(), from: s, to: cid, kind: "room".into(), r#ref: room.into(), want: "fyi".into(), head: head(text), size: text.chars().count() as u64, at });
+        self.mail(Hdr { id: id.into(), conv: (&cid).into(), from: s.into(), to: cid.into(), kind: "room".into(), r#ref: room.into(), want: "fyi".into(), head: head(text), size: text.chars().count() as u64, at });
     }
     /// RoomSet: the room's conversation
     pub fn room_set(&mut self, id: &str, name: &str, members: &str, at: u64) { self.conv_set(&format!("room:{id}"), name, "room", room_parts(&lines_of(members)), "", vec![], at) }
@@ -103,7 +103,9 @@ impl Box {
     /// Box.due: the marks snoozed until no later than `now`, oldest wake first
     pub fn due(&self, now: u64) -> Vec<Mark> { let mut v: Vec<Mark> = self.marks.values().filter(|m| m.status == "snoozed" && m.until > 0 && m.until <= now).cloned().collect(); v.sort_by(|a, b| a.until.cmp(&b.until).then_with(|| a.conv.cmp(&b.conv)).then_with(|| a.bot.cmp(&b.bot))); v }
     // ---- runs (Box.run_*, Box.charter, Box.decision) ----
+    /// After a checkpoint is read: its lists doubled as they were read, and most conversations never get another mail.
     pub fn rebuild_indexes(&mut self) {
+        for hs in self.mails.values_mut() { hs.shrink_to_fit() }
         self.bound_mails.clear();
         self.bound_mails.reserve(self.runs.len());
         self.recent_runs_by_bot.clear();
@@ -217,3 +219,21 @@ impl Box {
 }
 /// Charter.default
 pub const CHARTER_DEFAULT: &str = "may: file, tag, snooze, answer status questions, relaunch a failed launched thread once\nescalate: everything else to the bot; money, external or irreversible actions to the person.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// A checkpoint an older build wrote reads, and is written back, letter for letter (the shared fields are plain strings in it), and the lists keep no spare room.
+    #[test] fn a_saved_box_reads_and_writes_the_same_and_its_lists_are_packed() {
+        let hdr = |i: u64| serde_json::json!({"id":format!("m{i}"),"conv":"pair:a","from":"person","to":"bot:b","kind":"note","ref":"","want":if i % 2 == 0 { "act" } else { "fyi" },"head":format!("h \"{i}\" ü"),"size":i,"at":100 - i});
+        let saved = serde_json::json!({"runs":{},"active":{},"live_counts":{},"charters":{},"decisions":{},"convs":{},"mails":{"pair:a":(0..21).map(hdr).collect::<Vec<_>>()},"ids":[],"marks":{},"names":{}});
+        let mut b: Box = serde_json::from_str(&saved.to_string()).unwrap();
+        assert!(b.mails["pair:a"].capacity() > 21, "read one at a time, the list doubled past its length");
+        b.rebuild_indexes();
+        assert_eq!(b.mails["pair:a"].capacity(), 21);
+        assert_eq!(serde_json::to_value(&b).unwrap(), saved);
+        // a mail folded after that goes first, as ever
+        b.mail(Hdr { id: "new".into(), conv: "pair:a".into(), from: "bot:b".into(), to: "person".into(), want: "fyi".into(), at: 500, ..Default::default() });
+        assert_eq!((b.headers("pair:a").len(), b.newest("pair:a").id.as_str()), (22, "new"));
+    }
+}

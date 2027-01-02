@@ -19,7 +19,7 @@ pub mod run;
 pub mod tools;
 pub mod store;
 
-
+use crate::state::share::Shared;
 use serde_json::{json, Value};
 
 /// ML.Origin: who a mail is from, what kind of source, and its reference
@@ -31,7 +31,7 @@ impl Origin { pub fn new(from: &str, kind: &str, r: &str) -> Origin { Origin { f
 pub struct Conv { pub id: String, pub subject: String, pub kind: String, pub parts: Vec<String>, pub project: String, pub tags: Vec<String>, pub made: u64, pub last: u64, pub n: u64 }
 /// ML.Mail: a mail's header
 #[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
-pub struct Hdr { pub id: String, pub conv: String, pub from: String, pub to: String, pub kind: String, pub r#ref: String, pub want: String, pub head: String, pub size: u64, pub at: u64 }
+pub struct Hdr { pub id: String, pub conv: Shared, pub from: Shared, pub to: Shared, pub kind: Shared, pub r#ref: Shared, pub want: Shared, pub head: String, pub size: u64, pub at: u64 }
 /// MB.Body
 #[derive(Clone, Debug, PartialEq)]
 pub struct Body { pub conv: Conv, pub mail: Hdr, pub text: String }
@@ -156,7 +156,7 @@ pub fn body_parse(line: &str) -> Option<Body> {
     if jnat(&v, "v")? != 1 { return None }
     let (cj, mj) = (v.get("conv")?, v.get("mail")?);
     let conv = Conv { id: jstr(cj, "id")?, subject: jstr(cj, "subject")?, kind: jstr(cj, "kind")?, parts: jlist(cj, "parts")?, project: jstr(cj, "project")?, tags: jlist(cj, "tags")?, made: jnat(cj, "made")?, last: jnat(cj, "last")?, n: jnat(cj, "n")? };
-    let mail = Hdr { id: jstr(mj, "id")?, conv: jstr(mj, "conv")?, from: jstr(mj, "from")?, to: jstr(mj, "to")?, kind: jstr(mj, "kind")?, r#ref: jstr(mj, "ref")?, want: jstr(mj, "want")?, head: jstr(mj, "head")?, size: jnat(mj, "size")?, at: jnat(mj, "at")? };
+    let mail = Hdr { id: jstr(mj, "id")?, conv: jstr(mj, "conv")?.into(), from: jstr(mj, "from")?.into(), to: jstr(mj, "to")?.into(), kind: jstr(mj, "kind")?.into(), r#ref: jstr(mj, "ref")?.into(), want: jstr(mj, "want")?.into(), head: jstr(mj, "head")?, size: jnat(mj, "size")?, at: jnat(mj, "at")? };
     if conv.id.is_empty() || mail.id.is_empty() || !(mail.want == "fyi" || mail.want == "act") || conv.id != mail.conv { return None }
     Some(Body { conv, mail, text: jstr(&v, "text")? })
 }
