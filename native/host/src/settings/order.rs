@@ -498,7 +498,8 @@ fn keep(home: &Path, r: &Rec, status: &str) -> std::io::Result<()> {
     let d = home.join("orders"); std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&d)?; std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))?;
     let (f, tmp) = (d.join(format!("{}.json", r.id)), d.join(format!(".{}.tmp", r.id)));
     let _ = std::fs::remove_file(&tmp);
-    let mut body = json!({"ledger":r.ledger,"id":r.id,"token":r.token,"thread":r.thread,"server":r.server,"status":status,"boards":r.boards});
+    let mut body = json!({"id":r.id,"token":r.token,"thread":r.thread,"server":r.server,"status":status,"boards":r.boards});
+    if !r.ledger.is_null() { body["ledger"] = r.ledger.clone(); }
     if !r.fingerprint.is_empty() { body["fingerprint"] = json!(r.fingerprint); }
     if !r.ask.is_empty() { body["ask"] = json!(r.ask); }
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?.write_all(body.to_string().as_bytes())?;
@@ -666,7 +667,7 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let mut detail = ask_detail(&dir, &m, &files, &server, &says);
     let account = crate::enterprise::buy_it::account(&ag.hub.cfg.home);
     if !account.is_null() {
-        detail.push_str(&format!("\nAlso share the files, price and tracking with Enterprise ({}) for approval before checkout.", sv(&account, "org")));
+        detail.push_str(&format!("\nAlso share the files, price and tracking with Enterprise ({}) for approval before checkout. Enterprise accepts up to 200 files, 5 MB each and 5.8 MB combined.", sv(&account, "org")));
     }
     let open: Vec<String> = ag.world().await.asks.keys().cloned().collect();
     let asked = Asked { account, thread: thread.into(), cwd: root, dir, files, manifest, sums, server, fingerprint: fp }; let _ = asked_keep(&ag.hub.cfg.home, &ask, &asked);
@@ -797,23 +798,36 @@ async fn progress(ag: &Arc<Agents>, r: &Rec, st: &str, tracking: &str) {
 #[cfg(not(test))] const TICK: Duration = Duration::from_secs(3);
 #[cfg(test)] fn pace(_: Duration) -> Duration { TICK }
 #[cfg(not(test))] fn pace(d: Duration) -> Duration { d }
-/// A failed sync keeps the previous durable stage, so resume retries even a final delivery.
-async fn sync_order(home: &Path, r: &mut Rec, q: &Value) -> bool {
-    if r.ledger.is_null() { return true }
-    PAY.write().unwrap().remove(&r.id);
+fn queue_order(r: &mut Rec, q: &Value) {
+    if r.ledger.is_null() { return }
     let st = state(q);
     let stage = match st.as_str() {
         "ready" | "quoted" if payable(q) => "quoted",
         "paid" | "placed" | "shipped" | "delivered" | "refunded" => st.as_str(),
-        _ => return true,
+        "expired" | "failed" | "gone" if r.ledger["terms"].is_object() => st.as_str(),
+        _ => return,
     };
-    match crate::enterprise::buy_it::sync(home, &mut r.ledger, &r.id, q, stage).await {
-        Some(allowed) => {
+    crate::enterprise::buy_it::enqueue(&mut r.ledger, &r.id, q, stage);
+}
+
+fn pending_sync(r: &Rec) -> bool { r.ledger["pending"].get(0).is_some() }
+
+async fn sync_order(ag: &Arc<Agents>, r: &mut Rec, st: &str) {
+    if !pending_sync(r) { return }
+    PAY.write().unwrap().remove(&r.id);
+    let home = &ag.hub.cfg.home;
+    let _ = keep(home, r, st);
+    match crate::enterprise::buy_it::flush(home, &mut r.ledger).await {
+        Ok(allowed) => {
+            r.ledger["error"] = Value::Null;
             if allowed { PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); }
-            true
         }
-        None => false,
+        Err(reason) => {
+            if r.ledger["error"] != reason { say(ag, &r.thread, "info", reason).await; }
+            r.ledger["error"] = json!(reason);
+        }
     }
+    let _ = keep(home, r, st);
 }
 
 /// Od.watch: one look every minute while unpaid, every ten after; a change is said once in the buy thread and kept in the record.
@@ -822,16 +836,22 @@ async fn watch(ag: Arc<Agents>, mut r: Rec, mut last: String) {
     for _ in 0..9000 {
         tokio::time::sleep(pace(every(&last))).await;
         if !buy_active(&ag, &r.thread).await { return }
+        if done(&last) {
+            sync_order(&ag, &mut r, &last).await;
+            if !pending_sync(&r) { return }
+            continue
+        }
         let q = get(&home, &r).await; let st = state(&q);
-        if st.is_empty() { continue } // no answer: the server may be away; ask again
+        if st.is_empty() { sync_order(&ag, &mut r, &last).await; continue } // no answer: the server may be away; ask again
         if !buy_active(&ag, &r.thread).await { return }
         let had_link = pay_link(&r.id).is_some();
-        if !sync_order(&home, &mut r, &q).await { continue }
-        if had_link != pay_link(&r.id).is_some() { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await; }
+        queue_order(&mut r, &q);
         // the card first, then the step's message: whoever reads the message finds the card already at that step
         if st != last && counts_order(&last, &st, r.boards) { crate::settings::telemetry_usage::bump(crate::settings::telemetry_usage::BOARDS_ORDERED, 1) }
         if st != last { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await; progress(&ag, &r, &st, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &st); last = st.clone(); }
-        if done(&st) { return }
+        sync_order(&ag, &mut r, &last).await;
+        if had_link != pay_link(&r.id).is_some() { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await; }
+        if done(&st) && !pending_sync(&r) { return }
     }
 }
 /// Od.quoted: post it, keep it for the card, tell the agent, and follow it.
@@ -839,8 +859,9 @@ async fn quoted(ag: &Arc<Agents>, mut r: Rec, q: Value) {
     if !buy_active(ag, &r.thread).await { return }
     if sv(&q, "status").is_empty() { return wake(ag, &r.thread, &format!("The quote could not be worked out: {}.", q["error"].as_str().unwrap_or("no answer from the order server"))).await }
     if !r.ledger.is_null() && payable(&q) {
-        let sent = sync_order(&ag.hub.cfg.home, &mut r, &q).await;
-        say(ag, &r.thread, "info", if sent { "Enterprise approval is required before checkout." } else { "Waiting for Enterprise to receive this quote. Backplane will retry." }).await;
+        queue_order(&mut r, &q);
+        sync_order(ag, &mut r, "quoting").await;
+        if !pending_sync(&r) { say(ag, &r.thread, "info", "Enterprise approval is required before checkout.").await; }
     }
     let md = quote_md(&q); let choosing = !stock_choices(&q).is_empty();
     // what is short is its own message: the quote the choice makes comes after it
@@ -987,7 +1008,10 @@ pub fn resume(ag: Arc<Agents>) {
         cut_off(&ag).await;
         for (mut r, st) in records(&home) {
             if r.ledger.is_null() { PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); }
-            if done(&st) { continue }
+            if done(&st) {
+                if pending_sync(&r) { tokio::spawn(watch(ag.clone(), r, st)); }
+                continue
+            }
             if st == CHOOSING { // its question is still open and it is followed once answered; one answered as the hub stopped (the thread still waits) goes on
                 if ag.hub.setting(&format!("order.wait.{}", r.thread)).await.unwrap_or_default().is_empty() { continue }
                 tokio::spawn(poll(ag.clone(), r)); continue
@@ -996,10 +1020,11 @@ pub fn resume(ag: Arc<Agents>) {
             // its card is filled from a first look whatever its state (one missed stays on Details while its reply has Buy now), and a step it took
             // while the hub was away is said now, not a watch's pause later (paid, placed or shipped could otherwise wait ten minutes for its message)
             let q = get(&home, &r).await; let now = state(&q);
-            if !sync_order(&home, &mut r, &q).await { tokio::spawn(watch(ag.clone(), r, st)); continue }
+            queue_order(&mut r, &q);
             if !now.is_empty() { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await }
             let st = if now.is_empty() || now == st { st } else { progress(&ag, &r, &now, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &now); now };
-            if done(&st) { continue }
+            sync_order(&ag, &mut r, &st).await;
+            if done(&st) && !pending_sync(&r) { continue }
             tokio::spawn(watch(ag.clone(), r, st));
         }
     });
@@ -1037,7 +1062,8 @@ async fn notes(hub: &Arc<crate::hub::Hub>, p: &Value) -> Result<Value, String> {
     let mut r = r;
     if !r.ledger.is_null() {
         let q = get(&home, &r).await;
-        if !payable(&q) || !sync_order(&home, &mut r, &q).await || pay_link(&r.id).is_none() {
+        queue_order(&mut r, &q);
+        if !payable(&q) || !crate::enterprise::buy_it::flush(&home, &mut r.ledger).await.map_err(str::to_owned)? {
             return Err("Enterprise must confirm approval before checkout.".into());
         }
     }
@@ -1231,6 +1257,29 @@ mod tests {
         crate::plat::fs::symlink("/etc/passwd", r.join("mfg/1/b.zip")).unwrap(); assert!(sendable(&r, "mfg/1").is_none(), "a folder holding a link is refused, listed or not"); std::fs::remove_file(r.join("mfg/1/b.zip")).unwrap();
         let o = tmp("elsewhere"); put(o.join("3/manifest.json"), &m.to_string()); put(o.join("3/a.zip"), "z"); crate::plat::fs::symlink(&o, r.join("linked")).unwrap(); assert!(sendable(&r, "linked/3").is_none(), "nor a link on the way there");
         put(r.join("mfg/4/manifest.json"), r#"{"files":{"gone.zip":"h"}}"#); assert!(sendable(&r, "mfg/4").is_none(), "a listed file that is not there"); put(r.join("mfg/5/manifest.json"), r#"{"files":{}}"#); assert!(sendable(&r, "mfg/5").is_none());
+    }
+    #[tokio::test]
+    async fn buy_it_offline_progress_survives_restart_including_the_final_stage() {
+        let home = tmp("enterprise-progress");
+        let mut r = Rec { ledger: json!({"request":{"title":"Part","quantity":3,"files":[]}}),
+            id:"q_progress".into(),token:"mock".into(),thread:"t".into(),server:"http://s".into(),
+            boards:false,fingerprint:String::new(),ask:String::new() };
+        let mut q = ready(false);
+        queue_order(&mut r, &q);
+        for stage in ["paid", "placed", "shipped", "shipped", "delivered"] {
+            q = json!({"order":{"status":stage,"tracking":"T1"}});
+            queue_order(&mut r, &q);
+            assert!(crate::enterprise::buy_it::flush(&home, &mut r.ledger).await.is_err());
+            keep(&home, &r, stage).unwrap();
+        }
+        let (rec, st) = records(&home).pop().unwrap();
+        assert_eq!(st, "delivered");
+        assert!(pending_sync(&rec));
+        assert!(pay_link(&rec.id).is_none());
+        let pending = rec.ledger["pending"].as_array().unwrap();
+        assert_eq!(pending.iter().map(|v| sv(v,"status")).collect::<Vec<_>>(),
+                   ["quoted","paid","placed","shipped","delivered"]);
+        assert_eq!(pending[4]["totalCents"], 11240);
     }
     #[test] fn a_record_is_private_and_a_server_id_cannot_leave_the_folder() {
         for id in ["../x", "q_../x", "q_a/b", "x", "", "q_a.b"] { assert!(!id_ok(id), "{id}") } assert!(id_ok("q_Ab-1_c"));

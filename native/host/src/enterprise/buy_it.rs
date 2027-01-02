@@ -60,45 +60,93 @@ pub fn prepare(
 
 fn request(ledger: &Value, id: &str, q: &Value, stage: &str) -> Option<Value> {
     let mut body = ledger["request"].clone();
-    let total = q["quote"]["total"].as_f64()?;
+    let total = q["quote"]["total"]
+        .as_f64()
+        .or_else(|| ledger["terms"]["totalCents"].as_f64().map(|n| n / 100.0))?;
     if !(0.0..=1e10).contains(&total) {
         return None;
     }
     body["totalCents"] = json!((total * 100.0).round() as i64);
-    body["currency"] = json!(q["quote"]["currency"].as_str().unwrap_or("USD"));
+    body["currency"] = json!(q["quote"]["currency"]
+        .as_str()
+        .or_else(|| ledger["terms"]["currency"].as_str())
+        .unwrap_or("USD"));
     body["quoteId"] = json!(id);
     body["status"] = json!(stage);
     body["tracking"] = json!(q["order"]["tracking"].as_str());
     Some(body)
 }
 
+const OFFLINE: &str = "Enterprise is unavailable. Backplane will retry the order update.";
+const SIGN_IN: &str = "Sign in to the original Enterprise account to sync this order.";
+
+/// Queue only commercial terms and tracking. The raw quote includes the
+/// checkout credential and must never enter this queue.
+pub fn enqueue(ledger: &mut Value, id: &str, q: &Value, stage: &str) {
+    if ledger.is_null() {
+        return;
+    }
+    let Some(mut body) = request(ledger, id, q, stage) else {
+        return;
+    };
+    body.as_object_mut().unwrap().remove("files");
+    ledger["terms"] = json!({"totalCents":body["totalCents"],"currency":body["currency"]});
+    if !ledger["pending"].is_array() {
+        ledger["pending"] = json!([]);
+    }
+    let queue = ledger["pending"].as_array_mut().unwrap();
+    if let Some(last) = queue.last_mut().filter(|v| v["status"] == stage) {
+        *last = body;
+    } else {
+        queue.push(body);
+    }
+}
+
+pub async fn flush(home: &Path, ledger: &mut Value) -> Result<bool, &'static str> {
+    let mut allowed = false;
+    while let Some(mut body) = ledger["pending"].get(0).cloned() {
+        let s = read_secrets(home).ok_or(SIGN_IN)?;
+        if s.email.is_empty() || s.org_slug.is_empty() || identity(&s) != ledger["account"] {
+            return Err(SIGN_IN);
+        }
+        if body["status"] == "quoted" {
+            body["files"] = ledger["request"]["files"].clone();
+        }
+        let home = home.to_owned();
+        let url = format!("{}/v1/orders/buy-it", s.url);
+        let (code, response) = tokio::task::spawn_blocking(move || {
+            curl_request(&home, "POST", &url, Some(&s.token), Some(&body.to_string()))
+        })
+        .await
+        .map_err(|_| OFFLINE)?
+        .map_err(|_| OFFLINE)?;
+        match code {
+            200 => (),
+            401 => return Err(SIGN_IN),
+            403 => return Err("Your Enterprise account needs permission to write orders."),
+            404 => return Err("Enterprise could not find the order or the Buy it service. Ask your administrator to check the server version."),
+            409 => return Err("Enterprise declined the order update. Check approval and request a fresh quote if the terms changed."),
+            400 | 413 | 422 => return Err("Enterprise rejected this order. Check the quote and file sizes."),
+            _ => return Err(OFFLINE),
+        }
+        let result: Value = serde_json::from_str(&response).map_err(|_| OFFLINE)?;
+        allowed = result["canPay"].as_bool().ok_or(OFFLINE)?;
+        ledger["request"]["files"] = json!([]);
+        ledger["pending"].as_array_mut().unwrap().remove(0);
+    }
+    Ok(allowed)
+}
+
+#[cfg(test)]
 pub async fn sync(
     home: &Path,
     ledger: &mut Value,
     id: &str,
     q: &Value,
     stage: &str,
-) -> Option<bool> {
-    let body = request(ledger, id, q, stage)?;
-    let s = read_secrets(home)?;
-    if s.email.is_empty() || s.org_slug.is_empty() || identity(&s) != ledger["account"] {
-        return None;
-    }
-    let home = home.to_owned();
-    let url = format!("{}/v1/orders/buy-it", s.url);
-    let (code, response) = tokio::task::spawn_blocking(move || {
-        curl_request(&home, "POST", &url, Some(&s.token), Some(&body.to_string()))
-    })
-    .await
-    .ok()?
-    .ok()?;
-    if code != 200 {
-        return None;
-    }
-    let result: Value = serde_json::from_str(&response).ok()?;
-    let allowed = result["canPay"].as_bool()?;
-    ledger["request"]["files"] = json!([]);
-    Some(allowed)
+) -> Result<bool, &'static str> {
+    enqueue(ledger, id, q, stage);
+    flush(home, ledger).await
 }
 
 #[cfg(test)]

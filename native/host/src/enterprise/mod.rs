@@ -271,7 +271,8 @@ fn curl_request(home: &Path, method: &str, url: &str, token: Option<&str>, body:
     std::fs::DirBuilder::new().mode(0o700).create(&d).map_err(|e| e.to_string())?;
     let r = (|| {
         let mut c = crate::proc::std_cmd(crate::proc::Kind::Net, "curl");
-        c.args(["-q", "-sS", "--proto", "=http,https", "--max-time", "15", "--max-redirs", "0", "-X", method, "-H", "@-"]);
+        let timeout = if url.ends_with("/v1/orders/buy-it") && body.is_some_and(|b| b.len() > 65536) { "300" } else { "15" };
+        c.args(["-q", "-sS", "--proto", "=http,https", "--max-time", timeout, "--max-redirs", "0", "-X", method, "-H", "@-"]);
         let mut headers = String::new();
         if let Some(t) = token {
             if t.chars().any(char::is_control) { return Err("Invalid Enterprise token.".into()) }
@@ -1224,14 +1225,14 @@ mod tests {
         std::fs::write(home.join("part.step"), b"abc").unwrap();
         let mut ledger = buy_it::prepare(&buy_it::account(&home), &home, &["part.step".into()], &json!({"parts":[{"name":"Part","qty":3}]})).unwrap();
         let q = json!({"quote":{"total":12.34},"token":"quote-private"});
-        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, None);
+        assert!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await.is_err());
         s.org_slug = "other".into();
         write_secrets(&home, &s).unwrap();
-        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, None);
+        assert!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await.is_err());
         s.org_slug = "test".into();
         write_secrets(&home, &s).unwrap();
-        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, Some(false));
-        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, Some(true));
+        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, Ok(false));
+        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, Ok(true));
         let requests = server.join().unwrap();
         let bodies: Vec<Value> = requests.iter().map(|raw| serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap()).collect();
         assert_eq!(bodies[0], bodies[1]);
