@@ -50,9 +50,14 @@ final class PhoneVerify: XCTestCase {
         el.coordinate(withNormalizedOffset: CGVector(dx: min(0.95, max(0.05, x)), dy: 0.5)).tap()
     }
 
+    private func tagTarget() {
+        d.metrics["target"] = d.env["TARGET_KIND"] ?? "physical"
+        d.metrics["device"] = d.env["TARGET_DEVICE"] ?? "unknown"
+    }
+
     /// 1. Start time: cold launch paired with demo hub until the main list is visible.
     func test_phone_1_start() {
-        d = Driver("phone-1-start"); defer { d.finish() }
+        d = Driver("phone-1-start"); tagTarget(); defer { d.finish() }
         d.app.terminate()
         d.app.launchEnvironment = [
             "BACKPLANE_LINK": d.link,
@@ -77,7 +82,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 2. Links open on the first tap while an agent is actively streaming a reply.
     func test_phone_2_stream_links() {
-        d = Driver("phone-2-stream-links"); defer { d.finish() }
+        d = Driver("phone-2-stream-links"); tagTarget(); defer { d.finish() }
         launchPaired(select: "t3")
         let comp = d.el("thread.composer")
         guard d.step("Links thread opens", timeout: 30, act: {}, expect: {
@@ -110,7 +115,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 3. Keyboard and message box: composer stays above the keyboard, typing works, chat keeps room.
     func test_phone_3_keyboard_composer() {
-        d = Driver("phone-3-keyboard-composer"); defer { d.finish() }
+        d = Driver("phone-3-keyboard-composer"); tagTarget(); defer { d.finish() }
         launchPaired(select: "t1")
         let comp = d.el("thread.composer")
         guard d.step("thread t1 opens", timeout: 30, act: {}, expect: { comp.exists }) else { return }
@@ -140,7 +145,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 4. A busy thread opens at its newest message without manual scrolling.
     func test_phone_4_busy_newest() {
-        d = Driver("phone-4-busy-newest"); defer { d.finish() }
+        d = Driver("phone-4-busy-newest"); tagTarget(); defer { d.finish() }
         launchPaired(select: "t4")
         let comp = d.el("thread.composer")
         guard d.step("long thread t4 opens", timeout: 30, act: {}, expect: { comp.exists }) else { return }
@@ -170,7 +175,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 5. Model picker: starring must not switch the model; only Set switches it.
     func test_phone_5_model_picker() {
-        d = Driver("phone-5-model-picker"); defer { d.finish() }
+        d = Driver("phone-5-model-picker"); tagTarget(); defer { d.finish() }
         launchPaired(select: "t1")
         let chip = d.el("data.thread.model")
         let set = d.el("data.picker.set")
@@ -223,7 +228,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 6. Scrolling a long chat (70 messages) up into history and back to the latest message.
     func test_phone_6_long_scroll() {
-        d = Driver("phone-6-long-scroll"); defer { d.finish() }
+        d = Driver("phone-6-long-scroll"); tagTarget(); defer { d.finish() }
         launchPaired(select: "t4")
         let newest = d.label("DRC is clean around the quasar part now.")
         guard d.step("long thread opens at newest message", timeout: 30, act: {}, expect: {
@@ -252,7 +257,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 7. Board and 3D part viewers load on the real device.
     func test_phone_7_board_3d() {
-        d = Driver("phone-7-board-3d"); defer { d.finish() }
+        d = Driver("phone-7-board-3d"); tagTarget(); defer { d.finish() }
         launchPaired(select: "viewer:t1")
         let boardTab = d.el("data.vtab.Board")
         let tab3d = d.el("data.vtab.3D")
@@ -281,7 +286,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 8. Notifications settings and hub alert controls work on the real device.
     func test_phone_8_notification() {
-        d = Driver("phone-8-notification"); defer { d.finish() }
+        d = Driver("phone-8-notification"); tagTarget(); defer { d.finish() }
         launchPaired()
         let settingsBtn = d.el("data.settings").exists ? d.el("data.settings") : d.app.buttons["Settings"].firstMatch
         guard d.step("open Settings", timeout: 20, act: {
@@ -302,7 +307,7 @@ final class PhoneVerify: XCTestCase {
 
     /// 9. Losing the connection: cut relay, verify offline banner, heal relay, verify reconnect + draft kept.
     func test_phone_9_connection_loss() {
-        d = Driver("phone-9-connection-loss"); defer { d.finish() }
+        d = Driver("phone-9-connection-loss"); tagTarget(); defer { d.finish() }
         guard d.env["HUB_CTL"] != nil else {
             d.block("HUB_CTL (tcp-relay control endpoint) is not set")
             return
@@ -337,5 +342,80 @@ final class PhoneVerify: XCTestCase {
             (comp.value as? String ?? "").contains(draft)
         })
         d.shot("reconnected")
+    }
+
+    /// 10. Desktop-hub meeting point: pair via pairing screen, read a thread, answer an agent question, and approve a tool call.
+    func test_phone_10_pair_read_answer_approve() {
+        d = Driver("phone-10-pair-read-answer-approve"); tagTarget(); defer { d.finish() }
+        // Pair from scratch without BACKPLANE_LINK pre-seeding.
+        d.app.terminate()
+        d.app.launchEnvironment = ["BACKPLANE_PERFORMANCE": "1", "BACKPLANE_ACTS": "ob-skip"]
+        d.app.launch()
+        allowSystemAlerts()
+
+        let addr = d.el("pair.address")
+        if addr.waitForExistence(timeout: 12) {
+            d.step("enter desktop hub pairing link", timeout: 15, act: {
+                self.d.tap(addr)
+                self.d.type(addr, self.d.inviteLink ?? self.d.link)
+            }, expect: {
+                self.d.el("pair.connect").isEnabled
+            })
+            d.step("pair and load desktop hub threads", timeout: 30, act: {
+                self.d.tap(self.d.el("pair.connect"))
+            }, expect: {
+                self.d.threadRows.firstMatch.exists
+                    || self.d.el("data.new").exists
+                    || self.d.app.buttons["Skip"].exists
+            })
+            for _ in 0..<3 { d.skipTour() }
+        } else {
+            d.note("app already paired on launch; continuing with desktop hub checks")
+        }
+        d.shot("paired")
+
+        // Read a seeded thread from the desktop hub.
+        let t2Row = d.el("data.thread.row.t2").exists ? d.el("data.thread.row.t2")
+            : (d.el("data.section.thread.t2").exists ? d.el("data.section.thread.t2") : d.label("BOM review"))
+        let comp = d.el("thread.composer")
+        guard d.step("open and read desktop hub thread", timeout: 20, act: {
+            self.d.tap(t2Row)
+        }, expect: {
+            comp.exists
+        }) else { return }
+        d.shot("read")
+
+        // Answer: trigger AskUserQuestion via stand-in script mode and answer it.
+        d.step("agent asks a question", timeout: 25, act: {
+            self.d.tap(comp)
+            self.d.type(comp, "mode:script ask:phone")
+            self.d.tap(self.d.el("thread.send"))
+        }, expect: {
+            self.d.app.buttons["USB-C"].exists || self.d.label("USB-C").exists
+        })
+        d.shot("question")
+        d.step("answer agent question from phone", timeout: 20, act: {
+            let btn = self.d.app.buttons["USB-C"].exists ? self.d.app.buttons["USB-C"] : self.d.label("USB-C")
+            self.d.tap(btn)
+        }, expect: {
+            !self.d.app.buttons["USB-C"].exists
+        })
+        d.shot("answered")
+
+        // Approve: trigger a Bash tool approval via stand-in and approve once.
+        d.step("agent requests tool approval", timeout: 25, act: {
+            self.d.tap(comp)
+            self.d.type(comp, "approve:phone")
+            self.d.tap(self.d.el("thread.send"))
+        }, expect: {
+            self.d.el("data.ask.allow_once").exists
+        })
+        d.shot("approval")
+        d.step("approve tool call from phone", timeout: 20, act: {
+            self.d.tap(self.d.el("data.ask.allow_once"))
+        }, expect: {
+            !self.d.el("data.ask.allow_once").exists
+        })
+        d.shot("approved")
     }
 }
