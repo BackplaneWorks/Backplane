@@ -32,7 +32,7 @@ use tokio_tungstenite::tungstenite::{protocol::WebSocketConfig, Message};
 
 pub const PROTO: &str = "data/1";
 /// What this hub does beyond the base of data/1; a hub from before an addition does not list it (the app can warn instead of sending what would be dropped).
-pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms", "boxSelect", "agentActivity", "textMarks", "modelSet"];
+pub const FEATURES: &[&str] = &["images", "actions", "search", "models", "mentions", "bots", "notify", "viewers", "files", "browser", "browserTabs", "diff", "review", "codereview", "fold", "picker", "voice", "order", "layers", "onboard", "push", "settled", "commands", "work", "star", "accounts", "accounts.usage", "machines", "history", "terms", "links", "devices", "queue", "buy", "status", "subview", "find", "notifysettings", "ring", "hubOffer", "swarm", "sections", "telemetryNotice", "mcpsettings", "skillsettings", "fabprofile", "plan", "mgmt", "replyImages", "cats", "projectcard", "termChat", "copy", "reviewmode", "rail", "gerbers", "follow", "browserstart", "restarting", "fileLinks", "layout", "clone", "reply", "deflate", "open", "shell", "home", "fork", "blobs", "keptChunks", "threadContext", "noProvider", "projecthome", "ringnotes", "chats", "solidcraftWeb", "delete", "rail.project", "skillrefs", "look", "presence", "fleet", "tasks", "approvalcards", "memconflicts", "secondmachine", "seqDelta", "machineTerminal", "orderCancel", "voiceAttachments", "streamer", "sandbox", "glance", "widgets", "paras", "attachPictures", "startOnce", "spawnAttachments", "deleteTerms", "boxSelect", "agentActivity", "textMarks", "modelSet", "enterprise"];
 /// The second-machine prompt as a client draws it (the object the desktop view carries as `shown.secondMachinePrompt`), null when there is
 /// none: no bot, or no machine waiting for the person's yes or not-now.
 async fn second_machine_prompt(hub: &Arc<Hub>) -> Value {
@@ -3971,18 +3971,27 @@ fn handle_for_boxed<'a>(hub: &'a Arc<Hub>, c: &'a mut Conn, subs: &'a mut Subs, 
 }
 
 /// `z`: the codec the request asked for and this hub has (`wire::z::choose`), None for frames as they are.
-pub async fn socket(hub: Arc<Hub>, s: TcpStream, json_mode: bool, token: String, host: String, z: Option<&'static str>) -> Result<()> {
+pub async fn socket(hub: Arc<Hub>, s: TcpStream, json_mode: bool, token: String, host: String, z: Option<&'static str>, direct: bool) -> Result<()> {
     let _ = s.set_nodelay(true);
-    Box::pin(socket_with_reg(hub, s, json_mode, Principal::Native(token), host, None, z)).await
+    Box::pin(socket_with_reg(hub, s, json_mode, Principal::Native(token), host, None, z, direct)).await
 }
 
 #[cfg(test)]
 pub async fn socket_with<S: AsyncRead + AsyncWrite + Unpin + Send>(hub: Arc<Hub>, stream: S, json_mode: bool, principal: Principal, host: String) -> Result<()> {
-    Box::pin(socket_with_reg(hub, stream, json_mode, principal, host, None, None)).await
+    Box::pin(socket_with_reg(hub, stream, json_mode, principal, host, None, None, false)).await
 }
 /// `socket_with`, its frames compressed with `z` (the browser's socket asks with `z=deflate`).
 pub async fn socket_with_z<S: AsyncRead + AsyncWrite + Unpin + Send>(hub: Arc<Hub>, stream: S, json_mode: bool, principal: Principal, host: String, z: Option<&'static str>) -> Result<()> {
-    Box::pin(socket_with_reg(hub, stream, json_mode, principal, host, None, z)).await
+    Box::pin(socket_with_reg(hub, stream, json_mode, principal, host, None, z, false)).await
+}
+
+// Keep transport selection independent of authorization. Even a local socket
+// needs packed meshes when the source lives on a linked machine.
+fn select_mesh_transport(request: &mut Value, direct: bool) {
+    if direct && request["m"] == "viewer.watch" && request["p"]["pack"] == true
+        && !machines::is_far(s(&request["p"], "thread")) {
+        request["p"]["pack"] = Value::Bool(false);
+    }
 }
 
 async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
@@ -3993,6 +4002,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
     host: String,
     test_reg: Option<Arc<crate::net::pairing::Registry>>,
     z: Option<&'static str>,
+    direct: bool,
 ) -> Result<()> {
     let mut cfg = WebSocketConfig::default(); cfg.max_message_size = Some(40 << 20); cfg.max_frame_size = Some(40 << 20); // (images come as base64 in one JSON frame: 4 x 8 MB)
     let (tx, mut rx) = tokio_tungstenite::accept_async_with_config(stream, Some(cfg)).await?.split();
@@ -4119,7 +4129,8 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     }
                     m=>m
                 };
-                let v = match wire::decode(&m) { None => continue, Some(Err(r)) => { tx.send(pack(&r, json_mode)).await?; continue } Some(Ok(v)) => v };
+                let mut v = match wire::decode(&m) { None => continue, Some(Err(r)) => { tx.send(pack(&r, json_mode)).await?; continue } Some(Ok(v)) => v };
+                select_mesh_transport(&mut v, direct);
                 let (method, params) = (s(&v, "m"), v.get("p").unwrap_or(&Value::Null));
                 let ent_pol = crate::enterprise::policy::state_for(&hub.cfg.home);
                 if let Some((ref device_id, ref reg)) = browser {

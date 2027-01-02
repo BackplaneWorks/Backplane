@@ -9,6 +9,12 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
     use Policy::*;
     Some(match method {
         "keybinds.list" | "keybinds.sync" => Passive,
+        // Only the paired hub's read-only tabs. Credentials and all mutations stay off data/1.
+        "enterprise" => match params["op"].as_str() {
+            Some("teams.overview" | "libraries.get" | "orders.list" | "home.get")
+                if params.as_object().is_some_and(|o| o.len() == 1) => Passive,
+            _ => Denied,
+        },
         "devices.page" => Devices,
         "blender.runtime" => Denied,
         "kicad.blood.install" => if params["consent"] == true && params["version"].as_str().is_some_and(|v| !v.trim().is_empty()) { Activity } else { Denied },
@@ -212,7 +218,7 @@ fn classify(method: &str, params: &Value) -> Option<Policy> {
         | "viewer.diff"
         | "viewer.review"
         | "viewer.files"
-        | "viewer.resync" | "viewer.box_select" | "viewer.mech_select" | "viewer.info"
+        | "viewer.resync" | "viewer.box_select" | "viewer.mech_select" | "viewer.refine" | "viewer.info"
         | "viewer.layers"
         | "viewer.layout"
         | "viewer.probe"
@@ -389,6 +395,18 @@ mod web_tests;
 mod tests {
     use super::*;
     fn allowed(m: &str, p: &Value) -> bool { matches!(policy(m, p), Policy::Passive | Policy::Activity) }
+
+    #[test]
+    fn enterprise_tabs_only_read_the_paired_account() {
+        use serde_json::json;
+        for op in ["teams.overview", "libraries.get", "orders.list", "home.get"] {
+            assert_eq!(policy("enterprise", &json!({"op":op})), Policy::Passive);
+            assert_eq!(policy("enterprise", &json!({"op":op,"on":"other"})), Policy::Denied);
+        }
+        for op in ["", "status", "begin", "set_token", "home.start", "home.requests", "orders.approve", "libraries.sync"] {
+            assert_eq!(policy("enterprise", &json!({"op":op})), Policy::Denied);
+        }
+    }
 
     #[test]
     fn blood_install_requires_consent_and_a_version() {

@@ -178,6 +178,7 @@ export type Plain =
   | "viewer.probe"
   | "viewer.rail"
   | "viewer.redline"
+  | "viewer.refine"
   | "viewer.refs"
   | "viewer.resync"
   | "viewer.review"
@@ -195,6 +196,7 @@ export type Judged =
   | ["browser", { op: "toolbar"; command: "tabs"; selectId: string }]
   | ["browser", { op: "toolbar"; command: "tabs"; closeId: string }]
   | ["composer.run", { text: string }]
+  | ["enterprise", { op: "orders.list" | "home.get" }]
   | ["kicad.blood.install", { consent: true; version: string }]
   | ["sexcrandr.pane", { action: "status" | "poll" | "revision" | "frame" | "start" | "cancel" | "live" | "input" | "png" }]
   | ["thread.pick", { action: "interaction" | "effort" | "speed" | "runtime" }];

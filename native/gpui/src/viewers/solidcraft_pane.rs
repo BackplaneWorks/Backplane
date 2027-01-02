@@ -402,6 +402,13 @@ pub fn plan_placement(prev: Option<nc::R>, next: Option<nc::R>, over: &[nc::R]) 
     }
 }
 
+/// `e` in a centred column `width` wide (at 100% text), or the pane's width where that is less. In a row of its own, as panestate.rs `body_box`:
+/// `w_full().max_w(..)` in a centred column is measured at the pane's whole width, so words that wrap got the height of one line and what
+/// stands under them was drawn over the second.
+fn column<E: Styled + IntoElement>(width: f32, e: E) -> Div {
+    div().flex_shrink_0().w_full().flex().justify_center().child(e.w(crate::scale::tpx(width)).max_w_full().min_w_0())
+}
+
 /// What the not-installed screen says it would install: the hub's offer (info `solidcraft.runtime`), its version and its size in the words and
 /// the number Settings, CAD and setup use (rounded MiB). Omit the number when the size is unknown.
 pub fn install_words(runtime: &Value) -> String {
@@ -1853,14 +1860,10 @@ impl Render for SolidCraftPane {
                             .text_color(c("text"))
                             .child(problem_words(&self.info["runtime"]).unwrap_or_else(|| trs("SolidCraft is not installed."))),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .max_w(crate::scale::tpx(380.))
-                            .text_center()
-                            .text_size(crate::scale::tpx(12.))
-                            .child(install_words(&self.info["runtime"])),
-                    )
+                    .child(column(
+                        380.,
+                        div().text_center().text_size(crate::scale::tpx(12.)).child(install_words(&self.info["runtime"])),
+                    ))
                     .child(
                         crate::ui::with_rect(
                             div().id("solidcraft-install"),
@@ -1887,7 +1890,7 @@ impl Render for SolidCraftPane {
                         .child(trs("View directly in Backplane instead"))
                         .on_click(cx.listener(|this, _, _, cx| cx.emit(SolidCraftEvent::ViewNative(this.native_always)))),
                     )
-                    .child({
+                    .child(column(380., {
                         let on = self.native_always;
                         crate::ui::with_rect(
                             div().id("solidcraft-native-always"),
@@ -1897,8 +1900,6 @@ impl Render for SolidCraftPane {
                         .items_center()
                         .gap_2()
                         // one column with the words above it: in a narrow pane the line wraps instead of running past the pane's edge
-                        .w_full()
-                        .max_w(crate::scale::tpx(380.))
                         .text_size(crate::scale::tpx(12.))
                         .cursor_pointer()
                         .child(
@@ -1906,7 +1907,7 @@ impl Render for SolidCraftPane {
                         )
                         .child(div().flex_1().min_w_0().whitespace_normal().child(trs("Always view parts in Backplane (change it in Settings › CAD)")))
                         .on_click(cx.listener(|this, _, _, cx| { this.native_always = !this.native_always; cx.notify(); }))
-                    })
+                    }))
                     .into_any_element(),
             ),
             PaneStatus::Installing { done, total } => {
@@ -2017,7 +2018,7 @@ impl Render for SolidCraftPane {
                     .py_2()
                     .bg(c("view"))
                     .text_color(c("bad"))
-                    .child(div().max_w(crate::scale::tpx(420.)).text_center().child(msg))
+                    .child(column(420., div().text_center().child(msg)))
                     .child(
                         crate::ui::with_rect(
                             div().id("solidcraft-retry"),
@@ -3002,11 +3003,49 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn what_stands_under_words_that_wrap_is_below_them() {
+        let out = crate::screens::size_matrix::child("viewers::solidcraft_pane::tests::wrapped_words_in_a_window", &crate::tmp::dir("solidcraft-words")).output().unwrap();
+        assert!(out.status.success(), "{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run in a child process by what_stands_under_words_that_wrap_is_below_them"]
+    fn wrapped_words_in_a_window() {
+        struct Words;
+        impl Render for Words {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().font_family(crate::art::MONO).flex().flex_col().child(div().w_full().flex_grow().flex_shrink_0().flex().flex_col().gap_2().items_center().justify_center().px_4()
+                    .child(column(380., div().text_center().text_size(crate::scale::tpx(12.)).child("Install SolidCraft 0.80.0 (about 246 MB) to view and edit STEP, SolidCraft, STL, and mesh files.")))
+                    .child(div().flex_shrink_0().text_size(crate::scale::tpx(12.)).child("the button")))
+            }
+        }
+        gpui::enable_headless_windows();
+        Application::headless().with_assets(crate::art::Assets).run(|cx| {
+            crate::art::load_fonts(cx);
+            gpui::audit::enable();
+            for (pct, w) in [(100u32, 1600f32), (160, 1600.), (100, 700.), (160, 700.), (100, 300.), (160, 300.)] {
+                crate::scale::set(pct);
+                let bounds = Bounds::new(point(px(0.), px(0.)), size(px(w), px(900.)));
+                let win = cx.open_window(WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() }, |_, cx| cx.new(|_| Words)).unwrap();
+                AnyWindowHandle::from(win).update(cx, |_, w, cx| { w.refresh(); w.draw(cx).clear() }).unwrap();
+                let audit: Value = serde_json::from_str(&gpui::audit::take()).unwrap();
+                let at = |s: &str| { let r = audit["recs"].as_array().unwrap().iter().find(|r| r["k"] == "t" && r["s"].as_str().is_some_and(|t| t.contains(s))).unwrap_or_else(|| panic!("no {s} at {pct}%, {w}")); (r["b"][1].as_f64().unwrap(), r["b"][3].as_f64().unwrap()) };
+                let (words, button) = (at("Install SolidCraft"), at("the button"));
+                assert!(words.1 > button.1 * 1.5, "the words wrap at {pct}%, {w}: {words:?}");
+                assert!(button.0 >= words.0 + words.1, "the button is over the words at {pct}%, {w}: {words:?} {button:?}");
+                win.update(cx, |_, w, _| w.remove_window()).unwrap();
+            }
+            cx.spawn(async move |cx| cx.update(|cx| cx.quit())).detach();
+        });
+    }
+
     #[test]
     fn install_uses_offered_release_and_rounded_archive_size() {
-        let runtime = json!({"version":"older", "offer":{"version":"0.79.0", "size":261_771_341}});
+        let runtime = json!({"version":"older", "offer":{"version":"0.80.0", "size":277_863_920}});
         let words = install_words(&runtime);
-        assert!(words.contains("0.79.0") && words.contains("250"), "{words}");
+        assert!(words.contains("0.80.0") && words.contains("265"), "{words}");
         assert!(!words.contains("older"));
     }
 

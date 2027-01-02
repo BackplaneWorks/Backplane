@@ -121,11 +121,15 @@ pub const AGENTS: &[Agent] = &[
 ];
 
 /// What the checks found, and the state's own answers (step 4's rows read it too: present/onboard_alwayson.rs).
-pub struct Facts<'a> { pub st: &'a State, pub info: &'a Value, pub os: String, pub home: String, pub checks: Value, pub checked: bool, pub machines: Value, pub installs: Value, pub arch: String }
+pub struct Facts<'a> { allowed_agents: Vec<&'static Agent>, pub st: &'a State, pub info: &'a Value, pub os: String, pub home: String, pub checks: Value, pub checked: bool, pub machines: Value, pub installs: Value, pub arch: String }
 impl<'a> Facts<'a> {
     pub fn of(st: &'a State, info: &'a Value) -> Facts<'a> {
         let checks: Value = st.settings.get("onboard.checks").and_then(|t| serde_json::from_str(t).ok()).unwrap_or(Value::Null);
-        Facts { st, info, os: { let o = s(info, "os"); if o.is_empty() { "linux".into() } else { o.to_string() } }, home: s(info, "home").into(),
+        // An empty provider summary can mean either unrestricted or no overlap.
+        // Resolve eligibility once for cards, the gate and the default login.
+        let policy = crate::enterprise::policy::from_state_cached(st);
+        let allowed_agents = AGENTS.iter().filter(|a| policy.check_llm(provider_of(a.id), "default", None, "").is_ok()).collect();
+        Facts { allowed_agents, st, info, os: { let o = s(info, "os"); if o.is_empty() { "linux".into() } else { o.to_string() } }, home: s(info, "home").into(),
             checked: checks.is_object(), machines: info["machines"].clone(), installs: serde_json::from_str(s(info, "onboard.installs")).unwrap_or(Value::Null), arch: s(info, "arch").into(), checks }
     }
     pub fn agent(&self, id: &str) -> &Value { &self.checks["agents"][id] }
@@ -160,7 +164,7 @@ fn setup_extras(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_clou
         }
     }
     rows.push(if oc.signed_in { row("Backplane Enterprise", &[oc.email.as_str(), oc.org.as_str()].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" \u{b7} "), vec![btn("Show", "ob-cloud-mode", "enterprise", false)]) }
-        else { row("Backplane Enterprise", "Use your organization's providers, policy and settings.", vec![btn("Sign in", "ob-cloud-mode", "enterprise", false)]) });
+        else { row("Backplane Enterprise", "Use your organization's policy and settings.", vec![btn("Sign in", "ob-cloud-mode", "enterprise", false)]) });
     rows.push(usage_row(f));
     let mut folder = row("Data folder", &format!("{}. Threads, settings, and keys live here.", f.home), vec![]);
     if c.launcher { folder["buttons"] = json!([btn("Choose another", "ob-home", "", false)]); }
@@ -377,7 +381,7 @@ pub fn accounts_of(f: &Facts, id: &str) -> Vec<Login> {
 }
 /// The logins that can be the default: the ready ones of the agents that are ready.
 fn choices(f: &Facts) -> Vec<Login> {
-    AGENTS.iter().filter(|a| agent_state(f, a) == AgentState::Ready).flat_map(|a| accounts_of(f, a.id)).filter(|l| l.ready).collect()
+    f.allowed_agents.iter().copied().filter(|a| agent_state(f, a) == AgentState::Ready).flat_map(|a| accounts_of(f, a.id)).filter(|l| l.ready).collect()
 }
 /// The login new threads use: the chosen agent (`agent.provider`) and its chosen account when they are ready, else the first that is.
 /// Leaving step 1 records it (`make_default`), so the star shown is the one in force.
@@ -451,11 +455,12 @@ fn models_of(f: &Facts, agent: &str) -> Vec<Value> {
 }
 
 /// Whether at least one agent is set up: installed, new enough and signed in. Nothing past step 1 opens before.
-fn has_ready_agent(f: &Facts) -> bool { AGENTS.iter().any(|a| agent_state(f, a) == AgentState::Ready) }
+pub(super) fn has_ready_agent(f: &Facts) -> bool { f.allowed_agents.iter().any(|a| agent_state(f, a) == AgentState::Ready) }
 /// Whether the steps after setup are open, and what to say while they are not.
 fn gate(f: &Facts, oc: &super::onboard_cloud::OrgConfigured) -> (bool, String) {
     if !oc.policy_error.is_empty() { return (false, oc.policy_error.clone()) }
-    if oc.providers_managed || has_ready_agent(f) { return (true, String::new()) }
+    if f.allowed_agents.is_empty() { return (false, "Your organization does not allow any of the agents available in Backplane.".into()) }
+    if has_ready_agent(f) { return (true, String::new()) }
     (false, if !f.checked { "Looking for agents on this computer." } else if found_agents(f).is_empty() { "Set up at least one agent to continue." } else { "Sign in to at least one agent to continue." }.into())
 }
 
@@ -463,7 +468,7 @@ fn gate(f: &Facts, oc: &super::onboard_cloud::OrgConfigured) -> (bool, String) {
 /// the ones whose sign-in nothing tells; within each as `AGENTS` has them.
 pub fn found_agents(f: &Facts) -> Vec<&'static Agent> {
     let rank = |a: &Agent| match agent_state(f, a) { AgentState::Ready => Some(0), AgentState::SignIn | AgentState::Update => Some(1), AgentState::Unsure => Some(2), AgentState::Missing | AgentState::Checking => None };
-    let mut v: Vec<(u8, &'static Agent)> = AGENTS.iter().filter_map(|a| rank(a).map(|r| (r, a))).collect();
+    let mut v: Vec<(u8, &'static Agent)> = f.allowed_agents.iter().copied().filter_map(|a| rank(a).map(|r| (r, a))).collect();
     v.sort_by_key(|(r, _)| *r);
     v.into_iter().map(|(_, a)| a).collect()
 }
@@ -587,12 +592,15 @@ fn setup_step(f: &Facts, session: &Value, c: &Client, oc: &super::onboard_cloud:
     let bot_only = oc.seat_tier == "bot_only";
     let default = default_login(f);
     let found = found_agents(f);
-    let agents: Vec<Value> = if oc.providers_managed { vec![] } else {
-        found.iter().copied().chain(AGENTS.iter().filter(|a| !found.iter().any(|x| x.id == a.id))).map(|a| agent_card(f, a, default.as_ref())).collect()
+    let agents: Vec<Value> = found.iter().copied()
+        .chain(f.allowed_agents.iter().copied().filter(|a| !found.iter().any(|x| x.id == a.id)))
+        .map(|a| agent_card(f, a, default.as_ref())).collect();
+    let panel = match draft(session, "@ob.panel") {
+        p @ ("claude" | "codex") if f.allowed_agents.iter().any(|a| a.id == p) => p,
+        _ => "",
     };
-    let panel = match draft(session, "@ob.panel") { p @ ("claude" | "codex") => p, _ => "" };
     let form = super::onboard_cloud::form(f, session);
-    let body = if oc.providers_managed { oc.summary.clone() } else { String::new() };
+    let body = oc.summary.clone();
     // the open form is the page: its words are the page's
     let (title, body) = if form.is_object() { (s(&form, "title").to_string(), s(&form, "body").to_string()) } else { ("Backplane uses your agents to design hardware".to_string(), body) };
     let own = json!({
@@ -780,7 +788,7 @@ fn uber_of(st: &State) -> Option<String> { let u = set(st, "uber.bot"); st.bots_
 fn all(f: &Facts, session: &Value, c: &Client, user_home: &str) -> Vec<Step> {
     let oc = super::onboard_cloud::org_configured(f);
     let mut steps = vec![setup_step(f, session, c, &oc), project_step(f, session, user_home), bots_step(f, session, c, &oc)];
-    // a Bot-Only seat has no projects of its own, and one whose providers the organization manages has nothing to set up
+    // A Bot-Only seat still needs a working agent but has no project step.
     steps.retain(|s| !(s.id == "project" && oc.seat_tier == "bot_only") && !oc.skipped_steps.contains(&s.id));
     steps
 }
@@ -982,7 +990,7 @@ pub fn act(st: &State, hub: &str, session: &Value, info: &Value, c: &Client, use
             "setup" => {
                 super::onboard_cloud::next(&f, &mut ask);
                 // the star on screen becomes the default in force, also when nobody pressed one
-                if let Some(l) = default_login(&f).filter(|l| !oc.providers_managed && !is_recorded(&f, l)) { make_default(&l, &mut ask); }
+                if let Some(l) = default_login(&f).filter(|l| !is_recorded(&f, l)) { make_default(&l, &mut ask); }
                 go(after("setup"), &mut ask)
             }
             "project" if steps[i].done && !wants_new(&f, session, user_home) => go(after("project"), &mut ask),
@@ -1147,6 +1155,73 @@ mod tests {
         assert_eq!(at(&ok, "setup", &i, &desk())["gate"]["ok"], true);
         assert_eq!(setting_of(&press(&ok, json!({}), "ob-next", "").unwrap(), "onboard.step").as_deref(), Some("project"));
     }
+    #[test]
+    fn organization_policy_filters_setup_without_supplying_a_login() {
+        use crate::enterprise::policy::{self, PolicyState};
+        let restricted = |user_provider: &str| {
+            let response = policy::parse_policy_response(&json!({
+                "llmPolicy": {"providers": [{"provider":"anthropic","models":["*"],"zdr":true}]},
+                "effectivePolicy": {
+                    "role":"engineer", "seatTier":"enterprise_full", "capabilities":[],
+                    "allowedCapabilities":["ai.llm.use","ai.models.external_providers"],
+                    "constraints":{"allowedProviders":[user_provider]}
+                }
+            }).to_string()).unwrap();
+            PolicyState::Active(policy::resolve_policy(None, Some(&response), 1)).to_setting()
+        };
+        let mut i = info("linux");
+        i["enterprise.status"] = json!(json!({"connected":true,"org_name":"Acme","managed_providers":true}).to_string());
+        let allowed = restricted("anthropic");
+        let state = |checks| cst(checks, &[(policy::SETTING_KEY, &allowed), ("agent.provider", "codex")]);
+        let missing = at(&state(blank()), "setup", &i, &desk());
+        assert_eq!(missing["gate"]["ok"], false);
+        assert_eq!(missing["agents"].as_array().unwrap().len(), 1);
+        assert_eq!(agent_of(&missing, "claude")["buttons"][0]["action"], "ob-install");
+        assert!(!missing["body"].as_str().unwrap().contains("Providers"));
+        let mut denied = blank();
+        denied["agents"]["codex"] = json!({"path":"/x/codex","version":"1","signed":"yes"});
+        assert_eq!(at(&state(denied.clone()), "setup", &i, &desk())["gate"]["ok"], false);
+        let mut both = claude();
+        both["agents"]["codex"] = denied["agents"]["codex"].clone();
+        let ready = state(both);
+        let page = at(&ready, "setup", &i, &desk());
+        assert_eq!(page["gate"]["ok"], true);
+        assert_eq!(stars(&page), ["claude||0"]);
+        let out = act(&ready, "h", &sess(json!({})), &i, &desk(), "/h", "ob-next", "").unwrap();
+        assert_eq!(sent(&out, "accounts.default")[0]["provider"], "claude");
+
+        let none = cst(claude(), &[(policy::SETTING_KEY, &restricted("openai"))]);
+        let blocked = at(&none, "setup", &i, &desk());
+        assert_eq!(blocked["agents"], json!([]));
+        assert_eq!(blocked["gate"]["ok"], false);
+        assert!(s(&blocked["gate"], "text").contains("does not allow"));
+
+        // The same empty provider summary with no organization rules is open.
+        let unrestricted = PolicyState::Active(policy::resolve_policy(None, None, 1)).to_setting();
+        let open = at(&cst(claude(), &[(policy::SETTING_KEY, &unrestricted)]), "setup", &i, &desk());
+        assert_eq!(open["agents"].as_array().unwrap().len(), AGENTS.len());
+        assert_eq!(open["gate"]["ok"], true);
+        let personal = at(&cst(denied, &[]), "setup", &info("linux"), &desk());
+        assert_eq!(personal["gate"]["ok"], true);
+        assert_eq!(personal["agents"].as_array().unwrap().len(), AGENTS.len());
+    }
+
+    #[test] fn unfinished_sign_in_explains_when_continue_will_use_local_setup() {
+        let mut i = info("linux");
+        i["enterprise"] = json!(json!({"login":{"url":"https://example.com/login"}}).to_string());
+        for (checks, ready) in [(blank(), false), (claude(), true)] {
+            let st = cst(checks, &[]);
+            let page = at(&st, "setup", &i, &desk());
+            assert_eq!(page["enterprise_form"]["mode"], "waiting");
+            assert!(s(&page, "body").contains("not signed in to Enterprise"));
+            assert_eq!(s(&page, "body").contains("continue without"), ready);
+            assert_eq!(page["gate"]["ok"], ready);
+            let out = act(&st, "h", &sess(json!({})), &i, &desk(), "/h", "ob-next", "").unwrap();
+            assert_eq!(setting_of(&out, "onboard.step").as_deref(), ready.then_some("project"));
+            assert_eq!(setting_of(&out, "onboard.cloud").as_deref(), ready.then_some("local"));
+        }
+    }
+
     #[test] fn signing_in_to_an_organization_never_hides_the_agents_for_good() {
         let mut i = info("linux"); i["enterprise.status"] = json!(json!({"connected": true, "email": "a@example.com", "org_name": "Acme"}).to_string());
         let s0 = cst(blank(), &[]);

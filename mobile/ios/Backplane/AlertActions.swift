@@ -12,7 +12,7 @@ enum AlertActions {
     static func register() {
         let allowed = UNNotificationAction(identifier: allow, title: Tr.t("Allow"), options: [.authenticationRequired], icon: UNNotificationActionIcon(systemImageName: "checkmark"))
         let denied = UNNotificationAction(identifier: deny, title: Tr.t("Deny"), options: [.authenticationRequired], icon: UNNotificationActionIcon(systemImageName: "xmark"))
-        let reviewed = UNNotificationAction(identifier: review, title: Tr.t("Review"), options: [.foreground], icon: UNNotificationActionIcon(systemImageName: "doc.text.magnifyingglass"))
+        let reviewed = UNNotificationAction(identifier: review, title: Tr.k("ask.review"), options: [.foreground], icon: UNNotificationActionIcon(systemImageName: "doc.text.magnifyingglass"))
         let opened = UNNotificationAction(identifier: open, title: Tr.k("surface.open.thread"), options: [.foreground], icon: UNNotificationActionIcon(systemImageName: "arrow.up.right"))
         let replied = UNTextInputNotificationAction(identifier: reply, title: Tr.t("Reply"), options: [.authenticationRequired], icon: UNNotificationActionIcon(systemImageName: "arrowshape.turn.up.left"), textInputButtonTitle: Tr.t("Send"), textInputPlaceholder: Tr.t("Message"))
         let muted = UNNotificationAction(identifier: mute, title: Tr.k("surface.mute.hour"), options: [], icon: UNNotificationActionIcon(systemImageName: "bell.slash"))

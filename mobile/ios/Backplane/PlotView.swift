@@ -43,6 +43,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
     private let plain, stencilWrite, stencilCover, depthRead, depthWrite, depthStencilWrite, depthStencilCover: MTLDepthStencilState
     private var capBuf, triBuf, meshBuf, colorBuf, edgeBuf, slabBuf, colorSlab: MTLBuffer?
     private var layers: [LayerDraw] = []
+    private var lastMeshDraw: MTLCommandBuffer?
     private var meshCount = 0
     private var edgeCount = 0
     private(set) var meshBodies: [MeshBody] = []
@@ -229,14 +230,29 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
         layers = out
     }
 
+    private func reuseBuffer(_ existing: MTLBuffer?, bytes: UnsafeRawPointer, length: Int) -> MTLBuffer? {
+        guard length > 0 else { return nil }
+        if let buf = existing, buf.length >= length, buf.length <= max(length * 2, 65_536) {
+            memcpy(buf.contents(), bytes, length)
+            return buf
+        }
+        return device.makeBuffer(bytes: bytes, length: length, options: .storageModeShared)
+    }
+
     func load(mesh m: PlotMesh?) {
+        // Draws share one queue. If the last reader is still in flight, let Metal
+        // retain its buffers and allocate fresh ones without waiting on the UI thread.
+        if let lastMeshDraw, lastMeshDraw.status != .completed {
+            meshBuf = nil; colorBuf = nil; edgeBuf = nil
+        }
+        lastMeshDraw = nil
         guard let m, !m.colors.isEmpty else {
             meshBuf = nil; colorBuf = nil; edgeBuf = nil; meshCount = 0; edgeCount = 0; meshBodies = []
             return
         }
-        meshBuf = buffer(m.verts)
-        colorBuf = device.makeBuffer(bytes: m.colors, length: m.colors.count * 4, options: .storageModeShared)
-        edgeBuf = buffer(m.edges)
+        meshBuf = m.verts.isEmpty ? nil : m.verts.withUnsafeBytes { reuseBuffer(meshBuf, bytes: $0.baseAddress!, length: $0.count) }
+        colorBuf = m.colors.withUnsafeBytes { reuseBuffer(colorBuf, bytes: $0.baseAddress!, length: $0.count) }
+        edgeBuf = m.edges.isEmpty ? nil : m.edges.withUnsafeBytes { reuseBuffer(edgeBuf, bytes: $0.baseAddress!, length: $0.count) }
         meshCount = m.colors.count
         edgeCount = m.edges.count / 6
         meshBodies = m.bodies
@@ -448,6 +464,7 @@ final class PlotRenderer: NSObject, MTKViewDelegate {
             }
         }
         encode(cb, drawable.texture, w, h, Float(view.contentScaleFactor))
+        if three && meshCount > 0 { lastMeshDraw = cb }
         cb.present(drawable)
         cb.commit()
     }
@@ -837,6 +854,20 @@ final class PlotCanvas: MTKView {
     private var modelWorked = false
     private var changedBodies: Set<Int> = []
     private var model: PlotMesh?
+    /// At rest close to a STEP: the key, and where its solids are wanted finer (`FinerAsk`).
+    var onFiner: ((String, [Double], Double) -> Void)?
+    private var finer = FinerAsk(), modelKey = "", resting = false
+    private func restSoon() {
+        guard !resting, onFiner != nil, model != nil, let was = renderer?.orbit else { return }
+        resting = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self else { return }
+            self.resting = false
+            guard let o = self.renderer?.orbit, let m = self.model, self.bounds.height > 0 else { return }
+            guard o.dist == was.dist, o.target == was.target else { self.restSoon(); return }
+            if let a = self.finer.next(o, m, key: self.modelKey, aspect: Float(self.bounds.width / self.bounds.height)) { self.onFiner?(self.modelKey, a.at, a.r) }
+        }
+    }
     private var modelBounds: [Int: [Float]] = [:]
     private var tween: (from: (scale: Float, off: SIMD2<Float>), to: (scale: Float, off: SIMD2<Float>), start: Double)?
 
@@ -1019,7 +1050,30 @@ final class PlotCanvas: MTKView {
 
     private var pins: [ReviewPin] = []
     private var pinLanguage = ""
-    private var pinViews: [String: UIButton] = [:]
+    private final class PinButton: UIButton {}
+    private var pinViews: [String: PinButton] = [:]
+
+    // Adjacent 44 pt targets often overlap before zooming. Respect the ink
+    // toolbar and other controls, then give the closest pin the tap. UIKit's
+    // frontmost button still wins exact ties, including coincident pins.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        let hit = super.hitTest(point, with: event)
+        guard var best = hit as? PinButton, pinViews.count > 1 else { return hit }
+        func distanceSquared(_ center: CGPoint) -> CGFloat {
+            let x = center.x - point.x, y = center.y - point.y
+            return x * x + y * y
+        }
+        var distance = distanceSquared(best.center)
+        for case let button as PinButton in subviews.reversed() {
+            guard !button.isHidden, button.frame.contains(point) else { continue }
+            let candidate = distanceSquared(button.center)
+            if candidate < distance {
+                best = button
+                distance = candidate
+            }
+        }
+        return best
+    }
     private var fitted = false
     private var shownFam = ""
     private var fadeFrom: Date?
@@ -1075,8 +1129,11 @@ final class PlotCanvas: MTKView {
         setNeedsDisplay()
     }
     func showMesh(_ frame: MeshFrame, standalone: Bool) {
+        if let cur = model, let next = frame.mesh, cur.revision == next.revision {
+            return
+        }
         if standalone, let next = frame.mesh { compare(model, next) }
-        model = frame.mesh; modelBounds = [:]
+        model = frame.mesh; modelKey = frame.key; modelBounds = [:]
         if !boxedBodies.isEmpty { boxedBodies = [] } // its numbers were the last model's
         renderer.load(mesh: frame.mesh)
         if standalone, let b = frame.mesh?.box, b.count == 6 {
@@ -1684,8 +1741,7 @@ final class PlotCanvas: MTKView {
         let ids = Set(ps.map { $0.id })
         for (id, v) in pinViews where !ids.contains(id) { v.removeFromSuperview(); pinViews[id] = nil }
         for p in ps where pinViews[p.id] == nil {
-            let b = UIButton(type: .custom)
-            b.frame = CGRect(x: 0, y: 0, width: 44, height: 44)
+            let b = PinButton(frame: CGRect(x: 0, y: 0, width: 44, height: 44))
             let box = UIView(frame: CGRect(x: 8, y: 8, width: 28, height: 28))
             box.layer.cornerRadius = 14
             box.layer.shadowColor = UIColor.black.cgColor
@@ -1694,8 +1750,12 @@ final class PlotCanvas: MTKView {
             box.layer.shadowOffset = CGSize(width: 0, height: 1)
             box.isUserInteractionEnabled = false
             box.tag = 1
-            let n = UILabel(frame: box.bounds)
-            n.font = .systemFont(ofSize: 11, weight: .bold)
+            let n = UILabel(frame: box.bounds.insetBy(dx: 3, dy: 0))
+            n.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+                for: .monospacedDigitSystemFont(ofSize: 12, weight: .bold), maximumPointSize: 18)
+            n.adjustsFontForContentSizeCategory = true
+            n.adjustsFontSizeToFitWidth = true
+            n.minimumScaleFactor = 0.5
             n.textColor = .white
             n.textAlignment = .center
             n.tag = 2
@@ -1708,10 +1768,14 @@ final class PlotCanvas: MTKView {
         }
         for p in ps {
             guard let b = pinViews[p.id], let box = b.viewWithTag(1), let n = box.viewWithTag(2) as? UILabel else { continue }
-            box.backgroundColor = p.resolved ? .systemGray : .systemIndigo
+            // White lettering needs a dark fill on both light and dark plots.
+            box.backgroundColor = p.resolved
+                ? UIColor(white: 0.31, alpha: 1)
+                : UIColor(red: 0.25, green: 0.22, blue: 0.72, alpha: 1)
             box.layer.borderColor = UIColor.white.cgColor
             box.layer.borderWidth = 1.5
-            n.text = p.resolved ? "✓" : p.count > 0 ? String(p.count) : "•••"
+            n.text = p.resolved ? "✓" : p.count > 99 ? "99+" : p.count > 0 ? String(p.count) : "•••"
+            b.accessibilityValue = p.resolved ? Tr.k("native.review.resolved") : nil
             b.accessibilityLabel = Tr.native_review_pin(kind: p.count > 0 ? "replies" : "none", count: String(p.count))
         }
         layoutPins()
@@ -1731,6 +1795,7 @@ final class PlotCanvas: MTKView {
     override func setNeedsDisplay() {
         super.setNeedsDisplay()
         guard renderer != nil else { return }
+        restSoon()
         layoutPins()
         placeOverlay()
         if ink.draft != nil { ink.redraw() }
@@ -1844,6 +1909,9 @@ extension PlotCanvas: UIGestureRecognizerDelegate {
         // a finger on the mark in hand moves the mark, not the view; a second finger there still pinches
         if gestureRecognizer === panGesture, ink.tool == nil, ink.draft?.writing == nil, ink.takes(touch.location(in: self)) { return false }
         guard let v = touch.view else { return true }
+        // Starting a pinch or pan over a comment must still move the plot.
+        // The recognizer cancels the button press once movement begins.
+        if v is PinButton { return gestureRecognizer === pinchGesture || gestureRecognizer === panGesture }
         return v === self || (!v.isDescendant(of: ink) && !(v is UIControl))
     }
 
@@ -1871,6 +1939,7 @@ struct PlotCanvasView: UIViewRepresentable {
     var thermal = SIMD4<Float>(0, 25, 0, 0)
     let viewer: Viewer
     var cameraController: PlotCameraController? = nil
+    var onFiner: ((String, [Double], Double) -> Void)?
     let pick: ((Int, Int)?) -> Void
     var sheet: (String) -> Void = { _ in }
     var onNote: (Double, Double) -> Void = { _, _ in }
@@ -1896,6 +1965,9 @@ struct PlotCanvasView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         guard let c = PlotCanvas(canvas: .zero) else {
             let l = UILabel()
+            l.numberOfLines = 0
+            l.font = .preferredFont(forTextStyle: .body)
+            l.adjustsFontForContentSizeCategory = true
             l.text = Tr.k("native.viewer.metal")
             l.textAlignment = .center
             return l
@@ -1940,6 +2012,7 @@ struct PlotCanvasView: UIViewRepresentable {
         c.onNote = onNote
         c.onPin = onPin
         c.cameraController = cameraController
+        c.onFiner = onFiner
         cameraController?.canvas = c
         c.onBox = onBox
         c.boxing = boxing

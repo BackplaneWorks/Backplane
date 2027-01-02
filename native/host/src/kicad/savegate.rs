@@ -83,14 +83,17 @@ fn only_clear_board_headers_take_the_short_read() {
     assert_eq!(board_header(&bytes[..30]), None);
 }
 
-/// The same for a document about to be saved through the open KiCad (`route`): the runtime's own format from GetCapabilities.
-pub async fn upgrade_of(route: &super::embed::GuiRoute, doc: &str) -> Option<String> {
-    let caps = super::embed::gui_call(route, "kiapi.backplane.GetCapabilities", json!({})).await;
-    let field = if doc.ends_with(".kicad_pcb") { "board_file_version" } else { "schematic_file_version" };
-    let runtime = caps["message"][field].as_u64().or_else(|| caps["message"][field].as_str().and_then(|s| s.parse().ok()))?;
-    let files = files_of(doc);
-    let versions = tokio::task::spawn_blocking(move || files.iter().filter_map(|f| saved_version(f)).collect::<Vec<u64>>()).await.ok()?;
-    upgrade_line(&versions, runtime)
+/// The files a save of `doc` may write, each with its format, taken before the save for `upgraded`.
+pub async fn formats(doc: &str) -> Vec<(String, u64)> {
+    let doc = doc.to_string();
+    tokio::task::spawn_blocking(move || files_of(&doc).into_iter().filter_map(|f| saved_version(&f).map(|v| (f, v))).collect()).await.unwrap_or_default()
+}
+/// The line for a save that is done, from `formats` before it. Read from the files: whether an older format is kept differs between KiCads.
+pub async fn upgraded(before: Vec<(String, u64)>) -> Option<String> {
+    tokio::task::spawn_blocking(move || {
+        let newer: Vec<(u64, u64)> = before.iter().filter_map(|(f, old)| saved_version(f).filter(|new| new > old).map(|new| (*old, new))).collect();
+        upgrade_line(&newer.iter().map(|(old, _)| *old).collect::<Vec<_>>(), newer.iter().map(|(_, new)| *new).max()?)
+    }).await.ok()?
 }
 /// Whether the open KiCad says `document` (a DocumentSpecifier) is modified; Err when KiCad could not be probed or returned an unknown state (fail-closed callers refuse).
 pub async fn modified_result(route: &super::embed::GuiRoute, document: &Value) -> Result<bool, String> {
@@ -127,6 +130,29 @@ pub const NOTHING_CHANGED: &str = "nothing to save: KiCad says the document is u
 mod tests {
     use super::*;
     use serde_json::json;
+    #[tokio::test] async fn a_save_is_said_to_upgrade_only_what_it_did() {
+        let dir = std::env::temp_dir().join(format!("bp-save-format-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap();
+        let at = |n: &str| dir.join(n).to_string_lossy().into_owned();
+        let head = |kind: &str, v: u64, rest: &str| format!("(kicad_{kind} (version {v}) (generator \"x\") {rest:200})");
+        let (board, root, sub) = (at("b.kicad_pcb"), at("b.kicad_sch"), at("sub.kicad_sch"));
+        let names = "(property \"Sheetfile\" \"sub.kicad_sch\")";
+        std::fs::write(&board, head("pcb", 20241229, "")).unwrap();
+        std::fs::write(&root, head("sch", 20250114, names)).unwrap();
+        std::fs::write(&sub, head("sch", 20231120, "")).unwrap();
+        // the format is kept
+        let was = formats(&board).await; assert_eq!(was, [(board.clone(), 20241229)]);
+        std::fs::write(&board, head("pcb", 20241229, "(net 1)")).unwrap();
+        assert_eq!(upgraded(was).await, None);
+        // it is not
+        let was = formats(&board).await;
+        std::fs::write(&board, head("pcb", 20261031, "")).unwrap();
+        assert!(upgraded(was).await.unwrap().contains("(version 20241229 to 20261031)"));
+        // of a schematic, only the sheet that was written anew
+        let was = formats(&root).await; assert_eq!(was.len(), 2);
+        std::fs::write(&root, head("sch", 20261130, names)).unwrap();
+        assert!(upgraded(was).await.unwrap().contains("(version 20250114 to 20261130)"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     #[test] fn the_files_format_and_the_upgrade_line() {
         assert_eq!(file_version("(kicad_sch\n\t(version 20260306)\n\t(generator \"eeschema\")"), Some(20260306));
         assert_eq!(file_version("(kicad_pcb (version 20241229) (generator pcbnew)"), Some(20241229));

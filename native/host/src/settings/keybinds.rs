@@ -929,8 +929,15 @@ async fn request(hub: &Arc<Hub>, write: bool, p: &Value) -> Result<Value> {
         if stored.is_none() {
             let legacy: Map =
                 serde_json::from_value(p["import"].clone()).map_err(|e| e.to_string())?;
+            let settings_chosen = legacy.contains_key("settings");
             for (id, k) in legacy {
-                let rows = catalog(&app);
+                let mut rows = catalog(&app);
+                // Ctrl+, came to Settings after people could give it to another action: its default gives way to a key they chose
+                if !settings_chosen {
+                    if let Some(r) = rows.iter_mut().find(|r| r["id"] == "settings") {
+                        r["key"] = json!("");
+                    }
+                }
                 if let Some(row) = rows.iter().find(|r| r["id"] == id) {
                     if check(&rows, row, &k, p["mac"] == true).is_ok() {
                         app.insert(id, k);

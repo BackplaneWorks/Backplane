@@ -452,9 +452,9 @@ pub async fn edit(hub: &Arc<Hub>, pro: &str, sch: &str, p: &Value) -> Result<Val
             if deferred == 0 && gui.caps.iter().any(|c| c == "coedit") && !shown_to_person(&gui).await {
                 let sch = doc["board_filename"].as_str().map(str::to_string).unwrap_or_default();
                 let sch = if sch.is_empty() { super::project::read(&std::path::Path::new(pro).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default()).sch } else { sch };
-                upgrade = super::savegate::upgrade_of(&gui, &sch).await;
+                let formats = super::savegate::formats(&sch).await;
                 saved = embed::gui_call_as(&gui, "kiapi.common.commands.SaveDocument", json!({"document": doc}), &who).await["ok"] == true;
-                if !saved { upgrade = None; }
+                if saved { upgrade = super::savegate::upgraded(formats).await; }
                 // saved only when the saved files show it
                 if saved { let (t, targets, project, f, v) = (sheet_texts(&sch), plan.targets, std::path::Path::new(pro).file_stem().unwrap_or_default().to_string_lossy().into_owned(), field.clone(), value.clone());
                     let ok = tokio::task::spawn_blocking(move || saved_shows(&t, &targets, &project, &f, &v)).await.unwrap_or(false);

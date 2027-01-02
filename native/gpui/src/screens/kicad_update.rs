@@ -77,8 +77,14 @@ pub fn row_for(offer: &Value, install: &Value, refused: &str, later: bool, unsav
         return Row::None
     }
     if offer["offer"] != true || to.is_empty() || later { return Row::None }
+    let reason = string(offer, "reason");
     let size = string(offer, "size");
-    let words = if size.is_empty() { string(offer, "reason") } else { format!("{} ({size})", string(offer, "reason")) }; // i18n-ok: the hub's words joined
+    let words = match (reason.is_empty(), size.is_empty()) {
+        (true, true) => format!("Backplane KiCad {to} is available."), // i18n-ok: fallback when hub sends no reason
+        (true, false) => format!("Backplane KiCad {to} is available ({size})."), // i18n-ok: fallback when hub sends no reason
+        (false, true) => reason,
+        (false, false) => format!("{reason} ({size})"), // i18n-ok: the hub's words joined
+    };
     let stock = offer["stock"] == true || string(offer, "from").starts_with("stock KiCad");
     Row::Offer { to, words, stock }
 }
@@ -94,6 +100,9 @@ pub fn seen(app: &mut Backplane, key: &str, text: &str, cx: &mut Context<Backpla
     }
     // installed, nothing unsaved in the pane's KiCad: it is reopened on the new runtime now
     if app.screens.kicad_update.install["state"] == "done" && !app.screens.kicad_update.reopened && !unsaved(app, cx) { reopen(app, cx); }
+    // the hub's own update, asked for by nobody, leaves the KiCad on show alone; a pane that waits for exactly that package opens with it
+    let waits = app.screens.kicad.as_ref().is_some_and(|p| p.read(cx).trouble.is_some());
+    if app.screens.kicad_update.install["state"] == "updated" && waits && !app.screens.kicad_update.reopened { reopen(app, cx); }
     cx.notify();
 }
 /// The hub answered `kicad.install` (a refusal comes at once: "KiCad is being installed already").
@@ -244,5 +253,12 @@ mod tests {
         // stock KiCad offer sets stock=true so the CTA says Install rather than Update
         let stock = json!({"offer": true, "stock": true, "from": "stock KiCad 10.0.9", "to": "10.99.0-bp.17.3", "reason": "Stock KiCad 10.0.9 works for viewing and export.", "size": "about 837 MB"});
         assert!(matches!(row_for(&stock, &Value::Null, "", false, false, false), Row::Offer { stock: true, .. }));
+        // empty reason from an older hub never renders a bare size like " (about 988 MB)"
+        let bare = json!({"offer": true, "from": "10.99.0-bp.13.6", "to": "10.99.0-bp.17.4", "reason": "", "size": "about 988 MB"});
+        assert_eq!(row_for(&bare, &Value::Null, "", false, false, false),
+            Row::Offer { to: "10.99.0-bp.17.4".into(), words: "Backplane KiCad 10.99.0-bp.17.4 is available (about 988 MB).".into(), stock: false });
+        let bare_no_size = json!({"offer": true, "from": "10.99.0-bp.13.6", "to": "10.99.0-bp.17.4", "reason": "", "size": ""});
+        assert_eq!(row_for(&bare_no_size, &Value::Null, "", false, false, false),
+            Row::Offer { to: "10.99.0-bp.17.4".into(), words: "Backplane KiCad 10.99.0-bp.17.4 is available.".into(), stock: false });
     }
 }

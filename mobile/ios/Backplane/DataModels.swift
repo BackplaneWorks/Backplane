@@ -194,6 +194,11 @@ struct DEntry: Codable, Equatable, Identifiable {
         refs = ((try? c.decode([DWordRef].self, forKey: .refs)) ?? []).filter { !$0.word.isEmpty }
         links = ((try? c.decode([DNamedLink].self, forKey: .links)) ?? []).filter { !$0.ref.isEmpty && !$0.text.isEmpty }
         imageEntry = c.str(.imageEntry)
+        // a hub before 0.18 sends its own message that carries a turn on after a restart as the person's; a newer one sends this note
+        if kind == "user", text.hasPrefix("Backplane restarted while you were working. Continue where you left off.") {
+            kind = "note"; label = "restart"; tone = "info restart"; text = "Interrupted by a restart, picking up again"
+            restore = nil
+        }
     }
     /// The message's reference words of every kind by the word as written (docs/PHONE-DATA.md, Pills).
     var pills: [String: DWordRef] { refs.isEmpty ? [:] : Dictionary(refs.map { ($0.word, $0) }, uniquingKeysWith: { a, _ in a }) }

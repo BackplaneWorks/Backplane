@@ -157,3 +157,54 @@ describe("3D viewer starts solid3d.js before viewer.files", () => {
     }
   });
 });
+
+test("a warm SolidCraft frame gets each new path and read-only flag, even after a read-only import", async () => {
+  const restore = setupDom();
+  try {
+    const frames: HTMLIFrameElement[] = [];
+    const messages: unknown[] = [];
+    const create = document.createElement.bind(document);
+    (document as any).createElement = (tag: string) => {
+      const el: any = create(tag);
+      if (tag === "iframe") {
+        frames.push(el);
+        el.contentWindow = { postMessage: (msg: unknown) => messages.push(msg) };
+      }
+      return el;
+    };
+    let notify!: (ev: unknown) => void;
+    (window as any).addEventListener = (name: string, cb: typeof notify) => {
+      if (name === "message") notify = cb;
+    };
+    const api: any = {
+      hub: {
+        hasFeature: () => false,
+        onFrame: () => () => {}, onBinary: () => () => {}, onState: () => () => {},
+        getState: () => "connected",
+        rpc: async (method: string) => method === "solidcraft.web.status" ? { installed: true } : {},
+      },
+      closeViewer() {}, setRailHas() {},
+    };
+    const pane = mountViewerPane(document.createElement("div"), api);
+    const open = async (path: string) => {
+      pane.open("mech", "t1", { path });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    const ready = () => notify({ origin: window.location.origin, source: frames.at(-1)!.contentWindow, data: { type: "bp:solidcraft:ready" } });
+    await open("first.sc");
+    await open("second.sc"); // Initial frame never reported ready.
+    expect(frames).toHaveLength(2);
+    ready();
+    await open("other.step.gz");
+    ready();
+    await open("third.sc");
+    expect(frames).toHaveLength(2);
+    expect(messages).toEqual([
+      { type: "bp:solidcraft:open", thread: "t1", path: "other.step.gz", readonly: true, links: [] },
+      { type: "bp:solidcraft:open", thread: "t1", path: "third.sc", readonly: false, links: [] },
+    ]);
+    pane.close();
+  } finally {
+    restore();
+  }
+});

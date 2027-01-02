@@ -60,6 +60,9 @@ extension DataClient {
     }
 
     func openLink(_ url: URL, thread: String, project: String = "", basePath: String = "") {
+        #if DEBUG && targetEnvironment(simulator)
+        if let gate = LinkGate.active { gate.record(url); return }
+        #endif
         guard let text = linkText(url) else {
             let label = url.lastPathComponent.isEmpty ? url.absoluteString : url.lastPathComponent
             say(dLinkFailureNote(target: label, reason: Tr.t("That link does not open here.")))

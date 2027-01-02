@@ -434,7 +434,7 @@ pub fn field_beside(field_w: f32, buttons: &[f32]) -> Option<f32> {
     let w = field_w - buttons.iter().map(|b| b + 4.).sum::<f32>();
     (w >= FIELD_MIN).then_some(w)
 }
-/// What this device's settings differ in from a fresh install (`fresh`: `device_rows(&Local::default())`), as the hub marks its own rows
+/// What this device's settings differ in from a fresh install (`fresh`: `device_rows(&Local::fresh())`), as the hub marks its own rows
 /// (host present/settings.rs `mark_changed`): a row whose lit choice is another than the fresh one's (matched by label, and which of the rows with
 /// that label it is) gets `changed`, and `reset`, the fresh lit press, when its buttons press the same in both. A shortcut is changed when its key
 /// is not its default one, and its Reset puts that one back (`local:shortcut-reset`; "Shortcuts to defaults" puts them all back). The text size
@@ -2027,7 +2027,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let card_avail = (fit.rows - 34.).max(160.);
     let mut els: Vec<AnyElement> = if on_hubs || page == "enterprise" {
         let mut out: Vec<AnyElement> = vec![];
-        out.extend(super::enterprise::section(cx, light, &acct.enterprise));
+        out.extend(super::team::page(cx, light, &acct.enterprise, &acct.team));
         if !hubs_rows.is_empty() {
             out.push(section_micro_head(light, &trs("Hubs"), None));
             let hlen = hubs_rows.len();
@@ -2262,7 +2262,7 @@ pub fn fresh_device_rows() -> std::rc::Rc<Vec<Row>> {
     let lang = crate::i18n::active_lang();
     FRESH.with(|f| {
         let mut f = f.borrow_mut();
-        match &*f { Some((l, rows)) if *l == lang => rows.clone(), _ => { let rows = std::rc::Rc::new(device_rows(&crate::local::Local::default())); *f = Some((lang, rows.clone())); rows } }
+        match &*f { Some((l, rows)) if *l == lang => rows.clone(), _ => { let rows = std::rc::Rc::new(device_rows(&crate::local::Local::fresh())); *f = Some((lang, rows.clone())); rows } }
     })
 }
 /// This device's rows, under the headings `device_section` sorts them by onto the pages of their topic: what only this computer decides.

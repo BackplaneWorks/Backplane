@@ -142,15 +142,13 @@ pub fn open_once(step: &str, url: &str) -> Option<String> {
     (step == "setup" && super::enterprise::is_safe_auth_url(url)).then(|| url.to_string())
 }
 
-/// Resolves the live 5-phase Cloud Hub onboarding stepper for `enterprise_form`, either from
-/// `ef["cloud_progress"]` or synthesized from `ef["mode"]` (`waiting` → `signing_in`, `provisioning` → `creating`).
+/// Show progress for Cloud Hub operations independently of browser sign-in.
 pub fn onboard_cloud_progress(ef: &Value) -> Option<super::enterprise::CloudProgressView> {
     let raw = if ef["cloudProgress"].is_object() { &ef["cloudProgress"] } else { &ef["cloud_progress"] };
     if let Some(cp) = super::enterprise::cloud_progress_view(raw) {
         return Some(cp);
     }
     let phase = match ef["mode"].as_str().unwrap_or("") {
-        "waiting" => "signing_in",
         "creating" => "creating",
         "booting" | "provisioning" => "booting",
         "pairing" => "pairing",
@@ -343,9 +341,6 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
 
         match ef_mode.as_str() {
             "waiting" => {
-                if let Some(cp) = onboard_cloud_progress(ef) {
-                    body = body.child(cloud_stepper(light, &cp));
-                }
                 let url = string(ef, "open_url");
                 body = body.child(div().w_full().flex().flex_col().gap_2().pt_2()
                     .child(action_btn(cx, light, "setup-ef-open", trs("Open sign-in page"), "open-url".into(), url, true, true))
@@ -415,7 +410,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             _ => {
                 // idle Enterprise Sign-In form (Google-first, optional Org, collapsed Custom server, clean API token toggle)
                 let (et, ed) = (string(ef, "error_title"), string(ef, "error_detail"));
-                if !et.is_empty() || !ed.is_empty() {
+                let by_address = ef["error_kind"] == "unreachable" && ef["show_server"] == true;
+                if !by_address && (!et.is_empty() || !ed.is_empty()) {
                     body = body.child(error_banner(light, &et, &ed));
                 }
                 let show_server = ef["show_server"] == true;
@@ -443,6 +439,9 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                     .child(quiet_link(cx, "setup-ef-server-toggle", if show_server { t("onboard.enterprise.server.hide") } else { t("onboard.enterprise.server.custom") }, "ob-cloud-server-toggle"));
                 form = form.child(toggles);
                 if show_server {
+                    if by_address {
+                        form = form.child(error_banner(light, &et, &ed));
+                    }
                     if let Some(url_f) = inline_field(cx, light, fields, "obcloudurl") {
                         form = form.child(div().flex().flex_col().gap_1()
                             .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("Server address")))

@@ -1181,17 +1181,16 @@ pub fn install_row(session: &Value, info: &Value, pkg: Option<&crate::files::kic
         let Some(p) = pkg.filter(|p| i("kicad.status") == "ok"
             && !(crate::files::kicad::install::is_blood_package(p) && !crate::files::kicad::install::is_blood_version(installed_ver))
             && crate::files::kicad::install::older(installed_ver, p)) else { return None };
-        let from = from_for(p);
+        let (from, name) = (from_for(p), crate::files::kicad::install::name_of(p));
+        // (the reasons compare regular builds by their capabilities)
+        let why = if crate::files::kicad::install::is_blood_package(p) { None } else { crate::files::kicad::install::update_reason(&i("kicad.caps").split(',').filter(|c| !c.is_empty()).collect::<Vec<_>>(), installed_ver) }.map_or(String::new(), |w| format!(" {w}"));
         return Some(match state {
-            "running" => running_row(&format!("Updating to Backplane KiCad {}", p.version), &st, p.version, note),
+            "running" => running_row(&format!("Updating to {name} {}", p.version), &st, p.version, note),
             // what the update adds over this runtime, not a fixed sentence (bp.12.1 to bp.12.2 brings the plan view's keys, not the editor)
-            _ if draft(session, "@kinstall") == "ask" => row("Update Backplane KiCad?", &format!("Downloads Backplane KiCad {} ({}) from {from} and puts it beside {installed_ver}, which stays.{}", p.version, crate::files::kicad::install::size_words(p),
-                crate::files::kicad::install::update_reason(&i("kicad.caps").split(',').filter(|c| !c.is_empty()).collect::<Vec<_>>(), installed_ver).map_or(String::new(), |w| format!(" {w}"))),
+            _ if draft(session, "@kinstall") == "ask" => row(&format!("Update {name}?"), &format!("Downloads {name} {} ({}) from {from} and puts it beside {installed_ver}, which stays.{why}", p.version, crate::files::kicad::install::size_words(p)),
                 vec![btn("Update", "kicad-install", p.version, true), btn("Cancel", "kicad-install-cancel", "", false)]),
-            "failed" => row("Update Backplane KiCad", &format!("{note}."), vec![btn("Try again", "kicad-install-ask", "", true)]),
-            _ => { let have: Vec<&str> = i("kicad.caps").split(',').filter(|c| !c.is_empty()).collect();
-                let why = crate::files::kicad::install::update_reason(&have, installed_ver).map_or(String::new(), |w| format!(" {w}"));
-                row("Update Backplane KiCad", &format!("Backplane KiCad {} is out; this computer has {installed_ver}.{why}", p.version), vec![btn("Update KiCad", "kicad-install-ask", "", true)]) }
+            "failed" => row(&format!("Update {name}"), &format!("{note}."), vec![btn("Try again", "kicad-install-ask", "", true)]),
+            _ => row(&format!("Update {name}"), &format!("{name} {} is out; this computer has {installed_ver}.{why}", p.version), vec![btn("Update KiCad", "kicad-install-ask", "", true)]),
         });
     }
     // nothing is published for this computer: the KiCad it has stays, with nothing to say
@@ -1238,8 +1237,7 @@ pub fn blood_try_row(
     if i("kicad.source") == "setting" || !set(st, "kicad.path", "").trim().is_empty()
         || (!cfg!(test) && std::env::var_os("BACKPLANE_KICAD_CLI").is_some_and(|v| !v.is_empty())) { return None }
     let installed_ver = { let pv = i("kicad.package_version"); if !pv.is_empty() { pv } else { i("kicad.version") } };
-    let cli_name = std::path::Path::new(i("kicad.cli")).file_name().and_then(|s| s.to_str()).unwrap_or("");
-    let on_blood = install::is_blood_version(installed_ver) || cli_name == "blood-kicad-cli" || cli_name == "blood-kicad-cli.exe";
+    let on_blood = on_ecad(info);
     let mark_exp = |mut r: Value| { r["beta"] = json!(true); r };
     if on_blood {
         if set(st, "kicad.engine", "auto") == "legacy" {
@@ -1393,12 +1391,18 @@ fn running_row(label: &str, st: &Value, version: &str, note: &str) -> Value {
     let mut r = row(label, &step, btns); if let Some(b) = bar { r["progress"] = json!(b); } r
 }
 /// Settings > CAD: the KiCad the hub found (what it told: `kicad.*`), Install KiCad while none is, the path field, the IPC switch, and FreeCAD.
-fn cad(st: &State, session: &Value, info: &Value) -> Vec<Value> { cad_with(st, session, info, crate::files::kicad::install::package(), freecad_plan(st)) }
+fn cad(st: &State, session: &Value, info: &Value) -> Vec<Value> { cad_with(st, session, info, crate::files::kicad::install::package_of_line(info["kicad.status"] == "ok" && on_ecad(info)), freecad_plan(st)) }
+/// Whether the KiCad the hub found is Backplane-eCAD (18.x): its updates are of its own line, never the regular pin.
+fn on_ecad(info: &Value) -> bool {
+    let i = |k: &str| info[k].as_str().unwrap_or("");
+    let ver = { let pv = i("kicad.package_version"); if !pv.is_empty() { pv } else { i("kicad.version") } };
+    let cli = std::path::Path::new(i("kicad.cli")).file_name().and_then(|s| s.to_str()).unwrap_or("");
+    crate::files::kicad::install::is_blood_version(ver) || cli == "blood-kicad-cli" || cli == "blood-kicad-cli.exe"
+}
 fn cad_with(st: &State, session: &Value, info: &Value, pkg: Option<&crate::files::kicad::install::Package>, fc_here: Option<crate::settings::tools_install::Plan>) -> Vec<Value> {
     let i = |k: &str| info[k].as_str().unwrap_or("");
     let installed_ver = { let pv = i("kicad.package_version"); if !pv.is_empty() { pv } else { i("kicad.version") } };
-    let cli_name = std::path::Path::new(i("kicad.cli")).file_name().and_then(|s| s.to_str()).unwrap_or("");
-    let on_blood = crate::files::kicad::install::is_blood_version(installed_ver) || cli_name == "blood-kicad-cli" || cli_name == "blood-kicad-cli.exe";
+    let on_blood = on_ecad(info);
     let kset = crate::files::kicad::ipc::clean_path_input(set(st, "kicad.path", ""));
     let kicad = match (i("kicad.status"), i("kicad.version"), i("kicad.cli")) {
         ("stock", v, c) if !c.is_empty() => if v.is_empty() { "Stock KiCad".to_string() } else { format!("Stock KiCad {v}") },
@@ -2145,6 +2149,8 @@ fn rows_of_inner(st: &State, session: &Value, info: &Value, p: &str, need_select
             let legacy_ver = Some(home).filter(|h| !h.is_empty()).and_then(|h| crate::files::kicad::install::legacy_on_disk(std::path::Path::new(h)));
             let blood_ver = Some(home).filter(|h| !h.is_empty()).and_then(|h| crate::files::kicad::install::blood_on_disk(std::path::Path::new(h)));
             rows.extend(blood_try_row(st, session, info, crate::files::kicad::install::blood_package(), legacy_ver.as_deref(), blood_ver.as_deref(), crate::files::kicad::install::OFFER_BLOOD));
+            // its next version, where the person chose it (also in Editors)
+            if info["kicad.status"] == "ok" && on_ecad(info) && set(st, "kicad.engine", "auto") != "legacy" { rows.extend(install_row(session, info, crate::files::kicad::install::package_of_line(true))); }
             rows
         }
         "about" => {
@@ -2886,9 +2892,9 @@ mod tests {
         let ask_blood = blood_try_row(&s0, &json!({"drafts": {"@kblood": "ask"}}), &info17, Some(&crate::files::kicad::install::LINUX_BLOOD), Some("10.99.0-bp.17.3"), None, true).unwrap();
         assert_eq!(ask_blood["label"], "Install Backplane-eCAD (Experimental)?");
         assert!(ask_blood["note"].as_str().unwrap().contains(crate::files::kicad::install::BLOOD_FROM));
-        assert_eq!(ask_blood["buttons"][0]["value"], "10.99.0-bp.18.6");
-        let o = act("h", &json!({"rid": 4, "drafts": {"@kblood": "ask"}}), "kicad-blood-install", "10.99.0-bp.18.6").unwrap();
-        assert_eq!(o.cmds[0]["text"].as_str().unwrap(), r#"{"id":4,"m":"kicad.install","p":{"consent":true,"version":"10.99.0-bp.18.6"}}"#);
+        assert_eq!(ask_blood["buttons"][0]["value"], "10.99.0-bp.18.8");
+        let o = act("h", &json!({"rid": 4, "drafts": {"@kblood": "ask"}}), "kicad-blood-install", "10.99.0-bp.18.8").unwrap();
+        assert_eq!(o.cmds[0]["text"].as_str().unwrap(), r#"{"id":4,"m":"kicad.install","p":{"consent":true,"version":"10.99.0-bp.18.8"}}"#);
         // On 17.3: Editors does NOT duplicate the Backplane-eCAD install row; Labs shows it when OFFER_BLOOD=true (or when 18.0 is on disk).
         let labs_rows = view(&s0, &json!({"drafts": {"@settings.page": "labs"}}), &info17)["rows"].as_array().unwrap().clone();
         assert_eq!(labs_rows.iter().any(|r| r["label"] == "Backplane-eCAD (Experimental)"), crate::files::kicad::install::OFFER_BLOOD);
@@ -2899,14 +2905,26 @@ mod tests {
         let info18 = json!({"kicad.status": "ok", "kicad.cli": "/h/kicad/10.99.0-bp.18.1/bin/blood-kicad-cli", "kicad.version": "10.99.0-bp.17.4", "kicad.package_version": "10.99.0-bp.18.1"});
         let upd18 = install_row(&json!({"drafts": {"@kinstall": "ask"}}), &info18, Some(&b18_2)).expect("18.1 -> 18.2 update");
         assert!(upd18["note"].as_str().unwrap().contains(crate::files::kicad::install::BLOOD_FROM));
-        assert!(install_row(&json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_some(), "18.1 installed is offered the pinned 18.6");
+        assert!(install_row(&json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_some(), "18.1 installed is offered the pinned 18.8");
         let mut info18_2 = info18.clone();
-        info18_2["kicad.cli"] = json!("/h/kicad/10.99.0-bp.18.6/bin/blood-kicad-cli");
-        info18_2["kicad.package_version"] = json!("10.99.0-bp.18.6");
-        assert!(install_row(&json!({}), &info18_2, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none(), "18.6 installed must not say 18.6 is out");
+        info18_2["kicad.cli"] = json!("/h/kicad/10.99.0-bp.18.8/bin/blood-kicad-cli");
+        info18_2["kicad.package_version"] = json!("10.99.0-bp.18.8");
+        assert!(install_row(&json!({}), &info18_2, Some(&crate::files::kicad::install::LINUX_BLOOD)).is_none(), "18.8 installed must not say 18.8 is out");
         // On 18.1: Editors cleanly reports active Backplane-eCAD version as Experimental.
         let editors18 = view(&s0, &json!({"drafts": {"@settings.page": "editors"}}), &info18)["rows"].as_array().unwrap().clone();
         assert!(editors18.iter().find(|r| r["label"] == "KiCad").unwrap()["note"].as_str().unwrap().contains("Backplane-eCAD 10.99.0-bp.18.1 (Experimental)"));
+        // and both pages offer its own line's next version, by its own name, with no reason taken from regular builds
+        for page in ["editors", "labs"] {
+            let rows = |info: &Value| view(&s0, &json!({"drafts": {"@settings.page": page}}), info)["rows"].as_array().unwrap().clone();
+            let Some(pin) = crate::files::kicad::install::blood_package() else { break };
+            let upd = rows(&info18).into_iter().find(|r| r["label"] == "Update Backplane-eCAD").unwrap_or_else(|| panic!("{page} offers the update"));
+            assert_eq!(upd["note"], format!("Backplane-eCAD {} is out; this computer has 10.99.0-bp.18.1.", pin.version));
+            assert_eq!(upd["buttons"][0]["action"], "kicad-install-ask");
+            let mut now = info18.clone(); now["kicad.package_version"] = json!(pin.version);
+            assert!(!rows(&now).iter().any(|r| r["label"] == "Update Backplane-eCAD"), "{page}: the pinned one is offered nothing");
+        }
+        assert!(upd18["note"].as_str().unwrap().starts_with(&format!("Downloads Backplane-eCAD {} (", b18_2.version)), "{upd18}");
+        assert_eq!(upd18["buttons"][0]["value"], b18_2.version, "Update asks for that version");
         let solo_blood = blood_try_row(&s0, &json!({}), &info18, Some(&crate::files::kicad::install::LINUX_BLOOD), None, Some("10.99.0-bp.18.1"), false).expect("Labs still names active Backplane-eCAD even with no regular KiCad on disk");
         assert_eq!(solo_blood["label"], "Backplane-eCAD (Experimental)");
         assert!(solo_blood["buttons"].as_array().unwrap().is_empty());
@@ -3108,10 +3126,10 @@ mod tests {
     }
     #[test] fn solidcrafts_flatpak_is_shown_with_its_version_or_why_it_is_not_used() {
         let status = |rt: Value| solidcraft_rows(&State::new(), &json!({}), &json!({"solidcraft.runtime": rt.to_string()})).iter().map(|r| format!("{} | {}", s(r, "label"), s(r, "note"))).collect::<Vec<_>>().join("\n");
-        let offer = json!({"available": true, "window": true, "version": "0.79.0", "size": 1, "from": "x", "folder": "/f"});
+        let offer = json!({"available": true, "window": true, "version": "0.80.0", "size": 1, "from": "x", "folder": "/f"});
         let bin = "/var/lib/flatpak/app/io.tangencylabs.solidcraft/current/active/files/bin";
-        let ok = status(json!({"gui": format!("{bin}/solidcraft"), "cli": format!("{bin}/solidcraft-cli"), "version": "0.79.0", "source": "flatpak", "offer": offer, "flatpak": {"id": "io.tangencylabs.solidcraft", "installation": "system", "version": "0.79.0", "problem": ""}}));
-        assert!(ok.contains("version 0.79.0 · Flatpak io.tangencylabs.solidcraft (installed system-wide)") && !ok.contains("Install SolidCraft"), "{ok}");
+        let ok = status(json!({"gui": format!("{bin}/solidcraft"), "cli": format!("{bin}/solidcraft-cli"), "version": "0.80.0", "source": "flatpak", "offer": offer, "flatpak": {"id": "io.tangencylabs.solidcraft", "installation": "system", "version": "0.80.0", "problem": ""}}));
+        assert!(ok.contains("version 0.80.0 · Flatpak io.tangencylabs.solidcraft (installed system-wide)") && !ok.contains("Install SolidCraft"), "{ok}");
         let old = status(json!({"gui": "", "cli": "", "version": "", "source": "", "offer": offer, "flatpak": {"id": "io.tangencylabs.solidcraft", "installation": "user", "version": "0.49.1", "problem": "SolidCraft's Flatpak is too old"}}));
         assert!(old.contains("SolidCraft's Flatpak is too old.") && old.contains("Install SolidCraft") && !old.contains("Not found"), "{old}");
     }

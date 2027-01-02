@@ -30,7 +30,7 @@ on:
         type: boolean
         default: false
       platforms:
-        description: "Targets to build: all (default), linux (linux-x64 + linux-arm64), or linux-x64"
+        description: "Targets to build: all (default), linux (linux-x64 + linux-arm64), linux-x64, or windows-x64 (the package alone: nothing signed or smoked after it)"
         type: choice
         default: all
         options:
@@ -61,12 +61,12 @@ jobs:
       matrix:
         # the Linux runners are ubuntu 22.04 containers, so the archives run on older glibc (2.35).
         # platforms=linux or linux-x64 skips darwin-arm64 and windows-x64 for fast Cloud Hub nightlies.
-        include: ${{ fromJSON(inputs.platforms == 'linux-x64' && '[{"target":"linux-x64"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64"},{"target":"linux-arm64"}]' || '[{"target":"linux-x64"},{"target":"linux-arm64"},{"target":"darwin-arm64"},{"target":"windows-x64"}]') }}
+        include: ${{ fromJSON(inputs.platforms == 'windows-x64' && '[{"target":"windows-x64"}]' || inputs.platforms == 'linux-x64' && '[{"target":"linux-x64"}]' || inputs.platforms == 'linux' && '[{"target":"linux-x64"},{"target":"linux-arm64"}]' || '[{"target":"linux-x64"},{"target":"linux-arm64"},{"target":"darwin-arm64"},{"target":"windows-x64"}]') }}
     name: build ${{ matrix.target }}
     # Our machines, for a tag, a nightly and a dry run alike; never GitHub's, and no job falls back to them (docs/release-runners.md). Each label is one
     # always-on release runner, whose guard (scripts/runner-guard.sh, .ps1) refuses every job outside its roles, a pull request first. A RELEASE_*_RUNNER
-    # variable names another of our machines for a target, when the usual one is off.
-    runs-on: ${{ (matrix.target == 'linux-x64' && (vars.RELEASE_LINUX_RUNNER || 'bp-linux-release')) || (matrix.target == 'linux-arm64' && (vars.RELEASE_LINUX_ARM_RUNNER || 'bp-linux-arm64')) || (matrix.target == 'darwin-arm64' && (vars.RELEASE_MAC_RUNNER || 'bp-mac')) || (vars.RELEASE_WIN_RUNNER || 'bp-win-release') }}
+    # variable names another of our machines for a target, when the usual one is off. The Windows one names the faster, on-demand VM, which takes no nightly.
+    runs-on: ${{ (matrix.target == 'linux-x64' && (vars.RELEASE_LINUX_RUNNER || 'bp-linux-release')) || (matrix.target == 'linux-arm64' && (vars.RELEASE_LINUX_ARM_RUNNER || 'bp-linux-arm64')) || (matrix.target == 'darwin-arm64' && (vars.RELEASE_MAC_RUNNER || 'bp-mac')) || (inputs.nightly && 'bp-win-release') || (vars.RELEASE_WIN_RUNNER || 'bp-win-release') }}
     defaults:
       run:
         shell: bash
@@ -546,11 +546,12 @@ jobs:
                    backplane-sexcrandr.exe wgpu_native.dll SDL2.dll OpenImageDenoise.dll OpenImageDenoise_core.dll OpenImageDenoise_device_cpu.dll tbb12.dll \
                    sexcrandr-assets/shaders/pathtrace.wgsl sexcrandr-assets/ui_schema.json sexcrandr-assets/mat_logo.png sexcrandr-assets/fonts/Roboto.ttf sexcrandr-assets/fonts/RobotoMono.ttf sexcrandr-assets/hdris/studio_small_09.hdr sexcrandr-py/cli.py \
                    COMMIT assets/icons.json assets/cat-rigs kistack/REVISION \
-                   vcruntime140.dll vcruntime140_1.dll msvcp140.dll licenses/msvc/Redist.txt \
-                   licenses/README.md licenses/LICENSE licenses/bun/NOTICE.md licenses/bun/LICENSE.md licenses/playwright-core/NOTICE licenses/step2glb/NOTICE.md licenses/sexcrandr/NOTICE.md licenses/silero-vad/LICENSE licenses/gpui/LICENSE-APACHE licenses/rust/hub.txt licenses/rust/client.txt licenses/rust/guard.txt licenses/rust/voice.txt \
+                   vcruntime140.dll vcruntime140_1.dll msvcp140.dll msvcp140_2.dll licenses/msvc/Redist.txt \
+                   licenses/README.md licenses/LICENSE licenses/bun/NOTICE.md licenses/bun/LICENSE.md licenses/playwright-core/NOTICE licenses/step2glb/NOTICE.md licenses/sexcrandr/NOTICE.md licenses/silero-vad/LICENSE licenses/7zip/License.txt licenses/gpui/LICENSE-APACHE licenses/rust/hub.txt licenses/rust/client.txt licenses/rust/guard.txt licenses/rust/voice.txt \
                    libcef.dll chrome_elf.dll icudtl.dat resources.pak chrome_100_percent.pak v8_context_snapshot.bin locales/en-US.pak licenses/cef/LICENSE.txt licenses/cef/CREDITS.html; do
             [ -e "$d/$f" ] || { echo "::error::$f missing from the windows-x64 archive"; exit 1; }; done
           ls -la $d
+          scripts/windows-setup.sh --unpacker setup-unpacker/7zr.exe   # runs on the person's machine, so it is signed below with our programs
       # Windows Authenticode signing via Azure Trusted Signing (OIDC, no client secret).
       # Gated on vars.AZURE_TRUSTED_SIGNING_ENDPOINT so release builds continue cleanly until Azure identity validation is complete.
       - name: Azure login (Windows code signing)
@@ -567,7 +568,7 @@ jobs:
           endpoint: ${{ vars.AZURE_TRUSTED_SIGNING_ENDPOINT }}
           trusted-signing-account-name: ${{ vars.AZURE_TRUSTED_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.AZURE_TRUSTED_SIGNING_CERT_PROFILE }}
-          files: ${{ github.workspace }}\pkg\backplane.exe,${{ github.workspace }}\pkg\backplane-hub.exe,${{ github.workspace }}\pkg\backplane-gpui.exe,${{ github.workspace }}\pkg\backplane-voice.exe,${{ github.workspace }}\pkg\backplane-browser.exe,${{ github.workspace }}\pkg\backplane-step2glb.exe,${{ github.workspace }}\pkg\backplane-sexcrandr.exe,${{ github.workspace }}\pkg\bp-sh.exe
+          files: ${{ github.workspace }}\pkg\backplane.exe,${{ github.workspace }}\pkg\backplane-hub.exe,${{ github.workspace }}\pkg\backplane-gpui.exe,${{ github.workspace }}\pkg\backplane-voice.exe,${{ github.workspace }}\pkg\backplane-browser.exe,${{ github.workspace }}\pkg\backplane-step2glb.exe,${{ github.workspace }}\pkg\backplane-sexcrandr.exe,${{ github.workspace }}\pkg\bp-sh.exe,${{ github.workspace }}\setup-unpacker\7zr.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
@@ -584,7 +585,8 @@ jobs:
             'pkg\backplane-browser.exe',
             'pkg\backplane-step2glb.exe',
             'pkg\backplane-sexcrandr.exe',
-            'pkg\bp-sh.exe'
+            'pkg\bp-sh.exe',
+            'setup-unpacker\7zr.exe'
           )
           foreach ($b in $bins) {
             $sig = Get-AuthenticodeSignature -FilePath $b
@@ -607,6 +609,7 @@ jobs:
       # the download for people: one file to double-click, the same release inside (deploy/windows/setup.nsi). The zip stays what the updater takes.
       - name: installer (Windows)
         if: runner.os == 'Windows'
+        env: { SETUP_UNPACKER: setup-unpacker/7zr.exe }
         run: scripts/windows-setup.sh pkg "$TAG" Backplane-Setup.exe
       - name: sign the installer (Azure Trusted Signing)
         if: runner.os == 'Windows' && vars.AZURE_TRUSTED_SIGNING_ENDPOINT != ''

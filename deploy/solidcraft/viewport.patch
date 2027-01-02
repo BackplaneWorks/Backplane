@@ -1,0 +1,210 @@
+diff --git a/crates/viewport/src/raster.rs b/crates/viewport/src/raster.rs
+index 4e72024c..728026a9 100644
+--- a/crates/viewport/src/raster.rs
++++ b/crates/viewport/src/raster.rs
+@@ -14,6 +14,28 @@ mod visibility;
+ use visibility::CoverageTile;
+ pub use visibility::{MeshVisibility, mesh_visibility};
+
++/// Intersect the two screen-axis intervals in sample space, allowing for the
++/// stroke radius, antialiasing and one extra sample at either end for rounding.
++fn stroke_samples(a: [f64; 3], b: [f64; 3], w: usize, h: usize, half: f64, steps: usize) -> Range<usize> {
++    let mut samples = 0..steps + 1;
++    let pad = half.ceil() + 1.0;
++    for (axis, size) in [w, h].into_iter().enumerate() {
++        let (x, y) = (a[axis], b[axis]);
++        let end = size as f64 + pad;
++        if (x < -pad && y < -pad) || (x > end && y > end) {
++            return 0..0;
++        }
++        if (x >= -pad && x <= end && y >= -pad && y <= end) || x == y || !(y - x).is_finite() {
++            continue;
++        }
++        let lo = (-pad - x) / (y - x) * steps as f64;
++        let hi = (end - x) / (y - x) * steps as f64;
++        samples.start = samples.start.max((lo.min(hi) - 1.0) as usize);
++        samples.end = samples.end.min((lo.max(hi) + 2.0) as usize);
++    }
++    samples
++}
++
+ /// RGBA pixels plus depth.
+ pub struct Canvas {
+     pub w: usize,
+@@ -230,7 +252,9 @@ fn render_over<const DRAW: bool>(
+                 let (Some(a), Some(b)) = (project(p), project(q)) else { continue };
+                 let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+                 let steps = (len.ceil() as usize).clamp(1, 20_000);
+-                for k in 0..=steps {
++                // Retain the original sample grid (including depth and blend order).
++                // A close view can put thousands of samples outside the picture.
++                for k in stroke_samples(a, b, sw, sh, half, steps) {
+                     let t = k as f64 / steps as f64;
+                     let (x, y, z) = (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t);
+                     let r = half.ceil() as i64;
+@@ -291,6 +315,15 @@ fn render_over<const DRAW: bool>(
+             let alpha = sm.alpha();
+             let m = &sm.mesh;
+             let body = sm.color.f();
++            // Face ids can be sparse. Index only painted faces, keeping the first
++            // colour for duplicate ids just as the short linear lookup does.
++            let indexed = DRAW && sm.face_colors.len() > 16 && m.triangles.len() > 16;
++            let mut colors = std::collections::HashMap::new();
++            if indexed {
++                for (id, color, _) in &sm.face_colors {
++                    colors.entry(*id).or_insert(*color);
++                }
++            }
+             // The hatch of its cut face: its own by part, else the cap's at 45 degrees.
+             let (tint, turned) = match scene.part_hatch {
+                 Some(colours) => (colours.get(sm.hatch.colour()).map_or(cap_tint, |c| c.f()), sm.hatch.turned()),
+@@ -301,8 +334,6 @@ fn render_over<const DRAW: bool>(
+             // the section cuts along the plane, not a curve, in perspective views).
+             let inv_w: Vec<f64> = if world_positions { m.positions.iter().map(|p| 1.0 / vp.apply(*p)[3].max(1e-9)).collect() } else { Vec::new() };
+             for (ti, t) in m.triangles.iter().enumerate() {
+-                let face = m.tri_face.get(ti).copied();
+-                let base = sm.face_colors.iter().find(|(f, _, _)| Some(*f) == face).map_or(body, |(_, c, _)| c.f());
+                 let wp = t.map(|k| m.positions.get(k as usize).copied().unwrap_or_default());
+                 // Seen from inside: where a section cuts a solid body open, and the far side of
+                 // a see-through one (drawn in the pass before its near side).
+@@ -328,6 +359,14 @@ fn render_over<const DRAW: bool>(
+                 if area.abs() < 1e-12 {
+                     continue;
+                 }
++                let base = if !DRAW || sm.face_colors.is_empty() {
++                    body
++                } else if indexed {
++                    m.tri_face.get(ti).and_then(|id| colors.get(id)).map_or(body, |c| c.f())
++                } else {
++                    let face = m.tri_face.get(ti).copied();
++                    sm.face_colors.iter().find(|(f, _, _)| Some(*f) == face).map_or(body, |(_, c, _)| c.f())
++                };
+                 let gx = ((b[2] - a[2]) * (cc[1] - a[1]) - (cc[2] - a[2]) * (b[1] - a[1])) / area;
+                 let gy = ((cc[2] - a[2]) * (b[0] - a[0]) - (b[2] - a[2]) * (cc[0] - a[0])) / area;
+                 let tri_slope = gx.hypot(gy) as f32;
+@@ -786,6 +825,125 @@ mod tests {
+         assert!(t.rgba.as_chunks::<4>().0.iter().all(|px| px[3] == 0), "no band shows through a transparent picture");
+     }
+
++    #[test]
++    fn clipping_keeps_every_stroke_sample_that_can_reach_the_picture() {
++        for a in [-50000.0, -3.0, 0.0, 10.0, 34.0, 1000.0] {
++            for b in [-200.0, -3.0, 0.0, 33.0, 10000.0] {
++                for half in [0.5_f64, 2.1, 6.0] {
++                    let steps = 211;
++                    let kept = stroke_samples([a, b, 0.0], [b, a, 0.0], 32, 24, half, steps);
++                    for k in 0..=steps {
++                        let t = k as f64 / steps as f64;
++                        let x = a + (b - a) * t;
++                        let y = b + (a - b) * t;
++                        if x >= -half && x <= 32.0 + half && y >= -half && y <= 24.0 + half {
++                            assert!(kept.contains(&k));
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn indexed_colours_keep_first_match_and_body_fallback() {
++        let mut mesh = panel(0.0);
++        mesh.triangles.resize(17, [0, 1, 2]);
++        mesh.tri_face = vec![u32::MAX, 9];
++        mesh.tri_face.resize(17, u32::MAX);
++        let mut sm = SceneMesh::solid(Arc::new(mesh), Rgb(0, 255, 0));
++        sm.face_colors.push((u32::MAX, Rgb(255, 0, 0), None));
++        let mut scene = Scene { meshes: vec![sm], radius: 20.0, ..Default::default() };
++        let mut cam = Camera { distance: 50.0, ..Default::default() };
++        cam.set_view(StandardView::Front);
++        let reference = render(&scene, &cam, 64, 64);
++        for _ in 0..20 {
++            scene.meshes[0].face_colors.push((u32::MAX, Rgb(0, 0, 255), None));
++        }
++        assert_eq!(render(&scene, &cam, 64, 64).rgba, reference.rgba);
++    }
++
++    #[test]
++    #[ignore = "timing probe for detailed headless views"]
++    fn detailed_view_timing() {
++        let mut cam = Camera { distance: 50.0, fov: 0.0, ..Default::default() };
++        cam.set_view(StandardView::Front);
++        let mut mesh = Mesh::default();
++        let mut colors = Vec::new();
++        for row in 0..160 {
++            for col in 0..160 {
++                let x = f64::from(col) / 8.0 - 10.0;
++                let z = f64::from(row) / 8.0 - 10.0;
++                let id = row * 160 + col;
++                let k = id * 4;
++                mesh.positions.extend([(x, z), (x + 0.125, z), (x + 0.125, z + 0.125), (x, z + 0.125)].map(|(u, v)| Vec3::new(u, 0.0, v)));
++                mesh.normals.extend([Vec3::new(0.0, -1.0, 0.0); 4]);
++                mesh.triangles.extend([[k, k + 1, k + 2], [k, k + 2, k + 3]]);
++                mesh.tri_face.extend([id, id]);
++                colors.push((id, Rgb(row as u8, col as u8, 255), None));
++            }
++        }
++        let mut sm = SceneMesh::solid(Arc::new(mesh), Rgb(255, 0, 0));
++        sm.face_colors = colors;
++        let tiles = Scene { meshes: vec![sm], radius: 20.0, ..Default::default() };
++        let lines = (-500..=500)
++            .map(|i| SceneLine {
++                points: vec![Vec3::new(-100.0, 0.0, f64::from(i)), Vec3::new(100.0, 0.0, f64::from(i))],
++                color: Rgb(0, 0, 255),
++                alpha: 1.0,
++                width: 1.0,
++                on_top: false,
++                motion_slot: 0,
++                sides: None,
++            })
++            .collect();
++        let detail = Scene { lines, radius: 520.0, ..Default::default() };
++        for (name, scene) in [("tiles", tiles), ("detail", detail)] {
++            time_view(name, &scene, &cam);
++        }
++    }
++
++    /// Run from the repository with SC_VIEW_STL pointing to the binary STL in
++    /// tests/oracle/42-overlapping-patterns. Render its triangle wireframe up close.
++    #[test]
++    #[ignore = "timing probe requiring the oracle fixture"]
++    fn oracle_view_timing() {
++        let bytes = std::fs::read(std::env::var_os("SC_VIEW_STL").unwrap()).unwrap();
++        let mut cam = Camera { distance: 5.0, fov: 0.0, ..Default::default() };
++        cam.set_view(StandardView::Top);
++        let mut lines = Vec::new();
++        for triangle in bytes[84..].chunks_exact(50) {
++            let coord = |i: usize| f64::from(f32::from_le_bytes(triangle[i..i + 4].try_into().unwrap()));
++            let vertex = |i| Vec3::new(coord(i), coord(i + 4), coord(i + 8));
++            lines.push(SceneLine {
++                points: vec![vertex(12), vertex(24), vertex(36), vertex(12)],
++                color: Rgb(0, 0, 255),
++                alpha: 1.0,
++                width: 1.0,
++                on_top: false,
++                motion_slot: 0,
++                sides: None,
++            });
++        }
++        assert_eq!(lines.len(), 7868);
++        let scene = Scene { lines, radius: 75.0, ..Default::default() };
++        time_view("oracle", &scene, &cam);
++    }
++
++    fn time_view(name: &str, scene: &Scene, cam: &Camera) {
++        let mut times = Vec::new();
++        let reference = render(scene, cam, 320, 240);
++        for _ in 0..7 {
++            let start = std::time::Instant::now();
++            let frame = render(scene, cam, 320, 240);
++            times.push(start.elapsed());
++            assert_eq!(reference.rgba, frame.rgba);
++        }
++        times.sort();
++        let checksum = reference.rgba.iter().fold(0u64, |n, &b| n.wrapping_mul(257).wrapping_add(u64::from(b)));
++        eprintln!("{name}: {:?} checksum={checksum:x}", times[3]);
++    }
++
+     /// A square panel facing the front camera (which looks along +Y), 20 × 20 about the origin
+     /// at `y`: nearer the eye the smaller `y` is.
+     fn panel(y: f64) -> Mesh {

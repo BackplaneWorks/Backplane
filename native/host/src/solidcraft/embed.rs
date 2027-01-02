@@ -2719,14 +2719,14 @@ mod tests {
         let noted = base.join("noted"); let gone = base.join("gone");
         flatpak::stand_in_program(&fp);
         // slow to go, as a program that saves its recovery files is
-        flatpak::stand_in(&base.join("user"), flatpak::IDS[0], "0.79.0", &format!("#!/bin/sh\ntrap 'sleep 0.4; echo x > \"{g}\"; exit 0' TERM\necho \"$$ $SOLIDCRAFT_CONTROL_TOKEN $DISPLAY [$WAYLAND_DISPLAY] $XDG_DATA_HOME $SOLIDCRAFT_SETTINGS_DIR $WINIT_UNIX_BACKEND $PWD $1 $3 $4\" > '{n}.tmp'; mv '{n}.tmp' '{n}'\nwhile :; do sleep 0.05; done\n", g = gone.display(), n = noted.display()), "#!/bin/sh\n");
+        flatpak::stand_in(&base.join("user"), flatpak::IDS[0], "0.80.0", &format!("#!/bin/sh\ntrap 'sleep 0.4; echo x > \"{g}\"; exit 0' TERM\necho \"$$ $SOLIDCRAFT_CONTROL_TOKEN $DISPLAY [$WAYLAND_DISPLAY] $XDG_DATA_HOME $SOLIDCRAFT_SETTINGS_DIR $WINIT_UNIX_BACKEND $PWD $1 $3 $4\" > '{n}.tmp'; mv '{n}.tmp' '{n}'\nwhile :; do sleep 0.05; done\n", g = gone.display(), n = noted.display()), "#!/bin/sh\n");
         runtime::test_flatpaks().lock().unwrap().insert(home.clone(), (vec![flatpak::Place { dir: base.join("user"), option: "--user".into(), name: "user".into() }], fp.clone()));
         let cfg = crate::hub::Cfg { home: home.clone(), version: "0.14.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
         let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap(); start(&hub);
         let root = proj.to_string_lossy().into_owned();
         let _ = hub.commit(&json!({"$":"ProjectCreated","id":"p1","title":"case","root":root,"at":1})).await; let (mut conn, _) = hub.connect(true);
         let r = hub.request(&mut conn, &json!({"id": 1, "m": "editor.solidcraft.attach", "p": {"project": root, "file": "mech/a.step", "container": 9, "toplevel": 8, "display": ":99"}})).await.into_iter().find(|f| f["t"] == "reply").unwrap();
-        assert_eq!((r["state"].as_str(), r["version"].as_str(), r["runtime"]["flatpak"]["id"].as_str()), (Some("starting"), Some("0.79.0"), Some(flatpak::IDS[0])), "{r}");
+        assert_eq!((r["state"].as_str(), r["version"].as_str(), r["runtime"]["flatpak"]["id"].as_str()), (Some("starting"), Some("0.80.0"), Some(flatpak::IDS[0])), "{r}");
         for _ in 0..400 { if noted.is_file() { break } tokio::time::sleep(Duration::from_millis(25)).await; }
         let args = std::fs::read_to_string(base.join("flatpak.args")).unwrap(); let a: Vec<&str> = args.lines().collect(); let port = r["control_port"].to_string();
         let session = home.join("solidcad").join(crate::files::kicad::kserve::digest(&root)); assert!(session.is_dir());

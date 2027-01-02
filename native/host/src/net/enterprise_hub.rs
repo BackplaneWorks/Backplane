@@ -101,16 +101,17 @@ struct State {
     autolink: super::enterprise_autolink::AutolinkState,
     last_refresh_at_ms: u64,
     refresh_in_flight: bool,
+    loading_vms: bool,
     note: String,
     err: String,
     /// `/v1/me`'s `userId`: a Cloud Hub made here is assigned to it (net/enterprise_create.rs)
     me_user_id: String,
-    /// `/v1/me`'s permissions include `vm:manage`
+    /// `/v1/me`'s permissions include `vm_manage`
     may_create: bool,
     /// a `POST /v1/vms` in flight, and the last one's refusal in plain words
     creating: bool,
     create_error: String,
-    /// when this onboarding attempt began (the first sign-in or create press), for the 60-second target
+    /// when the person requested Cloud Hub creation
     onboard_started_ms: u64,
 }
 
@@ -137,6 +138,8 @@ impl State {
 
     fn replace_login(&mut self) -> u64 {
         self.login_gen += 1;
+        self.refresh_in_flight = false;
+        self.loading_vms = false;
         if let Some(tx) = self.login.take().and_then(|l| l.cancel_tx) { let _ = tx.send(()); }
         self.login_gen
     }
@@ -196,8 +199,6 @@ impl Shared {
             .map(|b| (b.vm_id.as_str(), b.status.as_str(), b.last_error.as_str()));
         let cloud_progress = super::enterprise_create::progress(&super::enterprise_create::Facts {
             signed_in: g.signed_in,
-            login_open: g.login.is_some(),
-            login_error: if g.signed_in || g.login.is_some() { "" } else { g.err.as_str() },
             vms: g.vms.iter().map(|v| super::enterprise_create::Vm { id: &v.id, name: &v.name, kind: &v.kind, state: &v.state, tunnel: &v.tunnel_state, assignee: &v.assigned_user_id }).collect(),
             me: &g.me_user_id,
             creating: g.creating,
@@ -226,6 +227,7 @@ impl Shared {
             "bridges": bridges_json,
             "note": g.note,
             "err": g.err,
+            "loadingVms": g.loading_vms,
             "canCreateHub": g.may_create,
             "cloudProgress": cloud_progress,
         });
@@ -415,6 +417,21 @@ pub(crate) async fn sync_after_signin_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
         {
             let mut g = sh.st.lock().unwrap();
             g.replace_login();
+            // The next profile belongs to a new session, even at the same URL.
+            g.email.clear();
+            g.tenant_name.clear();
+            g.role.clear();
+            g.vms.clear();
+            g.selected_vm = None;
+            g.vm_grants.clear();
+            g.vault_secrets.clear();
+            g.me_user_id.clear();
+            g.may_create = false;
+            g.create_error.clear();
+            g.onboard_started_ms = 0;
+            g.last_refresh_at_ms = 0;
+            g.loading_vms = !copy::on();
+            g.note.clear();
             g.signed_in = true;
             g.url = url;
             g.policy = pol.summary_json();
@@ -424,7 +441,10 @@ pub(crate) async fn sync_after_signin_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
                 .unwrap_or_default();
             g.err.clear();
         }
+        // A successful refresh pushes credentials to connected VM bridges.
+        stop_all_bridges(sh).await;
         sh.publish(hub).await;
+        refresh_soon_with(hub, sh);
         if !copy::on()
             && super::enterprise_autolink::enabled_for(sh)
             && pol.check_capability(crate::enterprise::policy::Capability::MachinesPair).is_ok()
@@ -442,6 +462,7 @@ pub(crate) async fn sync_before_signout_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
     {
         let mut g = sh.st.lock().unwrap();
         g.signed_in = false;
+        g.loading_vms = false;
         g.email.clear();
         g.tenant_name.clear();
         g.role.clear();
@@ -477,7 +498,7 @@ pub(crate) fn refresh_soon_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
         return;
     }
     let now = now_ms();
-    {
+    let generation = {
         let mut g = sh.st.lock().unwrap();
         if !g.signed_in || g.refresh_in_flight {
             return;
@@ -489,13 +510,18 @@ pub(crate) fn refresh_soon_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
         }
         g.refresh_in_flight = true;
         g.last_refresh_at_ms = now;
-    }
+        g.login_gen
+    };
     let hub = hub.clone();
     let sh = sh.clone();
     tokio::spawn(async move {
-        let _ = refresh_account(&hub, &sh).await;
+        if sh.st.lock().unwrap().login_gen != generation { return }
+        let result = refresh_account(&hub, &sh).await;
         {
             let mut g = sh.st.lock().unwrap();
+            if g.login_gen != generation { return }
+            if let Err(e) = result { g.err = e; }
+            g.loading_vms = false;
             g.refresh_in_flight = false;
             g.last_refresh_at_ms = now_ms();
         }
@@ -504,7 +530,7 @@ pub(crate) fn refresh_soon_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
 }
 
 /// Write `<home>/secrets/enterprise.json` using the unified `crate::enterprise::Secrets` schema
-/// (preserving org/profile metadata when updating credentials for the same Enterprise URL, and
+/// (preserving org/profile metadata only for the same Enterprise URL and token, and
 /// atomically writing `0600` in a `0700` directory via `crate::enterprise::write_secrets`).
 pub fn write_credentials(home: &Path, url: &str, token: &str) -> Result<(), String> {
     let clean_url = normalize_enterprise_url(url)?;
@@ -513,7 +539,7 @@ pub fn write_credentials(home: &Path, url: &str, token: &str) -> Result<(), Stri
         return Err("Enterprise token is empty or contains invalid characters".into());
     }
     let mut secrets = crate::enterprise::read_secrets(home)
-        .filter(|existing| existing.url == clean_url)
+        .filter(|existing| existing.url == clean_url && existing.token == tok)
         .unwrap_or_default();
     secrets.url = clean_url;
     secrets.token = tok.to_string();
@@ -568,11 +594,11 @@ fn curl_argv() -> &'static [&'static str] {
     &["-q", "--globoff", "-sS", "--max-time", HTTP_TIMEOUT_SECS, "-w", "\n%{http_code}", "-K", "-"]
 }
 
+const UNREACHABLE: &str = "Can't reach the server.";
+
 fn curl_exit_error(status: std::process::ExitStatus) -> String {
     match status.code() {
-        Some(6) => "Enterprise request failed: DNS resolution error".into(),
-        Some(7) => "Enterprise request failed: could not connect to control plane".into(),
-        Some(28) => "Enterprise request failed: request timed out".into(),
+        Some(6 | 7 | 28) => UNREACHABLE.into(),
         Some(35 | 51 | 58 | 60) => "Enterprise request failed: TLS certificate verification error".into(),
         Some(code) => format!("Enterprise request failed (network status {code})"),
         None => "Enterprise request interrupted by signal".into(),
@@ -868,14 +894,25 @@ async fn refresh_account_with(
     token: &str,
     sh: &Arc<Shared>,
 ) -> Result<(), String> {
-    use crate::enterprise::policy;
     let generation = sh.st.lock().unwrap().login_gen;
+    let profile = api_call("GET", &format!("{url}/v1/me"), Some(token), None).await?;
+    refresh_from_profile(home, url, token, sh, generation, profile).await
+}
+
+async fn refresh_from_profile(
+    home: &Path,
+    url: &str,
+    token: &str,
+    sh: &Arc<Shared>,
+    generation: u64,
+    (me_status, me_body): (u16, String),
+) -> Result<(), String> {
+    use crate::enterprise::policy;
     let current = || {
         let g = sh.st.lock().unwrap();
         if g.login_gen == generation { Ok(g) } else { Err("The sign-in changed.".to_string()) }
     };
 
-    let (me_status, me_body) = api_call("GET", &format!("{url}/v1/me"), Some(token), None).await?;
     drop(current()?);
     if me_status == 401 || me_status == 403 {
         let msg = api_error_msg(me_status, &me_body);
@@ -1024,6 +1061,7 @@ async fn refresh_account_with(
 }
 
 async fn refresh_account(hub: &Arc<Hub>, sh: &Arc<Shared>) -> Result<(), String> {
+    let generation = sh.st.lock().unwrap().login_gen;
     let Some((url, token)) = read_credentials(&hub.cfg.home)? else {
         crate::enterprise::policy::clear(&hub.cfg.home);
         {
@@ -1039,8 +1077,10 @@ async fn refresh_account(hub: &Arc<Hub>, sh: &Arc<Shared>) -> Result<(), String>
         crate::enterprise::policy::publish_to_hub(hub).await;
         return Ok(());
     };
-    let generation = sh.st.lock().unwrap().login_gen;
-    let res = refresh_account_with(&hub.cfg.home, &url, &token, sh).await;
+    let res = match api_call("GET", &format!("{url}/v1/me"), Some(&token), None).await {
+        Ok(profile) => refresh_from_profile(&hub.cfg.home, &url, &token, sh, generation, profile).await,
+        Err(e) => Err(e),
+    };
     crate::enterprise::policy::publish_to_hub(hub).await;
     if !sh.st.lock().unwrap().finish_refresh(generation, res)? { return Ok(()) }
     let h = hub.clone();
@@ -1871,10 +1911,6 @@ pub async fn act(
             if copy::on() {
                 return Err(copy::refusal("enterprise"));
             }
-            {
-                let mut g = sh.st.lock().unwrap();
-                if g.onboard_started_ms == 0 { g.onboard_started_ms = now_ms(); }
-            }
             let url = normalize_enterprise_url(fields["ent_url"].as_str().unwrap_or(""))?;
             let org = fields["ent_org"].as_str().unwrap_or("").trim().to_string();
             let verifier = URL_SAFE_NO_PAD.encode(urandom(32));
@@ -1888,7 +1924,18 @@ pub async fn act(
                 .port();
             let redirect = format!("http://127.0.0.1:{port}/callback");
             let attempt = sh.st.lock().unwrap().replace_login();
-            let start_url = pick_login_url(&url, &org, value.trim(), &redirect, &challenge).await?;
+            let start_url = match pick_login_url(&url, &org, value.trim(), &redirect, &challenge).await {
+                Ok(start) => start,
+                Err(message) if fields["setup"] == true && message == UNREACHABLE => {
+                    // Publish the inline setup error instead of a second RPC refusal.
+                    let mut g = sh.st.lock().unwrap();
+                    if g.login_gen == attempt {
+                        g.err = message;
+                    }
+                    return Ok(json!({}));
+                }
+                Err(message) => return Err(message),
+            };
             let (cancel_tx, cancel_rx) = oneshot::channel();
             {
                 let mut g = sh.st.lock().unwrap();
@@ -1927,16 +1974,35 @@ pub async fn act(
                 return Err(msg);
             }
             let attempt = sh.st.lock().unwrap().replace_login();
-            let checked = refresh_account_with(&hub.cfg.home, &url, tok, sh).await;
+            // A rejected candidate must never revoke the current account or
+            // install its own grants. Validate first and reuse this profile.
+            let profile = api_call("GET", &format!("{url}/v1/me"), Some(tok), None).await?;
+            let checked = if profile.0 == 200 {
+                serde_json::from_str::<Value>(&profile.1)
+                    .map_err(|_| "Unreadable Enterprise profile.".to_string())
+                    .and_then(|me| crate::enterprise::policy::parse_me_hints(&me).map(|_| me))
+            } else {
+                Err(api_error_msg(profile.0, &profile.1))
+            };
             {
                 let mut g = sh.st.lock().unwrap();
                 if g.login_gen != attempt { return Err("Sign-in was cancelled or replaced.".into()) }
-                if !g.finish_login(attempt, || checked.and_then(|_| write_credentials(&hub.cfg.home, &url, tok))) {
+                if !g.finish_login(attempt, || {
+                    let me = checked?;
+                    let field = |key: &str| me[key].as_str().unwrap_or_default().to_string();
+                    crate::enterprise::write_secrets(&hub.cfg.home, &crate::enterprise::Secrets {
+                        url: url.clone(), token: tok.into(), email: field("email"),
+                        org_slug: field("tenantSlug"), org_name: field("tenantName"),
+                        display_name: field("displayName"), expires_at: String::new(),
+                    })
+                }) {
                     return Err(g.err.clone())
                 }
                 g.note = "Connected to Backplane Enterprise.".into();
             }
+            let result = refresh_from_profile(&hub.cfg.home, &url, tok, sh, attempt, profile).await;
             crate::enterprise::policy::publish_to_hub(hub).await;
+            result?;
             let _ = settings_backup::sync(hub).await;
             if crate::enterprise::policy::check_capability(
                 &hub.cfg.home,
@@ -2352,11 +2418,11 @@ pub fn view_of(info: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
-/// Whether an Enterprise browser sign-in is in flight: phones poll `machines.page`
+/// While signing in or loading the initial VM profile, phones poll `machines.page`
 /// every 2 s while `busy` is true so sign-in completion refreshes live.
 pub fn busy(info: &Value) -> bool {
     let v = view_of(info);
-    v["signedIn"] != true
+    v["loadingVms"] == true || v["signedIn"] != true
         && v["login"]["url"]
             .as_str()
             .is_some_and(|u| !u.trim().is_empty())
@@ -2578,6 +2644,14 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         })
         .collect();
 
+    if v["loadingVms"] == true {
+        r.push(row("Cloud VMs", "Checking Cloud VM access…", vec![]));
+        return r;
+    }
+    if visible_vms.is_empty() && v["err"].as_str().is_some_and(|e| !e.is_empty()) && v["canCreateHub"] != true {
+        r.push(row("Cloud VMs", "Could not check Cloud VM access. Refresh to try again.", vec![]));
+        return r;
+    }
     if visible_vms.is_empty() {
         r.push(row(
             "Cloud VMs",
@@ -2877,13 +2951,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn rpc_signin_loads_vm_controls_and_forgets_the_previous_account() {
+        let th = test_hub("vm-signin").await;
+        let sh = Arc::new(Shared::default());
+        let routes = Arc::new(Mutex::new(vec![
+            ("*GET".into(), "/v1/policy".into(), 404, json!({})),
+            ("*GET".into(), "/v1/vms".into(), 200, json!([])),
+        ]));
+        let url = spawn_mock_enterprise(routes.clone()).await;
+        for (role, permissions) in [
+            ("org_admin", json!(["vm_use", "vm_manage"])),
+            ("engineer", json!(["vm_use"])),
+        ] {
+            let profile = json!({"role": role, "userId": rand_uuid(), "permissions": permissions});
+            routes.lock().unwrap().push(("GET".into(), "/v1/me".into(), 200, profile));
+            write_credentials(&th.cfg.home, &url, &format!("bpe_u_test_{role}")).unwrap();
+            sync_after_signin_with(&th.hub, &sh).await;
+            let initial = th.info_now();
+            assert_eq!(view_of(&initial)["vms"], json!([]));
+            assert!(busy(&initial));
+            let cloud = |info: &Value| rows(info, &|_| String::new()).into_iter()
+                .find(|r| r["label"] == "Cloud VMs").unwrap();
+            assert_eq!(cloud(&initial)["buttons"], json!([]));
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while busy(&th.info_now()) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }).await.expect("initial profile refresh");
+            let info = th.info_now();
+            assert_eq!(view_of(&info)["role"], role);
+            let row = cloud(&info);
+            let create = row["buttons"].as_array().unwrap().iter()
+                .any(|b| b["action"] == "enterprise-vm-create" && b["on"] == true);
+            assert_eq!(create, role == "org_admin", "{row}");
+            if role == "org_admin" {
+                sh.st.lock().unwrap().vms.push(VmSummary { id: rand_uuid(), ..Default::default() });
+                sh.publish(&th.hub).await;
+                assert_eq!(view_of(&th.info_now())["vms"].as_array().unwrap().len(), 1);
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn create_is_single_flight_assigned_to_me_and_a_409_adopts_without_a_second_post() {
         let th = test_hub("create").await;
         let me = "3f1c2b8e-1d2a-4c55-9a7e-0e1f2a3b4c5d";
         let other = "9a9a9a9a-1111-4222-8333-444455556666";
         let (mine, theirs) = (rand_uuid(), rand_uuid());
         let tok = "bpe_u_test_create_secret_1234";
-        let me_body = json!({"email": "u@t.test", "tenantName": "T", "role": "member", "userId": me, "permissions": ["vm:use", "vm:manage"]});
+        let me_body = json!({"email": "u@t.test", "tenantName": "T", "role": "member", "userId": me, "permissions": ["vm_use", "vm_manage"]});
         // 1) a create: the POST carries assignedUserId = me, and nothing else of the person's
         let routes = Arc::new(Mutex::new(vec![
             ("POST".into(), "/v1/vms".into(), 200, json!({"id": mine, "name": "Cloud Hub", "__echoBody": true})),
@@ -2960,7 +3076,7 @@ mod tests {
         assert!(!sh.st.lock().unwrap().creating, "the latch is cleared when the press is dropped");
         drop(stall);
 
-        // 6) without vm:manage nothing is posted and the person is told to ask an admin
+        // 6) without vm_manage nothing is posted and the person is told to ask an admin
         sh.st.lock().unwrap().may_create = false;
         let routes = Arc::new(Mutex::new(vec![("POST".into(), "/v1/vms".into(), 200, json!({"id": rand_uuid()}))]));
         let url = spawn_mock_enterprise(routes.clone()).await;
@@ -3012,6 +3128,22 @@ mod tests {
             assert!(file_dacl(&file) == inherited, "enterprise.json must inherit the secrets folder's DACL");
         }
         path
+    }
+
+    #[tokio::test]
+    async fn unreachable_provider_discovery_reports_inline_in_setup() {
+        let th = test_hub("offline-setup").await;
+        let sh = Arc::new(Shared::default());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let fields = json!({"ent_url":url, "ent_org":"acme", "setup":true});
+        let reply = act(&th.hub, &sh, "enterprise-login", "google", &fields).await.unwrap();
+        assert!(reply.get("url").is_none());
+        let view = sh.view();
+        assert_eq!(view["err"], UNREACHABLE);
+        assert!(view["login"].is_null());
+        assert!(view["cloudProgress"].is_null());
     }
 
     #[tokio::test]
@@ -3296,17 +3428,21 @@ mod tests {
         };
         crate::enterprise::write_secrets(&dir, &orig).unwrap();
 
-        // Updating token for the same URL via enterprise_hub::write_credentials preserves all 5 metadata fields.
-        write_credentials(&dir, "https://enterprise.example.com/", "bpe_u_new_token").unwrap();
+        // Repeating the same credential preserves its metadata.
+        write_credentials(&dir, "https://enterprise.example.com/", "bpe_u_old_token").unwrap();
         assert_credential_file(&dir);
         let after = crate::enterprise::read_secrets(&dir).unwrap();
         assert_eq!(after.url, "https://enterprise.example.com");
-        assert_eq!(after.token, "bpe_u_new_token");
+        assert_eq!(after.token, "bpe_u_old_token");
         assert_eq!(after.org_slug, "acme");
         assert_eq!(after.email, "person@example.com");
         assert_eq!(after.org_name, "Acme Corp");
         assert_eq!(after.display_name, "Alex");
         assert_eq!(after.expires_at, "2027-01-01T00:00:00Z");
+        // A different token on that server may belong to a different user.
+        write_credentials(&dir, "https://enterprise.example.com/", "bpe_u_new_token").unwrap();
+        let replaced = crate::enterprise::read_secrets(&dir).unwrap();
+        assert!(replaced.email.is_empty() && replaced.org_slug.is_empty() && replaced.expires_at.is_empty());
         assert_eq!(
             read_credentials(&dir).unwrap(),
             Some(("https://enterprise.example.com".into(), "bpe_u_new_token".into()))

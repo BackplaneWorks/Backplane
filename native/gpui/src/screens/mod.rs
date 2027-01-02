@@ -21,6 +21,8 @@ pub mod halt;
 pub mod budget;
 pub mod provider_notice;
 pub mod enterprise;
+pub mod enterprise_libs;
+pub mod team;
 pub mod google;
 pub mod migrate;
 pub mod export10;
@@ -283,7 +285,7 @@ pub struct Screens {
     pub kicad_full: bool,
     /// the embedded editor takes the whole window: only its own strip (the editor tabs, Exit full screen) is left of Backplane
     pub kicad_screen: bool,
-    /// Backplane's own editor interface around KiCad's canvas (shell.rs), off unless the person turned it on
+    /// Backplane's own editor interface around KiCad's canvas (shell.rs), on unless the person chose Classic
     pub shell: shell::Shell,
     /// The embedded SolidCraft CAD pane (viewers/solidcraft_pane.rs), hub `editor.solidcraft.<digest>` infos, and detached window.
     pub solidcraft: Option<Entity<crate::viewers::solidcraft_pane::SolidCraftPane>>,

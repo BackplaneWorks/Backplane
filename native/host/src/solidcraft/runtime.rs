@@ -19,7 +19,7 @@ use serde_json::{json, Value};
 use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering}, Arc, OnceLock}};
 
 /// The release this Backplane is tested with.
-pub const VERSION: &str = "0.79.0";
+pub const VERSION: &str = "0.80.0";
 /// Where the releases are (said in the consent note, and the download's base).
 pub const FROM: &str = "github.com/tangency-labs/solidcraft";
 
@@ -28,12 +28,12 @@ pub const FROM: &str = "github.com/tangency-labs/solidcraft";
 #[derive(Debug, PartialEq)]
 pub struct Pin { pub platform: &'static str, pub asset: &'static str, pub root: &'static str, pub sha256: &'static str, pub format: &'static str, pub gui: &'static str, pub cli: &'static str, pub size: u64 }
 
-pub const LINUX_X64: Pin = Pin { platform: "linux-x86_64", asset: "solidcraft-0.79.0-linux-x86_64.tar.gz", root: "solidcraft-0.79.0-linux-x86_64", sha256: "a08888aa481dc64e441e58652f1e8b3567e52d9bfb33948bb35da7e7e82e3731", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 261771341 };
-pub const LINUX_ARM64: Pin = Pin { platform: "linux-arm64", asset: "solidcraft-0.79.0-linux-aarch64.tar.gz", root: "solidcraft-0.79.0-linux-aarch64", sha256: "756bb6929b294b6b69644253d1c0cfac51d339c710aad50c7a4b3024d8c1742b", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 240856152 };
-pub const WINDOWS_X64: Pin = Pin { platform: "windows-x86_64", asset: "solidcraft-0.79.0-windows-x64-portable.zip", root: "solidcraft-0.79.0-windows-x64-portable", sha256: "30ee61dcd182dc0c7a1e9e35a00a242bc275f248f1adb5e786a5689f95238207", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 262249588 };
-pub const WINDOWS_ARM64: Pin = Pin { platform: "windows-arm64", asset: "solidcraft-0.79.0-windows-arm64-portable.zip", root: "solidcraft-0.79.0-windows-arm64-portable", sha256: "936379248df7cc67d1eb23676eb41d29892e1b6267ba4560dea0b81ac802e089", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 238149015 };
-pub const MAC_ARM64: Pin = Pin { platform: "darwin-arm64", asset: "solidcraft-cli-0.79.0-macos-aarch64.zip", root: "solidcraft-cli-0.79.0-macos-aarch64", sha256: "0819322b95c7ba921c8305ce9294bb16d8e6e1c9ba6ba274b1b7c38c2a49f0d1", format: "zip", gui: "", cli: "solidcraft-cli", size: 175942330 };
-pub const MAC_X64: Pin = Pin { platform: "darwin-x86_64", asset: "solidcraft-cli-0.79.0-macos-x86_64.zip", root: "solidcraft-cli-0.79.0-macos-x86_64", sha256: "fac5e4b6d4f52c2535ca58a4f14e69c8c36b6633e90a7c548e81bece63c30fea", format: "zip", gui: "", cli: "solidcraft-cli", size: 197128275 };
+pub const LINUX_X64: Pin = Pin { platform: "linux-x86_64", asset: "solidcraft-0.80.0-linux-x86_64.tar.gz", root: "solidcraft-0.80.0-linux-x86_64", sha256: "a48ef15749f2df57cfca549b9ed5a9f7547a5b94bbb9633d5568683f3f85d272", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 277863920 };
+pub const LINUX_ARM64: Pin = Pin { platform: "linux-arm64", asset: "solidcraft-0.80.0-linux-aarch64.tar.gz", root: "solidcraft-0.80.0-linux-aarch64", sha256: "9511ea2f2afd86858f2712302675f13fb4d59f45e2ebbc86187a9559ae859f0d", format: "tar.gz", gui: "bin/solidcraft", cli: "bin/solidcraft-cli", size: 254742184 };
+pub const WINDOWS_X64: Pin = Pin { platform: "windows-x86_64", asset: "solidcraft-0.80.0-windows-x64-portable.zip", root: "solidcraft-0.80.0-windows-x64-portable", sha256: "d6be89f6fd40c894f5217521dd6a065885fb4f2e98910da6bed6ff198ca84658", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 278758067 };
+pub const WINDOWS_ARM64: Pin = Pin { platform: "windows-arm64", asset: "solidcraft-0.80.0-windows-arm64-portable.zip", root: "solidcraft-0.80.0-windows-arm64-portable", sha256: "6808b3192d9178c382cce109fb5c21212577587f4c742c0252c2d3c46267ab2c", format: "zip", gui: "solidcraft.exe", cli: "solidcraft-cli.exe", size: 252439576 };
+pub const MAC_ARM64: Pin = Pin { platform: "darwin-arm64", asset: "solidcraft-cli-0.80.0-macos-aarch64.zip", root: "solidcraft-cli-0.80.0-macos-aarch64", sha256: "ffb828b5f15421ca83cb72ceeb1d7978a90ea81d36fa23c9d8e63eaff09cead4", format: "zip", gui: "", cli: "solidcraft-cli", size: 186214953 };
+pub const MAC_X64: Pin = Pin { platform: "darwin-x86_64", asset: "solidcraft-cli-0.80.0-macos-x86_64.zip", root: "solidcraft-cli-0.80.0-macos-x86_64", sha256: "5b988e01e27b26b21a45b756d1f8de191e3507908d5145a8a15fbb65aefb61d0", format: "zip", gui: "", cli: "solidcraft-cli", size: 209416488 };
 
 /// The asset for an OS and architecture (Rust's names or uname's); None where upstream publishes none the hub can unpack.
 pub fn pick(os: &str, arch: &str) -> Option<&'static Pin> {
@@ -118,7 +118,7 @@ fn exe(name: &str, windows: bool) -> String { if windows { format!("{name}.exe")
 fn in_dir(dir: &Path, name: &str, windows: bool) -> Option<PathBuf> {
     [dir.join("bin").join(exe(name, windows)), dir.join(exe(name, windows))].into_iter().find(|f| f.is_file())
 }
-/// Numeric version tuple for ordering ("0.79.0" > "0.56.0" > "0.50.0" > "0.9.0").
+/// Numeric version tuple for ordering ("0.80.0" > "0.56.0" > "0.50.0" > "0.9.0").
 pub fn version_key(n: &str) -> Option<Vec<u64>> {
     if n.is_empty() { return None }
     n.split(['.', '-']).map(|x| x.parse::<u64>().ok()).collect()
@@ -131,7 +131,7 @@ pub fn version_older(have: &str, want: &str) -> bool {
 pub fn needs_upgrade(found: &Runtime, target: &str) -> bool {
     found.source == "managed" && version_older(&found.version, target)
 }
-/// Version folder names, newest first ("0.79.0" over "0.50.0" over "0.9.0"; names that are not versions last, by name).
+/// Version folder names, newest first ("0.80.0" over "0.50.0" over "0.9.0"; names that are not versions last, by name).
 pub fn newest_first(mut names: Vec<String>) -> Vec<String> {
     names.sort_by(|a, b| match (version_key(a), version_key(b)) { (Some(x), Some(y)) => y.cmp(&x), (Some(_), None) => std::cmp::Ordering::Less, (None, Some(_)) => std::cmp::Ordering::Greater, _ => a.cmp(b) });
     names
@@ -431,6 +431,9 @@ mod tests {
         let old_managed = Runtime { gui: Some("g".into()), cli: Some("c".into()), source: "managed", version: "0.50.0".into(), ..Default::default() };
         let cur_managed = Runtime { gui: Some("g".into()), cli: Some("c".into()), source: "managed", version: VERSION.into(), ..Default::default() };
         let cli = Runtime { cli: Some("c".into()), source: "system", ..Default::default() };
+        let previous = Runtime { version: "0.79.0".into(), ..cur_managed.clone() };
+        assert!(needs_upgrade(&previous, VERSION));
+        assert_eq!(refusal(true, false, &previous, Some(&LINUX_X64), false), None);
         assert_eq!(cur_managed.to_json()["measure_summary"], true);
         assert_eq!(old_managed.to_json()["measure_summary"], false);
         assert_eq!(both.to_json()["measure_summary"], false);
@@ -516,9 +519,9 @@ mod tests {
         assert!(!r.found() && r.problem().unwrap().contains("too old") && j["installed"] == false && j["flatpak"]["version"] == "0.49.1", "{j}");
         assert_eq!(refusal(true, false, &r, Some(&LINUX_X64), false), None, "the managed install may start");
         // one that can be used
-        flatpak::stand_in(&d.join("system"), id, "0.79.0", "#!/bin/sh\n", "#!/bin/sh\n");
+        flatpak::stand_in(&d.join("system"), id, "0.80.0", "#!/bin/sh\n", "#!/bin/sh\n");
         let r = find(&home); let j = r.to_json(); let bin = d.join("system/app").join(id).join("current/active/files/bin");
-        assert_eq!((r.gui.clone(), r.cli.clone(), r.source, r.version.as_str(), r.problem()), (Some(bin.join("solidcraft")), Some(bin.join("solidcraft-cli")), "flatpak", "0.79.0", None));
+        assert_eq!((r.gui.clone(), r.cli.clone(), r.source, r.version.as_str(), r.problem()), (Some(bin.join("solidcraft")), Some(bin.join("solidcraft-cli")), "flatpak", "0.80.0", None));
         assert_eq!((&j["flatpak"]["id"], &j["flatpak"]["installation"], &j["installed"], &j["measure_summary"]), (&json!(id), &json!("system"), &json!(true), &json!(true)));
         // a managed install goes first, as before
         let managed = parent(&home).join("0.78.0/bin"); touch(&managed.join("solidcraft")); touch(&managed.join("solidcraft-cli"));

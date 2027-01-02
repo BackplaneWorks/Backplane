@@ -59,6 +59,7 @@ import { WebNotifier, type WebNotifyTarget } from "./web-notify";
 import { LazyOnboardOverlay } from "./onboard-lazy";
 import { CommandPalette, type PaletteAction, type PaletteSearchResult } from "./palette";
 import { ProjectHomeView, type HomeThreadRow } from "./project-home";
+import { setDeck } from "./model-deck";
 import { parseProjectHome, projectCrumbTarget, rawProjectId } from "./project-home-model";
 import { LazySwarmView } from "./swarm-lazy";
 import { isLocalNoProviderError, parseNoProvider, type NoProviderNotice } from "./provider-notice";
@@ -1479,14 +1480,15 @@ function mountApp(): void {
       }
     }, MIRROR_PENDING_TTL_MS + 50);
   }
-  const setPermission = async (tid: string, runtime: string): Promise<void> => {
+  /** `send`: the request that carries the level, when it goes along with a model; who asked says why it failed. */
+  const setPermission = async (tid: string, runtime: string, send?: () => Promise<{ thread?: ThreadItem }>): Promise<void> => {
     const gen = threadGen;
     const prevRuntime = threads.find((x) => x.id === tid)?.runtime;
     await permissionMode.select<ThreadItem>({
       threadId: tid,
       runtime,
       previousRuntime: prevRuntime,
-      rpc: (params) => hub.rpc<{ thread?: ThreadItem }>("thread.pick", params),
+      rpc: (params) => send ? send() : hub.rpc<{ thread?: ThreadItem }>("thread.pick", params),
       isCurrent: () => gen === threadGen && selectedThreadId === tid,
       onApplied: (thread, applied) => {
         if (thread) {
@@ -1501,7 +1503,7 @@ function mountApp(): void {
         scheduleMirrorRefresh(tid);
       },
       onError: (e) => {
-        composer.showError(e instanceof Error ? e.message : "Could not set permissions");
+        if (!send) composer.showError(e instanceof Error ? e.message : "Could not set permissions");
       },
     });
   };
@@ -1617,14 +1619,15 @@ function mountApp(): void {
         updateHeader();
         composer.setState(true, res.thread.state === "working");
       };
-      const { runtime, ...rest } = deck.request(to);
-      const steps = deck.steps(to).filter(([a]) => a !== "runtime");
-      if (steps.length && hub.hasFeature("modelSet")) took(await hub.rpc("thread.model", { thread: tid, ...rest }));
-      // an older hub: agent and model in one, then the rest
-      else for (const [action, value] of steps) {
-        took(await (action === "switch" ? hub.rpc("thread.model", { thread: tid, provider: to.provider, model: value }) : hub.rpc("thread.pick", { thread: tid, action: action as "effort" | "speed", value })));
-      }
-      if (runtime !== undefined) await setPermission(tid, runtime);
+      const send = (): Promise<{ thread?: ThreadItem }> =>
+        setDeck<ThreadItem>(deck, to, hub.hasFeature("modelSet"), (...[method, params]) =>
+          method === "thread.pick" ? hub.rpc(method, { ...params, thread: tid }) : hub.rpc(method, { ...params, thread: tid }), took);
+      const { runtime } = deck.request(to);
+      if (runtime === undefined) { await send(); return; }
+      // the whole Set is the approval change: what is written from now on waits until the hub has taken it, and is not sent when it refuses
+      let why: unknown = null;
+      await setPermission(tid, runtime, async () => { try { return await send(); } catch (e) { why = e ?? new Error(); throw e; } });
+      if (why) throw why;
     },
     onSelectEffort: async (effort) => {
       if (!selectedThreadId) return;
@@ -2039,6 +2042,7 @@ function mountApp(): void {
 
   connectKeys((method,params)=>hub.rpc(method,{...params}));
   const settings = new LazySettingsModal(root, {
+    onEnterpriseRead: () => (hub.hasFeature("enterprise") ? (op) => hub.rpc("enterprise", { op }) : undefined),
     onGetCats: () => ({ bots, first: (bots.find((b) => b.thread === selectedThreadId) ?? bots.find((b) => b.uber))?.id ?? null }),
     onGetRig: async (look, color, mood) => (await hub.rpc<{ parts?: import("./cat-lounge").RigPart[] }>("cat.rig", { look, color, mood })).parts ?? [],
     onGetApprovalGrants: async () => {

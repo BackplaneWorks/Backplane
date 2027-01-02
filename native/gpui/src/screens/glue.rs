@@ -912,6 +912,7 @@ impl Backplane {
         self.post_box_follows(cx);
         super::onboard::sync(self, cx);
         super::accounts::poll(self, cx); super::google::poll(self, cx); // (Accounts or setup is back on screen)
+        if self.local.theme_waits && self.data["theme"].is_string() { if self.local.first_theme(self.data["theme"] == "light") { self.local.dress(); self.local.apply_icon(); cx.refresh_windows(); } self.local.save(); }
         super::splash::sync(self, cx);
         super::projects::sync(self, cx);
         super::bots::reveal_follows(&self.data);

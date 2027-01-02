@@ -1468,6 +1468,8 @@ impl Backplane {
         let reg = self.screens.reg.clone(); reg.borrow_mut().begin_outside(); reg.borrow_mut().app = Some(cx.entity().downgrade());
         // the Backplane KiCad update at Edit: a row of its own above the pane (screens/kicad_update.rs), only while an editor is up
         let update = if self.screens.kicad.is_some() { crate::screens::kicad_update::view(self, cx) } else { None };
+        let above = update.is_some();
+        if let Some(p) = self.screens.kicad.clone().filter(|p| p.read(cx).update_above != above) { p.update(cx, |p, cx| { p.update_above = above; cx.notify(); }); }
         self.screens.plots[0].loading.begin_frame(self.data["thread"]["id"].as_str().unwrap_or(""));
         crate::screens::diffview::room(window.viewport_size().height, window.scale_factor());
         let review_panel = crate::screens::mgmt::review_panel(self, window, cx);
@@ -1760,9 +1762,11 @@ impl Render for Backplane {
         // full screen: the editor and its strip are the whole window (no top bar, sidebar, thread, rail or pane bar)
         if !kedit { self.screens.kicad_screen = false; } // the editor left the pane: the next Edit starts in the pane, not over the window
         crate::screens::viewer::SHELL.store(shell, std::sync::atomic::Ordering::Relaxed); crate::screens::viewer::SHELL_PLAIN.store(self.screens.shell.plain, std::sync::atomic::Ordering::Relaxed);
-        let kscreen = (self.screens.kicad_screen && kedit) || shell;
+        // Studio supplies its own window chrome but does not put the editor in full screen.
+        let editor_screen = self.screens.kicad_screen && kedit;
+        let kscreen = editor_screen || shell;
         let kfull = kscreen || (!docked && self.screens.kicad_full && viewer_open && self.screens.kicad.is_some() && matches!(thread["viewer"]["open"].as_str(), Some("board" | "schematic" | "3d")));
-        crate::screens::viewer::KICAD_SCREEN.store(kscreen, std::sync::atomic::Ordering::Relaxed);
+        crate::screens::viewer::KICAD_SCREEN.store(editor_screen, std::sync::atomic::Ordering::Relaxed);
         let sc_mine = self.solidcraft_for(thread, cx).is_some();
         let sc_showing = solidcraft_showing(&self.data, self.project_page.as_deref(), &self.selected);
         let sc_active = viewer_open && sc_mine && self.screens.solidcraft_window.is_none() && sc_showing;

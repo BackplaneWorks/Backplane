@@ -317,6 +317,8 @@ pub async fn http(hub: &Hub, mut s: TcpStream, mut req: Req) -> Result<()> {
                 let mut r = h.call_with(&hub.arc(), &req, hub.fresh_client()).await;
                 if matches!(other, "/far/log" | "/far/rpc" | "/far/push") {
                     crate::net::botnet::compress_reply(&mut r, req.header("accept-encoding"));
+                } else {
+                    crate::files::serve::compress_reply(&mut r, req.header("accept-encoding"));
                 }
                 response_for(r.status, &r.ctype, &r.extra, &r.body)
             }
@@ -591,7 +593,8 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
                 s.write_all(&deny).await?; s.shutdown().await.ok(); return Ok(());
             }
         };
-        if req.param("data") == "1" { return Box::pin(crate::data::socket(hub, s, req.param("enc") == "json", grant.token, req.header("host").to_string(), z::choose(&req.param("z")))).await } // the phone data API (docs/PHONE-DATA.md)
+        let local = local_view_socket(req.peer.is_some_and(|p| p.ip().is_loopback()), &req.headers);
+        if req.param("data") == "1" { return Box::pin(crate::data::socket(hub, s, req.param("enc") == "json", grant.token, req.header("host").to_string(), z::choose(&req.param("z")), local)).await } // the phone data API (docs/PHONE-DATA.md)
         let (view, mobile) = (req.param("view") == "1", req.param("mobile") == "1");
         // BACKPLANE_WS_DEBUG=1: what the client offers on the upgrade (does it ask for permessage-deflate?), once per connection, to stderr
         if std::env::var("BACKPLANE_WS_DEBUG").map_or(false, |v| v == "1") { eprintln!("ws upgrade: extensions={:?} user-agent={:?}", req.header("sec-websocket-extensions"), req.header("user-agent")) }
@@ -602,7 +605,6 @@ pub async fn serve_with(hub: Arc<Hub>, s: TcpStream, trusted: bool) -> Result<()
             let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;
             s.write_all(&response("400 Bad Request", "text/plain; charset=utf-8", "", b"this hub serves renderer mobile only")).await?; s.shutdown().await.ok(); return Ok(());
         }
-        let local = local_view_socket(req.peer.is_some_and(|p| p.ip().is_loopback()), &req.headers);
         return Box::pin(socket_inner(hub, s, req.param("enc") == "cbor", grant.token, local, z::choose(&req.param("z")), req.param("up") == "1" && req.param("upv") == "2" && req.param("dict")==cbor::view_keys::version(), req.param("tb") == "1", req.param("late") == "1")).await;
     }
     let mut sink = vec![0u8; head_len]; s.read_exact(&mut sink).await?;

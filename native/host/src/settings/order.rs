@@ -322,7 +322,7 @@ pub fn id_ok(id: &str) -> bool { id.starts_with("q_") && id.len() <= 80 && id.by
 /// Od.pay
 fn pay_of(server: &str, qid: &str, token: &str) -> String { format!("{server}/q/{qid}?t={token}") }
 #[derive(Clone)]
-struct Rec { id: String, token: String, thread: String, server: String, boards: bool, fingerprint: String, /* the question whose Send made it; empty in an older record */ ask: String }
+struct Rec { ledger: Value, id: String, token: String, thread: String, server: String, boards: bool, fingerprint: String, /* the question whose Send made it; empty in an older record */ ask: String }
 /// Allowed `options` keys per `fab-spec` kind (matching `deploy/skills/fab-spec/SKILL.md`).
 /// Returns `None` for an unrecognized kind so callers do not false-positive on future kinds.
 pub fn allowed_fab_options(kind: &str) -> Option<&'static [&'static str]> {
@@ -499,12 +499,154 @@ fn keep(home: &Path, r: &Rec, status: &str) -> std::io::Result<()> {
     let (f, tmp) = (d.join(format!("{}.json", r.id)), d.join(format!(".{}.tmp", r.id)));
     let _ = std::fs::remove_file(&tmp);
     let mut body = json!({"id":r.id,"token":r.token,"thread":r.thread,"server":r.server,"status":status,"boards":r.boards});
+    if !r.ledger.is_null() { body["ledger"] = r.ledger.clone(); }
     if !r.fingerprint.is_empty() { body["fingerprint"] = json!(r.fingerprint); }
     if !r.ask.is_empty() { body["ask"] = json!(r.ask); }
     std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?.write_all(body.to_string().as_bytes())?;
-    crate::plat::fs::rename(&tmp, &f)?; PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); Ok(())
+    crate::plat::fs::rename(&tmp, &f)?; if r.ledger.is_null() { PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); } Ok(())
 }
-fn rec_of(j: &Value) -> Option<(Rec, String)> { let (id, token) = (sv(j, "id"), sv(j, "token")); if !id_ok(id) || token.is_empty() { return None } Some((Rec { id: id.into(), token: token.into(), thread: sv(j, "thread").into(), server: sv(j, "server").into(), boards: j["boards"].as_bool().unwrap_or(false), fingerprint: sv(j, "fingerprint").into(), ask: sv(j, "ask").into() }, sv(j, "status").to_string())) }
+fn rec_of(j: &Value) -> Option<(Rec, String)> { let (id, token) = (sv(j, "id"), sv(j, "token")); if !id_ok(id) || token.is_empty() { return None } Some((Rec { ledger: j["ledger"].clone(), id: id.into(), token: token.into(), thread: sv(j, "thread").into(), server: sv(j, "server").into(), boards: j["boards"].as_bool().unwrap_or(false), fingerprint: sv(j, "fingerprint").into(), ask: sv(j, "ask").into() }, sv(j, "status").to_string())) }
+// A watcher keeps its own copy of a receipt. Coordinate it with both cancel
+// paths and checkout so a late poll cannot overwrite a durable cancellation.
+pub(crate) async fn order_guard(home: &Path, thread: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    use std::sync::{LazyLock, Mutex, Weak};
+    type Locks = std::collections::HashMap<(PathBuf, String), Weak<tokio::sync::Mutex<()>>>;
+    static LOCKS: LazyLock<Mutex<Locks>> = LazyLock::new(Default::default);
+    let lock = {
+        let mut locks = LOCKS.lock().unwrap();
+        locks.retain(|_, v| v.strong_count() > 0);
+        let slot = locks.entry((home.to_owned(), thread.to_owned())).or_default();
+        slot.upgrade().unwrap_or_else(|| {
+            let m = Arc::new(tokio::sync::Mutex::new(()));
+            *slot = Arc::downgrade(&m);
+            m
+        })
+    };
+    lock.lock_owned().await
+}
+
+fn receipt(home: &Path, thread: &str, id: &str) -> Option<(Rec, String)> {
+    if !id_ok(id) { return None }
+    let bytes = std::fs::read(home.join("orders").join(format!("{id}.json"))).ok()?;
+    rec_of(&serde_json::from_slice(&bytes).ok()?).filter(|(r, _)| r.thread == thread && r.id == id)
+}
+
+fn cancel_state(st: &str) -> bool {
+    matches!(st, "cancelling" | "cancelled" | "cancel_refused")
+}
+
+const CANCEL_SAVE: &str = "Could not save the cancellation. Check the order and try again.";
+const CANCEL_PENDING: &str = "Cancellation pending. Backplane will retry when the original Enterprise account is connected.";
+const CANCEL_REFUSED: &str = "Enterprise did not cancel this order. Check the order and payment status before trying again.";
+
+fn queue_cancel(home: &Path, r: &mut Rec) -> Result<(), &'static str> {
+    crate::enterprise::buy_it::enqueue(&mut r.ledger, &r.id, &Value::Null, "cancelled");
+    if !r.ledger["pending"].as_array().and_then(|p| p.last()).is_some_and(|v| v["status"] == "cancelled") {
+        return Err(CANCEL_SAVE);
+    }
+    keep(home, r, "cancelling").map_err(|_| CANCEL_SAVE)?;
+    PAY.write().unwrap().remove(&r.id);
+    Ok(())
+}
+
+async fn flush_cancel(home: &Path, r: &mut Rec) -> Result<&'static str, &'static str> {
+    use crate::enterprise::buy_it;
+    let st = match buy_it::flush(home, &mut r.ledger).await {
+        Ok(_) => "cancelled",
+        Err(buy_it::OFFLINE | buy_it::SIGN_IN) => "cancelling",
+        Err(why) => {
+            // This cancellation was explicitly refused. Do not replay it
+            // ahead of a later payment or tracking update.
+            if let Some(queue) = r.ledger["pending"].as_array_mut() {
+                queue.retain(|step| step["status"] != "cancelled");
+            }
+            r.ledger["error"] = json!(why);
+            "cancel_refused"
+        }
+    };
+    keep(home, r, st).map_err(|_| CANCEL_SAVE)?;
+    Ok(st)
+}
+
+// Publish only for the original card. A later quote in the same thread wins.
+async fn show_cancel(hub: &crate::hub::Hub, r: &Rec, st: &str) -> Result<(), &'static str> {
+    let thread = &r.thread;
+    let key = format!("order.quote.{thread}");
+    let mut card: Value = serde_json::from_str(&hub.setting(&key).await.unwrap_or_default()).unwrap_or_default();
+    if card["id"] != r.id { return Ok(()) }
+    let now = now_s();
+    let set = |key: String, value: &str| json!({"$":"SettingSet","key":key,"value":value,"at":now});
+    let mut events = Vec::new();
+    let message = if st == "cancelled" {
+        let src = hub.setting(&format!("buy.{thread}")).await.unwrap_or_default();
+        let last = format!("buy.last.{src}");
+        if !src.is_empty() && hub.setting(&last).await.as_deref() == Some(thread.as_str()) {
+            events.push(set(last, ""));
+        }
+        events.push(set(format!("buy.{thread}"), ""));
+        events.push(set(format!("order.wait.{thread}"), ""));
+        events.push(set(key, ""));
+        "Order cancelled".to_string()
+    } else {
+        if card["state"] == st { return Ok(()) }
+        card["state"] = json!(st);
+        card["payable"] = json!(false);
+        events.push(set(key, &card.to_string()));
+        if st == "cancelling" { CANCEL_PENDING.into() }
+        else { format!("{CANCEL_REFUSED} {}", sv(&r.ledger, "error")) }
+    };
+    events.push(json!({"$":"ActivityLogged","thread":thread,"act":format!("cancel-{}-{st}-{now}",r.id),
+        "tone":if st == "cancel_refused" {"warn"} else {"info"},"kind":"order","summary":message,"at":now}));
+    hub.commit_many(&events).await.map_err(|_| CANCEL_SAVE)?;
+    Ok(())
+}
+
+// This queue must run even when a buy thread has been closed or its watcher
+// has stopped. A weak reference lets the hub shut down while offline.
+fn retry_cancel(hub: &Arc<crate::hub::Hub>, thread: String, id: String) {
+    let weak = Arc::downgrade(hub);
+    tokio::spawn(async move {
+        let mut delay = 3;
+        loop {
+            tokio::time::sleep(pace(Duration::from_secs(delay))).await;
+            delay = (delay * 2).min(60);
+            let Some(hub) = weak.upgrade() else { return };
+            let home = &hub.cfg.home;
+            let _guard = order_guard(home, &thread).await;
+            let Some((mut r, st)) = receipt(home, &thread, &id) else { return };
+            if st != "cancelling" { return }
+            if let Ok(result) = flush_cancel(home, &mut r).await {
+                if result != "cancelling" {
+                    let _ = show_cancel(&hub, &r, result).await;
+                    return
+                }
+            }
+        }
+    });
+}
+
+/// Called under order_guard before the RPC or tool clears the buy thread.
+/// True leaves the card visible while a durable cancellation awaits a reply.
+pub(crate) async fn cancel_receipt(hub: &Arc<crate::hub::Hub>, thread: &str, raw: &str) -> Result<bool, &'static str> {
+    let card: Value = serde_json::from_str(raw).unwrap_or_default();
+    let id = sv(&card, "id");
+    if id.is_empty() || is_terminal_state(sv(&card, "state")) { return Ok(false) }
+    let home = &hub.cfg.home;
+    let (mut r, st) = receipt(home, thread, id).ok_or("Cannot verify this quote. Check Orders before cancelling.")?;
+    if r.ledger.is_null() { return Ok(false) }
+    if !can_cancel_state(&st) || !can_cancel_state(sv(&card, "state")) { return Err(CANCEL_REFUSED) }
+    if st == "cancelled" { return Ok(false) }
+    if st == "cancelling" { return Ok(true) }
+    if !r.ledger["terms"].is_object() { return Ok(false) }
+    queue_cancel(home, &mut r)?;
+    let result = flush_cancel(home, &mut r).await?;
+    if result == "cancelled" { return Ok(false) }
+    if result == "cancelling" { retry_cancel(hub, thread.to_owned(), r.id.clone()); }
+    show_cancel(hub, &r, result).await?;
+    if result == "cancel_refused" { return Err(CANCEL_REFUSED) }
+    Ok(true)
+}
+
 /// Every record, newest first (200 at most, as `Od.resume` read).
 fn records(home: &Path) -> Vec<(Rec, String)> {
     let mut fs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(home.join("orders")).map(|r| r.flatten().filter(|e| { let n = e.file_name().to_string_lossy().to_string(); n.starts_with("q_") && n.ends_with(".json") })
@@ -568,13 +710,13 @@ pub fn specs(abs: &Path, m: &Value) -> Value {
 }
 /// What the person is deciding on: the folder, the files as listed, the manifest they saw, each file's hash (`sums`, None from an earlier
 /// Backplane), and the design fingerprint when quoted.
-pub struct Asked { thread: String, cwd: PathBuf, dir: String, files: Vec<String>, manifest: String, sums: Option<Sums>, server: String, fingerprint: String }
+pub struct Asked { account: Value, thread: String, cwd: PathBuf, dir: String, files: Vec<String>, manifest: String, sums: Option<Sums>, server: String, fingerprint: String }
 /// Od.asked: the approval is kept on disk too (`<home>/orders/ask-<id>.json`, 0600), so a hub restarted (or updated) while the person looks at the files
 /// keeps the card and its Send still sends exactly what they saw. Nothing secret is in it: the folder, the file names, the hashes of the manifest and the files, the server.
 fn asked_path(home: &Path, ask: &str) -> Option<PathBuf> { (ask.len() <= 80 && !ask.is_empty() && ask.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')).then(|| home.join("orders").join(format!("ask-{ask}.json"))) }
 fn asked_keep(home: &Path, ask: &str, q: &Asked) -> std::io::Result<()> {
     let Some(f) = asked_path(home, ask) else { return Ok(()) }; let d = home.join("orders"); std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&d)?;
-    let mut body = json!({"thread":q.thread,"cwd":q.cwd.to_string_lossy(),"dir":q.dir,"files":q.files,"manifest":q.manifest,"server":q.server});
+    let mut body = json!({"account":q.account,"thread":q.thread,"cwd":q.cwd.to_string_lossy(),"dir":q.dir,"files":q.files,"manifest":q.manifest,"server":q.server});
     if let Some(s) = &q.sums { body["sums"] = json!(s); }
     if !q.fingerprint.is_empty() { body["fingerprint"] = json!(q.fingerprint); }
     let j = body.to_string();
@@ -585,7 +727,7 @@ fn asked_read(home: &Path, ask: &str) -> Option<Asked> {
     let j: Value = serde_json::from_str(&std::fs::read_to_string(asked_path(home, ask)?).ok()?).ok()?;
     let files: Vec<String> = j["files"].as_array()?.iter().filter_map(Value::as_str).map(str::to_string).collect();
     let sums = serde_json::from_value::<Sums>(j["sums"].clone()).ok().filter(|s| s.len() == files.len() && files.iter().all(|f| s.contains_key(f)));
-    Some(Asked { thread: sv(&j, "thread").into(), cwd: PathBuf::from(sv(&j, "cwd")), dir: sv(&j, "dir").into(), files, manifest: sv(&j, "manifest").into(), sums, server: sv(&j, "server").into(), fingerprint: sv(&j, "fingerprint").into() })
+    Some(Asked { account: j["account"].clone(), thread: sv(&j, "thread").into(), cwd: PathBuf::from(sv(&j, "cwd")), dir: sv(&j, "dir").into(), files, manifest: sv(&j, "manifest").into(), sums, server: sv(&j, "server").into(), fingerprint: sv(&j, "fingerprint").into() })
 }
 /// Where the record of a Send is while it runs: `ask-<id>.json` moves there when the person presses Send and is removed when they were told what
 /// came of it. What a stopped hub left there it tells at its next start (`cut_off`).
@@ -663,9 +805,13 @@ async fn quote(ag: &Arc<Agents>, thread: &str, cwd: &str, a: &Value) -> (bool, V
     let placed = placed(ag, &root, &root.join(&dir), &m).await;
     if !placed.stops.is_empty() { return fail(&placed.stops.join(" | ")) }
     let says: Vec<String> = [unsaved(ag, &design, &root.join(&dir), &m).await].into_iter().filter(|l| !l.is_empty()).collect();
-    let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let detail = ask_detail(&dir, &m, &files, &server, &says);
+    let now = now_s(); let ask = hub_id("q", now, ag.seq_n()); let mut detail = ask_detail(&dir, &m, &files, &server, &says);
+    let account = crate::enterprise::buy_it::account(&ag.hub.cfg.home);
+    if !account.is_null() {
+        detail.push_str(&format!("\nAlso share the files, price and tracking with Enterprise ({}) for approval before checkout. Enterprise accepts up to 200 files, 5 MB each and 5.8 MB combined.", sv(&account, "org")));
+    }
     let open: Vec<String> = ag.world().await.asks.keys().cloned().collect();
-    let asked = Asked { thread: thread.into(), cwd: root, dir, files, manifest, sums, server, fingerprint: fp }; let _ = asked_keep(&ag.hub.cfg.home, &ask, &asked);
+    let asked = Asked { account, thread: thread.into(), cwd: root, dir, files, manifest, sums, server, fingerprint: fp }; let _ = asked_keep(&ag.hub.cfg.home, &ask, &asked);
     { let mut q = ag.order_asks.lock().unwrap(); q.retain(|k, v| v.is_none() || open.contains(k)); /* (a taken one stays marked for this run) */ q.insert(ask.clone(), Some(asked)); }
     let pend = ag.pending_ev(thread, 1, "", now).await;
     ag.commit_events(vec![json!({"$":"AskOpened","id":ask,"thread":thread,"kind":"approval","tool":"order_quote","detail":detail,"options":"","at":now}), pend]).await;
@@ -752,13 +898,46 @@ async fn wake(ag: &Arc<Agents>, thread: &str, text: &str) {
     let unwait: Vec<Value> = if waiting { vec![json!({"$":"SettingSet","key":key,"value":"","at":now})] } else { vec![] };
     if ag.deliver_as("system", thread, &hub_id("m", now, ag.seq_n()), &format!("[Backplane] {text}"), None, unwait.clone()).await.is_err() && !unwait.is_empty() { ag.commit_events(unwait).await }
 }
+// A priced quote is not authorization to pay it. The same explanation
+// goes to the card and agent, including when restoring a saved quote.
+fn approval_notice<'a>(q: &Value, r: &'a Rec) -> Option<&'a str> {
+    if r.ledger.is_null() || !payable(q) || !matches!(state(q).as_str(), "ready" | "quoted") {
+        return None
+    }
+    match sv(&r.ledger, "state") {
+        "cancelled" => return Some("Enterprise cancelled this order."),
+        "rejected" | "declined" => return Some("Enterprise declined this order."),
+        _ => {}
+    }
+    let error = sv(&r.ledger, "error");
+    if !error.is_empty() { return Some(error) }
+    if pay_link(&r.id).is_some() { return None }
+    Some("Waiting for approval. An approver in your organization needs to approve this order before you can pay.")
+}
+
+fn quote_for(q: &Value, r: &Rec) -> String {
+    if approval_notice(q, r).is_some() { quote_md_with_payment(q, false) } else { quote_md(q) }
+}
+
+fn said_for(q: &Value, r: &Rec) -> Value {
+    let mut answer = said(q);
+    if let Some(note) = approval_notice(q, r) { answer["note"] = json!(note); }
+    answer
+}
+
 /// Hub.order.quoted: the quote for the card, by Order.sum.keeps; the same again writes nothing.
 /// Preserves the kept design fingerprint across status-polling refreshes for the same quote id.
 fn sum_for(q: &Value, r: &Rec) -> String {
     let mut s = q.clone();
     s["id"] = json!(r.id);
     if !r.fingerprint.is_empty() { s["fingerprint"] = json!(r.fingerprint); }
-    sum(&s)
+    let summary = sum(&s);
+    let Some(note) = approval_notice(q, r) else { return summary };
+    let mut card: Value = serde_json::from_str(&summary).expect("serialized quote summary");
+    card["approval"] = json!(note);
+    card["payable"] = json!(false);
+    card["label"] = json!("");
+    card.to_string()
 }
 /// Whether `thread` is still an active buy thread (`buy.<thread>` non-empty).
 async fn buy_active(ag: &Arc<Agents>, thread: &str) -> bool {
@@ -793,33 +972,118 @@ async fn progress(ag: &Arc<Agents>, r: &Rec, st: &str, tracking: &str) {
 #[cfg(not(test))] const TICK: Duration = Duration::from_secs(3);
 #[cfg(test)] fn pace(_: Duration) -> Duration { TICK }
 #[cfg(not(test))] fn pace(d: Duration) -> Duration { d }
+fn queue_order(r: &mut Rec, q: &Value) {
+    if r.ledger.is_null() { return }
+    let st = state(q);
+    let stage = match st.as_str() {
+        "ready" | "quoted" if payable(q) => "quoted",
+        "paid" | "placed" | "shipped" | "delivered" | "refunded" => st.as_str(),
+        "expired" | "failed" | "gone" if r.ledger["terms"].is_object() => st.as_str(),
+        _ => return,
+    };
+    crate::enterprise::buy_it::enqueue(&mut r.ledger, &r.id, q, stage);
+}
+
+fn pending_sync(r: &Rec) -> bool { r.ledger["pending"].get(0).is_some() }
+
+async fn sync_order(ag: &Arc<Agents>, r: &mut Rec, st: &str) {
+    if !pending_sync(r) { return }
+    PAY.write().unwrap().remove(&r.id);
+    let home = &ag.hub.cfg.home;
+    let _ = keep(home, r, st);
+    match crate::enterprise::buy_it::flush(home, &mut r.ledger).await {
+        Ok(allowed) => {
+            r.ledger["error"] = Value::Null;
+            if allowed && matches!(st, "quoting" | "quoted" | "ready") {
+                PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token));
+            }
+        }
+        Err(reason) => {
+            if r.ledger["error"] != reason { say(ag, &r.thread, "info", reason).await; }
+            r.ledger["error"] = json!(reason);
+        }
+    }
+    let _ = keep(home, r, st);
+}
+
+async fn redraw_approval(ag: &Arc<Agents>, r: &mut Rec, q: &Value, st: &str) {
+    if r.ledger.is_null() || !matches!(st, "ready" | "quoted") || !payable(q) { return }
+    let summary = sum_for(q, r);
+    card_set(ag, &r.thread, &summary, &r.id, false).await;
+    if approval_notice(q, r).is_some() {
+        if r.ledger["waited"] == true { return }
+        r.ledger["waited"] = json!(true);
+    } else if r.ledger["waited"] == true && r.ledger["approvalNotified"] != true {
+        let current = ag.hub.setting(&format!("order.quote.{}", r.thread)).await.unwrap_or_default();
+        if !serde_json::from_str::<Value>(&current).is_ok_and(|v| v["id"] == r.id && v["payable"] == true) { return }
+        ag.commit_events(vec![json!({"$":"MessagePosted","thread":r.thread,
+            "msg":format!("o:{}:approved",r.id),"role":"assistant",
+            "text":"Your organization approved this order. You can now pay from the order card.","at":now_s()})]).await;
+        r.ledger["approvalNotified"] = json!(true);
+    } else { return }
+    let _ = keep(&ag.hub.cfg.home, r, st);
+}
+
+// A stale ready quote after a refused cancellation must not reopen
+// checkout. Continue following the actual order, including its tracking.
+fn follow_after_cancel(last: &str, next: &str) -> bool {
+    last != "cancel_refused" || matches!(next, "paid" | "placed" | "shipped" | "delivered" | "refunded" | "pilot")
+}
+
 /// Od.watch: one look every minute while unpaid, every ten after; a change is said once in the buy thread and kept in the record.
-async fn watch(ag: Arc<Agents>, r: Rec, mut last: String) {
+async fn watch(ag: Arc<Agents>, mut r: Rec, mut last: String) {
     let home = ag.hub.cfg.home.clone();
     for _ in 0..9000 {
         tokio::time::sleep(pace(every(&last))).await;
+        let _guard = order_guard(&home, &r.thread).await;
+        if !r.ledger.is_null() {
+            if let Some((saved, st)) = receipt(&home, &r.thread, &r.id) {
+                match st.as_str() {
+                    "cancelled" => return,
+                    "cancelling" => continue,
+                    "cancel_refused" => { r = saved; last = st; }
+                    _ => {}
+                }
+            }
+        }
         if !buy_active(&ag, &r.thread).await { return }
+        if done(&last) {
+            sync_order(&ag, &mut r, &last).await;
+            if !pending_sync(&r) { return }
+            continue
+        }
         let q = get(&home, &r).await; let st = state(&q);
-        if st.is_empty() { continue } // no answer: the server may be away; ask again
+        if !follow_after_cancel(&last, &st) { continue }
+        if st.is_empty() { sync_order(&ag, &mut r, &last).await; continue } // no answer: the server may be away; ask again
         if !buy_active(&ag, &r.thread).await { return }
+        queue_order(&mut r, &q);
         // the card first, then the step's message: whoever reads the message finds the card already at that step
         if st != last && counts_order(&last, &st, r.boards) { crate::settings::telemetry_usage::bump(crate::settings::telemetry_usage::BOARDS_ORDERED, 1) }
         if st != last { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await; progress(&ag, &r, &st, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &st); last = st.clone(); }
-        if done(&st) { return }
+        sync_order(&ag, &mut r, &last).await;
+        redraw_approval(&ag, &mut r, &q, &last).await;
+        if done(&st) && !pending_sync(&r) { return }
     }
 }
 /// Od.quoted: post it, keep it for the card, tell the agent, and follow it.
-async fn quoted(ag: &Arc<Agents>, r: Rec, q: Value) {
+async fn quoted(ag: &Arc<Agents>, mut r: Rec, q: Value) {
+    let _guard = order_guard(&ag.hub.cfg.home, &r.thread).await;
     if !buy_active(ag, &r.thread).await { return }
     if sv(&q, "status").is_empty() { return wake(ag, &r.thread, &format!("The quote could not be worked out: {}.", q["error"].as_str().unwrap_or("no answer from the order server"))).await }
-    let md = quote_md(&q); let choosing = !stock_choices(&q).is_empty();
+    if !r.ledger.is_null() && payable(&q) {
+        queue_order(&mut r, &q);
+        sync_order(ag, &mut r, "quoting").await;
+        if approval_notice(&q, &r).is_some() { r.ledger["waited"] = json!(true); }
+    }
+    let md = quote_for(&q, &r);
+    let choosing = !stock_choices(&q).is_empty();
     // what is short is its own message: the quote the choice makes comes after it
     if !md.trim().is_empty() { ag.commit_events(vec![json!({"$":"MessagePosted","thread":r.thread,"msg":format!("q:{}{}", r.id, if choosing { ":short" } else { "" }),"role":"assistant","text":md,"at":now_s()})]).await }
     card_set(ag, &r.thread, &sum_for(&q, &r), &r.id, true).await;
     let _ = keep(&ag.hub.cfg.home, &r, if choosing { CHOOSING } else { "quoted" });
-    if choosing { ask_stock(ag, &r.thread, &q).await; return wake(ag, &r.thread, &format!("{}", said(&q))).await }
+    if choosing { ask_stock(ag, &r.thread, &q).await; return wake(ag, &r.thread, &format!("{}", said_for(&q, &r))).await }
     // a quote the server could not work out has nothing posted: the agent hears why, and the card says it (state "failed")
-    wake(ag, &r.thread, &if sv(&q, "status") == "failed" { format!("The quote could not be worked out. {}", said(&q)) } else { format!("The quote is posted in this thread. {}", said(&q)) }).await;
+    wake(ag, &r.thread, &if sv(&q, "status") == "failed" { format!("The quote could not be worked out. {}", said_for(&q, &r)) } else { format!("The quote is posted in this thread. {}", said_for(&q, &r)) }).await;
     tokio::spawn(watch(ag.clone(), r, "quoted".into()));
 }
 /// Od.poll then Od.quoted: until it is worked out. A moment the server cannot be reached does not end it; only the time does, and a quote that slow is still posted when it comes.
@@ -868,6 +1132,8 @@ async fn send(ag: &Arc<Agents>, ask: &str, q: &Asked) -> Result<Rec, (String, St
     let mut stops = validate_manifest_files(&taken.dir, &m, &q.files);
     if stops.is_empty() { stops = placed(ag, &q.cwd, &taken.dir, &m).await.stops }
     if !stops.is_empty() { let why = stops.join(" | "); return Err(no(found(&why), &why, "")) }
+    let ledger = crate::enterprise::buy_it::prepare(&q.account, &taken.dir, &q.files, &m)
+        .map_err(|e| no(format!("Not sent: {e}"), &e, ""))?;
     // noted before the first byte goes: a hub stopped from here on cannot say that nothing was sent
     if let Err(e) = sending(&home, ask, q) { let why = format!("the note that the files are being sent could not be written ({e})"); return Err(no(format!("Not sent: a file could not be copied for sending: {why}."), &why, ASK_AGAIN)) }
     let (h2, s2, files) = (home.clone(), q.server.clone(), q.files.clone());
@@ -888,7 +1154,7 @@ async fn send(ag: &Arc<Agents>, ask: &str, q: &Asked) -> Result<Rec, (String, St
         tokio::task::spawn_blocking(move || if design.is_dir() { let fp = design_print(&design); seed_fingerprint(&design, &fp); fp } else { String::new() }).await.unwrap_or_default()
     };
     // the quote's own record takes over from the note
-    let r = Rec { id, token, thread: th.clone(), server: q.server.clone(), boards, fingerprint: fp, ask: ask.into() }; if keep(&home, &r, "quoting").is_ok() { sent_off(&home, ask) }
+    let r = Rec { ledger, id, token, thread: th.clone(), server: q.server.clone(), boards, fingerprint: fp, ask: ask.into() }; if keep(&home, &r, "quoting").is_ok() { sent_off(&home, ask) }
     ag.commit_events(vec![json!({"$":"SettingSet","key":format!("order.specs.{th}"),"value":sp.to_string(),"at":now_s()})]).await;
     Ok(r)
 }
@@ -898,14 +1164,17 @@ async fn status(ag: &Arc<Agents>, thread: &str) -> (bool, Value) {
     if files { return (true, json!(STATUS_UNSENT)) }
     if !ag.hub.setting(&format!("order.wait.{thread}")).await.unwrap_or_default().is_empty() { return (true, json!(STATUS_SENT)) }
     let home = ag.hub.cfg.home.clone();
-    let Some((r, _)) = records(&home).into_iter().find(|(r, _)| r.thread == thread) else { return (true, json!("no quote yet in this thread")) };
+    let Some((r, st)) = records(&home).into_iter().find(|(r, _)| r.thread == thread) else { return (true, json!("no quote yet in this thread")) };
     if crate::copy::on() { return fail(COPY_SENDS_NOTHING) }
-    (true, json!(said(&get(&home, &r).await).to_string()))
+    if st == "cancelling" { return (true, json!(CANCEL_PENDING)) }
+    if st == "cancel_refused" { return (true, json!(CANCEL_REFUSED)) }
+    (true, json!(said_for(&get(&home, &r).await, &r).to_string()))
 }
 
 /// Cancel an unpaid order (or dismiss a terminal order card) directly from the buy thread's agent.
 async fn cancel_order(ag: &Arc<Agents>, thread: &str, a: &Value) -> (bool, Value) {
     if crate::copy::on() { return fail(crate::copy::HOME_ONLY) }
+    let _guard = order_guard(&ag.hub.cfg.home, thread).await;
     let src = ag.hub.setting(&format!("buy.{thread}")).await.unwrap_or_default();
     if src.is_empty() { return fail("no active order on this thread") }
     let quote_raw = ag.hub.setting(&format!("order.quote.{thread}")).await.unwrap_or_default();
@@ -913,6 +1182,11 @@ async fn cancel_order(ag: &Arc<Agents>, thread: &str, a: &Value) -> (bool, Value
     let qstate = sv(&q, "state");
     if !can_cancel_state(qstate) {
         return fail("Cannot cancel an order that has already been paid or placed");
+    }
+    match cancel_receipt(&ag.hub, thread, &quote_raw).await {
+        Ok(true) => return (true, json!({"cancelled":false,"pending":true,"summary":CANCEL_PENDING})),
+        Err(why) => return fail(why),
+        Ok(false) => {}
     }
     let last = ag.hub.setting(&format!("buy.last.{src}")).await.unwrap_or_default();
     let now = now_s();
@@ -953,9 +1227,23 @@ pub fn resume(ag: Arc<Agents>) {
     let home = ag.hub.cfg.home.clone(); super::order_files::clear(&home);
     tokio::spawn(async move {
         cut_off(&ag).await;
-        for (r, st) in records(&home) {
-            PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token));
-            if done(&st) { continue }
+        for (saved, _) in records(&home) {
+            let _guard = order_guard(&home, &saved.thread).await;
+            let Some((mut r, st)) = receipt(&home, &saved.thread, &saved.id) else { continue };
+            if cancel_state(&st) {
+                let _ = show_cancel(&ag.hub, &r, &st).await;
+                if st == "cancelled" { continue }
+                if st == "cancelling" {
+                    retry_cancel(&ag.hub, r.thread.clone(), r.id.clone());
+                    tokio::spawn(watch(ag.clone(), r, st));
+                    continue
+                }
+            }
+            if r.ledger.is_null() { PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token)); }
+            if done(&st) {
+                if pending_sync(&r) { tokio::spawn(watch(ag.clone(), r, st)); }
+                continue
+            }
             if st == CHOOSING { // its question is still open and it is followed once answered; one answered as the hub stopped (the thread still waits) goes on
                 if ag.hub.setting(&format!("order.wait.{}", r.thread)).await.unwrap_or_default().is_empty() { continue }
                 tokio::spawn(poll(ag.clone(), r)); continue
@@ -964,9 +1252,16 @@ pub fn resume(ag: Arc<Agents>) {
             // its card is filled from a first look whatever its state (one missed stays on Details while its reply has Buy now), and a step it took
             // while the hub was away is said now, not a watch's pause later (paid, placed or shipped could otherwise wait ten minutes for its message)
             let q = get(&home, &r).await; let now = state(&q);
+            if !follow_after_cancel(&st, &now) {
+                tokio::spawn(watch(ag.clone(), r, st));
+                continue
+            }
+            queue_order(&mut r, &q);
             if !now.is_empty() { card_set(&ag, &r.thread, &sum_for(&q, &r), &r.id, false).await }
             let st = if now.is_empty() || now == st { st } else { progress(&ag, &r, &now, sv(&q["order"], "tracking")).await; let _ = keep(&home, &r, &now); now };
-            if done(&st) { continue }
+            sync_order(&ag, &mut r, &st).await;
+            redraw_approval(&ag, &mut r, &q, &st).await;
+            if done(&st) && !pending_sync(&r) { continue }
             tokio::spawn(watch(ag.clone(), r, st));
         }
     });
@@ -996,11 +1291,18 @@ pub fn notes_refused(code: &str, body: &str) -> String {
 async fn notes(hub: &Arc<crate::hub::Hub>, p: &Value) -> Result<Value, String> {
     if crate::copy::on() { return Err(COPY_SENDS_NOTHING.into()) }
     let thread = sv(p, "thread"); let text = notes_text(sv(p, "notes"))?;
-    let sum: Value = serde_json::from_str(&hub.setting(&format!("order.quote.{thread}")).await.unwrap_or_default()).unwrap_or(Value::Null);
-    let qid = sv(&sum, "id").to_string(); let home = hub.cfg.home.clone();
-    let (h2, q2, t2) = (home.clone(), qid.clone(), thread.to_string());
-    let rec = tokio::task::spawn_blocking(move || records(&h2).into_iter().map(|(r, _)| r).find(|r| r.id == q2 && r.thread == t2)).await.ok().flatten();
-    let Some(r) = rec.filter(|_| !thread.is_empty() && id_ok(&qid)) else { return Err("This thread has no quote to pay.".into()) };
+    let home = &hub.cfg.home;
+    let _guard = order_guard(home, thread).await;
+    let sum: Value = serde_json::from_str(&hub.setting(&format!("order.quote.{thread}")).await.unwrap_or_default()).unwrap_or_default();
+    let (mut r, st) = receipt(home, thread, sv(&sum, "id")).ok_or("This thread has no quote to pay.")?;
+    if cancel_state(&st) { return Err("Checkout is closed for this cancellation. Check Orders.".into()) }
+    if !r.ledger.is_null() {
+        let q = get(&home, &r).await;
+        queue_order(&mut r, &q);
+        if !payable(&q) || !crate::enterprise::buy_it::flush(&home, &mut r.ledger).await.map_err(str::to_owned)? {
+            return Err("Enterprise must confirm approval before checkout.".into());
+        }
+    }
     let link = pay_of(&r.server, &r.id, &r.token);
     if text.is_empty() { return Ok(json!({"pay": link, "notes": false})) }
     let (code, out) = post(&home, &r, "notes", &json!({"notes": text})).await;
@@ -1129,7 +1431,7 @@ mod tests {
         assert_eq!(every("ready"), Duration::from_secs(60)); assert_eq!(every("placed"), Duration::from_secs(600));
     }
     #[test] fn a_quote_turns_stale_when_the_design_fingerprint_changes() {
-        let r = Rec { id: "q_stale".into(), token: "tok".into(), thread: "t".into(), server: "http://s".into(), boards: true, fingerprint: "fp_before".into(), ask: String::new() };
+        let r = Rec { ledger: Value::Null, id: "q_stale".into(), token: "tok".into(), thread: "t".into(), server: "http://s".into(), boards: true, fingerprint: "fp_before".into(), ask: String::new() };
         PAY.write().unwrap().insert(r.id.clone(), pay_of(&r.server, &r.id, &r.token));
         let mut q = ready(false);
         let s = sum_for(&q, &r);
@@ -1192,14 +1494,271 @@ mod tests {
         let o = tmp("elsewhere"); put(o.join("3/manifest.json"), &m.to_string()); put(o.join("3/a.zip"), "z"); crate::plat::fs::symlink(&o, r.join("linked")).unwrap(); assert!(sendable(&r, "linked/3").is_none(), "nor a link on the way there");
         put(r.join("mfg/4/manifest.json"), r#"{"files":{"gone.zip":"h"}}"#); assert!(sendable(&r, "mfg/4").is_none(), "a listed file that is not there"); put(r.join("mfg/5/manifest.json"), r#"{"files":{}}"#); assert!(sendable(&r, "mfg/5").is_none());
     }
+    #[test]
+    fn buy_it_approval_card_message_and_agent_agree_across_restart() {
+        let home = tmp("enterprise-approval");
+        let mut q = ready(false);
+        q["id"] = json!("q_approval_card");
+        let mut r = Rec { ledger: Value::Null, id:"q_approval_card".into(),token:"mock".into(),
+            thread:"t".into(),server:"http://localhost".into(),boards:false,
+            fingerprint:String::new(),ask:String::new() };
+        let draw = |r: &Rec| card("Board", false, false, false, false, &sum_for(&q, r), "");
+        assert_eq!(quote_for(&q, &r), quote_md(&q));
+        assert_eq!(said_for(&q, &r), said(&q));
+        assert_eq!(sum_for(&q, &r), sum(&q));
+        assert!(quote_for(&q, &r).contains("order:q_approval_card"));
+
+        for (state, error, expected) in [
+            ("pending_approval", "", "Waiting for approval"),
+            ("pending_approval", crate::enterprise::buy_it::OFFLINE, "unavailable"),
+            ("rejected", "", "declined"),
+            ("cancelled", "", "cancelled"),
+        ] {
+            r.ledger = json!({"state":state,"error":error,"waited":true});
+            keep(&home, &r, "quoted").unwrap();
+            let restored = receipt(&home, "t", &r.id).unwrap().0;
+            for rec in [&r, &restored] {
+                let view = draw(rec);
+                assert!(sv(&view, "line").contains(expected), "{view}");
+                assert_eq!(view["pay"], "");
+                assert_eq!(view["label"], "");
+                assert!(!quote_for(&q, rec).contains("order:q_"));
+                assert!(!quote_for(&q, rec).contains("Buy now"));
+                assert!(sv(&said_for(&q, rec), "note").contains(expected));
+            }
+        }
+        r.ledger = json!({"state":"ordered","waited":true});
+        keep(&home, &r, "quoted").unwrap();
+        let restored = receipt(&home, "t", &r.id).unwrap().0;
+        assert_eq!(draw(&restored)["pay"], "", "a saved approval is not a fresh checkout");
+        PAY.write().unwrap().insert(r.id.clone(), "fixture-link".into());
+        assert_eq!(draw(&restored)["pay"], "fixture-link");
+        assert!(sv(&draw(&restored), "line").contains("Buy now"));
+        PAY.write().unwrap().remove(&r.id);
+    }
+
+    fn cancel_server(home: &Path, steps: &'static [(&str, u16, &str)]) -> std::thread::JoinHandle<()> {
+        use crate::enterprise::{write_secrets, Secrets};
+        use std::io::{BufRead, BufReader, Read};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let login = Secrets {
+            url: format!("http://{}", listener.local_addr().unwrap()),
+            email: "buyer@example.com".into(), org_slug: "example".into(),
+            token: "fixture".into(), ..Default::default()
+        };
+        write_secrets(home, &login).unwrap();
+        std::thread::spawn(move || {
+            for &(expected, code, state) in steps {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut length = 0;
+                for line in Read::by_ref(&mut reader).lines() {
+                    let line = line.unwrap();
+                    if line.is_empty() { break }
+                    if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = value.trim().parse::<usize>().unwrap();
+                    }
+                }
+                let mut bytes = vec![0; length];
+                reader.read_exact(&mut bytes).unwrap();
+                let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(receipt["status"], expected);
+                assert_eq!(receipt["totalCents"], 11240);
+                assert!(receipt.get("token").is_none());
+                let body = json!({"state":state,"canPay":state == "ordered" && expected == "quoted"}).to_string();
+                write!(socket, "HTTP/1.1 {code} OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            }
+        })
+    }
+
+    async fn cancel_hub(home: &Path) -> Arc<crate::hub::Hub> {
+        use crate::{hub::{Cfg, Hub}, presenter::Canned};
+        let hub = Hub::start(Cfg {
+            home: home.to_owned(), version: "0.18.0".into(), commit: "c".into(),
+            listen: "x".into(), os: "linux".into(), arch: "x64".into(),
+        }, Arc::new(Canned { reply: json!({}) })).await.unwrap();
+        crate::commands::start(hub.clone());
+        hub
+    }
+
+    fn pending_quote(home: &Path, id: &str) -> Rec {
+        let mut r = Rec {
+            ledger: json!({"account":crate::enterprise::buy_it::account(home),
+                "request":{"title":"Part","quantity":1,"files":[]}}),
+            id:id.into(), token:"fixture".into(), thread:"t".into(), server:"http://localhost".into(),
+            boards:false, fingerprint:String::new(), ask:String::new()
+        };
+        queue_order(&mut r, &ready(false));
+        r
+    }
+
+    #[tokio::test]
+    async fn buy_it_cancel_rpc_offline_keeps_the_pending_card() {
+        let home = tmp("cancel-rpc");
+        let hub = cancel_hub(&home).await;
+        let server = cancel_server(&home, &[("quoted", 503, "")]);
+        let r = pending_quote(&home, "q_rpc_cancel");
+        keep(&home, &r, "quoted").unwrap();
+        let quote = json!({"id":r.id,"state":"quoted","payable":true}).to_string();
+        hub.commit_many(&[
+            json!({"$":"ProjectCreated","id":"p","title":"Part","root":home.to_path_buf(),"at":1}),
+            json!({"$":"ThreadCreated","id":"t","project":"p","title":"Buy","env":"local","branch":"","worktree":"","provider":"claude","model":"","at":2}),
+            json!({"$":"SettingSet","key":"buy.t","value":"source","at":3}),
+            json!({"$":"SettingSet","key":"order.quote.t","value":quote,"at":4}),
+        ]).await.unwrap();
+        let from = hub.store.len();
+        let (mut conn, _) = hub.connect(true);
+        let out = hub.request(&mut conn, &json!({"id":7,"m":"order.cancel","p":{"thread":"t"}})).await;
+        assert_eq!(out[0]["ok"], true, "{out:?}");
+        assert_eq!(out[0]["cancelled"], false);
+        assert_eq!(out[0]["pending"], true);
+        let sum = hub.setting("order.quote.t").await.unwrap();
+        let view = card("Part", false, false, false, false, &sum, "");
+        assert!(sv(&view, "line").starts_with("Cancellation pending"), "{view}");
+        assert_eq!(view["pay"], "");
+        assert_eq!(hub.setting("buy.t").await.as_deref(), Some("source"));
+        let events = hub.store.range(from, hub.store.len()).unwrap();
+        assert!(events.iter().any(|line| line.contains("Cancellation pending")));
+        assert!(!events.iter().any(|line| line.contains("Order cancelled")));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !server.is_finished() { tokio::time::sleep(TICK).await }
+        }).await.unwrap();
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn buy_it_cancel_beats_queued_checkout_and_stale_watcher() {
+        let home = tmp("cancel-stale");
+        let hub = cancel_hub(&home).await;
+        let ag = Agents::start_with(hub, crate::agents::proc::Cli::standin(&home)).await.unwrap();
+        let server = cancel_server(&home, &[("quoted", 200, "ordered"), ("cancelled", 200, "cancelled")]);
+        let mut r = pending_quote(&home, "q_stale_cancel");
+        let stale = r.clone();
+        ag.hub.commit(&json!({"$":"SettingSet","key":"buy.t","value":"source","at":1})).await.unwrap();
+        queue_cancel(&home, &mut r).unwrap();
+        assert_eq!(flush_cancel(&home, &mut r).await, Ok("cancelled"));
+        assert!(pay_link(&r.id).is_none());
+        tokio::time::timeout(Duration::from_secs(5), watch(ag, stale, "quoted".into())).await.unwrap();
+        assert!(pay_link(&r.id).is_none());
+        assert_eq!(receipt(&home, "t", &r.id).unwrap().1, "cancelled");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn buy_it_cancel_restart_replays_cancellation_saved_while_quoting() {
+        let home = tmp("cancel-quoting");
+        let server = cancel_server(&home, &[("quoted", 200, "pending_approval"), ("cancelled", 200, "cancelled")]);
+        let id = "q_restart_cancel";
+        let mut r = pending_quote(&home, id);
+        keep(&home, &r, "quoting").unwrap();
+        queue_cancel(&home, &mut r).unwrap();
+        drop(r);
+        let hub = cancel_hub(&home).await;
+        let ag = Agents::start_with(hub, crate::agents::proc::Cli::standin(&home)).await.unwrap();
+        resume(ag);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (saved, st) = receipt(&home, "t", id).unwrap();
+                if st == "cancelled" {
+                    assert!(!pending_sync(&saved));
+                    break
+                }
+                tokio::time::sleep(TICK).await;
+            }
+        }).await.unwrap();
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn buy_it_cancel_online_offline_restart_and_refusal() {
+        let home = tmp("enterprise-cancel");
+        let server = cancel_server(&home, &[
+            ("quoted", 200, "pending_approval"),
+            ("cancelled", 200, "cancelled"),
+            ("quoted", 503, ""),
+            ("quoted", 200, "pending_approval"),
+            ("cancelled", 200, "cancelled"),
+            ("cancelled", 409, "ordered"),
+            ("cancelled", 200, "ordered"),
+        ]);
+        let mut r = pending_quote(&home, "q_cancel_test");
+        PAY.write().unwrap().insert(r.id.clone(), "fixture-link".into());
+        queue_cancel(&home, &mut r).unwrap();
+        assert!(pay_link(&r.id).is_none());
+        assert_eq!(flush_cancel(&home, &mut r).await, Ok("cancelled"));
+        assert!(!pending_sync(&r));
+
+        r.id = "q_offline_cancel".into();
+        queue_order(&mut r, &ready(false));
+        queue_cancel(&home, &mut r).unwrap();
+        assert_eq!(flush_cancel(&home, &mut r).await, Ok("cancelling"));
+        drop(r);
+        let (mut saved, st) = receipt(&home, "t", "q_offline_cancel").unwrap();
+        assert_eq!(st, "cancelling");
+        assert_eq!(saved.ledger["pending"][0]["status"], "quoted");
+        assert_eq!(saved.ledger["pending"][1]["status"], "cancelled");
+        assert_eq!(flush_cancel(&home, &mut saved).await, Ok("cancelled"));
+        assert!(!pending_sync(&saved));
+
+        saved.id = "q_paid_elsewhere".into();
+        for restart in [false, true] {
+            queue_cancel(&home, &mut saved).unwrap();
+            assert_eq!(flush_cancel(&home, &mut saved).await, Ok("cancel_refused"));
+            let (disk, mut last) = receipt(&home, "t", &saved.id).unwrap();
+            assert_eq!(last, "cancel_refused");
+            let mut active = if restart { disk } else { saved.clone() };
+            assert!(!pending_sync(&active));
+            assert!(pay_link(&active.id).is_none());
+            assert!(!follow_after_cancel(&last, "ready"));
+            for stage in ["paid", "shipped"] {
+                let q = json!({"order":{"status":stage,"tracking":"T1"}});
+                assert!(follow_after_cancel(&last, &state(&q)));
+                queue_order(&mut active, &q);
+                last = state(&q);
+                keep(&home, &active, &last).unwrap();
+                let summary: Value = serde_json::from_str(&sum_for(&q, &active)).unwrap();
+                assert_eq!(summary["state"], stage);
+                assert_eq!(summary["tracking"], "T1");
+            }
+            let (disk, last) = receipt(&home, "t", &active.id).unwrap();
+            assert_eq!(last, "shipped");
+            assert_eq!(disk.ledger["pending"][0]["status"], "paid");
+            assert_eq!(disk.ledger["pending"][1]["status"], "shipped");
+        }
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn buy_it_offline_progress_survives_restart_including_the_final_stage() {
+        let home = tmp("enterprise-progress");
+        let mut r = Rec { ledger: json!({"request":{"title":"Part","quantity":3,"files":[]}}),
+            id:"q_progress".into(),token:"mock".into(),thread:"t".into(),server:"http://s".into(),
+            boards:false,fingerprint:String::new(),ask:String::new() };
+        let mut q = ready(false);
+        queue_order(&mut r, &q);
+        for stage in ["paid", "placed", "shipped", "shipped", "delivered"] {
+            q = json!({"order":{"status":stage,"tracking":"T1"}});
+            queue_order(&mut r, &q);
+            assert!(crate::enterprise::buy_it::flush(&home, &mut r.ledger).await.is_err());
+            keep(&home, &r, stage).unwrap();
+        }
+        let (rec, st) = records(&home).pop().unwrap();
+        assert_eq!(st, "delivered");
+        assert!(pending_sync(&rec));
+        assert!(pay_link(&rec.id).is_none());
+        let pending = rec.ledger["pending"].as_array().unwrap();
+        assert_eq!(pending.iter().map(|v| sv(v,"status")).collect::<Vec<_>>(),
+                   ["quoted","paid","placed","shipped","delivered"]);
+        assert_eq!(pending[4]["totalCents"], 11240);
+    }
     #[test] fn a_record_is_private_and_a_server_id_cannot_leave_the_folder() {
         for id in ["../x", "q_../x", "q_a/b", "x", "", "q_a.b"] { assert!(!id_ok(id), "{id}") } assert!(id_ok("q_Ab-1_c"));
-        let h = tmp("rec"); let r = Rec { id: "q_rec".into(), token: "tok".into(), thread: "t1".into(), server: "http://s".into(), boards: false, fingerprint: String::new(), ask: String::new() }; keep(&h, &r, "quoting").unwrap();
+        let h = tmp("rec"); let r = Rec { ledger: Value::Null, id: "q_rec".into(), token: "tok".into(), thread: "t1".into(), server: "http://s".into(), boards: false, fingerprint: String::new(), ask: String::new() }; keep(&h, &r, "quoting").unwrap();
         let f = h.join("orders/q_rec.json"); assert_eq!(crate::plat::fs::mode_bits(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600), 0o600); assert_eq!(crate::plat::fs::mode_bits(std::fs::metadata(h.join("orders")).unwrap().permissions().mode() & 0o777, 0o700), 0o700);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), r#"{"id":"q_rec","token":"tok","thread":"t1","server":"http://s","status":"quoting","boards":false}"#, "the shape fab.look's search and 0.14's records have (and whether it holds a board, for the usage count)");
         keep(&h, &r, "quoted").unwrap(); let v = records(&h); assert_eq!((v.len(), v[0].1.as_str()), (1, "quoted")); assert_eq!(pay_link("q_rec").unwrap(), "http://s/q/q_rec?t=tok");
         std::fs::write(h.join("orders/q_bad.json"), r#"{"id":"../../x","token":"t"}"#).unwrap(); assert_eq!(records(&h).len(), 1, "a record with a bad id is not followed");
-        let r_fp = Rec { id: "q_recfp".into(), token: "tok2".into(), thread: "t1".into(), server: "http://s".into(), boards: true, fingerprint: "abc123".into(), ask: "q1-1".into() };
+        let r_fp = Rec { ledger: Value::Null, id: "q_recfp".into(), token: "tok2".into(), thread: "t1".into(), server: "http://s".into(), boards: true, fingerprint: "abc123".into(), ask: "q1-1".into() };
         keep(&h, &r_fp, "quoted").unwrap();
         let got_fp = records(&h).into_iter().find(|(x, _)| x.id == "q_recfp").unwrap().0;
         assert_eq!((got_fp.fingerprint.as_str(), got_fp.ask.as_str()), ("abc123", "q1-1"), "design fingerprint and question persist in the quote record");

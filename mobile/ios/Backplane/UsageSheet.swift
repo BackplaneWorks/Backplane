@@ -158,28 +158,28 @@ enum DUsagePalette {
     static func partColor(_ key: String?) -> Color {
         switch key {
         case "input": return input
-        case "cread": return BackplaneDesign.accent
+        case "cread": return Kit.accent
         case "cwrite": return queued
-        default: return BackplaneDesign.ok
+        default: return Kit.good
         }
     }
 
     static func toneColor(_ tone: String?) -> Color {
         switch tone {
-        case "bad": return BackplaneDesign.bad
-        case "warn": return BackplaneDesign.warn
-        default: return BackplaneDesign.accent
+        case "bad": return Kit.bad
+        case "warn": return Kit.warn
+        default: return Kit.accent
         }
     }
 
     static func modelColor(_ idx: Int) -> Color {
         let palette: [Color] = [
-            BackplaneDesign.accent,
+            Kit.accent,
             input,
-            BackplaneDesign.ok,
+            Kit.good,
             queued,
             waiting,
-            BackplaneDesign.warn,
+            Kit.warn,
         ]
         return palette[abs(idx) % palette.count]
     }
@@ -240,8 +240,8 @@ enum DUsagePalette {
 // MARK: - Wrapping Flow Layout for Role Chips (zero clipping on iPhone SE)
 
 struct DUsageFlowLayout: Layout {
-    var spacing: CGFloat = 5
-    var lineSpacing: CGFloat = 4
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 6
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let maxW = proposal.width ?? .infinity
@@ -301,76 +301,102 @@ struct DUsageSheet: View {
 
     var body: some View {
         NavigationStack {
-            Group {
-                if let payload {
-                    DUsageContentView(
-                        usage: payload,
-                        combo: combo,
-                        memory: memory,
-                        onAction: { id in
-                            if id == "model" { onSwitchModel() }
-                            else if id == "compact" { onCompact() }
-                        },
-                        onBudgetAction: { action, value in
-                            Task {
-                                struct Ok: Decodable {}
-                                refused = ""
-                                do { let _: Ok = try await client.call("thread.budget", ["thread": thread, "action": action, "value": value]) }
-                                catch { refused = client.conn == .online ? Tr.t(error.localizedDescription) : Tr.t("Not connected to the hub.") }
-                                await load()
-                            }
+            sheetContent
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if let memory, payload == nil {
+                        MemoryBar(m: memory)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, Kit.Space.gutter)
+                            .padding(.vertical, Kit.Space.medium)
+                    }
+                }
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    let banner = UsageNotice.banner(hasFigures: payload != nil, read: problem, action: refused)
+                    if !banner.isEmpty {
+                        HStack(alignment: .top, spacing: Kit.Space.small) {
+                            Image(systemName: "exclamationmark.circle.fill").foregroundStyle(Kit.bad)
+                            Text(streamed(banner)).font(Kit.TypeRole.detail).foregroundStyle(Kit.bad)
                         }
-                    )
-                } else if busy {
-                    VStack(spacing: 10) {
-                        ProgressView()
-                        Text(Tr.t("Loading usage…")).dui(13).foregroundStyle(BackplaneDesign.dim)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, Kit.Space.gutter)
+                        .padding(.vertical, Kit.Space.small)
+                        .background(Kit.card)
+                        .accessibilityIdentifier("usage.refused")
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(BackplaneDesign.background)
-                } else if !problem.isEmpty {
-                    VStack(spacing: 10) {
-                        Text(problem).dui(13).foregroundStyle(BackplaneDesign.bad).multilineTextAlignment(.center)
-                        Button(Tr.t("Retry")) { Task { await load() } }
-                            .buttonStyle(.bordered)
+                }
+                .navigationTitle(Tr.t("Usage & Models"))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbarBackground(Kit.ground, for: .navigationBar)
+                .toolbarBackground(.visible, for: .navigationBar)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(Tr.t("Close")) { dismiss() }.accessibilityIdentifier("data.usage.close")
                     }
-                    .padding(20)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(BackplaneDesign.background)
-                } else {
-                    Text(Tr.t("No usage data yet.")).dui(14).foregroundStyle(BackplaneDesign.dim)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(BackplaneDesign.background)
+                    ToolbarItem(placement: .primaryAction) {
+                        Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
+                            .disabled(busy)
+                            .accessibilityLabel(Tr.t("Refresh"))
+                    }
                 }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                // (with the figures it has its card among them)
-                if let memory, payload == nil { MemoryBar(m: memory).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.vertical, 10) }
-            }
-            .safeAreaInset(edge: .top, spacing: 0) {
-                let banner = UsageNotice.banner(hasFigures: payload != nil, read: problem, action: refused)
-                if !banner.isEmpty {
-                    Text(streamed(banner)).dui(13).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14).padding(.vertical, 8).background(BackplaneDesign.panel).accessibilityIdentifier("usage.refused")
-                }
-            }
-            .navigationTitle(Tr.t("Usage & Models"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(BackplaneDesign.panel, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(Tr.t("Close")) { dismiss() }.accessibilityIdentifier("data.usage.close")
-                }
-                ToolbarItem(placement: .primaryAction) {
-                    Button { Task { await load() } } label: { Image(systemName: "arrow.clockwise") }
-                        .disabled(busy)
-                        .accessibilityLabel(Tr.t("Refresh"))
-                }
-            }
-            .task { await load() }
+                .task { await load() }
         }
         .dataSheet()
+    }
+
+    @ViewBuilder private var sheetContent: some View {
+        if let payload {
+            DUsageContentView(
+                usage: payload,
+                combo: combo,
+                memory: memory,
+                onAction: { id in
+                    if id == "model" { onSwitchModel() }
+                    else if id == "compact" { onCompact() }
+                },
+                onBudgetAction: { action, value in
+                    Task {
+                        struct Ok: Decodable {}
+                        refused = ""
+                        do { let _: Ok = try await client.call("thread.budget", ["thread": thread, "action": action, "value": value]) }
+                        catch { refused = client.conn == .online ? Tr.t(error.localizedDescription) : Tr.t("Not connected to the hub.") }
+                        await load()
+                    }
+                }
+            )
+        } else if busy {
+            VStack(spacing: Kit.Space.medium) {
+                ProgressView()
+                Text(Tr.t("Loading usage…")).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Kit.ground)
+        } else if !problem.isEmpty {
+            VStack(spacing: Kit.Space.medium) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.title2)
+                    .foregroundStyle(Kit.bad)
+                    .accessibilityHidden(true)
+                Text(verbatim: problem)
+                    .font(Kit.TypeRole.detail)
+                    .foregroundStyle(Kit.bad)
+                    .multilineTextAlignment(.center)
+                Button(Tr.t("Retry")) { Task { await load() } }
+                    .buttonStyle(KitButton(kind: .tinted))
+            }
+            .padding(Kit.Space.large)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Kit.ground)
+        } else {
+            VStack(spacing: Kit.Space.small) {
+                Image(systemName: "chart.bar")
+                    .font(.title2)
+                    .foregroundStyle(Kit.tertiary)
+                    .accessibilityHidden(true)
+                Text(Tr.t("No usage data yet.")).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Kit.ground)
+        }
     }
 
     @MainActor private func load() async {
@@ -399,6 +425,7 @@ struct DUsageContentView: View {
     var onAction: (String) -> Void = { _ in }
     var onBudgetAction: (String, String) -> Void = { _, _ in }
 
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var selectedSparkIdx: Int? = nil
     @State private var expandedModelIdx: Int? = nil
 
@@ -426,14 +453,14 @@ struct DUsageContentView: View {
         ScrollView {
             sectionsBody
         }
-        .background(BackplaneDesign.background)
+        .background(Kit.ground)
         .accessibilityIdentifier("data.usage.sheet")
     }
 
     var sectionsBody: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Kit.Space.gutter) {
             contextCard
-            if let memory { sectionCard { MemoryBar(m: memory) } }
+            if let memory { MemoryBar(m: memory).kitCard(padding: Kit.Space.gutter) }
             if let feeds = usage.feeds, !feeds.isEmpty || !(usage.session ?? []).isEmpty {
                 feedsCard(feeds: feeds, session: usage.session ?? [])
             }
@@ -448,9 +475,7 @@ struct DUsageContentView: View {
             } else {
                 let note = DUsagePalette.compactUnpricedNote(usage)
                 if !note.isEmpty {
-                    sectionCard {
-                        Text(note).dui(12).foregroundStyle(BackplaneDesign.dim)
-                    }
+                    Text(Tr.t(note)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).kitCard(padding: Kit.Space.medium)
                 }
             }
             if let budget = usage.budget {
@@ -458,113 +483,135 @@ struct DUsageContentView: View {
             }
             footerCard
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
+        .padding(.horizontal, Kit.Space.gutter)
+        .padding(.vertical, Kit.Space.medium)
     }
 
     // MARK: Section 1 — Hero Context Window
 
     private var contextCard: some View {
-        sectionCard {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(usage.model ?? "")
-                        .dui(15, weight: .bold)
-                        .foregroundStyle(BackplaneDesign.text)
-                        .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
+                    Text(verbatim: usage.model ?? "").font(Kit.TypeRole.title).foregroundStyle(Kit.ink)
                     if let w = usage.window, !w.isEmpty {
-                        Text(Tr.t(w)).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize()
+                        Text(Tr.t(w)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize()
                     }
-                    Spacer(minLength: 4)
+                    Spacer(minLength: Kit.Space.tight)
                     if let bn = usage.botName, !bn.isEmpty {
-                        Text(bn).dmono(11).foregroundStyle(BackplaneDesign.dim).fixedSize()
+                        Text(verbatim: bn).dmono(12).foregroundStyle(Kit.tertiary).fixedSize()
                     }
                 }
-
-                if let ctx = usage.ctx {
-                    let tone = DUsagePalette.toneColor(ctx.tone)
-                    let frac = min(1, max(0, ctx.frac ?? 0))
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        Text(ctx.big ?? "")
-                            .dmono(24, bold: true)
-                            .monospacedDigit()
-                            .foregroundStyle(tone)
-                        if let line = ctx.line, !line.isEmpty {
-                            Text(Tr.t(line)).dui(13).foregroundStyle(BackplaneDesign.dim)
-                        }
-                        Spacer(minLength: 4)
-                        if let room = ctx.room, !room.isEmpty {
-                            Text(Tr.t(room)).dmono(12).monospacedDigit().foregroundStyle(BackplaneDesign.dim)
-                        }
+                VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                    Text(verbatim: usage.model ?? "").font(Kit.TypeRole.title).foregroundStyle(Kit.ink).fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: Kit.Space.small) {
+                        if let w = usage.window, !w.isEmpty { Text(Tr.t(w)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary) }
+                        if let bn = usage.botName, !bn.isEmpty { Text(verbatim: bn).dmono(12).foregroundStyle(Kit.tertiary) }
                     }
-                    GeometryReader { g in
-                        ZStack(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 3).fill(BackplaneDesign.line)
-                            RoundedRectangle(cornerRadius: 3).fill(tone)
-                                .frame(width: g.size.width * CGFloat(frac))
-                        }
-                    }
-                    .frame(height: 6)
-                    if let hint = ctx.hint, !hint.isEmpty {
-                        Text(Tr.t(hint)).dui(12).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
-                    }
-                } else if let note = usage.ctxNote, !note.isEmpty {
-                    Text(Tr.t(note)).dui(13).foregroundStyle(BackplaneDesign.dim)
                 }
             }
+
+            if let ctx = usage.ctx {
+                let tone = DUsagePalette.toneColor(ctx.tone)
+                let frac = min(1, max(0, ctx.frac ?? 0))
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
+                        Text(verbatim: ctx.big ?? "").dmono(28, bold: true).monospacedDigit().foregroundStyle(tone)
+                        if let line = ctx.line, !line.isEmpty {
+                            Text(Tr.t(line)).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
+                        }
+                        Spacer(minLength: Kit.Space.tight)
+                        if let room = ctx.room, !room.isEmpty {
+                            Text(Tr.t(room)).dmono(12).monospacedDigit().foregroundStyle(Kit.secondary)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: Kit.Space.tight) {
+                        Text(verbatim: ctx.big ?? "").dmono(28, bold: true).monospacedDigit().foregroundStyle(tone)
+                        if let line = ctx.line, !line.isEmpty {
+                            Text(Tr.t(line)).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
+                        }
+                        if let room = ctx.room, !room.isEmpty {
+                            Text(Tr.t(room)).dmono(12).monospacedDigit().foregroundStyle(Kit.secondary)
+                        }
+                    }
+                }
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Kit.well)
+                        Capsule().fill(tone).frame(width: max(frac > 0 ? 6 : 0, g.size.width * CGFloat(frac)))
+                    }
+                }
+                .frame(height: 8)
+                if let hint = ctx.hint, !hint.isEmpty {
+                    Text(Tr.t(hint)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } else if let note = usage.ctxNote, !note.isEmpty {
+                Text(Tr.t(note)).font(Kit.TypeRole.detail).foregroundStyle(Kit.secondary)
+            }
         }
+        .kitCard(padding: Kit.Space.gutter)
     }
 
     // MARK: Section 2 — Bot Feeds & Session
 
     private func feedsCard(feeds: [DUsageFeed], session: [DUsageSession]) -> some View {
-        sectionCard {
-            VStack(alignment: .leading, spacing: 8) {
-                sectionHeader("Each turn starts with")
-                ForEach(feeds) { f in
-                    HStack(alignment: .center, spacing: 8) {
-                        Text(Tr.t(f.label ?? ""))
-                            .dui(12, weight: .medium)
-                            .foregroundStyle(BackplaneDesign.dim)
-                            .frame(width: 82, alignment: .leading)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(Tr.t(f.value ?? ""))
-                                .dui(12)
-                                .foregroundStyle(BackplaneDesign.text)
-                                .fixedSize(horizontal: false, vertical: true)
-                            if let sub = f.sub, !sub.isEmpty {
-                                Text(Tr.t(sub))
-                                    .dui(10.5)
-                                    .foregroundStyle(BackplaneDesign.dim)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        if let meter = f.meter, !meter.isEmpty {
-                            Text(meter).dmono(11).monospacedDigit().foregroundStyle(BackplaneDesign.dim)
-                        }
-                        if let frac = f.frac {
-                            GeometryReader { g in
-                                ZStack(alignment: .leading) {
-                                    RoundedRectangle(cornerRadius: 2).fill(BackplaneDesign.line)
-                                    RoundedRectangle(cornerRadius: 2).fill(BackplaneDesign.dim)
-                                        .frame(width: g.size.width * CGFloat(min(1, max(0.02, frac))))
-                                }
-                            }
-                            .frame(width: 36, height: 4)
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            KitSectionHeader(title: Tr.t("Each turn starts with"))
+            ForEach(feeds) { f in
+                feedRow(f)
+            }
+            if !session.isEmpty {
+                DUsageFlowLayout(spacing: Kit.Space.medium, lineSpacing: Kit.Space.tight) {
+                    ForEach(session) { s in
+                        HStack(spacing: Kit.Space.tight) {
+                            Text(Tr.t(s.label ?? "")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary)
+                            Text(Tr.t(s.value ?? "")).font(Kit.TypeRole.meta.weight(.semibold)).foregroundStyle(Kit.ink)
                         }
                     }
                 }
-                if !session.isEmpty {
-                    DUsageFlowLayout(spacing: 12, lineSpacing: 4) {
-                        ForEach(session) { s in
-                            HStack(spacing: 4) {
-                                Text(Tr.t(s.label ?? "")).dui(11).foregroundStyle(BackplaneDesign.dim)
-                                Text(Tr.t(s.value ?? "")).dui(11, weight: .medium).foregroundStyle(BackplaneDesign.text)
-                            }
+                .padding(.top, Kit.Space.hair)
+            }
+        }
+        .kitCard(padding: Kit.Space.gutter)
+    }
+
+    @ViewBuilder private func feedRow(_ f: DUsageFeed) -> some View {
+        let large = typeSize.isAccessibilitySize
+        if large {
+            VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                Text(Tr.t(f.label ?? "")).font(Kit.TypeRole.meta.weight(.medium)).foregroundStyle(Kit.secondary)
+                Text(Tr.t(f.value ?? "")).font(Kit.TypeRole.detail).foregroundStyle(Kit.ink).fixedSize(horizontal: false, vertical: true)
+                if let sub = f.sub, !sub.isEmpty {
+                    Text(Tr.t(sub)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if let meter = f.meter, !meter.isEmpty {
+                    Text(verbatim: meter).dmono(12).monospacedDigit().foregroundStyle(Kit.secondary)
+                }
+            }
+        } else {
+            HStack(alignment: .center, spacing: Kit.Space.small) {
+                Text(Tr.t(f.label ?? ""))
+                    .font(Kit.TypeRole.meta.weight(.medium))
+                    .foregroundStyle(Kit.secondary)
+                    .frame(width: 86, alignment: .leading)
+                VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                    Text(Tr.t(f.value ?? "")).font(Kit.TypeRole.detail).foregroundStyle(Kit.ink).fixedSize(horizontal: false, vertical: true)
+                    if let sub = f.sub, !sub.isEmpty {
+                        Text(Tr.t(sub)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if let meter = f.meter, !meter.isEmpty {
+                    Text(verbatim: meter).dmono(12).monospacedDigit().foregroundStyle(Kit.secondary)
+                }
+                if let frac = f.frac {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Kit.well)
+                            Capsule().fill(Kit.secondary).frame(width: g.size.width * CGFloat(min(1, max(0.04, frac))))
                         }
                     }
-                    .padding(.top, 2)
+                    .frame(width: 38, height: 5)
                 }
             }
         }
@@ -573,100 +620,98 @@ struct DUsageContentView: View {
     // MARK: Section 3 — Live / Last Turn
 
     private func turnCard(_ turn: DUsageTurn) -> some View {
-        sectionCard {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(alignment: .center, spacing: 6) {
-                    if turn.live == true {
-                        Circle().fill(BackplaneDesign.accent).frame(width: 6, height: 6)
-                    }
-                    sectionHeader(turn.title ?? "")
-                    Spacer(minLength: 4)
-                    HStack(spacing: 5) {
-                        Text(turn.total ?? "").dmono(12, bold: true).monospacedDigit().foregroundStyle(BackplaneDesign.text)
+        let cols = typeSize.isAccessibilitySize
+            ? [GridItem(.flexible())]
+            : [GridItem(.flexible(), spacing: Kit.Space.medium), GridItem(.flexible(), spacing: Kit.Space.medium)]
+        return VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            HStack(alignment: .center, spacing: Kit.Space.small) {
+                if turn.live == true {
+                    Circle().fill(Kit.accent).frame(width: 7, height: 7).accessibilityHidden(true)
+                }
+                KitSectionHeader(title: Tr.t(turn.title ?? "")) {
+                    HStack(spacing: Kit.Space.tight) {
+                        Text(verbatim: turn.total ?? "").dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink)
                         if let cost = turn.cost, !cost.isEmpty {
-                            Text("·").dmono(12).foregroundStyle(BackplaneDesign.dim)
-                            Text(cost).dmono(12, bold: true).monospacedDigit().foregroundStyle(BackplaneDesign.text)
+                            Text(verbatim: "·").dmono(13).foregroundStyle(Kit.tertiary)
+                            Text(verbatim: cost).dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink)
                         }
                     }
-                }
-
-                if let parts = turn.parts, !parts.isEmpty {
-                    GeometryReader { g in
-                        HStack(spacing: 0) {
-                            ForEach(parts.filter { ($0.frac ?? 0) > 0 }) { p in
-                                Rectangle()
-                                    .fill(DUsagePalette.partColor(p.key))
-                                    .frame(width: g.size.width * CGFloat(p.frac ?? 0))
-                            }
-                        }
-                        .clipShape(RoundedRectangle(cornerRadius: 3))
-                        .background(RoundedRectangle(cornerRadius: 3).fill(BackplaneDesign.line))
-                    }
-                    .frame(height: 6)
-
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 5) {
-                        ForEach(parts) { p in
-                            HStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: 1.5)
-                                    .fill(DUsagePalette.partColor(p.key))
-                                    .frame(width: 7, height: 7)
-                                Text(Tr.t(p.label ?? "")).dui(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
-                                Spacer(minLength: 4)
-                                Text(p.short ?? "").dmono(12).monospacedDigit().foregroundStyle(BackplaneDesign.text)
-                            }
-                        }
-                    }
-                }
-
-                if let meta = turn.meta, !meta.isEmpty {
-                    Text(Tr.t(meta)).dui(11.5).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
+                    .fixedSize()
                 }
             }
+
+            if let parts = turn.parts, !parts.isEmpty {
+                GeometryReader { g in
+                    HStack(spacing: 1) {
+                        ForEach(parts.filter { ($0.frac ?? 0) > 0 }) { p in
+                            Rectangle()
+                                .fill(DUsagePalette.partColor(p.key))
+                                .frame(width: g.size.width * CGFloat(p.frac ?? 0))
+                        }
+                    }
+                    .clipShape(Capsule())
+                    .background(Capsule().fill(Kit.well))
+                }
+                .frame(height: 8)
+
+                LazyVGrid(columns: cols, spacing: Kit.Space.small) {
+                    ForEach(parts) { p in
+                        HStack(spacing: Kit.Space.small) {
+                            Circle().fill(DUsagePalette.partColor(p.key)).frame(width: 8, height: 8)
+                            Text(Tr.t(p.label ?? "")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            Spacer(minLength: Kit.Space.tight)
+                            Text(verbatim: p.short ?? "").dmono(12).monospacedDigit().foregroundStyle(Kit.ink).fixedSize()
+                        }
+                    }
+                }
+            }
+
+            if let meta = turn.meta, !meta.isEmpty {
+                Text(Tr.t(meta)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
+        .kitCard(padding: Kit.Space.gutter)
     }
 
     // MARK: Section 4 — Totals (2-col max) + Interactive 24-Turn Sparkline
 
     private func totalsCard(_ tots: [DUsageTotal]) -> some View {
-        sectionCard {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(Array(tots.enumerated()), id: \.offset) { idx, tot in
-                        if idx > 0 {
-                            Rectangle().fill(BackplaneDesign.line).frame(width: 1)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            sectionHeader(tot.title ?? "")
-                            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                                Text(tot.tokens ?? "").dmono(18, bold: true).monospacedDigit().foregroundStyle(BackplaneDesign.text)
-                                if let t = tot.tokens, !t.isEmpty {
-                                    Text(Tr.t("tokens")).dui(12).foregroundStyle(BackplaneDesign.dim)
-                                }
-                            }
-                            if let cost = tot.cost, !cost.isEmpty {
-                                Text(Tr.t(cost)).dmono(13, bold: true).monospacedDigit().foregroundStyle(BackplaneDesign.text)
-                            }
-                            if let sub = tot.sub, !sub.isEmpty {
-                                let segs = Tr.t(sub).components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                                VStack(alignment: .leading, spacing: 1) {
-                                    ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
-                                        Text(seg).dui(11.5).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
-                                    }
-                                }
-                            }
-                            if let delta = tot.taskDelta, !delta.isEmpty {
-                                Text(Tr.t(delta)).dui(11.5).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            HStack(alignment: .top, spacing: Kit.Space.medium) {
+                ForEach(Array(tots.enumerated()), id: \.offset) { idx, tot in
+                    if idx > 0 { Rectangle().fill(Kit.hairline).frame(width: 1) }
+                    VStack(alignment: .leading, spacing: Kit.Space.tight) {
+                        Text(Tr.t(tot.title ?? "")).font(Kit.TypeRole.meta.weight(.semibold)).foregroundStyle(Kit.secondary)
+                        HStack(alignment: .firstTextBaseline, spacing: Kit.Space.tight) {
+                            Text(verbatim: tot.tokens ?? "").dmono(20, bold: true).monospacedDigit().foregroundStyle(Kit.ink)
+                            if let t = tot.tokens, !t.isEmpty {
+                                Text(Tr.t("tokens")).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary)
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        if let cost = tot.cost, !cost.isEmpty {
+                            Text(Tr.t(cost)).dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink)
+                        }
+                        if let sub = tot.sub, !sub.isEmpty {
+                            let segs = Tr.t(sub).components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                            VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                                ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
+                                    Text(verbatim: seg).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        if let delta = tot.taskDelta, !delta.isEmpty {
+                            Text(Tr.t(delta)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
-                }
-
-                if let first = tots.first {
-                    sparklineBlock(first)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+
+            if let first = tots.first {
+                sparklineBlock(first)
+            }
         }
+        .kitCard(padding: Kit.Space.gutter)
     }
 
     @ViewBuilder
@@ -682,67 +727,74 @@ struct DUsageContentView: View {
             let multiModel = distinctModels.count > 1
             let activeBar: DUsageSparkBar? = selectedSparkIdx.flatMap { bars.indices.contains($0) ? bars[$0] : nil }
 
-            VStack(alignment: .leading, spacing: 6) {
-                sectionHeader(tot.sparkTip ?? "Last \(bars.count) turns")
+            VStack(alignment: .leading, spacing: Kit.Space.small) {
+                if let tip = tot.sparkTip, !tip.isEmpty {
+                    Text(Tr.t(tip)).font(Kit.TypeRole.meta.weight(.medium)).foregroundStyle(Kit.secondary)
+                }
                 if let ab = activeBar {
                     let summary = ab.tip ?? [ab.tokens, ab.model, ab.age].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                    Text(summary)
-                        .dmono(10.5)
+                    Text(verbatim: summary)
+                        .dmono(12)
                         .monospacedDigit()
-                        .foregroundStyle(BackplaneDesign.text)
+                        .foregroundStyle(Kit.ink)
                         .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, Kit.Space.small)
+                        .padding(.vertical, Kit.Space.tight)
+                        .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
                 }
 
                 HStack(alignment: .bottom, spacing: 2) {
                     ForEach(Array(bars.enumerated()), id: \.offset) { idx, bar in
                         let frac = bar.frac ?? 0
-                        let h = DUsagePalette.sparkBarHeight(frac, maxHeight: 28)
-                        let col = multiModel ? DUsagePalette.modelColor(bar.colorIdx ?? 0) : BackplaneDesign.accent
+                        let h = DUsagePalette.sparkBarHeight(frac, maxHeight: 32)
+                        let col = multiModel ? DUsagePalette.modelColor(bar.colorIdx ?? 0) : Kit.accent
                         let isSel = selectedSparkIdx == idx
                         Button {
                             selectedSparkIdx = isSel ? nil : idx
                         } label: {
                             VStack(spacing: 0) {
                                 Spacer(minLength: 0)
-                                RoundedRectangle(cornerRadius: 1)
+                                RoundedRectangle(cornerRadius: 2, style: .continuous)
                                     .fill(col.opacity(frac > 0 ? (isSel ? 1.0 : 0.82) : 0.25))
                                     .frame(height: h)
                             }
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                            .background(isSel ? BackplaneDesign.raised : .clear)
+                            .frame(maxWidth: .infinity, minHeight: Kit.touch)
+                            .background(isSel ? Kit.well : .clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel(streamed(bar.tip ?? "\(bar.tokens ?? "") \(bar.model ?? "")"))
                     }
                 }
-                .frame(height: 28)
+                .frame(height: Kit.touch)
+                .kitHaptic(.pick, trigger: selectedSparkIdx)
 
                 if multiModel {
-                    DUsageFlowLayout(spacing: 10, lineSpacing: 3) {
+                    DUsageFlowLayout(spacing: Kit.Space.medium, lineSpacing: Kit.Space.tight) {
                         ForEach(Array(distinctModels.prefix(4).enumerated()), id: \.offset) { _, dm in
-                            HStack(spacing: 4) {
-                                RoundedRectangle(cornerRadius: 1.5)
-                                    .fill(DUsagePalette.modelColor(dm.colorIdx))
-                                    .frame(width: 7, height: 7)
-                                Text(dm.model).dmono(10.5).foregroundStyle(BackplaneDesign.dim)
+                            HStack(spacing: Kit.Space.tight) {
+                                Circle().fill(DUsagePalette.modelColor(dm.colorIdx)).frame(width: 7, height: 7)
+                                Text(verbatim: dm.model).dmono(11).foregroundStyle(Kit.secondary)
                             }
                         }
                     }
                 }
             }
-            .padding(.top, 2)
+            .padding(.top, Kit.Space.tight)
         } else if !legacy.isEmpty {
-            VStack(alignment: .leading, spacing: 5) {
-                if let tip = tot.sparkTip, !tip.isEmpty { sectionHeader(tip) }
+            VStack(alignment: .leading, spacing: Kit.Space.small) {
+                if let tip = tot.sparkTip, !tip.isEmpty {
+                    Text(Tr.t(tip)).font(Kit.TypeRole.meta.weight(.medium)).foregroundStyle(Kit.secondary)
+                }
                 HStack(alignment: .bottom, spacing: 2) {
                     ForEach(Array(legacy.enumerated()), id: \.offset) { _, v in
-                        let h = DUsagePalette.sparkBarHeight(v, maxHeight: 22)
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(BackplaneDesign.accent.opacity(0.75))
+                        let h = DUsagePalette.sparkBarHeight(v, maxHeight: 24)
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(Kit.accent.opacity(0.75))
                             .frame(maxWidth: .infinity, minHeight: h, maxHeight: h)
                     }
                 }
-                .frame(height: 22)
+                .frame(height: 24)
             }
         }
     }
@@ -751,166 +803,159 @@ struct DUsageContentView: View {
 
     private func modelsRolesCard(_ mrs: [DUsageModelRole]) -> some View {
         let unpricedNote = DUsagePalette.compactUnpricedNote(usage)
-        return sectionCard {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    sectionHeader(usage.modelRolesTitle ?? "Models & roles")
-                    Spacer(minLength: 4)
-                    Text(usage.modelRolesTotal ?? Tr.t("TOKENS · COST"))
-                        .dmono(10.5)
-                        .monospacedDigit()
-                        .foregroundStyle(BackplaneDesign.dim)
-                }
+        return VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            KitSectionHeader(title: Tr.t(usage.modelRolesTitle ?? "Models & roles")) {
+                Text(usage.modelRolesTotal ?? Tr.t("TOKENS · COST"))
+                    .dmono(11)
+                    .monospacedDigit()
+                    .foregroundStyle(Kit.tertiary)
+            }
 
+            VStack(spacing: 0) {
                 ForEach(Array(mrs.enumerated()), id: \.offset) { idx, mr in
-                    let col = DUsagePalette.modelColor(mr.colorIdx ?? idx)
-                    let costText = (mr.priced == false || (mr.cost ?? "").isEmpty) ? "—" : (mr.cost ?? "—")
-                    let meta = [mr.turnsLabel, mr.cacheHitLabel].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(alignment: .firstTextBaseline, spacing: 6) {
-                            RoundedRectangle(cornerRadius: 1.5)
-                                .fill(col)
-                                .frame(width: 7, height: 7)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(mr.model ?? "")
-                                    .dui(13, weight: .semibold)
-                                    .foregroundStyle(BackplaneDesign.text)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                if let pv = mr.provider, !pv.isEmpty {
-                                    Text(pv).dui(11).foregroundStyle(BackplaneDesign.dim)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            HStack(spacing: 10) {
-                                Text(mr.tokens ?? "")
-                                    .dmono(12.5, bold: true)
-                                    .monospacedDigit()
-                                    .foregroundStyle(BackplaneDesign.text)
-                                    .fixedSize()
-                                Text(costText)
-                                    .dmono(12.5)
-                                    .monospacedDigit()
-                                    .foregroundStyle(BackplaneDesign.dim)
-                                    .frame(minWidth: 54, alignment: .trailing)
-                                    .fixedSize()
-                            }
-                        }
-
-                        let roles = mr.roles ?? []
-                        if !roles.isEmpty || !meta.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                if !roles.isEmpty {
-                                    DUsageFlowLayout(spacing: 5, lineSpacing: 4) {
-                                        ForEach(roles, id: \.self) { role in
-                                            Text(Tr.t(role))
-                                                .dui(11, weight: .medium)
-                                                .foregroundStyle(BackplaneDesign.dim)
-                                                .padding(.horizontal, 6)
-                                                .padding(.vertical, 2)
-                                                .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.pill))
-                                                .overlay(RoundedRectangle(cornerRadius: DRadius.pill).strokeBorder(BackplaneDesign.line, lineWidth: 1))
-                                        }
-                                    }
-                                }
-                                if !meta.isEmpty {
-                                    Text(meta).dmono(10.5).monospacedDigit().foregroundStyle(BackplaneDesign.dim)
-                                }
-                            }
-                            .padding(.leading, 13)
-                        }
-
-                        if let share = mr.share, share > 0 {
-                            GeometryReader { g in
-                                ZStack(alignment: .leading) {
-                                    RoundedRectangle(cornerRadius: 1).fill(BackplaneDesign.line)
-                                    RoundedRectangle(cornerRadius: 1).fill(col.opacity(0.75))
-                                        .frame(width: g.size.width * CGFloat(min(1, max(0.02, share))))
-                                }
-                            }
-                            .frame(height: 2.5)
-                            .padding(.leading, 13)
-                        }
-
-                        if expandedModelIdx == idx {
-                            let cells = DUsagePalette.modelBreakdown(mr)
-                            if let rb = mr.roleBreakdownLine, !rb.isEmpty {
-                                Text(rb)
-                                    .dmono(10.5)
-                                    .monospacedDigit()
-                                    .foregroundStyle(BackplaneDesign.dim)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.leading, 13)
-                                    .padding(.top, 2)
-                            }
-                            if !cells.isEmpty {
-                                HStack(spacing: 8) {
-                                    ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
-                                        VStack(alignment: .leading, spacing: 2) {
-                                            HStack(spacing: 4) {
-                                                RoundedRectangle(cornerRadius: 1.5)
-                                                    .fill(DUsagePalette.partColor(cell.key))
-                                                    .frame(width: 6, height: 6)
-                                                Text(Tr.t(cell.label))
-                                                    .dui(10.5)
-                                                    .foregroundStyle(BackplaneDesign.dim)
-                                                    .lineLimit(1)
-                                            }
-                                            Text(cell.value)
-                                                .dmono(12, bold: true)
-                                                .monospacedDigit()
-                                                .foregroundStyle(BackplaneDesign.text)
-                                        }
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                    }
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 6)
-                                .dbox(BackplaneDesign.line, fill: BackplaneDesign.raised, radius: DRadius.pill)
-                                .padding(.leading, 13)
-                                .padding(.top, 3)
-                            } else if let tip = mr.tip, !tip.isEmpty {
-                                Text(tip)
-                                    .dmono(10.5)
-                                    .foregroundStyle(BackplaneDesign.dim)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.leading, 13)
-                                    .padding(.top, 2)
-                            }
-                        }
-                    }
-                    .padding(.vertical, expandedModelIdx == idx ? 5 : 2)
-                    .padding(.horizontal, expandedModelIdx == idx ? 6 : 0)
-                    .background(
-                        RoundedRectangle(cornerRadius: DRadius.pill)
-                            .fill(expandedModelIdx == idx ? BackplaneDesign.raised.opacity(0.6) : .clear)
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        if !DUsagePalette.modelBreakdown(mr).isEmpty || !(mr.tip ?? "").isEmpty {
-                            expandedModelIdx = expandedModelIdx == idx ? nil : idx
-                        }
-                    }
-
-                    if idx < mrs.count - 1 {
-                        DLine()
-                    }
-                }
-
-                if !unpricedNote.isEmpty {
-                    Text(Tr.t(unpricedNote))
-                        .dui(11.5)
-                        .foregroundStyle(BackplaneDesign.dim)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 2)
-                }
-                if let ln = usage.lanesNote, !ln.isEmpty {
-                    Text(Tr.t(ln))
-                        .dui(11.5)
-                        .foregroundStyle(BackplaneDesign.dim)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if idx > 0 { Rectangle().fill(Kit.hairline).frame(height: 1) }
+                    modelRoleRow(mr, idx: idx)
                 }
             }
+
+            if !unpricedNote.isEmpty {
+                Text(Tr.t(unpricedNote)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let ln = usage.lanesNote, !ln.isEmpty {
+                Text(Tr.t(ln)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .kitCard(padding: Kit.Space.gutter)
+        .kitAnimation(Kit.Motion.quick, value: expandedModelIdx)
+        .kitHaptic(.pick, trigger: expandedModelIdx)
+    }
+
+    private func modelRoleRow(_ mr: DUsageModelRole, idx: Int) -> some View {
+        let col = DUsagePalette.modelColor(mr.colorIdx ?? idx)
+        let costText = (mr.priced == false || (mr.cost ?? "").isEmpty) ? "—" : (mr.cost ?? "—")
+        let meta = [mr.turnsLabel, mr.cacheHitLabel].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        let expandable = !DUsagePalette.modelBreakdown(mr).isEmpty || !(mr.tip ?? "").isEmpty
+        let isExpanded = expandedModelIdx == idx
+
+        return VStack(alignment: .leading, spacing: Kit.Space.small) {
+            HStack(alignment: .center, spacing: Kit.Space.small) {
+                Circle().fill(col).frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                    Text(verbatim: mr.model ?? "").font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).fixedSize(horizontal: false, vertical: true)
+                    if let pv = mr.provider, !pv.isEmpty {
+                        Text(verbatim: pv).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                if !typeSize.isAccessibilitySize {
+                    HStack(spacing: Kit.Space.small) {
+                        Text(verbatim: mr.tokens ?? "").dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink).fixedSize()
+                        Text(verbatim: costText).dmono(13).monospacedDigit().foregroundStyle(Kit.secondary).frame(minWidth: 54, alignment: .trailing).fixedSize()
+                    }
+                }
+                if expandable {
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Kit.tertiary)
+                        .accessibilityHidden(true)
+                }
+            }
+            if typeSize.isAccessibilitySize {
+                HStack(spacing: Kit.Space.medium) {
+                    Text(verbatim: mr.tokens ?? "").dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink)
+                    Text(verbatim: costText).dmono(13).monospacedDigit().foregroundStyle(Kit.secondary)
+                }
+                .padding(.leading, Kit.Space.gutter)
+            }
+
+            let roles = mr.roles ?? []
+            if !roles.isEmpty || !meta.isEmpty {
+                VStack(alignment: .leading, spacing: Kit.Space.tight) {
+                    if !roles.isEmpty {
+                        DUsageFlowLayout(spacing: Kit.Space.tight, lineSpacing: Kit.Space.tight) {
+                            ForEach(roles, id: \.self) { role in
+                                Text(Tr.t(role))
+                                    .font(Kit.TypeRole.meta.weight(.medium))
+                                    .foregroundStyle(Kit.secondary)
+                                    .padding(.horizontal, Kit.Space.small)
+                                    .padding(.vertical, 3)
+                                    .background(Kit.well, in: Capsule())
+                            }
+                        }
+                    }
+                    if !meta.isEmpty {
+                        Text(verbatim: meta).dmono(11).monospacedDigit().foregroundStyle(Kit.secondary)
+                    }
+                }
+                .padding(.leading, Kit.Space.gutter)
+            }
+
+            if let share = mr.share, share > 0 {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Kit.well)
+                        Capsule().fill(col.opacity(0.8)).frame(width: g.size.width * CGFloat(min(1, max(0.03, share))))
+                    }
+                }
+                .frame(height: 3)
+                .padding(.leading, Kit.Space.gutter)
+            }
+
+            if isExpanded {
+                expandedModelDetail(mr)
+            }
+        }
+        .padding(.vertical, Kit.Space.small + Kit.Space.hair)
+        .frame(maxWidth: .infinity, minHeight: Kit.touch, alignment: .leading)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if expandable { expandedModelIdx = isExpanded ? nil : idx }
+        }
+    }
+
+    @ViewBuilder private func expandedModelDetail(_ mr: DUsageModelRole) -> some View {
+        let cells = DUsagePalette.modelBreakdown(mr)
+        if let rb = mr.roleBreakdownLine, !rb.isEmpty {
+            Text(verbatim: rb).dmono(11).monospacedDigit().foregroundStyle(Kit.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, Kit.Space.gutter)
+        }
+        if !cells.isEmpty {
+            Group {
+                if typeSize.isAccessibilitySize {
+                    VStack(alignment: .leading, spacing: Kit.Space.small) {
+                        ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
+                            HStack(spacing: Kit.Space.small) {
+                                Circle().fill(DUsagePalette.partColor(cell.key)).frame(width: 6, height: 6)
+                                Text(Tr.t(cell.label)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary)
+                                Spacer(minLength: Kit.Space.tight)
+                                Text(verbatim: cell.value).dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink)
+                            }
+                        }
+                    }
+                } else {
+                    HStack(spacing: Kit.Space.small) {
+                        ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
+                            VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                                HStack(spacing: Kit.Space.tight) {
+                                    Circle().fill(DUsagePalette.partColor(cell.key)).frame(width: 6, height: 6)
+                                    Text(Tr.t(cell.label)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).lineLimit(1)
+                                }
+                                Text(verbatim: cell.value).dmono(13, bold: true).monospacedDigit().foregroundStyle(Kit.ink)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, Kit.Space.medium)
+            .padding(.vertical, Kit.Space.small)
+            .background(Kit.well, in: RoundedRectangle(cornerRadius: Kit.Corner.inner, style: .continuous))
+            .padding(.leading, Kit.Space.gutter)
+        } else if let tip = mr.tip, !tip.isEmpty {
+            Text(verbatim: tip).dmono(11).foregroundStyle(Kit.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, Kit.Space.gutter)
         }
     }
 
@@ -918,41 +963,33 @@ struct DUsageContentView: View {
 
     private func budgetCard(_ b: DUsageBudget) -> some View {
         let reached = b.reached == true
-        let tone = reached ? BackplaneDesign.warn : BackplaneDesign.accent
-        return sectionCard {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    sectionHeader("Task budget")
-                    Spacer(minLength: 4)
-                    Text("\(b.spent ?? "") / \(Tr.t(b.limit ?? ""))")
-                        .dmono(12.5, bold: true)
-                        .monospacedDigit()
-                        .foregroundStyle(reached ? BackplaneDesign.warn : BackplaneDesign.text)
-                }
-                if b.limit != "Unlimited" {
-                    GeometryReader { g in
-                        ZStack(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 2.5).fill(BackplaneDesign.line)
-                            RoundedRectangle(cornerRadius: 2.5).fill(tone)
-                                .frame(width: g.size.width * CGFloat(min(1, max(0, b.frac ?? 0))))
-                        }
+        let tone = reached ? Kit.warn : Kit.accent
+        return VStack(alignment: .leading, spacing: Kit.Space.medium) {
+            KitSectionHeader(title: Tr.t("Task budget")) {
+                Text(verbatim: "\(b.spent ?? "") / \(Tr.t(b.limit ?? ""))")
+                    .dmono(13, bold: true)
+                    .monospacedDigit()
+                    .foregroundStyle(reached ? Kit.warn : Kit.ink)
+            }
+            if b.limit != "Unlimited" {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Kit.well)
+                        Capsule().fill(tone).frame(width: g.size.width * CGFloat(min(1, max(0, b.frac ?? 0))))
                     }
-                    .frame(height: 5)
                 }
-                if let btns = b.buttons, !btns.isEmpty {
-                    DUsageFlowLayout(spacing: 6, lineSpacing: 6) {
-                        ForEach(btns) { btn in
-                            Button(streamed(Tr.t(btn.label))) { onBudgetAction(btn.action, btn.value ?? "") }
-                                .dui(12, weight: .medium)
-                                .foregroundStyle(BackplaneDesign.text)
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .dbox(BackplaneDesign.line, fill: BackplaneDesign.raised)
-                        }
+                .frame(height: 6)
+            }
+            if let btns = b.buttons, !btns.isEmpty {
+                DUsageFlowLayout(spacing: Kit.Space.small, lineSpacing: Kit.Space.small) {
+                    ForEach(btns) { btn in
+                        Button(streamed(Tr.t(btn.label))) { onBudgetAction(btn.action, btn.value ?? "") }
+                            .buttonStyle(KitButton(kind: .tinted))
                     }
                 }
             }
         }
+        .kitCard(padding: Kit.Space.gutter)
     }
 
     // MARK: Section 7 — Account + Actions + Note
@@ -962,49 +999,30 @@ struct DUsageContentView: View {
         let acts = (usage.actions ?? []).filter { $0.id == "compact" || $0.id == "model" }
         let acct = combo?.account ?? ""
         if !acct.isEmpty || !acts.isEmpty || !(usage.note ?? "").isEmpty {
-            sectionCard {
-                VStack(alignment: .leading, spacing: 8) {
-                    if !acct.isEmpty {
-                        HStack(spacing: 6) {
-                            Image(systemName: "person").font(.system(size: 12)).foregroundStyle(BackplaneDesign.dim)
-                            Text(acct).dui(13).foregroundStyle(BackplaneDesign.text)
-                            if let left = combo?.left {
-                                Text(Tr.gpui_combo_left(pct: String(left))).dmono(12).monospacedDigit().foregroundStyle(BackplaneDesign.dim)
-                            }
-                            Spacer(minLength: 4)
+            VStack(alignment: .leading, spacing: Kit.Space.medium) {
+                if !acct.isEmpty {
+                    HStack(spacing: Kit.Space.small) {
+                        Image(systemName: "person.crop.circle").font(.body).foregroundStyle(Kit.secondary)
+                        Text(verbatim: acct).font(Kit.TypeRole.detail).foregroundStyle(Kit.ink)
+                        if let left = combo?.left {
+                            Text(Tr.gpui_combo_left(pct: String(left))).dmono(12).monospacedDigit().foregroundStyle(Kit.secondary)
                         }
-                    }
-                    if !acts.isEmpty {
-                        HStack(spacing: 8) {
-                            ForEach(acts) { a in
-                                Button(streamed(Tr.t(a.label))) { onAction(a.id) }
-                                    .dui(13, weight: .medium)
-                                    .foregroundStyle(BackplaneDesign.text)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .dbox(BackplaneDesign.line, fill: BackplaneDesign.raised)
-                            }
-                            Spacer(minLength: 0)
-                        }
-                    }
-                    if let note = usage.note, !note.isEmpty {
-                        Text(Tr.t(note)).dui(11).foregroundStyle(BackplaneDesign.dim).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: Kit.Space.tight)
                     }
                 }
+                if !acts.isEmpty {
+                    DUsageFlowLayout(spacing: Kit.Space.small, lineSpacing: Kit.Space.small) {
+                        ForEach(acts) { a in
+                            Button(streamed(Tr.t(a.label))) { onAction(a.id) }
+                                .buttonStyle(KitButton(kind: .tinted))
+                        }
+                    }
+                }
+                if let note = usage.note, !note.isEmpty {
+                    Text(Tr.t(note)).font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .kitCard(padding: Kit.Space.gutter)
         }
-    }
-
-    private func sectionHeader(_ text: String) -> some View {
-        Text(Tr.t(text).uppercased())
-            .dmono(10.5, bold: true)
-            .foregroundStyle(BackplaneDesign.dim)
-    }
-
-    private func sectionCard<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        content()
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(12)
-            .dbox(BackplaneDesign.line, fill: BackplaneDesign.panel, radius: DRadius.card)
     }
 }

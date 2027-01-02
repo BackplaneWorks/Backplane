@@ -32,6 +32,8 @@ export interface HandView {
   view: (anchor?: Vec3) => MarkView | null;
   /** The place on a model under a finger; undefined on a plot. */
   place?: (p: Pt) => Vec3 | undefined;
+  /** True while the model on show is only its rough picture: no mark is put on it (and the page says so). */
+  waits?: () => boolean;
   panBy: (dx: number, dy: number) => void;
   /** The view as it is now: called, it is that again. */
   keep: () => () => void;
@@ -244,7 +246,7 @@ export class MarkHand {
       f.moving = true;
       const g = gripAt(f.start, this.book.marks, this.book.selected, true, this.lens);
       if (g) this.held = { grip: g, was: this.book.marks[g.mark] };
-      else if (this.tool && !this.book.full) {
+      else if (this.tool && !this.book.full && !this.v.waits?.()) {
         const anchor = this.v.place?.(f.start), v = this.v.view(anchor);
         if (v) { this.book.selected = -1; this.stroke = { tool: this.tool, points: [toMm(v, f.start)], label: "", letter: 0, ...(anchor ? { anchor } : {}) }; }
       }
@@ -312,6 +314,7 @@ export class MarkHand {
     if (g) { this.take(g.mark); return; }
     // with a mark in hand a tap beside it only lets go: no mark nobody meant
     if (this.book.selected >= 0) { this.book.selected = -1; return; }
+    if (this.v.waits?.()) return;
     const anchor = this.v.place?.(p), v = this.v.view(anchor);
     if (v && !this.book.full) this.add(this.settled(fitted({ ...placed(this.tool!, p, v), ...(anchor ? { anchor } : {}) })));
   }

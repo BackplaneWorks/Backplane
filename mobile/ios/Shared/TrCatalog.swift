@@ -790,6 +790,11 @@ mobile.enterprise.err.wake	The Cloud Hub could not be woken	Cloud Hub を起動�
 mobile.enterprise.err.notyours	That Cloud Hub is not assigned to you	その Cloud Hub はあなたに割り当てられていません	Ese Cloud Hub no está asignado a ti
 mobile.enterprise.push.note	Alerts for this phone are registered with this account.	この電話の通知はこのアカウントに登録されます。	Las alertas de este teléfono se registran con esta cuenta.
 mobile.enterprise.cloud	Cloud Hub	Cloud Hub	Cloud Hub
+ios.diff.line	Line {n, number}	{n, number}行目	Línea {n, number}
+ios.diff.line.added	added line	追加された行	línea añadida
+ios.diff.line.removed	removed line	削除された行	línea eliminada
+ios.diff.pick.up	Move the pick up one line	選択を1行上へ	Mover la selección una línea arriba
+ios.diff.pick.down	Move the pick down one line	選択を1行下へ	Mover la selección una línea abajo
 common.cancel	Cancel	キャンセル	Cancelar
 common.delete	Delete	削除	Eliminar
 common.save	Save	保存	Guardar
@@ -946,6 +951,7 @@ ask.event.create	Create this event?	この予定を作成しますか？	¿Crear
 ask.event.change	Change this event?	この予定を変更しますか？	¿Cambiar este evento?
 ask.event.delete	Delete this event?	この予定を削除しますか？	¿Eliminar este evento?
 ask.allow	Allow {tool}?	{tool}を許可しますか？	¿Permitir {tool}?
+ask.allow.on	Allow {tool} on {machine}?	{machine} で {tool} を許可しますか？	¿Permitir {tool} en {machine}?
 ask.plan	Proposed plan	提案されたプラン	Plan propuesto
 ask.input	The agent asks	エージェントからの質問	El agente pregunta
 ask.dismissed	Dismissed	閉じました	Descartada
@@ -1262,6 +1268,7 @@ viewer.mech	Mech	Mech	Mech
 viewer.diff	Diff	差分	Diff
 viewer.files	Files	ファイル	Archivos
 viewer.review	Review	レビュー	Revisión
+ask.review	Review	レビュー	Revisar
 viewer.layers.all	All	すべて	Todas
 viewer.layers.dim	Dim	薄く	Atenuar
 viewer.layers.only	Only	選択のみ	Solo
@@ -3064,6 +3071,8 @@ gpui.c.solid.building	Building the view…	ビューを構築中…	Construyendo
 gpui.c.solid.parts	parts {done}/{of}	部品 {done}/{of}	piezas {done}/{of}
 gpui.c.solid.none	No 3D model yet	3Dモデルはまだありません	Sin modelo 3D aún
 gpui.c.solid.previous	{why} — previous saved revision shown	{why} — 前回保存されたリビジョンを表示しています	{why} — se muestra la revisión guardada anterior
+gpui.c.solid.rough	{why} — rough picture shown	{why} — 粗い表示のままです	{why} — se muestra una vista aproximada
+gpui.c.solid.sharpening	Loading detail…	詳細を読み込み中…	Cargando el detalle…
 gpui.c.solid.saved	Saved {path}	{path}を保存しました	Guardado {path}
 gpui.c.solid.snap.failed	Snap view failed: {error}	ビューの保存に失敗しました: {error}	Falló la vista rápida: {error}
 gpui.c.secs	{secs} s	{secs}秒	{secs} s
@@ -3214,9 +3223,9 @@ gpui.kicad.update.missing.admin	KiCad isn't installed. Backplane KiCad {version}
 gpui.kicad.update.install	Install KiCad	KiCad をインストール	Instalar KiCad
 gpui.kicad.update.set.path	Set a path…	パスを設定…	Indicar una ruta…
 gpui.c.kicad.missing.row	Install KiCad above to edit here, or set the path of a KiCad you have.	ここで編集するには上で KiCad をインストールするか、お持ちの KiCad のパスを設定してください。	Instala KiCad arriba para editar aquí, o indica la ruta de un KiCad que tengas.
-gpui.c.kicad.missing.edit	KiCad isn't installed. Press Edit to install it here.	KiCad がインストールされていません。編集を押すとここにインストールできます。	KiCad no está instalado. Pulsa Editar para instalarlo aquí.
+gpui.c.kicad.missing.edit	KiCad isn't installed. Press KiCad above the drawing to install it here.	KiCad がインストールされていません。図の上にある「KiCad」を押すとここにインストールできます。	KiCad no está instalado. Pulsa KiCad encima del dibujo para instalarlo aquí.
 gpui.c.kicad.nowindows	The installed KiCad package works inside Backplane and has no windows of its own. To edit here, press Use Backplane-eCAD in Settings > Labs.	インストール済みの KiCad パッケージは Backplane の中で動作し、独自のウィンドウはありません。ここで編集するには、設定 > Labs で「Backplane-eCAD を使う」を押してください。	El paquete de KiCad instalado funciona dentro de Backplane y no tiene ventanas propias. Para editar aquí, pulsa Usar Backplane-eCAD en Ajustes > Labs.
-gpui.c.kicad.package.other	The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.	インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。上で KiCad を更新してください。更新が表示されない場合は、Backplane を更新してください。	El paquete de KiCad instalado ({version}) no es el que necesita este Backplane. Actualiza KiCad arriba. Si no se ofrece ninguna actualización, actualiza Backplane.
+gpui.c.kicad.package.other	The installed KiCad package ({version}) is not the one this Backplane needs.	インストール済みの KiCad パッケージ（{version}）は、この Backplane に必要なものではありません。	El paquete de KiCad instalado ({version}) no es el que necesita este Backplane.
 gpui.c.gerbers.unread	{file} could not be read: {why}	{file} を読み込めませんでした: {why}	{file} no se pudo leer: {why}
 gpui.c.system.title	System	システム	Sistema
 gpui.c.system.tip	Multi-board system: schematic and 3D assembly	マルチボードシステム：回路図と3Dアセンブリ	Sistema multiplaca: esquema y ensamblaje 3D
@@ -3241,6 +3250,9 @@ gpui.c.system.ondisk	Changed on disk: {file}. Press Cancel, then open the System
 gpui.c.system.newer	{file} has parts that this version of the editor does not know. It is not opened here, because saving would remove them.	{file} には、このバージョンのエディターが対応していない部分があります。保存すると失われるため、ここでは開きません。	{file} tiene partes que esta versión del editor no conoce. No se abre aquí, porque al guardar se perderían.
 gpui.c.system.newer.waiting	{file} was changed by another program and now has parts that this version of the editor does not know. Your unsaved changes are kept, but cannot be saved into it. They come back here once those parts are gone.	{file} は別のプログラムによって変更され、このバージョンのエディターが対応していない部分が含まれるようになりました。未保存の変更は保持されますが、このファイルには保存できません。その部分がなくなると、ここに戻ります。	Otro programa cambió {file}, que ahora tiene partes que esta versión del editor no conoce. Tus cambios sin guardar se conservan, pero no se pueden guardar en él. Vuelven aquí cuando esas partes ya no estén.
 gpui.c.kicad.package.broken	The installed KiCad package could not be loaded: {why}	インストール済みの KiCad パッケージを読み込めませんでした: {why}	No se pudo cargar el paquete de KiCad instalado: {why}
+gpui.c.kicad.package.update	Update KiCad with the button above.	上のボタンで KiCad を更新してください。	Actualiza KiCad con el botón de arriba.
+gpui.c.kicad.package.none	No KiCad update is offered here: update Backplane. Viewer shows the drawing.	ここでは KiCad の更新が提供されていません。Backplane を更新してください。「ビューア」で図を表示できます。	Aquí no se ofrece ninguna actualización de KiCad: actualiza Backplane. Visor muestra el dibujo.
+gpui.c.kicad.package.open	The installed KiCad does not work with this Backplane. Press KiCad above the drawing to see what to do.	インストールされている KiCad はこの Backplane では使えません。図の上にある「KiCad」を押すと対処方法が表示されます。	El KiCad instalado no funciona con este Backplane. Pulsa KiCad encima del dibujo para ver qué hacer.
 gpui.c.kicad.full.screen	Full screen	全画面	Pantalla completa
 gpui.c.kicad.exit.full.screen	Exit full screen	全画面を終了	Salir de pantalla completa
 gpui.c.kicad.the.editor.takes.the.whole	The editor takes the whole window; only this row stays	エディタがウィンドウ全体を使います。この行だけが残ります	El editor ocupa toda la ventana; solo queda esta fila
@@ -4805,6 +4817,13 @@ android.hub.order.line.placed	Ordered: your order is in production.	注文済み
 android.hub.order.line.shipped	Shipped.	発送済み。	Enviado.
 android.hub.order.line.tracking	Shipped. Tracking: {tracking}	発送済み。追跡番号: {tracking}	Enviado. Seguimiento: {tracking}
 android.hub.order.line.delivered	Delivered.	配達済み。	Entregado.
+android.hub.order.line.waiting	Waiting for approval. An approver in your organization needs to approve this order before you can pay.	承認待ちです。支払う前に、組織の承認者がこの注文を承認する必要があります。	Esperando aprobación. Un aprobador de tu organización debe aprobar este pedido antes de que puedas pagar.
+android.hub.order.line.orgcancelled	Enterprise cancelled this order.	Enterpriseがこの注文をキャンセルしました。	Enterprise canceló este pedido.
+android.hub.order.line.orgdeclined	Enterprise declined this order.	Enterpriseがこの注文を却下しました。	Enterprise rechazó este pedido.
+android.hub.order.line.orgoffline	Enterprise is unavailable. Backplane will retry the order update.	Enterpriseに接続できません。注文の更新はBackplaneが再試行します。	Enterprise no está disponible. Backplane volverá a intentar actualizar el pedido.
+android.hub.order.line.orgsignin	Sign in to the original Enterprise account to sync this order.	この注文を同期するには、元のEnterpriseアカウントにサインインしてください。	Inicia sesión en la cuenta de Enterprise original para sincronizar este pedido.
+android.hub.order.line.cancelling	Cancellation pending. Checkout is closed until Enterprise replies.	キャンセル処理待ちです。Enterpriseから応答があるまで支払いはできません。	Cancelación pendiente. El pago está cerrado hasta que Enterprise responda.
+android.hub.order.line.notcancelled	Enterprise did not cancel this order. Check its status in Orders.	Enterpriseはこの注文をキャンセルしませんでした。「注文」で状態を確認してください。	Enterprise no canceló este pedido. Comprueba su estado en Pedidos.
 android.hub.order.customs.ddp	Includes import VAT and duties: nothing to pay on delivery.	輸入VATと関税を含みます。配達時の支払いはありません。	Incluye IVA de importación y aranceles: nada que pagar en la entrega.
 android.hub.order.customs	Excludes customs: the courier will contact you to pay any duties and taxes before delivery.	関税を含みません。配達前に配送業者から関税や税金の支払いについて連絡があります。	Excluye aduanas: el transportista te contactará para pagar aranceles e impuestos antes de la entrega.
 android.hub.order.buynow.total	Buy now · {total}	今すぐ購入 · {total}	Comprar ahora · {total}
@@ -5400,7 +5419,7 @@ gpui.shell.w.unfold	Unfold	広げる	Desplegar
 gpui.shell.w.fold.to.its.tabs	Fold to its tabs	タブだけにたたむ	Plegar a sus pestañas
 gpui.shell.w.back.among.the.other.panels	Back among the other panels	ほかのパネルの間に戻す	Volver con los demás paneles
 gpui.shell.w.fill.the.window	Fill the window	ウィンドウいっぱいに表示	Llenar la ventana
-gpui.shell.w.kicad.has.this.design.open.in.another	KiCad has this design open in another window. Edit takes it over.	KiCadは別のウィンドウでこの設計を開いています。「編集」でこちらに移せます。	KiCad tiene este diseño abierto en otra ventana. Editar lo trae aquí.
+gpui.shell.w.kicad.has.this.design.open.in.another	KiCad has this design open in another window. Press KiCad to take it over.	KiCadは別のウィンドウでこの設計を開いています。「KiCad」を押すとこちらに移せます。	KiCad tiene este diseño abierto en otra ventana. Pulsa KiCad para traerlo aquí.
 gpui.shell.w.save.all	Save all	すべて保存	Guardar todo
 gpui.shell.w.board.setup.open	Board setup…	基板の設定…	Configuración de la placa…
 gpui.shell.w.schematic.setup.open	Schematic setup…	回路図の設定…	Configuración del esquema…
@@ -5484,6 +5503,7 @@ gpui.shell.w.footprint.libraries.open	Footprint libraries…	フットプリン�
 gpui.shell.w.kicad.preferences.open	KiCad preferences…	KiCadの環境設定…	Preferencias de KiCad…
 gpui.shell.w.backplane.settings.open	Backplane settings…	Backplaneの設定…	Ajustes de Backplane…
 gpui.shell.w.kicad.in.its.own.window	KiCad in its own window	KiCadを別ウィンドウで表示	KiCad en su propia ventana
+gpui.shell.w.all.kicad.menus	All KiCad menus	KiCadのすべてのメニュー	Todos los menús de KiCad
 gpui.shell.w.classic.interface	Classic interface	クラシック表示	Interfaz clásica
 gpui.shell.w.from.the.top	From the top	上から	Desde arriba
 gpui.shell.w.from.the.bottom	From the bottom	下から	Desde abajo
@@ -7543,10 +7563,14 @@ onboard.step.signin.vouched	You confirmed this	あなたが確認済み	Lo has c
 onboard.step.update.needed	Update needed: version {found} is older than {need}	更新が必要: バージョン{found}は{need}より古いです	Hay que actualizar: la versión {found} es anterior a la {need}
 onboard.step.gate.looking	Looking for agents on this computer.	このコンピューターのエージェントを探しています。	Buscando agentes en este equipo.
 onboard.step.gate.none	Set up at least one agent to continue.	続けるには、エージェントを1つ以上セットアップしてください。	Configura al menos un agente para continuar.
+onboard.step.gate.blocked	Your organization does not allow any of the agents available in Backplane.	Backplane で使えるエージェントは、どれも組織で許可されていません。	Tu organización no permite ninguno de los agentes disponibles en Backplane.
+onboard.step.enterprise.waiting	You're not signed in to Enterprise yet.	まだ Enterprise にサインインしていません。	Aún no has iniciado sesión en Enterprise.
+onboard.step.enterprise.waiting.skip	You're not signed in to Enterprise yet. You can continue without it.	まだ Enterprise にサインインしていません。サインインせずに続けることもできます。	Aún no has iniciado sesión en Enterprise. Puedes continuar sin hacerlo.
 onboard.step.gate.signin	Sign in to at least one agent to continue.	続けるには、エージェントに1つ以上サインインしてください。	Inicia sesión en al menos un agente para continuar.
 onboard.step.gate.first	Set up an agent first.	先にエージェントをセットアップしてください。	Configura primero un agente.
 onboard.step.more	More options	その他の設定	Más opciones
-onboard.step.enterprise.note	Use your organization's providers, policy and settings.	組織のプロバイダー、ポリシー、設定を使います。	Usa los proveedores, la política y los ajustes de tu organización.
+onboard.step.enterprise.ask	Does your organization use Backplane Enterprise?	組織で Backplane Enterprise をお使いですか？	¿Tu organización usa Backplane Enterprise?
+onboard.step.enterprise.note	Use your organization's policy and settings.	組織のポリシーと設定を使います。	Usa la política y los ajustes de tu organización.
 onboard.step.project.title	Create your first project	最初のプロジェクトを作成	Crea tu primer proyecto
 onboard.step.project.sub	A project is a folder for your boards, parts and code. An existing folder works too.	プロジェクトは、基板、部品、コードを入れるフォルダです。既存のフォルダも使えます。	Un proyecto es una carpeta para tus placas, piezas y código. También sirve una carpeta existente.
 onboard.step.project.create	Create project	プロジェクトを作成	Crear proyecto
@@ -7657,6 +7681,8 @@ viewer.mode.arrow.hint	Tap what the arrow points at, or drag	矢印で指す場�
 viewer.mode.pin.hint	Tap to drop a pin	タップでピンを置く	Toca para poner un marcador
 viewer.mode.zone.hint	Trace around the area	範囲をなぞって囲む	Traza el contorno de la zona
 viewer.mark.words	Type here	ここに入力	Escribe aquí
+viewer.detail.mark	Marks can be placed once the full detail is here	マークは詳細の読み込みが終わると置けます	Las marcas se pueden poner cuando llegue todo el detalle
+viewer.detail.memory	This phone has too little free memory for the full detail	この端末の空きメモリでは詳細を表示できません	Este teléfono no tiene memoria libre suficiente para todo el detalle
 viewer.mark.edit	Edit text	テキストを編集	Editar texto
 viewer.mark.smaller	Smaller text	文字を小さく	Texto más pequeño
 viewer.mark.larger	Larger text	文字を大きく	Texto más grande
@@ -7691,6 +7717,8 @@ gpui.bots.mode.own	In threads under the bot	ボットのスレッドで	En hilos
 gpui.bots.mode.chat	In this chat	このチャットで	En este chat
 bots.mode.do.own	Do long work in its own threads	長い作業は専用スレッドで行う	Hacer el trabajo largo en sus propios hilos
 bots.mode.do.chat	Do long work in this chat	長い作業はこのチャットで行う	Hacer el trabajo largo en este chat
+conversation.code.wrap	Wrap code lines	コードを折り返す	Ajustar líneas de código
+conversation.code.scroll	Scroll code horizontally	コードを横にスクロール	Desplazar código horizontalmente
 gpui.appicon.app.icon	App icon	アプリアイコン	Icono de la app
 gpui.appicon.note	Dock and title-bar icon. Auto uses the accented Studio icon in Studio mode.	Dockとタイトルバーのアイコン。自動ではStudioモード時にアクセント色のStudioアイコンを使います。	Icono del Dock y la barra superior. Automático usa el icono de Studio con tu acento en el modo Studio.
 gpui.appicon.blueprint	Blueprint	ブループリント	Plano
@@ -7698,6 +7726,88 @@ gpui.appicon.enig.green	ENIG/Green	ENIG/グリーン	ENIG/Verde
 gpui.appicon.enig.black	ENIG/Black	ENIG/ブラック	ENIG/Negro
 gpui.appicon.silver	Silver	シルバー	Plata
 gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
+team.libs.search	Search parts	部品を検索	Buscar piezas
+team.libs.sync	Sync now	今すぐ同期	Sincronizar ahora
+team.libs.syncing	Syncing…	同期中…	Sincronizando…
+team.libs.kicad.yes	In KiCad's symbol and footprint lists as {name}. If KiCad was already open, restart it once to see the library.	KiCad のシンボルとフットプリントの一覧に {name} として入っています。KiCad を開いたままだった場合は、一度再起動すると表示されます。	En las listas de símbolos y huellas de KiCad como {name}. Si KiCad ya estaba abierto, reinícialo una vez para ver la biblioteca.
+team.libs.kicad.removed	This library was removed from KiCad's library lists.	このライブラリは KiCad のライブラリ一覧から外されています。	Esta biblioteca se quitó de las listas de bibliotecas de KiCad.
+team.libs.kicad.add	Add to KiCad	KiCad に追加	Añadir a KiCad
+team.libs.kicad.taken	KiCad already has another library called {name}. Rename that one, then sync.	KiCad に {name} という別のライブラリがあります。その名前を変えてから同期してください。	KiCad ya tiene otra biblioteca llamada {name}. Cámbiale el nombre y sincroniza.
+team.libs.kicad.none	It is added to KiCad after you first open KiCad from Backplane.	Backplane から KiCad を初めて開いた後に追加されます。	Se añade a KiCad después de abrir KiCad desde Backplane por primera vez.
+team.libs.none	No released parts yet. Parts are added and released in the Enterprise portal.	公開済みの部品はまだありません。部品の追加と公開は Enterprise ポータルで行います。	Aún no hay piezas publicadas. Las piezas se añaden y publican en el portal de Enterprise.
+team.libs.nomatch	No part matches.	一致する部品がありません。	Ninguna pieza coincide.
+team.libs.incomplete	Incomplete	不完全	Incompleta
+team.libs.shown	Showing {n} of {total}. Search to find the others.	{total} 件中 {n} 件を表示しています。残りは検索してください。	Se muestran {n} de {total}. Busca para encontrar las demás.
+team.libs.problems	{n, plural, one {# part is missing files} other {# parts are missing files}}	{n, plural, other {# 件の部品にファイルが足りません}}	{n, plural, one {A # pieza le faltan archivos} other {A # piezas les faltan archivos}}
+team.libs.partial	The library is larger than the server lists, so some parts are not here.	ライブラリがサーバーの一覧より大きいため、一部の部品がありません。	La biblioteca es mayor que la lista del servidor, así que faltan algunas piezas.
+team.libs.picker	Shared library	共有ライブラリ	Biblioteca compartida
+team.libs.picker.use	Copy into this project and show it	このプロジェクトにコピーして表示	Copiar a este proyecto y mostrarlo
+team.tab.account	Account	アカウント	Cuenta
+team.tab.members	Members	メンバー	Miembros
+team.tab.orders	Orders	注文	Pedidos
+team.tab.home	Agent home	エージェントのホーム	Casa de los agentes
+team.tab.libraries	Libraries	ライブラリ	Bibliotecas
+team.loading	Loading…	読み込み中…	Cargando…
+team.retry	Try again	再試行	Reintentar
+team.signin	Sign in	サインイン	Iniciar sesión
+team.state.signedout	Your Enterprise sign-in has ended. Sign in again to see this.	Enterprise のサインインが終了しました。表示するにはもう一度サインインしてください。	Tu sesión de Enterprise ha terminado. Inicia sesión de nuevo para ver esto.
+team.state.offline	The Enterprise server did not answer.	Enterprise サーバーが応答しませんでした。	El servidor de Enterprise no respondió.
+team.state.notallowed	Your organization does not allow this for your account.	組織の設定により、このアカウントでは利用できません。	Tu organización no permite esto para tu cuenta.
+team.state.notallowed.org	Not allowed by {org}.	{org} により許可されていません。	No permitido por {org}.
+team.state.notoffered	This Enterprise server does not have this yet.	この Enterprise サーバーにはまだこの機能がありません。	Este servidor de Enterprise aún no tiene esto.
+team.state.error	The Enterprise server answered with an error.	Enterprise サーバーがエラーを返しました。	El servidor de Enterprise respondió con un error.
+team.state.asof	This is what it said {ago}.	{ago}の内容を表示しています。	Esto es lo que indicó {ago}.
+team.ago.now	just now	たった今	hace un momento
+team.ago.minutes	{n, plural, one {# minute ago} other {# minutes ago}}	{n, plural, other {# 分前}}	{n, plural, one {hace # minuto} other {hace # minutos}}
+team.ago.hours	{n, plural, one {# hour ago} other {# hours ago}}	{n, plural, other {# 時間前}}	{n, plural, one {hace # hora} other {hace # horas}}
+team.ago.days	{n, plural, one {# day ago} other {# days ago}}	{n, plural, other {# 日前}}	{n, plural, one {hace # día} other {hace # días}}
+team.members.seats	{n, plural, one {# seat in use} other {# seats in use}}	{n, plural, other {# シート使用中}}	{n, plural, one {# puesto en uso} other {# puestos en uso}}
+team.members.you	{name} (you)	{name}（あなた）	{name} (tú)
+team.members.only.you	Only an administrator can see the other members.	他のメンバーを表示できるのは管理者だけです。	Solo un administrador puede ver a los demás miembros.
+team.members.manage	Manage in the web portal	ウェブポータルで管理	Administrar en el portal web
+team.invitations	Invitations	招待	Invitaciones
+team.invitations.until	Open until {day}	{day} まで有効	Abierta hasta {day}
+team.role.org.admin	Administrator	管理者	Administrador
+team.role.engineer	Engineer	エンジニア	Ingeniero
+team.role.librarian	Librarian	ライブラリアン	Bibliotecario
+team.role.purchasing	Purchasing	購買	Compras
+team.role.external.reviewer	External reviewer	外部レビュアー	Revisor externo
+team.seat.enterprise.full	Full seat	フルシート	Puesto completo
+team.seat.bot.only	Bot seat	ボットシート	Puesto de bot
+team.member.invited	Invited	招待済み	Invitado
+team.member.suspended	Suspended	停止中	Suspendido
+team.orders.none	No orders yet.	注文はまだありません。	Aún no hay pedidos.
+team.orders.approval	Waiting for approval	承認待ち	Pendiente de aprobación
+team.orders.portal	Open in the web portal	ウェブポータルで開く	Abrir en el portal web
+team.order.draft	Draft	下書き	Borrador
+team.order.quote.requested	Quote requested	見積もり依頼済み	Cotización solicitada
+team.order.pending.approval	Pending approval	承認待ち	Por aprobar
+team.order.ordered	Ordered	発注済み	Pedido
+team.order.in.fabrication	In fabrication	製造中	En fabricación
+team.order.shipped	Shipped	発送済み	Enviado
+team.order.delivered	Delivered	配達済み	Entregado
+team.order.on.hold	On hold	保留中	En espera
+team.order.cancelled	Cancelled	キャンセル	Cancelado
+team.order.refunded	Refunded	返金済み	Reembolsado
+team.order.ask	Not sent for approval yet	まだ承認に出していません	Aún no se ha enviado a aprobación
+team.order.unpaid	Approved, waiting for payment	承認済み、支払い待ち	Aprobado, pendiente de pago
+team.order.confirm	Approved, waiting for the requester	承認済み、依頼者の確認待ち	Aprobado, falta que lo confirme quien lo pidió
+team.home.none	You have no agent home yet. It is a cloud machine where your agents keep working while this computer is off.	エージェントのホームはまだありません。このコンピューターの電源を切っても、エージェントが作業を続けるクラウド上のマシンです。	Aún no tienes una casa para tus agentes. Es una máquina en la nube donde siguen trabajando con esta computadora apagada.
+team.home.asked	You asked for an agent home. You are waiting for room.	エージェントのホームを申請しました。空きを待っています。	Pediste una casa para tus agentes. Estás en espera de que haya lugar.
+team.home.make	Make my agent home	ホームを作成	Crear mi casa de agentes
+team.home.start	Start	起動	Iniciar
+team.home.request	Ask for one	申請する	Solicitar una
+team.home.hourly	Its hours are billed to your organization while it runs.	稼働中の時間は組織に請求されます。	Sus horas se cobran a tu organización mientras está encendida.
+team.home.included	Its hours are included in your plan.	稼働時間はプランに含まれています。	Sus horas están incluidas en tu plan.
+team.home.starting	Starting	起動中	Iniciando
+team.home.online	Running	稼働中	En marcha
+team.home.reconnecting	Reconnecting	再接続中	Reconectando
+team.home.stopping	Stopping	停止処理中	Deteniéndose
+team.home.stopped	Off	オフ	Apagada
+team.home.restarting	Restarting	再起動中	Reiniciando
+team.home.failed	Did not start	起動できませんでした	No se inició
+team.home.billing	Off: plan or payment	オフ: プランまたは支払い	Apagada: plan o pago
+team.home.limit	Off: monthly limit	オフ: 月間上限	Apagada: límite mensual
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -7765,6 +7875,9 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
 
     /// ask.allow = Allow {tool}?
     static func ask_allow(tool: String) -> String { f("ask.allow", ["tool": tool]) }
+
+    /// ask.allow.on = Allow {tool} on {machine}?
+    static func ask_allow_on(tool: String, machine: String) -> String { f("ask.allow.on", ["tool": tool, "machine": machine]) }
 
     /// apikeys.kept = Agents use these without ever reading them: {n} kept.
     static func apikeys_kept(n: String) -> String { f("apikeys.kept", ["n": n]) }
@@ -9221,6 +9334,9 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
     /// gpui.c.solid.previous = {why} — previous saved revision shown
     static func gpui_c_solid_previous(why: String) -> String { f("gpui.c.solid.previous", ["why": why]) }
 
+    /// gpui.c.solid.rough = {why} — rough picture shown
+    static func gpui_c_solid_rough(why: String) -> String { f("gpui.c.solid.rough", ["why": why]) }
+
     /// gpui.c.solid.saved = Saved {path}
     static func gpui_c_solid_saved(path: String) -> String { f("gpui.c.solid.saved", ["path": path]) }
 
@@ -9341,7 +9457,7 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
     /// gpui.kicad.update.missing.admin = KiCad isn't installed. Backplane KiCad {version} ({size}) goes into {folder}.
     static func gpui_kicad_update_missing_admin(version: String, size: String, folder: String) -> String { f("gpui.kicad.update.missing.admin", ["version": version, "size": size, "folder": folder]) }
 
-    /// gpui.c.kicad.package.other = The installed KiCad package ({version}) is not the one this Backplane needs. Update KiCad above. If no update is offered, update Backplane.
+    /// gpui.c.kicad.package.other = The installed KiCad package ({version}) is not the one this Backplane needs.
     static func gpui_c_kicad_package_other(version: String) -> String { f("gpui.c.kicad.package.other", ["version": version]) }
 
     /// gpui.c.gerbers.unread = {file} could not be read: {why}
@@ -11111,6 +11227,9 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
     /// mobile.snooze.wakes = Wakes in {time}
     static func mobile_snooze_wakes(time: String) -> String { f("mobile.snooze.wakes", ["time": time]) }
 
+    /// ios.diff.line = Line {n, number}
+    static func ios_diff_line(n: Int) -> String { f("ios.diff.line", ["n": String(n)]) }
+
     /// gpui.sections.move.to = Move to {group}
     static func gpui_sections_move_to(group: String) -> String { f("gpui.sections.move.to", ["group": group]) }
 
@@ -12076,4 +12195,40 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
 
     /// web.bots.more = {n} more
     static func web_bots_more(n: String) -> String { f("web.bots.more", ["n": n]) }
+
+    /// team.libs.kicad.yes = In KiCad's symbol and footprint lists as {name}. If KiCad was already open, restart it once to see the library.
+    static func team_libs_kicad_yes(name: String) -> String { f("team.libs.kicad.yes", ["name": name]) }
+
+    /// team.libs.kicad.taken = KiCad already has another library called {name}. Rename that one, then sync.
+    static func team_libs_kicad_taken(name: String) -> String { f("team.libs.kicad.taken", ["name": name]) }
+
+    /// team.libs.shown = Showing {n} of {total}. Search to find the others.
+    static func team_libs_shown(n: String, total: String) -> String { f("team.libs.shown", ["n": n, "total": total]) }
+
+    /// team.libs.problems = {n, plural, one {# part is missing files} other {# parts are missing files}}
+    static func team_libs_problems(n: Int) -> String { f("team.libs.problems", ["n": String(n)]) }
+
+    /// team.state.notallowed.org = Not allowed by {org}.
+    static func team_state_notallowed_org(org: String) -> String { f("team.state.notallowed.org", ["org": org]) }
+
+    /// team.state.asof = This is what it said {ago}.
+    static func team_state_asof(ago: String) -> String { f("team.state.asof", ["ago": ago]) }
+
+    /// team.ago.minutes = {n, plural, one {# minute ago} other {# minutes ago}}
+    static func team_ago_minutes(n: Int) -> String { f("team.ago.minutes", ["n": String(n)]) }
+
+    /// team.ago.hours = {n, plural, one {# hour ago} other {# hours ago}}
+    static func team_ago_hours(n: Int) -> String { f("team.ago.hours", ["n": String(n)]) }
+
+    /// team.ago.days = {n, plural, one {# day ago} other {# days ago}}
+    static func team_ago_days(n: Int) -> String { f("team.ago.days", ["n": String(n)]) }
+
+    /// team.members.seats = {n, plural, one {# seat in use} other {# seats in use}}
+    static func team_members_seats(n: Int) -> String { f("team.members.seats", ["n": String(n)]) }
+
+    /// team.members.you = {name} (you)
+    static func team_members_you(name: String) -> String { f("team.members.you", ["name": name]) }
+
+    /// team.invitations.until = Open until {day}
+    static func team_invitations_until(day: String) -> String { f("team.invitations.until", ["day": day]) }
 }

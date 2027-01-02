@@ -111,6 +111,8 @@
   ],
   "may_create": [
     {"name": "vm:manage allowed", "permissions": ["vm:use", "vm:manage"], "want": true},
+    {"name": "vm_manage allowed", "permissions": ["vm_use", "vm_manage"], "want": true},
+    {"name": "vm_use only denied", "permissions": ["vm_use"], "want": false},
     {"name": "vm:use only denied", "permissions": ["vm:use"], "want": false},
     {"name": "empty permissions denied", "permissions": [], "want": false}
   ],

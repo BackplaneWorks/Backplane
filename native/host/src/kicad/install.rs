@@ -93,10 +93,10 @@ pub const LINUX: Package = Package { platform: "linux-x86_64", version: "10.99.0
 pub const LINUX_ARM: Package = Package { platform: "linux-aarch64", version: "", release: "", asset: "", sha256: "PIN-ME", format: "tar.gz", cli: "bin/kicad-cli", size: 0, caps: &[], min_os: &[] };
 pub const MAC: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.17.6", release: "backplane-kicad-v10.99.0-bp.17.6", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.17.6.tar.gz", sha256: "150ff3816f9432aa939c57e1cccbe456b1889a8d1020195f1913d0d137af979f", format: "tar.gz", cli: "bin/kicad-cli", size: 1119693100, caps: &[], min_os: &[26, 0] };
 pub const WINDOWS: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.17.6", release: "backplane-kicad-v10.99.0-bp.17.6", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.17.6.zip", sha256: "ae61a016a76b846bf1580984e3abff180ec024ca25bfb096e4953dfee8776e88", format: "zip", cli: "bin/kicad-cli.exe", size: 877413553, caps: &[], min_os: &[] };
-// Backplane-eCAD runtimes (10.99.0-bp.18.0+, now 18.6 from source 33122c2b4a). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
-pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.6", release: "backplane-kicad-v10.99.0-bp.18.6", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.6.tar.gz", sha256: "cbe77a02e1950af5b840ee63e1d335e6f6a77271e0c6f788bd68d5efef7b8af4", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 855880732, caps: &[], min_os: &[] };
-pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.6", release: "backplane-kicad-v10.99.0-bp.18.6", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.6.tar.gz", sha256: "29c10a39176cabbcfee034643729760148685f35e0b5f6b0240e7b1c4d4b9aa6", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 762692892, caps: &[], min_os: &[15, 0] };
-pub const WINDOWS_BLOOD: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.18.6", release: "backplane-kicad-v10.99.0-bp.18.6", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.18.6.zip", sha256: "49e2a6d5c26205ce7b537bd090dc4a9ca1eff01c269a669fca5623c529576164", format: "zip", cli: "bin/blood-kicad-cli.exe", size: 796798678, caps: &[], min_os: &[] };
+// Backplane-eCAD runtimes (10.99.0-bp.18.0+, now 18.8 from source 1e96350dc6). Kept beside the regular pins so new installs can choose either line via DEFAULT_BLOOD.
+pub const LINUX_BLOOD: Package = Package { platform: "linux-x86_64", version: "10.99.0-bp.18.8", release: "backplane-kicad-v10.99.0-bp.18.8", asset: "backplane-kicad-linux-x86_64-10.99.0-bp.18.8.tar.gz", sha256: "89fc295b7412243b457d9957e7202ee135cb4bf7253b276ee4ec551265998f46", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 858370941, caps: &[], min_os: &[] };
+pub const MAC_BLOOD: Package = Package { platform: "darwin-arm64", version: "10.99.0-bp.18.8", release: "backplane-kicad-v10.99.0-bp.18.8", asset: "backplane-kicad-darwin-arm64-10.99.0-bp.18.8.tar.gz", sha256: "c6b6d3eae7b56d4c646c16c7e4e3a0851ff8e9e041087a7c360ea943325ceb90", format: "tar.gz", cli: "bin/blood-kicad-cli", size: 765404214, caps: &[], min_os: &[15, 0] };
+pub const WINDOWS_BLOOD: Package = Package { platform: "windows-x86_64", version: "10.99.0-bp.18.8", release: "backplane-kicad-v10.99.0-bp.18.8", asset: "backplane-kicad-windows-x86_64-10.99.0-bp.18.8.zip", sha256: "3a731cd02937cf01e9851ee3cad2fdb9e4bc9cc08eb19a58566262daa1e8e39d", format: "zip", cli: "bin/blood-kicad-cli.exe", size: 799241570, caps: &[], min_os: &[] };
 /// Whether Settings > Labs offers to download and install experimental Backplane-eCAD (18.0+) and `kicad.install` accepts it.
 /// False stops new downloads of it; whoever has it keeps it.
 /// "Use Backplane-eCAD" and "Go back" depend only on what is on disk.
@@ -933,6 +933,15 @@ pub fn update_reason_os(have: &[&str], version: &str, os: &str, to13: bool) -> O
         [rest @ .., last] => Some(format!("It {}, and {last}.", rest.join(", "))),
     }
 }
+/// The package the update row offers over the installed runtime: of the same line. A Backplane-eCAD (18.x) is newer than every regular pin
+/// (17.x), so against that one nobody who has it was ever offered its next version.
+pub fn line_package(env: &super::ipc::Env) -> Option<&'static Package> {
+    package_of_line(env.status == "ok" && is_blood_env(env))
+}
+/// `line_package` for a line: Backplane-eCAD's (`blood`) or the regular one.
+pub fn package_of_line(blood: bool) -> Option<&'static Package> { if blood { blood_package().filter(|_| OFFER_BLOOD) } else { package() } }
+/// What a package is called where a person reads it.
+pub fn name_of(p: &Package) -> &'static str { if is_blood_package(p) { "Backplane-eCAD" } else { "Backplane KiCad" } }
 /// Info `kicad.update`: `{offer, from, to, reason, mb}` when `p` would update the installed Backplane runtime (`status` ok, `version` an
 /// older build of the same line); None otherwise (stock KiCad, none found, the current one). `caps`: the installed runtime's.
 pub fn update_offer(p: Option<&Package>, status: &str, version: &str, caps: &[String]) -> Option<serde_json::Value> { update_offer_os(p, status, version, caps, this_os()) }
@@ -949,7 +958,9 @@ pub fn update_offer_os(p: Option<&Package>, status: &str, version: &str, caps: &
     // over stock KiCad (which the pane cannot show here): clarify that stock KiCad works for viewing/export and Backplane's patched build installs beside it
     let ver = if version.is_empty() { String::new() } else { format!(" {version}") };
     let reason = if over_stock { format!("Stock KiCad{ver} works for viewing and export. Install Backplane's patched KiCad ({}) alongside it to edit inside Backplane{}, with KiCad's and Backplane's libraries.", p.version, if os == "macos" { " on the Mac" } else { "" }) }
-                 else { update_reason_os(&have, version, os, to13).unwrap_or_default() };
+                 // (the reasons compare regular builds by their capabilities)
+                 else if is_blood_package(p) { format!("Backplane-eCAD {} is available.", p.version) }
+                 else { update_reason_os(&have, version, os, to13).unwrap_or_else(|| format!("Backplane KiCad {} is available.", p.version)) };
     let from = if over_stock { format!("stock KiCad {version}").trim().to_string() } else { version.to_string() };
     Some(json!({"offer": true, "stock": over_stock, "from": from, "to": p.version, "reason": reason, "mb": p.size >> 20, "size": size_words(p)}))
 }
@@ -1531,8 +1542,22 @@ mod tests {
         // Strip above the pane NEVER offers 18.0 to a current regular user under either pin
         assert!(update_offer_os(Some(&LINUX), "ok", reg_ver, &[], "linux").is_none());
         assert!(update_offer_os(Some(&LINUX_BLOOD), "ok", reg_ver, &[], "linux").is_none());
+        // Backplane-eCAD 18.1 is offered its own line's pin, which the regular pin never was (17.x is not newer)
+        assert!(update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.18.1", &[], "linux").is_none());
+        let o18 = update_offer_os(Some(&LINUX_BLOOD), "ok", "10.99.0-bp.18.1", &[], "linux").expect("18.1 is offered the pinned eCAD");
+        assert_eq!((o18["to"].as_str(), o18["stock"].as_bool()), (Some(LINUX_BLOOD.version), Some(false)));
+        assert_eq!(o18["reason"], format!("Backplane-eCAD {} is available.", LINUX_BLOOD.version));
+        assert!(update_offer_os(Some(&LINUX_BLOOD), "ok", LINUX_BLOOD.version, &[], "linux").is_none(), "the pinned one is offered nothing");
+        let k181 = Env { cli: parent.join("10.99.0-bp.18.1/bin/blood-kicad-cli").to_string_lossy().into(), status: "ok".into(), version: "10.99.0-bp.18.1".into(), ..Default::default() };
+        assert_eq!(line_package(&k181).map(|p| p.version), blood_package().map(|p| p.version));
+        assert_eq!(line_package(&k17).map(|p| p.version), package().map(|p| p.version));
+        assert!(refusal(&k181.cli, "ok", "10.99.0-bp.18.1", true, false, Some(&LINUX_BLOOD)).is_none(), "and its Update press is taken");
         // Regular 13.6 on regular default offers the pinned regular version in the strip
         assert_eq!(update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.13.6", &[], "linux").unwrap()["to"], reg_ver);
+        // A newer regular pin over a runtime that already has every named bp.13 capability still carries a non-empty reason
+        let full_caps: Vec<String> = ["embedded", "drc-zone-guard", "routing-plan", "plan-keys", "no-load-migration", "global-tables-seeded"].iter().map(|c| c.to_string()).collect();
+        let o_full = update_offer_os(Some(&LINUX), "ok", "10.99.0-bp.13.6", &full_caps, "linux").expect("bp.13.6 is offered current regular pin");
+        assert_eq!(o_full["reason"].as_str(), Some(format!("Backplane KiCad {reg_ver} is available.").as_str()), "{o_full}");
         // Race guard: strip offered 13.6 -> current regular pin, auto-update finished first, user presses Update -> NEVER installs Blood
         let target_no_ver = resolve_install_target(false, false, None, Some(&LINUX), Some(&LINUX_BLOOD), true).unwrap();
         assert_eq!(target_no_ver, Some(&LINUX));

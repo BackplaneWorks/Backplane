@@ -4,7 +4,7 @@ import SwiftUI
 struct ShareView: View {
     @Bindable var m: ShareModel
     @FocusState private var typing: Bool
-    private let accent = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 0.373, green: 0.702, blue: 1, alpha: 1) : UIColor(red: 0.122, green: 0.435, blue: 0.82, alpha: 1) })
+    private let accent = Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? UIColor(red: 1, green: 0.416, blue: 0, alpha: 1) : UIColor(red: 0.122, green: 0.435, blue: 0.82, alpha: 1) })
 
     var body: some View {
         NavigationStack {

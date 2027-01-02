@@ -2214,9 +2214,9 @@ object DataClient {
         val o = call("thread.order", JSONObject().put("thread", tid)).optJSONObject("order") ?: return null
         return Order.of(o)
     }
-    suspend fun cancelOrder(tid: String) {
-        call("order.cancel", JSONObject().put("thread", tid))
-    }
+    /** The order as it stands after Cancel: null once it is gone. While Enterprise has not confirmed (`pending`) the card stays, with the hub's words. */
+    suspend fun cancelOrder(tid: String): Order? =
+        if (call("order.cancel", JSONObject().put("thread", tid)).optBoolean("pending", false)) order(tid) else null
     // the review bar (feature reviewmode, #1305): the hub's, drawn as it says; null while the thread is no review. The button is the same `thread.review` with `on`
     suspend fun review(tid: String): DReviewBar? = DReviewBar.of(call("thread.review", JSONObject().put("thread", tid)).optJSONObject("review"))
     suspend fun reviewSet(tid: String, on: Boolean): DReviewBar? = DReviewBar.of(call("thread.review", JSONObject().put("thread", tid).put("on", on)).optJSONObject("review"))
@@ -2234,7 +2234,8 @@ object DataClient {
         return parseDeck(call("thread.picker", p).getJSONObject("picker"))
     }
     /** The picker's Set: agent, model, effort, speed and approvals in one request. An older hub takes the agent and its model in one, and then the rest. */
-    suspend fun setModel(tid: String, deck: ModelDeck, to: DeckPick) {
+    // (all of it or up to a refusal: a screen that goes away meanwhile leaves no approval level unsent)
+    suspend fun setModel(tid: String, deck: ModelDeck, to: DeckPick) = withContext(NonCancellable) {
         val steps = deck.steps(to)
         if (steps.isNotEmpty() && has("modelSet")) {
             val p = JSONObject().put("thread", tid); deck.request(to).forEach { (k, v) -> p.put(k, v) }
@@ -2640,6 +2641,7 @@ object DataClient {
             if (path.isNotEmpty()) put("path", path)
             if (board.isNotEmpty()) put("board", board)
             if (tree.isNotEmpty()) put("tree", tree)
+            if (kind.startsWith("3d")) put("levels", PlotMesh.ROUGH_MOST) // a STEP comes roughly first
             if (kind.isNotEmpty()) put("patch", true) // a changed 3D model comes as a patch of the one held (BytePatch.kt)
         }
         withContext(Dispatchers.Main.immediate) {
