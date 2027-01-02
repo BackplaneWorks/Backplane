@@ -94,7 +94,7 @@
      "hubs": [{"id": "0b0e4c2a-1111-4222-8333-444455556666", "name": "Cloud Hub", "state": "stopped", "tunnelState": "stopped", "region": "us-east-2"}],
      "creating": false, "waking": false, "pairing": false, "connected": false, "error": "wake failed",
      "phase": "booting", "completed": ["signing_in", "creating"], "action": "retry", "hub_id": "", "failed": true},
-    {"name": "no hubs and no vm:manage hides create", "signed_in": true, "signing_in": false, "hubs_loaded": true, "hubs": [],
+    {"name": "no hubs and no vm_manage hides create", "signed_in": true, "signing_in": false, "hubs_loaded": true, "hubs": [],
      "creating": false, "waking": false, "pairing": false, "connected": false, "error": "", "may_create": false,
      "phase": "creating", "completed": ["signing_in"], "action": "none", "hub_id": "", "failed": true}
   ],
@@ -110,8 +110,9 @@
     {"name": "non-uuid user_id refused", "hub_name": "Cloud Hub", "user_id": "not-a-uuid", "want_name": "", "want_user_id": ""}
   ],
   "may_create": [
-    {"name": "vm:manage allowed", "permissions": ["vm:use", "vm:manage"], "want": true},
-    {"name": "vm:use only denied", "permissions": ["vm:use"], "want": false},
+    {"name": "vm_manage allowed", "permissions": ["vm_use", "vm_manage"], "want": true},
+    {"name": "vm_use only denied", "permissions": ["vm_use"], "want": false},
+    {"name": "token scope vm:manage denied", "permissions": ["vm_use", "vm:manage"], "want": false},
     {"name": "empty permissions denied", "permissions": [], "want": false}
   ],
   "create_conflict": [
