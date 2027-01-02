@@ -168,7 +168,10 @@ struct HomeBench: View {
         if let a = s.headAction, !a.label.isEmpty {
             Button(streamed(Tr.t(a.label))) { act(a) }.buttonStyle(.kitPlain).kitListRow().accessibilityIdentifier("data.section.headact." + s.id)
         }
-        ForEach(s.rows) { thread($0, place: true) }
+        ForEach(s.rows) { r in
+            let project = s.kind == "waiting" && (r.kind == "project" || !r.key.isEmpty)
+            BenchThread(client: client, r: r, place: true, selected: selected, door: door, stop: { stopping = $0 }, projectMenu: project ? parts.projectMenu : nil)
+        }
         if s.more > 0 && !s.toggle.isEmpty {
             Button(Tr.gpui_mgmt_checks_more(n: s.more)) { client.toggleSection(s.toggle) }.buttonStyle(.kitPlain).kitListRow()
         }
@@ -337,7 +340,7 @@ private struct BenchProject: View {
         header
         ForEach(swarms) { x in
             BenchRow(title: x.name, status: x.state == "paused" ? .waiting : .running, word: Tr.t(x.state == "paused" ? "Paused" : "Working"), detail: x.spans, trailing: "\(x.members)", symbol: "circle.hexagongrid") { door.swarm(x.id, x.name) }
-                .kitListRow(selected: x.id == selected)
+                .kitListRow(selected: x.id == selected).accessibilityIdentifier("data.swarm.row." + x.id)
         }
         ForEach(r.shownRooms) { BenchRoom(room: $0, selected: selected, parts: parts) }
         ForEach(r.threads) { thread($0) }
@@ -440,10 +443,12 @@ private struct BenchThread: View {
     let selected: String
     let door: HomeDoor
     let stop: (DSecRow) -> Void
+    /// Set for a project that waits: it has the project's long press, and its swipe resumes the project. A thread's would wake a thread.
+    var projectMenu: ((DSecRow) -> AnyView)? = nil
     @Environment(\.openURL) private var openURL
 
     private var snoozed: Bool { !r.wake.isEmpty && r.key.isEmpty }
-    private var status: KitStatus { snoozed || r.kind == "wait" ? .waiting : r.pill.map { KitStatus(tone: $0.tone, failed: $0.label == "Failed") } ?? .idle }
+    private var status: KitStatus { snoozed || r.kind == "wait" || projectMenu != nil ? .waiting : r.pill.map { KitStatus(tone: $0.tone, failed: $0.label == "Failed") } ?? .idle }
     private var word: String {
         if snoozed { return Tr.t("Snoozed") }
         let wait = [r.waitTag, r.waitWhen].filter { !$0.isEmpty }.map { Tr.t($0) }.joined(separator: " · ")
@@ -457,9 +462,25 @@ private struct BenchThread: View {
         return out.joined(separator: " · ")
     }
     private var symbol: String { r.kind == "reminder" ? "bell" : r.kind == "task" ? "checklist" : r.swarmRoom != nil ? "circle.hexagongrid" : r.chat ? "bubble.left" : "" }
-    private var chosen: Bool { !selected.isEmpty && (r.nav == selected || r.swarmRoom == selected) }
+    private var chosen: Bool { !selected.isEmpty && (r.nav == selected || r.swarmRoom == selected || projectMenu != nil && selected == "@project:" + r.key) }
 
     var body: some View {
+        if let projectMenu {
+            line.accessibilityIdentifier("data.section.waiting." + r.key)
+                .contextMenu { if !r.menu.isEmpty { projectMenu(r) } }
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    if !r.wake.isEmpty { Button { Task { await client.rowAct("project-wait", r.wake) } } label: { Label(Tr.t("Resume"), systemImage: "play") }.tint(Kit.accentFill) }
+                }
+        } else {
+            line.rowSwipes(r, client)
+                .contextMenu {
+                    if status == .running && r.swarmRoom == nil && !r.off { Button(Tr.t("Stop"), systemImage: "stop.fill", role: .destructive) { stop(r) }.accessibilityIdentifier("home.bench.stop." + r.id) }
+                    if place && !r.projectKey.isEmpty { Button(streamed(r.project), systemImage: "folder") { door.project(r.projectKey, r.project) } }
+                    DSectionThreadMenu(r: r, client: client)
+                }
+        }
+    }
+    private var line: some View {
         VStack(alignment: .leading, spacing: 0) {
             BenchRow(title: r.title, status: status, word: word, detail: detail, trailing: !r.when.isEmpty ? r.when : snoozed ? Tr.mobile_snooze_wakes(time: r.ago) : r.ago,
                      symbol: symbol, strong: r.unread || r.word == "needs", pinned: r.pinned, press: open)
@@ -469,12 +490,6 @@ private struct BenchThread: View {
         .opacity(r.off || r.faded ? 0.6 : 1)
         .kitListRow(selected: chosen)
         .accessibilityHint(r.tip)
-        .rowSwipes(r, client)
-        .contextMenu {
-            if status == .running && r.swarmRoom == nil && !r.off { Button(Tr.t("Stop"), systemImage: "stop.fill", role: .destructive) { stop(r) }.accessibilityIdentifier("home.bench.stop." + r.id) }
-            if place && !r.projectKey.isEmpty { Button(streamed(r.project), systemImage: "folder") { door.project(r.projectKey, r.project) } }
-            DSectionThreadMenu(r: r, client: client)
-        }
     }
     private var extras: some View {
         FlowRow(spacing: Kit.Space.small) {
