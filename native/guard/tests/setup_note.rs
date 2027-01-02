@@ -1,0 +1,121 @@
+//! Windows' Setup over an older install, with a real guard and stand-in hubs: the new build is tried with a way back, and CURRENT names it only once it has proved itself.
+#![cfg(unix)]
+
+use serde_json::{json, Value};
+use std::{fs, io::{Read, Write}, net::TcpListener, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::{Child, Command, Stdio}, time::{Duration, Instant}};
+
+const OLD: &str = "v0.17.6";
+const NEW: &str = "v0.18.0-test.2";
+
+/// The stand-in hub (this test binary, started by the shim `build` writes): `ok` answers, `die` ends at once; `busy` in the home is a running turn.
+#[test]
+fn stand_in_hub() {
+    let Ok(home) = std::env::var("BP_STAND_IN_HOME").map(PathBuf::from) else { return };
+    if fs::read_to_string(PathBuf::from(std::env::var("BP_STAND_IN_DIR").unwrap()).join("mode")).unwrap() == "die" { std::process::exit(101) }
+    let l = TcpListener::bind(("127.0.0.1", std::env::var("BP_STAND_IN_PORT").unwrap().parse::<u16>().unwrap())).unwrap();
+    for s in l.incoming() {
+        let Ok(mut s) = s else { continue }; let mut b = [0u8; 1024]; let n = s.read(&mut b).unwrap_or(0);
+        let body = if String::from_utf8_lossy(&b[..n]).starts_with("GET /dev/turns") { json!({"running": u8::from(home.join("busy").exists()), "background": 0}) } else { json!({"status": "ok", "degraded": []}) }.to_string();
+        let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+    }
+}
+
+struct Rig { t: PathBuf, home: PathBuf, prefix: PathBuf, kids: Vec<Child> }
+impl Drop for Rig {
+    fn drop(&mut self) {
+        let _ = self.cli(&["hub", "stop"]).status();
+        for k in &mut self.kids { let _ = k.kill(); let _ = k.wait(); }
+        let _ = fs::remove_dir_all(&self.t);
+    }
+}
+fn script(p: &Path, text: &str) { fs::write(p, text).unwrap(); fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap(); }
+fn build(t: &Path, port: u16, id: &str, mode: &str) {
+    let d = t.join("prefix/builds").join(id); fs::create_dir_all(&d).unwrap(); fs::write(d.join("mode"), mode).unwrap();
+    let q = |p: &Path| format!("'{}'", p.display());
+    script(&d.join("backplane-hub"), &format!("#!/bin/sh\nexec env BP_STAND_IN_HOME={} BP_STAND_IN_DIR={} BP_STAND_IN_PORT={port} {} stand_in_hub --exact --nocapture\n", q(&t.join("home")), q(&d), q(&std::env::current_exe().unwrap())));
+    script(&d.join("backplane-gpui"), &format!("#!/bin/sh\necho {id} >> {}\n", q(&t.join("opened"))));
+    fs::copy(env!("CARGO_BIN_EXE_backplane"), d.join("backplane")).unwrap();
+}
+/// 0.17.6 installed and proven, its guard running, with the person's data in the home; the new build laid out beside it as Setup does.
+fn rig(tag: &str, mode: &str) -> Rig {
+    let t = std::env::temp_dir().join(format!("bp-setup-note-{tag}-{}", std::process::id())); let (home, prefix) = (t.join("home"), t.join("prefix"));
+    fs::create_dir_all(&home).unwrap(); fs::write(home.join("events.jsonl"), "the person's threads\n").unwrap();
+    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    build(&t, port, OLD, "ok"); fs::write(prefix.join("CURRENT"), format!("{OLD}\n")).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_backplane"), prefix.join("backplane")).unwrap();
+    let mut r = Rig { t, home, prefix, kids: vec![] };
+    let g = r.cli(&["hub", "run", "--port", &port.to_string(), "--host", "127.0.0.1", "--builds", r.prefix.to_str().unwrap()]).spawn().unwrap(); r.kids.push(g);
+    r.proven(OLD);
+    build(&r.t, port, NEW, mode);
+    r
+}
+impl Rig {
+    fn cli(&self, a: &[&str]) -> Command {
+        let mut c = Command::new(self.prefix.join("backplane")); c.args(a);
+        if a.len() > 1 { c.arg("--home").arg(&self.home); }
+        c.env("HOME", &self.t).env("BACKPLANE_NO_SCOPE", "1").env("BACKPLANE_GUARD_PROBE", "1").env("BACKPLANE_GUARD_STABLE", "1").env("BACKPLANE_GUARD_PAUSE", "0").env("BACKPLANE_JANITOR", "0").env("PATH", "/usr/bin:/bin")
+            .env_remove("BACKPLANE_HOME").env_remove("DBUS_SESSION_BUS_ADDRESS").env_remove("XDG_RUNTIME_DIR").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        c
+    }
+    fn note(&self, home: bool) {
+        let d = self.prefix.join("app-update"); fs::create_dir_all(&d).unwrap();
+        for f in ["next", "manual"] { fs::write(d.join(f), format!("{NEW}\n")).unwrap(); }
+        if home { fs::write(d.join("start-home"), format!("{}\n", self.home.display())).unwrap(); }
+    }
+    fn noted(&self) -> bool { ["next", "manual", "start-home"].iter().any(|f| self.prefix.join("app-update").join(f).exists()) }
+    fn current(&self) -> String { fs::read_to_string(self.prefix.join("CURRENT")).unwrap().trim().into() }
+    fn status(&self) -> Value { fs::read_to_string(self.home.join("guard/status.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null) }
+    fn until(&self, what: &str, f: impl Fn(&Value) -> bool) {
+        let end = Instant::now() + Duration::from_secs(40);
+        while !f(&self.status()) { assert!(Instant::now() < end, "never {what}: {}", self.status()); std::thread::sleep(Duration::from_millis(30)); }
+    }
+    fn proven(&self, b: &str) { self.until(&format!("proven on {b}"), |s| s["build"] == b && s["state"] == "running" && s["stable"] == true) }
+    fn stop(&mut self) { assert!(self.cli(&["hub", "stop"]).status().unwrap().success()); for k in &mut self.kids { k.wait().unwrap(); } self.kids.clear(); }
+    fn went_back(&self) { self.until("back on the old build", |s| s["bad"] == json!([NEW])); self.proven(OLD); self.until("CURRENT stays", |_| self.current() == OLD && !self.noted()); }
+    fn moved(&self) { self.proven(NEW); self.until("CURRENT on the new build", |_| self.current() == NEW); assert!(!self.noted(), "the note is settled"); }
+    fn data_kept(&self) { assert_eq!(fs::read_to_string(self.home.join("events.jsonl")).unwrap(), "the person's threads\n"); }
+}
+
+#[test]
+fn a_running_guard_is_asked_and_waits_for_a_running_turn() {
+    let mut r = rig("ask", "ok"); r.note(false);
+    fs::write(r.home.join("busy"), "").unwrap();
+    let ask = r.cli(&["hub", "update", NEW, "--when-idle"]).spawn().unwrap(); r.kids.push(ask);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!((r.status()["build"].as_str(), r.current().as_str()), (Some(OLD), OLD), "a running turn is not cut");
+    fs::remove_file(r.home.join("busy")).unwrap();
+    r.moved(); r.data_kept();
+}
+#[test]
+fn a_build_that_does_not_start_goes_back_under_a_running_guard() {
+    let mut r = rig("ask-die", "die"); r.note(false);
+    let ask = r.cli(&["hub", "update", NEW, "--when-idle"]).spawn().unwrap(); r.kids.push(ask);
+    r.went_back(); r.data_kept();
+}
+#[test]
+fn with_nothing_running_the_start_menu_starts_the_new_build_s_trial_before_the_old_app() {
+    let mut r = rig("start", "ok"); r.stop(); r.note(true);
+    assert!(r.cli(&[]).status().unwrap().success());
+    assert_eq!(fs::read_to_string(r.t.join("opened")).unwrap().trim(), OLD, "the app opened is CURRENT's until the new build is proven");
+    r.moved(); r.data_kept();
+}
+#[test]
+fn with_nothing_running_a_build_that_does_not_start_goes_back() {
+    let mut r = rig("start-die", "die"); r.stop(); r.note(true);
+    assert!(r.cli(&[]).status().unwrap().success());
+    r.went_back(); r.data_kept();
+}
+#[test]
+fn without_a_note_or_with_another_install_s_home_no_guard_is_started() {
+    let mut r = rig("none", "ok"); r.stop();
+    assert!(r.cli(&[]).status().unwrap().success()); assert_eq!(r.status()["state"], "stopped", "an ordinary open leaves the hub to the app");
+    r.note(true); let l = r.home.join("guard/launch.json"); let mut v: Value = serde_json::from_str(&fs::read_to_string(&l).unwrap()).unwrap();
+    v["builds"] = json!(r.t); fs::write(&l, v.to_string()).unwrap();
+    assert!(r.cli(&[]).status().unwrap().success()); assert_eq!(r.status()["state"], "stopped"); assert_eq!(r.current(), OLD);
+}
+#[test]
+fn a_build_the_person_chose_is_not_moved_by_an_old_note() {
+    let mut r = rig("chosen", "ok"); r.note(true);
+    assert!(r.cli(&["hub", "use", OLD]).status().unwrap().success()); assert!(!r.noted());
+    r.stop(); assert!(r.cli(&["hub", "restart"]).status().unwrap().success()); r.proven(OLD); assert_eq!(r.current(), OLD);
+}
