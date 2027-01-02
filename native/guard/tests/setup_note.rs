@@ -21,16 +21,22 @@ fn stand_in_hub() {
     }
 }
 
+/// Held while a program file is written and while one is started: a child forked in between keeps the file open for writing, and it cannot run ("Text file busy").
+static FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn start(mut c: Command) -> Child { let _l = FILES.lock().unwrap_or_else(|e| e.into_inner()); c.spawn().unwrap() }
+fn ended(c: Command) -> bool { start(c).wait().unwrap().success() }
+
 struct Rig { t: PathBuf, home: PathBuf, prefix: PathBuf, kids: Vec<Child> }
 impl Drop for Rig {
     fn drop(&mut self) {
-        let _ = self.cli(&["hub", "stop"]).status();
+        let _ = start(self.cli(&["hub", "stop"])).wait();
         for k in &mut self.kids { let _ = k.kill(); let _ = k.wait(); }
         let _ = fs::remove_dir_all(&self.t);
     }
 }
 fn script(p: &Path, text: &str) { fs::write(p, text).unwrap(); fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap(); }
 fn build(t: &Path, port: u16, id: &str, mode: &str) {
+    let _l = FILES.lock().unwrap_or_else(|e| e.into_inner());
     let d = t.join("prefix/builds").join(id); fs::create_dir_all(&d).unwrap(); fs::write(d.join("mode"), mode).unwrap();
     let q = |p: &Path| format!("'{}'", p.display());
     script(&d.join("backplane-hub"), &format!("#!/bin/sh\nexec env BP_STAND_IN_HOME={} BP_STAND_IN_DIR={} BP_STAND_IN_PORT={port} {} stand_in_hub --exact --nocapture\n", q(&t.join("home")), q(&d), q(&std::env::current_exe().unwrap())));
@@ -43,9 +49,9 @@ fn rig(tag: &str, mode: &str) -> Rig {
     fs::create_dir_all(&home).unwrap(); fs::write(home.join("events.jsonl"), "the person's threads\n").unwrap();
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     build(&t, port, OLD, "ok"); fs::write(prefix.join("CURRENT"), format!("{OLD}\n")).unwrap();
-    fs::copy(env!("CARGO_BIN_EXE_backplane"), prefix.join("backplane")).unwrap();
+    { let _l = FILES.lock().unwrap_or_else(|e| e.into_inner()); fs::copy(env!("CARGO_BIN_EXE_backplane"), prefix.join("backplane")).unwrap(); }
     let mut r = Rig { t, home, prefix, kids: vec![] };
-    let g = r.cli(&["hub", "run", "--port", &port.to_string(), "--host", "127.0.0.1", "--builds", r.prefix.to_str().unwrap()]).spawn().unwrap(); r.kids.push(g);
+    let g = start(r.cli(&["hub", "run", "--port", &port.to_string(), "--host", "127.0.0.1", "--builds", r.prefix.to_str().unwrap()])); r.kids.push(g);
     r.proven(OLD);
     build(&r.t, port, NEW, mode);
     r
@@ -71,7 +77,7 @@ impl Rig {
         while !f(&self.status()) { assert!(Instant::now() < end, "never {what}: {}", self.status()); std::thread::sleep(Duration::from_millis(30)); }
     }
     fn proven(&self, b: &str) { self.until(&format!("proven on {b}"), |s| s["build"] == b && s["state"] == "running" && s["stable"] == true) }
-    fn stop(&mut self) { assert!(self.cli(&["hub", "stop"]).status().unwrap().success()); for k in &mut self.kids { k.wait().unwrap(); } self.kids.clear(); }
+    fn stop(&mut self) { assert!(ended(self.cli(&["hub", "stop"]))); for k in &mut self.kids { k.wait().unwrap(); } self.kids.clear(); }
     fn went_back(&self) { self.until("back on the old build", |s| s["bad"] == json!([NEW])); self.proven(OLD); self.until("CURRENT stays", |_| self.current() == OLD && !self.noted()); }
     fn moved(&self) { self.proven(NEW); self.until("CURRENT on the new build and the note settled", |_| self.current() == NEW && !self.noted()); }
     fn data_kept(&self) { assert_eq!(fs::read_to_string(self.home.join("events.jsonl")).unwrap(), "the person's threads\n"); }
@@ -81,7 +87,7 @@ impl Rig {
 fn a_running_guard_is_asked_and_waits_for_a_running_turn() {
     let mut r = rig("ask", "ok"); r.note(false);
     fs::write(r.home.join("mute"), "").unwrap();
-    let ask = r.cli(&["hub", "update", NEW, "--when-idle"]).spawn().unwrap(); r.kids.push(ask);
+    let ask = start(r.cli(&["hub", "update", NEW, "--when-idle"])); r.kids.push(ask);
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!((r.status()["build"].as_str(), r.current().as_str()), (Some(OLD), OLD), "a hub that does not say whether turns run is left alone");
     fs::write(r.home.join("busy"), "").unwrap(); fs::remove_file(r.home.join("mute")).unwrap();
@@ -95,32 +101,32 @@ fn a_running_guard_is_asked_and_waits_for_a_running_turn() {
 #[test]
 fn a_build_that_does_not_start_goes_back_under_a_running_guard() {
     let mut r = rig("ask-die", "die"); r.note(false);
-    let ask = r.cli(&["hub", "update", NEW, "--when-idle"]).spawn().unwrap(); r.kids.push(ask);
+    let ask = start(r.cli(&["hub", "update", NEW, "--when-idle"])); r.kids.push(ask);
     r.went_back(); r.data_kept();
 }
 #[test]
 fn with_nothing_running_the_start_menu_starts_the_new_build_s_trial_before_the_old_app() {
     let mut r = rig("start", "ok"); r.stop(); r.note(true);
-    assert!(r.cli(&[]).status().unwrap().success());
+    assert!(ended(r.cli(&[])));
     assert_eq!(fs::read_to_string(r.t.join("opened")).unwrap().trim(), OLD, "the app opened is CURRENT's until the new build is proven");
     r.moved(); r.data_kept();
 }
 #[test]
 fn with_nothing_running_a_build_that_does_not_start_goes_back() {
     let mut r = rig("start-die", "die"); r.stop(); r.note(true);
-    assert!(r.cli(&[]).status().unwrap().success());
+    assert!(ended(r.cli(&[])));
     r.went_back(); r.data_kept();
 }
 #[test]
 fn without_a_note_or_with_another_install_s_home_no_guard_is_started() {
     let mut r = rig("none", "ok"); r.stop();
-    assert!(r.cli(&[]).status().unwrap().success()); assert_eq!(r.status()["state"], "stopped", "an ordinary open leaves the hub to the app");
+    assert!(ended(r.cli(&[]))); assert_eq!(r.status()["state"], "stopped", "an ordinary open leaves the hub to the app");
     r.note(true); let l = r.home.join("guard/launch.json"); let v: Value = serde_json::from_str(&fs::read_to_string(&l).unwrap()).unwrap();
     let other = r.t.join("other"); fs::create_dir_all(&other).unwrap();
     // another install's builds; a home copied from `other`; a home that is gone
     for (k, p) in [("builds", &other), ("home", &other), ("home", &r.t.join("gone"))] {
         let mut v = v.clone(); v[k] = json!(p); fs::write(&l, v.to_string()).unwrap();
-        assert!(r.cli(&[]).status().unwrap().success()); std::thread::sleep(Duration::from_millis(500));
+        assert!(ended(r.cli(&[]))); std::thread::sleep(Duration::from_millis(500));
         assert_eq!(r.status()["state"], "stopped", "{k}"); assert!(!other.join("guard").exists() && !r.t.join("gone").exists(), "{k}"); assert_eq!(r.current(), OLD);
     }
     fs::write(&l, v.to_string()).unwrap();
@@ -128,7 +134,7 @@ fn without_a_note_or_with_another_install_s_home_no_guard_is_started() {
 #[test]
 fn a_later_setup_s_note_outlives_the_build_being_proven() {
     let mut r = rig("later", "ok"); r.note(false);
-    let ask = r.cli(&["hub", "update", NEW]).spawn().unwrap(); r.kids.push(ask);
+    let ask = start(r.cli(&["hub", "update", NEW])); r.kids.push(ask);
     r.until("trying the new build", |s| s["build"] == NEW);
     let d = r.prefix.join("app-update"); for f in ["next", "manual"] { fs::write(d.join(f), "v0.18.0-test.3\n").unwrap(); }
     r.proven(NEW); r.until("CURRENT on the new build", |_| r.current() == NEW); std::thread::sleep(Duration::from_secs(2));
@@ -140,7 +146,7 @@ fn a_trial_cut_by_a_stop_is_still_a_trial_at_the_next_start() {
         let mut r = rig(tag, mode); r.stop(); r.note(true);
         // what a guard stopped within the trial's minute leaves: its status names the new build, CURRENT the old one
         let mut s = r.status(); s["build"] = json!(NEW); fs::write(r.home.join("guard/status.json"), s.to_string()).unwrap();
-        assert!(r.cli(&[]).status().unwrap().success());
+        assert!(ended(r.cli(&[])));
         if mode == "ok" { r.moved() } else { r.went_back() }
         r.data_kept();
     }
@@ -148,6 +154,6 @@ fn a_trial_cut_by_a_stop_is_still_a_trial_at_the_next_start() {
 #[test]
 fn a_build_the_person_chose_is_not_moved_by_an_old_note() {
     let mut r = rig("chosen", "ok"); r.note(true);
-    assert!(r.cli(&["hub", "use", OLD]).status().unwrap().success()); assert!(!r.noted());
-    r.stop(); assert!(r.cli(&["hub", "restart"]).status().unwrap().success()); r.proven(OLD); assert_eq!(r.current(), OLD);
+    assert!(ended(r.cli(&["hub", "use", OLD]))); assert!(!r.noted());
+    r.stop(); assert!(ended(r.cli(&["hub", "restart"]))); r.proven(OLD); assert_eq!(r.current(), OLD);
 }
