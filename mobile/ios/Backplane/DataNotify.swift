@@ -459,7 +459,6 @@ struct DataNotifySection: View {
         let timeoutBinding = Binding<String>(
             get: { curTimeout },
             set: { v in
-                pickTick += 1
                 press(action: "setting", value: "notify.desk.timeout.s=\(v)")
             }
         )

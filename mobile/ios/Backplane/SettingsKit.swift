@@ -143,6 +143,7 @@ struct SettingsChoice<V: Hashable>: View {
         }
         .kitHaptic(.pick, trigger: value)
         .disabled(disabled)
+        .accessibilityElement(children: .contain)   // an identifier on the whole leaves the choices their own
     }
 
     private func pick(_ v: V) { if still { value = v } else { withAnimation(Kit.Motion.quick) { value = v } } }
