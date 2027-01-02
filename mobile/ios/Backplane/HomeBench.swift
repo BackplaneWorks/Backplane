@@ -81,8 +81,6 @@ struct HomeBench: View {
                 // what runs comes before what is done: with the requests it is what the person opens the app for
                 running(feed)
                 replies
-                Color.clear.frame(height: 0).listRowInsets(EdgeInsets()).listRowBackground(Color.clear).listRowSeparator(.hidden)
-                    .environment(\.defaultMinListRowHeight, 0).accessibilityHidden(true).id("bench.projects")
                 ForEach(feed.projects) { s in
                     BenchProjects(client: client, section: s, needs: feed.needs, selected: selected, door: door, parts: parts, stop: { stopping = $0 })
                 }
@@ -103,7 +101,11 @@ struct HomeBench: View {
                 guard !to.isEmpty else { return }
                 jump = ""
                 if to == "focus", !asks.isEmpty, !beside { asksShown = true; return }
-                withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Kit.Motion.move) { proxy.scrollTo(to == "projects" ? "bench.projects" : "bench.top", anchor: .top) }
+                withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Kit.Motion.move) {
+                    // (its head stays in view over the first project)
+                    if to == "projects", let first = feed.projects.first(where: { !$0.rows.isEmpty })?.rows.first { proxy.scrollTo(first.id, anchor: UnitPoint(x: 0, y: 0.12)) }
+                    else { proxy.scrollTo("bench.top", anchor: .top) }
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) { foot(asks) }
@@ -143,7 +145,9 @@ struct HomeBench: View {
         let all = feed.running, away = away, count = all.count + away.count, few = 3
         if count > 0 {
             Section {
-                ForEach(allRunning ? all : Array(all.prefix(few))) { thread($0, place: true) }
+                ForEach(allRunning ? all : Array(all.prefix(few))) { r in
+                    BenchThread(client: client, r: r, place: true, selected: selected, door: door, stop: { stopping = $0 }, told: true)
+                }
                 ForEach(allRunning ? away : Array(away.prefix(max(0, few - all.count)))) { BenchAway(client: client, a: $0).kitListRow() }
                 if !allRunning && count > few {
                     Button(Tr.gpui_mgmt_checks_more(n: count - few)) { withAnimation(UIAccessibility.isReduceMotionEnabled ? nil : Kit.Motion.move) { allRunning = true } }
@@ -315,10 +319,12 @@ private struct BenchProjects: View {
     }
     var body: some View {
         let cards = cards
-        // the head stands alone over no rows: a section folded away keeps its name and its chevron
-        Section { if cards.isEmpty { EmptyView() } } header: { head }
+        // a section folded away has no rows: it keeps its name and its chevron
+        if cards.isEmpty { Section { EmptyView() } header: { head } }
         ForEach(cards, id: \.first?.id) { rows in
-            Section { ForEach(rows) { BenchProject(client: client, r: $0, swarms: swarms($0), selected: selected, door: door, parts: parts, stop: stop) } }
+            Section {
+                ForEach(rows) { BenchProject(client: client, r: $0, swarms: swarms($0), selected: selected, door: door, parts: parts, stop: stop) }
+            } header: { if rows.first?.id == cards.first?.first?.id { head } }
         }
         if section.more > 0 && !section.toggle.isEmpty && !section.fold {
             Button(Tr.gpui_mgmt_checks_more(n: section.more)) { client.toggleSection(section.toggle) }.buttonStyle(.kitPlain).kitListRow()
@@ -457,11 +463,14 @@ private struct BenchThread: View {
     let stop: (DSecRow) -> Void
     /// Set for a project that waits: it has the project's long press, and its swipe resumes the project. A thread's would wake a thread.
     var projectMenu: ((DSecRow) -> AnyView)? = nil
+    /// The list's head already says "Running": the line has room for the project and what it does.
+    var told = false
     @Environment(\.openURL) private var openURL
 
     private var snoozed: Bool { !r.wake.isEmpty && r.key.isEmpty }
     private var status: KitStatus { snoozed || r.kind == "wait" || projectMenu != nil ? .waiting : r.pill.map { KitStatus(tone: $0.tone, failed: $0.label == "Failed") } ?? .idle }
     private var word: String {
+        if told { return "" }
         if snoozed { return Tr.t("Snoozed") }
         let wait = [r.waitTag, r.waitWhen].filter { !$0.isEmpty }.map { Tr.t($0) }.joined(separator: " · ")
         return !wait.isEmpty ? wait : r.pill.map { Tr.t($0.label) } ?? (r.status.isEmpty ? "" : Tr.t(r.status))
@@ -613,7 +622,7 @@ private struct BenchDeck: View {
         VStack(alignment: .leading, spacing: Kit.Space.small) {
             HStack(spacing: 0) {
                 Button(action: all) {
-                    Label { Text(narrow ? "\(asks.count)" : Tr.surface_needs_count(n: asks.count)) } icon: { Image(systemName: KitStatus.needs.symbol) }.font(Kit.TypeRole.section).foregroundStyle(Kit.bad)
+                    Label { Text(narrow ? "\(asks.count)" : Tr.surface_needs_count(n: asks.count)) } icon: { Image(systemName: KitStatus.needs.symbol) }.font(Kit.TypeRole.section).foregroundStyle(Kit.bad).dynamicTypeSize(...DynamicTypeSize.accessibility2)
                         .frame(maxWidth: .infinity, minHeight: Kit.touch, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(Tr.surface_needs_count(n: asks.count)).accessibilityIdentifier("surface.needs.all")
                 if asks.count > 1 && !line {
@@ -701,7 +710,13 @@ private struct BenchAnswers: View {
     }
     @ViewBuilder private var buttons: some View {
         if a.ask.oneTap { Button(Tr.t("Allow")) { send(true) }.buttonStyle(KitButton(kind: .filled, wide: true)).accessibilityIdentifier("surface.allow") }
+        // the filled one is always the first
+        if a.ask.oneTap { deny; review } else { review; deny }
+    }
+    @ViewBuilder private var deny: some View {
         if a.ask.approval { Button(Tr.t("Deny")) { send(false) }.buttonStyle(KitButton(kind: .tinted, wide: true)).accessibilityIdentifier("surface.deny") }
+    }
+    private var review: some View {
         Button(Tr.t(a.ask.wantsReply ? "Reply" : "Review"), action: open).buttonStyle(KitButton(kind: a.ask.oneTap ? .tinted : .filled, wide: true)).accessibilityIdentifier("surface.review")
     }
     private func send(_ allow: Bool) { Task { if await center.answer(a, allow: allow), allow { allowed += 1 } } }
@@ -750,7 +765,15 @@ struct HomeBenchDetail: View {
         let away = center.overview.working.filter { $0.hub != client.usingKey }
         ScrollView {
             LazyVStack(alignment: .leading, spacing: Kit.Space.medium) {
-                KitSectionHeader(title: asks.isEmpty ? Tr.t("All clear") : Tr.surface_needs_count(n: asks.count))
+                VStack(alignment: .leading, spacing: Kit.Space.small) {
+                    Text(asks.isEmpty ? (feed.running.isEmpty && away.isEmpty ? Tr.t("All clear") : Tr.k("surface.needs.none")) : Tr.surface_needs_count(n: asks.count))
+                        .font(Kit.TypeRole.screen).foregroundStyle(Kit.ink).accessibilityAddTraits(.isHeader)
+                    // at the top: under ten requests nobody finds them
+                    FlowRow(spacing: Kit.Space.small) {
+                        Button(action: newThread) { Label(Tr.t("New thread"), systemImage: "plus") }.buttonStyle(KitButton(kind: asks.isEmpty ? .filled : .tinted)).accessibilityIdentifier("duo.welcome.new")
+                        if let b = bub { Button(Tr.t("Talk to Bub")) { door.thread(b.thread) }.buttonStyle(.kitTinted).accessibilityIdentifier("duo.welcome.bub") }
+                    }
+                }
                 ForEach(asks) { BenchAskBody(client: client, ask: $0, door: door, lines: 4).kitCard() }
                 if !feed.running.isEmpty || !away.isEmpty {
                     KitSectionHeader(title: Tr.t("Running"), count: feed.running.count + away.count).padding(.top, Kit.Space.medium)
@@ -762,10 +785,6 @@ struct HomeBenchDetail: View {
                         }
                     }.kitCard(padding: 0)
                 }
-                FlowRow(spacing: Kit.Space.small) {
-                    Button(action: newThread) { Label(Tr.t("New thread"), systemImage: "plus") }.buttonStyle(KitButton(kind: asks.isEmpty ? .filled : .tinted)).accessibilityIdentifier("duo.welcome.new")
-                    if let b = bub { Button(Tr.t("Talk to Bub")) { door.thread(b.thread) }.buttonStyle(.kitTinted).accessibilityIdentifier("duo.welcome.bub") }
-                }.padding(.top, Kit.Space.medium)
             }.padding(Kit.Space.gutter)
         }
         .background(Kit.ground).accessibilityIdentifier("home.bench.detail")
