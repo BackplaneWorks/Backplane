@@ -172,12 +172,13 @@ internal fun sandboxFolds(rows: List<JSONObject>): SandboxFolds {
     return SandboxFolds(shown, projects, details)
 }
 
-/** The thread bar's shield: its shape and tint are the sandbox's state; a press opens the sheet. Nothing shows until the hub has answered. */
+/** The thread bar's shield: its shape and tint are the sandbox's state; a press opens the sheet. Nothing shows until the hub has answered, nor while
+ *  the state has nothing to say (no tone: the sandbox is off), so the title has the room; the thread's menu opens the sheet in every state ([opened]). */
 @Composable
-internal fun SandboxBadge(thread: String, status: String) {
+internal fun SandboxBadge(thread: String, status: String, opened: MutableState<Boolean>) {
     if (!DataClient.has("sandbox")) return
     var view by remember(thread) { mutableStateOf<JSONObject?>(null) }
-    var open by remember(thread) { mutableStateOf(false) }
+    var open by opened
     suspend fun load() {
         try {
             view = DataClient.call("sandbox.thread", JSONObject().put("thread", thread))
@@ -191,7 +192,7 @@ internal fun SandboxBadge(thread: String, status: String) {
     LaunchedEffect(thread, status, DataClient.conn, open) { load() }
     val v = view ?: return
     val label = v.optString("label")
-    IconButton(onClick = { open = true }, modifier = Modifier.testTag("thread.sandbox").semantics { contentDescription = "${Tr.t("Sandbox")}: $label" }) {
+    if (v.optString("tone") in setOf("ok", "warn", "bad")) IconButton(onClick = { open = true }, modifier = Modifier.testTag("thread.sandbox").semantics { contentDescription = "${Tr.t("Sandbox")}: $label" }) {
         Icon(sandboxGlyph(v.optString("icon")), null, tint = sandboxTone(v.optString("tone")))
     }
     if (open) SandboxSheet(v, { open = false }) { load() }

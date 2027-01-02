@@ -1120,6 +1120,7 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
         }
     }
     var usageOpen by remember(id) { mutableStateOf(false) }
+    val sandboxOpen = remember(id) { mutableStateOf(false) }
     thread?.let { t ->
         ThreadMenus(
             t,
@@ -1130,6 +1131,8 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             buy?.label?.let { it to startBuy },
             opened = { go(it) },
             onUsage = { usageOpen = true },
+            terminal = chatTerm?.let { c -> { c.open() } },
+            sandbox = if (DataClient.has("sandbox")) ({ sandboxOpen.value = true }) else null,
         )
         if (models) PickerSheet(t.id, DNewThreadChoice(), {}) { models = false }
     }
@@ -1329,10 +1332,10 @@ private fun ThreadBody(id: String, viewer: () -> Unit, hub: () -> Unit, go: (Str
             showDivider = chrome.showBarDivider,
             status = if (chrome.tightIme) null else thread?.let { t -> { ThreadHeadStatus(t, if (planActive && planMode != null) planPhaseLabel(planMode) else "", planTint, hub) } },
         ) {
-            // Buy it when there is something to buy; the thread's menu; the viewers in the corner (the person's order, 11-04)
-            ChatTermButton(chatTerm)
+            // Buy it when there is something to buy; the thread's menu; the viewers in the corner (the person's order, 11-04).
+            // The terminal is in the menu: five buttons left a title 14 letters.
             buy?.let { b -> IconButton(onClick = startBuy, enabled = !buying, modifier = Modifier.testTag("thread.buy")) { Icon(Icons.Default.ShoppingCart, Tr.t(b.label), tint = dcs.primary) } }
-            thread?.let { SandboxBadge(it.id, it.status) }
+            thread?.let { SandboxBadge(it.id, it.status, sandboxOpen) }
             if (thread != null && DataClient.has("actions")) IconButton(onClick = { menu = true }, modifier = Modifier.testTag("thread.more")) { Icon(Icons.Default.MoreVert, Msg.native_thread_menu, tint = dcs.onSurfaceVariant) }
             if (thread != null && DataClient.has("viewers")) IconButton(onClick = viewer, modifier = Modifier.testTag("thread.viewer")) { Icon(Icons.Default.Dashboard, Msg.thread_viewer, tint = dcs.onSurfaceVariant) }
         }
@@ -1777,7 +1780,8 @@ private fun DeleteMessageDialog(title: String, dismiss: () -> Unit, go: () -> Un
 @Composable
 private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (String) -> Unit = {}, reply: (DReplyRef) -> Unit = {}) {
     val rr = if (DataClient.has("reply")) ReplyDraft.of(e.id, e.kind, e.text, e.live) else null
-    val replyLink: @Composable () -> Unit = { rr?.let { DMono(Msg.reply_action, dfaint, 11, Modifier.clickable { reply(it) }.testTag("thread.entry.reply")) } }
+    val replyLink: @Composable () -> Unit = { rr?.let { Text(Msg.reply_action, Modifier.clip(dShape).clickable { reply(it) }.padding(horizontal = 4.dp, vertical = 3.dp).testTag("thread.entry.reply"), color = Kit.dim, fontFamily = BpUi, fontSize = 12.sp) } }
+    val stamp: @Composable () -> Unit = { Text(dStamp(e.at), color = Kit.dim, fontFamily = BpUi, fontSize = 12.sp) }
     // Delete message (feature `delete`): in the long-press menu of the person's and the agent's messages; the hub deletes it everywhere
     val canDel = DataClient.has("delete") && MessageDelete.of(e.id, e.kind, e.live, e.sending)
     var deleting by remember(e.id) { mutableStateOf(false) }
@@ -1794,7 +1798,7 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
             }
             // long-press: Reply, Copy, and Restore to before this when the hub has the snapshot before the turn this message started (asked first, with the snapshot's info)
             var menu by remember { mutableStateOf(false) }; var asking by remember { mutableStateOf(false) }
-            val press = if (e.restore != null || rr != null || canDel) Modifier.combinedClickable(onClick = {}, onLongClick = { menu = true }) else Modifier
+            val press = Modifier.combinedClickable(onClick = {}, onLongClickLabel = Msg.native_thread_menu, onLongClick = { menu = true })
             if (e.text.isNotEmpty()) Box(Modifier.clip(RoundedCornerShape(18.dp)).then(press).background(dcs.surfaceContainerHigh).padding(horizontal = 14.dp, vertical = 10.dp)) {
                 LinkText(e.text, tid, color = dcs.onSurface, size = 15, lineHeight = 21, mono = false, refs = e.refs, links = e.links)
                 DropdownMenu(menu, { menu = false }) {
@@ -1819,7 +1823,7 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
                     DMono(Msg.voice_cmd_undo, dcs.primary, modifier = Modifier.clickable { DataVoice.unsend() }.testTag("thread.entry.undo"))
                 }
                 if (e.sending) DMono(Msg.thread_sending, dfaint)
-                else if (!e.failed) { if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "thread.entry.copy", size = 12); replyLink(); DMono(dStamp(e.at), dfaint) }
+                else if (!e.failed) stamp() // Copy and Reply are on the bubble, held; a swipe replies too
             }
             // a line of their own: beside a dictated one's mark the second is cut off on a narrow phone. And apart: one of the two cannot be undone
             if (e.failed) Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -1842,7 +1846,7 @@ private fun EntryRow(tid: String, e: DEntry, reveal: (Int) -> Unit, goTo: (Strin
             if (!e.live) { var menu by remember { mutableStateOf(false) }
                 Row(Modifier.padding(top = 4.dp).combinedClickable(onClick = {}, onLongClick = { if (rr != null || canDel) menu = true }), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     // Copy the whole message (its Markdown, as the desktop's Copy), beside Reply
-                    DMono(dStamp(e.at), dfaint); replyLink(); if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "thread.entry.copy", size = 12)
+                    stamp(); replyLink(); if (e.text.isNotBlank()) CopyButton(e.text, word = true, tag = "thread.entry.copy", size = 12)
                     DropdownMenu(menu, { menu = false }) { ReplyMenuItems(e, rr, { menu = false }, reply, del) }
                 } }
         }

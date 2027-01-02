@@ -117,13 +117,17 @@ fun threadInspectActions(
     onUsage: (() -> Unit)? = null,
     hasThreadContext: Boolean = false,
     onContext: () -> Unit = {},
+    terminal: (() -> Unit)? = null,
+    sandbox: (() -> Unit)? = null,
 ): List<Pair<String, () -> Unit>> = buildList {
+    terminal?.let { add(Msg.palette_terminal to it) }
+    sandbox?.let { add(Msg.sandbox_title to it) }
     onUsage?.let { add(Msg.gpui_usage_sheet_title to it) }
     if (hasThreadContext) add("Context & Prompt" to onContext)
 }
 
 @Composable
-fun ThreadMenus(t: DThread, shown: Boolean, close: () -> Unit, deleted: () -> Unit = {}, search: (() -> Unit)? = null, buy: Pair<String, () -> Unit>? = null, opened: ((String) -> Unit)? = null, onUsage: (() -> Unit)? = null) {
+fun ThreadMenus(t: DThread, shown: Boolean, close: () -> Unit, deleted: () -> Unit = {}, search: (() -> Unit)? = null, buy: Pair<String, () -> Unit>? = null, opened: ((String) -> Unit)? = null, onUsage: (() -> Unit)? = null, terminal: (() -> Unit)? = null, sandbox: (() -> Unit)? = null) {
     var renaming by remember(t.id) { mutableStateOf(false) }
     var deleting by remember(t.id) { mutableStateOf(false) }
     var contextOpen by remember(t.id) { mutableStateOf(false) }
@@ -131,6 +135,8 @@ fun ThreadMenus(t: DThread, shown: Boolean, close: () -> Unit, deleted: () -> Un
         onUsage = onUsage,
         hasThreadContext = DataClient.has("threadContext"),
         onContext = { contextOpen = true },
+        terminal = terminal,
+        sandbox = sandbox,
     )
     if (shown) ActionSheet(t.title, inspectActions + threadActions(t, { renaming = true }, { deleting = true }, search, buy, opened?.let { o -> { DataClient.forkThread(t.id, o); Unit } },
         opened?.let { o -> { DataClient.backToOriginal(t.id) { o(t.forkOf) }; Unit } }), close)
