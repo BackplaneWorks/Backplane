@@ -1485,6 +1485,14 @@ fn tag_of(id: &str) -> String {
 /// Remembers where a tab is drawn, for a drop between two.
 fn spot(app: &Backplane, id: &str) -> AnyElement { let (at, id) = (app.screens.shell.tab_at.clone(), id.to_string()); canvas(move |b, _, _| { at.borrow_mut().insert(id, R::new(f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height))); }, |_, _, _, _| {}).absolute().inset_0().into_any_element() }
 
+/// At this width the thread's header row has room for its title (ui.rs).
+pub fn title_in_head(w: f32) -> bool { w >= 460. * crate::scale::s() }
+/// The open thread's title for the free end of its panel's strip, where the header row under it is too narrow to say it. Not where the tab
+/// already names what is open (a project, a room).
+fn title_beside(app: &Backplane, w: f32) -> Option<String> {
+    if title_in_head(w) || app.project_page.is_some() || !app.data["bot"].is_null() { return None }
+    Some(crate::string(&app.data["thread"], "title")).filter(|t| !t.is_empty())
+}
 /// A group's row of tabs. Every tab (including Board, Schematic, 3D, Files, Diff, Review, Browser) is independent:
 /// click selects it, drag moves/splits/floats it anywhere, double-click maximizes it, middle-click or × closes it.
 fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)], name: &SharedString, gone: Option<&str>, cx: &mut Context<Backplane>) -> AnyElement {
@@ -1520,7 +1528,8 @@ fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)],
     if g.upright { return row.child(div().flex_1()).into_any_element() }
     if let Some(tr) = tabs_row { row = row.child(tr); }
     // empty strip space drags the whole group (the thread's own title lives in its header row below, never here where it looks like a second tab)
-    row = row.child(div().flex_1().min_w(px(8.)).h_full());
+    let titled = (g.on == "thread" && !g.folded).then(|| title_beside(app, g.body.w)).flatten(); // i18n-ok: an id
+    row = row.child(div().flex_1().min_w(px(8.)).h_full().overflow_hidden().flex().items_center().children(titled.map(|t| with_rect(div().id("shell-strip-title"), || "shell:strip-title".into()).min_w_0().pl(px(8.)).text_size(tpx(12.)).text_color(l.c("dim")).tooltip(crate::keys::tip_raw(&t, "", l.light)).child(one_line(t)))));
     let (a, b) = (g.on.clone(), g.on.clone()); let stop = |_: &MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
     if can_fold { let to = !g.folded; row = row.child(mini(l, format!("fold:{}", g.on), if g.folded { "chevron-up" } else { "chevron-down" }, if g.folded { "Unfold" } else { "Fold to its tabs" }, name).on_mouse_down(MouseButton::Left, stop).on_click(cx.listener(move |this, _, _, cx| { change(this, |d, _, _, _| d.fold(&a, to)); if to { tell_open(this, "", cx); } cx.notify(); }))); } // i18n-ok: drawn through trs
     if !g.folded { row = row.child(mini(l, format!("fill:{}", g.on), if filled { "minimize" } else { "maximize" }, if filled { "Back among the other panels" } else { "Fill the window" }, name).when(filled, |d| d.visible()).on_mouse_down(MouseButton::Left, stop).on_click(cx.listener(move |this, _, _, cx| { change(this, |d, _, _, _| d.fill(&b)); cx.notify(); }))); } // i18n-ok: drawn through trs
