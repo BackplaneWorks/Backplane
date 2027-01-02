@@ -1,17 +1,15 @@
-//! One-click Cloud Hub: the "Creating Cloud Hub" step of the Enterprise onboarding and the single progress object every client draws.
-//!
-//! The person signs in, and when their organization has no Cloud Hub of theirs this computer makes one (`POST /v1/vms`, assigned to
-//! the signed-in person, since only the assigned person may open its tunnel), then the existing connect (wake → bridge → escrow pairing)
-//! runs. Every client (GPUI, the web, iOS, Android) draws the same five steps from `cloudProgress` in the `enterprise` info:
+//! Cloud Hub progress is null until the person starts creation or connects a hub.
+//! Sign-in and the permission to create a hub are independent of progress.
+//! The wire step numbers stay compatible with the original five stages.
 //!
 //! ```text
-//! cloudProgress: {phase: "signing_in"|"creating"|"booting"|"pairing"|"ready"|"failed",
-//!                 step: 0..=4, failedStep?: 0..=4, vmId, vmName, startedMs, elapsedMs, error, action, actionValue}
+//! cloudProgress: {phase: "creating"|"booting"|"pairing"|"ready"|"failed",
+//!                 step: 1..=4, failedStep?: 1..=4, vmId, vmName, startedMs, elapsedMs, error, action, actionValue}
 //! ```
 //!
 //! `phase` is derived here from what the hub already knows (signed in, the person's VMs, the bridge's status, a create in flight); no
 //! client decides anything. `action`/`actionValue` is the one button that moves on or recovers (`enterprise-vm-create`,
-//! `enterprise-vm-connect`, `enterprise-login`). `elapsedMs` counts from the first step of this attempt, for the 60-second target.
+//! `enterprise-vm-connect`). `elapsedMs` counts from the first step of this attempt, for the 60-second target.
 //! No token, code or secret is ever placed in it.
 use serde_json::{json, Value};
 
@@ -79,10 +77,6 @@ pub fn adopt_on_conflict<'a>(tried: &str, me: &str, listed: &[Vm<'a>]) -> Option
 #[derive(Clone, Debug, Default)]
 pub struct Facts<'a> {
     pub signed_in: bool,
-    /// a browser sign-in is open
-    pub login_open: bool,
-    /// the sign-in failed, in plain words
-    pub login_error: &'a str,
     /// the VMs `/v1/vms` listed for this credential (an admin's list has other people's too)
     pub vms: Vec<Vm<'a>>,
     /// `/v1/me`'s `userId`
@@ -117,10 +111,7 @@ fn out(phase: &str, failed_step: Option<usize>, vm: Option<&Vm>, f: &Facts, erro
 
 /// The one progress object for every client (see the module's comment).
 pub fn progress(f: &Facts) -> Value {
-    if !f.signed_in {
-        if !f.login_error.is_empty() { return out("failed", Some(0), None, f, f.login_error, "enterprise-login", "") }
-        return out("signing_in", None, None, f, "", if f.login_open { "" } else { "enterprise-login" }, "");
-    }
+    if !f.signed_in { return Value::Null }
     // the VM to show: the one a bridge runs for, else the first running cloud hub, else the first cloud hub
     let clouds: Vec<&Vm> = f.vms.iter().filter(|v| v.live_cloud() && v.of(f.me)).collect();
     let bridged = f.bridge.and_then(|(id, _, _)| clouds.iter().copied().find(|v| v.id == id));
@@ -128,11 +119,9 @@ pub fn progress(f: &Facts) -> Value {
     let Some(vm) = vm else {
         if f.creating { return out("creating", None, None, f, "", "", "") }
         if !f.create_error.is_empty() { return out("failed", Some(1), None, f, f.create_error, if f.may_create { "enterprise-vm-create" } else { "" }, "") }
-        if !f.may_create {
-            return out("failed", Some(1), None, f, "Your organization lets only its admins create Cloud Hubs. Ask an admin to create one for you; it then shows here.", "", "");
-        }
-        return out("creating", None, None, f, "", "enterprise-vm-create", "");
+        return Value::Null;
     };
+    if bridged.is_none() && f.started_ms == 0 { return Value::Null }
     match f.bridge.filter(|(id, _, _)| *id == vm.id) {
         Some((_, _, err)) if !err.is_empty() => {
             // the step it failed at: before the VM ran it was booting, after it pairing
@@ -156,19 +145,20 @@ mod tests {
     fn signed() -> Facts<'static> { Facts { signed_in: true, may_create: true, me: ME, started_ms: 1_000, now_ms: 31_000, ..Default::default() } }
 
     #[test]
-    fn signing_in_then_create_then_boot_pair_ready() {
-        let out_ = progress(&Facts { started_ms: 1_000, now_ms: 2_000, ..Default::default() });
-        assert_eq!((out_["phase"].as_str(), out_["step"].as_u64(), out_["action"].as_str()), (Some("signing_in"), Some(0), Some("enterprise-login")));
-        let open = progress(&Facts { login_open: true, ..Default::default() });
-        assert_eq!(open["action"], "", "a sign-in in progress offers no second button");
+    fn signing_in_alone_never_starts_cloud_setup() {
+        assert!(progress(&Facts::default()).is_null());
+        for may_create in [false, true] {
+            let account = Facts { may_create, started_ms: 0, ..signed() };
+            assert!(progress(&account).is_null());
+            assert!(progress(&Facts { vms: vec![vm("vm-1", "stopped", "offline")], ..account }).is_null());
+        }
+    }
 
-        let f = signed();
-        let p = progress(&f);
-        assert_eq!((p["phase"].as_str(), p["step"].as_u64(), p["action"].as_str()), (Some("creating"), Some(1), Some("enterprise-vm-create")));
-        assert_eq!(p["elapsedMs"], 30_000);
-
+    #[test]
+    fn explicit_create_then_boot_pair_ready() {
         let p = progress(&Facts { creating: true, ..signed() });
         assert_eq!((p["phase"].as_str(), p["action"].as_str()), (Some("creating"), Some("")));
+        assert_eq!(p["elapsedMs"], 30_000);
 
         let vms = vec![vm("vm-1", "stopped", "offline")];
         let p = progress(&Facts { vms: vms.clone(), ..signed() });

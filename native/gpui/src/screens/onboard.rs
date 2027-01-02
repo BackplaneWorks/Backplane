@@ -142,15 +142,13 @@ pub fn open_once(step: &str, url: &str) -> Option<String> {
     (step == "setup" && super::enterprise::is_safe_auth_url(url)).then(|| url.to_string())
 }
 
-/// Resolves the live 5-phase Cloud Hub onboarding stepper for `enterprise_form`, either from
-/// `ef["cloud_progress"]` or synthesized from `ef["mode"]` (`waiting` → `signing_in`, `provisioning` → `creating`).
+/// Show progress for Cloud Hub operations independently of browser sign-in.
 pub fn onboard_cloud_progress(ef: &Value) -> Option<super::enterprise::CloudProgressView> {
     let raw = if ef["cloudProgress"].is_object() { &ef["cloudProgress"] } else { &ef["cloud_progress"] };
     if let Some(cp) = super::enterprise::cloud_progress_view(raw) {
         return Some(cp);
     }
     let phase = match ef["mode"].as_str().unwrap_or("") {
-        "waiting" => "signing_in",
         "creating" => "creating",
         "booting" | "provisioning" => "booting",
         "pairing" => "pairing",
@@ -343,9 +341,6 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
 
         match ef_mode.as_str() {
             "waiting" => {
-                if let Some(cp) = onboard_cloud_progress(ef) {
-                    body = body.child(cloud_stepper(light, &cp));
-                }
                 let url = string(ef, "open_url");
                 body = body.child(div().w_full().flex().flex_col().gap_2().pt_2()
                     .child(action_btn(cx, light, "setup-ef-open", trs("Open sign-in page"), "open-url".into(), url, true, true))

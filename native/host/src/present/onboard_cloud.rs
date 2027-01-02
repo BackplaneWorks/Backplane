@@ -211,10 +211,10 @@ fn classify_error(raw: &str) -> (&'static str, String, String) {
 /// the same press as Settings → Machines) unless the uberbot already lives there. Never automatic: moving the home is the person's
 /// choice (docs/remote-architecture.md 9.7).
 fn cloud_fields(f: &Facts, hub: &Value, form: &mut Value) {
+    form["can_create_hub"] = json!(hub["canCreateHub"] == true);
     let cp = &hub["cloudProgress"];
     if !cp.is_object() { return }
     form["cloud_progress"] = cp.clone();
-    form["can_create_hub"] = json!(hub["canCreateHub"] == true);
     let vm = s(cp, "vmId");
     if s(cp, "phase") != "ready" || vm.is_empty() { return }
     let link = f.st.settings.get(&format!("enterprise.vm.peer.{vm}")).map(String::as_str).unwrap_or("");
@@ -284,7 +284,6 @@ pub fn form(f: &Facts, session: &Value) -> Value {
                 "mode": "waiting",
                 "open_url": pending,
             });
-            cloud_fields(f, &hub, &mut enterprise_form);
         } else if in_enterprise_form {
             title = "Sign in to Enterprise".into();
             body = "Opens your browser.".into();
