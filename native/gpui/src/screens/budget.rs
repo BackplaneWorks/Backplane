@@ -53,9 +53,9 @@ pub fn view_for(cx: &mut Context<Backplane>, light: bool, v: &Value, kind: &'sta
             .text_size(crate::scale::tpx(12.))
             .cursor_pointer();
         let btn = if primary {
-            btn.bg(c("accent")).text_color(c("on-accent")).hover(|s| s.opacity(0.9))
+            super::kit::call(light, btn)
         } else {
-            btn.border_1().border_color(c("line")).text_color(c("text")).hover(|s| s.bg(c("raise")))
+            super::kit::plain(light, btn)
         };
         acts = acts.child(btn.child(trs(&label)).on_click(cx.listener(move |this, _, _, cx| {
             this.go(&action, value.clone(), cx);
