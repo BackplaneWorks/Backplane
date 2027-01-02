@@ -4804,6 +4804,13 @@ android.hub.order.line.placed	Ordered: your order is in production.	注文済み
 android.hub.order.line.shipped	Shipped.	発送済み。	Enviado.
 android.hub.order.line.tracking	Shipped. Tracking: {tracking}	発送済み。追跡番号: {tracking}	Enviado. Seguimiento: {tracking}
 android.hub.order.line.delivered	Delivered.	配達済み。	Entregado.
+android.hub.order.line.waiting	Waiting for approval. An approver in your organization needs to approve this order before you can pay.	承認待ちです。支払う前に、組織の承認者がこの注文を承認する必要があります。	Esperando aprobación. Un aprobador de tu organización debe aprobar este pedido antes de que puedas pagar.
+android.hub.order.line.orgcancelled	Enterprise cancelled this order.	Enterpriseがこの注文をキャンセルしました。	Enterprise canceló este pedido.
+android.hub.order.line.orgdeclined	Enterprise declined this order.	Enterpriseがこの注文を却下しました。	Enterprise rechazó este pedido.
+android.hub.order.line.orgoffline	Enterprise is unavailable. Backplane will retry the order update.	Enterpriseに接続できません。注文の更新はBackplaneが再試行します。	Enterprise no está disponible. Backplane volverá a intentar actualizar el pedido.
+android.hub.order.line.orgsignin	Sign in to the original Enterprise account to sync this order.	この注文を同期するには、元のEnterpriseアカウントにサインインしてください。	Inicia sesión en la cuenta de Enterprise original para sincronizar este pedido.
+android.hub.order.line.cancelling	Cancellation pending. Checkout is closed until Enterprise replies.	キャンセル処理待ちです。Enterpriseから応答があるまで支払いはできません。	Cancelación pendiente. El pago está cerrado hasta que Enterprise responda.
+android.hub.order.line.notcancelled	Enterprise did not cancel this order. Check its status in Orders.	Enterpriseはこの注文をキャンセルしませんでした。「注文」で状態を確認してください。	Enterprise no canceló este pedido. Comprueba su estado en Pedidos.
 android.hub.order.customs.ddp	Includes import VAT and duties: nothing to pay on delivery.	輸入VATと関税を含みます。配達時の支払いはありません。	Incluye IVA de importación y aranceles: nada que pagar en la entrega.
 android.hub.order.customs	Excludes customs: the courier will contact you to pay any duties and taxes before delivery.	関税を含みません。配達前に配送業者から関税や税金の支払いについて連絡があります。	Excluye aduanas: el transportista te contactará para pagar aranceles e impuestos antes de la entrega.
 android.hub.order.buynow.total	Buy now · {total}	今すぐ購入 · {total}	Comprar ahora · {total}
