@@ -49,8 +49,12 @@ struct EnterpriseAccountView: View {
             Button { browser("") } label: { Text(Tr.k("mobile.enterprise.sso")).frame(maxWidth: .infinity) }
                 .buttonStyle(DButton(primary: true)).disabled(urlEmpty).accessibilityIdentifier("enterprise.signin.sso")
         }
-        Button(streamed(Tr.k(tokenShown ? "mobile.enterprise.token.hide" : "mobile.enterprise.token.use"))) { tokenShown.toggle() }
-            .dui(13).foregroundStyle(BackplaneDesign.accent).frame(minHeight: 44).contentShape(Rectangle()).buttonStyle(.plain).accessibilityIdentifier("enterprise.token.toggle")
+        Button { tokenShown.toggle() } label: {
+            Text(streamed(Tr.k(tokenShown ? "mobile.enterprise.token.hide" : "mobile.enterprise.token.use")))
+                .dui(13).foregroundStyle(BackplaneDesign.accent)
+                .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityIdentifier("enterprise.token.toggle")
         if tokenShown {
             SecureField(Tr.t("Enter your account token"), text: $token, prompt: Text(verbatim: "bpe_u_…")).dmono(13).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .padding(.horizontal, 10).frame(minHeight: 44).dbox().accessibilityIdentifier("enterprise.token")
