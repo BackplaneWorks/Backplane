@@ -46,6 +46,32 @@ pub fn state_label(state: &str) -> &'static str {
     }
 }
 
+/// Human-readable status combining the ledger `state` with `buyItStatus` when present.
+/// An approved Buy it order enters `ordered` while still unpaid (`buyItStatus == "quoted"`),
+/// and a refunded Buy it order maps to `cancelled` (`buyItStatus == "refunded"`).
+pub fn state_label_for(state: &str, buy_it_status: Option<&str>) -> &'static str {
+    match (state, buy_it_status) {
+        ("ordered", Some("quoted")) => "Approved, waiting for payment",
+        ("cancelled", Some("refunded")) => "Refunded",
+        _ => state_label(state),
+    }
+}
+
+/// Who an order is currently waiting on, so a multi-step approval never looks stuck.
+pub fn waiting_for(order: &Value) -> Option<(&'static str, &'static str)> {
+    let state = order["state"].as_str().unwrap_or("");
+    let buy_it = order["buyItStatus"].as_str();
+    let approved = order["approvedBy"].as_str().is_some_and(|s| !s.is_empty());
+    let has_req = order["approvalRequestId"].as_str().is_some_and(|s| !s.is_empty());
+    match (state, buy_it) {
+        ("ordered", Some("quoted")) => Some(("payment", "Approved, waiting for payment")),
+        ("pending_approval", _) if approved => Some(("requester", "Approved, waiting for requester to confirm")),
+        ("pending_approval", _) if has_req => Some(("approver", "Waiting for an approver")),
+        ("pending_approval", _) => Some(("approver", "Waiting for approval request")),
+        _ => None,
+    }
+}
+
 pub fn approval_state(order: &Value) -> &'static str {
     if order["state"].as_str() == Some("pending_approval")
         || order["approvalRequired"].as_bool().unwrap_or(false)
@@ -69,14 +95,19 @@ fn portal_url(base: &str) -> String { if base.is_empty() { String::new() } else 
 
 fn enrich_order(mut order: Value, base_url: &str, waiting: Option<bool>) -> Value {
     if let Some(obj) = order.as_object_mut() {
-                let st = obj.get("state").and_then(Value::as_str).unwrap_or("").to_string();
+        let st = obj.get("state").and_then(Value::as_str).unwrap_or("").to_string();
+        let buy_it = obj.get("buyItStatus").and_then(Value::as_str).map(str::to_string);
         let url = portal_url(base_url);
         if !url.is_empty() {
             obj.insert("portalUrl".into(), json!(url));
         }
-        obj.insert("stateLabel".into(), json!(state_label(&st)));
-        let app_st = approval_state(&Value::Object(obj.clone()));
-        obj.insert("approvalState".into(), json!(app_st));
+        obj.insert("stateLabel".into(), json!(state_label_for(&st, buy_it.as_deref())));
+        let snapshot = Value::Object(obj.clone());
+        obj.insert("approvalState".into(), json!(approval_state(&snapshot)));
+        if let Some((who, label)) = waiting_for(&snapshot) {
+            obj.insert("waitingOn".into(), json!(who));
+            obj.insert("waitingLabel".into(), json!(label));
+        }
         if let Some(w) = waiting {
             obj.insert("waiting".into(), json!(w));
         }
@@ -465,6 +496,49 @@ mod tests {
         );
         assert!(list_path(&json!({"status": "bogus"})).is_err());
         assert!(list_path(&json!({"q": "bad\nline"})).is_err());
+    }
+
+    #[test]
+    fn state_label_and_waiting_on_distinguish_buy_it_and_approval_steps() {
+        let unpaid = enrich_order(
+            json!({"id": "o1", "state": "ordered", "buyItStatus": "quoted", "approvedBy": "u1"}),
+            "https://enterprise.example",
+            None,
+        );
+        assert_eq!(unpaid["stateLabel"], "Approved, waiting for payment");
+        assert_eq!(unpaid["waitingOn"], "payment");
+        assert_eq!(unpaid["waitingLabel"], "Approved, waiting for payment");
+
+        let paid = enrich_order(
+            json!({"id": "o2", "state": "ordered", "buyItStatus": "paid", "approvedBy": "u1"}),
+            "https://enterprise.example",
+            None,
+        );
+        assert_eq!(paid["stateLabel"], "Ordered");
+        assert!(paid.get("waitingOn").is_none());
+
+        let refunded = enrich_order(
+            json!({"id": "o3", "state": "cancelled", "buyItStatus": "refunded"}),
+            "https://enterprise.example",
+            None,
+        );
+        assert_eq!(refunded["stateLabel"], "Refunded");
+
+        let waiting_requester = enrich_order(
+            json!({"id": "o4", "state": "pending_approval", "approvedBy": "u-admin"}),
+            "https://enterprise.example",
+            None,
+        );
+        assert_eq!(waiting_requester["waitingOn"], "requester");
+        assert_eq!(waiting_requester["waitingLabel"], "Approved, waiting for requester to confirm");
+
+        let waiting_approver = enrich_order(
+            json!({"id": "o5", "state": "pending_approval", "approvalRequestId": "req-1"}),
+            "https://enterprise.example",
+            None,
+        );
+        assert_eq!(waiting_approver["waitingOn"], "approver");
+        assert_eq!(waiting_approver["waitingLabel"], "Waiting for an approver");
     }
 
     #[tokio::test]
