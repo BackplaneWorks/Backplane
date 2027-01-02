@@ -2592,6 +2592,8 @@ struct DataThreadView: View {
     /// The sheet behind the line over the composer, and the part it opens at.
     @State private var tray: ConversationActivity.Kind?
     @State private var fullDraft = false
+    /// The draft no longer fits the row it is written in: the field says so.
+    @State private var draftIsLong = false
     @State private var rowField = ComposerKeep()
     @State private var modelSheet = false
     @State private var modelPlace = ModelPlace() // the composer's model on this page, where the picker stands on a large screen
@@ -3485,9 +3487,6 @@ struct DataThreadView: View {
         .chatSurface(Kit.ground))
     }
 
-    /// The draft no longer fits the row it is written in.
-    private var draftIsLong: Bool { text.utf16.count > (typing || dense ? 90 : 220) || text.filter { $0 == "\n" }.count >= (typing || dense ? 2 : 5) }
-
     private var fullDraftPage: some View {
         ConversationFullDraft(title: thread?.title.isEmpty == false ? thread!.title : Tr.t("Message"), canSend: !draftBlank && uploading.isEmpty && photoPress == nil,
                               field: draftField(.expanded), send: { send() })
@@ -3499,7 +3498,8 @@ struct DataThreadView: View {
     }
 
     private func draftField(_ mode: ComposerSizing.Mode) -> AnyView {
-        AnyView(UIKitField(text: text, placeholder: draftPlaceholder, editable: true,
+        let inRow = mode != .expanded
+        return AnyView(UIKitField(text: text, placeholder: draftPlaceholder, editable: true,
                    onChange: { text = $0; client.setDraft(id, $0) },
                    onSend: { if mode == .expanded { fullDraft = false }; send() }, onPasteImages: { imgs in preparePhotos(imgs.count) { imgs.compactMap { $0.pngData() ?? $0.jpegData(compressionQuality: 0.95) } } },
                    font: UIFont.preferredFont(forTextStyle: .body), caret: caret, refs: client.has("skillrefs") ? refKnown : [:], dismissHints: {
@@ -3507,8 +3507,11 @@ struct DataThreadView: View {
                        guard !hintsDismissed, currentMenu != nil || mentionSelection.flatMap({ MentionToken.at(text, $0) }) != nil else { return false }
                        hintsDismissed = true
                        return true
-                   }, onSelection: { mentionSelection = $0 }, commandKeyPress: commandKeyPress, onTab: { takeSuggestion() }, mode: mode)
-            .accessibilityLabel(streamed(draftPlaceholder)))
+                   }, onSelection: { mentionSelection = $0 }, commandKeyPress: commandKeyPress, onTab: { takeSuggestion() }, mode: mode,
+                   reach: inRow ? UIKitField.reach : 0, onOverflow: inRow ? { draftIsLong = $0 } : nil)
+            .accessibilityLabel(streamed(draftPlaceholder))
+            .padding(.vertical, inRow ? UIKitField.reach : 0)
+            .background { if inRow { Color.clear.contentShape(Rectangle()).onTapGesture { ComposerHandle.view?.becomeFirstResponder() }.accessibilityHidden(true) } })
     }
 
     /// What goes with the message, and what there is to say about it: in the field, over the words. nil when there is nothing.

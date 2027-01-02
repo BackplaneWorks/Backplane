@@ -12,10 +12,10 @@ struct ConversationDock: View {
     let plus: AnyView
     var model: AnyView?
     let field: AnyView
-    /// The field is 44 pt by itself and takes every press in it (UIKitField); one that is not gets its room here.
+    /// The field is 44 pt with its own room and takes every press in it (the thread's draftField); one that is not gets its room here.
     var fills = false
     let buttons: AnyView
-    /// The draft is long enough to be read in full: opens it over the whole screen.
+    /// The draft does not fit the field: opens it over the whole screen.
     var expand: (() -> Void)?
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
@@ -42,7 +42,9 @@ struct ConversationDock: View {
     private func expandButton(_ act: @escaping () -> Void) -> some View {
         Button(action: act) {
             Image(systemName: "arrow.up.left.and.arrow.down.right").font(.system(size: 12, weight: .semibold)).foregroundStyle(Kit.secondary)
-                .frame(width: 28, height: 28).background(Kit.card, in: Circle()).dTapSquare(28)
+                .frame(width: 28, height: 28).background(Kit.card, in: Circle())
+                // 44 pt to press, downwards only: over the dock is the activity line's
+                .frame(width: 44, height: 44, alignment: .top).contentShape(Rectangle()).padding(.horizontal, -8)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Tr.t("Full screen")).accessibilityIdentifier("data.composer.expand")

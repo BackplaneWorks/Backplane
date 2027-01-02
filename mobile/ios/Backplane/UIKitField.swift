@@ -29,6 +29,15 @@ final class ComposerUITextView: UITextView {
     var wholeHeight: CGFloat = 0
     var measuredWidth: CGFloat = 0
     private var shownHeight: CGFloat = 0
+    /// The text no longer fits the field (or fits again): told once per change, after the layout pass.
+    var onOverflow: ((Bool) -> Void)?
+    private var overflows: Bool?
+    /// What a press takes over and under the field (the composer's own room there): the accessibility frame counts it.
+    var reach: CGFloat = 0
+    override var accessibilityFrame: CGRect {
+        get { reach > 0 && window != nil ? UIAccessibility.convertToScreenCoordinates(bounds.insetBy(dx: 0, dy: -reach), in: self) : super.accessibilityFrame }
+        set { super.accessibilityFrame = newValue }
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -39,6 +48,10 @@ final class ComposerUITextView: UITextView {
         }
         let scrolls = wantsScrollEnabled || (bounds.height > 1 && wholeHeight > bounds.height + 1)
         guard bounds.width > 1 else { return }
+        if overflows != scrolls {
+            overflows = scrolls
+            DispatchQueue.main.async { [weak self] in self?.onOverflow?(scrolls) }
+        }
         let lower = bounds.height < shownHeight - 1
         shownHeight = bounds.height
         if isScrollEnabled != scrolls { isScrollEnabled = scrolls } else if !lower { return }
@@ -152,7 +165,12 @@ struct UIKitField: UIViewRepresentable {
     var onTab: (() -> Bool)? = nil // Tab with no list over the box: whether it did something (the predicted prompt)
 
     var mode: ComposerSizing.Mode = .regular
-    private static let over: CGFloat = 11
+    /// Room over and under the field where a press is a press of it: the composer gives it, outside the text, so a text that scrolls shows whole lines only.
+    var reach: CGFloat = 0
+    var onOverflow: ((Bool) -> Void)? = nil
+    private static let over: CGFloat = 2
+    /// With it one line is 44 pt high.
+    static let reach: CGFloat = 9
 
     func makeUIView(context: Context) -> UITextView {
         let v = ComposerUITextView()
@@ -165,7 +183,6 @@ struct UIKitField: UIViewRepresentable {
         v.adjustsFontForContentSizeCategory = true
         v.backgroundColor = .clear
         // 4 + 2 at each side: room for a pill's edge, and the caret before it, at a line's start (the composer's own padding is 2 less for it)
-        // Over and under the words: the field itself is 44 pt with one line, so a press anywhere in it is a press of it
         v.textContainerInset = UIEdgeInsets(top: Self.over, left: 4, bottom: Self.over, right: 4)
         v.textContainer.lineFragmentPadding = 2
         v.isScrollEnabled = false
@@ -192,6 +209,7 @@ struct UIKitField: UIViewRepresentable {
             label.leadingAnchor.constraint(equalTo: v.leadingAnchor, constant: 6), label.topAnchor.constraint(equalTo: v.topAnchor, constant: Self.over),
             label.trailingAnchor.constraint(lessThanOrEqualTo: v.frameLayoutGuide.trailingAnchor, constant: -6),
         ])
+        v.reach = reach; v.onOverflow = onOverflow
         ComposerHandle.view = v
         return v
     }
@@ -203,6 +221,8 @@ struct UIKitField: UIViewRepresentable {
         (v as? ComposerUITextView)?.dismissHints = dismissHints
         (v as? ComposerUITextView)?.onSend = onSend
         (v as? ComposerUITextView)?.onPasteImages = onPasteImages
+        (v as? ComposerUITextView)?.reach = reach
+        (v as? ComposerUITextView)?.onOverflow = onOverflow
         if let label = v.viewWithTag(77) as? UILabel, label.text != placeholder { label.text = placeholder }   // a language change
         // The model's text differs from the view's only when something other than the person's typing changed it (Send cleared
         // it, a restore, another device): a composition in progress is ended first, the selection is kept (clamped), and the
