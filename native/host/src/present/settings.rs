@@ -34,7 +34,7 @@ const AKA: &[(&str, &[&str])] = &[
     ("voice", &["Ring", "Ring & recordings", "Pebble", "Dictation", "Microphone", "Mic", "Audio", "Speech", "Transcribe"]),
     ("machines", &["Devices", "Web UI", "Phone", "Pair a phone", "QR code", "Browser access", "Paired devices", "Shared files", "Web address", "Proxy", "LAN", "Network", "Tailscale", "Home"]),
     ("editors", &["CAD", "Hardware", "KiCad", "FreeCAD", "SolidCraft", "Mech", "3D", "Viewer", "PCB", "Schematic", "Board", "EDA"]),
-    ("labs", &["KiCad Code Mode", "Backplane-eCAD", "eCAD", "Blood", "Experimental", "Beta", "Scripts"]),
+    ("labs", &["KiCad Code Mode", "Backplane-eCAD", "eCAD", "Blood", "Experimental", "Beta", "Scripts", "Bloodroute", "Autorouter", "Router"]),
     ("about", &["About and updates", "Updates", "Version", "Licences", "Privacy", "Telemetry", "Anonymous usage", "Setup", "Developer", "Import from 0.14", "First run", "Network", "Tailscale", "Proxy", "VPN", "Offline", "Firewall"]),
 ];
 fn aka(id: &str) -> String { AKA.iter().find(|(p, _)| *p == id).map_or(String::new(), |(_, a)| a.join("\n")) }
@@ -1218,6 +1218,13 @@ pub fn install_row(session: &Value, info: &Value, pkg: Option<&crate::files::kic
     })
 }
 
+/// Settings > Labs: the second router's switch (kicad/bloodroute.rs), with where its setup stands, or why it cannot run here.
+fn bloodroute_row(st: &State, info: &Value) -> Value {
+    use crate::files::kicad::bloodroute as br;
+    let v = br::view(std::path::Path::new(info["home"].as_str().unwrap_or("")), set(st, br::SETTING, "off") == "on", info);
+    let mut r = row(br::LABEL, v["note"].as_str().unwrap_or(""), if v["supported"] == true { chips(&["off", "on"], onoff(v["on"] == true), br::SETTING) } else { vec![] });
+    r["beta"] = json!(true); r
+}
 /// Settings > Labs' experimental opt-in row for Backplane-eCAD (18.0+) beside regular Backplane KiCad (17.x):
 /// - When on Backplane-eCAD and a regular install is on disk: shows `"Go back to <version>"` (`kicad.engine=legacy`).
 /// - When on regular KiCad and Backplane-eCAD is already on disk: shows `"Use Backplane-eCAD"` (`kicad.engine=auto`), even when `offer_blood` is false.
@@ -2141,6 +2148,7 @@ fn rows_of_inner(st: &State, session: &Value, info: &Value, p: &str, need_select
             };
             r["beta"] = json!(true);
             rows.push(r);
+            rows.push(bloodroute_row(st, info));
             let home = info["home"].as_str().unwrap_or("");
             let legacy_ver = Some(home).filter(|h| !h.is_empty()).and_then(|h| crate::files::kicad::install::legacy_on_disk(std::path::Path::new(h)));
             let blood_ver = Some(home).filter(|h| !h.is_empty()).and_then(|h| crate::files::kicad::install::blood_on_disk(std::path::Path::new(h)));
@@ -2710,7 +2718,7 @@ mod tests {
             ("notify.system", "the notification settings (push/page.rs)"), ("notify.desk.timeout.s", "the notification settings (push/page.rs)"),
             ("lan.listen", "Machines, while this computer has a local network (`device-lan-on`)"), ("machine.stays_on", "Machines, Always on (net/alwayson/rows.rs)"),
             ("blender.runtime", "Editors, when there is a Blender to choose (`blender-select`)"), ("kicad.engine", "Editors, when both KiCads are installed (kicad/install.rs)"),
-            ("labs.kicad_code", "Labs, on a machine with the sandbox for it"), ("update.silent.peers", "the fleet's update settings (update/fleet.rs)"),
+            ("labs.kicad_code", "Labs, on a machine with the sandbox for it"), ("labs.bloodroute", "Labs, on a system it can be built on"), ("update.silent.peers", "the fleet's update settings (update/fleet.rs)"),
         ];
         let lost: Vec<&str> = reg::SPECS.iter().map(|s| s.key).filter(|k| !seen.contains(k) && !ELSEWHERE.iter().any(|(e, _)| e == k)).collect();
         assert!(lost.is_empty(), "in the registry and on no page: {lost:?}");
@@ -3087,6 +3095,21 @@ mod tests {
         for (n, _) in NOT_KEPT { assert!(seen.contains_key(*n) && !kept(n), "{n}: no longer read, or kept: take it off the list"); }
     }
     /// What is stored shows on the page: each setting alone, drawn from the lean copy, reads as it does from the whole state, and not as on a fresh hub.
+    /// The desktop draws this row as it comes: a Beta switch with Off chosen until the person turns it on, then where its setup stands.
+    #[test] fn labs_has_bloodroute_and_it_is_off() {
+        use crate::files::kicad::bloodroute as br;
+        let at = |s: &State, info: &Value| {
+            let all = view(s, &json!({"drafts": {"@settings.page": "labs"}}), info)["rows"].as_array().unwrap().clone();
+            let mut r = all.into_iter().filter(|r| r["label"] == br::LABEL).collect::<Vec<_>>(); assert_eq!(r.len(), 1); r.remove(0)
+        };
+        let on = |r: &Value| r["buttons"].as_array().unwrap().iter().filter(|b| b["on"] == true).map(|b| b["label"].as_str().unwrap().to_lowercase()).collect::<Vec<_>>();
+        let off = at(&st(&[]), &json!({}));
+        assert_eq!(off["beta"], true);
+        if !br::supported() { assert!(off["note"] == br::UNSUPPORTED && off["buttons"].as_array().unwrap().is_empty()); return }
+        assert!(off["note"] == br::ABOUT && on(&off) == ["off"], "{off}");
+        let failed = at(&st(&[(br::SETTING, "on")]), &json!({"bloodroute": r#"{"state":"failed","note":"It needs Clang."}"#}));
+        assert!(on(&failed) == ["on"] && failed["note"].as_str().unwrap().contains("It needs Clang."), "{failed}");
+    }
     #[test] fn the_voice_page_and_solidcrafts_folder_show_what_is_stored() {
         let rows = |lean: bool, page: &str, kv: &[(&str, &str)]| { let mut s = State::new(); s.lean = lean; for (k, v) in kv { s.apply(&json!({"$": "SettingSet", "key": k, "value": v, "at": 1})); } page_rows(&s, page, json!({})) };
         const ON: (&str, &str) = ("voice.always", "on"); // (what is under it shows only then)

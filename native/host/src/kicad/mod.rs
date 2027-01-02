@@ -18,6 +18,7 @@ pub mod remote;
 pub mod remote_embed;
 pub mod ipc;
 pub(crate) mod blood;
+pub mod bloodroute;
 mod blood_events;
 #[path = "review.rs"] pub(crate) mod review_focus;
 pub mod kedit;

@@ -371,6 +371,7 @@ async fn run(a: Args) -> Result<()> {
         guard::Step::Late(l) => (None, Some(l)),
     };
     hub.register_rpc(std::sync::Arc::new(agents::blender::runtime::Rpc));
+    { let h = hub.clone(); tokio::spawn(async move { files::kicad::bloodroute::start(&h).await }); } // Labs: Bloodroute, built when its switch is on and this version has another pin
     fab::start(&hub); // fab profiles: fab.profile
     if let Some(ag) = &agents { agents_up(&hub, ag) }
     startup::mark("agents started");
