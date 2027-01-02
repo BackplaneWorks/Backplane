@@ -2772,7 +2772,7 @@ final class DataClient {
         let ds = (mode.lowercased() == "compact") ? HomePreviewFixtures.compact : HomePreviewFixtures.stress300
         fixtureActive = true
         fixtureDataset = ds
-        links = ["backplane://127.0.0.1:0?t=fixture"]
+        links = ["backplane://127.0.0.1:0?t=fixture", "backplane://10.0.0.2:3799?t=fixture2"]
         pairingUnavailable = false
         needsRepair = false
         conn = .online

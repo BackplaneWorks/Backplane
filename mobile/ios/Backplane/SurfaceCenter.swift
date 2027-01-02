@@ -146,7 +146,65 @@ final class SurfaceCenter {
         glance.projects = ds.projects.prefix(4).map { p in
             Glance.Pulse(id: p.id, title: p.title, running: 2, asks: p.waiting)
         }
-        let o = Overview(hubs: [HubGlance(key: hubKey, name: hubName, glance: glance, live: true)])
+
+        // Second paired live hub ("Lab Bench"): 1 one-tap request + 2 running agents so multi-hub UI is exercised.
+        let streamerMode = (ProcessInfo.processInfo.environment["BACKPLANE_FIXTURE_STREAMER"] ?? "").lowercased()
+        if streamerMode == "1" || streamerMode == "all" || streamerMode == "hub1" {
+            glance.streamer = true
+        }
+        let labAskTitle = "Verify 48V bus pre-charge relay timing and inrush current waveform"
+        let labRun1Title = "Capture 100 ms PSU inrush trace across cold-start power cycle"
+        let labRun2Title = "Run -10C to +70C thermal chamber drift sweep on ADC reference"
+        var labGlance = Glance()
+        labGlance.at = nowSec
+        labGlance.running = 2
+        labGlance.pending = 1
+        labGlance.name = "Lab Bench"
+        labGlance.streamer = (streamerMode == "1" || streamerMode == "all" || streamerMode == "hub2")
+        labGlance.asks = [
+            Glance.Ask(
+                id: "ask-hub2-1",
+                thread: "t-lab-ask-1",
+                title: labAskTitle,
+                project: "Bench Test Rig",
+                kind: "approval",
+                tool: "Bash",
+                text: "Run 48V pre-charge scope capture script on lab bench PSU",
+                risk: "low",
+                quick: "python3 bench/precharge_capture.py --vbus 48",
+                at: nowSec - 180,
+                projectId: "p-lab-rig"
+            ),
+        ]
+        labGlance.threads = [
+            Glance.Row(
+                thread: "t-lab-run-1",
+                title: labRun1Title,
+                project: "Bench Test Rig",
+                state: "running",
+                doing: "Capturing 100 ms inrush trace on channel 2",
+                startedAt: nowSec - 360,
+                at: nowSec - 45,
+                asks: 0,
+                projectId: "p-lab-rig"
+            ),
+            Glance.Row(
+                thread: "t-lab-run-2",
+                title: labRun2Title,
+                project: "Bench Test Rig",
+                state: "running",
+                doing: "Sweeping thermal chamber 25C to 70C",
+                startedAt: nowSec - 900,
+                at: nowSec - 90,
+                asks: 0,
+                projectId: "p-lab-rig"
+            ),
+        ]
+
+        let o = Overview(hubs: [
+            HubGlance(key: hubKey, name: hubName, glance: glance, live: true),
+            HubGlance(key: "10.0.0.2:3799", name: "Lab Bench", glance: labGlance, live: true),
+        ])
         fixtureActive = true
         whole = o
         overview = o
