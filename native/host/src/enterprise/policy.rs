@@ -2063,6 +2063,7 @@ impl PolicyState {
             | "kicad_select"
             | "kicad_bring_back"
             | "kicad_sim"
+            | "bloodroute"
             | "kicad_export10"
             | "altium_write"
             | "plan_propose"

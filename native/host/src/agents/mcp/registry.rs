@@ -1,6 +1,6 @@
 //! Test the union of built-ins. No single thread can list all of these at
 //! once (private coordinator, front office, room member, buy thread, etc.).
-use super::{kicad_code, pilot, tscircuit_def, ToolSet, IMPLEMENTED};
+use super::{bloodroute, kicad_code, pilot, tscircuit_def, ToolSet, IMPLEMENTED};
 use crate::{
     agents::{blender, discovery, sexcrandr, solidcad, wake},
     bots::{focus_tools, ledger, mail, recall, swarm, tools},
@@ -83,6 +83,7 @@ pub(crate) fn builtin_names() -> BTreeSet<String> {
         files::kicad::ksim_tool::def(),
         pilot::definition(),
         kicad_code::definition(),
+        bloodroute::definition(),
     ]);
     discovery::add(&mut defs); // also adds harness_guide
 
