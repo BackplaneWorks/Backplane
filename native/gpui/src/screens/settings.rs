@@ -2295,7 +2295,11 @@ pub fn device_rows(l: &crate::local::Local) -> Vec<Row> {
     let mut rows = vec![
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Appearance", "", vec![]),
         /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Language", "", crate::i18n::CHOICES.iter().map(|(k, key)| b(&crate::i18n::t(key), "lang", k, l.lang == *k)).collect()),
-        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Theme", "", theme::list().iter().filter(|(k, _)| !matches!(k.as_str(), "cockpit" | "contrast")).map(|(k, lab)| b(lab, "theme", k, l.theme == *k)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Theme", "", theme::list().iter().map(|(k, lab)| b(lab, "theme", k, l.theme == *k)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Accent", "", l.accents().into_iter().map(|(id, lab, on)| b(lab, "accent", id, on)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("App icon", "Dock and title-bar icon. Auto uses the accented Studio icon in Studio mode.", crate::appicon::ICONS.iter().map(|(id, lab)| b(lab, "app-icon", id, l.app_icon == *id)).collect()),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Editor interface", "Studio puts KiCad's canvas inside Backplane's own menus, tools and panels. Classic keeps KiCad's own window parts.", vec![b("Classic", "editor-shell", "off", !l.editor_shell), b("Studio", "editor-shell", "on", l.editor_shell)]),
+        /* i18n-ok: drawn through trs by row_el, nav_title or the title */ r("Splash screen", "When Backplane starts in Studio", vec![b("On", "splash", "on", l.splash), b("Off", "splash", "off", !l.splash)]),
         Row {fields:vec![editor_field(l)], ..r("Open in Editor", &editor_note, editors)}, // i18n-ok: stable row name translated by row_el
         // the text size: a slider (its stops are the setting's steps) and Reset beside it
         Row { raw: serde_json::json!({"slider": {"name": "text", "min": lo::TEXT_PCT.0, "max": lo::TEXT_PCT.1, "step": lo::TEXT_PCT.2, "value": l.text_pct}}),
@@ -2432,7 +2436,7 @@ mod tests {    use super::*;
         let pages = ["appearance", "notifications", "privacy", "@keys"];
         let on: Vec<Row> = pages.iter().flat_map(|p| device_section(p, &rows)).collect();
         let names: Vec<String> = on.iter().flat_map(|r| r.buttons.iter().filter_map(|b| b.action.strip_prefix("local:").map(str::to_string)).chain(slider_of(&r.raw).map(|s| s.name))).collect();
-        let mut expected_names = vec!["lang", "theme", "editor", "viewer-bg", "viewer-bg-color", "viewer-bg-shade", "text-reset", "font", "sidebar-width", "sidebar-open", "default-view", "notifications", "streamer", "streamer-share", "streamer-apps", "shortcut", "shortcuts-reset", "text"];
+        let mut expected_names = vec!["lang", "theme", "accent", "app-icon", "editor-shell", "splash", "editor", "viewer-bg", "viewer-bg-color", "viewer-bg-shade", "text-reset", "font", "sidebar-width", "sidebar-open", "default-view", "notifications", "streamer", "streamer-share", "streamer-apps", "shortcut", "shortcuts-reset", "text"];
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         expected_names.push("solid-renderer");
         for n in expected_names {
@@ -2440,7 +2444,7 @@ mod tests {    use super::*;
         }
         let controls = |r: &&Row| !r.buttons.is_empty() || slider_of(&r.raw).is_some();
         assert_eq!(on.iter().filter(controls).count(), rows.iter().filter(controls).count(), "every row with a control is on a page, once");
-        let mut expected_appearance = vec!["Language", "Theme", "Open in Editor", "Text size", "Font", "3D viewer background", "Custom background colour"];
+        let mut expected_appearance = vec!["Language", "Theme", "Accent", "App icon", "Editor interface", "Splash screen", "Open in Editor", "Text size", "Font", "3D viewer background", "Custom background colour"];
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         expected_appearance.push("3D renderer");
         expected_appearance.extend(["Sidebar width", "Sidebar", "Opens on"]);

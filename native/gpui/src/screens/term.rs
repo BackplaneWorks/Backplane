@@ -101,6 +101,8 @@ pub struct Term {
     signin_conns: HashMap<String, SigninConn>,
     signin_pending: HashMap<u64, String>,
     pub open: bool,
+    /// Where the editor interface has it docked (screens/shell.rs), in the window; None: it floats.
+    pub place: Option<(f32, f32, f32, f32)>,
     /// The thread whose shell is on show ("" before the first).
     pub key: String,
     screens: HashMap<String, Screen>,
@@ -205,7 +207,8 @@ fn remote_state(state: &str) -> String {
         _ => format!("{} · {}", trs("Disconnected"), state_word(state)),
     }
 }
-fn panel_bounds(remote: bool, v: Size<Pixels>, left: f32) -> (f32,f32,f32,f32) {
+fn panel_bounds(remote: bool, v: Size<Pixels>, left: f32, place: Option<(f32, f32, f32, f32)>) -> (f32,f32,f32,f32) {
+    if let (false, Some(p)) = (remote, place) { return p }
     if remote { (0., 0., f32::from(v.width), f32::from(v.height)) }
     else { panel_in(f32::from(v.width), f32::from(v.height), left, super::viewer::RAIL_W) }
 }
@@ -313,8 +316,9 @@ impl Term {
     fn reached(&self, on_home: Option<&str>) -> bool { self.remote.is_some() && self.remote_via.as_deref() == on_home }
     pub fn new(focus: FocusHandle) -> Term { Term { focus: Some(focus), ..Term::new_detached() } }
     pub fn new_detached() -> Term {
-        Term { remote: None, remote_via: None, remote_name: String::new(), remote_ready: false, remote_status: String::new(), remote_tag: MACHINE_TAG, pending: HashMap::new(), signin_conns: HashMap::new(), signin_pending: HashMap::new(), open: false, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, wheel: Wheel::default(), tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
+        Term { remote: None, remote_via: None, remote_name: String::new(), remote_ready: false, remote_status: String::new(), remote_tag: MACHINE_TAG, pending: HashMap::new(), signin_conns: HashMap::new(), signin_pending: HashMap::new(), open: false, place: None, key: String::new(), screens: HashMap::new(), focus: None, size: (100, 24), cell: (8., LINE_PX), grid: Rc::new(Cell::new(Bounds::default())), sel: None, dragging: false, unit: Unit::Cell, origin: None, wheel: Wheel::default(), tick: 0, script: None, focus_card: None, card_focused: None, focus_panel: false, prefill: None }
     }
+    pub fn is_remote(&self) -> bool { self.remote.is_some() }
     pub fn focused(&self, window: &Window) -> bool { self.focus.as_ref().is_some_and(|f| f.is_focused(window)) }
     pub fn take_keys(&self, window: &mut Window) { if let Some(f) = &self.focus { f.focus(window) } }
     pub fn vt(&self) -> Option<&Vt> { self.screens.get(&self.key).map(|s| &s.vt) }
@@ -594,11 +598,26 @@ impl Backplane {
         if let Some(home) = t.card(&t.key).map(|c| c.home).filter(|h| h.0 > 0) { let key = t.key.clone(); self.term_rpc("term.resize", json!({"thread": key, "cols": home.0, "rows": home.1})); }
         self.want_focus = true; self.ui_epoch += 1; self.kicad_return(cx); cx.notify(); true
     }
+    /// Its panel came on show or went behind another (screens/shell.rs): the shell with it, the keyboard where it is.
+    pub(crate) fn term_quiet(&mut self, on: bool, cx: &mut Context<Self>) {
+        if !on { self.screens.term.open = false; self.screens.term.dragging = false; return }
+        let key = self.term_chat(); if key.is_empty() { return }
+        let t = &mut self.screens.term; t.open = true; t.key = key.clone(); t.sel = None; t.wheel = Wheel::default();
+        let fresh = t.ensure(&key); let (c, r) = t.size;
+        self.term_rpc("term.open", json!({"thread": key, "cols": c, "rows": r}));
+        if fresh { self.term_rpc("term.snap", json!({"key": key})); }
+        cx.notify();
+    }
     fn term_act(&mut self, what: Toggle, window: &mut Window, cx: &mut Context<Self>) {
         match what { Toggle::Show => self.term_show(window, cx), Toggle::Focus => { self.screens.term.take_keys(window); cx.notify(); } Toggle::Hide => { self.term_hide(cx); } }
     }
     /// Ctrl+J, a backtick, the rail's Terminal button.
     pub(crate) fn term_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screens.shell.on && self.screens.shell.page_up && self.screens.term.remote.is_none() {
+            let focused = self.screens.term.open && self.screens.term.focused(window);
+            if crate::screens::shell::terminal(self, focused, cx) { self.term_show(window, cx); } else { self.kicad_return(cx); }
+            return
+        }
         let t = &self.screens.term; let what = toggle(t.open, t.focused(window)); self.term_act(what, window, cx);
     }
     /// Shift+Esc.
@@ -753,7 +772,7 @@ impl Backplane {
         let cw = window.text_system().advance(font, px(FONT_PX), 'm').map(|s| f32::from(s.width)).unwrap_or(FONT_PX * 0.6).max(1.);
         let v = window.viewport_size();
         let left = if self.screens.side_shown { self.local.sidebar_px as f32 } else { super::viewer::STRIP_W };
-        let (_, _, w, h) = panel_bounds(self.screens.term.remote.is_some(), v, left); // the box `view` draws
+        let (_, _, w, h) = panel_bounds(self.screens.term.remote.is_some(), v, left, self.screens.term.place); // the box `view` draws
         // subtract 2 px for the panel's 1 px border on each side so the last column never clips at the inner edge
         let (c, r) = grid_size(w - 2. * PAD - 2., h - HEAD * crate::scale::s() - 2. * PAD - 2., cw, LINE_PX);
         self.screens.term.cell = (cw, LINE_PX);
@@ -1131,7 +1150,7 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
     if !t.open { return None }
     let c = |n: &str| theme::color(light, n);
     let v = window.viewport_size();
-    let (x, y, w, h) = panel_bounds(t.remote.is_some(), v, left);
+    let (x, y, w, h) = panel_bounds(t.remote.is_some(), v, left, t.place);
     let (cw, lh) = t.cell;
     let focused = t.focused(window);
     let focus = t.focus.clone()?; let grid = t.grid.clone();
@@ -1215,6 +1234,77 @@ pub fn view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &c
                 .on_click(cx.listener(|this, _, _, cx| { this.term_hide(cx); }))))
         .child(div().flex_1().min_h_0().p(px(PAD)).child(body))
         .into_any_element())
+}
+
+/// Interactive terminal rendered full-bleed inside a right-docked side viewer pane (sharing the exact same `Term` session state).
+pub fn docked_view(cx: &mut Context<Backplane>, window: &mut Window, light: bool, l: &crate::local::Local, title: &str, t: &Term) -> AnyElement {
+    let c = |n: &str| theme::color(light, n);
+    let (cw, lh) = t.cell;
+    let focused = t.focused(window);
+    let Some(focus) = t.focus.clone() else { return div().size_full().into_any_element() };
+    let grid = t.grid.clone();
+    let (lines, cursor, rows_on, hist, scroll, sel, name) = match t.vt() {
+        Some(vt) => (vt.lines(t.wheel.scroll), vt.cursor(), vt.rows(), vt.history(), t.wheel.scroll.min(vt.history()), t.sel, vt.title().to_string()),
+        None => (vec![], vt::VCur { x: 0, y: 0, visible: false }, 0, 0, 0, None, String::new()),
+    };
+    let fg = |x: u32| rgb(x);
+    let mut body = div().relative().font(crate::art::mono_font()).text_size(px(FONT_PX)).line_height(px(lh)).text_color(fg(vt::DEFAULT_FG)).whitespace_nowrap().overflow_hidden().size_full();
+    body = body.child(canvas(move |b, _, _| grid.set(b), |_, _, _, _| {}).absolute().size_full());
+    if let Some(s) = sel {
+        let ((r0, c0), (r1, c1)) = s.span(); let top = hist - scroll;
+        for r in r0.max(top)..=r1.min(top + rows_on.saturating_sub(1)) {
+            if r1 < top { break }
+            let (from, to) = (if r == r0 { c0 } else { 0 }, if r == r1 { c1 + 1 } else { t.size.0 as usize });
+            body = body.child(div().absolute().left(px(from as f32 * cw)).top(px((r - top) as f32 * lh)).w(px((to.saturating_sub(from)) as f32 * cw)).h(px(lh)).bg(rgba(0x5b8cff55)));
+        }
+    }
+    for (i, line) in lines.iter().enumerate() {
+        let mut row = div().absolute().left_0().top(px(i as f32 * lh)).h(px(lh)).flex();
+        for r in shown_runs(&line.runs).iter() {
+            row = row.child(div().text_color(fg(r.fg)).when(r.bg != vt::DEFAULT_BG, |d| d.bg(fg(r.bg))).when(r.bold, |d| d.font_weight(FontWeight::BOLD)).when(r.underline, |d| d.underline()).child(r.text.clone()));
+        }
+        body = body.child(row);
+    }
+    if cursor.visible && scroll == 0 && rows_on > 0 {
+        let cur = div().absolute().left(px(cursor.x as f32 * cw)).top(px(cursor.y as f32 * lh)).w(px(cw)).h(px(lh));
+        body = body.child(if focused { cur.bg(rgba(0xd9dce4aa)) } else { cur.border_1().border_color(rgb(vt::DEFAULT_FG)) });
+    }
+    let hint = tf("gpui.c.term.hint", &[("hide", crate::keys::hint(l, "term").into()), ("copy", crate::keys::show("secondary-shift-c", crate::keys::mac()).into()), ("paste", crate::keys::show("secondary-shift-v", crate::keys::mac()).into())]);
+    let card = t.screens.get(&t.key).map(|s| s.title.clone()).filter(|x| !x.is_empty());
+    /* i18n-ok: names around a translated word */ let label = if !name.is_empty() { name } else if let Some(ct) = card { format!("{} · {ct}", trs("Terminal")) } else if title.is_empty() { trs("Terminal") } else { format!("{} · {title}", trs("Terminal")) };
+    /* i18n-ok: a translated count */ let label = if scroll > 0 { format!("{label} · {}", tf("gpui.c.term.back", &[("n", scroll.into())])) } else { label };
+    div().id("docked-terminal").size_full().flex().flex_col()
+        .bg(rgb(vt::DEFAULT_BG)).border_t_1().border_color(if focused { c("accent") } else { c("line") })
+        .track_focus(&focus).key_context("Terminal")
+        .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.term_key(e, cx)))
+        .on_action(cx.listener(|this, _: &Copy, _, cx| this.term_copy(cx)))
+        .on_action(cx.listener(|this, _: &Paste, _, cx| this.term_paste(cx)))
+        .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| this.term_wheel(e, cx)))
+        .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| {
+            let t = &mut this.screens.term; t.take_keys(window);
+            match t.cell_at(e.position) { Some(p) => t.press(p, e.click_count, e.modifiers.shift), None => t.sel = None }
+            cx.stop_propagation(); cx.notify();
+        }))
+        .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+            let t = &mut this.screens.term; if !t.dragging { return }
+            if let Some(p) = t.cell_at(e.position) { if t.drag(p) { cx.notify(); } }
+        }))
+        .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.term_released(cx)))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.term_released(cx)))
+        .on_mouse_down(MouseButton::Middle, cx.listener(|this, _: &MouseDownEvent, window, cx| {
+            #[cfg(target_os = "linux")]
+            { cx.stop_propagation(); this.screens.term.take_keys(window); if let Some(text) = cx.read_from_primary().and_then(|c| c.text()) { this.term_paste_text(&text, cx); } }
+            #[cfg(not(target_os = "linux"))]
+            let _ = (this, window, cx);
+        }))
+        .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, cx| { cx.stop_propagation(); this.term_menu(e.position, cx); }))
+        .child(div().h(crate::scale::tpx(HEAD)).flex_shrink_0().px_3().flex().items_center().gap_3().border_b_1().border_color(rgb(0x2a2f3a)).text_size(crate::scale::tpx(11.))
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(rgb(vt::DEFAULT_FG)).child(label))
+            .child(div().min_w_0().overflow_hidden().text_ellipsis().text_color(rgb(0x8a90a0)).whitespace_nowrap().child(hint))
+            .child(div().id("docked-term-copy").cursor_pointer().px_1().text_color(rgb(0x8a90a0)).hover(|s| s.text_color(rgb(vt::DEFAULT_FG))).child(trs("Copy"))
+                .on_click(cx.listener(|this, _, _, cx| this.term_copy(cx)))))
+        .child(div().flex_1().min_h_0().p(px(PAD)).child(body))
+        .into_any_element()
 }
 
 #[cfg(test)]

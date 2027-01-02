@@ -21,10 +21,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(any(windows, target_os = "macos", test))]
+// All desktop platforms share the GPUI toolbar, viewport and inspector.
+mod inspector;
+mod panel;
 mod picture;
-#[cfg(any(windows, target_os = "macos"))]
+mod state;
 mod stream;
+
+/// Whether the renderer sends its pictures and its controls are drawn here, or it has a window of its own with its own controls.
+const STREAMED: bool = cfg!(any(windows, target_os = "macos"));
 
 pub(crate) const BRAND: &str = "SexyRendr"; // i18n-ok: product name
 const PNG_OK: &str = "png ok"; // i18n-ok: renderer reply
@@ -142,7 +147,6 @@ impl Drop for ClipboardDir {
 }
 
 struct ChildPane {
-    #[cfg(any(windows, target_os = "macos"))]
     stream: stream::Stream,
     notice: Option<(Instant, String)>,
     status: String,
@@ -189,14 +193,7 @@ impl Drop for ChildPane {
 }
 impl ChildPane {
     fn ready(&self) -> bool {
-        #[cfg(any(windows, target_os = "macos"))]
-        {
-            self.drawn && self.stream.image.is_some()
-        }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        {
-            self.frame.is_some() && self.drawn
-        }
+        self.drawn && if STREAMED { self.stream.image.is_some() } else { self.frame.is_some() }
     }
     /// `home`: the hub's. The program and its assets are looked for as the hub does (bp_plat::sexcrandr).
     fn start(scene: &Path, home: Option<&Path>, cx: &mut Context<Backplane>) -> Option<Self> {
@@ -251,22 +248,19 @@ impl ChildPane {
         } else {
             cmd.env_remove("BACKPLANE_STUDIO_COPY"); // i18n-ok: child environment
         }
-        #[cfg(any(windows, target_os = "macos"))]
         let stream = {
-            cmd.arg("--serve");
-            // pictures without JPEG: faster over a Windows pipe; over a Mac's pipe a full-size one takes longer than the JPEG work it saves
+            if STREAMED {
+                cmd.arg("--serve");
+            }
+            // pictures without JPEG: avoid JPEG on Windows and Linux; over a Mac's pipe a full-size one takes longer than the JPEG work it saves
             if cfg!(windows) {
                 cmd.arg("--raw");
             }
             stream::Stream {
                 png: clipboard.as_ref().map(|d| d.0.join("copy.png")),
-                dof: true,
-                mat: true,
-                aperture: 180,
                 ..Default::default()
             }
         };
-        #[cfg(any(windows, target_os = "macos"))]
         let export = stream.export.clone();
         let mut child = crate::launch::spawn_helper(&mut cmd).ok()?;
         let started = Instant::now();
@@ -282,14 +276,13 @@ impl ChildPane {
             }
         });
         let (sender, events) =
-            async_channel::bounded(if cfg!(any(windows, target_os = "macos")) { 2 } else { 32 });
+            async_channel::bounded(if STREAMED { 2 } else { 32 });
         let heard = Arc::new(AtomicBool::new(false));
         let hears = heard.clone();
         std::thread::spawn(move || {
             let mut reader = BufReader::new(output);
             while let Some(mut line) = (&mut reader).lines().next().and_then(Result::ok) {
                 hears.store(true, Ordering::Relaxed);
-                #[cfg(any(windows, target_os = "macos"))]
                 if picture::header(&line) {
                     let Some(data) = picture::read(&line, &mut reader) else {
                         break;
@@ -309,7 +302,6 @@ impl ChildPane {
                 } else {
                     None
                 };
-                #[cfg(any(windows, target_os = "macos"))]
                 if line.starts_with("png ") {
                     let action = export.swap(0, Ordering::Relaxed);
                     line = match (line.as_str(), action) {
@@ -332,10 +324,8 @@ impl ChildPane {
             }
         });
         cx.spawn(async move |weak, cx| {
-            #[cfg(any(windows, target_os = "macos"))]
             let mut last_frame = None;
             while let Ok((event, bytes)) = events.recv().await {
-                #[cfg(any(windows, target_os = "macos"))]
                 let (event, bytes, picture) = if picture::header(&event) {
                     let Some(bytes) = bytes else { continue };
                     let line = event.clone();
@@ -358,7 +348,6 @@ impl ChildPane {
                         else {
                             return false;
                         };
-                        #[cfg(any(windows, target_os = "macos"))]
                         {
                             // the next pictures are of the scene it was given last
                             p.drawn |= event == "loaded";
@@ -371,14 +360,9 @@ impl ChildPane {
                                     cx.drop_image(old, None);
                                 }
                                 let fields: Vec<_> = event.split_whitespace().collect();
-                                if let [_, _, _, _, samples, ortho, view] = fields.as_slice() {
-                                    p.ortho = *ortho == "1";
+                                if let [_, _, _, _, samples, _, view] = fields.as_slice() {
                                     p.view = view.to_string();
-                                    p.status = if *samples == "0" {
-                                        t("sexcrandr.realtime")
-                                    } else {
-                                        String::new()
-                                    };
+                                    app.screens.studio.stage.state.drawn(samples.parse().unwrap_or(0));
                                     if std::env::var_os("BACKPLANE_STUDIO_TIMING").is_some() {
                                         eprintln!("GPUI Studio {event}");
                                     }
@@ -386,6 +370,10 @@ impl ChildPane {
                                 cx.notify();
                                 return true;
                             }
+                        }
+                        if app.screens.studio.stage.state.hear(&event) {
+                            cx.notify();
+                            return true;
                         }
                         if event == "refresh" {
                             app.studio_action("refresh", cx);
@@ -455,8 +443,7 @@ impl ChildPane {
                         }
                         p.embedded |= event == "window";
                         // `present` comes with the first picture of a scene, the other two with any
-                        #[cfg(not(any(windows, target_os = "macos")))]
-                        if event == "present" {
+                        if !STREAMED && event == "present" {
                             (p.drawn, p.says) = (true, true);
                         } else if !p.says && (event.starts_with("status ") || event.starts_with("state ")) {
                             p.drawn = true;
@@ -474,14 +461,12 @@ impl ChildPane {
             }
             // GPUI's atlas outlives the pane. Release the final uploaded texture
             // even when the pane was closed before the renderer pipe drained.
-            #[cfg(any(windows, target_os = "macos"))]
             if let Some(image) = last_frame {
                 let _ = cx.update(|app| app.drop_image(image, None));
             }
         })
         .detach();
         Some(Self {
-            #[cfg(any(windows, target_os = "macos"))]
             stream,
             notice: None,
             status: String::new(),
@@ -496,10 +481,10 @@ impl ChildPane {
             dependencies: Default::default(),
             scene: scene.to_owned(),
             modified: bp_plat::plat::file_stamp(scene).ok().flatten(),
-            embedded: cfg!(any(windows, target_os = "macos")),
+            embedded: STREAMED,
             board: String::new(),
-            drawn: cfg!(any(windows, target_os = "macos")),
-            says: cfg!(any(windows, target_os = "macos")),
+            drawn: STREAMED,
+            says: STREAMED,
             waits: started,
             top: 0,
             container: 0,
@@ -513,6 +498,7 @@ impl ChildPane {
     }
 
     fn bind(&mut self, window: &mut Window, cx: &mut Context<Backplane>) -> Option<()> {
+        if STREAMED { return Some(()); }
         let top = kicad_pane::top_of(window)?;
         if top == self.top {
             return Some(());
@@ -661,6 +647,8 @@ pub struct Studio {
     absent: bool,
     pressed: bool,
     status: String,
+    /// The streamed studio's controls: they outlive the renderer, and the next one is told of them.
+    stage: panel::Stage,
     /// The last render ended without a picture, and what it was to be, and whether forced: Retry asks for that again.
     retry: bool,
     again: Option<(Ask, bool)>,
@@ -709,6 +697,38 @@ fn badge(status: &str, standins: &str) -> String {
 fn pcb_key(key: &str) -> Option<&str> {
     let file = key.splitn(3, '|').nth(2)?;
     (file.is_empty() || file.to_ascii_lowercase().ends_with(".kicad_pcb")).then_some(key)
+}
+
+/// The tile name `studio_view` is asked with for the Render panel of the dock. // i18n-ok: an id
+pub const DOCK: &str = "dock:render"; // i18n-ok: an id
+/// The panel shows the project's own board whatever page is open; the hub finds the file.
+fn dock_key(thread: &str) -> String { format!("render|{thread}|") } // i18n-ok: an id
+
+const ASIDE: &str = "dock:3d"; // i18n-ok: an id
+
+/// A detached tab isn't a viewer tile. Match the presenter's 3D key for the board
+/// on screen, including any explicit file, so switching tabs keeps the same scene.
+/// With no board key the hub resolves the project's board, as for the Render panel.
+fn aside_key(v: &Value, thread: &str) -> String {
+    if let Some(key) = v["key"].as_str().and_then(pcb_key)
+        && let Some(("0" | "5", source)) = key.split_once('|')
+    {
+        return format!("2|{source}"); // i18n-ok: plot key
+    }
+    format!("aside|{thread}|") // i18n-ok: an id
+}
+
+/// Only one of the three surfaces may drive the window's renderer in a frame.
+fn owns_studio(tile: Option<&str>, panel: bool, page: bool) -> bool {
+    match tile {
+        Some(DOCK) => panel,
+        Some(ASIDE) => !panel && !page,
+        _ => !panel,
+    }
+}
+
+fn auto_render(tile: Option<&str>, choice: &str) -> bool {
+    tile == Some(DOCK) || choice == "sexyrendr" // i18n-ok: stored setting
 }
 
 fn board_key(v: &Value) -> Option<&str> {
@@ -848,6 +868,13 @@ impl Studio {
     /// Whether the 3D page says the renderer did not start: not when there is none to start, unless the person asked for it.
     pub fn trouble(&self) -> bool {
         self.fallback && (!self.absent || self.pressed)
+    }
+    /// A renderer that just started is put where the controls stand; what the last one said of its board is forgotten.
+    fn greet(&mut self) {
+        (self.stage.state.meta, self.stage.state.prog, self.stage.state.selected_part) = (None, None, None);
+        if let Some(p) = self.child.as_ref().filter(|_| STREAMED) {
+            for line in self.stage.state.replay() { let _ = p.commands.send(line + "\n"); }
+        }
     }
     fn fail(&mut self) {
         self.child = None;
@@ -1005,15 +1032,51 @@ impl Studio {
         // A start can finish after switching boards. Its reply still needs
         // the original owner to release the hub's single capture slot.
         let starts = std::mem::take(&mut self.starts);
+        let stage = std::mem::take(&mut self.stage);
         let stopped = std::mem::take(&mut self.stopped);
         *self = Self {
             starts,
+            stage,
             stopped,
             offered: self.offered,
             unasked: self.unasked,
             ..Default::default()
         };
     }
+    /// Bind once per source, even when ownership moves between the page and its side tab.
+    /// A parked renderer needs its dependencies checked before its picture can return.
+    fn bind_board(&mut self, tx: &tokio::sync::mpsc::Sender<Command>, thread: &str, key: &str, local: bool, chosen: bool) -> Option<bool> {
+        if self.parked.is_some() || self.key != key || self.thread != thread || self.local != local {
+            // pressed while its board was not on the page: this is the page it was pressed for
+            let asked = (self.thread.is_empty() && self.pressed).then_some((self.still, self.high, self.shot, self.force));
+            let pressed = asked.is_some() || (self.parked.is_some() && self.pressed);
+            let resume = self.parked.is_some() && self.key == key;
+            let width = self.width;
+            let warm = if local && self.local && self.thread == thread {
+                self.child.take()
+            } else {
+                None
+            };
+            self.clear(tx);
+            self.width = width;
+            self.child = warm;
+            self.thread = thread.into();
+            self.key = key.into();
+            self.local = local;
+            self.pcb = key.splitn(3, '|').nth(2)?.into();
+            (self.still, self.high, self.shot, self.force) = asked.unwrap_or_default();
+            self.pressed = pressed;
+            if pressed || (chosen && !self.stopped.contains(&self.here())) {
+                self.start(tx);
+            } else {
+                self.child = None;
+                self.probe(tx);
+            }
+            return Some(resume);
+        }
+        Some(false)
+    }
+
     fn start(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
         self.checking = 0;
         self.stop(tx);
@@ -1054,14 +1117,10 @@ impl Backplane {
 
     pub(crate) fn studio_action(&mut self, action: &str, cx: &mut Context<Self>) {
         let st = &mut self.screens.studio;
-        #[cfg(any(windows, target_os = "macos"))]
-        if matches!(
-            action,
-            "dof" | "mat" | "light" | "dark" | "realtime" | "trace" | "ev-" | "ev+" | "f-" | "f+"
-        ) && let Some(p) = &mut st.child
+        if STREAMED && st.child.is_some()
+            && let Some(act) = panel::act_of(action)
         {
-            p.stream_action(action);
-            cx.notify();
+            self.studio_act(act, cx);
             return;
         }
         if action == "more" {
@@ -1074,14 +1133,15 @@ impl Backplane {
         }
         st.more = false;
         let shown = self.studio_shown();
-        let st = &mut self.screens.studio;
-        if matches!(action, "regular" | "open") {
+        // (the 3D page's choice: the Render panel's own start does not change it)
+        if matches!(action, "regular" | "open") && !crate::screens::shell::render_docked(self) {
             let choice = if action == "open" { "sexyrendr" } else { "regular" }; // i18n-ok: stored setting
             if self.local.board_3d != choice {
                 self.local.board_3d = choice.into();
                 self.local.save();
             }
         }
+        let st = &mut self.screens.studio;
         match action {
             "regular" => st.regular(&self.tx),
             "cancel" => st.cancel(&self.tx),
@@ -1095,9 +1155,6 @@ impl Backplane {
             || matches!(action, "fit" | "ortho" | "inspector" | "export" | "copy")
         {
             if let Some(p) = &mut st.child {
-                #[cfg(any(windows, target_os = "macos"))]
-                p.stream_action(action);
-                #[cfg(not(any(windows, target_os = "macos")))]
                 let _ = p.commands.send(format!("{action}\n"));
                 if let Some(frame) = p.frame {
                     nc::focus(frame);
@@ -1109,7 +1166,9 @@ impl Backplane {
             cx.notify();
             return;
         }
-        self.studio_leave_editor(cx);
+        // in a panel of its own the editor stays where it is
+        let docked = action != "png" && crate::screens::shell::render_docked(self);
+        if !docked && !self.studio_beside_page() { self.studio_leave_editor(cx); }
         let st = &mut self.screens.studio;
         st.pressed = true;
         // chosen again where it already draws, or is about to: nothing to start
@@ -1137,6 +1196,11 @@ impl Backplane {
                 st.still = false;
                 st.shot = 0;
             }
+        }
+        if docked {
+            if !st.thread.is_empty() { st.start(&self.tx); }
+            cx.notify();
+            return;
         }
         if shown {
             st.start(&self.tx);
@@ -1235,11 +1299,11 @@ impl Backplane {
                                 return false;
                             }
                             (p.drawn, p.waits) = (false, Instant::now());
-                            #[cfg(any(windows, target_os = "macos"))]
-                            {
+                            if STREAMED {
                                 p.stream.image = None;
+                            } else {
+                                let _ = p.commands.send("1".into());
                             }
-                            let _ = p.commands.send("1".into());
                         }
                         p.scene = path.into();
                         p.modified = modified;
@@ -1248,6 +1312,7 @@ impl Backplane {
                 if !reused {
                     let home = r["home"].as_str().map(PathBuf::from).or_else(hub_home);
                     st.child = scene.and_then(|path| ChildPane::start(path, home.as_deref(), cx));
+                    st.greet();
                 }
                 if let Some(child) = &mut st.child {
                     child.generation = id;
@@ -1363,9 +1428,21 @@ impl Backplane {
         .detach();
     }
 
+    fn studio_beside_page(&self) -> bool {
+        self.screens.shell.on && crate::screens::shell::on_show(self, "view:3d") // i18n-ok: a tab id
+            && board_key(&self.data["thread"]["viewer"]).is_none()
+            && !crate::screens::shell::render_docked(self)
+    }
+
     /// Whether the page `v` has a 3D view of the board the studio is bound to; `seen`: one that is drawn, not behind a maximized tile.
     fn studio_has(&self, v: &Value, seen: bool) -> bool {
         let st = &self.screens.studio;
+        if st.key.starts_with("render|") { // i18n-ok: an id
+            return crate::screens::shell::render_docked(self);
+        }
+        if self.studio_beside_page() {
+            return st.key == aside_key(v, &st.thread);
+        }
         if crate::screens::viewer::is_tiled(v) {
             let max = v["layout"]["maximized"].as_str();
             v["tiles"].as_object().is_some_and(|tiles| {
@@ -1429,20 +1506,61 @@ impl Backplane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Pane {
+        if !owns_studio(tile, crate::screens::shell::render_docked(self), board_key(&self.data["thread"]["viewer"]).is_some()) {
+            return Pane::default();
+        }
         match self.studio_picture(tile, window, cx) {
-            Some(picture) => Pane { choice: self.studio_choice(cx), picture },
+            Some(picture) => Pane { choice: self.studio_choice(tile == Some(DOCK), cx), picture },
             None => Pane::default(),
         }
     }
 
+    /// Never substitute the active mechanical part or a different project's model.
+    pub(crate) fn studio_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Pane {
+        if !self.studio_beside_page() || self.data["thread"]["diff"].is_object() {
+            return Pane::default();
+        }
+        let mut pane = self.studio_view(Some(ASIDE), window, cx);
+        if pane.picture.is_none() {
+            pane.picture = self.screens.solids.get(&self.screens.studio.key).cloned().map(|s| s.into_any_element());
+        }
+        pane
+    }
+
+    /// The Render panel (the shell's): always SexyRendr's picture, whatever the 3D page is set to, and where there is none, the way to ask for it.
+    pub(crate) fn studio_docked(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Pane { choice, picture } = self.studio_view(Some(DOCK), window, cx);
+        let st = &self.screens.studio;
+        let show_start = !st.pending() && !(choice.is_some() && (st.trouble() || st.retry));
+        let look = crate::screens::kit::Look::of(self.light());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .children(choice)
+            .child(div().flex_1().min_h_0().w_full().children(picture.or_else(|| show_start.then(|| {
+                div()
+                    .id("studio-retry")
+                    .map(|d| look.key(d, false))
+                    .px_2()
+                    .py_1()
+                    .text_size(crate::scale::tpx(12.))
+                    .cursor_pointer()
+                    .child(format!("{BRAND} · {}", t("tools.retry"))) // i18n-ok: the product's name before a word of the catalog
+                    .on_click(cx.listener(|app, _, _, cx| app.studio_action("open", cx)))
+                    .into_any_element()
+            }))))
+            .into_any_element()
+    }
+
     /// The row over a board's 3D view, whoever draws it: which renderer, and what SexyRendr is doing with a way to stop it.
-    fn studio_choice(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn studio_choice(&mut self, docked: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         let light = self.light();
-        let c = |n: &str| theme::color(light, n);
+        let look = crate::screens::kit::Look::of(light);
         let st = &self.screens.studio;
         let trouble = st.trouble();
         let drawing = st.on && !st.fallback;
-        if !st.offered && !drawing && !trouble {
+        if (docked || !st.offered) && !drawing && !trouble {
             return None;
         }
         let button = |cx: &mut Context<Self>, id: &'static str, label: String, active: bool| {
@@ -1454,16 +1572,17 @@ impl Backplane {
                 .flex_none()
                 .px_2()
                 .py_1()
-                .border_1()
-                .border_color(c(if active { "accent" } else { "line" }))
-                .text_color(c(if active { "accent" } else { "text" }))
+                .map(|d| look.key(d, active))
                 .cursor_pointer()
-                .hover(|s| s.bg(c("raise")))
                 .child(label)
                 .on_click(cx.listener(move |app, _, _, cx| app.studio_action(id, cx)))
         };
         let pending = st.pending();
         let retry = !pending && (trouble || st.retry);
+        // the panel has no choice to offer, so its row is there only for what it says
+        if docked && !pending && !retry && !st.missing {
+            return None;
+        }
         let say = if trouble {
             t("sexcrandr.failed")
         } else if pending || retry || st.missing {
@@ -1473,6 +1592,7 @@ impl Backplane {
         };
         let row = div()
             .id("studio-choice")
+            .bg(look.tools())
             .flex_none()
             .w_full()
             .flex()
@@ -1482,9 +1602,11 @@ impl Backplane {
             .px_1()
             .py_1()
             .text_size(crate::scale::tpx(12.))
-            .child(button(cx, "regular", t("sexcrandr.regular"), !drawing))
-            .child(button(cx, "open", BRAND.into(), drawing))
-            .child(div().flex_1().min_w_0().px_1().truncate().text_color(c("dim")).child(say))
+            .when(!docked, |d| {
+                d.child(button(cx, "regular", t("sexcrandr.regular"), !drawing)).child(button(cx, "open", BRAND.into(), drawing))
+            })
+            .when(pending, |d| d.child(crate::screens::kit::squinner(light, "studio-3d", 14.)))
+            .child(div().flex_1().min_w_0().px_1().truncate().text_color(look.c("dim")).child(say))
             .when(pending, |d| d.child(button(cx, "cancel", t("common.cancel"), false)))
             .when(retry, |d| d.child(button(cx, "retry", t("tools.retry"), false)));
         Some(row.into_any_element())
@@ -1506,7 +1628,14 @@ impl Backplane {
             self.studio_close();
             return None;
         }
-        let key = if let Some(id) = tile {
+        let own;
+        let key = if tile == Some(DOCK) {
+            own = dock_key(attach::raw_id(th["id"].as_str()?));
+            own.as_str()
+        } else if tile == Some(ASIDE) {
+            own = aside_key(v, attach::raw_id(th["id"].as_str()?));
+            own.as_str()
+        } else if let Some(id) = tile {
             pcb_key(self.screens.plots.tile_keys(id).first()?)?
         } else {
             board_key(v)?
@@ -1516,60 +1645,34 @@ impl Backplane {
         let local = cfg!(any(target_os = "linux", windows, target_os = "macos"))
             && self.screens.offers.on_home.is_none()
             && target.is_some_and(|t| kicad_pane::local(Some(&t.addr), th))
-            && kicad_pane::top_of(window).is_some();
-        let chosen = self.local.board_3d == "sexyrendr"; // i18n-ok: stored setting
+            && (STREAMED || kicad_pane::top_of(window).is_some());
+        let chosen = auto_render(tile, &self.local.board_3d);
         let light = self.light();
         let c = |n: &str| theme::color(light, n);
         let connected = self.status == "Connected"; // i18n-ok: protocol status
         let st = &mut self.screens.studio;
-        if st.parked.is_some() || st.key != key || st.thread != thread || st.local != local {
-            // pressed while its board was not on the page: this is the page it was pressed for
-            let asked = (st.thread.is_empty() && st.pressed).then_some((st.still, st.high, st.shot, st.force));
-            let pressed = asked.is_some() || (st.parked.is_some() && st.pressed);
-            let resume = st.parked.is_some() && st.key == key;
-            let width = st.width;
-            let warm = if local && st.local && st.thread == thread {
-                st.child.take()
-            } else {
-                None
-            };
-            st.clear(&self.tx);
-            st.width = width;
-            st.child = warm;
-            st.thread = thread.into();
-            st.key = key.into();
-            st.local = local;
-            st.pcb = key.splitn(3, '|').nth(2)?.into();
-            (st.still, st.high, st.shot, st.force) = asked.unwrap_or_default();
-            st.pressed = pressed;
-            if pressed || (chosen && !st.stopped.contains(&st.here())) {
-                st.start(&self.tx);
-            } else {
-                st.child = None;
-                st.probe(&self.tx);
-            }
-            if resume && let Some(p) = st.child.as_ref() {
-                let files = p.dependencies.clone();
-                let request = st.request;
-                cx.spawn(async move |weak, cx| {
-                    if cx
-                        .background_executor()
-                        .spawn(async move { unchanged(&files) })
-                        .await
-                    {
-                        let _ = weak.update(cx, |app, cx| {
-                            let st = &mut app.screens.studio;
-                            if st.request == request
-                                && let Some(p) = &mut st.child
-                            {
-                                p.generation = request;
-                                cx.notify();
-                            }
-                        });
-                    }
-                })
-                .detach();
-            }
+        let resume = st.bind_board(&self.tx, thread, key, local, chosen)?;
+        if resume && let Some(p) = st.child.as_ref() {
+            let files = p.dependencies.clone();
+            let request = st.request;
+            cx.spawn(async move |weak, cx| {
+                if cx
+                    .background_executor()
+                    .spawn(async move { unchanged(&files) })
+                    .await
+                {
+                    let _ = weak.update(cx, |app, cx| {
+                        let st = &mut app.screens.studio;
+                        if st.request == request
+                            && let Some(p) = &mut st.child
+                        {
+                            p.generation = request;
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
         }
         if connected && std::mem::take(&mut st.unasked) && !st.on {
             st.probe(&self.tx);
@@ -1627,8 +1730,7 @@ impl Backplane {
             }
         }
         if let Some(p) = st.child.as_mut() {
-            #[cfg(not(any(windows, target_os = "macos")))]
-            if p.bind(window, cx).is_none() {
+            if !STREAMED && p.bind(window, cx).is_none() {
                 st.fail();
                 return Some(None);
             }
@@ -1639,11 +1741,14 @@ impl Backplane {
                 if !st.still {
                     st.before = None;
                 }
-                #[cfg(not(any(windows, target_os = "macos")))]
+                if STREAMED {
+                    self.studio_tick(cx);
+                    return Some(Some(self.studio_stage(window, cx)));
+                }
                 let marker = p.marker.clone();
                 let scheme = crate::mousecfg::solid();
                 let config = json!({"drag":scheme.drags.map(|a| a.name()),"wheel":scheme.wheels.map(|a| a.name()),"invert":crate::mousecfg::invert(),"scale":crate::scale::s()}).to_string();
-                if !cfg!(any(windows, target_os = "macos")) && config != p.bindings {
+                if config != p.bindings {
                     let _ = p.commands.send(format!("bindings {config}\n")); // i18n-ok: child IPC
                     p.bindings = config;
                 }
@@ -1745,9 +1850,6 @@ impl Backplane {
                             .on_click(cx.listener(move |app, _, _, cx| app.studio_action(id, cx))),
                     );
                 }
-                #[cfg(any(windows, target_os = "macos"))]
-                let mut viewport = p.surface(cx);
-                #[cfg(not(any(windows, target_os = "macos")))]
                 let mut viewport = div()
                     .relative()
                     .w_full()
@@ -1764,61 +1866,6 @@ impl Backplane {
                         )
                         .size_full(),
                     );
-                #[cfg(any(windows, target_os = "macos"))]
-                if p.inspector {
-                    let mut controls = div()
-                        .id("studio-options")
-                        .absolute()
-                        .right_0()
-                        .bottom_0()
-                        .max_h_full()
-                        .overflow_y_scroll()
-                        .bg(c("raise"))
-                        .occlude()
-                        .flex()
-                        .flex_col()
-                        .p_2()
-                        .gap_1();
-                    for options in [
-                        [
-                            ("realtime", "sexcrandr.realtime", p.stream.realtime),
-                            ("trace", "sexcrandr.trace", !p.stream.realtime),
-                        ],
-                        [
-                            ("dark", "settings.theme.dark", !p.stream.light),
-                            ("light", "settings.theme.light", p.stream.light),
-                        ],
-                        [
-                            ("mat", "sexcrandr.mat", p.stream.mat),
-                            ("dof", "sexcrandr.dof", p.stream.dof),
-                        ],
-                    ] {
-                        let mut choices = div().flex().gap_1();
-                        for (id, key, active) in options {
-                            choices = choices.child(
-                                button(cx, id, t(key)).when(active, |d| d.text_color(c("accent"))),
-                            );
-                        }
-                        controls = controls.child(choices);
-                    }
-                    for (key, value, minus, plus) in [
-                        ("sexcrandr.exposure", p.stream.exposure, "ev-", "ev+"),
-                        ("sexcrandr.aperture", p.stream.aperture, "f-", "f+"),
-                    ] {
-                        controls = controls.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .child(t(key))
-                                .child(div().flex_1())
-                                .child(button(cx, minus, "−".into()))
-                                .child(format!("{:.1}", value as f32 / 10.))
-                                .child(button(cx, plus, "+".into())),
-                        );
-                    }
-                    viewport = viewport.child(controls);
-                }
                 if !badge.is_empty() {
                     viewport = viewport.child(
                         div()
@@ -2053,6 +2100,65 @@ mod tests {
         st.checked = None;
         st.watch(&tx);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_panel_then_page_then_side_tab_own_one_renderer() {
+        use super::{ASIDE, DOCK, auto_render, owns_studio};
+        for (panel, page, expected) in [
+            (true, true, Some(DOCK)), (true, false, Some(DOCK)),
+            (false, true, None), (false, false, Some(ASIDE)),
+        ] {
+            let owners: Vec<_> = [Some(DOCK), None, Some(ASIDE)].into_iter()
+                .filter(|tile| (page || tile.is_some()) && owns_studio(*tile, panel, page))
+                .collect();
+            assert_eq!(owners, [expected]);
+        }
+        assert!(!auto_render(Some(ASIDE), "regular"));
+        assert!(auto_render(Some(ASIDE), "sexyrendr"));
+        assert!(auto_render(Some(DOCK), "regular"));
+    }
+
+    #[test]
+    fn board_to_3d_and_back_keeps_the_scene_key() {
+        use super::aside_key;
+        for file in ["", "boards/a.kicad_pcb"] {
+            let page = json!({"open":"3d","key":format!("2|root|{file}")});
+            for kind in ["0", "5"] {
+                let board = json!({"open":"board","key":format!("{kind}|root|{file}")});
+                assert_eq!(aside_key(&board, "t"), board_key(&page).unwrap());
+            }
+        }
+        let mech = json!({"open":"mech","key":"2|root|part.step"});
+        assert_eq!(aside_key(&mech, "t"), "aside|t|");
+        assert_ne!(aside_key(&mech, "t"), aside_key(&mech, "other"));
+    }
+
+    #[test]
+    fn the_side_tab_and_page_share_a_pending_scene() {
+        use super::{ASIDE, DOCK, aside_key, auto_render, dock_key, owns_studio};
+        let board = json!({"open":"board","key":"0|root|a.kicad_pcb"});
+        let page = json!({"open":"3d","key":"2|root|a.kicad_pcb"});
+        for (choice, expected) in [("regular", "status"), ("sexyrendr", "scene")] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            let mut st = Studio::default();
+            for v in [&board, &page, &board] {
+                let key = board_key(v);
+                let tile = key.is_none().then_some(ASIDE);
+                let source = key.map(str::to_owned).unwrap_or_else(|| aside_key(v, "t"));
+                st.bind_board(&tx, "t", &source, true, auto_render(tile, choice)).unwrap();
+            }
+            assert_eq!(asked(&mut rx), [(expected.into(), "".into())]);
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let mut st = Studio::default();
+        for tile in [Some(ASIDE), Some(DOCK), None] {
+            if owns_studio(tile, true, true) {
+                let key = if tile == Some(DOCK) { dock_key("t") } else { aside_key(&board, "t") };
+                st.bind_board(&tx, "t", &key, true, auto_render(tile, "sexyrendr")).unwrap();
+            }
+        }
+        assert_eq!(asked(&mut rx), [("scene".into(), "".into())]);
     }
 
     #[test]
