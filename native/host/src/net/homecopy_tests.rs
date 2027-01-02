@@ -40,3 +40,11 @@ fn paced(socket: bool, size: usize, calls: usize) -> Vec<(f64, f64)> {
     assert_eq!(m(100, 480 << 20, 0, 0, true).note(0.), "0 / 100 files, 0 MB of 480 MB, about 10 min left", "the pace is known before the first answer");
 }
 #[test] fn a_log_call_costs_what_it_weighs_deflated() { assert!(cost(&"{\"a\":1}".repeat(10_000)) < 2_000); }
+/// From one disk to another: a file next to the place, whatever it is called, is not written over, and a place that cannot be written leaves the source.
+#[test] fn a_file_that_goes_to_another_disk_touches_nothing_beside_its_place() {
+    let d = crate::plat::tmp::dir("hc-disk"); let (from, to) = (d.join("from"), d.join("t/x")); std::fs::create_dir_all(d.join("t")).unwrap();
+    for f in ["t/x.move-tmp", "t/.bp-move-1"] { std::fs::write(d.join(f), b"own").unwrap() } std::fs::write(&from, b"moved").unwrap();
+    over_disks(&from, &to, &d.join("t")).unwrap(); assert_eq!(std::fs::read(&to).unwrap(), b"moved"); assert!(!from.exists());
+    std::fs::write(&from, b"again").unwrap(); std::fs::create_dir_all(d.join("t/full/in")).unwrap(); assert!(over_disks(&from, &d.join("t/full"), &d.join("t")).is_err()); assert_eq!(std::fs::read(&from).unwrap(), b"again");
+    let mut left: Vec<_> = std::fs::read_dir(d.join("t")).unwrap().flatten().map(|e| e.file_name().into_string().unwrap()).collect(); left.sort(); assert_eq!(left, [".bp-move-1", "full", "x", "x.move-tmp"]);
+}

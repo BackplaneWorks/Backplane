@@ -34,10 +34,16 @@ The always-on push (docs/ALWAYS-ON.md, D1-D10) made the move a single press with
     as the relay counts them, and 400 requests a minute without the hubs' own socket, so a quarter is left for the person's own use. A 429 is
     waited out (`Retry-After`, or 2 to 30 s), a lost line too; the move gives up after 10 minutes without one answer (3 while messages are held).
   - `home-move-sent.json` on the sender keeps what was confirmed, so a later try sends only the rest. A receiver whose `home.state` says `resume: 1`
-    is asked what it holds (`home.have`: paths, sizes, sha256). One from before that is believed to hold what it confirmed.
-  - `home-move-brought.json` on the receiver lists the files and secrets that were not there before. After a failed move `home.drop` removes the
-    secrets, after a cancelled one (Cancel in Settings, Machines; `home.move.cancel`) the files too. A sender that is never heard of again: secrets
-    after a day, files after a week. An older receiver cannot do this: the secrets it was sent stay, and the failure says so.
+    is asked what it holds (`home.have`: paths, sizes, sha256). One from before that cannot say, so each try
+    sends it everything from the start.
+  - On the receiver nothing is in its place before `home.finish`: files wait in `home-move-stage/`, secrets in the vault under names of the hub's own.
+    `home.finish` puts them in place and keeps what was there before (`home-move-before/`, `home-move-placed.json`) until the sender says that the move
+    holds (`home.drop {kept}`), or for a day. `home.retire` with the same lease term puts all of it back. A folder or a link where a file is to go is
+    left alone, and the move fails.
+  - Each move has a name, which all its calls carry (`of`) and `home.have {begin}` announces. Calls of an earlier move that come late change nothing.
+  - After a failed move the secrets that wait are removed (`home.drop`), after a cancelled one (Cancel in Settings, Machines; `home.move.cancel`) the
+    files too. What the other machine has not confirmed yet stays in `home-move-sent.json` and is asked for again each minute. A sender that is never
+    heard of again: secrets go after a day, files after a week. An older receiver cannot do this: what it was sent stays, and the failure says so.
   - A secret that is there already is replaced only when a move brought it and nobody changed it since. When its own has another value the move says which.
   - A picture in a bot's message goes along with the file that names its message and chat (files/mimg.rs). One that cannot be read is counted and ends nothing.
 - **Move it** (`home.move`, net/homemove.rs): as below ("The cutover as run", "Live"), now with Bub in sight the whole time:

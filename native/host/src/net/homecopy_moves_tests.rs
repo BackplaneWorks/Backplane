@@ -3,6 +3,11 @@
 /// Files of a bot, each with its own content.
 fn fill(two: &Two, n: usize, size: usize) { for i in 0..n { put_file(&two.a.home, &format!("bots/b-bub/deep/f{i}.bin"), &vec![i as u8; size]) } }
 fn put_file(home: &Path, rel: &str, b: &[u8]) { let p = home.join(rel); std::fs::create_dir_all(p.parent().unwrap()).unwrap(); std::fs::write(p, b).unwrap() }
+/// What the second hub calls the first.
+fn link_there(two: &Two) -> String { two.b.hub.far_machines()[0].0.clone() }
+/// A file as it waits there before the move is finished.
+fn waits_there(two: &Two, f: &str) -> Option<PathBuf> { std::fs::read_dir(two.b.home.join("home-move-stage")).ok()?.flatten().map(|d| d.path().join(f)).find(|p| p.is_file()) }
+fn no_trace(home: &Path) { for f in ["home-move-stage/", "home-move-before", "home-move-placed.json"] { let p = home.join(f); assert!(!p.exists() || p.is_dir() && std::fs::read_dir(&p).unwrap().flatten().all(|e| e.path().is_file()), "{f} is left") } }
 /// The files' times are old enough to be trusted (`homecopy::send`).
 async fn settle_times() { tokio::time::sleep(Duration::from_millis(1100)).await }
 fn same_files(two: &Two, n: usize) { for i in 0..n { let f = format!("bots/b-bub/deep/f{i}.bin"); assert!(std::fs::read(two.a.home.join(&f)).unwrap() == std::fs::read(two.b.home.join(&f)).unwrap_or_default(), "{f}") } }
@@ -27,7 +32,7 @@ const BUSY: &str = "relay bridge rate limit exceeded";
     two.a.hub.home_move.copy.quiet_test.store(300, Ordering::SeqCst);
     *two.gate.rule.lock().unwrap() = Some(after(25, 429, BUSY));
     move_to_with(&two.a.hub, &two.link, false).await.unwrap_err(); two.gate.open();
-    let sent = (0..40).find(|i| two.b.home.join(format!("bots/b-bub/deep/f{i}.bin")).is_file()).expect("some went");
+    let sent = (0..40).find(|i| waits_there(&two, &format!("bots/b-bub/deep/f{i}.bin")).is_some()).expect("some went");
     let gone = format!("bots/b-bub/deep/f{sent}.bin"); std::fs::remove_file(two.a.home.join(&gone)).unwrap();
     move_to_with(&two.a.hub, &two.link, false).await.expect("the second try");
     assert!(!two.b.home.join(&gone).exists(), "a file deleted here does not live on there");
@@ -55,7 +60,8 @@ const BUSY: &str = "relay bridge rate limit exceeded";
         hub.home_move.copy.quiet_test.store(8000, Ordering::SeqCst);
         move_to_with(hub, &two.link, false).await.expect("the second try");
         let again: Vec<String> = two.gate.pieces().into_iter().filter(|p| first.contains(p)).collect();
-        assert!(!again.is_empty() && again.iter().all(|p| *p == format!("{went}@0")), "{old}: only the changed one went again: {again:?}");
+        if old { assert!(first.iter().all(|p| again.contains(p)), "a receiver that cannot say what it holds gets all of it again") }
+        else { assert!(!again.is_empty() && again.iter().all(|p| *p == format!("{went}@0")), "only the changed one went again: {again:?}") }
         same_files(&two, 40); assert!(std::fs::read(two.b.home.join("bots/b-bub/big.bin")).unwrap() == vec![7; 900 << 10], "{old}");
         assert!(homecopy::Book::read(&two.a.home).is_none(), "nothing is kept of a move that is done");
     }
@@ -109,32 +115,127 @@ const BUSY: &str = "relay bridge rate limit exceeded";
     assert_eq!(std::fs::read(two.b.home.join("secrets/ring.key")).unwrap(), b"ring-b");
     // the same when that machine is away just then: as soon as it answers
     let k = AtomicUsize::new(0); two.gate.rule(move |m, p| match m { "home.file" if p["rel"] == "secrets/ring.key" => Act::Say(200, "{\"ok\":false,\"error\":\"full\"}"), "home.drop" | "home.retire" if k.fetch_add(1, Ordering::SeqCst) < 9 => Act::Say(0, ""), _ => Act::Pass });
-    let e = move_to_with(hub, &two.link, false).await.unwrap_err(); assert!(e.contains("as soon as it answers"), "{e}"); assert!(vault::names().contains(&"api-key".to_string()));
-    two.gate.open(); homecopy::settle(hub).await; assert_eq!(vault::names(), ["shared"]); assert!(two.bots_b.world_read().await.bots.values().all(|b| b.deleted));
+    let e = move_to_with(hub, &two.link, false).await.unwrap_err(); assert!(e.contains("as soon as it answers"), "{e}"); assert!(!vault::own_names("hub.move.").is_empty(), "they wait there"); assert_eq!(vault::names(), ["shared"]);
+    two.gate.open(); homecopy::settle(hub).await; assert!(vault::own_names("hub.move").is_empty()); assert_eq!(vault::names(), ["shared"]); assert!(two.bots_b.world_read().await.bots.values().all(|b| b.deleted));
     mine("two"); move_to_with(hub, &two.link, false).await.expect("the next try");
     assert_eq!(vault::person_get("api-key").unwrap(), "two"); assert_eq!(vault::person_get("shared").unwrap(), "theirs", "its own is not overwritten");
     assert!(job(hub).is_null()); let st = hub.home_move.state.lock().unwrap().clone().unwrap(); assert!(st["warnings"].to_string().contains("shared"), "and the person is told: {st}");
-    assert_eq!(std::fs::read(two.b.home.join("secrets/ring.key")).unwrap(), b"ring-a"); assert!(!two.b.home.join("secrets/ring.key.before-move").exists());
+    assert_eq!(std::fs::read(two.b.home.join("secrets/ring.key")).unwrap(), b"ring-a"); no_trace(&two.b.home);
 }
-/// A receiver keeps a value that a move brought and nobody changed only until a later move brings another.
+/// A value that a move brought and nobody changed is replaced by a later move's, and comes back when that one does not hold.
 #[tokio::test(flavor = "multi_thread")] async fn a_later_move_replaces_a_secret_an_earlier_one_brought() {
     use crate::settings::vault;
     let _vault = tokio::task::block_in_place(|| vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())); std::env::set_var("BACKPLANE_VAULT_KEYRING", "file");
     let two = Two::new("stale").await; vault::open(&two.b.home); let b = &two.b.hub;
     let say = async |v: &str| serve(b, "L", "home.secret", &json!({"name": "k", "value": v})).await;
-    assert_eq!(say("one").await["ok"], true); homecopy::kept(b); assert!(say("two").await.get("differs").is_none()); assert_eq!(vault::person_get("k").unwrap(), "two");
-    serve(b, "L", "home.drop", &json!({"secrets": true, "all": true})).await; assert_eq!(vault::person_get("k").unwrap(), "two", "it was here before this move");
-    vault::put("k", "the person's", "", "person"); assert_eq!(say("three").await["differs"], true); assert_eq!(vault::person_get("k").unwrap(), "the person's");
+    let drop = async |p: Value| serve(b, "L", "home.drop", &p).await;
+    assert_eq!(say("one").await["ok"], true); assert!(vault::person_get("k").is_none(), "not before the move is finished");
+    homecopy::place(b, "L", "", 1).unwrap(); assert_eq!(drop(json!({"kept": true})).await["ok"], true); assert_eq!(vault::person_get("k").unwrap(), "one");
+    // cancelled before the finish, and taken back after it
+    assert!(say("two").await.get("differs").is_none()); drop(json!({"secrets": true, "all": true})).await; assert_eq!(vault::person_get("k").unwrap(), "one");
+    say("two").await; homecopy::place(b, "L", "", 2).unwrap(); homecopy::place(b, "L", "", 2).unwrap(); assert_eq!(vault::person_get("k").unwrap(), "two");
+    homecopy::take_back(b, "L", 2).unwrap(); assert_eq!(vault::person_get("k").unwrap(), "one"); drop(json!({"secrets": true, "all": true})).await;
+    assert!(vault::own_names("hub.move").is_empty(), "nothing waits any more");
+    say("two").await; homecopy::place(b, "L", "", 3).unwrap(); drop(json!({"kept": true})).await; assert_eq!(vault::person_get("k").unwrap(), "two"); assert!(vault::own_names("hub.move").is_empty());
+    // a finished move that its sender did not take back holds
+    say("four").await; homecopy::place(b, "L", "", 5).unwrap(); assert_eq!(drop(json!({"secrets": true})).await["ok"], true); assert_eq!(vault::person_get("k").unwrap(), "four"); homecopy::take_back(b, "L", 5).unwrap(); assert_eq!(vault::person_get("k").unwrap(), "four");
+    vault::put("k", "the person's", "", "person"); assert_eq!(say("three").await["differs"], true); homecopy::place(b, "L", "", 6).unwrap(); assert_eq!(vault::person_get("k").unwrap(), "the person's");
 }
+fn b64(x: &[u8]) -> String { use base64::Engine as _; base64::engine::general_purpose::STANDARD.encode(x) }
+async fn bring(h: &Arc<Hub>, rel: &str, b: &[u8]) { let r = serve(h, "L", "home.file", &json!({"root":"home","rel":rel,"off":0,"b64":b64(b)})).await; assert_eq!(r["ok"], true, "{r}") }
 #[tokio::test(flavor = "multi_thread")] async fn what_a_lost_sender_brought_is_not_kept_for_ever() {
-    let two = Two::new("sweep").await; let b = &two.b.hub;
-    for f in ["mail/x.txt", "secrets/hooks/h1"] { let r = serve(b, "L", "home.file", &json!({"root":"home","rel":f,"off":0,"b64":"YWJj"})).await; assert_eq!(r["ok"], true, "{r}") }
-    let (mail, hook) = (two.b.home.join("mail/x.txt"), two.b.home.join("secrets/hooks/h1"));
-    homecopy::sweep(b, now_s() + 3600); assert!(mail.exists() && hook.exists());
-    homecopy::sweep(b, now_s() + 2 * 86_400); assert!(mail.exists() && !hook.exists(), "the secret goes after a day"); homecopy::sweep(b, now_s() + 8 * 86_400); assert!(!mail.exists());
+    let two = Two::new("sweep").await; let (b, home) = (&two.b.hub, &two.b.home);
+    for f in ["mail/x.txt", "secrets/hooks/h1"] { bring(b, f, b"abc").await }
+    let has = |f: &str| waits_there(&two, &format!("home/{f}")).is_some();
+    homecopy::sweep(b, now_s() + 3600); assert!(has("mail/x.txt") && has("secrets/hooks/h1"));
+    homecopy::sweep(b, now_s() + 2 * 86_400); assert!(has("mail/x.txt") && !has("secrets/hooks/h1"), "the secret goes after a day"); homecopy::sweep(b, now_s() + 8 * 86_400); assert!(!has("mail/x.txt")); no_trace(home);
     // another machine's move does not take it away, and a path is checked like any the move writes
-    serve(b, "L", "home.file", &json!({"root":"home","rel":"mail/y.txt","off":0,"b64":"YWJj"})).await; serve(b, "M", "home.drop", &json!({"all": true})).await; assert!(two.b.home.join("mail/y.txt").exists());
-    let v = serve(b, "L", "home.have", &json!({"files": [["home", "mail/y.txt", 3, hex::encode(Sha256::digest(b"abc"))], ["home", "devices-v1.json", 3, ""], ["home", "mail/../devices-v1.json", 3, ""]]})).await; assert_eq!(v["have"], json!([0]), "{v}");
+    bring(b, "mail/y.txt", b"abc").await; serve(b, "M", "home.drop", &json!({"all": true})).await; assert!(has("mail/y.txt"));
+    let v = serve(b, "L", "home.have", &json!({"files": [["home", "mail/y.txt", 3, hex::encode(Sha256::digest(b"abc")), true], ["home", "devices-v1.json", 3, "", true], ["home", "mail/../devices-v1.json", 3, "", true]]})).await; assert_eq!(v["have"], json!([0]), "{v}");
+    // a finished move whose sender never said that it holds: it holds after a day
+    put_file(home, "mail/y.txt", b"own"); homecopy::place(b, "L", "", 5).unwrap(); homecopy::sweep(b, now_s() + 3600); assert!(home.join("home-move-before").exists());
+    homecopy::sweep(b, now_s() + 2 * 86_400); assert_eq!(std::fs::read(home.join("mail/y.txt")).unwrap(), b"abc"); no_trace(home); homecopy::take_back(b, "L", 5).unwrap(); assert_eq!(std::fs::read(home.join("mail/y.txt")).unwrap(), b"abc");
+}
+/// A file there with the same name: as it was while the move goes, after a cancel, and after a finish that did not hold; wherever that was cut off.
+#[tokio::test(flavor = "multi_thread")] async fn a_file_that_was_there_before_comes_back_from_every_point_of_a_move() {
+    let two = Two::new("before").await; let (b, home) = (&two.b.hub, &two.b.home); let at = |f: &str| std::fs::read(home.join(f)).ok();
+    for f in ["mail/a", "mail/b", "secrets/hooks/h"] { put_file(home, f, b"own") }
+    let fill = async || { for f in ["mail/a", "mail/b", "secrets/hooks/h", "mail/new/c"] { bring(b, f, b"moved").await } };
+    let own = |w: &str| { for f in ["mail/a", "mail/b", "secrets/hooks/h"] { assert_eq!(at(f).as_deref(), Some(&b"own"[..]), "{w}: {f}") } assert!(!home.join("mail/new").exists(), "{w}") };
+    fill().await; own("while it goes"); assert_eq!(serve(b, "L", "home.drop", &json!({"secrets": true, "all": true})).await["ok"], true); own("cancelled"); no_trace(home);
+    // in its place, and back; the files wait for the next try
+    fill().await; homecopy::place(b, "L", "", 7).unwrap(); assert_eq!(at("mail/a").unwrap(), b"moved"); assert_eq!(at("mail/new/c").unwrap(), b"moved");
+    homecopy::take_back(b, "L", 6).unwrap(); homecopy::take_back(b, "M", 7).unwrap(); assert_eq!(at("mail/a").unwrap(), b"moved", "another move, another machine");
+    homecopy::take_back(b, "L", 7).unwrap(); own("taken back"); homecopy::take_back(b, "L", 7).unwrap(); own("twice"); assert!(waits_there(&two, "home/mail/a").is_some());
+    // a folder in the way of one of them: the place fails half way and the rest goes back
+    std::fs::create_dir_all(home.join("home-move-before")).unwrap(); let blocked = home.join("ring"); std::fs::write(&blocked, b"no folder").unwrap(); bring(b, "ring/x", b"moved").await;
+    assert!(homecopy::place(b, "L", "", 8).is_err()); homecopy::unplace(b, "L", 8); own("half way"); assert_eq!(std::fs::read(&blocked).unwrap(), b"no folder");
+    std::fs::remove_file(&blocked).unwrap(); homecopy::place(b, "L", "", 9).unwrap(); homecopy::place(b, "L", "", 9).unwrap(); assert_eq!(at("ring/x").unwrap(), b"moved");
+    assert_eq!(serve(b, "L", "home.drop", &json!({"kept": true})).await["ok"], true); homecopy::take_back(b, "L", 9).unwrap(); assert_eq!(at("mail/a").unwrap(), b"moved", "it holds"); no_trace(home);
+}
+/// The other machine finished, and this one does not see it: everything there is as before, and no call of that move that comes late changes it.
+#[tokio::test(flavor = "multi_thread")] async fn a_finish_that_is_not_confirmed_is_taken_back_whole_and_late_calls_change_nothing() {
+    let two = Two::new("unseen").await; fill(&two, 5, 100); let hub = &two.a.hub; put_file(&two.b.home, "bots/b-bub/deep/f1.bin", b"its own");
+    put_file(&two.b.home, "mail/m", b"its own"); put_file(&two.a.home, "mail/m", b"moved");
+    // (the answer to the finish never comes back)
+    let b = two.b.hub.clone(); let (h, l) = (b.clone(), link_there(&two));
+    let got = Arc::new(AtomicUsize::new(0)); let n = got.clone();
+    two.gate.rule(move |m, p| if m == "home.finish" { if n.fetch_add(1, Ordering::SeqCst) == 0 { let (h, l, p) = (h.clone(), l.clone(), p.clone()); tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(async { let r = serve(&h, &l, "home.finish", &p).await; assert_eq!(r["ok"], true, "{r}") })); } Act::Say(501, "") } else { Act::Pass });
+    let e = move_to_with(hub, &two.link, false).await.unwrap_err(); assert!(got.load(Ordering::SeqCst) > 0, "{e}");
+    assert_eq!(std::fs::read(two.b.home.join("bots/b-bub/deep/f1.bin")).unwrap(), b"its own"); assert_eq!(std::fs::read(two.b.home.join("mail/m")).unwrap(), b"its own"); assert!(!two.b.home.join("bots/b-bub/deep/f2.bin").exists());
+    assert_eq!(two.ubers().await, ("b-bub".into(), String::new())); assert!(!two.b.home.join("home-move-placed.json").exists());
+    let l = link_there(&two); let calls: Vec<(String, Value)> = two.gate.calls.lock().unwrap().iter().filter(|(m, _)| matches!(m.as_str(), "home.log" | "home.file" | "home.import")).cloned().collect(); assert!(calls.iter().any(|(m, _)| m == "home.log"));
+    for (m, p) in calls { let r = serve(&b, &l, &m, &p).await; assert!(r["ok"] == false, "{m}: {r}") }
+    let w = two.bots_b.world_read().await; assert!(w.bots.values().all(|b| b.deleted)); drop(w);
+    two.gate.open(); move_to_with(hub, &two.link, false).await.expect("the next try"); two.until("moved", ("", "b-bub")).await; same_files(&two, 5); no_trace(&two.b.home); assert!(homecopy::Book::read(&two.a.home).is_none());
+}
+/// A folder or a link where a file is to go stays what it is, and the move says so at once.
+#[tokio::test(flavor = "multi_thread")] async fn a_folder_in_the_place_of_a_file_is_not_touched() {
+    let two = Two::new("folder").await; let (b, home) = (&two.b.hub, &two.b.home); put_file(home, "mail/box/inside", b"own");
+    let send = async |rel: &str| serve(b, "L", "home.file", &json!({"root":"home","rel":rel,"off":0,"b64":b64(b"moved")})).await;
+    let r = send("mail/box").await; assert_eq!(r["ok"], false, "{r}"); #[cfg(unix)] { std::os::unix::fs::symlink(home.join("mail/box"), home.join("mail/link")).unwrap(); assert_eq!(send("mail/link").await["ok"], false); }
+    // and one that comes up after the file went
+    for f in ["mail/a", "mail/late"] { assert_eq!(send(f).await["ok"], true) } put_file(home, "mail/late/inside", b"own"); put_file(home, "mail/a", b"own");
+    assert!(homecopy::place(b, "L", "", 1).is_err()); homecopy::unplace(b, "L", 1); for f in ["mail/box/inside", "mail/late/inside", "mail/a"] { assert_eq!(std::fs::read(home.join(f)).unwrap(), b"own", "{f}") }
+}
+/// Every call of a move that comes again after the next one began: it changes neither what waits nor what is kept for taking that one back.
+#[tokio::test(flavor = "multi_thread")] async fn a_late_repeat_of_an_earlier_move_does_not_touch_the_next() {
+    use crate::settings::vault;
+    let _vault = tokio::task::block_in_place(|| vault::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())); std::env::set_var("BACKPLANE_VAULT_KEYRING", "file");
+    let two = Two::new("repeat").await; let (b, home) = (&two.b.hub, &two.b.home); vault::open(home); put_file(home, "mail/a", b"own");
+    let say = async |of: &str, m: &str, mut p: Value| { p["of"] = json!(of); serve(b, "L", m, &p).await };
+    let file = |t: &str| json!({"root":"home","rel":"mail/a","off":0,"b64":b64(t.as_bytes())});
+    let late = async || {
+        for p in [json!({"all": true, "secrets": true}), json!({"files": ["home/mail/a"]}), json!({"kept": true})] { assert_eq!(say("one", "home.drop", p).await["moot"].as_bool().unwrap_or(true), true) }
+        for (m, p) in [("home.file", file("late")), ("home.have", json!({"begin": true})), ("home.secret", json!({"name": "k", "value": "late"})), ("home.log", json!({"move": "x", "open": true})), ("home.import", json!({"lines": []})), ("home.finish", json!({"revive": [], "leaseTerm": 1}))] { let r = say("one", m, p).await; assert_eq!(r["ok"], false, "{m}: {r}") }
+        assert_eq!(say("one", "home.retire", json!({"retire": [], "uid": "u", "leaseTerm": 2})).await["moot"], true);
+    };
+    for of in ["one", "two"] { assert_eq!(say(of, "home.have", json!({"begin": true})).await["ok"], true); assert_eq!(say(of, "home.file", file(of)).await["ok"], true); assert_eq!(say(of, "home.secret", json!({"name": "k", "value": of})).await["ok"], true) }
+    late().await; homecopy::place(b, "L", "two", 2).unwrap(); assert_eq!(std::fs::read(home.join("mail/a")).unwrap(), b"two"); assert_eq!(vault::person_get("k").unwrap(), "two");
+    // (also when this hub was started again in between)
+    b.home_move.over.lock().unwrap().clear(); late().await; assert_eq!(std::fs::read(home.join("home-move-before/home/mail/a")).unwrap(), b"own");
+    homecopy::take_back(b, "L", 2).unwrap(); assert_eq!(std::fs::read(home.join("mail/a")).unwrap(), b"own"); assert!(vault::person_get("k").is_none());
+}
+/// A lease term that was taken back is refused, also by a finish that waited for its turn meanwhile.
+#[tokio::test(flavor = "multi_thread")] async fn a_finish_that_waited_while_its_move_was_taken_back_is_refused() {
+    let two = Two::new("turns").await; let b = two.b.hub.clone(); bring(&b, "mail/z", b"moved").await;
+    let g = b.home_move.ownership.lock().await; let (x, y) = (b.clone(), b.clone());
+    let retire = tokio::spawn(async move { serve(&x, "L", "home.retire", &json!({"retire": [], "uid": "u-cut", "leaseTerm": 9, "of": "mv"})).await }); tokio::time::sleep(Duration::from_millis(200)).await;
+    let finish = tokio::spawn(async move { serve(&y, "L", "home.finish", &json!({"revive": [{"$":"BotSet","id":"b-bub","name":"Bub","thread":"t-bub","at":9}, {"$":"UberSet","bot":"b-bub","uid":"u-cut","at":9}], "leaseTerm": 9, "reclaimEpoch": 0, "of": "mv"})).await }); tokio::time::sleep(Duration::from_millis(200)).await;
+    drop(g); assert_eq!(retire.await.unwrap()["ok"], true); let r = finish.await.unwrap(); assert_eq!(r["ok"], false, "{r}");
+    assert_eq!(two.ubers().await.1, ""); assert!(!two.b.home.join("mail/z").exists());
+}
+/// What the other machine is to take back after a failure stays open until it says that it did it, each part for itself, across a restart and a move elsewhere.
+#[tokio::test(flavor = "multi_thread")] async fn a_clean_up_that_was_refused_is_asked_again_until_it_is_done() {
+    let two = Two::new("debts").await; fill(&two, 3, 100); let hub = &two.a.hub; put_file(&two.a.home, "secrets/ring.key", b"ring-a");
+    two.gate.rule(|m, p| match m { "home.file" if p["rel"] == "secrets/ring.key" => Act::Say(200, "{\"ok\":false,\"error\":\"full\"}"), "home.retire" => Act::Say(200, "{\"ok\":false,\"error\":\"not now\"}"), _ => Act::Pass });
+    let e = move_to_with(hub, &two.link, false).await.unwrap_err(); assert!(e.contains("as soon as it answers"), "{e}");
+    let live = async || two.bots_b.world_read().await.bots.values().any(|b| !b.deleted);
+    assert!(live().await, "they are still on there"); let book = || std::fs::read_to_string(two.a.home.join("home-move-sent.json")).unwrap_or_default();
+    assert!(book().contains("BotDeleted"), "and that is not forgotten"); homecopy::settle(hub).await; assert!(live().await && book().contains("BotDeleted"));
+    // a move to another machine in between keeps it
+    homecopy::Book::open(&two.a.home, "elsewhere", "m-other").save(&two.a.home).unwrap(); assert!(book().contains("BotDeleted"));
+    two.gate.open(); homecopy::settle(hub).await; assert!(!live().await); assert!(!book().contains("BotDeleted"), "{}", book());
 }
 /// A picture that a bot's message names is filed under names the log never has. It is there after the move and after the move back, the first machine's
 /// file gone; a project chat's stays, and one that is missing ends nothing.

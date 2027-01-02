@@ -38,6 +38,8 @@ pub struct MoveRuntime {
     copy: homecopy::Copying,
     /// one taking of lines at a time (`homelog::take`)
     taking: tokio::sync::Mutex<()>,
+    /// moves to this hub that were taken back (their `of`): nothing of them is taken any more
+    over: Mutex<HashSet<String>>,
     intake: tokio::sync::Mutex<Option<homelog::Intake>>,
     /// hashes of lines taken that this hub's log gives back otherwise than they came (`homelog::take`)
     altered: Mutex<HashSet<[u8; 32]>>,
@@ -1094,6 +1096,8 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
     let ok = |v: Value| { let mut v = v; v["ok"] = json!(true); v };
     let no = |e: &str| json!({"ok": false, "error": e});
     match m {
+        // a call that was on its way when its move was taken back
+        "home.file" | "home.secret" | "home.adopt" | "home.finish" | "home.import" | "home.log" if homelog::over_here(hub, gs(p, "of")) || homecopy::past(hub, link, gs(p, "of")) => no(homelog::OVER),
         "home.thread_adopt" => return super::threadmove::serve_adopt(hub, link, p).await,
         "home.thread_pull" => return super::threadmove::serve_pull(hub, link, p).await,
         "home.state" => {
@@ -1207,7 +1211,7 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             } else {
                 gs(p, "value")
             };
-            homecopy::take_secret(hub, link, name, value, purpose)
+            homecopy::take_secret(hub, link, gs(p, "of"), name, value, purpose)
         }
         "bot.stage.delta" => {
             let Ok(delta) = serde_json::from_value::<botmove::JournalDelta>(p.clone()) else {
@@ -1239,36 +1243,27 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 return json!({"ok": false, "error": "unsafe manifest path", "reason_code": issue.reason_code, "issue": issue});
             }
             if !rel_ok(root, rel) { return no("not a path a move writes") }
-            let Some(dir) = root_dir(hub, root) else { return no("no such root") };
+            if root_dir(hub, root).is_none() { return no("no such root") }
             use base64::Engine as _;
             let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(gs(p, "b64")) else { return no("not base64") };
             let off = p["off"].as_u64().unwrap_or(0);
-            let (path, first, secret) = (dir.join(rel), off == 0, root == "apns" || rel.starts_with("secrets/"));
-            let rel = rel.to_string(); let root = root.to_string();
-            let (h, from, name, at) = (hub.clone(), link.to_string(), rel.clone(), root.clone());
-            let r = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
-                use std::io::Write; use crate::plat::fs::OpenOptionsExt;
-                if first { homecopy::bring_file(&h, &from, &at, &name, &path, secret)?; }
-                if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; }
-                // a file this hub has already (a move back): replaced, whatever its mode (git keeps its objects read-only)
-                if first && std::fs::symlink_metadata(&path).map_or(false, |m| m.is_file()) { std::fs::remove_file(&path)?; }
-                // each chunk at its own offset, so one sent again (its answer was lost) writes the same bytes once
-                use std::io::Seek;
-                let mut o = std::fs::OpenOptions::new(); o.create(true).write(true); if first { o.truncate(true); } if secret { o.mode(0o600); }
-                let mut f = o.open(&path)?; f.seek(std::io::SeekFrom::Start(off))?; f.write_all(&bytes)?; f.set_len(off + bytes.len() as u64)?; f.sync_all()
-            }).await;
+            // (it waits apart until `home.finish`, net/homecopy.rs)
+            let (rel, root, h, from) = (rel.to_string(), root.to_string(), hub.clone(), link.to_string());
+            let (ro, re, of) = (root.clone(), rel.clone(), gs(p, "of").to_string());
+            let r = tokio::task::spawn_blocking(move || homecopy::take_piece(&h, &from, &of, &ro, &re, off, &bytes)).await;
             match r { Ok(Ok(())) => ok(json!({})), Ok(Err(e)) => no(&format!("could not write {root}/{rel}: {e}")), Err(_) => no("could not write it") }
         }
         "home.import" => {
             let lines: Vec<String> = p["lines"].as_array().map(|a| a.iter().filter_map(|l| l.as_str().map(str::to_string)).collect()).unwrap_or_default();
             if lines.iter().any(|l| l.contains('\n') || serde_json::from_str::<Value>(l).is_err()) { return no("a line that is not one JSON event") }
             // (on a task of its own: a cut connection stops nothing half way)
-            let h = hub.clone();
-            match tokio::spawn(async move { homelog::take(&h, lines).await }).await { Ok(Ok((n, _))) => ok(json!({"took": n})), Ok(Err(e)) => no(&e), Err(_) => no("the lines could not be taken") }
+            let (h, of) = (hub.clone(), gs(p, "of").to_string());
+            match tokio::spawn(async move { homelog::take(&h, lines, &of).await }).await { Ok(Ok((n, _))) => ok(json!({"took": n})), Ok(Err(e)) => no(&e), Err(_) => no("the lines could not be taken") }
         }
         "home.log" => homelog::serve(hub, link, p).await,
         "home.finish" => {
             let _guard = hub.home_move.ownership.lock().await;
+            if homelog::over_here(hub, gs(p, "of")) { return no(homelog::OVER) }
             *hub.home_move.seen.lock().unwrap() = None;
             homelog::done(hub).await;
             let was_open = hub.setting("home.switching").await.is_some_and(|l| !l.is_empty());
@@ -1330,10 +1325,17 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
                 };
                 ev.extend(lease_evs);
             }
-            if let Err(e) = hub.commit_many(&ev).await { return no(&format!("{e:#}")) }
+            // what came is put in its place, and goes back when the move does not hold after all
+            let term = p["leaseTerm"].as_u64().unwrap_or(0);
+            let (h, l, of) = (hub.clone(), link.to_string(), gs(p, "of").to_string());
+            if let Err(e) = tokio::task::spawn_blocking(move || homecopy::place(&h, &l, &of, term).inspect_err(|_| homecopy::unplace(&h, &l, term))).await.unwrap_or_else(|_| Err("what came could not be put in its place".into())) { return no(&e) }
+            if let Err(e) = hub.commit_many(&ev).await {
+                let (h, l) = (hub.clone(), link.to_string()); let _ = tokio::task::spawn_blocking(move || homecopy::unplace(&h, &l, term)).await;
+                return no(&format!("{e:#}"))
+            }
             { let h = hub.clone(); tokio::spawn(async move { file_owed(&h).await }); } // what a routine had not filed there (it waits for `_tx`)
             drop(_tx);
-            homecopy::kept(hub);
+            homecopy::Book::forget(&hub.cfg.home);
             publish_switch(hub).await;
             if was_open && hub.home_move.state.lock().unwrap().as_ref().map_or(true, |s| s["state"] != "moving") { let h = hub.clone(); tokio::spawn(async move { release(&h, false).await }); }
             if job(hub)["state"] == "failed" { tell(hub, "done", "moved", "this machine").await }
@@ -1358,7 +1360,12 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             ok(json!({}))
         }
         "home.retire" => {
-            // a move that did not hold: what came here is switched off again (its lines stay)
+            // a move that did not hold: what came here is switched off again (its lines stay). One at a time with `home.finish`, and after the last line taken
+            let _guard = hub.home_move.ownership.lock().await;
+            let unfinished = gs(p, "unfinished");
+            let of = if unfinished.is_empty() { gs(p, "of") } else { unfinished };
+            // (said late, of a move that never got as far: the home has come here since, from another machine or by a later move)
+            if homecopy::past(hub, link, of) || !unfinished.is_empty() && !hub.setting("home.here").await.unwrap_or_default().is_empty() && !uber(hub).await.is_empty() { return homelog::close(hub, link, of, async { ok(json!({"moot": true})) }).await }
             let ev: Vec<Value> = p["retire"].as_array().cloned().unwrap_or_default();
             let now = now_s();
             let mut ev: Vec<Value> = ev.into_iter().filter(|e| matches!(gs(e, "$"), "BotDeleted" | "RoomDeleted" | "HookSet" | "UberSet")).collect();
@@ -1367,7 +1374,12 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Value {
             if let Some(term) = p["leaseTerm"].as_u64().filter(|_| !uid.is_empty()) {
                 ev.push(json!({"$":"SettingSet","key":format!("home.retired.{uid}"),"value":term.to_string(),"at":now}));
             }
-            match hub.commit_many(&ev).await { Ok(_) => ok(json!({})), Err(e) => no(&format!("{e:#}")) }
+            if let Err(e) = homelog::close(hub, link, of, hub.commit_many(&ev)).await { return no(&format!("{e:#}")) }
+            // the files and secrets that `home.finish` of this same move put in place
+            if let Some(term) = p["leaseTerm"].as_u64().filter(|t| *t > 0 && !uid.is_empty()) {
+                let (h, l) = (hub.clone(), link.to_string()); let _ = tokio::task::spawn_blocking(move || homecopy::unplace(&h, &l, term)).await;
+            }
+            ok(json!({}))
         }
         // the ring's record on the machine that holds the home now, for the Ring page of the one that asks
         "home.ready" => ok(ready_here(hub, p["providers"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default()).await),
@@ -2416,7 +2428,7 @@ pub async fn tries<F, Fu>(waits: &[u64], unit: std::time::Duration, mut call: F)
     }
 }
 /// The calls that copy: these wait for a relay or a machine that is gone for a while (`homecopy::QUIET`), the others only for the tries above.
-const COPIES: &[&str] = &["home.have", "home.file", "home.adopt", "home.secret", "home.log", "home.import"];
+const COPIES: &[&str] = &["home.have", "home.drop", "home.file", "home.adopt", "home.secret", "home.log", "home.import"];
 /// How an error of `far_move` begins when the machine gave no answer at all.
 const AWAY: &str = "that machine is away";
 /// And when a relay on the way refused it all the time.
@@ -2431,6 +2443,7 @@ async fn far_move(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Valu
     let copy = &hub.home_move.copy;
     // what the move copies waits out a relay that is busy or gone, as long as any of it is answered now and then
     let patient = COPIES.contains(&m);
+    let with; let p = if patient || matches!(m, "home.finish" | "home.retire") { let mut v = p.clone(); v["of"] = json!(copy.id()); with = v; &with } else { p };
     let (mut n, mut lost, mut told) = (0usize, 0usize, false);
     let (code, text) = loop {
         copy.turn(hub, link, p).await?;
@@ -2623,8 +2636,8 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
     let home = hub.cfg.home.clone();
     let log = st["log"].as_u64().unwrap_or(0) >= 1;
     let relayed = homecopy::relayed(hub, link, &url).await;
-    let copy = homecopy::Copy::new(hub, link, gs(&st, "mid"), st["resume"].as_u64().unwrap_or(0) >= 1, relayed);
     hub.home_move.copy.begin(relayed);
+    let copy = homecopy::Copy::new(hub, link, gs(&st, "mid"), st["resume"].as_u64().unwrap_or(0) >= 1, relayed);
     let scan = || {
         let (store, uid) = (hub.store.clone(), uid.clone()); let n = store.len();
         async move { tokio::task::spawn_blocking(move || carry_from_store(&store, 0, n, &uid, now_s()).map(|(c, places, ops)| (c, places, ops, n))).await.map_err(|_| "carry".to_string())? }
@@ -2632,6 +2645,7 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
     let r: Result<(Arc<Carry>, Vec<u32>, usize), String> = async {
         // the files first, while the bots still answer: pass after pass, until what changed since the last one is little
         let files = async |c: &Arc<Carry>| homecopy::collect(hub, c).await.into_iter().filter(|i| !homecopy::secret(i)).collect::<Vec<_>>();
+        copy.clear().await?;
         let c = Arc::new(scan().await?.0);
         let mut items = files(&c).await;
         copy.ask(&items).await?;
@@ -2671,6 +2685,8 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
         let cur_term = { bots.world_read().await.lease().1 };
         let peer_sec = crate::net::botnet::peer_secret(&home, link);
         if let Ok(items) = crate::settings::vault::read_other(&home) {
+            // (what a move to this hub left waiting here is not this hub's)
+            let items: Vec<_> = items.into_iter().filter(|x| !homecopy::passing(&x.0)).collect();
             let total = items.len(); let mut differ = vec![];
             if total > 0 {
                 tell_progress(hub, "vault", &format!("0 / {total} secrets"), 0, total, false).await;
@@ -2704,6 +2720,8 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
         copy.pass(homecopy::collect(hub, &c).await, true).await?;
         let lost = copy.lost.lock().unwrap().len();
         if lost > 0 { hub.home_move.warn.lock().unwrap().push(format!("{lost} {} of the chats could not be read here and did not move", if lost == 1 { "picture" } else { "pictures" })); }
+        let stays = copy.stays.load(std::sync::atomic::Ordering::SeqCst);
+        if stays > 0 { hub.home_move.warn.lock().unwrap().push(format!("{stays} {} deleted here during the move and {} on {name}", if stays == 1 { "file was" } else { "files were" }, if stays == 1 { "stays" } else { "stay" })); }
         hub.home_move.copy.commit()?;
         Ok((c, places, n0))
     }.await;
@@ -2763,7 +2781,7 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
         restore.extend(w.ops_with(&uid, now_s(), &[crate::bots::uber::b_lease(&w.me(), term)]));
         restore.push(json!({"$":"SettingSet","key":"home.switching","value":"","at":now_s()}));
         hub.commit_many(&restore).await.map_err(|e| format!("{e:#}"))?;
-        copy.book.lock().unwrap().retire.clear(); let _ = copy.save(); // (that machine has just retired them)
+        copy.book.lock().unwrap().retire.clear(); // (that machine has just retired them)
         let e = match homecopy::undo(hub, &copy, &name, false).await { Some(more) => format!("{e}; {more}"), None => e };
         tell(hub, "failed", "undone", &format!("{e}; Uberbot stayed on this computer")).await;
         return Err(e)
@@ -2773,7 +2791,7 @@ async fn move_to_inner(hub: &Arc<Hub>, link: &str, replace: bool, preflight_done
         json!({"$":"SettingSet","key":"home.here","value":"","at":now_s()}),
         json!({"$":"SettingSet","key":"home.switching","value":"","at":now_s()}),
     ]).await.map_err(|e| format!("{e:#}"))?;
-    homecopy::Book::forget(&home);
+    homecopy::held(hub, &copy).await;
     publish_offer(hub).await;
     tell(hub, "done", "moved", &name).await;
     Ok(json!({"to": name, "events": events, "bots": c.bots.len(), "rooms": c.rooms.len(), "hooks": c.hooks.len()}))
@@ -3717,7 +3735,9 @@ mod tests {
         assert_eq!((a["took"].as_u64(), b["took"].as_u64()), (Some(1), Some(0)), "{a} {b}");
         use base64::Engine as _; let b64 = |x: &[u8]| base64::engine::general_purpose::STANDARD.encode(x);
         for (off, part) in [(0u64, &b"abc"[..]), (3, b"def"), (3, b"def")] { let r = serve(&hub, "L", "home.file", &json!({"root":"home","rel":"mail/x.txt","off":off,"b64":b64(part)})).await; assert_eq!(r["ok"], true, "{r}") }
-        assert_eq!(std::fs::read(home.join("mail/x.txt")).unwrap(), b"abcdef", "the chunk sent again is written once");
+        assert!(!home.join("mail/x.txt").exists(), "nothing is in its place before the move is finished");
+        let r = serve(&hub, "L", "home.file", &json!({"root":"home","rel":"mail/x.txt","off":9,"b64":b64(b"x")})).await; assert_eq!(r["ok"], false, "a piece with nothing before it: {r}");
+        homecopy::place(&hub, "L", "", 1).unwrap(); assert_eq!(std::fs::read(home.join("mail/x.txt")).unwrap(), b"abcdef", "the chunk sent again is written once");
     }
 
     #[tokio::test(flavor = "multi_thread")] async fn deliver_held_keeps_failed_items_on_disk() {
@@ -4524,7 +4544,8 @@ mod tests {
                 // (a receiver of 0.17.3: it knows neither of these requests and does not say `resume`)
                 let old = g.old.load(Ordering::SeqCst);
                 if old && matches!(m, "home.have" | "home.drop" | "home.cancel") { return (200, json!({"ok": false, "error": "not something this machine does"}).to_string()) }
-                let (code, body) = g.to.raw_paired(h, l, m, p).await;
+                let mut q = p.clone(); if old { if let Some(o) = q.as_object_mut() { o.remove("of"); } } // (nor does it read the move's name)
+                let (code, body) = g.to.raw_paired(h, l, m, &q).await;
                 if old && m == "home.state" { if let Ok(mut v) = serde_json::from_str::<Value>(&body) { if let Some(o) = v.as_object_mut() { o.remove("resume"); o.remove("log"); } return (code, v.to_string()) } }
                 (code, body)
             })
