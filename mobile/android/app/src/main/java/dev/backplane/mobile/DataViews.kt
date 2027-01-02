@@ -234,7 +234,9 @@ fun DataRoot() {
     }
     ShareOrigin { page }
     ShareOrigin { DataClient.usingKey to (DataClient.needsRepair || DataClient.adding) }
-    Box(Modifier.fillMaxSize().background(dcs.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
+    // behind the system's bars: the ground of the page on show
+    val onGround = page == Page.Home && homeSecPage?.first != DataClient.usingKey || page == Page.Settings || page is Page.SettingsSub
+    Box(Modifier.fillMaxSize().background(if (onGround) Kit.ground else dcs.background).windowInsetsPadding(WindowInsets.safeDrawing)) {
         if (demoMode && (DataClient.link == null || DataClient.needsRepair) && !DataClient.adding) {
             DemoWorkspaceScreen { demoMode = false }
         } else if (DataClient.link == null || DataClient.needsRepair || DataClient.adding) {
