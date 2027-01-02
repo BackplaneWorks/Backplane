@@ -408,8 +408,10 @@ jobs:
         run: |
           echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
           # the stack whose flag lets each job skip; plan, author and ios never skip
+          # compile is a list, and with nothing to compile it is empty: GitHub leaves an empty output out of `needs`. Any other output that is missing fails.
           echo "$NEEDS" | jq -e '.plan.outputs as $stack
             | {guard: "guard", voice: "voice", compile: "compile", "hub-linux": "host", "hub-windows": "host_windows", "hub-macos": "host_macos", window: "gpui", "browser-linux": "browser",
                "windows-smoke": "windows", android: "android"} as $gate
             | all(to_entries[]; .value.result == "success"
-                or (.value.result == "skipped" and ($gate[.key] != null) and ($stack[$gate[.key]] | . == "false" or (. == "" and $gate[.key] == "compile"))))' > /dev/null
+                or (.value.result == "skipped" and ($gate[.key] != null)
+                  and ($stack[$gate[.key]] == "false" or (.key == "compile" and ($stack.compile // "") == ""))))' > /dev/null
