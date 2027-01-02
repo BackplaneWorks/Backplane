@@ -83,9 +83,10 @@ private struct GatePreview: View {
                     .overlay(alignment: .top) {
                         Button { turn += 1 } label: { Text(verbatim: "→ \(turn)").padding(12).background(.black) }.accessibilityIdentifier("gate.next")
                     }
-                    // BP_GATE_TURNS: opens that many by itself, each watched for a second
+                    // BP_GATE_TURNS: opens that many by itself, each watched for a second. The watch starts a little after the page, most of all on the
+                    // first one, right after the launch: turned too early, its last look finds no page any more.
                     .task(id: -turn) {
-                        guard turn < Int(ProcessInfo.processInfo.environment["BP_GATE_TURNS"] ?? "") ?? 0, (try? await Task.sleep(for: .milliseconds(1200))) != nil else { return }
+                        guard turn < Int(ProcessInfo.processInfo.environment["BP_GATE_TURNS"] ?? "") ?? 0, (try? await Task.sleep(for: .milliseconds(turn == 0 ? 3000 : 1600))) != nil else { return }
                         turn += 1
                     }
                     .task(id: turn) {

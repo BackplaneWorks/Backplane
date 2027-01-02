@@ -2598,8 +2598,14 @@ final class DataClient {
     }
     func dismissSecret(_ tid: String, name: String) async { let _: DEmpty? = try? await call("secret.dismiss", ["name": name]); await refreshSecretAsks(tid) }
     func refreshSecretAsks(_ tid: String) async {
-        guard has("commands"), !tid.isEmpty, let r: SecretAsks = try? await call("secret.asks", ["thread": tid]) else { return }
-        secretAsks[tid] = r.asks
+        guard has("commands"), !tid.isEmpty else { return }
+        for attempt in 0...1 {
+            if let r: SecretAsks = try? await call("secret.asks", ["thread": tid]) {
+                if secretAsks[tid] != r.asks { secretAsks[tid] = r.asks }
+                return
+            }
+            guard attempt == 0, (try? await Task.sleep(for: .milliseconds(350))) != nil, conn == .online else { return }
+        }
     }
 
     // MARK: data/1 additions (features actions, search, models, mentions, bots, notify; the hub's native/host/src/data/ext.rs)

@@ -12,6 +12,7 @@ playing = set()
 net = {"kbps": 0, "ms": 0}   # a slow line to the phone (GET /net/<kbps>/<ms>): every byte of the hub's takes its time on it, and then the delay. 0: as it is
 free = {}   # when a phone's line is free again
 asked = {}   # the older-page requests on their way: request id, thread
+secret_reads = {}   # secret.asks requests per thread, never values
 room_reads = {}   # completed room.posts replies, per room
 set_asked = {}   # requests on their way that get a set answer: request id, (method, thread)
 set_replies = {}   # the set answers: (method, thread), result
@@ -54,6 +55,15 @@ async def up(r, w, room_asked):
         h, ext, mask, body = await frame(r)
         if mask and b"" != body:
             plain = bytes(b ^ mask[i & 3] for i, b in enumerate(body))
+            if b'"secret.asks"' in plain:
+                q = json.loads(plain)
+                if q.get("m") == "secret.asks":
+                    tid = q.get("p", {}).get("thread", "")
+                    secret_reads[tid] = secret_reads.get(tid, 0) + 1
+                    if mode() == "fail-secret-once":
+                        open(os.path.join(d, "mode"), "w").close()
+                        plain = plain.replace(b'"secret.asks"', b'"secret.fail"')
+                        body = bytes(b ^ mask[i & 3] for i, b in enumerate(plain))
             if b'"room.posts"' in plain:
                 q = json.loads(plain)
                 if q.get("m") == "room.posts" and q.get("id") is not None:
@@ -82,6 +92,8 @@ async def up(r, w, room_asked):
 async def down(r, w, room_asked):
     head = await r.readuntil(b"\r\n\r\n"); give(w, head)
     if b" 101 " not in head[:20]: return await pipe(r, w, True)   # a plain request, as /hello
+    # Leave HTTP pairing alone but withhold the data socket's hello until the thread is on screen.
+    while mode() == "hold-hello": await asyncio.sleep(0.05)
     phones.add(w)
     try:
         while True:
@@ -159,7 +171,8 @@ async def control(r, w):
         else:
             room_extra.pop(room, None)
     out = open(pages).read().encode() if path == "/pages" and os.path.exists(pages) else b""
-    if path == "/room-reads": out = str(sum(room_reads.values())).encode()
+    if path.startswith("/secret-reads/"): out = str(secret_reads.get(path[len("/secret-reads/"):], 0)).encode()
+    elif path == "/room-reads": out = str(sum(room_reads.values())).encode()
     elif path.startswith("/room-reads/"): out = str(room_reads.get(path[len("/room-reads/"):], 0)).encode()
     while (await r.readline()).strip(): pass
     w.write(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: %d\r\n\r\n" % len(out) + out); await w.drain(); w.close()
