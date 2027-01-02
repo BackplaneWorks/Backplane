@@ -2234,20 +2234,6 @@ object DataClient {
     /** A model and its agent in one request: the same agent takes the model for its next turn, another one is a switch between turns (the hub refuses it
      *  while a turn runs, and its words are the error). Effort and account stay the hub's to settle, as with the full picker's presses. */
     suspend fun switchModel(tid: String, provider: String, model: String) { call("thread.model", JSONObject().put("thread", tid).put("provider", provider).put("model", model)).optJSONObject("thread")?.let { upsert(parseThread(it)) } }
-    /** The full picker's answer: every agent with its models, what is in force and the stars (ModelDeck.kt). Asking changes nothing. */
-    suspend fun modelDeck(thread: String?, choice: DNewThreadChoice = DNewThreadChoice()): ModelDeck {
-        val p = choice.into(JSONObject()); if (thread != null) p.put("thread", thread)
-        return parseDeck(call("thread.picker", p).getJSONObject("picker"))
-    }
-    /** The picker's Set: agent, model, effort, speed and approvals in one request. An older hub takes the agent and its model in one, and then the rest. */
-    suspend fun setModel(tid: String, deck: ModelDeck, to: DeckPick) {
-        val steps = deck.steps(to)
-        if (steps.isNotEmpty() && has("modelSet")) {
-            val p = JSONObject().put("thread", tid); deck.request(to).forEach { (k, v) -> p.put(k, v) }
-            call("thread.model", p).optJSONObject("thread")?.let { upsert(parseThread(it)) }
-        } else for ((action, value) in steps) { if (action == "switch") switchModel(tid, to.provider, value) else pick(tid, action, value) }
-        if (to.provider == deck.now.provider && to.account != deck.now.account) pick(tid, "account", to.account)
-    }
     // the starred models as last listed, by whose models a thread runs on: this hub's, or the linked machine's it lives on (`<link>~<id>`)
     private val favorites = HashMap<String, List<DFavorite>>()
     private fun modelsPlace(tid: String) = usingKey + "|" + if ('~' in tid) tid.substringBefore('~') else ""

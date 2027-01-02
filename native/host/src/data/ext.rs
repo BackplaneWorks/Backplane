@@ -25,8 +25,6 @@
 //! through (never for a turn's end or an ask by themselves: native/host/src/push), and `{"k":"clear","keys","badge"}` when one is dealt with.
 use super::*;
 
-/// The approval levels a request may name.
-const RUNTIMES: &[&str] = &["approval-required", "auto-accept-edits", "auto", "full-access"];
 const THREAD_ACTS: &[&str] = &["pin", "unpin", "settle", "unsettle", "archive", "unarchive", "delete", "detach", "back"];
 
 /// The composer's chip as the desktop draws it: "claude / opus / high".
@@ -134,15 +132,6 @@ async fn picker(hub: &Arc<Hub>, p: &Value) -> Result<Value, Value> {
     out["favorites"] = json!(crate::settings::models::favorite_rows(&info, &raw_favs, &provider, &model));
     out["favoriteKeys"] = json!(crate::settings::models::parse_favorite_keys(&raw_favs));
     out["agents"] = crate::present::keys::picker_agents(info.is_object().then_some(&info));
-    // what the organization does not allow is listed and off for every agent, as in the sections: a phone browses them all before it sets one
-    if ent_pol.is_enforced() {
-        for (agent, a) in out["agents"].as_object_mut().into_iter().flatten() {
-            for m in a["models"].as_array_mut().into_iter().flatten() {
-                let denied = ent_pol.check_llm(agent, m["value"].as_str().unwrap_or(""), None, "").err();
-                if let Some(d) = denied { m["ok"] = json!(false); m["why"] = json!(d.message) }
-            }
-        }
-    }
     // a local thread's: its account and what that has left, the one chip's words as the desktop draws it (a new thread has no account yet)
     if !is_far && !th.is_empty() && p.get("provider").is_none() {
         let (extra, combo) = crate::statehost::policies().and_then(|x| x.with_state(|st| { let n = crate::hub::now_ms() / 1000; (crate::present::keys::account_sections(st, th, n), crate::present::keys::combo_of(st, th, n)) })).unwrap_or_default();
@@ -210,19 +199,6 @@ fn pick_request(action: &str, th: &str, value: &str) -> (&'static str, Value) {
         "interaction" => ("thread.modes", json!({"thread":th,"interaction":value})),
         _ => ("thread.modes", json!({"thread":th,"model":value})),
     }
-}
-/// `thread.model`'s one request: the same agent takes it all as `thread.modes`, another one as `thread.provider`. Effort, speed and approvals go along when they
-/// are named, "" (the model's own) too; what is not named stays as it is.
-fn set_request(p: &Value, same: bool) -> (&'static str, Value) {
-    let mut q = json!({"thread":p["thread"],"model":s(p, "model")});
-    if !same { q["provider"] = p["provider"].clone() }
-    for k in ["effort", "speed"] { if p[k].is_string() { q[k] = p[k].clone() } }
-    if !s(p, "runtime").is_empty() { q["runtime"] = p["runtime"].clone() }
-    (if same { "thread.modes" } else { "thread.provider" }, q)
-}
-fn set_again(p: &Value, same: bool) -> Vec<(&'static str, Value)> {
-    ["effort", "speed", "runtime"].into_iter().filter(|k| p[*k].is_string() && !(*k == "runtime" && (same || s(p, k).is_empty())))
-        .map(|k| pick_request(k, s(p, "thread"), s(p, k))).collect()
 }
 /// A thread of this hub, or one of a linked machine this hub mirrors.
 pub(super) fn known_any(hub: &Hub, m: &crate::model::Model, id: &str) -> bool { known_thread(m, id) || (machines::is_far(id) && hub.far().map_or(false, |f| f.has(id))) }
@@ -460,17 +436,12 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
         "thread.model" => {
             // a linked machine's thread (`<link>~<id>`) too: the request keeps its id and `rpc` sends it there (net/far.rs METHODS)
             let th = s(p, "thread"); if !known_any(hub, &*hub.model().await, th) { return Some(Err(err("unknown thread"))) }
+            let mut q = json!({"thread":th,"provider":s(p, "provider"),"model":s(p, "model")});
+            if !s(p, "effort").is_empty() { q["effort"] = p["effort"].clone() }
             if s(p, "provider").is_empty() { return Some(Err(err("provider"))) }
-            let runtime = s(p, "runtime");
-            if !runtime.is_empty() && !RUNTIMES.contains(&runtime) { return Some(Err(err("runtime: approval-required, auto-accept-edits, auto or full-access"))) }
             // the same provider: only the model changes (thread.modes); another provider is a switch (thread.provider, a handoff between turns)
             let same = provider_now(hub, &*hub.model().await, th) == s(p, "provider");
-            let (m, mut q) = set_request(p, same);
-            // the model it is on already, with an effort, a speed or approvals to change: only those, so nothing that waits is held for it
-            if same && q.as_object().is_some_and(|o| o.len() > 2) && thread_now(hub, th).await.is_ok_and(|t| t["model"] == q["model"]) { if let Some(o) = q.as_object_mut() { o.remove("model"); } }
-            let mut r = rpc(hub, c, m, q).await;
-            // a linked machine's hub may be from before effort, speed and approvals went along: each is said again by itself, the same value where it took them
-            if machines::is_far(th) { for (m, q) in set_again(p, same) { if r.is_ok() { r = rpc(hub, c, m, q).await } } }
+            let r = if same { rpc(hub, c, "thread.modes", json!({"thread":th,"model":s(p, "model")})).await } else { rpc(hub, c, "thread.provider", q).await };
             match r { Ok(_) => thread_now(hub, th).await.map(|t| json!({"thread":t})), Err(e) => Err(e) }
         }
         "thread.picker" => Box::pin(picker(hub, p)).await,

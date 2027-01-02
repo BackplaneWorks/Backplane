@@ -56,7 +56,7 @@ mod tests {
     }
     #[test]
     fn terminal_lazy_assets_require_paired_session() {
-        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js", "/assets/cat-lounge.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/mark-hand.js", "/assets/settings.js", "/assets/mgmt.js", "/assets/swarm.js", "/assets/addproject.js", "/assets/favorite-models-menu.js", "/assets/model-deck-sheet.js", "/assets/onboard.js", "/assets/usage-popover.js", "/assets/i18n-es.js", "/assets/i18n-ja.js"] {
+        for path in ["/assets/terminal.js", "/assets/xterm.css", "/assets/editor.js", "/assets/kicad-editor.js", "/assets/solid3d.js", "/assets/usage-chart.js", "/assets/cat-lounge.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/mark-hand.js", "/assets/settings.js", "/assets/mgmt.js", "/assets/swarm.js", "/assets/addproject.js", "/assets/favorite-models-menu.js", "/assets/onboard.js", "/assets/usage-popover.js", "/assets/i18n-es.js", "/assets/i18n-ja.js"] {
             assert!(static_asset(path, false).is_none(), "{path} must require pairing");
             assert!(static_asset(path, true).is_some(), "{path} must be served when paired");
         }
@@ -149,7 +149,7 @@ mod tests {
         const BROWSER: &str = "Accept-Encoding: gzip, deflate, br, zstd\r\n";
 
         let (mut first, mut again) = (0, 0);
-        for path in ["/", "/assets/style.css", "/assets/app.js", "/assets/favicon.svg", "/assets/terminal.js", "/assets/editor.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/mark-hand.js", "/assets/settings.js", "/assets/mgmt.js", "/assets/swarm.js", "/assets/addproject.js", "/assets/favorite-models-menu.js", "/assets/model-deck-sheet.js", "/assets/onboard.js", "/assets/usage-popover.js", "/assets/i18n-es.js", "/assets/i18n-ja.js", "/assets/mesh-worker.js", "/assets/xterm.css", "/assets/pair.js", "/assets/notify.mp3"] {
+        for path in ["/", "/assets/style.css", "/assets/app.js", "/assets/favicon.svg", "/assets/terminal.js", "/assets/editor.js", "/assets/viewer-pane.js", "/assets/viewer-pane.css", "/assets/mark-hand.js", "/assets/settings.js", "/assets/mgmt.js", "/assets/swarm.js", "/assets/addproject.js", "/assets/favorite-models-menu.js", "/assets/onboard.js", "/assets/usage-popover.js", "/assets/i18n-es.js", "/assets/i18n-ja.js", "/assets/mesh-worker.js", "/assets/xterm.css", "/assets/pair.js", "/assets/notify.mp3"] {
             let plain = static_asset(path, true).unwrap().plain;
             let (head, body) = get("GET", path, format!("{cookie}{BROWSER}")).await;
             assert!(head.starts_with("HTTP/1.1 200 "), "{path}: {head}");
@@ -1785,7 +1785,6 @@ fn static_asset_built(path: &str, paired: bool, immutable: bool) -> Option<Asset
         "/assets/addproject.js" if paired => asset!("application/javascript", "assets/addproject.js"),
         // The favorites a long press on the composer's model shows, prefetched on idle
         "/assets/favorite-models-menu.js" if paired => asset!("application/javascript", "assets/favorite-models-menu.js"),
-        "/assets/model-deck-sheet.js" if paired => asset!("application/javascript", "assets/model-deck-sheet.js"),
         // Setup's pages, loaded when the hub has a setup to show or to continue
         "/assets/onboard.js" if paired => asset!("application/javascript", "assets/onboard.js"),
         // The message box's usage panel, prefetched on idle or loaded on first press

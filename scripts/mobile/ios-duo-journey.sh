@@ -4,8 +4,7 @@
 #   scripts/mobile/ios-duo-journey.sh [phone|wide|duo]...        env: HUBBIN (this branch's hub), OUT, JOURNEYS, M (the ssh wrapper), APP_DIR (the app built already, on the Mac)
 # MODEL=<a .glb> stands in the project's mech/ too, for a hub without a STEP converter.
 # HUB_MAC=<a hub built on the Mac, from its home folder; scripts/mac-hub-build.sh> runs the hub there beside the Simulator, for when this machine has no hub or no memory to build one.
-# SIM=<udid>: a simulator that is booted already, as it stands, for one shape (an iPhone Duo somebody opened in Device Hub: a boot or a clone comes back folded).
-# Run it under the mac-heavy lock. It makes its own simulators and deletes them; one given with SIM it leaves as it is.
+# Run it under the mac-heavy lock. It makes its own two simulators and deletes them.
 set -u
 ROOT=$(cd "$(dirname "$0")/../.." && pwd); . "$ROOT/scripts/lib-bptmp.sh"; . "$ROOT/scripts/lib-fleet.sh"; MAC_HOST=$(bp_mac_host)
 MAIN=${MAIN:-$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")}; M=${M:-$MAIN/build/gpui/mac-ssh}
@@ -37,9 +36,8 @@ rc=0
 for shape in ${*:-phone wide}; do
   wide=0; case "$shape" in wide) type="iPad mini (A17 Pro)" wide=1 ;; duo) type="iPhone Duo" ;; *) type="iPhone 17" ;; esac   # (a Duo simulator is folded: its own cover screen)
   $M "$MAC_HOST" 'export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer; cd ~/'$D'/e2e || exit 1
-U='"${SIM:-}"'
-[ -n "$U" ] || { U=$(xcrun simctl create bp-duo-journey-'$shape' "'"$type"'") || exit 1
-trap "xcrun simctl shutdown $U; xcrun simctl delete $U" EXIT; }
+U=$(xcrun simctl create bp-duo-journey-'$shape' "'"$type"'") || exit 1
+trap "xcrun simctl shutdown $U; xcrun simctl delete $U" EXIT
 rm -rf ~/'$D'/out-'$shape'
 lockf -k /tmp/bp-mac-heavy.lockf env TEST_RUNNER_DUO_MODEL='${MODEL:+mech/$(basename "${MODEL:-}")}' TEST_RUNNER_DUO_WIDE='$wide' SIM_UDID=$U OUT=$HOME/'$D'/out-'$shape' HUB_HOST='$IP' HUB_PORT='$PORT' HUB_TOKEN_FILE=$HOME/'$D'/token \
   APP=$HOME/'"$APP_DIR"'/build/dd/Build/Products/Debug-iphonesimulator/Backplane.app E2E_DD=$HOME/'$D'/dd sh ./run.sh '"${JOURNEYS:-duo-box duo-live duo-solidcraft}"

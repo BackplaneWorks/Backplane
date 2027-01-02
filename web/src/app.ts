@@ -1479,32 +1479,6 @@ function mountApp(): void {
       }
     }, MIRROR_PENDING_TTL_MS + 50);
   }
-  const setPermission = async (tid: string, runtime: string): Promise<void> => {
-    const gen = threadGen;
-    const prevRuntime = threads.find((x) => x.id === tid)?.runtime;
-    await permissionMode.select<ThreadItem>({
-      threadId: tid,
-      runtime,
-      previousRuntime: prevRuntime,
-      rpc: (params) => hub.rpc<{ thread?: ThreadItem }>("thread.pick", params),
-      isCurrent: () => gen === threadGen && selectedThreadId === tid,
-      onApplied: (thread, applied) => {
-        if (thread) {
-          const idx = threads.findIndex((x) => x.id === thread.id);
-          if (idx >= 0) threads[idx] = thread;
-          else threads.unshift(thread);
-          sidebar.setData(projects, threads, bots, rooms);
-          chat.updateThreadMeta(thread);
-          updateHeader();
-        }
-        composer.syncPickerRuntime(applied);
-        scheduleMirrorRefresh(tid);
-      },
-      onError: (e) => {
-        composer.showError(e instanceof Error ? e.message : "Could not set permissions");
-      },
-    });
-  };
   const composer = new ComposerView(centerEl, {
     onSend: (text, attachments, videos) => {
       if (selectedThreadId) draftStore.clear(selectedThreadId);
@@ -1602,30 +1576,6 @@ function mountApp(): void {
         }
       }
     },
-    onLoadAgentModels: (provider) => hub.rpc("thread.picker", { thread: selectedThreadId, provider }),
-    isRunning: () => threads.find((x) => x.id === selectedThreadId)?.state === "working",
-    onSetModel: async (deck, to) => {
-      const tid = selectedThreadId;
-      if (!tid) return;
-      const took = (res: { thread?: ThreadItem }): void => {
-        if (!res.thread) return;
-        const idx = threads.findIndex((x) => x.id === tid);
-        if (idx >= 0) threads[idx] = res.thread;
-        sidebar.setData(projects, threads, bots, rooms);
-        if (selectedThreadId !== tid) return;
-        chat.updateThreadMeta(res.thread);
-        updateHeader();
-        composer.setState(true, res.thread.state === "working");
-      };
-      const { runtime, ...rest } = deck.request(to);
-      const steps = deck.steps(to).filter(([a]) => a !== "runtime");
-      if (steps.length && hub.hasFeature("modelSet")) took(await hub.rpc("thread.model", { thread: tid, ...rest }));
-      // an older hub: agent and model in one, then the rest
-      else for (const [action, value] of steps) {
-        took(await (action === "switch" ? hub.rpc("thread.model", { thread: tid, provider: to.provider, model: value }) : hub.rpc("thread.pick", { thread: tid, action: action as "effort" | "speed", value })));
-      }
-      if (runtime !== undefined) await setPermission(tid, runtime);
-    },
     onSelectEffort: async (effort) => {
       if (!selectedThreadId) return;
       const gen = threadGen;
@@ -1647,7 +1597,34 @@ function mountApp(): void {
         }
       }
     },
-    onSelectPermission: async (runtime) => { if (selectedThreadId) await setPermission(selectedThreadId, runtime); },
+    onSelectPermission: async (runtime) => {
+      if (!selectedThreadId) return;
+      const gen = threadGen;
+      const tid = selectedThreadId;
+      const prevRuntime = threads.find((x) => x.id === tid)?.runtime;
+      await permissionMode.select<ThreadItem>({
+        threadId: tid,
+        runtime,
+        previousRuntime: prevRuntime,
+        rpc: (params) => hub.rpc<{ thread?: ThreadItem }>("thread.pick", params),
+        isCurrent: () => gen === threadGen && selectedThreadId === tid,
+        onApplied: (thread, applied) => {
+          if (thread) {
+            const idx = threads.findIndex((x) => x.id === thread.id);
+            if (idx >= 0) threads[idx] = thread;
+            else threads.unshift(thread);
+            sidebar.setData(projects, threads, bots, rooms);
+            chat.updateThreadMeta(thread);
+            updateHeader();
+          }
+          composer.syncPickerRuntime(applied);
+          scheduleMirrorRefresh(tid);
+        },
+        onError: (e) => {
+          composer.showError(e instanceof Error ? e.message : "Could not set permissions");
+        },
+      });
+    },
     onToggleFavorite: async (provider, model, on) => {
       const res = await hub.rpc<{ favorites?: string[] }>("models.favorite", { provider, model, on });
       if (Array.isArray(res.favorites)) {

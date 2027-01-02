@@ -28,7 +28,7 @@ chip() { set -- $($UI bounds "Plan" exact) ; echo "$(( $1 / 3 )) $(( ($2 + $4) /
 for k in down up; do
   n=$k; [ $k = up ] && { $A input tap $($UI edit); sleep 2; }
   [ "$(keys)" = $k ] || fail "the keyboard is not $k"
-  CHIP=$(chip); hold; want "Sonnet"; gone "Effort"; shot "$n-open"
+  CHIP=$(chip); hold; want "Sonnet"; gone "EFFORT"; shot "$n-open"
   SONNET=$(at "Sonnet"); OFF=$(at "glm-5"); set -- $SONNET; OUTSIDE="$1 $(( $(echo $OFF | cut -d' ' -f2) - 300 ))"
   $A input tap $OUTSIDE; gone "glm-5"
   KEEP=$n-lit slide $SONNET; gone "glm-5"; want "Sonnet"; CHIP=$(chip)
@@ -37,5 +37,5 @@ for k in down up; do
   hold; $A input tap $(at "Opus"); gone "glm-5"; want "Opus"; CHIP=$(chip)
   [ "$(keys)" = $k ] && echo "ok   the keyboard is still $k" || fail "the keyboard is no longer $k"
 done
-$A input tap $CHIP; want "Effort"; want "Remove from favorites"; shot picker
+$A input tap $CHIP; want "EFFORT"; want "Remove from favorites"; shot picker
 echo "favorites on $N: all passed"

@@ -226,20 +226,112 @@ internal fun marked(text: String, q: String, c: Color) = androidx.compose.ui.tex
     append(text); DataFind.marks(text, q).forEach { addStyle(androidx.compose.ui.text.SpanStyle(fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, color = c), it.first, it.last + 1) }
 }
 
+/** Localized, clean display label for an effort choice (uses `model.level.*` with fallback humanization for new harness levels). */
+internal fun effortChoiceLabel(c: DChoice, hasExplicitAuto: Boolean): String {
+    val raw = if (c.value.isEmpty()) (if (hasExplicitAuto) "default" else "auto") else c.value.lowercase()
+    val translated = when (raw) {
+        "default" -> Msg.model_level_default
+        "auto" -> Msg.model_level_auto
+        "off" -> Msg.model_level_off
+        "none" -> Msg.model_level_none
+        "minimal" -> Msg.model_level_minimal
+        "low" -> Msg.model_level_low
+        "medium" -> Msg.model_level_medium
+        "high" -> Msg.model_level_high
+        "xhigh" -> if (Tr.lang == "en") Msg.ios_effort_xhigh else Msg.model_level_xhigh
+        "max" -> Msg.model_level_max
+        "ultra" -> Msg.model_level_ultra
+        "persistent" -> Msg.model_level_persistent
+        else -> {
+            val k = "model.level.$raw"
+            if (Tr.has(k)) Tr.key(k) else c.label.ifEmpty { raw }.replace('_', ' ').replace('-', ' ')
+        }
+    }
+    return translated.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+}
+
+/** The picker the composer's chip opens: the hub's sections, the one in force marked. On a thread a press is the desktop's own request; before a thread exists it is
+ *  remembered and sent with `thread.create`. It stays open, so a model and an effort are one visit. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PickerSheet(thread: String?, choice: DNewThreadChoice, choose: (DNewThreadChoice) -> Unit, close: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var picker by remember { mutableStateOf<DPicker?>(null) }
+    var err by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
+    suspend fun load(c: DNewThreadChoice) { try { picker = DataClient.picker(thread, c); err = "" } catch (e: Exception) { err = e.message ?: "" } }
+    LaunchedEffect(Unit) { load(choice) }
+    ModalBottomSheet(onDismissRequest = close, shape = dShapeSheet, containerColor = dcs.surfaceVariant, dragHandle = null, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+      // one height from the first frame: a sheet that opens empty and grows when the list arrives stays where it opened; short of the whole screen, it clears the status bar
+      Column(Modifier.fillMaxWidth().fillMaxHeight(.85f)) {
+        Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            val activePv = picker?.sections?.firstOrNull { it.action == "provider" }?.choices?.firstOrNull { it.on }?.value
+                ?: ProviderMarks.providerOfChip(picker?.chip ?: "")
+            if (activePv.isNotEmpty()) { ProviderMark(activePv, 14.dp); Spacer(Modifier.width(6.dp)) }
+            DMono(picker?.chip?.let(Tr::t) ?: " ", dcs.onSurface, 12, Modifier.weight(1f).testTag("picker.chip"))
+            DText(Msg.android_done, dcs.primary, 14, Modifier.clip(dShape).clickable(onClick = close).padding(8.dp).testTag("picker.done"), bold = true, lines = 1)
+        }
+        DLine()
+        if (picker?.sections?.any { it.action == "model" } == true) {
+            DField(query, { query = it }, Msg.gpui_search_models, Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("picker.search"), single = true)
+            DLine()
+        }
+        if (err.isNotEmpty()) Text(streamed(Tr.t(err)), Modifier.padding(horizontal = 14.dp, vertical = 8.dp).testTag("picker.error"), color = dcs.error, fontFamily = BpMono, fontSize = 12.sp)
+        Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp).testTag("models")) {
+            fun press(s: DPickerSection, c: DChoice) {
+                if (s.action == "provider") query = ""
+                scope.launch {
+                    if (thread != null) { try { DataClient.pick(thread, s.action, c.value); load(choice) } catch (e: Exception) { err = e.message ?: "" } }
+                    else { val n = choice.set(s.action, c.value); choose(n); load(n) }
+                }
+            }
+            val activeProvider = picker?.sections?.firstOrNull { it.action == "provider" }?.choices?.firstOrNull { it.on }?.value ?: ""
+            picker?.sections?.forEach { s ->
+                val visibleChoices = if (s.action == "model") ModelFilter.filterChoices(s.choices, query) else s.choices
+                DMono(Tr.t(s.title).uppercase(), dfaint, 11, Modifier.padding(start = 14.dp, top = 14.dp, bottom = 4.dp))
+                if (s.dial) SpeedDial(visibleChoices) { c -> press(s, c) }
+                val hasExplicitAuto = s.action == "effort" && visibleChoices.any { it.value == "auto" }
+                if (s.action == "model" && visibleChoices.isEmpty() && query.isNotBlank()) {
+                    DMono(Msg.gpui_nothing_matches, dfaint, 12, Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                }
+                visibleChoices.forEach { c ->
+                    val displayLabel = if (s.action == "effort") effortChoiceLabel(c, hasExplicitAuto) else Tr.t(c.label)
+                    // a model's star: the hub's own favorites, the ones the desktop shows and a hold on the composer's model lists
+                    val pv = if (s.action == "model" && c.value.isNotEmpty()) activeProvider else ""
+                    val starred = picker?.favorites?.takeIf { pv.isNotEmpty() }?.any { it.provider == pv && it.model == c.value }
+                    Row(Modifier.fillMaxWidth().background(if (c.on) dcs.surfaceContainerHigh else Color.Transparent).clickable(enabled = c.ok) { press(s, c) }.heightIn(min = 44.dp).padding(horizontal = 14.dp, vertical = 6.dp).testTag("pick.${s.action}.${c.value}"), verticalAlignment = Alignment.CenterVertically) {
+                        DMono(if (c.on) "✓" else "", dcs.primary, 13, Modifier.width(24.dp))
+                        if (s.action == "provider") { ProviderMark(c.value, 16.dp); Spacer(Modifier.width(8.dp)) }
+                        Column(Modifier.weight(1f)) {
+                            Text(streamed(displayLabel), color = if (c.ok) dcs.onSurface else dfaint, fontFamily = BpMono, fontSize = 13.sp)
+                            if (!c.ok && c.why.isNotEmpty()) DMono(Tr.t(c.why), dfaint, 11)
+                            if (c.ok && c.note.isNotEmpty()) DMono(Tr.t(c.note), dfaint, 11)
+                            if (c.cost.isNotEmpty()) DMono(Tr.t(c.cost), dfaint, 11)
+                        }
+                        if (starred != null) IconButton({ scope.launch { try { DataClient.star(pv, c.value, !starred); load(choice) } catch (e: Exception) { err = e.message ?: "" } } }, Modifier.size(44.dp).testTag("star.$pv/${c.value}")) {
+                            Icon(if (starred) Icons.Default.Star else Icons.Default.StarBorder, if (starred) Msg.gpui_picker_favorite_remove else Msg.gpui_picker_favorite_add, tint = if (starred) dcs.primary else dfaint, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+      }
+    }
+}
+
 /** The speed dial (issue #1166): a knob with one detent per speed the model takes, as the hub sends them (Normal first). A drag points it at the nearest detent,
  *  a tap goes to the next (back to Normal after the last), a mouse wheel or a keyboard's arrows step it (up and right faster), and TalkBack adjusts it.
  *  It always rests on a detent; nothing animates. */
 @Composable
-fun SpeedDial(choices: List<DeckOption>, on: String, modifier: Modifier = Modifier, pick: (String) -> Unit) {
+fun SpeedDial(choices: List<DChoice>, pick: (DChoice) -> Unit) {
     val n = choices.size
-    val at = choices.indexOfFirst { it.value == on }.coerceAtLeast(0)
-    val picked by rememberUpdatedState(pick)
+    val at = choices.indexOfFirst { it.on }.coerceAtLeast(0)
     val now by rememberUpdatedState(at)
-    fun go(i: Int) { val j = i.coerceIn(0, n - 1); if (j != now) picked(choices[j].value) }
+    fun go(i: Int) { val j = i.coerceIn(0, n - 1); if (j != now) pick(choices[j]) }
     val accent = dcs.primary; val faint = dfaint
-    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
-        androidx.compose.foundation.Canvas(Modifier.size(50.dp).testTag("pick.speed.dial")
-            .pointerInput(n) { detectTapGestures { picked(choices[(now + 1) % n].value) } }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.Canvas(Modifier.size(64.dp).testTag("pick.speed.dial")
+            .pointerInput(n) { detectTapGestures { pick(choices[(now + 1) % n]) } }
             .pointerInput(n) { detectDragGestures { ch, _ -> val c = size.width / 2f; val p = ch.position
                 if (kotlin.math.hypot(p.x - c, p.y - c) > 6f) go(DialGeometry.nearest(n, DialGeometry.angle(c, c, p.x, p.y))) } }
             .pointerInput(n) { awaitPointerEventScope { while (true) { val e = awaitPointerEvent(); if (e.type == PointerEventType.Scroll) { val dy = e.changes.firstOrNull()?.scrollDelta?.y ?: 0f; if (dy != 0f) go(now + if (dy < 0) 1 else -1) } } } }
@@ -255,10 +347,9 @@ fun SpeedDial(choices: List<DeckOption>, on: String, modifier: Modifier = Modifi
             val a = DialGeometry.angles(n).getOrNull(at) ?: 0.0
             drawLine(accent, pt(a, r * 0.2f), pt(a, r - 3.dp.toPx()), 3.dp.toPx(), cap = StrokeCap.Round)
         }
-        Column(Modifier.padding(start = 10.dp)) {
-            DText(Tr.t("Speed"), dcs.onSurfaceVariant, 12, lines = 1)
-            DText(Tr.t(choices.getOrNull(at)?.label ?: ""), accent, 14, bold = true, lines = 1)
-            choices.getOrNull(at)?.cost?.takeIf { it.isNotEmpty() }?.let { DText(Tr.t(it), faint, 11, lines = 1) }
+        Column(Modifier.padding(start = 14.dp)) {
+            DMono(Tr.t(choices.getOrNull(at)?.label ?: ""), accent, 14, bold = true)
+            choices.getOrNull(at)?.cost?.takeIf { it.isNotEmpty() }?.let { DMono(Tr.t(it), faint, 11) }
         }
     }
 }

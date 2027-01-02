@@ -278,7 +278,8 @@ fn plan_inner(f: &Fold, at: u64, id: &Value, method: &str, p: &Value, cx: &Ctx) 
         }
         // the speed dial (agents/speed.rs): "" Normal, "fast", "ultrafast"; kept per thread, a turn runs it only where the thread's model takes it
         "thread.speed" => {
-            done(vec![json!({"$":"SettingSet","key":format!("speed.{th}"),"value":speed_of(&s(p, "speed", "")),"at":at})], id)
+            let v = s(p, "speed", ""); let v = if crate::agents::speed::MODES.contains(&v.as_str()) { v } else { String::new() };
+            done(vec![json!({"$":"SettingSet","key":format!("speed.{th}"),"value":v,"at":at})], id)
         }
         "thread.provider" => switch(f, at, id, p, cx, false),
         "fallback.switch" => switch(f, at, id, p, cx, true),
@@ -410,15 +411,6 @@ fn hold(f: &Fold, th: &str, at: u64) -> Vec<Value> {
     if !running(f, th) && waits(f, th) && f.setting(&format!("thread.config.hold.{th}")) != "on" { vec![json!({"$":"SettingSet","key":format!("thread.config.hold.{th}"),"value":"on","at":at})] } else { vec![] }
 }
 
-/// The effort and the speed a request names beside its model (a picker's Set: all of it in one commit); what it leaves out stays as it is.
-fn effort_and_speed(th: &str, provider: &str, model: &str, p: &Value, at: u64) -> Vec<Value> {
-    let mut ev = vec![];
-    if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(provider, model, e),"at":at})) }
-    if let Some(v) = p.get("speed").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("speed.{th}"),"value":speed_of(v),"at":at})) }
-    ev
-}
-fn speed_of(v: &str) -> &str { if crate::agents::speed::MODES.contains(&v) { v } else { "" } }
-
 /// Hub.modes: what the request leaves out stays as it is.
 fn modes(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
     let th = s(p, "thread", ""); let t = f.threads.get(&th).cloned().unwrap_or_default();
@@ -427,7 +419,6 @@ fn modes(f: &Fold, at: u64, id: &Value, p: &Value) -> Option<Plan> {
     let mut ev = vec![json!({"$":"ModesSet","id":th,"runtime":runtime_of(&s(p, "runtime", &rt)),"interaction":if s(p, "interaction", &im) == "plan" { "plan" } else { "default" },"model":model,"at":at})];
     if p.get("interaction").is_some() && !f.setting(&format!("plan.once.{th}")).is_empty() { ev.push(json!({"$":"SettingSet","key":format!("plan.once.{th}"),"value":"","at":at})) }
     if p.get("model").is_some() { ev.extend(hold(f, &th, at)) }
-    ev.extend(effort_and_speed(&th, &t.provider, ev[0]["model"].as_str().unwrap_or(""), p, at));
     // a turn keeps the mode it was started with: tightened while one runs, the thread says so. Loosened, nothing the person fears happens meanwhile
     let to = ev[0].clone(); let tighter = freedom(to["runtime"].as_str().unwrap_or("")) < freedom(&rt) || (to["interaction"] == "plan" && im != "plan");
     if tighter && t.turn == "running" { ev.push(mode_note(&th, at, f.n(), NEXT_TURN)) }
@@ -605,11 +596,11 @@ fn switch(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, auto: bool) -> Opt
     if from == to {
         let mut ev = vec![];
         if let Some(m) = p.get("model").and_then(Value::as_str).filter(|m| f.threads.get(&th).map_or(false, |t| t.model != *m)) {
-            let mut q = json!({"thread": th, "model": m}); if let Some(o) = p.as_object() { for (k, v) in o { if k != "provider" && k != "effort" && k != "speed" { q[k] = v.clone() } } }
+            let mut q = json!({"thread": th, "model": m}); if let Some(o) = p.as_object() { for (k, v) in o { if k != "provider" && k != "effort" { q[k] = v.clone() } } }
             if let Some(pl) = modes(f, at, id, &q) { ev.extend(pl.events.into_iter().filter(|e| e["$"] == "ModesSet")) }
         }
         let now = if p.get("model").is_some() { model.clone() } else { f.threads.get(&th).map(|t| t.model.clone()).unwrap_or_default() };
-        ev.extend(effort_and_speed(&th, &to, &now, p, at));
+        if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(&to, &now, e),"at":at})) }
         ev.extend(hold(f, &th, at));
         return done(ev, id)
     }
@@ -619,11 +610,7 @@ fn switch(f: &Fold, at: u64, id: &Value, p: &Value, cx: &Ctx, auto: bool) -> Opt
     let mut ev: Vec<Value> = vec![];
     for (m, _) in f.queue(&th) { if m.starts_with("handoff:switch:") { ev.push(json!({"$":"QueueRemoved","thread":th,"msg":m,"at":at})) } }
     ev.push(json!({"$":"ProviderSet","id":th,"provider":to,"model":model,"at":at}));
-    ev.extend(effort_and_speed(&th, &to, &model, p, at));
-    // the approval level picked with it, in the same commit
-    if let (Some(rt), Some(t)) = (p.get("runtime").and_then(Value::as_str), f.threads.get(&th)) {
-        ev.push(json!({"$":"ModesSet","id":th,"runtime":runtime_of(rt),"interaction":if t.interaction.is_empty() { "default" } else { &t.interaction },"model":model,"at":at}))
-    }
+    if let Some(e) = p.get("effort").and_then(Value::as_str) { ev.push(json!({"$":"SettingSet","key":format!("effort.{th}"),"value":effort_of(&to, &model, e),"at":at})) }
     // what `to` has not seen, less Backplane's own switch notes ("Now on codex"): going back to the agent whose session the thread holds, with nothing
     // done meanwhile, resumes that session with no handoff
     let missed_es: Vec<Line> = if seen == 0 {

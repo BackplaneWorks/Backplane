@@ -125,22 +125,6 @@ async fn say(h: &Arc<Hub>, th: &str, role: &str, text: &str, n: u32) { h.commit(
     let (e, _) = ask(&h, "thread.provider", json!({"thread":"t1","provider":"grok"})).await; assert!(!e.iter().any(|v| v["$"] == "TurnQueued"), "grok missed only the switch notes: {e:?}");
     assert_eq!(e.iter().find(|v| v["$"] == "ActivityLogged").unwrap()["summary"], "Now on grok");
 }
-// a picker's Set: the model, its effort, its speed and the approvals in one commit, for the same agent and for another one; what is not named stays
-#[tokio::test] async fn a_model_is_set_with_its_effort_speed_and_approvals_in_one_commit() {
-    let h = hub("modelset").await;
-    let set = |k: &str, v: &str| json!({"$":"SettingSet","key":format!("{k}.t1"),"value":v,"at":0});
-    let (e, r) = ask(&h, "thread.modes", json!({"thread":"t1","model":"haiku","effort":"low","speed":"fast","runtime":"auto"})).await; assert_eq!(r, ok());
-    assert_eq!((&e[0]["$"], &e[0]["model"], &e[0]["runtime"]), (&json!("ModesSet"), &json!("haiku"), &json!("auto")));
-    assert!(e.contains(&set("effort", "low")) && e.contains(&set("speed", "fast")), "{e:?}");
-    let (e, _) = ask(&h, "thread.modes", json!({"thread":"t1","model":"opus"})).await;
-    assert!(!e.iter().any(|v| v["key"] == "effort.t1" || v["key"] == "speed.t1"), "not named, not touched: {e:?}");
-    let (e, r) = ask(&h, "thread.provider", json!({"thread":"t1","provider":"grok","model":"grok-4.5","effort":"high","speed":"warp","runtime":"approval-required"})).await; assert_eq!(r, ok());
-    assert_eq!((&e[0]["$"], &e[0]["provider"], &e[0]["model"]), (&json!("ProviderSet"), &json!("grok"), &json!("grok-4.5")));
-    assert!(e.contains(&set("effort", "high")) && e.contains(&set("speed", "")), "a speed nobody knows is Normal: {e:?}");
-    let m = e.iter().find(|v| v["$"] == "ModesSet").unwrap(); assert_eq!((&m["runtime"], &m["model"]), (&json!("approval-required"), &json!("grok-4.5")));
-    let (e, _) = ask(&h, "thread.provider", json!({"thread":"t1","provider":"codex"})).await;
-    assert!(!e.iter().any(|v| v["$"] == "ModesSet" || v["key"] == "speed.t1"), "{e:?}");
-}
 // Hub.fork / Hub.back: a fork records its source and carries the conversation as handed-over context
 #[tokio::test] async fn a_fork_carries_the_conversation_and_comes_back_into_its_source() {
     let h = hub("fork").await;
