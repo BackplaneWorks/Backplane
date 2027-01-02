@@ -14,6 +14,7 @@ The app has a new look. Every screen was touched, so please use it as you do eve
 ## Please try
 
 - **Home.** What needs you comes first, then what is running. Answer a request, stop an agent and start a thread from there. Is anything you used before hard to find?
+- **New on Home: hold for more.** One press on + starts a thread in your first project. Hold + for New project and New chat. Hold a row for its project. To change the order of Home's lists, hold the Focus, Projects, Crew switch.
 - **Chat with the keyboard up.** The conversation should keep most of the space above the keyboard, and the title, the message box and Send should all stay in sight. Try a long draft and a large text size.
 - **The line over the message box.** Queued messages, background work, the plan and requests are now one line. Tap it to see everything.
 - **Opening a thread.** It should always open at its newest message, also while the agent is writing.
@@ -29,7 +30,7 @@ The app has a new look. Every screen was touched, so please use it as you do eve
 
 ## Also worth a look
 
-- Light and dark, and the largest text sizes.
+- Light and dark, and the largest text sizes. Dark now uses the desktop's Workbench colours.
 - Japanese and Spanish: words that are cut off or still in English.
 
 ## When something is wrong
