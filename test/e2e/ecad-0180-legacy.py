@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run with BP_TMP, HUB_BIN, BACKPLANE_KICAD_BLOOD and paths to legacy ecc83-pp.kicad_pro demos.
 
-Also accepts the KiCad 7 DNP fixture 7.0.11_via.kicad_pcb to exercise save_warning.
+Also accepts 7.0.11_via.kicad_pcb with a sibling project or the KiCad 7 demo in the same invocation.
 Uses the stand-in agent over MCP. Only disposable copies are ever registered with the hub.
 """
 from collections import Counter
@@ -38,12 +38,17 @@ def inventory(hub, doc, kind):
     return Counter((item["ref"], item["value"]) for item in rows)
 
 
-def probe(source):
+def probe(source, demo7):
     dnp = source.name == "7.0.11_via.kicad_pcb"
     if dnp:
         if version(source) != "20221018" or b"(attr smd dnp)" not in source.read_bytes():
             raise ValueError("Expected the unmodified KiCad 7 DNP fixture")
-        originals = [source]
+        pro = source.with_suffix(".kicad_pro")
+        if not pro.is_file():
+            if demo7 is None:
+                raise ValueError("Include the KiCad 7 ECC83 project for the standalone DNP board")
+            pro = demo7
+        originals = [pro, source]
     elif source.name == "ecc83-pp.kicad_pro":
         originals = [source.with_suffix(".kicad_" + ext) for ext in ("pro", "pcb", "sch")]
     else:
@@ -53,10 +58,12 @@ def probe(source):
     try:
         project = scratch / "legacy demo"
         project.mkdir()
-        for doc in originals:
+        # IPC requires a matching project even for the standalone DNP fixture.
+        shutil.copyfile(originals[0], project / source.with_suffix(".kicad_pro").name)
+        for doc in originals[1:]:
             shutil.copyfile(doc, project / doc.name)
         targets = [(project / doc.name, kind, count)
-                   for doc, kind, count in zip(originals if dnp else originals[1:],
+                   for doc, kind, count in zip(originals[1:],
                                                ("footprint", "symbol"), (1 if dnp else 15, 26))]
         # Match the metadata fixture used by the desktop editor tests.
         companion = Path(str(targets[0][0]) + ".backplane.json")
@@ -116,5 +123,8 @@ if __name__ == "__main__":
         sys.exit(f"Unexpected eCAD package {manifest['version']}")
     os.environ["BACKPLANE_KICAD_BLOOD"] = str(runtime)
     print("eCAD", manifest["version"], "hub SHA256", digest(Path(os.environ["HUB_BIN"])), flush=True)
-    for arg in sys.argv[1:]:
-        probe(Path(arg).resolve(strict=True))
+    sources = [Path(arg).resolve(strict=True) for arg in sys.argv[1:]]
+    demo7 = next((p for p in sources if p.name == "ecc83-pp.kicad_pro"
+                  and version(p.with_suffix(".kicad_pcb")) == "20221018"), None)
+    for source in sources:
+        probe(source, demo7)
