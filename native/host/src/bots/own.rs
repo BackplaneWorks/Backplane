@@ -21,6 +21,26 @@ pub fn folder(home: &std::path::Path, bot: &str, thread: &str) -> Option<std::pa
     (super::rpc::safe_id(bot) && super::rpc::safe_id(thread)).then(|| super::relocate::root(home).join(bot).join("threads").join(thread))
 }
 
+/// What a bot's repository leaves alone: the folders of its own threads (`hub_id("t", ..)`), and nothing else a bot keeps in a `threads` folder.
+pub const THREADS: &str = "/threads/t[-0-9]*/";
+fn git_init(d: &std::path::Path) -> bool {
+    let e = match crate::proc::std_cmd(crate::proc::Kind::Local, "git").args(["init", "-q"]).current_dir(d).output() { Ok(o) if o.status.success() => return true, Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(), Err(e) => e.to_string() };
+    eprintln!("bots: git init in {} failed: {e}", d.display()); false
+}
+/// A bot's folder as a repository that leaves its threads' folders alone (`THREADS`). One with no commit fails every `git add -A` around it: Changes, Commit
+/// and Revert in the bot's chat. One with no `.git` is the bot's own files to git, and Revert and Discard there delete them. Err: it is a repository, and
+/// the line is not in it.
+pub fn repo(dir: &std::path::Path) -> Result<(), String> {
+    if !dir.join(".git").exists() && !git_init(dir) { return Ok(()) } // (no repository: nothing there takes them in)
+    crate::files::syncsafe::keep_line_out_of_git(&dir.join(".git"), THREADS).map_err(|e| format!("the bot's repository {} could not be told to leave its threads' folders alone: {e}", dir.display()))
+}
+/// `folder`, made, once the bot's repository leaves it alone: a repository of its own, so its files are never the bot's repository's.
+pub fn make(home: &std::path::Path, bot: &str, thread: &str) -> Result<std::path::PathBuf, String> {
+    let d = folder(home, bot, thread).ok_or("the bot has no folder of its own")?; let b = super::relocate::root(home).join(bot);
+    let dir = |d: &std::path::Path| std::fs::create_dir_all(d).map_err(|e| format!("could not make the folder {}: {e}", d.display()));
+    dir(&b)?; repo(&b)?; dir(&d)?; git_init(&d); Ok(d)
+}
+
 // ---- the coordinator's harness ----------------------------------------------------------------------------------------------
 
 /// The agent program's own tools a coordinator's chat starts without, by each program's own switches (`Denied`).
