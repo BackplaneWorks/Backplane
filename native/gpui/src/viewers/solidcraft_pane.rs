@@ -3018,7 +3018,7 @@ mod tests {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 div().size_full().font_family(crate::art::MONO).flex().flex_col().child(div().w_full().flex_grow().flex_shrink_0().flex().flex_col().gap_2().items_center().justify_center().px_4()
                     .child(column(380., div().text_center().text_size(crate::scale::tpx(12.)).child("Install SolidCraft 0.80.0 (about 246 MB) to view and edit STEP, SolidCraft, STL, and mesh files.")))
-                    .child(div().flex_shrink_0().child("the button")))
+                    .child(div().flex_shrink_0().text_size(crate::scale::tpx(12.)).child("the button")))
             }
         }
         gpui::enable_headless_windows();
