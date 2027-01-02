@@ -762,6 +762,44 @@ final class Journeys: XCTestCase {
         d.shot(name + "-g-set")
     }
 
+    /// The bar an iPhone Duo stands at the side: a thread's buttons are in it and work, folded and open on its side; open, the viewer beside the thread has
+    /// its Close there, and its tabs take presses (the system's empty bar over them swallows what is moved up under it).
+    func test_duo_bar() throws {
+        d = Driver("duo-bar"); defer { d.finish() }
+        func open(_ more: [String: String] = [:]) {
+            d.app.terminate()
+            d.app.launchEnvironment = ["BACKPLANE_LINK": d.link, "BACKPLANE_SELECT": "t1", "BACKPLANE_ACTS": "ob-skip"].merging(more) { $1 }
+            d.app.launch()
+        }
+        open()
+        guard d.step("the thread", timeout: 40, act: {}, expect: { d.el("data.thread.design").exists }) else { return }
+        let page = d.app.windows.firstMatch.frame.size, viewer = d.el("data.thread.design")
+        try XCTSkipIf(viewer.frame.width > 0 && viewer.frame.minY < 120, "the bars lie on top on this phone")
+        let wide = page.width >= 580
+        let ids = ["data.thread.design", "data.thread.find"] + (wide ? [] : ["data.thread.bar.new"]) + ["data.chat.term"]
+        d.step("its buttons stand one under the other, in their order", act: {}, expect: {
+            let f = ids.map { d.el($0) }
+            return f.allSatisfy(\.exists) && zip(f, f.dropFirst()).allSatisfy { $0.frame.maxY <= $1.frame.minY + 1 && abs($0.frame.midX - $1.frame.midX) < 6 }
+        })
+        if wide { d.step("New is in the list beside it, not in the bar", act: {}, expect: { !d.el("data.thread.bar.new").exists }) }
+        d.shot("bar")
+        d.step("Find opens the find bar", act: { d.tap(d.el("data.thread.find")) }, expect: { d.el("data.find.bar").exists })
+        d.step("with the keyboard up the viewer's button stays", act: { d.tap(d.el("data.find.bar")) }, expect: { d.app.keyboards.firstMatch.exists && d.el("data.thread.design").isHittable })
+        d.shot("find")
+        if !wide {
+            open()
+            d.step("New thread opens its sheet", timeout: 40, act: { d.tap(d.el("data.thread.bar.new")) }, expect: { d.app.buttons["Start"].exists })
+            d.shot("new")
+            return
+        }
+        open(["BACKPLANE_DUO": "pane"])
+        let close = d.el("duo.pane.close"), tab = d.el("data.vtab.Diff")
+        guard d.step("the viewer beside it has its Close in the bar", timeout: 40, act: {}, expect: { close.exists && close.isHittable && tab.exists }) else { return }
+        d.step("a tab takes a press near its upper edge", act: { tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2)).tap() }, expect: { tab.isSelected })
+        d.shot("pane")
+        d.step("Close puts the viewer away", act: { close.tap() }, expect: { !tab.exists })
+    }
+
     func test_duo_box() {
         d = Driver("duo-box"); defer { d.finish() }
         let wide = d.env["DUO_WIDE"] == "1"
