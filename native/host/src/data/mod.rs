@@ -100,6 +100,14 @@ pub(crate) fn err_from_rpc(r: &Value) -> Value {
         json!(msg)
     }
 }
+/// The organization's policy refused it. A phone's or browser's read of an Enterprise page hears it in that page's own shape (an ended
+/// sign-in, as the desktop hears it); everything else, also such an operation with more in it than its name, is a refusal as before.
+fn refusal(hub: &Hub, v: &Value, method: &str, params: &Value, no: crate::enterprise::policy::PolicyDenial) -> Value {
+    if method == "enterprise" && webpolicy::policy(method, params) == webpolicy::Policy::Passive {
+        return json!({"t":"reply","id":v["id"],"ok":true,"result":crate::enterprise::client::denied(&hub.cfg.home, s(params, "op"), no)})
+    }
+    json!({"t":"reply","id":v["id"],"ok":false,"error":no.message,"errorCode":no.code})
+}
 fn err_reply(id: Value, e: Value) -> Value {
     if e.is_object()
         && e.get("code").is_none()
@@ -4139,7 +4147,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     // 2. Enforce browser allow-list AND Enterprise policy before recording any activity.
                     match webpolicy::authorize_with_enterprise(true, method, params, &ent_pol) {
                         Err(denial) => {
-                            tx.send(pack(&json!({"t":"reply","id":v["id"],"ok":false,"error":denial.message,"errorCode":denial.code}), json_mode)).await?;
+                            tx.send(pack(&refusal(&hub, &v, method, params, denial), json_mode)).await?;
                             continue
                         }
                         Ok(webpolicy::Policy::MachineSetup) => {
@@ -4173,7 +4181,7 @@ async fn socket_with_reg<S: AsyncRead + AsyncWrite + Unpin + Send>(
                         Ok(webpolicy::Policy::Passive) => {}
                     }
                 } else if let Err(denial) = webpolicy::authorize_with_enterprise(false, method, params, &ent_pol) {
-                    tx.send(pack(&json!({"t":"reply","id":v["id"],"ok":false,"error":denial.message,"errorCode":denial.code}), json_mode)).await?;
+                    tx.send(pack(&refusal(&hub, &v, method, params, denial), json_mode)).await?;
                     continue
                 }
                 // Opt in per watch. Clients predating this field keep their old frame set.
