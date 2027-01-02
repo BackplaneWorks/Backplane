@@ -83,8 +83,11 @@ fn only_clear_board_headers_take_the_short_read() {
     assert_eq!(board_header(&bytes[..30]), None);
 }
 
+/// Whether a save in this KiCad brings an older file to the runtime's format. Backplane eCAD writes each file in the format it has.
+fn upgrades(mode: &str) -> bool { mode != "blood" }
 /// The same for a document about to be saved through the open KiCad (`route`): the runtime's own format from GetCapabilities.
 pub async fn upgrade_of(route: &super::embed::GuiRoute, doc: &str) -> Option<String> {
+    if !upgrades(&route.mode) { return None }
     let caps = super::embed::gui_call(route, "kiapi.backplane.GetCapabilities", json!({})).await;
     let field = if doc.ends_with(".kicad_pcb") { "board_file_version" } else { "schematic_file_version" };
     let runtime = caps["message"][field].as_u64().or_else(|| caps["message"][field].as_str().and_then(|s| s.parse().ok()))?;
@@ -133,6 +136,7 @@ mod tests {
         assert_eq!(file_version("nothing"), None);
         assert_eq!(upgrade_line(&[20261025, 20260306], 20261025).unwrap(), "KiCad also upgraded the file format in this save (version 20260306 to 20261025): most of the diff is KiCad's rewrite, not the edit.");
         assert_eq!(upgrade_line(&[20261025], 20261025), None, "current: nothing to say");
+        assert!(upgrades("fork") && upgrades("stock") && !upgrades("blood"), "eCAD keeps a KiCad 9 file in KiCad 9's format");
         assert_eq!(sheet_files("(sheet (property \"Sheetname\" \"P\") (property \"Sheetfile\" \"sheets/Power.kicad_sch\"))"), ["sheets/Power.kicad_sch"]);
         let refused = "KiCad answered AS_BAD_REQUEST: the open symbol has no library yet; use SaveCopyOfDocument with a path to save it";
         let said = explain_save_error(refused, true);
