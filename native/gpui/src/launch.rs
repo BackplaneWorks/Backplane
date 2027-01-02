@@ -68,7 +68,7 @@ pub fn expected_elsewhere(home: &Path, list: &[crate::hubs::Hub]) -> Option<Path
 
 /// `<home>/hub.lock`: "<pid> <port> flock". The port of the hub the lock names.
 pub fn lock_port(text: &str) -> Option<u16> { text.split_whitespace().nth(1)?.parse().ok() }
-fn guard_running(home: &Path) -> bool {
+pub(crate) fn guard_running(home: &Path) -> bool {
     let Ok(f) = std::fs::File::open(home.join("guard").join("lock")) else { return false }; /* i18n-ok: lock file path */
     match f.try_lock() {
         Ok(()) => { let _ = f.unlock(); false }

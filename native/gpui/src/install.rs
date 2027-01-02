@@ -131,13 +131,50 @@ pub fn install(src: &Path, prefix: &Path, tag: &str) -> std::io::Result<PathBuf>
     if replacing { let _ = std::fs::remove_file(&old); }
     /* i18n-ok: file and env names */ let current = prefix.join("CURRENT");
     if !current.is_file() { let t = prefix.join(".CURRENT.tmp"); std::fs::write(&t, format!("{tag}\n"))?; std::fs::rename(&t, &current)?; }
-    // where no guard runs (the app uses a hub on another machine), nothing would move CURRENT: the app's next launch tries a newer build put
-    // here by hand, as it tries one it fetched (appkeep.rs). A guard owns CURRENT when it runs.
+    // nothing here moves CURRENT: no one has started this build yet. The note names it, and is tried with a way back: by the app's next launch
+    // where its hub is on another machine, by the guard where it runs the hub here (appkeep.rs; `hand_over` tells a running one).
     let cur = crate::appkeep::current(prefix);
-    if !cur.is_empty() && crate::appkeep::newer(tag, &cur) && !crate::appkeep::guard_runs(prefix) {
+    if !cur.is_empty() && crate::appkeep::newer(tag, &cur) {
         crate::appkeep::set_manual_next(prefix, tag)?;
     }
     Ok(dest.join("backplane-gpui.exe"))
+}
+
+/// How the noted build reaches the guard of the hub on this computer.
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq)]
+pub enum HandOver { Nothing, Ask, AtStart }
+/// `home`: this computer's hub, None when the app uses one on another machine. Only the guard that runs its hub from `prefix` is ever spoken to.
+#[cfg(any(windows, test))]
+pub fn hand_over(prefix: &Path, tag: &str, home: Option<&Path>) -> HandOver {
+    let Some(home) = home else { return HandOver::Nothing };
+    if crate::appkeep::noted(prefix, &crate::appkeep::current(prefix)).as_deref() != Some(tag) { return HandOver::Nothing }
+    /* i18n-ok: file names */ let started = std::fs::read_to_string(home.join("guard").join("launch.json")).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+    let Some(builds) = started.as_ref().and_then(|v| v["builds"].as_str()).filter(|s| !s.is_empty()) else { return HandOver::Nothing };
+    if !path_eq(Path::new(builds), prefix, cfg!(windows)) { return HandOver::Nothing }
+    if crate::launch::guard_running(home) { return HandOver::Ask }
+    if crate::appkeep::set_start_home(prefix, home).is_ok() { HandOver::AtStart } else { HandOver::Nothing }
+}
+/// The home the app would open here, None when its hub is on another machine.
+#[cfg(windows)]
+fn local_home() -> Option<PathBuf> {
+    if let Some(h) = std::env::var_os("BACKPLANE_HOME").filter(|h| !h.is_empty()) { return Some(h.into()) }
+    let list = crate::hubs::load();
+    if list.first().is_some_and(|h| !h.is_local()) { return None }
+    if let Some((_, token)) = crate::hubs::local_target(&list) { return crate::launch::home_of_token(&token) }
+    let saved = crate::launch::load();
+    if !saved.url.is_empty() { return None }
+    if saved.home.is_empty() { crate::launch::default_here() } else { Some(saved.home.into()) }
+}
+/// Asks the running guard for the update (it goes back if the build fails). It waits for running turns by itself; Setup waits half a minute at most.
+#[cfg(windows)]
+fn ask_guard(prefix: &Path, tag: &str, home: &Path) {
+    use std::process::Stdio;
+    let mut c = std::process::Command::new(crate::appkeep::guard_of(prefix, tag));
+    /* i18n-ok: CLI arguments */ c.args(["hub", "update", tag, "--when-idle", "--home"]).arg(home).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    crate::launch::detached(&mut c);
+    let Ok(mut child) = c.spawn() else { return };
+    for _ in 0..300 { if !matches!(child.try_wait(), Ok(None)) { return } std::thread::sleep(std::time::Duration::from_millis(100)); }
 }
 
 #[cfg(any(windows, test))]
@@ -196,6 +233,8 @@ pub fn headless(dir: Option<PathBuf>) -> i32 {
     match install(src, &prefix, &tag()) {
         Ok(app) => {
             if should_create_shortcut(clean_dir.as_deref(), &prefix, local_default.as_deref()) { shortcut(&prefix) }
+            let (t, home) = (tag(), local_home());
+            if let (HandOver::Ask, Some(h)) = (hand_over(&prefix, &t, home.as_deref()), &home) { ask_guard(&prefix, &t, h) }
             println!("{}", app.display());
             0
         }
@@ -443,11 +482,11 @@ mod tests {
         install(&src, &pre, "v0.15.0").unwrap();
         assert_eq!(crate::appkeep::current(&pre), "v0.15.0");
 
-        // When a guard holds .guard.lock, installer leaves CURRENT/next/trial alone
+        // When a guard holds .guard.lock, the installer leaves the note and nothing else: no app moves under a guard
         let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(pre.join(".guard.lock")).unwrap();
         lock.lock_shared().unwrap();
         install(&src, &pre, "v0.16.0").unwrap();
-        assert_eq!(crate::appkeep::next(&pre), "");
+        assert_eq!(crate::appkeep::next(&pre), "v0.16.0"); assert_eq!(crate::appkeep::current(&pre), "v0.15.0"); assert!(crate::appkeep::trial(&pre).is_none());
         assert!(prepare_upgrade_trial(&pre, "v0.16.0").is_none());
         drop(lock);
 
@@ -464,6 +503,25 @@ mod tests {
         drop(held_lock);
         assert_eq!(crate::appkeep::opened(&pre, "v0.16.0", Some(&nonce)), Some("v0.16.0".into()));
         assert_eq!(crate::appkeep::current(&pre), "v0.16.0");
+    }
+
+    #[test] fn setup_speaks_only_to_the_guard_of_this_install() {
+        let (src, pre, home) = (tmp("ho-src"), tmp("ho-pre"), tmp("ho-home"));
+        for f in ["backplane-gpui.exe", "backplane-gpui", "backplane-hub.exe", "backplane.exe", "backplane", "COMMIT"] { std::fs::write(src.join(f), f).unwrap(); }
+        let to = |p: &Path| { std::fs::create_dir_all(home.join("guard")).unwrap(); std::fs::write(home.join("guard/launch.json"), serde_json::json!({"builds": p}).to_string()).unwrap(); };
+        install(&src, &pre, "v0.15.0").unwrap(); to(&pre);
+        assert_eq!(hand_over(&pre, "v0.15.0", Some(&home)), HandOver::Nothing, "a first install has nothing to hand over");
+        assert!(!pre.join("app-update").join("manual").exists());
+        install(&src, &pre, "v0.16.0").unwrap();
+        assert_eq!(hand_over(&pre, "v0.16.0", None), HandOver::Nothing, "a hub on another machine");
+        to(&src); assert_eq!(hand_over(&pre, "v0.16.0", Some(&home)), HandOver::Nothing, "another install's hub is left alone");
+        assert!(crate::appkeep::start_home(&pre).is_none());
+        to(&pre); assert_eq!(hand_over(&pre, "v0.16.0", Some(&home)), HandOver::AtStart);
+        assert_eq!(crate::appkeep::start_home(&pre).as_deref(), Some(&*home));
+        let lock = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(home.join("guard/lock")).unwrap(); lock.lock().unwrap();
+        assert_eq!(hand_over(&pre, "v0.16.0", Some(&home)), HandOver::Ask);
+        assert_eq!(crate::appkeep::current(&pre), "v0.15.0", "only a proven build becomes CURRENT");
+        crate::appkeep::mark_bad(&pre, "v0.16.0", "x"); assert_eq!(hand_over(&pre, "v0.16.0", Some(&home)), HandOver::Nothing);
     }
 
     #[test] fn default_prefix_and_shortcut_honor_backplane_prefix() {

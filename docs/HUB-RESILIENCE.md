@@ -18,6 +18,7 @@ What keeps a hub up, and how to bring one back. Four layers, each for what the o
     backplane hub rollback [--now]    mark this build bad, go back to the last good one
     backplane hub use BUILD [--now]   run this build; takes its bad mark off
     backplane hub update BUILD        run this build on probation
+    backplane hub update BUILD --when-idle   the same, once no turn runs (Windows' Setup)
     backplane hub stop                stop hub and guard (only at the machine)
     backplane hub log                 where the logs are, the last incidents
 
@@ -39,6 +40,8 @@ After a hub ends without being asked to:
 The machine's own failures (exit 75: port or lock held, disk full) never mark a build bad. A refusal (exit 78, or 2: a copy gate, a bad flag) goes straight to rescue. A build is **good** after `/healthz` has said 200 for 60 s from its first ready, with no fold still running.
 
 An **update** (`backplane hub update`, or the hub's updater through the same request) is on probation: one failure before it is good goes straight back, and `CURRENT` moves only once it is good. It must also be the build it was staged as: when `builds/<id>/EXPECT` (`{"version","commit"}`, written by staging from the signed manifest) is there, the first ready `/healthz` must say that version and commit, or the start fails with `answered as v/c, expected v/c` and goes back. The commit is compiled into the hub (`BACKPLANE_COMMIT` at build time: `dev-build.sh`, `release.yml`); the guard never sets it, so the check proves which build runs. An update that comes up without a part the build before had running (`degraded` on `/healthz`: a start step panicked or ran out of time) fails probation the same way (agents that are only `late` hold the proof back until they are up or `degraded`); a part that was already down is the home's, and does not count. One request waits at a time: a second is refused (409, "another request is waiting") rather than replacing the first.
+
+**Windows' Setup over an older install** never moves `CURRENT` itself. It leaves a note (`app-update/next` and `manual`) and asks a running guard for the update, which waits for running turns. With no guard running, `backplane.exe` starts one before it opens the app, and that guard tries the noted build the same way. The note goes once the build is proven, has failed, or the person chose another build.
 
 The first start after a failed one holds cut turns back for as long as it takes to prove itself (`BACKPLANE_CARRY_WAIT`), so a build that dies at once does not start every agent each time.
 
