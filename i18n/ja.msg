@@ -7937,6 +7937,24 @@ gpui.appicon.enig.black = ENIG/ブラック
 gpui.appicon.silver = シルバー
 gpui.appicon.monochrome = モノクロ
 
+# ---- shared part library (Settings, Enterprise, Libraries) ----
+team.libs.search = 部品を検索
+team.libs.sync = 今すぐ同期
+team.libs.syncing = 同期中…
+team.libs.kicad.yes = KiCad のシンボルとフットプリントの一覧に {name} として入っています。KiCad を開いたままだった場合は、一度再起動すると表示されます。
+team.libs.kicad.removed = このライブラリは KiCad のライブラリ一覧から外されています。
+team.libs.kicad.add = KiCad に追加
+team.libs.kicad.taken = KiCad に {name} という別のライブラリがあります。その名前を変えてから同期してください。
+team.libs.kicad.none = Backplane から KiCad を初めて開いた後に追加されます。
+team.libs.none = 公開済みの部品はまだありません。部品の追加と公開は Enterprise ポータルで行います。
+team.libs.nomatch = 一致する部品がありません。
+team.libs.incomplete = 不完全
+team.libs.shown = {total} 件中 {n} 件を表示しています。残りは検索してください。
+team.libs.problems = {n, plural, other {# 件の部品にファイルが足りません}}
+team.libs.partial = ライブラリがサーバーの一覧より大きいため、一部の部品がありません。
+team.libs.picker = 共有ライブラリ
+team.libs.picker.use = このプロジェクトにコピーして表示
+
 # ---- team: Settings > Enterprise, members, orders and agent home ----
 team.tab.account = アカウント
 team.tab.members = メンバー

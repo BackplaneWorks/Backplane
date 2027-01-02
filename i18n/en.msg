@@ -7914,6 +7914,24 @@ gpui.appicon.enig.black = ENIG/Black
 gpui.appicon.silver = Silver
 gpui.appicon.monochrome = Monochrome
 
+# ---- shared part library (Settings, Enterprise, Libraries) ----
+team.libs.search = Search parts
+team.libs.sync = Sync now
+team.libs.syncing = Syncing…
+team.libs.kicad.yes = In KiCad's symbol and footprint lists as {name}. If KiCad was already open, restart it once to see the library.
+team.libs.kicad.removed = This library was removed from KiCad's library lists.
+team.libs.kicad.add = Add to KiCad
+team.libs.kicad.taken = KiCad already has another library called {name}. Rename that one, then sync.
+team.libs.kicad.none = It is added to KiCad after you first open KiCad from Backplane.
+team.libs.none = No released parts yet. Parts are added and released in the Enterprise portal.
+team.libs.nomatch = No part matches.
+team.libs.incomplete = Incomplete
+team.libs.shown = Showing {n} of {total}. Search to find the others.
+team.libs.problems = {n, plural, one {# part is missing files} other {# parts are missing files}}
+team.libs.partial = The library is larger than the server lists, so some parts are not here.
+team.libs.picker = Shared library
+team.libs.picker.use = Copy into this project and show it
+
 # ---- team: Settings > Enterprise, members, orders and agent home ----
 team.tab.account = Account
 team.tab.members = Members
