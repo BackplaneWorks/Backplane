@@ -165,7 +165,7 @@ def home_toolbar(t):
     if not hub_menu(t) and find(t, '^Settings$') and find(t, '^Search$'): return hub_picker(t)
 
 def to_home():
-    """Unwind the IME, dialogs, viewer, thread and project. The stacked home sections can be offscreen."""
+    """Unwind the IME, dialogs, viewer, thread and project. Home's tabs can be offscreen."""
     for _ in range(7):
         if keyboard_up():
             sh('input keyevent KEYCODE_BACK'); time.sleep(0.6); continue
@@ -177,7 +177,7 @@ def to_home():
     return None
 
 # The fixed toolbar and banner can leave just 163 dp for Home in landscape.
-# Five drags can still leave the folder below the PROJECTS heading.
+# Five drags can still leave the folder below the first screen.
 HOME_STEPS = 14
 
 def home_list(t):
@@ -195,7 +195,7 @@ def home_list(t):
     if not lists:
         groups = set()
         for label in nodes:
-            if label['text'] not in ('CREW', 'BOTS', 'FOCUS', 'Open Projects', 'PROJECTS', 'proj'): continue
+            if label['text'] not in ('Crew', 'Focus', 'Projects', 'proj'): continue
             n = label
             while n['parent'] is not None and n['parent'] != hub['parent']: n = nodes[n['parent']]
             groups.add(n['i'])
@@ -211,6 +211,23 @@ def home_list(t):
     # A drag in a sliver of list can register as a tap.
     if min(r - l, bottom - top) >= ck.MIN_DP * t['dpi'] / 160:
         return dict(view, b=[l, top, r, bottom])
+
+def home_tab(t, name):
+    # Crew, Focus and Projects are one switch at the top of Home's list. It scrolls away with the list.
+    # A section's heading can have the same word, but cannot be pressed.
+    for w in t['windows'] if t else []:
+        if w['pkg'] != A.pkg: continue
+        for n in w['nodes']:
+            if n['text'] == name and visible(n) and (n['click'] or n['parent'] is not None and w['nodes'][n['parent']]['click']): return n
+
+def locate_tab(name, home):
+    for k in range(HOME_STEPS):
+        t = home if not k and home else home_snapshot()
+        if not home_toolbar(t): continue
+        n = home_tab(t, name)
+        if n: return n
+        view = home_list(t)
+        if view: drag_list(view, down=True); time.sleep(0.3)
 
 def locate_project(rx, home):
     # A repeat visit is navigation only. Never swipe a popup or tap a
@@ -260,7 +277,7 @@ def locate_project(rx, home):
             if recovering: break
             recovering, stalls = True, 0
             if not n: back = True
-        if back and not n and find(t, '^(CREW|PROJECTS)$'): back = False
+        if back and not n and any(a['text'] in ('Crew', 'Projects') and visible(a) and a['b'][1] >= view['b'][1] for a in app_nodes(t)): back = False
         # Follow the audited Home walk in portrait. On a short landscape
         # list keep the longer reach needed to get past the unread rows.
         landscape = t['win'][0] > t['win'][1]
@@ -428,7 +445,11 @@ def on_thread(t, title):
 def run_steps(sc, attempt, approach, home=None):
     project_rx = None
     for i, st in enumerate(sc['steps']):
-        if 'tap' in st or 'reveal' in st or 'hub_picker' in st:
+        if 'tab' in st:
+            n = locate_tab(st['tab'], home if i == 0 else None)
+            if not n: return 'control not found: tab ' + st['tab']
+            tap_node(n); time.sleep(0.3)
+        elif 'tap' in st or 'reveal' in st or 'hub_picker' in st:
             if sc.get('composer') and st.get('tap') in ('EditText', '^Send$'):
                 # Check the same snapshot we tap, before typing and again after hiding the IME.
                 _, t = tree()
@@ -653,7 +674,7 @@ def walk(sc, pages):
         _, items = ck.scroll_items(t)
         crossing = any(n['click'] and n['enabled'] and n['b'][1] < view['b'][1] < n['b'][3]
                        for group in items.values() for n in group)
-        back = back or (len(pages) == 1 and crossing) or not any(find(pg, '^PROJECTS$') for pg in pages)
+        back = back or (len(pages) == 1 and crossing) or not any(find(pg, '^Projects$') for pg in pages)
     if view and back:
         drag_list(view, down=True)
         time.sleep(0.2)
@@ -674,8 +695,8 @@ def walk(sc, pages):
         time.sleep(0.2)
         _, p = capture_page(sc)
         if page_key(p) == page_key(pg):
-            # Retry a missed drag before the last section of Home or Project.
-            tail = {'home': '^PROJECTS$', 'project': '^(Goal and notes|README)$'}.get(sc['name'])
+            # Retry a missed drag before the end of Home (its last section varies: always once) or Project.
+            tail = {'home': '(?!)', 'project': '^(Goal and notes|README)$'}.get(sc['name'])
             if stalled or not tail or any(find(q, tail) for q in pages): break
             stalled = True
             continue

@@ -27,10 +27,13 @@ def settled(*frames):
 
 def home_page(*nodes):
     return page(node('Backplane', cls='ImageView'), node(cls='View', kids=node('hub'), attrs='clickable="true"'),
-                node('Search'), node('Settings'), *nodes)
+                node('Search'), node('Settings'), action('Projects', 60), action('Focus', 60, x=70), action('Crew', 60, x=130), *nodes)
 
 def folder(y=294):
     return action('', y - 12, 48, width=300, kids=node('proj', y))
+
+# home_page's tabs. A press shows the same Home again and is not in a test's actions or frames (test_home_tab has it).
+TAB = ('input tap 34 84', 'input tap 94 84', 'input tap 154 84')
 
 def drive(name, *frames, home=None, orient='landscape'):
     """Run the CLI, including scenario selection, reporting and exit status, with only fake I/O."""
@@ -41,10 +44,14 @@ def drive(name, *frames, home=None, orient='landscape'):
     if name in ('home', 'bench', 'project', 'new-thread'): setup = setup[:2]
     if name == 'settings-improvements': setup[-1] = page(node('About'))
     dumps = iter([home, *setup, *frames])
+    shown, again = None, False
     def adb(args, **opts):
         cmd = args[4]
-        if cmd == 'uiautomator':
-            reply = next(dumps)
+        nonlocal shown, again
+        if cmd in TAB: again, reply = True, ''
+        elif cmd == 'uiautomator':
+            reply, again = shown if again else next(dumps), False
+            shown = reply
             if isinstance(reply, Exception): raise reply
             if orient == 'portrait': reply = reply.replace('rotation="1"', 'rotation="0"')
         elif cmd == 'screencap':
@@ -193,8 +200,8 @@ class AndroidTest(unittest.TestCase):
 
     def test_project_after_picker(self):
         menu = scroller(node('Add a hub\u2026', 140), node('Terminals', 200))
-        end = home_page(scroller(node('PROJECTS', 180), folder()))
-        project = page(node('+ New thread in proj', 60))
+        end = home_page(scroller(node('Projects', 180), folder()))
+        project = page(node('New thread in proj', 60))
         screen = page(node('New thread · proj'), node('Start', 210))
         # The popup alone, above the activity, or in the same hierarchy.
         for first in (page(menu), page(menu).replace('</displays>', end.split('<displays>')[1]),
@@ -210,9 +217,9 @@ class AndroidTest(unittest.TestCase):
                          ['input tap 110 10', 'input tap 110 304', 'input tap 110 70'])
 
     def test_project_seek(self):
-        chips = home_page(scroller(action('proj', 155), node('proj', 220, 'View'), node('PROJECTS', 270)))
+        chips = home_page(scroller(action('proj', 155), node('proj', 220, 'View'), node('Projects', 270)))
         end = home_page(scroller(folder()))
-        project = page(node('+ New thread in proj', 60))
+        project = page(node('New thread in proj', 60))
         screen = page(node('New thread · proj'), node('Start', 210))
         def seek(start, *positions):
             status, errors, actions, saved = drive('new-thread', *positions, end, project, screen, home=start)
@@ -223,11 +230,11 @@ class AndroidTest(unittest.TestCase):
         # A clipped label needs a drag towards the hidden part of its row.
         self.assertEqual(seek(home_page(scroller(folder(310)))), [100])
         self.assertEqual(seek(home_page(scroller(folder(130)))), [-100])
-        # Keep going past PROJECTS, but search back from below the folder.
+        # Keep going past Projects, but search back from below the folder.
         self.assertEqual(seek(chips, chips, chips), [160, 100, 100])
         tail = home_page(scroller(node('History', 160)))
         self.assertEqual(seek(tail, tail, tail), [160, 100, -100])
-        plain = home_page(scroller(action('', 160, width=300, kids=node('CREW', 170)))).replace('ScrollView', 'View')
+        plain = home_page(scroller(action('', 160, width=300, kids=node('Crew', 170)))).replace('ScrollView', 'View')
         self.assertEqual(seek(plain, chips), [160, 160])
         # Neither an incomplete Home nor the same label on another screen
         # can supply a swipe or a tap. Recover only on a fresh Home.
@@ -242,10 +249,10 @@ class AndroidTest(unittest.TestCase):
         def listing(*rows):
             return home_page(scroller(*rows)).replace('[0,130][600,330]', '[0,208][360,616]')
         menu = page(node('Add a hub\u2026'), node('Terminals', 50))
-        top = listing(node('CREW', 220))
+        top = listing(node('Crew', 220))
         middle = listing(scroller(action('proj', 280)), node('UNREAD', 400))
-        end = listing(node('PROJECTS', 480), folder(578))
-        project = page(node('+ New thread in proj', 60))
+        end = listing(node('Projects', 480), folder(578))
+        project = page(node('New thread in proj', 60))
         screen = page(node('New thread · proj'), node('Start', 210))
         status, errors, actions, saved = drive('new-thread', top, middle, end, project, screen,
                                                home=menu, orient='portrait')
@@ -256,10 +263,10 @@ class AndroidTest(unittest.TestCase):
                           'input tap 110 588', 'input tap 110 70'])
 
     def test_project_seek_leaves_home(self):
-        top = home_page(scroller(node('CREW', 150)))
+        top = home_page(scroller(node('Crew', 150)))
         wrong = page(node('Back'), node('e2e thread 0', 60), scroller(folder()))
         end = home_page(scroller(folder()))
-        project = page(node('+ New thread in proj', 60))
+        project = page(node('New thread in proj', 60))
         screen = page(node('New thread · proj'), node('Start', 210))
         status, errors, actions, saved = drive('new-thread', wrong, top, end, project, screen, home=top)
         self.assertEqual((status, errors, saved), (0, [], screen))
@@ -270,6 +277,16 @@ class AndroidTest(unittest.TestCase):
         self.assertEqual((status, errors, saved), (1, ['new-thread'], None))
         self.assertEqual([a.split()[1] for a in actions if a.startswith('input ')],
                          ['tap', 'swipe', 'keyevent', 'swipe'])
+
+    def test_home_tab(self):
+        # The switch scrolled away with the list: go back up to it, then open the tab. A heading with its word is not it.
+        tabs = action('Projects', 60)
+        low = home_page(scroller(node('Projects', 150), folder())).replace(tabs, '')
+        top = home_page(scroller(folder()))
+        status, errors, actions, saved = drive('bench', top, *settled(*[page(scroller(node('Projects', 150), folder()))] * 4), home=low)
+        self.assertEqual((status, errors), (0, []))
+        swipe = next(a for a in actions if a.startswith('input swipe'))
+        self.assertLess(int(swipe.split()[3]), int(swipe.split()[5]))
 
     def test_missing_project(self):
         chips = home_page(scroller(action('proj', 160), node('proj', 220, 'View')))
@@ -292,9 +309,9 @@ class AndroidTest(unittest.TestCase):
                     title = 'e2e thread %d' % i
                     rows.append(action(title, y, height, width=200) if i == 5 else node(title, y))
             if offset == 600: rows.append(node('Goal and notes', 300))
-            return page(node('+ New thread in proj', 50), scroller(*rows))
-        home = scroller(node('CREW', 150), action('proj', 220))
-        folder = home_page(scroller(node('PROJECTS', 150), action('', 230, width=300, kids=node('proj', 240))))
+            return page(node('New thread in proj', 50), scroller(*rows))
+        home = scroller(node('Crew', 150), action('proj', 220))
+        folder = home_page(scroller(node('Projects', 150), action('', 230, width=300, kids=node('proj', 240))))
         for height, expected in ((48, (0, [])), (32, (1, ['e2e thread 5']))):
             frames = [project(y, height) for y in (0, 100, 200, 300, 400, 400, 500, 600, 600)]
             status, errors, actions, saved = drive('project', folder, frames[0], *settled(*frames), home=home_page(home))
@@ -307,45 +324,45 @@ class AndroidTest(unittest.TestCase):
             self.assertTrue(all(0 < y - y2 <= 110 for _, y, _, y2, _ in drags[1:]))
 
     def test_home(self):
-        top = page(scroller(node('CREW', 150), node('FOCUS', 220)))
+        top = page(scroller(node('Crew', 150), node('Focus', 220)))
         cut = page(scroller(node('first', 260), action('link', 310, 20)))
         full = page(scroller(node('first', 160), action('link', 210)))
-        last = page(scroller(node('PROJECTS', 230)))
+        last = page(scroller(node('Projects', 230)))
         # A previous position can be returned once after a drag.
-        status, errors, actions, saved = drive('home', *settled(top, top), top, *settled(cut, full, last, last))
+        status, errors, actions, saved = drive('home', *settled(top, top), top, *settled(cut, full, last, last, last))
         self.assertEqual((status, errors, saved), (0, [], top))
         drags = [list(map(int, a.split()[2:])) for a in actions if a.startswith('input swipe')]
-        self.assertEqual(len(drags), 4)
+        self.assertEqual(len(drags), 5)   # the end of Home is tried twice: its last section varies
         for x, start, x2, end, ms in drags:
             self.assertTrue(0 < x == x2 < 600 and 130 < end < start < 330)
             self.assertTrue(start - end <= 110 and ms >= 450)
-        self.assertEqual(drive('home', *settled(top, top, top, last, last))[:2], (0, []))
-        self.assertEqual(drive('home', *settled(top, top, cut, full, full, full))[:2], (1, ['PROJECTS']))
-        self.assertEqual(drive('home', *settled(top, top, cut, cut, cut))[:2], (1, ['link', 'PROJECTS']))
-        self.assertEqual(drive('home', *settled(top, top), cut, full, cut, full)[:2], (1, ['home', 'PROJECTS']))
+        self.assertEqual(drive('home', *settled(top, top, top, last, last, last))[:2], (0, []))
+        self.assertEqual(drive('home', *settled(top, top, cut, full, full, full))[:2], (1, ['Projects']))
+        self.assertEqual(drive('home', *settled(top, top, cut, cut, cut))[:2], (1, ['link', 'Projects']))
+        self.assertEqual(drive('home', *settled(top, top), cut, full, cut, full)[:2], (1, ['home', 'Projects']))
         self.assertEqual(drive('home', *settled(top, top, cut), subprocess.TimeoutExpired('dump', 10))[:2],
-                         (1, ['home', 'link', 'PROJECTS']))
-        bad = page(scroller(node('CREW', 150), action('open', 220, 32)))
+                         (1, ['home', 'link', 'Projects']))
+        bad = page(scroller(node('Crew', 150), action('open', 220, 32)))
         self.assertEqual(drive('home', *settled(bad), subprocess.TimeoutExpired('dump', 10))[:2],
-                         (1, ['home', 'open', 'FOCUS', 'PROJECTS']))
+                         (1, ['home', 'open', 'Focus', 'Projects']))
 
     def test_bench(self):
         folder = action('', 270, width=300, kids=node('proj', 280))
-        end = page(scroller(action('proj', 106, 38), node('PROJECTS', 190), folder))
-        prev = page(scroller(action('proj', 166), node('PROJECTS', 260)))
+        end = page(scroller(action('proj', 106, 38), node('Projects', 190), folder))
+        prev = page(scroller(action('proj', 166), node('Projects', 260)))
         status, errors, actions, saved = drive('bench', *settled(end, end, prev, end, end))
         self.assertEqual((status, errors, saved), (0, [], end))
         self.assertLess(actions.index('shot'), next(i for i, a in enumerate(actions) if a.startswith('input swipe')))
         # A clickable chip and an icon with the folder name cannot replace the row.
-        chips = page(scroller(action('proj', 160), node('proj', 220, 'View'), node('PROJECTS', 260)))
+        chips = page(scroller(action('proj', 160), node('proj', 220, 'View'), node('Projects', 260)))
         self.assertEqual(drive('bench', *settled(page(scroller(folder)), chips, chips))[:2], (1, ['^proj$']))
         # Keep going past five landscape steps. The first header precedes the folder.
         before = [page(scroller(node(str(i), 150), action('proj', 190))) for i in range(5)]
         row = page(scroller(folder))
         self.assertEqual(drive('bench', *settled(*before, chips, row, row, row))[:2], (0, []))
-        self.assertEqual(drive('bench', *settled(row, row, row, row))[:2], (1, ['PROJECTS']))
+        self.assertEqual(drive('bench', *settled(row, row, row, row))[:2], (1, ['Projects']))
         # A short action seen on the approach still counts after revealing the folder.
-        bad = page(scroller(node('PROJECTS', 160), action('open', 220, 32)))
+        bad = page(scroller(node('Projects', 160), action('open', 220, 32)))
         self.assertEqual(drive('bench', *settled(bad, row, row, row))[:2], (1, ['open']))
 
     def test_bench_straddling_top(self):
@@ -353,9 +370,9 @@ class AndroidTest(unittest.TestCase):
         # the list top at 130 and cannot witness the subsequent fragment.
         def bench(y, height=48):
             folder = action('', y + height + 95, width=300, kids=node('proj', y + height + 105))
-            return page(scroller(action('proj', y, height), node('PROJECTS', y + height + 20), folder))
+            return page(scroller(action('proj', y, height), node('Projects', y + height + 20), folder))
         first, end = bench(125), bench(106, 38)
-        prev = page(scroller(action('proj', 166), node('PROJECTS', 234)))
+        prev = page(scroller(action('proj', 166), node('Projects', 234)))
         status, errors, actions, saved = drive('bench', *settled(first, first, prev, end, end))
         self.assertEqual((status, errors, saved), (0, [], first))
         swipe = next(a for a in actions if a.startswith('input swipe'))
@@ -504,7 +521,7 @@ class AndroidTest(unittest.TestCase):
                + '<node index="0" text="Pixel Launcher isn\'t responding" resource-id="" class="android.widget.TextView" package="android" content-desc="" clickable="false" scrollable="false" enabled="true" bounds="[240,440][840,520]"/>'
                + '<node index="1" text="Close app" resource-id="" class="android.widget.Button" package="android" content-desc="" clickable="true" scrollable="false" enabled="true" bounds="[240,560][840,660]"/>'
                + '</hierarchy></window></display></displays>')
-        home = home_page(scroller(node('PROJECTS', 140), folder()))
+        home = home_page(scroller(node('Projects', 140), folder()))
         # Scenario 1 (home): Pair missing -> fails without consuming invite.
         # Scenario 2 (bench): reuses same invite, dismisses ANR overlay, taps Pair, succeeds.
         seq = [home, page(node('Waiting')), anr, page(node('Pair'))]
@@ -584,10 +601,14 @@ class AndroidTest(unittest.TestCase):
 
     def _run_small_portrait_f13(self, seq, only='thread-viewer'):
         seq = list(seq)
-        actions = []
+        actions, shown = [], []
         def adb(args, **opts):
             cmd = args[4]
+            if cmd in TAB:
+                seq.insert(0, shown[-1])
+                return subprocess.CompletedProcess(args, 0, stdout='')
             if cmd == 'uiautomator':
+                shown.append(seq[0])
                 reply = seq.pop(0).replace('rotation="1"', 'rotation="0"')
                 return subprocess.CompletedProcess(args, 0, stdout=reply)
             if cmd == 'screencap':
@@ -612,11 +633,11 @@ class AndroidTest(unittest.TestCase):
     def test_thread_viewer_scroll_small_portrait_f13(self):
         # Reproduce small portrait f1.3 (360x640 dp): fixed project header ends at y=284,
         # leaving a 356 dp LazyColumn (>= H/2 = 320 dp) with 151 dp rows and e2e thread 0
-        # in the middle of DONE (6). locate_thread must drag inside [284, 640] with >=450 ms
+        # in the middle of Done (6). locate_thread must drag inside [284, 640] with >=450 ms
         # overlap and never emit a 300 ms swipe_up fling (512 -> 256).
         def proj_list(*rows):
             return page(
-                node('+ New thread in proj', 80),
+                node('New thread in proj', 80),
                 f'<node package="{PKG}" class="android.widget.ScrollView" bounds="[0,284][360,640]">'
                 + ''.join(rows) + '</node>',
                 node('proj', 30),
@@ -625,7 +646,7 @@ class AndroidTest(unittest.TestCase):
             f'<node package="{PKG}" class="android.widget.ScrollView" bounds="[0,208][360,616]">'
             + folder(578) + '</node>'
         )
-        p0 = proj_list(node('DONE (6)', 290), node('e2e thread 1', 330), node('e2e thread 4', 481))
+        p0 = proj_list(node('Done (6)', 290), node('e2e thread 1', 330), node('e2e thread 4', 481))
         p1 = proj_list(node('e2e thread 5', 340), node('e2e thread 0', 491))
         viewer_top = page(node('Viewer · e2e thread 0', 30), node('Files', 80, 'HorizontalScrollView'),
                           scroller(node('fixtures', 150), node('readme.txt', 250)))
@@ -645,10 +666,10 @@ class AndroidTest(unittest.TestCase):
     def test_thread_lookup_reverses_only_on_stall_and_unfolds(self):
         # Walking >4 steps on a short list must not rewind prematurely at k == 4;
         # wait through Loading..., reverse when stalled or when Goal and notes is reached
-        # (even if a row's relative age ticks), unfold a closed DONE (6), then scan down.
+        # (even if a row's relative age ticks), unfold a closed Done (6), then scan down.
         def proj_list(*rows):
             return page(
-                node('+ New thread in proj', 50),
+                node('New thread in proj', 50),
                 f'<node package="{PKG}" class="android.widget.ScrollView" bounds="[0,284][360,640]">'
                 + ''.join(rows) + '</node>',
                 node('proj', 30),
@@ -660,14 +681,14 @@ class AndroidTest(unittest.TestCase):
         loading = page(node('proj', 30), node('Loading…', 150))
         steps = [proj_list(node(f'e2e thread {i}', 340)) for i in (1, 2, 3, 4, 5)]
         bottom_goal = proj_list(node('e2e thread 5', 340), node('24m', 370), node('Goal and notes', 520))
-        closed_fold = proj_list(node('DONE (6)', 310), node('Goal and notes', 360))
+        closed_fold = proj_list(node('Done (6)', 310), node('Goal and notes', 360))
         found = proj_list(node('e2e thread 0', 420))
         viewer_top = page(node('Viewer · e2e thread 0', 30), node('Files', 80, 'HorizontalScrollView'),
                           scroller(node('fixtures', 150), node('readme.txt', 250)))
         status, new, actions = self._run_small_portrait_f13([
             home, page(node('Pair')), home,
             loading, *steps, bottom_goal,  # 5 forward drags + Goal and notes at bottom -> reverses immediately
-            closed_fold,                   # taps DONE (6), resets direction downward
+            closed_fold,                   # taps Done (6), resets direction downward
             steps[0], found,               # scans down to e2e thread 0
             page(node('Viewer', 30)), *settled(viewer_top, viewer_top),
         ])
@@ -676,7 +697,7 @@ class AndroidTest(unittest.TestCase):
         swipes = [list(map(int, a.split()[2:])) for a in actions[:viewer_tap] if a.startswith('input swipe')]
         dirs = ['down' if y1 > y2 else 'up' for _, y1, _, y2, _ in swipes]
         self.assertEqual(dirs, ['down'] * 5 + ['up', 'down'])
-        self.assertIn('input tap 110 320', actions[:viewer_tap])  # tapped DONE (6)
+        self.assertIn('input tap 110 320', actions[:viewer_tap])  # tapped Done (6)
 
     def test_thread_lookup_clipped_edge_and_home_retry(self):
         # 1) A single slow Home sample does NOT double-tap ^proj$; two consecutive Home
@@ -685,7 +706,7 @@ class AndroidTest(unittest.TestCase):
         #    inside the list before tapping.
         def proj_list(*rows):
             return page(
-                node('+ New thread in proj', 50),
+                node('New thread in proj', 50),
                 f'<node package="{PKG}" class="android.widget.ScrollView" bounds="[0,284][360,640]">'
                 + ''.join(rows) + '</node>',
                 node('proj', 30),

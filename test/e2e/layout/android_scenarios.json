@@ -51,7 +51,10 @@
    "name": "home",
    "steps": [
     {
-     "reveal": "^CREW$"
+     "tab": "Focus"
+    },
+    {
+     "reveal": "^Crew$"
     },
     {
      "wait": 800
@@ -59,14 +62,17 @@
    ],
    "scroll": true,
    "text": [
-    "CREW",
-    "FOCUS",
-    "PROJECTS"
+    "Crew",
+    "Focus",
+    "Projects"
    ]
   },
   {
    "name": "bench",
    "steps": [
+    {
+     "tab": "Projects"
+    },
     {
      "reveal": "^proj$",
      "project_row": true
@@ -77,13 +83,16 @@
    ],
    "scroll": true,
    "text": [
-    "PROJECTS",
+    "Projects",
     "proj"
    ]
   },
   {
    "name": "project",
    "steps": [
+    {
+     "tab": "Projects"
+    },
     {
      "tap": "^proj$",
      "project_row": true
@@ -93,13 +102,13 @@
     },
     {
      "reveal": "^e2e thread 0$",
-     "unfold": "^DONE \\(\\d+\\)$"
+     "unfold": "^Done \\(\\d+\\)$"
     }
    ],
    "scroll": true,
    "text": [
     "e2e thread 0",
-    "+ New thread in proj"
+    "New thread in proj"
    ]
   },
   {
@@ -114,13 +123,16 @@
    ],
    "popup": true,
    "text": [
-    "Add a hub\u2026",
+    "Add a hub…",
     "Terminals"
    ]
   },
   {
    "name": "new-thread",
    "steps": [
+    {
+     "tab": "Projects"
+    },
     {
      "tap": "^proj$",
      "project_row": true
@@ -129,7 +141,7 @@
      "wait": 1000
     },
     {
-     "tap": "^\\+ New thread in proj$"
+     "tap": "^New thread in proj$"
     },
     {
      "wait": 1000
@@ -144,6 +156,9 @@
    "name": "thread",
    "steps": [
     {
+     "tab": "Projects"
+    },
+    {
      "tap": "^proj$",
      "project_row": true
     },
@@ -152,7 +167,7 @@
     },
     {
      "tap": "^e2e thread 0$",
-     "unfold": "^DONE \\(\\d+\\)$"
+     "unfold": "^Done \\(\\d+\\)$"
     },
     {
      "wait": 1200
@@ -168,6 +183,9 @@
    "name": "picker",
    "steps": [
     {
+     "tab": "Projects"
+    },
+    {
      "tap": "^proj$",
      "project_row": true
     },
@@ -176,7 +194,7 @@
     },
     {
      "tap": "^e2e thread 0$",
-     "unfold": "^DONE \\(\\d+\\)$"
+     "unfold": "^Done \\(\\d+\\)$"
     },
     {
      "wait": 1000
@@ -198,6 +216,9 @@
    "name": "thread-menu",
    "steps": [
     {
+     "tab": "Projects"
+    },
+    {
      "tap": "^proj$",
      "project_row": true
     },
@@ -206,7 +227,7 @@
     },
     {
      "tap": "^e2e thread 0$",
-     "unfold": "^DONE \\(\\d+\\)$"
+     "unfold": "^Done \\(\\d+\\)$"
     },
     {
      "wait": 1000
@@ -228,6 +249,9 @@
    "name": "delete-dialog",
    "steps": [
     {
+     "tab": "Projects"
+    },
+    {
      "tap": "^proj$",
      "project_row": true
     },
@@ -236,7 +260,7 @@
     },
     {
      "tap": "^e2e thread 0$",
-     "unfold": "^DONE \\(\\d+\\)$"
+     "unfold": "^Done \\(\\d+\\)$"
     },
     {
      "wait": 1000
@@ -264,6 +288,9 @@
    "name": "thread-viewer",
    "steps": [
     {
+     "tab": "Projects"
+    },
+    {
      "tap": "^proj$",
      "project_row": true
     },
@@ -272,7 +299,7 @@
     },
     {
      "tap": "^e2e thread 0$",
-     "unfold": "^DONE \\(\\d+\\)$"
+     "unfold": "^Done \\(\\d+\\)$"
     },
     {
      "wait": 1000
@@ -295,6 +322,9 @@
    "name": "streaming",
    "steps": [
     {
+     "tab": "Projects"
+    },
+    {
      "tap": "^proj$",
      "project_row": true
     },
@@ -303,7 +333,7 @@
     },
     {
      "tap": "^e2e thread 1$",
-     "unfold": "^DONE \\(\\d+\\)$"
+     "unfold": "^Done \\(\\d+\\)$"
     },
     {
      "wait": 1000
@@ -342,6 +372,9 @@
    "name": "composer-keyboard",
    "steps": [
     {
+     "tab": "Projects"
+    },
+    {
      "tap": "^proj$",
      "project_row": true
     },
@@ -350,7 +383,7 @@
     },
     {
      "tap": "^e2e thread 2$",
-     "unfold": "^DONE \\(\\d+\\)$"
+     "unfold": "^Done \\(\\d+\\)$"
     },
     {
      "wait": 1000
@@ -377,6 +410,9 @@
    "name": "bot",
    "steps": [
     {
+     "tab": "Crew"
+    },
+    {
      "tap": "^Bub$"
     },
     {
@@ -391,6 +427,9 @@
   {
    "name": "room",
    "steps": [
+    {
+     "tab": "Crew"
+    },
     {
      "tap": "^e2e-room$"
     },
