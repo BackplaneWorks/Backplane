@@ -294,8 +294,10 @@ impl Backplane {
         let open: Vec<(f32, Vec<f32>)> = panes.iter().filter(|p| p.open).map(|p| {
             let s = self.pane_scroll(&p.id); let top = f32::from(s.bounds().origin.y);
             let mut ends: Vec<f32> = (0..s.children_count()).filter_map(|i| s.bounds_for_item(i)).map(|b| (f32::from(b.origin.y + b.size.height) - top).ceil()).collect();
+            // (Focus and Projects build only the rows in view: their edges move with the scroll, only where the last one ends does not)
+            if p.id != "crew" { ends.drain(..ends.len().saturating_sub(1)); }
             // (the list's own foot, pb_2: with less than that it would scroll)
-            if let Some(e) = ends.last().copied() { ends.push(e + 8.); }
+            if let Some(e) = ends.last_mut() { *e += 8.; }
             (p.size, ends)
         }).collect();
         settle(total, &open, crate::scale::s() * 40.)
