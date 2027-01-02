@@ -361,6 +361,7 @@ enum SettingsCatalog {
             list.append(SettingsSearchEntry(.machines, "devices", "Paired devices", subtitle: "Phones, web access, and QR pairing", keywords: ["devices", "phone", "qr", "web ui", "shared files", "add device"]))
         }
         if cap.editors {
+            list.append(SettingsSearchEntry(.labs, "bloodroute", "Bloodroute", subtitle: "", keywords: ["labs", "beta", "experimental", "autorouter", "router"]))
             list.append(SettingsSearchEntry(.labs, "kicad-code", "KiCad Code Mode", subtitle: "Sandboxed scripts for KiCad", keywords: ["labs", "beta", "experimental"]))
             list.append(SettingsSearchEntry(.labs, "kicad-blood", "Backplane-eCAD (Experimental)", subtitle: "Experimental KiCad-compatible editor", keywords: ["labs", "experimental", "backplane-ecad", "ecad", "blood", "kicad"]))
         }
