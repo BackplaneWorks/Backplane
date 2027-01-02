@@ -18,6 +18,7 @@ struct ConversationTraySheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var stopHaptic = 0
     @State private var actionHaptic = 0
+    @State private var botTasks: [ConversationBotTasksSection.Row] = []
 
     private var threadObj: DThread? { client.threads.first { $0.id == thread } }
     private var work: DWork? { client.work[thread] }
@@ -76,6 +77,11 @@ struct ConversationTraySheet: View {
             }
             .kitHaptic(.stopped, trigger: stopHaptic)
             .kitHaptic(.pick, trigger: actionHaptic)
+        }
+        // here, not on the section: that draws nothing until there are tasks, and a task on nothing never starts
+        .task(id: "\(client.conn.rawValue):\(threadObj?.state ?? ""):\(bot?.id ?? "")") {
+            guard let bot else { botTasks = []; return }
+            if let now = await ConversationBotTasksSection.load(client, bot: bot.id) { botTasks = now }
         }
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
@@ -207,7 +213,7 @@ struct ConversationTraySheet: View {
             ConversationBotTasksSection(
                 client: client,
                 bot: bot.id,
-                threadState: threadObj?.state ?? ""
+                rows: $botTasks
             )
         }
     }
@@ -473,8 +479,8 @@ private struct ConversationBotTasksSection: View {
 
     let client: DataClient
     let bot: String
-    let threadState: String
-    @State private var rows: [Row] = []
+    /// The tray's, which asks for them.
+    @Binding var rows: [Row]
     @State private var busy: String?
     @State private var failed = false
     @State private var recent = false
@@ -504,14 +510,13 @@ private struct ConversationBotTasksSection: View {
                 }
             }
         }
-        .task(id: "\(client.conn.rawValue):\(threadState)") { await load() }
     }
 
-    private func load() async {
-        guard client.conn == .online else { return }
+    /// nil: no answer, and what is shown stays.
+    static func load(_ client: DataClient, bot: String) async -> [Row]? {
+        guard client.conn == .online else { return nil }
         let reply: Reply? = try? await client.call("bot.tasks.get", ["bot_id": bot])
-        guard !Task.isCancelled, let reply else { return }
-        rows = reply.tasks
+        return Task.isCancelled ? nil : reply?.tasks
     }
 
     @ViewBuilder
@@ -548,7 +553,7 @@ private struct ConversationBotTasksSection: View {
                                             ])
                                             if let index = rows.firstIndex(where: { $0.id == updated.id }) { rows[index] = updated }
                                         } catch { failed = true }
-                                        await load()
+                                        if let now = await Self.load(client, bot: bot) { rows = now }
                                     }
                                 }
                                 .buttonStyle(KitButton(kind: .tinted, destructive: action.id == "cancel" || action.id == "request_stop"))

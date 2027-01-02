@@ -99,7 +99,7 @@ struct DataFoldRow: View {
 extension DEntry {
     /// The entries as the conversation shows them: nothing said twice, and a reply that is the turn's error marked as one (ChatRowModel.once).
     static func once(_ all: [DEntry]) -> [DEntry] {
-        let told = ChatRowModel.once(all.map { e in
+        let told = ChatRowModel.once(all.map { e -> ChatRowModel.Line in
             switch e.kind {
             case "user": .init(id: e.id, kind: .user)
             case "assistant": .init(id: e.id, kind: .reply, words: e.text)
