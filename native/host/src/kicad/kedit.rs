@@ -1613,7 +1613,7 @@ pub fn brief(mut msg: Value) -> Value {
             for i in a.iter_mut() { let (id, st) = (i["item"]["id"]["value"].clone(), i["status"].clone()); *i = if st["code"] == "ISC_OK" { id } else { json!({"id": id, "status": st}) } }
         }
     }
-    if msg["@type"] == "google.protobuf.Empty" { return json!({}) }
+    if msg["@type"] == "google.protobuf.Empty" { return if msg["_status"].is_string() { json!({"said": msg["_status"]}) } else { json!({}) } }
     if let Some(o) = msg.as_object_mut() { o.remove("header"); }
     // Bound raw IPC payloads (e.g. GetItems, GetItemsByNet, GetSchematicNetlist, GetNets, PlaceFootprintFromLibrary)
     let total_len = serde_json::to_string(&msg).map(|s| s.len()).unwrap_or(0);
