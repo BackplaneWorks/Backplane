@@ -190,9 +190,9 @@ struct DataToolRow: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     icon
                     Text(name).dui(12, weight: .semibold).foregroundStyle(Kit.ink)
-                    Text(what).dmono(12).foregroundStyle(Kit.secondary).lineLimit(2)
+                    Text(what).dui(13).foregroundStyle(Kit.secondary).lineLimit(2)
                     Spacer(minLength: 0)
-                    Text(Tr.k("ios.handoff.open")).dmono(12).foregroundStyle(Kit.accent); Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Kit.accent)
+                    Text(Tr.k("ios.handoff.open")).dui(13, weight: .medium).foregroundStyle(Kit.accent); Image(systemName: "chevron.right").font(.system(size: 11)).foregroundStyle(Kit.accent)
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("data.tool.sub.\(sub)")
         } else {
@@ -265,7 +265,7 @@ struct DataEntryRow: View {
             HStack(alignment: .bottom) { Spacer(minLength: 44)
                 VStack(alignment: .trailing, spacing: 3) {
                     if let r = entry.replyTo {
-                        Button { goTo(r.id) } label: { Text(Tr.gpui_b_in_reply_to(quote: r.quote)).dmono(11).foregroundStyle(Kit.secondary).lineLimit(1).truncationMode(.tail) }
+                        Button { goTo(r.id) } label: { Text(Tr.gpui_b_in_reply_to(quote: r.quote)).dui(12).foregroundStyle(Kit.secondary).lineLimit(1).truncationMode(.tail) }
                             .buttonStyle(.plain).accessibilityIdentifier("data.entry.replyto")
                     }
                     VStack(alignment: .leading, spacing: 6) {
@@ -305,10 +305,10 @@ struct DataEntryRow: View {
                         if let v = entry.voice {
                             Image(systemName: "mic").font(.system(size: 10)).foregroundStyle(Kit.tertiary)
                                 .accessibilityLabel(streamed(Tr.voice_mark_tip(stt: v.stt, conf: String(Int((v.conf ?? 0) * 100))) + (v.edited ? " · " + Tr.t("edited") : ""))).accessibilityIdentifier("data.entry.voice")
-                            if let c = v.conf { Text("\(Int(c * 100))%" + (v.edited ? " · " + Tr.t("edited") : "")).dmono(10).foregroundStyle(Kit.tertiary) }
+                            if let c = v.conf { Text("\(Int(c * 100))%" + (v.edited ? " · " + Tr.t("edited") : "")).dui(11).monospacedDigit().foregroundStyle(Kit.tertiary) }
                         }
                         if undoable {
-                            Button(Tr.t("Undo")) { client.voice.unsend() }.dmono(11).foregroundStyle(Kit.accent).accessibilityIdentifier("data.entry.undo")
+                            Button(Tr.t("Undo")) { client.voice.unsend() }.dui(12, weight: .medium).foregroundStyle(Kit.accent).accessibilityIdentifier("data.entry.undo")
                         }
                         if entry.sending { Text(Tr.t("Sending…")).dui(12).foregroundStyle(Kit.tertiary) }
                         else if entry.failed {
@@ -362,7 +362,7 @@ struct DataEntryRow: View {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle").font(.system(size: 13)).foregroundStyle(Kit.warn)
                     Text(Tr.t("Agent stopped unexpectedly")).dui(13).foregroundStyle(Kit.secondary)
-                    if !exitTag.isEmpty { Text(exitTag).dmono(11).foregroundStyle(Kit.tertiary) }
+                    if !exitTag.isEmpty { Text(exitTag).dui(12).foregroundStyle(Kit.tertiary) }
                     Spacer(minLength: 0)
                 }.padding(.vertical, 4)
             } else {
@@ -372,7 +372,7 @@ struct DataEntryRow: View {
                     .foregroundStyle(entry.tone == "error" ? Kit.bad : Kit.tertiary)
                     .padding(.top, 2)
                 VStack(alignment: .leading, spacing: 2) {
-                    if !entry.label.isEmpty { Text(Tr.t(entry.label)).dmono(11).foregroundStyle(Kit.tertiary) }
+                    if !entry.label.isEmpty { Text(Tr.t(entry.label)).dui(12, weight: .medium).foregroundStyle(Kit.tertiary) }
                     if entry.text.contains("`") || !(entry.copy ?? []).isEmpty {
                         DataMarkdown(text: Tr.t(entry.text), thread: thread, copy: Copyable.list(entry.copy, hubHasCopy: client.has("copy")),
                                      textColor: entry.tone == "error" ? Kit.bad : Kit.secondary,
