@@ -13,6 +13,9 @@ const EVENTS: &str = ".events";
 const EMBED: &str = "kiapi.backplane.embed.";
 /// A number no event has yet: the answer is then the latest one, and what happened before the hub listened is not told again.
 const LATEST: u64 = i64::MAX as u64;
+/// On Windows an editor that closed goes on answering on the connections it has, without a frame or an event, while the next one of its
+/// project listens under the same name.
+const OUTLIVED: bool = cfg!(any(windows, test));
 
 pub fn start(hub: &Arc<Hub>) {
     let hub = Arc::downgrade(hub);
@@ -43,7 +46,9 @@ async fn ask(sock: &str, call: &str, msg: Value, timeout: u64) -> Result<Value, 
 /// which documents it has, and the name of one of their projects must lead back to the same socket. None also while nothing is open yet.
 async fn project_at(hub: &Arc<Hub>, sock: &str) -> Option<String> {
     let frames = ask(sock, "GetFrames", json!({}), 5000).await.ok()?;
-    for f in frames["frames"].as_array()? {
+    let frames = frames["frames"].as_array().map_or(&[][..], Vec::as_slice); // (an empty list is left out of the answer)
+    if frames.is_empty() && OUTLIVED { embed::forget_socket(sock) }
+    for f in frames {
         let pro = ipc::pro_of(f["document"].as_str().unwrap_or(""));
         if pro.is_empty() || blood::desktop_socket(&pro).as_deref() != Some(sock) { continue }
         let root = std::path::Path::new(&pro).parent()?.to_str()?.to_owned();
@@ -72,12 +77,15 @@ async fn listen(pro: &str, sock: &str) {
                 let gone = { let pro = pro.to_owned(); tokio::task::spawn_blocking(move || blood::desktop_socket(&pro).is_none()).await.unwrap_or(true) };
                 if gone || errs > 5 {
                     eprintln!("kicad blood: {pro}: no more events ({})", if gone { "its editor closed" } else { &e });
+                    embed::forget_socket(sock);
                     return ended(pro)
                 }
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 continue
             }
         };
+        // Another editor may be there by now.
+        if errs > 0 && OUTLIVED { embed::forget_socket(sock) }
         errs = 0;
         let first = !said;
         if first { said = true; eprintln!("kicad blood: {pro}: listening to its editor") }
@@ -153,6 +161,56 @@ mod tests {
         assert_eq!(super::super::progress::running_for(pro).as_deref(), Some("Running DRC"));
         told(pro, &json!({"type": "ET_PROGRESS", "progress": {"id": "7", "done": true}}));
         assert!(!super::super::progress::has_jobs(pro));
+    }
+
+    /// An answer without an error, of KiCad's `ApiResponse`.
+    #[cfg(unix)]
+    fn answer(ty: &str, body: Value) -> Vec<u8> {
+        fn field(n: u8, data: &[u8]) -> Vec<u8> {
+            let (mut out, mut len) = (vec![n << 3 | 2], data.len());
+            while len > 127 { out.push(len as u8 | 128); len >>= 7 }
+            out.push(len as u8);
+            [out, data.to_vec()].concat()
+        }
+        let schema = super::super::proto::builtin();
+        let value = super::super::proto::encode_message(&schema.message(ty).unwrap(), &body).unwrap();
+        [field(2, &[8, 1]), field(3, &[field(1, format!("type.googleapis.com/{ty}").as_bytes()), field(2, &value)].concat())].concat()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test] async fn an_editor_opened_again_is_heard_though_the_old_one_still_answers() {
+        use super::super::nng::tests as stand_in;
+        let dir = crate::plat::tmp::short_dir("ev-again");
+        let root = dir.join("proj");
+        std::fs::create_dir_all(&root).unwrap();
+        let pro = root.join("a.kicad_pro");
+        std::fs::write(&pro, "{}").unwrap();
+        let pro = pro.to_str().unwrap().to_owned();
+        let cfg = crate::hub::Cfg { home: dir.join("home"), version: "0.18.0".into(), commit: "test".into(), listen: "127.0.0.1:0".into(), os: "linux".into(), arch: "x64".into() };
+        std::fs::create_dir_all(&cfg.home).unwrap();
+        let hub = Hub::start(cfg, Arc::new(crate::presenter::Canned { reply: json!({}) })).await.unwrap();
+        embed::start(&hub);
+        let _ = hub.commit(&json!({"$": "ProjectCreated", "id": "p1", "title": "a", "root": root.to_str().unwrap(), "at": 1})).await;
+
+        let sock = blood::socket_for_test(&pro).unwrap().to_str().unwrap().to_owned();
+        let _ = std::fs::remove_file(&sock);
+        let listener = crate::plat::ipc::bind(&sock).unwrap();
+        let board = pro.replace(".kicad_pro", ".kicad_pcb");
+        let served = tokio::spawn(async move {
+            // the first connection is the closed editor's, which never hangs up
+            let mut frames = json!([]);
+            loop {
+                let (mut s, _) = stand_in::accept(&listener).await;
+                let reply = answer("kiapi.backplane.embed.GetFramesResponse", json!({"frames": frames}));
+                tokio::spawn(async move { while let Some((id, _)) = stand_in::read_req(&mut s).await { stand_in::write_rep(&mut s, id, &reply).await } });
+                frames = json!([{"kind": "FK_PCB", "document": board, "title": "a", "modified": false, "shown": true}]);
+            }
+        });
+        let old = project_at(&hub, &sock).await;
+        let new = project_at(&hub, &sock).await;
+        served.abort();
+        let _ = std::fs::remove_file(&sock);
+        assert_eq!((old, new), (None, Some(pro)));
     }
 
     #[test] fn numbers_come_as_text_too() {

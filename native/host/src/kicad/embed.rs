@@ -2624,6 +2624,8 @@ enum Msg {
     StartupReason { pro: String, gen: u64, reason: String },
     Ready { pro: String, gen: u64, sock: String, version: String, holder: u64, events_sock: String, ev_since: u64, frames: Vec<Frame>, spawn_container: u64, spawn_active: String, caps: Vec<String> },
     StartFailed { pro: String, gen: u64, why: String },
+    /// the next request on `sock` connects anew
+    Forget { sock: String },
     /// a gated request on `sock` waits on KiCad's task (`what`), or no longer ("")
     TaskWait { sock: String, what: String },
     StartPhase { pro: String, gen: u64, what: String },
@@ -3804,6 +3806,7 @@ impl Actor {
                 let snap = s.clone();
                 self.publish(&snap, None);
             }
+            Msg::Forget { sock } => self.close_sock(&sock),
             Msg::TaskWait { sock, what } => {
                 if let Some(s) = self.sessions.values_mut().find(|s| s.sock == sock && !sock.is_empty()) {
                     if s.task_wait != what { s.task_wait = what; let snap = s.clone(); self.publish(&snap, None); }
@@ -4317,6 +4320,10 @@ impl Actor {
 pub(super) async fn ask_socket(sock: &str, desc: &str, ty: &str, msg: Value, timeout: u64) -> Value {
     let Some(me) = ACTOR_TX.get().and_then(|t| t.lock().ok()?.clone()) else { return json!({"ok": false, "error": "embed actor stopped"}) };
     raw_on(&me, sock, desc, ty, msg, timeout).await
+}
+/// Drops the connection kept to `sock`. An editor that closed on Windows never ends it, and would be asked instead of the next one there.
+pub(super) fn forget_socket(sock: &str) {
+    if let Some(me) = ACTOR_TX.get().and_then(|t| t.lock().ok()?.clone()) { let _ = me.send(Msg::Forget { sock: sock.into() }); }
 }
 async fn raw_on(me: &mpsc::UnboundedSender<Msg>, sock: &str, desc: &str, ty: &str, msg: Value, timeout: u64) -> Value {
     raw_gated(me, sock, desc, ty, msg, timeout, "", None).await
