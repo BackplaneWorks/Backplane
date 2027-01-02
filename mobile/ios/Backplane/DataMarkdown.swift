@@ -381,7 +381,36 @@ private struct DMdBlocks: View {
 /// A fenced block: always copyable, whole (the copy button with its word), and Run in terminal when it holds a command.
 private struct DMdCode: View {
     let lang: String, text: String, baseSize: CGFloat
-    var cmd = false
+    let cmd: Bool
+    @State private var wrapped: Bool
+
+    init(lang: String, text: String, baseSize: CGFloat, cmd: Bool) {
+        self.lang = lang
+        self.text = text
+        self.baseSize = baseSize
+        self.cmd = cmd
+        // Preserve the reader's choice as more tokens arrive.
+        _wrapped = State(initialValue: ConversationMarkdown.wrapInitially(text))
+    }
+
+    private var wrapButton: some View {
+        Button { wrapped.toggle() } label: {
+            Image(systemName: wrapped ? "arrow.left.and.right" : "return")
+                .foregroundStyle(Kit.accent)
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(wrapped ? Tr.k("conversation.code.scroll") : Tr.k("conversation.code.wrap"))
+        .accessibilityIdentifier("md.code.wrap")
+    }
+
+    private var source: some View {
+        Text(verbatim: text).dmono(baseSize).lineSpacing(2)
+            .fixedSize(horizontal: !wrapped, vertical: true)
+            .textSelection(.enabled)
+            .padding(.horizontal, 10).padding(.bottom, 10)
+    }
+
     private var language: some View {
         Text(lang).dmono(12).foregroundStyle(Kit.secondary)
     }
@@ -393,24 +422,26 @@ private struct DMdCode: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ViewThatFits(in: .horizontal) {
-                HStack(spacing: 4) { language; Spacer(minLength: 0); actions }
+                HStack(spacing: 4) { language; Spacer(minLength: 0); wrapButton; actions }
                 VStack(alignment: .leading, spacing: 0) {
-                    if !lang.isEmpty { language.padding(.top, 8) }
+                    HStack { language; Spacer(minLength: 0); wrapButton }
                     actions
                 }
             }
             .padding(.horizontal, 8)
-            ScrollView(.horizontal) {
-                Text(verbatim: text).dmono(baseSize).lineSpacing(2).fixedSize().textSelection(.enabled)
-                    .padding(.horizontal, 10).padding(.bottom, 10)
+            if wrapped {
+                source
+            } else {
+                ScrollView(.horizontal) { source }
+                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
             }
-            .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         }
         .kitCard(padding: 0)
     }
 }
 
 private struct DMdTable: View {
+    @Environment(\.horizontalSizeClass) private var widthClass
     let head: [String], aligns: [Int], rows: [[String]], size: CGFloat
     var ui = false
     var allowRelativePaths = true
@@ -434,7 +465,9 @@ private struct DMdTable: View {
     }
 
     private func row(_ values: [String], columns: Int, header: Bool) -> some View {
-        GridRow(alignment: .firstTextBaseline) {
+        let compact = widthClass == .compact
+        let limit = ConversationMarkdown.columnWidth(columns: columns, compact: compact, size: size)
+        return GridRow(alignment: .firstTextBaseline) {
             ForEach(0..<columns, id: \.self) { c in
                 let value = c < values.count ? values[c] : ""
                 let a = c < aligns.count ? aligns[c] : 0
@@ -445,8 +478,8 @@ private struct DMdTable: View {
                     .textSelection(.enabled)
                     .multilineTextAlignment(line)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 240, alignment: alignment)
-                    .padding(.horizontal, 9).padding(.vertical, 6)
+                    .frame(maxWidth: limit, alignment: alignment)
+                    .padding(.horizontal, compact && columns >= 4 ? 6 : 9).padding(.vertical, 6)
                     .accessibilityAddTraits(header ? .isHeader : [])
             }
         }

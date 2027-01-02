@@ -13,6 +13,13 @@ let heading = ["| Part | Notes | Qty |", "| --- | :---: | ---: |"]
 let lines = (1...80).map { "| R\($0) | Verify the pull-up before assembly | 2 |" }
 let expected = (1...80).map { ["R\($0)", "Verify the pull-up before assembly", "2"] }
 let intro = Array(repeating: ["Review the following parts and confirm the values against the schematic.", ""], count: 20).flatMap { $0 }
+precondition(ConversationMarkdown.wrapInitially("read()\nwait()\nreturn result"))
+precondition(!ConversationMarkdown.wrapInitially(String(repeating: "x", count: 641)))
+precondition(!ConversationMarkdown.wrapInitially(Array(repeating: "log()", count: 9).joined(separator: "\n")))
+precondition(ConversationMarkdown.columnWidth(columns: 4, compact: true, size: 14) == 132)
+precondition(ConversationMarkdown.columnWidth(columns: 4, compact: true, size: 32) == 240)
+precondition(ConversationMarkdown.columnWidth(columns: 3, compact: true, size: 14) == 240)
+precondition(ConversationMarkdown.columnWidth(columns: 4, compact: false, size: 14) == 240)
 let start = Date()
 for end in 1...80 {
     let result = parseBlocks(intro + heading + Array(lines.prefix(end)))
