@@ -560,6 +560,9 @@ final class DataClient {
     }
     /// Switch to another paired hub: it goes first, its disk cache paints at once, and the socket moves.
     func useHub(_ key: String) {
+        #if DEBUG
+        if fixtureActive { return }
+        #endif
         guard Pairing.key(link ?? "") != key else { return }
         let next = HubList.use(links, key, key: Pairing.key)
         guard next != links else { return }
@@ -569,6 +572,9 @@ final class DataClient {
     }
     /// Forget one hub; when it was the one in use, the next paired hub is used (none left: the pairing screen).
     func forgetHub(_ key: String) {
+        #if DEBUG
+        if fixtureActive { return }
+        #endif
         let current = Pairing.key(link ?? "") == key
         uploads.forget(key); sentPhotos.forget(key)
         for b in BoxDraft.of(key, roomPostings.keys) { roomPostings[b] = nil }
@@ -2772,7 +2778,10 @@ final class DataClient {
         let ds = (mode.lowercased() == "compact") ? HomePreviewFixtures.compact : HomePreviewFixtures.stress300
         fixtureActive = true
         fixtureDataset = ds
-        links = ["backplane://127.0.0.1:0?t=fixture", "backplane://10.0.0.2:3799?t=fixture2"]
+        // Use the pairing parser just like a real switch. Neither fixture has a listening port.
+        links = ["http://127.0.0.1:0", "http://127.0.0.2:0"]
+        let keys = links.compactMap(Pairing.key)
+        precondition(keys.count == 2 && keys[0] == usingKey && keys[0] != keys[1])
         pairingUnavailable = false
         needsRepair = false
         conn = .online
@@ -2795,7 +2804,7 @@ final class DataClient {
             loadedThreads.insert(tid)
         }
         cats.seedFixture(HomePreviewCatRigs.rigs())
-        SurfaceCenter.shared.applyPreviewFixture(ds)
+        SurfaceCenter.shared.applyPreviewFixture(ds, hubKey: keys[0], labKey: keys[1])
     }
     #endif
 

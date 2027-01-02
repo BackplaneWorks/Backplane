@@ -54,9 +54,8 @@ final class SurfaceCenter {
     #if DEBUG
     /// Populate `SurfaceCenter.shared.overview` from `HomePreviewFixtures` for hub-free UI captures
     /// (`BACKPLANE_FIXTURE=stress300|compact`), including both one-tap low-risk and high-risk asks.
-    func applyPreviewFixture(_ ds: HomePreviewFixtures.Dataset) {
+    func applyPreviewFixture(_ ds: HomePreviewFixtures.Dataset, hubKey: String, labKey: String) {
         let nowSec = ds.nowMs / 1000
-        let hubKey = "127.0.0.1:0"
         let hubName = "Studio"
         let titlesById = Dictionary(uniqueKeysWithValues: ds.threads.map { ($0.id, $0.title) })
         let titleOf: (String) -> String = { titlesById[$0] ?? $0 }
@@ -203,7 +202,7 @@ final class SurfaceCenter {
 
         let o = Overview(hubs: [
             HubGlance(key: hubKey, name: hubName, glance: glance, live: true),
-            HubGlance(key: "10.0.0.2:3799", name: "Lab Bench", glance: labGlance, live: true),
+            HubGlance(key: labKey, name: "Lab Bench", glance: labGlance, live: true),
         ])
         fixtureActive = true
         whole = o
@@ -363,6 +362,9 @@ final class SurfaceCenter {
     // MARK: acting
     /// Answer a request. Nothing says it is done before the hub has said so; a refusal is kept under the request's id.
     @discardableResult func answer(_ hub: String, thread: String, ask: String, _ answer: String, quick: String? = nil) async -> Bool {
+        #if DEBUG
+        if fixtureActive { return false }
+        #endif
         guard sending[ask] == nil else { return false }
         sending[ask] = answer == "decline" ? "deny" : "allow"; problem[ask] = nil
         defer { sending[ask] = nil }
@@ -379,6 +381,9 @@ final class SurfaceCenter {
     /// Names and answers are not shown or said: Streamer Mode on any hub, or this phone's Focus.
     var hides: Bool { overview.streamer || focus.hide || client.streamer || !client.streamerHubs.isEmpty }
     @discardableResult func stop(_ hub: String, thread: String) async -> Bool {
+        #if DEBUG
+        if fixtureActive { return false }
+        #endif
         guard sending[thread] == nil else { return false }
         voice.cut(hub, thread: thread)
         sending[thread] = "stop"; problem[thread] = nil
