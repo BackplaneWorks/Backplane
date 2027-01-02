@@ -66,31 +66,57 @@ final class TermAccessory: UIInputView {
         super.init(frame: CGRect(x: 0, y: 0, width: 320, height: 44), inputViewStyle: .keyboard)
         allowsSelfSizing = true
         let scroll = UIScrollView(); scroll.showsHorizontalScrollIndicator = false; scroll.translatesAutoresizingMaskIntoConstraints = false
-        let stack = UIStackView(); stack.axis = .horizontal; stack.spacing = 4; stack.translatesAutoresizingMaskIntoConstraints = false
+        let stack = UIStackView(); stack.axis = .horizontal; stack.spacing = 0; stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(scroll); scroll.addSubview(stack)
+        stack.addInteraction(UILargeContentViewerInteraction())
         NSLayoutConstraint.activate([
             scroll.leadingAnchor.constraint(equalTo: leadingAnchor), scroll.trailingAnchor.constraint(equalTo: trailingAnchor),
             scroll.topAnchor.constraint(equalTo: topAnchor), scroll.bottomAnchor.constraint(equalTo: bottomAnchor), heightAnchor.constraint(equalToConstant: 44),
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 4), stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -4),
-            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor, constant: 4), stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor, constant: -4),
-            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor, constant: -8),
+            stack.topAnchor.constraint(equalTo: scroll.contentLayoutGuide.topAnchor), stack.bottomAnchor.constraint(equalTo: scroll.contentLayoutGuide.bottomAnchor),
+            stack.heightAnchor.constraint(equalTo: scroll.frameLayoutGuide.heightAnchor),
         ])
         for (title, id) in [("Esc", "esc"), ("Tab", "tab"), ("Ctrl", "ctrl"), ("←", "left"), ("↑", "up"), ("→", "right"), ("↓", "down"), ("|", "|"), ("~", "~"), ("/", "/"), ("-", "-")] {
             let b = UIButton(type: .system)
-            var c = UIButton.Configuration.filled(); c.title = title; c.cornerStyle = .fixed; c.background.cornerRadius = 0
-            c.baseBackgroundColor = uiColor(0x2a2f38); c.baseForegroundColor = uiColor(0xd9dde4); c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12)
-            c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { var a = $0; a.font = Mono.uiFont(size: 14, weight: .semibold); return a }
-            b.configuration = c; b.accessibilityIdentifier = "term.key." + id; b.accessibilityLabel = title
+            // Put the gaps inside each key so the full strip accepts touches.
+            var c = UIButton.Configuration.filled()
+            c.title = title
+            c.cornerStyle = .fixed
+            c.background.cornerRadius = 8
+            c.background.backgroundInsets = NSDirectionalEdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2)
+            c.baseBackgroundColor = uiColor(0x2a2f38)
+            c.baseForegroundColor = uiColor(0xd9dde4)
+            c.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+            c.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { attributes in
+                var styled = attributes
+                styled.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
+                    for: .systemFont(ofSize: 15, weight: .semibold), maximumPointSize: 25)
+                return styled
+            }
+            b.configuration = c
+            b.accessibilityIdentifier = "term.key." + id
+            b.accessibilityLabel = switch id {
+            case "esc": Tr.k("native.key.esc")
+            case "tab": Tr.k("native.key.tab")
+            case "left": Tr.k("native.key.left")
+            case "up": Tr.k("native.key.up")
+            case "right": Tr.k("native.key.right")
+            case "down": Tr.k("native.key.down")
+            default: title
+            }
+            b.showsLargeContentViewer = true
+            b.largeContentTitle = b.accessibilityLabel
             b.addAction(UIAction { [weak self] _ in self?.press?(id) }, for: .touchUpInside)
             if id == "ctrl" { ctrl = b }
             stack.addArrangedSubview(b)
-            b.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+            b.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         }
     }
     required init?(coder: NSCoder) { fatalError() }
     func setCtrl(_ on: Bool) {
-        guard var c = ctrl?.configuration else { return }
-        c.baseBackgroundColor = on ? uiColor(0x5fb3ff) : uiColor(0x2a2f38); c.baseForegroundColor = on ? uiColor(0x06121f) : uiColor(0xd9dde4); ctrl?.configuration = c
+        guard let ctrl, var c = ctrl.configuration else { return }
+        if on { ctrl.accessibilityTraits.insert(.selected) } else { ctrl.accessibilityTraits.remove(.selected) }
+        c.baseBackgroundColor = on ? uiColor(0x5fb3ff) : uiColor(0x2a2f38); c.baseForegroundColor = on ? uiColor(0x06121f) : uiColor(0xd9dde4); ctrl.configuration = c
     }
 }
 

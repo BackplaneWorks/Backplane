@@ -227,6 +227,14 @@ struct SettingsSearchEntry: Identifiable, Equatable {
     let subtitle: String
     let keywords: [String]
     let inAdvanced: Bool
+    /// The page it opens when that is not its section's own (`surfaces`, `widgets`, `mcp`, ...).
+    let page: String?
+
+    /// Where a tap on the hit goes.
+    var target: String {
+        if let page { return page }
+        return section == .accounts ? section.pageName : "\(section.pageName)#\(rowId)"
+    }
 
     init(
         _ section: SettingsSectionId,
@@ -234,8 +242,10 @@ struct SettingsSearchEntry: Identifiable, Equatable {
         _ title: String,
         subtitle: String = "",
         keywords: [String] = [],
-        inAdvanced: Bool = false
+        inAdvanced: Bool = false,
+        page: String? = nil
     ) {
+        self.page = page
         self.id = "\(section.rawValue)/\(rowId)"
         self.section = section
         self.rowId = rowId
@@ -292,6 +302,7 @@ enum SettingsCatalog {
     static func searchEntries(for cap: SettingsCapabilities) -> [SettingsSearchEntry] {
         var list: [SettingsSearchEntry] = [
             // General
+            SettingsSearchEntry(.general, "streamer", "Streamer mode", subtitle: "Hides names, emails, paths and keys", keywords: ["privacy", "hide", "mask", "blur", "screen share", "recording", "stream"]),
             SettingsSearchEntry(.general, "theme", "Appearance", subtitle: "System, Light, or Dark", keywords: ["theme", "dark", "light", "dark mode", "light mode", "color", "colour"]),
             SettingsSearchEntry(.general, "language", "Language", subtitle: "App display language", keywords: ["locale", "english", "japanese", "spanish", "ja", "es", "en"]),
             SettingsSearchEntry(.general, "textsize", "Text size", subtitle: "System or custom scale", keywords: ["font", "font size", "dynamic type", "scale", "bigger", "smaller"]),
@@ -340,6 +351,7 @@ enum SettingsCatalog {
         if cap.mcpsettings {
             list.append(SettingsSearchEntry(.agents, "mcp", "MCP servers", subtitle: "External tool servers for agents", keywords: ["mcp", "servers", "tools", "plugins", "extensions"]))
         }
+        list.append(SettingsSearchEntry(.agents, "focus", "Executive Focus", subtitle: "Briefs, commitments and an end-of-day sweep", keywords: ["focus", "chief of staff", "brief", "sweep", "calendar", "rhythm"]))
         // Voice
         if cap.voice {
             list += [
@@ -361,6 +373,7 @@ enum SettingsCatalog {
             list.append(SettingsSearchEntry(.machines, "devices", "Paired devices", subtitle: "Phones, web access, and QR pairing", keywords: ["devices", "phone", "qr", "web ui", "shared files", "add device"]))
         }
         if cap.editors {
+            list.append(SettingsSearchEntry(.editors, "eda-backend", "EDA backend", subtitle: "KiCad or tscircuit", keywords: ["eda", "kicad", "tscircuit", "editor", "schematic", "pcb"]))
             list.append(SettingsSearchEntry(.labs, "kicad-code", "KiCad Code Mode", subtitle: "Sandboxed scripts for KiCad", keywords: ["labs", "beta", "experimental"]))
             list.append(SettingsSearchEntry(.labs, "kicad-blood", "Backplane-eCAD (Experimental)", subtitle: "Experimental KiCad-compatible editor", keywords: ["labs", "experimental", "backplane-ecad", "ecad", "blood", "kicad"]))
         }
@@ -371,42 +384,47 @@ enum SettingsCatalog {
             SettingsSearchEntry(.about, "diagnostics", "System diagnostics", subtitle: "Build, hub address, and capabilities", keywords: ["diagnostics", "advanced", "debug", "build", "version", "tailscale"], inAdvanced: true),
             SettingsSearchEntry(.about, "unpair", "Unpair this device", subtitle: "Disconnect this device from its hub", keywords: ["unpair", "reset", "sign out", "forget"]),
         ]
+        // Pages of this phone alone
+        list += [
+            SettingsSearchEntry(.about, "surfaces", "Action Button & CarPlay", subtitle: "Voice, Dynamic Island, the car", keywords: ["action button", "siri", "carplay", "car", "dynamic island", "live activity", "share", "focus filter", "read aloud"], page: "surfaces"),
+            SettingsSearchEntry(.about, "widgets", "Widgets", subtitle: "Your own widgets, made by asking", keywords: ["widget", "home screen", "lock screen"], page: "widgets"),
+        ]
         return list
     }
 
     /// Searches entries by title, keywords/synonyms, subtitle, and section name.
+    /// `shown` puts a word in the reader's language: the words on screen are searched as well as the English ones.
     /// Deterministic ranking: 0 = title prefix, 1 = title contains, 2 = keyword match, 3 = subtitle/section match.
-    static func search(_ rawQuery: String, in entries: [SettingsSearchEntry]) -> [SettingsSearchHit] {
-        let q = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return [] }
+    /// When nothing matches, a word one slip of the finger away from a title's or a keyword's still does (rank 4).
+    static func search(_ rawQuery: String, in entries: [SettingsSearchEntry], shown: (String) -> String = { $0 }) -> [SettingsSearchHit] {
+        let q = fold(rawQuery.trimmingCharacters(in: .whitespacesAndNewlines))
         let tokens = q.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !tokens.isEmpty else { return [] }
 
         var hits: [SettingsSearchHit] = []
         for entry in entries {
-            let title = entry.title.lowercased()
-            let subtitle = entry.subtitle.lowercased()
-            let sectionLabel = entry.section.navLabel.lowercased()
-            let sectionHeader = entry.section.pageHeader.lowercased()
-            let keywordsLower = entry.keywords.map { $0.lowercased() }
+            let titles = both(entry.title, shown)
+            let keywords = entry.keywords.map(fold)
+            let rest = both(entry.subtitle, shown) + both(entry.section.navLabel, shown) + both(entry.section.pageHeader, shown)
+            let all = titles + keywords + rest
+            guard tokens.allSatisfy({ tok in all.contains { $0.contains(tok) } }) else { continue }
 
-            let allMatch = tokens.allSatisfy { tok in
-                title.contains(tok)
-                    || subtitle.contains(tok)
-                    || sectionLabel.contains(tok)
-                    || sectionHeader.contains(tok)
-                    || keywordsLower.contains(where: { $0.contains(tok) })
-            }
-            guard allMatch else { continue }
-
-            if title.hasPrefix(q) {
+            if titles.contains(where: { $0.hasPrefix(q) }) {
                 hits.append(SettingsSearchHit(entry: entry, rank: 0, matchedKeyword: nil))
-            } else if title.contains(q) || tokens.allSatisfy({ title.contains($0) }) {
+            } else if titles.contains(where: { title in title.contains(q) || tokens.allSatisfy { title.contains($0) } }) {
                 hits.append(SettingsSearchHit(entry: entry, rank: 1, matchedKeyword: nil))
-            } else if let kwIdx = keywordsLower.firstIndex(where: { kw in kw.contains(q) || tokens.contains(where: { kw.contains($0) }) }) {
-                hits.append(SettingsSearchHit(entry: entry, rank: 2, matchedKeyword: entry.keywords[kwIdx]))
+            } else if let i = keywords.firstIndex(where: { kw in kw.contains(q) || tokens.contains { kw.contains($0) } }) {
+                hits.append(SettingsSearchHit(entry: entry, rank: 2, matchedKeyword: entry.keywords[i]))
             } else {
                 hits.append(SettingsSearchHit(entry: entry, rank: 3, matchedKeyword: nil))
+            }
+        }
+        if hits.isEmpty {
+            for entry in entries {
+                let words = (both(entry.title, shown) + entry.keywords.map(fold)).flatMap { $0.split(whereSeparator: \.isWhitespace).map(String.init) }
+                if tokens.allSatisfy({ tok in words.contains { oneSlip(tok, $0) } }) {
+                    hits.append(SettingsSearchHit(entry: entry, rank: 4, matchedKeyword: nil))
+                }
             }
         }
 
@@ -417,6 +435,28 @@ enum SettingsCatalog {
             if secA != secB { return secA < secB }
             return a.entry.title.localizedCaseInsensitiveCompare(b.entry.title) == .orderedAscending
         }
+    }
+
+    /// Without case or accents: "notificacion" finds "Notificación".
+    private static func fold(_ s: String) -> String { s.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil) }
+
+    private static func both(_ english: String, _ shown: (String) -> String) -> [String] {
+        let here = shown(english)
+        return here == english ? [fold(english)] : [fold(here), fold(english)]
+    }
+
+    /// One letter wrong, missing or too many, or two neighbours swapped. Short words are left alone: there a slip is another word.
+    static func oneSlip(_ a: String, _ b: String) -> Bool {
+        let x = Array(a), y = Array(b)
+        guard x.count >= 4, y.count >= 4, abs(x.count - y.count) <= 1 else { return false }
+        var i = 0
+        while i < min(x.count, y.count), x[i] == y[i] { i += 1 }
+        if i == x.count, i == y.count { return true }
+        if x.count == y.count {
+            if x[(i + 1)...] == y[(i + 1)...] { return true }
+            return i + 1 < x.count && x[i] == y[i + 1] && x[i + 1] == y[i] && x[(i + 2)...] == y[(i + 2)...]
+        }
+        return x.count > y.count ? x[(i + 1)...] == y[i...] : x[i...] == y[(i + 1)...]
     }
 }
 

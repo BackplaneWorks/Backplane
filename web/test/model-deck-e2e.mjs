@@ -65,7 +65,7 @@ async function open(width, height, { touch = true, deck = chunk } = {}) {
       onSelectModel: (p, m) => { window.did.push(["model", p, m]); },
       onSelectEffort: (e) => { window.did.push(["effort", e]); },
       onToggleFavorite: async (p, m, on) => { window.did.push(["star", p, m, on]); return null; },
-      onSetModel: async (deck, to) => { if (window.refuse) throw new Error("The hub said no"); window.did.push(["set", deck.request(to)]); },
+      onSetModel: async (deck, to) => { if (window.refuse) throw new Error("The hub said no"); await window.held; window.did.push(["set", deck.request(to)]); },
       isRunning: () => !!window.turn,
     });
     view.setPickerContext("t1");
@@ -133,8 +133,15 @@ try {
     await t.page.evaluate(() => { window.refuse = true; });
     await t.tap("deck-set");
     await t.page.getByText("The hub said no").waitFor();
-    await t.page.evaluate(() => { window.refuse = false; });
+    await t.page.evaluate(() => { window.refuse = false; window.held = new Promise((ok) => { window.letGo = ok; }); });
     await t.tap("deck-set");
+    // on its way: nothing closes it, so no message is written before the hub has taken it all
+    await t.tap("deck-cancel");
+    await t.page.keyboard.press("Escape");
+    await t.page.evaluate(() => document.querySelector('[data-testid="model-deck"]').parentElement.click());
+    await rest();
+    assert.equal(await t.up(), 1, `${name}: it stays until the hub has answered`);
+    await t.page.evaluate(() => window.letGo());
     await t.id("model-deck").waitFor({ state: "detached" });
     assert.deepEqual((await t.did()).slice(1), [["set", { provider: "codex", model: "gpt-6.1-mini", effort: "medium", speed: "" }]], `${name}: one request with all of it`);
     await t.close();

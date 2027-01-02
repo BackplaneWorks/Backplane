@@ -12,6 +12,10 @@ for dark in [false, true] {
                 check(c >= least, "\(name) on surface \(i), \(look)", c)
             }
         }
+        let raised = KitPalette.raised.value(dark: dark, strong: strong), well = KitPalette.well.value(dark: dark, strong: strong)
+        let onRaised = KitPalette.contrast(KitPalette.ink.value(dark: dark, strong: strong), raised)
+        check(onRaised >= 7, "the chosen word on its pill, \(look)", onRaised)
+        check(KitPalette.contrast(raised, 0) > KitPalette.contrast(well, 0), "the pill is lighter than what it stands on, \(look)")
         for (name, text, fill) in KitPalette.fills {
             let c = KitPalette.contrast(text.value(dark: dark, strong: strong), fill.value(dark: dark, strong: strong))
             check(c >= least, "text on the \(name) fill, \(look)", c)

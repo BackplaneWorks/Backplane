@@ -85,6 +85,8 @@ final class DataClient {
     #if DEBUG
     /// the link the last tap handed on (the UI tests read it: a system handler cannot be observed from the app)
     var lastLink = ""
+    @ObservationIgnored private var fixtureActive = false
+    @ObservationIgnored private var fixtureDataset: HomePreviewFixtures.Dataset?
     #endif
     static let shared = DataClient()
     enum Conn: String { case offline, connecting, online }
@@ -360,9 +362,7 @@ final class DataClient {
         if let l = ProcessInfo.processInfo.environment["BACKPLANE_LINK"] { links = l.split(separator: " ").map(String.init); pairingUnavailable = false; if ProcessInfo.processInfo.environment["BACKPLANE_LINK_KEEP"] == "1" { PairingStore.save(links) } }
         #endif
         restoreStreamerNames()
-        loadCache()
         voice.client = self
-        watchIslands()
         machines.client = self
         notify.client = self
         browserStart.client = self
@@ -370,6 +370,14 @@ final class DataClient {
         devices.client = self
         terms.client = self
         cats.client = self
+        #if DEBUG
+        if let fixtureMode = ProcessInfo.processInfo.environment["BACKPLANE_FIXTURE"], !fixtureMode.isEmpty {
+            applyPreviewFixture(fixtureMode)
+            return
+        }
+        #endif
+        loadCache()
+        watchIslands()
         protectedDataObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.protectedDataDidBecomeAvailableNotification,
             object: nil,
@@ -546,6 +554,9 @@ final class DataClient {
     }
     /// Switch to another paired hub: it goes first, its disk cache paints at once, and the socket moves.
     func useHub(_ key: String) {
+        #if DEBUG
+        if fixtureActive { return }
+        #endif
         guard Pairing.key(link ?? "") != key else { return }
         let next = HubList.use(links, key, key: Pairing.key)
         guard next != links else { return }
@@ -555,6 +566,9 @@ final class DataClient {
     }
     /// Forget one hub; when it was the one in use, the next paired hub is used (none left: the pairing screen).
     func forgetHub(_ key: String) {
+        #if DEBUG
+        if fixtureActive { return }
+        #endif
         let current = Pairing.key(link ?? "") == key
         uploads.forget(key); sentPhotos.forget(key)
         for b in BoxDraft.of(key, roomPostings.keys) { roomPostings[b] = nil }
@@ -605,6 +619,9 @@ final class DataClient {
 
     // MARK: connection
     func connect() {
+        #if DEBUG
+        if fixtureActive { return }
+        #endif
         hasAttemptedConnect = true
         guard let link, let base = Pairing.socket(link), var c = URLComponents(url: base, resolvingAgainstBaseURL: false) else { return }
         c.queryItems = (c.queryItems ?? []) + [URLQueryItem(name: "data", value: "1"), URLQueryItem(name: "enc", value: "json"), URLQueryItem(name: "z", value: "deflate")]
@@ -2619,7 +2636,12 @@ final class DataClient {
             if action == "remove" { projects.removeAll { $0.id == id }; threads.removeAll { $0.project == id }; scheduleSave(); await loadSections() } else { await refresh() }
         } catch { if let shown { shown(why(error)) } else { refused(error) } }
     }
-    func search(_ q: String) async -> DSearch? { try? await call("search", ["q": q]) }
+    func search(_ q: String) async -> DSearch? {
+        #if DEBUG
+        if fixtureActive { return HomePreviewFixtures.search(query: q, in: fixtureDataset) }
+        #endif
+        return try? await call("search", ["q": q])
+    }
     func buyOf(_ thread: String) async -> DBuy? { guard has("buy") else { return nil }; return (try? await call("thread.buy", ["thread": thread], as: DBuyReply.self))?.buy }
     /// Buy it on a project's page: the hub's button for the project, naming the thread it buys from (`thread.buy {project}`); nil when there is nothing to buy.
     /// A project's goal and notes as written (`.backplane/intent.md`, feature `projecthome`'s `project.home`); "" when there are none.
@@ -2790,6 +2812,40 @@ final class DataClient {
         c.mgmtProject = "/proj/ecc83-pp.kicad_pro"
         c.mgmt["mgmt.plan.preview"] = raw
         return c
+    }
+
+    /// Populate `DataClient` from `HomePreviewFixtures` for hub-free UI captures (`BACKPLANE_FIXTURE=stress300|compact`).
+    func applyPreviewFixture(_ mode: String) {
+        let ds = (mode.lowercased() == "compact") ? HomePreviewFixtures.compact : HomePreviewFixtures.stress300
+        fixtureActive = true
+        fixtureDataset = ds
+        // Use the pairing parser just like a real switch. Neither fixture has a listening port.
+        links = ["http://127.0.0.1:0", "http://127.0.0.2:0"]
+        let keys = links.compactMap(Pairing.key)
+        precondition(keys.count == 2 && keys[0] == usingKey && keys[0] != keys[1])
+        pairingUnavailable = false
+        needsRepair = false
+        conn = .online
+        hasAttemptedConnect = true
+        listsLoaded = true
+        failure = ""
+        features = ["sections", "search", "models", "mentions", "bots", "cats", "swarm", "settled", "history", "picker", "fork", "find"]
+        projects = ds.projects
+        threads = ds.threads
+        bots = ds.bots
+        rooms = ds.rooms
+        if let sec = try? JSONDecoder().decode(DSections.self, from: ds.sectionsJSON) {
+            sections = sec.sections
+            groupsTo = sec.groupsTo
+            sideTabs = sec.tabs
+            if let m = sec.machines { chips = m }
+        }
+        for tid in ["t-need-approval", "t-run-1"] {
+            entries[tid] = HomePreviewFixtures.sampleEntries(for: tid, nowMs: ds.nowMs)
+            loadedThreads.insert(tid)
+        }
+        cats.seedFixture(HomePreviewCatRigs.rigs())
+        SurfaceCenter.shared.applyPreviewFixture(ds, hubKey: keys[0], labKey: keys[1])
     }
     #endif
 
@@ -3223,6 +3279,9 @@ final class DataClient {
     /// held back (ShellHold): what waits is written when the app leaves the front or another hub is used. What the hub cannot send again (the open
     /// thread) does not wait: SavedPlace.
     private func scheduleSave() {
+        #if DEBUG
+        if fixtureActive { return }
+        #endif
         shellOwed = link.flatMap { Pairing.key($0) }
         saveTask?.cancel()
         saveTask = Task { [weak self] in

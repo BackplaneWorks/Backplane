@@ -55,11 +55,10 @@ struct DReviewButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         let solid = primary && enabled
-        configuration.label.dui(12, weight: .semibold).lineLimit(1)
-            .foregroundStyle(solid ? BackplaneDesign.onAccent : !enabled ? BackplaneDesign.faint : danger ? BackplaneDesign.bad : BackplaneDesign.text)
-            .padding(.horizontal, 10).frame(minHeight: 30)
-            .background(solid ? BackplaneDesign.accent : BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
-            .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(solid ? BackplaneDesign.accent : BackplaneDesign.line, lineWidth: 1))
+        configuration.label.font(.subheadline.weight(.medium))
+            .foregroundStyle(solid ? Kit.onAccent : !enabled ? Kit.tertiary : danger ? Kit.bad : Kit.accent)
+            .padding(.horizontal, 8).frame(minHeight: 34)
+            .background(solid ? Kit.accentFill : Color.clear, in: Capsule())
             .opacity(configuration.isPressed ? 0.7 : 1)
             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
@@ -69,7 +68,7 @@ struct DReviewButton: ButtonStyle {
 struct DReviewLink: ButtonStyle {
     var danger = false
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.dui(12, weight: .medium).lineLimit(1)
+        configuration.label.font(.subheadline.weight(.medium))
             .foregroundStyle(danger ? BackplaneDesign.bad : BackplaneDesign.accentText)
             .opacity(configuration.isPressed ? 0.6 : 1)
             .padding(.horizontal, 4).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
@@ -260,17 +259,15 @@ struct DataReviewDiff: View {
                 Button {
                     if scope != s.id { scope = s.id; draft = nil; reload() }
                 } label: {
-                    Text(verbatim: Tr.t(s.label) + ((s.n ?? 0) > 0 ? " " + String(s.n ?? 0) : "")).dui(12, weight: .semibold).lineLimit(1).fixedSize()
-                        .foregroundStyle(on ? BackplaneDesign.onAccent : BackplaneDesign.text)
-                        .padding(.horizontal, 10).frame(minHeight: 30)
-                        .background(on ? BackplaneDesign.accent : Color.clear, in: RoundedRectangle(cornerRadius: DRadius.control - 2))
-                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    Text(verbatim: Tr.t(s.label) + ((s.n ?? 0) > 0 ? " " + String(s.n ?? 0) : "")).font(.subheadline.weight(.medium)).fixedSize()
+                        .foregroundStyle(on ? Kit.ink : Kit.secondary)
+                        .padding(.horizontal, 10).frame(minWidth: 44, minHeight: 44)
+                        .background(on ? Kit.well : Color.clear, in: Capsule())
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier("data.diff.scope." + s.id)
             }
         }
-        .background(RoundedRectangle(cornerRadius: DRadius.control).fill(BackplaneDesign.raised).frame(height: 32))
-        .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1).frame(height: 32).allowsHitTesting(false))
     }
 
     /// The ellipsis: one column or two, the lines of context, fold or unfold every file.
@@ -294,10 +291,7 @@ struct DataReviewDiff: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold)).foregroundStyle(BackplaneDesign.text)
-                .frame(width: 36, height: 30)
-                .background(BackplaneDesign.raised, in: RoundedRectangle(cornerRadius: DRadius.control))
-                .overlay(RoundedRectangle(cornerRadius: DRadius.control).strokeBorder(BackplaneDesign.line, lineWidth: 1))
+            Image(systemName: "ellipsis.circle").font(.title3).foregroundStyle(Kit.accent)
                 .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
         }
         .accessibilityLabel(Tr.t("More")).accessibilityIdentifier("data.diff.more")

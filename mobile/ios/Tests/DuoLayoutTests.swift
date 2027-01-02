@@ -109,6 +109,37 @@ for layout in [land, port, docked, book, table, uprightBook, dragged, tall, wide
     }
 }
 
+// Both home candidates share navigation and give long titles room when there is no viewer.
+for (original, normal, enlarged) in [(land, 320, 400), (port, 260, 266), (docked, 299, 382)] as [(DuoLayout, CGFloat, CGFloat)] {
+    check(!original.showsBack(depth: 1), "baseline first selection")
+    for large in [false, true] {
+        var home = original
+        home.homeOverview = true
+        home.accessibilityText = large
+        check(!home.showsBack(depth: 0) && home.showsBack(depth: 1) && home.showsBack(depth: 2), "overview back stack")
+        let parts = home.frames(shown: home.size, sidebar: true, pane: false)
+        check(parts[.sidebar]?.width == (large ? enlarged : normal), "home list width", parts)
+        for sidebar in [true, false] {
+            let before = original.frames(shown: original.size, sidebar: sidebar, pane: true)
+            check(home.frames(shown: home.size, sidebar: sidebar, pane: true) == before, "unchanged viewer")
+        }
+    }
+}
+for width in stride(from: 580, through: 1194, by: 1) {
+    for large in [false, true] {
+        let home = DuoLayout(size: size(CGFloat(width), 626), homeOverview: true, accessibilityText: large)
+        let parts = home.frames(shown: home.size, sidebar: true, pane: false)
+        check((parts[.main]?.width ?? 0) >= 360 && (parts[.sidebar]?.width ?? 0) >= 220, "list and detail fit", parts)
+        check(parts[.sidebar]?.maxX == parts[.main]?.minX && parts[.main]?.maxX == home.size.width, "no gap", parts)
+    }
+}
+for original in [cover, book, table, uprightBook] {
+    var home = original
+    home.homeOverview = true
+    check(home.frames(shown: home.size, sidebar: true, pane: false) == original.frames(shown: original.size, sidebar: true, pane: false), "cover and hinge unchanged")
+}
+check(cover.showsBack(depth: 1), "cover can pop first selection")
+
 // a big tablet: three side by side
 let pad = DuoLayout(size: size(1194, 790))
 f = pad.frames(shown: pad.size, sidebar: true, pane: true)
