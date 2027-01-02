@@ -345,7 +345,7 @@ final class KeyboardGapUITests: XCTestCase {
     }
     @MainActor private func element(_ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
 
-    /// An agent at work with its panel open, a long draft, a second field over the box, messages that wait, a plan and an approval.
+    /// An agent at work, a long draft, a second field over the box, messages that wait, a plan and an approval.
     @MainActor func testTheWholePageOverTheKeyboard() async throws {
         thread = "keys8"; try await reply("thread.queue", nil); try await reply("secret.asks", nil)
         open("keys8"); try settled()
@@ -354,7 +354,9 @@ final class KeyboardGapUITests: XCTestCase {
         type(); try whole("one line", least: app.frame.width < 500 && app.frame.height > 600 ? 0.6 : 0.5)
         try atRest("Step 60 ", "folded")
         app.typeText(longDraft); try whole("long draft", least: 0.3)
-        app.buttons["data.work.head"].tap(); try whole("work opened")
+        // what is going on has one line over the box, and it stays in reach over the keyboard
+        let line = element("conversation.line"); XCTAssertTrue(line.waitForExistence(timeout: 10), "no line for the work"); XCTAssertTrue(line.isHittable, "the line for the work is out of sight")
+        XCTAssertLessThanOrEqual(line.frame.maxY, element("gate.composer").frame.minY + 0.5, "the line is under the box")
         // a second field over the box, and the focus there and back
         try await reply("secret.asks", ["asks": [["name": "fab-api-key", "purpose": "To ask the fab for a price"]]])
         try await play([(0, work(6)), (0, ["t": "d", "k": "secret", "thread": thread])])
