@@ -29,7 +29,7 @@ mod state;
 mod stream;
 
 /// Whether the renderer sends its pictures and its controls are drawn here, or it has a window of its own with its own controls.
-const STREAMED: bool = cfg!(any(windows, target_os = "macos", target_os = "linux"));
+const STREAMED: bool = cfg!(any(windows, target_os = "macos"));
 
 pub(crate) const BRAND: &str = "SexyRendr"; // i18n-ok: product name
 const PNG_OK: &str = "png ok"; // i18n-ok: renderer reply
@@ -253,7 +253,7 @@ impl ChildPane {
                 cmd.arg("--serve");
             }
             // pictures without JPEG: avoid JPEG on Windows and Linux; over a Mac's pipe a full-size one takes longer than the JPEG work it saves
-            if cfg!(any(windows, target_os = "linux")) {
+            if cfg!(windows) {
                 cmd.arg("--raw");
             }
             stream::Stream {
@@ -605,7 +605,7 @@ impl ChildPane {
             self.drawn = true;
         }
         // A software GPU can take longer to compile shaders before its first frame.
-        let timeout = if cfg!(any(windows, target_os = "linux")) || self.frame.is_some() { 60 } else { 15 };
+        let timeout = if cfg!(windows) || self.frame.is_some() { 60 } else { 15 };
         self.ready() || self.waits.elapsed() < Duration::from_secs(timeout)
     }
 }
