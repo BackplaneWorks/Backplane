@@ -566,11 +566,11 @@ fn curl_argv() -> &'static [&'static str] {
     &["-q", "--globoff", "-sS", "--max-time", HTTP_TIMEOUT_SECS, "-w", "\n%{http_code}", "-K", "-"]
 }
 
+const UNREACHABLE: &str = "Can't reach the server.";
+
 fn curl_exit_error(status: std::process::ExitStatus) -> String {
     match status.code() {
-        Some(6) => "Enterprise request failed: DNS resolution error".into(),
-        Some(7) => "Enterprise request failed: could not connect to control plane".into(),
-        Some(28) => "Enterprise request failed: request timed out".into(),
+        Some(6 | 7 | 28) => UNREACHABLE.into(),
         Some(35 | 51 | 58 | 60) => "Enterprise request failed: TLS certificate verification error".into(),
         Some(code) => format!("Enterprise request failed (network status {code})"),
         None => "Enterprise request interrupted by signal".into(),
@@ -1893,7 +1893,18 @@ pub async fn act(
                 .port();
             let redirect = format!("http://127.0.0.1:{port}/callback");
             let attempt = sh.st.lock().unwrap().replace_login();
-            let start_url = pick_login_url(&url, &org, value.trim(), &redirect, &challenge).await?;
+            let start_url = match pick_login_url(&url, &org, value.trim(), &redirect, &challenge).await {
+                Ok(start) => start,
+                Err(message) if fields["setup"] == true && message == UNREACHABLE => {
+                    // Publish the inline setup error instead of a second RPC refusal.
+                    let mut g = sh.st.lock().unwrap();
+                    if g.login_gen == attempt {
+                        g.err = message;
+                    }
+                    return Ok(json!({}));
+                }
+                Err(message) => return Err(message),
+            };
             let (cancel_tx, cancel_rx) = oneshot::channel();
             {
                 let mut g = sh.st.lock().unwrap();
@@ -3036,6 +3047,22 @@ mod tests {
             assert!(file_dacl(&file) == inherited, "enterprise.json must inherit the secrets folder's DACL");
         }
         path
+    }
+
+    #[tokio::test]
+    async fn unreachable_provider_discovery_reports_inline_in_setup() {
+        let th = test_hub("offline-setup").await;
+        let sh = Arc::new(Shared::default());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        drop(listener);
+        let fields = json!({"ent_url":url, "ent_org":"acme", "setup":true});
+        let reply = act(&th.hub, &sh, "enterprise-login", "google", &fields).await.unwrap();
+        assert!(reply.get("url").is_none());
+        let view = sh.view();
+        assert_eq!(view["err"], UNREACHABLE);
+        assert!(view["login"].is_null());
+        assert!(view["cloudProgress"].is_null());
     }
 
     #[tokio::test]

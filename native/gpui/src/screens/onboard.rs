@@ -410,7 +410,8 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
             _ => {
                 // idle Enterprise Sign-In form (Google-first, optional Org, collapsed Custom server, clean API token toggle)
                 let (et, ed) = (string(ef, "error_title"), string(ef, "error_detail"));
-                if !et.is_empty() || !ed.is_empty() {
+                let by_address = ef["error_kind"] == "unreachable" && ef["show_server"] == true;
+                if !by_address && (!et.is_empty() || !ed.is_empty()) {
                     body = body.child(error_banner(light, &et, &ed));
                 }
                 let show_server = ef["show_server"] == true;
@@ -438,6 +439,9 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
                     .child(quiet_link(cx, "setup-ef-server-toggle", if show_server { t("onboard.enterprise.server.hide") } else { t("onboard.enterprise.server.custom") }, "ob-cloud-server-toggle"));
                 form = form.child(toggles);
                 if show_server {
+                    if by_address {
+                        form = form.child(error_banner(light, &et, &ed));
+                    }
                     if let Some(url_f) = inline_field(cx, light, fields, "obcloudurl") {
                         form = form.child(div().flex().flex_col().gap_1()
                             .child(div().text_size(crate::scale::tpx(11.)).text_color(c("faint")).child(trs("Server address")))
