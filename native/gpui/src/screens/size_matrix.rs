@@ -9,7 +9,7 @@
 //!
 //! `BP_SIZE_MATRIX_KEEP=DIR` keeps the frames there.
 #[cfg(test)]
-pub(crate) use tests::child;
+pub(crate) use tests::{child, child_in};
 #[cfg(test)]
 mod tests {
     use crate::{Backplane, art, hub, screens::settings};
@@ -175,15 +175,17 @@ mod tests {
 
     /// This test program again, running the one ignored test `test` in a home of its own, in the Classic interface: a home with no settings
     /// opens in Studio (`Local::first_studio`), and these tests look for Classic's own parts.
-    pub(crate) fn child(test: &str, home: &Path) -> Command {
+    pub(crate) fn child(test: &str, home: &Path) -> Command { child_in(test, home, false) }
+    /// The same in Studio or Classic. Studio without its splash: that covers the window until it is pressed away, as it should.
+    pub(crate) fn child_in(test: &str, home: &Path, studio: bool) -> Command {
         std::fs::create_dir_all(home).unwrap();
         let settings = home.join("gpui-local-settings.json");
-        if !settings.exists() { std::fs::write(&settings, r#"{"shell_said":true,"editor_shell":false}"#).unwrap(); }
+        if !settings.exists() { std::fs::write(&settings, json!({"shell_said": true, "editor_shell": studio, "splash": false}).to_string()).unwrap(); }
         let mut c = Command::new(std::env::current_exe().unwrap());
         c.args(["--ignored", "--exact", test, "--nocapture"]).env_clear();
         for k in ["PATH", "LD_LIBRARY_PATH"] { if let Some(v) = std::env::var_os(k) { c.env(k, v); } }
         c.envs(["HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "BACKPLANE_HOME"].map(|k| (k, home)))
-            .env("BACKPLANE_GPUI_ASSETS", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).env("BACKPLANE_NO_UPDATE", "1").env("BACKPLANE_GPUI_LOCAL", &settings)
+            .env("BACKPLANE_GPUI_ASSETS", Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")).env("BACKPLANE_NO_UPDATE", "1").env("BACKPLANE_GPUI_LOCAL", &settings).env("BP_TEST_STUDIO", if studio { "1" } else { "" })
             .env("LC_ALL", "en_US.UTF-8")   // the words the tests look for, on a machine that speaks another language
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
         c
