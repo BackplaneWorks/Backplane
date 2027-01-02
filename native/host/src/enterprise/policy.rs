@@ -2612,7 +2612,28 @@ impl PolicyState {
             | "plan.enable" | "plan.update" | "plan.seed" | "plan.stop" | "plan.resume" | "plan.verify"
             | "fab.intent" | "kicad.optimize" | "viewer.optimize" => self.check_capability(Capability::BoardsWrite),
             "thread.order" => self.check_capability(Capability::OrdersRead),
-            "order.buy" | "order.cancel" | "thread.buy" => self.check_capability(Capability::OrdersApprove),
+            // Buy it prepares a quote. Placing the order is a separate transition.
+            "order.buy" | "order.cancel" | "thread.buy" => {
+                self.check_capability(Capability::OrdersWrite).map_err(|mut denial| {
+                    if denial.code == "enterprise_policy_denied" {
+                        denial.message = if method == "order.cancel" {
+                            "You need permission to edit orders to cancel this quote.".into()
+                        } else {
+                            "You need permission to draft orders to request a quote.".into()
+                        };
+                    }
+                    denial
+                })?;
+                // Only order.buy starts an agent. Refuse before creating a thread
+                // when the person can approve orders but cannot run an agent.
+                if method == "order.buy" {
+                    self.check_capability(Capability::AiLlmUse).map_err(|mut denial| {
+                        denial.message = "Buy it uses an agent to prepare a quote. Ask your team admin for AI access or ask a teammate to request the quote.".into();
+                        denial
+                    })?;
+                }
+                Ok(())
+            }
 
             // Admin / updates
             "app.update" | "update.now" | "update.cancel" | "update.later" | "update.channel" | "fleet.update.start" | "fleet.update.cancel" | "fleet.update.settings" => {
@@ -3514,6 +3535,30 @@ mod tests {
         set_active(&dir, resolve_policy(None, None, 2000));
         assert!(check_capability(&dir, Capability::AiLlmUse).is_ok());
         clear(&dir);
+    }
+
+    #[test]
+    fn quote_preparation_is_separate_from_approval() {
+        let for_role = |role: &str| {
+            let me = parse_me_hints(&json!({"role": role, "seatTier": "enterprise_full"})).unwrap();
+            PolicyState::Active(resolve_policy(Some(&me), None, 1000))
+        };
+        let engineer = for_role("engineer");
+        let purchasing = for_role("purchasing");
+        let reviewer = for_role("external_reviewer");
+        for method in ["order.buy", "thread.buy", "order.cancel"] {
+            assert!(engineer.check_rpc(method, &json!({})).is_ok());
+            let denied = reviewer.check_rpc(method, &json!({})).unwrap_err();
+            assert_eq!(denied.capability, Some(Capability::OrdersWrite));
+        }
+        let place = json!({"op": "orders.transition", "state": "ordered"});
+        assert_eq!(engineer.check_rpc("enterprise", &place).unwrap_err().capability, Some(Capability::OrdersApprove));
+        assert!(purchasing.check_rpc("enterprise", &place).is_ok());
+        assert!(purchasing.check_rpc("thread.buy", &json!({})).is_ok());
+        assert!(purchasing.check_rpc("order.cancel", &json!({})).is_ok());
+        let denied = purchasing.check_rpc("order.buy", &json!({})).unwrap_err();
+        assert_eq!(denied.capability, Some(Capability::AiLlmUse));
+        assert!(denied.message.contains("AI access"));
     }
 
     #[test]
