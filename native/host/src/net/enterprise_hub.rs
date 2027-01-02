@@ -105,7 +105,7 @@ struct State {
     err: String,
     /// `/v1/me`'s `userId`: a Cloud Hub made here is assigned to it (net/enterprise_create.rs)
     me_user_id: String,
-    /// `/v1/me`'s permissions include `vm:manage`
+    /// `/v1/me`'s permissions include `vm_manage`
     may_create: bool,
     /// a `POST /v1/vms` in flight, and the last one's refusal in plain words
     creating: bool,
@@ -2918,7 +2918,7 @@ mod tests {
         let other = "9a9a9a9a-1111-4222-8333-444455556666";
         let (mine, theirs) = (rand_uuid(), rand_uuid());
         let tok = "bpe_u_test_create_secret_1234";
-        let me_body = json!({"email": "u@t.test", "tenantName": "T", "role": "member", "userId": me, "permissions": ["vm:use", "vm:manage"]});
+        let me_body = json!({"email": "u@t.test", "tenantName": "T", "role": "member", "userId": me, "permissions": ["vm_use", "vm_manage"]});
         // 1) a create: the POST carries assignedUserId = me, and nothing else of the person's
         let routes = Arc::new(Mutex::new(vec![
             ("POST".into(), "/v1/vms".into(), 200, json!({"id": mine, "name": "Cloud Hub", "__echoBody": true})),
@@ -2995,7 +2995,7 @@ mod tests {
         assert!(!sh.st.lock().unwrap().creating, "the latch is cleared when the press is dropped");
         drop(stall);
 
-        // 6) without vm:manage nothing is posted and the person is told to ask an admin
+        // 6) without vm_manage nothing is posted and the person is told to ask an admin
         sh.st.lock().unwrap().may_create = false;
         let routes = Arc::new(Mutex::new(vec![("POST".into(), "/v1/vms".into(), 200, json!({"id": rand_uuid()}))]));
         let url = spawn_mock_enterprise(routes.clone()).await;
