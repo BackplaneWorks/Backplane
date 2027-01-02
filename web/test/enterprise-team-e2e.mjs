@@ -60,6 +60,7 @@ const ACCOUNTS = {
           totalCents: 12500,
           currency: "USD",
           state: "pending_approval",
+          approvalRequestId: "req-a1",
           waitingOn: "approver",
           updatedAt: "2027-01-02T01:00:00Z",
         },

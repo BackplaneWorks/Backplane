@@ -7948,6 +7948,7 @@ team.order.delivered = Entregado
 team.order.on.hold = En espera
 team.order.cancelled = Cancelado
 team.order.refunded = Reembolsado
+team.order.ask = Aún no se ha enviado a aprobación
 team.order.unpaid = Aprobado, pendiente de pago
 team.order.confirm = Aprobado, falta que lo confirme quien lo pidió
 team.home.none = Aún no tienes una casa para tus agentes. Es una máquina en la nube donde siguen trabajando con esta computadora apagada.

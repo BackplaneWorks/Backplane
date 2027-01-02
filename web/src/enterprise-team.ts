@@ -258,6 +258,7 @@ export function orderState(item: Record<string, unknown>): { label: string; tone
   const buyItStatus = clean(item.buyItStatus);
   if (waitingOn === "payment") return { label: t("team.order.unpaid", "Approved, waiting for payment"), tone: "warn" };
   if (waitingOn === "requester") return { label: t("team.order.confirm", "Approved, waiting for the requester"), tone: "warn" };
+  if (waitingOn === "request") return { label: t("team.order.ask", "Not sent for approval yet"), tone: "warn" };
   if (waitingOn === "approver") return { label: t("team.orders.approval", "Waiting for approval"), tone: "warn" };
   if (state === "cancelled" && buyItStatus === "refunded") {
     return { label: t("team.order.refunded", "Refunded"), tone: "text" };

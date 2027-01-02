@@ -34,7 +34,7 @@ Field names inside `data` are the server's own (camelCase), except in `teams.*` 
 | --- | --- |
 | `teams.overview` | `{me, org, seats, members, invitations, billing, portal}`; `members` and `invitations` are `{state, message, fetched_at, items}` |
 | `orders.list` | `{orders, portal_url}`; each order as in `orders.get` |
-| `orders.get` `{id}` | the order, with `portalUrl`, `stateLabel`, `approvalState` and, while it waits, `waitingOn` (`approver`, `requester`, `payment`) and `waitingLabel`: draw these before the state |
+| `orders.get` `{id}` | the order, with `portalUrl`, `stateLabel`, `approvalState` and, while it waits, `waitingOn` (`request`: nobody was asked yet, `approver`, `requester`, `payment`) and `waitingLabel`: draw these before the state |
 | `orders.events` `{id}`, `orders.documents` `{id}` | a list |
 | `home.get` | `{home, canCreate, refusal, canRequest, requested, billing}` |
 | `home.start` | as `home.get` |

@@ -7739,6 +7739,7 @@ team.order.delivered	Delivered	配達済み	Entregado
 team.order.on.hold	On hold	保留中	En espera
 team.order.cancelled	Cancelled	キャンセル	Cancelado
 team.order.refunded	Refunded	返金済み	Reembolsado
+team.order.ask	Not sent for approval yet	まだ承認に出していません	Aún no se ha enviado a aprobación
 team.order.unpaid	Approved, waiting for payment	承認済み、支払い待ち	Aprobado, pendiente de pago
 team.order.confirm	Approved, waiting for the requester	承認済み、依頼者の確認待ち	Aprobado, falta que lo confirme quien lo pidió
 team.home.none	You have no agent home yet. It is a cloud machine where your agents keep working while this computer is off.	エージェントのホームはまだありません。このコンピューターの電源を切っても、エージェントが作業を続けるクラウド上のマシンです。	Aún no tienes una casa para tus agentes. Es una máquina en la nube donde siguen trabajando con esta computadora apagada.

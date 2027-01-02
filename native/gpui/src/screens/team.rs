@@ -231,6 +231,7 @@ fn order_state(o: &Value) -> (String, &'static str) {
     match (o["waitingOn"].as_str(), o["state"].as_str().unwrap_or("")) {
         (Some("payment"), _) => (t("team.order.unpaid"), "warn"),
         (Some("requester"), _) => (t("team.order.confirm"), "warn"),
+        (Some("request"), _) => (t("team.order.ask"), "warn"),
         (Some("approver"), _) => (t("team.orders.approval"), "warn"),
         (_, "cancelled") if o["buyItStatus"] == "refunded" => (t("team.order.refunded"), "text"),
         (_, state) => (named("team.order", state), "text"),
@@ -310,6 +311,7 @@ mod tests {
     fn an_order_says_whom_it_waits_for() {
         assert_eq!(order_state(&json!({"state": "ordered", "buyItStatus": "quoted", "waitingOn": "payment"})).0, t("team.order.unpaid"));
         assert_eq!(order_state(&json!({"state": "pending_approval", "waitingOn": "requester"})).0, t("team.order.confirm"));
+        assert_eq!(order_state(&json!({"state": "pending_approval", "waitingOn": "request"})).0, t("team.order.ask"));
         assert_eq!(order_state(&json!({"state": "pending_approval", "waitingOn": "approver"})).0, t("team.orders.approval"));
         assert_eq!(order_state(&json!({"state": "cancelled", "buyItStatus": "refunded"})).0, t("team.order.refunded"));
         assert_eq!(order_state(&json!({"state": "ordered", "buyItStatus": "paid"})), (t("team.order.ordered"), "text"));

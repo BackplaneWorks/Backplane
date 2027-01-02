@@ -65,6 +65,10 @@ describe("enterprise-team", () => {
       label: "Approved, waiting for the requester",
       tone: "warn",
     });
+    expect(orderState({ state: "pending_approval", waitingOn: "request" })).toEqual({
+      label: "Not sent for approval yet",
+      tone: "warn",
+    });
     expect(orderState({ state: "pending_approval", waitingOn: "approver" })).toEqual({
       label: "Waiting for approval",
       tone: "warn",

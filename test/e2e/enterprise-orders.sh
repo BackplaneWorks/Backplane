@@ -128,7 +128,7 @@ try {
   assert.equal(all.data.portal_url, portalUrl);
   const byId = Object.fromEntries(all.data.orders.map((o) => [o.id, o]));
   assert.equal(byId[OID1].stateLabel, "Pending approval");
-  assert.equal(byId[OID1].waitingOn, "approver");
+  assert.equal(byId[OID1].waitingOn, "request");
   assert.equal(byId[OID2].stateLabel, "Approved, waiting for payment");
   assert.equal(byId[OID2].waitingOn, "payment");
   assert.equal(byId[OID3].stateLabel, "Refunded");

@@ -7948,6 +7948,7 @@ team.order.delivered = Delivered
 team.order.on.hold = On hold
 team.order.cancelled = Cancelled
 team.order.refunded = Refunded
+team.order.ask = Not sent for approval yet
 team.order.unpaid = Approved, waiting for payment
 team.order.confirm = Approved, waiting for the requester
 team.home.none = You have no agent home yet. It is a cloud machine where your agents keep working while this computer is off.

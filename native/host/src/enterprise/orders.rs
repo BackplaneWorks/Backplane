@@ -67,7 +67,8 @@ pub fn waiting_for(order: &Value) -> Option<(&'static str, &'static str)> {
         ("ordered", Some("quoted")) => Some(("payment", "Approved, waiting for payment")),
         ("pending_approval", _) if approved => Some(("requester", "Approved, waiting for requester to confirm")),
         ("pending_approval", _) if has_req => Some(("approver", "Waiting for an approver")),
-        ("pending_approval", _) => Some(("approver", "Waiting for approval request")),
+        // nobody was asked yet: the next step is the buyer's
+        ("pending_approval", _) => Some(("request", "Not sent for approval yet")),
         _ => None,
     }
 }
@@ -538,6 +539,9 @@ mod tests {
             None,
         );
         assert_eq!(waiting_approver["waitingOn"], "approver");
+
+        let not_asked = enrich_order(json!({"id": "o6", "state": "pending_approval"}), "https://enterprise.example", None);
+        assert_eq!((&not_asked["waitingOn"], &not_asked["waitingLabel"]), (&json!("request"), &json!("Not sent for approval yet")));
         assert_eq!(waiting_approver["waitingLabel"], "Waiting for an approver");
     }
 

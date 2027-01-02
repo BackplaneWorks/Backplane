@@ -7971,6 +7971,7 @@ team.order.delivered = 配達済み
 team.order.on.hold = 保留中
 team.order.cancelled = キャンセル
 team.order.refunded = 返金済み
+team.order.ask = まだ承認に出していません
 team.order.unpaid = 承認済み、支払い待ち
 team.order.confirm = 承認済み、依頼者の確認待ち
 team.home.none = エージェントのホームはまだありません。このコンピューターの電源を切っても、エージェントが作業を続けるクラウド上のマシンです。
