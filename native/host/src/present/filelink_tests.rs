@@ -97,3 +97,17 @@ fn remote_links_use_the_owners_separators_and_folder_boundary() {
     assert_eq!(peer_relative("/Users/user/P", "/Users/user/p/a.png"), None);
     assert_eq!(peer_relative("/Users/user/P", "/Users/user/P/a.png").as_deref(), Some("a.png"));
 }
+
+/// A document a bot links from its own folder: on Files in the bot's chat, which reads through the hub. Nothing private, and only in that chat.
+#[test]
+fn a_bots_own_document_opens_in_its_chat() {
+    let mut st = State::new();
+    for e in [json!({"$":"ThreadCreated","id":"tb","project":"","title":"Scout","env":"local","branch":"","worktree":"/home/user/.backplane/bots/b1","provider":"claude","model":"","at":1}),
+        json!({"$":"ThreadCreated","id":"tc","project":"","title":"Other","env":"local","branch":"","worktree":"/home/user/.backplane/bots/b2","provider":"claude","model":"","at":1}),
+        json!({"$":"BotSet","id":"b1","name":"Scout","thread":"tb","at":2}), json!({"$":"BotSet","id":"b2","name":"Other","thread":"tc","at":2})] { assert!(st.apply(&e)); }
+    let click = |sel: &str, f: &str| plan(&st, sel, &format!("/home/user/.backplane/bots/b1/{f}"), "/home/user", &|_| true);
+    assert_eq!(click("tb", "trip/people.md:3"), Plan::Open { thread: "tb".into(), open: vec![], action: "fm-open", value: "trip/people.md".into() });
+    for (sel, f) in [("tc", "trip/people.md"), ("tb", "memory/people.md"), ("tb", "token.txt"), ("tb", "trip/plan.docx"), ("tb", "../b2/trip/theirs.md")] {
+        assert!(matches!(click(sel, f), Plan::Os(_)), "{sel} {f}");
+    }
+}

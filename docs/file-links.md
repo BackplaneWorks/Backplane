@@ -14,7 +14,7 @@ Neither `/` nor the user's whole home is ever a root. Each folder between the ro
 than `.backplane` and `.github`), not `secrets`, `vault`, `node_modules` or a `.backplane-*` home. The file's name must not be a secret
 (`.env*`, `id_rsa*`, `*.pem`, `*.key`, `credentials*`, `secrets*`, `token`, `settings.local.json`, ...) or a dotfile (except `.backplane.json`
 and `.gitignore`). Nothing under the hub's home is served except its two folders. A link from a project to a file outside it is the file
-outside it, so it is refused. Refusals: 404 `no such file` or `not a file`, 403 for the rest (`that file is not in a project`, `that file is
+outside it, so it is refused. The bots' folder is refused too, except as in "A bot's own files" below. Refusals: 404 `no such file` or `not a file`, 403 for the rest (`that file is not in a project`, `that file is
 not shared`).
 
 Who may ask: the hub token or a live paired device's token (Bearer, cookie or `?token=`, as for every route), and on the web ingress a paired
@@ -23,6 +23,21 @@ request is checked again like any other, so a revoked device or browser gets 401
 
 A paired browser (`Who::Browser`) gets less: only files under projects, worktrees and `<home>/attachments` (not `far-files` and not
 `files.share.roots`). With `thread=<id>` the file must also be inside that thread's folder.
+
+## A bot's own files (`files/botlink.rs`)
+A bot links a file it made by its path, in its own chat, and the link opens with no further step by the bot. The bots' folder is still no root.
+A file there is served only when all of these hold, looked at again on every request:
+- the request names the bot's own chat (`thread=`), and neither the chat nor the bot is deleted,
+- the file is a document or media file in that bot's own folder (`share::bot_doc`: Markdown, text, CSV, PDF, pictures, video, office files). Names of
+  memory, runs, tasks, logs, mail, state, sessions, keys, tokens and other secrets are refused, also as part of a longer name,
+- no link, symbolic or hard, is involved,
+- a message of the bot in that chat names exactly this file. A message of the person's, of another bot or in another thread does not count.
+
+`link.resolve`, `/files/get`, `/file` and `file.piece` (a thread of another machine: its own hub decides) ask the same function. `link.resolve`
+answers `{kind:"file", thread:<the chat>, project:"", path}` for what the viewers draw, and `{kind:"download", path, name, size}` for video and
+office files (a browser and a far thread always get `file`). The apps fetch a file of this machine with a bare `/file?path=`: then the bot's chat is
+found from the path, for native clients only. A paired browser must name the chat. The desktop's `link-file` opens such a document on the chat's
+Files tab. The chat is read back for at most 3 seconds, newest first, to find the message.
 
 ## Routes (streamed, never held whole in memory)
 - `GET|HEAD /file?path=<abs path>` returns the file.
@@ -64,7 +79,7 @@ How an agent writes a link to a file (with a line range), and the `link_open` to
 
 ## Shares (MCP tool `file_share {path, expires?, tailnet?}`)
 A bot can also share generated documents and media in its own workspace. The hub checks the originating thread’s bot at creation,
-link resolution and download. This does not add the workspace to the roots for `/file`. Hidden files, credentials, bot state and symlinks are excluded.
+link resolution and download. This does not add the workspace to the roots for `/file`. In its own chat a bot needs no share ("A bot's own files"). Hidden files, credentials, bot state and symlinks are excluded.
 
 A share is for opening a file outside Backplane's clients (another app, a browser on any device of the tailnet). It returns `{id, link, name,
 size, expires}`. `link` is `/s/<token>/<name>`: an agent writes it in a message and every client opens it against its hub. With

@@ -762,6 +762,10 @@ pub async fn serve_file<W: AsyncWrite + Unpin>(hub: &Arc<Hub>, w: &mut W, who: W
     let thread = crate::files::fm::from_uri(&req.param("thread"));
     let project = crate::files::fm::from_uri(&req.param("project"));
     if thread.contains('~') { return far_file(hub, w, who, req, &thread, &path).await }
+    // a file a bot links in its own chat (botlink.rs). Without the thread only to the person's own apps, which send none for this machine's files
+    let linked = if !thread.is_empty() { super::botlink::open(hub, &thread, &path).await.map(|x| x.0) }
+        else if project.is_empty() && who == Who::Native { super::botlink::open_anywhere(hub, &path).await } else { None };
+    if let Some(o) = linked { let name = name_of(&path); return stream(w, who, req, o, &name).await }
     let within = if !thread.is_empty() {
         match crate::files::root_of(hub, &thread).await { Some(r) => Some(r), None => return w.write_all(&refusal("404 Not Found", "no such thread")).await }
     } else if !project.is_empty() {
@@ -796,6 +800,7 @@ pub async fn serve_files_get<W: AsyncWrite + Unpin>(hub: &Arc<Hub>, w: &mut W, w
     let (thread, rel) = (crate::files::fm::from_uri(&req.param("thread")), crate::files::fm::from_uri(&req.param("path")));
     if rel.is_empty() || !crate::files::fm::files_safe(&rel) { return w.write_all(&refusal("400 Bad Request", "that path is not in this project")).await }
     if thread.contains('~') { return far_file(hub, w, who, req, &thread, &rel).await }
+    if let Some((o, _)) = super::botlink::open(hub, &thread, &rel).await { return stream(w, who, req, o, &name_of(&rel)).await }
     let Some(raw_root) = crate::files::root_of(hub, &thread).await else { return w.write_all(&refusal("404 Not Found", "no such thread")).await };
     if let Err(s) = super::reach::ask(&raw_root.to_string_lossy()).await { return w.write_all(&refusal("504 Gateway Timeout", &s.to_string())).await }
     let root = if crate::files::kicad::canonical::is_design(&rel) {
@@ -822,6 +827,13 @@ pub async fn serve_files_get<W: AsyncWrite + Unpin>(hub: &Arc<Hub>, w: &mut W, w
 fn name_of(p: &str) -> String { p.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("file").to_string() }
 
 // ---- a file of another machine's thread ----
+
+/// The rule, and inside the thread's folder `root`.
+fn open_within(roots: &[PathBuf], home: &Path, root: &Path, path: &str) -> Result<Opened, &'static str> {
+    let o = open_checked(Who::Native, roots, home, path)?;
+    let root = crate::plat::fs::canonicalize(root).map_err(|_| "no such folder")?;
+    if o.real.starts_with(&root) { Ok(o) } else { Err("that file is not in this thread's project") }
+}
 
 /// The owning side of `file.piece {thread, path, at, len}` → `{b64, size, etag}`: the path must pass `check` and be inside that thread's folder.
 struct Piece;
@@ -851,11 +863,10 @@ impl RpcHandler for Piece {
             let path = if crate::plat::fs::is_abs(&asked) || asked.starts_with("~/") { asked } else if !asked.is_empty() && crate::files::fm::files_safe(&asked) { root.join(&asked).to_string_lossy().into_owned() } else { return fail("not a file of the project") };
             let (home, roots) = (hub.cfg.home.clone(), roots_at(&hub.cfg.home));
             let (at, len) = (p["at"].as_u64().unwrap_or(0), p["len"].as_u64().unwrap_or(FAR_PIECE).min(FAR_PIECE));
+            let linked = super::botlink::open(hub, th, &path).await.map(|x| x.0);
             let r = tokio::task::spawn_blocking(move || -> Result<Value, &'static str> {
                 use base64::Engine; use std::io::{Read, Seek};
-                let Opened { file: mut f, real, md } = open_checked(Who::Native, &roots, &home, &path)?;
-                let root = crate::plat::fs::canonicalize(&root).map_err(|_| "no such folder")?;
-                if !real.starts_with(&root) { return Err("that file is not in this thread's project") }
+                let Opened { file: mut f, md, .. } = match linked { Some(o) => o, None => open_within(&roots, &home, &root, &path)? };
                 let n = len.min(md.len().saturating_sub(at));
                 let mut b = vec![0u8; n as usize];
                 f.seek(std::io::SeekFrom::Start(at)).map_err(|_| "cannot read it")?; f.read_exact(&mut b).map_err(|_| "the file changed; ask again")?;
@@ -885,11 +896,10 @@ pub async fn serve_blob_piece(hub: &Arc<Hub>, p: &Value) -> (Value, Vec<u8>) {
     let (home, roots) = (hub.cfg.home.clone(), roots_at(&hub.cfg.home));
     let (at, len) = (p["at"].as_u64().unwrap_or(0), p["len"].as_u64().unwrap_or(FAR_PIECE).min(FAR_PIECE));
     let if_etag = p["if_etag"].as_str().map(str::to_string);
+    let linked = super::botlink::open(hub, th, &path).await.map(|x| x.0);
     let r = tokio::task::spawn_blocking(move || -> Result<(u64, String, bool, Vec<u8>), &'static str> {
         use std::io::{Read, Seek};
-        let Opened { file: mut f, real, md } = open_checked(Who::Native, &roots, &home, &path)?;
-        let root = crate::plat::fs::canonicalize(&root).map_err(|_| "no such folder")?;
-        if !real.starts_with(&root) { return Err("that file is not in this thread's project") }
+        let Opened { file: mut f, md, .. } = match linked { Some(o) => o, None => open_within(&roots, &home, &root, &path)? };
         let tag = etag(&md);
         let size = md.len();
         if if_etag.as_deref() == Some(tag.as_str()) {
@@ -1197,7 +1207,7 @@ pub fn share_route(token: &str, name: &str) -> String {
     format!("/s/{token}/{n}")
 }
 
-// Only an explicit share gets workspace access. Never add bots to the project
+// Only an explicit share, or a link in the bot's own chat (botlink.rs), gets workspace access. Never add bots to the project
 // roots used by /file, browser links or symlinked message images.
 pub(crate) async fn share_bot(hub: &Arc<Hub>, thread: &str) -> Option<String> {
     if thread.is_empty() { return None }
@@ -1221,21 +1231,24 @@ pub(crate) fn open_share(who: Who, roots: &[PathBuf], home: &Path, p: &str, bot:
     // Creation can name the configured path. Saved shares name the physical one.
     if full != real && full != bots.join(id).join(rel) { return Err(denied) }
     if !crate::plat::fs::no_link_on(&real).unwrap_or(false) { return Err(denied) }
-    // Only generated documents and media. Bot journals, runs, databases and
-    // configuration stay private, even when a project contains the bots folder.
-    let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "pdf" | "csv" | "txt" | "md" | "mp4" | "mov" | "webm" | "xlsx" | "docx" | "pptx") { return Err(denied) }
-    for part in rel.iter() {
-        let n = part.to_str().ok_or(denied)?.to_ascii_lowercase();
-        if n.starts_with('.') || closed_dir(&n) || secret_name(&n)
-            || ["secret", "token", "credential", "password", "private", "auth", "key", "state", "session", "memory", "vault"].iter().any(|word| n.contains(word))
-            || matches!(n.as_str(), "tasks" | "runs" | "logs" | "mail" | "agents.md" | "claude.md") { return Err(denied) }
-    }
+    if !bot_doc(rel) { return Err(denied) }
     let opened = open_handle(&real)?;
     if opened.real != real { return Err(denied) }
     #[cfg(unix)]
     if std::os::unix::fs::MetadataExt::nlink(&opened.md) != 1 { return Err(denied) }
     Ok(opened)
+}
+/// Whether a path from a bot's folder names a generated document or media file. Bot journals, runs, databases and
+/// configuration stay private, even when a project contains the bots folder.
+pub(crate) fn bot_doc(rel: &Path) -> bool {
+    let ext = rel.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "pdf" | "csv" | "txt" | "md" | "mp4" | "mov" | "webm" | "xlsx" | "docx" | "pptx") { return false }
+    rel.iter().all(|part| {
+        let Some(n) = part.to_str().map(str::to_ascii_lowercase) else { return false };
+        !(n.starts_with('.') || closed_dir(&n) || secret_name(&n)
+            || ["secret", "token", "credential", "password", "private", "auth", "key", "state", "session", "memory", "vault"].iter().any(|word| n.contains(word))
+            || matches!(n.as_str(), "tasks" | "runs" | "logs" | "mail" | "agents.md" | "claude.md"))
+    })
 }
 
 /// The MCP tool `file_share {path, expires?, tailnet?}`.
