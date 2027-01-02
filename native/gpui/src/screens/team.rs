@@ -11,9 +11,11 @@ use std::collections::HashMap;
 const TAG: u64 = 0x7465 << 48;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[allow(dead_code)] // a tab left out of TABS
 pub enum Tab { #[default] Account, Members, Orders, Home }
-/// (Libraries joins when its page is whole.)
-pub const TABS: [Tab; 4] = [Tab::Account, Tab::Members, Tab::Orders, Tab::Home];
+/// The tabs a person gets. One that is not in here is not drawn and asks nothing: leaving a tab out of a build is taking its word out of this line.
+/// Members waits for the hub's `teams.overview`.
+pub const TABS: &[Tab] = &[Tab::Account, Tab::Orders, Tab::Home];
 
 impl Tab {
     fn key(self) -> &'static str { match self { Tab::Account => "team.tab.account", Tab::Members => "team.tab.members", Tab::Orders => "team.tab.orders", Tab::Home => "team.tab.home" } }
@@ -272,7 +274,7 @@ fn home(cx: &mut Context<Backplane>, light: bool, d: &Value, can: bool) -> Vec<A
 pub fn page(cx: &mut Context<Backplane>, light: bool, ent: &super::enterprise::Enterprise, team: &Team) -> Vec<AnyElement> {
     if !super::enterprise::is_connected(&ent.view) { return super::enterprise::section(cx, light, ent) }
     let mut tabs = kit::track(light);
-    for tab in TABS {
+    for &tab in TABS {
         let seg = div().id(SharedString::from(tab.key())).px_3().py(px(3.)).text_size(tpx(12.)).child(t(tab.key()));
         tabs = tabs.child(kit::segment(light, seg, team.tab == tab).on_click(cx.listener(move |this, _, _, cx| { this.screens.acct.team.tab = tab; this.screens.acct.team.note.clear(); load(this, tab); cx.notify(); })));
     }
