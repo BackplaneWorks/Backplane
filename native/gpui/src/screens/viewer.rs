@@ -1795,6 +1795,8 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
         };
         let markup_open=markup_frame.is_some() && pv.markup.open;
         e.update(cx,|pane,_|pane.markup_overlay(markup_open));
+        let waits = markup_frame.filter(|_| shell && e.read(cx).starting());
+        e.update(cx, |p, cx| p.set_over_picture(waits.is_some(), cx));
         let body = if popped {
             // the editor is in its own window: the pane says so and offers it back
             div().flex_1().min_h_0().flex().flex_col().items_center().justify_center().gap_2().text_color(theme::color(light, "faint")).child(trs("KiCad is open in its own window."))
@@ -1812,6 +1814,10 @@ pub fn page(cx: &mut Context<Backplane>, reg: &Reg, parsed: &mut timeline::Parse
             // background; the picture takes no input (occluded: a click in those ms is the pane's, then KiCad's once its frame is mapped over it)
             let under = plot_pane(cx, light, 0, open, viewer, plot.frame.as_ref(), pv, false, &plot.sheets, &plot.sheet_refs, None);
             div().flex_1().min_h_0().relative().child(div().absolute().inset_0().child(under)).child(div().id("kicad-handoff").absolute().inset_0().occlude().child(e)).into_any_element()
+        } else if let Some(f) = waits {
+            // a cold start takes KiCad many seconds: the saved drawing stays meanwhile, with the pane's words over its foot
+            let under = plot_pane(cx, light, 0, open, viewer, Some(f), pv, false, &plot.sheets, &plot.sheet_refs, None);
+            div().flex_1().min_h_0().relative().child(div().absolute().inset_0().child(under)).child(div().id("kicad-starting-over").absolute().inset_0().occlude().child(e)).into_any_element()
         } else { div().flex_1().min_h_0().child(e).into_any_element() };
         // the Boards menu (a project with several boards) stays where the viewer's bar has it; a pick moves KiCad to that board (boards::edit_due)
         let boards = crate::viewers::boards::picker(cx, light, viewer, &pv.boards);

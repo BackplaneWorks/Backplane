@@ -1488,6 +1488,7 @@ impl Backplane {
         } else {
             let thread = &self.data["thread"];
             let editor = self.kicad_for(thread, cx);
+            if editor.is_none() { self.kicad_told_3d(cx); }
             let studio = if editor.is_none() && !thread["diff"].is_object() { self.studio_view(None,window,cx) } else { Default::default() };
             let thread = &self.data["thread"];
             let solidcraft = self.solidcraft_for(thread, cx);
