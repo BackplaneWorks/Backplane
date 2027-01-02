@@ -192,28 +192,33 @@ final class PhoneVerify: XCTestCase {
         }) else { return }
         let before = now.label
 
+        // The default tile has no star. Wait for a named model on the visible page.
+        let tile = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.pick.model.codex/gpt'")).firstMatch
         guard d.step("switch deck to Codex without changing selection", timeout: 10, act: {
             self.d.tap(self.d.el("data.deck.codex"))
         }, expect: {
-            self.d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.pick.model.codex/'")).firstMatch.exists
-                && now.label == before && !set.isEnabled
+            tile.exists && tile.isHittable && now.label == before && !next.exists && !set.isEnabled
         }) else { return }
 
-        let tile = d.app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'data.pick.model.codex/'")).firstMatch
         let model = String(tile.identifier.dropFirst("data.pick.model.".count))
         let star = d.el("data.star." + model)
-        d.step("starring a model does not switch or enable Set", timeout: 10, act: {
+        guard d.step("favorite control is ready", timeout: 10, act: {}, expect: {
+            star.exists && star.isHittable && !star.label.isEmpty
+        }) else { return }
+        let previousLabel = star.label
+        guard d.step("starring a model does not switch or enable Set", timeout: 10, act: {
             self.d.tap(star)
         }, expect: {
-            now.label == before && !next.exists && !set.isEnabled
-        })
+            star.exists && !star.label.isEmpty && star.label != previousLabel
+                && now.exists && now.label == before && !next.exists && set.exists && !set.isEnabled
+        }) else { return }
         d.shot("picker-starred")
 
-        d.step("tapping a model tile drafts it and enables Set", timeout: 10, act: {
+        guard d.step("tapping a model tile drafts it and enables Set", timeout: 10, act: {
             self.d.tap(tile)
         }, expect: {
-            next.exists && set.isEnabled
-        })
+            now.label == before && next.exists && set.isEnabled
+        }) else { return }
         d.step("Set commits the model switch and closes picker", timeout: 15, act: {
             self.d.tap(set)
         }, expect: { !set.exists })
