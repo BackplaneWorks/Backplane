@@ -199,7 +199,7 @@ fn classify_error(raw: &str) -> (&'static str, String, String) {
     let low = raw.to_ascii_lowercase();
     if low.contains("timed out") || low.contains("expired") {
         ("expired", String::new(), "Sign-in expired.".to_string())
-    } else if low.contains("connection refused") || low.contains("could not connect") || low.contains("dns") || low.contains("unreachable") || low.contains("resolve") {
+    } else if low.contains("can't reach the server") || low.contains("connection refused") || low.contains("could not connect") || low.contains("dns") || low.contains("unreachable") || low.contains("resolve") {
         ("unreachable", "Can't reach the server.".to_string(), "Check the address below.".to_string())
     } else {
         ("generic", "Sign-in failed".to_string(), raw.to_string())
@@ -338,7 +338,7 @@ pub fn act(_f: &Facts, session: &Value, action: &str, value: &str, ask: &mut Ask
             ask.send("enterprise.act", json!({
                 "action": "enterprise-login",
                 "value": value,
-                "fields": {"ent_url": ent_url, "ent_org": ent_org},
+                "fields": {"ent_url": ent_url, "ent_org": ent_org, "setup": true},
             }));
             Some(json!({"drafts": {"@ob.cloud.mode": "enterprise"}}))
         }
