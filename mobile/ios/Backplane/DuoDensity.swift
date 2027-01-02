@@ -46,7 +46,7 @@ struct DuoBar<Title: View, Tools: View>: View {
             title().frame(maxWidth: .infinity, alignment: .leading).padding(.leading, sideButton || backButton ? 2 : 12)
             tools().fixedSize()
         }
-        .buttonStyle(.plain).frame(minHeight: 44).padding(.trailing, 4)
+        .buttonStyle(.plain).frame(minHeight: 44).padding(.trailing, 4).padding(.top, deck?.headTop ?? 0)
         .background(BackplaneDesign.panel.ignoresSafeArea(edges: [.top, .horizontal]))
         .overlay(alignment: .bottom) { DLine() }
     }

@@ -80,4 +80,19 @@ For a board twice as wide as it is high, fitted to the pane: 574 × 287 pt stack
 - Buttons are drawn 40 pt high and pressed at 44: the row's padding and the gaps are the rest.
 - **On its side** the system keeps a navigation bar's buttons in the strip with the clock, at no height. A thread that reaches that strip uses the system's bar;
   when the bar takes a row at the top all the same, the thread draws its own 44 pt head. While typing on a screen held on its side there is no head.
+- **The corner with the camera and the clock** is one surface with the title row and the column of buttons, in the panel colour, with one line along the page
+  (`BarGround`). The page's own ground ends at that line. No page sets a bar background of its own: at the side the system draws it as a strip across the column.
+- **A chat's buttons at the side** (`ThreadBar`), from the top, always in this order: Viewer, Find, New, Focus, Terminal, Buy, Stop. Each is there only where it
+  does something the page does not show already:
+
+  | Page | Folded | Open, with the list or its rail beside it |
+  |---|---|---|
+  | The uberbot's chat | Viewer, Find, New, Focus | Viewer, Find, Terminal |
+  | A project's thread | Viewer, Find, New thread, Terminal | Viewer, Find, Terminal |
+  | Another bot's chat | Viewer, Find, Terminal | Viewer, Find, Terminal |
+  | A room, a swarm | Terminal | Terminal |
+  | Home | New, Search, the uberbot, Settings | (the list has them) |
+
+  Buy comes when the hub offers it, Stop when the agent works and something is typed (until then the composer's button is Stop). What does not fit, as with the
+  keyboard up, the system moves into its "…" menu, with the thread's other actions.
 - While typing or on a short screen, Latest floats over the last rows.

@@ -596,6 +596,7 @@ struct DataProjectPageView: View {
     @Binding var path: NavigationPath
     var onNew: (String) -> Void = { _ in }   // New thread in this project (the New thread sheet: where it runs, and the machine picker)
     private var project: DProject? { client.projects.first { !$0.key.isEmpty && $0.key == route.key } }
+    @Environment(\.barEdge) private var barEdge
     @State private var read = ProjectPageRead<DProjectPage>()
     private var page: DProjectPage? { read.page }
     @State private var done = false
@@ -729,13 +730,13 @@ struct DataProjectPageView: View {
         .toolbar {
             if let b = buy {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { buyAsk = b } label: { Image(systemName: "cart").foregroundStyle(BackplaneDesign.dim) }.disabled(buying).accessibilityLabel(streamed(Tr.t(b.label))).accessibilityIdentifier("data.project.page.buy")
-                }.dflat()
+                    Button { buyAsk = b } label: { Label(streamed(Tr.t(b.label)), systemImage: "cart") }.tint(barEdge == nil ? BackplaneDesign.dim : BackplaneDesign.accent).disabled(buying).accessibilityIdentifier("data.project.page.buy")
+                }.dflat(barEdge == nil)
             }
             if let p = project {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { onNew(p.id) } label: { Image(systemName: "plus").foregroundStyle(BackplaneDesign.dim) }.accessibilityIdentifier("data.project.page.new")
-                }.dflat()
+                    Button { onNew(p.id) } label: { Label(Tr.t("New thread"), systemImage: "plus") }.tint(barEdge == nil ? BackplaneDesign.dim : BackplaneDesign.accent).accessibilityIdentifier("data.project.page.new")
+                }.dflat(barEdge == nil)
             }
         }
         .confirmationDialog(Tr.ios_buy_ask(project: route.title), isPresented: Binding(get: { buyAsk != nil }, set: { if !$0 { buyAsk = nil } }), titleVisibility: .visible) {

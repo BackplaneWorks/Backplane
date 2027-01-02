@@ -50,9 +50,9 @@ struct DataRoomView: View {
                 }
                 .padding(.horizontal, Kit.Space.gutter)
                 .frame(minHeight: titleHeight)
-                .background(Kit.ground.ignoresSafeArea(edges: .top))
+                .background(Kit.ground.ignoresSafeArea(edges: [.top, .horizontal]))
                 .overlay(alignment: .bottom) { Rectangle().fill(Kit.hairline).frame(height: 0.5) }
-                .dChromeCap()
+                .dChromeCap().barHead()
             }
 
             ChatFeed(items: posts, tag: "room") {
@@ -96,8 +96,7 @@ struct DataRoomView: View {
                 content
                     .navigationBarTitleDisplayMode(.inline)
                     .navigationBarBackButtonHidden(BarLeading.first(deck))
-                    .toolbarBackground(Kit.ground, for: .navigationBar)
-                    .toolbarBackground(.visible, for: .navigationBar)
+                    .barGround(title: false, side: Kit.ground)
                     .toolbar {
                         BarLeading(deck: deck)
                         ToolbarItem(placement: .topBarTrailing) {

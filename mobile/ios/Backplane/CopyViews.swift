@@ -101,10 +101,11 @@ struct DChatTermButton: View {
     let client: DataClient
     let chat: String
     let title: String
+    @Environment(\.barEdge) private var barEdge
     var body: some View {
         if client.has("termChat"), !chat.isEmpty {
-            Button { Task { do { _ = try await client.terms.openChat(chat, title: title) } catch { client.say(client.conn == .online ? error.localizedDescription : "Not connected to the hub.") } } } label: { Image(systemName: "terminal").foregroundStyle(BackplaneDesign.dim) }
-                .accessibilityLabel(Tr.t("Terminal")).accessibilityIdentifier("data.chat.term")
+            Button { Task { do { _ = try await client.terms.openChat(chat, title: title) } catch { client.say(client.conn == .online ? error.localizedDescription : "Not connected to the hub.") } } } label: { Label(Tr.t("Terminal"), systemImage: "terminal") }
+                .tint(barEdge == nil ? BackplaneDesign.dim : BackplaneDesign.accent).accessibilityIdentifier("data.chat.term")
         }
     }
 }

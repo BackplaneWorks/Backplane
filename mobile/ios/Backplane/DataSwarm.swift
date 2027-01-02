@@ -182,8 +182,8 @@ struct DataSwarmView: View {
                 }
                 .padding(.horizontal, Kit.Space.gutter)
                 .frame(minHeight: titleHeight)
-                .background(Kit.ground.ignoresSafeArea(edges: .top))
-                .dChromeCap()
+                .background(Kit.ground.ignoresSafeArea(edges: [.top, .horizontal]))
+                .dChromeCap().barHead()
             }
             if !foldStatus { statusBar }
             if let sync = board.room.sync, Swarm.showSyncInline(sync, keyboardUp: typing) {
@@ -212,8 +212,7 @@ struct DataSwarmView: View {
                 swarmContent
                     .navigationBarTitleDisplayMode(.inline)
                     .navigationBarBackButtonHidden(BarLeading.first(deck))
-                    .toolbarBackground(Kit.ground, for: .navigationBar)
-                    .toolbarBackground(.visible, for: .navigationBar)
+                    .barGround(title: false, side: Kit.ground)
                     .toolbar {
                         BarLeading(deck: deck)
                         ToolbarItem(placement: .topBarTrailing) {

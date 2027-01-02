@@ -242,10 +242,18 @@ struct McpRowView: View {
     }
 
     private func groupView(_ r: McpRow) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
-            Text(Tr.t(r.label)).font(Kit.TypeRole.section).foregroundStyle(Kit.ink).fixedSize()
-            if !r.note.isEmpty {
-                Text(verbatim: r.note).font(Kit.TypeRole.meta).foregroundStyle(Kit.tertiary).lineLimit(1).truncationMode(.middle)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Kit.Space.small) {
+                Text(Tr.t(r.label)).font(Kit.TypeRole.section).foregroundStyle(Kit.ink).lineLimit(1)
+                if !r.note.isEmpty {
+                    Text(verbatim: r.note).font(Kit.TypeRole.meta).foregroundStyle(Kit.tertiary).lineLimit(1).truncationMode(.middle)
+                }
+            }
+            VStack(alignment: .leading, spacing: Kit.Space.hair) {
+                Text(Tr.t(r.label)).font(Kit.TypeRole.section).foregroundStyle(Kit.ink).fixedSize(horizontal: false, vertical: true)
+                if !r.note.isEmpty {
+                    Text(verbatim: r.note).font(Kit.TypeRole.meta).foregroundStyle(Kit.tertiary).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(.top, inCard ? Kit.Space.medium : Kit.Space.large)
@@ -349,7 +357,7 @@ struct McpRowView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let t = r.toggle { McpSwitch(toggle: t) { model.press(t.press, row: r) } }
+            if let t = r.toggle { McpSwitch(toggle: t, label: r.label) { model.press(t.press, row: r) } }
         }
         .padding(.vertical, Kit.Space.small)
         .frame(minHeight: Kit.touch)
@@ -437,13 +445,12 @@ struct McpCard: View {
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 if !r.badge.isEmpty || !r.pillText.isEmpty {
-                    HStack(alignment: .center, spacing: Kit.Space.small) {
+                    McpFlow(spacing: Kit.Space.small, align: .leading) {
                         if !r.badge.isEmpty {
                             Text(Tr.t(r.badge))
                                 .font(Kit.TypeRole.meta.weight(.medium))
                                 .foregroundStyle(Kit.secondary)
                                 .lineLimit(1)
-                                .fixedSize()
                                 .padding(.horizontal, Kit.Space.small)
                                 .padding(.vertical, 2)
                                 .background(Kit.well, in: Capsule())
@@ -459,7 +466,7 @@ struct McpCard: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let t = r.toggle { McpSwitch(toggle: t) { model.press(t.press, row: r) } }
+            if let t = r.toggle { McpSwitch(toggle: t, label: Tr.t(r.shownTitle)) { model.press(t.press, row: r) } }
             if r.press != nil {
                 Image(systemName: r.open ? "chevron.up" : "chevron.down")
                     .font(.footnote.weight(.semibold))
@@ -533,6 +540,7 @@ struct McpPill: View {
 /// A native switch, or a rounded check box for a pick.
 struct McpSwitch: View {
     let toggle: McpToggle
+    var label: String = ""
     let action: () -> Void
     var body: some View {
         let on = toggle.on
@@ -551,12 +559,13 @@ struct McpSwitch: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(label)
             .accessibilityValue(Tr.t(on ? "on" : "off"))
             .accessibilityAddTraits(.isToggle)
             .accessibilityIdentifier("mcp.toggle." + toggle.press.value)
             .kitHaptic(.pick, trigger: on)
         } else {
-            Toggle("", isOn: Binding(get: { on }, set: { _ in action() }))
+            Toggle(label, isOn: Binding(get: { on }, set: { _ in action() }))
                 .labelsHidden()
                 .tint(Kit.accentFill)
                 .accessibilityIdentifier("mcp.toggle." + toggle.press.value)
@@ -641,6 +650,7 @@ struct McpSegments: View {
         .padding(3)
         .background(Kit.well, in: trackShape)
         .overlay { if contrast == .increased { trackShape.strokeBorder(Kit.hairline, lineWidth: 1) } }
+        .dChromeCap()
         .kitAnimation(Kit.Motion.quick, value: activeValue)
         .kitHaptic(.pick, trigger: activeValue)
     }
@@ -654,18 +664,20 @@ struct McpChipButton: View {
     var small = false
     var wide = false
     let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let lit = b.on && !primary && !danger
+        let lines = typeSize.isAccessibilitySize ? 2 : 1
         Button(action: action) {
             if lit {
                 Text(Tr.t(b.label))
-                    .lineLimit(1)
+                    .lineLimit(lines)
                     .foregroundStyle(Kit.accent)
                     .frame(maxWidth: wide ? .infinity : nil)
             } else {
                 Text(Tr.t(b.label))
-                    .lineLimit(1)
+                    .lineLimit(lines)
                     .frame(maxWidth: wide ? .infinity : nil)
             }
         }
