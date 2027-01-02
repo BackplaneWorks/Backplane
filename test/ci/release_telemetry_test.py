@@ -134,6 +134,13 @@ esac
         table = (ROOT / "scripts/release-dispatch.sh").read_text().split("DEFAULTS = {")[1].split("}")[0]
         self.assertEqual(labels(table), wanted)
 
+    def test_every_platforms_choice_has_its_targets(self):
+        # a choice the matrix does not know would build everything; one it knows and the form does not list cannot be started
+        by_hand = WORKFLOW.split("workflow_dispatch:")[1].split("concurrency:")[0].split("platforms:")[1]
+        choices = set(re.findall(r"^ +- (\S+)$", by_hand, re.M)) - {"all"}
+        matrix = next(line for line in WORKFLOW.splitlines() if line.strip().startswith("include:") and "windows-x64" in line)
+        self.assertEqual(set(re.findall(r"inputs\.platforms == '([a-z0-9-]+)'", matrix)), choices)
+
     def test_dispatch_helper_names_a_runner_that_is_off(self):
         names = ["bp-linux-release", "bp-linux-arm64", "bp-linux-ops", "bp-mac", "bp-mac-smoke", "bp-win-release", "bp-android-release"]
         for off in (None, "bp-mac"):
