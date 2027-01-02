@@ -14,7 +14,7 @@ use crate::hub::{now_ms, Hub};
 use base64::Engine as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, BTreeSet, HashSet}, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering::SeqCst}, Arc, Mutex, RwLock}, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, io::{Read, Seek, SeekFrom, Write}, path::{Path, PathBuf}, sync::{atomic::{AtomicBool, AtomicU64, Ordering::SeqCst}, Arc, Mutex, RwLock}, time::{Duration, Instant}};
 
 /// What `home.state` says under `resume` when this hub takes `home.have` and `home.drop`.
 pub const V: u64 = 1;
@@ -87,12 +87,16 @@ pub struct Copying {
     back_due: AtomicBool,
     /// this move's name in all its calls (`of`): a receiver that was told it is over takes no late one
     id: Mutex<String>,
+    /// the number of its last call (`seq`), which a call sent again keeps
+    seq: AtomicU64,
+    /// for each file a move brings here, the last call that wrote or removed it: one that comes late after it does nothing
+    last: Mutex<HashMap<String, Arc<Mutex<u64>>>>,
     #[cfg(test)] pub quiet_test: AtomicU64,
 }
 impl Default for Copying {
     fn default() -> Copying {
         let now = Instant::now();
-        Copying { pace: Mutex::new(Pace::new(now)), relayed: Default::default(), heard: Mutex::new(now), quiet: AtomicU64::new(QUIET[2].as_millis() as u64), stop: Default::default(), woke: Default::default(), there: Default::default(), stopped_there: Default::default(), brought: Default::default(), back_due: Default::default(), id: Default::default(), #[cfg(test)] quiet_test: AtomicU64::new(8_000) }
+        Copying { pace: Mutex::new(Pace::new(now)), relayed: Default::default(), heard: Mutex::new(now), quiet: AtomicU64::new(QUIET[2].as_millis() as u64), stop: Default::default(), woke: Default::default(), there: Default::default(), stopped_there: Default::default(), brought: Default::default(), back_due: Default::default(), seq: Default::default(), last: Default::default(), id: Default::default(), #[cfg(test)] quiet_test: AtomicU64::new(8_000) }
     }
 }
 impl Copying {
@@ -108,6 +112,8 @@ impl Copying {
         #[cfg(not(test))] self.quiet.store(QUIET[n].as_millis() as u64, SeqCst);
     }
     pub fn id(&self) -> String { self.id.lock().unwrap().clone() }
+    pub fn next(&self) -> u64 { self.seq.fetch_add(1, SeqCst) + 1 }
+    fn last_of(&self, key: &str, f: &str) -> Arc<Mutex<u64>> { self.last.lock().unwrap().entry(format!("{key}/{f}")).or_default().clone() }
     pub fn answered(&self) { *self.heard.lock().unwrap() = Instant::now(); }
     pub fn silent(&self) -> bool { self.heard.lock().unwrap().elapsed() > Duration::from_millis(self.quiet.load(SeqCst)) }
     pub fn lower(&self) { self.pace.lock().unwrap().lower(Instant::now()); }
@@ -289,10 +295,9 @@ impl Copy {
     /// Asks a receiver that can say so which of these files it holds, whole or up to where the last try got: only that is believed.
     pub async fn ask(&self, items: &[Item]) -> Result<(), String> {
         if !self.has { return Ok(()) }
-        far_move(&self.hub, &self.link, "home.have", &json!({"begin": true})).await?;
         let old = std::mem::take(&mut self.book.lock().unwrap().files);
-        // (nothing is known here of what an earlier try left there: it would be put in place with the rest)
-        if old.is_empty() { far_move(&self.hub, &self.link, "home.drop", &json!({"all": true})).await?; }
+        // (`fresh`: nothing is known here of what an earlier try left there, and it would be put in place with the rest)
+        if let Err(e) = far_move(&self.hub, &self.link, "home.have", &json!({"begin": true, "fresh": old.is_empty()})).await { self.book.lock().unwrap().files = old; return Err(e) }
         let mut want: Vec<(String, &'static str, String, PathBuf, Sent)> = vec![];
         for i in items {
             let Ok(m) = std::fs::symlink_metadata(&i.path) else { continue };
@@ -508,7 +513,13 @@ fn prune(p: &Path, top: &Path) { let mut d = p.parent(); while let Some(x) = d.f
 /// Whose the files and secrets are that wait from a machine: the move's name, when it last brought something, and the moves before it. Of those nothing is
 /// taken any more, however late a call of theirs comes. (A sender from before this names no move.)
 #[derive(Default, serde::Serialize, serde::Deserialize)]
-struct Owner { t: u64, of: String, past: Vec<String> }
+struct Owner { t: u64, of: String, past: Vec<String>,
+    /// that move was taken back or cleaned up: it brings nothing more either
+    #[serde(default)] closed: bool }
+impl Owner {
+    fn over(&self, of: &str) -> bool { !of.is_empty() && (self.closed && self.of == of || self.past.iter().any(|x| x == of)) }
+    fn goes(&self, of: &str) -> bool { self.of == of && !self.over(of) }
+}
 fn owner_path(home: &Path, key: &str) -> PathBuf { stages(home).join(format!("{key}.at")) }
 fn owner(home: &Path, key: &str) -> Result<Owner, String> {
     match std::fs::read(owner_path(home, key)) {
@@ -522,16 +533,28 @@ fn own(home: &Path, key: &str, o: &Owner) -> Result<(), String> {
     crate::ckpt::write_atomic(&owner_path(home, key), &[&serde_json::to_vec(o).map_err(|e| e.to_string())?]).map_err(|e| format!("could not keep the move's record: {e}"))
 }
 /// Whether that move was followed by another from the same machine.
-pub fn past(hub: &Hub, link: &str, of: &str) -> bool { !of.is_empty() && owner(&hub.cfg.home, &key8(link)).is_ok_and(|o| o.past.iter().any(|x| x == of)) }
+pub fn past(hub: &Hub, link: &str, of: &str) -> bool { owner(&hub.cfg.home, &key8(link)).is_ok_and(|o| o.past.iter().any(|x| x == of)) }
+/// Whether nothing of that move is taken any more; also when this cannot be known.
+pub fn over(hub: &Hub, link: &str, of: &str) -> bool { !of.is_empty() && owner(&hub.cfg.home, &key8(link)).map_or(true, |o| o.over(of)) }
+/// That move brings nothing more, also when this hub starts again. What is still to be cleaned up of it can be.
+pub fn shut(hub: &Hub, link: &str, of: &str) -> Result<(), String> { let _g = hub.home_move.copy.brought.write().unwrap_or_else(|e| e.into_inner()); shut_in(&hub.cfg.home, &key8(link), of) }
+fn shut_in(home: &Path, key: &str, of: &str) -> Result<(), String> {
+    let mut o = owner(home, key)?;
+    if of.is_empty() || o.over(of) { return Ok(()) }
+    if o.of == of { o.closed = true } else { o.past.push(of.into()) }
+    if o.t == 0 { o.t = now_ms() / 1000 } own(home, key, &o)
+}
 /// A move begins: what waits is its own from here on. The one before it holds if it was finished, else it goes back; its secrets come again.
-fn claim(hub: &Hub, key: &str, of: &str) -> Result<(), String> {
+/// Done once for each move: `begin` that comes again changes nothing. `fresh`: its sender knows of no files here, so none wait on.
+fn claim(hub: &Hub, key: &str, of: &str, fresh: bool) -> Result<(), String> {
     let home = &hub.cfg.home; let mut o = owner(home, key)?;
-    if o.past.iter().any(|x| x == of) { return Err(super::homelog::OVER.into()) }
+    if o.over(of) { return Err(super::homelog::OVER.into()) }
     if o.of == of { return Ok(()) }
     if let Some(mut p) = placed(home)?.filter(|p| p.key == key) {
         if p.done && !p.back && !hub.home_move.copy.back_due.load(SeqCst) { settle_placed(home, &p)? } else { put_back(hub, &mut p)?; hub.home_move.copy.back_due.store(false, SeqCst) }
     }
-    clear_stage(home, key, true, false)?;
+    clear_stage(home, key, true, fresh)?;
+    hub.home_move.copy.last.lock().unwrap().retain(|k, _| !k.starts_with(key)); o.closed = false;
     let was = std::mem::replace(&mut o.of, of.into());
     if !was.is_empty() { super::homelog::end(hub, &was); o.past.push(was); let n = o.past.len().saturating_sub(64); o.past.drain(..n); }
     o.t = now_ms() / 1000; own(home, key, &o)
@@ -539,12 +562,12 @@ fn claim(hub: &Hub, key: &str, of: &str) -> Result<(), String> {
 /// A call that brings something: only of the move that is going on. A sender that names none begins with what it brings.
 fn brings(hub: &Hub, key: &str, of: &str) -> Result<(), String> {
     let home = &hub.cfg.home; let mut o = owner(home, key)?; let now = now_ms() / 1000;
-    if o.of != of { if !of.is_empty() { return Err(super::homelog::OVER.into()) } claim(hub, key, of)?; o = owner(home, key)?; }
+    if !o.goes(of) { if !of.is_empty() { return Err(super::homelog::OVER.into()) } claim(hub, key, of, false)?; o = owner(home, key)?; }
     if o.t + 60 < now { o.t = now; own(home, key, &o)? } Ok(())
 }
 
 /// One piece of a file, at its offset: a piece sent again writes the same bytes once. Only the first may begin a file.
-pub fn take_piece(hub: &Hub, link: &str, of: &str, root: &str, rel: &str, off: u64, bytes: &[u8]) -> std::io::Result<()> {
+pub fn take_piece(hub: &Hub, link: &str, (of, seq): (&str, u64), root: &str, rel: &str, off: u64, bytes: &[u8]) -> std::io::Result<()> {
     use crate::plat::fs::OpenOptionsExt;
     let (home, key, f) = (&hub.cfg.home, key8(link), format!("{root}/{rel}"));
     let path = stage_of(home, &key, &f);
@@ -552,7 +575,10 @@ pub fn take_piece(hub: &Hub, link: &str, of: &str, root: &str, rel: &str, off: u
     // (a sender that names no move is from before this: its first piece may end what an earlier move left)
     if of.is_empty() && off == 0 { let _g = hub.home_move.copy.brought.write().unwrap_or_else(|e| e.into_inner()); brings(hub, &key, of).map_err(no)?; }
     let _g = hub.home_move.copy.brought.read().unwrap_or_else(|e| e.into_inner());
-    if owner(home, &key).map_err(no)?.of != of { return Err(no(super::homelog::OVER.into())) }
+    if !owner(home, &key).map_err(no)?.goes(of) { return Err(no(super::homelog::OVER.into())) }
+    // (a piece whose answer was lost and that arrives once more after the ones that follow it would cut the file short)
+    let last = hub.home_move.copy.last_of(&key, &f); let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+    if seq < *last { return Ok(()) } *last = seq;
     // (said now, not after all the rest went)
     if off == 0 && real_of(hub, &f).is_none_or(|r| !free(&r)) { return Err(no("a folder or a link of that name is there".into())) }
     if off == 0 { if let Some(d) = path.parent() { std::fs::create_dir_all(d)?; } }
@@ -597,7 +623,7 @@ pub fn place(hub: &Hub, link: &str, of: &str, term: u64) -> Result<(), String> {
     use crate::settings::vault as v;
     let (home, key) = (&hub.cfg.home, key8(link));
     let _g = hub.home_move.copy.brought.write().unwrap_or_else(|e| e.into_inner());
-    let o = owner(home, &key)?; if o.of != of { return Err(super::homelog::OVER.into()) }
+    let o = owner(home, &key)?; if !o.goes(of) { return Err(super::homelog::OVER.into()) }
     let mut p = match placed(home)? {
         Some(p) if p.key == key && p.of == of && p.term == term && term > 0 && !p.back => { if p.done { return Ok(()) } p }
         // another move's: one that was in its place holds, one that stopped half way goes back
@@ -714,13 +740,13 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Val
     tokio::task::spawn_blocking(move || {
         let (home, key) = (&h.cfg.home, key8(&link));
         let of = gs(&p, "of");
-        if p["begin"] == true { let _g = h.home_move.copy.brought.write().unwrap_or_else(|e| e.into_inner()); return claim(&h, &key, of).map(|_| json!({})) }
+        if p["begin"] == true { let _g = h.home_move.copy.brought.write().unwrap_or_else(|e| e.into_inner()); return claim(&h, &key, of, p["fresh"] == true).map(|_| json!({})) }
         let list = p["files"].as_array().cloned().unwrap_or_default();
         if have {
             // `[root, rel, size, sha256, whole]` each: the numbers of those that are here exactly so. What waits counts first; a part of a file counts
             // only there, as the next piece is written there.
             let _g = h.home_move.copy.brought.read().unwrap_or_else(|e| e.into_inner());
-            if owner(home, &key)?.of != of { return Err(super::homelog::OVER.into()) }
+            if !owner(home, &key)?.goes(of) { return Err(super::homelog::OVER.into()) }
             let has = |f: &Value| {
                 let (root, rel, size, sha) = (f[0].as_str()?, f[1].as_str()?, f[2].as_u64()?, f[3].as_str()?);
                 let entry = botmove::ManifestEntry { rel: rel.into(), size, sha256: String::new(), is_symlink: false };
@@ -745,8 +771,13 @@ pub async fn serve(hub: &Arc<Hub>, link: &str, m: &str, p: &Value) -> Result<Val
             else if ends && x.done { settle_placed(home, &x)? }
         }
         let mut n = 0;
-        for f in list.iter().filter_map(Value::as_str) { if f.split_once('/').is_some_and(|(root, rel)| rel_ok(root, rel)) { n += usize::from(drop_staged(home, &format!("{key}/{f}"))?) } }
-        if ends { n += clear_stage(home, &key, true, p["all"] == true)? }
+        for f in list.iter().filter_map(Value::as_str) { if f.split_once('/').is_some_and(|(root, rel)| rel_ok(root, rel)) {
+            let last = h.home_move.copy.last_of(&key, f); let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
+            let seq = p["seq"].as_u64().unwrap_or(u64::MAX); if seq < *last { continue } if seq != u64::MAX { *last = seq }
+            n += usize::from(drop_staged(home, &format!("{key}/{f}"))?)
+        } }
+        // (only said of a move that ended: a call of it still on the way brings nothing back)
+        if ends { shut_in(home, &key, of)?; n += clear_stage(home, &key, true, p["all"] == true)? }
         Ok(json!({"removed": n}))
     }).await.map_err(|_| "it could not be done".to_string())?
 }

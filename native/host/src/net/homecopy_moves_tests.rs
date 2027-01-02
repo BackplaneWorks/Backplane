@@ -185,9 +185,34 @@ async fn bring(h: &Arc<Hub>, rel: &str, b: &[u8]) { let r = serve(h, "L", "home.
     assert_eq!(std::fs::read(two.b.home.join("bots/b-bub/deep/f1.bin")).unwrap(), b"its own"); assert_eq!(std::fs::read(two.b.home.join("mail/m")).unwrap(), b"its own"); assert!(!two.b.home.join("bots/b-bub/deep/f2.bin").exists());
     assert_eq!(two.ubers().await, ("b-bub".into(), String::new())); assert!(!two.b.home.join("home-move-placed.json").exists());
     let l = link_there(&two); let calls: Vec<(String, Value)> = two.gate.calls.lock().unwrap().iter().filter(|(m, _)| matches!(m.as_str(), "home.log" | "home.file" | "home.import")).cloned().collect(); assert!(calls.iter().any(|(m, _)| m == "home.log"));
-    for (m, p) in calls { let r = serve(&b, &l, &m, &p).await; assert!(r["ok"] == false, "{m}: {r}") }
+    let old = gs(&calls[0].1, "of").to_string();
+    let replay = async || {
+        for (m, p) in &calls { let r = serve(&b, &l, m, p).await; assert!(r["ok"] == false, "{m}: {r}") }
+        let bub = json!({"$":"BotSet","id":"b-bub","name":"Bub","thread":"t-bub","at":now_s() + 9}).to_string();
+        for (m, p) in [("home.have", json!({"begin": true, "fresh": true, "of": old})), ("home.import", json!({"lines": [bub], "of": old})), ("home.log", json!({"move": "again", "open": true, "fresh": true, "of": old}))] { let r = serve(&b, &l, m, &p).await; assert!(r["ok"] == false, "{m}: {r}") }
+    };
+    replay().await;
+    // the same when that hub was started again before any other move began: what it knew only in memory is gone
+    let forget = async || { b.home_move.over.lock().unwrap().clear(); *b.home_move.intake.lock().await = None; *b.home_move.seen.lock().unwrap() = None; }; forget().await; replay().await;
+    // and what is still to be cleaned up of it can be
+    let r = serve(&b, &l, "home.drop", &json!({"secrets": true, "all": true, "of": old})).await; assert_eq!(r["ok"], true, "{r}"); forget().await; replay().await;
     let w = two.bots_b.world_read().await; assert!(w.bots.values().all(|b| b.deleted)); drop(w);
     two.gate.open(); move_to_with(hub, &two.link, false).await.expect("the next try"); two.until("moved", ("", "b-bub")).await; same_files(&two, 5); no_trace(&two.b.home); assert!(homecopy::Book::read(&two.a.home).is_none());
+}
+/// A call of this very move whose answer was lost, and that arrives once more after the ones that followed it.
+#[tokio::test(flavor = "multi_thread")] async fn a_late_repeat_within_a_move_changes_nothing() {
+    let two = Two::new("again").await; let (b, home) = (&two.b.hub, &two.b.home); for f in ["mail/a", "mail/b"] { put_file(home, f, b"own") }
+    let say = async |m: &str, mut p: Value| { p["of"] = json!("mv"); let r = serve(b, "L", m, &p).await; assert_eq!(r["ok"], true, "{m}: {r}") };
+    let begin = json!({"begin": true, "fresh": true, "seq": 1}); let piece = |seq: u64, rel: &str, off: u64, t: &str| json!({"root":"home","rel":rel,"off":off,"b64":b64(t.as_bytes()),"seq":seq});
+    say("home.have", begin.clone()).await;
+    say("home.file", piece(2, "mail/a", 0, "abc")).await; say("home.file", piece(3, "mail/a", 3, "def")).await;
+    say("home.file", piece(4, "mail/b", 0, "old")).await; let gone = json!({"files": ["home/mail/b"], "seq": 5}); say("home.drop", gone.clone()).await; say("home.file", piece(6, "mail/b", 0, "new")).await;
+    let repeat = async || { say("home.have", begin.clone()).await; say("home.file", piece(2, "mail/a", 0, "abc")).await; say("home.file", piece(4, "mail/b", 0, "old")).await; say("home.drop", gone.clone()).await };
+    let at = |f: &str| std::fs::read(home.join(f)).unwrap();
+    repeat().await; homecopy::place(b, "L", "mv", 3).unwrap(); assert_eq!((at("mail/a"), at("mail/b")), (b"abcdef".to_vec(), b"new".to_vec()));
+    // after the finish, before the sender has seen that it holds
+    repeat().await; assert_eq!((at("mail/a"), at("home-move-before/home/mail/a")), (b"abcdef".to_vec(), b"own".to_vec()));
+    homecopy::take_back(b, "L", 3).unwrap(); assert_eq!((at("mail/a"), at("mail/b")), (b"own".to_vec(), b"own".to_vec()), "it can still be taken back");
 }
 /// A folder or a link where a file is to go stays what it is, and the move says so at once.
 #[tokio::test(flavor = "multi_thread")] async fn a_folder_in_the_place_of_a_file_is_not_touched() {
