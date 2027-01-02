@@ -114,147 +114,6 @@ struct DataSearchResults: View {
     }
 }
 
-/// Localized, clean display label for an effort choice (uses `model.level.*` with fallback humanization for new harness levels).
-fileprivate func effortChoiceLabel(_ c: DChoice, hasExplicitAuto: Bool) -> String {
-    let raw = c.value.isEmpty ? (hasExplicitAuto ? "default" : "auto") : c.value.lowercased()
-    let key = "model.level." + raw
-    let translated: String
-    if raw == "xhigh" && Tr.lang == "en" {
-        translated = Tr.k("ios.effort.xhigh")
-    } else {
-        let looked = Tr.k(key)
-        if looked != key {
-            translated = looked
-        } else {
-            let src = c.label.isEmpty ? raw : c.label
-            translated = src.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
-        }
-    }
-    guard let first = translated.first else { return translated }
-    return String(first).uppercased() + translated.dropFirst()
-}
-
-/// The picker the composer's chip opens: the hub's sections, the one in force marked. On a thread a press is the desktop's own request; before a thread exists it is
-/// remembered and sent with `thread.create`. It stays open, so a model and an effort are one visit.
-struct DataPickerSheet: View {
-    let client: DataClient
-    let thread: String?
-    @Binding var choice: DNewThreadChoice
-    @Environment(\.dismiss) private var dismiss
-    @State private var picker: DPicker?
-    @State private var error = ""
-    @State private var query = ""
-    private func load() async { do { picker = try await client.picker(thread: thread, choice); error = "" } catch { self.error = error.localizedDescription } }
-    private func press(_ s: DPickerSection, _ c: DChoice) {
-        if s.action == "provider" { query = "" }
-        Task {
-            if let thread { do { try await client.pick(thread, action: s.action, value: c.value) } catch { self.error = error.localizedDescription; return } }
-            else { choice.set(s.action, c.value) }
-            await load()
-        }
-    }
-    /// The agent whose models are listed, and the star beside one of them: the hub's own favorites, the ones the desktop shows and a hold on the composer's model lists.
-    private var provider: String { picker?.sections.first { $0.action == "provider" }?.choices.first { $0.on }?.value ?? "" }
-    private func star(_ c: DChoice) -> DStar? {
-        guard let stars = picker?.favorites, !provider.isEmpty, !c.value.isEmpty else { return nil }
-        let p = provider, on = stars.contains { $0.provider == p && $0.model == c.value }
-        return DStar(on: on, id: p + "/" + c.value) {
-            Task { do { try await client.star(provider: p, model: c.value, on: !on) } catch { self.error = error.localizedDescription; return }; await load() }
-        }
-    }
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text(Tr.t("Model & effort")).dui(17, weight: .semibold).foregroundStyle(BackplaneDesign.text).lineLimit(1).accessibilityIdentifier("data.picker.chip")
-                Spacer()
-                Button(Tr.t("Done")) { dismiss() }.dui(16, weight: .semibold).foregroundStyle(BackplaneDesign.accent).accessibilityIdentifier("data.picker.done")
-            }.padding(.horizontal, 16).frame(height: 52)
-            DLine()
-            if picker?.sections.contains(where: { $0.action == "model" }) == true {
-                HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").font(.system(size: 13)).foregroundStyle(BackplaneDesign.faint)
-                    TextField(Tr.k("gpui.search.models"), text: $query)
-                        .dmono(14)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .accessibilityIdentifier("data.picker.search")
-                    if !query.isEmpty {
-                        Button { query = "" } label: {
-                            Image(systemName: "xmark.circle.fill").font(.system(size: 14)).foregroundStyle(BackplaneDesign.faint)
-                        }.buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 12).frame(height: 36).dbox()
-                .padding(.horizontal, 16).padding(.vertical, 8)
-                DLine()
-            }
-            if !error.isEmpty { Text(Tr.t(error)).dui(13).foregroundStyle(BackplaneDesign.bad).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 8).accessibilityIdentifier("data.picker.error") }
-            ScrollView {
-                // (a plain stack: Model's default and Effort's auto both have the value "", and a lazy stack draws the second blank)
-                VStack(alignment: .leading, spacing: 0) {
-                    ForEach(picker?.sections ?? []) { s in
-                        let visibleChoices = s.action == "model"
-                            ? s.choices.filter { Swarm.matchesModelQuery(query, fields: [$0.value, $0.label, $0.note]) }
-                            : s.choices
-                        DHeading(text: Tr.t(s.title)).padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 6)
-                        if s.dial { DSpeedDial(choices: visibleChoices) { c in press(s, c) }.padding(.horizontal, 16).padding(.vertical, 6) }
-                        let hasExplicitAuto = s.action == "effort" && visibleChoices.contains { $0.value == "auto" }
-                        if s.action == "model" && visibleChoices.isEmpty && !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                            Text(Tr.t("Nothing matches")).dui(13).foregroundStyle(BackplaneDesign.faint).padding(.horizontal, 16).padding(.vertical, 8)
-                        }
-                        ForEach(visibleChoices) { c in
-                            let rawLabel = Tr.t(c.label)
-                            let split = s.action == "model" ? rawLabel.components(separatedBy: " · ") : [rawLabel]
-                            let baseLabel = split.first ?? rawLabel
-                            let displayLabel: String = {
-                                if s.action == "effort" { return effortChoiceLabel(c, hasExplicitAuto: hasExplicitAuto) }
-                                if baseLabel.lowercased() == "default" { return Tr.t("Default") }
-                                return baseLabel
-                            }()
-                            let modelId = s.action == "model" ? (split.count > 1 ? split[1] : (c.value != baseLabel ? c.value : "")) : ""
-                            HStack(spacing: 0) {
-                            Button { press(s, c) } label: {
-                                HStack(spacing: 10) {
-                                    if s.action == "provider" { ProviderMark(provider: c.value, size: 18) }
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(displayLabel).dui(17).foregroundStyle(c.ok ? BackplaneDesign.text : BackplaneDesign.faint)
-                                        if !modelId.isEmpty { Text(verbatim: streamed(modelId)).dmono(12).foregroundStyle(BackplaneDesign.faint) }
-                                        if !c.ok, !c.why.isEmpty { Text(Tr.t(c.why)).dui(12).foregroundStyle(BackplaneDesign.faint) }
-                                        if c.ok, !c.note.isEmpty { Text(Tr.t(c.note)).dui(12).foregroundStyle(BackplaneDesign.faint) }
-                                        if !c.cost.isEmpty { Text(Tr.t(c.cost)).dui(12).foregroundStyle(BackplaneDesign.faint) }
-                                    }
-                                    Spacer(minLength: 8)
-                                    if c.on { Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(BackplaneDesign.accent) }
-                                }.padding(.horizontal, 16).padding(.vertical, 8).frame(minHeight: 48).contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).disabled(!c.ok).accessibilityAddTraits(c.on ? .isSelected : []).accessibilityIdentifier("data.pick." + s.action + "." + c.value)
-                            if s.action == "model" { star(c) }
-                            }
-                        }
-                    }
-                }.padding(.bottom, 16)
-            }
-        }
-        .background(BackplaneDesign.panel)
-        .presentationDetents([.large]).presentationDragIndicator(.visible).dataSheet()
-        .task { await load() }
-    }
-}
-
-/// A model row's star: one of the favorites, or not.
-private struct DStar: View {
-    let on: Bool
-    let id: String
-    let press: () -> Void
-    var body: some View {
-        Button(action: press) {
-            Image(systemName: on ? "star.fill" : "star").font(.system(size: 15)).foregroundStyle(on ? BackplaneDesign.accent : BackplaneDesign.faint)
-                .frame(width: 48, height: 48).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).accessibilityLabel(Tr.k(on ? "gpui.picker.favorite.remove" : "gpui.picker.favorite.add")).accessibilityIdentifier("data.star." + id)
-    }
-}
-
 /// The speed dial (issue #1166): a knob with one detent per speed the model takes, as the hub sends them (Normal first). A drag points it at the nearest
 /// detent, a tap goes to the next one (back to Normal after the last), a hardware keyboard's arrows step it, and VoiceOver adjusts it; it always rests on a detent.
 /// The geometry is the desktop's (native/gpui/src/screens/dial.rs): detents 90° apart within 240°, centred on twelve o'clock.
@@ -269,14 +128,16 @@ enum DialGeometry {
     static func angle(_ c: CGPoint, _ p: CGPoint) -> Double { atan2(Double(p.x - c.x), Double(c.y - p.y)) * 180 / .pi }
 }
 struct DSpeedDial: View {
-    let choices: [DChoice]
-    let pick: (DChoice) -> Void
+    let choices: [DeckOption]
+    let on: String
+    var size: CGFloat = 64
+    let pick: (String) -> Void
     @State private var dragged = false
-    private var at: Int { choices.firstIndex(where: { $0.on }) ?? 0 }
-    private func go(_ i: Int) { let i = max(0, min(choices.count - 1, i)); if i != at { pick(choices[i]) } }
+    private var at: Int { choices.firstIndex(where: { $0.value == on }) ?? 0 }
+    private func go(_ i: Int) { let i = max(0, min(choices.count - 1, i)); if i != at { pick(choices[i].value) } }
     var body: some View {
-        let n = choices.count, size: CGFloat = 64
-        HStack(spacing: 14) {
+        let n = choices.count
+        HStack(spacing: 10) {
             Canvas { g, sz in
                 let c = CGPoint(x: sz.width / 2, y: sz.height / 2), r = sz.width / 2 - 5
                 let pt = { (deg: Double, rr: CGFloat) -> CGPoint in let a = deg * .pi / 180; return CGPoint(x: c.x + rr * CGFloat(sin(a)), y: c.y - rr * CGFloat(cos(a))) }
@@ -295,16 +156,16 @@ struct DSpeedDial: View {
                 let c = CGPoint(x: size / 2, y: size / 2)
                 if hypot(v.location.x - c.x, v.location.y - c.y) > 6 { go(DialGeometry.nearest(n, DialGeometry.angle(c, v.location))) }
             }.onEnded { _ in dragged = false })
-            .onTapGesture { if !dragged { pick(choices[(at + 1) % n]) } }
+            .onTapGesture { if !dragged { pick(choices[(at + 1) % n].value) } }
             .focusable().onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow]) { k in go(at + (k.key == .rightArrow || k.key == .upArrow ? 1 : -1)); return .handled }
             .accessibilityElement().accessibilityLabel(Tr.t("Speed")).accessibilityValue(Tr.t(choices[safe: at]?.label ?? ""))
             .accessibilityAdjustableAction { d in go(at + (d == .increment ? 1 : -1)) }
             .accessibilityIdentifier("data.pick.speed.dial")
             VStack(alignment: .leading, spacing: 2) {
-                Text(Tr.t(choices[safe: at]?.label ?? "")).dmono(14, bold: true).foregroundStyle(BackplaneDesign.accent)
-                if let c = choices[safe: at], !c.cost.isEmpty { Text(Tr.t(c.cost)).dmono(11).foregroundStyle(BackplaneDesign.faint) }
+                Text(Tr.t("Speed")).dui(12).foregroundStyle(BackplaneDesign.dim)
+                Text(Tr.t(choices[safe: at]?.label ?? "")).dui(14, weight: .semibold).foregroundStyle(BackplaneDesign.accentText)
+                if let c = choices[safe: at], !c.cost.isEmpty { Text(Tr.t(c.cost)).dui(11).foregroundStyle(BackplaneDesign.faint) }
             }
-            Spacer(minLength: 0)
         }
     }
 }

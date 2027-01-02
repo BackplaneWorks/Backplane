@@ -2662,6 +2662,26 @@ final class DataClient {
         let r: DThreadOpt = try await call("thread.model", ["thread": id, "provider": provider, "model": model])
         if let t = r.thread { upsert(t) }
     }
+    /// The full picker's answer: every agent with its models, what is in force and the stars (ModelDeck.swift). Asking changes nothing.
+    func modelDeck(thread: String?, _ choice: DNewThreadChoice = DNewThreadChoice()) async throws -> ModelDeck {
+        struct Reply: Decodable { var picker: ModelDeck }
+        var p = choice.params; if let thread { p["thread"] = thread }
+        return (try await call("thread.picker", p) as Reply).picker
+    }
+    /// The picker's Set: agent, model, effort, speed and approvals in one request. An older hub takes the agent and its model in one, and then the rest.
+    func setModel(_ id: String, _ deck: ModelDeck, _ to: DeckPick) async throws {
+        let steps = deck.steps(to)
+        if !steps.isEmpty, has("modelSet") {
+            var p: [String: Any] = deck.request(to); p["thread"] = id
+            let r: DThreadOpt = try await call("thread.model", p)
+            if let t = r.thread { upsert(t) }
+        } else {
+            for s in steps {
+                if s.action == "switch" { try await switchModel(id, provider: to.provider, model: s.value) } else { try await pick(id, action: s.action, value: s.value) }
+            }
+        }
+        if to.provider == deck.now.provider, to.account != deck.now.account { try await pick(id, action: "account", value: to.account) }
+    }
     // MARK: favorite models
     /// Whose models a thread runs on: this hub's, or the linked machine's it lives on (`<link>~<id>`).
     private func modelsPlace(_ id: String) -> String { usingKey + "|" + (id.contains("~") ? String(id.prefix { $0 != "~" }) : "") }

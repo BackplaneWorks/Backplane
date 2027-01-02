@@ -1,0 +1,930 @@
+{
+ "about": "The full model picker on a phone: what the hub's answer lists, what a draft comes to and what Set asks for. Read by the iOS, Android and web tests (ModelDeck.swift, ModelDeck.kt, web/src/model-deck.ts), so the three behave the same.",
+ "pickers": {
+  "now": {
+   "chip": "x",
+   "sections": [
+    {
+     "title": "Model",
+     "action": "model",
+     "choices": [
+      {
+       "label": "default",
+       "value": "",
+       "on": false,
+       "ok": true,
+       "why": "",
+       "note": "Claude Code's own default"
+      },
+      {
+       "label": "Opus 5.5 · claude-opus-5-5",
+       "value": "opus",
+       "on": true,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "Haiku 4.5 · claude-haiku-4-5",
+       "value": "haiku",
+       "on": false,
+       "ok": true,
+       "why": ""
+      }
+     ]
+    },
+    {
+     "title": "Effort",
+     "action": "effort",
+     "choices": [
+      {
+       "label": "auto",
+       "value": "",
+       "on": false,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "low",
+       "value": "low",
+       "on": false,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "high",
+       "value": "high",
+       "on": true,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "max",
+       "value": "max",
+       "on": false,
+       "ok": true,
+       "why": ""
+      }
+     ]
+    },
+    {
+     "title": "Speed",
+     "action": "speed",
+     "dial": true,
+     "choices": [
+      {
+       "label": "Normal",
+       "value": "",
+       "on": false,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "Fast",
+       "value": "fast",
+       "on": true,
+       "cost": "×2 cost",
+       "ok": true,
+       "why": ""
+      }
+     ]
+    },
+    {
+     "title": "Account",
+     "action": "account",
+     "choices": [
+      {
+       "label": "Default (CLI login)",
+       "value": "",
+       "on": true,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "Work",
+       "value": "w\u001f2",
+       "on": false,
+       "ok": true,
+       "why": ""
+      }
+     ]
+    },
+    {
+     "title": "Provider",
+     "action": "provider",
+     "choices": [
+      {
+       "label": "claude",
+       "value": "claude",
+       "on": true,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "grok",
+       "value": "grok",
+       "on": false,
+       "ok": false,
+       "why": "not installed"
+      },
+      {
+       "label": "codex",
+       "value": "codex",
+       "on": false,
+       "ok": true,
+       "why": ""
+      }
+     ]
+    },
+    {
+     "title": "Permissions",
+     "action": "runtime",
+     "choices": [
+      {
+       "label": "Full access",
+       "value": "full-access",
+       "on": true,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "Ask",
+       "value": "approval-required",
+       "on": false,
+       "ok": true,
+       "why": ""
+      }
+     ]
+    }
+   ],
+   "agents": {
+    "claude": {
+     "ok": true,
+     "why": "",
+     "update": null,
+     "efforts": [
+      {
+       "label": "auto",
+       "value": "",
+       "on": true
+      },
+      {
+       "label": "low",
+       "value": "low",
+       "on": false
+      },
+      {
+       "label": "high",
+       "value": "high",
+       "on": false
+      },
+      {
+       "label": "max",
+       "value": "max",
+       "on": false
+      }
+     ],
+     "speeds": [],
+     "models": [
+      {
+       "label": "default",
+       "value": "",
+       "on": true,
+       "note": "Claude Code's own default"
+      },
+      {
+       "label": "opus",
+       "value": "opus",
+       "on": false,
+       "note": "Opus 5.5 · claude-opus-5-5",
+       "speeds": [
+        {
+         "label": "Normal",
+         "value": "",
+         "on": true
+        },
+        {
+         "label": "Fast",
+         "value": "fast",
+         "on": false,
+         "cost": "×2 cost"
+        }
+       ]
+      },
+      {
+       "label": "haiku",
+       "value": "haiku",
+       "on": false,
+       "note": "Haiku 4.5 · claude-haiku-4-5",
+       "efforts": []
+      }
+     ]
+    },
+    "codex": {
+     "ok": true,
+     "why": "",
+     "update": null,
+     "efforts": [
+      {
+       "label": "auto",
+       "value": "",
+       "on": true
+      },
+      {
+       "label": "medium",
+       "value": "medium",
+       "on": false
+      },
+      {
+       "label": "high",
+       "value": "high",
+       "on": false,
+       "note": "Thinks longer"
+      }
+     ],
+     "speeds": [],
+     "models": [
+      {
+       "label": "default",
+       "value": "",
+       "on": true,
+       "note": ""
+      },
+      {
+       "label": "gpt-6.1-sol",
+       "value": "gpt-6.1-sol",
+       "on": false,
+       "note": "GPT-6.1-Sol",
+       "efforts": [
+        "",
+        "medium",
+        "high",
+        "ultra"
+       ]
+      },
+      {
+       "label": "gpt-mini",
+       "value": "gpt-mini",
+       "on": false,
+       "note": "",
+       "ok": false,
+       "why": "not allowed here"
+      }
+     ]
+    },
+    "grok": {
+     "ok": false,
+     "why": "not installed on this machine",
+     "update": null,
+     "efforts": [],
+     "speeds": [],
+     "models": []
+    }
+   },
+   "favorites": [
+    {
+     "key": "codex/gpt-6.1-sol",
+     "provider": "codex",
+     "model": "gpt-6.1-sol",
+     "label": "gpt-6.1-sol",
+     "note": "GPT-6.1-Sol",
+     "on": false,
+     "ok": true,
+     "why": ""
+    },
+    {
+     "key": "grok/grok-4.5",
+     "provider": "grok",
+     "model": "grok-4.5",
+     "label": "grok-4.5",
+     "note": "",
+     "on": false,
+     "ok": false,
+     "why": "not installed on this machine"
+    }
+   ]
+  },
+  "old": {
+   "chip": "x",
+   "sections": [
+    {
+     "title": "Model",
+     "action": "model",
+     "choices": [
+      {
+       "label": "default",
+       "value": "",
+       "on": false,
+       "ok": true,
+       "why": "",
+       "note": "Claude Code's own default"
+      },
+      {
+       "label": "Opus 5.5 · claude-opus-5-5",
+       "value": "opus",
+       "on": true,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "Haiku 4.5 · claude-haiku-4-5",
+       "value": "haiku",
+       "on": false,
+       "ok": true,
+       "why": ""
+      }
+     ]
+    },
+    {
+     "title": "Effort",
+     "action": "effort",
+     "choices": [
+      {
+       "label": "auto",
+       "value": "",
+       "on": false,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "low",
+       "value": "low",
+       "on": false,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "high",
+       "value": "high",
+       "on": true,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "max",
+       "value": "max",
+       "on": false,
+       "ok": true,
+       "why": ""
+      }
+     ]
+    },
+    {
+     "title": "Speed",
+     "action": "speed",
+     "dial": true,
+     "choices": [
+      {
+       "label": "Normal",
+       "value": "",
+       "on": false,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "Fast",
+       "value": "fast",
+       "on": true,
+       "cost": "×2 cost",
+       "ok": true,
+       "why": ""
+      }
+     ]
+    },
+    {
+     "title": "Account",
+     "action": "account",
+     "choices": [
+      {
+       "label": "Default (CLI login)",
+       "value": "",
+       "on": true,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "Work",
+       "value": "w\u001f2",
+       "on": false,
+       "ok": true,
+       "why": ""
+      }
+     ]
+    },
+    {
+     "title": "Provider",
+     "action": "provider",
+     "choices": [
+      {
+       "label": "claude",
+       "value": "claude",
+       "on": true,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "grok",
+       "value": "grok",
+       "on": false,
+       "ok": false,
+       "why": "not installed"
+      },
+      {
+       "label": "codex",
+       "value": "codex",
+       "on": false,
+       "ok": true,
+       "why": ""
+      }
+     ]
+    },
+    {
+     "title": "Permissions",
+     "action": "runtime",
+     "choices": [
+      {
+       "label": "Full access",
+       "value": "full-access",
+       "on": true,
+       "ok": true,
+       "why": ""
+      },
+      {
+       "label": "Ask",
+       "value": "approval-required",
+       "on": false,
+       "ok": true,
+       "why": ""
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "decks": [
+  {
+   "picker": "now",
+   "now": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "speed": "fast",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "agents": [
+    [
+     "claude",
+     true,
+     "",
+     true
+    ],
+    [
+     "codex",
+     true,
+     "",
+     true
+    ],
+    [
+     "grok",
+     false,
+     "not installed on this machine",
+     true
+    ]
+   ],
+   "models": [
+    [
+     "claude",
+     "",
+     "",
+     "Claude Code's own default",
+     true,
+     [
+      "",
+      "low",
+      "high",
+      "max"
+     ],
+     []
+    ],
+    [
+     "claude",
+     "opus",
+     "Opus 5.5",
+     "claude-opus-5-5",
+     true,
+     [
+      "",
+      "low",
+      "high",
+      "max"
+     ],
+     [
+      "",
+      "fast"
+     ]
+    ],
+    [
+     "claude",
+     "haiku",
+     "Haiku 4.5",
+     "claude-haiku-4-5",
+     true,
+     [],
+     []
+    ],
+    [
+     "codex",
+     "",
+     "",
+     "",
+     true,
+     [
+      "",
+      "medium",
+      "high"
+     ],
+     []
+    ],
+    [
+     "codex",
+     "gpt-6.1-sol",
+     "GPT-6.1-Sol",
+     "gpt-6.1-sol",
+     true,
+     [
+      "",
+      "medium",
+      "high",
+      "ultra"
+     ],
+     []
+    ],
+    [
+     "codex",
+     "gpt-mini",
+     "gpt-mini",
+     "",
+     false,
+     [
+      "",
+      "medium",
+      "high"
+     ],
+     []
+    ]
+   ],
+   "stars": [
+    "codex/gpt-6.1-sol",
+    "grok/grok-4.5"
+   ]
+  },
+  {
+   "picker": "old",
+   "now": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "speed": "fast",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "agents": [
+    [
+     "claude",
+     true,
+     "",
+     true
+    ],
+    [
+     "codex",
+     true,
+     "",
+     false
+    ],
+    [
+     "grok",
+     false,
+     "not installed",
+     true
+    ]
+   ],
+   "models": [
+    [
+     "claude",
+     "",
+     "",
+     "Claude Code's own default",
+     true,
+     [
+      "",
+      "low",
+      "high",
+      "max"
+     ],
+     []
+    ],
+    [
+     "claude",
+     "opus",
+     "Opus 5.5",
+     "claude-opus-5-5",
+     true,
+     [
+      "",
+      "low",
+      "high",
+      "max"
+     ],
+     [
+      "",
+      "fast"
+     ]
+    ],
+    [
+     "claude",
+     "haiku",
+     "Haiku 4.5",
+     "claude-haiku-4-5",
+     true,
+     [
+      "",
+      "low",
+      "high",
+      "max"
+     ],
+     []
+    ]
+   ],
+   "stars": null
+  }
+ ],
+ "drafts": [
+  {
+   "name": "nothing chosen",
+   "draft": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "speed": "fast",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "settled": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "speed": "fast",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "changed": false,
+   "steps": []
+  },
+  {
+   "name": "another agent's model keeps the effort it takes and drops the speed it has not",
+   "draft": {
+    "provider": "codex",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "speed": "fast",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "settled": {
+    "provider": "codex",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "speed": "",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "changed": true,
+   "request": {
+    "provider": "codex",
+    "model": "gpt-6.1-sol",
+    "effort": "high",
+    "speed": ""
+   },
+   "steps": [
+    [
+     "switch",
+     "gpt-6.1-sol"
+    ],
+    [
+     "effort",
+     "high"
+    ],
+    [
+     "speed",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "an effort the new model does not take is its own",
+   "draft": {
+    "provider": "codex",
+    "model": "",
+    "effort": "max",
+    "speed": "fast",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "settled": {
+    "provider": "codex",
+    "model": "",
+    "effort": "",
+    "speed": "",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "changed": true,
+   "request": {
+    "provider": "codex",
+    "model": "",
+    "effort": "",
+    "speed": ""
+   },
+   "steps": [
+    [
+     "switch",
+     ""
+    ],
+    [
+     "effort",
+     ""
+    ],
+    [
+     "speed",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "a model with no effort",
+   "draft": {
+    "provider": "claude",
+    "model": "haiku",
+    "effort": "high",
+    "speed": "fast",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "settled": {
+    "provider": "claude",
+    "model": "haiku",
+    "effort": "",
+    "speed": "",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "changed": true,
+   "request": {
+    "provider": "claude",
+    "model": "haiku",
+    "effort": "",
+    "speed": ""
+   },
+   "steps": [
+    [
+     "switch",
+     "haiku"
+    ],
+    [
+     "effort",
+     ""
+    ],
+    [
+     "speed",
+     ""
+    ]
+   ]
+  },
+  {
+   "name": "only the effort",
+   "draft": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "max",
+    "speed": "fast",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "settled": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "max",
+    "speed": "fast",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "changed": true,
+   "request": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "max",
+    "speed": "fast"
+   },
+   "steps": [
+    [
+     "effort",
+     "max"
+    ]
+   ]
+  },
+  {
+   "name": "only the approvals",
+   "draft": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "speed": "fast",
+    "runtime": "approval-required",
+    "account": ""
+   },
+   "settled": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "speed": "fast",
+    "runtime": "approval-required",
+    "account": ""
+   },
+   "changed": true,
+   "request": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "speed": "fast",
+    "runtime": "approval-required"
+   },
+   "steps": [
+    [
+     "runtime",
+     "approval-required"
+    ]
+   ]
+  },
+  {
+   "name": "only the account: no request for a model",
+   "draft": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "speed": "fast",
+    "runtime": "full-access",
+    "account": "w\u001f2"
+   },
+   "settled": {
+    "provider": "claude",
+    "model": "opus",
+    "effort": "high",
+    "speed": "fast",
+    "runtime": "full-access",
+    "account": "w\u001f2"
+   },
+   "changed": true,
+   "steps": []
+  },
+  {
+   "name": "the account stays with its agent",
+   "draft": {
+    "provider": "codex",
+    "model": "",
+    "effort": "",
+    "speed": "",
+    "runtime": "full-access",
+    "account": "w\u001f2"
+   },
+   "settled": {
+    "provider": "codex",
+    "model": "",
+    "effort": "",
+    "speed": "",
+    "runtime": "full-access",
+    "account": ""
+   },
+   "changed": true,
+   "request": {
+    "provider": "codex",
+    "model": "",
+    "effort": "",
+    "speed": ""
+   },
+   "steps": [
+    [
+     "switch",
+     ""
+    ],
+    [
+     "effort",
+     ""
+    ],
+    [
+     "speed",
+     ""
+    ]
+   ]
+  }
+ ]
+}

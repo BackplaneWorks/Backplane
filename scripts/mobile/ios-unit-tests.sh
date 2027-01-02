@@ -124,6 +124,7 @@ run thread-scroll-logic ThreadScrollLogicTests.swift "$ROOT/mobile/ios/Backplane
 run duo-layout DuoLayoutTests.swift "" DuoLayout.swift DuoSplit.swift
 run composer-shape ComposerShapeTests.swift "" ComposerShape.swift
 run favorite-models FavoriteModelsTests.swift "$ROOT/test/mobile/favorite_models_cases.json" FavoriteModels.swift
+run model-deck ModelDeckTests.swift "$ROOT/test/mobile/model_deck_cases.json" ModelDeck.swift
 run duo-split DuoSplitTests.swift "" DuoSplit.swift
 run box-select BoxSelectTests.swift "" BoxSelect.swift
 run connect-lifecycle ConnectLifecycleTests.swift "" ConnectLifecycle.swift

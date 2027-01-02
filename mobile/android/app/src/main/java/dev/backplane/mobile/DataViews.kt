@@ -3194,6 +3194,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     var chip by remember { mutableStateOf("") }
     var approval by remember { mutableStateOf("") } // the approval level it starts with, the hub's word
     var picking by remember { mutableStateOf(false) }
+    var pickAt by remember { mutableStateOf("") } // the picker's page to open on: the approvals', from their own line
     // a thread can start with pictures, as a reply carries them: the same Attach and Draw as a thread's composer, sent with the first message
     val pending = remember { mutableStateListOf<ByteArray>().apply { addAll(DataClient.waitPictures(box)) } }
     LaunchedEffect(DataClient.conn) { err = BoxDraft.still(err, Msg.android_offline_cap, DataClient.conn == DataClient.Conn.ONLINE) }
@@ -3218,7 +3219,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
     } else chosen?.takeIf { owner!!.newOn.size > 1 || owner.mark != null }?.line ?: ""   // "New thread on desktop", "Wait for desktop"
     if (pickRun && owner != null) ActionSheet(title, owner.newOn, { it.label }, { it.displayLabel }, { pickRun = false }) { target = it.value }
     LaunchedEffect(choice) { if (DataClient.has("picker")) runCatching { DataClient.picker(null, choice) }.onSuccess { chip = it.chip; approval = it.approval } }
-    if (picking) PickerSheet(null, choice, { choice = it }) { picking = false }
+    if (picking) PickerSheet(null, choice, { choice = it }, pickAt) { picking = false; pickAt = "" }
     val chrome = CompactChrome.of(androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp, WindowInsets.isImeVisible)
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val pendingVideos = remember { mutableStateListOf<android.net.Uri>() }
@@ -3293,7 +3294,7 @@ private fun NewThreadScreen(project: String, back: () -> Unit, created: (String)
                     PhotoToolsButtons(photoTools)
                     startOrEdit(Modifier)
                 }
-                if (approval.isNotEmpty()) DMono(Msg.native_thread_permissions_current(Tr.t(approval)), dfaint, 11, Modifier.testTag("new.approval").clickable { picking = true })
+                if (approval.isNotEmpty()) DMono(Msg.native_thread_permissions_current(Tr.t(approval)), dfaint, 11, Modifier.testTag("new.approval").clickable { pickAt = DECK_MORE; picking = true })
             }
         }
     }

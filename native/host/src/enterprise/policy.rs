@@ -2376,6 +2376,10 @@ impl PolicyState {
             }
             "thread.modes" => {
                 let model = params["model"].as_str().unwrap_or("");
+                let eff = params["effort"].as_str().unwrap_or("");
+                if !eff.is_empty() {
+                    self.check_effort(eff)?;
+                }
                 if !model.is_empty() {
                     if let PolicyState::Active(p) = self {
                         if let Some(ref allow) = p.effective.constraints.allowed_models {
