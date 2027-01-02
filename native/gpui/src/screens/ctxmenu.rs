@@ -488,7 +488,8 @@ pub fn render(cx: &mut Context<Backplane>, window: &Window, light: bool, m: &Men
             .on_click(cx.listener(move |this, _, window, cx| this.ctx_click(i, window, cx))));
     }
     div().absolute().inset_0()
-        .child(div().id("ctx-backdrop").absolute().inset_0()
+        // the whole window behind the menu is out of reach, the wheel too: what was clicked must not scroll away under its open menu
+        .child(div().id("ctx-backdrop").absolute().inset_0().occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.ctx_close(cx); }))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| { cx.stop_propagation(); this.ctx_close(cx); })))
         // at the pointer, flipped above or to its left when it would go past the window's edge (a right click near the bottom: a field's menu)

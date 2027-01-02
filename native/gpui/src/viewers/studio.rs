@@ -1110,7 +1110,8 @@ impl Backplane {
         self.screens.studio.clear(&self.tx);
     }
     pub(crate) fn studio_leave_editor(&mut self, cx: &mut Context<Self>) {
-        if self.kicad_for(&self.data["thread"], cx).is_some() {
+        // Backplane-eCAD stays with its documents, out of sight, and is there again on the way back (`kicad_for`)
+        if self.kicad_for(&self.data["thread"], cx).is_some_and(|p| !p.read(cx).is_native()) {
             self.kicad_view(cx);
         }
     }

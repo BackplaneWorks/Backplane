@@ -30,10 +30,16 @@ pub struct Insets { pub l: i32, pub t: i32, pub r: i32, pub b: i32 }
 impl Insets {
     /// Believable: the canvas inside its frame, and no side wider than a panel can be (a frame caught between two layouts says anything).
     pub fn sane(&self) -> bool { [self.l, self.t, self.r, self.b].iter().all(|v| (0..=1600).contains(v)) }
+
+    /// X11 sees the canvas, but the frame draws the notice itself. A strip above
+    /// the canvas wider than a thin scaled border can be a native warning.
+    /// Keep the full width too: the text and dismiss button can span both side panels.
+    pub fn crop(self) -> Self {
+        if self.t > 4 { Self::default() } else { self }
+    }
 }
-/// The canvas fit (Backplane's own editor interface, screens/shell.rs): while it is on, a frame is placed larger than its container by these
-/// insets and moved up and left by them, so exactly its canvas fills the pane and KiCad's own panels lie outside it, clipped. None: off,
-/// every frame fills the container as it always did.
+/// The canvas fit (screens/shell.rs) moves KiCad's panels outside the pane unless
+/// its native notice area needs the whole frame. None disables fitting altogether.
 static FIT: std::sync::Mutex<Option<std::collections::HashMap<u64, Insets>>> = std::sync::Mutex::new(None);
 /// Turn the canvas fit on or off; true when that changed something (the frame is then placed again).
 pub fn fit_switch(on: bool) -> bool {
@@ -41,7 +47,7 @@ pub fn fit_switch(on: bool) -> bool {
     if on == f.is_some() { return false }
     *f = on.then(Default::default); true
 }
-/// Frame `k`'s insets as measured; true when they differ from those in use.
+/// Frame `k`'s applied crop; true when they differ from those in use.
 pub fn fit_set(k: u64, i: Insets) -> bool {
     let mut f = FIT.lock().unwrap_or_else(|e| e.into_inner());
     let Some(m) = f.as_mut() else { return false };
@@ -3770,6 +3776,14 @@ mod tests {
         let i = Insets { l: 306, t: 1, r: 234, b: 38 };
         assert!(i.sane() && fit_set(7, i) && !fit_set(7, i));
         assert_eq!(fitted_at(7, (0, 0), (800, 600)), (-306, -1, 1340, 639));
+        for t in [24, 40, 96] {
+            let notice = Insets { t, ..i };
+            assert!(fit_set(7, notice.crop()));
+            assert_eq!(fitted_at(7, (3, 4), (800, 600)), (3, 4, 800, 600), "the full native warning fits");
+            assert!(!fit_set(7, Insets { l: 1, ..notice }.crop()), "side panel changes keep the same frame");
+            assert!(fit_set(7, i.crop()));
+            assert_eq!(fitted_at(7, (0, 0), (800, 600)), (-306, -1, 1340, 639), "dismissal restores the canvas fit");
+        }
         assert_eq!(fitted_at(8, (0, 0), (800, 600)), (0, 0, 800, 600), "another frame is measured by itself");
         assert!(!Insets { l: -4, ..i }.sane() && !Insets { r: 4000, ..i }.sane());
         assert!(fit_switch(false)); assert!(!fit_set(7, i), "off: nothing is kept");

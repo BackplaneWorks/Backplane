@@ -11,10 +11,13 @@ sed '/^for entry in /,$d' "$HERE/scripts/winvm/winvm-watch.sh" > "$T/functions"
 sed -n '/^for entry in /,$p' "$HERE/scripts/winvm/winvm-watch.sh" > "$T/loop"
 export WINVM_STATE=$T/state WINVM_RG=test-rg
 . "$T/functions"
+release_job() { [[ ${RELEASE:-1} == 0 ]] && echo 77; return "${RELEASE:-1}"; }
 held() { [[ ${HELD:-} == "$1" ]]; }
 az() {
   case "$*" in
-    *get-instance-view*) echo PowerState/running ;;
+    *get-instance-view*) echo "PowerState/${POWER:-running}" ;;
+    "vm start "*) printf '%s\n' "$*" >> "$T/starts" ;;
+    *"network nsg rule show"*) return 1 ;;
     *run-command*)
       if [[ $* == *hold-until* ]]; then printf '%s\n' "$*" >> "$T/holds"; echo kept
       elif [[ $STATUS == unavailable ]]; then return 1
@@ -67,4 +70,20 @@ HELD=
 dry=1
 run_case 'desktop dry run never deallocates' keep
 [[ ! -f $T/deallocations ]] || { echo 'FAIL dry-run mutation'; exit 1; }
+dry=
+winbuild_case() { # NAME RELEASE POWER EXPECTED: what the watcher does with bp-winbuild, its locks free for five hours
+  rm -f "$T/deallocations" "$T/starts"; mkdir -p "$WINVM_STATE"; date -d "${5:-5 hours ago}" +%s > "$WINVM_STATE/bp-winbuild.free-since"
+  RELEASE=$2 POWER=$3; . "$T/loop" > "$T/output"; RELEASE=1 POWER=running
+  local did=nothing
+  [[ ! -f $T/starts ]] || did=start
+  if [[ -f $T/deallocations ]] && grep -q -- '-n bp-winbuild ' "$T/deallocations"; then did=stop; fi
+  [[ $did == "$4" ]] || { cat "$T/output"; echo "FAIL $1: $did, expected $4"; exit 1; }
+  echo "PASS $1"
+}
+winbuild_case 'a release job keeps the build VM up' 0 running nothing
+winbuild_case 'no release job: the free build VM stops' 1 running stop
+winbuild_case 'a waiting release job starts the build VM' 0 deallocated start
+winbuild_case 'nothing waits: the build VM stays off' 1 deallocated nothing
+winbuild_case 'GitHub unknown: an hour free is left running' 2 running nothing '1 hour ago'
+winbuild_case 'GitHub unknown: not for ever' 2 running stop
 echo 'PASS desktop watcher proofs (Azure and locks simulated)'

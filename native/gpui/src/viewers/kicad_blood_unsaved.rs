@@ -153,10 +153,15 @@ fn ask(kind: &'static str, body: &[u8], limit: Duration) -> Result<Vec<u8>, Stri
         let _ = tx.send(reply);
     });
     let reply = rx.recv_timeout(limit).map_err(|_| crate::i18n::trs("The KiCad editor does not answer."))??;
-    // ApiResponse: status = 2 (error_message = 2), message = 3 (Any: value = 2)
-    match part(&reply, 2).and_then(|s| part(s, 2)).filter(|w| !w.is_empty()) {
+    answer(&reply)
+}
+/// ApiResponse: status = 2 (code = 1, error_message = 2), message = 3 (Any: value = 2). A save that is made can say what the
+/// file's format does not hold: words beside AS_OK (1) are no failure.
+fn answer(reply: &[u8]) -> Result<Vec<u8>, String> {
+    let status = part(reply, 2).unwrap_or_default();
+    match part(status, 2).filter(|w| !w.is_empty() && !status.starts_with(&[8, 1])) {
         Some(why) => Err(String::from_utf8_lossy(why).into_owned()),
-        None => Ok(part(&reply, 3).and_then(|any| part(any, 2)).unwrap_or_default().to_vec()),
+        None => Ok(part(reply, 3).and_then(|any| part(any, 2)).unwrap_or_default().to_vec()),
     }
 }
 
@@ -214,6 +219,19 @@ fn part(mut b: &[u8], number: u64) -> Option<&[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn words_beside_ok_are_no_failure() {
+        let reply = |code: u8, why: &str| {
+            let mut status = vec![8, code];
+            status.extend(field(2, why.as_bytes()));
+            let mut all = field(2, &status);
+            all.extend(field(3, &field(2, b"body")));
+            all
+        };
+        assert_eq!(answer(&reply(1, "The file does not have 'Do not place' for R1.")), Ok(b"body".to_vec()));
+        assert_eq!(answer(&reply(1, "")), Ok(b"body".to_vec()));
+        assert_eq!(answer(&reply(7, "the board is busy")), Err("the board is busy".into()));
+    }
     #[test]
     fn a_changed_sheet_is_found_in_the_engines_list() {
         let list = |s: &str| listed(&field(1, s.as_bytes()));

@@ -219,7 +219,7 @@ static bool write_glb(const Model& all, const std::vector<Placed>& placed, const
 // A distinct solid: as read (no healing yet), the colours its faces carry in the STEP (by face), then healed, with those colours moved
 // onto the healed faces, then meshed.
 struct Solid {
-  TopoDS_Shape raw; std::vector<TopoDS_Shape> healed; TDF_Label label; size_t faces = 0; bool fine = false, inside_out = false; std::vector<Bnd_Box> near;
+  TopoDS_Shape raw; std::vector<TopoDS_Shape> healed; TDF_Label label; size_t faces = 0; bool fine = false, inside_out = false; std::vector<Bnd_Box> nearby;
   std::vector<TopoDS_Shape> chunks; double size = 0; std::atomic<size_t> left{0};  // a big solid's faces in runs (split), its size
   std::unordered_map<const void*, Colour> raw_colour, colour;  // by face TShape
 };
@@ -312,16 +312,16 @@ static double volume(const std::vector<TopoDS_Shape>& in) {
 struct Limits { double sag = 0, least = 0; };
 struct Seen {
   Limits all, close; double linear = 0, angular = 0;  // what is not near is meshed as at rest
-  std::vector<Bnd_Box> near;                          // the --fine box in the solid's own axes, once a place of it that is zoomed in on
+  std::vector<Bnd_Box> nearby;                        // the --fine box in the solid's own axes, once a place of it that is zoomed in on
   // By its geometry alone: an edge between two runs of a solid is asked about in each, and must get the same points.
-  bool far(const TopoDS_Shape& s) const {
-    if (near.empty()) return true;
+  bool is_far(const TopoDS_Shape& s) const {
+    if (nearby.empty()) return true;
     Bnd_Box b; try { BRepBndLib::Add(s, b, Standard_False); } catch (Standard_Failure const&) { return false; }
     if (b.IsVoid()) return false;
-    for (auto& n : near) if (!n.IsOut(b)) return false;
+    for (auto& n : nearby) if (!n.IsOut(b)) return false;
     return true;
   }
-  const Limits& at(const TopoDS_Shape& s, IMeshTools_Parameters& p) const { if (!far(s)) return close; p.Deflection = linear; p.Angle = angular; return all; }
+  const Limits& at(const TopoDS_Shape& s, IMeshTools_Parameters& p) const { if (!is_far(s)) return close; p.Deflection = linear; p.Angle = angular; return all; }
 };
 static const double SAG = 1.0 / 10000, LEAST = 1.0 / 3000, WIDEST = 0.7;
 static double angle_at(double radius, double angle, double sag) { return radius > 0 ? std::max(angle, std::min(WIDEST, std::sqrt(8 * sag / radius))) : angle; }
@@ -531,7 +531,7 @@ int main(int argc, char** argv) {
       if (!bb.IsVoid()) { double x0, y0, z0, x1, y1, z1; bb.Get(x0, y0, z0, x1, y1, z1);
         if (x1 >= fine_box[0] && x0 <= fine_box[3] && y1 >= fine_box[1] && y0 <= fine_box[4] && z1 >= fine_box[2] && z0 <= fine_box[5]) {
           solids[ix].fine = true;
-          Bnd_Box seen; seen.Update(fine_box[0], fine_box[1], fine_box[2], fine_box[3], fine_box[4], fine_box[5]); solids[ix].near.push_back(seen.Transformed(n.Location.Transformation().Inverted())); } }
+          Bnd_Box seen; seen.Update(fine_box[0], fine_box[1], fine_box[2], fine_box[3], fine_box[4], fine_box[5]); solids[ix].nearby.push_back(seen.Transformed(n.Location.Transformation().Inverted())); } }
     }
   }
   if (leaves.empty()) { say("no surfaces in %s", in.c_str()); return 1; }
@@ -586,7 +586,7 @@ int main(int argc, char** argv) {
           raw = c.Shape();
         }
         TopoDS_Shape h = heal(raw, *of, now, params, ops);
-        mesh(h, sp, s.size, Seen{lim, close, linear, angular, s.near});
+        mesh(h, sp, s.size, Seen{lim, close, linear, angular, s.nearby});
         return h;
       };
       TopoDS_Shape h;
