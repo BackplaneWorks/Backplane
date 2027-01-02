@@ -248,6 +248,7 @@ try {
     for (const op of ['teams.overview', 'orders.list', 'home.get', 'libraries.get']) {
       const again = await rpc(cliA, { op });
       assert.equal(again.state, 'signed_out', op);
+      assert.equal(again.http, 401, op);
       assert.equal(again.data, null, op);
       assert.equal(again.op, op);
     }
