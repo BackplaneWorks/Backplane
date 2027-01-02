@@ -394,7 +394,8 @@ struct DataSwarmView: View {
             .buttonStyle(.plain)
             .accessibilityHint(Tr.k("ios.swarm.goal"))
 
-            if !typing, Swarm.canEditMembers(state, count: activeCount).add {
+            // (at the largest text the row has no room: there it is in the menu and the sheet)
+            if !typing, !dynamicTypeSize.isAccessibilitySize, Swarm.canEditMembers(state, count: activeCount).add {
                 Button { adding = true } label: {
                     Image(systemName: "person.badge.plus")
                         .font(.subheadline.weight(.medium))
