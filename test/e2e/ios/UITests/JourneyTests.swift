@@ -721,13 +721,16 @@ final class Journeys: XCTestCase {
         if d.app.frame.width >= 600 {
             // an unfolded phone: it stands at the model, clear of it, and with the keyboard up too
             func clear() -> Bool { set.frame.maxY <= chip.frame.minY + 1 && d.app.frame.contains(set.frame) && d.app.frame.contains(d.el("data.picker.cancel").frame) }
+            // measured from the picker: a Duo open on its side gives the app's frame as if it stood upright
+            func beside() -> XCUICoordinate { let c = d.el("data.picker.cancel").frame, o = d.app.coordinate(withNormalizedOffset: .zero)
+                return wide ? o.withOffset(CGVector(dx: c.midX, dy: c.minY - 70)) : o.withOffset(CGVector(dx: set.frame.maxX + 60, dy: set.frame.midY)) }
             d.step("it stands over the model it belongs to", act: {}, expect: { clear() })
-            d.step("a tap beside it puts it away", act: { d.app.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.15)).tap() }, expect: { !set.exists })
+            d.step("a tap beside it puts it away", act: { beside().tap() }, expect: { !set.exists })
             let box = d.app.textViews.firstMatch.exists ? d.app.textViews.firstMatch : d.app.textFields.firstMatch
             d.tap(box); _ = d.app.keyboards.firstMatch.waitForExistence(timeout: 4)
             guard open("Claude") else { return }
             d.note("keyboard \(d.app.keyboards.firstMatch.exists), model \(chip.frame), Set \(set.frame), window \(d.app.frame)")
-            d.step("over the keyboard as well", act: {}, expect: { clear() })
+            d.step("and with the keyboard up before", act: {}, expect: { clear() })
         }
         Thread.sleep(forTimeInterval: 1); d.shot(name + "-0-open")
         d.step("another agent's models, nothing chosen", act: { d.tap(d.el("data.deck.codex")) }, expect: { d.el("data.pick.model.codex/").isHittable && now.label == before && !set.isEnabled })

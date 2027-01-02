@@ -506,10 +506,22 @@ struct ModelPicker: ViewModifier {
     @Binding var open: Bool
     @Binding var choice: DNewThreadChoice
     let place: ModelPlace
+    @Environment(\.horizontalSizeClass) private var width
+    /// Open and, where it stands at the model, with the keyboard gone: the model moves down with it, and a popover stays where it came up.
+    @State private var shown = false
+    @State private var typing = false
     func body(content: Content) -> some View {
-        let at = open ? place.rect : .null
+        let at = shown ? place.rect : .null
         content.background(ModelPage(place: place).accessibilityHidden(true))
-            .popover(isPresented: $open, attachmentAnchor: at.isEmpty ? .point(.bottom) : .rect(.rect(at)), arrowEdge: .bottom) {
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in typing = true }
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in typing = false; if open { shown = true } }
+            .onChange(of: open) { _, on in
+                guard on, typing, width == .regular else { shown = on; return }
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                // a keyboard that does not go holds nothing up
+                Task { try? await Task.sleep(for: .seconds(0.8)); if open { shown = true } }
+            }
+            .popover(isPresented: Binding(get: { shown }, set: { shown = $0; if !$0 { open = false } }), attachmentAnchor: at.isNull ? .point(.bottom) : .rect(.rect(at)), arrowEdge: .bottom) {
                 DataPickerSheet(client: client, thread: thread, choice: $choice).frame(idealWidth: 660, idealHeight: 500)
                     .presentationCompactAdaptation(horizontal: .sheet, vertical: .sheet)
             }
