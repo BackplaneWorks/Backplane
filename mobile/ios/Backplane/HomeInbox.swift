@@ -101,13 +101,14 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
             }
             .kitList()
             .listSectionSpacing(Kit.Space.medium)
-            .contentMargins(.horizontal, current == .now ? InboxLook.side(beside) : 0, for: .scrollContent)
+            .contentMargins(.horizontal, current == .now ? InboxLook.side(beside) - clear : 0, for: .scrollContent)
             .contentMargins(.top, Kit.Space.tight, for: .scrollContent)
             .environment(\.defaultMinListRowHeight, 1)
             .environment(\.inboxTight, tight)
             .refreshable { await client.refresh() }
             .modifier(StopAsk(ending: $ending))
             .accessibilityIdentifier("data.home.panes")
+            .padding(.horizontal, clear).background(Kit.ground)
         }
         .onChange(of: current, initial: true) { _, tab in
             if beside { deck?.sidebarListsRuns = tab == .now }
@@ -118,6 +119,10 @@ struct HomeInbox<Projects: View, Crew: View, NewMenu: View, Top: View, ProjectMe
         .onGeometryChange(for: Bool.self) { $0.size.height < InboxLook.short } action: { short = $0 }
         .safeAreaInset(edge: .bottom, spacing: 0) { if !barAtSide { bar } }
     }
+
+    /// A list whose edge touches the safe area runs on under the system's bar at the side of a folded Duo, and takes its margins from the screen's edge.
+    /// So there the margin stands outside the list. Projects and Crew have margins in their rows and need only not to touch the edge.
+    private var clear: CGFloat { !barAtSide ? 0 : current == .now ? InboxLook.side(beside) : 1 }
 
     /// To the list of what runs, its head still in view.
     private func jump(_ proxy: ScrollViewProxy) {
@@ -515,7 +520,19 @@ private struct InboxNeedCard: View {
             else if !actions.isEmpty {
                 AnswerRow { ForEach(actions.prefix(1)) { action($0) } } others: { ForEach(actions.dropFirst()) { action($0) } }
             } else { Button(Tr.t("Open")) { need.open(client, door) }.buttonStyle(KitButton(kind: .tinted, wide: true)).dChromeCap() }
-            if case .row(let r, _) = need { ForEach(r.refs) { ref in if let u = URL(string: ref.url), !ref.url.isEmpty { Link(ref.label, destination: u).buttonStyle(.kitPlain).dChromeCap() } } }
+            if case .row(let r, _) = need, r.refs.contains(where: { !$0.url.isEmpty }) {
+                // Each is a whole press high; the words stand as close as the card's other parts
+                FlowRow(spacing: Kit.Space.gutter) {
+                    ForEach(r.refs) { ref in
+                        if let u = URL(string: ref.url), !ref.url.isEmpty {
+                            Link(destination: u) {
+                                Text(ref.label).font(Kit.TypeRole.detail.weight(.medium)).foregroundStyle(Kit.accent).lineLimit(1)
+                                    .frame(minWidth: Kit.touch, minHeight: Kit.touch, alignment: .leading).contentShape(Rectangle())
+                            }.dChromeCap()
+                        }
+                    }
+                }.padding(.vertical, -Kit.Space.medium)
+            }
         }
         .padding(Kit.Space.gutter).inboxCard().opacity(off ? 0.55 : 1)
         .accessibilityElement(children: .contain).accessibilityIdentifier("home.need." + need.id)
@@ -556,17 +573,43 @@ private struct InboxNeedsTail: View {
     }
 }
 
-/// Side by side where they fit; else the first as wide as the card, over the others.
+/// Side by side where every word fits; else the first as wide as the card, over the others.
 private struct AnswerRow<First: View, Others: View>: View {
     @ViewBuilder let first: () -> First
     @ViewBuilder let others: () -> Others
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: Kit.Space.small) { first(); others() }
-            VStack(spacing: Kit.Space.small) { first(); HStack(spacing: Kit.Space.small) { others() } }
+            EvenRow { first(); others() }
+            VStack(spacing: Kit.Space.small) { first(); EvenRow { others() } }
             VStack(spacing: Kit.Space.small) { first(); others() }
         }
-        .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge) // (one line on a phone at every text size, so none is under the bar)
+        .lineLimit(1).minimumScaleFactor(EvenRow.least - 0.05).dynamicTypeSize(...DynamicTypeSize.xxxLarge) // (one line on a phone at every text size, so none is under the bar)
+    }
+}
+/// Buttons of one width. It asks for room for the widest word in every one, so `ViewThatFits` does not take a row that cuts a word, as it does
+/// with an `HStack`: that one asks for the sum of the words and then shares the room evenly.
+private struct EvenRow: Layout {
+    /// How far a word may shrink before the row is given up
+    static let least: CGFloat = 0.85
+    private let gap = Kit.Space.small, sides = 2 * Kit.Space.gutter
+    private func need(_ views: Subviews) -> CGFloat {
+        let widest = views.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+        return max(Kit.touch, sides + max(0, widest - sides) * Self.least)
+    }
+    private func each(_ width: CGFloat, _ n: Int) -> CGFloat { max(0, (width - gap * CGFloat(n - 1)) / CGFloat(n)) }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let n = subviews.count, least = need(subviews) * CGFloat(n) + gap * CGFloat(n - 1)
+        let width = proposal.width.flatMap { $0.isFinite ? max($0, least) : nil } ?? least
+        let one = ProposedViewSize(width: each(width, n), height: nil)
+        return CGSize(width: width, height: subviews.map { $0.sizeThatFits(one).height }.max() ?? 0)
+    }
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let w = each(bounds.width, subviews.count)
+        for (i, v) in subviews.enumerated() {
+            v.place(at: CGPoint(x: bounds.minX + CGFloat(i) * (w + gap), y: bounds.minY), proposal: ProposedViewSize(width: w, height: bounds.height))
+        }
     }
 }
 
