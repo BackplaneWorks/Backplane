@@ -296,30 +296,46 @@ private fun CloudHubRow(hub: EnterpriseLogic.CloudHub, onConnected: () -> Unit) 
 
 @Composable
 private fun HubTeam() {
-    var expanded by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf("") }
     DLine()
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        DText(DataClient.hubName, Kit.text, 14, Modifier.weight(1f), bold = true, lines = 1)
-        KitButton(if (expanded) Msg.common_close else Msg.native_room_members, KitKey.Plain, Modifier.testTag("enterprise.team")) { expanded = !expanded }
+    DText(DataClient.hubName, Kit.text, 14, bold = true, lines = 1)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Kit.small)) {
+        val members = selected == "teams.overview"
+        KitButton(if (members) Msg.common_close else Msg.native_room_members, KitKey.Plain,
+            Modifier.weight(1f).testTag("enterprise.team")) {
+            selected = if (members) "" else "teams.overview"
+        }
+        if (Tr.has("team.tab.orders")) {
+            val orders = selected == "orders.list"
+            KitButton(if (orders) Msg.common_close else Tr.key("team.tab.orders"), KitKey.Plain,
+                Modifier.weight(1f).testTag("enterprise.orders")) {
+                selected = if (orders) "" else "orders.list"
+            }
+        }
     }
-    if (!expanded) return
-    var attempt by remember { mutableIntStateOf(0) }
-    var result by remember(attempt) { mutableStateOf<EnterpriseLogic.TeamOverview?>(null) }
-    LaunchedEffect(attempt) {
-        val reply = try {
-            DataClient.call("enterprise", org.json.JSONObject().put("op", "teams.overview"))
+    if (selected.isEmpty()) return
+    val op = selected
+    var attempt by remember(op) { mutableIntStateOf(0) }
+    var result by remember(op, attempt) { mutableStateOf<org.json.JSONObject?>(null) }
+    LaunchedEffect(op, attempt) {
+        result = try {
+            DataClient.call("enterprise", org.json.JSONObject().put("op", op))
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
             org.json.JSONObject().put("state", "error").put("message", Msg.mobile_enterprise_err_unreachable)
         }
-        result = EnterpriseLogic.teamOverview(reply)
     }
-    val team = result
-    if (team == null) {
+    val reply = result
+    if (reply == null) {
         DText(Msg.viewer_loading, Kit.dim, 13)
         return
     }
+    if (op == "orders.list") {
+        HubOrders(reply) { attempt++ }
+        return
+    }
+    val team = remember(reply) { EnterpriseLogic.teamOverview(reply) }
     if (team.organization.isNotBlank()) DText(team.organization, Kit.text, 15, bold = true)
     if (team.identity.isNotBlank()) DText(team.identity, Kit.dim, 13)
     if (team.state == "offline" || (team.state == "error" && team.fetchedAt > 0)) {
@@ -331,7 +347,7 @@ private fun HubTeam() {
     else if (team.state !in setOf("ok", "offline")) {
         DText(if (team.state == "signed_out") Msg.gpui_acct_signed_out else Msg.android_hub_refused, Kit.bad, 13)
     }
-    var limit by remember(attempt) { mutableIntStateOf(12) }
+    var limit by remember(reply) { mutableIntStateOf(12) }
     if (team.state == "ok" || team.members.isNotEmpty()) {
         DText(Msg.native_room_members + " · " + team.members.size, Kit.dim, 12)
         team.members.take(limit).forEach { (name, detail) ->
@@ -344,5 +360,38 @@ private fun HubTeam() {
     }
     if (team.canRefresh) {
         KitButton(Msg.mobile_enterprise_refresh, KitKey.Quiet, Modifier.testTag("enterprise.team.refresh")) { attempt++ }
+    }
+}
+
+@Composable
+private fun HubOrders(reply: org.json.JSONObject, refresh: () -> Unit) {
+    val state = reply.optString("state", "error")
+    val message = reply.optString("message")
+    val rows = remember(reply) { EnterpriseOrder.list(reply) }
+    if (message.isNotEmpty()) DText(message, Kit.dim, 13)
+    else if (state != "ok") {
+        DText(when (state) {
+            "offline" -> Msg.android_offline_cap
+            "signed_out" -> Msg.gpui_acct_signed_out
+            else -> Msg.android_hub_refused
+        }, Kit.dim, 13)
+    }
+    val fetched = reply.optLong("fetched_at")
+    if (fetched > 0 && state in setOf("offline", "error")) {
+        DText(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(fetched)), Kit.dim, 12)
+    }
+    if (state == "ok" && rows.isEmpty()) DText(Tr.key("team.orders.none"), Kit.dim, 13)
+    var limit by remember(reply) { mutableIntStateOf(12) }
+    rows.take(limit).forEach { row ->
+        Column(verticalArrangement = Arrangement.spacedBy(Kit.tight)) {
+            DText(row.title, Kit.text, 14, bold = true)
+            DText(if (Tr.has(row.labelKey)) Tr.key(row.labelKey) else row.fallback,
+                if (row.waiting) Kit.warn else Kit.text, 14)
+            if (row.detail.isNotBlank()) DText(row.detail, Kit.dim, 12)
+        }
+    }
+    if (limit < rows.size) KitButton(Msg.common_more, KitKey.Quiet) { limit += 12 }
+    if (state in setOf("ok", "offline", "error")) {
+        KitButton(Msg.mobile_enterprise_refresh, KitKey.Quiet, Modifier.testTag("enterprise.orders.refresh"), onClick = refresh)
     }
 }
