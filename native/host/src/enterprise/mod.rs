@@ -6,7 +6,11 @@
 //!
 //! Credentials live exclusively in `<home>/secrets/enterprise.json` (`0600` inside `0700` dir)
 //! and are NEVER returned to any client (desktop, web, or mobile) and NEVER passed on a CLI arg.
+pub mod client;
+pub mod home;
+pub mod orders;
 pub mod policy;
+pub mod teams;
 
 use crate::api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler};
 use crate::auth::Req;
@@ -979,6 +983,7 @@ impl Enterprise {
             }
         }
         remove_secrets(&self.home())?;
+        client::forget(&self.home());
         policy::clear(&self.home());
         *self.health.lock().unwrap() = CachedHealth::default();
         self.attempts.lock().unwrap().clear();
@@ -1065,6 +1070,8 @@ impl RpcHandler for EnterpriseRpc {
                         Err(e) => err(e),
                     }
                 }
+                // teams.*, orders.*, home.*: one file each, one answer shape (client.rs)
+                op if op.contains('.') => ok(client::dispatch(&ent, op, p).await),
                 other => err(format!("unknown enterprise op {other:?}")),
             }
         })
@@ -1097,6 +1104,48 @@ mod tests {
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
     use std::io::Read;
+
+    #[tokio::test]
+    async fn an_area_answers_signed_out_offline_and_reads_with_the_bearer_off_the_command_line() {
+        let h = test_hub("areas").await;
+        let ent = Enterprise::new(&h.hub);
+        assert_eq!(client::get(&ent, "/v1/x").await.state, client::State::SignedOut);
+        let (url, server) = mock_server(1, |m, route, raw| {
+            assert_eq!((m, route), ("GET", "/v1/x"));
+            assert!(raw.to_ascii_lowercase().contains("authorization: bearer old"));
+            (200, "[7]".into())
+        });
+        write_secrets(&ent.home(), &Secrets { url, token: "old".into(), ..Default::default() }).unwrap();
+        let a = client::get(&ent, "/v1/x").await;
+        server.join().unwrap();
+        assert_eq!((a.state, a.data.clone()), (client::State::Ok, json!([7])));
+        // the server is gone: the same list, said to be old
+        let b = client::get(&ent, "/v1/x").await;
+        assert_eq!((b.state, b.data, b.fetched_at), (client::State::Offline, json!([7]), a.fetched_at));
+        assert_eq!(client::dispatch(&ent, "nothing.here", &json!({})).await["state"], "error");
+    }
+
+    #[tokio::test]
+    async fn a_download_is_whole_or_not_there() {
+        let h = test_hub("files").await;
+        let ent = Enterprise::new(&h.hub);
+        let dest = ent.home().join("part.step");
+        let n = AtomicU64::new(0);
+        let (url, server) = mock_server(3, move |_, _, _| match n.fetch_add(1, Ordering::SeqCst) {
+            0 => (200, "solid".into()),
+            1 => (403, "{}".into()),
+            _ => (200, "x".repeat(100)),
+        });
+        write_secrets(&ent.home(), &Secrets { url, token: "old".into(), ..Default::default() }).unwrap();
+        let a = client::file(&ent, "/f", &dest, 50).await;
+        assert_eq!((a.state, a.data["bytes"].as_u64()), (client::State::Ok, Some(5)));
+        assert_eq!(client::file(&ent, "/f", &dest, 50).await.state, client::State::NotAllowed);
+        assert_eq!(client::file(&ent, "/f", &dest, 50).await.state, client::State::Error);
+        server.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "solid");
+        let left = std::fs::read_dir(ent.home()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")).count();
+        assert_eq!(left, 0);
+    }
 
     #[tokio::test]
     async fn late_profile_cannot_restore_or_replace_a_login() {
