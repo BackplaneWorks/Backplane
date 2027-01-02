@@ -22,6 +22,8 @@ pub struct Shell {
     pub on: bool, pub page_up: bool, pub kicad: bool,
     /// where every panel is (docking.rs), once read from this device's settings; what is there now, and its places as last drawn
     pub dock: Option<Dock>, there: BTreeSet<String>, pub plan: std::rc::Rc<Plan>, area: std::rc::Rc<std::cell::Cell<(R, (f32, f32))>>,
+    /// panels the person asked to keep open while the window is narrow (transient; never saved into `local.dock`)
+    narrow_kept: BTreeSet<String>,
     /// what the mouse has hold of, and where each tab was drawn
     held: std::rc::Rc<std::cell::RefCell<Option<Held>>>, tab_at: std::rc::Rc<std::cell::RefCell<HashMap<String, R>>>,
     /// the hub's open design panel as last seen, whether the terminal was open, the hub's active viewer kind, and which `view:*` dock tab hosts `viewer_part`
@@ -548,12 +550,12 @@ fn top_bar_fit(w: f32, menu_count: usize) -> TopFit {
     let palette_well = w >= 1060.;
     let crew = w >= 860.;
     let title = w >= 720.;
-    let fixed = 40. + 26. + 26. + 8. + if palette_well { 252. } else { 30. } + if crew { 150. } else { 0. } + 40. + if wide { 30. } else { 0. } + if title { 120. } else { 12. };
+    let fixed = 40. + 26. + 26. + 8. + if palette_well { 252. } else { 30. } + if crew { 150. } else { 0. } + 40. + if wide { 30. } else { 0. } + if title { 90. } else { 12. };
     let budget = (w - fixed).max(0.);
-    let menus = if (menu_count as f32) * 60. <= budget {
+    let menus = if (menu_count as f32) * 52. <= budget {
         menu_count
     } else {
-        (((budget - 34.).max(0.) / 60.).floor() as usize).min(menu_count.saturating_sub(1))
+        (((budget - 34.).max(0.) / 52.).floor() as usize).min(menu_count.saturating_sub(1))
     };
     TopFit { menus, title, crew, palette_well, wide }
 }
@@ -563,7 +565,7 @@ struct ToolsFit { compact: bool, compact_design: bool, design_max_w: f32, show_s
 
 /// Width-driven density for `shell-tools` (`w` in unscaled px).
 fn tools_bar_fit(w: f32, has_page: bool, page_count: usize) -> ToolsFit {
-    let compact = if has_page { w < 1120. } else { w < 580. + (page_count as f32) * 88. };
+    let compact = if has_page { w < 1120. } else { w < (540. + (page_count as f32) * 88.).min(1180.) };
     let compact_design = w < 480.;
     let design_max_w = if !compact { 260. } else if w >= 600. { 150. } else { 90. };
     let show_seps = w >= 500.;
@@ -801,8 +803,10 @@ pub fn tools(app: &mut Backplane, has_page: bool, cx: &mut Context<Backplane>) -
     let lbl = |s: &'static str| if fit.compact { "" } else { s };
     let mut row = crate::ui::over_window(div().id("shell-tools").occlude(), cx).flex_none().h(l.h(38.)).w_full().px(px(if fit.compact { 4. } else { 8. })).flex().items_center().gap(px(if fit.compact { 3. } else { 6. })).overflow_hidden().bg(l.tools()).border_t_1().border_color(mix(l.c("rule"), l.shade("panel", 0.1), l.st().depth * 2.)).map(theme::heads).child(crate::art::probe("shell:tools"));
     if matches!(k.as_str(), "PCB" | "SCH") { // i18n-ok: an id or a number
+        let save_btn = button(cx, &l, "save", Some("save"), lbl("Save"), if dirty { "Not saved" } else { "Save" }, "Ctrl+S", dirty, "k:common.Control.save") // i18n-ok: drawn through trs
+            .when(dirty && fit.compact, |d| d.child(div().flex_none().size(px(6.)).rounded_full().bg(l.c("warn"))));
         row = row.child(glyph(cx, &l, "undo", "undo", "Undo", "Ctrl+Z", "k:common.Interactive.undo")).child(glyph(cx, &l, "redo", "redo", "Redo", "Ctrl+Y", "k:common.Interactive.redo")) // i18n-ok: drawn through trs
-            .child(button(cx, &l, "save", Some("save"), lbl("Save"), "Save", "Ctrl+S", dirty, "k:common.Control.save")) // i18n-ok: drawn through trs
+            .child(save_btn)
             .when(fit.show_seps, |d| d.child(sep(&l)));
     }
     row = row.child(l.key(with_rect(div().id("shell-design"), || "shell:design".into()), false).flex_shrink().min_w_0().max_w(tpx(fit.design_max_w)).overflow_hidden().h(l.h(26.)).px(px(if fit.compact_design { 6. } else { 8. })).flex().items_center().gap(px(if fit.compact_design { 4. } else { 6. })).cursor_pointer()
@@ -1161,6 +1165,7 @@ fn activate_view(app: &mut Backplane, view_kind: &str, cx: &mut Context<Backplan
 }
 /// A panel brought to the front, opened or unfolded as it needs.
 pub fn show(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
+    app.screens.shell.narrow_kept.insert(id.to_string());
     change(app, |d, p, a, s| d.show(id, p, a, s));
     if LOW.contains(&id) && id != "terminal" { tell_open(app, id, cx); } // i18n-ok: an id
     if let Some(vk) = docking::page_kind(id) { activate_view(app, vk, cx); }
@@ -1322,32 +1327,61 @@ fn secondary_view_body(app: &mut Backplane, l: &Look, vk: &str, window: &mut Win
         .into_any_element()
 }
 
-/// Transiently fold side panels that would be squeezed below readable width in narrow windows or at large text scales.
-/// Never mutates the saved dock layout; folded panels stay one click away as upright strips.
-fn narrow_fold(dock: &Dock, plan: &Plan, area: R, rule: docking::Rule, has_page: bool, is: &dyn Fn(&str) -> bool) -> Option<Plan> {
+/// Whether the available dock room is narrow enough to trigger transient folding (by window and text size, never by a dragged width).
+fn narrow_room(area: R, scale: f32, has_page: bool) -> (bool, bool) {
+    let (uw, uh) = (area.w / scale, area.h / scale);
+    (uw < if has_page { 960. } else { 680. }, has_page && uh < 680.)
+}
+
+/// Transiently fold side panels when the window/text room is too tight.
+/// Triggered only by room (`narrow_room`), never by a user-dragged width in a wide window.
+/// Never folds a panel in `protected` (person-opened or focused) or the docked page; when a protected panel stays open, folds an unprotected side panel in its place.
+/// Never mutates the saved dock layout.
+fn narrow_fold(dock: &Dock, plan: &Plan, area: R, rule: docking::Rule, has_page: bool, protected: &BTreeSet<String>, is: &dyn Fn(&str) -> bool) -> Option<Plan> {
+    let (tight_w, tight_h) = narrow_room(area, rule.scale, has_page);
+    if !tight_w && !tight_h { return None }
     let mut tmp = dock.clone();
     let mut cur = plan.clone();
     let mut changed = false;
+    let can_fold = |d: &Dock, id: &str| !protected.contains(id) && d.folds(id);
     if !has_page {
-        if cur.body("projects").is_some_and(|p| p.w < 180. * rule.scale || cur.body("thread").is_some_and(|t| t.w < 260. * rule.scale)) && tmp.folds("projects") {
+        if tight_w && can_fold(&tmp, "projects") && cur.body("projects").is_some_and(|p| p.w < 180. * rule.scale || cur.body("thread").is_some_and(|t| t.w < 260. * rule.scale)) {
             tmp.fold("projects", true);
             cur = tmp.plan(area, rule, is);
             changed = true;
         }
         return changed.then_some(cur);
     }
-    let mins: &[(&str, f32)] = &[("projects", 180.), ("layers", 160.), ("outline", 160.), ("thread", 270.), ("inspector", 160.)];
-    for &(id, min_w) in mins {
-        if cur.body(id).is_some_and(|b| b.w < min_w * rule.scale) && tmp.folds(id) {
-            tmp.fold(id, true);
+    if tight_w {
+        let mins: &[(&str, f32)] = &[("projects", 180.), ("layers", 160.), ("outline", 160.), ("inspector", 160.), ("thread", 270.)];
+        for &(id, min_w) in mins {
+            if can_fold(&tmp, id) && cur.body(id).is_some_and(|b| b.w < min_w * rule.scale) {
+                tmp.fold(id, true);
+                cur = tmp.plan(area, rule, is);
+                changed = true;
+            }
+        }
+        // If the person opened a panel while narrow and it is still squeezed, fold an unprotected side panel in its place (never the page).
+        if mins.iter().any(|&(id, min_w)| protected.contains(id) && cur.body(id).is_some_and(|b| b.w < min_w * rule.scale)) {
+            for &(id, _) in mins {
+                if can_fold(&tmp, id) && cur.body(id).is_some() {
+                    tmp.fold(id, true);
+                    cur = tmp.plan(area, rule, is);
+                    changed = true;
+                }
+            }
+        }
+    }
+    if tight_h && cur.body("inspector").is_some() && cur.body("thread").is_some_and(|t| t.h < 380. * rule.scale) {
+        if can_fold(&tmp, "inspector") {
+            tmp.fold("inspector", true);
+            cur = tmp.plan(area, rule, is);
+            changed = true;
+        } else if can_fold(&tmp, "thread") {
+            tmp.fold("thread", true);
             cur = tmp.plan(area, rule, is);
             changed = true;
         }
-    }
-    if cur.body("inspector").is_some() && cur.body("thread").is_some_and(|t| t.h < 380. * rule.scale) && tmp.folds("inspector") {
-        tmp.fold("inspector", true);
-        cur = tmp.plan(area, rule, is);
-        changed = true;
     }
     changed.then_some(cur)
 }
@@ -1412,15 +1446,21 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
     }
     let is = |t: &str| there.contains(t);
     let mut plan = dock(app).plan(area, rule(), &is);
-    let mut transient = false;
+    let mut hide_bars = false;
     let mut active_dock: Option<Dock> = None;
     if !has_page && plan.body("thread").is_none() {
         // e.g. "Board only" layout when no board is open: transiently unfold Agent so the main workspace is never blank.
         let mut tmp = dock(app).clone(); tmp.max = None; tmp.show("thread", &plan, area, s);
-        plan = tmp.plan(area, rule(), &is); active_dock = Some(tmp); transient = true;
+        plan = tmp.plan(area, rule(), &is); active_dock = Some(tmp); hide_bars = true;
     }
-    if let Some(folded) = narrow_fold(active_dock.as_ref().unwrap_or_else(|| dock(app)), &plan, area, rule(), has_page, &is) {
-        plan = folded; transient = true;
+    let (tight_w, tight_h) = narrow_room(area, s, has_page);
+    if !tight_w && !tight_h { app.screens.shell.narrow_kept.clear(); }
+    let mut protected = app.screens.shell.narrow_kept.clone();
+    if app.input.focus_handle(cx).is_focused(window) && !app.input.read(cx).content.is_empty() {
+        protected.insert("thread".into());
+    }
+    if let Some(folded) = narrow_fold(active_dock.as_ref().unwrap_or_else(|| dock(app)), &plan, area, rule(), has_page, &protected, &is) {
+        plan = folded;
     }
     // the terminal runs while its panel is on show; opened by something else, its panel comes to the front
     if has_page && !app.screens.term.is_remote() {
@@ -1509,7 +1549,7 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
         }
     }
     // the edges between panels
-    for (n, b) in plan.bars.iter().enumerate().filter(|_| !transient) {
+    for (n, b) in plan.bars.iter().enumerate().filter(|_| !hide_bars) {
         let r = here(b.rect); let wide = if b.row { R::new(r.x - 3., r.y, r.w + 6., r.h) } else { R::new(r.x, r.y - 3., r.w, r.h + 6.) }; let (bar, tag) = (b.clone(), SharedString::from(format!("dock-edge-{n}")));
         let now = matches!(&*app.screens.shell.held.borrow(), Some(Held::Edge { bar, .. }) if bar.path == b.path && bar.b == b.b); let path = b.path.iter().map(usize::to_string).collect::<Vec<_>>().join("."); let at = b.b;
         out.top.push(put(div(), wide).group(tag.clone()).cursor(if b.row { CursorStyle::ResizeLeftRight } else { CursorStyle::ResizeUpDown }).children(spy(move || format!("shell:edge:{path}:{at}")))
@@ -1602,7 +1642,7 @@ fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)],
     let whole = g.on.clone(); let filled = app.screens.shell.dock.as_ref().is_some_and(|d| d.max.is_some());
     let can_fold = g.float.is_none() && !filled && app.screens.shell.dock.as_ref().is_some_and(|d| d.folds(&g.on));
     let grab = cx.listener(move |this: &mut Backplane, e: &MouseDownEvent, _: &mut Window, cx: &mut Context<Backplane>| {
-        if e.click_count == 2 { this.screens.shell.held.borrow_mut().take(); let id = whole.clone(); if dock(this).folds(&id) && this.screens.shell.plan.of(&id).is_some_and(|g| g.folded) { change(this, |d, _, _, _| d.fold(&id, false)); } else { change(this, |d, _, _, _| d.fill(&id)); } cx.notify(); return }
+        if e.click_count == 2 { this.screens.shell.held.borrow_mut().take(); let id = whole.clone(); if dock(this).folds(&id) && this.screens.shell.plan.of(&id).is_some_and(|g| g.folded) { this.screens.shell.narrow_kept.insert(id.clone()); change(this, |d, _, _, _| d.fold(&id, false)); } else { change(this, |d, _, _, _| d.fill(&id)); } cx.notify(); return }
         if dock(this).max.is_some() { return }
         let was = dock(this).clone(); let Some(ids) = was.group(&whole).map(|g| g.tabs.clone()) else { return }; let start = pt(e.position);
         let h = match was.floats.iter().find(|f| f.group.tabs.contains(&whole)) { Some(f) => Held::Move { on: whole.clone(), start, at: start, from: f.at, to: None, was: was.clone() }, None => Held::Tabs { ids, on: whole.clone(), start, at: start, live: false, to: None, again: false } };
@@ -1636,7 +1676,7 @@ fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)],
     // empty strip space drags the whole group (the thread's own title lives in its header row below, never here where it looks like a second tab)
     row = row.child(div().flex_1().min_w(px(8.)).h_full());
     let (a, b) = (g.on.clone(), g.on.clone()); let stop = |_: &MouseDownEvent, _: &mut Window, cx: &mut App| cx.stop_propagation();
-    if can_fold { let to = !g.folded; row = row.child(mini(l, format!("fold:{}", g.on), if g.folded { "chevron-up" } else { "chevron-down" }, if g.folded { "Unfold" } else { "Fold to its tabs" }, name).on_mouse_down(MouseButton::Left, stop).on_click(cx.listener(move |this, _, _, cx| { change(this, |d, _, _, _| d.fold(&a, to)); if to { tell_open(this, "", cx); } cx.notify(); }))); } // i18n-ok: drawn through trs
+    if can_fold { let to = !g.folded; row = row.child(mini(l, format!("fold:{}", g.on), if g.folded { "chevron-up" } else { "chevron-down" }, if g.folded { "Unfold" } else { "Fold to its tabs" }, name).on_mouse_down(MouseButton::Left, stop).on_click(cx.listener(move |this, _, _, cx| { if to { this.screens.shell.narrow_kept.remove(&a); } else { this.screens.shell.narrow_kept.insert(a.clone()); } change(this, |d, _, _, _| d.fold(&a, to)); if to { tell_open(this, "", cx); } cx.notify(); }))); } // i18n-ok: drawn through trs
     if !g.folded { row = row.child(mini(l, format!("fill:{}", g.on), if filled { "minimize" } else { "maximize" }, if filled { "Back among the other panels" } else { "Fill the window" }, name).when(filled, |d| d.visible()).on_mouse_down(MouseButton::Left, stop).on_click(cx.listener(move |this, _, _, cx| { change(this, |d, _, _, _| d.fill(&b)); cx.notify(); }))); } // i18n-ok: drawn through trs
     row.child(div().flex_none().w(px(4.))).into_any_element()
 }
@@ -1847,39 +1887,57 @@ mod tests {
     }
     #[test] fn narrow_docks_fold_squeezed_projects_and_agent_panels() {
         let d = Dock::layout("workbench");
+        let empty = BTreeSet::new();
         // 640x720 @ 160% on viewer-3d: projects would be ~64px (< 180*1.6), so narrow_fold folds it into its upright strip
         let area = R::new(0., 0., 640., 600.);
         let r = docking::Rule { scale: 1.6, gap: 4., strip: 45. };
         let there = |t: &str| matches!(t, "projects" | "thread" | "theme" | "view:3d" | "terminal");
         let raw = d.plan(area, r, &there);
         assert!(raw.body("projects").is_some_and(|b| b.w < 180. * r.scale), "raw layout squeezes projects");
-        let folded = narrow_fold(&d, &raw, area, r, true, &there).expect("narrow window folds squeezed panels");
+        let folded = narrow_fold(&d, &raw, area, r, true, &empty, &there).expect("narrow window folds squeezed panels");
         assert!(folded.body("projects").is_none(), "projects folded to strip, never squeezed to 25 px");
         assert!(folded.body("thread").is_none(), "squeezed agent chat folded to strip beside 3D stage");
         assert!(folded.body("view:3d").is_some_and(|b| b.w > 400.), "3D stage keeps usable width");
         // Plain chat (!has_page) at 640x720 @ 160%: projects folds, thread stays open with full remaining width
         let there_chat = |t: &str| matches!(t, "projects" | "thread" | "theme");
         let raw_chat = d.plan(area, r, &there_chat);
-        let folded_chat = narrow_fold(&d, &raw_chat, area, r, false, &there_chat).expect("chat folds squeezed projects");
+        let folded_chat = narrow_fold(&d, &raw_chat, area, r, false, &empty, &there_chat).expect("chat folds squeezed projects");
         assert!(folded_chat.body("projects").is_none());
         assert!(folded_chat.body("thread").is_some_and(|b| b.w > 500.));
         // 640x720 @ 80% on viewer-3d: thread (~206px = 257 unscaled < 270) folds so Sandbox off never clips
         let area80 = R::new(0., 0., 640., 660.);
         let r80 = docking::Rule { scale: 0.8, gap: 4., strip: 22. };
         let raw80 = d.plan(area80, r80, &there);
-        let folded80 = narrow_fold(&d, &raw80, area80, r80, true, &there).expect("640x720@80% folds squeezed thread");
+        let folded80 = narrow_fold(&d, &raw80, area80, r80, true, &empty, &there).expect("640x720@80% folds squeezed thread");
         assert!(folded80.body("thread").is_none());
         // 1366x768 @ 110% on viewer-board: inspector above thread squeezes thread height (< 380*1.1), so inspector folds
         let area_short = R::new(0., 0., 1366., 680.);
         let r110 = docking::Rule { scale: 1.1, gap: 4., strip: 31. };
         let there_pcb = |t: &str| matches!(t, "projects" | "layers" | "outline" | "inspector" | "thread" | "theme" | "view:board" | "terminal");
         let raw_short = d.plan(area_short, r110, &there_pcb);
-        let folded_short = narrow_fold(&d, &raw_short, area_short, r110, true, &there_pcb).expect("short window folds inspector above thread");
+        let folded_short = narrow_fold(&d, &raw_short, area_short, r110, true, &empty, &there_pcb).expect("short window folds inspector above thread");
         assert!(folded_short.body("inspector").is_none() && folded_short.body("thread").is_some_and(|t| t.h > 550.));
-        // Normal desktop 1440x900 @ 100%: nothing folded
+        assert!(!folded_short.bars.is_empty(), "edges stay present between remaining open panels");
+        // 1. Person opens a transiently folded panel (inspector at 1366x768@110% or thread at 640x720@80%): it stays open, unprotected panel folds instead
+        let mut keep_insp = BTreeSet::new(); keep_insp.insert("inspector".to_string());
+        let with_insp = narrow_fold(&d, &raw_short, area_short, r110, true, &keep_insp, &there_pcb).expect("folds thread in place of requested inspector");
+        assert!(with_insp.body("inspector").is_some() && with_insp.body("thread").is_none() && with_insp.body("view:board").is_some());
+        let mut keep_thread = BTreeSet::new(); keep_thread.insert("thread".to_string());
+        let with_thread = narrow_fold(&d, &raw80, area80, r80, true, &keep_thread, &there).expect("keeps requested thread open, folds projects");
+        assert!(with_thread.body("thread").is_some() && with_thread.body("projects").is_none() && with_thread.body("view:3d").is_some());
+        assert!(!with_thread.bars.is_empty(), "edge between open 3D stage and requested thread stays usable");
+        // 2. Dragging projects narrow (< 180 px) in a wide window (1440x900 @ 100%) never triggers narrow_fold
         let wide_area = R::new(0., 0., 1440., 820.);
         let wide_r = docking::Rule { scale: 1., gap: 4., strip: 28. };
+        let mut dragged = Dock::layout("workbench");
+        if let docking::Node::Split { kids, .. } = &mut dragged.root { kids[0].0 = 170.; }
+        let raw_dragged = dragged.plan(wide_area, wide_r, &there);
+        assert!(raw_dragged.body("projects").is_some_and(|b| b.w < 180.), "user dragged projects below 180 px");
+        assert!(narrow_fold(&dragged, &raw_dragged, wide_area, wide_r, true, &empty, &there).is_none(), "wide window never folds a user-dragged panel");
+        // 3. 1280x800 @ 100% and 1440x900 @ 100% are completely untouched (top bar, tools bar, docks)
+        assert_eq!(top_bar_fit(1280., 10), TopFit { menus: 10, title: true, crew: true, palette_well: true, wide: true });
+        assert!(!tools_bar_fit(1280., false, 8).compact && !tools_bar_fit(1440., false, 8).compact);
         let raw_wide = d.plan(wide_area, wide_r, &there);
-        assert!(narrow_fold(&d, &raw_wide, wide_area, wide_r, true, &there).is_none());
+        assert!(narrow_fold(&d, &raw_wide, wide_area, wide_r, true, &empty, &there).is_none());
     }
 }
