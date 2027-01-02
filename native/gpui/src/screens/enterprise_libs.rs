@@ -126,12 +126,13 @@ pub fn picker_opened(this: &mut Backplane) {
 pub fn answered(this: &mut Backplane, id: u64, reply: &Value, cx: &mut Context<Backplane>) -> bool {
     if id >> 48 != TAG >> 48 { return false }
     let r = &reply["result"];
+    let here = thread_of(this);
     let lib = &mut this.screens.plots[0].library;
     if lib.taking.as_ref().is_some_and(|(i, _)| *i == id) {
         let (_, thread) = lib.taking.take().unwrap_or_default();
         match r["data"]["file"].as_str() {
             // only where it was asked: the person may be in another project by now
-            Some(f) if thread == thread_of(this) => super::viewer::pick_part(this, f.to_string(), cx),
+            Some(f) if thread == here => super::viewer::pick_part(this, f.to_string(), cx),
             Some(_) => {}
             None => lib.note = refusal(reply),
         }
@@ -190,6 +191,7 @@ pub fn picker_rows(cx: &mut Context<Backplane>, light: bool, lib: &Picker, query
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::prelude::v1::test; // gpui exports its own `test`
 
     #[test]
     fn a_model_is_found_by_any_of_its_words() {

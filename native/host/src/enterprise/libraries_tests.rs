@@ -91,7 +91,7 @@ async fn the_library_is_here_offline_and_goes_with_the_access() {
     }
     // a model goes into the project only while the policy can say it may
     f.code.store(200, Ordering::SeqCst);
-    policy::set_revoked(&ent.hub.cfg.home, "ended".into());
+    policy::set_revoked(&ent.hub.cfg.home, "ended");
     assert_eq!(op(&ent, "use_model", &json!({"id": ID, "thread": "t"})).await.state, State::NotAllowed);
     policy::clear(&ent.hub.cfg.home);
     // the organization says no: gone
