@@ -12,7 +12,7 @@ import { assetUrl } from "./asset-url";
 import { hubUpdatePoll, renderHubUpdate, type HubUpdate, type HubUpdateAct } from "./hub-update";
 import { machineToolsLine, machineToolsLines } from "./machines-tools";
 import { renderCloudCostCard, type CloudVmCostCardView } from "./cloud-cost-card";
-import { createEnterpriseTeamPanel, type EnterpriseTeamPanel } from "./enterprise-team";
+import { createEnterpriseTeamPanel, type EnterpriseReadFn, type EnterpriseTeamPanel } from "./enterprise-team";
 import type { NoProviderNotice } from "./provider-notice";
 import {
   BUDGET_PRESETS,
@@ -276,7 +276,7 @@ export interface SettingsCallbacks {
   onNotifyAct?: (action: string, value: string, fields?: Record<string, string>) => Promise<void>;
   onPushTest?: (force: boolean) => Promise<unknown>;
   /** Read-only Enterprise area tabs (`enterprise` RPC with `{ op }`), when hub advertises `enterprise`. */
-  onEnterpriseRead?: () => ((op: string) => Promise<unknown>) | undefined;
+  onEnterpriseRead?: () => EnterpriseReadFn | undefined;
 }
 
 /** A model text in the page's language. */
@@ -409,6 +409,8 @@ function pageTitle(id: SettingsPageId, fallback: string): string {
 export class SettingsModal {
   private accountsPanel: AccountsPanel | null = null;
   private enterpriseTeam: EnterpriseTeamPanel | null = null;
+  /** The Enterprise page is on show: a redraw keeps what its tabs read, opening it reads again (the account may be another one). */
+  private enterpriseOn = false;
   private approvalGrants: PersonalApprovalGrantView[] = [];
   private approvalGrantsError = "";
   private approvalGrantsBusyId: string | null = null;
@@ -659,6 +661,7 @@ export class SettingsModal {
 
   public async open(page?: SettingsPageId | string, row?: string): Promise<void> {
     this.openState = true;
+    this.enterpriseOn = false;
     this.releaseTrap?.();
     this.releaseTrap = trapDialog(this.panelEl, { initialFocus: this.searchInput, keepTextFocus: true });
     this.cb.onOpenChange?.(true);
@@ -1083,6 +1086,7 @@ export class SettingsModal {
     if (this.activePage !== "machines" || q && this.searchBrowseAll || !this.cb.machineSetup?.allowed()) {
       this.ownerSetup?.dispose(); this.ownerSetup = undefined;
     }
+    if (this.activePage !== "enterprise" || q && this.searchBrowseAll) this.enterpriseOn = false;
     if (q && this.searchBrowseAll) {
       this.renderSearchResults(frag, q);
       this.paneEl.replaceChildren(frag);
@@ -1433,6 +1437,8 @@ export class SettingsModal {
     const read = this.cb.onEnterpriseRead?.();
     if (read) {
       if (!this.enterpriseTeam) this.enterpriseTeam = createEnterpriseTeamPanel(read);
+      else if (!this.enterpriseOn) this.enterpriseTeam.refresh();
+      this.enterpriseOn = true;
       sec.append(this.enterpriseTeam.root);
     } else if (this.enterpriseTeam) {
       this.enterpriseTeam.reset();

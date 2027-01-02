@@ -1,6 +1,11 @@
-// @vitest-environment jsdom
-import { describe, expect, it, vi } from "vitest";
-import {
+import { describe, expect, it, mock } from "bun:test";
+import { installFakeDom } from "./md-swarm.test";
+
+// the words people see: a key that is missing from the catalog fails here
+const words = (await Bun.file(new URL("../../i18n/en.msg", import.meta.url)).text()).split("\n").map((l) => l.match(/^([a-z][a-z0-9.]*) = (.*)$/)).filter((m) => m !== null);
+mock.module("virtual:i18n", () => ({ CATALOGS: { en: Object.fromEntries(words.map((m) => [m[1], m[2]])) } }));
+
+const {
   SHOWN_TABS,
   createEnterpriseTeamPanel,
   formatAge,
@@ -14,15 +19,18 @@ import {
   parseAreaAnswer,
   parseHome,
   parseOrders,
-} from "./enterprise-team";
+} = await import("../src/enterprise-team");
+
+async function until(ok: () => boolean): Promise<void> {
+  for (let i = 0; i < 100 && !ok(); i++) await Bun.sleep(1);
+  expect(ok()).toBe(true);
+}
 
 describe("enterprise-team", () => {
   it("exposes only proven tabs (orders, home) and maps read-only ops", () => {
     expect(SHOWN_TABS).toEqual(["orders", "home"]);
     expect(opForTab("orders")).toBe("orders.list");
     expect(opForTab("home")).toBe("home.get");
-    expect(opForTab("members")).toBe("teams.overview");
-    expect(opForTab("libraries")).toBe("libraries.get");
   });
 
   it("preserves titles and org names containing 'boat' (trim only)", () => {
@@ -105,7 +113,8 @@ describe("enterprise-team", () => {
     expect(isUnauthenticated(expired)).toBe(false);
     expect(noticeForAnswer(expired, 1_700_000_000_000)?.tone).toBe("bad");
 
-    const read = vi.fn().mockResolvedValue({ state: "signed_out", http: 0, message: "", data: null });
+    installFakeDom();
+    const read = mock().mockResolvedValue({ state: "signed_out", http: 0, message: "", data: null });
     const panel = createEnterpriseTeamPanel(read);
     await Promise.resolve();
     await Promise.resolve();
@@ -113,7 +122,8 @@ describe("enterprise-team", () => {
   });
 
   it("keeps active tab and avoids re-fetching when re-attached across settings redraws", async () => {
-    const read = vi.fn()
+    installFakeDom();
+    const read = mock()
       .mockResolvedValueOnce({ state: "ok", http: 200, data: { orders: [] } })
       .mockResolvedValueOnce({ state: "ok", http: 200, data: { home: null } });
 
@@ -136,6 +146,18 @@ describe("enterprise-team", () => {
     host2.append(panel.root);
     expect(panel.activeTab()).toBe("home");
     expect(read).toHaveBeenCalledTimes(2);
+
+    // Opened again: read again, and nothing of the last answer stays while it loads
+    read.mockResolvedValueOnce({ state: "signed_out", http: 0, message: "", data: null });
+    panel.refresh();
+    expect(panel.root.querySelector("[data-testid='enterprise-state-banner']")).toBeNull();
+    expect(panel.root.textContent).not.toContain("agent home yet");
+    await until(() => panel.root.hidden);
+    // and a later sign-in shows it
+    read.mockResolvedValueOnce({ state: "ok", http: 200, data: { home: null } });
+    panel.refresh();
+    await until(() => (panel.root.textContent ?? "").includes("agent home yet"));
+    expect(panel.root.hidden).toBe(false);
 
     // Sign-out / account change resets tab and hides panel
     panel.reset();

@@ -9,12 +9,11 @@ import { t, trs } from "./i18n";
 
 export type AreaState = "ok" | "signed_out" | "offline" | "not_allowed" | "not_offered" | "error";
 
-export type EnterpriseTab = "members" | "libraries" | "orders" | "home";
+export type EnterpriseTab = "orders" | "home";
+/** What this page asks the hub: it only reads (web/src/methods.ts has the same two). */
+export type EnterpriseOp = "orders.list" | "home.get";
 
-/**
- * Fixed list of tabs shown in the web client (mirrors desktop `team.rs` `TABS`).
- * Members and Libraries stay hidden until their server & two-hub proofs pass.
- */
+/** The tabs shown, in order. */
 export const SHOWN_TABS: readonly EnterpriseTab[] = ["orders", "home"];
 
 export interface AreaAnswer {
@@ -57,7 +56,7 @@ export interface WebAgentHome {
   refusalMessage: string;
 }
 
-export type EnterpriseReadFn = (op: string) => Promise<unknown>;
+export type EnterpriseReadFn = (op: EnterpriseOp) => Promise<unknown>;
 
 const ZERO_DECIMAL_CURRENCIES = new Set(["JPY", "KRW", "VND", "CLP"]);
 
@@ -333,10 +332,8 @@ export function parseHome(data: unknown): WebAgentHome | null {
   };
 }
 
-export function opForTab(tab: EnterpriseTab): string {
+export function opForTab(tab: EnterpriseTab): EnterpriseOp {
   switch (tab) {
-    case "members": return "teams.overview";
-    case "libraries": return "libraries.get";
     case "orders": return "orders.list";
     case "home": return "home.get";
   }
@@ -344,8 +341,6 @@ export function opForTab(tab: EnterpriseTab): string {
 
 function tabLabel(tab: EnterpriseTab): string {
   switch (tab) {
-    case "members": return t("team.tab.members", "Members");
-    case "libraries": return "Libraries";
     case "orders": return t("team.tab.orders", "Orders");
     case "home": return t("team.tab.home", "Agent home");
   }
