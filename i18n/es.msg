@@ -7921,6 +7921,7 @@ team.tab.account = Cuenta
 team.tab.members = Miembros
 team.tab.orders = Pedidos
 team.tab.home = Casa de los agentes
+team.tab.libraries = Bibliotecas
 team.loading = Cargando…
 team.retry = Reintentar
 team.signin = Iniciar sesión

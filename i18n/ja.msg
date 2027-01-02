@@ -7944,6 +7944,7 @@ team.tab.account = アカウント
 team.tab.members = メンバー
 team.tab.orders = 注文
 team.tab.home = エージェントのホーム
+team.tab.libraries = ライブラリ
 team.loading = 読み込み中…
 team.retry = 再試行
 team.signin = サインイン
