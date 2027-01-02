@@ -5,7 +5,7 @@ its machines. CI has runners of its own ([ci.md](ci.md)), and the two never shar
 
 ## Which runner takes which job
 
-Each label is one runner of the release tier. They are always on and come back with their machines. `release.yml` names them itself; a variable names
+Each label is one runner of the release tier. They are always on and come back with their machines, but for the Windows VM below. `release.yml` names them itself; a variable names
 another of ours for a target, for as long as the usual one is off.
 
 | job | label | another machine, by repo variable |
@@ -70,5 +70,8 @@ A key that has to be a file is written to the job's temp directory, readable by 
   in its `.env`, and `HOMEBREW_NO_*`. Where a CI runner shares the Mac, the hook is `scripts/ci-linux/job-started.sh` and holds the Mac's build lock for the whole job. The lock's holder watches the job's `Runner.Worker` and ends with it: the runner cannot end it, macOS hides the environment of the system's own programs from it. The build holds every Mach-O to the macOS 13.0 floor. Keep 20 GB free. TestFlight's is `scripts/runners/setup-macos.sh --role signing`.
 - **Android** (`bp-android-release`): a Linux host with the Android SDK, a systemd user unit with lingering on.
 - **Windows** (`bp-win-release`): an automatic service with Visual Studio Build Tools, the Windows SDK (`fxc.exe`), Python 3, and Rust and sccache directories of its own
-  (`scripts/winvm/release-runner-setup.ps1`, which also closes the folder to every other account of the machine: a CI runner may live there too). The cloud VM `bp-winbuild-release` ([winbuild-vm.md](winbuild-vm.md)) is a spare that costs money while it runs: start it by hand, name it in
-  `RELEASE_WIN_RUNNER`, and stop it after. It has no `nightly` role.
+  (`scripts/winvm/release-runner-setup.ps1`, which also closes the folder to every other account of the machine: a CI runner may live there too). The cloud VM `bp-winbuild-release` ([winbuild-vm.md](winbuild-vm.md)) can build a tag's or a dry run's package
+  instead, on more cores, when `RELEASE_WIN_RUNNER` names it. It costs money while it runs, so it is off between releases: `scripts/release-dispatch.sh` (dispatch, watch) starts it,
+  `scripts/winvm/winvm-watch.sh` on the workstation does so within 10 minutes for a tag nobody watches, and it stops by itself once free. Without either, delete the
+  variable: the job then takes `bp-win-release`. It has no `nightly` role, and a nightly's Windows job always takes `bp-win-release`.
+  `gh workflow run release.yml -f platforms=windows-x64` is a dry run of this package alone.

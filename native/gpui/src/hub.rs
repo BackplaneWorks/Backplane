@@ -1648,6 +1648,7 @@ impl View {
         assert!(dock.is_none() && !announce && v.follow.asked.is_none(), "nothing is said to be on its way"); // i18n-ok: test
         let Held { mut request, tiles, .. } = v.follow.due(Some(old), now(), &here).unwrap(); v.followed(&mut request, tiles, &mut dock, &mut announce);
         assert_eq!(request["p"]["places"], true, "one that waited asks for equal parts once too"); // i18n-ok: test
+        assert_eq!(request["p"]["pack"], true);
         assert!(announce && v.follow.asked.is_some()); let (id, told) = dock.clone().unwrap(); assert_eq!((id, &told["thread"], &told["tiles"]), (7, &json!("t1"), &json!({"a":["0|/p|"]})));
         for page in ["", "0|/q|"] { v.follow(&mut set(), true, Some(&thread), &mut dock, &mut announce); assert_eq!(v.follow.due(Some(now()), now(), &at(page)), None); assert!(v.follow.held.is_none(), "another page or none: for good"); } // i18n-ok: test
         // the list or a thread without a page over it: nobody looks, nothing is asked; back on it, or on a thread that shows the same drawing, it is
@@ -2078,9 +2079,11 @@ async fn failover(config:&Config,cfg:&Config,on_home:Option<&str>,down:Duration,
     crate::hubs::on_home(&main,&key,false,down,up,false).then(||Some((key,ws,cred)))
 }
 /// Every watch this window sends, its own or the hub's to pass on, says that the window puts a 3D model's equal parts at their places
-/// itself (viewers/solid.rs unfolds them): each watch says it anew.
+/// itself and reads packed meshes (viewers/solid.rs unfolds and unpacks them), and shows a STEP roughly first (`levels`: the most
+/// triangles of that picture): each watch says it anew.
+const ROUGH_MOST: u32 = 260_000;
 fn with_places(request: &mut Value) {
-    if matches!(request["m"].as_str(), Some("kicad.watch" | "kicad.watch.set")) && let Some(p) = request["p"].as_object_mut() { p.insert("places".into(), json!(true)); }
+    if matches!(request["m"].as_str(), Some("kicad.watch" | "kicad.watch.set")) && let Some(p) = request["p"].as_object_mut() { p.insert("places".into(), json!(true)); p.insert("pack".into(), json!(true)); p.insert("levels".into(), json!(ROUGH_MOST)); }
 }
 /// A watch set can stream its initial frames before its RPC reply. Announce the
 /// requested source keys after the picture and replace them with the hub's table

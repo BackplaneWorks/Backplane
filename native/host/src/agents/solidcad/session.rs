@@ -156,6 +156,64 @@ impl Drop for Asking {
 
 fn sha(bytes: &[u8]) -> String { use sha2::Digest; hex::encode(&sha2::Sha256::digest(bytes)[..8]) }
 fn now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+/// Read once, then check and send that same inline batch. Passing the filename on
+/// would let the steps change between the project's write checks and execution.
+fn read_batch(root: &Path, dir: &Path, mut args: Value) -> Result<Value, String> {
+    use std::io::Read;
+    const LIMIT: usize = 32 << 20; // SolidCraft MCP's MAX_SCRIPT_BYTES
+    if args.get("commands").is_some() { return Err("Give either path or commands for a batch.".into()) }
+    let name = args["path"].as_str().filter(|s| !s.trim().is_empty()).ok_or("A batch needs a script filename.")?;
+    let file = PathBuf::from(h::abs_path(root, name));
+    let (base, rel) = [root, dir].into_iter().find_map(|d| file.strip_prefix(d).ok().map(|p| (d,p)))
+        .ok_or("The batch file must be in the project or session folder.")?;
+    let rel = rel.to_str().ok_or("Invalid batch filename.")?;
+    let file = crate::files::ops::raw_path(base, &rel.replace(std::path::MAIN_SEPARATOR, "/"))?;
+    let mut text = String::new();
+    crate::plat::open_file(&file).and_then(|f| f.take(LIMIT as u64 + 1).read_to_string(&mut text)).map_err(|e| e.to_string())?;
+    if text.len() > LIMIT { return Err("Batch file exceeds 32 MiB.".into()) }
+    let mut script: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("Invalid batch JSON: {e}"))?;
+    let mut commands = if script.is_array() { script.take() } else { script.get_mut("commands").map(Value::take).unwrap_or_default() };
+    let steps = commands.as_array_mut().filter(|a| !a.is_empty()).ok_or("Expected a nonempty array or an object containing commands.")?;
+    // Recorded timeline steps inherit the script's design format when the engine
+    // reads a file. Preserve that upgrade information when sending them inline.
+    let about = &script["about"];
+    if about["format"].as_str().and_then(|s| s.strip_prefix("solidcraft/")).and_then(|v| v.parse::<u32>().ok()).is_some_and(|v| v > 0) {
+        let mut remaining = LIMIT;
+        let header_size = about["format"].to_string().len() + about["format_pending"].to_string().len();
+        for step in steps {
+            if step.get("command").or_else(|| step.get("id")).and_then(Value::as_str) != Some("timeline.add") { continue }
+            if let Some(p) = step.get_mut("params").and_then(Value::as_object_mut) {
+                if ["format", "format_pending"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) { continue }
+                remaining = remaining.checked_sub(header_size).ok_or("Expanded batch header exceeds 32 MiB.")?;
+                p.insert("format".into(), about["format"].clone());
+                if about["format_pending"].as_array().is_some_and(|a| a.iter().all(Value::is_string)) {
+                    p.insert("format_pending".into(), about["format_pending"].clone());
+                }
+            }
+        }
+    }
+    args.as_object_mut().unwrap().remove("path");
+    args["commands"] = commands;
+    Ok(args)
+}
+
+#[test]
+fn recorded_batch_preserves_format_and_explicit_step_overrides() {
+    let tmp = crate::plat::tmp::dir("sc-batch");
+    let script = json!({"about":{"format":"solidcraft/109","format_pending":["example"]},"commands":[
+        {"command":"timeline.add","params":{}},
+        {"id":"timeline.add","params":{"format":"solidcraft/108"}},
+        {"command":"file.list","params":{}}
+    ]});
+    std::fs::write(tmp.join("steps.json"), format!("\u{feff}{script}")).unwrap();
+    let a = read_batch(&tmp, &tmp, json!({"path":"steps.json","coalesce_edits":true})).unwrap();
+    assert!(a.get("path").is_none());
+    assert_eq!(a["coalesce_edits"], true);
+    assert_eq!(a["commands"][0]["params"], script["about"]);
+    assert_eq!(a["commands"][1], script["commands"][1]);
+    assert_eq!(a["commands"][2], script["commands"][2]);
+}
+
 fn fail(v: Value) -> (bool, Value) { (false, v) }
 /// `v` with what the harness has to say beside it (an interrupted earlier call, a session that changed).
 fn noted(mut v: Value, notes: &[String]) -> Value { if !notes.is_empty() { v["earlier"] = json!(notes) } v }
@@ -657,6 +715,16 @@ impl Session {
     /// A pane submission is bound to the displayed design. Never follow a tab switch into
     /// another design or fall back to a headless session if the pane closed while queued.
     pub(super) async fn call_on(&self, seam: &Seam, tool: &str, args: &Value, guard: &Guard, pane_file: Option<&str>) -> (bool, Value) {
+        let expanded;
+        let args = if tool == "batch" && args.get("path").is_some() {
+            let (root, dir, request) = (self.root.clone(), self.dir.clone(), args.clone());
+            expanded = match tokio::task::spawn_blocking(move || read_batch(&root, &dir, request)).await {
+                Ok(Ok(v)) => v,
+                Ok(Err(why)) => return fail(json!({"error":why})),
+                Err(e) => return fail(json!({"error":format!("Cannot read the batch: {e}")})),
+            };
+            &expanded
+        } else { args };
         // about a call that runs: never waits behind it
         if h::class(tool, args) == Class::Control && self.inner.try_lock().is_err() {
             let live = self.live.lock().unwrap().upgrade().filter(|c| c.alive());
@@ -717,8 +785,8 @@ impl Session {
             return fail(json!({"error":"Use design to target a project file instead of document."}));
         }
         // Earlier batch steps can change the BOM, so the output list cannot be known up front.
-        if tool == "batch" && args["commands"].as_array().is_some_and(|steps| steps.iter().any(|s|
-            (s["command"] == "file.export_parts" || s["id"] == "file.export_parts") && s["params"]["dry_run"] != true)) {
+        if tool == "batch" && h::batch_tools(args).any(|(name, a)|
+            h::command(name, a) == "file.export_parts" && a["params"]["dry_run"] != true) {
             return fail(json!({"error":"Send file.export_parts separately after the batch so Backplane can check each STEP path."}));
         }
         let preview = tool == "run_script" && args["dry_run"] == true;
@@ -1343,9 +1411,10 @@ impl Session {
         if let Some(why) = self.vanished(seam, inner) { return fail(json!({"error": why})) }
         if let Err(e) = self.ensure(seam, inner, &mut notes).await { return fail(json!({"error": e})) }
         let mut blocks = vec![]; let mut seen = 0;
+        // Without the ground grid: its hairlines barely compress, and made four small pictures of a plain box 785 KB of base64 instead of 54 KB.
         for v in &views {
             let c = inner.client.as_ref().unwrap();
-            match c.call("screenshot", &json!({"view": v, "width": w, "height": hgt, "source": "model"}), self.budget("screenshot", Class::Look)).await {
+            match c.call("screenshot", &json!({"view": v, "width": w, "height": hgt, "source": "model", "grid": false}), self.budget("screenshot", Class::Look)).await {
                 Ok(r) if !client::is_error(&r) => { blocks.push(json!({"type":"text","text": format!("view: {v}")})); blocks.extend(r.get("content").and_then(Value::as_array).into_iter().flatten().filter(|b| b["type"] == "image").cloned()); seen += 1 }
                 Ok(r) => blocks.push(json!({"type":"text","text": format!("view {v}: {}", client::first_text(&r))})),
                 Err(e) => { let stalled = e == CallErr::Timeout; return fail(self.recover(seam, inner, "look", Class::Look, stalled, &client::say(&e)).await) }

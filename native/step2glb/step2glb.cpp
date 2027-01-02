@@ -2,7 +2,7 @@
 //
 //   backplane-step2glb IN.step OUT.glb [--linear MM] [--relative] [--angular RAD] [--parts DIR]
 //   (--relative: --linear is a share of each edge's size, not millimetres)
-//   [--fine x0,y0,z0,x1,y1,z1 --fine-linear L --fine-angular A [--fine-min MM]]: the solids that meet that box (millimetres) are meshed at L
+//   [--fine x0,y0,z0,x1,y1,z1 --fine-linear L --fine-angular A [--fine-min MM]]: the edges and faces that meet that box (millimetres) are meshed at L
 //   and A instead, no segment under MM if given (careful: that also makes a small part coarser than L and A alone)
 //
 // Reads IN through XCAF (STEPCAFControl_Reader, colours on), meshes every distinct solid once with BRepMesh (several solids at a time on
@@ -17,6 +17,22 @@
 // Always on stdout: `TIME <stage> <ms>` per stage (read, transfer, mesh, write) and, last, `TRIS <triangles>`. Exit 0 only when OUT was
 // written with at least one triangle; else a line saying why and exit 1 (2: bad arguments, 3: unreadable STEP).
 #include <BRepAdaptor_Curve.hxx>
+#include <BRepBuilderAPI_Copy.hxx>
+#include <BRepMeshData_Model.hxx>
+#include <BRepMesh_Context.hxx>
+#include <BRepMesh_Deflection.hxx>
+#include <BRepMesh_EdgeDiscret.hxx>
+#include <BRepMesh_FaceDiscret.hxx>
+#include <BRepMesh_MeshAlgoFactory.hxx>
+#include <BRepMesh_ModelBuilder.hxx>
+#include <BRepMesh_ShapeTool.hxx>
+#include <BRep_Builder.hxx>
+#include <GeomAdaptor_Curve.hxx>
+#include <IMeshData_Edge.hxx>
+#include <IMeshData_Face.hxx>
+#include <IMeshData_PCurve.hxx>
+#include <IMeshTools_MeshAlgo.hxx>
+#include <OSD_Parallel.hxx>
 #include <BRepBndLib.hxx>
 #include <BRepMesh_IncrementalMesh.hxx>
 #include <Bnd_Box.hxx>
@@ -50,6 +66,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -202,7 +219,8 @@ static bool write_glb(const Model& all, const std::vector<Placed>& placed, const
 // A distinct solid: as read (no healing yet), the colours its faces carry in the STEP (by face), then healed, with those colours moved
 // onto the healed faces, then meshed.
 struct Solid {
-  TopoDS_Shape raw, healed; TDF_Label label; size_t faces = 0; bool fine = false;
+  TopoDS_Shape raw; std::vector<TopoDS_Shape> healed; TDF_Label label; size_t faces = 0; bool fine = false, inside_out = false; std::vector<Bnd_Box> nearby;
+  std::vector<TopoDS_Shape> chunks; double size = 0; std::atomic<size_t> left{0};  // a big solid's faces in runs (split), its size
   std::unordered_map<const void*, Colour> raw_colour, colour;  // by face TShape
 };
 // A leaf of the assembly: where it is, which solid it shows, and its colour where its faces have none (its own, else a tint).
@@ -228,29 +246,179 @@ static void face_colours(Solid& s) {
       for (TopExp_Explorer f(k, TopAbs_FACE); f.More(); f.Next()) s.raw_colour[f.Current().TShape().get()] = surface(y);
     }
 }
-// Healing a solid as the STEP reader does (its parameters, FixShape), on any thread; the faces' colours follow them to what they became.
-static void heal(Solid& s, const XSAlgo_ShapeProcessor::ParameterMap& params, const ShapeProcess::OperationsFlags& ops) {
+// Healing a shape as the STEP reader does (its parameters, FixShape), on any thread; the faces' colours follow them to what they became.
+using FaceColours = std::unordered_map<const void*, Colour>;
+static TopoDS_Shape heal(const TopoDS_Shape& raw, const FaceColours& raw_colour, FaceColours& colour, const XSAlgo_ShapeProcessor::ParameterMap& params, const ShapeProcess::OperationsFlags& ops) {
   XSAlgo_ShapeProcessor proc(params);
-  TopoDS_Shape h = proc.ProcessShape(s.raw, ops, Message_ProgressRange());
-  s.healed = h.IsNull() ? s.raw : h;
-  if (s.raw_colour.empty()) return;
+  TopoDS_Shape h = proc.ProcessShape(raw, ops, Message_ProgressRange());
+  if (h.IsNull()) h = raw;
+  if (raw_colour.empty()) return h;
   Handle(ShapeProcess_ShapeContext) ctx = proc.GetContext();
-  for (TopExp_Explorer f(s.raw, TopAbs_FACE); f.More(); f.Next()) {
-    auto c = s.raw_colour.find(f.Current().TShape().get()); if (c == s.raw_colour.end()) continue;
+  for (TopExp_Explorer f(raw, TopAbs_FACE); f.More(); f.Next()) {
+    auto c = raw_colour.find(f.Current().TShape().get()); if (c == raw_colour.end()) continue;
     const TopoDS_Shape* now = (!ctx.IsNull() && ctx->Map().IsBound(f.Current())) ? &ctx->Map().Find(f.Current()) : &f.Current();
-    for (TopExp_Explorer g(*now, TopAbs_FACE); g.More(); g.Next()) s.colour[g.Current().TShape().get()] = c->second;
+    for (TopExp_Explorer g(*now, TopAbs_FACE); g.More(); g.Next()) colour[g.Current().TShape().get()] = c->second;
   }
+  return h;
+}
+
+// --- One solid on several cores -----------------------------------------------------------------------------------------------------
+// The healer walks a solid's faces one after another, and it is most of a big part's time (it computes the curves on each curved face
+// that the file does not hold). So a big solid's faces go in runs of CHUNK, each a shell with topology of its own (the geometry is
+// shared, and only read), healed and meshed on its own thread. An edge between two runs is meshed twice, from the same curve with the
+// same limits (`Limits` and the whole solid's size), so to the same points.
+static const size_t CHUNK = 48;
+// A solid whose shells are not consistently oriented is left whole: only the healer, seeing all of it, can turn its faces.
+static bool oriented(const TopoDS_Shape& s) {
+  std::unordered_map<const void*, int> uses;  // by edge: +1 forward, -1 reversed; two faces that agree on a side cancel
+  for (TopExp_Explorer f(s, TopAbs_FACE); f.More(); f.Next())
+    for (TopExp_Explorer e(f.Current(), TopAbs_EDGE); e.More(); e.Next()) {
+      int& u = uses[e.Current().TShape().get()]; u += e.Current().Orientation() == TopAbs_REVERSED ? -1 : 1;
+      if (u > 1 || u < -1) return false;
+    }
+  return true;
+}
+static void split(Solid& s) {
+  Bnd_Box b; for (TopExp_Explorer v(s.raw, TopAbs_VERTEX); v.More(); v.Next()) b.Add(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
+  if (b.IsVoid() || !oriented(s.raw)) return;
+  BRepMesh_ShapeTool::BoxMaxDimension(b, s.size);
+  const size_t n = (s.faces + CHUNK - 1) / CHUNK, each = (s.faces + n - 1) / n; size_t k = 0;
+  BRep_Builder bb;
+  for (TopExp_Explorer f(s.raw, TopAbs_FACE); f.More(); f.Next(), k++) {
+    if (k % each == 0) { TopoDS_Shell sh; bb.MakeShell(sh); s.chunks.push_back(sh); }
+    bb.Add(s.chunks.back(), f.Current());
+  }
+}
+// The healer turns an inside-out solid by its whole; the runs of one cannot tell. Its volume, from the triangles, can.
+static double volume(const std::vector<TopoDS_Shape>& in) {
+  double v = 0;
+  for (auto& s : in) for (TopExp_Explorer e(s, TopAbs_FACE); e.More(); e.Next()) {
+    const TopoDS_Face& f = TopoDS::Face(e.Current()); TopLoc_Location l; Handle(Poly_Triangulation) t = BRep_Tool::Triangulation(f, l); if (t.IsNull()) continue;
+    const gp_Trsf T = l.Transformation(); double w = 0;
+    for (int i = 1; i <= t->NbTriangles(); i++) { int a, b, c; t->Triangle(i).Get(a, b, c);
+      w += t->Node(a).Transformed(T).XYZ().Dot(t->Node(b).Transformed(T).XYZ().Crossed(t->Node(c).Transformed(T).XYZ())); }
+    v += f.Orientation() == TopAbs_REVERSED ? -w : w;
+  }
+  return v / 6;
+}
+
+// --- Detail by what can be seen -----------------------------------------------------------------------------------------------------
+// OpenCascade's limits know nothing of the model's size: at one angle, a 0.3 mm ball on a circuit board gets the segments of a bore as
+// wide as the board, and thousands of such balls and fillets were most of a big model. `sag` is how far a chord may stand from its
+// curve wherever the angle asks for less (a share of the whole model's diagonal, SAG: a tenth of a pixel with the model filling a window),
+// `least` the shortest segment on a free-form curve or surface. What is zoomed in on (--fine) is meshed
+// again by the size of its box, not the model's, and only its edges and faces that meet the box: a whole board can be one solid, and all
+// of it that fine was millions of triangles.
+struct Limits { double sag = 0, least = 0; };
+struct Seen {
+  Limits all, close; double linear = 0, angular = 0;  // what is not near is meshed as at rest
+  std::vector<Bnd_Box> nearby;                        // the --fine box in the solid's own axes, once a place of it that is zoomed in on
+  // By its geometry alone: an edge between two runs of a solid is asked about in each, and must get the same points.
+  bool is_far(const TopoDS_Shape& s) const {
+    if (nearby.empty()) return true;
+    Bnd_Box b; try { BRepBndLib::Add(s, b, Standard_False); } catch (Standard_Failure const&) { return false; }
+    if (b.IsVoid()) return false;
+    for (auto& n : nearby) if (!n.IsOut(b)) return false;
+    return true;
+  }
+  const Limits& at(const TopoDS_Shape& s, IMeshTools_Parameters& p) const { if (!is_far(s)) return close; p.Deflection = linear; p.Angle = angular; return all; }
+};
+static const double SAG = 1.0 / 10000, LEAST = 1.0 / 3000, WIDEST = 0.7;
+static double angle_at(double radius, double angle, double sag) { return radius > 0 ? std::max(angle, std::min(WIDEST, std::sqrt(8 * sag / radius))) : angle; }
+
+class SeenEdges : public BRepMesh_EdgeDiscret {
+public:
+  explicit SeenEdges(const Seen& l) : seen(l) {}
+protected:
+  Standard_Boolean performInternal(const Handle(IMeshData_Model)& m, const IMeshTools_Parameters& p, const Message_ProgressRange&) Standard_OVERRIDE {
+    if (m.IsNull()) return Standard_False;
+    OSD_Parallel::For(0, m->EdgesNb(), [&](int i) { one(m, m->GetEdge(i), p); }, !p.InParallel);
+    return Standard_True;
+  }
+private:
+  // BRepMesh_EdgeDiscret::process for an edge never meshed before, with this edge's own angle
+  void one(const Handle(IMeshData_Model)& m, const IMeshData::IEdgeHandle& e, IMeshTools_Parameters p) const {
+    try {
+      const Limits& lim = seen.at(e->GetEdge(), p);
+      BRepMesh_Deflection::ComputeDeflection(e, m->GetMaxSize(), p);
+      e->SetDeflection(std::max(e->GetDeflection(), lim.sag));
+      double a, b; Handle(Geom_Curve) c = BRep_Tool::Curve(e->GetEdge(), a, b);
+      if (!c.IsNull()) {
+        GeomAdaptor_Curve g(c);
+        if (g.GetType() == GeomAbs_Circle) e->SetAngularDeflection(angle_at(g.Circle().Radius(), e->GetAngularDeflection(), lim.sag)); else p.MinSize = std::max(p.MinSize, lim.least);
+      }
+      Handle(IMeshTools_CurveTessellator) t;
+      if (e->IsFree()) t = CreateEdgeTessellator(e, p);
+      else {
+        for (int k = 0; k < e->PCurvesNb(); k++) BRepMesh_ShapeTool::CheckAndUpdateFlags(e, e->GetPCurve(k));
+        const IMeshData::IPCurveHandle& pc = e->GetPCurve(0);
+        t = CreateEdgeTessellator(e, pc->GetOrientation(), pc->GetFace(), p);
+      }
+      Tessellate3d(e, t, Standard_True);
+      if (!e->IsFree()) Tessellate2d(e, Standard_True);
+    } catch (Standard_Failure const&) { e->SetStatus(IMeshData_Failure); }
+  }
+  Seen seen;
+};
+class SeenFace : public IMeshTools_MeshAlgo {
+public:
+  SeenFace(const Handle(IMeshTools_MeshAlgo)& a, const Seen& l) : algo(a), seen(l) {}
+  void Perform(const IMeshData::IFaceHandle& f, const IMeshTools_Parameters& given, const Message_ProgressRange& r) Standard_OVERRIDE {
+    IMeshTools_Parameters p = given; const Handle(BRepAdaptor_Surface)& s = f->GetSurface();
+    const Limits& lim = seen.at(f->GetFace(), p);
+    f->SetDeflection(std::max(f->GetDeflection(), lim.sag));
+    switch (s->GetType()) {
+      case GeomAbs_Plane: break;
+      case GeomAbs_Sphere: p.Angle = angle_at(s->Sphere().Radius(), p.Angle, lim.sag); break;
+      case GeomAbs_Cylinder: p.Angle = angle_at(s->Cylinder().Radius(), p.Angle, lim.sag); break;
+      // both circles of a torus take one angle: the wide one's
+      case GeomAbs_Torus: p.Angle = angle_at(s->Torus().MajorRadius() + s->Torus().MinorRadius(), p.Angle, lim.sag); p.MinSize = std::max(p.MinSize, lim.least); break;
+      default: p.MinSize = std::max(p.MinSize, lim.least);
+    }
+    algo->Perform(f, p, r);
+  }
+private:
+  Handle(IMeshTools_MeshAlgo) algo; const Seen& seen;
+};
+class SeenFaces : public BRepMesh_MeshAlgoFactory {
+public:
+  explicit SeenFaces(const Seen& l) : seen(l) {}
+  Handle(IMeshTools_MeshAlgo) GetAlgo(const GeomAbs_SurfaceType t, const IMeshTools_Parameters& p) const Standard_OVERRIDE {
+    Handle(IMeshTools_MeshAlgo) a = BRepMesh_MeshAlgoFactory::GetAlgo(t, p); if (a.IsNull()) return a; return new SeenFace(a, seen);
+  }
+private:
+  Seen seen;
+};
+// A run of faces is meshed as a part of its solid: the relative deflection depends on the whole's size.
+class SizedBuilder : public BRepMesh_ModelBuilder {
+public:
+  explicit SizedBuilder(double s) : size(s) {}
+protected:
+  Handle(IMeshData_Model) performInternal(const TopoDS_Shape& s, const IMeshTools_Parameters& p) Standard_OVERRIDE {
+    Handle(IMeshData_Model) m = BRepMesh_ModelBuilder::performInternal(s, p);
+    if (size > 0 && p.Relative) if (Handle(BRepMeshData_Model) d = Handle(BRepMeshData_Model)::DownCast(m); !d.IsNull()) d->SetMaxSize(size);
+    return m;
+  }
+private:
+  double size;
+};
+static void mesh(const TopoDS_Shape& s, const IMeshTools_Parameters& p, double size, const Seen& seen) {
+  Handle(BRepMesh_Context) c = new BRepMesh_Context(p.MeshAlgo);
+  if (size > 0) c->SetModelBuilder(new SizedBuilder(size));
+  if (seen.all.sag > 0) { c->SetEdgeDiscret(new SeenEdges(seen)); c->SetFaceDiscret(new BRepMesh_FaceDiscret(new SeenFaces(seen))); }
+  BRepMesh_IncrementalMesh m; m.SetShape(s); m.ChangeParameters() = p; m.Perform(c);
 }
 // A leaf's triangles (and optional loose free edges as LINES) into a model, at their place in the assembly, each face in its colour.
 static void add_leaf(Model& m, const Leaf& l, const Solid& s, bool free_edges, double linear, double angular) {
-  TopoDS_Shape at = s.healed.Located(l.at);
+  for (auto& piece : s.healed) {
+  TopoDS_Shape at = piece.Located(l.at);
   for (TopExp_Explorer e(at, TopAbs_FACE); e.More(); e.Next()) {
     const TopoDS_Face& f = TopoDS::Face(e.Current());
     TopLoc_Location fl; Handle(Poly_Triangulation) tr = BRep_Tool::Triangulation(f, fl);
     if (tr.IsNull() || tr->NbTriangles() == 0) continue;
     auto c = s.colour.find(f.TShape().get());
     Group& g = m.of(c == s.colour.end() ? l.tint : c->second);
-    const gp_Trsf T = fl.Transformation(); const bool flip = f.Orientation() == TopAbs_REVERSED;
+    const gp_Trsf T = fl.Transformation(); const bool flip = (f.Orientation() == TopAbs_REVERSED) != s.inside_out;
     const uint32_t base = (uint32_t)(g.p.size() / 3); const int n = tr->NbNodes();
     g.faces.push_back(base);
     for (int i = 1; i <= n; i++) { gp_Pnt p = tr->Node(i).Transformed(T); g.p.push_back((float)p.X()); g.p.push_back((float)p.Y()); g.p.push_back((float)p.Z()); }
@@ -260,7 +428,7 @@ static void add_leaf(Model& m, const Leaf& l, const Solid& s, bool free_edges, d
       g.i.push_back(base + a - 1); g.i.push_back(base + b - 1); g.i.push_back(base + c3 - 1);
     }
   }
-  if (!free_edges) return;
+  if (!free_edges) continue;
   for (TopExp_Explorer e(at, TopAbs_EDGE, TopAbs_FACE); e.More(); e.Next()) {
     const TopoDS_Edge& edge = TopoDS::Edge(e.Current());
     if (BRep_Tool::Degenerated(edge)) continue;
@@ -292,17 +460,19 @@ static void add_leaf(Model& m, const Leaf& l, const Solid& s, bool free_edges, d
       lg.i.push_back(base + i + 1);
     }
   }
+  }
 }
 
 int main(int argc, char** argv) {
-  if (argc < 3) { say("usage: backplane-step2glb IN.step OUT.glb [--linear MM|SHARE] [--relative] [--angular RAD] [--parts DIR] [--flat] [--free-edges]"); return 2; }
-  std::string in = argv[1], out = argv[2], parts; double linear = 0.03, angular = 0.2; bool relative = false, free_edges = false, flat = false;
+  if (argc < 3) { say("usage: backplane-step2glb IN.step OUT.glb [--linear MM|SHARE] [--relative] [--angular RAD] [--parts DIR] [--flat] [--full] [--free-edges]"); return 2; }
+  std::string in = argv[1], out = argv[2], parts; double linear = 0.03, angular = 0.2; bool relative = false, free_edges = false, flat = false, full = false;
   double fine_box[6] = {0, 0, 0, 0, 0, 0}, fine_linear = 0.001, fine_angular = 0.05, fine_min = 0; bool fine = false;
   for (int i = 3; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--relative") { relative = true; continue; }
     if (a == "--free-edges") { free_edges = true; continue; }
     if (a == "--flat") { flat = true; continue; }  // with --parts: equal parts written out once a place (the hub's BACKPLANE_STEP_FLAT)
+    if (a == "--full") { full = true; continue; }  // --relative without the limits of what can be seen (Limits)
     if (i + 1 >= argc) { say("%s needs a value", a.c_str()); return 2; }
     if (a == "--fine") { fine = sscanf(argv[++i], "%lf,%lf,%lf,%lf,%lf,%lf", &fine_box[0], &fine_box[1], &fine_box[2], &fine_box[3], &fine_box[4], &fine_box[5]) == 6; if (!fine) { say("--fine needs x0,y0,z0,x1,y1,z1"); return 2; } continue; }
     if (a == "--fine-linear") { fine_linear = atof(argv[++i]); continue; }
@@ -330,7 +500,7 @@ int main(int argc, char** argv) {
   say("TIME transfer %.0f", since(t)); t = Clock::now();
 
   // the leaves, and the distinct solids they show (an instanced part is healed and meshed once)
-  std::vector<Leaf> leaves; std::vector<Solid> solids; std::unordered_map<const void*, size_t> solid_ix;
+  std::vector<Leaf> leaves; std::deque<Solid> solids; std::unordered_map<const void*, size_t> solid_ix;
   size_t faces = 0, plain = 0;
   for (XCAFPrs_DocumentExplorer ex(doc, XCAFPrs_DocumentExplorerFlags_OnlyLeafNodes); ex.More(); ex.Next()) {
     const XCAFPrs_DocumentNode& n = ex.Current();
@@ -354,47 +524,93 @@ int main(int argc, char** argv) {
     Colour tint = has_colour(n.Style) ? surface(n.Style) : palette(PAL[plain++ % 6]);
     leaves.push_back(Leaf{n.Location, ix, tint});
     // --fine: a solid with a leaf in the box is meshed finer (the part the person zoomed in on)
-    if (fine && !solids[ix].fine) {
-      // its box; an unhealed solid's can come out open (unbounded, every axis +-1e100, which meets any box): then its vertices' box
-      Bnd_Box bb; TopoDS_Shape at = s.Located(n.Location); BRepBndLib::Add(at, bb, false);
+    if (fine) {
+      // its box; an unhealed solid's can fail (an arc of no length) or come out open (unbounded, every axis +-1e100, which meets any box): then its vertices' box
+      Bnd_Box bb; TopoDS_Shape at = s.Located(n.Location); try { BRepBndLib::Add(at, bb, false); } catch (Standard_Failure const&) { bb.SetVoid(); }
       if (bb.IsOpen() || bb.IsVoid()) { bb.SetVoid(); for (TopExp_Explorer v(at, TopAbs_VERTEX); v.More(); v.Next()) bb.Add(BRep_Tool::Pnt(TopoDS::Vertex(v.Current()))); }
       if (!bb.IsVoid()) { double x0, y0, z0, x1, y1, z1; bb.Get(x0, y0, z0, x1, y1, z1);
-        solids[ix].fine = x1 >= fine_box[0] && x0 <= fine_box[3] && y1 >= fine_box[1] && y0 <= fine_box[4] && z1 >= fine_box[2] && z0 <= fine_box[5]; }
+        if (x1 >= fine_box[0] && x0 <= fine_box[3] && y1 >= fine_box[1] && y0 <= fine_box[4] && z1 >= fine_box[2] && z0 <= fine_box[5]) {
+          solids[ix].fine = true;
+          Bnd_Box seen; seen.Update(fine_box[0], fine_box[1], fine_box[2], fine_box[3], fine_box[4], fine_box[5]); solids[ix].nearby.push_back(seen.Transformed(n.Location.Transformation().Inverted())); } }
     }
   }
   if (leaves.empty()) { say("no surfaces in %s", in.c_str()); return 1; }
+  // A single leaf becomes ready with the final GLB. A viewer gains nothing from a second copy.
+  if (leaves.size() == 1 && std::getenv("BACKPLANE_STEP_PROGRESSIVE")) parts.clear();
   if (!parts.empty()) say("OF %zu %zu", leaves.size(), faces);
   if (fine) { size_t nf = 0; for (auto& so : solids) nf += so.fine; say("FINE %zu", nf); }
 
-  // Two solids that share a face cannot be healed or meshed at once (the face is one); then one worker does them in turn.
+  // Two solids that share a face cannot be healed or meshed at once (the face is one): then each is worked on as a copy of its topology.
   bool shared = false;
   if (solids.size() > 1) {
-    std::unordered_set<const void*> seen;
-    for (auto& s : solids) { std::unordered_set<const void*> own; for (TopExp_Explorer f(s.raw, TopAbs_FACE); f.More(); f.Next()) own.insert(f.Current().TShape().get()); for (auto p : own) if (!seen.insert(p).second) { shared = true; break; } if (shared) break; }
+    std::unordered_map<const void*, size_t> seen; size_t k = 0;
+    for (auto& s : solids) { for (TopExp_Explorer f(s.raw, TopAbs_FACE); f.More() && !shared; f.Next()) shared = seen.emplace(f.Current().TShape().get(), k).first->second != k; if (shared) break; k++; }
+  }
+  Limits lim, close;
+  if (relative && !full) {
+    Bnd_Box b; for (auto& l : leaves) for (TopExp_Explorer v(solids[l.solid].raw.Located(l.at), TopAbs_VERTEX); v.More(); v.Next()) b.Add(BRep_Tool::Pnt(TopoDS::Vertex(v.Current())));
+    if (!b.IsVoid()) { const double d = std::sqrt(b.SquareExtent()); lim.sag = d * SAG; lim.least = d * LEAST; }
+    if (fine) { const double d = std::hypot(fine_box[3] - fine_box[0], fine_box[4] - fine_box[1], fine_box[5] - fine_box[2]); close.sag = std::min(lim.sag, d * SAG); close.least = std::min(lim.least, d * LEAST); }
   }
   ShapeProcess_OperLibrary::Init();  // the healing operators' registry, filled once before any worker reads it
   const unsigned cores = std::max(1u, std::thread::hardware_concurrency());
   // --relative: the linear deflection is a share of each edge's size (OpenCascade's relative mode), so a small hole is as round as a big one
   IMeshTools_Parameters p; p.Deflection = linear; p.Angle = angular; p.Relative = relative;
-  // each solid's faces in parallel too when there are fewer solids than cores (one big part: all cores on it)
-  p.InParallel = shared || solids.size() < cores;
+  // the work: each solid, a big one in runs of its faces. A loose edge belongs to no face: with --free-edges, solids stay whole.
+  struct Job { size_t solid; int chunk; size_t faces; };
+  std::vector<Job> jobs;
+  for (size_t i = 0; i < solids.size(); i++) {
+    Solid& s = solids[i];
+    if (cores > 1 && !free_edges && s.faces >= 2 * CHUNK) split(s);
+    s.left = std::max<size_t>(1, s.chunks.size()); s.healed.resize(s.left);
+    if (s.chunks.empty()) jobs.push_back({i, -1, s.faces});
+    else for (size_t k = 0; k < s.chunks.size(); k++) jobs.push_back({i, (int)k, (size_t)s.chunks[k].NbChildren()});
+  }
+  // each one's faces in parallel too when there are fewer than cores
+  p.InParallel = jobs.size() < cores;
   std::vector<char> meshed(solids.size(), 0);
   std::mutex mu; std::condition_variable cv;
-  // what the workers read: it lives as long as they do. The biggest solids first: the longest finishes soonest.
-  std::vector<size_t> order(solids.size()); for (size_t i = 0; i < order.size(); i++) order[i] = i;
-  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return solids[a].faces > solids[b].faces; });
+  // what the workers read: it lives as long as they do. The biggest first: the longest finishes soonest.
+  std::stable_sort(jobs.begin(), jobs.end(), [&](const Job& a, const Job& b) { return a.faces != b.faces ? a.faces > b.faces : solids[a.solid].faces > solids[b.solid].faces; });
   std::atomic<size_t> next{0};
   auto work = [&] {
-    for (size_t k; (k = next.fetch_add(1)) < order.size();) {
-      Solid& s = solids[order[k]];
-      heal(s, params, ops);
+    for (size_t k; (k = next.fetch_add(1)) < jobs.size();) {
+      const Job& j = jobs[k]; Solid& s = solids[j.solid];
+      FaceColours now;
       IMeshTools_Parameters sp = p; if (s.fine) { sp.Deflection = fine_linear; sp.Angle = fine_angular; if (fine_min > 0) sp.MinSize = fine_min; }
-      BRepMesh_IncrementalMesh(s.healed, sp);
-      std::lock_guard<std::mutex> g(mu); meshed[order[k]] = 1; cv.notify_all();
+      auto made = [&](TopoDS_Shape raw, bool copy) {
+        FaceColours copied; const FaceColours* of = &s.raw_colour;
+        if (copy) {
+          BRepBuilderAPI_Copy c(raw, Standard_False, Standard_False);
+          if (!s.raw_colour.empty()) { of = &copied; for (TopExp_Explorer f(raw, TopAbs_FACE); f.More(); f.Next()) { auto q = s.raw_colour.find(f.Current().TShape().get()); if (q != s.raw_colour.end()) copied[c.ModifiedShape(f.Current()).TShape().get()] = q->second; } }
+          raw = c.Shape();
+        }
+        TopoDS_Shape h = heal(raw, *of, now, params, ops);
+        mesh(h, sp, s.size, Seen{lim, close, linear, angular, s.nearby});
+        return h;
+      };
+      TopoDS_Shape h;
+      if (j.chunk < 0) h = made(s.raw, shared);
+      else {
+        // The healer can lose faces of a run where more than two meet at an edge (touching solder balls): then each face goes alone.
+        const TopoDS_Shape& run = s.chunks[j.chunk]; h = made(run, true);
+        size_t in = 0, kept = 0; bool bare = false;
+        for (TopExp_Explorer f(run, TopAbs_FACE); f.More(); f.Next()) in++;
+        for (TopExp_Explorer f(h, TopAbs_FACE); f.More(); f.Next()) { TopLoc_Location l; kept++; bare |= BRep_Tool::Triangulation(TopoDS::Face(f.Current()), l).IsNull(); }
+        if (kept < in || bare) {
+          BRep_Builder bb; TopoDS_Compound c; bb.MakeCompound(c); now.clear();
+          for (TopExp_Explorer f(run, TopAbs_FACE); f.More(); f.Next()) { TopoDS_Shell one; bb.MakeShell(one); bb.Add(one, f.Current()); bb.Add(c, made(one, true)); }
+          h = c;
+        }
+      }
+      { std::lock_guard<std::mutex> g(mu); s.healed[std::max(0, j.chunk)] = h; s.colour.insert(now.begin(), now.end()); }
+      if (s.left.fetch_sub(1) > 1) continue;
+      if (!s.chunks.empty() && s.raw.ShapeType() == TopAbs_SOLID) s.inside_out = volume(s.healed) < 0;
+      std::lock_guard<std::mutex> g(mu); meshed[j.solid] = 1; cv.notify_all();
     }
   };
   std::vector<std::thread> workers;
-  unsigned nw = shared ? 1u : (unsigned)std::min<size_t>(cores, solids.size());
+  const unsigned nw = (unsigned)std::min<size_t>(cores, jobs.size());
   for (unsigned w = 0; w < nw; w++) workers.emplace_back(work);
 
   // the stream: each leaf whose solid is meshed, in batches; the whole model at the end

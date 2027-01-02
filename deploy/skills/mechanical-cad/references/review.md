@@ -1,10 +1,21 @@
 # Mechanical review
 
-Define the affected parts, configurations, and requirements before inspecting. Gather evidence with SolidCraft (measure, `inspect.holes`, `inspect.interference`, section views, `solidcraft_look`) and the relevant shop limits. Include failed features, sketch constraints, regeneration, interface alignment, motion, manufacturing limits, BOM reconciliation, and export checks as applicable.
+Define the affected parts, configurations and requirements first. Gather evidence with SolidCraft (measure, `inspect.holes`, `inspect.interference`, sections, `solidcraft_look`) and the shop's limits. Cover failed features, sketch constraints, regeneration, interface alignment, motion, manufacturing limits, BOM and exports as applicable.
 
-For automated comparisons, run the bundled [review script](../scripts/review.py) with Python 3 and a JSON file. It evaluates supplied evidence only. It does not connect to CAD or discover omitted checks. Include a row with null measurements for every planned check lacking evidence. Use consistent units per row.
+## Steps
 
-Example input with illustrative values:
+1. **Rebuild:** `solidcraft_summary` shows no failing features or open bodies.
+2. **Interfaces:** `inspect.interference` on the subassembly. Separate intended thread or press overlap from collisions.
+3. **Motion:** both ends of travel plus the positions nearest an obstacle (a handful), or one `joint.sweep`.
+4. **Parameters,** after a significant parametric edit: `solidcraft_check_parameters` across each driving range.
+5. **Grade the critical checks** planned in SKILL.md §1.4. Values come from the model (`solidcraft_measure`, `inspect.*`), not the parameter you set; limits carry their real source. One `mech/review/<assembly>_checks.json` per assembly; run `python -I <this skill's folder>/scripts/review.py --md <file>` and paste its table (format below). No evidence: `"value": null`, reported UNVERIFIED. Don't write a script per check.
+6. **Manufacturability gate,** for any part that goes out and at release: [dfm-gate.md](dfm-gate.md).
+7. **Deliver** per [delivery.md](delivery.md). Remove `.bak` and scratch files from `mech/`.
+8. **Report in the reply,** not new files: what changed, what was measured, what failed or is unverified, the revision checked if copies differ. At most one review note per assembly. Label incomplete designs prototypes.
+
+## Grading with review.py
+
+[scripts/review.py](../scripts/review.py) grades supplied evidence only: it does not read CAD or find omitted checks. Give every planned check a row, with null where evidence is missing, and consistent units per row. Illustrative input:
 
 ```json
 [
@@ -14,8 +25,8 @@ Example input with illustrative values:
 ]
 ```
 
-Run it as `python -I <skill folder>/scripts/review.py checks.json` for JSON, or with `--md` for a ready-to-paste table with pass/fail/unverified counts. Specify at least one inclusive bound. For equality set both bounds to the target. The fit form checks the entire diametral clearance range. Use separate rows per dimension for a vendor envelope in one permitted orientation. Keep advisory findings separate from hard limits.
+`python -I <skill folder>/scripts/review.py checks.json` prints JSON; `--md` prints a table with counts. Give at least one inclusive bound, or both set to the target for equality. The bore/shaft form checks the whole diametral range. For a vendor envelope, use one row per dimension in one permitted orientation. Keep advisory findings apart from hard limits.
 
-Exit codes are 0 for all supplied checks passing, 1 for any failure, and 2 for incomplete evidence or malformed input without a known failure. Inspect every result. A passing subset cannot establish full readiness.
+Exit codes: 0 all supplied checks pass, 1 any failure, 2 incomplete evidence or malformed input without a known failure. A passing subset does not establish readiness.
 
-Report each finding with component and feature, measured value or range, criterion, evidence source, and proposed correction. Include omitted checks and reasons. Keep one checks file per assembly or subassembly, and grade it with this script rather than writing a new script per check. Run this review once per completed assembly or subassembly, not after every part. After corrections, rerun the affected checks for that assembly and verify restored parameters and poses.
+Report each finding with component and feature, measured value or range, criterion, source and correction, plus omitted checks and why. After corrections, rerun the affected checks and confirm parameters and poses are restored.

@@ -1,6 +1,6 @@
 # SolidCraft multi-instance benchmark
 
-The script starts a private Linux display with Xvfb and i3. Install python-xlib, psutil and Pillow. For the web run also install Python Playwright and Google Chrome. Set `SOLIDCRAFT_BIN_DIR` to the directory containing both 0.79.0 executables, and `BACKPLANE_SOLIDCRAFT_WEB` to the unpacked 0.79.0 web bundle. These are the pinned releases from the hub's SolidCraft runtime and web modules.
+The script starts a private Linux display with Xvfb and i3. Install python-xlib, psutil and Pillow. For the web run also install Python Playwright and Google Chrome. Set `SOLIDCRAFT_BIN_DIR` to the directory containing both 0.80.0 executables, and `BACKPLANE_SOLIDCRAFT_WEB` to the unpacked 0.80.0 web bundle. These are the pinned releases from the hub's SolidCraft runtime and web modules.
 
 Build both binaries with the same profile. The original measurements compare `4b5530a8a8` with the same checkout plus the initial patch (“Reduce per-pane SolidCraft discovery and isolate project monitors”). The orbit follow-up below uses a more recent baseline. Keep a copy of each baseline binary in scratch space before rebuilding. Run the same script with each pair. Run one measurement at a time. The output directory holds temporary hub credentials and should be deleted after collecting the JSONL files.
 
@@ -103,7 +103,7 @@ Each value sums one class of processes. GPU process CPU in Chrome measures CPU c
 - With two visible editors, desktop queries fell 16.76× and voluntary switches on the two GPUI main threads fell 14.26×. With one of two visible, idle GPUI CPU fell 12.76×. The latter covers the clients alone. Summed client and editor idle CPU in that case went from 22.4% to 6.7% of one core.
 - The two-visible zoom test improved from 28.9 to 46.0 FPS, with first change 2.5× faster. Orbit and pan slowed in the same run. Three visible editors showed worse first-change times in all three gestures. Timings on this shared machine varied with other jobs. The data does not establish a 10× improvement in end-to-end interaction.
 - Each Linux editor draws to a native child window. No browser, WebGL context or screenshot stream sits between GPUI and that window. The desktop change targets discovery on X11. The browser figures cover the hub shell in Chrome with software WebGL2. They cannot establish performance on a hardware browser GPU, macOS or Windows.
-- The same project still serializes document changes. Separate projects keep separate editor processes, remote mirrors and save destinations. The snapshot renderer already opens a model once for multiple views. There is no new geometry cache or shared mutable editor state.
+- The same project still serializes document changes. Separate projects keep separate editor processes, remote mirrors and save destinations. The snapshot renderer opens a model once for all its views. There is no new geometry cache or shared mutable editor state.
 
 ### Empty desktop
 
@@ -142,8 +142,22 @@ The traced gestures included 85,101 tree and property queries on main and 2,492 
 
 ## Correctness checks
 
-The benchmark requires a painted child for each selected file and distinct viewport positions. It checks that every concurrent tool call succeeded, opens the saved archives to verify format 109 and the expected widths, checks the STEP headers, and maps a transient dialog for each PID. In Chrome it verifies three distinct linear memories and changes and saves a different width in each project.
+The benchmark requires a painted child for each selected file and distinct viewport positions. It checks that every concurrent tool call succeeded, opens the saved archives to verify format 110 and the expected widths, checks the STEP headers, and maps a transient dialog for each PID. In Chrome it verifies three distinct linear memories and changes and saves a different width in each project.
 
 The targeted Rust runs covered 89 hub and 21 GPUI tests. All 435 web tests passed. The pane E2E passed 17 checks, including resize and detach with no blank frames. The co-editing suite covered dirty buffers, undo and redo, rapid edits, remote conflict handling and byte-preserving clean close of the format-95 fixture. Its code-mode run also passed.
 
 A second co-editing run supplied all three benchmark saves via repeated `--legacy-sc` arguments. Each opened clean and had the same SHA-256 before opening and after closing. The full co-editing run passed again.
+
+## Warm pictures and warm web opens
+
+`viewer_render` of a mechanical file keeps its headless `solidcraft-cli` for the next picture from the same folder (`solidcraft/render.rs`): at most two programs, each emptied after its answer and closed after five minutes unused, and none kept after a file over 32 MB. The file is read from the disk each time. Most of a cold picture is the program making its GPU device and shaders. Median of six interleaved runs with 0.79.0 on a busy desktop, 1200 x 900, one view, from start to picture:
+
+| Model | New program, with grid | Warm program, no grid |
+| --- | ---: | ---: |
+| 1.4 MB STEP saved as `.sc` | 1339 ms | 341 ms |
+| 0.7 MB STEP saved as `.sc` | 1386 ms | 252 ms |
+| 6 MB STEP | 1575 ms | 487 ms |
+
+The first picture still pays for the start. Pictures have no ground grid: the first model's PNG goes from 1,030,221 to 118,813 bytes.
+
+The SolidCraft Web frame turns to another file in the engine it already runs (`openAnother` in `solidcraft/web.rs`), when the only design open is the one the frame opened or saved and nobody touched it since. Edited designs, designs with linked files and STEP XML assemblies get a new frame, as before. In headless Chrome with software WebGL, the 1.4 MB and 0.7 MB designs took 0.9 to 4.3 s warm against 7.5 to 7.8 s in a new frame. `test/e2e/solidcraft-web-switch-e2e.py` checks the switches and that a save reaches the right file.

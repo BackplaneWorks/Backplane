@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import simd
 
 // Plots from the hub as GPU-ready geometry. Nothing
@@ -77,20 +78,59 @@ struct Varints {
     private(set) var valid = true
     var more: Bool { valid && i < b.count }
 
+    @inline(__always)
     mutating func next() -> UInt32 {
-        var acc: UInt32 = 0
-        for index in 0..<5 {
-            let shift = UInt32(index * 7)
+        guard i < b.count else { valid = false; return 0 }
+        let b0 = b[i]; i &+= 1
+        if b0 < 128 { return UInt32(b0) }
+        var acc = UInt32(b0 & 127)
+        var shift: UInt32 = 7
+        while shift <= 28 {
             guard i < b.count else { valid = false; return 0 }
-            let v = b[i]; i += 1
+            let v = b[i]; i &+= 1
             guard shift < 28 || (v & 0xF0) == 0 else { valid = false; return 0 }
             acc |= UInt32(v & 127) << shift
             if v < 128 { return acc }
+            shift &+= 7
         }
         valid = false
         return 0
     }
 
+    @inline(__always)
+    mutating func signed() -> Int32 {
+        let z = next()
+        return Int32(bitPattern: (z >> 1) ^ (0 &- (z & 1)))
+    }
+}
+
+/// Zero-copy varint reader over a raw byte buffer for hot mesh decoding.
+private struct FastVarints {
+    let ptr: UnsafeBufferPointer<UInt8>
+    var i: Int = 0
+    var valid: Bool = true
+    var more: Bool { valid && i < ptr.count }
+
+    @inline(__always)
+    mutating func next() -> UInt32 {
+        guard i < ptr.count else { valid = false; return 0 }
+        let b0 = ptr[i]; i &+= 1
+        if b0 < 128 { return UInt32(b0) }
+        var acc = UInt32(b0 & 127)
+        var shift: UInt32 = 7
+        while shift <= 28 {
+            guard i < ptr.count else { valid = false; return 0 }
+            let v = ptr[i]; i &+= 1
+            guard shift < 28 || (v & 0xF0) == 0 else { valid = false; return 0 }
+            acc |= UInt32(v & 127) << shift
+            if v < 128 { return acc }
+            shift &+= 7
+        }
+        valid = false
+        return 0
+    }
+
+    @inline(__always)
     mutating func signed() -> Int32 {
         let z = next()
         return Int32(bitPattern: (z >> 1) ^ (0 &- (z & 1)))
@@ -272,13 +312,30 @@ struct MeshBody: Equatable, Identifiable, Sendable {
 // A 3D model (Solid): triangles in board axes, micrometres, with a colour
 // each; normals are the triangles' own.
 struct PlotMesh: @unchecked Sendable {
+    private static let revLock = NSLock()
+    private static var revCounter: UInt64 = 0
+    private static func nextRevision() -> UInt64 {
+        revLock.lock()
+        revCounter &+= 1
+        let r = revCounter
+        revLock.unlock()
+        return r
+    }
+
+    /// The most triangles this phone asks for in a STEP's rough first picture.
+    static let roughMost = 120_000
+    let revision: UInt64
     let verts: [Float]      // x y z nx ny nz, per vertex
     let colors: [UInt32]    // per vertex, 0xRRGGBB
     let box: [Float]        // x0 y0 z0 x1 y1 z1
     let bodies: [MeshBody]
     let edges: [Float]      // ax ay az bx by bz, per sharp crease edge (>30 deg dihedral or boundary)
+    /// A STEP's rough first picture (the frame's `level` 0): its model comes next. Nothing is marked, boxed or hidden on it, nor is it kept.
+    let rough: Bool
 
-    init(verts: [Float], colors: [UInt32], box: [Float], bodies: [MeshBody] = [], edges: [Float] = []) {
+    init(verts: [Float], colors: [UInt32], box: [Float], bodies: [MeshBody] = [], edges: [Float] = [], rough: Bool = false) {
+        self.rough = rough
+        self.revision = Self.nextRevision()
         self.verts = verts
         self.colors = colors
         self.box = box
@@ -286,97 +343,243 @@ struct PlotMesh: @unchecked Sendable {
         self.edges = edges
     }
 
+    @inline(__always)
+    private static func packQuantized(_ ix: Int32, _ iy: Int32, _ iz: Int32) -> UInt64 {
+        let ux = UInt64(UInt32(bitPattern: ix &+ (1 << 20)) & 0x1F_FFFF)
+        let uy = UInt64(UInt32(bitPattern: iy &+ (1 << 20)) & 0x1F_FFFF)
+        let uz = UInt64(UInt32(bitPattern: iz &+ (1 << 20)) & 0x1F_FFFF)
+        return (ux << 42) | (uy << 21) | uz
+    }
+
+    @inline(__always)
+    private static func quantizeFloat(_ x: Float, _ y: Float, _ z: Float) -> UInt64 {
+        let ix = Int32(clamping: Int64((x * 0.1).rounded()))
+        let iy = Int32(clamping: Int64((y * 0.1).rounded()))
+        let iz = Int32(clamping: Int64((z * 0.1).rounded()))
+        return packQuantized(ix, iy, iz)
+    }
+
+    @inline(__always)
+    private static func mix64(_ x: UInt64) -> UInt64 {
+        var z = x &+ 0x9e3779b97f4a7c15
+        z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+        z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+        return z ^ (z >> 31)
+    }
+
+    private static func nextPow2(_ n: Int) -> Int {
+        var p = 16
+        while p < n { p <<= 1 }
+        return p
+    }
+
     static func decode(_ o: [String: Any], cancelled: () -> Bool = { false }) throws -> PlotMesh {
         let n = o["n"] as? Int ?? 0
         guard n > 0, n <= (64 << 20) / 84, let bytes = o["mesh"] as? Data, bytes.count >= n * 10 else {
             throw NSError(domain: "PlotMesh", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid or oversized model"])
         }
-        let b = (o["box3"] as? [Int] ?? []).map { Float(Int32(truncatingIfNeeded: $0)) * 10 }
-        var v = Varints(o["mesh"] as? Data ?? Data())
-        // written in place: no array per triangle (a 45k-triangle board decodes in a few milliseconds on a phone)
-        var verts = [Float](repeating: 0, count: n * 18), colors = [UInt32](repeating: 0, count: n * 3)
-        var color: UInt32 = 0, px: Int32 = 0, py: Int32 = 0, pz: Int32 = 0
-        for triangle in 0..<n {
-            if triangle % 256 == 0 && cancelled() { throw CancellationError() }
-            color ^= v.next()
-            @inline(__always) func corner() -> SIMD3<Float> { px = px &+ v.signed(); py = py &+ v.signed(); pz = pz &+ v.signed(); return SIMD3(Float(px), Float(py), Float(pz)) * 10 }
-            let a = corner(), b = corner(), c = corner()
-            guard v.valid else { throw NSError(domain: "PlotMesh", code: 2, userInfo: [NSLocalizedDescriptionKey: "Incomplete model"]) }
-            let nrm = simd_normalize(simd_cross(b - a, c - a))
-            let nn = nrm.x.isNaN ? SIMD3<Float>(0, 0, 1) : nrm
-            var at = triangle * 18
-            for q in [a, b, c] { verts[at] = q.x; verts[at + 1] = q.y; verts[at + 2] = q.z; verts[at + 3] = nn.x; verts[at + 4] = nn.y; verts[at + 5] = nn.z; at += 6 }
-            colors[triangle * 3] = color; colors[triangle * 3 + 1] = color; colors[triangle * 3 + 2] = color
+        let rough = PlotStore.isRough(o)
+        guard rough || n * bytesATriangle < freeMemory() else {
+            throw NSError(domain: "PlotMesh", code: 4, userInfo: [NSLocalizedDescriptionKey: "This phone has too little free memory for the full detail"])
         }
-        guard !v.more, v.valid else { throw NSError(domain: "PlotMesh", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unexpected model bytes"]) }
-        let (packedVerts, packedColors, rawBodies) = Self.extractBodies(verts: verts, colors: colors, cancelled: cancelled)
-        let (edges, bodiesWithEdges) = Self.extractCreaseEdges(verts: packedVerts, bodies: rawBodies, cancelled: cancelled)
-        return PlotMesh(verts: packedVerts, colors: packedColors, box: b.count == 6 ? b : [], bodies: bodiesWithEdges, edges: edges)
+        let b = (o["box3"] as? [Int] ?? []).map { Float(Int32(truncatingIfNeeded: $0)) * 10 }
+        var verts = [Float](repeating: 0, count: n * 18)
+        var colors = [UInt32](repeating: 0, count: n * 3)
+        var qKeys = [UInt64](repeating: 0, count: n * 3)
+        try bytes.withUnsafeBytes { raw in
+            let buf = raw.bindMemory(to: UInt8.self)
+            var v = FastVarints(ptr: buf)
+            var color: UInt32 = 0, px: Int32 = 0, py: Int32 = 0, pz: Int32 = 0
+            try verts.withUnsafeMutableBufferPointer { vp in
+                try colors.withUnsafeMutableBufferPointer { cp in
+                    try qKeys.withUnsafeMutableBufferPointer { qp in
+                        for triangle in 0..<n {
+                            if triangle & 255 == 0 && cancelled() { throw CancellationError() }
+                            color ^= v.next()
+                            px = px &+ v.signed(); py = py &+ v.signed(); pz = pz &+ v.signed()
+                            let ax = Float(px) * 10, ay = Float(py) * 10, az = Float(pz) * 10
+                            let qa = packQuantized(px, py, pz)
+                            px = px &+ v.signed(); py = py &+ v.signed(); pz = pz &+ v.signed()
+                            let bx = Float(px) * 10, by = Float(py) * 10, bz = Float(pz) * 10
+                            let qb = packQuantized(px, py, pz)
+                            px = px &+ v.signed(); py = py &+ v.signed(); pz = pz &+ v.signed()
+                            let cx = Float(px) * 10, cy = Float(py) * 10, cz = Float(pz) * 10
+                            let qc = packQuantized(px, py, pz)
+                            guard v.valid else { throw NSError(domain: "PlotMesh", code: 2, userInfo: [NSLocalizedDescriptionKey: "Incomplete model"]) }
+                            let ux = bx - ax, uy = by - ay, uz = bz - az
+                            let vx = cx - ax, vy = cy - ay, vz = cz - az
+                            var nx = uy * vz - uz * vy
+                            var ny = uz * vx - ux * vz
+                            var nz = ux * vy - uy * vx
+                            let lsq = nx * nx + ny * ny + nz * nz
+                            if lsq > 0 {
+                                let inv = 1.0 / sqrt(lsq)
+                                nx *= inv; ny *= inv; nz *= inv
+                            } else {
+                                nx = 0; ny = 0; nz = 1
+                            }
+                            let at = triangle * 18
+                            vp[at] = ax; vp[at + 1] = ay; vp[at + 2] = az; vp[at + 3] = nx; vp[at + 4] = ny; vp[at + 5] = nz
+                            vp[at + 6] = bx; vp[at + 7] = by; vp[at + 8] = bz; vp[at + 9] = nx; vp[at + 10] = ny; vp[at + 11] = nz
+                            vp[at + 12] = cx; vp[at + 13] = cy; vp[at + 14] = cz; vp[at + 15] = nx; vp[at + 16] = ny; vp[at + 17] = nz
+                            let ci = triangle * 3
+                            cp[ci] = color; cp[ci + 1] = color; cp[ci + 2] = color
+                            qp[ci] = qa; qp[ci + 1] = qb; qp[ci + 2] = qc
+                        }
+                    }
+                }
+            }
+            guard !v.more, v.valid else { throw NSError(domain: "PlotMesh", code: 3, userInfo: [NSLocalizedDescriptionKey: "Unexpected model bytes"]) }
+        }
+        // (a rough picture's pieces are not the model's: none are listed until it is there)
+        let (packedVerts, packedColors, packedKeys, rawBodies) = rough ? (verts, colors, qKeys, []) : Self.extractBodiesFast(verts: verts, colors: colors, qKeys: qKeys, cancelled: cancelled)
+        let (edges, bodiesWithEdges) = Self.extractCreaseEdgesFast(verts: packedVerts, qKeys: packedKeys, bodies: rawBodies, cancelled: cancelled)
+        return PlotMesh(verts: packedVerts, colors: packedColors, box: b.count == 6 ? b : [], bodies: bodiesWithEdges, edges: edges, rough: rough)
+    }
+    /// What decoding a triangle takes at its most: its corners twice (read, then sorted by body), its keys and the graphics buffer.
+    private static let bytesATriangle = 400
+    /// What this app may still take before the system ends it (the simulator does not say: no limit there).
+    private static func freeMemory() -> Int {
+        #if targetEnvironment(simulator) || !os(iOS)
+        return .max
+        #else
+        let n = os_proc_available_memory()
+        return n > 0 ? n : .max
+        #endif
     }
 
     /// Extracts geometric sharp feature edges (>30° dihedral angle between adjacent triangles, or boundary edges)
     /// grouped per body so `Edges` mode draws crisp CAD feature lines without triangulation diagonals.
     static func extractCreaseEdges(verts: [Float], bodies: [MeshBody], cancelled: () -> Bool = { false }) -> ([Float], [MeshBody]) {
+        extractCreaseEdgesFast(verts: verts, qKeys: nil, bodies: bodies, cancelled: cancelled)
+    }
+
+    private static func extractCreaseEdgesFast(verts: [Float], qKeys: [UInt64]?, bodies: [MeshBody], cancelled: () -> Bool = { false }) -> ([Float], [MeshBody]) {
         let totalVerts = verts.count / 6
-        guard totalVerts >= 3, totalVerts / 3 <= 200_000 else { return ([], bodies) }
-        struct QPt: Hashable, Comparable {
-            let x: Int32, y: Int32, z: Int32
-            static func < (a: QPt, b: QPt) -> Bool {
-                if a.x != b.x { return a.x < b.x }
-                if a.y != b.y { return a.y < b.y }
-                return a.z < b.z
-            }
-        }
-        struct EdgeKey: Hashable { let a: QPt, b: QPt }
-        struct EdgeRec {
-            let ax: Float, ay: Float, az: Float
-            let bx: Float, by: Float, bz: Float
-            let n: SIMD3<Float>
-            var sharp: Bool
-            var count: Int
-        }
+        let totalTris = totalVerts / 3
+        guard totalVerts >= 3, totalTris <= 200_000 else { return ([], bodies) }
         let cosThresh: Float = 0.8660254 // cos(30 deg)
+        let emptyKey = UInt64.max
         let effectiveBodies: [MeshBody] = bodies.isEmpty
             ? [MeshBody(id: 0, name: "Body 1", color: 0x808080, vertexStart: 0, vertexCount: totalVerts)]
             : bodies
         var outEdges: [Float] = []
         var outBodies: [MeshBody] = []
         outBodies.reserveCapacity(effectiveBodies.count)
-        for body in effectiveBodies {
-            let eStart = outEdges.count / 6
-            let tStart = body.vertexStart / 3
-            let tEnd = (body.vertexStart + body.vertexCount) / 3
-            var map: [EdgeKey: EdgeRec] = [:]
-            map.reserveCapacity(min((tEnd - tStart) * 2, 65_536))
-            for t in tStart..<tEnd {
-                if t & 1023 == 0 && cancelled() { return ([], bodies) }
-                let b0 = t * 18
-                let p0 = SIMD3(verts[b0], verts[b0 + 1], verts[b0 + 2])
-                let p1 = SIMD3(verts[b0 + 6], verts[b0 + 7], verts[b0 + 8])
-                let p2 = SIMD3(verts[b0 + 12], verts[b0 + 13], verts[b0 + 14])
-                let n = SIMD3(verts[b0 + 3], verts[b0 + 4], verts[b0 + 5])
-                let q0 = QPt(x: Int32(clamping: Int64(p0.x.rounded())), y: Int32(clamping: Int64(p0.y.rounded())), z: Int32(clamping: Int64(p0.z.rounded())))
-                let q1 = QPt(x: Int32(clamping: Int64(p1.x.rounded())), y: Int32(clamping: Int64(p1.y.rounded())), z: Int32(clamping: Int64(p1.z.rounded())))
-                let q2 = QPt(x: Int32(clamping: Int64(p2.x.rounded())), y: Int32(clamping: Int64(p2.y.rounded())), z: Int32(clamping: Int64(p2.z.rounded())))
-                let pairs: [(QPt, QPt, SIMD3<Float>, SIMD3<Float>)] = [(q0, q1, p0, p1), (q1, q2, p1, p2), (q2, q0, p2, p0)]
-                for (qa, qb, pa, pb) in pairs {
-                    guard qa != qb else { continue }
-                    let key = qa < qb ? EdgeKey(a: qa, b: qb) : EdgeKey(a: qb, b: qa)
-                    if var rec = map[key] {
-                        rec.count += 1
-                        if simd_dot(rec.n, n) < cosThresh { rec.sharp = true }
-                        map[key] = rec
-                    } else {
-                        map[key] = EdgeRec(ax: pa.x, ay: pa.y, az: pa.z, bx: pb.x, by: pb.y, bz: pb.z, n: n, sharp: false, count: 1)
+
+        let maxBodyTris = effectiveBodies.reduce(0) { max($0, $1.vertexCount / 3) }
+        var cap = nextPow2(max(32, min(maxBodyTris * 4, 262_144)))
+        var edgeA = [UInt64](repeating: emptyKey, count: cap)
+        var edgeB = [UInt64](repeating: 0, count: cap)
+        var edgeRef = [Int32](repeating: 0, count: cap)
+        var edgeFlags = [UInt8](repeating: 0, count: cap)
+        var usedSlots: [Int] = []
+        usedSlots.reserveCapacity(min(maxBodyTris * 2, 131_072))
+
+        verts.withUnsafeBufferPointer { vp in
+            let qpOpt = qKeys
+            for body in effectiveBodies {
+                let eStart = outEdges.count / 6
+                let tStart = body.vertexStart / 3
+                let tEnd = (body.vertexStart + body.vertexCount) / 3
+                let bodyTris = tEnd - tStart
+                let neededCap = nextPow2(max(32, bodyTris * 4))
+                if neededCap > cap {
+                    cap = neededCap
+                    edgeA = [UInt64](repeating: emptyKey, count: cap)
+                    edgeB = [UInt64](repeating: 0, count: cap)
+                    edgeRef = [Int32](repeating: 0, count: cap)
+                    edgeFlags = [UInt8](repeating: 0, count: cap)
+                } else {
+                    for s in usedSlots { edgeA[s] = emptyKey }
+                }
+                usedSlots.removeAll(keepingCapacity: true)
+                var mask = cap - 1
+
+                @inline(__always)
+                func insertEdge(_ ka: UInt64, _ kb: UInt64, _ t: Int, _ e: Int, _ nx: Float, _ ny: Float, _ nz: Float) {
+                    if ka == kb { return }
+                    let lo = ka < kb ? ka : kb
+                    let hi = ka < kb ? kb : ka
+                    if (usedSlots.count &+ 1) * 4 >= cap * 3 {
+                        let newCap = cap << 1
+                        let newMask = newCap - 1
+                        var nA = [UInt64](repeating: emptyKey, count: newCap)
+                        var nB = [UInt64](repeating: 0, count: newCap)
+                        var nR = [Int32](repeating: 0, count: newCap)
+                        var nF = [UInt8](repeating: 0, count: newCap)
+                        var newUsed: [Int] = []
+                        newUsed.reserveCapacity(usedSlots.count * 2)
+                        for oldS in usedSlots {
+                            let oa = edgeA[oldS], ob = edgeB[oldS]
+                            var s = Int(mix64(oa ^ (ob &* 0x9e3779b97f4a7c15)) & UInt64(newMask))
+                            while nA[s] != emptyKey { s = (s &+ 1) & newMask }
+                            nA[s] = oa; nB[s] = ob; nR[s] = edgeRef[oldS]; nF[s] = edgeFlags[oldS]
+                            newUsed.append(s)
+                        }
+                        edgeA = nA; edgeB = nB; edgeRef = nR; edgeFlags = nF
+                        usedSlots = newUsed; cap = newCap; mask = newMask
+                    }
+                    var slot = Int(mix64(lo ^ (hi &* 0x9e3779b97f4a7c15)) & UInt64(mask))
+                    while true {
+                        let cur = edgeA[slot]
+                        if cur == emptyKey {
+                            edgeA[slot] = lo
+                            edgeB[slot] = hi
+                            edgeRef[slot] = Int32((t << 2) | e)
+                            edgeFlags[slot] = 1
+                            usedSlots.append(slot)
+                            return
+                        }
+                        if cur == lo && edgeB[slot] == hi {
+                            if edgeFlags[slot] != 3 {
+                                let firstTri = Int(edgeRef[slot] >> 2)
+                                let fb = firstTri * 18
+                                let dot = vp[fb + 3] * nx + vp[fb + 4] * ny + vp[fb + 5] * nz
+                                edgeFlags[slot] = dot < cosThresh ? 3 : 2
+                            }
+                            return
+                        }
+                        slot = (slot &+ 1) & mask
                     }
                 }
+
+                for t in tStart..<tEnd {
+                    if t & 1023 == 0 && cancelled() { return }
+                    let b0 = t * 18
+                    let nx = vp[b0 + 3], ny = vp[b0 + 4], nz = vp[b0 + 5]
+                    let q0: UInt64, q1: UInt64, q2: UInt64
+                    if let qp = qpOpt {
+                        let ci = t * 3
+                        q0 = qp[ci]; q1 = qp[ci + 1]; q2 = qp[ci + 2]
+                    } else {
+                        q0 = quantizeFloat(vp[b0], vp[b0 + 1], vp[b0 + 2])
+                        q1 = quantizeFloat(vp[b0 + 6], vp[b0 + 7], vp[b0 + 8])
+                        q2 = quantizeFloat(vp[b0 + 12], vp[b0 + 13], vp[b0 + 14])
+                    }
+                    insertEdge(q0, q1, t, 0, nx, ny, nz)
+                    insertEdge(q1, q2, t, 1, nx, ny, nz)
+                    insertEdge(q2, q0, t, 2, nx, ny, nz)
+                }
+
+                var emitCount = 0
+                for s in usedSlots where edgeFlags[s] == 1 || edgeFlags[s] == 3 { emitCount &+= 1 }
+                outEdges.reserveCapacity(outEdges.count + emitCount * 6)
+                for s in usedSlots where edgeFlags[s] == 1 || edgeFlags[s] == 3 {
+                    let ref = Int(edgeRef[s])
+                    let t = ref >> 2
+                    let e = ref & 3
+                    let b0 = t * 18
+                    let p0 = b0 + e * 6
+                    let p1 = b0 + ((e + 1) % 3) * 6
+                    outEdges.append(vp[p0]); outEdges.append(vp[p0 + 1]); outEdges.append(vp[p0 + 2])
+                    outEdges.append(vp[p1]); outEdges.append(vp[p1 + 1]); outEdges.append(vp[p1 + 2])
+                }
+                let eCount = (outEdges.count / 6) - eStart
+                outBodies.append(MeshBody(id: body.id, name: body.name, color: body.color, vertexStart: body.vertexStart, vertexCount: body.vertexCount, edgeStart: eStart, edgeCount: eCount))
             }
-            for rec in map.values where rec.sharp || rec.count == 1 {
-                outEdges += [rec.ax, rec.ay, rec.az, rec.bx, rec.by, rec.bz]
-            }
-            let eCount = (outEdges.count / 6) - eStart
-            outBodies.append(MeshBody(id: body.id, name: body.name, color: body.color, vertexStart: body.vertexStart, vertexCount: body.vertexCount, edgeStart: eStart, edgeCount: eCount))
         }
+        if cancelled() { return ([], bodies) }
         return (outEdges, bodies.isEmpty ? [] : outBodies)
     }
 
@@ -384,116 +587,209 @@ struct PlotMesh: @unchecked Sendable {
     /// spatially disconnected bodies with the same color can be toggled independently. Reorders
     /// vertices/colors so each body is a single contiguous range for zero-overhead GPU draws.
     static func extractBodies(verts: [Float], colors: [UInt32], cancelled: () -> Bool = { false }) -> ([Float], [UInt32], [MeshBody]) {
+        let (ov, oc, _, bodies) = extractBodiesFast(verts: verts, colors: colors, qKeys: nil, cancelled: cancelled)
+        return (ov, oc, bodies)
+    }
+
+    private static func extractBodiesFast(verts: [Float], colors: [UInt32], qKeys: [UInt64]?, cancelled: () -> Bool = { false }) -> ([Float], [UInt32], [UInt64]?, [MeshBody]) {
         let triCount = colors.count / 3
         guard triCount > 0, triCount <= 200_000, verts.count == triCount * 18 else {
-            return (verts, colors, [])
+            return (verts, colors, qKeys, [])
         }
-        struct VertKey: Hashable {
-            let x: Int32
-            let y: Int32
-            let z: Int32
-            let rgb: UInt32
-        }
-        var parent = Array(0..<triCount)
+        var parent = [Int32](repeating: 0, count: triCount)
+        for i in 0..<triCount { parent[i] = Int32(i) }
         var rank = [UInt8](repeating: 0, count: triCount)
+
+        @inline(__always)
         func find(_ x: Int) -> Int {
             var r = x
-            while parent[r] != r { r = parent[r] }
+            while Int(parent[r]) != r { r = Int(parent[r]) }
             var c = x
-            while parent[c] != r { let n = parent[c]; parent[c] = r; c = n }
+            while Int(parent[c]) != r { let n = Int(parent[c]); parent[c] = Int32(r); c = n }
             return r
         }
+        @inline(__always)
         func unite(_ a: Int, _ b: Int) {
             let ra = find(a), rb = find(b)
-            guard ra != rb else { return }
-            if rank[ra] < rank[rb] { parent[ra] = rb }
-            else if rank[ra] > rank[rb] { parent[rb] = ra }
-            else { parent[rb] = ra; rank[ra] &+= 1 }
+            if ra == rb { return }
+            if rank[ra] < rank[rb] { parent[ra] = Int32(rb) }
+            else if rank[ra] > rank[rb] { parent[rb] = Int32(ra) }
+            else { parent[rb] = Int32(ra); rank[ra] &+= 1 }
         }
-        var owner: [VertKey: Int] = [:]
-        owner.reserveCapacity(min(triCount * 2, 131_072))
-        for t in 0..<triCount {
-            if t & 1023 == 0 && cancelled() { return (verts, colors, []) }
-            let rgb = colors[t * 3] & 0x00FF_FFFF
-            let base = t * 18
-            for k in 0..<3 {
-                let o = base + k * 6
-                let key = VertKey(
-                    x: Int32(clamping: Int64(verts[o].rounded())),
-                    y: Int32(clamping: Int64(verts[o + 1].rounded())),
-                    z: Int32(clamping: Int64(verts[o + 2].rounded())),
-                    rgb: rgb
-                )
-                if let prev = owner[key] { unite(prev, t) } else { owner[key] = t }
-            }
-        }
-        var compTris: [Int: [Int]] = [:]
-        var compSum: [Int: SIMD3<Double>] = [:]
-        for t in 0..<triCount {
-            let r = find(t)
-            compTris[r, default: []].append(t)
-            let base = t * 18
-            let cx = Double(verts[base] + verts[base + 6] + verts[base + 12]) / 3.0
-            let cy = Double(verts[base + 1] + verts[base + 7] + verts[base + 13]) / 3.0
-            let cz = Double(verts[base + 2] + verts[base + 8] + verts[base + 14]) / 3.0
-            compSum[r, default: .zero] += SIMD3(cx, cy, cz)
-        }
-        guard compTris.count > 1 else {
-            let c0 = colors[0] & 0x00FF_FFFF
-            return (verts, colors, [MeshBody(id: 0, name: "Body 1", color: c0, vertexStart: 0, vertexCount: triCount * 3)])
-        }
-        struct RawComp {
-            let root: Int
-            let tris: [Int]
-            let color: UInt32
-            let centroid: SIMD3<Double>
-        }
-        var comps = compTris.map { root, tris -> RawComp in
-            let sum = compSum[root] ?? .zero
-            let inv = 1.0 / Double(max(tris.count, 1))
-            return RawComp(root: root, tris: tris, color: colors[tris[0] * 3] & 0x00FF_FFFF, centroid: sum * inv)
-        }
-        // Deterministic order: largest body first, then spatial centroid (X, Y, Z), then color.
-        comps.sort { a, b in
-            if a.tris.count != b.tris.count { return a.tris.count > b.tris.count }
-            if abs(a.centroid.x - b.centroid.x) > 1.0 { return a.centroid.x < b.centroid.x }
-            if abs(a.centroid.y - b.centroid.y) > 1.0 { return a.centroid.y < b.centroid.y }
-            if abs(a.centroid.z - b.centroid.z) > 1.0 { return a.centroid.z < b.centroid.z }
-            return a.color < b.color
-        }
-        let maxBodies = 24
-        var groups: [(name: String, color: UInt32, tris: [Int])] = []
-        if comps.count <= maxBodies {
-            for (idx, c) in comps.enumerated() {
-                groups.append(("Body \(idx + 1)", c.color, c.tris))
-            }
+
+        let emptyKey = UInt64.max
+        var cap = nextPow2(max(32, min(triCount * 2, 262_144)))
+        var mask = cap - 1
+        var tKey = [UInt64](repeating: emptyKey, count: cap)
+        var tRgb = [UInt32](repeating: 0, count: cap)
+        var tVal = [Int32](repeating: 0, count: cap)
+        var tCount = 0
+
+        let keys: [UInt64]
+        if let pre = qKeys {
+            keys = pre
         } else {
-            for idx in 0..<(maxBodies - 1) {
-                let c = comps[idx]
-                groups.append(("Body \(idx + 1)", c.color, c.tris))
+            var computed = [UInt64](repeating: 0, count: triCount * 3)
+            verts.withUnsafeBufferPointer { vp in
+                computed.withUnsafeMutableBufferPointer { kp in
+                    for i in 0..<(triCount * 3) {
+                        let o = i * 6
+                        kp[i] = quantizeFloat(vp[o], vp[o + 1], vp[o + 2])
+                    }
+                }
             }
-            let rest = comps[(maxBodies - 1)...].flatMap { $0.tris }
-            groups.append(("Other", comps[maxBodies - 1].color, rest))
+            keys = computed
         }
+
+        for t in 0..<triCount {
+            if t & 1023 == 0 && cancelled() { return (verts, colors, qKeys, []) }
+            let rgb = colors[t * 3] & 0x00FF_FFFF
+            let ci = t * 3
+            for k in 0..<3 {
+                let q = keys[ci + k]
+                if (tCount &+ 1) * 4 >= cap * 3 {
+                    let newCap = cap << 1
+                    let newMask = newCap - 1
+                    var nK = [UInt64](repeating: emptyKey, count: newCap)
+                    var nR = [UInt32](repeating: 0, count: newCap)
+                    var nV = [Int32](repeating: 0, count: newCap)
+                    for i in 0..<cap where tKey[i] != emptyKey {
+                        let ok = tKey[i], or = tRgb[i]
+                        var s = Int(mix64(ok ^ (UInt64(or) &* 0x9e3779b97f4a7c15)) & UInt64(newMask))
+                        while nK[s] != emptyKey { s = (s &+ 1) & newMask }
+                        nK[s] = ok; nR[s] = or; nV[s] = tVal[i]
+                    }
+                    tKey = nK; tRgb = nR; tVal = nV; cap = newCap; mask = newMask
+                }
+                var slot = Int(mix64(q ^ (UInt64(rgb) &* 0x9e3779b97f4a7c15)) & UInt64(mask))
+                while true {
+                    let cur = tKey[slot]
+                    if cur == emptyKey {
+                        tKey[slot] = q; tRgb[slot] = rgb; tVal[slot] = Int32(t)
+                        tCount &+= 1
+                        break
+                    }
+                    if cur == q && tRgb[slot] == rgb {
+                        unite(Int(tVal[slot]), t)
+                        break
+                    }
+                    slot = (slot &+ 1) & mask
+                }
+            }
+        }
+
+        // Dense component IDs + counting sort (zero Dictionary allocations)
+        var rootToComp = [Int32](repeating: -1, count: triCount)
+        var compCounts: [Int] = []
+        var compColors: [UInt32] = []
+        var compSumX: [Double] = []
+        var compSumY: [Double] = []
+        var compSumZ: [Double] = []
+        var triComp = [Int32](repeating: 0, count: triCount)
+
+        verts.withUnsafeBufferPointer { vp in
+            for t in 0..<triCount {
+                let r = find(t)
+                var cid = Int(rootToComp[r])
+                if cid < 0 {
+                    cid = compCounts.count
+                    rootToComp[r] = Int32(cid)
+                    compCounts.append(0)
+                    compColors.append(colors[t * 3] & 0x00FF_FFFF)
+                    compSumX.append(0); compSumY.append(0); compSumZ.append(0)
+                }
+                triComp[t] = Int32(cid)
+                compCounts[cid] &+= 1
+                let base = t * 18
+                compSumX[cid] += Double(vp[base] + vp[base + 6] + vp[base + 12]) / 3.0
+                compSumY[cid] += Double(vp[base + 1] + vp[base + 7] + vp[base + 13]) / 3.0
+                compSumZ[cid] += Double(vp[base + 2] + vp[base + 8] + vp[base + 14]) / 3.0
+            }
+        }
+
+        let numComps = compCounts.count
+        if numComps <= 1 {
+            let c0 = colors[0] & 0x00FF_FFFF
+            return (verts, colors, keys, [MeshBody(id: 0, name: "Body 1", color: c0, vertexStart: 0, vertexCount: triCount * 3)])
+        }
+
+        var offsets = [Int](repeating: 0, count: numComps + 1)
+        for c in 0..<numComps { offsets[c + 1] = offsets[c] + compCounts[c] }
+        var cursors = offsets
+        var orderedTris = [Int32](repeating: 0, count: triCount)
+        for t in 0..<triCount {
+            let c = Int(triComp[t])
+            orderedTris[cursors[c]] = Int32(t)
+            cursors[c] &+= 1
+        }
+
+        var order = Array(0..<numComps)
+        // Deterministic order: largest body first, then spatial centroid (X, Y, Z), then color.
+        order.sort { a, b in
+            if compCounts[a] != compCounts[b] { return compCounts[a] > compCounts[b] }
+            let invA = 1.0 / Double(max(compCounts[a], 1))
+            let invB = 1.0 / Double(max(compCounts[b], 1))
+            let ax = compSumX[a] * invA, bx = compSumX[b] * invB
+            if abs(ax - bx) > 1.0 { return ax < bx }
+            let ay = compSumY[a] * invA, by = compSumY[b] * invB
+            if abs(ay - by) > 1.0 { return ay < by }
+            let az = compSumZ[a] * invA, bz = compSumZ[b] * invB
+            if abs(az - bz) > 1.0 { return az < bz }
+            return compColors[a] < compColors[b]
+        }
+
+        let maxBodies = 24
         var outVerts = [Float](repeating: 0, count: verts.count)
         var outColors = [UInt32](repeating: 0, count: colors.count)
+        var outKeys = [UInt64](repeating: 0, count: keys.count)
         var bodies: [MeshBody] = []
-        bodies.reserveCapacity(groups.count)
-        var dstTri = 0
-        for (idx, g) in groups.enumerated() {
-            let vStart = dstTri * 3
-            for srcTri in g.tris {
-                let sV = srcTri * 18, dV = dstTri * 18
-                for k in 0..<18 { outVerts[dV + k] = verts[sV + k] }
-                let sC = srcTri * 3, dC = dstTri * 3
-                outColors[dC] = colors[sC]
-                outColors[dC + 1] = colors[sC + 1]
-                outColors[dC + 2] = colors[sC + 2]
-                dstTri += 1
+        bodies.reserveCapacity(min(numComps, maxBodies))
+
+        outVerts.withUnsafeMutableBufferPointer { dstV in
+            verts.withUnsafeBufferPointer { srcV in
+                outColors.withUnsafeMutableBufferPointer { dstC in
+                    colors.withUnsafeBufferPointer { srcC in
+                        outKeys.withUnsafeMutableBufferPointer { dstK in
+                            keys.withUnsafeBufferPointer { srcK in
+                                var dstTri = 0
+                                let directCount = numComps <= maxBodies ? numComps : maxBodies - 1
+                                for idx in 0..<directCount {
+                                    let c = order[idx]
+                                    let vStart = dstTri * 3
+                                    let start = offsets[c], end = offsets[c + 1]
+                                    for p in start..<end {
+                                        let srcTri = Int(orderedTris[p])
+                                        memcpy(dstV.baseAddress! + dstTri * 18, srcV.baseAddress! + srcTri * 18, 18 * MemoryLayout<Float>.stride)
+                                        let sC = srcTri * 3, dC = dstTri * 3
+                                        dstC[dC] = srcC[sC]; dstC[dC + 1] = srcC[sC + 1]; dstC[dC + 2] = srcC[sC + 2]
+                                        dstK[dC] = srcK[sC]; dstK[dC + 1] = srcK[sC + 1]; dstK[dC + 2] = srcK[sC + 2]
+                                        dstTri &+= 1
+                                    }
+                                    bodies.append(MeshBody(id: idx, name: "Body \(idx + 1)", color: compColors[c], vertexStart: vStart, vertexCount: (end - start) * 3))
+                                }
+                                if numComps > maxBodies {
+                                    let vStart = dstTri * 3
+                                    for idx in (maxBodies - 1)..<numComps {
+                                        let c = order[idx]
+                                        let start = offsets[c], end = offsets[c + 1]
+                                        for p in start..<end {
+                                            let srcTri = Int(orderedTris[p])
+                                            memcpy(dstV.baseAddress! + dstTri * 18, srcV.baseAddress! + srcTri * 18, 18 * MemoryLayout<Float>.stride)
+                                            let sC = srcTri * 3, dC = dstTri * 3
+                                            dstC[dC] = srcC[sC]; dstC[dC + 1] = srcC[sC + 1]; dstC[dC + 2] = srcC[sC + 2]
+                                            dstK[dC] = srcK[sC]; dstK[dC + 1] = srcK[sC + 1]; dstK[dC + 2] = srcK[sC + 2]
+                                            dstTri &+= 1
+                                        }
+                                    }
+                                    bodies.append(MeshBody(id: maxBodies - 1, name: "Other", color: compColors[order[maxBodies - 1]], vertexStart: vStart, vertexCount: dstTri * 3 - vStart))
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            bodies.append(MeshBody(id: idx, name: g.name, color: g.color, vertexStart: vStart, vertexCount: g.tris.count * 3))
         }
-        return (outVerts, outColors, bodies)
+        return (outVerts, outColors, outKeys, bodies)
     }
     /// A model's id: FNV-1a, 64 bits, of its wire bytes, as 16 hex digits (the hub's plot::mesh_id). `viewer.watch {kept}` names the
     /// cached model with it, and the hub sends the model only if it is another.
@@ -556,6 +852,9 @@ struct MeshFrame {
     let none: String
     let at: Date
     var decoding = false
+    /// What is on show is the rough first picture: the quiet line under it says that detail is loading, or why none comes.
+    var rough: Bool { mesh?.rough == true }
+    var detail: String { rough ? (none.isEmpty ? "Loading detail…" : none) : "" }
 }
 
 // Exact wire revision cache, independent of view lifetime. Locks protect reset,
@@ -802,10 +1101,13 @@ final class PlotStore {
     }
     private func showDisk(_ o: [String: Any], _ key: String) {
         guard let bytes = o["mesh"] as? Data, let ticket = assets.issue(key, epoch: assets.epoch()) else { return }
+        let n = o["n"] as? Int ?? 0
         let assets = self.assets, gen = generation
         meshQueue.async {
-            guard assets.current(key, ticket), let m = try? PlotMesh.decode(o, cancelled: { !assets.current(key, ticket) }) else { return }
-            assets.put(key, n: o["n"] as? Int ?? 0, bytes: bytes, mesh: m, ticket: ticket)
+            guard assets.current(key, ticket) else { return }
+            let cached = assets.same(key, n: n, bytes: bytes)
+            guard let m = cached ?? (try? PlotMesh.decode(o, cancelled: { !assets.current(key, ticket) })) else { return }
+            if cached == nil { assets.put(key, n: n, bytes: bytes, mesh: m, ticket: ticket) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard gen == self.generation, assets.current(key, ticket) else { return }
@@ -829,6 +1131,7 @@ final class PlotStore {
     /// A frame of a board model's parts (`parts` starts them again, `part` is one model with its instances; the latter carries a `mesh` of
     /// its own, which is not the board's). A model of the board is a `mesh` that is not one of these.
     nonisolated static func isPart(_ o: [String: Any]) -> Bool { o["parts"] != nil || o["part"] != nil }
+    nonisolated static func isRough(_ o: [String: Any]) -> Bool { o["level"] as? Int == 0 && isModel(o) }
     nonisolated static func isModel(_ o: [String: Any]) -> Bool { o["mesh"] != nil && !isPart(o) }
 
     // a plot frame: a map whose first key is 1 ("t") and value "plot"
@@ -952,25 +1255,30 @@ final class PlotStore {
         let solid = key.hasPrefix("2|") || key.hasPrefix("3|") || key.hasPrefix("4|")
         if solid && PlotStore.isPart(o) { parts.receive(key, o); return } // parts after (or without) the model: for the view on show only
         let assets = self.assets, meshQueue = self.meshQueue, gen = generation, slot = self.slot
+        let onShow = mesh?.key == key ? mesh?.mesh : nil, exact = assets.frame(key)?.mesh
+        let rough = PlotStore.isRough(o)
+        if rough, exact != nil || onShow?.rough == false { return } // a model is there already: it has more detail
         guard let ticket = solid ? assets.issue(key, epoch: assets.epoch()) : 0 else { return }
-        let previous = solid ? assets.frame(key)?.mesh : nil
+        let previous = solid ? exact ?? onShow : nil
+        let tail = previous == nil ? "" : previous!.rough ? " — rough picture shown" : " — previous saved revision shown"
         if let why = o["none"] as? String {
-            if solid { mesh = MeshFrame(key: key, mesh: previous, none: why + (previous == nil ? "" : " — previous saved revision shown"), at: Date()); return }
+            if solid { mesh = MeshFrame(key: key, mesh: previous, none: why + tail, at: Date()); return }
             held.keep(key, [])
             frame = PlotFrame(key: key, fam: fam, box: [], edge: [], thick: 0, chunks: [], fresh: [], none: why, at: Date())
             keepFrame()
             return
         }
         parts.boardChanged(key)
-        mesh = MeshFrame(key: key, mesh: previous, none: "Received model; decoding…" + (previous == nil ? "" : " — previous saved revision shown"), at: Date(), decoding: true)
+        // (over the rough picture nothing changes until the model is ready)
+        if previous?.rough != true { mesh = MeshFrame(key: key, mesh: previous, none: "Received model; decoding…" + tail, at: Date(), decoding: true) }
         meshQueue.async {
             guard assets.current(key, ticket) else { return }
             do {
                 let bytes = o["mesh"] as? Data ?? Data(), n = o["n"] as? Int ?? 0
                 let m = try assets.same(key, n: n, bytes: bytes) ?? PlotMesh.decode(o, cancelled: { !assets.current(key, ticket) })
                 guard assets.current(key, ticket) else { return }
-                assets.put(key, n: n, bytes: bytes, mesh: m, ticket: ticket)
-                MeshDisk.save(slot, key: key, n: n, box3: o["box3"] as? [Int] ?? [], mesh: bytes)
+                if !rough { assets.put(key, n: n, bytes: bytes, mesh: m, ticket: ticket) }
+                if !rough { MeshDisk.save(slot, key: key, n: n, box3: o["box3"] as? [Int] ?? [], mesh: bytes) }
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard gen == self.generation, assets.current(key, ticket) else { return }
@@ -978,10 +1286,12 @@ final class PlotStore {
                     }
                 }
             } catch {
+                if rough { return } // the model itself is on its way
+                let why = (error as NSError).code == 4 ? error.localizedDescription : "Unable to decode model"
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard gen == self.generation, assets.current(key, ticket) else { return }
-                        self.mesh = MeshFrame(key: key, mesh: previous, none: "Unable to decode model" + (previous == nil ? "" : " — previous saved revision shown"), at: Date())
+                        self.mesh = MeshFrame(key: key, mesh: previous, none: why + tail, at: Date())
                     }
                 }
             }
@@ -1216,6 +1526,27 @@ struct Orbit {
     // board micrometres to clip space
     func mvp(_ aspect: Float) -> float4x4 {
         proj(aspect) * view * float4x4(diagonal: SIMD4(1, -1, 1, 1))
+    }
+}
+
+struct RefineReply: Decodable { let started: Bool? }
+/// A view at rest that sees less than `share` of a STEP asks the hub to mesh its solids there finer (`viewer.refine`, as the desktop's
+/// solid.rs): the point it looks at and the size around it, millimetres. A place is asked for once a model.
+struct FinerAsk {
+    static let share: Float = 0.35
+    private var key = ""
+    private var asked: (at: SIMD3<Float>, r: Float)?
+
+    mutating func next(_ o: Orbit, _ mesh: PlotMesh, key: String, aspect: Float) -> (at: [Double], r: Double)? {
+        if key != self.key { self.key = key; asked = nil }
+        let file = key.split(separator: "|", maxSplits: 2, omittingEmptySubsequences: false).last?.lowercased() ?? "", b = mesh.box
+        guard !mesh.rough, b.count == 6, file.hasSuffix(".step") || file.hasSuffix(".stp") else { return nil }
+        let half = tan(o.fov * .pi / 360) * o.dist * max(aspect, 1)
+        guard half < simd_length(SIMD3(b[3] - b[0], b[4] - b[1], b[5] - b[2])) / 2 * Self.share else { return nil }
+        let at = o.target / 1000, r = half * 1.5 / 1000
+        if let a = asked, r * 4 > a.r, simd_distance(a.at, at) + r <= a.r { return nil }
+        asked = (at, r)
+        return ([Double(at.x), Double(at.y), Double(at.z)], Double(r))
     }
 }
 
