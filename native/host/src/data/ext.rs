@@ -633,6 +633,16 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
                 Err(e) => Err(err(e)),
             }
         }
+        // Phone and web tabs read the paired hub's account. Forward only the operation,
+        // never a caller-supplied machine, token, mutation or file destination.
+        "enterprise" => {
+            let op = s(p, "op");
+            if webpolicy::policy(m, p) != webpolicy::Policy::Passive {
+                Err(err("Enterprise operation unavailable on this connection"))
+            } else {
+                rpc(hub, c, m, json!({"op":op})).await.map(|r| r["result"].clone())
+            }
+        }
         "privacy.ids" => rpc(hub, c, m, p.clone()).await.map(|r| r["result"].clone()),
         "voice.start" | "voice.stop" | "voice.act" | "voice.view" | "voice.key" | "voice.page" | "voice.page.act" | "voice.always" => Box::pin(voice(hub, c, m, p)).await,
         "machines.page" | "machines.page.act" | "devices.page" | "devices.page.act" | "notify.page" | "notify.page.act" | "ring.list" | "ring.get" | "ring.search" | "ring.hear" | "ring.send" | "ring.setup" | "ring.page" | "ring.page.act" | "mcp.page" | "mcp.page.act" | "skill.page" | "skill.page.act" | "browser.page" | "browser.page.act" | "sandbox.page" | "sandbox.page.act" | "sandbox.thread" => {
@@ -717,7 +727,7 @@ pub async fn call(hub: &Arc<Hub>, c: &mut Conn, m: &str, p: &Value, is_browser: 
             let mut q = json!({"thread":th});
             let reason = s(p, "reason");
             if !reason.is_empty() { q["reason"] = json!(reason); }
-            rpc(hub, c, "order.cancel", q).await.map(|r| json!({"thread":r["thread"],"cancelled":r["cancelled"],"closed_asks":r["closed_asks"]})) }
+            rpc(hub, c, "order.cancel", q).await.map(|r| json!({"thread":r["thread"],"cancelled":r["cancelled"],"pending":r["pending"]==true,"closed_asks":r["closed_asks"]})) }
         // feature "fabprofile": the project's fab profile (fab/mod.rs Fab.view), the same the desktop and the agents' fab_profile read; `action` get, pick or seen
         // feature "plan": the routing plan's person-side calls (plan/mod.rs): approve, steer/update, stop routing, verify, focus an item, read board geometry, or toggle plan-before-routing
         "plan.approve" | "plan.update" | "plan.stop" | "plan.resume" | "plan.verify" | "plan.focus" | "plan.get" | "plan.enable" | "plan.seed" => {

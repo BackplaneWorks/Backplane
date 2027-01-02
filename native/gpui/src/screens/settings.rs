@@ -2027,7 +2027,7 @@ pub fn view(cx: &mut Context<Backplane>, light: bool, fields: &HashMap<String, F
     let card_avail = (fit.rows - 34.).max(160.);
     let mut els: Vec<AnyElement> = if on_hubs || page == "enterprise" {
         let mut out: Vec<AnyElement> = vec![];
-        out.extend(super::enterprise::section(cx, light, &acct.enterprise));
+        out.extend(super::team::page(cx, light, &acct.enterprise, &acct.team));
         if !hubs_rows.is_empty() {
             out.push(section_micro_head(light, &trs("Hubs"), None));
             let hlen = hubs_rows.len();

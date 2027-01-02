@@ -224,6 +224,10 @@ impl RpcHandler for Commands {
             };
             // the conversation is read before the fold is taken: a long thread must not hold up every command
             let mut entries_bounded: Option<(&str, &str)> = None; // (thread, to_provider) when switch entries were skipped or bounded
+            // Serialize with the quote watcher and checkout, outside the command fold lock.
+            let _cancel_guard = if method == "order.cancel" {
+                Some(crate::settings::order::order_guard(&hub.cfg.home, p["thread"].as_str().unwrap_or("")).await)
+            } else { None };
             let mut cx = if plan::needs_entries(method) {
                 let th_raw = p["thread"].as_str().unwrap_or("");
                 match method {
@@ -263,6 +267,13 @@ impl RpcHandler for Commands {
                     let src = get(format!("buy.{th}")).await;
                     let last = if src.is_empty() { String::new() } else { get(format!("buy.last.{src}")).await };
                     let quote = get(format!("order.quote.{th}")).await;
+                    if !src.is_empty() {
+                        match crate::settings::order::cancel_receipt(hub, th, &quote).await {
+                            Ok(true) => return vec![json!({"t":"reply","id":id,"ok":true,"thread":th,"cancelled":false,"pending":true,"closed_asks":0})],
+                            Err(error) => return vec![json!({"t":"reply","id":id,"ok":false,"error":error})],
+                            Ok(false) => {}
+                        }
+                    }
                     Ctx { cancel_buy: plan::CancelBuy { src, last, quote }, ..Default::default() } }
                 else { Ctx::default() };
             let moved;
@@ -458,6 +469,7 @@ impl RpcHandler for Commands {
             let taken = (method == "queue.steer" && pl.act.is_some()).then(|| p["msg"].as_str().unwrap_or("").to_string());
             let unheld = method == "queue.resume" && !pl.events.is_empty();
             let wtc = pl.wt.clone().map(|(th, root, mode, src, op)| { let (pv, bd) = capture(&f, &th, &pl.events); (th, root, mode, src, pv, bd, op) });
+            drop(_cancel_guard);
             drop(f); drop(mine); // what follows may wait on an agent or a helper: the next command must not wait with it
             if method == "project.move" { relocate::repair(hub,p,&pl.events,&mut pl.reply).await; }
             if let Some(note) = mode {

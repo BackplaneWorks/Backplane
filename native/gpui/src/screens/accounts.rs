@@ -32,6 +32,8 @@ pub struct Accounts {
     pub polling: bool,
     /// The Backplane Cloud / Enterprise card at the top of Settings → Accounts (screens/enterprise.rs).
     pub enterprise: super::enterprise::Enterprise,
+    /// The organization's members, orders and agent home beside that card (screens/team.rs).
+    pub team: super::team::Team,
     /// Usage over time: the page's chart and each card's lines (screens/usage_chart.rs).
     pub usage: super::usage_chart::Usage,
     /// The Google accounts section under the profiles (screens/google.rs).

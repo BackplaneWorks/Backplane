@@ -6,7 +6,13 @@
 //!
 //! Credentials live exclusively in `<home>/secrets/enterprise.json` (`0600` inside `0700` dir)
 //! and are NEVER returned to any client (desktop, web, or mobile) and NEVER passed on a CLI arg.
+pub mod client;
+pub mod home;
+pub mod libraries;
+pub mod orders;
 pub mod policy;
+pub mod teams;
+pub(crate) mod buy_it;
 
 use crate::api::{Caller, Fut, HttpHandler, HttpReply, RpcHandler};
 use crate::auth::Req;
@@ -23,6 +29,8 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 pub const DEFAULT_URL: &str = "https://enterprise.backplaneworks.com";
 pub const CALLBACK_PATH: &str = "/oauth/enterprise";
 const WAIT_S: u64 = 900;
+// Internal outcome, outside the HTTP status range.
+const ACCOUNT_CHANGED: u16 = u16::MAX;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 static ME: OnceLock<Arc<Enterprise>> = OnceLock::new();
@@ -61,14 +69,27 @@ pub struct Attempt {
 
 #[derive(Clone, Debug, Default)]
 struct CachedHealth {
-    status: String, // "connected" | "expired" | "error" | ""
+    status: String,
     error: String,
+}
+
+impl CachedHealth {
+    fn failure(code: u16, msg: &str) -> Self {
+        let status = match code {
+            401 => "expired",
+            403 => "not_allowed",
+            0 | 500..=599 => "offline",
+            _ => "error",
+        };
+        Self { status: status.into(), error: msg.into() }
+    }
 }
 
 pub struct Enterprise {
     pub hub: Arc<Hub>,
     attempts: Mutex<Vec<Attempt>>,
-    health: Mutex<CachedHealth>,
+    health: Arc<Mutex<CachedHealth>>,
+    refresh_lock: tokio::sync::Mutex<()>,
     net_shared: Arc<crate::net::enterprise_hub::Shared>,
 }
 
@@ -181,7 +202,7 @@ pub fn read_secrets(home: &Path) -> Option<Secrets> {
     let mut s: Secrets = serde_json::from_str(&text).ok()?;
     let url = normalize_url(&s.url).ok()?;
     let token = s.token.trim().to_string();
-    if token.is_empty() { return None }
+    if token.is_empty() || token.chars().any(char::is_control) { return None }
     s.url = url;
     s.token = token;
     Some(s)
@@ -217,6 +238,10 @@ fn write_secrets_locked(home: &Path, s: &Secrets) -> Result<(), String> {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("could not write enterprise credentials: {e}"));
     }
+    // Invalidate the old account before exposing the new token to other readers.
+    if read_secrets(home).is_some_and(|old| old.url != s.url || old.token != s.token) {
+        policy::set_invalid(home, "Waiting for the new account policy.");
+    }
     let dest = secrets_path(home);
     if let Err(e) = std::fs::rename(&tmp, &dest) {
         let _ = std::fs::remove_file(&tmp);
@@ -247,9 +272,11 @@ fn curl_request(home: &Path, method: &str, url: &str, token: Option<&str>, body:
     std::fs::DirBuilder::new().mode(0o700).create(&d).map_err(|e| e.to_string())?;
     let r = (|| {
         let mut c = crate::proc::std_cmd(crate::proc::Kind::Net, "curl");
-        c.args(["-sS", "--proto", "=http,https", "--max-time", "15", "--max-redirs", "0", "-X", method, "-H", "@-"]);
+        let timeout = if url.ends_with("/v1/orders/buy-it") && body.is_some_and(|b| b.len() > 65536) { "300" } else { "15" };
+        c.args(["-q", "-sS", "--proto", "=http,https", "--max-time", timeout, "--max-redirs", "0", "-X", method, "-H", "@-"]);
         let mut headers = String::new();
         if let Some(t) = token {
+            if t.chars().any(char::is_control) { return Err("Invalid Enterprise token.".into()) }
             headers.push_str(&format!("Authorization: Bearer {t}\n"));
         }
         if let Some(b) = body {
@@ -300,7 +327,7 @@ enum PolicyFetch {
     /// Older server does not serve `/v1/policy` (404 / 405 / 501): backward-compatible fallback.
     LegacyNotSupported,
     /// Token was revoked or forbidden (401 / 403): fail closed immediately.
-    Revoked(String),
+    Revoked(u16, String),
     /// Malformed or unreadable policy payload: fail closed immediately.
     Invalid(String),
     /// Transient transport/server error.
@@ -359,7 +386,8 @@ async fn fetch_me(home: PathBuf, base_url: String, token: String) -> Result<MePr
                 hints,
             })
         }
-        401 | 403 => Err((status, "Sign-in expired or token revoked.".into())),
+        401 => Err((status, "Sign-in expired or token revoked.".into())),
+        403 => Err((status, "Your organization denied access to this profile.".into())),
         429 => Err((status, "Rate limited by Enterprise server.".into())),
         0 => Err((0, "Could not reach the Enterprise server.".into())),
         c => Err((c, format!("Enterprise server returned HTTP {c}."))),
@@ -380,7 +408,8 @@ async fn fetch_policy(home: PathBuf, base_url: String, token: String) -> PolicyF
             Ok(p) => PolicyFetch::Ok(p),
             Err(e) => PolicyFetch::Invalid(e),
         },
-        401 | 403 => PolicyFetch::Revoked("Sign-in expired or token revoked.".into()),
+        401 => PolicyFetch::Revoked(status, "Sign-in expired or token revoked.".into()),
+        403 => PolicyFetch::Revoked(status, "Your organization denied access to this policy.".into()),
         404 | 405 | 501 => PolicyFetch::LegacyNotSupported,
         0 => PolicyFetch::Error(0, "Could not reach the Enterprise server.".into()),
         c => PolicyFetch::Error(c, format!("Enterprise server returned HTTP {c} for /v1/policy.")),
@@ -441,7 +470,8 @@ impl Enterprise {
         let e = Arc::new(Enterprise {
             hub: hub.clone(),
             attempts: Mutex::new(Vec::new()),
-            health: Mutex::new(CachedHealth::default()),
+            health: Default::default(),
+            refresh_lock: Default::default(),
             net_shared,
         });
         hub.register_rpc(Arc::new(EnterpriseRpc(Arc::downgrade(&e))));
@@ -481,6 +511,8 @@ impl Enterprise {
                 if let Some(h) = sync_guard.0.take() {
                     policy::finish_initial_sync(&h);
                 }
+                // Also clean up a signed-out home after an interrupted logout.
+                libraries::tick(&e2).await;
                 let mut iv = tokio::time::interval(std::time::Duration::from_secs(300));
                 iv.tick().await;
                 loop {
@@ -490,10 +522,20 @@ impl Enterprise {
                     if read_secrets(&e2.home()).is_some() {
                         let _ = e2.refresh().await;
                     }
+                    libraries::tick(&e2).await;
                 }
             }
         });
         e
+    }
+
+    fn schedule_library_sync(self: &Arc<Self>) {
+        // Like the periodic refresh, keep background HTTP off in unit tests.
+        #[cfg(not(test))]
+        {
+            let ent = self.clone();
+            tokio::spawn(async move { libraries::tick(&ent).await });
+        }
     }
 
     fn home(&self) -> PathBuf { self.hub.cfg.home.clone() }
@@ -534,52 +576,48 @@ impl Enterprise {
         token: &str,
         me_hints: Option<&policy::MePolicyHints>,
     ) -> Result<(), (u16, String)> {
-        match fetch_policy(self.home(), base_url.to_string(), token.to_string()).await {
-            PolicyFetch::Ok(resp) => {
-                let resolved = policy::resolve_policy(me_hints, Some(&resp), now_ms());
-                let home = self.home();
-                let tr = tokio::task::spawn_blocking(move || policy::set_active(&home, resolved))
-                    .await
-                    .unwrap_or(policy::PolicyTransition {
-                        privileges_dropped: false,
-                        seat_downgraded: false,
-                        vm_use_revoked: false,
-                    });
-                if tr.vm_use_revoked {
-                    crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
+        let home = self.home();
+        let url = base_url.to_owned();
+        let token = token.to_owned();
+        let fetched = fetch_policy(home.clone(), url.clone(), token.clone()).await;
+        let hints = me_hints.cloned();
+        let health = self.health.clone();
+        // Profile and policy are separate network round trips. Check ownership
+        // again *inside* the blocking cache write, including on a late denial.
+        let (stop, result) = tokio::task::spawn_blocking(move || {
+            let _guard = CREDENTIAL_WRITE.lock().unwrap();
+            if !read_secrets(&home).is_some_and(|s| s.url == url && s.token == token) {
+                return (false, Err((ACCOUNT_CHANGED, "The signed-in account changed.".to_string())));
+            }
+            let (stop, result) = match fetched {
+                PolicyFetch::Ok(_) | PolicyFetch::LegacyNotSupported => {
+                    let response = match &fetched { PolicyFetch::Ok(r) => Some(r), _ => None };
+                    let resolved = policy::resolve_policy(hints.as_ref(), response, now_ms());
+                    (policy::set_active(&home, resolved).vm_use_revoked, Ok(()))
                 }
-                Ok(())
-            }
-            PolicyFetch::LegacyNotSupported => {
-                let resolved = policy::resolve_policy(me_hints, None, now_ms());
-                let home = self.home();
-                let tr = tokio::task::spawn_blocking(move || policy::set_active(&home, resolved))
-                    .await
-                    .unwrap_or(policy::PolicyTransition {
-                        privileges_dropped: false,
-                        seat_downgraded: false,
-                        vm_use_revoked: false,
-                    });
-                if tr.vm_use_revoked {
-                    crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
+                PolicyFetch::Revoked(code, msg) => {
+                    policy::set_revoked(&home, msg.clone());
+                    (true, Err((code, msg)))
                 }
-                Ok(())
-            }
-            PolicyFetch::Revoked(msg) => {
-                policy::set_revoked(&self.home(), msg.clone());
-                crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
-                Err((401, msg))
-            }
-            PolicyFetch::Invalid(msg) => {
-                policy::set_invalid(&self.home(), msg.clone());
-                crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
-                Err((200, msg))
-            }
-            PolicyFetch::Error(code, msg) => {
-                policy::set_unverified(&self.home(), msg.clone());
-                Err((code, msg))
-            }
+                PolicyFetch::Invalid(msg) => {
+                    policy::set_invalid(&home, msg.clone());
+                    (true, Err((200, msg)))
+                }
+                PolicyFetch::Error(code, msg) => {
+                    policy::set_unverified(&home, msg.clone());
+                    (false, Err((code, msg)))
+                }
+            };
+            *health.lock().unwrap() = match &result {
+                Ok(()) => CachedHealth { status: "connected".into(), error: String::new() },
+                Err((code, msg)) => CachedHealth::failure(*code, msg),
+            };
+            (stop, result)
+        }).await.map_err(|_| (0, "Policy update failed.".to_string()))?;
+        if stop {
+            crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
         }
+        result
     }
 
     /// Build the safe status payload (NEVER includes the bearer token).
@@ -602,13 +640,14 @@ impl Enterprise {
                 .rev()
                 .find(|a| now.saturating_sub(a.at) < WAIT_S * 2)
                 .map(|a| {
-                    let busy = a.status == "waiting" || a.status == "trading";
+                    let expired = a.status == "waiting" && now.saturating_sub(a.at) >= WAIT_S;
+                    let busy = !expired && (a.status == "waiting" || a.status == "trading");
                     json!({
                         "busy": busy,
                         "attempt": a.id,
-                        "url": if a.status == "waiting" { a.authorize_url.as_str() } else { "" },
-                        "status": a.status,
-                        "error": a.error,
+                        "url": if busy && a.status == "waiting" { a.authorize_url.as_str() } else { "" },
+                        "status": if expired { "failed" } else { &a.status },
+                        "error": if expired { "Sign-in timed out. Please try again." } else { &a.error },
                     })
                 })
                 .unwrap_or_else(|| json!({"busy": false}))
@@ -623,12 +662,14 @@ impl Enterprise {
 
         let mut out = match sec {
             Some(s) => {
-                let conn_status = if matches!(pol_state, policy::PolicyState::Revoked { .. }) {
+                let conn_status = if health.status == "not_allowed" {
+                    "not_allowed"
+                } else if matches!(pol_state, policy::PolicyState::Revoked { .. }) {
                     "expired"
                 } else if matches!(pol_state, policy::PolicyState::Invalid { .. }) {
                     "error"
                 } else if health.status.is_empty() {
-                    "connected"
+                    "checking"
                 } else {
                     health.status.as_str()
                 };
@@ -741,7 +782,7 @@ impl Enterprise {
     pub fn cancel(&self, attempt_id: &str) {
         let mut v = self.attempts.lock().unwrap();
         for a in v.iter_mut() {
-            if a.status == "waiting" && (attempt_id.is_empty() || a.id == attempt_id) {
+            if matches!(a.status.as_str(), "waiting" | "trading") && (attempt_id.is_empty() || a.id == attempt_id) {
                 a.status = "failed".into();
                 a.error = "Cancelled.".into();
             }
@@ -749,7 +790,7 @@ impl Enterprise {
     }
 
     /// Finish a PKCE browser sign-in from the loopback callback URL/query.
-    pub async fn finish(&self, callback_text: &str, attempt_id: &str) -> Result<String, String> {
+    pub async fn finish(self: &Arc<Self>, callback_text: &str, attempt_id: &str) -> Result<String, String> {
         let (code, state) = parse_callback(callback_text)?;
         let Some(a) = self.take_waiting(&state, attempt_id) else {
             return Err("This sign-in was not started here, already finished, or expired. Please start again.".into());
@@ -771,8 +812,7 @@ impl Enterprise {
                 let h = p.hints.clone();
                 (p, Some(h))
             }
-            Err((401 | 403, msg)) => {
-                policy::set_revoked(&self.home(), msg.clone());
+            Err((_, msg)) => {
                 self.set_attempt(&a.id, |x| {
                     x.status = "failed".into();
                     x.error = msg.clone();
@@ -780,7 +820,6 @@ impl Enterprise {
                 self.hub.push_all(&json!({"t": "enterprise"}));
                 return Err(msg);
             }
-            Err(_) => (MeProfile::default(), None),
         };
         let secrets = Secrets {
             url: a.base_url.clone(),
@@ -791,7 +830,22 @@ impl Enterprise {
             display_name: profile.display_name.clone(),
             expires_at,
         };
-        if let Err(e) = write_secrets(&self.home(), &secrets) {
+        let saved = {
+            let mut attempts = self.attempts.lock().unwrap();
+            let Some(active) = attempts.iter_mut().find(|x| x.id == a.id && x.status == "trading") else {
+                let home = self.home();
+                tokio::spawn(async move { remote_logout(home, a.base_url, token).await });
+                return Err("Sign-in was cancelled.".into());
+            };
+            let result = write_secrets(&self.home(), &secrets);
+            if result.is_ok() {
+                active.status = "done".into();
+                attempts.retain(|x| x.id == a.id);
+                *self.health.lock().unwrap() = CachedHealth::default();
+            }
+            result
+        };
+        if let Err(e) = saved {
             self.set_attempt(&a.id, |x| {
                 x.status = "failed".into();
                 x.error = e.clone();
@@ -799,24 +853,8 @@ impl Enterprise {
             return Err(e);
         }
         let policy_sync = self.sync_policy_with(&a.base_url, &token, me_hints.as_ref()).await;
-        *self.health.lock().unwrap() = match policy_sync {
-            Ok(()) => CachedHealth {
-                status: "connected".into(),
-                error: String::new(),
-            },
-            Err((401 | 403, msg)) => CachedHealth {
-                status: "expired".into(),
-                error: msg,
-            },
-            Err((_, msg)) => CachedHealth {
-                status: "error".into(),
-                error: msg,
-            },
-        };
-        self.set_attempt(&a.id, |x| {
-            x.status = "done".into();
-            x.error.clear();
-        });
+        if let Err((ACCOUNT_CHANGED, msg)) = policy_sync { return Err(msg) }
+        self.schedule_library_sync();
         self.publish_info().await;
         crate::net::enterprise_hub::sync_after_signin_with(&self.hub, &self.net_shared).await;
         let hub = self.hub.clone();
@@ -829,7 +867,7 @@ impl Enterprise {
     }
 
     /// Connect using a personal API token (fallback under "Advanced / Use API token").
-    pub async fn set_token(&self, raw_url: &str, raw_org: &str, raw_token: &str) -> Result<(), String> {
+    pub async fn set_token(self: &Arc<Self>, raw_url: &str, raw_org: &str, raw_token: &str) -> Result<(), String> {
         if crate::copy::on() {
             return Err("A hub on a copied log (BACKPLANE_COPY=1) cannot sign in.".into());
         }
@@ -850,22 +888,15 @@ impl Enterprise {
             display_name: profile.display_name,
             expires_at: String::new(),
         };
-        write_secrets(&self.home(), &secrets)?;
+        {
+            let mut attempts = self.attempts.lock().unwrap();
+            write_secrets(&self.home(), &secrets)?;
+            attempts.clear();
+            *self.health.lock().unwrap() = CachedHealth::default();
+        }
         let policy_sync = self.sync_policy_with(&base_url, &token, Some(&me_hints)).await;
-        *self.health.lock().unwrap() = match policy_sync {
-            Ok(()) => CachedHealth {
-                status: "connected".into(),
-                error: String::new(),
-            },
-            Err((401 | 403, msg)) => CachedHealth {
-                status: "expired".into(),
-                error: msg,
-            },
-            Err((_, msg)) => CachedHealth {
-                status: "error".into(),
-                error: msg,
-            },
-        };
+        if let Err((ACCOUNT_CHANGED, msg)) = policy_sync { return Err(msg) }
+        self.schedule_library_sync();
         self.publish_info().await;
         crate::net::enterprise_hub::sync_after_signin_with(&self.hub, &self.net_shared).await;
         let hub = self.hub.clone();
@@ -879,6 +910,7 @@ impl Enterprise {
 
     /// Refresh profile, policy, and token validity against `GET /v1/me` and `GET /v1/policy`.
     pub async fn refresh(&self) -> Result<(), String> {
+        let _refresh = self.refresh_lock.lock().await;
         let Some(s) = read_secrets(&self.home()) else {
             policy::clear(&self.home());
             *self.health.lock().unwrap() = CachedHealth::default();
@@ -899,60 +931,38 @@ impl Enterprise {
                 if updated != s { let _ = write_secrets_locked(&home, &updated); }
             }
         }
-        match profile {
-            Ok(p) => {
-                let sync_res = self.sync_policy_with(&s.url, &s.token, Some(&p.hints)).await;
-                match sync_res {
-                    Ok(()) => {
-                        *self.health.lock().unwrap() = CachedHealth {
-                            status: "connected".into(),
-                            error: String::new(),
-                        };
-                        self.publish_info().await;
-                        self.hub.push_all(&json!({"t": "enterprise"}));
-                        Ok(())
-                    }
-                    Err((code, msg)) => {
-                        let st = if code == 401 || code == 403 { "expired" } else { "error" };
-                        *self.health.lock().unwrap() = CachedHealth {
-                            status: st.into(),
-                            error: msg.clone(),
-                        };
-                        self.publish_info().await;
-                        self.hub.push_all(&json!({"t": "enterprise"}));
-                        Err(msg)
-                    }
-                }
-            }
+        let result = match profile {
+            Ok(p) => self.sync_policy_with(&s.url, &s.token, Some(&p.hints)).await,
             Err((code, msg)) => {
-                let st = if code == 401 || code == 403 {
-                    policy::set_revoked(&self.home(), msg.clone());
-                    crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
-                    "expired"
-                } else {
-                    if code == 200 {
-                        policy::set_invalid(&self.home(), msg.clone());
+                {
+                    let _guard = CREDENTIAL_WRITE.lock().unwrap();
+                    if read_secrets(&self.home()).as_ref() != Some(&s) { return Ok(()) }
+                    match code {
+                        401 | 403 => policy::set_revoked(&self.home(), msg.clone()),
+                        200 => policy::set_invalid(&self.home(), msg.clone()),
+                        _ => {}
                     }
-                    "error"
-                };
-                *self.health.lock().unwrap() = CachedHealth {
-                    status: st.into(),
-                    error: msg.clone(),
-                };
-                self.publish_info().await;
-                self.hub.push_all(&json!({"t": "enterprise"}));
-                Err(msg)
+                    *self.health.lock().unwrap() = CachedHealth::failure(code, &msg);
+                }
+                if matches!(code, 401 | 403 | 200) {
+                    crate::net::enterprise_hub::stop_bridges_on_policy_drop(&self.hub, &self.net_shared).await;
+                }
+                Err((code, msg))
             }
-        }
+        };
+        self.publish_info().await;
+        self.hub.push_all(&json!({"t": "enterprise"}));
+        result.map_err(|(_, msg)| msg)
     }
 
     /// Notify `Enterprise` after `enterprise_hub` wrote or removed `secrets/enterprise.json`.
-    pub async fn notify_external_change(&self) {
+    pub async fn notify_external_change(self: &Arc<Self>) {
         if read_secrets(&self.home()).is_some() {
             let pol = policy::state_for(&self.home());
             let (st, err) = match pol {
                 policy::PolicyState::Revoked { reason } => ("expired", reason),
                 policy::PolicyState::Invalid { reason } => ("error", reason),
+                policy::PolicyState::Unverified { reason } => ("checking", reason),
                 _ => ("connected", String::new()),
             };
             *self.health.lock().unwrap() = CachedHealth {
@@ -964,13 +974,15 @@ impl Enterprise {
             *self.health.lock().unwrap() = CachedHealth::default();
             self.attempts.lock().unwrap().clear();
         }
+        self.schedule_library_sync();
         self.publish_info().await;
         self.hub.push_all(&json!({"t": "enterprise"}));
     }
 
     /// Sign out: unlink desktop auto-link while credentials exist, revoke token remotely (best-effort),
     /// clear cached policy, and remove `<home>/secrets/enterprise.json`.
-    pub async fn sign_out(&self) -> Result<(), String> {
+    pub async fn sign_out(self: &Arc<Self>) -> Result<(), String> {
+        self.attempts.lock().unwrap().clear();
         crate::net::enterprise_hub::sync_before_signout_with(&self.hub, &self.net_shared).await;
         if let Some(s) = read_secrets(&self.home()) {
             if !crate::copy::on() {
@@ -979,9 +991,11 @@ impl Enterprise {
             }
         }
         remove_secrets(&self.home())?;
+        client::forget(&self.home());
         policy::clear(&self.home());
         *self.health.lock().unwrap() = CachedHealth::default();
         self.attempts.lock().unwrap().clear();
+        self.schedule_library_sync();
         self.publish_info().await;
         self.hub.push_all(&json!({"t": "enterprise"}));
         Ok(())
@@ -1065,6 +1079,8 @@ impl RpcHandler for EnterpriseRpc {
                         Err(e) => err(e),
                     }
                 }
+                // teams.*, orders.*, home.*: one file each, one answer shape (client.rs)
+                op if op.contains('.') => ok(client::dispatch(&ent, op, p).await),
                 other => err(format!("unknown enterprise op {other:?}")),
             }
         })
@@ -1097,6 +1113,154 @@ mod tests {
     use super::*;
     use crate::{hub::Cfg, presenter::Canned};
     use std::io::Read;
+
+    #[tokio::test]
+    async fn an_area_answers_signed_out_offline_and_reads_with_the_bearer_off_the_command_line() {
+        let h = test_hub("areas").await;
+        let ent = Enterprise::new(&h.hub);
+        assert_eq!(client::get(&ent, "/v1/x").await.state, client::State::SignedOut);
+        let (url, server) = mock_server(1, |m, route, raw| {
+            assert_eq!((m, route), ("GET", "/v1/x"));
+            assert!(raw.to_ascii_lowercase().contains("authorization: bearer old"));
+            (200, "[7]".into())
+        });
+        write_secrets(&ent.home(), &Secrets { url, token: "old".into(), ..Default::default() }).unwrap();
+        let a = client::get(&ent, "/v1/x").await;
+        server.join().unwrap();
+        assert_eq!((a.state, a.data.clone()), (client::State::Ok, json!([7])));
+        // the server is gone: the same list, said to be old
+        let b = client::get(&ent, "/v1/x").await;
+        assert_eq!((b.state, b.data, b.fetched_at), (client::State::Offline, json!([7]), a.fetched_at));
+        assert_eq!(client::dispatch(&ent, "nothing.here", &json!({})).await["state"], "error");
+        // refused by the policy: the same shape, and the server is not asked
+        policy::set_for_test(&ent.home(), &[policy::Capability::OrdersRead]);
+        let c = client::dispatch(&ent, "orders.list", &json!({"op": "status"})).await;
+        assert_eq!((c["state"].as_str(), c["op"].as_str(), c["data"].is_null()), (Some("not_allowed"), Some("orders.list"), true));
+    }
+
+    #[tokio::test]
+    async fn a_download_is_whole_or_not_there() {
+        let h = test_hub("files").await;
+        let ent = Enterprise::new(&h.hub);
+        let dest = ent.home().join("part.step");
+        let n = AtomicU64::new(0);
+        let (url, server) = mock_server(3, move |_, _, _| match n.fetch_add(1, Ordering::SeqCst) {
+            0 => (200, "solid".into()),
+            1 => (403, "{}".into()),
+            _ => (200, "x".repeat(100)),
+        });
+        write_secrets(&ent.home(), &Secrets { url, token: "old".into(), ..Default::default() }).unwrap();
+        let a = client::file(&ent, "/f", &dest, 50).await;
+        assert_eq!((a.state, a.data["bytes"].as_u64()), (client::State::Ok, Some(5)));
+        assert_eq!(client::file(&ent, "/f", &dest, 50).await.state, client::State::NotAllowed);
+        assert_eq!(client::file(&ent, "/f", &dest, 50).await.state, client::State::Error);
+        server.join().unwrap();
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "solid");
+        let left = std::fs::read_dir(ent.home()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().ends_with(".part")).count();
+        assert_eq!(left, 0);
+    }
+
+    #[tokio::test]
+    async fn late_policy_does_not_grant_or_revoke_another_accounts_access() {
+        let h = test_hub("late-policy").await;
+        let ent = Enterprise::new(&h.hub);
+        for code in [404, 401] {
+            let home = ent.home();
+            let (url, server) = mock_server(2, move |_, route, _| {
+                if route == "/v1/me" { return (200, r#"{"email":"alex@example.com"}"#.into()) }
+                assert_eq!(route, "/v1/policy");
+                write_secrets(&home, &Secrets { url: "https://example.com".into(), token: "new".into(), ..Default::default() }).unwrap();
+                (code, "{}".into())
+            });
+            write_secrets(&ent.home(), &Secrets { url, token: "old".into(), ..Default::default() }).unwrap();
+            assert!(ent.refresh().await.is_err());
+            server.join().unwrap();
+            assert!(matches!(policy::state_for(&ent.home()), policy::PolicyState::Invalid { .. }));
+            assert_eq!(read_secrets(&ent.home()).unwrap().token, "new");
+        }
+    }
+
+    #[tokio::test]
+    async fn offline_then_recovered_then_denied_keeps_the_saved_session() {
+        let h = test_hub("session-health").await;
+        let ent = Enterprise::new(&h.hub);
+        let index = AtomicU64::new(0);
+        let (url, server) = mock_server(5, move |_, route, _| {
+            match index.fetch_add(1, Ordering::SeqCst) {
+                0 => (502, String::new()),
+                1 | 3 => (200, r#"{"email":"alex@example.com"}"#.into()),
+                n => {
+                    assert_eq!(route, "/v1/policy");
+                    (if n == 2 { 404 } else { 403 }, "{}".into())
+                }
+            }
+        });
+        write_secrets(&ent.home(), &Secrets { url, token: "saved".into(), ..Default::default() }).unwrap();
+        assert_eq!(ent.status_view().await["connection_status"], "checking");
+        for expected in ["offline", "connected", "not_allowed"] {
+            assert_eq!(ent.refresh().await.is_ok(), expected == "connected");
+            let v = ent.status_view().await;
+            assert_eq!(v["connection_status"], expected);
+            assert_eq!(v["connected"], true);
+            assert_eq!(read_secrets(&ent.home()).unwrap().token, "saved");
+        }
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_exchange_prevents_installing_credentials() {
+        let h = test_hub("cancel-trading").await;
+        let ent = Enterprise::new(&h.hub);
+        let other = ent.clone();
+        let (url, server) = mock_server(3, move |_, route, _| {
+            if route == "/v1/auth/logout" { return (204, String::new()) }
+            if route == "/v1/auth/desktop/token" {
+                other.cancel("");
+                return (200, r#"{"token":"temporary"}"#.into())
+            }
+            assert_eq!(route, "/v1/me");
+            (200, r#"{"email":"alex@example.com"}"#.into())
+        });
+        let attempt = ent.begin(&url, "", "").await.unwrap();
+        let callback = format!("?state={}&code=test", attempt.state);
+        assert_eq!(ent.finish(&callback, &attempt.id).await.unwrap_err(), "Sign-in was cancelled.");
+        tokio::task::spawn_blocking(move || server.join().unwrap()).await.unwrap();
+        assert!(read_secrets(&ent.home()).is_none());
+        assert_eq!(ent.status_view().await["signin"]["busy"], false);
+    }
+
+    #[tokio::test]
+    async fn buy_it_upload_retries_the_same_quote_only_for_the_original_account() {
+        let home = crate::plat::tmp::dir("buy-it");
+        let count = AtomicU64::new(0);
+        let (url, server) = mock_server(3, move |method, route, _| {
+            assert_eq!((method, route), ("POST", "/v1/orders/buy-it"));
+            match count.fetch_add(1, Ordering::SeqCst) {
+                0 => (503, "{}".into()),
+                1 => (200, json!({"canPay":false}).to_string()),
+                _ => (200, json!({"canPay":true}).to_string()),
+            }
+        });
+        let mut s = Secrets { url, email: "buyer@example.test".into(), org_slug: "test".into(), token: "mock".into(), ..Default::default() };
+        write_secrets(&home, &s).unwrap();
+        std::fs::write(home.join("part.step"), b"abc").unwrap();
+        let mut ledger = buy_it::prepare(&buy_it::account(&home), &home, &["part.step".into()], &json!({"parts":[{"name":"Part","qty":3}]})).unwrap();
+        let q = json!({"quote":{"total":12.34},"token":"quote-private"});
+        assert!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await.is_err());
+        s.org_slug = "other".into();
+        write_secrets(&home, &s).unwrap();
+        assert!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await.is_err());
+        s.org_slug = "test".into();
+        write_secrets(&home, &s).unwrap();
+        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, Ok(false));
+        assert_eq!(buy_it::sync(&home, &mut ledger, "q_mock", &q, "quoted").await, Ok(true));
+        let requests = server.join().unwrap();
+        let bodies: Vec<Value> = requests.iter().map(|raw| serde_json::from_str(raw.split_once("\r\n\r\n").unwrap().1).unwrap()).collect();
+        assert_eq!(bodies[0], bodies[1]);
+        assert_eq!(bodies[0]["files"][0]["contentBase64"], "YWJj");
+        assert_eq!(bodies[2]["files"], json!([]));
+        assert!(!requests.join("").contains("quote-private"));
+    }
 
     #[tokio::test]
     async fn late_profile_cannot_restore_or_replace_a_login() {
@@ -1326,12 +1490,12 @@ mod tests {
             .await
             .unwrap();
 
-        let call_n = Arc::new(AtomicU64::new(0));
-        let call_n2 = call_n.clone();
+        let stage = Arc::new(AtomicU64::new(0));
+        let server_stage = stage.clone();
         let (srv_url, srv) = mock_server(6, move |method, path, _raw| {
-            let n = call_n2.fetch_add(1, Ordering::SeqCst);
+            let current = server_stage.load(Ordering::SeqCst);
             if method == "GET" && path == "/v1/me" {
-                if n < 2 {
+                if current == 0 {
                     (
                         200,
                         json!({
@@ -1344,7 +1508,7 @@ mod tests {
                         })
                         .to_string(),
                     )
-                } else if n < 4 {
+                } else if current == 1 {
                     (
                         200,
                         json!({
@@ -1361,7 +1525,7 @@ mod tests {
                     (401, json!({"error": {"message": "token revoked"}}).to_string())
                 }
             } else if method == "GET" && path == "/v1/policy" {
-                if n < 2 {
+                if current == 0 {
                     (
                         200,
                         json!({
@@ -1424,7 +1588,10 @@ mod tests {
             }
         });
 
-        ent.set_token(&srv_url, "acme", "bpe_u_policy_test_tok").await.unwrap();
+        // Drive each policy refresh explicitly. A new sign-in would also start
+        // an independent VM profile refresh against this six-request server.
+        crate::net::enterprise_hub::write_credentials(&h.cfg.home, &srv_url, "bpe_u_policy_test_tok").unwrap();
+        ent.refresh().await.unwrap();
         let st = ent.status_view().await;
         assert_eq!(st["seat_tier"], "enterprise_full");
         assert_eq!(st["policy"]["status"], "active");
@@ -1447,6 +1614,7 @@ mod tests {
         assert_eq!(r_codex[0]["errorCode"], "enterprise_zdr_required");
 
         // Refresh picks up seat downgrade to bot_only (privilege drop!).
+        stage.store(1, Ordering::SeqCst);
         ent.refresh().await.unwrap();
         let st2 = ent.status_view().await;
         assert_eq!(st2["seat_tier"], "bot_only");
@@ -1456,6 +1624,7 @@ mod tests {
         assert_eq!(r_git[0]["errorCode"], "enterprise_seat_tier_blocked");
 
         // Refresh sees 401 -> immediately fails closed as revoked!
+        stage.store(2, Ordering::SeqCst);
         assert!(ent.refresh().await.is_err());
         let st3 = ent.status_view().await;
         assert_eq!(st3["connection_status"], "expired");

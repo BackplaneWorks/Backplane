@@ -2660,7 +2660,12 @@ final class DataClient {
     func find(_ thread: String, _ q: String) async -> DFind? { try? await call("find", ["thread": thread, "q": q]) }
     func searchIn(_ thread: String, _ q: String) async -> [DHit] { (try? await call("search", ["q": q, "thread": thread, "limit": 60], as: DHits.self))?.messages ?? [] }
     func order(_ thread: String) async throws -> DOrder? { (try await call("thread.order", ["thread": thread]) as DOrderReply).order }
-    func cancelOrder(_ thread: String) async throws { let _: DEmpty = try await call("order.cancel", ["thread": thread]) }
+    /// The order as it stands after Cancel: nil once it is gone. While Enterprise has not confirmed (`pending`) the card stays, with the hub's words.
+    func cancelOrder(_ thread: String) async throws -> DOrder? {
+        struct Answer: Decodable { var pending: Bool? }
+        let a: Answer = try await call("order.cancel", ["thread": thread])
+        return a.pending == true ? try await order(thread) : nil
+    }
     /// The review bar (feature reviewmode, #1305), nil while the thread is no review; with `on`, the person's press first (the hub's `thread.review`), then the bar as it is now.
     func review(_ thread: String, on: Bool? = nil) async throws -> DReviewBar? {
         var p: [String: Any] = ["thread": thread]; if let on { p["on"] = on }

@@ -1105,6 +1105,16 @@ pub fn resolve_policy(
             )
         };
 
+        // The two requests can straddle a permission change. Require both
+        // snapshots to grant access until the next consistent refresh.
+        if allowed && me.and_then(|m| m.effective_capabilities.as_ref())
+            .is_some_and(|caps| !caps.contains(&cap))
+        {
+            allowed = false;
+            source = ResolutionSource::PolicyUnavailable;
+            explanation = "Account permissions changed. Refresh Enterprise to check access.".into();
+        }
+
         // Token scope narrowing (never widens).
         if allowed && !scope_allows(scopes, cap) {
             allowed = false;
@@ -2233,12 +2243,50 @@ impl PolicyState {
         if method == "project.home" && params["op"].as_str() == Some("intent") {
             return self.check_capability(Capability::BoardsWrite);
         }
+        // The same method carries both sign-in and privileged operations.
+        // Keep recovery reachable even if the current credentials are revoked.
+        if method == "enterprise" {
+            let op = params["op"].as_str().unwrap_or("status");
+            let capability = match op {
+                "status" | "policy" | "refresh" | "begin" | "finish" | "set_token"
+                | "cancel" | "sign_out" | "sync_now" | "autolink_unlink" | "autolink_reconnect" => return Ok(()),
+                // The member overview can include partial results. Its individual
+                // admin sections are filtered by the server.
+                "teams.me" | "teams.overview" | "teams.summary" | "teams.billing_status" => {
+                    return self.fail_closed_denial(None).map_or(Ok(()), Err);
+                }
+                "teams.org" | "teams.members" | "teams.list" | "teams.invitations"
+                | "teams.invite" | "teams.revoke_invitation" | "teams.set_role"
+                | "teams.set_status" | "teams.set_seat_tier" | "teams.remove_member" => Capability::AdminManage,
+                "teams.billing" => Capability::BillingManage,
+                "home.get" | "home.request" | "home.start" => Capability::ComputeVmUse,
+                "home.requests" => Capability::ComputeVmManage,
+                "libraries.get" | "libraries.sync" | "libraries.add_to_kicad" => Capability::PartsRead,
+                "libraries.use_model" => {
+                    self.check_capability(Capability::PartsRead)?;
+                    Capability::ToolsFilesWrite
+                }
+                "orders.list" | "orders.get" | "orders.events" | "orders.documents"
+                | "orders.download_document" | "orders.bom" => Capability::OrdersRead,
+                "orders.transition" if params["state"].as_str().map(str::trim) == Some("ordered") => {
+                    Capability::OrdersApprove
+                }
+                "orders.create" | "orders.transition" | "orders.issue" => Capability::OrdersWrite,
+                _ => return Err(PolicyDenial {
+                    capability: None,
+                    source: ResolutionSource::PolicyUnavailable,
+                    seat_tier: self.resolved().map(|p| p.seat_tier),
+                    code: "enterprise_unknown_operation",
+                    message: "This Enterprise action is unavailable in this version.".into(),
+                }),
+            };
+            return self.check_capability(capability);
+        }
         // Always permit Enterprise lifecycle, views, and passive session management.
         if method.starts_with("view.")
             || matches!(
                 method,
-                "enterprise"
-                    | "enterprise.view"
+                "enterprise.view"
                     | "enterprise.act"
                     | "subscribe"
                     | "unsubscribe"
@@ -2564,7 +2612,28 @@ impl PolicyState {
             | "plan.enable" | "plan.update" | "plan.seed" | "plan.stop" | "plan.resume" | "plan.verify"
             | "fab.intent" | "kicad.optimize" | "viewer.optimize" => self.check_capability(Capability::BoardsWrite),
             "thread.order" => self.check_capability(Capability::OrdersRead),
-            "order.buy" | "order.cancel" | "thread.buy" => self.check_capability(Capability::OrdersApprove),
+            // Buy it prepares a quote. Placing the order is a separate transition.
+            "order.buy" | "order.cancel" | "thread.buy" => {
+                self.check_capability(Capability::OrdersWrite).map_err(|mut denial| {
+                    if denial.code == "enterprise_policy_denied" {
+                        denial.message = if method == "order.cancel" {
+                            "You need permission to edit orders to cancel this quote.".into()
+                        } else {
+                            "You need permission to draft orders to request a quote.".into()
+                        };
+                    }
+                    denial
+                })?;
+                // Only order.buy starts an agent. Refuse before creating a thread
+                // when the person can approve orders but cannot run an agent.
+                if method == "order.buy" {
+                    self.check_capability(Capability::AiLlmUse).map_err(|mut denial| {
+                        denial.message = "Buy it uses an agent to prepare a quote. Ask your team admin for AI access or ask a teammate to request the quote.".into();
+                        denial
+                    })?;
+                }
+                Ok(())
+            }
 
             // Admin / updates
             "app.update" | "update.now" | "update.cancel" | "update.later" | "update.channel" | "fleet.update.start" | "fleet.update.cancel" | "fleet.update.settings" => {
@@ -2935,24 +3004,22 @@ pub fn set_active(home: &Path, mut policy: ResolvedPolicy) -> PolicyTransition {
 
 /// Immediately fail closed on token revocation/expiry (`401`/`403`), purging any cached policy.
 pub fn set_revoked(home: &Path, reason: impl Into<String>) {
-    let key = home_key(home);
-    let mut pending = PENDING_CACHE.lock().unwrap();
-    pending.remove(&key);
-    remove_cache(home);
-    store()
-        .write()
-        .unwrap()
-        .insert(key, PolicyState::Revoked { reason: reason.into() });
-    finish_initial_sync(home);
+    invalidate(home, PolicyState::Revoked { reason: reason.into() });
 }
 
 /// Immediately fail closed on malformed/corrupted policy payload.
 pub fn set_invalid(home: &Path, reason: impl Into<String>) {
+    invalidate(home, PolicyState::Invalid { reason: reason.into() });
+}
+
+// An offline restart must not restore grants superseded by a bad response.
+// Cancel delayed writes too, or a later retry can recreate the old cache.
+fn invalidate(home: &Path, state: PolicyState) {
     let key = home_key(home);
-    store()
-        .write()
-        .unwrap()
-        .insert(key, PolicyState::Invalid { reason: reason.into() });
+    let mut pending = PENDING_CACHE.lock().unwrap();
+    pending.remove(&key);
+    store().write().unwrap().insert(key, state);
+    remove_cache(home);
     finish_initial_sync(home);
 }
 
@@ -2989,6 +3056,12 @@ pub fn state_for(home: &Path) -> PolicyState {
         return PolicyState::Unenrolled;
     }
     let key = home_key(home);
+    if let Some(st) = store().read().unwrap().get(&key).cloned() {
+        return st;
+    }
+    // Serialize cold reads with replacement and removal. Another sync may
+    // have installed a more restrictive policy while we waited.
+    let _cache_guard = PENDING_CACHE.lock().unwrap();
     if let Some(st) = store().read().unwrap().get(&key).cloned() {
         return st;
     }
@@ -3426,6 +3499,96 @@ mod tests {
     }
 
     #[test]
+    fn capability_snapshots_must_agree_before_granting_access() {
+        let resp = parse_policy_response(&sample_policy_json().to_string()).unwrap();
+        let me = parse_me_hints(&json!({
+            "effectiveCapabilities": ["ai.llm.use", "parts.write"]
+        })).unwrap();
+        let st = PolicyState::Active(resolve_policy(Some(&me), Some(&resp), 1000));
+        assert!(st.check_capability(Capability::AiLlmUse).is_ok());
+        assert!(st.check_capability(Capability::PartsWrite).is_err());
+        let denied = st.check_capability(Capability::AiModelsHighEffort).unwrap_err();
+        assert_eq!(denied.source, ResolutionSource::PolicyUnavailable);
+        let empty = parse_me_hints(&json!({"effectiveCapabilities": []})).unwrap();
+        let restricted = resolve_policy(Some(&empty), Some(&resp), 2000);
+        assert!(restricted.effective.allowed_capabilities.is_empty());
+    }
+
+    #[test]
+    fn invalid_policy_survives_offline_restart_without_restoring_grants() {
+        let dir = crate::plat::tmp::dir("pol-invalid");
+        set_for_test(&dir, &[]);
+        let file = cache_path(&dir);
+        assert!(file.exists());
+        set_invalid(&dir, "malformed policy");
+        assert!(!file.exists());
+        store().write().unwrap().remove(&home_key(&dir));
+        assert!(matches!(state_for(&dir), PolicyState::Unverified { .. }));
+        assert!(check_capability(&dir, Capability::AiLlmUse).is_err());
+
+        std::fs::create_dir(&file).unwrap();
+        set_active(&dir, resolve_policy(None, None, 1000));
+        std::fs::remove_dir(&file).unwrap();
+        set_invalid(&dir, "malformed policy");
+        retry_cache(&dir);
+        assert!(!file.exists());
+        set_active(&dir, resolve_policy(None, None, 2000));
+        assert!(check_capability(&dir, Capability::AiLlmUse).is_ok());
+        clear(&dir);
+    }
+
+    #[test]
+    fn quote_preparation_is_separate_from_approval() {
+        let for_role = |role: &str| {
+            let me = parse_me_hints(&json!({"role": role, "seatTier": "enterprise_full"})).unwrap();
+            PolicyState::Active(resolve_policy(Some(&me), None, 1000))
+        };
+        let engineer = for_role("engineer");
+        let purchasing = for_role("purchasing");
+        let reviewer = for_role("external_reviewer");
+        for method in ["order.buy", "thread.buy", "order.cancel"] {
+            assert!(engineer.check_rpc(method, &json!({})).is_ok());
+            let denied = reviewer.check_rpc(method, &json!({})).unwrap_err();
+            assert_eq!(denied.capability, Some(Capability::OrdersWrite));
+        }
+        let place = json!({"op": "orders.transition", "state": "ordered"});
+        assert_eq!(engineer.check_rpc("enterprise", &place).unwrap_err().capability, Some(Capability::OrdersApprove));
+        assert!(purchasing.check_rpc("enterprise", &place).is_ok());
+        assert!(purchasing.check_rpc("thread.buy", &json!({})).is_ok());
+        assert!(purchasing.check_rpc("order.cancel", &json!({})).is_ok());
+        let denied = purchasing.check_rpc("order.buy", &json!({})).unwrap_err();
+        assert_eq!(denied.capability, Some(Capability::AiLlmUse));
+        assert!(denied.message.contains("AI access"));
+    }
+
+    #[test]
+    fn enterprise_actions_require_their_own_permissions() {
+        let me = parse_me_hints(&json!({
+            "role": "engineer",
+            "effectiveCapabilities": ["orders.write", "parts.read"]
+        })).unwrap();
+        let st = PolicyState::Active(resolve_policy(Some(&me), None, 1000));
+        let check = |op: &str| st.check_rpc("enterprise", &json!({"op": op}));
+        assert!(check("teams.overview").is_ok());
+        assert!(check("libraries.get").is_ok());
+        assert!(check("orders.create").is_ok());
+        assert!(check("orders.unknown").is_err());
+        for (op, cap) in [
+            ("teams.set_seat_tier", Capability::AdminManage),
+            ("home.start", Capability::ComputeVmUse),
+            ("orders.documents", Capability::OrdersRead),
+            ("libraries.use_model", Capability::ToolsFilesWrite),
+        ] {
+            assert_eq!(check(op).unwrap_err().capability, Some(cap));
+        }
+        let transition = |state: &str| st.check_rpc("enterprise", &json!({
+            "op": "orders.transition", "state": state
+        }));
+        assert!(transition("pending_approval").is_ok());
+        assert_eq!(transition(" ordered ").unwrap_err().capability, Some(Capability::OrdersApprove));
+    }
+
+    #[test]
     fn malformed_policy_and_revoked_session_fail_closed() {
         assert!(parse_policy_response("not json").is_err());
         assert!(parse_policy_response(r#"{"seatTier":"bogus"}"#).is_err());
@@ -3450,6 +3613,9 @@ mod tests {
             }
             assert!(state.check_permission_prompt("Read", &json!({})).is_err());
             // Auth/lifecycle RPCs still allowed so user can sign out or re-sign-in.
+            for op in ["teams.invite", "home.start", "libraries.use_model", "orders.create"] {
+                assert!(state.check_rpc("enterprise", &json!({"op": op})).is_err());
+            }
             assert!(state.check_rpc("enterprise", &json!({"op": "sign_out"})).is_ok());
             assert!(state.check_rpc("enterprise.act", &json!({"action": "enterprise-logout"})).is_ok());
         }

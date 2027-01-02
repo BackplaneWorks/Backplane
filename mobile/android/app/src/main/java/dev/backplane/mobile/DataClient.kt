@@ -2214,9 +2214,9 @@ object DataClient {
         val o = call("thread.order", JSONObject().put("thread", tid)).optJSONObject("order") ?: return null
         return Order.of(o)
     }
-    suspend fun cancelOrder(tid: String) {
-        call("order.cancel", JSONObject().put("thread", tid))
-    }
+    /** The order as it stands after Cancel: null once it is gone. While Enterprise has not confirmed (`pending`) the card stays, with the hub's words. */
+    suspend fun cancelOrder(tid: String): Order? =
+        if (call("order.cancel", JSONObject().put("thread", tid)).optBoolean("pending", false)) order(tid) else null
     // the review bar (feature reviewmode, #1305): the hub's, drawn as it says; null while the thread is no review. The button is the same `thread.review` with `on`
     suspend fun review(tid: String): DReviewBar? = DReviewBar.of(call("thread.review", JSONObject().put("thread", tid)).optJSONObject("review"))
     suspend fun reviewSet(tid: String, on: Boolean): DReviewBar? = DReviewBar.of(call("thread.review", JSONObject().put("thread", tid).put("on", on)).optJSONObject("review"))
