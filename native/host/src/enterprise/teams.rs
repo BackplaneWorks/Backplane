@@ -1,17 +1,7 @@
-//! `teams.*` of the `enterprise` RPC (see `client.rs`).
+//! `teams.*` of the `enterprise` RPC (see `client.rs`): the person, their organization, its members, open invitations and seats.
 //!
-//! Reads the caller's identity (`/v1/me`), organization (`/v1/admin/org`), member roster
-//! (`/v1/admin/users`), open invitations (`/v1/admin/invitations`), and seat/billing summary
-//! (`/v1/billing/summary`, `/v1/billing/status`) from Backplane Enterprise.
-//!
-//! Access rules enforced by the Enterprise server:
-//! - `/v1/me` and `/v1/billing/status` are readable by any signed-in member.
-//! - `/v1/admin/org`, `/v1/admin/users`, `/v1/admin/invitations` require `admin:manage` (403 for
-//!   ordinary members).
-//! - `/v1/billing/summary` requires `billing:manage` (403 otherwise).
-//! - Member and billing mutations require an interactive browser session in the Enterprise portal
-//!   (`portal.members_url`, `portal.permissions_url`, `portal.billing_url`) and are not exposed
-//!   through the desktop/mobile token.
+//! Read only. What the organization does not let this person read answers `not_allowed` in its own section of the overview, and the rest still
+//! shows. Changing a member or the plan needs the portal in a browser, so the answer carries links to it (`portal`).
 use super::client::{self, Answer, State};
 use super::{read_secrets, Enterprise};
 use serde_json::{json, Value};
