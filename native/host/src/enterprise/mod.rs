@@ -1115,6 +1115,10 @@ mod tests {
         let b = client::get(&ent, "/v1/x").await;
         assert_eq!((b.state, b.data, b.fetched_at), (client::State::Offline, json!([7]), a.fetched_at));
         assert_eq!(client::dispatch(&ent, "nothing.here", &json!({})).await["state"], "error");
+        // refused by the policy: the same shape, and the server is not asked
+        policy::set_for_test(&ent.home(), &[policy::Capability::OrdersRead]);
+        let c = client::dispatch(&ent, "orders.list", &json!({"op": "status"})).await;
+        assert_eq!((c["state"].as_str(), c["op"].as_str(), c["data"].is_null()), (Some("not_allowed"), Some("orders.list"), true));
     }
 
     #[tokio::test]
