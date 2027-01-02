@@ -232,12 +232,14 @@ final class Journeys: XCTestCase {
     func test_new_thread_defaults() {
         d = Driver("new-thread-defaults"); defer { d.finish() }
         d.launch()
-        func sheet() -> Bool {
+        /// One press on + opens the sheet; a hold opens the menu, which has it too.
+        func sheet(menu: Bool) -> Bool {
             let plus = d.app.buttons["data.new"]; _ = plus.waitForExistence(timeout: 20)
             let later = d.app.buttons["alerts.later"]; if later.exists { later.tap() }
+            if !menu { return d.step("new thread sheet, one press on +", act: { d.tap(plus) }, expect: { d.el("data.thread.new.text").exists }) }
             let b = d.app.buttons["data.new.thread"]
             for _ in 0..<10 where !b.exists { if plus.isHittable { d.hold(plus) }; _ = b.waitForExistence(timeout: 2) }
-            return d.step("new thread sheet", act: { b.tap() }, expect: { d.el("data.thread.new.text").exists })
+            return d.step("new thread sheet from the menu", act: { b.tap() }, expect: { d.el("data.thread.new.text").exists })
         }
         func says(_ level: String) -> Bool { d.step("it says \(level)", act: {}, expect: { d.el("data.thread.new.approval").label.contains(level) }) }
         func start(_ words: String) {
@@ -247,11 +249,11 @@ final class Journeys: XCTestCase {
             d.shot(words.replacingOccurrences(of: " ", with: "-"))
             d.step("start \(words)", timeout: 30, act: { d.tap(d.el("data.thread.new.start")) }, expect: { d.el("thread.composer").exists && !d.el("data.thread.new.text").exists })
         }
-        guard sheet(), says("Full access") else { return }
+        guard sheet(menu: false), says("Full access") else { return }
         start("defaults as they are")
         // (a launch would open this thread again)
         d.step("back to the list", act: { d.tap(d.app.buttons["data.back"]) }, expect: { d.app.buttons["data.new"].exists })
-        guard sheet(), says("Full access") else { return }
+        guard sheet(menu: true), says("Full access") else { return }
         d.tap(d.el("data.thread.new.approval"))
         let pick = d.el("data.pick.runtime.approval-required")
         d.step("pick Approval required", act: { d.tap(pick) }, expect: { pick.isSelected })
