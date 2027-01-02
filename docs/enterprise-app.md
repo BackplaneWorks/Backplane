@@ -30,14 +30,14 @@ account drops them.
 
 Field names inside `data` are the server's own (camelCase), except in `teams.*` (snake_case).
 
-| Op | Server route | `data` |
-| --- | --- | --- |
-| `teams.overview` | `/v1/me`, `/v1/admin/org`, `/v1/admin/users`, `/v1/admin/invitations`, `/v1/billing/*` | `{me, org, seats, members, invitations, billing, portal}`; `members` and `invitations` are `{state, message, fetched_at, items}` |
-| `orders.list` | `/v1/orders` | `{orders, portal_url}` |
-| `orders.get` `{id}` | `/v1/orders/{id}`, `/events`, `/documents` | `{order, events, documents}` |
-| `home.get` | `GET /v1/home` | `{home, canCreate, refusal, canRequest, requested, billing}` |
-| `home.start` | `POST /v1/home` | as `home.get` |
-| `home.request` | `POST /v1/home/request` | as `home.get` |
-| `libraries.*` | `/v1/httplib`, `/v1/librarian` | see the file |
+| Op | `data` |
+| --- | --- |
+| `teams.overview` | `{me, org, seats, members, invitations, billing, portal}`; `members` and `invitations` are `{state, message, fetched_at, items}` |
+| `orders.list` | `{orders, portal_url}` |
+| `orders.get` `{id}` | `{order, events, documents}` |
+| `home.get` | `{home, canCreate, refusal, canRequest, requested, billing}` |
+| `home.start` | as `home.get` |
+| `home.request` | as `home.get` |
+| `libraries.*` | see the file |
 
 One file each in `native/host/src/enterprise/`, over `client.rs`.
