@@ -227,9 +227,10 @@ enum EnterpriseLogic {
         return ["name": n.isEmpty ? baseHubName : n, "assignedUserId": uid]
     }
 
-    /// True when `/v1/me` permissions include `vm_manage`. `vm:manage` is a token's scope, another field, and does not count.
+    /// True when `/v1/me` permissions include `vm_manage`, the role's permission as the server names it. `vm:manage` is the same right as a token's
+    /// scope and in older answers. It only decides whether Create shows; the server decides whether it works.
     static func mayCreate(permissions: [String]) -> Bool {
-        permissions.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines) == "vm_manage" }
+        permissions.contains { ["vm_manage", "vm:manage"].contains($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
     enum CreateConflictResolution: Equatable {

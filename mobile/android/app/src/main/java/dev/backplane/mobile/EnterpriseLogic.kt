@@ -405,9 +405,9 @@ object EnterpriseLogic {
         return JSONObject().put("name", cleanName).put("assignedUserId", uid)
     }
 
-    /** True when `/v1/me` permissions include `vm_manage`; `vm:manage` is a token's scope and does not count. */
+    /** True when `/v1/me` permissions include `vm:manage`. */
     fun mayCreate(permissions: List<String>): Boolean =
-        permissions.any { it.trim() == "vm_manage" }
+        permissions.any { it.trim() == "vm:manage" }
 
     sealed class CreateConflictResolution(val kind: String, open val value: String) {
         data class Adopt(override val value: String) : CreateConflictResolution("adopt", value)
