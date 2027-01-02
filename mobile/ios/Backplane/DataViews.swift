@@ -2528,6 +2528,14 @@ private struct DataSecretBox: View {
     @State private var name = ""
     @State private var value = ""
     @State private var err = ""
+    private var canSave: Bool { !(name0.isEmpty && name.isEmpty) && !value.isEmpty }
+    private func save() {
+        guard canSave else { return }
+        Task {
+            do { try await client.saveSecret(thread, name: (name0.isEmpty ? name : name0).trimmingCharacters(in: .whitespaces), value: value, purpose: asked?.purpose ?? ""); value = ""; shut() }
+            catch { err = (error as? DError)?.message ?? "The hub refused the secret" }
+        }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -2541,15 +2549,13 @@ private struct DataSecretBox: View {
             }
             if let p = asked?.purpose, !p.isEmpty { Text(p).font(.caption).foregroundStyle(.secondary) }
             if name0.isEmpty { TextField(Tr.t("Name"), text: $name).textFieldStyle(.roundedBorder).autocorrectionDisabled().textInputAutocapitalization(.never).accessibilityIdentifier("thread.secret.name") }
-            SecureField(Tr.t("Paste the value"), text: $value).textFieldStyle(.roundedBorder).accessibilityIdentifier("thread.secret.value")
-            if !err.isEmpty { Text(Tr.t(err)).font(.caption).foregroundStyle(.red) }
-            HStack {
-                Button(Tr.t("Save")) {
-                    Task { do { try await client.saveSecret(thread, name: (name0.isEmpty ? name : name0).trimmingCharacters(in: .whitespaces), value: value, purpose: asked?.purpose ?? ""); value = ""; shut() }
-                        catch { err = (error as? DError)?.message ?? "The hub refused the secret" } }
-                }.disabled((name0.isEmpty && name.isEmpty) || value.isEmpty).accessibilityIdentifier("thread.secret.save")
-                Button(Tr.t("Cancel")) { value = ""; shut() }.accessibilityIdentifier("thread.secret.cancel")
+            // on one line: in the little height over a keyboard a row of its own for the two was cut off
+            HStack(spacing: 4) {
+                SecureField(Tr.t("Paste the value"), text: $value).textFieldStyle(.roundedBorder).submitLabel(.done).onSubmit { save() }.accessibilityIdentifier("thread.secret.value")
+                Button { save() } label: { Text(Tr.t("Save")).lineLimit(1).fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }.disabled(!canSave).accessibilityIdentifier("thread.secret.save")
+                Button { value = ""; shut() } label: { Text(Tr.t("Cancel")).lineLimit(1).fixedSize().frame(minWidth: 44, minHeight: 44).contentShape(Rectangle()) }.accessibilityIdentifier("thread.secret.cancel")
             }
+            if !err.isEmpty { Text(Tr.t(err)).font(.caption).foregroundStyle(.red) }
         }
         .padding(12).background(BackplaneDesign.panel).accessibilityElement(children: .contain).accessibilityIdentifier("thread.secret")
     }
