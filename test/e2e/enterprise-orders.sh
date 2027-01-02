@@ -113,9 +113,10 @@ const quoteServer = Bun.serve({
   port: 0,
   fetch(req) {
     const route = new URL(req.url).pathname;
-    if (route === "/v1/quotes/q_e2e_wait") {
+    if (route === "/v1/quotes/q_e2e_wait" || route === "/v1/quotes/q_e2e_online") {
+      const qid = route.split("/").pop();
       return Response.json({
-        id: "q_e2e_wait",
+        id: qid,
         status: "ready",
         quote: {
           total: 112.4,
@@ -266,11 +267,29 @@ try {
   );
   chmodSync(`${home2}/orders/q_e2e_wait.json`, 0o600);
   writeFileSync(
+    `${home2}/orders/q_e2e_online.json`,
+    JSON.stringify({
+      id: "q_e2e_online",
+      token: "qtok2",
+      thread: "t_buy2",
+      server: quoteServer.url.origin,
+      status: "quoting",
+      boards: true,
+      ledger: {
+        account: {url: server.url.origin, org: "acme", email: "eng@example.com"},
+        request: {title: "Lamp", quantity: 5, files: []},
+      },
+    }),
+  );
+  chmodSync(`${home2}/orders/q_e2e_online.json`, 0o600);
+  writeFileSync(
     `${home2}/events.jsonl`,
     [
       JSON.stringify({$: "ProjectAdded", id: "p_e2e", name: "Lamp", path: projDir, at: 1700000000}),
       JSON.stringify({$: "ThreadCreated", id: "t_buy1", project: "p_e2e", title: "Buy it", at: 1700000001}),
       JSON.stringify({$: "SettingSet", key: "buy.t_buy1", value: "t_src", at: 1700000001}),
+      JSON.stringify({$: "ThreadCreated", id: "t_buy2", project: "p_e2e", title: "Buy it 2", at: 1700000002}),
+      JSON.stringify({$: "SettingSet", key: "buy.t_buy2", value: "t_src2", at: 1700000002}),
       JSON.stringify({$: "SettingSet", key: "order.enabled", value: "on", at: 1700000001}),
     ].join("\n") + "\n",
   );
@@ -316,18 +335,32 @@ try {
   assert.equal(offCancel.o.cancelled, false, "offline cancel must not claim cancelled: true");
   assert.equal(offCancel.o.pending, true, "offline cancel must return pending: true");
 
-  // J5-6 (online): Enterprise confirms {state: "cancelled", canPay: false} -> order cancelled on server and app
+  // J5-6 (offline -> online background retry): restore server and wait for retry without a second RPC
   buyItOffline = false;
-  const onCancel = await c2.rpc("order.cancel", {thread: "t_buy1"});
-  assert.equal(onCancel?.o?.ok, true, `online cancel rpc failed: ${JSON.stringify(onCancel)}`);
-  assert.equal(onCancel.o.cancelled, true, "online cancel must confirm cancelled: true");
-  assert(
-    buyItReceipts.some((r) => r.quoteId === "q_e2e_wait" && r.status === "cancelled"),
-    `stand-in Enterprise server did not receive cancelled receipt: ${JSON.stringify(buyItReceipts)}`,
-  );
+  await waitFor("background retry to deliver cancelled receipt", () => {
+    const rec = JSON.parse(readFileSync(`${home2}/orders/q_e2e_wait.json`, "utf8"));
+    return (
+      rec.status === "cancelled" &&
+      buyItReceipts.some((r) => r.quoteId === "q_e2e_wait" && r.status === "cancelled")
+    );
+  }, 20000);
   const cancelledOrder = await call("orders.get", {id: OID1});
   assert.equal(cancelledOrder.state, "ok");
   assert.equal(cancelledOrder.data.state, "cancelled");
+
+  // J5-6 (online): fresh quote cancels immediately with cancelled: true
+  await waitFor("second waiting quote summary", () => {
+    const evs = readEvents(home2);
+    const set = [...evs].reverse().find((e) => e.$ === "SettingSet" && e.key === "order.quote.t_buy2" && e.value);
+    return set && JSON.parse(set.value).approval ? true : null;
+  });
+  const onCancel = await c2.rpc("order.cancel", {thread: "t_buy2"});
+  assert.equal(onCancel?.o?.ok, true, `online cancel rpc failed: ${JSON.stringify(onCancel)}`);
+  assert.equal(onCancel.o.cancelled, true, "online cancel must confirm cancelled: true");
+  assert(
+    buyItReceipts.some((r) => r.quoteId === "q_e2e_online" && r.status === "cancelled"),
+    `stand-in Enterprise server did not receive online cancelled receipt: ${JSON.stringify(buyItReceipts)}`,
+  );
 
   // 5. 403 drops cached list and returns not_allowed
   denyOrders = true;
