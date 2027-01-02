@@ -279,6 +279,69 @@ final class KeyboardGapUITests: XCTestCase {
         let d = try result.map { String(decoding: try JSONSerialization.data(withJSONObject: $0), as: UTF8.self).addingPercentEncoding(withAllowedCharacters: .alphanumerics)! } ?? ""
         try await ctl("reply/\(method)/\(thread)/\(d)")
     }
+    /// Open before hello, then deliver features without sending a secret notification.
+    @MainActor func testSecretOpensAfterHello() async throws {
+        app.terminate()
+        thread = "keys7"
+        try await ctl("mode/hold-hello")
+        try await reply("secret.asks", ["asks": [["name": "quote-key", "purpose": "Check a quote"]]])
+        let before = Int(try await ctl("secret-reads/keys7"))
+        open("keys7")
+        let field = element("thread.secret.value")
+        XCTAssertFalse(field.exists)
+        let held = Int(try await ctl("secret-reads/keys7"))
+        XCTAssertEqual(held, before)
+        try await ctl("mode/")
+        XCTAssertTrue(field.waitForExistence(timeout: 20), "hello should reveal the pending request")
+        // Updating the thread on the same connection must not start another fetch.
+        try await play([(0, state("working", memory: false))])
+        try await Task.sleep(for: .seconds(1))
+        let after = Int(try await ctl("secret-reads/keys7"))
+        XCTAssertEqual(after, (before ?? -2) + 1)
+        try await reply("secret.asks", nil)
+    }
+
+    @MainActor func testSecretReconnects() async throws {
+        thread = "keys7"
+        let pending = ["asks": [["name": "quote-key", "purpose": "Check a quote"]]]
+        let empty = ["asks": [[String: String]]()]
+        try await reply("secret.asks", empty)
+        open("keys7")
+        try settled()
+        let field = element("thread.secret.value"), save = element("thread.secret.save")
+        XCTAssertFalse(field.exists)
+        // Change the answer only while disconnected. No secret notification is sent.
+        try await ctl("mode/cut")
+        try await Task.sleep(for: .milliseconds(600))
+        try await reply("secret.asks", pending)
+        try await ctl("mode/")
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        app.typeText("7")
+        XCTAssertTrue(save.isEnabled)
+        let before = Int(try await ctl("secret-reads/keys7"))
+        try await ctl("mode/cut")
+        try await Task.sleep(for: .milliseconds(600))
+        try await ctl("mode/fail-secret-once")
+        let expected = (before ?? -3) + 2
+        for _ in 0..<40 {
+            if Int(try await ctl("secret-reads/keys7")) == expected { break }
+            try await Task.sleep(for: .milliseconds(500))
+        }
+        try await Task.sleep(for: .seconds(1))
+        let after = Int(try await ctl("secret-reads/keys7"))
+        XCTAssertEqual(after, expected, "one failed read and one retry")
+        XCTAssertTrue(save.isEnabled, "reconnect lost the typed secret")
+        app.typeText(XCUIKeyboardKey.delete.rawValue) // without another tap
+        XCTAssertFalse(save.isEnabled, "the secure field lost focus")
+        try await ctl("mode/cut")
+        try await Task.sleep(for: .milliseconds(600))
+        try await reply("secret.asks", empty)
+        try await ctl("mode/")
+        XCTAssertTrue(field.waitForNonExistence(timeout: 20), "answered elsewhere")
+        try await reply("secret.asks", nil)
+    }
+
     private var longDraft: String { "The dictation is fine, but the panel over the box takes the whole page while I type. Let us fold it to a line for now, and keep the conversation in sight. Then look at the title, which goes off the top, and at Send. " }
     private func work(_ n: Int) -> [String: Any] {
         ["t": "d", "k": "work", "thread": thread, "subs": ["word": "\(n) at work", "live": n, "rows": (0..<n).map { ["title": "watch: clearance check \($0) every 5 minutes (all boards)", "kind": "watch", "state": "watching", "doing": "", "act": "stop", "value": "w\($0)", "label": "Stop"] }]]

@@ -3343,7 +3343,8 @@ struct DataThreadView: View {
             let r = await client.find(id, findQ.trimmingCharacters(in: .whitespacesAndNewlines)); if Task.isCancelled { return }
             findRes = r; findAt = ThreadFind.first(count: r?.matches.count ?? 0); if findAt == nil { mark = nil }; findGoTo()
         }
-        .task(id: id) { await client.refreshSecretAsks(id) }
+        // once per connection: the page can be there before the hub has said hello, and a request can come or go while the phone is away
+        .task(id: "secret|\(id)|\(client.conn == .online)") { if client.conn == .online { await client.refreshSecretAsks(id) } }
     }
 
     private func threadAppeared() {
