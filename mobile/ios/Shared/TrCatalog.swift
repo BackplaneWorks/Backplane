@@ -3064,6 +3064,8 @@ gpui.c.solid.building	Building the view…	ビューを構築中…	Construyendo
 gpui.c.solid.parts	parts {done}/{of}	部品 {done}/{of}	piezas {done}/{of}
 gpui.c.solid.none	No 3D model yet	3Dモデルはまだありません	Sin modelo 3D aún
 gpui.c.solid.previous	{why} — previous saved revision shown	{why} — 前回保存されたリビジョンを表示しています	{why} — se muestra la revisión guardada anterior
+gpui.c.solid.rough	{why} — rough picture shown	{why} — 粗い表示のままです	{why} — se muestra una vista aproximada
+gpui.c.solid.sharpening	Loading detail…	詳細を読み込み中…	Cargando el detalle…
 gpui.c.solid.saved	Saved {path}	{path}を保存しました	Guardado {path}
 gpui.c.solid.snap.failed	Snap view failed: {error}	ビューの保存に失敗しました: {error}	Falló la vista rápida: {error}
 gpui.c.secs	{secs} s	{secs}秒	{secs} s
@@ -7431,6 +7433,8 @@ viewer.mode.arrow.hint	Tap what the arrow points at, or drag	矢印で指す場�
 viewer.mode.pin.hint	Tap to drop a pin	タップでピンを置く	Toca para poner un marcador
 viewer.mode.zone.hint	Trace around the area	範囲をなぞって囲む	Traza el contorno de la zona
 viewer.mark.words	Type here	ここに入力	Escribe aquí
+viewer.detail.mark	Marks can be placed once the full detail is here	マークは詳細の読み込みが終わると置けます	Las marcas se pueden poner cuando llegue todo el detalle
+viewer.detail.memory	This phone has too little free memory for the full detail	この端末の空きメモリでは詳細を表示できません	Este teléfono no tiene memoria libre suficiente para todo el detalle
 viewer.mark.edit	Edit text	テキストを編集	Editar texto
 viewer.mark.smaller	Smaller text	文字を小さく	Texto más pequeño
 viewer.mark.larger	Larger text	文字を大きく	Texto más grande
@@ -8980,6 +8984,9 @@ bots.mode.do.chat	Do long work in this chat	長い作業はこのチャットで
 
     /// gpui.c.solid.previous = {why} — previous saved revision shown
     static func gpui_c_solid_previous(why: String) -> String { f("gpui.c.solid.previous", ["why": why]) }
+
+    /// gpui.c.solid.rough = {why} — rough picture shown
+    static func gpui_c_solid_rough(why: String) -> String { f("gpui.c.solid.rough", ["why": why]) }
 
     /// gpui.c.solid.saved = Saved {path}
     static func gpui_c_solid_saved(path: String) -> String { f("gpui.c.solid.saved", ["path": path]) }
