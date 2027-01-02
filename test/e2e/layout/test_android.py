@@ -25,9 +25,15 @@ def action(text, top, height=48, x=10, width=48, kids=''):
 def settled(*frames):
     return [x for frame in frames for x in (frame, frame)]
 
-def home_page(*nodes):
-    return page(node('Backplane', cls='ImageView'), node(cls='View', kids=node('hub'), attrs='clickable="true"'),
-                node('Search'), node('Settings'), action('Projects', 60), action('Focus', 60, x=70), action('Crew', 60, x=130), *nodes)
+def home_tabs(y=60):
+    # as on the phone: the open tab is the one that cannot be pressed
+    tab = lambda text, x: node(cls='View', kids=f'<node package="{PKG}" class="android.widget.TextView" text="{text}" bounds="[{x},{y}][{x+48},{y+48}]"/>',
+                               attrs='' if text == 'Crew' else 'clickable="true"')
+    return node(cls='View', kids=tab('Projects', 10) + tab('Focus', 70) + tab('Crew', 130))
+
+def home_page(*nodes, tabs=home_tabs()):
+    return page(node(cls='View', kids=node('Backplane', cls='View') + node('hub'), attrs='clickable="true"'),
+                node('Search'), node('Settings'), tabs, *nodes)
 
 def folder(y=294):
     return action('', y - 12, 48, width=300, kids=node('proj', y))
@@ -280,8 +286,7 @@ class AndroidTest(unittest.TestCase):
 
     def test_home_tab(self):
         # The switch scrolled away with the list: go back up to it, then open the tab. A heading with its word is not it.
-        tabs = action('Projects', 60)
-        low = home_page(scroller(node('Projects', 150), folder())).replace(tabs, '')
+        low = home_page(scroller(node('Projects', 150), folder()), tabs='')
         top = home_page(scroller(folder()))
         status, errors, actions, saved = drive('bench', top, *settled(*[page(scroller(node('Projects', 150), folder()))] * 4), home=low)
         self.assertEqual((status, errors), (0, []))

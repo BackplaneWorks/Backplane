@@ -73,14 +73,14 @@ def find(t, rx, project_row=False):
             return n
 
 def hub_picker(t):
-    # The machine name changes. Its clickable row immediately follows the Backplane logo.
+    # The machine name changes. Its clickable row starts with the Backplane logo.
     for w in t['windows'] if t else []:
         if w['pkg'] != A.pkg: continue
         nodes = w['nodes']
-        for logo, row in zip(nodes, nodes[1:]):
-            if (logo['text'] == 'Backplane' and logo['cls'].endswith('.ImageView') and
-                    row['parent'] == logo['parent'] and row['click'] and row['kids'] and visible(row)):
-                return row
+        for logo in nodes:
+            if logo['text'] != 'Backplane' or logo['cls'].endswith('.TextView') or logo['parent'] is None: continue
+            row = nodes[logo['parent']]
+            if row['click'] and visible(row): return row
 
 def tap_node(n, t=60): sh('input tap %d %d' % ((n['b'][0] + n['b'][2]) // 2, (n['b'][1] + n['b'][3]) // 2), t=t)
 def foreground():
@@ -212,13 +212,18 @@ def home_list(t):
     if min(r - l, bottom - top) >= ck.MIN_DP * t['dpi'] / 160:
         return dict(view, b=[l, top, r, bottom])
 
+TABS = ('Crew', 'Focus', 'Projects')
 def home_tab(t, name):
-    # Crew, Focus and Projects are one switch at the top of Home's list. It scrolls away with the list.
-    # A section's heading can have the same word, but cannot be pressed.
+    # One switch at the top of Home's list; it scrolls away with the list. The open tab cannot be pressed, as a
+    # section's heading with the same word cannot, so a tab is known by the two others beside it.
     for w in t['windows'] if t else []:
         if w['pkg'] != A.pkg: continue
+        groups = {}
         for n in w['nodes']:
-            if n['text'] == name and visible(n) and (n['click'] or n['parent'] is not None and w['nodes'][n['parent']]['click']): return n
+            if n['text'] in TABS and visible(n) and n['parent'] is not None:
+                groups.setdefault(w['nodes'][n['parent']]['parent'], {})[n['text']] = n
+        for g in groups.values():
+            if len(g) == len(TABS): return g[name]
 
 def locate_tab(name, home):
     for k in range(HOME_STEPS):
