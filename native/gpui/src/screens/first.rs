@@ -120,7 +120,7 @@ impl Render for First {
         let light = self.light; let c = |n: &str| theme::color(light, n);
         let button = |id: &'static str, label: &str, primary: bool| {
             let d = div().id(id).h(crate::scale::tpx(32.)).px_4().flex().items_center().text_size(crate::scale::tpx(13.)).cursor_pointer().whitespace_nowrap();
-            report_rect((if primary { d.bg(c("accent")).text_color(c("on-accent")).font_weight(FontWeight::SEMIBOLD).hover(|s| s.opacity(0.9)) } else { d.bg(c("raise")).border_1().border_color(c("line")).hover(|s| s.bg(c("line"))) }).child(trs(label)), id)
+            report_rect((if primary { super::kit::call(light, d) } else { super::kit::plain(light, d) }).child(trs(label)), id)
         };
         let field = |id: &'static str, e: &Entity<Composer>| {
             let h = e.focus_handle(cx);

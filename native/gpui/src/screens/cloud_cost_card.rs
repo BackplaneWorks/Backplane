@@ -114,18 +114,12 @@ pub fn card_el(
                 .id(SharedString::from(format!("cost-act-{idx}-{}", b.id)))
                 .px_3()
                 .py(px(4.))
-                .border_1()
-                .border_color(c("line"))
                 .text_size(crate::scale::tpx(12.))
                 .cursor_pointer();
             let btn = if b.primary {
-                btn.bg(c("accent"))
-                    .text_color(c("on-accent"))
-                    .font_weight(FontWeight::SEMIBOLD)
+                super::kit::call(light, btn)
             } else {
-                btn.bg(c("raise"))
-                    .text_color(c("text"))
-                    .hover(|s| s.bg(c("line")))
+                super::kit::plain(light, btn)
             };
             bar = bar.child(btn.child(b.label).on_click(cx.listener(move |this, _, _, cx| {
                 let _ = this.tx.try_send(Command::Action(act.into(), String::new()));
