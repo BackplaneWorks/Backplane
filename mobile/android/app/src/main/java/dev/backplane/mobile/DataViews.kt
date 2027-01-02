@@ -72,9 +72,9 @@ import kotlinx.coroutines.launch
 // Screens for the data/1 app, in the desktop client's language (native/gpui): flat panels on the same tokens, a state dot per thread; on a phone the controls are rounded (dShape, dShapeCard) and interface text is the system face (DText), mono stays for code, paths and small labels (DMono).
 internal val dcs @Composable get() = MaterialTheme.colorScheme
 private val dlight @Composable get() = dcs.background.luminance() > .5f
-internal val dok @Composable get() = Color(if (dlight) 0xFF1C8550 else 0xFF58C28A)
-internal val dwarn @Composable get() = Color(if (dlight) 0xFF9A6700 else 0xFFE3B341)
-internal val dfaint @Composable get() = Color(if (dlight) 0xFF72777F else 0xFF5C6473)
+internal val dok @Composable get() = Kit.ok
+internal val dwarn @Composable get() = Kit.warn
+internal val dfaint @Composable get() = Kit.faint
 internal val dview @Composable get() = Color(if (dlight) 0xFFF5F4EF else 0xFF08090B)
 internal val dinput @Composable get() = Color(if (dlight) 0xFF7446D0 else 0xFFB48CFF)
 // a thread's activity, one colour each (native/gpui/src/ui.rs `side_thread`): green working; red wanting the person or failed; grey otherwise
