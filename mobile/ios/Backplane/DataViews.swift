@@ -3028,7 +3028,8 @@ struct DataThreadView: View {
     }
 
     private var hasFind: Bool { client.has("find") || client.has("search") }
-    private var findOnTop: Bool { deck?.wide == true && !dense }
+    /// Open and upright: Find stands in the title's row, except where the list and Buy have taken the room (a fourth tool there and the system drops the title).
+    private var findOnTop: Bool { deck?.wide == true && !dense && !(deck?.sidebarShown == true && buy != nil) }
     private var findWord: String { client.has("find") ? Tr.k("ios.find.bar") : Tr.t("Search in thread") }
     private func startFind() { if client.has("find") { findOpen = true; findFocus = true } else { finding = true } }
     private var findButton: some View {
