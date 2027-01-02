@@ -34,21 +34,21 @@ Which hub: --home DIR, else $BACKPLANE_HOME, else the one started with --default
 login:   --url is the server (default https://enterprise.backplaneworks.com); --org is your workspace's name for single sign-on;
          --provider is google, github, microsoft, oidc or saml; --device-name names this sign-in in your account.
 connect: --local-hub URL (default: the hub of --home), --ca-cert FILE (one more trusted root), --pair-wait-secs N, --no-over-link,
-         --backplane-bin PATH; with --api-url URL --token-file FILE it connects to the hub whose id --vm gives, as the hub runs it.
+         --no-wake (a stopped hub is left stopped), --backplane-bin PATH; with --api-url URL --token-file FILE it connects to the hub whose id --vm gives, as the hub runs it.
 link:    --json prints its events one JSON object per line (what the hub reads); --api-url, --token-file, --state-dir, --local-hub,
          --peer-listen, --ca-cert, --relay-url and --hub-token-file override what --home gives. unlink takes the same four first.
 More output: BACKPLANE_CLOUD_LOG=info (or debug), on stderr.
 ";
 
 /// Flags that stand alone; every other `--flag` takes a value.
-const SWITCHES: &[&str] = &["no-browser", "pair", "no-over-link", "relink", "json"];
+const SWITCHES: &[&str] = &["no-browser", "pair", "no-over-link", "no-wake", "relink", "json"];
 
 /// The flags each command knows. An unknown one is a usage error, never ignored.
 fn known(verb: &str) -> &'static [&'static str] {
     match verb {
         "login" => &["home", "url", "org", "provider", "device-name", "no-browser"],
         "status" | "logout" => &["home"],
-        "connect" => &["home", "vm", "pair", "peer-listen", "local-hub", "ca-cert", "pair-wait-secs", "no-over-link", "backplane-bin", "api-url", "token-file"],
+        "connect" => &["home", "vm", "pair", "peer-listen", "local-hub", "ca-cert", "pair-wait-secs", "no-over-link", "no-wake", "backplane-bin", "api-url", "token-file"],
         "link" => &["home", "name", "relink", "json", "api-url", "token-file", "state-dir", "local-hub", "peer-listen", "ca-cert", "relay-url", "hub-token-file"],
         "unlink" => &["home", "json", "api-url", "token-file", "state-dir", "ca-cert"],
         _ => &[],
@@ -266,7 +266,7 @@ async fn connect(p: &Parsed) -> anyhow::Result<()> {
         let vm_id = Uuid::parse_str(vm).ok().context("with --api-url, --vm takes the hub's id")?;
         let peer_listen = addr(p, "peer-listen")?.unwrap_or_else(|| login::default_door(vm_id));
         let local_hub = local_hub_of(p, home_of(p).ok().as_deref())?;
-        return bridge::run_desktop_bridge(api.to_string(), vm_id, token_file, p.path("ca-cert"), local_hub, peer_listen).await;
+        return bridge::run_desktop_bridge(api.to_string(), vm_id, token_file, p.path("ca-cert"), local_hub, peer_listen, !p.has("no-wake")).await;
     }
 
     let home = home_of(p)?;
@@ -277,7 +277,7 @@ async fn connect(p: &Parsed) -> anyhow::Result<()> {
     let local_hub = local_hub_of(p, Some(&home))?;
     let peer_listen = addr(p, "peer-listen")?.unwrap_or_else(|| login::default_door(vm.id));
     eprintln!("Connecting to remote hub {} through {base}. It is reachable on this machine at http://{peer_listen} while this runs.", vm.name);
-    let bridge = bridge::run_desktop_bridge(base.clone(), vm.id, login::secret_file(&home), p.path("ca-cert"), local_hub, peer_listen);
+    let bridge = bridge::run_desktop_bridge(base.clone(), vm.id, login::secret_file(&home), p.path("ca-cert"), local_hub, peer_listen, !p.has("no-wake"));
     if !p.has("pair") {
         return bridge.await;
     }

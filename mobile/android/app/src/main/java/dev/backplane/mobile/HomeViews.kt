@@ -504,14 +504,16 @@ private fun HomeSearchBar(q: String, setQ: (String) -> Unit, close: () -> Unit) 
 /** The state of the work in one line: how many things wait, and what runs, which is a press away. */
 @Composable
 private fun HomeTitle(needs: Int, running: Int, toRunning: () -> Unit) {
+    // with no hub there is nothing to count: "nothing needs you" would be a guess
+    val conn = DataClient.conn; val blind = needs == 0 && conn != DataClient.Conn.ONLINE
     Row(Modifier.fillMaxWidth().padding(start = Kit.gutter, end = Kit.small, bottom = Kit.tight), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (needs > 0) Msg.surface_needs_count(needs) else Msg.surface_needs_none, Modifier.weight(1f).semantics { heading() }.testTag("home.title"),
+        Text(if (needs > 0) Msg.surface_needs_count(needs) else if (blind) Msg.native_hub_state(if (conn == DataClient.Conn.OFFLINE) "offline" else "connecting") else Msg.surface_needs_none, Modifier.weight(1f).semantics { heading() }.testTag("home.title"),
             color = Kit.text, fontFamily = BpUi, fontSize = if (needs > 0) 30.sp else 24.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (running > 0) Row(Modifier.clip(dShape).clickable(onClick = toRunning).heightIn(min = Kit.touch).padding(horizontal = Kit.small).testTag("home.title.running"), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(8.dp).background(Kit.accent, CircleShape)); Spacer(Modifier.width(7.dp))
             Text(Msg.ios_sections_running(running), color = Kit.accent, fontFamily = BpUi, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
             Icon(Icons.Default.ExpandMore, null, tint = Kit.accent, modifier = Modifier.size(20.dp))
-        } else Text(Msg.surface_threads_none, Modifier.padding(end = Kit.small), color = Kit.dim, fontFamily = BpUi, fontSize = 14.sp, maxLines = 1)
+        } else if (!blind) Text(Msg.surface_threads_none, Modifier.padding(end = Kit.small), color = Kit.dim, fontFamily = BpUi, fontSize = 14.sp, maxLines = 1)
     }
 }
 

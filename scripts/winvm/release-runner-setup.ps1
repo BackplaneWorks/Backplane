@@ -27,7 +27,8 @@ New-Item -ItemType Directory -Force $Root, $tools, $dl, "$tools\bin", "$Root\scc
 
 function Get-Pinned([string]$url, [string]$sha, [string]$out) {
   if ((Test-Path $out) -and ((Get-FileHash -Algorithm SHA256 $out).Hash -ieq $sha)) { return $out }
-  Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $out
+  curl.exe -fsSL --retry 3 -o $out $url   # not Invoke-WebRequest: SourceForge answers that one with a web page
+  if ($LASTEXITCODE) { throw "$url : curl $LASTEXITCODE" }
   $got = (Get-FileHash -Algorithm SHA256 $out).Hash
   if ($got -ine $sha) { Remove-Item $out; throw "$url : sha256 $got, pinned $sha" }
   $out

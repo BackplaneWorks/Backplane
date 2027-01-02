@@ -24,6 +24,8 @@ use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
+mod reopen;
+
 pub const DEFAULT_URL: &str = "https://enterprise.backplaneworks.com";
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
 const HTTP_TIMEOUT_SECS: &str = "15";
@@ -113,11 +115,20 @@ struct State {
     create_error: String,
     /// when the person requested Cloud Hub creation
     onboard_started_ms: u64,
+    /// (the real ones are this process's alone, and the tests run side by side)
+    #[cfg(test)]
+    test_cli: Option<CloudCli>,
+    #[cfg(test)]
+    test_peering: Option<Arc<super::peering::Peering>>,
+    #[cfg(test)]
+    test_hello_tries: Option<u32>,
 }
 
 #[derive(Default)]
 pub struct Shared {
     st: Mutex<State>,
+    /// held while a bridge is remembered or forgotten (enterprise_hub/reopen.rs), so a Disconnect and a Connect never cross
+    keep: tokio::sync::Mutex<()>,
 }
 
 static SHARED: OnceLock<Arc<Shared>> = OnceLock::new();
@@ -284,7 +295,14 @@ impl RpcHandler for Rpc {
 pub fn install(hub: &Arc<Hub>) {
     let sh = shared();
     hub.register_rpc(Arc::new(Rpc(sh.clone())));
-    if let Ok(Some((url, _))) = read_credentials(&hub.cfg.home) {
+    begin(hub, &sh);
+}
+
+/// What this hub does for Enterprise as it starts: its own link, the account, and the bridges the person left open.
+fn begin(hub: &Arc<Hub>, sh: &Arc<Shared>) {
+    let signed_in = read_credentials(&hub.cfg.home);
+    let signed_out = matches!(signed_in, Ok(None));
+    if let Ok(Some((url, _))) = signed_in {
         {
             let mut g = sh.st.lock().unwrap();
             g.signed_in = true;
@@ -297,13 +315,19 @@ pub fn install(hub: &Arc<Hub>) {
             if !copy::on() {
                 super::enterprise_autolink::ensure_started(&h, &s).await;
                 let _ = refresh_account(&h, &s).await;
+                // (also when the server did not answer: the supervisors try again)
+                reopen::reopen_kept(&h, &s, copy::on()).await;
                 s.publish(&h).await;
             }
         });
     } else {
         let h = hub.clone();
         let s = sh.clone();
-        tokio::spawn(async move { s.publish(&h).await });
+        tokio::spawn(async move {
+            // signed out while this hub was not running (`backplane cloud logout`)
+            if signed_out { reopen::close(&h, &s, None).await; }
+            s.publish(&h).await
+        });
     }
 }
 
@@ -396,6 +420,7 @@ pub(crate) fn autolink_view_with(sh: &Arc<Shared>) -> Option<Value> {
 /// Stop all active Enterprise VM bridges immediately after token revocation or policy drop.
 pub(crate) async fn stop_bridges_on_policy_drop(hub: &Arc<Hub>, sh: &Arc<Shared>) {
     stop_all_bridges(sh).await;
+    reopen::close_if_revoked(hub, sh).await;
     let pol = crate::enterprise::policy::state_for(&hub.cfg.home);
     {
         let mut g = sh.st.lock().unwrap();
@@ -455,9 +480,16 @@ pub(crate) async fn sync_after_signin_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
 }
 
 
+/// Once the sign-in is off the disk: a Connect pressed while the sign-out was asking the server began with the old one. It is closed
+/// here, or finds `login_gen` moved before it has a bridge to close.
+pub(crate) async fn close_after_signout(hub: &Arc<Hub>, sh: &Arc<Shared>) {
+    sh.st.lock().unwrap().replace_login();
+    reopen::close(hub, sh, None).await;
+}
+
 pub(crate) async fn sync_before_signout_with(hub: &Arc<Hub>, sh: &Arc<Shared>) {
     sh.st.lock().unwrap().replace_login();
-    stop_all_bridges(sh).await;
+    reopen::close(hub, sh, None).await;
     super::enterprise_autolink::unlink_and_stop(hub, sh, false).await;
     {
         let mut g = sh.st.lock().unwrap();
@@ -1008,7 +1040,7 @@ async fn refresh_from_profile(
             .as_array()
             .or_else(|| vms_val["vms"].as_array())
             .cloned()
-            .unwrap_or_default();
+            .ok_or("parse /v1/vms: not a list")?;
         vms_arr
             .into_iter()
             .filter_map(|v| {
@@ -1075,6 +1107,7 @@ async fn refresh_account(hub: &Arc<Hub>, sh: &Arc<Shared>) -> Result<(), String>
             g.vms.clear();
         }
         crate::enterprise::policy::publish_to_hub(hub).await;
+        reopen::close(hub, sh, None).await;
         return Ok(());
     };
     let res = match api_call("GET", &format!("{url}/v1/me"), Some(&token), None).await {
@@ -1082,7 +1115,10 @@ async fn refresh_account(hub: &Arc<Hub>, sh: &Arc<Shared>) -> Result<(), String>
         Err(e) => Err(e),
     };
     crate::enterprise::policy::publish_to_hub(hub).await;
+    reopen::close_if_revoked(hub, sh).await;
     if !sh.st.lock().unwrap().finish_refresh(generation, res)? { return Ok(()) }
+    // bridges a policy change closed: open again now that it lets them
+    reopen::reopen_kept(hub, sh, copy::on()).await;
     let h = hub.clone();
     let s = sh.clone();
     tokio::spawn(async move { push_to_bridges(&h, &s).await; });
@@ -1159,6 +1195,15 @@ pub fn enterprise_policy_status(home: &Path) -> (&'static str, String) {
             }
         }
     }
+}
+
+/// Why nothing gets through to `link`, a machine at `url`: it is a remote hub this computer reaches through Enterprise, and this
+/// computer's own sign-in has expired or was revoked. None for every other link.
+pub async fn link_needs_signin(hub: &Arc<Hub>, link: &str, url: &str) -> Option<String> {
+    let state = crate::enterprise::policy::state_for(&hub.cfg.home);
+    if !matches!(state, crate::enterprise::policy::PolicyState::Revoked { .. }) || super::machines::host(url) != "127.0.0.1" { return None }
+    if !hub.settings_with_prefix(&vm_peer_key("")).await.values().any(|peer| peer == link) { return None }
+    state.check_capability(crate::enterprise::policy::Capability::ComputeVmUse).err().map(|d| d.message)
 }
 
 /// Push this machine's active Enterprise session to all currently connected Enterprise Cloud Hub bridges.
@@ -1623,6 +1668,25 @@ fn set_bridge_pair_state(
     }
 }
 
+/// How far `auto_pair_bridge` got.
+enum BridgeOutcome {
+    /// The remote hub answers and is linked with this one.
+    Paired,
+    /// It answers; the row says what stands in the way of pairing.
+    Unpaired,
+    /// Nothing answered through the bridge in time.
+    NoAnswer,
+}
+
+fn peering_for(sh: &Arc<Shared>) -> Option<Arc<super::peering::Peering>> {
+    #[cfg(test)]
+    if let Some(p) = sh.st.lock().unwrap().test_peering.clone() { return Some(p) }
+    let _ = sh;
+    super::start::peering()
+}
+
+/// `may_pair`: the person's own Connect, which pairs when it must. A bridge that reopened by itself only uses the pairing there is.
+#[allow(clippy::too_many_arguments)]
 async fn auto_pair_bridge(
     hub: Arc<Hub>,
     sh: Arc<Shared>,
@@ -1631,7 +1695,8 @@ async fn auto_pair_bridge(
     token: String,
     vm_id: String,
     peer_listen: String,
-) {
+    may_pair: bool,
+) -> BridgeOutcome {
     let bridge_url = format!("http://{peer_listen}");
     let still_active = || {
         let g = sh.st.lock().unwrap();
@@ -1639,14 +1704,13 @@ async fn auto_pair_bridge(
             .get(&vm_id)
             .is_some_and(|b| b.gen == bridge_gen && b.vm_id == vm_id && b.peer_listen == bridge_url)
     };
-    let Some(peering) = super::start::peering() else {
-        return;
-    };
-
     let mut bridge_up = false;
-    for _ in 0..120 {
+    let hello_tries = 120;
+    #[cfg(test)]
+    let hello_tries = sh.st.lock().unwrap().test_hello_tries.unwrap_or(hello_tries);
+    for _ in 0..hello_tries {
         if !still_active() {
-            return;
+            return BridgeOutcome::Unpaired;
         }
         if matches!(
             api_call("GET", &format!("{bridge_url}/hello"), None, None).await,
@@ -1657,27 +1721,42 @@ async fn auto_pair_bridge(
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    if !bridge_up && still_active() {
-        set_bridge_pair_state(&sh,bridge_gen,&vm_id,&bridge_url,"failed",Some("The Cloud Hub did not answer in time.".into()),None);
-        sh.publish(&hub).await;
+    if !bridge_up { return BridgeOutcome::NoAnswer }
+
+    // (a hub that is just starting opens its bridges before its own peering is up)
+    let mut peering = peering_for(&sh);
+    for _ in 0..240 {
+        if peering.is_some() || may_pair { break }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        peering = peering_for(&sh);
     }
-    if !bridge_up || !still_active() {
-        return;
-    }
+    let Some(peering) = peering else { return BridgeOutcome::Unpaired };
 
     let target_hp = super::machines::hostport(&bridge_url);
     let saved_peer = hub.setting(&vm_peer_key(&vm_id)).await.unwrap_or_default();
-    if !saved_peer.is_empty()
+    let linked = || !saved_peer.is_empty()
         && peering.table.with(|t| {
             t.live()
                 .iter()
                 .any(|x| x.id == saved_peer && super::machines::hostport(&x.url) == target_hp)
-        })
-    {
+        });
+    if !may_pair {
+        // the table of linked machines is read from the log as the hub starts, and may not be there yet
+        for _ in 0..80 {
+            if linked() || saved_peer.is_empty() { break }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    }
+    if linked() {
         set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "paired", Some(String::new()), None);
         sh.publish(&hub).await;
         push_to_link(&hub, &saved_peer).await;
-        return;
+        return BridgeOutcome::Paired;
+    }
+    if !may_pair {
+        set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "connected", Some(if saved_peer.is_empty() { "This computer is not paired with it yet. Press Retry to pair." } else { "This computer is no longer paired with it. Press Retry to pair again." }.into()), None);
+        sh.publish(&hub).await;
+        return BridgeOutcome::Unpaired;
     }
 
     set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "pairing", Some(String::new()), None);
@@ -1696,13 +1775,13 @@ async fn auto_pair_bridge(
                 None,
             );
             sh.publish(&hub).await;
-            return;
+            return BridgeOutcome::Unpaired;
         }
-        Ok(EscrowOutcome::Cancelled) => return,
+        Ok(EscrowOutcome::Cancelled) => return BridgeOutcome::Unpaired,
         Err(e) => {
             set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "connected", Some(e), None);
             sh.publish(&hub).await;
-            return;
+            return BridgeOutcome::Unpaired;
         }
     };
 
@@ -1713,19 +1792,19 @@ async fn auto_pair_bridge(
         Err(e) => {
             set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "connected", Some(e), None);
             sh.publish(&hub).await;
-            return;
+            return BridgeOutcome::Unpaired;
         }
     };
 
     if let Err(e) = deposit_escrow_check(&url, &token, &vm_id, &exchange_id, &check_code).await {
         set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "connected", Some(e), None);
         sh.publish(&hub).await;
-        return;
+        return BridgeOutcome::Unpaired;
     }
 
     for _ in 0..120 {
         if !still_active() {
-            return;
+            return BridgeOutcome::Unpaired;
         }
         let st = peering.attempt(&attempt_id);
         match st["state"].as_str() {
@@ -1756,7 +1835,7 @@ async fn auto_pair_bridge(
                 if let Some(peer_id) = &synced_peer {
                     push_to_link(&hub, peer_id).await;
                 }
-                return;
+                return BridgeOutcome::Paired;
             }
             Some("refused") | Some("failed") => {
                 let err = st["error"]
@@ -1765,7 +1844,7 @@ async fn auto_pair_bridge(
                     .to_string();
                 set_bridge_pair_state(&sh, bridge_gen, &vm_id, &bridge_url, "connected", Some(err), None);
                 sh.publish(&hub).await;
-                return;
+                return BridgeOutcome::Unpaired;
             }
             _ => tokio::time::sleep(Duration::from_millis(500)).await,
         }
@@ -1780,6 +1859,7 @@ async fn auto_pair_bridge(
         None,
     );
     sh.publish(&hub).await;
+    BridgeOutcome::Unpaired
 }
 
 async fn allocate_peer_listen_for_vm(hub: &Arc<Hub>, vm_id: &str) -> Result<String, String> {
@@ -1830,6 +1910,48 @@ async fn allocate_peer_listen_for_vm(hub: &Arc<Hub>, vm_id: &str) -> Result<Stri
         save_vm_setting(hub, &vm_port_key(vm_id), p).await;
     }
     Ok(chosen)
+}
+
+/// Start the program that holds the bridge to `vm_id`; its local address with it. `wake`: the person pressed Connect, so a stopped
+/// hub may be started. Without it the program gets `--no-wake`; the standalone relay client does not have that switch and is not run.
+async fn start_bridge(hub: &Arc<Hub>, sh: &Arc<Shared>, url: &str, vm_id: &str, wake: bool) -> Result<(tokio::process::Child, String), String> {
+    let local_hub = hub_local_url(hub);
+    #[cfg(test)]
+    let cli = sh.st.lock().unwrap().test_cli.clone().unwrap_or_else(resolve_cloud_cli);
+    #[cfg(not(test))]
+    let cli = { let _ = sh; resolve_cloud_cli() };
+    if !wake && cli.legacy { return Err("This relay client cannot promise to leave a stopped Cloud Hub asleep. Press Connect to open the bridge.".into()) }
+    let peer_listen = allocate_peer_listen_for_vm(hub, vm_id).await?;
+    let token_file = secret_path(&hub.cfg.home);
+
+    let mut cmd = tokio_cmd(Kind::Net, &cli.bin);
+    cmd.args(cli.head(CloudCmd::Connect));
+    cmd.args([
+        "--api-url",
+        url,
+        cli.vm_flag(),
+        vm_id,
+        "--token-file",
+        &token_file.to_string_lossy(),
+        "--local-hub",
+        &local_hub,
+        "--peer-listen",
+        &peer_listen,
+    ]);
+    if !wake { cmd.arg("--no-wake"); }
+    if let Ok(ca) = std::env::var("BP_ENT_CA_CERT") {
+        if !ca.trim().is_empty() {
+            cmd.args(["--ca-cert", ca.trim()]);
+        }
+    }
+    cmd.kill_on_drop(true).stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    // it ends with this hub however this hub ends: one left behind would hold the port the next start needs
+    crate::plat::proc::agent_group(&mut cmd);
+    let child = cmd.spawn().map_err(|e| format!("start remote hub bridge ({}): {e}", cli.bin))?;
+    if let Some(pid) = child.id() { crate::plat::proc::adopt(pid, true); }
+    Ok((child, peer_listen))
 }
 
 /// `POST /v1/vms` for the signed-in person, at most one at a time on this hub (checked and set under one lock), answering the
@@ -2027,7 +2149,7 @@ pub async fn act(
         }
         "enterprise-logout" => {
             sh.st.lock().unwrap().replace_login();
-            stop_all_bridges(sh).await;
+            reopen::close(hub, sh, None).await;
             super::enterprise_autolink::unlink_and_stop(hub, sh, false).await;
             if let Ok(Some((url, token))) = read_credentials(&hub.cfg.home) {
                 if !copy::on() {
@@ -2036,6 +2158,7 @@ pub async fn act(
             }
             clear_credentials(&hub.cfg.home)?;
             crate::enterprise::policy::clear(&hub.cfg.home);
+            close_after_signout(hub, sh).await;
             crate::enterprise::policy::publish_to_hub(hub).await;
             {
                 let mut g = sh.st.lock().unwrap();
@@ -2080,6 +2203,7 @@ pub async fn act(
                 return Err(copy::refusal("enterprise"));
             }
             let vm_id = parse_uuid(value, "VM id")?;
+            let login = sh.st.lock().unwrap().login_gen;
             let (url, token) = read_credentials(&hub.cfg.home)?
                 .ok_or_else(|| "Sign in to Backplane Enterprise first".to_string())?;
             stop_bridge_for(sh, &vm_id).await;
@@ -2094,6 +2218,7 @@ pub async fn act(
             let (stop_tx, mut stop_rx) = oneshot::channel();
             let bridge_gen = {
                 let mut g = sh.st.lock().unwrap();
+                if g.login_gen != login { return Err("The sign-in changed. Press Connect again.".into()) }
                 g.next_bridge_gen += 1;
                 let bg = g.next_bridge_gen;
                 g.bridges.insert(
@@ -2145,109 +2270,33 @@ pub async fn act(
                 return Err(denial.message);
             }
 
-            let peer_listen = allocate_peer_listen_for_vm(hub, &vm_id).await?;
-            let local_hub = hub_local_url(hub);
-            let cli = resolve_cloud_cli();
-            let relay_bin = cli.bin.clone();
-            let token_file = secret_path(&hub.cfg.home);
-
-            let mut cmd = tokio_cmd(Kind::Net, &relay_bin);
-            cmd.args(cli.head(CloudCmd::Connect));
-            cmd.args([
-                "--api-url",
-                &url,
-                cli.vm_flag(),
-                &vm_id,
-                "--token-file",
-                &token_file.to_string_lossy(),
-                "--local-hub",
-                &local_hub,
-                "--peer-listen",
-                &peer_listen,
-            ]);
-            if let Ok(ca) = std::env::var("BP_ENT_CA_CERT") {
-                if !ca.trim().is_empty() {
-                    cmd.args(["--ca-cert", ca.trim()]);
-                }
-            }
-            cmd.kill_on_drop(true).stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
-
-            let child = cmd
-                .spawn()
-                .map_err(|e| format!("start remote hub bridge ({relay_bin}): {e}"))?;
-
-                Ok::<_, String>((child,peer_listen))
+            start_bridge(hub, sh, &url, &vm_id, true).await
             };
             let result = tokio::select! {
-                _ = &mut stop_rx => return Ok(json!({})),
+                // (a sign-in found revoked stops every bridge, this press too)
+                _ = &mut stop_rx => { reopen::close_if_revoked(hub, sh).await; return Ok(json!({})) }
                 result = prepare => result,
             };
-            let (mut child, peer_listen) = match result {
+            let (child, peer_listen) = match result {
                 Ok(pair) => pair,
                 Err(error) => {
                     set_bridge_pair_state(sh,bridge_gen,&vm_id,"","failed",Some(error.clone()),None);
                     sh.publish(hub).await;
+                    // a refused Retry does not end a bridge the person had left open
+                    if reopen::kept(hub, &vm_id).await {
+                        tokio::spawn(reopen::supervise(hub.clone(), sh.clone(), bridge_gen, vm_id, stop_rx, reopen::Start::Refused));
+                    }
                     return Err(error);
                 }
             };
-            {
-                let mut state = sh.st.lock().unwrap();
-                let Some(bridge) = state.bridges.get_mut(&vm_id).filter(|b| b.gen == bridge_gen) else { return Ok(json!({})); };
-                bridge.peer_listen = format!("http://{peer_listen}");
-            }
-            let h = hub.clone();
-            let s = sh.clone();
-            let vm_id_owned = vm_id.clone();
-            tokio::spawn(async move {
-                tokio::select! {
-                    _ = &mut stop_rx => {
-                        let _ = child.kill().await;
-                        let _ = child.wait().await;
-                    }
-                    res = child.wait() => {
-                        let msg = match res {
-                            Ok(st) if st.success() => String::new(),
-                            Ok(st) => match st.code() {
-                                Some(code) => format!("Remote hub bridge exited (code {code})"),
-                                None => "Remote hub bridge stopped by signal".into(),
-                            },
-                            Err(_) => "Remote hub bridge failed to wait for exit".into(),
-                        };
-                        {
-                            let mut g = s.st.lock().unwrap();
-                            if g.bridges
-                                .get(&vm_id_owned)
-                                .is_some_and(|b| b.gen == bridge_gen)
-                            {
-                                if let Some(b) = g.bridges.get_mut(&vm_id_owned) { b.status = "failed".into(); b.last_error = if msg.is_empty() { "Cloud Hub disconnected".into() } else { msg }; }
-                            }
-                        }
-                        s.publish(&h).await;
-                    }
-                }
-            });
-
-            tokio::spawn(auto_pair_bridge(
-                hub.clone(),
-                sh.clone(),
-                bridge_gen,
-                url,
-                token,
-                vm_id.clone(),
-                peer_listen.clone(),
-            ));
+            if !reopen::keep(hub, sh, bridge_gen, &vm_id).await { return Ok(json!({})) }
+            tokio::spawn(reopen::supervise(hub.clone(), sh.clone(), bridge_gen, vm_id.clone(), stop_rx, reopen::Start::Open(child, peer_listen.clone())));
 
             Ok(json!({"peerListen": format!("http://{peer_listen}"), "vmId": vm_id}))
         }
         "enterprise-vm-disconnect" => {
             let target = value.trim();
-            if target.is_empty() {
-                stop_all_bridges(sh).await;
-            } else {
-                stop_bridge_for(sh, target).await;
-            }
+            reopen::close(hub, sh, (!target.is_empty()).then_some(target)).await;
             Ok(json!({}))
         }
         "enterprise-vm-stop" => {
@@ -2265,10 +2314,7 @@ pub async fn act(
                     return Err(denial.message);
                 }
             }
-            let attached = sh.st.lock().unwrap().bridges.contains_key(&vm_id);
-            if attached {
-                stop_bridge_for(sh, &vm_id).await;
-            }
+            reopen::close(hub, sh, Some(&vm_id)).await;
             let (st, body) = api_call(
                 "POST",
                 &format!("{url}/v1/vms/{vm_id}/stop"),
@@ -2680,7 +2726,7 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         let tunnel = vm["tunnelState"].as_str().unwrap_or("offline");
         let region = vm["region"].as_str().unwrap_or("");
         let bridge_info = if id.is_empty() { None } else { bridge_by_vm.get(id).copied() };
-        let phase = match bridge_info { None => "available", Some((_, err)) if !err.is_empty() => "failed", Some(("paired", _)) => "paired", Some(_) => "connecting" };
+        let phase = match bridge_info { None => "available", Some(("asleep", _)) => "asleep", Some(("reconnecting", _)) => "connecting", Some((_, err)) if !err.is_empty() => "failed", Some(("paired", _)) => "paired", Some(_) => "connecting" };
         // in plain words: how it is, then whether this computer uses it; the relay, the bridge's port and the reverse link are not the person's to read
         let how = match (state, tunnel) {
             ("running", "offline") | ("running", "") => "Running, not reachable right now".to_string(),
@@ -2695,6 +2741,8 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
             parts.push(match (phase, bridge_status) {
                 ("paired", _) => "Connected and paired with this computer: it is in Your machines above".to_string(),
                 ("failed", _) => "Connection to this computer was not completed".to_string(),
+                ("asleep", _) => "This computer connects again when it runs; Connect wakes it now".to_string(),
+                (_, "reconnecting") => "Not connected right now; this computer keeps trying".to_string(),
                 (_, "pairing") => "Pairing with this computer…".to_string(),
                 _ => "Waiting to pair with this computer…".to_string(),
             });
@@ -2707,6 +2755,8 @@ pub fn rows(info: &Value, draft: &dyn Fn(&str) -> String) -> Vec<Value> {
         let mut buttons = match phase {
             "paired" => vec![btn("Disconnect", "enterprise-vm-disconnect", id, false)],
             "failed" => vec![btn("Retry","enterprise-vm-connect",id,true),btn("Cancel","enterprise-vm-disconnect",id,false)],
+            "asleep" => vec![btn("Connect","enterprise-vm-connect",id,true),btn("Disconnect","enterprise-vm-disconnect",id,false)],
+            "connecting" if bridge_info.is_some_and(|(s, _)| s == "reconnecting") => vec![btn("Retry","enterprise-vm-connect",id,true),btn("Disconnect","enterprise-vm-disconnect",id,false)],
             "connecting" => vec![btn("Cancel","enterprise-vm-disconnect",id,false)],
             _ => vec![btn("Connect","enterprise-vm-connect",id,true)],
         };
@@ -2807,7 +2857,7 @@ fn callback_does_not_promise_sign_in_before_exchange() {
 mod tests {
     use super::*;
     /// For what comes by itself when the code is right: only a fault waits this long, however slow the box.
-    const STUCK: Duration = Duration::from_secs(60);
+    pub(super) const STUCK: Duration = Duration::from_secs(60);
     #[cfg(unix)]
     use crate::plat::fs::PermissionsExt;
     use tokio::io::AsyncReadExt;
@@ -2824,12 +2874,12 @@ mod tests {
         assert_eq!(line, "GET /callback HTTP/1.1\r\n");
     }
 
-    fn rand_uuid() -> String {
+    pub(super) fn rand_uuid() -> String {
         let bytes: [u8; 16] = urandom(16).try_into().expect("16 random bytes");
         Uuid::from_bytes(bytes).to_string()
     }
 
-    async fn test_hub(label: &str) -> crate::hub::TestHub {
+    pub(super) async fn test_hub(label: &str) -> crate::hub::TestHub {
         let tmp = crate::plat::tmp::dir(&format!("bp-ent-{label}"));
         let cfg = crate::hub::Cfg {
             home: tmp.path().to_path_buf(),

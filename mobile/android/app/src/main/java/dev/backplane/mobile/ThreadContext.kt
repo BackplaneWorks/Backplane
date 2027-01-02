@@ -2,6 +2,8 @@ package dev.backplane.mobile
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -55,10 +57,11 @@ internal fun ThreadContextSheet(thread: String, close: () -> Unit) {
                 TextButton(onClick = close) { Text(Tr.t("Close")) }
             }
             snapshot?.optString("cwd")?.let { DMono(it, dcs.onSurfaceVariant, 11) }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            // each name as wide as it is, on one line; large text scrolls them
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
                 listOf("Instructions", "Prompt", "Skills", "MCPs").forEachIndexed { index, title ->
-                    TextButton(onClick = { tab = index }, modifier = Modifier.weight(1f)) {
-                        Text(streamed(Tr.t(title)), color = if (tab == index) dcs.primary else dcs.onSurfaceVariant)
+                    TextButton(onClick = { tab = index }, modifier = Modifier.heightIn(min = Kit.touch)) {
+                        Text(streamed(Tr.t(title)), maxLines = 1, softWrap = false, color = if (tab == index) dcs.primary else dcs.onSurfaceVariant)
                     }
                 }
             }
