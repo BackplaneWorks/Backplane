@@ -32,6 +32,9 @@ final class SurfaceCenter {
     @ObservationIgnored private var toastEnd: Task<Void, Never>?
     @ObservationIgnored private var told = Overview(hubs: [])
     @ObservationIgnored private var car = false
+    #if DEBUG
+    @ObservationIgnored private var fixtureActive = false
+    #endif
 
     private var client: DataClient { .shared }
     private let d = UserDefaults.standard
@@ -47,6 +50,175 @@ final class SurfaceCenter {
         talkTo = TalkTarget(UserDefaults.standard.string(forKey: "surface.talk") ?? "bub")
         readback = UserDefaults.standard.object(forKey: "surface.readback") as? Bool ?? true
     }
+
+    #if DEBUG
+    /// Populate `SurfaceCenter.shared.overview` from `HomePreviewFixtures` for hub-free UI captures
+    /// (`BACKPLANE_FIXTURE=stress300|compact`), including both one-tap low-risk and high-risk asks.
+    func applyPreviewFixture(_ ds: HomePreviewFixtures.Dataset, hubKey: String, labKey: String) {
+        let nowSec = ds.nowMs / 1000
+        let hubName = "Studio"
+        let titlesById = Dictionary(uniqueKeysWithValues: ds.threads.map { ($0.id, $0.title) })
+        let titleOf: (String) -> String = { titlesById[$0] ?? $0 }
+        var glance = Glance()
+        glance.at = nowSec
+        glance.running = 12
+        glance.pending = 5
+        glance.name = hubName
+        glance.bub = Glance.Bub(bot: "b-bub", thread: "t-bot-bub", name: "Bub")
+        glance.asks = [
+            Glance.Ask(
+                id: "ask-fixture-1",
+                thread: "t-need-approval",
+                title: titleOf("t-need-approval"),
+                project: "PowerBoard Rev C",
+                kind: "approval",
+                tool: "Bash",
+                text: "Export 4-layer Gerbers, drill files, and centroid CSV to mfg/rev-c/",
+                risk: "low",
+                quick: "kicad-cli pcb export gerbers power-rev-c.kicad_pcb",
+                at: nowSec - 120,
+                projectId: "p-power-revc"
+            ),
+            Glance.Ask(
+                id: "ask-fixture-2",
+                thread: "t-need-input",
+                title: titleOf("t-need-input"),
+                project: "PowerBoard Rev C",
+                kind: "question",
+                tool: "AskUserQuestion",
+                text: "TPS63020 gives 94% efficiency at 3.6V LiFePO4 but adds 6.2 mm² footprint",
+                risk: "high",
+                quick: nil,
+                at: nowSec - 300,
+                projectId: "p-power-revc"
+            ),
+            Glance.Ask(
+                id: "ask-fixture-3",
+                thread: "t-need-signin",
+                title: titleOf("t-need-signin"),
+                project: "RF Front-End 2.4G",
+                kind: "approval",
+                tool: "Bash",
+                text: "Authenticate distributor session to fetch live stock for 42 passives",
+                risk: "high",
+                quick: nil,
+                at: nowSec - 540,
+                projectId: "p-rf-frontend"
+            ),
+            Glance.Ask(
+                id: "ask-fixture-4",
+                thread: "t-need-es",
+                title: titleOf("t-need-es"),
+                project: "Bench Test Rig",
+                kind: "approval",
+                tool: "Bash",
+                text: "Run DRC and export BOM for 5V regulator test board",
+                risk: "low",
+                quick: "kicad-cli pcb drc --severity-all reg5v.kicad_pcb",
+                at: nowSec - 1500,
+                projectId: "p-bench-rig"
+            ),
+            Glance.Ask(
+                id: "ask-fixture-5",
+                thread: "t-bot-kicad",
+                title: titleOf("t-bot-kicad"),
+                project: "",
+                kind: "approval",
+                tool: "Edit",
+                text: "DRC found 1 courtyard overlap on U4 — shift U4 +0.25 mm?",
+                risk: "low",
+                quick: "shift U4 courtyard +0.25mm",
+                at: nowSec - 480,
+                bot: "KicadBot"
+            ),
+        ]
+        glance.threads = [
+            Glance.Row(thread: "t-need-approval", title: titleOf("t-need-approval"), project: "PowerBoard Rev C", state: "needs", doing: "Waiting for approval", startedAt: nowSec - 840, at: nowSec - 120, asks: 1, projectId: "p-power-revc"),
+            Glance.Row(thread: "t-run-1", title: titleOf("t-run-1"), project: "FlightCtrl STM32", state: "running", doing: "Running 240s bench replay on log_0412.bin", startedAt: nowSec - 420, at: nowSec - 60, projectId: "p-flight-ctrl"),
+            Glance.Row(thread: "t-run-2", title: titleOf("t-run-2"), project: "PowerBoard Rev C", state: "running", doing: "Inspecting B.Cu thermal relief pads", startedAt: nowSec - 300, at: nowSec - 120, projectId: "p-power-revc"),
+            Glance.Row(thread: "t-run-3", title: titleOf("t-run-3"), project: "Enclosure CNC", state: "running", doing: "Checking wall thickness >= 1.8 mm", startedAt: nowSec - 240, at: nowSec - 180, projectId: "p-enclosure-cnc"),
+        ]
+        glance.recent = [
+            Glance.Row(thread: "t-bulk-001", title: titleOf("t-bulk-001"), project: "PowerBoard Rev C", state: "done", doing: "0 errors, 24 tests passed", at: nowSec - 1080, projectId: "p-power-revc"),
+            Glance.Row(thread: "t-bulk-002", title: titleOf("t-bulk-002"), project: "FlightCtrl STM32", state: "done", doing: "Reviewed and clean", at: nowSec - 2160, projectId: "p-flight-ctrl"),
+        ]
+        glance.projects = ds.projects.prefix(4).map { p in
+            Glance.Pulse(id: p.id, title: p.title, running: 2, asks: p.waiting)
+        }
+
+        // Second paired live hub ("Lab Bench"): 1 one-tap request + 2 running agents so multi-hub UI is exercised.
+        let streamerMode = (ProcessInfo.processInfo.environment["BACKPLANE_FIXTURE_STREAMER"] ?? "").lowercased()
+        if streamerMode == "1" || streamerMode == "all" || streamerMode == "hub1" {
+            glance.streamer = true
+        }
+        let labAskTitle = "Verify 48V bus pre-charge relay timing and inrush current waveform"
+        let labRun1Title = "Capture 100 ms PSU inrush trace across cold-start power cycle"
+        let labRun2Title = "Run -10C to +70C thermal chamber drift sweep on ADC reference"
+        var labGlance = Glance()
+        labGlance.at = nowSec
+        labGlance.running = 2
+        labGlance.pending = 1
+        labGlance.name = "Lab Bench"
+        labGlance.streamer = (streamerMode == "1" || streamerMode == "all" || streamerMode == "hub2")
+        labGlance.asks = [
+            Glance.Ask(
+                id: "ask-hub2-1",
+                thread: "t-lab-ask-1",
+                title: labAskTitle,
+                project: "Bench Test Rig",
+                kind: "approval",
+                tool: "Bash",
+                text: "Run 48V pre-charge scope capture script on lab bench PSU",
+                risk: "low",
+                quick: "python3 bench/precharge_capture.py --vbus 48",
+                at: nowSec - 180,
+                projectId: "p-lab-rig"
+            ),
+        ]
+        labGlance.threads = [
+            Glance.Row(
+                thread: "t-lab-run-1",
+                title: labRun1Title,
+                project: "Bench Test Rig",
+                state: "running",
+                doing: "Capturing 100 ms inrush trace on channel 2",
+                startedAt: nowSec - 360,
+                at: nowSec - 45,
+                asks: 0,
+                projectId: "p-lab-rig"
+            ),
+            Glance.Row(
+                thread: "t-lab-run-2",
+                title: labRun2Title,
+                project: "Bench Test Rig",
+                state: "running",
+                doing: "Sweeping thermal chamber 25C to 70C",
+                startedAt: nowSec - 900,
+                at: nowSec - 90,
+                asks: 0,
+                projectId: "p-lab-rig"
+            ),
+        ]
+
+        // Like push/glance.rs, a hidden request has no one-tap approval.
+        // Keep the synthetic titles in the input so captures can detect redaction failures.
+        if glance.streamer {
+            for i in glance.asks.indices { glance.asks[i].quick = nil }
+        }
+        if labGlance.streamer {
+            for i in labGlance.asks.indices { labGlance.asks[i].quick = nil }
+        }
+
+        let o = Overview(hubs: [
+            HubGlance(key: hubKey, name: hubName, glance: glance, live: true),
+            HubGlance(key: labKey, name: "Lab Bench", glance: labGlance, live: true),
+        ])
+        fixtureActive = true
+        whole = o
+        overview = o
+        loaded = true
+    }
+    #endif
 
     /// Once, as the app starts, in the background too: buttons on a Live Activity and Siri act through these.
     func start() {
@@ -71,6 +243,9 @@ final class SurfaceCenter {
     // MARK: the hubs
     /// The paired hubs, handed to the extension. Called when a hub, the language or Streamer Mode changes.
     func share() {
+        #if DEBUG
+        if fixtureActive { return }
+        #endif
         var s = SurfaceShare()
         s.hubs = client.links.compactMap { l in guard let k = Pairing.key(l), let u = Pairing.socket(l) else { return nil }; return SurfaceHub(key: k, name: k == client.usingKey ? client.hubDisplayName : client.hubLabel(k), socket: u) }
         // the hub list is in the order they were used; the names of the others come with their own picture
@@ -99,6 +274,9 @@ final class SurfaceCenter {
         reading = Task { await load(); reading = nil }
     }
     @discardableResult func load(seconds: Double = 6) async -> Overview {
+        #if DEBUG
+        if fixtureActive { return overview }
+        #endif
         await tellFocus()
         let all = await SurfaceHubs.overview(seconds: seconds)
         // a read cut short says nothing about the hubs
@@ -193,6 +371,9 @@ final class SurfaceCenter {
     // MARK: acting
     /// Answer a request. Nothing says it is done before the hub has said so; a refusal is kept under the request's id.
     @discardableResult func answer(_ hub: String, thread: String, ask: String, _ answer: String, quick: String? = nil) async -> Bool {
+        #if DEBUG
+        if fixtureActive { return false }
+        #endif
         guard sending[ask] == nil else { return false }
         sending[ask] = answer == "decline" ? "deny" : "allow"; problem[ask] = nil
         defer { sending[ask] = nil }
@@ -209,6 +390,9 @@ final class SurfaceCenter {
     /// Names and answers are not shown or said: Streamer Mode on any hub, or this phone's Focus.
     var hides: Bool { overview.streamer || focus.hide || client.streamer || !client.streamerHubs.isEmpty }
     @discardableResult func stop(_ hub: String, thread: String) async -> Bool {
+        #if DEBUG
+        if fixtureActive { return false }
+        #endif
         guard sending[thread] == nil else { return false }
         voice.cut(hub, thread: thread)
         sending[thread] = "stop"; problem[thread] = nil

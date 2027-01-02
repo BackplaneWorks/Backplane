@@ -49,8 +49,8 @@ struct BarClose: ToolbarContent {
 /// The sidebar's button at the head of a page's bar at the side, where there is a sidebar to bring back.
 struct BarLeading: ToolbarContent {
     let deck: DuoDeck?
-    /// The first page beside the sidebar: nothing is behind it, and it shows no Back.
-    static func first(_ deck: DuoDeck?) -> Bool { deck?.wide == true && (deck?.depth ?? 0) <= 1 }
+    /// Hide system Back only when there is no home overview or previous page.
+    static func first(_ deck: DuoDeck?) -> Bool { deck?.showsBack == false }
     var body: some ToolbarContent {
         if let deck, deck.wide, !deck.sidebarShown, !deck.railShown {
             ToolbarItem(placement: .topBarLeading) {

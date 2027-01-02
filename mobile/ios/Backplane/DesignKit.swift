@@ -24,6 +24,8 @@ enum Kit {
     static let card = color(KitPalette.card)
     /// Pressed, selected, or a field inside a card.
     static let well = color(KitPalette.well)
+    /// Stands on a well: the chosen part of a switch.
+    static let raised = color(KitPalette.raised)
     static let hairline = color(KitPalette.hairline)
     static let ink = color(KitPalette.ink)
     static let secondary = color(KitPalette.secondary)
@@ -89,7 +91,8 @@ extension View {
     }
 
     /// The touch that goes with what happened, when `trigger` changes. Only for the person's own actions, never for an agent's.
-    func kitHaptic<T: Equatable>(_ kind: KitHaptic, trigger: T) -> some View { sensoryFeedback(kind.feedback, trigger: trigger) }
+    /// None with Haptics off in Settings.
+    func kitHaptic<T: Equatable>(_ kind: KitHaptic, trigger: T) -> some View { sensoryFeedback(trigger: trigger) { _, _ in Haptics.on ? kind.feedback : nil } }
 }
 
 enum KitHaptic {
@@ -208,6 +211,45 @@ struct KitIconButton: View {
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityShowsLargeContentViewer { Label(label, systemImage: symbol) }
+    }
+}
+
+/// A choice between a few things on one page. The system's segmented control is 32 pt high; this one is a full press. Where the words do not fit
+/// side by side (a Duo's narrow sidebar, the accessibility text sizes) it is a menu, so none is cut.
+struct KitSwitch: View {
+    /// What is chosen, for VoiceOver.
+    let label: String
+    let items: [(id: String, title: String)]
+    @Binding var chosen: String
+    /// The accessibility id; each choice has it with its own after a dot.
+    var id = ""
+    var body: some View {
+        ViewThatFits(in: .horizontal) { words; menu }
+            .kitAnimation(value: chosen).kitHaptic(.pick, trigger: chosen)
+            .accessibilityElement(children: .contain).accessibilityLabel(label).accessibilityIdentifier(id)
+    }
+    private var words: some View {
+        HStack(spacing: 0) { ForEach(items, id: \.id) { word($0) } }.background(Kit.well, in: Capsule())
+    }
+    private func word(_ item: (id: String, title: String)) -> some View {
+        let on = item.id == chosen
+        return Button { chosen = item.id } label: {
+            Text(verbatim: item.title).font(Kit.TypeRole.detail.weight(on ? .semibold : .medium)).foregroundStyle(on ? Kit.ink : Kit.secondary)
+                .fixedSize().padding(.horizontal, Kit.Space.medium).frame(minWidth: 72, maxWidth: .infinity, minHeight: Kit.touch)
+                .background { if on { Capsule().fill(Kit.raised).padding(3) } }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : []).accessibilityIdentifier(id + "." + item.id)
+    }
+    private var menu: some View {
+        Menu {
+            Picker(label, selection: $chosen) { ForEach(items, id: \.id) { Text(verbatim: $0.title).tag($0.id) } }
+        } label: {
+            HStack(spacing: Kit.Space.small) {
+                Text(verbatim: items.first { $0.id == chosen }?.title ?? "").font(Kit.TypeRole.rowStrong).foregroundStyle(Kit.ink).fixedSize(horizontal: false, vertical: true)
+                Image(systemName: "chevron.up.chevron.down").font(Kit.TypeRole.meta).foregroundStyle(Kit.secondary).accessibilityHidden(true)
+            }.frame(minHeight: Kit.touch).contentShape(Rectangle())
+        }
     }
 }
 
