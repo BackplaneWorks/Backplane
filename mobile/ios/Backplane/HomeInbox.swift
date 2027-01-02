@@ -528,7 +528,7 @@ private struct InboxNeedCard: View {
                             Link(destination: u) {
                                 Text(ref.label).font(Kit.TypeRole.detail.weight(.medium)).foregroundStyle(Kit.accent).lineLimit(1)
                                     .frame(minWidth: Kit.touch, minHeight: Kit.touch, alignment: .leading).contentShape(Rectangle())
-                            }.dChromeCap()
+                            }.buttonStyle(.plain).dChromeCap() // (a style of its own: else a list row takes the press for all its buttons)
                         }
                     }
                 }.padding(.vertical, -Kit.Space.medium)
@@ -573,29 +573,26 @@ private struct InboxNeedsTail: View {
     }
 }
 
-/// Side by side where every word fits; else the first as wide as the card, over the others.
+/// Side by side where every word fits, all at the same text size: the full one or one a little smaller. Else the first as wide as the card, over the others.
 private struct AnswerRow<First: View, Others: View>: View {
     @ViewBuilder let first: () -> First
     @ViewBuilder let others: () -> Others
     var body: some View {
         ViewThatFits(in: .horizontal) {
             EvenRow { first(); others() }
+            EvenRow { first(); others() }.dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            EvenRow { first(); others() }.dynamicTypeSize(...DynamicTypeSize.xLarge)
             VStack(spacing: Kit.Space.small) { first(); EvenRow { others() } }
             VStack(spacing: Kit.Space.small) { first(); others() }
         }
-        .lineLimit(1).minimumScaleFactor(EvenRow.least - 0.05).dynamicTypeSize(...DynamicTypeSize.xxxLarge) // (one line on a phone at every text size, so none is under the bar)
+        .lineLimit(1).dynamicTypeSize(...DynamicTypeSize.xxxLarge) // (one line on a phone at every text size, so none is under the bar)
     }
 }
 /// Buttons of one width. It asks for room for the widest word in every one, so `ViewThatFits` does not take a row that cuts a word, as it does
 /// with an `HStack`: that one asks for the sum of the words and then shares the room evenly.
 private struct EvenRow: Layout {
-    /// How far a word may shrink before the row is given up
-    static let least: CGFloat = 0.85
-    private let gap = Kit.Space.small, sides = 2 * Kit.Space.gutter
-    private func need(_ views: Subviews) -> CGFloat {
-        let widest = views.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
-        return max(Kit.touch, sides + max(0, widest - sides) * Self.least)
-    }
+    private let gap = Kit.Space.small
+    private func need(_ views: Subviews) -> CGFloat { views.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0 }
     private func each(_ width: CGFloat, _ n: Int) -> CGFloat { max(0, (width - gap * CGFloat(n - 1)) / CGFloat(n)) }
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         guard !subviews.isEmpty else { return .zero }
