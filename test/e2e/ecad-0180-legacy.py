@@ -58,11 +58,20 @@ def probe(source):
         targets = [(project / doc.name, kind, count)
                    for doc, kind, count in zip(originals if dnp else originals[1:],
                                                ("footprint", "symbol"), (1 if dnp else 15, 26))]
+        # Match the metadata fixture used by the desktop editor tests.
+        companion = Path(str(targets[0][0]) + ".backplane.json")
+        metadata = {"format": "backplane-kicad-metadata", "version": 1, "items": {
+            "00000000-0000-0000-0000-000054a581e5": {
+                "custom_properties": {"backplane_note": "preserve-across-gui-save-and-plot"}
+            }
+        }}
+        companion.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        companion_hash = digest(companion)
         expected = {}
         for phase in ("edit", "reopen"):
             work = scratch / phase
             work.mkdir()
-            hub = Hub(work, [project])
+            hub = Hub(work, [project], BACKPLANE_NO_SCOPE="1")
             try:
                 for doc, kind, count in targets:
                     items = inventory(hub, doc, kind)
@@ -88,6 +97,9 @@ def probe(source):
                     print(phase, kind, version(doc), sum(items.values()), flush=True)
             finally:
                 hub.stop()
+            if not companion.is_file() or digest(companion) != companion_hash:
+                raise ValueError(f"Board companion missing or changed after {phase}: {companion.name}")
+            print(phase, "companion unchanged", companion_hash, flush=True)
     finally:
         remove_scratch(scratch)
         if list(map(digest, originals)) != before:
