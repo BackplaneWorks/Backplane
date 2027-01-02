@@ -1351,7 +1351,7 @@ impl Hub {
         if let Err(denial) = ent_pol.check_rpc(m, p) {
             // teams.*, orders.*, home.*: their refusal has a shape of its own (enterprise/client.rs)
             if let Some(op) = p["op"].as_str().filter(|op| m == "enterprise" && op.contains('.')) {
-                return vec![json!({"t":"reply","id":id,"ok":true,"result":crate::enterprise::client::denied(&self.cfg.home, op, denial.message)})];
+                return vec![json!({"t":"reply","id":id,"ok":true,"result":crate::enterprise::client::denied(&self.cfg.home, op, denial)})];
             }
             return vec![json!({"t":"reply","id":id,"ok":false,"error":denial.message,"errorCode":denial.code})];
         }

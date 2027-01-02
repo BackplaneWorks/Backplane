@@ -79,7 +79,7 @@ pub(crate) async fn dispatch(ent: &Arc<Enterprise>, op: &str, p: &Value) -> Valu
     let home = &ent.hub.cfg.home;
     let mut asked = p.clone();
     asked["op"] = json!(op); // what is checked is what runs
-    if let Err(no) = super::policy::check_rpc(home, "enterprise", &asked) { return denied(home, op, no.message) }
+    if let Err(no) = super::policy::check_rpc(home, "enterprise", &asked) { return denied(home, op, no) }
     let (area, verb) = op.split_once('.').unwrap_or((op, ""));
     let a = match area {
         "teams" => super::teams::op(ent, verb, &asked).await,
@@ -90,8 +90,17 @@ pub(crate) async fn dispatch(ent: &Arc<Enterprise>, op: &str, p: &Value) -> Valu
     told(home, op, &a)
 }
 
-/// A refusal by the organization's policy, in the shape every other answer has.
-pub(crate) fn denied(home: &Path, op: &str, message: String) -> Value { told(home, op, &Answer::of(State::NotAllowed, message)) }
+/// A refusal before the server was asked, in the shape every other answer has. Only the organization's own no is "not allowed":
+/// an ended sign-in asks for a new one, and a policy not read yet is the network's.
+pub(crate) fn denied(home: &Path, op: &str, no: super::policy::PolicyDenial) -> Value { told(home, op, &refused(no)) }
+
+fn refused(no: super::policy::PolicyDenial) -> Answer {
+    match no.code {
+        "enterprise_session_revoked" => judge(401, "", Kind::List), // word for word what the 401 itself said
+        "enterprise_policy_unverified" => Answer::of(State::Offline, no.message),
+        _ => Answer::of(State::NotAllowed, no.message),
+    }
+}
 
 fn told(home: &Path, op: &str, a: &Answer) -> Value {
     let mut v = a.json();
@@ -315,6 +324,24 @@ mod tests {
         good();
         forget(&home);
         assert!(remember(&home, &me, "/v1/x", judge(0, "", Kind::List)).data.is_null());
+    }
+
+    /// The first 401 ends the policy too, so the second question never reaches the server: it must say the same as the first.
+    #[test]
+    fn an_ended_sign_in_is_not_the_organizations_no() {
+        use crate::enterprise::policy::PolicyState;
+        let asked = json!({"op": "orders.list"});
+        for (policy, state) in [
+            (PolicyState::Revoked { reason: "401".into() }, State::SignedOut),
+            (PolicyState::Unverified { reason: "offline".into() }, State::Offline),
+            (PolicyState::Invalid { reason: "signature".into() }, State::NotAllowed),
+        ] {
+            let a = refused(policy.check_rpc("enterprise", &asked).unwrap_err());
+            assert_eq!(a.state, state);
+            assert!(!a.message.is_empty());
+        }
+        let (ended, first) = (refused(PolicyState::Revoked { reason: "401".into() }.check_rpc("enterprise", &asked).unwrap_err()), judge(401, "{}", Kind::List));
+        assert_eq!((ended.http, ended.message.as_str()), (401, first.message.as_str()));
     }
 
     #[test]
