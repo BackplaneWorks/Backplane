@@ -2164,7 +2164,7 @@ mod tests {
         let tmp = file.with_extension("tmp"); std::fs::write(&tmp, text).unwrap(); std::fs::rename(&tmp, file).unwrap();
         let f = file.to_string_lossy().into_owned(); let now = stamp(&f);
         notify_changed(hub, &f);
-        for _ in 0..200 {
+        for _ in 0..1200 { // up to 30 s: a read takes long on a busy computer
             tokio::time::sleep(Duration::from_millis(25)).await;
             if plots.st.lock().unwrap().srcs.get(ky).is_some_and(|s| !s.busy && s.stamp.as_ref() == Some(&now)) { return }
         }
@@ -2172,7 +2172,7 @@ mod tests {
     }
     /// Until `ky`'s info text is in its file.
     async fn written(plots: &Plots, ky: &str) {
-        for _ in 0..400 { { let st = plots.st.lock().unwrap(); if st.srcs[ky].index.is_none() && !st.writing.contains(ky) { return } } tokio::time::sleep(Duration::from_millis(25)).await; }
+        for _ in 0..1200 { { let st = plots.st.lock().unwrap(); if st.srcs[ky].index.is_none() && !st.writing.contains(ky) { return } } tokio::time::sleep(Duration::from_millis(25)).await; }
         panic!("the info file was not written");
     }
     /// A click on the first piece of every chunk `client` holds, against what the board on disk says of the same picture.

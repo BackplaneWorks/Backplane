@@ -308,8 +308,10 @@ fn left_over(top: &Path, side: &Path, all: bool) -> io::Result<(Vec<Step>, Vec<P
             // A changed destination blocks rollback, but its saved original
             // still needs its name in the recovery folder.
             if !free || !way {
-                // Across disks a crash after copying can leave the original in place.
-                if way && now == is { continue }
+                // Across disks a crash in or after copying can leave the original in place. Its length and time alone do not say so: another
+                // text can have both, and a folder (never copied) has neither.
+                let original = || fs::symlink_metadata(&from).is_ok_and(|m| is.is_some_and(|i| m.len() < i.1)) || same(&at, &from);
+                if way && now == is && !matches!(is, Some(Is(0, ..))) && original() { continue }
                 changed.push(p)
             }
             done.push(Step::Aside(at, from))
@@ -545,6 +547,24 @@ mod tests {
         let folder = err.split_once("they are in ").unwrap().1.split_once(". Do this again").unwrap().0;
         assert_eq!(fs::read_to_string(Path::new(folder).join("a")).unwrap(), "original");
         assert_eq!(fs::read_to_string(top.join("a")).unwrap(), "new edit");
+    }
+    /// What is at the old place now has the original's length and time, or is a folder again: still not the original.
+    #[test] fn what_looks_like_the_original_is_not_taken_for_it() {
+        for folder in [false, true] {
+            let d = crate::plat::tmp::dir("swap-alike"); let (top, side) = (d.join("top"), d.join("undo")); let (old, new) = if folder { ("a/x", "a/y") } else { ("a", "a") };
+            put(&top, &[(old, "original")]); let at = fs::metadata(top.join(old)).unwrap().modified().unwrap(); drop(begin(&side, "t").unwrap()); let kept = side.join("o");
+            let mut swap = Swap { top: &top, kept: &kept, log: Some(fs::File::create(side.join("o.steps")).unwrap()), done: vec![] }; swap.aside(&top.join("a")).unwrap(); drop(swap);
+            put(&top, &[(new, "new edit")]); fs::File::options().write(true).open(top.join(new)).unwrap().set_modified(at).unwrap();
+            assert_eq!(cut(&top, &side), Some(("t".into(), 1)), "{folder}"); let err = put_back(&top, &side).unwrap_err();
+            let saved = err.split_once("they are in ").unwrap().1.split_once(". Do this again").unwrap().0;
+            assert_eq!((fs::read_to_string(Path::new(saved).join(old)).unwrap(), fs::read_to_string(top.join(new)).unwrap()), ("original".into(), "new edit".into()), "{folder}");
+        }
+    }
+    /// Cut in the copy to another disk: the saved one is short, the original is where it was and stays.
+    #[test] fn a_copy_that_was_cut_short_leaves_the_original_where_it_is() {
+        let d = crate::plat::tmp::dir("swap-short"); let (top, side) = (d.join("top"), d.join("undo")); put(&top, &[("a", "original")]); drop(begin(&side, "t").unwrap()); let kept = side.join("o");
+        let mut swap = Swap { top: &top, kept: &kept, log: Some(fs::File::create(side.join("o.steps")).unwrap()), done: vec![] }; swap.note(What::Aside, &top.join("a"), 0, &top.join("a")).unwrap(); drop(swap);
+        fs::write(kept.join("0"), "orig").unwrap(); assert_eq!(put_back(&top, &side), Ok(0)); assert_eq!(fs::read_to_string(top.join("a")).unwrap(), "original");
     }
     #[test] fn a_file_that_cannot_be_moved_back_is_named_and_kept() {
         let d = crate::plat::tmp::dir("swap-lost"); let top = d.join("top"); put(&top, &[("a", "old")]); let kept = d.join("kept"); fs::create_dir(&kept).unwrap();

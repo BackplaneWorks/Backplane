@@ -654,12 +654,15 @@ impl Bots {
     }
 
     /// At start: a bot whose folder has no repository (the hub ended while it was being made) gets it now; its files are kept as they are.
-    /// And each repository leaves the folders of the bot's threads alone (own.rs `repo`), before anything in the bot's chat can be pressed.
+    /// And each repository leaves the folders of the bot's threads alone (own.rs `repo`, `untrack`), before anything in the bot's chat can be pressed.
     /// (One with no threads yet gets that line with its first: each is a file written to the disk, and the hub waits for this.)
     pub(super) async fn homes_left(&self) {
         let dirs = self.homes_here().await;
         let _ = tokio::task::spawn_blocking(move || for d in dirs {
-            if !d.join(".git").exists() || d.join("threads").exists() { if let Err(e) = super::own::repo(&d) { eprintln!("bots: {e}") } }
+            if !d.join(".git").exists() || d.join("threads").exists() {
+                if let Err(e) = super::own::repo(&d) { eprintln!("bots: {e}") }
+                if let Err(e) = super::own::untrack(&d) { eprintln!("bots: the threads' folders could not be taken out of the index of {}: {e}", d.display()) }
+            }
         }).await;
     }
     /// At start, while the hub serves already (a file written for each bot, once): the move's marker leaves the bots' Changes (own.rs `leave_marker`).
