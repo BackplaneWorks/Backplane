@@ -403,6 +403,22 @@ enum ReviewModel {
         return Pick(file: file, a: row, b: row)
     }
 
+    /// The pick one line up (`by` -1) or down (1): a single line moves, of a range the end picked last. Headers, notes and the lines
+    /// of a stretch still put away are passed over. Nil when there is no such line.
+    static func nudge(_ pick: Pick, by: Int, lines: [Row], opened: Set<Int> = []) -> Pick? {
+        let step = by < 0 ? -1 : 1
+        let away = foldContext(lines).filter { !opened.contains($0.from) }
+        var row = pick.b + step
+        while row >= 0 && row < lines.count {
+            let here = row
+            if lines[here].k <= 2 && !away.contains(where: { here >= $0.from && here <= $0.to }) {
+                return Pick(file: pick.file, a: pick.a == pick.b ? here : pick.a, b: here)
+            }
+            row += step
+        }
+        return nil
+    }
+
     /// "src/a.rs:12-14", "src/a.rs:7 (old)": where a comment goes, as the hub writes a comment's `place`.
     static func place(_ file: String, _ at: Anchor) -> String {
         file + ":" + (at.l0 == at.l1 ? String(at.l1) : "\(at.l0)-\(at.l1)") + (at.side == "old" ? " (old)" : "")

@@ -5306,6 +5306,11 @@ mobile.enterprise.err.wake = No se pudo activar el Cloud Hub
 mobile.enterprise.err.notyours = Ese Cloud Hub no está asignado a ti
 mobile.enterprise.push.note = Las alertas de este teléfono se registran con esta cuenta.
 mobile.enterprise.cloud = Cloud Hub
+ios.diff.line = Línea {n, number}
+ios.diff.line.added = línea añadida
+ios.diff.line.removed = línea eliminada
+ios.diff.pick.up = Mover la selección una línea arriba
+ios.diff.pick.down = Mover la selección una línea abajo
 # ---- end ----
 # the sidebar's sections (docs/ALWAYS-ON.md section 8): the hub's words, and the window's
 sidebar.sections.needs = Te necesita

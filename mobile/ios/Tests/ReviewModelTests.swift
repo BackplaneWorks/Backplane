@@ -80,6 +80,18 @@ do {
     check(R.tap(range, file: "a.rs", row: 8, lines: LINES) == R.Pick(file: "a.rs", a: 8, b: 8), "a tap after a range starts again")
     check(R.tap(one, file: "b.rs", row: 1, lines: LINES) == R.Pick(file: "b.rs", a: 1, b: 1), "another file starts again")
     check(R.tap(one, file: "a.rs", row: 0, lines: LINES) == one && R.tap(one, file: "a.rs", row: 10, lines: LINES) == one && R.tap(nil, file: "a.rs", row: 99, lines: LINES) == nil, "a header, a note, no row: no pick")
+    // one line up or down: a single line moves, of a range the end picked last; headers and notes are passed over
+    check(one.flatMap { R.nudge($0, by: 1, lines: LINES) } == R.Pick(file: "a.rs", a: 3, b: 3), "one line down")
+    check(one.flatMap { R.nudge($0, by: -1, lines: LINES) } == R.Pick(file: "a.rs", a: 1, b: 1), "one line up")
+    check(range.flatMap { R.nudge($0, by: -1, lines: LINES) } == R.Pick(file: "a.rs", a: 2, b: 3), "a range's last end moves")
+    check(R.nudge(R.Pick(file: "a.rs", a: 7, b: 7), by: -1, lines: LINES) == R.Pick(file: "a.rs", a: 5, b: 5), "past a header")
+    check(R.nudge(R.Pick(file: "a.rs", a: 1, b: 1), by: -1, lines: LINES) == nil && R.nudge(R.Pick(file: "a.rs", a: 9, b: 9), by: 1, lines: LINES) == nil, "no line above the first or below the last")
+    let long = [head("h"), add(1, 0)] + run(20, 2) + [add(22, 21)]
+    if let away = R.foldContext(long).first {
+        let above = R.Pick(file: "a.rs", a: away.from - 1, b: away.from - 1)
+        check(R.nudge(above, by: 1, lines: long)?.b == away.to + 1, "past the lines put away")
+        check(R.nudge(above, by: 1, lines: long, opened: [away.from])?.b == away.from, "into them once they are opened")
+    } else { check(false, "the long run has lines put away") }
     check(R.place("src/a.rs", R.Anchor(side: "new", l0: 12, l1: 14)) == "src/a.rs:12-14", "a place")
     check(R.place("src/a.rs", R.Anchor(side: "old", l0: 7, l1: 7)) == "src/a.rs:7 (old)", "a place on the old side")
 }

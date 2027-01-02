@@ -790,6 +790,11 @@ mobile.enterprise.err.wake	The Cloud Hub could not be woken	Cloud Hub を起動�
 mobile.enterprise.err.notyours	That Cloud Hub is not assigned to you	その Cloud Hub はあなたに割り当てられていません	Ese Cloud Hub no está asignado a ti
 mobile.enterprise.push.note	Alerts for this phone are registered with this account.	この電話の通知はこのアカウントに登録されます。	Las alertas de este teléfono se registran con esta cuenta.
 mobile.enterprise.cloud	Cloud Hub	Cloud Hub	Cloud Hub
+ios.diff.line	Line {n, number}	{n, number}行目	Línea {n, number}
+ios.diff.line.added	added line	追加された行	línea añadida
+ios.diff.line.removed	removed line	削除された行	línea eliminada
+ios.diff.pick.up	Move the pick up one line	選択を1行上へ	Mover la selección una línea arriba
+ios.diff.pick.down	Move the pick down one line	選択を1行下へ	Mover la selección una línea abajo
 common.cancel	Cancel	キャンセル	Cancelar
 common.delete	Delete	削除	Eliminar
 common.save	Save	保存	Guardar
@@ -11118,6 +11123,9 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
 
     /// mobile.snooze.wakes = Wakes in {time}
     static func mobile_snooze_wakes(time: String) -> String { f("mobile.snooze.wakes", ["time": time]) }
+
+    /// ios.diff.line = Line {n, number}
+    static func ios_diff_line(n: Int) -> String { f("ios.diff.line", ["n": String(n)]) }
 
     /// gpui.sections.move.to = Move to {group}
     static func gpui_sections_move_to(group: String) -> String { f("gpui.sections.move.to", ["group": group]) }

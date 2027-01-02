@@ -370,7 +370,7 @@ struct DataReviewDiff: View {
                 Text(Tr.k("mobile.diff.binary")).dmono(12).foregroundStyle(BackplaneDesign.dim).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8)
             } else {
                 let w = gutter(f)
-                let open = Set(opened.compactMap { $0.hasPrefix(f.name + ":") ? Int($0.dropFirst(f.name.count + 1)) : nil })
+                let open = openedIn(f.name)
                 let items = mode == "split" ? ReviewModel.splitItems(f.lines, opened: open) : ReviewModel.unifiedItems(f.lines, opened: open)
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                     switch item {
@@ -504,7 +504,7 @@ struct DataReviewDiff: View {
                         number(r.n, w, r.k, on)
                     }.frame(minWidth: Kit.touch, maxHeight: .infinity, alignment: .topTrailing).background(numberFill(r.k, on)).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).accessibilityLabel(Tr.k("gpui.c.dv.lines.picked")).accessibilityValue(r.n.isEmpty ? r.o : r.n).accessibilityAddTraits(on ? .isSelected : [])
+                .buttonStyle(.plain).accessibilityLabel(lineWord(r.n.isEmpty ? r.o : r.n)).accessibilityValue(changeWord(r.k)).accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier("data.diff.line.\(fi).\(ri)")
                 sign(r.k)
                 codeText(r)
@@ -539,7 +539,7 @@ struct DataReviewDiff: View {
                 Button { tap(f, ri) } label: {
                     number(old ? r.o : r.n, w, r.k, on).frame(minWidth: Kit.touch, maxHeight: .infinity, alignment: .topTrailing).background(numberFill(r.k, on)).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).accessibilityLabel(Tr.k("gpui.c.dv.lines.picked")).accessibilityValue(old ? r.o : r.n).accessibilityAddTraits(on ? .isSelected : [])
+                .buttonStyle(.plain).accessibilityLabel(lineWord(old ? r.o : r.n)).accessibilityValue(changeWord(r.k)).accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier("data.diff.line.\(fi).\(ri)." + (old ? "o" : "n"))
                 sign(r.k)
                 codeText(r)
@@ -554,6 +554,27 @@ struct DataReviewDiff: View {
 
     private func tap(_ f: ReviewModel.File, _ ri: Int) {
         pick = ReviewModel.tap(pick, file: f.name, row: ri, lines: f.lines)
+    }
+
+    /// The context stretches of a file that are opened: their `from`.
+    private func openedIn(_ file: String) -> Set<Int> {
+        Set(opened.compactMap { $0.hasPrefix(file + ":") ? Int($0.dropFirst(file.count + 1)) : nil })
+    }
+
+    /// What VoiceOver says of a line number: "Line 12", then whether the line was added or removed.
+    private func lineWord(_ n: String) -> String { Int(n).map { Tr.ios_diff_line(n: $0) } ?? n }
+    private func changeWord(_ k: Int) -> String { k == 1 ? Tr.k("ios.diff.line.added") : k == 2 ? Tr.k("ios.diff.line.removed") : "" }
+
+    /// One line up or down, for a tap that landed beside the line meant.
+    private func nudge(_ k: ReviewModel.Pick, _ f: ReviewModel.File, _ by: Int, _ place: String) -> some View {
+        let next = ReviewModel.nudge(k, by: by, lines: f.lines, opened: openedIn(f.name))
+        return Button { if let next { pick = next } } label: {
+            Image(systemName: by < 0 ? "chevron.up" : "chevron.down").font(.subheadline.weight(.semibold)).dynamicTypeSize(...DynamicTypeSize.accessibility1)
+                .foregroundStyle(next == nil ? Kit.tertiary : Kit.accent).frame(width: Kit.touch, height: Kit.touch).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(next == nil)
+        .accessibilityLabel(Tr.k(by < 0 ? "ios.diff.pick.up" : "ios.diff.pick.down")).accessibilityValue(streamed(place))
+        .accessibilityIdentifier(by < 0 ? "data.diff.sel.up" : "data.diff.sel.down")
     }
 
     private func number(_ n: String, _ w: CGFloat, _ k: Int, _ on: Bool) -> some View {
@@ -715,11 +736,15 @@ struct DataReviewDiff: View {
             let target = ReviewModel.lineTarget(f.lines, k.a, k.b)
             let place = at.map { ReviewModel.place(f.name, $0) } ?? f.name
             VStack(alignment: .leading, spacing: 0) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(verbatim: place).dmono(11).foregroundStyle(Kit.ink)
-                        .accessibilityIdentifier("data.diff.sel.place")
-                }.defaultScrollAnchor(.trailing).fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 12).padding(.top, 6)
+                HStack(spacing: 0) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(verbatim: place).dmono(11).foregroundStyle(Kit.ink)
+                            .accessibilityIdentifier("data.diff.sel.place")
+                    }.defaultScrollAnchor(.trailing).fixedSize(horizontal: false, vertical: true)
+                        .padding(.leading, 12).padding(.trailing, 8)
+                    nudge(k, f, -1, place)
+                    nudge(k, f, 1, place)
+                }.padding(.trailing, 4)
                 if k.a == k.b {
                     Text(Tr.k("gpui.c.dv.hint.pick")).dui(11).foregroundStyle(Kit.secondary).padding(.horizontal, 12)
                 }

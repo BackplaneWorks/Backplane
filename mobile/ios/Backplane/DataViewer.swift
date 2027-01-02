@@ -3335,6 +3335,7 @@ struct DataDiffTab: View {
     let thread: DThread
     @State private var diff: DDiff?
     @State private var parsed: DiffModel.Parsed?
+    @ScaledMetric(relativeTo: .footnote) private var digitWidth: CGFloat = 6.2
     @State private var open: [String: Bool] = [:]
     @State private var err = ""
     @State private var n = 0
@@ -3360,8 +3361,13 @@ struct DataDiffTab: View {
                 }
             }
             .padding(.horizontal, 8).background(Kit.card)
-            if !said.isEmpty { Text(verbatim: streamed(said)).dmono(11).foregroundStyle(saidBad || said.split(separator: "\n").contains { $0.hasPrefix("error") } ? BackplaneDesign.bad : BackplaneDesign.dim).textSelection(.enabled).lineLimit(6)
-                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 4).background(BackplaneDesign.panel).accessibilityIdentifier("data.diff.said") }
+            if !said.isEmpty {
+                ViewThatFits(in: .vertical) {
+                    gitResult.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { gitResult }
+                }
+                .frame(maxHeight: 100).background(Kit.card)
+            }
             Divider()
             if modelled {
                 DataReviewDiff(client: client, thread: thread, refresh: n) {
@@ -3376,7 +3382,7 @@ struct DataDiffTab: View {
                 else if d.diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text(Tr.t("No changes.")).foregroundStyle(.secondary).padding(16) }
                 else if let p = parsed {
                     // the totals, then per file a header that folds and its numbered, wrapped lines (DiffModel)
-                    Text(summary(p)).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1)
+                    Text(summary(p)).dmono(12).foregroundStyle(Kit.secondary).fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8).accessibilityIdentifier("data.diff.summary")
                     Divider()
                     ScrollView {
@@ -3402,6 +3408,13 @@ struct DataDiffTab: View {
             // the modelled page draws itself; the diff's text still says whether there is anything to commit (and is the older hub's view)
             do { let d = try await client.diff(thread.id); parsed = modelled ? nil : DiffModel.parse(d.diff); diff = d } catch { self.err = error.localizedDescription }
         }
+    }
+
+    private var gitResult: some View {
+        let failed = saidBad || said.split(separator: "\n").contains { $0.hasPrefix("error") }
+        return Text(verbatim: streamed(said)).dmono(11).foregroundStyle(failed ? Kit.bad : Kit.secondary)
+            .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12).padding(.vertical, 4).accessibilityIdentifier("data.diff.said")
     }
 
     /// Open by default when few files or a short one; a file past the line cap (nothing of it kept) starts folded.
@@ -3435,20 +3448,20 @@ struct DataDiffTab: View {
         }
     }
 
-    /// A file's header: a chevron, the folder dim (cut at its end) and the name bold, then +N −M or the file's state.
+    /// Keep the path and totals readable when they need separate lines.
     private func fileHead(_ f: DiffModel.File, _ shown: Bool) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: shown ? "chevron.down" : "chevron.right").font(.system(size: 11, weight: .semibold)).foregroundStyle(BackplaneDesign.dim).frame(width: 16)
-            HStack(spacing: 0) {
-                if !folder(f.path).isEmpty { Text(verbatim: streamed(folder(f.path))).dmono(12).foregroundStyle(BackplaneDesign.dim).lineLimit(1).truncationMode(.tail) }
-                Text(verbatim: streamed(name(f.path))).dmono(12, bold: true).foregroundStyle(BackplaneDesign.text).lineLimit(1).layoutPriority(1)
-            }
-            Spacer(minLength: 8)
-            if stateWord(f.state).isEmpty {
-                Text(verbatim: streamed("+" + String(f.added))).dmono(11).foregroundStyle(BackplaneDesign.ok)
-                Text(verbatim: streamed("−" + String(f.removed))).dmono(11).foregroundStyle(BackplaneDesign.bad)
-            } else {
-                Text(stateWord(f.state)).dmono(11).foregroundStyle(BackplaneDesign.dim)
+            Image(systemName: shown ? "chevron.down" : "chevron.right")
+                .font(.caption.bold()).foregroundStyle(Kit.secondary)
+            FlowRow {
+                Text(verbatim: streamed(f.path)).dmono(12, bold: true)
+                    .foregroundStyle(Kit.ink).multilineTextAlignment(.leading)
+                if stateWord(f.state).isEmpty {
+                    Text(verbatim: streamed("+" + String(f.added))).dmono(11).foregroundStyle(Kit.good)
+                    Text(verbatim: streamed("−" + String(f.removed))).dmono(11).foregroundStyle(Kit.bad)
+                } else {
+                    Text(stateWord(f.state)).dmono(11).foregroundStyle(Kit.secondary)
+                }
             }
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
@@ -3460,26 +3473,18 @@ struct DataDiffTab: View {
     private func lineRow(_ l: DiffModel.Line, _ w: CGFloat) -> some View {
         let text = (l.kind == "+" || l.kind == "-" || l.kind == " ") ? String(l.kind) + l.text : l.text
         return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            Text(verbatim: streamed(l.old > 0 ? String(l.old) : " ")).dmono(10).foregroundStyle(BackplaneDesign.faint).lineLimit(1).frame(width: w, alignment: .trailing)
-            Text(verbatim: streamed(l.new > 0 ? String(l.new) : " ")).dmono(10).foregroundStyle(BackplaneDesign.faint).lineLimit(1).frame(width: w, alignment: .trailing)
+            Text(verbatim: streamed(l.old > 0 ? String(l.old) : " ")).dmono(10).foregroundStyle(Kit.secondary).lineLimit(1).frame(width: w, alignment: .trailing)
+            Text(verbatim: streamed(l.new > 0 ? String(l.new) : " ")).dmono(10).foregroundStyle(Kit.secondary).lineLimit(1).frame(width: w, alignment: .trailing)
             Text(verbatim: streamed(text.isEmpty ? " " : text)).dmono(12).foregroundStyle(lineColor(l.kind))
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 8)
         }
         .padding(.vertical, 1).padding(.trailing, 8).background(lineTint(l.kind))
     }
 
-    private func folder(_ path: String) -> String {
-        guard let i = path.lastIndex(of: "/") else { return "" }
-        return String(path[...i])
-    }
-    private func name(_ path: String) -> String {
-        guard let i = path.lastIndex(of: "/") else { return path }
-        return String(path[path.index(after: i)...])
-    }
     /// The gutter's width: four digits, more when the file's numbers are longer.
     private func gutter(_ f: DiffModel.File) -> CGFloat {
         let top = f.lines.reduce(0) { max($0, max($1.old, $1.new)) }
-        return CGFloat(max(4, String(top).count)) * 6.2 + 4
+        return CGFloat(max(4, String(top).count)) * digitWidth + 4
     }
     private func stateWord(_ s: String) -> String {
         switch s {
@@ -3603,16 +3608,17 @@ struct DataCommentsPage: View {
             Divider()
             if !reply.isEmpty {
                 HStack {
-                    Text(list?.first { $0.id == reply }?.text ?? "").lineLimit(1).font(.caption)
-                    Spacer()
-                    Button(Tr.k("common.cancel")) { reply = "" }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        Text(list?.first { $0.id == reply }?.text ?? "").font(.caption).fixedSize()
+                    }.fixedSize(horizontal: false, vertical: true)
+                    Button(Tr.k("common.cancel")) { reply = "" }.buttonStyle(.kitPlain)
                 }.padding(.horizontal, 12)
             }
             HStack {
                 TextField(Tr.k("ios.review.comment.field"), text: $draft, axis: .vertical).lineLimit(1...5)
                     .dmono(14).padding(8).frame(minHeight: 44).dbox().accessibilityIdentifier("data.review.composer")
                 Button(Tr.k(parent.isEmpty ? "common.add" : "review.reply")) { add() }
-                    .buttonStyle(DButton(primary: true)).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .buttonStyle(.kitFilled).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
                     .accessibilityIdentifier("data.review.add")
             }.padding(8).background(BackplaneDesign.panel)
         }
@@ -3626,11 +3632,11 @@ struct DataCommentsPage: View {
             if !c.file.isEmpty { Text(c.file + " · " + Tr.native_review_place(x: String(format: "%.2f", c.x), y: String(format: "%.2f", c.y))).dmono(11).foregroundStyle(.secondary) }
             Text(c.text).font(.body).textSelection(.enabled)
             ForEach(all.filter { $0.parent == c.id }) { r in Text("↳ " + r.text).font(.footnote).foregroundStyle(.secondary) }
-            HStack(spacing: 24) {
-                if anchor == nil { Button(Tr.k("review.reply")) { reply = c.id }.frame(minHeight: 44) }
+            FlowRow(spacing: 12) {
+                if anchor == nil { Button(Tr.k("review.reply")) { reply = c.id }.buttonStyle(.kitPlain) }
                 Button(Tr.k(c.resolved ? "ios.review.reopen" : "ios.review.resolve")) {
                     perform(c.resolved ? "reopen" : "resolve", ["id": c.id])
-                }.frame(minHeight: 44).accessibilityIdentifier("data.review.resolve." + c.id)
+                }.buttonStyle(.kitPlain).accessibilityIdentifier("data.review.resolve." + c.id)
             }
         }.padding(12).frame(maxWidth: .infinity, alignment: .leading).dbox()
     }

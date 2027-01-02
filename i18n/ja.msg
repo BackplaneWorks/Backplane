@@ -5327,6 +5327,11 @@ mobile.enterprise.err.wake = Cloud Hub を起動できませんでした
 mobile.enterprise.err.notyours = その Cloud Hub はあなたに割り当てられていません
 mobile.enterprise.push.note = この電話の通知はこのアカウントに登録されます。
 mobile.enterprise.cloud = Cloud Hub
+ios.diff.line = {n, number}行目
+ios.diff.line.added = 追加された行
+ios.diff.line.removed = 削除された行
+ios.diff.pick.up = 選択を1行上へ
+ios.diff.pick.down = 選択を1行下へ
 # ---- end ----
 # the sidebar's sections (docs/ALWAYS-ON.md section 8): the hub's words, and the window's
 sidebar.sections.needs = 要対応
