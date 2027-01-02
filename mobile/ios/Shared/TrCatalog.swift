@@ -3400,6 +3400,11 @@ gpui.picker.favorites	Favorites	お気に入り	Favoritos
 gpui.picker.favorite.add	Add to favorites	お気に入りに追加	Añadir a favoritos
 gpui.picker.favorite.remove	Remove from favorites	お気に入りから外す	Quitar de favoritos
 model.favorites.none	No favorites yet: star models in the picker	お気に入りはまだありません。モデル一覧で星を付けてください	Aún no hay favoritos: marca modelos en el selector
+model.deck.title	Model	モデル	Modelo
+model.deck.now	Now	現在	Ahora
+model.deck.next	Next	変更後	Después
+model.deck.count	{n, plural, one {# model} other {# models}}	{n, plural, other {# 個のモデル}}	{n, plural, one {# modelo} other {# modelos}}
+model.deck.busy	A turn is running. Stop it first to change the provider.	ターンの実行中です。プロバイダーを変えるには先に停止してください。	Hay un turno en curso. Detenlo antes de cambiar de proveedor.
 gpui.speed.normal	Normal	標準	Normal
 gpui.speed.fast	Fast	高速	Rápido
 gpui.speed.ultrafast	UltraFast	超高速	Ultrarrápido
@@ -9236,6 +9241,9 @@ bots.mode.do.chat	Do long work in this chat	長い作業はこのチャットで
 
     /// gpui.picker.speed.normal.only = {model} runs at Normal speed only
     static func gpui_picker_speed_normal_only(model: String) -> String { f("gpui.picker.speed.normal.only", ["model": model]) }
+
+    /// model.deck.count = {n, plural, one {# model} other {# models}}
+    static func model_deck_count(n: Int) -> String { f("model.deck.count", ["n": String(n)]) }
 
     /// gpui.panels.subagents = SUBAGENTS · {word}
     static func gpui_panels_subagents(word: String) -> String { f("gpui.panels.subagents", ["word": word]) }

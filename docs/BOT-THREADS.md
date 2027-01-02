@@ -10,7 +10,8 @@ records it: after a restart the log alone says whose thread it is. The words are
 
 - **Starting one.** A bot's `thread_launch` or `delegate_task` with no `project`, or with its own name, id or `bot:<id>`, makes one. A thread a bot owns
   starts its threads in the same place. A thread of a project still means its own project.
-- **Folder.** `<bots root>/<bot>/threads/<thread>`, made at the start.
+- **Folder.** `<bots root>/<bot>/threads/<thread>`, made at the start, a repository of its own. The bot's folder is a repository too: its
+  `.git/info/exclude` names `/threads/t[-0-9]*/` before the first such folder is made, so git in the bot's chat never takes in or touches a thread's files.
 - **Agent.** It is an ordinary worker: every tool, and a short brief that says whose work it is. It has no bot memory and no cat.
 - **Its end and its questions** reach the bot the way those of a project thread the bot launched do (`bots/mail`).
 - **Reply, stop, settle, archive, delete, fork** are a thread's own. Deleting the bot deletes its threads.

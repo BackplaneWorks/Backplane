@@ -15,7 +15,9 @@ machine or across machines, including other people's Backplanes.
   `~/.backplane/bots/<id>/`, its home folder (`bots::relocate::root`; `BACKPLANE_BOTS_DIR`
   overrides it, and a copy run or a home under the temp dir keeps `<home>/bots`). On start the hub copies what older builds kept
   elsewhere (`<home>/bots/<id>`, the folder a `WorktreeSet` named, and the agent's session history and memory keyed by that folder)
-  to the new place: backup in `~/.backplane/backups/bots-move-<time>/`, copy, verify, then `.moved.json`. Old folders are left alone.
+  to the new place: backup in `~/.backplane/backups/bots-move-<time>/`, copy, verify, then `.moved.json`. Old folders are left alone,
+  and a file that is in the new place already is never overwritten. A file that a move of v0.17.5 or older left
+  short, because it was cut off, therefore stays short: the old folder and the backup have it whole.
 - Everything else lives in `M.State.bots : BT.World`,
   folded from additive `Change` variants (`Bot*`, `Room*`, `Hook*`,
   `Routine*`, `Memory*`, `Space*`, `Peer*`).

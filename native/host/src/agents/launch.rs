@@ -121,7 +121,7 @@ impl Agents {
         let read_only = a.get("read_only").and_then(Value::as_bool).unwrap_or(false);
         let seq = self.seq_n();
         // `_id`: a swarm names its member threads before they start (the room lists them first, so the agent's first tools/list has the room's tools)
-        let given = s(a, "_id"); let th = if !given.is_empty() && given.len() <= 64 && given.starts_with('t') && given[1..].chars().all(|c| c.is_ascii_digit() || c == '-') && !self.world().await.threads.contains_key(given) { given.to_string() } else { hub_id("t", now, seq) };
+        let given = s(a, "_id"); let th = if (2..=64).contains(&given.len()) && given.starts_with('t') && given[1..].chars().all(|c| c.is_ascii_digit() || c == '-') && !self.world().await.threads.contains_key(given) { given.to_string() } else { hub_id("t", now, seq) };
         let title = if s(a, "title").is_empty() { rules::title_of(&prompt) } else { s(a, "title").to_string() };
         let worktree = match &own_bot { Some(b) => match self.own_folder(b, &th).await { Ok(d) => d, Err(e) => return fail(&e) }, None => String::new() };
         let by = if caller.is_some() || far_by { thread.to_string() } else { String::new() }; // Mcp.launch.go: the launcher, parent or not
@@ -161,16 +161,10 @@ impl Agents {
         let is_project = !asked.trim().is_empty() && self.world().await.project_find(asked).is_some();
         (!is_project && crate::bots::own::means_self(asked, &id, &name)).then_some((id, name))
     }
-    /// The folder of a bot's own thread, made (a repository of its own, so its files are never the bot's repository's).
+    /// The folder of a bot's own thread, made (bots/own.rs `make`).
     pub(super) async fn own_folder(&self, bot: &str, th: &str) -> Result<String, String> {
-        let dir = crate::bots::own::folder(&self.hub.cfg.home, bot, th).ok_or("the bot has no folder of its own")?;
-        let d = dir.clone();
-        tokio::task::spawn_blocking(move || -> Result<(), String> {
-            std::fs::create_dir_all(&d).map_err(|e| format!("could not make the thread's folder {}: {e}", d.display()))?;
-            let _ = crate::proc::std_cmd(crate::proc::Kind::Local, "git").args(["init", "-q"]).current_dir(&d).output();
-            Ok(())
-        }).await.map_err(|e| e.to_string())??;
-        Ok(dir.to_string_lossy().into_owned())
+        let (home, bot, th) = (self.hub.cfg.home.clone(), bot.to_string(), th.to_string());
+        tokio::task::spawn_blocking(move || crate::bots::own::make(&home, &bot, &th)).await.map_err(|e| e.to_string())?.map(|d| d.to_string_lossy().into_owned())
     }
 }
 

@@ -14,12 +14,14 @@ struct FavoriteModelsChip: View {
     let full: () -> Void
     /// What the hub said when it refused the model; "" when a switch begins.
     let said: (String) -> Void
+    /// The full picker stands at it where there is room.
+    let place: ModelPlace
     @State private var pressed = false
     @State private var asked = 0
     var body: some View {
         drawn.opacity(pressed ? 0.6 : 1)
             .frame(minWidth: square ? 44 : nil, minHeight: 44)
-            .overlay(FavoriteHold(client: client, thread: thread, asked: asked, pressed: $pressed, full: full, said: said).accessibilityHidden(true))
+            .overlay(FavoriteHold(client: client, thread: thread, asked: asked, pressed: $pressed, full: full, said: said, place: place).accessibilityHidden(true))
             .padding(.vertical, -max(0, 44 - ComposerShape.item) / 2).padding(.horizontal, square ? -max(0, 44 - ComposerShape.item) / 2 : 0)
             .accessibilityElement(children: .combine).accessibilityAddTraits(.isButton)
             .accessibilityAction { full() }
@@ -35,11 +37,13 @@ private struct FavoriteHold: UIViewRepresentable {
     @Binding var pressed: Bool
     let full: () -> Void
     let said: (String) -> Void
+    let place: ModelPlace
 
     func makeCoordinator() -> FavoriteHolder { FavoriteHolder(client: client, asked: asked) }
     func makeUIView(context: Context) -> FavoritePressView {
         let v = FavoritePressView(), c = context.coordinator
         c.chip = v
+        place.chips.add(v)
         v.down = { [weak c] on in c?.pressed?(on); if on { c?.load() } }
         v.addGestureRecognizer(UITapGestureRecognizer(target: c, action: #selector(FavoriteHolder.tapped)))
         let hold = UILongPressGestureRecognizer(target: c, action: #selector(FavoriteHolder.held))

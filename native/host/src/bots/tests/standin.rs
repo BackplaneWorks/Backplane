@@ -266,6 +266,11 @@ async fn work_of(hub: &Arc<Hub>, bot: &str, f: impl Fn(&Value) -> bool) -> Value
         if f(&w) { return w } assert!(Instant::now() < end, "{w}"); tokio::time::sleep(Duration::from_millis(20)).await
     }
 }
+/// The bot's repository leaves this folder of a thread of its own alone: the line in it (own.rs `THREADS`) fits the id a real launch gave.
+fn left_alone(folder: &str) {
+    let d = Path::new(folder); let rel = format!("threads/{}/", d.file_name().unwrap().to_string_lossy());
+    let o = crate::proc::std_cmd(crate::proc::Kind::Local, "git").args(["check-ignore", "-q", &rel]).current_dir(d.parent().unwrap().parent().unwrap()).output().unwrap(); assert!(o.status.success(), "{rel} is not left alone");
+}
 fn child_of(l: &[Value], bot: &str) -> Option<Value> { l.iter().find(|e| e["$"] == "ThreadCreated" && e["project"] == format!("bot:{bot}")).cloned() }
 fn ended(l: &[Value], th: &str) -> bool { l.iter().rev().find(|e| e["$"] == "TurnChanged" && e["thread"] == th).is_some_and(|e| e["state"] == "completed") }
 
@@ -278,6 +283,7 @@ fn ended(l: &[Value], th: &str) -> bool { l.iter().rev().find(|e| e["$"] == "Tur
     let made = child_of(&log(&hub), &bub).unwrap_or_else(|| panic!("no thread of Bub's own: {answer}")); let child = made["id"].as_str().unwrap().to_string();
     let folder = made["worktree"].as_str().unwrap().to_string();
     assert!(Path::new(&folder).ends_with(Path::new(&bub).join("threads").join(&child)) && Path::new(&folder).is_dir(), "{folder}");
+    left_alone(&folder);
     assert_eq!(made["title"], "Three stays in Lisbon");
     // the person's chat was free while it worked: Bub's turn is over, the child's is not
     assert!(!ended(&log(&hub), &child), "the chat did not wait for it");
@@ -395,6 +401,7 @@ fn ended(l: &[Value], th: &str) -> bool { l.iter().rev().find(|e| e["$"] == "Tur
     wait_for(&hub, "the run's child", |l| l.iter().any(|e| e["$"] == "TaskDelegated")).await;
     let l = log(&hub); let task = l.iter().find(|e| e["$"] == "TaskDelegated").unwrap(); let child = child_of(&l, &bub).unwrap_or_else(|| panic!("{task}"));
     assert!(child["id"] == task["child"] && Path::new(child["worktree"].as_str().unwrap()).ends_with(Path::new(&bub).join("threads").join(child["id"].as_str().unwrap())), "{child}");
+    left_alone(child["worktree"].as_str().unwrap());
     assert!(l.iter().any(|e| e["$"] == "RunSet" && e["thread"] == task["parent"]), "a run started it: {task}");
     ag.shutdown(); let _ = std::fs::remove_dir_all(&root);
 }

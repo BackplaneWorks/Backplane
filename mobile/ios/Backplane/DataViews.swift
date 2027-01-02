@@ -1642,7 +1642,9 @@ struct DataNewThreadSheet: View {
     @State private var choice = DNewThreadChoice()
     @State private var chip = ""
     @State private var approval = "" // the approval level it starts with, the hub's word
-    @State private var picking = false
+    /// The picker, on the page named ("": the agent's). One value for both: a sheet shown by a flag was built with the page from before the tap.
+    private struct Picking: Identifiable { let id: String }
+    @State private var picking: Picking?
     // a thread can start with pictures or videos, as a reply carries them: Attach (a photo/video, or one taken now) and Draw, sent with the first message
     @State private var pending: [Data] = []
     @State private var pendingVideos: [URL] = []
@@ -1717,7 +1719,7 @@ struct DataNewThreadSheet: View {
             HStack(spacing: 6) {
                 if client.has("picker") {
                     let pv = choice.provider.flatMap { $0.isEmpty ? nil : $0 } ?? ProviderMarks.providerOfChip(chip)
-                    Button { picking = true } label: {
+                    Button { picking = Picking(id: "") } label: {
                         HStack(spacing: 6) {
                             if !pv.isEmpty { ProviderMark(provider: pv, size: 14) }
                             Text(chip.isEmpty ? " " : chip).dmono(12).foregroundStyle(BackplaneDesign.text).lineLimit(1)
@@ -1740,14 +1742,14 @@ struct DataNewThreadSheet: View {
                 startButton
             }
             if !approval.isEmpty {
-                Button { picking = true } label: { Text(Tr.native_thread_permissions_current(mode: Tr.t(approval))).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
+                Button { picking = Picking(id: DataPickerSheet.more) } label: { Text(Tr.native_thread_permissions_current(mode: Tr.t(approval))).dmono(11).foregroundStyle(BackplaneDesign.faint).lineLimit(1) }
                     .buttonStyle(.plain).accessibilityIdentifier("data.thread.new.approval")
             }
             Spacer(minLength: 0)
         }
         .padding(14).background(BackplaneDesign.panel)
         .presentationDetents([.medium, .large]).dataSheet()
-        .sheet(isPresented: $picking) { DataPickerSheet(client: client, thread: nil, choice: $choice) }
+        .sheet(item: $picking) { DataPickerSheet(client: client, thread: nil, choice: $choice, start: $0.id) }
         .fullScreenCover(isPresented: $drawing) { DataPadView { add([$0]) } }
         .photosPicker(isPresented: $photoLibrary, selection: $picked, maxSelectionCount: max(1, 4 - pending.count - pendingVideos.count), matching: .any(of: [.images, .videos]))
         .fullScreenCover(isPresented: $camera) { DCamera { d in camera = false; if let d { add([d]) } }.ignoresSafeArea() }
@@ -2459,6 +2461,7 @@ struct DataThreadView: View {
     @State private var fullDraft = false
     @State private var rowField = ComposerKeep()
     @State private var modelSheet = false
+    @State private var modelPlace = ModelPlace() // the composer's model on this page, where the picker stands on a large screen
     @State private var noChoice = DNewThreadChoice()
     @State private var openRuns: Set<String> = []
     @State private var splitRuns: Set<String> = [] // every run opened on this visit (DataFold.rows)
@@ -3163,7 +3166,7 @@ struct DataThreadView: View {
         }
         .sheet(isPresented: $finding) { DataFindInThread(client: client, thread: id) { m in finding = false; findGo = m } }
         .modifier(DataThreadDialogs(client: client, renaming: $renaming, deleting: $deleting, deleted: { dismiss() }))
-        .sheet(isPresented: $modelSheet) { DataPickerSheet(client: client, thread: id, choice: $noChoice) })
+        .modifier(ModelPicker(client: client, thread: id, open: $modelSheet, choice: $noChoice, place: modelPlace)))
     }
 
     var body: some View {
@@ -3218,7 +3221,7 @@ struct DataThreadView: View {
         #if DEBUG
         // BACKPLANE_SHOW: picker, fold (either, comma-separated)
         let show = ProcessInfo.processInfo.environment["BACKPLANE_SHOW"] ?? ""
-        if show.contains("picker") { modelSheet = true }
+        if show.contains("picker") { Task { while chip.isEmpty || modelPlace.rect.isNull { try? await Task.sleep(for: .seconds(0.3)) }; try? await Task.sleep(for: .seconds(2)); modelSheet = true } } // (once the model it stands at is drawn)
         if show.contains("fold") { DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { for r in DataFold.rows(client.entries[id] ?? [], running: false) { if case .fold(let f) = r { openRuns.insert(f.id) } } } }
         #endif
     }
@@ -3484,7 +3487,7 @@ struct DataThreadView: View {
     }
     /// A tap opens the full picker; held, the favorites come up under the same finger (FavoriteModelsMenu.swift).
     private func modelChip(_ drawn: AnyView, square: Bool = false) -> FavoriteModelsChip {
-        FavoriteModelsChip(client: client, thread: id, drawn: drawn, square: square, full: { modelSheet = true }, said: { notice = $0 })
+        FavoriteModelsChip(client: client, thread: id, drawn: drawn, square: square, full: { modelSheet = true }, said: { notice = $0 }, place: modelPlace)
     }
     private var draftBlank: Bool { text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && pending.isEmpty && pendingFiles.isEmpty && !photos.busy && !hasSelection }
     /// The mic and Send (Stop while a turn runs and there is nothing to send), as icons; a command's or the plan's Send has its word.

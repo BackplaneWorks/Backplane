@@ -818,6 +818,7 @@ fn unprompted_probe() {
 mod triage;
 mod push;
 mod standin;
+mod ownrepo;
 mod life;
 mod swarm;
 mod xswarm;
