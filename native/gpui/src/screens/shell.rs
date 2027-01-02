@@ -1018,7 +1018,7 @@ fn change<T>(app: &mut Backplane, f: impl FnOnce(&mut Dock, &Plan, R, f32) -> T)
 /// Whether a panel can be seen now.
 pub fn on_show(app: &Backplane, id: &str) -> bool { app.screens.shell.plan.body(id).is_some() }
 /// Whether the renderer has a panel of its own on show beside the board.
-pub fn render_docked(app: &Backplane) -> bool { app.screens.shell.there.contains("render") && on_show(app, "render") }
+pub fn render_docked(app: &Backplane) -> bool { app.screens.shell.on && app.screens.shell.there.contains("render") && on_show(app, "render") }
 /// The hub is told which of the design's panels is looked at, as in the Classic interface (its keys and an agent's links go by it).
 fn tell_open(app: &mut Backplane, id: &str, cx: &mut Context<Backplane>) {
     let st = app.screens.mgmt.state(); if st["open"] == id || !(id.is_empty() || st["panels"].as_array().is_some_and(|p| p.iter().any(|p| p["id"] == id))) { return }
@@ -1134,10 +1134,12 @@ pub fn put_corners(d: Div, r: R, (bl, br): (f32, f32)) -> Div {
 /// Secondary live body for an untethered `view:*` tab rendered side-by-side beside the primary hub-active viewer.
 fn secondary_view_body(app: &mut Backplane, l: &Look, vk: &str, window: &mut Window, cx: &mut Context<Backplane>) -> AnyElement {
     let light = l.light;
+    let mut choice = None;
     let body: Option<AnyElement> = match vk {
         "3d" => {
-            let crate::viewers::studio::Pane { choice, picture } = app.studio_view(Some("dock-view-3d"), window, cx);
-            picture.or_else(|| app.screens.active_solid().cloned().map(|s| s.into_any_element())).map(|view| super::viewer::under_choice(choice, view))
+            let pane = app.studio_aside(window, cx);
+            choice = pane.choice;
+            pane.picture
         }
         "browser" => {
             let tid = app.data["thread"]["id"].as_str().and_then(|s| s.rsplit('|').next());
@@ -1186,6 +1188,7 @@ fn secondary_view_body(app: &mut Backplane, l: &Look, vk: &str, window: &mut Win
                 .on_click(cx.listener(move |this, _, _, cx| { activate_view(this, &kind_owned, cx); cx.notify(); })))
             .into_any_element()
     });
+    let content = super::viewer::under_choice(choice, content);
     let click_kind = vk.to_string();
     div().size_full().relative().overflow_hidden().flex().flex_col()
         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {

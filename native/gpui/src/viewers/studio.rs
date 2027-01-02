@@ -704,6 +704,33 @@ pub const DOCK: &str = "dock:render"; // i18n-ok: an id
 /// The panel shows the project's own board whatever page is open; the hub finds the file.
 fn dock_key(thread: &str) -> String { format!("render|{thread}|") } // i18n-ok: an id
 
+const ASIDE: &str = "dock:3d"; // i18n-ok: an id
+
+/// A detached tab isn't a viewer tile. Match the presenter's 3D key for the board
+/// on screen, including any explicit file, so switching tabs keeps the same scene.
+/// With no board key the hub resolves the project's board, as for the Render panel.
+fn aside_key(v: &Value, thread: &str) -> String {
+    if let Some(key) = v["key"].as_str().and_then(pcb_key)
+        && let Some(("0" | "5", source)) = key.split_once('|')
+    {
+        return format!("2|{source}"); // i18n-ok: plot key
+    }
+    format!("aside|{thread}|") // i18n-ok: an id
+}
+
+/// Only one of the three surfaces may drive the window's renderer in a frame.
+fn owns_studio(tile: Option<&str>, panel: bool, page: bool) -> bool {
+    match tile {
+        Some(DOCK) => panel,
+        Some(ASIDE) => !panel && !page,
+        _ => !panel,
+    }
+}
+
+fn auto_render(tile: Option<&str>, choice: &str) -> bool {
+    tile == Some(DOCK) || choice == "sexyrendr" // i18n-ok: stored setting
+}
+
 fn board_key(v: &Value) -> Option<&str> {
     let key = match v["open"].as_str()? {
         "3d" => v["key"].as_str()?,
@@ -1016,6 +1043,40 @@ impl Studio {
             ..Default::default()
         };
     }
+    /// Bind once per source, even when ownership moves between the page and its side tab.
+    /// A parked renderer needs its dependencies checked before its picture can return.
+    fn bind_board(&mut self, tx: &tokio::sync::mpsc::Sender<Command>, thread: &str, key: &str, local: bool, chosen: bool) -> Option<bool> {
+        if self.parked.is_some() || self.key != key || self.thread != thread || self.local != local {
+            // pressed while its board was not on the page: this is the page it was pressed for
+            let asked = (self.thread.is_empty() && self.pressed).then_some((self.still, self.high, self.shot, self.force));
+            let pressed = asked.is_some() || (self.parked.is_some() && self.pressed);
+            let resume = self.parked.is_some() && self.key == key;
+            let width = self.width;
+            let warm = if local && self.local && self.thread == thread {
+                self.child.take()
+            } else {
+                None
+            };
+            self.clear(tx);
+            self.width = width;
+            self.child = warm;
+            self.thread = thread.into();
+            self.key = key.into();
+            self.local = local;
+            self.pcb = key.splitn(3, '|').nth(2)?.into();
+            (self.still, self.high, self.shot, self.force) = asked.unwrap_or_default();
+            self.pressed = pressed;
+            if pressed || (chosen && !self.stopped.contains(&self.here())) {
+                self.start(tx);
+            } else {
+                self.child = None;
+                self.probe(tx);
+            }
+            return Some(resume);
+        }
+        Some(false)
+    }
+
     fn start(&mut self, tx: &tokio::sync::mpsc::Sender<Command>) {
         self.checking = 0;
         self.stop(tx);
@@ -1107,7 +1168,7 @@ impl Backplane {
         }
         // in a panel of its own the editor stays where it is
         let docked = action != "png" && crate::screens::shell::render_docked(self);
-        if !docked { self.studio_leave_editor(cx); }
+        if !docked && !self.studio_beside_page() { self.studio_leave_editor(cx); }
         let st = &mut self.screens.studio;
         st.pressed = true;
         // chosen again where it already draws, or is about to: nothing to start
@@ -1367,11 +1428,20 @@ impl Backplane {
         .detach();
     }
 
+    fn studio_beside_page(&self) -> bool {
+        self.screens.shell.on && crate::screens::shell::on_show(self, "view:3d") // i18n-ok: a tab id
+            && board_key(&self.data["thread"]["viewer"]).is_none()
+            && !crate::screens::shell::render_docked(self)
+    }
+
     /// Whether the page `v` has a 3D view of the board the studio is bound to; `seen`: one that is drawn, not behind a maximized tile.
     fn studio_has(&self, v: &Value, seen: bool) -> bool {
         let st = &self.screens.studio;
         if st.key.starts_with("render|") { // i18n-ok: an id
             return crate::screens::shell::render_docked(self);
+        }
+        if self.studio_beside_page() {
+            return st.key == aside_key(v, &st.thread);
         }
         if crate::screens::viewer::is_tiled(v) {
             let max = v["layout"]["maximized"].as_str();
@@ -1436,10 +1506,25 @@ impl Backplane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Pane {
+        if !owns_studio(tile, crate::screens::shell::render_docked(self), board_key(&self.data["thread"]["viewer"]).is_some()) {
+            return Pane::default();
+        }
         match self.studio_picture(tile, window, cx) {
             Some(picture) => Pane { choice: self.studio_choice(tile == Some(DOCK), cx), picture },
             None => Pane::default(),
         }
+    }
+
+    /// Never substitute the active mechanical part or a different project's model.
+    pub(crate) fn studio_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Pane {
+        if !self.studio_beside_page() || self.data["thread"]["diff"].is_object() {
+            return Pane::default();
+        }
+        let mut pane = self.studio_view(Some(ASIDE), window, cx);
+        if pane.picture.is_none() {
+            pane.picture = self.screens.solids.get(&self.screens.studio.key).cloned().map(|s| s.into_any_element());
+        }
+        pane
     }
 
     /// The Render panel (the shell's): always SexyRendr's picture, whatever the 3D page is set to, and where there is none, the way to ask for it.
@@ -1547,6 +1632,9 @@ impl Backplane {
         let key = if tile == Some(DOCK) {
             own = dock_key(attach::raw_id(th["id"].as_str()?));
             own.as_str()
+        } else if tile == Some(ASIDE) {
+            own = aside_key(v, attach::raw_id(th["id"].as_str()?));
+            own.as_str()
         } else if let Some(id) = tile {
             pcb_key(self.screens.plots.tile_keys(id).first()?)?
         } else {
@@ -1558,59 +1646,33 @@ impl Backplane {
             && self.screens.offers.on_home.is_none()
             && target.is_some_and(|t| kicad_pane::local(Some(&t.addr), th))
             && (STREAMED || kicad_pane::top_of(window).is_some());
-        let chosen = tile == Some(DOCK) || self.local.board_3d == "sexyrendr"; // i18n-ok: stored setting
+        let chosen = auto_render(tile, &self.local.board_3d);
         let light = self.light();
         let c = |n: &str| theme::color(light, n);
         let connected = self.status == "Connected"; // i18n-ok: protocol status
         let st = &mut self.screens.studio;
-        if st.parked.is_some() || st.key != key || st.thread != thread || st.local != local {
-            // pressed while its board was not on the page: this is the page it was pressed for
-            let asked = (st.thread.is_empty() && st.pressed).then_some((st.still, st.high, st.shot, st.force));
-            let pressed = asked.is_some() || (st.parked.is_some() && st.pressed);
-            let resume = st.parked.is_some() && st.key == key;
-            let width = st.width;
-            let warm = if local && st.local && st.thread == thread {
-                st.child.take()
-            } else {
-                None
-            };
-            st.clear(&self.tx);
-            st.width = width;
-            st.child = warm;
-            st.thread = thread.into();
-            st.key = key.into();
-            st.local = local;
-            st.pcb = key.splitn(3, '|').nth(2)?.into();
-            (st.still, st.high, st.shot, st.force) = asked.unwrap_or_default();
-            st.pressed = pressed;
-            if pressed || (chosen && !st.stopped.contains(&st.here())) {
-                st.start(&self.tx);
-            } else {
-                st.child = None;
-                st.probe(&self.tx);
-            }
-            if resume && let Some(p) = st.child.as_ref() {
-                let files = p.dependencies.clone();
-                let request = st.request;
-                cx.spawn(async move |weak, cx| {
-                    if cx
-                        .background_executor()
-                        .spawn(async move { unchanged(&files) })
-                        .await
-                    {
-                        let _ = weak.update(cx, |app, cx| {
-                            let st = &mut app.screens.studio;
-                            if st.request == request
-                                && let Some(p) = &mut st.child
-                            {
-                                p.generation = request;
-                                cx.notify();
-                            }
-                        });
-                    }
-                })
-                .detach();
-            }
+        let resume = st.bind_board(&self.tx, thread, key, local, chosen)?;
+        if resume && let Some(p) = st.child.as_ref() {
+            let files = p.dependencies.clone();
+            let request = st.request;
+            cx.spawn(async move |weak, cx| {
+                if cx
+                    .background_executor()
+                    .spawn(async move { unchanged(&files) })
+                    .await
+                {
+                    let _ = weak.update(cx, |app, cx| {
+                        let st = &mut app.screens.studio;
+                        if st.request == request
+                            && let Some(p) = &mut st.child
+                        {
+                            p.generation = request;
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
         }
         if connected && std::mem::take(&mut st.unasked) && !st.on {
             st.probe(&self.tx);
@@ -2038,6 +2100,65 @@ mod tests {
         st.checked = None;
         st.watch(&tx);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn the_panel_then_page_then_side_tab_own_one_renderer() {
+        use super::{ASIDE, DOCK, auto_render, owns_studio};
+        for (panel, page, expected) in [
+            (true, true, Some(DOCK)), (true, false, Some(DOCK)),
+            (false, true, None), (false, false, Some(ASIDE)),
+        ] {
+            let owners: Vec<_> = [Some(DOCK), None, Some(ASIDE)].into_iter()
+                .filter(|tile| (page || tile.is_some()) && owns_studio(*tile, panel, page))
+                .collect();
+            assert_eq!(owners, [expected]);
+        }
+        assert!(!auto_render(Some(ASIDE), "regular"));
+        assert!(auto_render(Some(ASIDE), "sexyrendr"));
+        assert!(auto_render(Some(DOCK), "regular"));
+    }
+
+    #[test]
+    fn board_to_3d_and_back_keeps_the_scene_key() {
+        use super::aside_key;
+        for file in ["", "boards/a.kicad_pcb"] {
+            let page = json!({"open":"3d","key":format!("2|root|{file}")});
+            for kind in ["0", "5"] {
+                let board = json!({"open":"board","key":format!("{kind}|root|{file}")});
+                assert_eq!(aside_key(&board, "t"), board_key(&page).unwrap());
+            }
+        }
+        let mech = json!({"open":"mech","key":"2|root|part.step"});
+        assert_eq!(aside_key(&mech, "t"), "aside|t|");
+        assert_ne!(aside_key(&mech, "t"), aside_key(&mech, "other"));
+    }
+
+    #[test]
+    fn the_side_tab_and_page_share_a_pending_scene() {
+        use super::{ASIDE, DOCK, aside_key, auto_render, dock_key, owns_studio};
+        let board = json!({"open":"board","key":"0|root|a.kicad_pcb"});
+        let page = json!({"open":"3d","key":"2|root|a.kicad_pcb"});
+        for (choice, expected) in [("regular", "status"), ("sexyrendr", "scene")] {
+            let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+            let mut st = Studio::default();
+            for v in [&board, &page, &board] {
+                let key = board_key(v);
+                let tile = key.is_none().then_some(ASIDE);
+                let source = key.map(str::to_owned).unwrap_or_else(|| aside_key(v, "t"));
+                st.bind_board(&tx, "t", &source, true, auto_render(tile, choice)).unwrap();
+            }
+            assert_eq!(asked(&mut rx), [(expected.into(), "".into())]);
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let mut st = Studio::default();
+        for tile in [Some(ASIDE), Some(DOCK), None] {
+            if owns_studio(tile, true, true) {
+                let key = if tile == Some(DOCK) { dock_key("t") } else { aside_key(&board, "t") };
+                st.bind_board(&tx, "t", &key, true, auto_render(tile, "sexyrendr")).unwrap();
+            }
+        }
+        assert_eq!(asked(&mut rx), [("scene".into(), "".into())]);
     }
 
     #[test]
