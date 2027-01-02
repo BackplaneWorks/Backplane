@@ -31,6 +31,18 @@ Which hub: `--home DIR`, else `$BACKPLANE_HOME`, else the one started with `--de
   run that program instead, with the standalone relay client's command names (`desktop-bridge`, `desktop-link`, `desktop-unlink`): tests
   and the Enterprise repo's E2E use it.
 
+## Bridges that stay open
+
+Connect in Settings -> Machines remembers the remote hub on this machine (the setting `enterprise.vm.keep.<id>`, which a home move leaves
+behind). The hub opens that bridge again when it starts and when the bridge ends by itself, with growing waits (5 s up to 5 minutes).
+Disconnect, Stop VM, signing out, a revoked sign-in and a deleted remote hub forget it.
+
+A bridge that reopens by itself never starts the remote hub: the hub only reads its state and passes `--no-wake`. One that is stopped shows
+as such, is looked at again later, and is woken only by Connect; an open bridge asks once a minute, so a hub stopped elsewhere shows it
+too. Only the server's "terminated" counts as deleted: a hub it does not list is kept and tried again. A standalone relay client
+(`BP_ENT_RELAY_BIN`) has no `--no-wake` and is not reopened. A reopen uses the pairing there is and never begins one. A copy hub
+(`BACKPLANE_COPY=1`) reopens nothing. Code: `native/host/src/net/enterprise_hub/reopen.rs`.
+
 ## Rules it keeps
 
 - Client side only. It dials out (HTTPS, WSS, mTLS) and listens on loopback; no server, account, billing or provisioning code is here.

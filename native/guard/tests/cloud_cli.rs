@@ -499,6 +499,13 @@ async fn link_and_connect_carry_a_request_end_to_end_and_unlink_cleans_up() {
     assert_eq!(c.seen.lock().unwrap().desktop_dials, [""], "the first dial may wake a stopped hub");
     let _ = connect.kill().await;
 
+    // as the hub runs it when a bridge reopens by itself: no dial may wake a stopped hub, not the first either
+    let door = format!("127.0.0.1:{}", free_port());
+    let mut connect = cmd(&desk.0, &["connect", "--no-wake", "--api-url", &url, "--vm", VM, "--token-file", secret.to_str().unwrap(), "--local-hub", &desk_hub, "--peer-listen", &door]).spawn().unwrap();
+    get_until(&format!("http://{door}/hello"), "hello from the linked hub").await;
+    assert_eq!(c.seen.lock().unwrap().desktop_dials, ["", "0"]);
+    let _ = connect.kill().await;
+
     // as a person runs it: the stored sign-in, the hub picked by name, and --pair driving `backplane pair --join`
     #[cfg(unix)]
     {
