@@ -7541,10 +7541,11 @@ onboard.step.signin.vouched	You confirmed this	あなたが確認済み	Lo has c
 onboard.step.update.needed	Update needed: version {found} is older than {need}	更新が必要: バージョン{found}は{need}より古いです	Hay que actualizar: la versión {found} es anterior a la {need}
 onboard.step.gate.looking	Looking for agents on this computer.	このコンピューターのエージェントを探しています。	Buscando agentes en este equipo.
 onboard.step.gate.none	Set up at least one agent to continue.	続けるには、エージェントを1つ以上セットアップしてください。	Configura al menos un agente para continuar.
+onboard.step.gate.blocked	Your organization does not allow any of the agents available in Backplane.	Backplane で使えるエージェントは、どれも組織で許可されていません。	Tu organización no permite ninguno de los agentes disponibles en Backplane.
 onboard.step.gate.signin	Sign in to at least one agent to continue.	続けるには、エージェントに1つ以上サインインしてください。	Inicia sesión en al menos un agente para continuar.
 onboard.step.gate.first	Set up an agent first.	先にエージェントをセットアップしてください。	Configura primero un agente.
 onboard.step.more	More options	その他の設定	Más opciones
-onboard.step.enterprise.note	Use your organization's providers, policy and settings.	組織のプロバイダー、ポリシー、設定を使います。	Usa los proveedores, la política y los ajustes de tu organización.
+onboard.step.enterprise.note	Use your organization's policy and settings.	組織のポリシーと設定を使います。	Usa la política y los ajustes de tu organización.
 onboard.step.project.title	Create your first project	最初のプロジェクトを作成	Crea tu primer proyecto
 onboard.step.project.sub	A project is a folder for your boards, parts and code. An existing folder works too.	プロジェクトは、基板、部品、コードを入れるフォルダです。既存のフォルダも使えます。	Un proyecto es una carpeta para tus placas, piezas y código. También sirve una carpeta existente.
 onboard.step.project.create	Create project	プロジェクトを作成	Crear proyecto
@@ -7690,6 +7691,70 @@ gpui.appicon.enig.green	ENIG/Green	ENIG/グリーン	ENIG/Verde
 gpui.appicon.enig.black	ENIG/Black	ENIG/ブラック	ENIG/Negro
 gpui.appicon.silver	Silver	シルバー	Plata
 gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
+team.tab.account	Account	アカウント	Cuenta
+team.tab.members	Members	メンバー	Miembros
+team.tab.orders	Orders	注文	Pedidos
+team.tab.home	Agent home	エージェントのホーム	Casa de los agentes
+team.loading	Loading…	読み込み中…	Cargando…
+team.retry	Try again	再試行	Reintentar
+team.signin	Sign in	サインイン	Iniciar sesión
+team.state.signedout	Your Enterprise sign-in has ended. Sign in again to see this.	Enterprise のサインインが終了しました。表示するにはもう一度サインインしてください。	Tu sesión de Enterprise ha terminado. Inicia sesión de nuevo para ver esto.
+team.state.offline	The Enterprise server did not answer.	Enterprise サーバーが応答しませんでした。	El servidor de Enterprise no respondió.
+team.state.notallowed	Your organization does not allow this for your account.	組織の設定により、このアカウントでは利用できません。	Tu organización no permite esto para tu cuenta.
+team.state.notallowed.org	Not allowed by {org}.	{org} により許可されていません。	No permitido por {org}.
+team.state.notoffered	This Enterprise server does not have this yet.	この Enterprise サーバーにはまだこの機能がありません。	Este servidor de Enterprise aún no tiene esto.
+team.state.error	The Enterprise server answered with an error.	Enterprise サーバーがエラーを返しました。	El servidor de Enterprise respondió con un error.
+team.state.asof	This is what it said {ago}.	{ago}の内容を表示しています。	Esto es lo que indicó {ago}.
+team.ago.now	just now	たった今	hace un momento
+team.ago.minutes	{n, plural, one {# minute ago} other {# minutes ago}}	{n, plural, other {# 分前}}	{n, plural, one {hace # minuto} other {hace # minutos}}
+team.ago.hours	{n, plural, one {# hour ago} other {# hours ago}}	{n, plural, other {# 時間前}}	{n, plural, one {hace # hora} other {hace # horas}}
+team.ago.days	{n, plural, one {# day ago} other {# days ago}}	{n, plural, other {# 日前}}	{n, plural, one {hace # día} other {hace # días}}
+team.members.seats	{n, plural, one {# seat in use} other {# seats in use}}	{n, plural, other {# シート使用中}}	{n, plural, one {# puesto en uso} other {# puestos en uso}}
+team.members.you	{name} (you)	{name}（あなた）	{name} (tú)
+team.members.only.you	Only an administrator can see the other members.	他のメンバーを表示できるのは管理者だけです。	Solo un administrador puede ver a los demás miembros.
+team.members.manage	Manage in the web portal	ウェブポータルで管理	Administrar en el portal web
+team.invitations	Invitations	招待	Invitaciones
+team.invitations.until	Open until {day}	{day} まで有効	Abierta hasta {day}
+team.role.org.admin	Administrator	管理者	Administrador
+team.role.engineer	Engineer	エンジニア	Ingeniero
+team.role.librarian	Librarian	ライブラリアン	Bibliotecario
+team.role.purchasing	Purchasing	購買	Compras
+team.role.external.reviewer	External reviewer	外部レビュアー	Revisor externo
+team.seat.enterprise.full	Full seat	フルシート	Puesto completo
+team.seat.bot.only	Bot seat	ボットシート	Puesto de bot
+team.member.invited	Invited	招待済み	Invitado
+team.member.suspended	Suspended	停止中	Suspendido
+team.orders.none	No orders yet.	注文はまだありません。	Aún no hay pedidos.
+team.orders.approval	Waiting for approval	承認待ち	Pendiente de aprobación
+team.orders.portal	Open in the web portal	ウェブポータルで開く	Abrir en el portal web
+team.order.draft	Draft	下書き	Borrador
+team.order.quote.requested	Quote requested	見積もり依頼済み	Cotización solicitada
+team.order.pending.approval	Pending approval	承認待ち	Por aprobar
+team.order.ordered	Ordered	発注済み	Pedido
+team.order.in.fabrication	In fabrication	製造中	En fabricación
+team.order.shipped	Shipped	発送済み	Enviado
+team.order.delivered	Delivered	配達済み	Entregado
+team.order.on.hold	On hold	保留中	En espera
+team.order.cancelled	Cancelled	キャンセル	Cancelado
+team.order.refunded	Refunded	返金済み	Reembolsado
+team.order.unpaid	Approved, waiting for payment	承認済み、支払い待ち	Aprobado, pendiente de pago
+team.order.confirm	Approved, waiting for the requester	承認済み、依頼者の確認待ち	Aprobado, falta que lo confirme quien lo pidió
+team.home.none	You have no agent home yet. It is a cloud machine where your agents keep working while this computer is off.	エージェントのホームはまだありません。このコンピューターの電源を切っても、エージェントが作業を続けるクラウド上のマシンです。	Aún no tienes una casa para tus agentes. Es una máquina en la nube donde siguen trabajando con esta computadora apagada.
+team.home.asked	You asked for an agent home. You are waiting for room.	エージェントのホームを申請しました。空きを待っています。	Pediste una casa para tus agentes. Estás en espera de que haya lugar.
+team.home.make	Make my agent home	ホームを作成	Crear mi casa de agentes
+team.home.start	Start	起動	Iniciar
+team.home.request	Ask for one	申請する	Solicitar una
+team.home.hourly	Its hours are billed to your organization while it runs.	稼働中の時間は組織に請求されます。	Sus horas se cobran a tu organización mientras está encendida.
+team.home.included	Its hours are included in your plan.	稼働時間はプランに含まれています。	Sus horas están incluidas en tu plan.
+team.home.starting	Starting	起動中	Iniciando
+team.home.online	Running	稼働中	En marcha
+team.home.reconnecting	Reconnecting	再接続中	Reconectando
+team.home.stopping	Stopping	停止処理中	Deteniéndose
+team.home.stopped	Off	オフ	Apagada
+team.home.restarting	Restarting	再起動中	Reiniciando
+team.home.failed	Did not start	起動できませんでした	No se inició
+team.home.billing	Off: plan or payment	オフ: プランまたは支払い	Apagada: plan o pago
+team.home.limit	Off: monthly limit	オフ: 月間上限	Apagada: límite mensual
 """#
 
     /// thread.count = {n, plural, one {# thread} other {# threads}}
@@ -12053,4 +12118,28 @@ gpui.appicon.monochrome	Monochrome	モノクロ	Monocromo
 
     /// web.bots.more = {n} more
     static func web_bots_more(n: String) -> String { f("web.bots.more", ["n": n]) }
+
+    /// team.state.notallowed.org = Not allowed by {org}.
+    static func team_state_notallowed_org(org: String) -> String { f("team.state.notallowed.org", ["org": org]) }
+
+    /// team.state.asof = This is what it said {ago}.
+    static func team_state_asof(ago: String) -> String { f("team.state.asof", ["ago": ago]) }
+
+    /// team.ago.minutes = {n, plural, one {# minute ago} other {# minutes ago}}
+    static func team_ago_minutes(n: Int) -> String { f("team.ago.minutes", ["n": String(n)]) }
+
+    /// team.ago.hours = {n, plural, one {# hour ago} other {# hours ago}}
+    static func team_ago_hours(n: Int) -> String { f("team.ago.hours", ["n": String(n)]) }
+
+    /// team.ago.days = {n, plural, one {# day ago} other {# days ago}}
+    static func team_ago_days(n: Int) -> String { f("team.ago.days", ["n": String(n)]) }
+
+    /// team.members.seats = {n, plural, one {# seat in use} other {# seats in use}}
+    static func team_members_seats(n: Int) -> String { f("team.members.seats", ["n": String(n)]) }
+
+    /// team.members.you = {name} (you)
+    static func team_members_you(name: String) -> String { f("team.members.you", ["name": name]) }
+
+    /// team.invitations.until = Open until {day}
+    static func team_invitations_until(day: String) -> String { f("team.invitations.until", ["day": day]) }
 }
