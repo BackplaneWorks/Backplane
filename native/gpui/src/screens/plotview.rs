@@ -75,6 +75,8 @@ pub struct PlotView {
     pub lit_tess: Option<(TessKey, u64, u64, std::rc::Rc<Vec<(Path<Pixels>, Hsla)>>)>,
     /// The search field while the Mech part picker is open.
     pub part_search: Option<Entity<super::composer::Composer>>,
+    /// The shared library's 3D models under it.
+    pub library: super::enterprise_libs::Picker,
     /// The Mech picker's folded groups (Exports, Build outputs) opened this session, by heading.
     pub shelf_owner: String,
     pub shelf: std::collections::BTreeMap<String,bool>,
