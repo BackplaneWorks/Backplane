@@ -305,9 +305,9 @@ private fun HubTeam() {
             Modifier.weight(1f).testTag("enterprise.team")) {
             selected = if (members) "" else "teams.overview"
         }
-        if (Tr.has("team.tab.orders")) {
+        if (EnterpriseOrder.requiredKeys.all { Tr.has(it) }) {
             val orders = selected == "orders.list"
-            KitButton(if (orders) Msg.common_close else Tr.key("team.tab.orders"), KitKey.Plain,
+            KitButton(if (orders) Msg.common_close else Tr.key(EnterpriseOrder.TAB), KitKey.Plain,
                 Modifier.weight(1f).testTag("enterprise.orders")) {
                 selected = if (orders) "" else "orders.list"
             }
@@ -380,7 +380,7 @@ private fun HubOrders(reply: org.json.JSONObject, refresh: () -> Unit) {
     if (fetched > 0 && state in setOf("offline", "error")) {
         DText(java.text.DateFormat.getDateTimeInstance().format(java.util.Date(fetched)), Kit.dim, 12)
     }
-    if (state == "ok" && rows.isEmpty()) DText(Tr.key("team.orders.none"), Kit.dim, 13)
+    if (state == "ok" && rows.isEmpty()) DText(Tr.key(EnterpriseOrder.EMPTY), Kit.dim, 13)
     var limit by remember(reply) { mutableIntStateOf(12) }
     rows.take(limit).forEach { row ->
         Column(verticalArrangement = Arrangement.spacedBy(Kit.tight)) {

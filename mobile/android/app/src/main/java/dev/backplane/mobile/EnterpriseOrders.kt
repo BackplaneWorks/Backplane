@@ -10,6 +10,15 @@ internal data class EnterpriseOrder(
     val waiting: Boolean,
 ) {
     companion object {
+        // The standalone Android build can precede the Enterprise catalog on the integration branch.
+        const val TAB = "team.tab.orders"
+        const val EMPTY = "team.orders.none"
+        private const val APPROVER = "team.orders.approval"
+        private const val REQUESTER = "team.order.confirm"
+        private const val PAYMENT = "team.order.unpaid"
+        private const val REFUND = "team.order.refunded"
+        val requiredKeys = listOf(TAB, EMPTY, APPROVER, REQUESTER, PAYMENT, REFUND)
+
         fun list(reply: JSONObject): List<EnterpriseOrder> {
             if (reply.optString("state") !in setOf("ok", "offline", "error")) return emptyList()
             val orders = reply.optJSONObject("data")?.optJSONArray("orders") ?: return emptyList()
@@ -18,20 +27,21 @@ internal data class EnterpriseOrder(
                 fun field(key: String) = (order.opt(key) as? String).orEmpty().trim()
                 val state = field("state")
                 val waiting = when (field("waitingOn")) {
-                    "approver" -> "team.orders.approval"
-                    "requester" -> "team.order.confirm"
-                    "payment" -> "team.order.unpaid"
+                    "approver" -> APPROVER
+                    "requester" -> REQUESTER
+                    "payment" -> PAYMENT
                     else -> null
                 }
                 val key = waiting ?: when {
-                    state == "cancelled" && field("buyItStatus") == "refunded" -> "team.order.refunded"
+                    state == "cancelled" && field("buyItStatus") == "refunded" -> REFUND
                     else -> "team.order." + state.replace('_', '.')
                 }
-                val title = field("title").ifEmpty { field("orderNumber") }.ifEmpty { field("id") }
+                val number = field("orderNumber")
+                val title = field("title").ifEmpty { number }.ifEmpty { field("id") }
                 if (title.isEmpty()) return@mapNotNull null
                 EnterpriseOrder(
                     title,
-                    listOf(field("orderNumber"), field("boardName"), field("vendorName"))
+                    listOf(number, field("boardName"), field("vendorName"))
                         .filter { it.isNotEmpty() && it != title }.joinToString(" · "),
                     key,
                     field("waitingLabel").ifEmpty { field("stateLabel") }.ifEmpty { state },
