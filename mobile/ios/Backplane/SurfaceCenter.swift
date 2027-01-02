@@ -200,6 +200,15 @@ final class SurfaceCenter {
             ),
         ]
 
+        // Like push/glance.rs, a hidden request has no one-tap approval.
+        // Keep the synthetic titles in the input so captures can detect redaction failures.
+        if glance.streamer {
+            for i in glance.asks.indices { glance.asks[i].quick = nil }
+        }
+        if labGlance.streamer {
+            for i in labGlance.asks.indices { labGlance.asks[i].quick = nil }
+        }
+
         let o = Overview(hubs: [
             HubGlance(key: hubKey, name: hubName, glance: glance, live: true),
             HubGlance(key: labKey, name: "Lab Bench", glance: labGlance, live: true),
