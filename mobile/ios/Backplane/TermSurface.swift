@@ -116,7 +116,7 @@ final class TermAccessory: UIInputView {
     func setCtrl(_ on: Bool) {
         guard let ctrl, var c = ctrl.configuration else { return }
         if on { ctrl.accessibilityTraits.insert(.selected) } else { ctrl.accessibilityTraits.remove(.selected) }
-        c.baseBackgroundColor = on ? uiColor(0x5fb3ff) : uiColor(0x2a2f38); c.baseForegroundColor = on ? uiColor(0x06121f) : uiColor(0xd9dde4); ctrl.configuration = c
+        c.baseBackgroundColor = on ? uiColor(0xff6a00) : uiColor(0x2a2f38); c.baseForegroundColor = on ? uiColor(0x190800) : uiColor(0xd9dde4); ctrl.configuration = c
     }
 }
 

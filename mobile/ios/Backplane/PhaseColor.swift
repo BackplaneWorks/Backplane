@@ -7,5 +7,5 @@ enum PhaseColor {
     static let input = BackplaneDesign.color(0x7446d0, 0xb48cff)
     static let queued = BackplaneDesign.color(0x127c84, 0x4fc1c9)
     static let waiting = BackplaneDesign.color(0xa3399a, 0xe07bd0)
-    static let faint = BackplaneDesign.color(0x72777f, 0x5c6473)
+    static let faint = BackplaneDesign.color(0x72777f, 0x8a8f98)
 }
