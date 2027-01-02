@@ -16,8 +16,8 @@ struct ThreadChrome {
     }
 
     static func floatingLatest(accessibility: Bool, typing: Bool) -> Bool {
-        // At large sizes the unread count can span the viewport. Give it
-        // its own row so it cannot cover controls in the transcript.
-        !accessibility || typing
+        // While reading, reserve a row so Latest cannot hide the ends of lines.
+        // With the keyboard up, only float a compact label to preserve the viewport.
+        typing && !accessibility
     }
 }

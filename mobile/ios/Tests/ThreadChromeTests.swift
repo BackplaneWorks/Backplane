@@ -19,7 +19,9 @@ precondition(chrome(typing: false, history: true).singleLine)
 precondition(!chrome(status: true).singleLine)
 precondition(!chrome(ax: true).singleLine)
 precondition(!ThreadChrome.floatingLatest(accessibility: true, typing: false))
-precondition(ThreadChrome.floatingLatest(accessibility: false, typing: false))
+precondition(!ThreadChrome.floatingLatest(accessibility: false, typing: false))
+precondition(!ThreadChrome.floatingLatest(accessibility: true, typing: true))
+precondition(ThreadChrome.floatingLatest(accessibility: false, typing: true))
 for project in [false, true] {
     // Folded cover, prediction strip up. Include the 24 pt safe area,
     // 36 pt activity line and a 51 pt one-line dock with padding.
