@@ -127,6 +127,10 @@ enum ThreadScrollLogic {
         }
     }
 
+    /// The app comes back to a conversation it left on the screen. Within a minute that is the same visit, and the reader finds their place. Later it
+    /// is opening the conversation again, and that shows its newest message (the desktop's window goes by the same minute).
+    static func opensAgain(away: Double, visit: Double = 60) -> Bool { away >= visit }
+
     /// A list that nothing has moved for a moment, with no finger on it: where it goes, if it has to, and whether its reader is at its end.
     ///
     /// Until then nothing is concluded. While bars, the composer, the keyboard and rows are laid out, the list is short of its end for a frame or more,

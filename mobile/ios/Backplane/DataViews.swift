@@ -64,7 +64,14 @@ struct DataRoot: View {
     @State private var deck = DuoDeck()
     /// What the sidebar opens takes the place of what is open beside it.
     private var sidePath: Binding<NavigationPath> {
-        Binding(get: { NavigationPath() }, set: { p in guard !p.isEmpty else { return }; path = p; deck.closeDrawer() })
+        Binding(get: { NavigationPath() }, set: { p in
+            guard !p.isEmpty else { return }
+            // what is open already, perhaps under a page over it, is opened again: no new screen comes, so the one there is told
+            var open = path
+            if open.count > p.count { open.removeLast(open.count - p.count) }
+            if open == p { client.showNewest("") }
+            path = p; deck.closeDrawer()
+        })
     }
 
     init(client: DataClient) {
@@ -2283,6 +2290,16 @@ struct DStick: ViewModifier {
     @Binding var atEnd: Bool
     @Binding var userScrolling: Bool
     var onUserDragStart: (() -> Void)? = nil
+    /// The reader went to a message on purpose and is still at it (the find bar is open): coming back to the app leaves them there.
+    var holdsPlace = false
+    @Environment(\.scenePhase) private var phase
+    @State private var leftAt: Date?   // the app left the screen (by the wall clock: the phone may sleep meanwhile)
+    private static let visit: Double = {
+        #if DEBUG
+        if let s = Double(ProcessInfo.processInfo.environment["BP_VISIT_SECONDS"] ?? "") { return s }
+        #endif
+        return 60
+    }()
     @State private var geom = DScrollGeomBox()
     @State private var movedAt: TimeInterval = 0
     /// The list moved or was laid out with no finger on it. A tap on the status bar, VoiceOver and a keyboard scroll so, and take the reader from the end
@@ -2364,6 +2381,14 @@ struct DStick: ViewModifier {
     func body(content: Content) -> some View {
         stuck(content)
             .onChange(of: atEnd, initial: true) { _, now in position?.following = now }
+            // on the way back, before the app is seen: what came meanwhile then lands under a reader who is at the end
+            .onChange(of: phase) { _, now in
+                if now == .background { leftAt = leftAt ?? Date(); return }
+                guard let left = leftAt else { return }
+                leftAt = nil
+                guard let position, !atEnd, !holdsPlace, ThreadScrollLogic.opensAgain(away: -left.timeIntervalSinceNow, visit: Self.visit) else { return }
+                if position.jumpToLatest(fallback: {}) { atEnd = true }
+            }
             .onReceive(position?.wants ?? PassthroughSubject()) {
                 if position?.latestPending == true {
                     geom.last = nil
@@ -2800,7 +2825,8 @@ struct DataThreadView: View {
                     position: prependPosition,
                     atEnd: $atEnd,
                     userScrolling: $userScrolling,
-                    onUserDragStart: { userHasScrolled = true; drags += 1 }
+                    onUserDragStart: { userHasScrolled = true; drags += 1 },
+                    holdsPlace: findOpen
                 ))
                 .dEndGate(id, prependPosition, atEnd: atEnd)
                 .scrollDismissesKeyboard(.interactively)
@@ -2814,7 +2840,7 @@ struct DataThreadView: View {
                 }
                 .onChange(of: client.pendingAsk) { _, _ in toAsk(proxy) }
                 .onChange(of: client.newest.asks) { _, _ in
-                    if client.newest.thread == id, prependPosition.jumpToLatest(fallback: { proxy.scrollTo("end", anchor: .bottom) }) { atEnd = true }
+                    if client.newest.thread == id || client.newest.thread.isEmpty, prependPosition.jumpToLatest(fallback: { proxy.scrollTo("end", anchor: .bottom) }) { atEnd = true }
                 }
                 .onChange(of: list.count) { _, _ in
                     if ThreadScrollLogic.shouldAutoScrollToBottom(atEnd: atEnd, userScrolling: userScrolling, hasPendingAsk: asking) { toEnd(proxy) }

@@ -200,6 +200,60 @@ final class OpenAtEndUITests: XCTestCase {
         XCTAssertTrue(says(end: true, from: from, within: 6), "a notification shows the newest message")
     }
 
+    /// What a hub sends a phone that has just opened `thread`: the message of 28 links is short at first and grows to a line or two for each title, a card of
+    /// updates comes, and 26 messages the phone did not have.
+    private func catchUp(_ thread: String, _ turn: Int) async throws {
+        func entry(_ id: String, _ text: String, _ more: [String: Any] = [:]) -> [String: Any] {
+            ["t": "d", "k": "entry", "thread": thread, "entry": ["id": id, "kind": "assistant", "text": text, "at": 1_990_000_000_000 + turn].merging(more) { $1 }]
+        }
+        let pills = (0..<28).map { "- [%Backplane Enterprise · helper-\($0 % 6 + 1) · Board launch, wing \($0 / 6 + 1): libraries, nets, orders and the website](backplane://thread/wing\($0))" }.joined(separator: "\n")
+        var steps: [[Any]] = [[300, entry("\(thread)-m118", "All started.")]]
+        for n in 1...26 { steps.append([12, entry("\(thread)-late\(turn)-\(n)", "Update \(n) of \(turn). " + String(repeating: "Checked the next net. ", count: n % 5))]) }
+        steps.append([600, entry("\(thread)-m118", "All started:\n\n" + pills)])
+        steps.append([300, entry("\(thread)-card\(turn)", "", ["push": ["summary": "1 needs you", "items": [["id": "c\(turn)", "kind": "needs_you", "badge": "NEEDS YOU", "title": "Board launch", "body": "Pick the connector."]]]])])
+        let d = try JSONSerialization.data(withJSONObject: steps)
+        try await ctl("play?" + String(decoding: d, as: UTF8.self).addingPercentEncoding(withAllowedCharacters: .alphanumerics)!)
+    }
+    @MainActor private func caughtUp(_ way: String, _ thread: String, from: Int, _ turn: Int) async throws {
+        let until = Date().addingTimeInterval(40)
+        while !lines().dropFirst(from).contains(where: { $0["why"] != nil && $0["thread"] as? String == thread }), Date() < until { usleep(100_000) }
+        usleep(400_000); try await catchUp(thread, turn)
+        watch(way, thread, from: from)
+        let now = lines().count
+        XCTAssertTrue(says(end: true, from: now, within: 4), "\(way): at the newest message once all of it is there"); sleep(2)
+        XCTAssertTrue(lines().dropFirst(now).allSatisfy { abs($0["now"] as? Double ?? 0) <= 8 && $0["left"] as? Bool != true }, "\(way): and it stays")
+    }
+    /// A bot's own chat, opened with much that is new and a tall message of links near its end that grows late: loaded for the first time, launched into after
+    /// its reader was further up, and come back to (after longer than one visit; BP_VISIT_SECONDS makes that 3 s here). A short look elsewhere keeps the place.
+    @MainActor func testBotChatFullOfPills() async throws {
+        let bot = "bub" + (env["END_SHARD"] ?? "0"), wide = screen.frame.width > 600
+        for round in 0..<rounds {
+            try await ctl(round % 2 == 0 ? "net/20000/60" : "net/1500/400")
+            var from = lines().count
+            launch(["BACKPLANE_SELECT": bot]); try await caughtUp(round == 0 ? "fresh" : "again", bot, from: from, round * 10 + 1)
+            try await ctl("net/0/0")
+            from = lines().count; readUp(); XCTAssertTrue(says(end: false, from: from, within: 5), "the reader is further up")
+            XCUIDevice.shared.press(.home); sleep(2)
+            from = lines().count; launch(["BP_VISIT_SECONDS": "3"]); try await caughtUp("cold", bot, from: from, round * 10 + 2)
+            from = lines().count; readUp(); XCTAssertTrue(says(end: false, from: from, within: 5), "further up again")
+            XCUIDevice.shared.press(.home); sleep(5)
+            from = lines().count; app.activate(); try await caughtUp("back", bot, from: from, round * 10 + 3)
+        }
+        var from = lines().count
+        launch(["BACKPLANE_SELECT": bot]); XCTAssertTrue(says(end: true, from: from, within: 40)); sleep(3)
+        from = lines().count; readUp(); XCTAssertTrue(says(end: false, from: from, within: 5), "further up")
+        XCUIDevice.shared.press(.home); sleep(2); from = lines().count; app.activate(); sleep(4)
+        XCTAssertTrue(says(end: false, from: from, within: 3), "a short look elsewhere keeps the reader's place")
+        if wide {   // the thread that is open, chosen in the list beside it
+            launch(["BACKPLANE_SELECT": "rest"]); sleep(4)
+            let spot = row("rest"); guard spot.waitForExistence(timeout: 20) else { return print("WIDE: rest is not in the list beside the thread") }
+            let at = spot.frame; from = lines().count; readUp(); XCTAssertTrue(says(end: false, from: from, within: 5), "further up")
+            from = lines().count; tap(CGPoint(x: at.midX, y: at.midY))
+            XCTAssertTrue(says(end: true, from: from, within: 5), "the open thread, tapped in the list, shows its newest message")
+        }
+        report()
+    }
+
     /// A match of Find goes to its message, far above the end, and stays on it; Latest comes back.
     @MainActor func testFindGoesToItsMessage() async throws {
         launch(["BACKPLANE_SELECT": "keys5"])

@@ -13,6 +13,10 @@ func check(_ cond: Bool, _ name: String, _ got: Any = "") {
     }
 }
 
+// Back in the app: within a minute the reader keeps their place, later the conversation is opened again (a clock set back counts as no time).
+check(!ThreadScrollLogic.opensAgain(away: 59) && ThreadScrollLogic.opensAgain(away: 60) && ThreadScrollLogic.opensAgain(away: 7200) && !ThreadScrollLogic.opensAgain(away: -30),
+      "a minute away opens the conversation again")
+
 // 1. Short content that fits in the viewport is always at end.
 check(
     ThreadScrollLogic.isAtEnd(contentHeight: 300, visibleMaxY: 300, visibleHeight: 600, previouslyAtEnd: false, userScrolling: true),

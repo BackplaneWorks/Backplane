@@ -252,7 +252,7 @@ final class DataClient {
     // a tapped notification: the thread to open and the approval to land on. The views follow these
     var pushThread = ""
     var pushTarget: PushTarget?
-    /// A notification's thread, for a screen that shows it already and may be scrolled up: it goes to the newest message, as Latest does.
+    /// A notification's thread, for a screen that shows it already and may be scrolled up: it goes to the newest message, as Latest does. "": whichever is open.
     private(set) var newest = (thread: "", asks: 0)
     func showNewest(_ thread: String) { newest = (thread, newest.asks + 1) }
     /// Mailroom push cards marked read or unread on this phone (by entry id), shown at once; the hub keeps it (`push.ack`, `push.ack_all`) and

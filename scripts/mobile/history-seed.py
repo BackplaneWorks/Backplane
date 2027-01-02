@@ -6,6 +6,7 @@
 #   r2     a scrollable room alongside data-hub.sh's empty r1
 #   work1-3, rest, news   with END=1: 320 entries each, with pictures, tables, code and runs of tool calls (OpenAtEndUITests). end-turns.mjs keeps an agent
 #           writing in work1-3 and posts to news while nobody looks; rest is left alone.
+#   bub0-2  with END=1: bots' own chats, 120 messages, the 118th a list of 28 links to the threads wing0-27 (pills; testBotChatFullOfPills)
 #           (never an id that starts with "run": the hub keeps those for its own background runs and lists none of them)
 import json, os, time
 at = int(time.time()) - 5000
@@ -37,3 +38,9 @@ if os.environ.get("END") == "1":
             if n % 9 in (3, 4, 5): out(**{"$": "ActivityLogged", "thread": t, "act": f"{t}-a{n}", "tone": "tool", "kind": "Bash", "summary": f"kicad-cli pcb drc board{n}.kicad_pcb", "at": at + n}); continue
             more = {0: f"\n\n`docs/shot{n % 4}.png`", 2: "\n\n" + table, 6: "\n\n" + code, 8: f"\n\n`docs/shot{n // 9 % 4}.png`"}.get(n % 9, "") if n % 2 == 0 else ""
             say(t, n, f"Step {n} of the layout. " + words * (n % 6) + more)
+    # bub0-2: bots' own chats (one for each simulator). Third from the end a message of 28 thread links, one to a line: each becomes a pill with its title
+    for k in range(28): thread(f"wing{k}", f"helper-{k % 6 + 1} · Board launch — Wing {k // 6 + 1}: Libraries, nets, orders")
+    for b in range(3):
+        t = f"bub{b}"; out(**{"$": "ThreadCreated", "id": t, "project": "", "title": f"Mate {b}", "env": "local", "branch": "", "worktree": "", "provider": "claude", "model": "", "at": at})
+        out(**{"$": "BotSet", "id": f"mate{b}", "name": f"Mate{b}", "thread": t, "look": 3, "persona": "", "at": at})
+        for n in range(1, 121): say(t, n, "All started:\n\n" + "\n".join(f"- [](backplane://thread/wing{k})" for k in range(28)) if n == 118 else f"Step {n} of the day. " + words * (n % 6))
