@@ -37,7 +37,7 @@ pub struct Shell {
     /// layer choices made here that KiCad has not said back yet
     want: Option<(Value, Instant)>,
     /// the menu open: which, and where its title is
-    pub menu: Option<usize>, titles: std::rc::Rc<std::cell::RefCell<HashMap<usize, Bounds<Pixels>>>>,
+    pub menu: Option<usize>, menu_shown: usize, vw: f32, titles: std::rc::Rc<std::cell::RefCell<HashMap<usize, Bounds<Pixels>>>>,
     find: Option<Entity<Composer>>, open: BTreeSet<String>, shut: BTreeSet<String>,
     /// why the last action did not run, until the next one
     pub error: String,
@@ -442,7 +442,7 @@ impl Outline {
 /// A bevelled button: icon, words, hotkey in its tip. `on`: it is in force.
 pub(super) fn button(cx: &mut Context<Backplane>, l: &Look, id: &str, icon: Option<&'static str>, label: &str, tip: &str, key: &str, on: bool, act: &str) -> Stateful<Div> {
     let (idc, actc) = (id.to_string(), act.to_string());
-    l.key(with_rect(div().id(SharedString::from(format!("shell-{id}"))), move || format!("shell:{idc}")), on).flex_none().h(l.h(26.)).px(px(9.)).flex().items_center().gap(px(6.)).cursor_pointer().tooltip(crate::keys::tip(if tip.is_empty() { label } else { tip }, key, l.light))
+    l.key(with_rect(div().id(SharedString::from(format!("shell-{id}"))), move || format!("shell:{idc}")), on).flex_none().h(l.h(26.)).px(px(if label.is_empty() { 5. } else { 9. })).flex().items_center().gap(px(6.)).cursor_pointer().tooltip(crate::keys::tip(if tip.is_empty() { label } else { tip }, key, l.light))
         .children(icon.map(|i| l.ic(i, 14., l.icon(if on { kit::Key::On } else { kit::Key::Plain }, if on { "accent" } else { "text" })))).when(!label.is_empty(), |d| d.child(one_line(trs(label))))
         .on_click(cx.listener(move |this, _, w, cx| press(this, &actc, w, cx)))
 }
@@ -457,7 +457,7 @@ fn tab(l: &Look, id: String, icon: &'static str, label: String, on: bool, first:
     if let Some(c) = l.tab(on, first) {
         let ink = c.icon.unwrap_or(if on { "accent" } else { "faint" }); // i18n-ok: colours
         let d = with_rect(div().id(SharedString::from(format!("shell-{id}"))), { let id = id.clone(); move || format!("shell:{id}") }).map(theme::heads).h_full().px(px(10.)).flex().flex_shrink().min_w_0().items_center().gap(px(6.)).cursor_pointer();
-        return l.wear(d, c).when(!icon.is_empty(), |d| d.child(div().relative().flex_none().child(l.ic(icon, 13., ink)))).child(one_line(label).relative())
+        return l.wear(d, c).when(!icon.is_empty(), |d| d.child(div().relative().flex_none().child(l.ic(icon, 13., ink)))).when(!label.is_empty(), |d| d.child(one_line(label).relative()))
     }
     let t = l.st().fine;
     with_rect(div().id(SharedString::from(format!("shell-{id}"))), { let id = id.clone(); move || format!("shell:{id}") }).map(theme::heads).relative().h_full().px(px(10.)).flex().flex_shrink().min_w_0().items_center().gap(px(6.)).cursor_pointer()
@@ -481,13 +481,13 @@ fn tab(l: &Look, id: String, icon: &'static str, label: String, on: bool, first:
         })
         .text_color(l.c(if on { "text" } else { "dim" })).when(!on, |d| d.hover(|s| s.bg(l.shade("panel", 0.045)).text_color(l.c("text"))))
         .when(on, |d| d.font_weight(FontWeight::SEMIBOLD)).when(!icon.is_empty(), |d| d.child(l.ic(icon, 13., if on { "accent" } else { "faint" })))
-        .child(if on && !l.light {
+        .when(!label.is_empty(), |d| d.child(if on && !l.light {
             div().relative().min_w_0()
                 .child(one_line(label.clone()).absolute().top(px(1.)).left(px(0.)).w_full().text_color(hsla(0., 0., 0., 0.78)))
                 .child(one_line(label).relative())
         } else {
             one_line(label).relative()
-        })
+        }))
 }
 /// A small button in a row of tabs, there while the mouse is over the panel.
 fn mini(l: &Look, id: String, icon: &'static str, tip: &str, of: &SharedString) -> Stateful<Div> {
@@ -530,12 +530,52 @@ fn dock_bottom_radii(rect: R, dock_area: R, outer_r: f32, inset: f32) -> (f32, f
     let br = if (rect.x + rect.w - (dock_area.x + dock_area.w)).abs() <= 1.5 { r } else { 0. };
     (bl, br)
 }
+/// Sentinel `shell.menu` value for the overflow "⋯" menu when narrow windows fold trailing top-level menus.
+const OVERFLOW_MENU: usize = usize::MAX;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TopFit { menus: usize, title: bool, crew: bool, palette_well: bool, wide: bool }
+
+/// Width-driven density for `shell-top` (`w` in unscaled px after macOS traffic-light inset).
+fn top_bar_fit(w: f32, menu_count: usize) -> TopFit {
+    let wide = w >= 1250.;
+    let palette_well = w >= 1060.;
+    let crew = w >= 860.;
+    let title = w >= 720.;
+    let fixed = 40. + 26. + 26. + 8. + if palette_well { 252. } else { 30. } + if crew { 150. } else { 0. } + 40. + if wide { 30. } else { 0. } + if title { 120. } else { 12. };
+    let budget = (w - fixed).max(0.);
+    let menus = if (menu_count as f32) * 60. <= budget {
+        menu_count
+    } else {
+        (((budget - 34.).max(0.) / 60.).floor() as usize).min(menu_count.saturating_sub(1))
+    };
+    TopFit { menus, title, crew, palette_well, wide }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ToolsFit { compact: bool, compact_design: bool, design_max_w: f32, show_seps: bool }
+
+/// Width-driven density for `shell-tools` (`w` in unscaled px).
+fn tools_bar_fit(w: f32, has_page: bool, page_count: usize) -> ToolsFit {
+    let compact = if has_page { w < 1120. } else { w < 580. + (page_count as f32) * 88. };
+    let compact_design = w < 480.;
+    let design_max_w = if !compact { 260. } else if w >= 600. { 150. } else { 90. };
+    let show_seps = w >= 500.;
+    ToolsFit { compact, compact_design, design_max_w, show_seps }
+}
+
 /// Along the top of the window: the menus, the design's pages, the command bar. `inset`: room for the window's buttons (LIGHTS), or 0.
 pub fn top(app: &mut Backplane, inset: f32, connected: bool, waiting: bool, top_crew: Option<AnyElement>, window: &mut Window, cx: &mut Context<Backplane>) -> AnyElement {
     let l = Look::of(app.light()); let k = kind(app, cx);
+    let vw = f32::from(window.viewport_size().width);
+    app.screens.shell.vw = vw;
+    let w = (vw - inset).max(0.) / crate::scale::s();
+    let all_menus = menus(&k);
+    let fit = top_bar_fit(w, all_menus.len());
+    app.screens.shell.menu_shown = fit.menus;
     let dot_tok = if waiting { "accent" } else if connected { "ok" } else { "bad" };
     let conn_tip = if waiting { crate::i18n::t("gpui.startup.hub") } else if connected { trs("Connected") } else { trs("Not connected") };
-    let mut row = crate::ui::over_window(div().id("shell-top").occlude(), cx).flex_none().h(l.h(34.)).w_full().flex().items_center().bg(l.bar()).map(theme::heads).child(crate::art::probe("shell:top"))
+    let mut row = crate::ui::over_window(div().id("shell-top").occlude(), cx).flex_none().h(l.h(34.)).w_full().overflow_hidden().flex().items_center().bg(l.bar()).map(theme::heads).child(crate::art::probe("shell:top"))
         .when(inset > 0., |d| d.child(drags(div().id("shell-lights")).flex_none().h_full().w(px(inset))))
         .child(div().id("shell-mark").flex_none().h_full().px(px(10.)).flex().items_center().cursor_pointer()
             .tooltip(crate::keys::tip_raw(&conn_tip, "", l.light))
@@ -543,7 +583,8 @@ pub fn top(app: &mut Backplane, inset: f32, connected: bool, waiting: bool, top_
                 .child(div().absolute().right(px(-2.)).bottom(px(-1.)).size(px(6.)).rounded_full().bg(l.c(dot_tok))))
             .on_click(cx.listener(|this, _, w, cx| press(this, "ui:splash", w, cx))));
     let titles = app.screens.shell.titles.clone();
-    for (i, (name, _)) in menus(&k).into_iter().enumerate() {
+    for (i, (name, _)) in all_menus.iter().take(fit.menus).enumerate() {
+        let name = *name;
         let on = app.screens.shell.menu == Some(i); let t = titles.clone();
         row = row.child(with_rect(div().id(SharedString::from(format!("shell-menu-{i}"))), move || format!("shell:menu:{name}")).relative().flex_none().h_full().px(px(8.)).flex().items_center().cursor_pointer()
             .when(on, |d| d.bg(l.row())).hover(|s| s.bg(l.c("raise"))).child(trs(name))
@@ -551,21 +592,31 @@ pub fn top(app: &mut Backplane, inset: f32, connected: bool, waiting: bool, top_
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { cx.stop_propagation(); let m = &mut this.screens.shell.menu; *m = if *m == Some(i) { None } else { Some(i) }; cx.notify(); }))
             .on_mouse_move(cx.listener(move |this, _, _, cx| if this.screens.shell.menu.is_some_and(|m| m != i) { this.screens.shell.menu = Some(i); cx.notify(); })));
     }
+    if fit.menus < all_menus.len() {
+        let on = app.screens.shell.menu.is_some_and(|m| m == OVERFLOW_MENU || m >= fit.menus);
+        let t = titles.clone();
+        row = row.child(with_rect(div().id("shell-menu-more"), || "shell:menu:more".into()).relative().flex_none().h_full().px(px(8.)).flex().items_center().cursor_pointer()
+            .tooltip(crate::keys::tip("More", "", l.light))
+            .when(on, |d| d.bg(l.row())).hover(|s| s.bg(l.c("raise"))).child("⋯") // i18n-ok: ellipsis glyph
+            .child(canvas(move |b, _, _| { t.borrow_mut().insert(OVERFLOW_MENU, b); }, |_, _, _, _| {}).absolute().inset_0())
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { cx.stop_propagation(); let m = &mut this.screens.shell.menu; *m = if *m == Some(OVERFLOW_MENU) { None } else { Some(OVERFLOW_MENU) }; cx.notify(); }))
+            .on_mouse_move(cx.listener(move |this, _, _, cx| if this.screens.shell.menu.is_some_and(|m| m != OVERFLOW_MENU && m < fit.menus) { this.screens.shell.menu = Some(OVERFLOW_MENU); cx.notify(); })));
+    }
     if let Some((short, full)) = app.screens.elsewhere.clone() {
         row = row.child(div().id("shell-elsewhere").flex_none().ml(px(6.)).flex().items_center().gap(px(3.)).px(px(5.)).py(px(1.)).rounded(l.r(2.)).border_1().border_color(l.c("accent")).text_size(tpx(11.)).text_color(l.c("accent"))
             .tooltip(crate::keys::tip_raw(&tf("gpui.b.window.on.machine", &[("machine", full.into())]), "", l.light)).child(l.ic("link", 11., "accent")).child(tf("gpui.b.on.machine", &[("machine", short.into())])));
     }
     // the design's name in the middle of what is left
     let name = shown_name(app);
-    let pages = drags(div().id("shell-title")).flex_1().min_w_0().h_full().flex().items_center().justify_center().text_color(l.c("faint")).child(one_line(if name.is_empty() { "Backplane".into() } else { name })); // i18n-ok: app name
-    let wide = f32::from(window.viewport_size().width) >= 1250. * crate::scale::s();
+    let pages = drags(div().id("shell-title")).flex_1().min_w_0().overflow_hidden().h_full().px(px(6.)).flex().items_center().justify_center().text_color(l.c("faint"))
+        .when(fit.title, |d| d.child(one_line(if name.is_empty() { "Backplane".into() } else { name }))); // i18n-ok: app name
     let corner = (inset > 0.).then(|| corner_glyph_metrics(f32::from(l.h(34.)), f32::from(l.h(26.)), f32::from(l.r(2.))));
     let streamer: Option<AnyElement> = match app.screens.streamer.why.clone() {
         Some(why) => Some(with_rect(div().id("shell-streamer-on"), || "ui:Streamer mode".into()).flex_none().mr(px(4.)).flex().items_center().gap(px(5.)).px(px(7.)).h(l.h(22.)).rounded(l.r(2.)).bg(l.c("warn").opacity(0.12)).border_1().border_color(l.c("warn")).text_size(tpx(11.)).text_color(l.c("warn")).cursor_pointer() // i18n-ok: ui: id
             .tooltip(crate::keys::tip("Streamer mode: emails, paths, machine names and codes are hidden. Click to turn it off.", &crate::keys::hint(&app.local, "streamer"), l.light))
             .on_click(cx.listener(|this, _, _, cx| this.streamer_toggle(cx)))
             .child(l.ic("radio", 11., "warn")).child(if why.is_empty() { trs("Streamer mode") } else { format!("{} · {}", trs("Streamer mode"), trs(&why)) }).into_any_element()),
-        None if wide => Some(with_rect(div().id("shell-streamer-off"), || "ui:Streamer mode".into()).flex_none().size(l.h(26.)).flex().items_center().justify_center().rounded(l.r(2.)).cursor_pointer().hover(|s| s.bg(l.c("raise"))) // i18n-ok: ui: id
+        None if fit.wide => Some(with_rect(div().id("shell-streamer-off"), || "ui:Streamer mode".into()).flex_none().size(l.h(26.)).flex().items_center().justify_center().rounded(l.r(2.)).cursor_pointer().hover(|s| s.bg(l.c("raise"))) // i18n-ok: ui: id
             .tooltip(crate::keys::tip("Streamer mode: hide emails, paths and machine names", &crate::keys::hint(&app.local, "streamer"), l.light))
             .on_click(cx.listener(|this, _, _, cx| this.streamer_toggle(cx))).child(l.ic("radio", 14., "dim")).into_any_element()),
         None => None,
@@ -576,30 +627,50 @@ pub fn top(app: &mut Backplane, inset: f32, connected: bool, waiting: bool, top_
     let settings_key = crate::keys::hint(&app.local, "settings");
     let settings = glyph(cx, &l, "settings", "settings", "Settings", &settings_key, "ui:settings") // i18n-ok: drawn through trs
         .when_some(corner, |d, (r, _)| d.rounded(px(r)));
+    let palette_key = crate::keys::hint(&app.local, "palette");
+    let palette: AnyElement = if fit.palette_well {
+        l.well(with_rect(div().id("shell-palette"), || "shell:palette".into())).flex_none().w(tpx(if fit.wide { 240. } else { 190. })).h(l.h(24.)).mx(px(6.)).px(px(8.)).flex().items_center().gap(px(6.)).text_color(l.c("faint")).cursor_pointer()
+            .hover(|s| s.bg(l.shade("view", 0.04))).child(l.ic("search", 13., "faint")).child(one_line(trs("Jump or run a command"))).child(div().flex_1())
+            .when(fit.wide, |d| d.child(div().flex_none().text_size(tpx(11.)).child(palette_key))).on_click(cx.listener(|this, _, w, cx| press(this, "ui:palette", w, cx))).into_any_element()
+    } else {
+        glyph(cx, &l, "palette", "search", "Jump or run a command", &palette_key, "ui:palette").mx(px(2.)).into_any_element() // i18n-ok: drawn through trs
+    };
     let right_gap = corner.map_or(6., |(_, g)| g);
     row.child(pages)
-        .children(top_crew.map(|c| div().flex_none().mr(px(4.)).child(c)))
+        .when(fit.crew, |d| d.children(top_crew.map(|c| div().flex_none().mr(px(4.)).child(c))))
         .children(focus_btn.map(|f| div().flex_none().mr(px(4.)).child(f)))
         .children(streamer)
-        .child(l.well(with_rect(div().id("shell-palette"), || "shell:palette".into())).flex_none().w(tpx(if wide { 240. } else { 150. })).h(l.h(24.)).mx(px(6.)).px(px(8.)).flex().items_center().gap(px(6.)).text_color(l.c("faint")).cursor_pointer()
-            .hover(|s| s.bg(l.shade("view", 0.04))).child(l.ic("search", 13., "faint")).child(one_line(trs("Jump or run a command"))).child(div().flex_1())
-            .when(wide, |d| d.child(div().flex_none().text_size(tpx(11.)).child(crate::keys::hint(&app.local, "palette")))).on_click(cx.listener(|this, _, w, cx| press(this, "ui:palette", w, cx))))
+        .child(palette)
         .child(improve)
         .child(settings).child(div().w(px(right_gap))).into_any_element()
 }
 /// The open menu, over everything (the last thing drawn at the window's root).
 pub fn menu(app: &mut Backplane, window: &mut Window, cx: &mut Context<Backplane>) -> Option<AnyElement> {
     let i = app.screens.shell.menu?; let l = Look::of(app.light()); let k = kind(app, cx);
-    let (_, rows) = menus(&k).into_iter().nth(i)?; let at = app.screens.shell.titles.borrow().get(&i).copied()?;
-    let mut list = with_rect(div().id("shell-menu-list"), || "shell:menu-list".into()).absolute().left(at.origin.x).top(at.origin.y + at.size.height).min_w(tpx(250.)).max_h(window.viewport_size().height - at.size.height - px(20.)).overflow_y_scroll().py(px(5.)).px(px(1.)).occlude().shadow_lg().flex().flex_col();
+    let all_menus = menus(&k);
+    let at = {
+        let titles = app.screens.shell.titles.borrow();
+        titles.get(&i).or_else(|| titles.get(&OVERFLOW_MENU)).copied()
+    }?;
+    let left = at.origin.x.min((window.viewport_size().width - tpx(254.)).max(px(4.)));
+    let mut list = with_rect(div().id("shell-menu-list"), || "shell:menu-list".into()).absolute().left(left).top(at.origin.y + at.size.height).min_w(tpx(250.)).max_h(window.viewport_size().height - at.size.height - px(20.)).overflow_y_scroll().py(px(5.)).px(px(1.)).occlude().shadow_lg().flex().flex_col();
     list = l.boxed(list, l.c("panel"), l.rim()).absolute().map(theme::heads);
-    for (n, (label, key, act)) in rows.into_iter().enumerate() {
-        if label == "-" { list = list.child(div().h(px(1.)).my(px(4.)).mx(px(8.)).bg(l.c("line"))); continue }
-        let on = act.strip_prefix("ui:dock:").is_some_and(|id| if id == "terminal" && !app.screens.shell.page_up { app.screens.term.open } else { on_show(app, id) });
-        let shown_key = if act == "ui:settings" { crate::keys::hint(&app.local, "settings") } else { key.to_string() };
-        list = list.child(with_rect(div().id(("shell-mi", n)), move || format!("shell:item:{act}")).h(l.h(26.)).px(px(10.)).flex().items_center().gap(px(8.)).cursor_pointer().hover(|s| s.bg(l.c("accent").opacity(0.32)))
-            .child(div().w(px(14.)).children(on.then(|| l.ic("check", 12., "accent")))).child(div().flex_1().child(trs(label))).when(!shown_key.is_empty(), |d| d.child(div().text_size(tpx(11.)).text_color(l.c("faint")).child(shown_key)))
-            .on_click(cx.listener(move |this, _, w, cx| press(this, act, w, cx))));
+    if i == OVERFLOW_MENU {
+        for (idx, (name, _)) in all_menus.into_iter().enumerate().skip(app.screens.shell.menu_shown) {
+            list = list.child(with_rect(div().id(("shell-mi-more", idx)), move || format!("shell:more:{name}")).h(l.h(26.)).px(px(10.)).flex().items_center().gap(px(8.)).cursor_pointer().hover(|s| s.bg(l.c("accent").opacity(0.32)))
+                .child(div().flex_1().child(trs(name))).child(l.ic("chevron-right", 12., "faint"))
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.screens.shell.menu = Some(idx); cx.notify(); })));
+        }
+    } else {
+        let (_, rows) = all_menus.into_iter().nth(i)?;
+        for (n, (label, key, act)) in rows.into_iter().enumerate() {
+            if label == "-" { list = list.child(div().h(px(1.)).my(px(4.)).mx(px(8.)).bg(l.c("line"))); continue }
+            let on = act.strip_prefix("ui:dock:").is_some_and(|id| if id == "terminal" && !app.screens.shell.page_up { app.screens.term.open } else { on_show(app, id) });
+            let shown_key = if act == "ui:settings" { crate::keys::hint(&app.local, "settings") } else { key.to_string() };
+            list = list.child(with_rect(div().id(("shell-mi", n)), move || format!("shell:item:{act}")).h(l.h(26.)).px(px(10.)).flex().items_center().gap(px(8.)).cursor_pointer().hover(|s| s.bg(l.c("accent").opacity(0.32)))
+                .child(div().w(px(14.)).children(on.then(|| l.ic("check", 12., "accent")))).child(div().flex_1().child(trs(label))).when(!shown_key.is_empty(), |d| d.child(div().text_size(tpx(11.)).text_color(l.c("faint")).child(shown_key)))
+                .on_click(cx.listener(move |this, _, w, cx| press(this, act, w, cx))));
+        }
     }
     Some(div().absolute().inset_0().child(div().id("shell-menu-off").absolute().left_0().right_0().bottom_0().top(at.origin.y + at.size.height)
         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| { this.screens.shell.menu = None; cx.notify(); })).on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| { this.screens.shell.menu = None; cx.notify(); }))).child(list).into_any_element())
@@ -706,58 +777,66 @@ pub fn tools(app: &mut Backplane, has_page: bool, cx: &mut Context<Backplane>) -
     let design = shown_name(app);
     let design_label = if design.is_empty() { trs("Projects") } else { design };
     let dirty = st["modified"].as_array().is_some_and(|m| !m.is_empty());
-    let mut row = crate::ui::over_window(div().id("shell-tools").occlude(), cx).flex_none().h(l.h(38.)).w_full().px(px(8.)).flex().items_center().gap(px(6.)).overflow_hidden().bg(l.tools()).border_t_1().border_color(mix(l.c("rule"), l.shade("panel", 0.1), l.st().depth * 2.)).map(theme::heads).child(crate::art::probe("shell:tools"));
-    if matches!(k.as_str(), "PCB" | "SCH") { // i18n-ok: an id or a number
-        row = row.child(glyph(cx, &l, "undo", "undo", "Undo", "Ctrl+Z", "k:common.Interactive.undo")).child(glyph(cx, &l, "redo", "redo", "Redo", "Ctrl+Y", "k:common.Interactive.redo")) // i18n-ok: drawn through trs
-            .child(button(cx, &l, "save", Some("save"), "Save", "Save", "Ctrl+S", dirty, "k:common.Control.save")).child(sep(&l)); // i18n-ok: drawn through trs
-    }
-    row = row.child(l.key(with_rect(div().id("shell-design"), || "shell:design".into()), false).flex_shrink().min_w_0().h(l.h(26.)).px(px(8.)).flex().items_center().gap(px(6.)).cursor_pointer()
-        .tooltip(crate::keys::tip("Projects and threads", "", l.light)).child(l.ic("circuit-board", 14., "accent")).child(one_line(design_label).font_weight(FontWeight::SEMIBOLD)).child(l.ic("chevron-down", 12., "dim")).on_click(cx.listener(|this, _, w, cx| press(this, "ui:projects", w, cx))))
-        .when(dirty, |d| d.child(div().flex_none().text_color(l.c("warn")).child(trs("Not saved"))));
     let panels = app.screens.mgmt.state()["panels"].as_array().cloned().unwrap_or_default();
     let has_checks = matches!(k.as_str(), "PCB" | "SCH") || panels.iter().any(|x| x["id"] == "checks"); // i18n-ok: wire frame kind
+    let t = &app.data["thread"];
+    let page_rail = (!has_page).then(|| super::projects::page_rail(&app.data, app.project_page.as_deref(), &app.selected, t["viewer"]["rail"].is_array()).map(|r| json!({"rail": r}))).flatten();
+    let pages: Vec<_> = if has_page {
+        Vec::new()
+    } else {
+        let bot_room = !(app.data["bot"]["kind"] == "room" && app.data["bot"]["swarm"].is_object()) && matches!(app.data["bot"]["kind"].as_str(), Some("room" | "remote"));
+        let rv = page_rail.as_ref().unwrap_or(&t["viewer"]);
+        if bot_room { Vec::new() } else {
+            crate::ui::rail_rows(rv, false).into_iter().filter(|r| r.state != "disabled" && !r.fold && r.under.is_empty() && r.group != "tools" && !crate::ui::rail_row_hidden(r.group) && !matches!(r.id, "terminal" | "split")).collect()
+        }
+    };
+    let w = if app.screens.shell.vw > 0. { app.screens.shell.vw / crate::scale::s() } else { 1280. };
+    let fit = tools_bar_fit(w, has_page, pages.len());
+    let lbl = |s: &'static str| if fit.compact { "" } else { s };
+    let mut row = crate::ui::over_window(div().id("shell-tools").occlude(), cx).flex_none().h(l.h(38.)).w_full().px(px(if fit.compact { 4. } else { 8. })).flex().items_center().gap(px(if fit.compact { 3. } else { 6. })).overflow_hidden().bg(l.tools()).border_t_1().border_color(mix(l.c("rule"), l.shade("panel", 0.1), l.st().depth * 2.)).map(theme::heads).child(crate::art::probe("shell:tools"));
+    if matches!(k.as_str(), "PCB" | "SCH") { // i18n-ok: an id or a number
+        row = row.child(glyph(cx, &l, "undo", "undo", "Undo", "Ctrl+Z", "k:common.Interactive.undo")).child(glyph(cx, &l, "redo", "redo", "Redo", "Ctrl+Y", "k:common.Interactive.redo")) // i18n-ok: drawn through trs
+            .child(button(cx, &l, "save", Some("save"), lbl("Save"), "Save", "Ctrl+S", dirty, "k:common.Control.save")) // i18n-ok: drawn through trs
+            .when(fit.show_seps, |d| d.child(sep(&l)));
+    }
+    row = row.child(l.key(with_rect(div().id("shell-design"), || "shell:design".into()), false).flex_shrink().min_w_0().max_w(tpx(fit.design_max_w)).overflow_hidden().h(l.h(26.)).px(px(if fit.compact_design { 6. } else { 8. })).flex().items_center().gap(px(if fit.compact_design { 4. } else { 6. })).cursor_pointer()
+        .tooltip(crate::keys::tip("Projects and threads", "", l.light)).child(l.ic("circuit-board", 14., "accent")).when(!fit.compact_design, |d| d.child(one_line(design_label).font_weight(FontWeight::SEMIBOLD))).child(l.ic("chevron-down", 12., "dim")).on_click(cx.listener(|this, _, w, cx| press(this, "ui:projects", w, cx))))
+        .when(dirty && !fit.compact, |d| d.child(div().flex_none().text_color(l.c("warn")).child(trs("Not saved"))));
     if has_page {
-        if matches!(k.as_str(), "PCB" | "SCH") || has_checks { row = row.child(sep(&l)); } // i18n-ok: wire frame kind
-        if k == "PCB" { row = row.child(button(cx, &l, "update", Some("download"), "Update from schematic", "Bring the schematic's changes onto the board", "F8", false, "pcb:common.Control.updatePcbFromSchematic")).child(button(cx, &l, "refill", Some("zone"), "Refill zones", "", "B", false, "pcb:pcbnew.ZoneFiller.zoneFillAll")); } // i18n-ok: drawn through trs
-        if k == "SCH" { row = row.child(button(cx, &l, "annotate", Some("tag"), "Annotate", "Number the parts that have no number yet", "", false, "sch:eeschema.EditorControl.annotate")).child(button(cx, &l, "fields", Some("table"), "Fields", "Every symbol's fields in one table", "", false, "sch:eeschema.EditorControl.editSymbolFields")); } // i18n-ok: drawn through trs
-        if has_checks { row = row.child(button(cx, &l, "run-checks", Some("play"), "Run checks", "Run the design's rule checks", "", false, "ui:run-checks")); } // i18n-ok: drawn through trs
+        if fit.show_seps && (matches!(k.as_str(), "PCB" | "SCH") || has_checks) { row = row.child(sep(&l)); } // i18n-ok: wire frame kind
+        if k == "PCB" { row = row.child(button(cx, &l, "update", Some("download"), lbl("Update from schematic"), "Bring the schematic's changes onto the board", "F8", false, "pcb:common.Control.updatePcbFromSchematic")).child(button(cx, &l, "refill", Some("zone"), lbl("Refill zones"), "Refill zones", "B", false, "pcb:pcbnew.ZoneFiller.zoneFillAll")); } // i18n-ok: drawn through trs
+        if k == "SCH" { row = row.child(button(cx, &l, "annotate", Some("tag"), lbl("Annotate"), "Number the parts that have no number yet", "", false, "sch:eeschema.EditorControl.annotate")).child(button(cx, &l, "fields", Some("table"), lbl("Fields"), "Every symbol's fields in one table", "", false, "sch:eeschema.EditorControl.editSymbolFields")); } // i18n-ok: drawn through trs
+        if has_checks { row = row.child(button(cx, &l, "run-checks", Some("play"), lbl("Run checks"), "Run the design's rule checks", "", false, "ui:run-checks")); } // i18n-ok: drawn through trs
         // what Studio has no button for: KiCad's own window has every menu
-        if runs_in("ui:popout", &k) { row = row.child(button(cx, &l, "kicad-menus", Some("external-link"), "All KiCad menus", "KiCad in its own window", "", false, "ui:popout")); } // i18n-ok: drawn through trs
+        if runs_in("ui:popout", &k) { row = row.child(button(cx, &l, "kicad-menus", Some("external-link"), lbl("All KiCad menus"), "KiCad in its own window", "", false, "ui:popout")); } // i18n-ok: drawn through trs
     } else {
         // No viewer open yet (boot, plain chat, project home, detached viewer): offer the current thread/project's pages right here.
-        let t = &app.data["thread"];
-        let bot_room = !(app.data["bot"]["kind"] == "room" && app.data["bot"]["swarm"].is_object()) && matches!(app.data["bot"]["kind"].as_str(), Some("room" | "remote"));
-        let page_rail = super::projects::page_rail(&app.data, app.project_page.as_deref(), &app.selected, t["viewer"]["rail"].is_array()).map(|r| json!({"rail": r}));
-        let rv = page_rail.as_ref().unwrap_or(&t["viewer"]);
-        let pages: Vec<_> = if bot_room { Vec::new() } else {
-            crate::ui::rail_rows(rv, false).into_iter().filter(|r| r.state != "disabled" && !r.fold && r.under.is_empty() && r.group != "tools" && !crate::ui::rail_row_hidden(r.group) && !matches!(r.id, "terminal" | "split")).collect()
-        };
         if !pages.is_empty() {
-            row = row.child(sep(&l));
+            if fit.show_seps { row = row.child(sep(&l)); }
             for r in pages {
                 let id = r.id.to_string(); let ic = crate::art::icon_name(r.icon);
                 row = row.child(l.key(with_rect(div().id(SharedString::from(format!("shell-open-{id}"))), { let id = id.clone(); move || format!("shell:open:{id}") }), false)
-                    .flex_none().h(l.h(26.)).px(px(9.)).flex().items_center().gap(px(6.)).cursor_pointer()
+                    .flex_none().h(l.h(26.)).px(px(if fit.compact { 5. } else { 9. })).flex().items_center().gap(px(6.)).cursor_pointer()
                     .tooltip(crate::keys::tip(r.label, "", l.light))
                     .children(ic.map(|i| l.ic(i, 14., "dim")))
-                    .child(one_line(trs(r.label)))
+                    .when(!fit.compact, |d| d.child(one_line(trs(r.label))))
                     .on_click(cx.listener(move |this, _, _, cx| if id == "diff" { this.rail_press("diff", "", cx) } else { this.rail_press("view-kind", &id, cx) })));
             }
         }
-        if has_checks { row = row.child(sep(&l)).child(button(cx, &l, "run-checks", Some("play"), "Run checks", "Run the design's rule checks", "", false, "ui:run-checks")); } // i18n-ok: drawn through trs
+        if has_checks { row = row.when(fit.show_seps, |d| d.child(sep(&l))).child(button(cx, &l, "run-checks", Some("play"), lbl("Run checks"), "Run the design's rule checks", "", false, "ui:run-checks")); } // i18n-ok: drawn through trs
     }
-    row = row.child(div().flex_1());
-    if st["kicad_busy"] == true { row = row.child(div().flex().items_center().gap(px(6.)).text_color(l.c("dim")).child(kit::squinner(l.light, "kicad-busy", 14.)).child(trs("KiCad is working…"))); }
+    row = row.child(div().flex_1().min_w_0());
+    if st["kicad_busy"] == true { row = row.child(div().flex().items_center().gap(px(6.)).text_color(l.c("dim")).child(kit::squinner(l.light, "kicad-busy", 14.)).when(!fit.compact, |d| d.child(trs("KiCad is working…")))); }
     if !on_show(app, "thread") {
-        row = row.child(button(cx, &l, "agent-open", Some("message-square"), "Agent", "The thread", "", false, "ui:thread")); // i18n-ok: drawn through trs
+        row = row.child(button(cx, &l, "agent-open", Some("message-square"), lbl("Agent"), "The thread", "", false, "ui:thread")); // i18n-ok: drawn through trs
     }
     if !has_page {
-        row = row.child(button(cx, &l, "term", Some("terminal"), "Terminal", "Terminal", &crate::keys::hint(&app.local, "terminal"), app.screens.term.open, "ui:terminal")); // i18n-ok: drawn through trs
+        row = row.child(button(cx, &l, "term", Some("terminal"), lbl("Terminal"), "Terminal", &crate::keys::hint(&app.local, "terminal"), app.screens.term.open, "ui:terminal")); // i18n-ok: drawn through trs
     }
     // Order: the fabrication panel (its own page says what is ready and what is not)
     if panels.iter().any(|x| x["id"] == "fab") {
-        row = row.child(l.fill(with_rect(div().id("shell-order"), || "shell:order".into()), "accent").flex_none().h(l.h(26.)).px(px(12.)).flex().items_center().gap(px(6.)).cursor_pointer()
-            .tooltip(crate::keys::tip("What a board house needs, and what is missing", "", l.light)).child(l.ic("shopping-cart", 14., "on-accent")).child(trs("Order")).on_click(cx.listener(|this, _, _, cx| open_panel(this, "fab", cx))));
+        row = row.child(l.fill(with_rect(div().id("shell-order"), || "shell:order".into()), "accent").flex_none().h(l.h(26.)).px(px(if fit.compact { 7. } else { 12. })).flex().items_center().gap(px(6.)).cursor_pointer()
+            .tooltip(crate::keys::tip("What a board house needs, and what is missing", "", l.light)).child(l.ic("shopping-cart", 14., "on-accent")).when(!fit.compact, |d| d.child(trs("Order"))).on_click(cx.listener(|this, _, _, cx| open_panel(this, "fab", cx))));
     }
     row.into_any_element()
 }
@@ -1237,6 +1316,36 @@ fn secondary_view_body(app: &mut Backplane, l: &Look, vk: &str, window: &mut Win
         .into_any_element()
 }
 
+/// Transiently fold side panels that would be squeezed below readable width in narrow windows or at large text scales.
+/// Never mutates the saved dock layout; folded panels stay one click away as upright strips.
+fn narrow_fold(dock: &Dock, plan: &Plan, area: R, rule: docking::Rule, has_page: bool, is: &dyn Fn(&str) -> bool) -> Option<Plan> {
+    let mut tmp = dock.clone();
+    let mut cur = plan.clone();
+    let mut changed = false;
+    if !has_page {
+        if cur.body("projects").is_some_and(|p| p.w < 180. * rule.scale || cur.body("thread").is_some_and(|t| t.w < 260. * rule.scale)) && tmp.folds("projects") {
+            tmp.fold("projects", true);
+            cur = tmp.plan(area, rule, is);
+            changed = true;
+        }
+        return changed.then_some(cur);
+    }
+    let mins: &[(&str, f32)] = &[("projects", 180.), ("layers", 160.), ("outline", 160.), ("thread", 270.), ("inspector", 160.)];
+    for &(id, min_w) in mins {
+        if cur.body(id).is_some_and(|b| b.w < min_w * rule.scale) && tmp.folds(id) {
+            tmp.fold(id, true);
+            cur = tmp.plan(area, rule, is);
+            changed = true;
+        }
+    }
+    if cur.body("inspector").is_some() && cur.body("thread").is_some_and(|t| t.h < 380. * rule.scale) && tmp.folds("inspector") {
+        tmp.fold("inspector", true);
+        cur = tmp.plan(area, rule, is);
+        changed = true;
+    }
+    changed.then_some(cur)
+}
+
 pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut Context<Backplane>) -> Docks {
     let l = Look::of(app.light()); let k = kind(app, cx); let area = area(app, window); let s = crate::scale::s();
     super::mgmt::watch(app); super::mgmt::plan_pending(app, cx);
@@ -1298,10 +1407,14 @@ pub fn docks(app: &mut Backplane, has_page: bool, window: &mut Window, cx: &mut 
     let is = |t: &str| there.contains(t);
     let mut plan = dock(app).plan(area, rule(), &is);
     let mut transient = false;
+    let mut active_dock: Option<Dock> = None;
     if !has_page && plan.body("thread").is_none() {
         // e.g. "Board only" layout when no board is open: transiently unfold Agent so the main workspace is never blank.
         let mut tmp = dock(app).clone(); tmp.max = None; tmp.show("thread", &plan, area, s);
-        plan = tmp.plan(area, rule(), &is); transient = true;
+        plan = tmp.plan(area, rule(), &is); active_dock = Some(tmp); transient = true;
+    }
+    if let Some(folded) = narrow_fold(active_dock.as_ref().unwrap_or_else(|| dock(app)), &plan, area, rule(), has_page, &is) {
+        plan = folded; transient = true;
     }
     // the terminal runs while its panel is on show; opened by something else, its panel comes to the front
     if has_page && !app.screens.term.is_remote() {
@@ -1490,6 +1603,7 @@ fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)],
         *this.screens.shell.held.borrow_mut() = Some(h);
     });
     let apart = l.strip_h().1; let mut row = div().id(SharedString::from(format!("shell-strip-{}", g.on))).flex_none().relative().overflow_hidden().flex().when(!g.upright, |d| d.gap(px(apart))).when(g.upright, |d| d.flex_col().w_full().h_full().bg(l.tools())).when(!g.upright, |d| d.h(px(g.strip.h.min(rule().strip))).w_full().items_center().bg(l.strip())).on_mouse_down(MouseButton::Left, grab);
+    let compact_tabs = !g.upright && g.tabs.len() > 1 && g.strip.w / crate::scale::s() < (g.tabs.len() as f32) * 86.;
     let mut tabs_row = (!g.upright).then(|| div().id(SharedString::from(format!("shell-tabs-{}", g.on))).h_full().flex_shrink().min_w_0().flex().gap(px(apart)).overflow_x_scroll());
     for id in &g.tabs {
         let on = *id == g.on && !g.folded; let faint = gone == Some(id.as_str());
@@ -1502,7 +1616,9 @@ fn strip(app: &mut Backplane, l: &Look, g: &Placed, design: &[(String, String)],
         let badge = super::mgmt::badge(&app.screens.mgmt.data(id));
         let last_page = docking::is_page(id) && app.screens.shell.dock.as_ref().is_some_and(|d| d.takes_last_docked_page(&[id.clone()]));
         let closable = !matches!(id.as_str(), "thread" | "projects") && !last_page; // i18n-ok: panel ids (fold with chevron or toggle in Window menu)
-        let mut t = tab(l, tag, icon, label, on, g.tabs.first() == Some(id)).flex_none().child(spot(app, id)).when(faint, |d| d.opacity(0.45)).on_mouse_down(MouseButton::Left, press_tab(id.clone(), cx))
+        let icon_only = compact_tabs && !on && !icon.is_empty();
+        let tab_label = if icon_only { String::new() } else { label.clone() };
+        let mut t = tab(l, tag, icon, tab_label, on, g.tabs.first() == Some(id)).flex_none().when(icon_only, |d| d.px(px(7.)).tooltip(crate::keys::tip(&label, "", l.light))).child(spot(app, id)).when(faint, |d| d.opacity(0.45)).on_mouse_down(MouseButton::Left, press_tab(id.clone(), cx))
             .when(closable, |d| d.on_mouse_down(MouseButton::Middle, cx.listener({ let id = id.clone(); move |this, _, _, cx| { cx.stop_propagation(); close(this, &id, cx) } })))
             .children(badge.map(|(n, tone)| div().relative().flex_none().text_color(l.c(tone)).font_weight(FontWeight::BOLD).child(n)));
         if id == "thread" { t = t.on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, _, cx| { let items = this.title_menu(); if !items.is_empty() { this.ctx_open(e.position, items, cx); } })); }
@@ -1700,5 +1816,59 @@ mod tests {
         assert_eq!(status_key_count(800.), 6);
         assert_eq!(status_key_count(600.), 3);
         assert_eq!(status_key_count(320.), 0);
+    }
+    #[test] fn narrow_top_and_tools_bars_fold_menus_and_switch_to_icons() {
+        // 1920x1080 @ 100%: full top bar and full tools bar
+        let wide_top = top_bar_fit(1920., 10);
+        assert_eq!(wide_top, TopFit { menus: 10, title: true, crew: true, palette_well: true, wide: true });
+        let wide_tools = tools_bar_fit(1920., false, 8);
+        assert!(!wide_tools.compact && !wide_tools.compact_design && wide_tools.show_seps);
+        // 1280x720 @ 160% (w = 800): palette becomes icon-only, tools bar switches to icons so Order never clips
+        let t800 = top_bar_fit(800., 5);
+        assert!(!t800.palette_well && !t800.crew && t800.title && t800.menus == 5);
+        let tl800 = tools_bar_fit(800., false, 8);
+        assert!(tl800.compact && !tl800.compact_design);
+        // 640x720 @ 160% (w = 400): trailing PCB menus fold into overflow, title/crew hidden, palette and all tools + design icon-only
+        let t400 = top_bar_fit(400., 10);
+        assert!(t400.menus < 10 && !t400.title && !t400.crew && !t400.palette_well);
+        let tl400 = tools_bar_fit(400., false, 8);
+        assert!(tl400.compact && tl400.compact_design && !tl400.show_seps);
+    }
+    #[test] fn narrow_docks_fold_squeezed_projects_and_agent_panels() {
+        let d = Dock::layout("workbench");
+        // 640x720 @ 160% on viewer-3d: projects would be ~64px (< 180*1.6), so narrow_fold folds it into its upright strip
+        let area = R::new(0., 0., 640., 600.);
+        let r = docking::Rule { scale: 1.6, gap: 4., strip: 45. };
+        let there = |t: &str| matches!(t, "projects" | "thread" | "theme" | "view:3d" | "terminal");
+        let raw = d.plan(area, r, &there);
+        assert!(raw.body("projects").is_some_and(|b| b.w < 180. * r.scale), "raw layout squeezes projects");
+        let folded = narrow_fold(&d, &raw, area, r, true, &there).expect("narrow window folds squeezed panels");
+        assert!(folded.body("projects").is_none(), "projects folded to strip, never squeezed to 25 px");
+        assert!(folded.body("thread").is_none(), "squeezed agent chat folded to strip beside 3D stage");
+        assert!(folded.body("view:3d").is_some_and(|b| b.w > 400.), "3D stage keeps usable width");
+        // Plain chat (!has_page) at 640x720 @ 160%: projects folds, thread stays open with full remaining width
+        let there_chat = |t: &str| matches!(t, "projects" | "thread" | "theme");
+        let raw_chat = d.plan(area, r, &there_chat);
+        let folded_chat = narrow_fold(&d, &raw_chat, area, r, false, &there_chat).expect("chat folds squeezed projects");
+        assert!(folded_chat.body("projects").is_none());
+        assert!(folded_chat.body("thread").is_some_and(|b| b.w > 500.));
+        // 640x720 @ 80% on viewer-3d: thread (~206px = 257 unscaled < 270) folds so Sandbox off never clips
+        let area80 = R::new(0., 0., 640., 660.);
+        let r80 = docking::Rule { scale: 0.8, gap: 4., strip: 22. };
+        let raw80 = d.plan(area80, r80, &there);
+        let folded80 = narrow_fold(&d, &raw80, area80, r80, true, &there).expect("640x720@80% folds squeezed thread");
+        assert!(folded80.body("thread").is_none());
+        // 1366x768 @ 110% on viewer-board: inspector above thread squeezes thread height (< 380*1.1), so inspector folds
+        let area_short = R::new(0., 0., 1366., 680.);
+        let r110 = docking::Rule { scale: 1.1, gap: 4., strip: 31. };
+        let there_pcb = |t: &str| matches!(t, "projects" | "layers" | "outline" | "inspector" | "thread" | "theme" | "view:board" | "terminal");
+        let raw_short = d.plan(area_short, r110, &there_pcb);
+        let folded_short = narrow_fold(&d, &raw_short, area_short, r110, true, &there_pcb).expect("short window folds inspector above thread");
+        assert!(folded_short.body("inspector").is_none() && folded_short.body("thread").is_some_and(|t| t.h > 550.));
+        // Normal desktop 1440x900 @ 100%: nothing folded
+        let wide_area = R::new(0., 0., 1440., 820.);
+        let wide_r = docking::Rule { scale: 1., gap: 4., strip: 28. };
+        let raw_wide = d.plan(wide_area, wide_r, &there);
+        assert!(narrow_fold(&d, &raw_wide, wide_area, wide_r, true, &there).is_none());
     }
 }
