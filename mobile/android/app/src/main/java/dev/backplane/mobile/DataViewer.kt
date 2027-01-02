@@ -247,22 +247,37 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
         var stripW by remember { mutableIntStateOf(0) }
         val selAt = tabAt[tab]
         LaunchedEffect(tab, selAt, stripW) { if (selAt != null && stripW > 0) tabScroll.animateScrollTo((selAt.first + selAt.second / 2 - stripW / 2).coerceIn(0, tabScroll.maxValue)) }
-        Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(dcs.background)
+                .padding(vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         Box(Modifier.weight(1f).onSizeChanged { stripW = it.width }) {
-        Row(Modifier.fillMaxWidth().background(dcs.surfaceVariant).horizontalScroll(tabScroll), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .horizontalScroll(tabScroll)
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             strip.forEachIndexed { idx, item ->
                 if (idx > 0 && item.group.isNotEmpty() && strip[idx - 1].group.isNotEmpty() && item.group != strip[idx - 1].group) {
-                    Box(Modifier.padding(horizontal = 2.dp).width(1.dp).height(18.dp).background(dcs.outlineVariant))
+                    Box(Modifier.padding(horizontal = 2.dp).width(1.dp).height(18.dp).background(dcs.outlineVariant.copy(alpha = 0.6f)))
                 }
                 val t = item.tab
                 val active = ViewerRail.isTabLit(item, tab, railState.entries)
                 val fg = if (active) dcs.onPrimary else if (item.disabled) dfaint else dcs.onSurface
-                val bg = if (active) dcs.primary else dcs.surfaceVariant
+                val bg = if (active) dcs.primary else if (item.disabled) Color.Transparent else dcs.surfaceContainerLow
                 val label = if (item.label.isNotEmpty()) Tr.t(item.label) else tabLabel(t)
+                val pillShape = RoundedCornerShape(10.dp)
                 Box(
                     Modifier
                         .onGloballyPositioned { c -> val at = c.positionInParent().x.toInt() to c.size.width; if (tabAt[t] != at) tabAt[t] = at }
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 40.dp)
+                        .clip(pillShape)
                         .background(bg)
                         .semantics {
                             selected = active
@@ -288,28 +303,37 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                                 }
                             }
                         }
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                        .padding(horizontal = 13.dp, vertical = 8.dp)
                         .testTag("vtab.$t"),
                     contentAlignment = Alignment.Center,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        DMono(label, fg, 12, bold = active)
+                        Text(
+                            streamed(label),
+                            color = fg,
+                            fontFamily = BpUi,
+                            fontSize = 13.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
+                        )
                         item.badge?.let { ViewerRailBadgeChip(it, active) }
                     }
                 }
             }
         }
         // drawn over the strip's ends, no pointer input of their own: a touch goes through to the tab under them
-        if (tabScroll.canScrollBackward) Box(Modifier.matchParentSize().wrapContentWidth(Alignment.Start).width(24.dp).background(Brush.horizontalGradient(listOf(dcs.surfaceVariant, Color.Transparent))))
-        if (tabScroll.canScrollForward) Box(Modifier.matchParentSize().wrapContentWidth(Alignment.End).width(24.dp).background(Brush.horizontalGradient(listOf(Color.Transparent, dcs.surfaceVariant))))
+        if (tabScroll.canScrollBackward) Box(Modifier.matchParentSize().wrapContentWidth(Alignment.Start).width(24.dp).background(Brush.horizontalGradient(listOf(dcs.background, Color.Transparent))))
+        if (tabScroll.canScrollForward) Box(Modifier.matchParentSize().wrapContentWidth(Alignment.End).width(24.dp).background(Brush.horizontalGradient(listOf(Color.Transparent, dcs.background))))
         }
         if (gerbersToggle.visible) {
-            Box(Modifier.width(1.dp).height(24.dp).background(dcs.outlineVariant))
+            Spacer(Modifier.width(4.dp))
             val gFg = if (gerbersToggle.active) dcs.onPrimary else dcs.onSurface
-            val gBg = if (gerbersToggle.active) dcs.primary else dcs.surfaceVariant
+            val gBg = if (gerbersToggle.active) dcs.primary else dcs.surfaceContainerLow
             Box(
                 Modifier
-                    .heightIn(min = 48.dp)
+                    .padding(end = if (splitToggle.visible) 4.dp else 10.dp)
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(gBg)
                     .semantics { selected = gerbersToggle.active }
                     .clickable {
@@ -320,20 +344,28 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                             tab = out.tab
                         }
                     }
-                    .padding(horizontal = 10.dp, vertical = 12.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
                     .testTag("vtab.Gerbers"),
                 contentAlignment = Alignment.Center,
             ) {
-                DMono(Msg.gpui_gerbers, gFg, 11, bold = gerbersToggle.active)
+                Text(
+                    streamed(Msg.gpui_gerbers),
+                    color = gFg,
+                    fontFamily = BpUi,
+                    fontSize = 12.sp,
+                    fontWeight = if (gerbersToggle.active) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                )
             }
         }
         if (splitToggle.visible) {
-            Box(Modifier.width(1.dp).height(24.dp).background(dcs.outlineVariant))
             val splitFg = if (splitToggle.active) dcs.onPrimary else dcs.onSurface
-            val splitBg = if (splitToggle.active) dcs.primary else dcs.surfaceVariant
+            val splitBg = if (splitToggle.active) dcs.primary else dcs.surfaceContainerLow
             Box(
                 Modifier
-                    .size(48.dp)
+                    .padding(end = 10.dp)
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
                     .background(splitBg)
                     .semantics {
                         selected = splitToggle.active
@@ -351,7 +383,7 @@ fun ViewerScreen(thread: DThread, file: String = "", line: Int = 0, back: () -> 
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
-                    Modifier.size(16.dp).border(1.5.dp, splitFg),
+                    Modifier.size(16.dp).border(1.5.dp, splitFg, RoundedCornerShape(3.dp)),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Spacer(Modifier.weight(1f))
@@ -1066,7 +1098,7 @@ internal fun sheetPath(sheets: List<DataClient.Sheet>, i: Int): String {
     return up.reversed().joinToString(" / ")
 }
 
-/** The bar a picker shows on the page: what it is, the choice whole, a line under it, and Change. */
+/** The bar a picker shows on the page: compact tonal row with label pill, title, and dropdown chevron. */
 @Composable
 private fun PickerHead(
     what: String,
@@ -1076,19 +1108,37 @@ private fun PickerHead(
     leadingAction: (@Composable () -> Unit)? = null,
     press: () -> Unit,
 ) {
-    Row(Modifier.fillMaxWidth().background(dcs.surface).clickable(onClick = press).padding(horizontal = 12.dp, vertical = 8.dp).testTag(tag), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .background(dcs.surfaceContainerLow)
+            .clickable(onClick = press)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
         if (leadingAction != null) {
             leadingAction()
-            Spacer(Modifier.width(6.dp))
         }
-        DMono(what.uppercase(), dfaint, 10, Modifier.padding(end = 10.dp))
+        Box(
+            Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(dcs.surfaceContainerHigh)
+                .padding(horizontal = 7.dp, vertical = 3.dp),
+        ) {
+            Text(streamed(what), color = dcs.onSurfaceVariant, fontFamily = BpUi, fontSize = 11.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        }
         Column(Modifier.weight(1f)) {
-            DMono(name, dcs.onSurface, 13, bold = true, lines = 2)
-            if (sub.isNotEmpty()) DMono(sub, dcs.onSurfaceVariant, 10, lines = 1)
+            Text(streamed(name), color = dcs.onSurface, fontFamily = BpUi, fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (sub.isNotEmpty()) {
+                Text(streamed(sub), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            }
         }
-        DMono(Msg.android_viewer_change, dcs.primary, 12, Modifier.padding(start = 10.dp), bold = true)
+        Icon(Icons.Default.KeyboardArrowDown, Msg.android_viewer_change, tint = dcs.onSurfaceVariant, modifier = Modifier.size(20.dp))
     }
-    DLine()
+    HorizontalDivider(thickness = 0.5.dp, color = dcs.outlineVariant.copy(alpha = 0.55f))
 }
 
 /** A picker's list in a sheet from the bottom: its title and Done, a search field when asked, the rows. */
@@ -1096,14 +1146,14 @@ private fun PickerHead(
 @Composable
 private fun PickerSheet(title: String, close: () -> Unit, search: Boolean, rows: @Composable (String) -> Unit) {
     var q by remember { mutableStateOf("") }
-    ModalBottomSheet(onDismissRequest = close, shape = dShapeSheet, containerColor = dcs.surfaceVariant, dragHandle = null, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    ModalBottomSheet(onDismissRequest = close, shape = dShapeSheet, containerColor = dcs.surfaceContainerLow, dragHandle = null, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.75f)) {
-            Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                DMono(title.uppercase(), dfaint, 11, Modifier.weight(1f))
-                DText(Msg.android_done, dcs.primary, 14, Modifier.clip(dShape).clickable(onClick = close).padding(8.dp).testTag("picker.done"), bold = true, lines = 1)
+            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(streamed(title), color = dcs.onSurface, fontFamily = BpUi, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                DText(Msg.android_done, dcs.primary, 15, Modifier.clip(dShape).clickable(onClick = close).padding(horizontal = 10.dp, vertical = 8.dp).testTag("picker.done"), bold = true, lines = 1)
             }
-            if (search) DField(q, { q = it }, Msg.android_viewer_find, Modifier.padding(horizontal = 14.dp, vertical = 6.dp).testTag("picker.find"))
-            DLine()
+            if (search) DField(q, { q = it }, Msg.android_viewer_find, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).testTag("picker.find"))
+            HorizontalDivider(thickness = 0.5.dp, color = dcs.outlineVariant.copy(alpha = 0.55f))
             Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) { rows(q) }
         }
     }
@@ -1111,12 +1161,23 @@ private fun PickerSheet(title: String, close: () -> Unit, search: Boolean, rows:
 
 @Composable
 private fun PickerRow(name: String, sub: String, on: Boolean, depth: Int, tag: String, press: () -> Unit) {
-    Row(Modifier.fillMaxWidth().background(if (on) dcs.surfaceContainerHigh else Color.Transparent).clickable(onClick = press).heightIn(min = 48.dp)
-        .padding(start = (14 + 14 * depth.coerceAtMost(6)).dp, end = 14.dp, top = 6.dp, bottom = 6.dp).testTag(tag), verticalAlignment = Alignment.CenterVertically) {
-        DMono(if (on) "✓" else "", dcs.primary, 13, Modifier.width(22.dp))
-        Column(Modifier.weight(1f)) {
-            DMono(name, if (on) dcs.primary else dcs.onSurface, 13, bold = on, lines = 3)
-            if (sub.isNotEmpty()) DMono(sub, dcs.onSurfaceVariant, 11, lines = 2)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(if (on) dcs.primary.copy(alpha = 0.12f) else Color.Transparent)
+            .clickable(onClick = press)
+            .heightIn(min = 50.dp)
+            .padding(start = (16 + 14 * depth.coerceAtMost(6)).dp, end = 16.dp, top = 8.dp, bottom = 8.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(streamed(name), color = if (on) dcs.primary else dcs.onSurface, fontFamily = BpUi, fontSize = 15.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            if (sub.isNotEmpty()) Text(streamed(sub), color = dcs.onSurfaceVariant, fontFamily = BpMono, fontSize = 11.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        if (on) {
+            Icon(Icons.Default.Check, null, tint = dcs.primary, modifier = Modifier.size(18.dp))
         }
     }
 }
