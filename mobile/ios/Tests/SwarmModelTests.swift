@@ -203,5 +203,21 @@ check(Swarm.composerLineLimit(keyboardUp: true) == 1...4 && Swarm.composerLineLi
 check(Swarm.tagTone("claim") == .claim && Swarm.tagTone("done") == .done && Swarm.tagTone("critique") == .critique && Swarm.tagTone("idea") == .idea && Swarm.tagTone("question") == .question && Swarm.tagTone("other") == .plain, "tagTone maps known tags")
 check(Swarm.needsAttention(state: "paused", sync: nil) && Swarm.needsAttention(state: "active", sync: offlineSync) && !Swarm.needsAttention(state: "active", sync: liveSync), "needsAttention")
 
+// never show raw ids ("thread:sw1") or generic "peer" when role/title/model exists
+var peerMember = DSwarmMember(member: "thread:sw1", thread: "sw1", name: "peer", state: "working")
+peerMember.role = "Reviewer"
+var rawMember = DSwarmMember(member: "thread:sw2", thread: "sw2", name: "thread:sw2", state: "idle")
+rawMember.model = "Opus 5.6"
+let namelessMember = DSwarmMember(member: "thread:sw3", thread: "sw3", name: "thread:sw3", state: "idle")
+check(Swarm.memberDisplayName(peerMember) == "Reviewer", "memberDisplayName prefers role over generic peer", Swarm.memberDisplayName(peerMember))
+check(Swarm.memberDisplayName(rawMember) == "Opus 5.6", "memberDisplayName avoids raw thread id", Swarm.memberDisplayName(rawMember))
+check(Swarm.memberDisplayName(namelessMember) == "Member", "memberDisplayName falls back to Member, never raw id", Swarm.memberDisplayName(namelessMember))
+var swPost = DSwarmPost(id: "sp1", from: "thread:sw1", text: "hi")
+swPost.thread = "sw1"
+check(Swarm.authorDisplayName(swPost, members: [peerMember]) == "Reviewer", "authorDisplayName resolves thread:sw1 via roster", Swarm.authorDisplayName(swPost, members: [peerMember]))
+let orphanRaw = DSwarmPost(id: "sp2", from: "thread:sw9", text: "hi")
+check(Swarm.authorDisplayName(orphanRaw, members: []) == "Member", "authorDisplayName never leaks raw thread id", Swarm.authorDisplayName(orphanRaw, members: []))
+check(Swarm.authorDisplayName(DSwarmPost(id: "sp3", from: "you", text: "hi"), members: []) == "", "authorDisplayName empty for person")
+
 print("swarm-model: \(passed) passed, \(failed) failed")
 exit(failed == 0 ? 0 : 1)

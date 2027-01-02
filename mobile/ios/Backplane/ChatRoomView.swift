@@ -1,14 +1,23 @@
 import SwiftUI
 
 /// A plain room: its posts (polled with RoomRefresh) and the shared single-row RoomComposer, styled with DesignKit (`Kit`).
+/// On folded Duo (`barEdge != nil`), draws its own slim opaque header (30 pt while typing, 44 pt reading) so chat never bleeds through a 70 pt bar.
 struct DataRoomView: View {
     let client: DataClient
     let room: DRoom
     @Environment(\.scenePhase) private var phase
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.barEdge) private var barEdge
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(DuoDeck.self) private var deck: DuoDeck?
     @State private var posts: [DPost] = []
     @State private var selecting: String?   // Select text, pressed on this post
     @State private var deleting: DPost?     // Delete post (feature `delete`), pressed: its confirm is up
+    @State private var typing = false
+
+    private var barAtSide: Bool { barEdge != nil }
+    private var ownTitle: Bool { barAtSide && !(typing && deck?.landscape == true) }
+    private var titleHeight: CGFloat { typing && !dynamicTypeSize.isAccessibilitySize ? 30 : Kit.touch }
 
     private func selects(_ id: String) -> Binding<Bool> {
         Binding(
@@ -27,8 +36,25 @@ struct DataRoomView: View {
         )
     }
 
-    var body: some View {
+    private var content: some View {
         VStack(spacing: 0) {
+            if ownTitle {
+                HStack(spacing: Kit.Space.small) {
+                    Text("#" + room.name)
+                        .font(Kit.TypeRole.section)
+                        .foregroundStyle(Kit.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if client.streamer { StreamerBadge(compact: true) }
+                }
+                .padding(.horizontal, Kit.Space.gutter)
+                .frame(minHeight: titleHeight)
+                .background(Kit.card.ignoresSafeArea(edges: .top))
+                .overlay(alignment: .bottom) { Rectangle().fill(Kit.hairline).frame(height: 0.5) }
+                .dChromeCap()
+            }
+
             ChatFeed(items: posts, tag: "room") {
                 LazyVStack(alignment: .leading, spacing: Kit.Space.medium) {
                     ForEach(posts) { p in
@@ -62,13 +88,38 @@ struct DataRoomView: View {
             .id(room.id)
         }
         .background(Kit.ground)
-        .dataBar("#" + room.name)
+    }
+
+    var body: some View {
+        Group {
+            if barAtSide {
+                content
+                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationBarBackButtonHidden(BarLeading.first(deck))
+                    .toolbarBackground(Kit.card, for: .navigationBar)
+                    .toolbarBackground(.visible, for: .navigationBar)
+                    .toolbar {
+                        BarLeading(deck: deck)
+                        ToolbarItem(placement: .topBarTrailing) {
+                            DChatTermButton(client: client, chat: ChatTerm.key(room: room.id), title: "#" + room.name)
+                        }
+                    }
+            } else {
+                content
+                    .dataBar("#" + room.name)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            DChatTermButton(client: client, chat: ChatTerm.key(room: room.id), title: "#" + room.name)
+                        }.dflat()
+                    }
+            }
+        }
         // the room's own shell (`room:<id>`: home, or a swarm's project folder), for Run in terminal and the bar's Terminal
         .environment(\.runInTerminal, dRunIn(client, chat: ChatTerm.key(room: room.id), title: "#" + room.name))
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                DChatTermButton(client: client, chat: ChatTerm.key(room: room.id), title: "#" + room.name)
-            }.dflat()
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
+            guard let frame = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let up = ComposerShape.typing(keyboard: frame, screen: (n.object as? UIScreen ?? .main).bounds)
+            if typing != up { typing = up }
         }
         // Resume immediately on foreground, reconnect, send or delete. Keep the last page
         // while offline and never let an older response overwrite a more recent refresh.

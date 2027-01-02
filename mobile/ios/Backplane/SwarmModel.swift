@@ -280,6 +280,34 @@ enum Swarm {
         if let sync, sync.state != "live" || sync.tone == "warn" { return true }
         return false
     }
+    /// Whether a string looks like an internal raw thread/member id that must never reach the screen.
+    static func isRawId(_ s: String) -> Bool {
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.hasPrefix("thread:") || t.hasPrefix("bot:")
+    }
+    /// Human-readable display name for a swarm member: avoids raw ids (`thread:sw1`) and generic `"peer"` when role, title, model or provider is available.
+    static func memberDisplayName(_ m: DSwarmMember) -> String {
+        let name = m.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty, !isRawId(name), name.lowercased() != "peer" { return name }
+        for candidate in [m.role, m.title, m.model, m.provider] {
+            let c = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !c.isEmpty, !isRawId(c), c.lowercased() != "peer" { return c }
+        }
+        return (!name.isEmpty && !isRawId(name)) ? name : "Member"
+    }
+    /// Human-readable author name for a swarm post; returns `""` for the person's own posts (caller renders localized "you"), and never falls back to a raw id (`thread:sw1`).
+    static func authorDisplayName(_ post: DSwarmPost, members: [DSwarmMember]) -> String {
+        let raw = post.from.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.isEmpty || (raw == "you" && post.thread.isEmpty) { return "" }
+        let needsLookup = isRawId(raw) || raw == post.thread || raw.lowercased() == "peer"
+        if needsLookup {
+            if let m = members.first(where: { (!post.thread.isEmpty && $0.thread == post.thread) || $0.member == raw }) {
+                return memberDisplayName(m)
+            }
+            return isRawId(raw) ? "Member" : raw
+        }
+        return raw
+    }
 
     /// The providers a member may run on: those with a model the hub can run now, in name order (`models.list` is a map).
     static func providers(_ models: [String: [DModelRow]]) -> [String] { models.filter { $0.value.contains { $0.ok } }.keys.sorted() }

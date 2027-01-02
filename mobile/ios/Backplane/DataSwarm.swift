@@ -99,11 +99,14 @@ struct DataSwarmRow: View {
     }
 }
 
-/// The swarm's screen: compact status bar, collapsible member strip (hides while typing for >=60% chat height), the board feed, and a single-row composer.
+/// The swarm's screen: slim opaque header on folded Duo, ONE compact status/roster row (tap for goal, members & controls), the board feed, and a single-row composer.
 struct DataSwarmView: View {
     let client: DataClient
     let route: DSwarmRoute
     var onOpenProject: ((DProjectRoute) -> Void)? = nil
+    @Environment(\.barEdge) private var barEdge
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(DuoDeck.self) private var deck: DuoDeck?
     @State private var board = DSwarmBoard()
     @State private var firstRead = SwarmFirstRead()
     @State private var error = ""
@@ -118,13 +121,41 @@ struct DataSwarmView: View {
     private var projectRoute: DProjectRoute? { client.projectRoute(board.room.project) }
     private var activeCount: Int { Swarm.activeMemberCount(board.members) }
     private var workingCount: Int { Swarm.workingMemberCount(board.members) }
+    private var barAtSide: Bool { barEdge != nil }
+    private var ownTitle: Bool { barAtSide && !(typing && deck?.landscape == true) }
+    private var titleHeight: CGFloat { typing && !dynamicTypeSize.isAccessibilitySize ? 30 : Kit.touch }
+    private var displayTitle: String { board.room.name.isEmpty ? route.name : board.room.name }
 
-    var body: some View {
+    private var swarmContent: some View {
         VStack(spacing: 0) {
-            statusBar
-            if Swarm.showMemberStrip(keyboardUp: typing, memberCount: board.members.count) {
-                memberStrip
+            if ownTitle {
+                HStack(spacing: Kit.Space.small) {
+                    Text(displayTitle)
+                        .font(Kit.TypeRole.section)
+                        .foregroundStyle(Kit.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if !typing, let r = projectRoute, let open = onOpenProject {
+                        Button { open(r) } label: {
+                            Image(systemName: "folder")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Kit.accent)
+                                .frame(width: Kit.touch, height: Kit.touch)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(streamed(Tr.t("Open project home") + ": " + r.title))
+                        .accessibilityIdentifier("data.swarm.project")
+                    }
+                    if client.streamer { StreamerBadge(compact: true) }
+                }
+                .padding(.horizontal, Kit.Space.gutter)
+                .frame(minHeight: titleHeight)
+                .background(Kit.card.ignoresSafeArea(edges: .top))
+                .dChromeCap()
             }
+            statusBar
             if let sync = board.room.sync, Swarm.showSyncInline(sync, keyboardUp: typing) {
                 syncStrip(sync)
             }
@@ -144,24 +175,47 @@ struct DataSwarmView: View {
             }
         }
         .background(Kit.ground)
+    }
+
+    var body: some View {
+        Group {
+            if barAtSide {
+                swarmContent
+                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationBarBackButtonHidden(BarLeading.first(deck))
+                    .toolbarBackground(Kit.card, for: .navigationBar)
+                    .toolbarBackground(.visible, for: .navigationBar)
+                    .toolbar {
+                        BarLeading(deck: deck)
+                        ToolbarItem(placement: .topBarTrailing) {
+                            DChatTermButton(client: client, chat: ChatTerm.key(room: route.id), title: route.name)
+                        }
+                        ToolbarItem(placement: .topBarTrailing) {
+                            swarmMenu
+                        }
+                    }
+            } else {
+                swarmContent
+                    .dataBar(
+                        displayTitle,
+                        subtitle: projectRoute?.title,
+                        onSubtitleTap: projectRoute.flatMap { r in onOpenProject.map { open in { open(r) } } },
+                        subtitleId: "data.swarm.project"
+                    )
+                    .toolbar {
+                        ToolbarItem(placement: .topBarTrailing) {
+                            HStack(spacing: 0) {
+                                DChatTermButton(client: client, chat: ChatTerm.key(room: route.id), title: route.name)
+                                swarmMenu
+                            }
+                        }.dflat()
+                    }
+            }
+        }
         .kitAnimation(Kit.Motion.quick, value: typing)
         .kitHaptic(.pick, trigger: actionTick)
-        .dataBar(
-            board.room.name.isEmpty ? route.name : board.room.name,
-            subtitle: projectRoute?.title,
-            onSubtitleTap: projectRoute.flatMap { r in onOpenProject.map { open in { open(r) } } },
-            subtitleId: "data.swarm.project"
-        )
         // the swarm's room has its own shell (`room:<id>`, in the swarm's project folder): Run in terminal and the bar's Terminal
         .environment(\.runInTerminal, dRunIn(client, chat: ChatTerm.key(room: route.id), title: route.name))
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                HStack(spacing: 0) {
-                    DChatTermButton(client: client, chat: ChatTerm.key(room: route.id), title: route.name)
-                    swarmMenu
-                }
-            }.dflat()
-        }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { n in
             guard let frame = n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
             let up = ComposerShape.typing(keyboard: frame, screen: (n.object as? UIScreen ?? .main).bounds)
@@ -247,39 +301,41 @@ struct DataSwarmView: View {
         .accessibilityIdentifier("data.swarm.more")
     }
 
-    /// Single compact status line (~40 pt, 44 pt tap target): state symbol + word, member/working count, single-line goal preview, and quick Pause/Resume.
+    /// Single compact status & roster line (~40 pt, 44 pt tap target): state symbol + word, member/working count, compact color dots, and quick Pause/Resume.
+    /// Full goal, tappable member list, add/remove, sync and Stop live in DataSwarmDetailSheet (1 tap).
     private var statusBar: some View {
         let stateText = board.room.reason.isEmpty ? Tr.t(state) : Tr.t(state) + " · " + Tr.t(board.room.reason)
         let countText = workingCount > 0
             ? Tr.gpui_swarm_row(n: activeCount, w: workingCount)
             : Tr.ios_swarm_members(n: activeCount)
         let primaryAction = Swarm.actions(state).first { $0 != "stop" }
+        let activeMembers = board.members.filter { $0.state != "removed" }
 
         return HStack(spacing: Kit.Space.small) {
             Button { detailsOpen = true } label: {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: Kit.Space.small) {
-                        KitStatusLabel(status: dSwarmStatus(state), word: stateText)
-                            .accessibilityIdentifier("data.swarm.state")
-                        if activeCount > 0 {
-                            Text(verbatim: "·")
-                                .font(Kit.TypeRole.meta)
-                                .foregroundStyle(Kit.tertiary)
-                            Text(streamed(countText))
-                                .font(Kit.TypeRole.meta)
-                                .monospacedDigit()
-                                .foregroundStyle(Kit.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    if !board.room.goal.isEmpty, !typing {
-                        Text(board.room.goal)
+                HStack(spacing: Kit.Space.small) {
+                    KitStatusLabel(status: dSwarmStatus(state), word: stateText)
+                        .accessibilityIdentifier("data.swarm.state")
+                    if activeCount > 0 {
+                        Text(verbatim: "·")
                             .font(Kit.TypeRole.meta)
+                            .foregroundStyle(Kit.tertiary)
+                        HStack(spacing: -3) {
+                            ForEach(activeMembers.prefix(5)) { m in
+                                Circle()
+                                    .fill(dSwarmColor(m.color))
+                                    .frame(width: 8, height: 8)
+                                    .overlay(Circle().stroke(Kit.card, lineWidth: 1))
+                            }
+                        }
+                        .accessibilityHidden(true)
+                        Text(streamed(countText))
+                            .font(Kit.TypeRole.meta)
+                            .monospacedDigit()
                             .foregroundStyle(Kit.secondary)
                             .lineLimit(1)
-                            .truncationMode(.tail)
-                            .accessibilityIdentifier("data.swarm.goal")
                     }
+                    Spacer(minLength: 0)
                 }
                 .frame(maxWidth: .infinity, minHeight: Kit.touch, alignment: .leading)
                 .contentShape(Rectangle())
@@ -314,73 +370,6 @@ struct DataSwarmView: View {
             .accessibilityLabel(Tr.k("ios.swarm.goal"))
         }
         .padding(.horizontal, Kit.Space.gutter)
-        .padding(.vertical, typing ? 0 : 2)
-        .background(Kit.card)
-        .dChromeCap()
-    }
-
-    /// Compact borderless member pills (collapses automatically while typing to preserve >=60% chat space).
-    private var memberStrip: some View {
-        let edit = Swarm.canEditMembers(state, count: activeCount)
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: Kit.Space.small) {
-                ForEach(board.members) { m in
-                    let st = dMemberStatus(m.state)
-                    NavigationLink(value: m.thread) {
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(dSwarmColor(m.color))
-                                .frame(width: 8, height: 8)
-                            Text(m.name)
-                                .font(Kit.TypeRole.meta.weight(.semibold))
-                                .foregroundStyle(m.state == "removed" ? Kit.tertiary : Kit.ink)
-                                .lineLimit(1)
-                            DSwarmMachineBadge(machine: m.machine, off: !m.reachSay.isEmpty)
-                            if !m.reachSay.isEmpty {
-                                Text(streamed(m.reachSay))
-                                    .font(Kit.TypeRole.meta)
-                                    .foregroundStyle(Kit.warn)
-                                    .lineLimit(1)
-                            }
-                            Image(systemName: st.symbol)
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(st.color)
-                        }
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 32)
-                        .background(Kit.well, in: Capsule())
-                        .frame(minHeight: Kit.touch)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(m.thread.isEmpty)
-                    .accessibilityLabel(streamed((m.about.isEmpty ? m.name : m.about) + ", " + Tr.t(m.state)))
-                    .accessibilityIdentifier("data.swarm.member." + m.name)
-                    .contextMenu {
-                        if !m.about.isEmpty { Text(streamed(m.about)) }
-                        if edit.remove && !m.thread.isEmpty && m.state != "removed" {
-                            Button(Tr.t("Remove"), systemImage: "minus.circle", role: .destructive) { removing = m }
-                        }
-                    }
-                }
-                if edit.add {
-                    Button { adding = true } label: {
-                        Image(systemName: "plus")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Kit.secondary)
-                            .frame(width: 32, height: 32)
-                            .background(Kit.well, in: Circle())
-                            .frame(minWidth: Kit.touch, minHeight: Kit.touch)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Tr.k("ios.swarm.add"))
-                    .accessibilityIdentifier("data.swarm.add")
-                }
-            }
-            .padding(.horizontal, Kit.Space.gutter)
-            .padding(.bottom, Kit.Space.tight)
-        }
         .background(Kit.card)
         .dChromeCap()
     }
@@ -432,6 +421,7 @@ struct DataSwarmView: View {
                     DataSwarmPost(
                         post: p,
                         claims: board.claims,
+                        members: board.members,
                         authorOff: Swarm.off(p, board.members),
                         hubHasCopy: client.has("copy"),
                         allowRelativePaths: !board.room.project.isEmpty,
@@ -503,6 +493,7 @@ private struct DataSwarmDetailSheet: View {
                             .font(Kit.TypeRole.row)
                             .foregroundStyle(Kit.ink)
                             .padding(.vertical, Kit.Space.tight)
+                            .accessibilityIdentifier("data.swarm.goal")
                             .kitListRow()
                     }
                 } header: {
@@ -527,17 +518,18 @@ private struct DataSwarmDetailSheet: View {
                 Section {
                     ForEach(board.members) { m in
                         let st = dMemberStatus(m.state)
+                        let display = Swarm.memberDisplayName(m)
                         Button {
                             if !m.thread.isEmpty { onOpenThread(m.thread) }
                         } label: {
-                            KitRow(title: m.name, strong: m.state == "working") {
+                            KitRow(title: display == "Member" ? Tr.k("bots.member") : display, strong: m.state == "working") {
                                 Circle()
                                     .fill(dSwarmColor(m.color))
                                     .frame(width: 10, height: 10)
                             } detail: {
                                 HStack(spacing: Kit.Space.small) {
                                     KitStatusLabel(status: st, word: Tr.t(m.state))
-                                    if !m.role.isEmpty {
+                                    if !m.role.isEmpty, m.role != display {
                                         Text(streamed(m.role)).foregroundStyle(Kit.secondary)
                                     }
                                     DSwarmMachineBadge(machine: m.machine, off: !m.reachSay.isEmpty)
@@ -546,6 +538,8 @@ private struct DataSwarmDetailSheet: View {
                         }
                         .buttonStyle(KitRowPress())
                         .disabled(m.thread.isEmpty)
+                        .accessibilityLabel(streamed((m.about.isEmpty ? display : m.about) + ", " + Tr.t(m.state)))
+                        .accessibilityIdentifier("data.swarm.member." + m.name)
                         .kitListRow()
                         .contextMenu {
                             if !m.about.isEmpty { Text(streamed(m.about)) }
@@ -567,6 +561,7 @@ private struct DataSwarmDetailSheet: View {
                                 .frame(maxWidth: .infinity, minHeight: Kit.touch, alignment: .leading)
                         }
                         .buttonStyle(KitRowPress())
+                        .accessibilityIdentifier("data.swarm.add")
                         .kitListRow()
                     }
                 } header: {
@@ -627,6 +622,7 @@ private struct SwarmMetadata<Content: View>: View {
 struct DataSwarmPost: View {
     let post: DSwarmPost
     let claims: [DSwarmClaim]
+    var members: [DSwarmMember] = []
     var authorOff = false    // its author's machine does not answer now
     var hubHasCopy = false   // feature copy: the post's `copy` is the hub's whole list
     var allowRelativePaths = false
@@ -751,7 +747,11 @@ struct DataSwarmPost: View {
             }
         }.accessibilityIdentifier("data.swarm.post." + post.id)
     }
-    private var who: String { post.from.isEmpty || (post.from == "you" && post.thread.isEmpty) ? Tr.t("you") : post.from }
+    private var who: String {
+        let name = Swarm.authorDisplayName(post, members: members)
+        if name.isEmpty { return Tr.t("you") }
+        return name == "Member" ? Tr.k("bots.member") : name
+    }
     private func tagPill(_ t: String) -> some View {
         let colors = dTagColors(t)
         return Text(Tr.t(t))
