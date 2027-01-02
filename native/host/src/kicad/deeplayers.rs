@@ -2,6 +2,7 @@
 //! deeper it leaves out of design rule checks, zone fills and exports, and says that all went well (a board with a short passes). Backplane does
 //! not send it such a board's checks, fills, exports and edits, and says why; a server or package that lists `CAP` is sent them. Regular KiCad
 //! is left alone: it opens such a board, though its checks are not right there either.
+//! From 10.99.0-bp.18.8 on it does not open such a board at all (`start_refused`), also not to read it.
 //! The board is asked as it is on disk; raising an open one past the limit is refused too, so the file says what the server has.
 use serde_json::Value;
 use std::io::Read;
@@ -127,6 +128,18 @@ pub fn ipc_refused(ours: bool, caps: &[String], pro: &str, path: &str, ty: &str,
     if asked > MOST { return Some(why(asked).replacen("This board has", "This would give the board", 1)) }
     if goes_on(short, msg) { return None }
     copper_layers(&board_of(pro, path, ty, msg)?).filter(|n| *n > MOST).map(why)
+}
+
+/// The first version whose server does not open such a board: it ends as it starts. Earlier ones read it.
+const SHUT: &str = "10.99.0-bp.18.8";
+
+/// Why a Backplane-eCAD server with `caps` is not started for project `pro`: it would open the project's board, and cannot. `version` is the
+/// package's own (the program says its engine's). A board of another name is not opened at the start, and the server says itself what is wrong.
+pub fn start_refused(caps: &[String], version: impl FnOnce() -> String, pro: &str) -> Option<String> {
+    if caps.iter().any(|c| c == CAP) { return None }
+    let n = copper_layers(&Path::new(pro).with_extension("kicad_pcb")).filter(|n| *n > MOST)?;
+    if !super::kserve::version_ge(&version(), SHUT) { return None }
+    Some(format!("This project's board has {n} copper layers. KiCad supports at most {MOST}, and Backplane-eCAD does not open a deeper board, so here it cannot be read either, nor can anything else in its project. This step was not run. Regular KiCad opens such a board, but its checks are not reliable there either."))
 }
 
 /// Whether `path` names a board file.
@@ -265,6 +278,20 @@ mod tests {
         for (ty, msg) in [("kiapi.backplane.embed.RunChecks", json!({"kind": "FK_PCB"})), ("kiapi.common.commands.SaveDocument", json!({"document": doc(48)})), ("kiapi.backplane.coedit.EditCustomRules", json!({"board": {}}))] {
             assert!(ipc_refused(true, &[], &pro, "", ty, &msg).is_some(), "{ty}");
         }
+    }
+
+    #[test]
+    fn a_server_that_does_not_open_the_board_is_not_started() {
+        let (d, _) = package("blood-kicad-cli", &[]);
+        let pro = |n: &str| d.path().join(format!("{n}.kicad_pro")).to_string_lossy().into_owned();
+        let at = |v: &str, caps: &[String], n: &str| start_refused(caps, || v.into(), &pro(n));
+        for v in ["10.99.0-bp.18.8", "10.99.0-bp.18.10", "10.99.0-bp.19"] {
+            let why = at(v, &[], "b48").unwrap();
+            assert!(why.contains("48 copper layers") && why.contains("cannot be read") && why.contains("Regular KiCad") && !why.contains("edit the file"), "{why}");
+            assert_eq!(at(v, &[CAP.into()], "b48"), None);
+            for n in ["b32", "none"] { assert_eq!(at(v, &[], n), None) }
+        }
+        for v in ["10.99.0-bp.18.6", "10.99.0-bp.18.7"] { assert_eq!(at(v, &[], "b48"), None, "{v} reads it") }
     }
 
     /// The project p.kicad_pro whose board is main.kicad_pcb.
