@@ -3918,7 +3918,7 @@ mod tests {
         assert!(warm.place(8, t + delay * 5));
     }
     #[test] fn a_start_nobody_asked_for_that_fails_gives_the_drawing_back() {
-        use ShowBy::{Automatic, Deliberate};
+        use super::{back_to_viewer, failed_words, no_kicad_words, ShowBy::{Automatic, Deliberate}};
         let none = json!({"state": "failed", "reason": "KiCad was not found: set its path in Settings > Editors"});
         let bare = json!({"state": "failed", "reason": "KiCad has no windows of its own in the installed package"});
         let slow = json!({"state": "failed", "reason": "no window in 60 s"});
@@ -3931,7 +3931,7 @@ mod tests {
         for i in [json!({"state": "starting"}), json!({"state": "ready"}), json!({"state": "closed_unexpectedly"}), json!({"state": "failed", "lock_ask": {"file": "a", "holder": "b"}}), Value::Null] { assert!(!back_to_viewer(true, Automatic, &i), "{i}"); }
     }
     #[test] fn a_package_that_cannot_open_the_design_leaves_the_drawing_until_edit() {
-        use ShowBy::{Automatic, Deliberate};
+        use super::{unasked_trouble, ShowBy::{Automatic, Deliberate}};
         let other = Some("The installed KiCad package (18.6) is not the one this Backplane needs.");
         assert!(unasked_trouble(true, Automatic, other).is_some_and(|w| !w.is_empty() && w != "gpui.c.kicad.package.open"));
         assert_eq!(unasked_trouble(true, Deliberate, other), None, "the person's Edit has the pane, with the words and the update row");
