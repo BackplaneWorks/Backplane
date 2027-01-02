@@ -267,7 +267,6 @@ pub fn heads<E: Styled>(e: E) -> E { let h = now().heads.clone(); if h.is_empty(
 pub fn round(n: f32) -> gpui::Pixels { gpui::px(n * style().corners / 3.) }
 /// The ground of a panel, and of a small thing on it: a flat theme's panels are the window itself, with lines between.
 pub fn ground() -> &'static str { if style().depth < 0.1 { "bg" } else { "panel" } }
-pub fn chip() -> &'static str { if style().depth < 0.1 { "panel" } else { "raise" } }
 /// What the Theme panel shows as it is now: one number, one word.
 pub fn dial(k: &str) -> f32 { now().skin.dial(k) }
 pub fn word(k: &str) -> String { let t = now(); let s = &t.skin; match k { "tabs" => s.tabs.clone(), "kit" => s.kit.clone(), "board" => s.board.clone(), "font" => s.font.clone(), "heads" => s.heads.clone(), _ => None }.unwrap_or_default() }
@@ -275,6 +274,7 @@ pub fn word(k: &str) -> String { let t = now(); let s = &t.skin; match k { "tabs
 static LIGHT_NOW: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn set_light_now(light: bool) { LIGHT_NOW.store(light, std::sync::atomic::Ordering::Relaxed); }
 /// Live UI surface colour (`panel`) matching the current window's polarity (used by native host layers behind KiCad).
+#[cfg(target_os = "macos")]
 pub fn surface_color() -> Rgba { color(LIGHT_NOW.load(std::sync::atomic::Ordering::Relaxed), "panel") }
 
 pub fn color(light: bool, name: &str) -> Rgba {
